@@ -157,7 +157,17 @@
           }
         }
       },
-      "acceptance_window_steps": 50
+      "acceptance_window_steps": 50,
+      "fixed_batch_scaling_50_steps": {
+        "molecules": {
+          "speedup": 1.0,
+          "efficiency": 1.0
+        },
+        "crystals": {
+          "speedup": 1.0,
+          "efficiency": 1.0
+        }
+      }
     },
     "2": {
       "job": 6343728,
@@ -311,7 +321,112 @@
           }
         }
       },
-      "acceptance_window_steps": 200
+      "acceptance_window_steps": 200,
+      "fixed_batch_scaling_50_steps": {
+        "molecules": {
+          "speedup": 1.0132389970231186,
+          "efficiency": 0.5066194985115593
+        },
+        "crystals": {
+          "speedup": 1.0743640788006348,
+          "efficiency": 0.5371820394003174
+        }
+      }
+    },
+    "4": {
+      "job": 6343729,
+      "candidate_revision": "44e989556497311286ec21367d14a24be3f5a534",
+      "fixture_sha256": "e0ec083cfe71c322d4758fe5ae65c8aa20f692ea2a2fc4ea7a6d11870c04ab10",
+      "dtype": "float32",
+      "warmup": 10,
+      "steps": 50,
+      "torch": "2.13.0+cu126",
+      "cuda": "12.6",
+      "gpu_model": "Tesla V100-PCIE-32GB",
+      "nodes": 2,
+      "physical_gpu_uuids": [
+        "1eba7e12-ba9d-0609-ed71-c071ca4129a3",
+        "451b4622-8ef0-1463-09ed-5c7acc71e004",
+        "ed2e6bd1-a0fb-a4b9-c85f-7f1eaec7bcb8",
+        "a66f6095-5e45-0fe6-405e-97b1861b4190"
+      ],
+      "cases": {
+        "molecules": {
+          "legs": {
+            "A1": {
+              "step_ms": 26.546941678971052,
+              "peak_bytes": 41062400
+            },
+            "B1": {
+              "step_ms": 24.927350976504385,
+              "peak_bytes": 41260032
+            },
+            "B2": {
+              "step_ms": 21.571718421764672,
+              "peak_bytes": 41260544
+            },
+            "A2": {
+              "step_ms": 22.61775250080973,
+              "peak_bytes": 41062400
+            }
+          },
+          "comparison": {
+            "step_ms": {
+              "baseline": 24.58234708989039,
+              "candidate": 23.24953469913453,
+              "change_percent": -5.421827240019683
+            },
+            "peak_bytes": {
+              "baseline": 41062400.0,
+              "candidate": 41260288.0,
+              "change_percent": 0.4819201995012401
+            }
+          }
+        },
+        "crystals": {
+          "legs": {
+            "A1": {
+              "step_ms": 25.933785121887922,
+              "peak_bytes": 52302336
+            },
+            "B1": {
+              "step_ms": 24.46659683715552,
+              "peak_bytes": 51902464
+            },
+            "B2": {
+              "step_ms": 23.013484217226505,
+              "peak_bytes": 51902464
+            },
+            "A2": {
+              "step_ms": 26.36766123585403,
+              "peak_bytes": 52302336
+            }
+          },
+          "comparison": {
+            "step_ms": {
+              "baseline": 26.150723178870976,
+              "candidate": 23.740040527191013,
+              "change_percent": -9.218416772610416
+            },
+            "peak_bytes": {
+              "baseline": 52302336.0,
+              "candidate": 51902464.0,
+              "change_percent": -0.7645394653118309
+            }
+          }
+        }
+      },
+      "acceptance_window_steps": 50,
+      "fixed_batch_scaling_50_steps": {
+        "molecules": {
+          "speedup": 1.111204530932783,
+          "efficiency": 0.27780113273319573
+        },
+        "crystals": {
+          "speedup": 1.1320751643271032,
+          "efficiency": 0.2830187910817758
+        }
+      }
     }
   },
   "cuda_cli": {
@@ -354,6 +469,31 @@
       "full_resume": true,
       "prediction": true,
       "failure_propagation": true
+    },
+    "slurm_two_node_four_gpu": {
+      "job": 6343743,
+      "nodes": 2,
+      "world_size": 4,
+      "native_cold_cache": true,
+      "native_full_resume": true,
+      "checkpoint_epoch_zero_based": 1,
+      "optimizer_steps": 4,
+      "prediction_rows_in_input_order": 24,
+      "energy_rmse": 49.84514932102657,
+      "force_component_rmse": 0.0289665425188092,
+      "ranks_observing_injected_failure": 4,
+      "serial_reference_job": 6343831,
+      "comparison_to_serial_cpu": {
+        "rows": 24,
+        "atol": 1e-10,
+        "rtol": 1e-10,
+        "max_abs_difference": {
+          "E": 0,
+          "Fa": 0,
+          "predict_E": 5.551115123125783e-16,
+          "predict_Fa": 1.8214596497756474e-16
+        }
+      }
     }
   },
   "docs": {
