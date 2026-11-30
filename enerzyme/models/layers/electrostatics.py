@@ -3,6 +3,7 @@ import math
 import torch
 from torch import Tensor
 from . import BaseFFLayer
+from .molecular_coulomb import MolecularCoulombTail
 from ..mp.ops import batch_size_from_counts, scatter_sum
 from ..mp.basis.envelope import CUTOFF_KEY_TYPE, CUTOFF_REGISTER
 
@@ -121,7 +122,8 @@ class ElectrostaticEnergyLayer(BaseFFLayer):
 
         [1] J. Chem. Theory Comput. 2019, 15, 3678−3693.
         """
-        super().__init__(input_fields={"Dij_lr", "Qa", "idx_i", "idx_j"}, output_fields={"E_ele_a"})
+        super().__init__(input_fields={"Dij_lr", "Qa", "idx_i", "idx_j", "Ra", "_md_dense_coulomb"},
+                         output_fields={"E_ele_a"})
         self.flavor = flavor
         self.cutoff_lr = cutoff_lr
         self.dielectric_constant = dielectric_constant
@@ -231,7 +233,8 @@ class ElectrostaticEnergyLayer(BaseFFLayer):
             edge = torch.where(r < cutoff, edge, torch.zeros_like(edge))
         return scatter_sum(edge, idx_i, len(Qa))
 
-    def get_E_ele_a(self, Dij_lr: Tensor, Qa: Tensor, idx_i: Tensor, idx_j: Tensor) -> Tensor:
+    def get_E_ele_a(self, Dij_lr: Tensor, Qa: Tensor, idx_i: Tensor, idx_j: Tensor,
+                    Ra: Optional[Tensor] = None, _md_dense_coulomb: bool = False) -> Tensor:
         '''
         Compute the atomic electrostatic energy
 
@@ -249,6 +252,17 @@ class ElectrostaticEnergyLayer(BaseFFLayer):
 
         Ea: Float tensor of atomic electrostatic energy, shape [N * batch_size]
         '''
+        if _md_dense_coulomb:
+            if self.training or Ra is None or self.flavor == "SO3LR" or (self.cutoff_lr or 0) > 0:
+                raise ValueError("Molecular Coulomb tails require eval mode and untruncated shielded Coulomb")
+            switch = self.cutoff_fn(Dij_lr, self.cutoff, self.cuton)
+            near = switch / self._shield(Dij_lr) + (1 - switch) / Dij_lr
+            near = near.masked_fill(Dij_lr >= self.cutoff, 0)
+            near = near.reshape((-1,) + (1,) * (Qa.ndim - 1)) * Qa[idx_j]
+            potential = scatter_sum(near, idx_i, len(Qa))
+            if len(Qa):
+                potential = potential + MolecularCoulombTail.apply(Ra, Qa, self.cutoff)
+            return self.kehalf / self.dielectric_constant * Qa * potential
         if self.flavor == "SO3LR":
             return self._get_E_ele_a_so3lr(Dij_lr, Qa, idx_i, idx_j)
 

@@ -108,14 +108,18 @@ class ShallowEnsembleReduceLayer(BaseFFLayer):
         self.reduce_mean = reduce_mean
         self.relative_energy = relative_energy
 
-    def get_output(self, **relevant_input: Dict[str, Tensor]) -> Dict[str, Tensor]:
+    def get_output(self, mean_force_only: bool=False, **relevant_input: Dict[str, Tensor]) -> Dict[str, Tensor]:
         output = dict()
         for name in self.var:
+            if mean_force_only and name == "Fa":
+                continue
             if self.relative_energy and name.startswith("E"):
                 output[name + "_var"] = (relevant_input[name] - relevant_input[name].mean(dim=0)).var(dim=-1, unbiased=True)
             else:
                 output[name + "_var"] = relevant_input[name].var(dim=-1, unbiased=True)
         for name in self.std:
+            if mean_force_only and name == "Fa":
+                continue
             if self.relative_energy and name.startswith("E"):
                 output[name + "_std"] = (relevant_input[name] - relevant_input[name].mean(dim=0)).std(dim=-1, unbiased=True)
             else:

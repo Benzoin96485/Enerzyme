@@ -150,7 +150,7 @@ class BaseFFCore(BaseFFModule):
         self.post_sequence = Sequential()
         self.test_mode = False
 
-    def forward(self, net_input):
+    def forward(self, net_input, *, _ase_force=None):
         if torch.compiler.is_compiling():
             from .compiled_grad import (
                 compiled_coordinate_vjp, compiling_fullgraph, forward_with_coordinate_gradients, retained_inference,
@@ -206,9 +206,11 @@ class BaseFFCore(BaseFFModule):
             joint = (getattr(self, "_joint_cpu_force_inference", False)
                      and uses_cpu_inductor_forces(self, net_input, include_eval=True))
             return retained_inference(self, net_input, joint=joint)
+        if _ase_force is not None:
+            return self._run_layers(net_input, _ase_force=_ase_force)
         return self._run_layers(net_input)
 
-    def _run_layers(self, net_input, *, prepared_topology=None):
+    def _run_layers(self, net_input, *, prepared_topology=None, _ase_force=None):
         for layer in self.pre_sequence:
             if layer.test_only and not self.test_mode:
                 continue
@@ -220,12 +222,15 @@ class BaseFFCore(BaseFFModule):
             net_output = self._forward(net_input)
         else:
             net_output = self._forward(net_input, extra_inputs={"_prepared_topology": prepared_topology})
-        for layer in self.post_sequence:
+        for position, layer in enumerate(self.post_sequence):
             if layer.test_only and not self.test_mode:
                 continue
             elif layer.test_exclude and self.test_mode:
                 continue
             else:
+                # ASE can combine the final ensemble force and its mean reduction.
+                if layer is _ase_force and position == len(self.post_sequence) - 2:
+                    return layer.reduce_mean_force(net_output, self.post_sequence[-1])
                 net_output = layer(net_output)
         return net_output
     

@@ -124,6 +124,7 @@ class FFListen:
             internal_calculator_weight=self.internal_calculator_weight,
             uncertainty_calculator_config=self.uncertainty_calculator_config,
         )
+        self.servers[FF_key].calculator.freeze_inference_weights()
 
     def run_calculate(self):
         info = request.get_json()

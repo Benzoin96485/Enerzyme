@@ -1,3 +1,4 @@
+from threading import Lock
 from typing import Any, Dict, Optional
 
 from addict import Dict as AddictDict
@@ -52,6 +53,7 @@ class Server:
         else:
             self.model = None
 
+        self._calculator_lock = Lock()
         self.calculator = ASECalculator(
             model=self.model,
             device=self.device,
@@ -59,6 +61,8 @@ class Server:
             transform=self.transform,
             neighbor_list_type=self.neighbor_list_type,
             neighbor_list_cutoff=config.Server.get("neighbor_list_cutoff"),
+            neighbor_list_skin=config.Server.get("neighbor_list_skin", 0.0),
+            use_fused_kernels=config.Server.get("fused_kernels", True),
             Hartree_in_E=self.Hartree_in_E,
             internal_calculator_weight=self.internal_calculator_weight,
             uncertainty_calculator_config=self.uncertainty_calculator_config,
@@ -82,11 +86,13 @@ class Server:
         atoms.info["charge"] = features.get("Q", 0)
         atoms.info["spin"] = features.get("S", 0) + 1
 
-        self.calculator.calculate(
-            atoms,
-            properties=["energy", "forces", "dipole", "charges", "polarizability"],
-        )
-        results = self.calculator.results
+        # Concurrent requests share one ASE calculator and its trajectory caches.
+        with self._calculator_lock:
+            self.calculator.calculate(
+                atoms,
+                properties=["energy", "forces", "dipole", "charges", "polarizability"],
+            )
+            results = self.calculator.results.copy()
         inv = self.Hartree_in_E / Hartree
 
         output = {

@@ -28,7 +28,17 @@ Shared Simulation keys
 - :code:`environment: ase`
 - :code:`dtype` — :code:`float64` recommended for optimization
 - :code:`cuda`
-- :code:`neighbor_list` — match training
+- :code:`neighbor_list` — match training. For nonperiodic molecules, ``full``
+  can use a radius graph when the model consumes only short-range edges and
+  supported Coulomb terms. Long-range Coulomb contributions are still evaluated
+  for every atom pair. ``full_pairs`` requests the explicit molecular pair list.
+- :code:`neighbor_list_skin` — optional Verlet skin in coordinate units for that
+  radius graph or an explicit periodic/nonperiodic ``cutoff`` graph. Changes to
+  the cell or periodic axes rebuild the periodic candidates. A positive skin
+  reuses candidate pairs until an atom moves at least half the skin. The
+  default of zero rebuilds a radius graph each frame when one is in use.
+- :code:`fused_kernels` — enables supported CUDA inference operators in the ASE
+  calculator (default ``true``). Set it to ``false`` for the native PyTorch path.
 - :code:`idx_start_from` — 1 (1-based) or 0 (0-based) for constraints and scans
 - :code:`Hartree_in_E`, :code:`fs_in_t` — unit conversion for integrators
 

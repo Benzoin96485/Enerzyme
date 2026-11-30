@@ -66,3 +66,21 @@ def test_periodic_calculator_requires_cutoff_and_accepts_an_untransformed_model(
         model=model, dtype=torch.float64, neighbor_list_type="cutoff", neighbor_list_cutoff=0.6,
     )
     assert atoms.get_potential_energy() / Hartree == pytest.approx(0.02)
+
+
+def test_verlet_skin_tracks_periodic_images_cell_and_cutoff():
+    atoms = Atoms("H2", positions=[[0.1, 0, 0], [3.55, 0, 0]], cell=[4., 6., 6.],
+                  pbc=[True, False, False])
+    options = dict(model=PairEnergy().eval(), dtype=torch.float64,
+                   neighbor_list_type="cutoff", neighbor_list_cutoff=0.5)
+    cached = ASECalculator(**options, neighbor_list_skin=0.8)
+    reference = ASECalculator(**options)
+    for x, length, periodic in [(3.55, 4., True), (3.62, 4., True), (-0.38, 4., True),
+                                (3.65, 4.3, True), (3.65, 4., True), (3.65, 4., False)]:
+        atoms.positions[1, 0] = x
+        atoms.cell[0, 0] = length
+        atoms.pbc[0] = periodic
+        for calc in (cached, reference):
+            calc.calculate(atoms, properties=["energy", "forces"])
+        for prop in ("energy", "forces"):
+            np.testing.assert_allclose(cached.results[prop], reference.results[prop], atol=1e-12)

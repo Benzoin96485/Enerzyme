@@ -1,6 +1,7 @@
 import weakref
 
 import numpy as np
+import pytest
 import torch
 from ase import Atoms
 from ase.units import Hartree
@@ -80,3 +81,54 @@ def test_switching_away_from_full_pairs_bypasses_cache():
     own_graph = calc._prepare_input(atoms)
     assert own_graph["idx_i"] is not molecular["idx_i"]
     assert calc._prepare_input(atoms)["idx_i"] is not own_graph["idx_i"]
+
+
+def test_fp32_preserves_small_energy_when_restoring_atomic_reference(tmp_path):
+    table = tmp_path / "atomic.csv"
+    table.write_text("atom_type,atomic_energy\nH,100000000\n")
+    calc = calculator()
+    calc.transform = Transform({"atomic_energy": str(table)})
+    calc.dtype = torch.float32
+    atoms = Atoms("H2", positions=[[0, 0, 0], [0.5, 0, 0]])
+    atoms.info["spin"] = 1
+    atoms.calc = calc
+    assert atoms.get_potential_energy() == 200000000.5
+
+
+def test_painn_moving_frames_share_skin_and_preserve_forces():
+    from copy import deepcopy
+    from enerzyme.models.ff import build_model, get_ff_core
+
+    _, settings, layers = get_ff_core("PaiNN")
+    layers = deepcopy(layers)
+    next(layer for layer in layers if layer["name"] == "Core")["params"]["num_interactions"] = 1
+    torch.manual_seed(73)
+    net = build_model("PaiNN", layers, dict(settings, dim_embedding=8, num_rbf=4),
+                      verbose=0).double().eval()
+    opts = dict(model=net, dtype=torch.float64, Hartree_in_E=Hartree)
+    fast = ASECalculator(**opts, neighbor_list_skin=0.6)
+    ref = ASECalculator(**opts, neighbor_list_type="full_pairs", use_fused_kernels=False)
+    atoms = Atoms("H4", positions=[[0., 0, 0], [1., 0, 0], [6.05, 0, 0], [13., 0, 0]])
+    assert any(p.requires_grad for p in net.parameters())
+    fast.freeze_inference_weights()
+    assert all(not p.requires_grad for p in net.parameters())
+    first = fast._prepare_input(atoms)
+    assert first["idx_i"].numel() < 12
+    for x in (6.05, 5.95, 2., 8.):
+        atoms.positions[2, 0] = x
+        for calc in (fast, ref):
+            calc.calculate(atoms, properties=["energy", "forces"])
+        for key in ("energy", "forces"):
+            np.testing.assert_allclose(fast.results[key], ref.results[key], atol=1e-10, rtol=1e-10)
+
+
+def test_isolated_frozen_energy_has_zero_force():
+    from enerzyme.models.layers.gradient import ForceLayer
+
+    positions = torch.zeros(1, 3, requires_grad=True)
+    force = ForceLayer().eval().get_Fa(torch.tensor([8.0]), positions)
+    torch.testing.assert_close(force, torch.zeros_like(positions))
+    # A caller that disables all coordinate gradients must not silently receive
+    # a zero force for a position-dependent energy.
+    with torch.no_grad(), pytest.raises(RuntimeError):
+        ForceLayer().eval().get_Fa(positions.square().sum().view(1), positions)

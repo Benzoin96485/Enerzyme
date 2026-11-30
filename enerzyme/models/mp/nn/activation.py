@@ -3,6 +3,7 @@ from abc import ABC, abstractmethod
 from functools import partial
 from typing import Any, Callable, Dict, Literal, Mapping, Optional, Union
 import torch
+from .md_kernels import md_cuda_enabled, md_swish
 import torch.nn.functional as F
 from torch import Tensor
 from torch.nn import Module, Parameter
@@ -236,6 +237,9 @@ class Swish(BaseScaledTemperedActivation):
             y (FloatTensor [:, num_features]):
                 Activated features.
         """
+        if not torch.jit.is_scripting():
+            if not self.training and not torch.compiler.is_compiling() and md_cuda_enabled(x):
+                return md_swish(x, self.alpha, self.beta)
         return self.alpha * x * torch.sigmoid(self.beta * x)
 
 
