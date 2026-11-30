@@ -22,6 +22,7 @@ def md_inference_kernels(enabled=True):
 def md_cuda_enabled(x):
     return (_enabled.get() and x.is_cuda and torch.version.cuda is not None
             and x.dtype in (torch.float32, torch.float64) and not torch.is_autocast_enabled()
+            and getattr(torch.autograd.forward_ad, "_current_level", 0) < 0
             and not torch._C._are_functorch_transforms_active())
 
 
