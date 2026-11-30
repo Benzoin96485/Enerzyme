@@ -98,6 +98,29 @@ Paired SpookyNet timings against the unified baseline and the former MD branch,
 periodic PaiNN timings and CUDA operator memory measurements are recorded in
 :file:`test/fixtures/validation/unified_md_operators.json`.
 
+SchNet can combine sender feature lookup, radial weighting and its cutoff
+envelope on large edge tensors. PhysNet can also sum the weighted messages
+directly into the receiving atoms. PaiNN combines the two gated vector
+messages with their receiver sum. ViSNet, QuinNet and Geodite share a kernel
+for the inner product of two projected angular features. These optional CUDA
+kernels run during eager ASE energy and force evaluation with FP32 or FP64
+inputs. PyTorch handles training, compilation, and unsupported layouts or
+toolchains. Set ``use_fused_kernels=False`` on the calculator to use its
+PyTorch path.
+
+To compare all six models on identical synthetic molecules and weights across
+two checkouts, run:
+
+.. code-block:: bash
+
+   python scripts/bench_md_messages.py --reference-tree /path/to/baseline \
+     --device cuda --dtype float32 --output md-messages.json
+
+The benchmark times individual energy-and-force evaluations after warmup and
+checks the results on each frame. SchNet and PhysNet use short-range energy
+models here. The measured configurations, including the larger scalar graphs,
+are recorded in :file:`test/fixtures/validation/md_message_passing.json`.
+
 Measuring training and prediction
 ---------------------------------
 
