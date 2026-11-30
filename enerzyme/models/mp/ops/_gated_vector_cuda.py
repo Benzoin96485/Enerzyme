@@ -87,7 +87,7 @@ class _GatedVectorSum(torch.autograd.Function):
         num_nodes, _, width = vector.shape
         higher = torch.is_grad_enabled()
         key = (vector.device, vector.dtype, width)
-        if not higher and key not in _failed:
+        if not higher and not torch.are_deterministic_algorithms_enabled() and key not in _failed:
             dv = torch.zeros_like(vector) if ctx.needs_input_grad[0] else None
             # The two gates can be strided slices of one wider radial filter.
             other = [torch.empty_like(x, memory_format=torch.contiguous_format) if needed else None
