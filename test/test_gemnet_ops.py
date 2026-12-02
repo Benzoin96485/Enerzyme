@@ -354,3 +354,18 @@ def test_quadruplet_tiles_match_explicit_messages_and_derivatives(order):
     for a, b in zip(torch.autograd.grad(got, variables, upstream, retain_graph=True),
                     torch.autograd.grad(ref, variables, upstream)):
         torch.testing.assert_close(a, b, rtol=1e-8, atol=1e-8)
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_zonal_training_preserves_per_degree_force_derivatives(compiled):
+    angle = torch.linspace(0.05, 3.1, 61, dtype=torch.float32, requires_grad=True)
+    generator = torch.Generator().manual_seed(43)
+    coefficients = torch.randn(61, 7, generator=generator)
+    evaluate = torch.compile(y_lm0, backend="eager", fullgraph=True) if compiled else y_lm0
+    value = evaluate(angle, 7)
+    reference = torch.stack([real_sph_harm_l0(ell, angle) for ell in range(7)], dim=-1)
+    grad = torch.autograd.grad(value, angle, coefficients, create_graph=True)[0]
+    expected = torch.autograd.grad(reference, angle, coefficients, create_graph=True)[0]
+    torch.testing.assert_close(grad, expected, rtol=0, atol=0)
+    torch.testing.assert_close(torch.autograd.grad(grad.square().sum(), angle)[0],
+                               torch.autograd.grad(expected.square().sum(), angle)[0], rtol=0, atol=0)
