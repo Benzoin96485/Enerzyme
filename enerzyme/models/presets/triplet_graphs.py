@@ -815,7 +815,7 @@ def gemnet(
     topology = (ReverseEdgeRequest(emb_cutoff), TripletRequest("receiver", edge_cutoff=emb_cutoff,
                                                              exclude_same_sender=True))
     if not triplets_only:
-        topology += (QuadrupletRequest(emb_cutoff, int_cutoff),)
+        topology += (QuadrupletRequest(emb_cutoff, int_cutoff, defer=True),)
     return ComposableCore(
         embed,
         blocks,

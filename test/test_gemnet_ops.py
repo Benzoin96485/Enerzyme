@@ -294,3 +294,63 @@ def test_compiled_bilinear_force_inference_retains_gradients(dtype):
             actual = torch.autograd.grad(compiled, variables, cotangent, retain_graph=True)
             for lhs, rhs in zip(actual, expected):
                 torch.testing.assert_close(lhs, rhs)
+
+
+def test_packed_triplet_sum_respects_receiver_order_and_sender_exclusions():
+    from enerzyme.models.gemnet.layers import pack_triplet_angles, packed_triplet_sum
+    from enerzyme.models.mp.graph import GraphContext
+
+    receiver = torch.tensor([2, 1, 2, 1, 2, 1])
+    sender = torch.tensor([0, 0, 1, 3, 0, 2])
+    graph = GraphContext(receiver, sender, 4)
+    edge, other = graph.triplets("receiver", exclude_same_sender=True)
+    angle = torch.randn(edge.numel(), 3, dtype=torch.double, requires_grad=True)
+    msg = torch.randn(receiver.numel(), 4, dtype=torch.double, requires_grad=True)
+    packed = pack_triplet_angles(angle, edge, other, receiver, graph.csr())
+    got = packed_triplet_sum(msg, packed)
+    ref = torch.zeros_like(got).index_add(0, edge, angle[:, :, None] * msg[other, None])
+    torch.testing.assert_close(got, ref)
+    upstream = torch.randn_like(got)
+    for a, b in zip(torch.autograd.grad(got, (angle, msg), upstream),
+                    torch.autograd.grad(ref, (angle, msg), upstream)):
+        torch.testing.assert_close(a, b)
+
+
+@pytest.mark.parametrize("order", [3, 7])
+def test_quadruplet_tiles_match_explicit_messages_and_derivatives(order):
+    from enerzyme.models.gemnet.layers import GemNetDense, QuadrupletInteraction
+    from enerzyme.models.gemnet.quad_tiles import QuadrupletTiles, ReceiverTile
+    from enerzyme.models.mp.graph import GraphContext
+
+    torch.manual_seed(97)
+    pos = torch.tensor([[0., 0., 0.], [.8, 0., 0.], [0., .9, 0.],
+                        [0., 0., .9], [1.9, 0., 0.], [9., 0., 0.]], dtype=torch.double,
+                       requires_grad=True)
+    dst, src, _, vec = _radius(pos, 2.1)
+    perm = torch.randperm(dst.numel())
+    graph = GraphContext(dst[perm], src[perm], pos.shape[0], vec=vec[perm], dist=vec[perm].norm(dim=-1))
+    emb = graph.within(1.5)
+    quads = emb.quadruplets(graph)
+    layer = QuadrupletInteraction(3, 4, 2, 2, 3, 2).double()
+    cbf = GemNetDense(order * 2, 3, False).double()
+    x = torch.randn(emb.num_edges, 4, dtype=torch.double, requires_grad=True)
+    radial = torch.randn(graph.num_edges, order, 2, dtype=torch.double, requires_grad=True)
+    radial_w = torch.randn(emb.num_edges, 2, order**2, dtype=torch.double, requires_grad=True)
+    filt = cbf(joint_zonal(radial[quads.int_local], y_lm0(quads.angle_abd, order)))
+    messages = layer.scale_cbf(x[quads.edge_db] * layer.mlp_cbf(filt))
+    angular = real_spherical_harmonics(quads.angle_cab, quads.dihedral, order)
+    ref = layer.bilinear(messages, torch.arange(messages.shape[0]), quads.edge_ca,
+                         angular, radial_w, emb.num_edges)
+    tiles = QuadrupletTiles(emb, graph, radial, cbf, order)
+    # Split central bonds by receiver and include the final isolated atom.
+    offsets = graph.csr().offsets.tolist()
+    degree = tiles.edge_slots.shape[1]
+    tiles.tiles = [ReceiverTile(i, i + 1, offsets[i], offsets[i + 1], degree, degree) for i in range(len(pos))]
+    tiles.share_geometry = order == 7
+    got = tiles.aggregate(x, radial_w[tiles.edge_order], layer)
+    torch.testing.assert_close(got, ref)
+    upstream = torch.randn_like(got)
+    variables = (pos, radial, radial_w, x, layer.mlp_cbf.linear.weight, layer.bilinear.weight, cbf.linear.weight)
+    for a, b in zip(torch.autograd.grad(got, variables, upstream, retain_graph=True),
+                    torch.autograd.grad(ref, variables, upstream)):
+        torch.testing.assert_close(a, b, rtol=1e-8, atol=1e-8)
