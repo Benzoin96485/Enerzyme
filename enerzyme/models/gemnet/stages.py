@@ -28,7 +28,7 @@ from torch.utils.checkpoint import checkpoint
 
 from ..layers import BaseAtomEmbedding, BaseRBF
 from .layers import pack_triplet_angles
-from .basis import joint_zonal, real_spherical_harmonics, y_lm0
+from .basis import joint_zonal, md_y_lm0, real_spherical_harmonics, y_lm0
 from ..mp.nn.md_kernels import md_cuda_enabled
 from ..mp.quadruplets import angle_between
 
@@ -40,8 +40,8 @@ def _use_md_batched_sums(module, tensor):
             and (tensor.dtype != torch.float32 or torch.get_float32_matmul_precision() == "highest"))
 
 
-def _triplet_angles(vec, edge, other, order):
-    return y_lm0(angle_between(vec[edge], vec[other]), order)
+def _triplet_angles(vec, edge, other, order, angular_basis):
+    return angular_basis(angle_between(vec[edge], vec[other]), order)
 
 
 class GemNetEmbed(Embed):
@@ -126,11 +126,14 @@ class GemNetEmbed(Embed):
         rbf_emb = embedding.rbf
         swap = embedding.reverse_edge()
         edge, other = embedding.triplets("receiver", exclude_same_sender=True)
-        if edge.numel() >= 2**21 and _use_md_batched_sums(self, embedding.vec):
-            angular3 = checkpoint(_triplet_angles, embedding.vec, edge, other, self.num_spherical,
-                                  use_reentrant=False, preserve_rng_state=False)
+        # CUDA autograd can replay this checkpoint on a different thread.
+        # Choose the recurrence here so both passes save the same intermediates.
+        use_md_bmm = _use_md_batched_sums(self, embedding.vec)
+        angle_inputs = (embedding.vec, edge, other, self.num_spherical, md_y_lm0 if use_md_bmm else y_lm0)
+        if use_md_bmm and edge.numel() >= 2**21:
+            angular3 = checkpoint(_triplet_angles, *angle_inputs, use_reentrant=False, preserve_rng_state=False)
         else:
-            angular3 = _triplet_angles(embedding.vec, edge, other, self.num_spherical)
+            angular3 = _triplet_angles(*angle_inputs)
         radial_w3 = self.mlp_cbf3(self.triplet_radial(embedding.dist))
         rbf3 = self.mlp_rbf3(rbf_emb)
         rbf_h = self.mlp_rbf_h(rbf_emb)
@@ -141,7 +144,7 @@ class GemNetEmbed(Embed):
         quad = {}
         if not self.triplets_only:
             quad = self._quad_basis(embedding, ctx.within(self.int_cutoff), rbf_emb)
-        if edge.numel() >= 32768 and _use_md_batched_sums(self, angular3):
+        if use_md_bmm and edge.numel() >= 32768:
             quad["packed_triplets"] = pack_triplet_angles(angular3, edge, other, idx_i, embedding.csr())
         args = (rbf3, rbf_h, radial_w3, angular3, edge, other, swap, idx_i, idx_j)
         ctx.cache["gemnet_interaction"] = args, quad

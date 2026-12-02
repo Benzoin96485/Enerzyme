@@ -369,3 +369,25 @@ def test_zonal_training_preserves_per_degree_force_derivatives(compiled):
     torch.testing.assert_close(grad, expected, rtol=0, atol=0)
     torch.testing.assert_close(torch.autograd.grad(grad.square().sum(), angle)[0],
                                torch.autograd.grad(expected.square().sum(), angle)[0], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA"))])
+def test_checkpointed_md_angles_keep_the_forward_recurrence(device):
+    from torch.utils.checkpoint import checkpoint
+    from enerzyme.models.gemnet.basis import md_y_lm0
+    from enerzyme.models.gemnet.stages import _triplet_angles
+    from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
+
+    generator = torch.Generator().manual_seed(83)
+    vec = torch.randn(16, 3, dtype=torch.float64, generator=generator).to(device).requires_grad_()
+    edge = torch.arange(16, device=device)
+    other = edge.roll(1)
+    weights = torch.randn(16, 7, dtype=vec.dtype, generator=generator).to(device)
+    with md_inference_kernels():
+        out = checkpoint(_triplet_angles, vec, edge, other, 7, md_y_lm0,
+                         use_reentrant=False, preserve_rng_state=False)
+    ref = y_lm0(angle_between(vec[edge], vec[other]), 7)
+    got = torch.autograd.grad(out, vec, weights)[0]
+    expected = torch.autograd.grad(ref, vec, weights)[0]
+    torch.testing.assert_close(got, expected, rtol=1e-12, atol=1e-12)

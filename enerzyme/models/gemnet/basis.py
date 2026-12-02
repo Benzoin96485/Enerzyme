@@ -16,7 +16,6 @@ import torch
 from torch import Tensor
 from ..mp.basis.angular import spherical_harmonics
 from ..mp.basis.fourier_bessel import SphericalBesselRadial, real_sph_harm_l0
-from ..mp.nn.md_kernels import md_cuda_enabled
 
 
 def legendre_outer(angle_cab: Tensor, dihedral: Tensor, num_spherical: int) -> Tensor:
@@ -38,9 +37,11 @@ def y_lm0(angle: Tensor, num_spherical: int) -> Tensor:
     """``Y_l^0(angle)`` for ``l = 0 … num_spherical-1``, shape ``(T, L)``."""
     if angle.numel() == 0:
         return angle.new_empty(0, num_spherical)
-    if torch.compiler.is_compiling() or not md_cuda_enabled(angle):
-        # Keep the original derivative accumulation order for force training.
-        return torch.stack([real_sph_harm_l0(ell, angle) for ell in range(num_spherical)], dim=-1)
+    return torch.stack([real_sph_harm_l0(ell, angle) for ell in range(num_spherical)], dim=-1)
+
+
+def md_y_lm0(angle: Tensor, num_spherical: int) -> Tensor:
+    """All zonal harmonics from one Legendre recurrence during MD."""
     cosine = torch.cos(angle)
     polynomials = [torch.ones_like(cosine)]
     if num_spherical > 1:

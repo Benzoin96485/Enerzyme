@@ -7,7 +7,7 @@ import torch
 from torch.utils.checkpoint import checkpoint
 
 from ..mp.quadruplets import _reject, angle_between
-from .basis import joint_zonal, real_spherical_harmonics, y_lm0
+from .basis import joint_zonal, md_y_lm0, real_spherical_harmonics
 from .layers import _contract_edge_features
 
 
@@ -31,7 +31,7 @@ def _geometry(vec, sender, a, b, ca, db, vectors, radial, cbf_layer, order, pola
              & (c[:, :, None] != d[:, None, :]))
     phi = angle_between(_reject(left, bond)[:, :, None], _reject(right, -bond)[:, None, :])
     radial = radial[:, None].expand(-1, db.shape[1], -1, -1).flatten(0, 1)
-    cbf = cbf_layer(joint_zonal(radial, y_lm0(abd.flatten(), order)))
+    cbf = cbf_layer(joint_zonal(radial, md_y_lm0(abd.flatten(), order)))
     polar = real_spherical_harmonics(cab.flatten(), torch.zeros_like(cab).flatten(), order)
     return valid, phi, cbf, polar[:, polar_index].view(*ca.shape, -1, 1)
 
