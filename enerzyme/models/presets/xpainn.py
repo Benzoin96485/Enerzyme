@@ -14,13 +14,8 @@ from ..mp.ops import batch_size_from_counts, scatter_sum
 
 
 def _md_harmonics(embedding):
-    from e3nn.o3 import SphericalHarmonics
-
     irreps = embedding.edge_irreps
-    original = embedding.sph_harm
-    compact = SphericalHarmonics(list(range(irreps.lmax + 1)), normalize=original.normalize,
-                                 normalization=original.normalization)
-    return compact, tuple((mul, ir.l) for mul, ir in irreps)
+    return irreps.lmax, tuple((mul, ir.l) for mul, ir in irreps)
 
 
 def _md_basis(embedding, harmonics, positions, receiver, sender, shifts):
@@ -28,8 +23,9 @@ def _md_basis(embedding, harmonics, positions, receiver, sender, shifts):
     if shifts is not None:
         vec = vec - shifts
     distance = torch.linalg.vector_norm(vec, dim=-1, keepdim=True)
-    compact, layout = harmonics
-    values = compact(vec[:, [1, 2, 0]])
+    lmax, layout = harmonics
+    directions = torch.nn.functional.normalize(vec[:, [1, 2, 0]], dim=-1)
+    values = embedding.sph_harm.sph_func(lmax, *directions.unbind(dim=-1))
     # All channels of a given degree share the same angular basis. Broadcast
     # multiplicities so the backward needs one reduction per irrep group.
     parts = [values[:, None, ell * ell:(ell + 1) ** 2].expand(-1, mul, -1).flatten(1)
@@ -146,6 +142,9 @@ class XPaiNNCore(ComposableCore):
                 or type(self.head.output) is not NegGradOut or type(self.embed) is not XPaiNNEmbed
                 or type(self.embed.embedding) is not XEmbedding
                 or type(self.embed.embedding.sph_harm) is not SphericalHarmonics
+                or not self.embed.embedding.sph_harm.normalize
+                or self.embed.embedding.sph_harm.normalization != "component"
+                or not hasattr(self.embed.embedding.sph_harm, "sph_func")
                 or any(type(block) is not XPaiNNBlock or type(block.message) is not XPainnMessage
                        for block in self.blocks)
                 or any(k != v for k, v in self._name_mapping.items())
