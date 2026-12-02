@@ -47,6 +47,7 @@ class TripletRequest:
     strict: bool = False
     exclude_backtracking: bool = False
     exclude_same_sender: bool = False
+    defer: bool = False
 
     def prepare(self, ctx):
         return ctx.within(self.edge_cutoff).triplets(
@@ -59,6 +60,7 @@ class QuadrupletRequest:
     edge_cutoff: float
     interaction_cutoff: float
     images: bool = False
+    defer: bool = False
 
     def prepare(self, ctx):
         return ctx.within(self.edge_cutoff).quadruplets(ctx.within(self.interaction_cutoff), images=self.images)
@@ -507,7 +509,10 @@ class GraphContext:
         if requires.unit:
             ctx.unit()
         for request in requires.topology + requires.harmonics + requires.rotations:
-            request.prepare(ctx)
+            # MD blocks can contract neighborhoods without enumerating every
+            # tuple. PreparedTopology still resolves explicit indices for compilation.
+            if not (isinstance(request, (TripletRequest, QuadrupletRequest)) and request.defer):
+                request.prepare(ctx)
         if requires.path_triplets:
             ctx.path_pairs(exclude_backtracking=True)
         return ctx

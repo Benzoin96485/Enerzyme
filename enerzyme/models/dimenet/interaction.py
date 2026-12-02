@@ -17,6 +17,7 @@ from torch.nn import Module, ModuleList, Parameter
 from ..mp.nn.activation import ACTIVATION_KEY_TYPE, ACTIVATION_PARAM_TYPE
 from ..mp.nn.mlp import DenseLayer
 from ..mp.ops import scatter_sum
+from .grouped import grouped_message
 
 
 _SWISH_PARAMS: ACTIVATION_PARAM_TYPE = {
@@ -177,15 +178,18 @@ class DimeNetInteractionBlock(Module):
         self,
         x: Tensor,
         rbf: Tensor,
-        sbf: Tensor,
-        idx_kj: Tensor,
-        idx_ji: Tensor,
+        sbf: Optional[Tensor] = None,
+        idx_kj: Optional[Tensor] = None,
+        idx_ji: Optional[Tensor] = None,
+        *, grouped=None,
     ) -> Tensor:
         rbf_h = self.dense_rbf(rbf)
-        sbf_h = self.dense_sbf(sbf)
+        sbf_h = self.dense_sbf(sbf) if grouped is None else None
         x_ji = self.dense_ji(x)
         x_kj = self.dense_kj(x) * rbf_h
-        if idx_kj.numel() == 0:
+        if grouped is not None:
+            x_kj_sum = grouped_message(x_kj, grouped, self.dense_sbf.weight, self.W)
+        elif idx_kj.numel() == 0:
             x_kj_sum = x.new_zeros(x.shape)
         else:
             x_kj = torch.einsum("wj,wl,ijl->wi", sbf_h, x_kj[idx_kj], self.W)
@@ -281,14 +285,17 @@ class DimeNetPPInteractionBlock(Module):
         self,
         x: Tensor,
         rbf: Tensor,
-        sbf: Tensor,
-        idx_kj: Tensor,
-        idx_ji: Tensor,
+        sbf: Optional[Tensor] = None,
+        idx_kj: Optional[Tensor] = None,
+        idx_ji: Optional[Tensor] = None,
+        *, grouped=None,
     ) -> Tensor:
         x_ji = self.dense_ji(x)
         rbf_h = self.dense_rbf2(self.dense_rbf1(rbf))
         x_kj = self.down(self.dense_kj(x) * rbf_h)
-        if idx_kj.numel() == 0:
+        if grouped is not None:
+            x_kj_sum = grouped_message(x_kj, grouped, self.dense_sbf1.weight, self.dense_sbf2.weight)
+        elif idx_kj.numel() == 0:
             x_kj_sum = x.new_zeros(x.shape[0], x_kj.shape[-1])
         else:
             sbf_h = self.dense_sbf2(self.dense_sbf1(sbf))

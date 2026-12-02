@@ -9,11 +9,13 @@ from torch import nn
 
 from ..dimenet.basis import SphericalFourierBesselBasis
 from ..dimenet.defaults import _SWISH
+from ..dimenet.grouped import grouped_geometry, grouped_md_enabled, plain_module
 from ..dimenet.interaction import (
     DimeNetAtomReadout, DimeNetEmbeddingBlock, DimeNetInteractionBlock,
     DimeNetPPAtomReadout, DimeNetPPInteractionBlock,
 )
 from ..dimenet.triplets import triplet_angles
+from ..mp.nn.mlp import DenseLayer
 from ..mp.block import Block, BlockState
 from ..mp.core import ComposableCore, Embed
 from ..mp.graph import GraphRequires, TripletRequest
@@ -21,6 +23,12 @@ from ..mp.head import FeatureHead, Head
 from ..m3gnet.message import MaterialBlock, MaterialEmbed, build_material_stack
 from ..mattersim.attention import CentralityEncoding, GraphormerMessage
 from ..mp.nn.activation import ACTIVATION_KEY_TYPE, ACTIVATION_PARAM_TYPE
+
+
+def _explicit_triplets(ctx, basis):
+    incoming, outgoing = ctx.triplets("path", exclude_backtracking=True)
+    angles = triplet_angles(ctx.vec, incoming, outgoing)
+    return basis(ctx.dist, angles, incoming), incoming, outgoing
 
 
 class DimeNetEmbed(Embed):
@@ -32,11 +40,13 @@ class DimeNetEmbed(Embed):
         self.embedding = embedding
 
     def forward(self, inputs, ctx):
-        incoming, outgoing = ctx.triplets("path", exclude_backtracking=True)
-        angles = triplet_angles(ctx.vec, incoming, outgoing)
-        angular = self.basis(ctx.dist, angles, incoming)
+        if (not self.training and grouped_md_enabled(ctx) and plain_module(self)
+                and type(self.basis) is SphericalFourierBesselBasis and plain_module(self.basis)):
+            aux = {"grouped": grouped_geometry(ctx, self.basis), "basis": self.basis}
+        else:
+            aux = {"triplets": _explicit_triplets(ctx, self.basis)}
         edge = self.embedding(inputs["atom_embedding"], ctx.rbf, ctx.receiver, ctx.sender)
-        return BlockState(edge=edge, aux={"triplets": (angular, incoming, outgoing)})
+        return BlockState(edge=edge, aux=aux)
 
 
 class TripletMessage(Block):
@@ -47,8 +57,27 @@ class TripletMessage(Block):
         self.interaction = interaction
 
     def forward(self, state, ctx):
-        edge = self.interaction(state.edge, ctx.rbf, *state.aux["triplets"])
+        if "grouped" in state.aux and self._plain_projections():
+            edge = self.interaction(state.edge, ctx.rbf, grouped=state.aux["grouped"])
+        else:
+            triplets = state.aux.get("triplets")
+            if triplets is None:
+                triplets = ctx.cached("dimenet_explicit_triplets", lambda: _explicit_triplets(ctx, state.aux["basis"]))
+            edge = self.interaction(state.edge, ctx.rbf, *triplets)
         return BlockState(edge=edge, aux=state.aux)
+
+    def _plain_projections(self):
+        interaction = self.interaction
+        if type(interaction) is DimeNetInteractionBlock:
+            layers = (interaction.dense_sbf,)
+        elif type(interaction) is DimeNetPPInteractionBlock:
+            layers = (interaction.dense_sbf1, interaction.dense_sbf2)
+        else:
+            return False
+        return plain_module(interaction) and all(
+            type(layer) is DenseLayer and layer.bias is None and layer.activation_fn is None
+            and layer.shallow_ensemble_size == 1 and plain_module(layer) for layer in layers
+        )
 
 
 class DimeNetHead(Head):
@@ -81,7 +110,7 @@ def _dimenet(dim_embedding, num_rbf, cutoff_sr, num_blocks, num_spherical, num_b
     )) for _ in range(num_blocks)]
     head = DimeNetHead([readout() for _ in range(num_blocks + 1)], output_mode)
     return ComposableCore(
-        embed, blocks, head, GraphRequires(optional_cutoff_values=False, topology=(TripletRequest("path", exclude_backtracking=True),)),
+        embed, blocks, head, GraphRequires(optional_cutoff_values=False, topology=(TripletRequest("path", exclude_backtracking=True, defer=True),)),
         positional_fields=("atom_embedding", "rbf", "Dij_sr", "vij_sr", "idx_i_sr", "idx_j_sr"),
         architecture=architecture, output_mode=output_mode, num_output_blocks=num_blocks + 1,
         dim_feature_out=width, feature_irreps=f"{width}x0e", dim_embedding=dim_embedding,
