@@ -8,6 +8,7 @@ from torch.nn.functional import softmax
 from torch.utils.checkpoint import checkpoint
 from .. import BaseFFLayer
 from ..molecular_blocks import molecular_block_rows
+from .molecular_d3 import D3Coordination, D3Potential
 from ...mp.basis.envelope import polynomial_transition
 from ...mp.ops import scatter_sum
 
@@ -357,10 +358,8 @@ def _molecular_edisp(positions, numbers, c6ab, rcov, r2r4, bohr, cutoff):
         dtype = torch.promote_types(torch.promote_types(positions.dtype, c6ab.dtype),
                                     torch.promote_types(rcov.dtype, r2r4.dtype))
         return positions.sum(-1, dtype=dtype) * 0
-    # Each checkpoint saves only its atomic inputs and row bounds. In backward
-    # one reference interpolation tile is reconstructed at a time. CN remains
-    # differentiable across tiles, including when both endpoints lie outside
-    # each other's short-range neighborhoods.
+    # Keep only atomic inputs between row blocks. Reference interpolation
+    # couples the coordination derivatives across the whole molecule.
     dtype_bytes = max(positions.element_size(), c6ab.element_size())
     cn_rows = molecular_block_rows(positions, bytes_per_pair=16 * dtype_bytes)
 
@@ -371,7 +370,13 @@ def _molecular_edisp(positions, numbers, c6ab, rcov, r2r4, bohr, cutoff):
             pieces.append(checkpoint(fn, *args, use_reentrant=False, preserve_rng_state=False))
         return torch.cat(pieces)
 
-    cn = blocked(_molecular_cn_rows, cn_rows, rcov[numbers])
+    # A trainable table needs the ordinary derivative for every independent entry.
+    analytic = (positions.dtype in (torch.float32, torch.float64)
+                and all(t.dtype == positions.dtype and not t.requires_grad for t in (c6ab, rcov, r2r4)))
+    if analytic:
+        cn = D3Coordination.apply(positions, rcov[numbers], cn_rows, bohr, cutoff, d3_k1)
+    else:
+        cn = blocked(_molecular_cn_rows, cn_rows, rcov[numbers])
     interpolation = _atomic_interpolation(cn, numbers, c6ab)
     if interpolation is not None:
         energy_rows = molecular_block_rows(positions, bytes_per_pair=48 * dtype_bytes)
@@ -384,6 +389,10 @@ def _molecular_edisp(positions, numbers, c6ab, rcov, r2r4, bohr, cutoff):
             species_indices = torch.arange(coefficients.size(1), device=numbers.device)
             same_element = types[:, None] == species_indices
             partner_weights = (same_element[:, :, None] * weights[:, None, :]).flatten(1).to(coefficients.dtype)
+            if analytic:
+                potential = D3Potential.apply(positions, partner_weights, r2r4[numbers], energy_rows, bohr, cutoff,
+                                              (d3_s6, d3_s8, d3_a1, d3_a2))
+                return (coefficients.flatten(1) * potential).sum(1)
             return blocked(_molecular_matrix_rows, energy_rows, coefficients.flatten(1), partner_weights, r2r4[numbers])
         return blocked(_molecular_weighted_rows, energy_rows, *interpolation, r2r4[numbers])
     energy_rows = molecular_block_rows(positions, bytes_per_pair=(8 * d3_maxc2 + 24) * dtype_bytes)

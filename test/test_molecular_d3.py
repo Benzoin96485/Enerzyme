@@ -2,6 +2,7 @@ import pytest
 import torch
 
 from enerzyme.models.layers.dispersion import grimme_d3
+from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
 
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
@@ -67,7 +68,8 @@ def test_frozen_d3_uses_table_structure_and_keeps_trained_values(monkeypatch, de
     assert (grimme_d3._atomic_interpolation(cn, numbers, table) is None) == deform_reference
     atomic_weights = torch.arange(1, 8, dtype=coords.dtype, device=device)
     ref = layer.get_E_disp_a(numbers, r, i, j)
-    actual = layer.get_E_disp_a(numbers, r[:0], i[:0], j[:0], coords, True)
+    with md_inference_kernels():
+        actual = layer.get_E_disp_a(numbers, r[:0], i[:0], j[:0], coords, True)
     atol = 2e-6 if dtype == torch.float32 else 1e-13
     rtol = 2e-6 if dtype == torch.float32 else 1e-12
     torch.testing.assert_close(actual, ref, atol=atol, rtol=rtol)
@@ -101,3 +103,58 @@ def test_loading_trained_tables_preserves_other_models_and_factory_defaults():
         torch.testing.assert_close(other.get_parameter(name), fresh.get_parameter(name))
         assert tensor.data_ptr() != other.get_parameter(name).data_ptr()
         assert not torch.equal(tensor, fresh.get_parameter(name))
+
+
+@pytest.mark.parametrize("cutoff", [None, 4.0])
+@pytest.mark.parametrize("device", DEVICES)
+def test_molecular_d3_weighted_hessian(monkeypatch, device, cutoff):
+    monkeypatch.setattr(grimme_d3, "molecular_block_rows", lambda *args, **kwargs: 2)
+    layer = grimme_d3.GrimmeD3EnergyLayer(learnable=False, cutoff_lr=cutoff).double().to(device).eval()
+    z = torch.tensor([1, 8, 6, 1, 7, 8], device=device)
+    coords = torch.tensor([[0.0, 0.0, 0.1], [2.1, 0.3, 0.4], [-0.4, 1.4, 0.5],
+                           [3.6, -0.1, 0.2], [0.5, -1.2, 0.1], [2.3, 1.8, -0.1]],
+                          device=device, dtype=torch.float64, requires_grad=True)
+    weights = torch.linspace(-0.8, 1.1, len(z), device=device, dtype=coords.dtype, requires_grad=True)
+    i, j = torch.where(~torch.eye(len(z), device=device, dtype=torch.bool))
+    dij = torch.nn.functional.pairwise_distance(coords[i], coords[j], eps=1e-15)
+    full = layer.get_E_disp_a(z, dij, i, j)
+    with md_inference_kernels():
+        fast = layer.get_E_disp_a(z, dij[:0], i[:0], j[:0], coords, True)
+    direction = torch.sin(torch.arange(coords.numel(), device=device, dtype=coords.dtype)).reshape_as(coords)
+
+    def derivatives(atomic):
+        grad, = torch.autograd.grad(atomic, coords, weights, create_graph=True)
+        hess_r, mixed_weight = torch.autograd.grad(grad, (coords, weights), direction)
+        return grad, hess_r, mixed_weight
+
+    for actual, expected in zip(derivatives(fast), derivatives(full)):
+        torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-12)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA compiler fallback")
+def test_molecular_d3_without_runtime_cuda_compiler(monkeypatch):
+    from enerzyme.models.layers.dispersion import molecular_cuda
+
+    attempts = []
+
+    def missing_compiler(*args, **kwargs):
+        attempts.append(1)
+        raise RuntimeError("NVRTC unavailable")
+
+    monkeypatch.setattr(molecular_cuda, "_cn_kernel", lambda *args: missing_compiler)
+    monkeypatch.setattr(molecular_cuda, "_unavailable_devices", set())
+    layer = grimme_d3.GrimmeD3EnergyLayer(learnable=False).double().cuda().eval()
+    z = torch.tensor([8, 1, 6], device="cuda")
+    r = torch.tensor([[0., 0., 0.], [1.1, 0., 0.], [0., 1.5, 0.]],
+                     dtype=torch.float64, device="cuda", requires_grad=True)
+
+    def energy_and_grad(fused):
+        with md_inference_kernels(fused):
+            energy = layer.get_E_disp_a(z, None, None, None, r, True)
+            return energy, torch.autograd.grad(energy.sum(), r)[0]
+
+    reference = energy_and_grad(False)
+    actual = energy_and_grad(True)
+    assert len(attempts) == 1
+    for result, expected in zip(actual, reference):
+        torch.testing.assert_close(result, expected, rtol=1e-11, atol=1e-14)
