@@ -7,13 +7,16 @@ from torch.nn.modules import module as nn_module
 from ..models.layers import (
     AtomicAffineLayer, AtomicCharge2DipoleLayer, ChargeConservationLayer,
     DistanceLayer, ElectrostaticEnergyLayer, EnergyReduceLayer, ForceLayer,
-    GatherAtomEmbedding, RangeSeparationLayer, ShallowEnsembleReduceLayer,
-    SimpleReadout, ZBLRepulsionEnergyLayer,
+    GatherAtomEmbedding, GrimmeD3EnergyLayer, GrimmeD4EnergyLayer, RangeSeparationLayer,
+    ShallowEnsembleReduceLayer, SimpleReadout, ZBLRepulsionEnergyLayer,
 )
+from ..models.layers.molecular_blocks import molecular_block_rows
 from ..models.layers._base_layer import BaseFFLayer, BaseFFModule
 from ..models.mp.core import ComposableCore, DelegatingCore
 
 
+_DISPERSION = (GrimmeD3EnergyLayer, GrimmeD4EnergyLayer)
+MOLECULAR_TAIL_HEADS = (ElectrostaticEnergyLayer, *_DISPERSION)
 # These fields change when the complete molecular pair list is pruned.
 _FULL_FIELDS = {"idx_i", "idx_j", "offsets", "N_pair", "Dij_lr", "vij_lr"}
 
@@ -56,17 +59,17 @@ def molecular_pair_cutoff(model):
             ('idx_i_lr', 'idx_i'), ('idx_j_lr', 'idx_j'),
             ('Dij_lr', 'Dij_lr'), ('vij_lr', 'vij_lr'))):
         return None
-    # The memory-bounded Coulomb tail differentiates coordinates and charges
+    # The memory-bounded tails differentiate coordinates and charges
     # once. Only enable it for ordinary energy/force heads. Response heads
     # and extensions can require Hessians or member-specific derivatives.
-    if any(type(layer) is ElectrostaticEnergyLayer for layer in stages):
+    if any(type(layer) in MOLECULAR_TAIL_HEADS for layer in stages):
         energy_heads = (AtomicAffineLayer, AtomicCharge2DipoleLayer, ChargeConservationLayer,
-                        ElectrostaticEnergyLayer, EnergyReduceLayer, ForceLayer,
+                        *MOLECULAR_TAIL_HEADS, EnergyReduceLayer, ForceLayer,
                         ShallowEnsembleReduceLayer, SimpleReadout, ZBLRepulsionEnergyLayer)
         if any(type(layer) not in energy_heads or any(k != v for k, v in layer._name_mapping.items())
                for layer in model.post_sequence):
             return None
-        if any(type(layer) is ElectrostaticEnergyLayer for layer in model.pre_sequence):
+        if any(type(layer) in MOLECULAR_TAIL_HEADS for layer in model.pre_sequence):
             return None
     cutoff = separation.cutoff_sr
     for layer in stages:
@@ -89,6 +92,15 @@ def molecular_pair_cutoff(model):
                     or any(layer._name_mapping[k] != k for k in layer._input_fields)):
                 return None
             cutoff = max(cutoff, layer.cutoff)
+        elif type(layer) in _DISPERSION:
+            # A model unpickled from an older release may not route these
+            # optional inputs to its dispersion layer. Keep its explicit graph.
+            if (layer.training or "get_E_disp_a" in vars(layer)
+                    or not {"Ra", "_md_dense_dispersion"}.issubset(layer._input_fields)):
+                return None
+            limit = layer.cutoff_lr if type(layer) is GrimmeD3EnergyLayer else layer.cutoff
+            if limit is not None and (not math.isfinite(limit) or limit <= 0):
+                return None
         elif _names(layer, layer._input_fields) & _FULL_FIELDS:
             return None
     return cutoff if math.isfinite(cutoff) and cutoff > 0 else None
@@ -117,7 +129,7 @@ class MolecularNeighborList:
         # boundary. The model's own strict cutoff still selects the final pairs.
         radius = self.cutoff + self.skin
         margin = max(4e-15, 8 * torch.finfo(positions.dtype).eps * radius)
-        block_rows = max(1, (1 << 18) // max(1, size))
+        block_rows = molecular_block_rows(positions)
         blocks = []
         for start in range(0, size, block_rows):
             end = min(start + block_rows, size)

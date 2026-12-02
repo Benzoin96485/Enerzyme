@@ -8,10 +8,9 @@ from ase.calculators.calculator import Calculator, all_changes
 from ase.units import Hartree
 from ..data.transform import Transform
 from ..data.neighbor_list import CachedCutoffNeighborList, cutoff_neighbor_list, full_neighbor_list
-from ..models.layers.electrostatics import ElectrostaticEnergyLayer
 from ..models.layers.gradient import molecular_dynamics_output
 from ..models.mp.nn.md_kernels import md_inference_kernels
-from .md_pairs import MolecularNeighborList, molecular_pair_cutoff
+from .md_pairs import MOLECULAR_TAIL_HEADS, MolecularNeighborList, molecular_pair_cutoff
 from .trainer import _decorate_batch_output, _decorate_batch_input, _to_device
 
 
@@ -213,10 +212,10 @@ class ASECalculator(Calculator):
                 and positions.dtype in (torch.float32, torch.float64)
                 and not torch.is_autocast_enabled(positions.device.type)):
             # Cached explicit edges are also faster for modest CUDA graphs
-            # with only local interactions. Coulomb heads can save substantial
+            # with only local interactions. Long-range heads can save substantial
             # edge memory even at these sizes.
             compact_local_cuda = (positions.is_cuda and len(atoms) <= 256 and self.neighbor_list_skin == 0
-                                  and not any(isinstance(layer, ElectrostaticEnergyLayer)
+                                  and not any(isinstance(layer, MOLECULAR_TAIL_HEADS)
                                               for layer in getattr(self.model, "post_sequence", ())))
             if not compact_local_cuda:
                 cutoff = molecular_pair_cutoff(self.model)
@@ -245,6 +244,7 @@ class ASECalculator(Calculator):
         if self._md_neighbors is not None:
             inputs["idx_i"], inputs["idx_j"] = self._md_neighbors(positions)
             inputs["_md_dense_coulomb"] = True
+            inputs["_md_dense_dispersion"] = True
         return inputs
 
     def _calculate_internal(self, atoms: ase.Atoms) -> None:

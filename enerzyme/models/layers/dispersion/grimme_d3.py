@@ -5,9 +5,10 @@ import torch
 from torch import Tensor
 from torch.nn import Parameter
 from torch.nn.functional import softmax
+from torch.utils.checkpoint import checkpoint
 from .. import BaseFFLayer
+from ..molecular_blocks import molecular_block_rows
 from ...mp.basis.envelope import polynomial_transition
-from ...functional import gather_nd
 from ...mp.ops import scatter_sum
 
 # parameters
@@ -73,12 +74,15 @@ def _ncoord(Zi: Tensor, Zj: Tensor, Dij: Tensor, idx_i: Tensor, N: int, cutoff: 
 
     [2]: J. Chem. Theory Comput. 2019, 15, 3678−3693.
     '''
-    rco = rcov[Zi] + rcov[Zj]
+    return scatter_sum(_coord_weights(rcov[Zi] + rcov[Zj], Dij, cutoff, k1), idx_i, N)
+
+
+def _coord_weights(rco, Dij, cutoff, k1):
     rr = rco / Dij
     damp = 1.0 / (1.0 + torch.exp(-k1 * (rr - 1.0)))
     if cutoff is not None:
         damp *= polynomial_transition(Dij, cutoff, cutoff-1)
-    return scatter_sum(damp, idx_i, N)
+    return damp
 
 
 def _getc6(Zi: Tensor, Zj: Tensor, nci: Tensor, ncj: Tensor, c6ab: Tensor=d3_c6ab, k3: float=d3_k3) -> Tensor:
@@ -128,14 +132,8 @@ def _getc6(Zi: Tensor, Zj: Tensor, nci: Tensor, ncj: Tensor, c6ab: Tensor=d3_c6a
     -----
     [1]: J. Chem. Phys. 2010, 132, 154104.
     '''
-    ZiZj = torch.stack([Zi,Zj],axis=1) # necessary for gatherin
-    c6ab_ = gather_nd(c6ab, ZiZj) #gather the relevant entries from the table
-
-    #calculate c6 coefficients
-    nci_ = nci.unsqueeze(-1).repeat(1, d3_maxc2)
-    ncj_ = ncj.unsqueeze(-1).repeat(1, d3_maxc2)
-    c6ab_ = c6ab_.reshape(-1, d3_maxc2, 3)
-    r = (c6ab_[:, :, 1] - nci_) ** 2 + (c6ab_[:, :, 2] - ncj_) ** 2
+    c6ab_ = c6ab[Zi, Zj].reshape(-1, d3_maxc2, 3)
+    r = (c6ab_[:, :, 1] - nci[:, None]) ** 2 + (c6ab_[:, :, 2] - ncj[:, None]) ** 2
     weight = softmax(torch.where(c6ab_[:, :, 0] > 0, k3 * r, torch.full_like(c6ab_[:, :, 0], -1e15)), dim=1)
     c6 = torch.sum(weight * c6ab_[:, :, 0], dim=1)
     return c6
@@ -223,7 +221,11 @@ def edisp(Za: Tensor, Dij: Tensor, idx_i: Tensor, idx_j: Tensor, cutoff: Optiona
     nci = nc[idx_i]
     ncj = nc[idx_j]
     c6 = _getc6(Zi, Zj, nci, ncj, c6ab=c6ab, k3=k3) # c6 coefficients
-    Rab2 = 3 * r2r4[Zi] * r2r4[Zj] # R_{AB}^0 ** 2
+    pair_energy = _pair_energy(c6, Dij, 3 * r2r4[Zi] * r2r4[Zj], cutoff, s6, s8, a1, a2)
+    return scatter_sum(pair_energy, idx_i, N)
+
+
+def _pair_energy(c6, Dij, Rab2, cutoff, s6, s8, a1, a2):
     c8 = Rab2 * c6 # c8 coefficients
     
     # compute all necessary powers of the distance
@@ -253,7 +255,104 @@ def edisp(Za: Tensor, Dij: Tensor, idx_i: Tensor, idx_j: Tensor, cutoff: Optiona
 
     e6 = -0.5 * s6 * c6 * e6
     e8 = -0.5 * s8 * c8 * e8
-    return scatter_sum(e6 + e8, idx_i, N)
+    return e6 + e8
+
+
+def _distance_rows(positions, start, stop, bohr):
+    # Match DistanceLayer, including its directed epsilon. Skip the diagonal
+    # when forming column indices so self distances never enter the D3 formula.
+    rows = torch.arange(start, stop, device=positions.device)
+    columns = torch.arange(len(positions) - 1, device=positions.device)[None, :]
+    neighbors = columns + (columns >= rows[:, None])
+    diff = positions[start:stop, None] - positions[neighbors] + 1e-15
+    return neighbors, torch.linalg.vector_norm(diff, dim=-1) / bohr
+
+
+def _molecular_cn_rows(positions, radii, start, stop, bohr, cutoff):
+    neighbors, distances = _distance_rows(positions, start, stop, bohr)
+    return _coord_weights(radii[start:stop, None] + radii[neighbors], distances, cutoff, d3_k1).sum(1)
+
+
+def _molecular_energy_rows(positions, numbers, cn, c6ab, r2r4, start, stop, bohr, cutoff):
+    neighbors, distances = _distance_rows(positions, start, stop, bohr)
+    zi = numbers[start:stop, None].expand_as(neighbors).reshape(-1)
+    nci = cn[start:stop, None].expand_as(neighbors).reshape(-1)
+    c6 = _getc6(zi, numbers[neighbors].reshape(-1), nci, cn[neighbors].reshape(-1), c6ab)
+    rab2 = 3 * r2r4[start:stop, None] * r2r4[neighbors]
+    pair = _pair_energy(c6.reshape_as(distances), distances, rab2, cutoff, d3_s6, d3_s8, d3_a1, d3_a2)
+    return pair.sum(1)
+
+
+def _atomic_interpolation(cn, numbers, c6ab):
+    """Factor the Cartesian grids of D3 reference environments when present.
+
+    On such a grid the normalized Gaussian for a pair is the product of
+    the two atoms' normalized Gaussians. Contract the receiver's weights
+    with each partner species' C6 matrix once per atom. Only a five-term
+    dot product with the sender's weights remains per directed pair.
+    """
+    # Trained tables may have independent gradients on initially identical
+    # reference centers. The general interpolation preserves those gradients.
+    if c6ab.requires_grad:
+        return None
+    elements, types = torch.unique(numbers, return_inverse=True)
+    tables = c6ab[elements[:, None], elements]
+    diagonal = c6ab[elements, elements]
+    centers = diagonal[:, :, 0, 1]
+    active = diagonal[:, :, 0, 0] > 0
+    valid = tables[..., 0] > 0
+    rectangular = (active[:, None, :, None] & active[None, :, None, :]) == valid
+    separate = (tables[..., 1] == centers[:, None, :, None]) & (tables[..., 2] == centers[None, :, None, :])
+    logits = (d3_k3 * (cn[:, None] - centers[types]).square()).masked_fill(~active[types], -torch.inf)
+    # In the explicit softmax, very large negative logits can round away
+    # the smaller endpoint's contribution or reach the finite mask sentinel.
+    # Defer such out-of-domain environments to the original interpolation.
+    logit_floor = -64 if logits.dtype == torch.float32 else -65536
+    compatible = (rectangular.all() & (~valid | separate).all() & tables.isfinite().all()
+                  & (logits.amax(1) > logit_floor).all())
+    if not compatible:
+        return None
+    weights = softmax(logits, dim=1)
+    coefficients = (weights[:, None, :, None] * tables[..., 0][types]).sum(2)
+    return weights, coefficients, types
+
+
+def _molecular_weighted_rows(positions, weights, coefficients, types, r2r4, start, stop, bohr, cutoff):
+    neighbors, distances = _distance_rows(positions, start, stop, bohr)
+    rows = torch.arange(start, stop, device=positions.device)[:, None]
+    c6 = (coefficients[rows, types[neighbors]] * weights[neighbors]).sum(-1)
+    rab2 = 3 * r2r4[start:stop, None] * r2r4[neighbors]
+    pair = _pair_energy(c6, distances, rab2, cutoff, d3_s6, d3_s8, d3_a1, d3_a2)
+    return pair.sum(1)
+
+
+def _molecular_edisp(positions, numbers, c6ab, rcov, r2r4, bohr, cutoff):
+    if len(positions) <= 1:
+        # Keep a coordinate derivative for a standalone force request on an isolated atom.
+        dtype = torch.promote_types(torch.promote_types(positions.dtype, c6ab.dtype),
+                                    torch.promote_types(rcov.dtype, r2r4.dtype))
+        return positions.sum(-1, dtype=dtype) * 0
+    # Each checkpoint saves only its atomic inputs and row bounds. In backward
+    # one reference interpolation tile is reconstructed at a time. CN remains
+    # differentiable across tiles, including when both endpoints lie outside
+    # each other's short-range neighborhoods.
+    dtype_bytes = max(positions.element_size(), c6ab.element_size())
+    cn_rows = molecular_block_rows(positions, bytes_per_pair=16 * dtype_bytes)
+
+    def blocked(fn, size, *inputs):
+        pieces = []
+        for start in range(0, len(positions), size):
+            args = (positions, *inputs, start, min(start + size, len(positions)), bohr, cutoff)
+            pieces.append(checkpoint(fn, *args, use_reentrant=False, preserve_rng_state=False))
+        return torch.cat(pieces)
+
+    cn = blocked(_molecular_cn_rows, cn_rows, rcov[numbers])
+    interpolation = _atomic_interpolation(cn, numbers, c6ab)
+    if interpolation is not None:
+        energy_rows = molecular_block_rows(positions, bytes_per_pair=48 * dtype_bytes)
+        return blocked(_molecular_weighted_rows, energy_rows, *interpolation, r2r4[numbers])
+    energy_rows = molecular_block_rows(positions, bytes_per_pair=(8 * d3_maxc2 + 24) * dtype_bytes)
+    return blocked(_molecular_energy_rows, energy_rows, numbers, cn, c6ab, r2r4[numbers])
 
 
 class GrimmeD3EnergyLayer(BaseFFLayer):
@@ -278,15 +377,18 @@ class GrimmeD3EnergyLayer(BaseFFLayer):
 
         [2]: J. Comput. Chem. 2011, 32(7), 1456−1465
         '''
-        super().__init__(input_fields={"Za", "Dij_lr", "idx_i", "idx_j"}, output_fields={"E_disp_a"})
-        self.d3_c6ab = Parameter(d3_c6ab, requires_grad=learnable)
-        self.d3_rcov = Parameter(d3_rcov, requires_grad=learnable)
-        self.d3_r2r4 = Parameter(d3_r2r4, requires_grad=learnable)
+        super().__init__(input_fields={"Za", "Dij_lr", "idx_i", "idx_j", "Ra", "_md_dense_dispersion"}, output_fields={"E_disp_a"})
+        # Loading a trained checkpoint into one model must not overwrite
+        # the default reference environments used to construct the next.
+        self.d3_c6ab = Parameter(d3_c6ab.clone(), requires_grad=learnable)
+        self.d3_rcov = Parameter(d3_rcov.clone(), requires_grad=learnable)
+        self.d3_r2r4 = Parameter(d3_r2r4.clone(), requires_grad=learnable)
         self.cutoff_lr = cutoff_lr
         self.Hartree_in_E = Hartree_in_E
         self.Bohr_in_R = Bohr_in_R
 
-    def get_E_disp_a(self, Za: Tensor, Dij_lr: Tensor, idx_i: Tensor, idx_j: Tensor) -> Tensor:
+    def get_E_disp_a(self, Za: Tensor, Dij_lr: Tensor, idx_i: Tensor, idx_j: Tensor,
+                     Ra: Optional[Tensor] = None, _md_dense_dispersion: bool = False) -> Tensor:
         r'''
         Compute DFT-D3(BJ) energy with a cutoff with the model's parameters.
 
@@ -306,6 +408,13 @@ class GrimmeD3EnergyLayer(BaseFFLayer):
 
         edisp: Float tensor of atomic dispersion energy, shape [N * batch_size]
         '''
+        if _md_dense_dispersion:
+            if self.training or Ra is None:
+                raise ValueError("Molecular D3 requires eval mode and molecular coordinates")
+            cutoff = None if self.cutoff_lr is None else self.cutoff_lr / self.Bohr_in_R
+            return self.Hartree_in_E * _molecular_edisp(
+                Ra, Za, self.d3_c6ab, self.d3_rcov, self.d3_r2r4, self.Bohr_in_R, cutoff
+            )
         return self.Hartree_in_E * edisp(
             Za, Dij_lr / self.Bohr_in_R, idx_i, idx_j, 
             cutoff = self.cutoff_lr / self.Bohr_in_R if self.cutoff_lr is not None else self.cutoff_lr, 

@@ -71,8 +71,11 @@ Simulation
 For repeated molecular ASE evaluations, each frame gets fresh coordinates and
 a fresh force graph. Eligible short-range models can use a radius graph with
 ``neighbor_list: full``. Compatible shielded Coulomb heads compute their
-long-range contribution in blocks. Models with other full-pair consumers,
-including dispersion heads, keep the explicit pair list.
+long-range contribution in blocks. Grimme D3 and D4 can also compute their
+coordination and dispersion terms independently of the short-range graph.
+This preserves long-range contributions and the forces due to changes in
+coordination and partial charges. CUDA block sizes depend on the pair workspace
+and available device memory. Other full-pair consumers retain explicit edges.
 
 For ordinary shallow-ensemble MD, a final force layer followed by a reduction
 to the mean can compute the force from the mean energy in one backward pass.

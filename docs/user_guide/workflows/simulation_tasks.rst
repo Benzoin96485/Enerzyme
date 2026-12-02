@@ -30,8 +30,8 @@ Shared Simulation keys
 - :code:`cuda`
 - :code:`neighbor_list` — match training. For nonperiodic molecules, ``full``
   can use a radius graph when the model consumes only short-range edges and
-  supported Coulomb terms. Long-range Coulomb contributions are still evaluated
-  for every atom pair. ``full_pairs`` requests the explicit molecular pair list.
+  supported Coulomb, Grimme D3 or Grimme D4 terms. These heads evaluate
+  their pair contributions in blocks, retaining their configured cutoffs. ``full_pairs`` requests the explicit molecular pair list.
 - :code:`neighbor_list_skin` — optional Verlet skin in coordinate units for that
   radius graph or an explicit periodic/nonperiodic ``cutoff`` graph. Changes to
   the cell or periodic axes rebuild the periodic candidates. A positive skin

@@ -207,23 +207,19 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
                 persistent=False,
             )
 
-    def get_E_disp_a(self, Za: Tensor, Qa: Tensor, Dij_lr: Tensor, idx_i: Tensor, idx_j: Tensor) -> Tensor:
-        # initialization of Zi/Zj and unit conversion
-        Dij_lr_ = Dij_lr / self.Bohr_in_R  # convert distances to Bohr
-        Zi = Za[idx_i]
-        Zj = Za[idx_j]
-
+    def _coordination(self, distance, rcov_i, rcov_j, en_i, en_j):
         # calculate coordination numbers
-        rco = self.k2 * (self.rcov[Zi] + self.rcov[Zj])
+        rco = self.k2 * (rcov_i + rcov_j)
         den = self.k4 * torch.exp(
-            -((torch.abs(self.en[Zi] - self.en[Zj]) + self.k5) ** 2) / self.k6
+            -((torch.abs(en_i - en_j) + self.k5) ** 2) / self.k6
         )
-        tmp = den * 0.5 * (1.0 + torch.erf(-self.kn * (Dij_lr_ - rco) / rco))
+        tmp = den * 0.5 * (1.0 + torch.erf(-self.kn * (distance - rco) / rco))
         if self.cutoff is not None:
-            tmp = tmp * smooth_transition(Dij_lr_, self.cutoff, self.cuton)
+            tmp = tmp * smooth_transition(distance, self.cutoff, self.cuton)
 
-        covcn = scatter_sum(tmp, idx_i, len(Za))
+        return tmp
 
+    def _coordination_weights(self, Za, covcn):
         # calculate gaussian weights
         gweights = torch.sum(
             self.ncount_mask[Za]
@@ -239,7 +235,9 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
         norm_ = torch.where(norm > 1e-8, norm, torch.ones_like(norm))
         gweights = torch.where(norm > 1e-8, gweights / norm_, self.fixgweights[Za])
 
-        # calculate dispersion energy
+        return gweights
+
+    def _charge_weights(self, Za, Qa, gweights):
         iz = self.zeff[Za].view(-1, 1)
         refq = self.refq[Za] * F.softplus(self._scaleq)
         qref = iz + refq
@@ -262,6 +260,9 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
             )
             * gweights
         )
+        return zeta
+
+    def _explicit_c6(self, zeta, Zi, Zj, idx_i, idx_j):
         if zeta.device.type == "cpu" and torch.compiler.is_compiling():
             # A single indexed read accumulates derivatives from both endpoints.
             # Inductor's CPU fusion can drop these derivatives when lowering
@@ -277,10 +278,10 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
         zetaij = zetai.view(zetai.size(0), zetai.size(1), 1) * zetaj.view(
             zetaj.size(0), 1, zetaj.size(1)
         )
-        c6ij = torch.sum((refc6ij * zetaij).view(refc6ij.size(0), -1), -1)
-        sqrt_r4r2ij = math.sqrt(3) * self.sqrt_r4r2[Zi] * self.sqrt_r4r2[Zj]
-        a1 = F.softplus(self._a1)
-        a2 = F.softplus(self._a2)
+        return (refc6ij * zetaij).flatten(1).sum(-1)
+
+    def _damping(self, Dij_lr_, sqrt_r4r2ij, parameters):
+        a1, a2, s6, s8 = parameters
         r0 = a1 * sqrt_r4r2ij + a2
         if self.cutoff is None:
             oor6 = 1 / (Dij_lr_ ** 6 + r0 ** 6)
@@ -302,8 +303,29 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
             )
             oor6 = torch.where(Dij_lr_ < self.cutoff, oor6, torch.zeros_like(oor6))
             oor8 = torch.where(Dij_lr_ < self.cutoff, oor8, torch.zeros_like(oor8))
-        s6 = F.softplus(self._s6)
-        s8 = F.softplus(self._s8)
-        pairwise = -c6ij * (s6 * oor6 + s8 * sqrt_r4r2ij ** 2 * oor8) * self.Hartree_in_E / 2
-        edisp = scatter_sum(pairwise, idx_i, len(Za))
-        return edisp
+        return s6 * oor6 + s8 * sqrt_r4r2ij ** 2 * oor8
+
+    def get_E_disp_a(self, Za: Tensor, Qa: Tensor, Dij_lr: Tensor, idx_i: Tensor, idx_j: Tensor,
+                     Ra: Optional[Tensor] = None, _md_dense_dispersion: bool = False) -> Tensor:
+        parameters = tuple(F.softplus(p) for p in (self._a1, self._a2, self._s6, self._s8))
+        if _md_dense_dispersion:
+            if self.training or Ra is None:
+                raise ValueError("Molecular D4 requires evaluation mode and isolated molecular coordinates")
+            from .molecular_d4 import molecular_d4_energy
+            return molecular_d4_energy(self, Ra, Za, Qa, parameters)
+
+        distances = Dij_lr / self.Bohr_in_R
+        Zi, Zj = Za[idx_i], Za[idx_j]
+        cn = self._coordination(distances, self.rcov[Zi], self.rcov[Zj], self.en[Zi], self.en[Zj])
+        weights = self._coordination_weights(Za, scatter_sum(cn, idx_i, len(Za)))
+        radii = math.sqrt(3) * self.sqrt_r4r2[Zi] * self.sqrt_r4r2[Zj]
+        damping = self._damping(distances, radii, parameters)
+
+        def per_member(charges):
+            zeta = self._charge_weights(Za, charges, weights)
+            c6 = self._explicit_c6(zeta, Zi, Zj, idx_i, idx_j)
+            return scatter_sum(-c6 * damping * self.Hartree_in_E / 2, idx_i, len(Za))
+
+        if Qa.ndim == 2 and Qa.size(1) > 1:
+            return torch.stack([per_member(q) for q in Qa.unbind(1)], dim=1)
+        return per_member(Qa)

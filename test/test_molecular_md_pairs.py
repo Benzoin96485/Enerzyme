@@ -54,13 +54,10 @@ def test_dense_tail_matches_explicit_pairs_and_charge_derivatives(device, dtype,
     torch.testing.assert_close(evaluate(4., True), evaluate(20., False), atol=tol, rtol=tol)
 
 
-@pytest.mark.parametrize("architecture", ["PaiNN", "SpookyNet", "PhysNet"])
+@pytest.mark.parametrize("architecture", ["PaiNN", "SpookyNet", "PhysNet", "SchNet"])
 def test_molecular_pair_plan_depends_on_actual_consumers(architecture):
     _, build, layers = get_ff_core(architecture)
-    # SpookyNet and PhysNet can be configured with an unbounded dispersion
-    # term. Only use the compact graph once that consumer is removed.
-    layers = [layer for layer in deepcopy(layers) if not layer["name"].startswith("Grimme")]
-    model = build_model(architecture, layers, build, verbose=0).eval()
+    model = build_model(architecture, deepcopy(layers), build, verbose=0).eval()
     assert molecular_pair_cutoff(model) == build["cutoff_sr"]
     for layer in model.post_sequence:
         if type(layer) is ElectrostaticEnergyLayer:
@@ -71,9 +68,11 @@ def test_molecular_pair_plan_depends_on_actual_consumers(architecture):
     assert molecular_pair_cutoff(model) is None
 
 
-def test_molecular_pair_plan_retains_dispersion():
+def test_molecular_pair_plan_retains_explicit_edges_for_legacy_dispersion():
     _, build, layers = get_ff_core("SpookyNet")
     model = build_model("SpookyNet", deepcopy(layers), build, verbose=0).eval()
+    dispersion = next(layer for layer in model.post_sequence if "_md_dense_dispersion" in layer._input_fields)
+    dispersion._input_fields.remove("_md_dense_dispersion")
     assert molecular_pair_cutoff(model) is None
 
 
@@ -101,9 +100,10 @@ def test_plan_rejects_custom_core_response_head_and_remapped_pairs():
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_coulomb_tail_multiple_blocks_and_tf32_policy(device):
+def test_coulomb_tail_multiple_blocks_and_tf32_policy(device, monkeypatch):
     from enerzyme.models.layers.molecular_coulomb import MolecularCoulombTail
 
+    monkeypatch.setattr("enerzyme.models.layers.molecular_coulomb.molecular_block_rows", lambda _: 127)
     n = 515
     r = torch.zeros(n, 3, device=device, requires_grad=True)
     with torch.no_grad():
@@ -122,3 +122,57 @@ def test_coulomb_tail_multiple_blocks_and_tf32_policy(device):
             torch.testing.assert_close(a, b, atol=8e-5, rtol=3e-5)
     finally:
         torch.set_float32_matmul_precision(old)
+
+
+def test_cuda_pair_workspace_respects_free_memory(monkeypatch):
+    from enerzyme.models.layers.molecular_blocks import molecular_block_rows
+
+    class Coordinates:
+        is_cuda = True
+        device = torch.device("cuda")
+
+        def __len__(self):
+            return 6000
+
+    for free, expected in [(8 << 30, 699), (128 << 20, 43), (1024, 1)]:
+        monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (free, 8 << 30))
+        assert molecular_block_rows(Coordinates()) == expected
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("architecture", ["SpookyNet", "PhysNet"])
+def test_ase_dispersion_uses_sparse_local_edges_and_matches_full_forces(architecture, dtype, device):
+    from ase import Atoms
+    from ase.units import Hartree
+    from enerzyme.tasks.calculator import ASECalculator
+
+    _, build, layers = get_ff_core(architecture)
+    torch.manual_seed(47)
+    model = build_model(architecture, deepcopy(layers),
+                        dict(build, dim_embedding=8, num_rbf=4, cutoff_sr=3.0), verbose=0).to(device=device, dtype=dtype).eval()
+    # Exercise coordinate-dependent predicted charges as well as the independent
+    # coordination-number and radial contributions to dispersion forces.
+    with torch.no_grad():
+        for module in model.modules():
+            if isinstance(module, torch.nn.Linear):
+                module.weight.add_(torch.randn_like(module.weight) * 0.02)
+    options = dict(model=model, dtype=dtype, device=torch.device(device), Hartree_in_E=Hartree)
+    fast = ASECalculator(**options, neighbor_list_skin=0.6)
+    reference = ASECalculator(**options, neighbor_list_type="full_pairs")
+    fast.freeze_inference_weights()
+    atoms = Atoms("HCNO", positions=[[0., 0., 0.], [1.2, 0., 0.], [2., 1., 0.], [6., 0., 0.]])
+    atoms.info.update(charge=0., spin=1)
+    for x in (6., 5.9, 4.1):
+        atoms.positions[-1, 0] = x
+        local = fast._prepare_input(atoms)
+        assert local["_md_dense_dispersion"]
+        if x > 5:
+            assert local["idx_i"].numel() < len(atoms) * (len(atoms) - 1)
+        for calculator in (reference, fast):
+            calculator.calculate(atoms, properties=["energy", "forces"])
+        for field in ("energy", "forces"):
+            torch.testing.assert_close(torch.as_tensor(fast.results[field]),
+                                       torch.as_tensor(reference.results[field]),
+                                       atol=2e-5 if dtype == torch.float32 else 1e-10,
+                                       rtol=2e-5 if dtype == torch.float32 else 1e-10)

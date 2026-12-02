@@ -2,6 +2,8 @@
 import torch
 from torch.autograd.function import once_differentiable
 
+from .molecular_blocks import molecular_block_rows
+
 
 def _apply_kernel(kernel, charges):
     # In FP32 the CUDA matmul policy can allow TF32. Direct reductions keep
@@ -41,15 +43,13 @@ class MolecularCoulombTail(torch.autograd.Function):
     def forward(ctx, positions, charges, radius):
         q = charges.reshape(len(positions), -1).to(torch.promote_types(charges.dtype, positions.dtype))
         result = torch.empty_like(q)
-        # Bound the number of temporary pair vectors independently of atom count.
-        rows = max(1, (1 << 18) // len(positions))
+        rows = molecular_block_rows(positions)
         for start in range(0, len(q), rows):
             end = min(start + rows, len(q))
             inverse, _ = MolecularCoulombTail._block(positions, start, end, radius)
             result[start:end] = _apply_kernel(inverse.to(q.dtype), q)
         ctx.save_for_backward(positions, charges)
         ctx.radius = radius
-        ctx.rows = rows
         return result.reshape_as(charges)
 
     @staticmethod
@@ -60,8 +60,10 @@ class MolecularCoulombTail(torch.autograd.Function):
         g = grad_output.reshape_as(q)
         grad_r = torch.zeros_like(positions) if ctx.needs_input_grad[0] else None
         grad_q = torch.zeros_like(q) if ctx.needs_input_grad[1] else None
-        for start in range(0, len(q), ctx.rows):
-            end = min(start + ctx.rows, len(q))
+        # Other layers may hold activations by the time the force pass starts.
+        rows = molecular_block_rows(positions)
+        for start in range(0, len(q), rows):
+            end = min(start + rows, len(q))
             inverse, diff = MolecularCoulombTail._block(positions, start, end, ctx.radius)
             if grad_q is not None:
                 grad_q += _apply_kernel(inverse.T.to(g.dtype), g[start:end])
