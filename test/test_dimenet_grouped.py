@@ -138,5 +138,7 @@ def test_grouped_md_requires_full_precision_float32_matmul(monkeypatch):
         assert not grouped.grouped_md_enabled(ctx)
         double_ctx = GraphContext(edges, edges, 2048, vec=ctx.vec.double())
         assert grouped.grouped_md_enabled(double_ctx)
+        double_ctx.vec[0].zero_()
+        assert not grouped.grouped_md_enabled(double_ctx)
     finally:
         torch.set_float32_matmul_precision(precision)
