@@ -36,7 +36,13 @@ def main():
         if device.type == "cuda":
             torch.cuda.synchronize(device)
 
+    sync()
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+    start = perf_counter()
     calc.calculate(frames[0], properties=["energy", "forces"])
+    sync()
+    first_ms = 1000 * (perf_counter() - start)
     rounds = []
     for _ in range(args.rounds):
         sync()
@@ -45,9 +51,12 @@ def main():
             calc.calculate(atoms, properties=["energy", "forces"])
         sync()
         rounds.append(1000 * (perf_counter() - start) / len(frames))
-    print(json.dumps(dict(frames=len(frames), dtype=args.dtype, device=str(device),
-                          mean_ms_per_frame_by_round=rounds, median_ms_per_frame=median(rounds)),
-                     indent=2))
+    result = dict(frames=len(frames), dtype=args.dtype, device=str(device), first_frame_ms=first_ms,
+                  mean_ms_per_frame_by_round=rounds, median_ms_per_frame=median(rounds))
+    if device.type == "cuda":
+        result["gpu"] = torch.cuda.get_device_name(device)
+        result["peak_allocated_GiB"] = torch.cuda.max_memory_allocated(device) / 2**30
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":
