@@ -3,7 +3,7 @@ import math
 import torch
 from torch import Tensor
 from . import BaseFFLayer
-from .molecular_coulomb import MolecularCoulombTail
+from .molecular_coulomb import MolecularChargePotential, MolecularCoulombTail
 from ..mp.ops import batch_size_from_counts, scatter_sum
 from ..mp.basis.envelope import CUTOFF_KEY_TYPE, CUTOFF_REGISTER
 
@@ -252,8 +252,12 @@ class ElectrostaticEnergyLayer(BaseFFLayer):
 
         Ea: Float tensor of atomic electrostatic energy, shape [N * batch_size]
         '''
+        if self.flavor == "SO3LR":
+            if _md_dense_coulomb and not (0 < (self.cutoff_lr or 0) < math.inf):
+                raise ValueError("An untruncated SO3LR potential requires the complete pair list")
+            return self._get_E_ele_a_so3lr(Dij_lr, Qa, idx_i, idx_j)
         if _md_dense_coulomb:
-            if self.training or Ra is None or self.flavor == "SO3LR" or (self.cutoff_lr or 0) > 0:
+            if self.training or Ra is None or (self.cutoff_lr or 0) > 0:
                 raise ValueError("Molecular Coulomb tails require eval mode and untruncated shielded Coulomb")
             switch = self.cutoff_fn(Dij_lr, self.cutoff, self.cuton)
             near = switch / self._shield(Dij_lr) + (1 - switch) / Dij_lr
@@ -263,9 +267,6 @@ class ElectrostaticEnergyLayer(BaseFFLayer):
             if len(Qa):
                 potential = potential + MolecularCoulombTail.apply(Ra, Qa, self.cutoff)
             return self.kehalf / self.dielectric_constant * Qa * potential
-        if self.flavor == "SO3LR":
-            return self._get_E_ele_a_so3lr(Dij_lr, Qa, idx_i, idx_j)
-
         if Qa.device.type == "cpu" or Qa.dim() > 1:
             fac = self.kehalf * Qa[idx_i] * Qa[idx_j] / self.dielectric_constant
         else:
@@ -519,7 +520,8 @@ class WeightedCoulombEnergyLayer(BaseFFLayer):
         if float(Bohr_in_R) <= 0 or float(Hartree_in_E) <= 0:
             raise ValueError("Bohr_in_R and Hartree_in_E must be positive")
         super().__init__(
-            input_fields={"Ra", "charge_channels", "batch_seg", "idx_i", "idx_j", "Dij_lr"},
+            input_fields={"Ra", "charge_channels", "batch_seg", "idx_i", "idx_j", "Dij_lr",
+                          "_md_weighted_coulomb"},
             output_fields={"E_coul_a"},
         )
         self.layer_weights = None if layer_weights is None else [float(value) for value in layer_weights]
@@ -530,6 +532,11 @@ class WeightedCoulombEnergyLayer(BaseFFLayer):
         self.pairs = pairs
         self.kehalf = 0.5 * float(Bohr_in_R) * float(Hartree_in_E)
 
+    def _radial_kernel(self, distance):
+        return aimnet_charge_damping(distance, self.damping_cutoff) * coulomb_kernel(
+            distance, self.cutoff, self.epsilon_solvent, self.reaction_field
+        )
+
     def get_E_coul_a(
         self,
         Ra: Tensor,
@@ -539,6 +546,7 @@ class WeightedCoulombEnergyLayer(BaseFFLayer):
         idx_j: Optional[Tensor] = None,
         Dij_lr: Optional[Tensor] = None,
         _pair_indices: Optional[Tuple[Tensor, Tensor]] = None,
+        _md_weighted_coulomb: bool = False,
     ) -> Tensor:
         if charge_channels.ndim == 1:
             charge_channels = charge_channels.unsqueeze(-1)
@@ -554,6 +562,17 @@ class WeightedCoulombEnergyLayer(BaseFFLayer):
         weights = expand_coulomb_weights(
             self.layer_weights, int(charge_channels.shape[-1]), Ra
         )
+        if (
+            self.pairs == "all_to_all" and _md_weighted_coulomb and not self.training
+            and _pair_indices is None and torch.promote_types(Ra.dtype, charge_channels.dtype) == Ra.dtype
+        ):
+            if n_atoms == 1:
+                return energy
+            charges = charge_channels.to(Ra.dtype)
+            potential = MolecularChargePotential.apply(
+                Ra, charges, batch_seg, self._radial_kernel, self.cutoff
+            )
+            return self.kehalf * (weights * charges * potential).sum(dim=-1)
         if self.pairs == "all_to_all":
             if _pair_indices is None:
                 left, right, distance = intramolecular_upper_pairs(Ra, batch_seg)

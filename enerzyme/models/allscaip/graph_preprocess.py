@@ -108,6 +108,18 @@ def get_node_direction_expansion_neighbor(
     return torch.clamp(node_boo, min=1e-6).sqrt()
 
 
+def radial_frequencies(distances, n_freq, r_min=0.25, r_max=30.0, dtype=None):
+    return torch.logspace(math.log10(math.pi / (4.0 * r_max)), math.log10(math.pi / r_min),
+                          n_freq, device=distances.device, dtype=dtype or distances.dtype)
+
+
+def radial_sinc(x):
+    small = x.abs() < 1e-4
+    x2 = x.square()
+    denom = torch.where(small, 1.0, x)
+    return torch.where(small, 1 - x2 / 6 + x2.square() / 120, torch.sin(x) / denom)
+
+
 def get_node_attention_mask(
     node_batch: Tensor,
     dist_pairwise: Tensor | None,
@@ -139,21 +151,11 @@ def get_node_attention_mask(
         return None, base_mask, valid_mask
     if dist_pairwise is None:
         raise ValueError("dist_pairwise required when use_sincx_mask is True")
-    omega_min = math.pi / (4.0 * r_max)
-    omega_max = math.pi / r_min
-    omega = torch.logspace(
-        math.log10(omega_min),
-        math.log10(omega_max),
-        n_freq,
-        device=node_batch.device,
-        dtype=dtype,
-    )
+    omega = radial_frequencies(dist_pairwise, n_freq, r_min, r_max, dtype)
     x = dist_pairwise.unsqueeze(-1) * omega.view(1, 1, -1)
-    small = x.abs() < 1e-4
     if torch.compiler.is_compiling():
-        x2 = x.square()
-        denom = torch.where(small, 1.0, x)
-        return torch.where(small, 1 - x2 / 6 + x2.square() / 120, torch.sin(x) / denom), base_mask, valid_mask
+        return radial_sinc(x), base_mask, valid_mask
+    small = x.abs() < 1e-4
     sincx = torch.empty_like(x)
     x_small = x[small]
     x2 = x_small * x_small
@@ -438,7 +440,16 @@ def build_graph_attention_data(
     else:
         frequency_vectors = None
 
-    if hp.use_node_path:
+    # In a single unpadded system every global-attention key is valid. Delay
+    # the radial features until the attention layer can consume one query tile.
+    from ..mp.nn.md_kernels import md_cuda_enabled
+    tiled_distances = None
+    if (not torch.compiler.is_compiling() and need_dist_pairwise and num_graphs == 1
+            and not hp.use_padding and not hp.single_system_no_padding and md_cuda_enabled(Ra)
+            and dist_pairwise.numel() * hp.attn_num_freq * Ra.element_size() > (64 << 20)):
+        tiled_distances = dist_pairwise
+        sincx = base_mask = valid_mask = None
+    elif hp.use_node_path:
         sincx, base_mask, valid_mask = get_node_attention_mask(
             node_batch,
             dist_pairwise,
@@ -472,6 +483,7 @@ def build_graph_attention_data(
         frequency_vectors=frequency_vectors,
         node_base_attn_mask=base_mask,
         node_sincx_matrix=sincx,
+        node_pair_distances=tiled_distances,
         node_valid_mask=valid_mask,
         neighbor_index=neighbor_index,
         node_batch=node_batch,

@@ -245,6 +245,7 @@ class ASECalculator(Calculator):
             inputs["idx_i"], inputs["idx_j"] = self._md_neighbors(positions)
             inputs["_md_dense_coulomb"] = True
             inputs["_md_dense_dispersion"] = True
+            inputs["_md_weighted_coulomb"] = True
         return inputs
 
     def _calculate_internal(self, atoms: ase.Atoms) -> None:

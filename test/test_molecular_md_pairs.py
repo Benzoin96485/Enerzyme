@@ -176,3 +176,70 @@ def test_ase_dispersion_uses_sparse_local_edges_and_matches_full_forces(architec
                                        torch.as_tensor(reference.results[field]),
                                        atol=2e-5 if dtype == torch.float32 else 1e-10,
                                        rtol=2e-5 if dtype == torch.float32 else 1e-10)
+
+
+@pytest.mark.parametrize("architecture", ["so3lr", "so3lr_efa"])
+def test_finite_electrostatics_and_dispersion_share_longest_radius(architecture):
+    from ase import Atoms
+    from enerzyme.models.layers import TSQDODispersionEnergyLayer
+    from enerzyme.tasks.calculator import ASECalculator
+
+    torch.manual_seed(85)
+    model = build_model(architecture, verbose=0).double().eval()
+    dispersion = next(layer for layer in model.post_sequence if type(layer) is TSQDODispersionEnergyLayer)
+    electrostatic = next(layer for layer in model.post_sequence if type(layer) is ElectrostaticEnergyLayer)
+    assert molecular_pair_cutoff(model) == 12.0
+    for cutoff in (None, float("inf"), 0):
+        dispersion.cutoff_lr = cutoff
+        assert molecular_pair_cutoff(model) is None
+    dispersion.cutoff_lr = 13.
+    dispersion.cutoff_lr_damping = -1.
+    assert molecular_pair_cutoff(model) is None
+    dispersion.cutoff_lr_damping = 2.
+    assert molecular_pair_cutoff(model) == 13.
+    electrostatic.cutoff_lr = None
+    assert molecular_pair_cutoff(model) is None
+    electrostatic.cutoff_lr = 12.
+
+    atoms = Atoms("HCNOH", positions=[[0, 0, 0], [1.2, .1, 0], [2., 1, .4],
+                                      [8.9, -.3, .1], [13.15, .1, .1]])
+    atoms.info.update(charge=0, spin=1)
+    options = dict(model=model, dtype=torch.float64, device=torch.device("cpu"), Hartree_in_E=27.211386245988)
+    local = ASECalculator(**options, neighbor_list_skin=.6)
+    full = ASECalculator(**options, neighbor_list_type="full_pairs")
+    local.freeze_inference_weights()
+    for x in (13.15, 12.95, 21.):
+        atoms.positions[-1, 0] = x
+        for calc in (local, full):
+            calc.calculate(atoms, properties=["energy", "forces"])
+        if x == 21.:
+            assert local._prepare_input(atoms)["idx_i"].numel() < len(atoms) * (len(atoms) - 1)
+        for field in ("energy", "forces"):
+            torch.testing.assert_close(torch.as_tensor(local.results[field]), torch.as_tensor(full.results[field]),
+                                       atol=2e-10, rtol=1e-10)
+
+
+def test_internal_graph_keeps_its_own_topology_and_unbounded_coulomb():
+    from ase import Atoms
+    from enerzyme.tasks.calculator import ASECalculator
+
+    torch.manual_seed(79)
+    model = build_model("allscaip", verbose=0).double().eval()
+    assert molecular_pair_cutoff(model) == 5.0
+    with torch.no_grad():
+        from enerzyme.models.layers import SimpleReadout
+        readout = next(layer for layer in model.post_sequence if type(layer) is SimpleReadout)
+        readout.head.output.weight.normal_(std=.03)
+    atoms = Atoms("HCNOH", positions=[[0., 0., 0.], [1.2, .1, 0.], [2., 1., 0.],
+                                      [3.9, 1., .1], [11., .4, .3]])
+    atoms.info.update(charge=0., spin=1)
+    opts = dict(model=model, dtype=torch.float64, device=torch.device("cpu"), Hartree_in_E=1.)
+    local = ASECalculator(**opts, neighbor_list_skin=.6)
+    full = ASECalculator(**opts, neighbor_list_type="full_pairs")
+    assert local._prepare_input(atoms)["idx_i"].numel() < len(atoms) * (len(atoms) - 1)
+    for calc in (local, full):
+        calc.calculate(atoms, properties=["energy", "forces"])
+    assert abs(full.results["forces"]).max() > 1e-6
+    for field in ("energy", "forces"):
+        torch.testing.assert_close(torch.as_tensor(local.results[field]), torch.as_tensor(full.results[field]),
+                                   rtol=1e-10, atol=1e-11)

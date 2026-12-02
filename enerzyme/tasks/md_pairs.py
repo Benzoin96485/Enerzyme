@@ -8,15 +8,17 @@ from ..models.layers import (
     AtomicAffineLayer, AtomicCharge2DipoleLayer, ChargeConservationLayer,
     DistanceLayer, ElectrostaticEnergyLayer, EnergyReduceLayer, ForceLayer,
     GatherAtomEmbedding, GrimmeD3EnergyLayer, GrimmeD4EnergyLayer, RangeSeparationLayer,
-    ShallowEnsembleReduceLayer, SimpleReadout, ZBLRepulsionEnergyLayer,
+    HirshfeldReadout, ShallowEnsembleReduceLayer, SimpleReadout, TSQDODispersionEnergyLayer,
+    WeightedCoulombEnergyLayer, ZBLRepulsionEnergyLayer,
 )
 from ..models.layers.molecular_blocks import molecular_block_rows
 from ..models.layers._base_layer import BaseFFLayer, BaseFFModule
+from ..models.mp.basis.envelope import smooth_transition
 from ..models.mp.core import ComposableCore, DelegatingCore
 
 
 _DISPERSION = (GrimmeD3EnergyLayer, GrimmeD4EnergyLayer)
-MOLECULAR_TAIL_HEADS = (ElectrostaticEnergyLayer, *_DISPERSION)
+MOLECULAR_TAIL_HEADS = (ElectrostaticEnergyLayer, WeightedCoulombEnergyLayer, *_DISPERSION)
 # These fields change when the complete molecular pair list is pruned.
 _FULL_FIELDS = {"idx_i", "idx_j", "offsets", "N_pair", "Dij_lr", "vij_lr"}
 
@@ -27,7 +29,7 @@ def _names(layer, fields):
 
 def molecular_pair_cutoff(model):
     """Return a sufficient pair radius for a single molecule, or None for full pairs."""
-    if type(model) not in (ComposableCore, DelegatingCore) or model.training or model.requires.edge_set != "sr":
+    if type(model) not in (ComposableCore, DelegatingCore) or model.training or model.requires.edge_set not in ("sr", "internal"):
         return None
     if (model._compiled_call_impl is not None
             or any(name in vars(model) for name in ("forward", "_forward", "_run_layers"))):
@@ -42,6 +44,7 @@ def molecular_pair_cutoff(model):
             return None
     if _names(model, model._input_fields) & _FULL_FIELDS:
         return None
+    # An internal-graph core builds its topology from node fields independently.
     # Use the standard directed molecular geometry and retain the SR filter in
     # the model, so the additional Verlet edges can never enter message passing.
     geometry = [layer for layer in model.pre_sequence if type(layer) is DistanceLayer]
@@ -65,7 +68,8 @@ def molecular_pair_cutoff(model):
     if any(type(layer) in MOLECULAR_TAIL_HEADS for layer in stages):
         energy_heads = (AtomicAffineLayer, AtomicCharge2DipoleLayer, ChargeConservationLayer,
                         *MOLECULAR_TAIL_HEADS, EnergyReduceLayer, ForceLayer,
-                        ShallowEnsembleReduceLayer, SimpleReadout, ZBLRepulsionEnergyLayer)
+                        HirshfeldReadout, ShallowEnsembleReduceLayer, SimpleReadout,
+                        TSQDODispersionEnergyLayer, ZBLRepulsionEnergyLayer)
         if any(type(layer) not in energy_heads or any(k != v for k, v in layer._name_mapping.items())
                for layer in model.post_sequence):
             return None
@@ -86,7 +90,28 @@ def molecular_pair_cutoff(model):
             return None
         if _names(layer, layer._output_fields) & _FULL_FIELDS:
             return None
-        if type(layer) is ElectrostaticEnergyLayer:
+        if (type(layer) is TSQDODispersionEnergyLayer
+                or type(layer) is ElectrostaticEnergyLayer and layer.flavor == "SO3LR"):
+            # Both SO3LR pair potentials vanish at their own long-range cutoff.
+            # Keep the farthest physical cutoff even when it exceeds the core radius.
+            limit = layer.cutoff_lr
+            method = "get_E_ele_a" if type(layer) is ElectrostaticEnergyLayer else "get_E_disp_a"
+            if (limit is None or not math.isfinite(limit) or limit <= 0 or method in vars(layer)
+                    or any(k != v for k, v in layer._name_mapping.items())):
+                return None
+            if type(layer) is TSQDODispersionEnergyLayer:
+                width = layer.cutoff_lr_damping
+                if (width is None or not math.isfinite(width) or width <= 0
+                        or layer._switch is not smooth_transition):
+                    return None
+            elif "_get_E_ele_a_so3lr" in vars(layer):
+                return None
+            cutoff = max(cutoff, limit)
+        elif type(layer) is WeightedCoulombEnergyLayer:
+            if (layer.training or layer.pairs != "all_to_all" or "get_E_coul_a" in vars(layer)
+                    or "_md_weighted_coulomb" not in layer._input_fields):
+                return None
+        elif type(layer) is ElectrostaticEnergyLayer:
             if (not {"Ra", "_md_dense_coulomb"}.issubset(layer._input_fields)
                     or layer.flavor not in ("SpookyNet", "PhysNet") or (layer.cutoff_lr or 0) > 0 or layer.training
                     or any(layer._name_mapping[k] != k for k in layer._input_fields)):
