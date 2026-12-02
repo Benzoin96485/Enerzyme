@@ -13,6 +13,30 @@ from ..mp.head import Head
 from ..mp.ops import batch_size_from_counts, scatter_sum
 
 
+def _md_harmonics(embedding):
+    from e3nn.o3 import SphericalHarmonics
+
+    irreps = embedding.edge_irreps
+    original = embedding.sph_harm
+    compact = SphericalHarmonics(list(range(irreps.lmax + 1)), normalize=original.normalize,
+                                 normalization=original.normalization)
+    return compact, tuple((mul, ir.l) for mul, ir in irreps)
+
+
+def _md_basis(embedding, harmonics, positions, receiver, sender, shifts):
+    vec = positions[receiver] - positions[sender]
+    if shifts is not None:
+        vec = vec - shifts
+    distance = torch.linalg.vector_norm(vec, dim=-1, keepdim=True)
+    compact, layout = harmonics
+    values = compact(vec[:, [1, 2, 0]])
+    # All channels of a given degree share the same angular basis. Broadcast
+    # multiplicities so the backward needs one reduction per irrep group.
+    parts = [values[:, None, ell * ell:(ell + 1) ** 2].expand(-1, mul, -1).flatten(1)
+             for mul, ell in layout]
+    return embedding.rbf(distance), embedding.cutoff_fn(distance), torch.cat(parts, dim=-1)
+
+
 class XPaiNNEmbed(Embed):
     input_fields = ("Ra", "Za", "offsets")
 
@@ -24,9 +48,14 @@ class XPaiNNEmbed(Embed):
         edge_index = torch.stack((ctx.receiver, ctx.sender))
         positions = inputs["Ra"]
         shifts = inputs.get("offsets")
-        if shifts is None:
-            shifts = positions.new_zeros((edge_index.shape[1], 3))
-        scalar, rbf, cutoff, harmonics = self.embedding(inputs["Za"], positions, edge_index, shifts)
+        md_basis = inputs.get("_md_xpainn_harmonics")
+        if md_basis is None:
+            if shifts is None:
+                shifts = positions.new_zeros((edge_index.shape[1], 3))
+            scalar, rbf, cutoff, harmonics = self.embedding(inputs["Za"], positions, edge_index, shifts)
+        else:
+            scalar = self.embedding.node_lin(self.embedding.int2c1e(inputs["Za"]))
+            rbf, cutoff, harmonics = _md_basis(self.embedding, md_basis, positions, *edge_index, shifts)
         equi = scalar.new_zeros((ctx.num_nodes, harmonics.shape[-1]))
         return BlockState(scalar=scalar, equi=equi, edge=(rbf, cutoff, harmonics, edge_index))
 
@@ -59,7 +88,109 @@ class XPaiNNHead(Head):
         return {"E": energy.squeeze(-1), "Fa": forces}
 
 
+def _md_tile(message, embedding, basis, projected, spherical, positions, receiver, sender, shifts):
+    rbf, cutoff, harmonics = _md_basis(embedding, basis, positions, receiver, sender, shifts)
+    filters = message.rbf_lin(rbf) * cutoff
+    gates = projected[sender] * filters
+    state_gate, edge_gate, scalar = gates.split(
+        (message.edge_num_irreps, message.edge_num_irreps, message.node_dim), dim=-1
+    )
+    equi = message.rsh_conv(spherical[sender], state_gate) + message.rsh_conv(harmonics, edge_gate)
+    count = len(projected)
+    return scatter_sum(scalar, receiver, count), scatter_sum(equi, receiver, count)
+
+
+def _md_atomic_energies(core, inputs, tile_size):
+    from torch.utils.checkpoint import checkpoint
+
+    embedding = core.embed.embedding
+    basis = _md_harmonics(embedding)
+    ctx = core.context(inputs)
+    positions, receiver, sender = inputs["Ra"], ctx.receiver, ctx.sender
+    offsets = inputs.get("offsets")
+    scalar = embedding.node_lin(embedding.int2c1e(inputs["Za"]))
+    equi = scalar.new_zeros((len(scalar), embedding.edge_irreps.dim))
+    for index in core.schedule:
+        block = core.blocks[index]
+        message = block.message
+        projected = message.scalar_mlp(message.norm(scalar))
+        spherical = message.o3norm(equi)
+        new_scalar, new_equi = scalar, equi
+        for start in range(0, receiver.numel(), tile_size):
+            sl = slice(start, start + tile_size)
+            i, j = receiver[sl], sender[sl]
+            ds, de = checkpoint(_md_tile, message, embedding, basis, projected, spherical,
+                                positions, i, j, offsets[sl] if offsets is not None else None,
+                                use_reentrant=False, preserve_rng_state=False)
+            new_scalar = new_scalar + ds
+            new_equi = new_equi + de
+        scalar, equi = block.update(new_scalar, new_equi)
+    return core.head.output.out_mlp(scalar).squeeze(-1)
+
+
 class XPaiNNCore(ComposableCore):
+    def ase_energy_forces(self, inputs):
+        """Evaluate a canonical XequiNet force model using a single coordinate derivative."""
+        from torch.nn.modules import module as nn_module
+        from ..layers import DistanceLayer, RangeSeparationLayer
+        try:
+            from e3nn.o3 import SphericalHarmonics
+            from xequinet.nn.output import NegGradOut
+            from xequinet.nn.xpainn import XEmbedding, XPainnMessage
+        except ImportError:
+            return None
+
+        if (inputs.get("batch_seg") is None or inputs.get("N") is None
+                or self.training or self._compiled_call_impl is not None or not self.gradient_output
+                or len(self.post_sequence) or type(self.head) is not XPaiNNHead
+                or type(self.head.output) is not NegGradOut or type(self.embed) is not XPaiNNEmbed
+                or type(self.embed.embedding) is not XEmbedding
+                or type(self.embed.embedding.sph_harm) is not SphericalHarmonics
+                or any(type(block) is not XPaiNNBlock or type(block.message) is not XPainnMessage
+                       for block in self.blocks)
+                or any(k != v for k, v in self._name_mapping.items())
+                or nn_module._global_forward_hooks or nn_module._global_forward_pre_hooks
+                or nn_module._global_backward_hooks or nn_module._global_backward_pre_hooks):
+            return None
+        # The default distance/range stages only add auxiliary geometry. A custom
+        # stack may transform the supplied edges or coordinates before XequiNet.
+        for layer in self.pre_sequence:
+            if (type(layer) not in (DistanceLayer, RangeSeparationLayer)
+                    or any(layer._name_mapping[k] in self._input_fields for k in layer._output_fields)):
+                return None
+        if any(module.training or module._forward_hooks or module._forward_pre_hooks
+               or module._backward_hooks or module._backward_pre_hooks or module._compiled_call_impl is not None
+               or any(k in vars(module) for k in ("forward", "_forward", "get_output", "_run_layers"))
+               for module in self.modules()):
+            return None
+        pos = inputs["Ra"]
+        width = max(self.embed.embedding.edge_irreps.dim,
+                    *(block.message.hidden_dim for block in self.blocks), 1)
+        # Use bounded tiles for graphs that exceed the activation budget.
+        # Backward recomputes each tile without retaining its edge features.
+        tile_size = max(1, (32 << 20) // (pos.element_size() * width))
+        edges = inputs["idx_i"].numel()
+        stream = edges > 4 * tile_size
+        if stream and pos.is_cuda:
+            # Keep the faster single pass when the message activations across all
+            # layers fit. Leave workspace for the readout and coordinate backward.
+            activation_bytes = edges * width * pos.element_size() * (4 * len(self.schedule) + 3)
+            free, _ = torch.cuda.mem_get_info(pos.device)
+            reusable = torch.cuda.memory_reserved(pos.device) - torch.cuda.memory_allocated(pos.device)
+            available = free + reusable
+            stream = activation_bytes > available // 2
+            tile_bytes = max(8 << 20, min(192 << 20, available // 96))
+            tile_size = max(1, tile_bytes // (pos.element_size() * width))
+        if stream:
+            energy = _md_atomic_energies(self, inputs, tile_size)
+        else:
+            basis = _md_harmonics(self.embed.embedding)
+            energy = self.get_output(**inputs, _atomic_readout=True, _md_xpainn_harmonics=basis)["Ea"]
+        forces = -torch.autograd.grad(energy.sum(), pos)[0]
+        return {**inputs, "E": scatter_sum(energy, inputs["batch_seg"], batch_size_from_counts(inputs["N"])),
+                "Fa": forces}
+
+
     def get_output(self, Ra, Za, batch_seg, idx_i, idx_j, offsets=None, N=None, **fields):
         evaluate = super().get_output
         inputs = dict(Za=Za, batch_seg=batch_seg, idx_i=idx_i, idx_j=idx_j, offsets=offsets, N=N, **fields)

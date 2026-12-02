@@ -73,3 +73,33 @@ def test_xpainn_generated_contractions_feed_the_output():
         for node in kernel.graph.nodes if node.op == "call_function" and node.target is torch.einsum
     ]
     assert all(node.users for node in contractions)
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_xpainn_md_tiles_preserve_supplied_edges_and_forces(periodic):
+    pytest.importorskip("xequinet.nn.xpainn")
+    from enerzyme.models.layers.gradient import molecular_dynamics_output
+    from enerzyme.models.presets.xpainn import _md_atomic_energies
+
+    torch.manual_seed(75)
+    model = build_model("xpainn", verbose=0).double().eval()
+    # Include a far edge (the cosine envelope is periodic beyond its cutoff)
+    # and a receiver with no neighbors, in an intentionally unsorted edge list.
+    pos = torch.tensor([[0., 0., 0.], [1.4, .2, .1], [7.3, -.2, .5], [15., 0., 0.]],
+                       dtype=torch.float64, requires_grad=True)
+    i = torch.tensor([2, 0, 1, 0, 1, 2])
+    j = torch.tensor([1, 1, 2, 2, 0, 0])
+    inputs = dict(Ra=pos, Za=torch.tensor([1, 6, 8, 7]), N=[4], batch_seg=torch.zeros(4, dtype=torch.long),
+                  idx_i=i, idx_j=j)
+    if periodic:
+        inputs["offsets"] = torch.stack(((i - j).sign() * 2.3, .1 * (i - j), .2 * (j - i)), dim=-1).double()
+    ref = model(inputs)
+    fast = molecular_dynamics_output(model, inputs, mean_forces=True)
+    atomic = _md_atomic_energies(model, inputs, tile_size=2)
+    tiled_force = -torch.autograd.grad(atomic.sum(), pos)[0]
+    assert not fast["Fa"].requires_grad
+    for e, f in [(fast["E"], fast["Fa"]), (atomic.sum().view(1), tiled_force)]:
+        torch.testing.assert_close(e, ref["E"], atol=1e-11, rtol=1e-10)
+        torch.testing.assert_close(f, ref["Fa"], atol=1e-11, rtol=1e-10)
+    with model.head.output.register_forward_hook(lambda *unused: None):
+        assert model.ase_energy_forces(inputs) is None

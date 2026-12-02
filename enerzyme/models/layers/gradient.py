@@ -9,9 +9,16 @@ from .reduce import ShallowEnsembleReduceLayer
 def molecular_dynamics_output(model, net_input, *, mean_forces):
     """Compute only the force statistics consumed by an ordinary ASE request.
 
-    Restrict the shortcut to a terminal, canonical force/mean pair. A custom
-    consumer between or after these layers can observe the individual forces.
+    xPaiNN embeds its force calculation in its property head. For an ensemble,
+    combine only a terminal canonical force/mean pair so custom consumers can
+    still observe the individual forces.
     """
+    if mean_forces and getattr(model, "architecture", None) == "xpainn":
+        from ..presets.xpainn import XPaiNNCore
+        if type(model) is XPaiNNCore:
+            output = model.ase_energy_forces(net_input)
+            if output is not None:
+                return output
     if (not mean_forces or not isinstance(model, BaseFFCore) or model.training
             or getattr(model.forward, "__func__", None) is not BaseFFCore.forward
             or getattr(model, "_compiled_call_impl", None) is not None
