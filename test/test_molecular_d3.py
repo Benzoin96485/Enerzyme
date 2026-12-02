@@ -45,10 +45,12 @@ def test_molecular_d3_isolated_and_train_guard():
 
 
 @pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("cutoff", [None, 4.0])
 @pytest.mark.parametrize("deform_reference", [False, True])
-def test_frozen_d3_uses_table_structure_and_keeps_trained_values(monkeypatch, device, deform_reference):
+def test_frozen_d3_uses_table_structure_and_keeps_trained_values(monkeypatch, device, dtype, cutoff, deform_reference):
     monkeypatch.setattr(grimme_d3, "molecular_block_rows", lambda *args, **kwargs: 2)
-    layer = grimme_d3.GrimmeD3EnergyLayer(learnable=False).to(device=device, dtype=torch.float64).eval()
+    layer = grimme_d3.GrimmeD3EnergyLayer(learnable=False, cutoff_lr=cutoff).to(device=device, dtype=dtype).eval()
     # Checkpoint values can differ even between the two directed element pairs.
     table = layer.d3_c6ab.detach().clone()
     table[6, 8, 0, 1, 0] += 0.8
@@ -56,18 +58,36 @@ def test_frozen_d3_uses_table_structure_and_keeps_trained_values(monkeypatch, de
         table[6, 8, 0, 1, 1] += 0.15
     layer.d3_c6ab = torch.nn.Parameter(table, requires_grad=False)
     generator = torch.Generator().manual_seed(4901)
-    coords = torch.randn(7, 3, dtype=torch.float64, generator=generator).to(device).requires_grad_()
+    coords = (2 * torch.randn(7, 3, dtype=dtype, generator=generator)).to(device).requires_grad_()
     numbers = torch.tensor([6, 8, 1, 6, 1, 6, 8], device=device)
-    cn = torch.arange(7, dtype=coords.dtype, device=device)
-    assert (grimme_d3._atomic_interpolation(cn, numbers, table) is None) == deform_reference
     i, j = (~torch.eye(len(numbers), dtype=torch.bool, device=device)).nonzero(as_tuple=True)
     r = torch.nn.functional.pairwise_distance(coords[i], coords[j], eps=1e-15)
+    cn = grimme_d3._ncoord(numbers[i], numbers[j], r / layer.Bohr_in_R, i, len(numbers),
+                          cutoff=None if cutoff is None else cutoff / layer.Bohr_in_R, rcov=layer.d3_rcov)
+    assert (grimme_d3._atomic_interpolation(cn, numbers, table) is None) == deform_reference
     atomic_weights = torch.arange(1, 8, dtype=coords.dtype, device=device)
     ref = layer.get_E_disp_a(numbers, r, i, j)
     actual = layer.get_E_disp_a(numbers, r[:0], i[:0], j[:0], coords, True)
-    torch.testing.assert_close(actual, ref, atol=1e-13, rtol=1e-12)
+    atol = 2e-6 if dtype == torch.float32 else 1e-13
+    rtol = 2e-6 if dtype == torch.float32 else 1e-12
+    torch.testing.assert_close(actual, ref, atol=atol, rtol=rtol)
     torch.testing.assert_close(torch.autograd.grad(actual, coords, atomic_weights)[0],
-                               torch.autograd.grad(ref, coords, atomic_weights)[0], atol=1e-13, rtol=1e-12)
+                               torch.autograd.grad(ref, coords, atomic_weights)[0], atol=atol, rtol=rtol)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_frozen_d3_preserves_fp32_under_autocast(device):
+    layer = grimme_d3.GrimmeD3EnergyLayer(learnable=False).float().to(device).eval()
+    z = torch.tensor([8, 1, 1, 6, 7, 16], device=device)
+    coords = torch.randn(len(z), 3, generator=torch.Generator().manual_seed(93)).to(device).requires_grad_()
+    i, j = torch.where(~torch.eye(len(z), dtype=torch.bool, device=device))
+    r = torch.nn.functional.pairwise_distance(coords[i], coords[j], eps=1e-15)
+    expected = layer.get_E_disp_a(z, r, i, j)
+    with torch.autocast(device_type=device):
+        actual = layer.get_E_disp_a(z, r[:0], i[:0], j[:0], coords, True)
+    torch.testing.assert_close(actual, expected, rtol=2e-6, atol=2e-8)
+    torch.testing.assert_close(torch.autograd.grad(actual.sum(), coords)[0],
+                               torch.autograd.grad(expected.sum(), coords)[0], rtol=2e-5, atol=2e-8)
 
 
 def test_loading_trained_tables_preserves_other_models_and_factory_defaults():

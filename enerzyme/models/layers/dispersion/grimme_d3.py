@@ -268,9 +268,21 @@ def _distance_rows(positions, start, stop, bohr):
     return neighbors, torch.linalg.vector_norm(diff, dim=-1) / bohr
 
 
+def _dense_distance_rows(positions, start, stop, bohr):
+    diff = positions[start:stop, None] - positions[None, :] + 1e-15
+    distances = torch.linalg.vector_norm(diff, dim=-1) / bohr
+    # Keep the diagonal finite throughout the reciprocal and its derivative.
+    distances[:, start:stop].diagonal().fill_(1)
+    return distances
+
+
 def _molecular_cn_rows(positions, radii, start, stop, bohr, cutoff):
-    neighbors, distances = _distance_rows(positions, start, stop, bohr)
-    return _coord_weights(radii[start:stop, None] + radii[neighbors], distances, cutoff, d3_k1).sum(1)
+    distances = _dense_distance_rows(positions, start, stop, bohr)
+    radius_sum = radii[start:stop, None] + radii
+    radius_sum[:, start:stop].diagonal().fill_(1)
+    counts = _coord_weights(radius_sum, distances, cutoff, d3_k1).clone()
+    counts[:, start:stop].diagonal().zero_()
+    return counts.sum(1)
 
 
 def _molecular_energy_rows(positions, numbers, cn, c6ab, r2r4, start, stop, bohr, cutoff):
@@ -326,6 +338,19 @@ def _molecular_weighted_rows(positions, weights, coefficients, types, r2r4, star
     return pair.sum(1)
 
 
+def _molecular_matrix_rows(positions, coefficients, partner_weights, r2r4, start, stop, bohr, cutoff):
+    distances = _dense_distance_rows(positions, start, stop, bohr)
+    # The element axis masks all but the partner's own reference weights.
+    # A tile therefore needs one C6 scalar per pair, even during backward.
+    with torch.autocast(device_type=positions.device.type, enabled=False):
+        c6 = coefficients[start:stop] @ partner_weights.T
+    rab2 = 3 * r2r4[start:stop, None] * r2r4
+    rab2[:, start:stop].diagonal().fill_(1)
+    pair = _pair_energy(c6, distances, rab2, cutoff, d3_s6, d3_s8, d3_a1, d3_a2)
+    pair[:, start:stop].diagonal().zero_()
+    return pair.sum(1)
+
+
 def _molecular_edisp(positions, numbers, c6ab, rcov, r2r4, bohr, cutoff):
     if len(positions) <= 1:
         # Keep a coordinate derivative for a standalone force request on an isolated atom.
@@ -350,6 +375,16 @@ def _molecular_edisp(positions, numbers, c6ab, rcov, r2r4, bohr, cutoff):
     interpolation = _atomic_interpolation(cn, numbers, c6ab)
     if interpolation is not None:
         energy_rows = molecular_block_rows(positions, bytes_per_pair=48 * dtype_bytes)
+        weights, coefficients, types = interpolation
+        # A force should not change when the caller enables reduced-precision
+        # matrix products for the neural network. Keep the elementwise dot in that case.
+        if coefficients.dtype == torch.float64 or (
+            coefficients.dtype == torch.float32 and torch.get_float32_matmul_precision() == "highest"
+        ):
+            species_indices = torch.arange(coefficients.size(1), device=numbers.device)
+            same_element = types[:, None] == species_indices
+            partner_weights = (same_element[:, :, None] * weights[:, None, :]).flatten(1).to(coefficients.dtype)
+            return blocked(_molecular_matrix_rows, energy_rows, coefficients.flatten(1), partner_weights, r2r4[numbers])
         return blocked(_molecular_weighted_rows, energy_rows, *interpolation, r2r4[numbers])
     energy_rows = molecular_block_rows(positions, bytes_per_pair=(8 * d3_maxc2 + 24) * dtype_bytes)
     return blocked(_molecular_energy_rows, energy_rows, numbers, cn, c6ab, r2r4[numbers])
