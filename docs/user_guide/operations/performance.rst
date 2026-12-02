@@ -75,7 +75,9 @@ long-range contribution in blocks. Grimme D3 and D4 can also compute their
 coordination and dispersion terms independently of the short-range graph.
 This preserves long-range contributions and the forces due to changes in
 coordination and partial charges. CUDA block sizes depend on the pair workspace
-and available device memory. Other full-pair consumers retain explicit edges.
+and available device memory. Unbounded dispersion and Coulomb terms still
+evaluate a quadratic number of pairs. Other full-pair consumers retain
+explicit edges.
 
 For ordinary shallow-ensemble MD, a final force layer followed by a reduction
 to the mean can compute the force from the mean energy in one backward pass.
@@ -100,6 +102,14 @@ collection. Trajectory reads and the initial warmup precede the timed rounds.
 Paired SpookyNet timings against the unified baseline and the former MD branch,
 periodic PaiNN timings and CUDA operator memory measurements are recorded in
 :file:`test/fixtures/validation/unified_md_operators.json`.
+
+The default SpookyNet, SchNet and PhysNet presets were also measured on a
+nonperiodic 5,999-atom HcgC structure with their D4 or D3 heads enabled.
+:file:`test/fixtures/validation/molecular_pdb_md.json` records synchronized
+GPU force timings, memory peaks, agreement with the explicit CPU reference
+and the ASE input graph for each registered default. A radius graph controls
+the input edge count. Architectures that enumerate triplets, quadruplets or
+a second internal graph can still exceed device memory.
 
 SchNet can combine sender feature lookup, radial weighting and its cutoff
 envelope on large edge tensors. PhysNet can also sum the weighted messages
