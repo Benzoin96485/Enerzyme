@@ -4,6 +4,7 @@ from contextvars import ContextVar
 from functools import lru_cache
 
 import torch
+from torch.nn.modules import module as nn_module
 
 _nvrtc_unavailable = set()
 _enabled = ContextVar("enerzyme_md_kernels", default=False)
@@ -24,6 +25,17 @@ def md_cuda_enabled(x):
             and x.dtype in (torch.float32, torch.float64) and not torch.is_autocast_enabled()
             and getattr(torch.autograd.forward_ad, "_current_level", 0) < 0
             and not torch._C._are_functorch_transforms_active())
+
+
+def plain_md_tree(module, tensor, classes):
+    """Rebatch only standard pointwise modules without observable callbacks."""
+    return (not torch.compiler.is_compiling() and md_cuda_enabled(tensor)
+            and not (nn_module._global_forward_hooks or nn_module._global_forward_pre_hooks
+                     or nn_module._global_backward_hooks or nn_module._global_backward_pre_hooks)
+            and all(type(m) in classes and not m.training and m._compiled_call_impl is None
+                    and "forward" not in vars(m)
+                    and not (m._forward_hooks or m._forward_pre_hooks or m._backward_hooks
+                             or m._backward_pre_hooks) for m in module.modules()))
 
 
 @lru_cache(maxsize=1)

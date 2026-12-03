@@ -1,23 +1,11 @@
 """Tiled longitude convolution for SpinConv molecular dynamics."""
 import torch
 from torch import nn
-from torch.nn.modules import module as nn_module
 from torch.utils.checkpoint import checkpoint
 
 from ..mp.nn.activation import Swish
-from ..mp.nn.md_kernels import md_cuda_enabled
+from ..mp.nn.md_kernels import plain_md_tree
 from .geometry import splat_sphere
-
-
-def plain_md_tree(module, tensor, classes):
-    """Rebatch only standard pointwise modules without observable callbacks."""
-    return (not torch.compiler.is_compiling() and md_cuda_enabled(tensor)
-            and not (nn_module._global_forward_hooks or nn_module._global_forward_pre_hooks
-                     or nn_module._global_backward_hooks or nn_module._global_backward_pre_hooks)
-            and all(type(m) in classes and not m.training and m._compiled_call_impl is None
-                    and "forward" not in vars(m)
-                    and not (m._forward_hooks or m._forward_pre_hooks or m._backward_hooks
-                             or m._backward_pre_hooks) for m in module.modules()))
 
 
 def use_spin_tiles(spin, messages):

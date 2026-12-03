@@ -2,15 +2,31 @@
 
 import torch
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 
 from ...basis.envelope import cosine_transition
 from ...block import Block, BlockState
 from ...core import Embed
 from ...head import Head
+from ...nn.md_kernels import plain_md_tree
 from .encoding import LocalSubstructure, RadialFilter, aggregate_neighbors
 from .geometry import (alphanet_edge_frame, leftnet_edge_frame, leftnet_node_frame,
                        require_matching_distance, require_same_graph, subtract_graph_mean)
-from .message import contract_quantum, init_quantum
+from .message import AlphaNetMessage, CartesianMessage, DirectionalEmbedding, contract_quantum, init_quantum
+
+
+_MESSAGE_MODULES = (CartesianMessage, AlphaNetMessage, DirectionalEmbedding, nn.Sequential,
+                    nn.LayerNorm, nn.Identity, nn.Linear, nn.SiLU, nn.Dropout)
+
+
+def _recompute_message(message, weight):
+    nbytes = weight.numel() * weight.element_size()
+    if nbytes < (256 << 20) or not torch.is_grad_enabled() or not plain_md_tree(message, weight, _MESSAGE_MODULES):
+        return False
+    # Each block saves several tensors as wide as the common edge encoding.
+    # Smaller cards need to replay those blocks at a smaller graph size.
+    capacity = torch.cuda.get_device_properties(weight.device).total_memory
+    return nbytes >= min(768 << 20, capacity // 48)
 
 
 class FrameEmbed(Embed):
@@ -85,10 +101,19 @@ class FrameBlock(Block):
         rope = None
         if weight is not None:
             args = scalar, vector, ctx.rbf, weight, direction, ctx.receiver, ctx.sender
-            if self.quantum_layer is None:
-                ds, dv = self.message(*args)
+            if self.quantum_layer is not None:
+                args += (state.aux["rope"],)
+            if (not torch.jit.is_scripting() and not torch.compiler.is_compiling()
+                    and _recompute_message(self.message, weight)):
+                # Keep the shared edge encoding once. Recompute this layer's
+                # directional gates and Cartesian messages for the force VJP.
+                updates = checkpoint(self.message, *args, use_reentrant=False, preserve_rng_state=False)
             else:
-                rope, ds, dv = self.message(*args, state.aux["rope"])
+                updates = self.message(*args)
+            if self.quantum_layer is None:
+                ds, dv = updates
+            else:
+                rope, ds, dv = updates
             scalar, vector = scalar + ds, vector + dv
         if self.quantum_layer is not None:
             real, imag = ctx.cache["quantum_kernels"]
