@@ -1,0 +1,646 @@
+{
+  "baseline": "c041123595903b7e58ffa142d64a622693da74c6",
+  "device": "Tesla V100-PCIE-32GB",
+  "protocol": "Untrained registered defaults, fixed PyTorch seed 524. One nonperiodic ASE molecule, open boundaries, 0.6 angstrom skin, ASE energy and all forces, synchronized CUDA calls. Both paths use the survey unit setting Hartree_in_E=1. Timings exclude import time. Input coordinates are the HcgC PDB trajectory used in molecular_pdb_md.json.",
+  "alignn": {
+    "cpu_fp64_reference": {
+      "architecture": "alignn",
+      "source": "c041123595903b7e58ffa142d64a622693da74c6",
+      "method": "Unmodified full ASE energy and autograd forces before optimization, frozen inference weights, full with skin 0.6 Angstrom.",
+      "seed": 524,
+      "atom_count": 545,
+      "weights_sha256": "21d320739ab9dd0b756dad498a749118417eec8f914a2c1950e5b5c1fbb67489",
+      "coordinates_sha256_fp64": "d4cd3b8917be6862b53afe047f8c25eaa15b4aca84aafdec064aa342575f8258",
+      "model_dtype": "torch.float64",
+      "device": "cpu",
+      "job": "6383030",
+      "cpu_threads": 12,
+      "torch": "2.13.0+cu126",
+      "energy_eV": -16688.20672426383,
+      "force_max_abs_eV_A": 4.168211923663545,
+      "force_L2_eV_A": 46.42802893987433,
+      "seconds": 36.36745241610333,
+      "max_rss_GiB": 77.46328735351562
+    },
+    "graph": {
+      "hcg545": {
+        "atom_count": 545,
+        "directed_edges_8A": 61734,
+        "directed_line_graph_edges_including_backtracking": 8085788,
+        "fp32_40_channel_GiB": 1.2048763036727905,
+        "displaced_directed_pairs": 4743680
+      },
+      "hcg6000": {
+        "atom_count": 5999,
+        "directed_edges_8A": 1043984,
+        "directed_line_graph_edges_including_backtracking": 199813914,
+        "fp32_40_channel_GiB": 29.77459341287613,
+        "displaced_directed_pairs": 575712032
+      }
+    },
+    "baseline_fp32": [
+      {
+        "atoms": 545,
+        "status": "oom",
+        "peak_GiB": 28.583385944366455,
+        "failed_allocation": "CUDA out of memory. Tried to allocate 1.93 GiB."
+      },
+      {
+        "atoms": 5999,
+        "status": "oom",
+        "peak_GiB": 15.399728298187256,
+        "failed_allocation": "CUDA out of memory. Tried to allocate 29.78 GiB."
+      }
+    ],
+    "measurements": [
+      {
+        "atoms": 100,
+        "dtype": "float32",
+        "first_s": 4.418731298996136,
+        "hot_s": [
+          0.1002062049228698
+        ],
+        "peak_GiB": 0.8890109062194824,
+        "first_energy_eV": -2969.00244140625,
+        "first_force_max_abs_eV_per_A": 5.573530197143555,
+        "weights_sha256": "92ec69a0d31d66ab06dd2facbd51d849e40545bc92626680b26945b16b803152",
+        "hot_median_s": 0.1002062049228698,
+        "same_device_explicit": [
+          {
+            "energy_max_abs_eV": 0.0,
+            "force_max_abs_eV_A": 2.9802322387695312e-06,
+            "force_relative_l2": 4.884702207164082e-07
+          },
+          {
+            "energy_max_abs_eV": 0.000732421875,
+            "force_max_abs_eV_A": 2.86102294921875e-06,
+            "force_relative_l2": 5.241502663011488e-07
+          }
+        ]
+      },
+      {
+        "atoms": 192,
+        "dtype": "float64",
+        "first_s": 0.4547254811041057,
+        "hot_s": [],
+        "peak_GiB": 1.0328235626220703,
+        "first_energy_eV": -5806.451561246729,
+        "first_force_max_abs_eV_per_A": 5.545081227912483,
+        "weights_sha256": "92ec69a0d31d66ab06dd2facbd51d849e40545bc92626680b26945b16b803152",
+        "same_device_explicit": [
+          {
+            "energy_max_abs_eV": 0.0,
+            "force_max_abs_eV_A": 5.474787290182803e-15,
+            "force_relative_l2": 1.0795114220159646e-15
+          }
+        ]
+      },
+      {
+        "atoms": 545,
+        "dtype": "float32",
+        "first_s": 2.267321615945548,
+        "hot_s": [
+          2.0985494880005717,
+          2.0992056159302592
+        ],
+        "peak_GiB": 1.2838234901428223,
+        "first_energy_eV": -16688.20703125,
+        "first_force_max_abs_eV_per_A": 4.168181419372559,
+        "weights_sha256": "92ec69a0d31d66ab06dd2facbd51d849e40545bc92626680b26945b16b803152",
+        "hot_median_s": 2.0988775519654155,
+        "full_eager_fp64_reference": {
+          "frames": 1,
+          "energy_max_abs_eV": 0.0003069861704716459,
+          "force_max_abs_eV_per_A": 6.50428282318316e-05,
+          "force_relative_l2": 1.0638890159342415e-05
+        }
+      },
+      {
+        "atoms": 545,
+        "dtype": "float64",
+        "first_s": 3.764412587042898,
+        "hot_s": [],
+        "peak_GiB": 1.6889243125915527,
+        "first_energy_eV": -16688.20672426382,
+        "first_force_max_abs_eV_per_A": 4.168211923663544,
+        "weights_sha256": "92ec69a0d31d66ab06dd2facbd51d849e40545bc92626680b26945b16b803152",
+        "full_eager_fp64_reference": {
+          "frames": 1,
+          "energy_max_abs_eV": 1.0913936421275139e-11,
+          "force_max_abs_eV_per_A": 1.0658141036401503e-14,
+          "force_relative_l2": 2.5249781753188444e-15
+        }
+      },
+      {
+        "atoms": 5999,
+        "dtype": "float32",
+        "first_s": 52.374304502038285,
+        "hot_s": [
+          52.45740087609738,
+          52.40347625897266
+        ],
+        "peak_GiB": 7.925501346588135,
+        "first_energy_eV": -181245.921875,
+        "first_force_max_abs_eV_per_A": 4.396063327789307,
+        "weights_sha256": "92ec69a0d31d66ab06dd2facbd51d849e40545bc92626680b26945b16b803152",
+        "hot_median_s": 52.43043856753502
+      }
+    ],
+    "periodic": {
+      "job": "6383109",
+      "gpu": "Tesla V100-PCIE-32GB",
+      "dtype": "float64",
+      "atoms": 64,
+      "rows": [
+        {
+          "translated_across_cell": false,
+          "neighbors": 5750,
+          "energy_difference_eV": 2.2737367544323206e-13,
+          "force_max_abs_eV_A": 5.329070518200751e-15,
+          "force_relative_l2": 1.0904600334642055e-15,
+          "energy_eV": -1036.3413456190262
+        },
+        {
+          "translated_across_cell": true,
+          "neighbors": 5750,
+          "energy_difference_eV": 2.2737367544323206e-13,
+          "force_max_abs_eV_A": 5.10702591327572e-15,
+          "force_relative_l2": 1.038679722592583e-15,
+          "energy_eV": -1036.3413456190265,
+          "periodic_energy_delta": 2.2737367544323206e-13,
+          "periodic_force_max_delta": 8.826273045769994e-15
+        }
+      ]
+    },
+    "protocol": "Registered 8 angstrom cutoff including reverse-bond paths. Each warm value is a separate frame. The 545-atom reference materializes all 8,085,788 line-graph paths and differentiates the unmodified model in FP64. The 64-atom periodic comparison evaluates the same model with and without tiled messages, with the second input wrapping atom 0 by one cell vector."
+  },
+  "lsr": {
+    "protocol": "Six consecutive frames. Identical model weights and frame in each paired evaluation. Alternating timing order, followed by per-atom label, energy and force comparison. Timed medians omit the first frame. The timing runs vary the k-means initializer. The warmed deterministic comparison also reinstates the baseline label remapping.",
+    "runs": [
+      {
+        "model": "visnet_lsrm",
+        "atoms": 545,
+        "frames": 6,
+        "baseline": {
+          "hot_step_ms": [
+            103.84999820962548,
+            97.676414065063,
+            87.49064803123474,
+            86.81424497626722,
+            86.80986310355365
+          ],
+          "hot_median_ms": 87.49064803123474,
+          "hot_kmeans_median_ms": 50.139715895056725,
+          "peak_GiB": 1.0013256072998047
+        },
+        "candidate": {
+          "hot_step_ms": [
+            68.40464216656983,
+            58.97109000943601,
+            60.17047795467079,
+            58.38312208652496,
+            58.311504777520895
+          ],
+          "hot_median_ms": 58.97109000943601,
+          "hot_kmeans_median_ms": 21.079296013340354,
+          "peak_GiB": 1.0013256072998047
+        },
+        "step_speedup": 1.4836193127384163,
+        "total_label_mismatches": 0,
+        "energy_max_abs_eV": 0.0003662109375,
+        "force_max_abs_eV_per_A": 0.9101762771606445,
+        "max_frame_force_relative_l2": 0.0028508862014859915
+      },
+      {
+        "model": "visnet_lsrm",
+        "atoms": 5999,
+        "frames": 6,
+        "baseline": {
+          "hot_step_ms": [
+            1624.1057119332254,
+            1615.9023430664092,
+            1615.43920612894,
+            1612.3663650359958,
+            1604.1305700782686
+          ],
+          "hot_median_ms": 1615.43920612894,
+          "hot_kmeans_median_ms": 1375.7782138418406,
+          "peak_GiB": 12.598829746246338
+        },
+        "candidate": {
+          "hot_step_ms": [
+            852.3055049590766,
+            857.5219849590212,
+            846.1653080303222,
+            851.1440749280155,
+            843.6316340230405
+          ],
+          "hot_median_ms": 851.1440749280155,
+          "hot_kmeans_median_ms": 611.8664110545069,
+          "peak_GiB": 12.59801959991455
+        },
+        "step_speedup": 1.8979621120731691,
+        "total_label_mismatches": 0,
+        "energy_max_abs_eV": 0.00927734375,
+        "force_max_abs_eV_per_A": 0.44027233123779297,
+        "max_frame_force_relative_l2": 0.00034642417449504137
+      },
+      {
+        "model": "e2former_lsr",
+        "atoms": 545,
+        "frames": 6,
+        "baseline": {
+          "hot_step_ms": [
+            325.5400361958891,
+            345.52325704135,
+            336.30398381501436,
+            337.71350304596126,
+            336.16794482804835
+          ],
+          "hot_median_ms": 336.30398381501436,
+          "hot_kmeans_median_ms": 63.25015192851424,
+          "peak_GiB": 2.1938352584838867
+        },
+        "candidate": {
+          "hot_step_ms": [
+            32651.395032182336,
+            300.66887801513076,
+            300.35968008451164,
+            302.27418220601976,
+            299.9639471527189
+          ],
+          "hot_median_ms": 300.66887801513076,
+          "hot_kmeans_median_ms": 26.58579684793949,
+          "peak_GiB": 2.1938352584838867
+        },
+        "step_speedup": 1.1185194358495938,
+        "total_label_mismatches": 0,
+        "energy_max_abs_eV": 0.0029296875,
+        "force_max_abs_eV_per_A": 2.288818359375e-05,
+        "max_frame_force_relative_l2": 3.3574642088751716e-07
+      },
+      {
+        "model": "e2former_lsr",
+        "atoms": 5999,
+        "frames": 6,
+        "baseline": {
+          "hot_step_ms": [
+            2803.252952871844,
+            2809.3064159620553,
+            2837.81369891949,
+            2793.3960519731045,
+            2817.9051959887147
+          ],
+          "hot_median_ms": 2809.3064159620553,
+          "hot_kmeans_median_ms": 1393.6715449672192,
+          "peak_GiB": 23.713661670684814
+        },
+        "candidate": {
+          "hot_step_ms": [
+            3849.2492891382426,
+            2071.6810419689864,
+            2017.579389968887,
+            2045.3453790396452,
+            2013.8919821474701
+          ],
+          "hot_median_ms": 2045.3453790396452,
+          "hot_kmeans_median_ms": 617.556881159544,
+          "peak_GiB": 23.715559482574463
+        },
+        "step_speedup": 1.37351199692304,
+        "total_label_mismatches": 0,
+        "energy_max_abs_eV": 0.09375,
+        "force_max_abs_eV_per_A": 4.00543212890625e-05,
+        "max_frame_force_relative_l2": 4.0804010836836824e-07
+      }
+    ],
+    "cuda_fp32_repeat_controls": [
+      {
+        "model": "visnet_lsrm",
+        "atoms": 545,
+        "frame": 0,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_energy_eV": 0.0,
+        "deterministic": true
+      },
+      {
+        "model": "visnet_lsrm",
+        "atoms": 545,
+        "frame": 0,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 0.0013294219970703125,
+        "candidate_max_abs_force_eV_A": 0.0019350051879882812,
+        "candidate_max_abs_energy_eV": 0.00054931640625,
+        "deterministic": false
+      },
+      {
+        "model": "visnet_lsrm",
+        "atoms": 545,
+        "frame": 3,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_energy_eV": 0.0,
+        "deterministic": true
+      },
+      {
+        "model": "visnet_lsrm",
+        "atoms": 545,
+        "frame": 3,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 0.0022983551025390625,
+        "candidate_max_abs_force_eV_A": 0.5182209014892578,
+        "candidate_max_abs_energy_eV": 0.00018310546875,
+        "deterministic": false
+      },
+      {
+        "model": "visnet_lsrm",
+        "atoms": 5999,
+        "frame": 0,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_energy_eV": 0.0,
+        "deterministic": true
+      },
+      {
+        "model": "visnet_lsrm",
+        "atoms": 5999,
+        "frame": 0,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 0.004650115966796875,
+        "candidate_max_abs_force_eV_A": 0.0059566497802734375,
+        "candidate_max_abs_energy_eV": 0.0078125,
+        "deterministic": false
+      },
+      {
+        "model": "visnet_lsrm",
+        "atoms": 5999,
+        "frame": 5,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_energy_eV": 0.0,
+        "deterministic": true
+      },
+      {
+        "model": "visnet_lsrm",
+        "atoms": 5999,
+        "frame": 5,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 1.879556655883789,
+        "candidate_max_abs_force_eV_A": 1.8795185089111328,
+        "candidate_max_abs_energy_eV": 0.00244140625,
+        "deterministic": false
+      },
+      {
+        "model": "e2former_lsr",
+        "atoms": 545,
+        "frame": 0,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 1.52587890625e-05,
+        "candidate_max_abs_force_eV_A": 1.52587890625e-05,
+        "candidate_max_abs_energy_eV": 0.0,
+        "deterministic": true
+      },
+      {
+        "model": "e2former_lsr",
+        "atoms": 545,
+        "frame": 0,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 2.09808349609375e-05,
+        "candidate_max_abs_force_eV_A": 1.9073486328125e-05,
+        "candidate_max_abs_energy_eV": 0.00390625,
+        "deterministic": false
+      },
+      {
+        "model": "e2former_lsr",
+        "atoms": 545,
+        "frame": 3,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_energy_eV": 0.0,
+        "deterministic": true
+      },
+      {
+        "model": "e2former_lsr",
+        "atoms": 545,
+        "frame": 3,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 2.09808349609375e-05,
+        "candidate_max_abs_force_eV_A": 2.0265579223632812e-05,
+        "candidate_max_abs_energy_eV": 0.0029296875,
+        "deterministic": false
+      },
+      {
+        "model": "e2former_lsr",
+        "atoms": 5999,
+        "frame": 0,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 2.6702880859375e-05,
+        "candidate_max_abs_force_eV_A": 2.6702880859375e-05,
+        "candidate_max_abs_energy_eV": 0.0,
+        "deterministic": true
+      },
+      {
+        "model": "e2former_lsr",
+        "atoms": 5999,
+        "frame": 0,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 4.6253204345703125e-05,
+        "candidate_max_abs_force_eV_A": 3.814697265625e-05,
+        "candidate_max_abs_energy_eV": 0.015625,
+        "deterministic": false
+      },
+      {
+        "model": "e2former_lsr",
+        "atoms": 5999,
+        "frame": 5,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_energy_eV": 0.0,
+        "deterministic": true
+      },
+      {
+        "model": "e2former_lsr",
+        "atoms": 5999,
+        "frame": 5,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 4.1961669921875e-05,
+        "candidate_max_abs_force_eV_A": 3.4332275390625e-05,
+        "candidate_max_abs_energy_eV": 0.0625,
+        "deterministic": false
+      }
+    ],
+    "cpu_fp64_repeat_controls": [
+      {
+        "model": "visnet_lsrm",
+        "atoms": 545,
+        "frame": 0,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_energy_eV": 0.0,
+        "deterministic": true
+      },
+      {
+        "model": "visnet_lsrm",
+        "atoms": 545,
+        "frame": 3,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_energy_eV": 0.0,
+        "deterministic": true
+      },
+      {
+        "model": "e2former_lsr",
+        "atoms": 545,
+        "frame": 0,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 3.375077994860476e-14,
+        "candidate_max_abs_force_eV_A": 3.375077994860476e-14,
+        "candidate_max_abs_energy_eV": 0.0,
+        "deterministic": true
+      },
+      {
+        "model": "e2former_lsr",
+        "atoms": 545,
+        "frame": 3,
+        "labels_changed": 0,
+        "baseline_repeat_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_force_eV_A": 0.0,
+        "candidate_max_abs_energy_eV": 0.0,
+        "deterministic": true
+      }
+    ],
+    "seeding_compatibility": [
+      {
+        "sklearn": "1.7.1",
+        "fits": 16,
+        "dtypes": [
+          "float32",
+          "float64"
+        ],
+        "atoms": [
+          545,
+          5999
+        ],
+        "total_label_mismatches": 0
+      },
+      {
+        "sklearn": "1.8.0",
+        "fits": 16,
+        "dtypes": [
+          "float32",
+          "float64"
+        ],
+        "atoms": [
+          545,
+          5999
+        ],
+        "total_label_mismatches": 0
+      },
+      {
+        "sklearn": "1.9.0",
+        "fits": 8,
+        "dtypes": [
+          "float32",
+          "float64"
+        ],
+        "atoms": [
+          545,
+          5999
+        ],
+        "total_label_mismatches": 0
+      }
+    ],
+    "controls_interpretation": "FP32 repeated evaluations of the same ViSNet-LSRM can differ under the default CUDA reductions. In the selected 5999-atom frame 5 both the old initializer and its replacement show a 1.88 eV/angstrom spread at atom 5287, y. With deterministic CUDA all selected ViSNet-LSRM energies and force components agree exactly. For the E2Former-LSR deterministic controls, the maximum first-call force discrepancy equals that of a repeated reference evaluation at the same coordinates.",
+    "warmed_deterministic_cuda": {
+      "method": "At each frame run the c041123 fragment-id remapping and sklearn initializer twice on the same model, then evaluate the optimized remapping and initializer. Compare the last two calls with deterministic CUDA operations and fixed random seeds.",
+      "runs": [
+        {
+          "model": "visnet_lsrm",
+          "atoms": 545,
+          "frames": 6,
+          "total_label_mismatches": 0,
+          "max_abs_energy_difference_eV": 0.0,
+          "max_abs_force_difference_eV_A": 0.0,
+          "max_frame_force_relative_l2": 0.0
+        },
+        {
+          "model": "visnet_lsrm",
+          "atoms": 5999,
+          "frames": 6,
+          "total_label_mismatches": 0,
+          "max_abs_energy_difference_eV": 0.0,
+          "max_abs_force_difference_eV_A": 0.0,
+          "max_frame_force_relative_l2": 0.0
+        },
+        {
+          "model": "e2former_lsr",
+          "atoms": 545,
+          "frames": 6,
+          "total_label_mismatches": 0,
+          "max_abs_energy_difference_eV": 0.0,
+          "max_abs_force_difference_eV_A": 0.0,
+          "max_frame_force_relative_l2": 0.0
+        },
+        {
+          "model": "e2former_lsr",
+          "atoms": 5999,
+          "frames": 6,
+          "total_label_mismatches": 0,
+          "max_abs_energy_difference_eV": 0.0,
+          "max_abs_force_difference_eV_A": 0.0,
+          "max_frame_force_relative_l2": 0.0
+        }
+      ]
+    }
+  },
+  "implementation": "f7469e83b35cb5ce10e635d8a66cb67b6ec66aee",
+  "structures": {
+    "hcg545": {
+      "atoms": 545,
+      "source": "example/NNP4MTase/QM_cluster/Yang-case/HcgC/raw/cluster-capped.pdb",
+      "selection": "all",
+      "waters": 19,
+      "sha256": "c9e528064bb7521afad547909f1be66c8fa4886134f3df95b07ab1b7757c3d4e",
+      "frame_array_npy_sha256": "854fcfc75158837057359937b95dc57a5102b7a4ef8987c08c9c8bfa5aca6179"
+    },
+    "hcg6000": {
+      "atoms": 5999,
+      "source": "example/NNP4MTase/QM_cluster/Yang-case/HcgC/raw/initial.pdb",
+      "selection": "hydrated",
+      "waters": 434,
+      "sha256": "da279e618627b52f48920bd4f1d2f7037306569de6b5b4baeffeb62528ebe2f9",
+      "frame_array_npy_sha256": "0b666fef2ecbef3709198a40ac5c89783f27b87ed8bdd0d01c3c533731a580b4"
+    }
+  },
+  "regression": {
+    "cpu": {
+      "passed": 79,
+      "cuda_only_skipped": 1,
+      "files": [
+        "test_fragment_seeds.py",
+        "test_alignn_core.py",
+        "test_alignn_ops.py",
+        "test_visnet_lsrm_core.py",
+        "test_visnet_lsrm_ops.py",
+        "test_e2former_lsr_core.py",
+        "test_calculator_pbc.py",
+        "test_molecular_md_pairs.py"
+      ]
+    },
+    "cuda": {
+      "job": "6383109",
+      "test": "test_compiled_gate_preserves_live_hooks_and_force_gradients",
+      "device": "Tesla V100-PCIE-32GB",
+      "status": "passed"
+    }
+  }
+}
