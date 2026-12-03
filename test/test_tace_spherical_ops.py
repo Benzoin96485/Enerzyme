@@ -1,5 +1,6 @@
 """Spherical TACE op smoke tests."""
 
+import pytest
 import torch
 from e3nn import o3
 
@@ -76,3 +77,38 @@ def test_uuu_and_cgtpace_forward():
     attrs = torch.nn.functional.one_hot(torch.tensor([1, 2, 1]), num_classes=5).float()
     out = ace(x, attrs, sc=None)
     assert out.shape == (3, ace.irreps_out.dim)
+
+@pytest.mark.parametrize("apply_cutoff", [False, True])
+def test_tace_edge_tiles_preserve_density_and_input_gradients(monkeypatch, apply_cutoff):
+    from enerzyme.models.tace import interaction
+
+    torch.manual_seed(31)
+    layer = interaction.CgtpInteraction(
+        layer=0, num_layers=1, num_elements=2, num_channel=3, Lmax=1, lmax=1,
+        irreps_in=o3.Irreps("3x0e+3x1o"), edge_feats_channel=4,
+        avg_num_neighbors=2.0, radial_mlp=[5], scatter_norm="density",
+    ).eval().double().requires_grad_(False)
+    # Unsorted, repeated edges, one isolated atom and a receiver spanning tiles.
+    edges = torch.tensor([[1, 0, 2, 0, 2, 1], [2, 1, 1, 1, 0, 0]])
+    nodes = torch.randn(4, 12, dtype=torch.double, requires_grad=True)
+    elements = torch.eye(2, dtype=torch.double).repeat(2, 1)
+    basis = torch.randn(6, 4, dtype=torch.double, requires_grad=True)
+    directions = torch.randn_like(basis, requires_grad=True)
+    window = torch.rand(6, 1, dtype=torch.double, requires_grad=True) if apply_cutoff else None
+    inputs = (nodes, basis, directions) + ((window,) if apply_cutoff else ())
+
+    def forward():
+        return layer(nodes, elements, basis, directions, edges, window)[0]
+
+    native = forward()
+    upstream = torch.randn_like(native)
+    expected = torch.autograd.grad(native, inputs, upstream)
+    monkeypatch.setattr(interaction, "md_cuda_enabled", lambda _: True)
+    assert layer._edge_tile_size(nodes, 1 << 30) > 0
+    with layer.rejector.register_forward_hook(lambda *_: None):
+        assert layer._edge_tile_size(nodes, 1 << 30) == 0
+    monkeypatch.setattr(layer, "_edge_tile_size", lambda *args: 2)
+    tiled = forward()
+    torch.testing.assert_close(tiled, native)
+    for actual, reference in zip(torch.autograd.grad(tiled, inputs, upstream), expected):
+        torch.testing.assert_close(actual, reference)
