@@ -7,6 +7,7 @@ from enerzyme.models.mp.graph import (
     path_pairs,
     receiver_csr,
     receiver_pairs,
+    receiver_tile_ranges,
     reverse_edge_index,
 )
 
@@ -81,6 +82,13 @@ def test_receiver_csr_groups_edges():
         group = perm[offsets[a]:offsets[a + 1]]
         assert torch.all(receiver[group] == a)
         assert len(group) == int(counts[a])
+
+
+def test_receiver_tiles_cover_isolated_nodes_and_keep_oversized_neighborhood():
+    offsets = [0, 0, 2, 2, 11, 12, 12]
+    assert list(receiver_tile_ranges(offsets, 3)) == [(0, 3), (3, 4), (4, 6)]
+    assert list(receiver_tile_ranges(offsets, 3, 2)) == [(0, 2), (2, 3), (3, 4), (4, 6)]
+    assert list(receiver_tile_ranges([0], 3)) == []
 
 
 def test_context_swap_and_cache():

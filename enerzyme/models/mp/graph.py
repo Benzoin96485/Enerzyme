@@ -18,6 +18,7 @@ instead of being looked up by identity.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Hashable, NamedTuple, Optional, Protocol, Set, Tuple
 
@@ -189,6 +190,24 @@ class ReceiverCSR(NamedTuple):
     counts: Tensor
     offsets: Tensor
     perm: Tensor
+
+
+def receiver_tile_ranges(offsets: list[int], max_edges: int, max_nodes: Optional[int] = None):
+    """Yield contiguous receiver intervals from host CSR offsets.
+
+    An individual neighborhood larger than the edge budget gets a tile of its
+    own. Keeping it whole preserves receiver-wise normalization and softmax.
+    """
+    if max_edges < 1 or (max_nodes is not None and max_nodes < 1):
+        raise ValueError("receiver tile budgets must be positive")
+    n = len(offsets) - 1
+    first = 0
+    while first < n:
+        limit = n if max_nodes is None else min(n, first + max_nodes)
+        stop = bisect_right(offsets, offsets[first] + max_edges, first + 1, limit + 1) - 1
+        stop = max(first + 1, stop)
+        yield first, stop
+        first = stop
 
 
 class EdgePairs(NamedTuple):
