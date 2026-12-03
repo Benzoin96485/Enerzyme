@@ -134,6 +134,28 @@ checks the results on each frame. SchNet and PhysNet use short-range energy
 models here. The measured configurations, including the larger scalar graphs,
 are recorded in :file:`test/fixtures/validation/md_message_passing.json`.
 
+For large CUDA graphs, EquFlash and spherical TACE evaluate radial weights
+and tensor products on subsets of edges. ViSNet, FreeCG, TorchMD-ET, eSCN,
+EquiformerV2, EquiformerV3 and TECE can compute all messages for a subset
+of receiving atoms and recompute their edge activations when taking forces.
+Each attention denominator includes the receiver's full neighborhood.
+LEFTNet and AlphaNet can recompute their wide local-frame encodings and
+directional gates. Dispatch uses graph size and precision. The vector and
+local-frame message paths also account for device memory capacity. To compare with
+the ordinary calculation on a given GPU, run :file:`scripts/bench_molecular_md.py`
+on the same checkpoint and trajectory with and without ``--no-fused-kernels``.
+
+The HcgC measurements in :file:`test/fixtures/validation/molecular_md_receiver_tiles.json`
+record synchronized energy and full-force evaluations for 545 and 5,999 atoms,
+the median of five timed frames after two warmups, and peak allocated GPU memory.
+:file:`test/fixtures/validation/molecular_md_latest.csv` lists the latest measured
+latencies for all 59 canonical presets and identifies the source of each row.
+The distinct SpookyNet comparison in
+:file:`test/fixtures/validation/molecular_md_spookynet_branch_replay.json`
+uses one four-member checkpoint to compare the pre-optimization baseline, the
+SpookyNet optimization branch, the development branch and the unified implementation
+on the same GPU.
+
 Measuring training and prediction
 ---------------------------------
 
