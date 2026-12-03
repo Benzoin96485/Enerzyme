@@ -1,0 +1,656 @@
+{
+  "baseline": "eb3b80315df3420ea5ac3cf2f09dc27c01888987",
+  "device": "Tesla V100-PCIE-32GB",
+  "torch": "2.13.0+cu126",
+  "protocol": {
+    "model": "Untrained registered defaults, frozen weights. FP32 state initialized on CPU with torch and NumPy seed 524. Digest covers parameter and buffer names, dtypes, shapes and bytes.",
+    "calculator": "ASECalculator full open-boundary molecule, skin 0.6 angstrom, default model unit conversion, neutral charge, multiplicity one. Each wall time includes energy, all forces, and CUDA synchronization. First two frames excluded from hot median. Precision controls use exactly the same FP32 coordinates cast to their requested dtype.",
+    "trajectory": "Moving HcgC frames from molecular_pdb_md.json. Frames 0 through 6 inclusive when seven samples are available. Same coordinates are replayed across model versions.",
+    "precision": "Throughput uses FP32 with highest matmul precision and normal CUDA reduction order. The deterministic launch uses CUBLAS_WORKSPACE_CONFIG=:4096:8. The periodic checks use a single periodic axis in a 12.3 by 18.7 by 16.5 angstrom cell."
+  },
+  "structures": {
+    "hcg545": {
+      "atoms": 545,
+      "source": "example/NNP4MTase/QM_cluster/Yang-case/HcgC/raw/cluster-capped.pdb",
+      "selection": "all",
+      "waters": 19,
+      "sha256": "c9e528064bb7521afad547909f1be66c8fa4886134f3df95b07ab1b7757c3d4e",
+      "trajectory_npy_sha256": "854fcfc75158837057359937b95dc57a5102b7a4ef8987c08c9c8bfa5aca6179"
+    },
+    "hcg6000": {
+      "atoms": 5999,
+      "source": "example/NNP4MTase/QM_cluster/Yang-case/HcgC/raw/initial.pdb",
+      "selection": "hydrated",
+      "waters": 434,
+      "sha256": "da279e618627b52f48920bd4f1d2f7037306569de6b5b4baeffeb62528ebe2f9",
+      "trajectory_npy_sha256": "0b666fef2ecbef3709198a40ac5c89783f27b87ed8bdd0d01c3c533731a580b4"
+    }
+  },
+  "mace_polar": {
+    "baseline": [
+      {
+        "status": "ok",
+        "atoms": 545,
+        "frames": 7,
+        "job": "6383453",
+        "weights_sha256": "9ef4e666bc9f37cc4f181aad51a63a0dacdf1a6d247a62ba1fd437c53f79e129",
+        "peak_allocated_GiB": 2.6939,
+        "ms_per_frame": [
+          1728.407,
+          289.473,
+          152.778,
+          144.115,
+          142.021,
+          141.681,
+          142.022
+        ],
+        "hot_median_ms": 142.022
+      },
+      {
+        "status": "oom",
+        "atoms": 5999,
+        "frames": 0,
+        "job": "6383433",
+        "weights_sha256": "9ef4e666bc9f37cc4f181aad51a63a0dacdf1a6d247a62ba1fd437c53f79e129",
+        "peak_allocated_GiB": 29.479,
+        "allocation_failure": "CUDA out of memory. Tried to allocate 4.29 GiB."
+      }
+    ],
+    "optimized": [
+      {
+        "status": "ok",
+        "atoms": 545,
+        "frames": 7,
+        "job": "6383475",
+        "weights_sha256": "9ef4e666bc9f37cc4f181aad51a63a0dacdf1a6d247a62ba1fd437c53f79e129",
+        "peak_allocated_GiB": 0.284,
+        "end_of_frame_allocated_GiB": [
+          0.0649,
+          0.0649,
+          0.0649,
+          0.0649,
+          0.0649,
+          0.0649,
+          0.0649
+        ],
+        "ms_per_frame": [
+          24883.682,
+          220.177,
+          128.484,
+          51.725,
+          51.329,
+          51.561,
+          51.622
+        ],
+        "hot_median_ms": 51.622
+      },
+      {
+        "status": "ok",
+        "atoms": 5999,
+        "frames": 7,
+        "job": "6383475",
+        "weights_sha256": "9ef4e666bc9f37cc4f181aad51a63a0dacdf1a6d247a62ba1fd437c53f79e129",
+        "peak_allocated_GiB": 3.0994,
+        "end_of_frame_allocated_GiB": [
+          0.0705,
+          0.0705,
+          0.0705,
+          0.0705,
+          0.0705,
+          0.0705,
+          0.0705
+        ],
+        "ms_per_frame": [
+          3372.159,
+          629.242,
+          514.871,
+          509.167,
+          509.946,
+          510.279,
+          509.656
+        ],
+        "hot_median_ms": 509.946
+      }
+    ],
+    "correctness": [
+      {
+        "atoms": 545,
+        "frames": 1,
+        "candidate": "cuda64",
+        "reference": "polarref cuda64",
+        "jobs": [
+          "6383475",
+          "6383448"
+        ],
+        "max_abs_total_energy_eV": 2.382876118645072e-10,
+        "max_abs_force_component_eV_per_A": 2.693241185625084e-10,
+        "max_relative_force_L2": 3.0981294288956933e-14
+      },
+      {
+        "atoms": 545,
+        "frames": 1,
+        "candidate": "cuda32",
+        "reference": "polarref cuda64",
+        "jobs": [
+          "6383475",
+          "6383448"
+        ],
+        "max_abs_total_energy_eV": 0.008710734866326675,
+        "max_abs_force_component_eV_per_A": 0.02021082120563733,
+        "max_relative_force_L2": 3.44427888741802e-06
+      },
+      {
+        "atoms": 5999,
+        "frames": 1,
+        "candidate": "cuda64",
+        "reference": "polarref cuda64",
+        "jobs": [
+          "6383475",
+          "6383448"
+        ],
+        "max_abs_total_energy_eV": 1.6007106751203537e-09,
+        "max_abs_force_component_eV_per_A": 1.7571437638252974e-09,
+        "max_relative_force_L2": 6.832665821053882e-14
+      },
+      {
+        "atoms": 5999,
+        "frames": 1,
+        "candidate": "cuda32",
+        "reference": "polarref cuda64",
+        "jobs": [
+          "6383475",
+          "6383448"
+        ],
+        "max_abs_total_energy_eV": 0.36397176689933985,
+        "max_abs_force_component_eV_per_A": 0.049546231256499595,
+        "max_relative_force_L2": 1.922718968878562e-06
+      },
+      {
+        "atoms": 545,
+        "frames": 1,
+        "candidate": "cuda32",
+        "reference": "polarref cuda64",
+        "jobs": [
+          "6383453",
+          "6383448"
+        ],
+        "max_abs_total_energy_eV": 0.14054667236632667,
+        "max_abs_force_component_eV_per_A": 0.177034901753359,
+        "max_relative_force_L2": 2.4981077643361423e-05
+      }
+    ],
+    "implementation": "6eb7c63959181c6120af8d6e822b15ecd72b7725",
+    "control": "polarref uses the original displaced charges, both scalar projections and original pair energy functions, streamed in receiver strips, with PyTorch autodiff for each strip. All atoms and all site pairs are included.",
+    "torch_fallback": {
+      "status": "ok",
+      "atoms": 5999,
+      "frames": 3,
+      "job": "6383434",
+      "weights_sha256": "9ef4e666bc9f37cc4f181aad51a63a0dacdf1a6d247a62ba1fd437c53f79e129",
+      "peak_allocated_GiB": 3.0951,
+      "ms_per_frame": [
+        3962.08,
+        3950.371,
+        3845.317
+      ],
+      "hot_median_ms": 3897.844
+    }
+  },
+  "spinconv": {
+    "baseline": [
+      {
+        "status": "ok",
+        "atoms": 545,
+        "frames": 7,
+        "job": "6383453",
+        "weights_sha256": "ce1ee4ed25b1dda03f412c06277c70a03d19bd8b3f88a5f6ca74e948bf13ecc8",
+        "peak_allocated_GiB": 11.1584,
+        "ms_per_frame": [
+          1073.733,
+          891.584,
+          893.319,
+          895.327,
+          895.004,
+          890.45,
+          890.397
+        ],
+        "hot_median_ms": 893.319
+      },
+      {
+        "status": "oom",
+        "atoms": 5999,
+        "frames": 0,
+        "job": "6383433",
+        "weights_sha256": "ce1ee4ed25b1dda03f412c06277c70a03d19bd8b3f88a5f6ca74e948bf13ecc8",
+        "peak_allocated_GiB": 26.0652,
+        "allocation_failure": "CUDA out of memory. Tried to allocate 11.97 GiB."
+      }
+    ],
+    "optimized": [
+      {
+        "status": "ok",
+        "atoms": 545,
+        "frames": 7,
+        "job": "6383475",
+        "weights_sha256": "ce1ee4ed25b1dda03f412c06277c70a03d19bd8b3f88a5f6ca74e948bf13ecc8",
+        "peak_allocated_GiB": 5.7962,
+        "end_of_frame_allocated_GiB": [
+          0.0884,
+          0.0884,
+          0.0884,
+          0.0884,
+          0.0884,
+          0.0884,
+          0.0884
+        ],
+        "ms_per_frame": [
+          8571.239,
+          282.2,
+          314.932,
+          281.906,
+          313.499,
+          281.958,
+          313.17
+        ],
+        "hot_median_ms": 313.17
+      },
+      {
+        "status": "ok",
+        "atoms": 5999,
+        "frames": 7,
+        "job": "6383475",
+        "weights_sha256": "ce1ee4ed25b1dda03f412c06277c70a03d19bd8b3f88a5f6ca74e948bf13ecc8",
+        "peak_allocated_GiB": 11.2638,
+        "end_of_frame_allocated_GiB": [
+          0.0972,
+          0.0972,
+          0.0972,
+          0.0972,
+          0.0972,
+          0.0972,
+          0.0972
+        ],
+        "ms_per_frame": [
+          4348.712,
+          4353.275,
+          4464.626,
+          4347.141,
+          4349.994,
+          4485.504,
+          4344.683
+        ],
+        "hot_median_ms": 4349.994
+      }
+    ],
+    "correctness": [
+      {
+        "atoms": 545,
+        "frames": 1,
+        "candidate": "cuda64det",
+        "reference": "base cuda64det",
+        "jobs": [
+          "6383475",
+          "6383433"
+        ],
+        "max_abs_total_energy_eV": 0.0,
+        "max_abs_force_component_eV_per_A": 1.5246593050577406e-19,
+        "max_relative_force_L2": 1.919862606589954e-15
+      },
+      {
+        "atoms": 545,
+        "frames": 1,
+        "candidate": "cuda64det",
+        "reference": "spinref cuda64det",
+        "jobs": [
+          "6383475",
+          "6383459"
+        ],
+        "max_abs_total_energy_eV": 0.0,
+        "max_abs_force_component_eV_per_A": 1.3552527156068805e-19,
+        "max_relative_force_L2": 1.5889024902549366e-15
+      },
+      {
+        "atoms": 5999,
+        "frames": 1,
+        "candidate": "cuda32det",
+        "reference": "spinref cuda32det",
+        "jobs": [
+          "6383475",
+          "6383459"
+        ],
+        "max_abs_total_energy_eV": 0.0,
+        "max_abs_force_component_eV_per_A": 8.185452315956354e-11,
+        "max_relative_force_L2": 7.773277151209307e-07
+      },
+      {
+        "atoms": 96,
+        "frames": 1,
+        "candidate": "cuda64pbcdet",
+        "reference": "base7 cuda64pbcdet",
+        "jobs": [
+          "6383475",
+          "6383453"
+        ],
+        "max_abs_total_energy_eV": 1.1102230246251565e-16,
+        "max_abs_force_component_eV_per_A": 1.0842021724855044e-19,
+        "max_relative_force_L2": 1.286561766372628e-15
+      },
+      {
+        "atoms": 545,
+        "frames": 7,
+        "candidate": "cuda32",
+        "reference": "base7 cuda32",
+        "jobs": [
+          "6383475",
+          "6383453"
+        ],
+        "max_abs_total_energy_eV": 7.152557373046875e-07,
+        "max_abs_force_component_eV_per_A": 5.557012627832592e-10,
+        "max_relative_force_L2": 5.411980771523142e-06
+      }
+    ],
+    "implementation": "ab58d6b602109ccc2c738feeb97317fdfe074171",
+    "control": "spinref rebatches the original cuDNN pool_grid, splat and species mixture along output edges using PyTorch checkpointing and leaves the original graph projection intact. Deterministic mode fixes the receiver sums for identical discrete frames.",
+    "native_tiled_cudnn_5999_first_frame_s": 17.90004690620117
+  },
+  "gemnet-oc": {
+    "baseline": [
+      {
+        "status": "oom",
+        "atoms": 545,
+        "frames": 0,
+        "job": "6383433",
+        "weights_sha256": "bb5863f1fa9d04f14e78a0c895c0dd42500ec264710f24007b31d4503924fafc",
+        "peak_allocated_GiB": 22.4101,
+        "allocation_failure": "CUDA out of memory. Tried to allocate 23.28 GiB."
+      },
+      {
+        "status": "oom",
+        "atoms": 5999,
+        "frames": 0,
+        "job": "6383433",
+        "weights_sha256": "bb5863f1fa9d04f14e78a0c895c0dd42500ec264710f24007b31d4503924fafc",
+        "peak_allocated_GiB": 20.3891,
+        "allocation_failure": "CUDA out of memory. Tried to allocate 21.02 GiB."
+      }
+    ],
+    "optimized": [
+      {
+        "status": "ok",
+        "atoms": 545,
+        "frames": 7,
+        "job": "6383494",
+        "weights_sha256": "bb5863f1fa9d04f14e78a0c895c0dd42500ec264710f24007b31d4503924fafc",
+        "peak_allocated_GiB": 6.1916,
+        "end_of_frame_allocated_GiB": [
+          0.1692,
+          0.1692,
+          0.1692,
+          0.1692,
+          0.1692,
+          0.1692,
+          0.1692
+        ],
+        "ms_per_frame": [
+          1045.527,
+          1020.473,
+          1012.627,
+          1023.345,
+          1015.439,
+          1007.701,
+          1000.367
+        ],
+        "hot_median_ms": 1012.627
+      },
+      {
+        "status": "ok",
+        "atoms": 5999,
+        "frames": 7,
+        "job": "6383494",
+        "weights_sha256": "bb5863f1fa9d04f14e78a0c895c0dd42500ec264710f24007b31d4503924fafc",
+        "peak_allocated_GiB": 26.365,
+        "end_of_frame_allocated_GiB": [
+          0.219,
+          0.219,
+          0.219,
+          0.219,
+          0.219,
+          0.219,
+          0.219
+        ],
+        "ms_per_frame": [
+          20467.69,
+          20386.865,
+          20192.486,
+          20134.475,
+          20142.415,
+          20236.267,
+          20533.441
+        ],
+        "hot_median_ms": 20192.486
+      }
+    ],
+    "correctness": [
+      {
+        "atoms": 96,
+        "frames": 1,
+        "candidate": "cpu64det",
+        "reference": "ocnative cpu64det",
+        "jobs": [
+          "6383457",
+          "6383458"
+        ],
+        "max_abs_total_energy_eV": 2.2737367544323206e-13,
+        "max_abs_force_component_eV_per_A": 4.263256414560601e-13,
+        "max_relative_force_L2": 1.2753591196471384e-15
+      },
+      {
+        "atoms": 32,
+        "frames": 1,
+        "candidate": "cuda64det",
+        "reference": "base cuda64det",
+        "jobs": [
+          "6383494",
+          "6383433"
+        ],
+        "max_abs_total_energy_eV": 3.907985046680551e-14,
+        "max_abs_force_component_eV_per_A": 9.947598300641403e-14,
+        "max_relative_force_L2": 1.0403315113321701e-15
+      },
+      {
+        "atoms": 32,
+        "frames": 1,
+        "candidate": "cuda64pbcdet",
+        "reference": "base7 cuda64pbcdet",
+        "jobs": [
+          "6383494",
+          "6383453"
+        ],
+        "max_abs_total_energy_eV": 8.881784197001252e-15,
+        "max_abs_force_component_eV_per_A": 9.947598300641403e-14,
+        "max_relative_force_L2": 8.869516581024782e-16
+      },
+      {
+        "atoms": 96,
+        "frames": 1,
+        "candidate": "cuda64det",
+        "reference": "ocnative cpu64det",
+        "jobs": [
+          "6383494",
+          "6383458"
+        ],
+        "max_abs_total_energy_eV": 0.0,
+        "max_abs_force_component_eV_per_A": 2.1174173525650986e-12,
+        "max_relative_force_L2": 6.48558688923997e-15
+      },
+      {
+        "atoms": 545,
+        "frames": 1,
+        "candidate": "cuda64det",
+        "reference": "ocsame cpu64det",
+        "jobs": [
+          "6383494",
+          "6383457"
+        ],
+        "max_abs_total_energy_eV": 1.4551915228366852e-11,
+        "max_abs_force_component_eV_per_A": 1.7621459846850485e-11,
+        "max_relative_force_L2": 1.2154433275830126e-14
+      },
+      {
+        "atoms": 545,
+        "frames": 1,
+        "candidate": "cuda32",
+        "reference": "ocsame cpu64det",
+        "jobs": [
+          "6383494",
+          "6383457"
+        ],
+        "max_abs_total_energy_eV": 0.018119997352187056,
+        "max_abs_force_component_eV_per_A": 0.015251492983679782,
+        "max_relative_force_L2": 6.207949313804899e-06
+      },
+      {
+        "atoms": 48,
+        "frames": 5,
+        "candidate": "cuda32",
+        "reference": "base7 cuda32",
+        "jobs": [
+          "6383494",
+          "6383453"
+        ],
+        "max_abs_total_energy_eV": 7.62939453125e-05,
+        "max_abs_force_component_eV_per_A": 0.0001220703125,
+        "max_relative_force_L2": 5.373633214355569e-07
+      }
+    ],
+    "implementation": "095bb977fa33f8af699f11ad294cee7cd5822fee",
+    "control": "ocnative evaluates the unchanged CPU model. ocsame enumerates original explicit quadruplets, streams the original angular-message outer product and per-quadruplet circular radial projections on CPU. Both load the exact FP32 state used on CUDA. Periodic control uses the original GPU model.",
+    "first_frame_graph": [
+      {
+        "atoms": 545,
+        "root_edges": 144554,
+        "main_edges": 17002,
+        "central_bonds": 4360,
+        "atom_atom_edges": 144554,
+        "quadruplets": 3984582,
+        "job": "6383532"
+      },
+      {
+        "atoms": 5999,
+        "root_edges": 3076138,
+        "main_edges": 188910,
+        "central_bonds": 47992,
+        "atom_atom_edges": 3076138,
+        "quadruplets": 44088097,
+        "job": "6383532"
+      }
+    ],
+    "scope": "Eager CUDA MD, FP32 with highest matmul precision or FP64; explicit interaction tables are used for autocast, reduced FP32 matmul precision, training, compiled evaluation and observed/customized interactions.",
+    "small_graph_baseline": {
+      "status": "ok",
+      "atoms": 48,
+      "frames": 5,
+      "job": "6383453",
+      "weights_sha256": "bb5863f1fa9d04f14e78a0c895c0dd42500ec264710f24007b31d4503924fafc",
+      "peak_allocated_GiB": 8.2186,
+      "ms_per_frame": [
+        277.476,
+        265.027,
+        264.988,
+        264.889,
+        265.557
+      ],
+      "hot_median_ms": 264.988
+    },
+    "small_graph_optimized": {
+      "status": "ok",
+      "atoms": 48,
+      "frames": 7,
+      "job": "6383494",
+      "weights_sha256": "bb5863f1fa9d04f14e78a0c895c0dd42500ec264710f24007b31d4503924fafc",
+      "peak_allocated_GiB": 0.7141,
+      "end_of_frame_allocated_GiB": [
+        0.1669,
+        0.1669,
+        0.1669,
+        0.1669,
+        0.1669,
+        0.1669,
+        0.1669
+      ],
+      "ms_per_frame": [
+        161.654,
+        135.759,
+        132.138,
+        131.614,
+        133.921,
+        135.177,
+        132.287
+      ],
+      "hot_median_ms": 132.287
+    },
+    "central_difference": {
+      "atoms": 5999,
+      "dtype": "FP32",
+      "job": "6383494",
+      "component": [
+        46,
+        1
+      ],
+      "displacement_A": 0.00048828125,
+      "autograd_force_eV_per_A": 26119.349609375,
+      "difference_force_eV_per_A": 25600.0,
+      "relative_error": 0.0198837113918254,
+      "fp64_energy_control": {
+        "job": "6383547",
+        "method": "FP64 forward energies with force output disabled, deterministic CUDA, identical weights. Both central differences perturb the same component around the unshifted FP32 coordinates.",
+        "first_frame_energy_eV": -520538.09695684654,
+        "step_sweep": [
+          {
+            "h_A": 0.00048828125,
+            "central_difference_eV_per_A": 26109.87947165966,
+            "relative_error_against_fp32_force": 0.0003625717277408987
+          },
+          {
+            "h_A": 0.0001220703125,
+            "central_difference_eV_per_A": 26118.693811655045,
+            "relative_error_against_fp32_force": 2.510773544376692e-05
+          }
+        ]
+      }
+    }
+  },
+  "validation": {
+    "cpu_integration": {
+      "passed": 124,
+      "skipped": 10,
+      "job": "6383495",
+      "scope": "MACE-POLAR and GTOs, SpinConv, GemNet-OC and shared GemNet T/Q layers, molecular pairs, periodic ASE, ensemble forces, shared pipeline and compiled GemNet-OC force/parameter gradients."
+    },
+    "cuda_gto_and_mace_polar": {
+      "passed": 27,
+      "job": "6383445"
+    },
+    "cpu_gemnet_oc": {
+      "passed": 16,
+      "job": "6383497",
+      "scope": "Explicit-image feature/force/parameter checks, old-signature module and hook controls, immediate release of cached geometry without garbage collection, and compiled force gradients."
+    },
+    "cuda_spinconv_inductor": {
+      "passed": 1,
+      "job": "6383470"
+    },
+    "triton_offline_compilation": {
+      "targets": [
+        "sm70",
+        "sm90"
+      ],
+      "modes": [
+        "forward",
+        "backward"
+      ],
+      "job": "6383451"
+    },
+    "hardware_limitation": "Runtime and throughput measurements used only the listed GPU. No H200 runtime result."
+  }
+}
