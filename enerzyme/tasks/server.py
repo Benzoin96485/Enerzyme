@@ -4,7 +4,6 @@ from typing import Any, Dict, Optional
 from addict import Dict as AddictDict
 from ase import Atoms
 from ase.calculators.calculator import Calculator
-from ase.units import Bohr, Hartree
 import numpy as np
 import torch
 from torch.nn import Module
@@ -30,8 +29,6 @@ class Server:
         self.neighbor_list_type = config.Server.get("neighbor_list", "full")
         self.cuda = config.Server.get("cuda", False)
         self.dtype = DTYPE_MAPPING[config.Server.get("dtype", "float64")]
-        self.Hartree_in_E = config.Server.get("Hartree_in_E", 1)
-        self.Bohr_in_R = config.Server.get("Bohr_in_R", Bohr)
         self.device = torch.device("cuda:0" if torch.cuda.is_available() and self.cuda else "cpu")
         self.out_dir = out_dir
         self.transform = transform
@@ -63,12 +60,16 @@ class Server:
             neighbor_list_cutoff=config.Server.get("neighbor_list_cutoff"),
             neighbor_list_skin=config.Server.get("neighbor_list_skin", 0.0),
             use_fused_kernels=config.Server.get("fused_kernels", True),
-            Hartree_in_E=self.Hartree_in_E,
+            Hartree_in_E=config.Server.get("Hartree_in_E"),
+            Bohr_in_R=config.Server.get("Bohr_in_R"),
             internal_calculator_weight=self.internal_calculator_weight,
             uncertainty_calculator_config=self.uncertainty_calculator_config,
             external_calculator=external_calculator,
             external_calculator_config=self.external_calculator_config,
         )
+
+        self.Hartree_in_E = self.calculator.Hartree_in_E
+        self.Bohr_in_R = self.calculator.Bohr_in_R
 
     def calculate(self, info):
         features = info.get("features", None)
@@ -93,11 +94,10 @@ class Server:
                 properties=["energy", "forces", "dipole", "charges", "polarizability"],
             )
             results = self.calculator.results.copy()
-        inv = self.Hartree_in_E / Hartree
 
         output = {
-            "E": [np.asarray(results["energy"]).reshape(()) * inv],
-            "Fa": [np.asarray(results["forces"]) * inv],
+            "E": [np.asarray(results["energy"]).reshape(()) / self.calculator.E_conversion_factor],
+            "Fa": [np.asarray(results["forces"]) / self.calculator.F_conversion_factor],
         }
         if "dipole" in results:
             output["M2"] = [np.asarray(results["dipole"])]

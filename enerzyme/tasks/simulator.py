@@ -73,6 +73,8 @@ class Simulation:
         self.constraint_config = config.Simulation.get("constraint", None)
         self.sampling_config = config.Simulation.get("sampling", None)
         self.optimize_config = config.Simulation.get("optimize", None)
+        self.Hartree_in_E = config.Simulation.get("Hartree_in_E")
+        self.Bohr_in_R = config.Simulation.get("Bohr_in_R")
         self.fs_in_t = config.Simulation.get("fs_in_t", 1)
         self.log_interval = config.Simulation.get("log_interval", 20)
         self.neighbor_list_type = config.Simulation.get("neighbor_list", "full")
@@ -106,6 +108,8 @@ class Simulation:
             self.external_calculator = None
         self.calculator = ASECalculator(
             model=self.model,
+            Hartree_in_E=self.Hartree_in_E,
+            Bohr_in_R=self.Bohr_in_R,
             device=self.device,
             dtype=self.dtype,
             neighbor_list_type=self.neighbor_list_type,

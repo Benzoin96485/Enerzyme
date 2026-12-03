@@ -48,7 +48,11 @@ Common keys:
 - :code:`constraint` — :code:`fix_atom`, :code:`Hookean_allpairs`, etc.
 
 .. caution::
-    **Units.** Model :code:`Hartree_in_E` and :code:`Bohr_in_R` from training define energy and force units in ASE. MD configs may set :code:`fs_in_t` and :code:`Hartree_in_E` under :code:`Simulation` for time-step conversion.
+    ASE reads positions and cells in Å and returns energies in eV and forces in eV/Å.
+    The calculator reads the model's coordinate unit and the energy unit restored by
+    the inverse data transform. Override these with :code:`Simulation.Bohr_in_R`
+    and :code:`Simulation.Hartree_in_E` for checkpoints with different conventions.
+    :code:`Simulation.fs_in_t` controls the time step.
 
 Single-point energy (:code:`task: sp`)
 --------------------------------------

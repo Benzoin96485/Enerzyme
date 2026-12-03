@@ -5,7 +5,8 @@ import numpy as np
 import ase
 import torch
 from ase.calculators.calculator import Calculator, all_changes
-from ase.units import Hartree
+from ase import units
+from ase.units import Bohr, Hartree
 from ..data.transform import Transform
 from ..data.neighbor_list import CachedCutoffNeighborList, cutoff_neighbor_list, full_neighbor_list
 from ..models.layers.gradient import molecular_dynamics_output
@@ -44,7 +45,7 @@ class ASECalculator(Calculator):
         dtype: Optional[torch.dtype]=None,
         transform: Optional[Transform]=None,
         neighbor_list_type: Optional[str]="full",
-        Hartree_in_E: float=1,
+        Hartree_in_E: Optional[float]=None,
         internal_calculator_weight: float=1.0,
         uncertainty_calculator_config: Optional[Dict[str, Any]]=None,
         external_calculator: Optional[Calculator]=None,
@@ -52,6 +53,7 @@ class ASECalculator(Calculator):
         neighbor_list_cutoff: Optional[float]=None,
         neighbor_list_skin: float=0.0,
         use_fused_kernels: bool=True,
+        Bohr_in_R: Optional[float]=None,
         **params: Dict[str, Any]
     ) -> None:
         Calculator.__init__(
@@ -75,8 +77,24 @@ class ASECalculator(Calculator):
         self.use_fused_kernels = use_fused_kernels
         self._md_neighbors = None
         self.transform = transform
-        self.Hartree_in_E = Hartree_in_E
+        if Hartree_in_E is None:
+            Hartree_in_E = getattr(model, "Hartree_in_E", 1.0)
+            # inverse_transform restores the original dataset energy unit.
+            if isinstance(transform, Transform) and transform.transform_args:
+                conversion = transform.transform_args.get("energy_unit_conversion")
+                if conversion:
+                    Hartree_in_E = Hartree / getattr(units, conversion["old_unit"])
+        self.Hartree_in_E = float(Hartree_in_E)
+        self.Bohr_in_R = float(getattr(model, "Bohr_in_R", Bohr) if Bohr_in_R is None else Bohr_in_R)
+        for name, value in (("Hartree_in_E", self.Hartree_in_E), ("Bohr_in_R", self.Bohr_in_R)):
+            if not np.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
         self.E_conversion_factor = Hartree / self.Hartree_in_E
+        # Older Å presets round the Bohr constant to ten decimal places.
+        if np.isclose(self.Bohr_in_R, Bohr, rtol=1e-8, atol=0.0):
+            self.Bohr_in_R = Bohr
+        self.model_lengths_per_angstrom = self.Bohr_in_R / Bohr
+        self.F_conversion_factor = self.E_conversion_factor * self.model_lengths_per_angstrom
         self.internal_calculator_weight = internal_calculator_weight
         self.external_calculator = external_calculator
         if self.external_calculator is None:
@@ -148,8 +166,8 @@ class ASECalculator(Calculator):
 
         results["energy"] = E_mean.squeeze() * self.E_conversion_factor
         biases["energy"] = E_bias * self.E_conversion_factor
-        results["forces"] = F_mean.squeeze() * self.E_conversion_factor
-        biases["forces"] = F_bias * self.E_conversion_factor
+        results["forces"] = F_mean.squeeze() * self.F_conversion_factor
+        biases["forces"] = F_bias * self.F_conversion_factor
         if "M2" in output:
             results["dipole"] = output["M2"][0]
         if "Qa" in output:
@@ -175,6 +193,11 @@ class ASECalculator(Calculator):
             changes.append("cluster_ids")
         return changes
 
+    def _model_lengths(self, angstroms):
+        if self.model_lengths_per_angstrom == 1.0:
+            return angstroms
+        return angstroms * self.model_lengths_per_angstrom
+
     def _prepare_input(self, atoms: ase.Atoms) -> Dict[str, Any]:
         charge = atoms.info.get("charge", 0)
         spin = atoms.info.get("spin", 0) - 1
@@ -197,19 +220,20 @@ class ASECalculator(Calculator):
         features = {
             "Q": charge,
             "S": spin,
-            "Ra": atoms.positions,
+            "Ra": self._model_lengths(atoms.positions),
             "Za": atoms.numbers,
             "N": len(atoms)
         }
         if self.neighbor_list_type == "cutoff":
-            geometry = (atoms.positions, self.neighbor_list_cutoff, atoms.cell.array, atoms.pbc)
+            cell = self._model_lengths(atoms.cell.array)
+            geometry = (features["Ra"], self.neighbor_list_cutoff, cell, atoms.pbc)
             if self.neighbor_list_skin > 0:
                 idx_i, idx_j, offsets = self._cutoff_neighbors(*geometry, self.neighbor_list_skin)
             else:
                 idx_i, idx_j, offsets = cutoff_neighbor_list(*geometry)
             features.update(
                 idx_i=idx_i, idx_j=idx_j, N_pair=len(idx_i), offsets=offsets,
-                cell=atoms.cell.array, pbc=atoms.pbc,
+                cell=cell, pbc=atoms.pbc,
             )
         elif atoms.pbc.any():
             raise ValueError(
@@ -230,7 +254,8 @@ class ASECalculator(Calculator):
         return net_input
 
     def _molecular_input(self, atoms, charge, spin):
-        positions = torch.tensor(atoms.positions, device=self.device, dtype=self.dtype, requires_grad=True)
+        positions = torch.tensor(self._model_lengths(atoms.positions), device=self.device,
+                                 dtype=self.dtype, requires_grad=True)
         cutoff = None
         # At 32 atoms and below, cached explicit pairs cost less than rebuilding
         # a radius graph each frame on both the measured CPU and CUDA workloads.
@@ -300,7 +325,7 @@ class ASECalculator(Calculator):
             self.transform.inverse_transform(output)
         if self.uncertainty_calculator_config is None:
             results["energy"] = output["E"][0] * self.E_conversion_factor
-            results["forces"] = output["Fa"][0] * self.E_conversion_factor
+            results["forces"] = output["Fa"][0] * self.F_conversion_factor
             if "M2" in output:
                 results["dipole"] = output["M2"][0]
             if "Qa" in output:
@@ -366,7 +391,7 @@ def get_patched_calculator(calculator_patch_module: object, external_calculator_
     return external_calculator
 
 
-def get_calculator(model_dir: str, device: str="cuda", dtype: str="float64", model_config_path: Optional[str] = None, calculator_patch: Optional[str] = None, neighbor_list_type: Optional[str]="full", Hartree_in_E: float=1, internal_calculator_weight: float=1.0, uncertainty_calculator_config: Optional[Dict[str, Any]]=None, external_calculator: Optional[Calculator]=None, external_calculator_config: Optional[Dict[str, Any]]=None, neighbor_list_cutoff: Optional[float]=None, neighbor_list_skin: float=0.0, use_fused_kernels: bool=True):
+def get_calculator(model_dir: str, device: str="cuda", dtype: str="float64", model_config_path: Optional[str] = None, calculator_patch: Optional[str] = None, neighbor_list_type: Optional[str]="full", Hartree_in_E: Optional[float]=None, internal_calculator_weight: float=1.0, uncertainty_calculator_config: Optional[Dict[str, Any]]=None, external_calculator: Optional[Calculator]=None, external_calculator_config: Optional[Dict[str, Any]]=None, neighbor_list_cutoff: Optional[float]=None, neighbor_list_skin: float=0.0, use_fused_kernels: bool=True, Bohr_in_R: Optional[float]=None):
     from ..models import get_model_str, build_model, get_pretrain_path
     from ..utils import YamlHandler, logger
     from .trainer import DTYPE_MAPPING, _load_state_dict
@@ -406,6 +431,7 @@ def get_calculator(model_dir: str, device: str="cuda", dtype: str="float64", mod
                 neighbor_list_skin=neighbor_list_skin,
                 use_fused_kernels=use_fused_kernels,
                 Hartree_in_E=Hartree_in_E,
+                Bohr_in_R=Bohr_in_R,
                 internal_calculator_weight=internal_calculator_weight,
                 uncertainty_calculator_config=uncertainty_calculator_config,
                 external_calculator=external_calculator,

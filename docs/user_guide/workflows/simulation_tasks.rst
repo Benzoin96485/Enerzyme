@@ -40,7 +40,12 @@ Shared Simulation keys
 - :code:`fused_kernels` — enables supported CUDA inference operators in the ASE
   calculator (default ``true``). Set it to ``false`` for the native PyTorch path.
 - :code:`idx_start_from` — 1 (1-based) or 0 (0-based) for constraints and scans
-- :code:`Hartree_in_E`, :code:`fs_in_t` — unit conversion for integrators
+- :code:`Hartree_in_E` — optional override for one Hartree in the energy unit
+  after inverse transforms (1 for Hartree, about 27.211386 for eV).
+- :code:`Bohr_in_R` — optional override for one Bohr in model coordinates
+  (about 0.52917721 for Å, 1 for Bohr). Supply :code:`neighbor_list_cutoff`
+  and :code:`neighbor_list_skin` in those model coordinates.
+- :code:`fs_in_t` — numerical value of one femtosecond in the configured time unit.
 
 For ViSNet-LSRM or E2Former-LSR trained with ``fragment_mode: precomputed``,
 supply one integer fragment label per atom in the ASE array ``cluster_ids``

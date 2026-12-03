@@ -21,6 +21,11 @@ class EnergyReduceLayer(BaseFFLayer):
         Ea = relevant_input["Ea"]
         for k, v in relevant_input.items():
             if k[0] == "E" and k[-1] == "a" and len(k) > 2:
+                # Atom is the leading axis; a shared atomic term applies to every head.
+                if Ea.ndim == 2 and v.ndim == 1:
+                    v = v.unsqueeze(-1)
+                elif Ea.ndim == 1 and v.ndim == 2:
+                    Ea = Ea.unsqueeze(-1)
                 Ea = Ea + v
         if relevant_input["batch_seg"] is not None:
             batch_seg = relevant_input["batch_seg"]

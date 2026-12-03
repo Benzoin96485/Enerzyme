@@ -1,5 +1,7 @@
 import numpy as np
 import pytest
+import torch
+from ase.units import Bohr, Hartree
 from enerzyme.tasks.calculator import ASECalculator
 
 
@@ -8,10 +10,8 @@ NA = 5
 NM = 4
 
 
-def _calculator() -> ASECalculator:
-    calc = ASECalculator.__new__(ASECalculator)
-    calc.E_conversion_factor = 1.0
-    return calc
+def _calculator(bohr_in_r=Bohr) -> ASECalculator:
+    return ASECalculator(model=torch.nn.Identity(), Hartree_in_E=Hartree, Bohr_in_R=bohr_in_r)
 
 
 def _shallow_output(R: np.ndarray, c: float) -> dict:
@@ -43,8 +43,9 @@ def _finite_difference_forces(calc, make_output, R, B, h=1e-6):
 
 
 @pytest.mark.parametrize("exponent", [0.1, 0.5, 2.0])
-def test_udd_shallow_ensemble_force_is_negative_bias_gradient(exponent):
-    calc = _calculator()
+@pytest.mark.parametrize("bohr_in_r", [Bohr, 1.0])
+def test_udd_shallow_ensemble_force_is_negative_bias_gradient(exponent, bohr_in_r):
+    calc = _calculator(bohr_in_r)
     R = np.random.default_rng(0).normal(size=(NA, 3))
     c = 1e-4
     B = c * np.sum(R ** 2) / (2 * NA * exponent)
@@ -52,7 +53,8 @@ def test_udd_shallow_ensemble_force_is_negative_bias_gradient(exponent):
     _, biases = calc._calculate_UDD(make_output(R), A=A, B=B)
     assert biases["energy"] == pytest.approx(A * (np.exp(-exponent) - 1))
     np.testing.assert_allclose(
-        biases["forces"], _finite_difference_forces(calc, make_output, R, B), rtol=1e-5, atol=1e-10
+        biases["forces"], _finite_difference_forces(calc, make_output, R, B) * (bohr_in_r / Bohr),
+        rtol=1e-5, atol=1e-10
     )
 
 

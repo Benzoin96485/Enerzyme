@@ -4,7 +4,7 @@ import pytest
 import torch
 from addict import Dict
 from ase import Atoms
-from ase.units import Hartree
+from ase.units import Bohr, Hartree
 
 from enerzyme.data.transform import Transform
 from enerzyme.models.layers.geometry import DistanceLayer
@@ -84,3 +84,64 @@ def test_verlet_skin_tracks_periodic_images_cell_and_cutoff():
             calc.calculate(atoms, properties=["energy", "forces"])
         for prop in ("energy", "forces"):
             np.testing.assert_allclose(cached.results[prop], reference.results[prop], atol=1e-12)
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_simulation_and_server_convert_periodic_bohr_geometry_and_forces(tmp_path, cached):
+    atoms = Atoms("H2", positions=[[0, 0, 0], [3.5, 0, 0]], cell=[4, 5, 6], pbc=True)
+    xyz = tmp_path / "sample.extxyz"
+    ase.io.write(xyz, atoms)
+    model = PairEnergy()
+    checkpoint = tmp_path / "model.pt"
+    torch.save({"model_state_dict": model.state_dict()}, checkpoint)
+    options = dict(neighbor_list="cutoff", neighbor_list_cutoff=0.6 / Bohr,
+                   neighbor_list_skin=0.2 / Bohr if cached else 0, Bohr_in_R=1, Hartree_in_E=Hartree)
+    config = Dict(System=dict(structure_file=str(xyz), charge=0, multiplicity=1),
+                  Simulation=dict(environment="ase", task="sp", **options), Server=options)
+    sim = Simulation(config, model, checkpoint, str(tmp_path), Transform())
+    server = Server(config, model, checkpoint, transform=Transform())
+
+    for r in (0.5, 0.55, 0.65):
+        sim.system.positions[1, 0] = 4 - r
+        expected_e = 0.5 * (r / Bohr)**2 if r < 0.6 else 0.0
+        expected_f = np.array([[-r, 0, 0], [r, 0, 0]]) / Bohr**2 if r < 0.6 else np.zeros((2, 3))
+        assert sim.system.get_potential_energy() == pytest.approx(expected_e)
+        np.testing.assert_allclose(sim.system.get_forces(), expected_f, atol=1e-12)
+        outputs = server.calculate({"features": {
+            "Za": [1, 1], "Ra": sim.system.positions, "cell": atoms.cell.array, "pbc": atoms.pbc,
+        }})
+        assert outputs["E"][0] == pytest.approx(expected_e)
+        np.testing.assert_allclose(outputs["Fa"][0], expected_f * Bohr, atol=1e-12)
+
+
+def test_molecular_calculator_uses_units_after_inverse_transform():
+    model = PairEnergy()
+    model.Hartree_in_E = 1.0
+    model.Bohr_in_R = 1.0
+    atoms = Atoms("H2", positions=[[0, 0, 0], [Bohr, 0, 0]])
+    transform = Transform({"energy_unit_conversion": {"old_unit": "eV", "new_unit": "Hartree"}})
+    atoms.calc = ASECalculator(model=model, dtype=torch.float64, transform=transform)
+    assert atoms.get_potential_energy() == pytest.approx(0.5 * Hartree)
+    np.testing.assert_allclose(atoms.get_forces(), [[Hartree / Bohr, 0, 0], [-Hartree / Bohr, 0, 0]], atol=1e-12)
+
+
+def test_saved_model_units_reach_public_calculator(tmp_path):
+    import yaml
+    from enerzyme.models.ff import build_model, get_ff_core
+    from enerzyme.tasks.calculator import get_calculator
+
+    _, defaults, _ = get_ff_core("PaiNN")
+    params = dict(defaults, dim_embedding=8, num_rbf=4, Hartree_in_E=Hartree, Bohr_in_R=1.0)
+    model = build_model("PaiNN", build_params=params, verbose=0)
+    model_dir = tmp_path / "ff-PaiNN"
+    model_dir.mkdir()
+    torch.save({"model_state_dict": model.state_dict()}, model_dir / "model_best.pth")
+    config = {"Datahub": {"transforms": {}}, "Modelhub": {"external_FFs": {}, "internal_FFs": {
+        "ff": {"architecture": "PaiNN", "suffix": None, "active": True, "layers": None, "build_params": params},
+    }}}
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(config))
+    calc = get_calculator(str(tmp_path), device="cpu")
+    assert calc.E_conversion_factor == pytest.approx(1)
+    assert calc.F_conversion_factor == pytest.approx(1 / Bohr)
+    atoms = Atoms("H2", positions=[[0, 0, 0], [Bohr, 0, 0]])
+    assert calc._prepare_input(atoms)["Ra"][1, 0].item() == pytest.approx(1)

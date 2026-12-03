@@ -101,4 +101,8 @@ def _build_layers(Core, layer_params, build_params, verbose):
 
     if hasattr(core, "build"):
         core.build(built_layers)
+        # Carry the configured units to inference without changing checkpoint keys.
+        for unit in ("Hartree_in_E", "Bohr_in_R"):
+            if unit in build_params:
+                setattr(core, unit, float(build_params[unit]))
     return core
