@@ -461,3 +461,29 @@ def test_compiled_fragment_dropout_preserves_random_draws_force_and_vector_gradi
             assert not config.fallback_random
     finally:
         torch.compiler.reset()
+
+
+def test_ase_precomputed_fragments_follow_labels_and_live_positions():
+    import numpy as np
+    from ase import Atoms
+    from ase.units import Hartree
+    from enerzyme.tasks.calculator import ASECalculator
+
+    torch.manual_seed(39)
+    model = _build().double().eval()
+    atoms = Atoms("OCHH", positions=[[0., 0., 0.], [.9, .15, .05], [.1, .85, .2], [.4, .2, .95]])
+    atoms.new_array("cluster_ids", np.array([0, 0, 1, 1]))
+    batch = torch.zeros(4, dtype=torch.long)
+    for kind in ("full", "cutoff"):
+        atoms.calc = ASECalculator(model=model, device=torch.device("cpu"), dtype=torch.float64,
+                                   neighbor_list_type=kind, neighbor_list_cutoff=5., Hartree_in_E=Hartree)
+        for labels in ([0, 0, 1, 1], [7, 3, 7, 3]):
+            atoms.arrays["cluster_ids"][:] = labels
+            pos = torch.tensor(atoms.positions, requires_grad=True)
+            reference = _forward(model, pos, torch.tensor(atoms.numbers), batch, torch.tensor(labels))
+            np.testing.assert_allclose(atoms.get_forces(), reference["Fa"].detach(), atol=1e-10, rtol=1e-8)
+            np.testing.assert_allclose(atoms.get_potential_energy(), reference["E"].detach().item(), atol=1e-10)
+        atoms.positions[1, 1] += .1
+        pos = torch.tensor(atoms.positions, requires_grad=True)
+        expected = _forward(model, pos, torch.tensor(atoms.numbers), batch, torch.tensor(labels))
+        np.testing.assert_allclose(atoms.get_forces(), expected["Fa"].detach(), atol=1e-10, rtol=1e-8)

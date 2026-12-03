@@ -42,6 +42,13 @@ Shared Simulation keys
 - :code:`idx_start_from` — 1 (1-based) or 0 (0-based) for constraints and scans
 - :code:`Hartree_in_E`, :code:`fs_in_t` — unit conversion for integrators
 
+For ViSNet-LSRM or E2Former-LSR trained with ``fragment_mode: precomputed``,
+supply one integer fragment label per atom in the ASE array ``cluster_ids``
+(for example, ``atoms.new_array("cluster_ids", labels)``). Fragment membership
+then follows these labels. Both models recompute fragment centers from the
+current coordinates at each force evaluation. The default ``kmeans`` mode
+fits a partition to each frame.
+
 Constraints
 -----------
 

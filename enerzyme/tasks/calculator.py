@@ -158,12 +158,39 @@ class ASECalculator(Calculator):
             results["polarizability"] = output["polarizability"][0]
         return results, biases
 
+    def _fragment_labels(self, atoms):
+        if atoms is not None and "cluster_ids" in atoms.arrays and "cluster_ids" in getattr(self.model, "_input_fields", ()):
+            return atoms.arrays["cluster_ids"]
+        return None
+
+    def check_state(self, atoms, tol=1e-15):
+        changes = super().check_state(atoms, tol)
+        # ASE compares standard arrays only. Changing the partition changes
+        # the energy of a precomputed LSR model even at fixed coordinates.
+        old = self._fragment_labels(self.atoms)
+        new = self._fragment_labels(atoms)
+        if old is not new and (
+            old is None or new is None or old.dtype != new.dtype or not np.array_equal(old, new)
+        ):
+            changes.append("cluster_ids")
+        return changes
+
     def _prepare_input(self, atoms: ase.Atoms) -> Dict[str, Any]:
         charge = atoms.info.get("charge", 0)
         spin = atoms.info.get("spin", 0) - 1
         if (self.neighbor_list_type in ("full", "full_pairs") and not atoms.pbc.any()
                 and np.isscalar(charge) and np.isscalar(spin)):
-            return self._molecular_input(atoms, charge, spin)
+            net_input = self._molecular_input(atoms, charge, spin)
+        else:
+            net_input = self._neighbor_input(atoms, charge, spin)
+        labels = self._fragment_labels(atoms)
+        if labels is not None:
+            if labels.size != len(atoms) or not np.issubdtype(labels.dtype, np.integer):
+                raise ValueError("cluster_ids must contain one integer fragment label per atom")
+            net_input["cluster_ids"] = torch.as_tensor(labels.reshape(-1), device=self.device, dtype=torch.long)
+        return net_input
+
+    def _neighbor_input(self, atoms, charge, spin):
         self._full_input_key = None
         self._full_static_input = {}
         self._md_neighbors = None
