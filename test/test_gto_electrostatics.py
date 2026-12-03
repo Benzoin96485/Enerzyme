@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+import pytest
 import torch
 
 from enerzyme.models.layers.gto_electrostatics import (
@@ -223,3 +224,94 @@ def test_analytic_charge_and_dipole_interaction_matches_gaussian_derivatives():
     gradient = torch.autograd.grad(values.sum(), coincident, create_graph=True)[0]
     curvature = torch.autograd.grad(gradient[0, 1], coincident)[0]
     assert torch.isfinite(values).all() and torch.isfinite(gradient).all() and torch.isfinite(curvature).all()
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA unavailable"))])
+@pytest.mark.parametrize(("source_l", "probe_l"), [(0, 0), (0, 1), (1, 0), (1, 1)])
+def test_md_displaced_sites_match_explicit_energy_features_and_vjp(device, source_l, probe_l, monkeypatch):
+    from enerzyme.models.layers import gto_md
+
+    # Force multiple receiver tiles on CPU. Non-contiguous graph IDs include a
+    # singleton, interleaved graph members, and distinct atoms at identical sites.
+    monkeypatch.setattr(gto_md, "molecular_block_rows", lambda *args, **kwargs: 7)
+    gen = torch.Generator().manual_seed(63)
+    n = 35
+    pos = torch.randn(n, 3, dtype=torch.float64, generator=gen).to(device)
+    pos[4] = pos[0]
+    batch = (torch.arange(n, device=device) % 2) * 3
+    batch[-1] = 7
+    pos.requires_grad_()
+    density = torch.randn(n, 2, (source_l + 1)**2, dtype=torch.float64, generator=gen).to(device).requires_grad_()
+    field = GaussianPotentialFeatures(source_l, 1.5, probe_l, (1.1, 1.7, 2.4), include_self=True).double().to(device)
+    energy = GaussianMultipoleEnergy(source_l, include_self=False, energy_scale=1.).double().to(device)
+    probe = torch.randn(n, 2, field.out_dim, dtype=torch.float64, generator=gen).to(device)
+    weight = torch.randn(n, dtype=torch.float64, generator=gen).to(device)
+    reference = torch.stack([field(d, pos, batch) for d in density.unbind(1)], dim=1)
+    reference_e = energy.atomic_energy(density.sum(1), pos, batch)
+    actual = field.md_features(density, pos, batch)
+    actual_e = energy._md_energy(density.sum(1), pos, batch)
+    torch.testing.assert_close(actual, reference, rtol=2.e-10, atol=3.e-10)
+    torch.testing.assert_close(actual_e, reference_e, rtol=2.e-10, atol=1.e-9)
+    expected_grad = torch.autograd.grad((reference * probe).sum() + reference_e @ weight, (pos, density))
+    actual_grad = torch.autograd.grad((actual * probe).sum() + actual_e @ weight, (pos, density))
+    for value, expected in zip(actual_grad, expected_grad):
+        torch.testing.assert_close(value, expected, rtol=5.e-9, atol=3.e-9)
+
+
+def test_md_fp32_displaced_cancellation_matches_double_reference():
+    # A small energy offset produces opposing site charges much larger than
+    # the net charge. Compare with explicit FP64 equations for the same FP32 state.
+    gen = torch.Generator().manual_seed(103)
+    pos = (torch.rand(11, 3, generator=gen) * 16 + 100).requires_grad_()
+    density = torch.randn(11, 2, 4, generator=gen).requires_grad_()
+    batch = torch.zeros(11, dtype=torch.long)
+    energy = GaussianMultipoleEnergy(include_self=False).float()
+    field = GaussianPotentialFeatures().float()
+    projected = field.md_features(density, pos, batch)
+    atom_e = energy._md_energy(density.sum(1), pos, batch)
+    grad, = torch.autograd.grad(atom_e.sum() + projected.sum(), pos)
+    p64 = pos.detach().double().requires_grad_()
+    reference_e = energy.double().atomic_energy(density.sum(1).double(), p64, batch)
+    field.double()
+    reference_f = torch.stack([field(d.double(), p64, batch) for d in density.unbind(1)], 1)
+    grad64, = torch.autograd.grad(reference_e.sum() + reference_f.sum(), p64)
+    for value, expected in ((projected, reference_f), (atom_e, reference_e), (grad, grad64)):
+        torch.testing.assert_close(value, expected.float(), atol=2.e-6, rtol=2.e-6)
+
+
+def test_spin_projection_keeps_hooks_and_explicit_pair_path(monkeypatch):
+    from enerzyme.models.layers import gto_electrostatics as gto
+    from enerzyme.models.mace.polar import PolarFieldLayer
+
+    layer = PolarFieldLayer(max_Za=4, feature_irreps="4x0e+4x1o", num_output_blocks=2,
+                            num_update=1, mlp_hidden=8, nonlocal_hidden=8,
+                            readout_irreps="8x0e+4x1o", fukui_irreps="4x0e").double().eval()
+    gen = torch.Generator().manual_seed(89)
+    density = torch.randn(65, 2, 4, generator=gen, dtype=torch.float64)
+    pos = torch.randn(65, 3, generator=gen, dtype=torch.float64)
+    batch = torch.arange(65) % 8
+    reference = layer._spin_potential(density, pos, batch)
+    monkeypatch.setattr(gto, "md_cuda_enabled", lambda r: True)
+    widths = []
+    project = layer.potential.md_features
+
+    def observed(d, r, b):
+        widths.append(d.shape[1])
+        return project(d, r, b)
+
+    monkeypatch.setattr(layer.potential, "md_features", observed)
+    torch.testing.assert_close(layer._spin_potential(density, pos, batch), reference)
+    assert widths == [2]
+    seen = []
+    with layer.potential.register_forward_hook(lambda mod, args, out: seen.append(args[0].shape)):
+        torch.testing.assert_close(layer._spin_potential(density, pos, batch), reference)
+    assert widths == [2, 1, 1] and seen == [(65, 4), (65, 4)]
+    pairs = gto._pair_index(batch, 4)
+    torch.testing.assert_close(layer._spin_potential(density, pos, batch, pairs), reference)
+    torch.testing.assert_close(layer.train()._spin_potential(density, pos, batch), reference)
+    assert widths == [2, 1, 1]
+    layer.eval()
+    original = layer.potential.forward
+    monkeypatch.setattr(layer.potential, "forward", lambda *args, **kwargs: 2 * original(*args, **kwargs))
+    torch.testing.assert_close(layer._spin_potential(density, pos, batch), 2 * reference)

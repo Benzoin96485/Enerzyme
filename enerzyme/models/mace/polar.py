@@ -26,11 +26,15 @@ from typing import Dict, List, NamedTuple, Optional
 import torch
 from e3nn import o3
 from torch import Tensor, nn
+from torch.nn.modules import module as nn_module
 
 from ..mp.ops import scatter_sum
 from ..layers._base_layer import BaseFFLayer
 from ..layers.atom_embedding import one_hot_species
-from ..layers.gto_electrostatics import GaussianMultipoleEnergy, GaussianPotentialFeatures, PairIndices, _pair_index
+from ..layers.compiled_grad import has_module_hooks
+from ..layers.gto_electrostatics import (
+    GaussianMultipoleEnergy, GaussianPotentialFeatures, PairIndices, _pair_index, _use_md_projection,
+)
 from .blocks import (
     GatedIrrepsMLP,
     InvariantChannelDot,
@@ -420,6 +424,14 @@ class PolarFieldLayer(BaseFFLayer):
 
     def _spin_potential(self, density: Tensor, positions: Tensor, batch: Tensor,
                         pairs: Optional[PairIndices] = None) -> Tensor:
+        if (self.electrostatics_backend == "displaced" and type(self.potential) is GaussianPotentialFeatures
+                and _use_md_projection(self.potential, positions, pairs)
+                and "forward" not in self.potential.__dict__ and self.potential._compiled_call_impl is None
+                and not (nn_module._global_forward_hooks or nn_module._global_forward_pre_hooks
+                         or nn_module._global_backward_hooks or nn_module._global_backward_pre_hooks)
+                and not has_module_hooks(self.potential)):
+            projected = self.potential.md_features(density, positions, batch).flatten(1)
+            return projected / self.field_feature_norms.to(dtype=projected.dtype)
         project = self.potential.analytic_features if self.electrostatics_backend == "analytic" else self.potential
         extra = {} if pairs is None else {"pairs": pairs}
         up = project(density[:, 0, :], positions, batch, **extra)

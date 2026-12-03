@@ -1,0 +1,99 @@
+"""Optional CUDA tiles for the displaced Gaussian site projection."""
+import torch
+
+from ..mp.ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+
+try:
+    import triton
+    import triton.language as tl
+    from triton.language.extra.cuda import libdevice
+except ImportError:
+    triton = None
+
+
+if triton is not None:
+    @triton.jit
+    def _project(R, Q, Batch, Widths, G, Out, n, first_col,
+                 IMAGES: tl.constexpr, WIDTHS: tl.constexpr, CHANNELS: tl.constexpr,
+                 BACKWARD: tl.constexpr, ROWS: tl.constexpr, COLS: tl.constexpr):
+        i = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+        tile = tl.program_id(1)
+        j = (first_col + tile) * COLS + tl.arange(0, COLS)
+        valid_i = i < n
+        valid_j = j < n
+        same_graph = (tl.load(Batch + i // IMAGES, valid_i, -1)[:, None] ==
+                      tl.load(Batch + j // IMAGES, valid_j, -2)[None, :])
+        keep = valid_i[:, None] & valid_j[None, :] & same_graph & (i[:, None] // IMAGES != j[None, :] // IMAGES)
+        dx = tl.load(R + i * 3, valid_i, 0)[:, None] - tl.load(R + j * 3, valid_j, 0)[None, :]
+        dy = tl.load(R + i * 3 + 1, valid_i, 0)[:, None] - tl.load(R + j * 3 + 1, valid_j, 0)[None, :]
+        dz = tl.load(R + i * 3 + 2, valid_i, 0)[:, None] - tl.load(R + j * 3 + 2, valid_j, 0)[None, :]
+        distance = tl.sqrt(dx * dx + dy * dy + dz * dz)
+        denom = distance + 1.e-6
+        if BACKWARD:
+            # One partial per width. Sum widths after the site reductions.
+            width_stride: tl.constexpr = 3 + CHANNELS
+        else:
+            width_stride: tl.constexpr = CHANNELS
+        out = Out + (tile * n + i) * (WIDTHS * width_stride)
+        for k in tl.static_range(WIDTHS):
+            width = tl.load(Widths + k)
+            t = distance * (0.5 / width)
+            kernel = tl.where(keep, libdevice.erf(t) / denom, 0.)
+            if BACKWARD:
+                weight = tl.full((ROWS, COLS), 0., tl.float64)
+            for c in tl.static_range(CHANNELS):
+                qj = tl.load(Q + j * CHANNELS + c, valid_j, 0.)
+                if BACKWARD:
+                    qi = tl.load(Q + i * CHANNELS + c, valid_i, 0.)
+                    gi = tl.load(G + (i * WIDTHS + k) * CHANNELS + c, valid_i, 0.)
+                    gj = tl.load(G + (j * WIDTHS + k) * CHANNELS + c, valid_j, 0.)
+                    weight += gi[:, None] * qj[None, :] + qi[:, None] * gj[None, :]
+                    value = tl.sum(kernel * gj[None, :], 1)
+                else:
+                    value = tl.sum(kernel * qj[None, :], 1)
+                tl.store(out + k * width_stride + c, value, valid_i)
+            if BACKWARD:
+                derivative = (libdevice.exp(-t * t) / (1.772453850905516 * width) - kernel) / denom
+                factor = tl.where(keep & (distance > 0), derivative / tl.where(distance > 0, distance, 1.) * weight, 0.)
+                tl.store(out + k * width_stride + CHANNELS, tl.sum(dx * factor, 1), valid_i)
+                tl.store(out + k * width_stride + CHANNELS + 1, tl.sum(dy * factor, 1), valid_i)
+                tl.store(out + k * width_stride + CHANNELS + 2, tl.sum(dz * factor, 1), valid_i)
+
+
+_unavailable = set()
+
+
+def fused_projection(positions, charges, batch, widths, n_images, grad):
+    """Reduce independent column tiles in a fixed order. Bound partials to 64 MiB."""
+    if triton is None or positions.device in _unavailable:
+        return None
+    n, channels = charges.shape
+    n_widths = len(widths)
+    # Avoid excessive compile-time specialization for custom projection widths.
+    if not n or n_widths > 4 or channels > 2:
+        return None
+    features = channels if grad is None else channels + 3
+    cols, rows = 128, 8
+    columns = triton.cdiv(n, cols)
+    per_group = max(1, (64 << 20) // (8 * n * n_widths * features))
+    result = charges.new_zeros(n, n_widths, features)
+    grad = None if grad is None else grad.contiguous()
+    try:
+        with torch.cuda.device(positions.device):
+            for first in range(0, columns, per_group):
+                tiles = min(per_group, columns - first)
+                partial = charges.new_empty(tiles, n, n_widths, features)
+                _project[(triton.cdiv(n, rows), tiles)](
+                    positions, charges, batch, widths, grad, partial, n, first,
+                    n_images, n_widths, channels, grad is not None, rows, cols,
+                )
+                result.add_(partial.sum(dim=0))
+    except LAUNCH_ERRORS as error:
+        if not toolchain_unavailable(error):
+            raise
+        _unavailable.add(positions.device)
+        return None
+    if grad is None:
+        return result
+    result = result.sum(dim=1)
+    return result[:, channels:], result[:, :channels]
