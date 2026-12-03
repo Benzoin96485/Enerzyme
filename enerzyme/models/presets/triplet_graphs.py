@@ -1024,7 +1024,7 @@ def gemnet_oc(
     )
     blocks = [GemNetBlock(interaction) for interaction in interactions]
     head = GemNetHead(readouts, output_mode, include_nodes=True)
-    return ComposableCore(
+    core = ComposableCore(
         embed,
         blocks,
         head,
@@ -1046,3 +1046,5 @@ def gemnet_oc(
         num_rbf=num_rbf,
         envelope_exponent=envelope_exponent,
     )
+    embed._md_module_types = tuple(type(m) for m in embed._tile_modules(core.blocks))
+    return core

@@ -16,6 +16,7 @@ from ..layers import BaseFFCore
 from .block import BlockState
 from .graph import GraphContext, GraphRequires
 from .repr import IrrepsSpec
+from .nn.md_kernels import md_cuda_enabled
 from .head import FeatureHead, Head, ReadoutHead  # noqa: F401
 
 
@@ -147,8 +148,12 @@ class ComposableCore(BaseFFCore):
 
     def context(self, inputs: Dict[str, Any]) -> GraphContext:
         node = inputs[self.node_field]
-        return GraphContext.from_inputs(inputs, self.requires, num_nodes=node.shape[0],
-                                        dtype=self.compute_dtype(inputs))
+        ctx = GraphContext.from_inputs(inputs, self.requires, num_nodes=node.shape[0],
+                                       dtype=self.compute_dtype(inputs))
+        if (not torch.compiler.is_compiling() and not self.training and md_cuda_enabled(node)
+                and hasattr(self.embed, "prepare_interactions")):
+            self.embed.prepare_interactions(ctx, self.blocks)
+        return ctx
 
     def get_output(self, *args: Any, **inputs: Any) -> Dict[str, Tensor]:
         if args:

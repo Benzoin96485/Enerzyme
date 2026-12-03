@@ -174,6 +174,8 @@ class BilinearAggregate(Module):
     ) -> Tensor:
         if num_edges == 0:
             return msg.new_zeros(0, self.units_out)
+        if hasattr(packed, "aggregate"):
+            return packed.aggregate(msg, radial_w, self)
         if idx_dst.numel() == 0:
             return msg.new_zeros(num_edges, self.units_out)
         if packed is None:

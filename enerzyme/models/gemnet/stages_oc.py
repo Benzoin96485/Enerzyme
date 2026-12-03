@@ -18,7 +18,7 @@ from ..mp.block import BlockState
 from ..mp.core import Embed
 from ..mp.message.triplet_graph import check_gemnet_edges
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, NamedTuple
 
 import torch
@@ -38,6 +38,9 @@ from .geometry import (
     symmetrize_edges,
 )
 from .layers import BasisDownProjection
+from .oc_tiles import IncomingEdges, OCQuadruplets, OCTriplets, _recompute
+from .stages import _use_md_batched_sums
+from ..mp.nn.md_kernels import md_cuda_enabled
 
 
 def _cutoff(name: str, value: float) -> float:
@@ -52,7 +55,7 @@ class OCIndices(NamedTuple):
     atom_edge: Tensor | None
     atom_atom: Tensor | None
     quad_edges: Tensor | None
-    triplets: tuple
+    triplets: tuple | None
     atom_to_edge: tuple | None
     edge_to_atom: tuple | None
     quadruplets: tuple | None
@@ -65,6 +68,17 @@ def _main_graph(capped, canonical):
         return GraphContext(i, j, capped.num_nodes, vec=v, dist=d), swap
 
     return capped.cached("gemnet_oc_main", build)
+
+
+def _tile_indices(main):
+    return (not torch.compiler.is_compiling() and main.num_edges >= 512
+            and md_cuda_enabled(main.dist))
+
+
+def _geometry_view(ctx):
+    # OC computes role-specific radial bases at different cutoffs. Gathering
+    # the root radial tensor can otherwise copy gigabytes for atom-atom edges.
+    return ctx.cached("gemnet_oc_geometry", lambda: replace(ctx, rbf=None, cutoff_values=None, cache={}))
 
 
 @dataclass(frozen=True)
@@ -90,7 +104,7 @@ class GemNetOCGraphRequest:
         """Reuse a role's neighbor list when its cutoff and cap agree."""
         return ctx.subset(indices, key=("gemnet_oc", kind, getattr(self, kind)))
 
-    def _indices(self, ctx):
+    def _indices(self, ctx, explicit=False):
         num_nodes = ctx.num_nodes
         if torch.compiler.is_compiling():
             torch._assert_async(((ctx.receiver >= 0) & (ctx.receiver < num_nodes)
@@ -104,6 +118,11 @@ class GemNetOCGraphRequest:
         ):
             raise ValueError("edge index is outside atom_embedding")
 
+        # PreparedTopology builds an indices-only graph (no RBF input) for
+        # compiled forces. It must receive complete tables even in an MD scope.
+        defer = not explicit and ctx.rbf is not None and _tile_indices(ctx)
+        if defer:
+            ctx = _geometry_view(ctx)
         capped_ids = ctx.closest_indices(*self.main)
         capped = self.neighbor_view(ctx, "main", capped_ids)
         canonical = canonical_edge_indices(capped.receiver, capped.sender, capped.vec)
@@ -111,6 +130,10 @@ class GemNetOCGraphRequest:
         atom_edge = ctx.closest_indices(*self.atom_edge) if self.atom_edge else None
         atom_atom = ctx.closest_indices(*self.atom_atom) if self.atom_atom else None
         quad_edges = ctx.closest_indices(*self.quadruplet) if self.quadruplet else None
+        # An MD receiver tile enumerates its own image-qualified neighbors.
+        # The compiled force and ordinary training paths use explicit tables.
+        if defer and _tile_indices(main):
+            return OCIndices(capped_ids, canonical, atom_edge, atom_atom, quad_edges, None, None, None, None)
         ae = self.neighbor_view(ctx, "atom_edge", atom_edge) if atom_edge is not None else None
         return OCIndices(
             capped_ids, canonical, atom_edge, atom_atom, quad_edges,
@@ -204,6 +227,13 @@ class GemNetOCEmbed(Embed):
         n_angular = int(layer.weight.shape[0])
         return layer(raw.unsqueeze(1).expand(-1, n_angular, -1).contiguous())
 
+    def _md_down(self, layer, raw):
+        # OC uses the same Gaussian for each degree. Flatten the learned
+        # degree-dependent filters into one GEMM, feeding each edge only once.
+        degree, _, channels = layer.weight.shape
+        filters = layer.weight.permute(2, 0, 1).flatten(0, 1)
+        return torch.nn.functional.linear(raw, filters).view(raw.shape[0], channels, degree)
+
     def _circular(
         self,
         layer: BasisDownProjection,
@@ -244,6 +274,36 @@ class GemNetOCEmbed(Embed):
             "edge_ca": quads.edge_ca,
         }
 
+    def _tile_modules(self, blocks):
+        # The Gaussian belongs to pre_sequence in assembled models, while
+        # standalone Cores can attach it to the embed stage.
+        for name, module in self.named_modules():
+            if not name.startswith("radial_basis"):
+                yield module
+        yield from blocks.modules()
+
+    def prepare_interactions(self, ctx, blocks):
+        if not _tile_indices(ctx) or not _use_md_batched_sums(self, ctx.dist):
+            return
+        from torch.nn.modules import module as hooks
+        if (hooks._global_forward_hooks or hooks._global_forward_pre_hooks
+                or hooks._global_backward_hooks or hooks._global_backward_pre_hooks):
+            return
+        modules = list(self._tile_modules(blocks))
+        if tuple(map(type, modules)) != getattr(self, "_md_module_types", ()):
+            return
+        radial = self.radial_basis
+        if type(radial) is not GaussianRBFLayer or "expansion" in vars(radial):
+            return
+        ctx.cache["gemnet_oc_tiles"] = all(
+            not (m.training or m._forward_hooks or m._forward_pre_hooks or m._backward_hooks
+                 or m._backward_pre_hooks or "forward" in vars(m) or m._compiled_call_impl is not None)
+            for m in (*modules, radial)
+        )
+
+    def _atom_radial(self, dist):
+        return self.mlp_rbf_aint(self._basis(dist, self.cutoff_aint))
+
     def forward(self, inputs, ctx):
         check_gemnet_edges(ctx, self.num_rbf)
         if inputs["atom_embedding"].ndim != 2 or inputs["atom_embedding"].shape[-1] != self.dim_embedding:
@@ -253,64 +313,82 @@ class GemNetOCEmbed(Embed):
             )
         request = self.graph_request
         indices = request.prepare(ctx)
-        main, swap = _main_graph(request.neighbor_view(ctx, "main", indices.capped), indices.canonical)
+        tiled = indices.triplets is None and ctx.cache.get("gemnet_oc_tiles", False)
+        if indices.triplets is None and not tiled:
+            indices = request._indices(ctx, explicit=True)
+        geometry = _geometry_view(ctx) if tiled else ctx
+        main, swap = _main_graph(request.neighbor_view(geometry, "main", indices.capped), indices.canonical)
         main_i, main_j, main_d = main.receiver, main.sender, main.dist
         if self.atom_edge_interaction or self.edge_atom_interaction:
-            ae = request.neighbor_view(ctx, "atom_edge", indices.atom_edge)
+            ae = request.neighbor_view(geometry, "atom_edge", indices.atom_edge)
         if self.atom_interaction:
-            a2a = request.neighbor_view(ctx, "atom_atom", indices.atom_atom)
+            a2a = request.neighbor_view(geometry, "atom_atom", indices.atom_atom)
 
         rbf_main = self._basis(main_d, self.cutoff)
         rbf_e2e = self.mlp_rbf_tint(rbf_main)
         rbf_h = self.mlp_rbf_h(rbf_main)
         rbf_out = self.mlp_rbf_out(rbf_main)
-        radial_w3 = self._down(self.mlp_cbf_tint, rbf_main)
-        trips = mixed_graph_triplets(main, main, indices.triplets)
-        angular3 = y_lm0(trips.angle, self.num_spherical)
+        down = self._md_down if tiled else self._down
+        radial_w3 = down(self.mlp_cbf_tint, rbf_main)
+        extra = {}
+        if tiled:
+            main_edges = IncomingEdges(main)
+            empty = main_i.new_empty(0)
+            angular3 = rbf_main.new_empty(0)
+            edge3 = other3 = empty
+            extra["oc_triplets"] = OCTriplets(main_edges, main_edges, self.num_spherical)
+            if self.atom_edge_interaction or self.edge_atom_interaction:
+                aux_edges = IncomingEdges(ae)
+        else:
+            trips = mixed_graph_triplets(main, main, indices.triplets)
+            angular3 = y_lm0(trips.angle, self.num_spherical)
+            edge3, other3 = trips.idx_edge, trips.idx_other
 
-        quad_kwargs: dict = {}
         if self.quad_interaction:
-            assert self.mlp_rbf_qint is not None
-            assert self.mlp_cbf_qint is not None
-            assert self.mlp_sbf_qint is not None
-            interaction = request.neighbor_view(ctx, "quadruplet", indices.quad_edges)
-            quad_kwargs = self._quadruplet_basis(main, interaction, rbf_main, indices.quadruplets)
-        ae_kwargs: dict = {}
+            interaction = request.neighbor_view(geometry, "quadruplet", indices.quad_edges)
+            if tiled:
+                central = down(self.mlp_cbf_qint, self._basis(interaction.dist, self.cutoff_qint))
+                extra.update(rbf_q=self.mlp_rbf_qint(rbf_main),
+                             radial_w4=down(self.mlp_sbf_qint, rbf_main[main_edges.edges]),
+                             quad_tiles=OCQuadruplets(main_edges, IncomingEdges(interaction), central,
+                                                     self.num_spherical))
+            else:
+                extra.update(self._quadruplet_basis(main, interaction, rbf_main, indices.quadruplets))
         if self.atom_edge_interaction:
-            assert self.mlp_rbf_aeint is not None and self.mlp_cbf_aeint is not None
-            a2e = mixed_graph_triplets(main, ae, indices.atom_to_edge)
-            ae_kwargs.update(
-                rbf_a2e=self.mlp_rbf_aeint(self._basis(ae.dist, self.cutoff_aeaint)),
-                radial_a2e=self._down(self.mlp_cbf_aeint, rbf_main),
-                angular_a2e=y_lm0(a2e.angle, self.num_spherical),
-                a2e_sender=ae.sender,
-                a2e_other=a2e.idx_other,
-                a2e_edge=a2e.idx_edge,
-            )
-        if self.edge_atom_interaction:
-            assert self.mlp_rbf_eaint is not None and self.mlp_cbf_eaint is not None
-            e2a = mixed_graph_triplets(ae, main, indices.edge_to_atom)
             raw_ae = self._basis(ae.dist, self.cutoff_aeaint)
-            ae_kwargs.update(
-                rbf_e2a=self.mlp_rbf_eaint(rbf_main),
-                radial_e2a=self._down(self.mlp_cbf_eaint, raw_ae),
-                angular_e2a=y_lm0(e2a.angle, self.num_spherical),
-                e2a_other=e2a.idx_other,
-                e2a_edge=e2a.idx_edge,
-                e2a_receiver=ae.receiver,
-            )
+            if tiled:
+                extra.update(a2e_tiles=OCTriplets(main_edges, aux_edges, self.num_spherical),
+                             angular_a2e=angular3, a2e_other=empty, a2e_edge=empty)
+            else:
+                a2e = mixed_graph_triplets(main, ae, indices.atom_to_edge)
+                extra.update(angular_a2e=y_lm0(a2e.angle, self.num_spherical),
+                             a2e_other=a2e.idx_other, a2e_edge=a2e.idx_edge)
+            extra.update(rbf_a2e=self.mlp_rbf_aeint(raw_ae),
+                         radial_a2e=down(self.mlp_cbf_aeint, rbf_main), a2e_sender=ae.sender)
+        if self.edge_atom_interaction:
+            if not tiled or not self.atom_edge_interaction:
+                raw_ae = self._basis(ae.dist, self.cutoff_aeaint)
+            if tiled:
+                extra.update(e2a_tiles=OCTriplets(aux_edges, main_edges, self.num_spherical),
+                             angular_e2a=angular3, e2a_other=empty, e2a_edge=empty)
+            else:
+                e2a = mixed_graph_triplets(ae, main, indices.edge_to_atom)
+                extra.update(angular_e2a=y_lm0(e2a.angle, self.num_spherical),
+                             e2a_other=e2a.idx_other, e2a_edge=e2a.idx_edge)
+            extra.update(rbf_e2a=self.mlp_rbf_eaint(rbf_main), radial_e2a=down(self.mlp_cbf_eaint, raw_ae),
+                         e2a_receiver=ae.receiver)
         if self.atom_interaction:
-            assert self.mlp_rbf_aint is not None
-            ae_kwargs.update(
-                rbf_a2a=self.mlp_rbf_aint(self._basis(a2a.dist, self.cutoff_aint)),
-                a2a_i=a2a.receiver,
-                a2a_j=a2a.sender,
-            )
+            if tiled:
+                extra["a2a_tiles"] = IncomingEdges(a2a)
+                radial = torch.cat([_recompute(self._atom_radial, part) for part in a2a.dist.split(32768)])
+            else:
+                radial = self._atom_radial(a2a.dist)
+            extra.update(rbf_a2a=radial, a2a_i=a2a.receiver, a2a_j=a2a.sender)
 
         h = inputs["atom_embedding"]
         m = self.edge_emb(h, rbf_main, main_i, main_j)
-        args = (rbf_e2e, rbf_h, radial_w3, angular3, trips.idx_edge, trips.idx_other, swap, main_i, main_j)
-        ctx.cache["gemnet_interaction"] = args, {**quad_kwargs, **ae_kwargs}
+        args = (rbf_e2e, rbf_h, radial_w3, angular3, edge3, other3, swap, main_i, main_j)
+        ctx.cache["gemnet_interaction"] = args, extra
         ctx.cache["gemnet_readout"] = rbf_out, main_i
         return BlockState(scalar=h, edge=m)
 

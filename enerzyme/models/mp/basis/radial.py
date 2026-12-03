@@ -343,6 +343,15 @@ class GaussianBasis(DistanceBasis):
                 Values of the radial basis functions for the distances r.
         """
         if self.flavor == "gemnet-oc":
+            if not self.training and not torch.compiler.is_compiling() and Dij.numel() >= 262144:
+                from ..nn.md_kernels import md_cuda_enabled
+                if md_cuda_enabled(Dij):
+                    from torch.utils.checkpoint import checkpoint
+                    return torch.cat([
+                        checkpoint(gemnet_oc_gaussian, part, self.cutoff_sr, self.center, self.coeff,
+                                   self.envelope_exponent, use_reentrant=False, preserve_rng_state=False)
+                        for part in Dij.split(32768)
+                    ])
             return gemnet_oc_gaussian(
                 Dij, self.cutoff_sr, self.center, self.coeff, self.envelope_exponent
             )

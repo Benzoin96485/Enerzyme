@@ -28,8 +28,10 @@ class GemNetBlock(Block):
 
     def forward(self, state, ctx):
         args, extra = ctx.cache["gemnet_interaction"]
-        if (extra.get("packed_triplets") is not None and state.edge.shape[0] >= 65536
-                and self.interaction.quad is None):
+        if state.edge.shape[0] >= 65536 and (
+            extra.get("oc_triplets") is not None
+            or (extra.get("packed_triplets") is not None and self.interaction.quad is None)
+        ):
             # The dense residual stack would otherwise retain its edge-wide
             # activations for every block until the coordinate derivative.
             atom, edge = checkpoint(self.interaction, state.scalar, state.edge, *args, **extra,
