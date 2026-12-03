@@ -35,6 +35,7 @@ def num_clusters_for_graph(num_atoms: int, min_nodes_per_group: int) -> int:
 def _fit_fragments(positions: Tensor, n_clusters: int, seed: int, spectral: bool) -> Tuple[Tensor, Tensor]:
     """Fit discrete sklearn labels on detached coordinates, outside tensor autodiff."""
     try:
+        from sklearn import __version__ as sklearn_version
         from sklearn.cluster import KMeans, SpectralClustering
     except ImportError as exc:
         raise ImportError("Online fragment assignment requires scikit-learn. "
@@ -52,7 +53,10 @@ def _fit_fragments(positions: Tensor, n_clusters: int, seed: int, spectral: bool
             members = positions[ids == cluster]
             centers.append((members if members.shape[0] else positions).mean(dim=0))
         return ids, torch.stack(centers)
-    model = KMeans(n_clusters=n_clusters, random_state=seed, n_init=10)
+    from .fragment_seeds import fragment_initializer
+
+    model = KMeans(n_clusters=n_clusters, random_state=seed, n_init=10,
+                   init=fragment_initializer(sklearn_version))
     ids = torch.as_tensor(model.fit_predict(xyz), dtype=torch.long, device=positions.device)
     centers = torch.as_tensor(model.cluster_centers_, dtype=positions.dtype, device=positions.device)
     return ids, centers
@@ -186,15 +190,10 @@ def centers_from_ids(
         ids = local_cluster_ids[mask]
         if ids.numel() == 0:
             continue
-        uniq = torch.unique(ids, sorted=True)
-        remap = torch.full(
-            (int(ids.max().item()) + 1,), -1, dtype=torch.long, device=device
-        )
-        remap[uniq] = torch.arange(uniq.numel(), device=device, dtype=torch.long)
-        remapped[mask] = remap[ids]
+        uniq, flat = torch.unique(ids, sorted=True, return_inverse=True)
+        remapped[mask] = flat
         pos = Ra[mask]
         n_clusters = int(uniq.numel())
-        flat = remapped[mask]
         sum_pos = Ra.new_zeros((n_clusters, 3))
         counts = Ra.new_zeros((n_clusters, 1))
         sum_pos.index_add_(0, flat, pos)
