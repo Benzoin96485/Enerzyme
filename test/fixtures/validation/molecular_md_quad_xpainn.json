@@ -1,0 +1,655 @@
+{
+  "baseline": "b017209c6785bffa7d5e9d6b25933d07376771c5",
+  "implementation": "882d54e2a8b5437b7b5509bf8722f8a477db3f38",
+  "runtime": "PyTorch 2.13.0+cu126 on NVIDIA Tesla V100 PCIe 32 GiB",
+  "structures": {
+    "hcg545": {
+      "atoms": 545,
+      "source": "example/NNP4MTase/QM_cluster/Yang-case/HcgC/raw/cluster-capped.pdb",
+      "selection": "all",
+      "waters": 19,
+      "sha256": "c9e528064bb7521afad547909f1be66c8fa4886134f3df95b07ab1b7757c3d4e",
+      "frame_array_npy_sha256": "854fcfc75158837057359937b95dc57a5102b7a4ef8987c08c9c8bfa5aca6179"
+    },
+    "hcg6000": {
+      "atoms": 5999,
+      "source": "example/NNP4MTase/QM_cluster/Yang-case/HcgC/raw/initial.pdb",
+      "selection": "hydrated",
+      "waters": 434,
+      "sha256": "da279e618627b52f48920bd4f1d2f7037306569de6b5b4baeffeb62528ebe2f9",
+      "frame_array_npy_sha256": "0b666fef2ecbef3709198a40ac5c89783f27b87ed8bdd0d01c3c533731a580b4"
+    }
+  },
+  "protocol": {
+    "timing": "Wall-clock ASE energy plus all atomic forces with CUDA synchronization. Each timed sequence omits the first frame for its warm median. A single first-frame baseline for large GemNet-Q is identified separately.",
+    "inputs": "Nonperiodic HcgC PDBs. The coordinates, neighbor settings, seeded untrained weights and units are shared with molecular_md_architectures.json. xPaiNN uses every directed off-diagonal pair. The FP64 xPaiNN replay casts the FP32 coordinates and weights to double.",
+    "precision": "FP32 uses highest matmul precision with autocast disabled. The independent first-frame xPaiNN reference evaluates the original XequiNet modules in batches of complete receiver rows. The other FP64 xPaiNN frame comparisons use the candidate evaluated in FP64.",
+    "memory": "Peak PyTorch CUDA allocated memory in GiB. The xPaiNN geometry-recomputation run forces the lower-memory branch on the same 32 GiB GPU.",
+    "frames": "Seven shared snapshots were generated with the earlier SpookyNet benchmark calculator and six Velocity Verlet steps of 0.1 fs. Initial Gaussian velocities use a NumPy generator seeded with 531 at 100 K, with center-of-mass translation removed.",
+    "initialization": "First-frame latency is for the first evaluation of each size. The GemNet-Q sweep starts at 56 atoms in a fresh process, which can include Triton compilation. The larger systems follow the smaller ones in the same process.",
+    "weights": "CPU seed 6142 for xPaiNN and 524 for GemNet-Q. State-dictionary digests refer to the FP32 source before any FP64 cast."
+  },
+  "xpainn": [
+    {
+      "atoms": 545,
+      "edges": 296480,
+      "weights_sha256": "8320271b2616a3ad989551e80ff79d8da02e8e3e0fc088f8a6390c00be1fa0aa",
+      "baseline_fp32": {
+        "first_ms": 1807.12532508187,
+        "warm_ms": [
+          215.21459217183292,
+          212.7483719959855
+        ],
+        "median_ms": 213.9814820839092,
+        "peak_allocated_GiB": 13.295331001281738
+      },
+      "candidate_fp32": {
+        "first_ms": 1715.9421360120177,
+        "warm_ms": [
+          54.144270019605756,
+          52.212917944416404,
+          52.31328611262143,
+          50.577799091115594,
+          50.34616100601852,
+          50.21691904403269
+        ],
+        "median_ms": 51.395358517766,
+        "peak_allocated_GiB": 0.49057483673095703
+      },
+      "candidate_fp64": {
+        "first_ms": 1910.272954031825,
+        "warm_ms": [
+          87.59716292843223,
+          86.85288182459772,
+          86.44875884056091,
+          83.04870314896107,
+          82.78347901068628,
+          82.0891389157623
+        ],
+        "median_ms": 84.74873099476099,
+        "peak_allocated_GiB": 0.5941596031188965
+      },
+      "speedup_fp32": 4.163439817429069,
+      "force_comparisons": {
+        "candidate_fp64_vs_original_xequinet_fp64": {
+          "frames": 1,
+          "max_abs_energy_eV": 2.8421709430404007e-13,
+          "max_abs_force_eV_A": 7.438494264988549e-15,
+          "relative_force_l2": 1.5544332935931282e-15,
+          "per_frame_relative_force_l2": [
+            1.5544332935931282e-15
+          ]
+        },
+        "candidate_fp32_vs_original_xequinet_fp64": {
+          "frames": 1,
+          "max_abs_energy_eV": 8.127411257419226e-05,
+          "max_abs_force_eV_A": 0.012740372622437324,
+          "relative_force_l2": 0.00043107259657921844,
+          "per_frame_relative_force_l2": [
+            0.00043107259657921844
+          ]
+        },
+        "baseline_fp32_vs_original_xequinet_fp64": {
+          "frames": 1,
+          "max_abs_energy_eV": 4.079619992580774e-05,
+          "max_abs_force_eV_A": 0.012740014994568671,
+          "relative_force_l2": 0.0004310984281686775,
+          "per_frame_relative_force_l2": [
+            0.0004310984281686775
+          ]
+        },
+        "candidate_fp32_vs_baseline_fp32": {
+          "frames": 3,
+          "max_abs_energy_eV": 0.0001220703125,
+          "max_abs_force_eV_A": 0.01885153353214264,
+          "relative_force_l2": 0.0004067410788778351,
+          "per_frame_relative_force_l2": [
+            8.768053298938482e-07,
+            8.665230128293971e-07,
+            0.0007043940082159633
+          ]
+        },
+        "candidate_fp32_vs_candidate_fp64": {
+          "frames": 7,
+          "max_abs_energy_eV": 0.00010865759549005816,
+          "max_abs_force_eV_A": 0.012740372622431995,
+          "relative_force_l2": 0.0001628404154043549,
+          "per_frame_relative_force_l2": [
+            0.0004310725965791339,
+            3.929304563298538e-06,
+            4.132499858412968e-06,
+            4.0604381960245345e-06,
+            4.267699015516724e-06,
+            4.0893756692355284e-06,
+            3.923048195516763e-06
+          ]
+        },
+        "baseline_fp32_vs_candidate_fp64": {
+          "frames": 3,
+          "max_abs_energy_eV": 0.00015086206047953965,
+          "max_abs_force_eV_A": 0.018855301142577913,
+          "relative_force_l2": 0.00047689489418003774,
+          "per_frame_relative_force_l2": [
+            0.00043109842816859263,
+            3.967196164825935e-06,
+            0.0007045449084778695
+          ]
+        }
+      }
+    },
+    {
+      "atoms": 5999,
+      "edges": 35982002,
+      "weights_sha256": "8320271b2616a3ad989551e80ff79d8da02e8e3e0fc088f8a6390c00be1fa0aa",
+      "baseline_fp32": {
+        "first_ms": 58548.98081696592,
+        "warm_ms": [
+          57982.92974382639,
+          57957.29616493918
+        ],
+        "median_ms": 57970.112954382785,
+        "peak_allocated_GiB": 2.5672836303710938
+      },
+      "candidate_fp32": {
+        "first_ms": 4731.731203850359,
+        "warm_ms": [
+          4412.619558162987,
+          4503.648004028946,
+          4415.634218137711,
+          4412.39158785902,
+          4527.943036984652,
+          4523.095497861505
+        ],
+        "median_ms": 4459.641111083329,
+        "peak_allocated_GiB": 9.377965927124023
+      },
+      "candidate_fp64": {
+        "first_ms": 11773.975536925718,
+        "warm_ms": [
+          11471.710478886962,
+          11475.313156843185,
+          11472.664367873222,
+          11460.596832912415,
+          11425.698837032542,
+          11451.22086792253
+        ],
+        "median_ms": 11466.153655899689,
+        "peak_allocated_GiB": 1.880979061126709
+      },
+      "speedup_fp32": 12.99882916818407,
+      "candidate_fp32_recomputed_geometry": {
+        "first_ms": 7375.669681932777,
+        "warm_ms": [
+          5915.744737023488,
+          5693.443816853687
+        ],
+        "median_ms": 5804.594276938587,
+        "peak_allocated_GiB": 1.4451818466186523
+      },
+      "recomputed_vs_fp64": {
+        "frames": 3,
+        "max_abs_energy_eV": 0.006728841964559251,
+        "max_abs_force_eV_A": 0.02631760675801717,
+        "relative_force_l2": 0.00021464543819582141,
+        "per_frame_relative_force_l2": [
+          0.00016992690797879852,
+          8.242735090604078e-06,
+          0.0003305289689123072
+        ]
+      },
+      "force_comparisons": {
+        "candidate_fp64_vs_original_xequinet_fp64": {
+          "frames": 1,
+          "max_abs_energy_eV": 3.637978807091713e-12,
+          "max_abs_force_eV_A": 3.6415315207705135e-14,
+          "relative_force_l2": 3.969324553512075e-15,
+          "per_frame_relative_force_l2": [
+            3.969324553512075e-15
+          ]
+        },
+        "candidate_fp32_vs_original_xequinet_fp64": {
+          "frames": 1,
+          "max_abs_energy_eV": 0.00526399821819723,
+          "max_abs_force_eV_A": 0.014053812477900468,
+          "relative_force_l2": 0.00016992650168786352,
+          "per_frame_relative_force_l2": [
+            0.00016992650168786352
+          ]
+        },
+        "baseline_fp32_vs_original_xequinet_fp64": {
+          "frames": 1,
+          "max_abs_energy_eV": 0.00648470134319723,
+          "max_abs_force_eV_A": 0.0075522245266475,
+          "relative_force_l2": 9.43125998607503e-05,
+          "per_frame_relative_force_l2": [
+            9.43125998607503e-05
+          ]
+        },
+        "candidate_fp32_vs_baseline_fp32": {
+          "frames": 7,
+          "max_abs_energy_eV": 0.001220703125,
+          "max_abs_force_eV_A": 0.0878399908542633,
+          "relative_force_l2": 0.00023650998419987815,
+          "per_frame_relative_force_l2": [
+            0.0001410600558861296,
+            0.00020262131383606794,
+            0.00013382472402102014,
+            0.00020327140921161182,
+            0.0005171558693810234,
+            4.076987694175819e-05,
+            4.823784715177991e-05
+          ]
+        },
+        "candidate_fp32_vs_candidate_fp64": {
+          "frames": 7,
+          "max_abs_energy_eV": 0.009907048608056357,
+          "max_abs_force_eV_A": 0.0492836176912923,
+          "relative_force_l2": 0.00027167863167049187,
+          "per_frame_relative_force_l2": [
+            0.00016992650168786845,
+            8.239398483845727e-06,
+            0.0003305332244992741,
+            0.00039251430735189996,
+            0.00039249191557215365,
+            0.00024800625135052985,
+            9.448539567447963e-05
+          ]
+        },
+        "baseline_fp32_vs_candidate_fp64": {
+          "frames": 7,
+          "max_abs_energy_eV": 0.009662907983056357,
+          "max_abs_force_eV_A": 0.087524764901451,
+          "relative_force_l2": 0.0003217066745713497,
+          "per_frame_relative_force_l2": [
+            9.431259986073151e-05,
+            0.0002027796670017942,
+            0.00035696394008576874,
+            0.00033510385721511064,
+            0.0006042008528069105,
+            0.0002511965954316228,
+            8.1529533289812e-05
+          ]
+        }
+      }
+    }
+  ],
+  "gemnet_q": [
+    {
+      "model": "gemnet-q",
+      "dtype": "float32",
+      "baseline_commit": "b017209c6785bffa7d5e9d6b25933d07376771c5",
+      "atoms": 56,
+      "candidate_job": "6379054",
+      "baseline_job": "6378047",
+      "gpu": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "9c4813a315c0fb0102412e235b338aef507f7d90a2179ed7e2c9aca2cf254bee",
+      "candidate": {
+        "status": "ok",
+        "first_ms": 1632.9096350818872,
+        "median_ms": 148.31342094112188,
+        "steady_ms": [
+          149.88410496152937,
+          146.74273692071438
+        ],
+        "peak_GiB": 0.7988944053649902,
+        "quad_tiles": 1
+      },
+      "baseline": {
+        "status": "ok",
+        "first_ms": 276.6677460167557,
+        "median_ms": 201.2280869530514,
+        "steady_ms": [
+          198.54536280035973,
+          203.91081110574305
+        ],
+        "peak_GiB": 2.2265944480895996,
+        "quad_tiles": 1
+      },
+      "first_frame_speedup": 0.1694323678865924,
+      "warm_speedup": 1.3567759793831187,
+      "reference_frames": 3,
+      "relative_l2": 5.901651987396163e-07,
+      "force_max_abs_eV_A": 8.392333984375e-05,
+      "force_ref_max_eV_A": 108.51241302490234,
+      "energy_max_diff_eV": 6.103515625e-05,
+      "energy_ref_eV": 503.00836181640625,
+      "energy_max_relative": 1.21326248770131e-07,
+      "cuda_torch_fallbacks": [
+        {
+          "mode": "native",
+          "atoms": 56,
+          "device": "Tesla V100-PCIE-32GB",
+          "job": "6379054",
+          "frames": 1,
+          "first_ms": 574.687736807391,
+          "peak_allocated_GiB": 0.9962806701660156,
+          "weights_sha256": "9c4813a315c0fb0102412e235b338aef507f7d90a2179ed7e2c9aca2cf254bee",
+          "source": "FP32 CUDA previous pull-request code b017209, first frame of identical 56-atom configuration",
+          "energy_max_abs_eV": 0.0001220703125,
+          "force_max_abs_eV_A": 9.059906005859375e-05,
+          "force_relative_l2": 6.712304239064961e-07
+        },
+        {
+          "mode": "deterministic",
+          "atoms": 56,
+          "device": "Tesla V100-PCIE-32GB",
+          "job": "6379054",
+          "frames": 1,
+          "first_ms": 550.9976341854781,
+          "peak_allocated_GiB": 0.9962806701660156,
+          "weights_sha256": "9c4813a315c0fb0102412e235b338aef507f7d90a2179ed7e2c9aca2cf254bee",
+          "source": "FP32 CUDA previous pull-request code b017209, first frame of identical 56-atom configuration",
+          "energy_max_abs_eV": 0.000213623046875,
+          "force_max_abs_eV_A": 6.67572021484375e-05,
+          "force_relative_l2": 6.199320284148184e-07
+        }
+      ]
+    },
+    {
+      "model": "gemnet-q",
+      "dtype": "float32",
+      "baseline_commit": "b017209c6785bffa7d5e9d6b25933d07376771c5",
+      "atoms": 545,
+      "candidate_job": "6379054",
+      "baseline_job": "6378047",
+      "gpu": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "9c4813a315c0fb0102412e235b338aef507f7d90a2179ed7e2c9aca2cf254bee",
+      "candidate": {
+        "status": "ok",
+        "first_ms": 9724.21805607155,
+        "median_ms": 9704.694474465214,
+        "steady_ms": [
+          9622.578758979216,
+          9786.810189951211
+        ],
+        "peak_GiB": 5.4851393699646,
+        "quad_tiles": 113
+      },
+      "baseline": {
+        "status": "ok",
+        "first_ms": 14884.998992085457,
+        "median_ms": 14921.920633409172,
+        "steady_ms": [
+          14902.548773912713,
+          14941.292492905632
+        ],
+        "peak_GiB": 9.235880851745605,
+        "quad_tiles": 97
+      },
+      "first_frame_speedup": 1.530714233911245,
+      "warm_speedup": 1.537598187420677,
+      "reference_frames": 3,
+      "relative_l2": 7.048337027220574e-07,
+      "force_max_abs_eV_A": 0.00019621849060058594,
+      "force_ref_max_eV_A": 183.11538696289062,
+      "energy_max_diff_eV": 0.0009765625,
+      "energy_ref_eV": 11932.62890625,
+      "energy_max_relative": 8.182371979630803e-08
+    },
+    {
+      "model": "gemnet-q",
+      "dtype": "float32",
+      "baseline_commit": "b017209c6785bffa7d5e9d6b25933d07376771c5",
+      "atoms": 5999,
+      "candidate_job": "6379054",
+      "baseline_job": "6377719",
+      "gpu": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "9c4813a315c0fb0102412e235b338aef507f7d90a2179ed7e2c9aca2cf254bee",
+      "candidate": {
+        "status": "ok",
+        "first_ms": 238833.8925531134,
+        "median_ms": 238357.3083084775,
+        "steady_ms": [
+          239369.53029502183,
+          237345.0863219332
+        ],
+        "peak_GiB": 18.72273540496826,
+        "quad_tiles": 2549
+      },
+      "baseline": {
+        "status": "ok",
+        "first_ms": 659167.2863219865,
+        "median_ms": null,
+        "steady_ms": [],
+        "peak_GiB": 17.69478130340576,
+        "quad_tiles": 5381
+      },
+      "first_frame_speedup": 2.7599403052705203,
+      "reference_frames": 1,
+      "relative_l2": 8.203613731678834e-07,
+      "force_max_abs_eV_A": 0.0003662109375,
+      "force_ref_max_eV_A": 443.2001647949219,
+      "energy_max_diff_eV": 0.09375,
+      "energy_ref_eV": 172340.59375,
+      "energy_max_relative": 5.43980950512421e-07,
+      "experimental_larger_tiles": {
+        "job": "6378947",
+        "status": "ok",
+        "first_ms": 220244.7492040228,
+        "median_ms": 219310.90871756896,
+        "steady_ms": [
+          219358.66191703826,
+          219263.15551809967
+        ],
+        "peak_GiB": 19.619196891784668,
+        "quad_tiles": 841,
+        "note": "12 million candidate quadruplets per tile; allocator released cached blocks and retried several allocations on frame 0."
+      }
+    }
+  ],
+  "gemnet_q_cuda_fallback": [
+    {
+      "mode": "native",
+      "atoms": 56,
+      "device": "Tesla V100-PCIE-32GB",
+      "job": "6379054",
+      "frames": 1,
+      "first_ms": 574.687736807391,
+      "peak_allocated_GiB": 0.9962806701660156,
+      "weights_sha256": "9c4813a315c0fb0102412e235b338aef507f7d90a2179ed7e2c9aca2cf254bee",
+      "source": "FP32 CUDA previous pull-request code b017209, first frame of identical 56-atom configuration",
+      "energy_max_abs_eV": 0.0001220703125,
+      "force_max_abs_eV_A": 9.059906005859375e-05,
+      "force_relative_l2": 6.712304239064961e-07
+    },
+    {
+      "mode": "deterministic",
+      "atoms": 56,
+      "device": "Tesla V100-PCIE-32GB",
+      "job": "6379054",
+      "frames": 1,
+      "first_ms": 550.9976341854781,
+      "peak_allocated_GiB": 0.9962806701660156,
+      "weights_sha256": "9c4813a315c0fb0102412e235b338aef507f7d90a2179ed7e2c9aca2cf254bee",
+      "source": "FP32 CUDA previous pull-request code b017209, first frame of identical 56-atom configuration",
+      "energy_max_abs_eV": 0.000213623046875,
+      "force_max_abs_eV_A": 6.67572021484375e-05,
+      "force_relative_l2": 6.199320284148184e-07
+    }
+  ],
+  "quadruplet_oracle": {
+    "baseline": "b30b5af",
+    "weights_sha256": "9c4813a315c0fb0102412e235b338aef507f7d90a2179ed7e2c9aca2cf254bee",
+    "device": "Tesla V100-PCIE-32GB",
+    "dtype": "torch.float64",
+    "implementation": "Original unsigned clamped angles, original spherical Bessel radial and all 49 spherical harmonics evaluated at each dihedral. Sum explicit Y_lm * gated source over incoming paths in receiver-edge tiles. Defer eager quad topology construction and recompute tiles for the autograd position derivative. All other network stages are from b30b5af.",
+    "hcg545": {
+      "atoms": 545,
+      "frame": 0,
+      "admissible_quadruplets": 165140770,
+      "elapsed_s": 150.6818943559192,
+      "peak_GiB": 14.157591342926025,
+      "slurm_job": 6378936
+    },
+    "mixed_collinear": {
+      "atoms": 72,
+      "admissible_quadruplets": 1860566,
+      "frame": "First 72 atoms of HcgC 545-atom fixture frame 0; atoms 1 through 5 moved to the listed offsets relative to atom 0",
+      "offsets_A": [
+        [
+          1.375,
+          0,
+          0
+        ],
+        [
+          2.625,
+          0,
+          0
+        ],
+        [
+          0.75,
+          0.875,
+          0
+        ],
+        [
+          -1.25,
+          0.25,
+          2e-12
+        ],
+        [
+          2.75,
+          -0.25,
+          2e-10
+        ]
+      ],
+      "elapsed_s": 7.729550146963447,
+      "peak_GiB": 0.7652974128723145,
+      "slurm_job": 6378943
+    }
+  },
+  "gemnet_q_protocol": "The large baseline is the single-frame measurement in molecular_md_architectures.json. GemNet-Q uses the registered unsigned dihedral basis. At 545 atoms the independent old energy and autograd force are evaluated with explicit 49-channel spherical harmonics on 165,140,770 accepted quadruplets, sliced over destination edges.",
+  "gemnet_q_reference_checks": [
+    {
+      "reference": "explicit-545-torch.float64.npz",
+      "candidate": "compact-gemnet-q-545.npz",
+      "reference_energy_eV": 11932.639788894687,
+      "reference_force_component_max_eV_A": 182.7041344300724,
+      "energy_max_abs_eV": 0.010882644686716958,
+      "force_max_abs_eV_A": 0.0023983980405617444,
+      "force_relative_l2": 6.502842382582528e-06,
+      "force_rms_eV_A": 0.00030211806660936536
+    },
+    {
+      "reference": "explicit-545-torch.float64.npz",
+      "candidate": "compact-gpu-545-torch.float64.npz",
+      "reference_energy_eV": 11932.639788894687,
+      "reference_force_component_max_eV_A": 182.7041344300724,
+      "energy_max_abs_eV": 9.094947017729282e-12,
+      "force_max_abs_eV_A": 3.268496584496461e-13,
+      "force_relative_l2": 1.3953975963454772e-15,
+      "force_rms_eV_A": 6.482931603700161e-14
+    },
+    {
+      "reference": "explicit-545-torch.float64.npz",
+      "candidate": "fixedq-gemnet-q-545.npz",
+      "reference_energy_eV": 11932.639788894687,
+      "reference_force_component_max_eV_A": 182.7041344300724,
+      "energy_max_abs_eV": 0.010882644686716958,
+      "force_max_abs_eV_A": 0.0023640657651711194,
+      "force_relative_l2": 6.4763757124153175e-06,
+      "force_rms_eV_A": 0.0003008884413547349
+    },
+    {
+      "reference": "gpu-explicit-72-torch.float64-collinear.npz",
+      "candidate": "compact-gpu-72-torch.float64-collinear.npz",
+      "reference_energy_eV": 782.9030196459613,
+      "reference_force_component_max_eV_A": 115728235.01676385,
+      "energy_max_abs_eV": 3.410605131648481e-13,
+      "force_max_abs_eV_A": 2.2351741790771484e-07,
+      "force_relative_l2": 1.951488027788551e-15,
+      "force_rms_eV_A": 1.906664686878039e-08
+    },
+    {
+      "reference": "explicit-72-torch.float64-collinear.npz",
+      "candidate": "gpu-explicit-72-torch.float64-collinear.npz",
+      "reference_energy_eV": 782.9030196459684,
+      "reference_force_component_max_eV_A": 115728235.01700217,
+      "energy_max_abs_eV": 7.048583938740194e-12,
+      "force_max_abs_eV_A": 0.00023831427097320557,
+      "force_relative_l2": 2.06973101659756e-12,
+      "force_rms_eV_A": 2.0221917759664104e-05
+    },
+    {
+      "reference": "finalq-gemnet-q-5999.npz",
+      "candidate": "compact-gemnet-q-5999.npz",
+      "reference_energy_eV": 172340.59375,
+      "reference_force_component_max_eV_A": 443.2001647949219,
+      "energy_max_abs_eV": 0.09375,
+      "force_max_abs_eV_A": 0.0003662109375,
+      "force_relative_l2": 8.203613731678834e-07,
+      "force_rms_eV_A": 4.449743796364639e-05
+    }
+  ],
+  "gemnet_q_larger_tile_experiment": {
+    "status": "ok",
+    "first_ms": 220244.7492040228,
+    "median_ms": 219310.90871756896,
+    "steady_ms": [
+      219358.66191703826,
+      219263.15551809967
+    ],
+    "peak_GiB": 19.619196891784668,
+    "quad_tiles": 841
+  },
+  "gemnet_q_selected_coordinate": {
+    "n": 5999,
+    "component": [
+      2354,
+      1
+    ],
+    "displacement_A": 2e-05,
+    "source": "b017209 FP64 potential energy with the terminal force layer removed",
+    "energy_eV": [
+      172340.69252550323,
+      172340.71025352334
+    ],
+    "finite_difference_force_eV_A": -443.20050292299123,
+    "prior_FP32_coordinate_force_eV_A": -443.2001647949219,
+    "energy_seconds": [
+      155.91888057393953,
+      155.30028109787963
+    ],
+    "torch": "2.13.0+cu126",
+    "gpu": "Tesla V100-PCIE-32GB",
+    "weights_sha256": "9c4813a315c0fb0102412e235b338aef507f7d90a2179ed7e2c9aca2cf254bee",
+    "candidate_fp32_force_eV_A": -443.2001037597656,
+    "abs_delta_eV_A": 0.0003991632256088451
+  },
+  "dihedral_ordering_experiment": {
+    "method": "Sorting azimuthal angles, prefix sums of Fourier moments and a direct fallback for almost collinear configurations. Wall time covers forward plus coordinate and feature backward on batches of real central bonds.",
+    "results": [
+      {
+        "system_atoms": 545,
+        "bonds": 64,
+        "dtype": "float32",
+        "fallback_bonds": 1,
+        "fused_phase_ms": 2.3902920074760914,
+        "prefix_ms": 8.955764002166688,
+        "coordinate_gradient_relative_l2": 1.046395342286184e-06
+      },
+      {
+        "system_atoms": 5999,
+        "bonds": 512,
+        "dtype": "float32",
+        "fallback_bonds": 6,
+        "fused_phase_ms": 10.062201996333897,
+        "prefix_ms": 16.84727391693741,
+        "coordinate_gradient_relative_l2": 1.9114786318280115e-06
+      },
+      {
+        "system_atoms": 5999,
+        "bonds": 128,
+        "dtype": "float64",
+        "fallback_bonds": 0,
+        "fused_phase_ms": 3.4790089121088386,
+        "prefix_ms": 7.085091550834477,
+        "coordinate_gradient_relative_l2": 1.9602815471814466e-15
+      }
+    ]
+  },
+  "regression": {
+    "selected_cpu_and_cuda_tests_passed": 141,
+    "job": "6379079",
+    "scope": "ASE and PBC, CUDA dispatch, eager and compiled training derivatives, angular contractions, neighbor graphs, long-range operators and attention."
+  }
+}
