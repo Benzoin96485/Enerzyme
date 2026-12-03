@@ -6,6 +6,7 @@ from ...layers.atom_embedding import RandomAtomEmbedding
 from ..basis.angular import angular_dim, polynomial_spherical_harmonics
 from ..ops.self_pairs import insert_missing_self_pairs, unit_direction
 from ..basis.envelope import cosine_transition
+from .vector_tiles import vector_tiles
 from ..block import Block, BlockState
 from ..core import Embed
 from ..head import Head
@@ -123,13 +124,21 @@ class VectorAttentionEmbed(Embed):
 
 def vector_attention_step(layer, state, ctx):
     receiver, sender, basis, window, direction = ctx.cache["attention_edges"]
-    dx, dv = layer(state.scalar, state.equi, receiver, sender, basis, window, direction)
+    tiles = vector_tiles(ctx, layer, state.equi, receiver, sender)
+    if tiles is None:
+        dx, dv = layer(state.scalar, state.equi, receiver, sender, basis, window, direction)
+    else:
+        dx, dv = tiles.update(layer, state.scalar, state.equi, basis, window, direction)
     return BlockState(state.scalar + dx, state.equi + dv)
 
 
 def edge_attention_step(layer, state, ctx):
     receiver, sender, _, window, direction = ctx.cache["attention_edges"]
-    dx, dv, de = layer(state.scalar, state.equi, state.edge, receiver, sender, window, direction)
+    tiles = vector_tiles(ctx, layer, state.equi, receiver, sender)
+    if tiles is None:
+        dx, dv, de = layer(state.scalar, state.equi, state.edge, receiver, sender, window, direction)
+    else:
+        dx, dv, de = tiles.update(layer, state.scalar, state.equi, state.edge, window, direction)
     edges = state.edge if de is None else state.edge + de
     return BlockState(state.scalar + dx, state.equi + dv, edges)
 
