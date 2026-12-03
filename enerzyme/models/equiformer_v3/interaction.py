@@ -29,6 +29,8 @@ from ..mp.ops import scatter_sum
 from ..mp.nn.drop import GraphDropPath
 from ..mp.equivariant.sph.drop import EquivariantDegreeDropout
 from ..mp.ops import GraphSoftmax
+from ..mp.message.receiver_tiles import receiver_tiles, use_receiver_tiles
+from ..mp.equivariant.rotation.fused import EdgeRotation
 
 
 class EquivariantGraphAttention(torch.nn.Module):
@@ -253,6 +255,19 @@ class EquivariantGraphAttention(torch.nn.Module):
         rotation=None,
     ):
         rotation = self.so3_rotation if rotation is None else rotation
+        if (not torch.compiler.is_compiling() and type(rotation) is EdgeRotation
+                and use_receiver_tiles(self, edge_distance)):
+            def messages(edges, node, source, target, radial, envelope, forward, inverse):
+                return self._messages(node, source, target, radial, edges, envelope,
+                                      EdgeRotation(forward, inverse))
+            fields = (source_atomic_numbers, target_atomic_numbers, edge_distance, edge_envelope_weight,
+                      rotation.wigner, rotation.wigner_inv)
+            return receiver_tiles(messages, edge_index, (x,), fields)
+        return self._messages(x, source_atomic_numbers, target_atomic_numbers, edge_distance,
+                              edge_index, edge_envelope_weight, rotation)
+
+    def _messages(self, x, source_atomic_numbers, target_atomic_numbers, edge_distance,
+                  edge_index, edge_envelope_weight, rotation):
         num_nodes = x.shape[0]
 
         # Compute edge scalar features (invariant to rotations)

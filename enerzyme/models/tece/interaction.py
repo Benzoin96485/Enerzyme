@@ -16,6 +16,7 @@ import torch
 from e3nn import o3
 from torch import Tensor, nn
 from torch.nn import Linear
+from ..mp.message.receiver_tiles import receiver_tiles, use_receiver_tiles
 from ..mp.ops import scatter_sum
 
 from ..mp.nn.activation import get_scaled_activation
@@ -253,6 +254,13 @@ class UvSO2TensorProduct(nn.Module):
         wigner_inv: torch.Tensor,
         radial_basis: torch.Tensor,
     ) -> torch.Tensor:
+        if not torch.compiler.is_compiling() and use_receiver_tiles(self, radial_basis):
+            def messages(edges, node, weights, envelope, forward, inverse, basis):
+                return self._messages(node, weights, edges, envelope, forward, inverse, basis)
+            return receiver_tiles(messages, edge_index, (x,), (w, cutoff, wigner, wigner_inv, radial_basis))
+        return self._messages(x, w, edge_index, cutoff, wigner, wigner_inv, radial_basis)
+
+    def _messages(self, x, w, edge_index, cutoff, wigner, wigner_inv, radial_basis):
         num_nodes = x.size(0)
         num_edges = w.size(0)
         x = self.reshape_in(x)
