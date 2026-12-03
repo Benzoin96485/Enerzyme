@@ -346,3 +346,56 @@ def test_compiled_spin_frame_sums_preserve_separate_reductions(monkeypatch):
     assert calls == [0, 1, 2]
     for block, sample in enumerate(out):
         torch.testing.assert_close(sample, out[0] + block, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("longitude", [5, 6])
+def test_tiled_longitude_splat_matches_convolution_and_vjp(longitude):
+    from enerzyme.models.spinconv.geometry import splat_sphere
+    from enerzyme.models.spinconv.interaction import SpinConvolution
+    from enerzyme.models.spinconv.md import tiled_spin
+
+    torch.manual_seed(21)
+    block = SpinConvolution(4, 8, n_lat=3, n_long=longitude, group_channels=2, cutoff=6.0).double()
+    # Two spheres receive no messages. Other grid cells receive repeated splats.
+    query = torch.tensor([0, 0, 0, 2, 2, 3, 5, 5, 5])
+    source = torch.tensor([1, 2, 3, 2, 5, 0, 0, 2, 0])
+    cells = 3 * longitude
+    index = torch.randint(cells, (4, query.numel())) + query * cells
+    weight = torch.rand_like(index, dtype=torch.float64)
+    projection = index, weight, source
+    messages = torch.randn(6, 4, dtype=torch.float64, requires_grad=True)
+    target = torch.randn(6, 8, dtype=torch.float64)
+    reference = block.pool_grid(splat_sphere(messages, 6, 3, longitude, *projection))
+    actual = tiled_spin(block, messages, projection, workspace_bytes=2 * 4 * 8 * cells,
+                        save_bytes=0 if longitude == 6 else 1 << 20)
+    params = (messages, *block.parameters())
+    torch.testing.assert_close(actual, reference, atol=1e-12, rtol=1e-12)
+    for candidate, expected in zip(torch.autograd.grad(actual, params, target),
+                                   torch.autograd.grad(reference, params, target)):
+        torch.testing.assert_close(candidate, expected, atol=1e-11, rtol=1e-11)
+
+
+def test_md_longitude_tiles_preserve_hooks_and_reduced_precision_policy(monkeypatch):
+    from enerzyme.models.spinconv import md
+    from enerzyme.models.spinconv.geometry import splat_sphere
+    from enerzyme.models.spinconv.interaction import SpinConvolution
+
+    block = SpinConvolution(4, 8, n_lat=3, n_long=6, group_channels=2, cutoff=6).eval()
+    messages = torch.randn(2048, 4)
+    monkeypatch.setattr(md, "md_cuda_enabled", lambda x: True)
+    assert md.use_spin_tiles(block, messages)
+    handle = block.conv.register_forward_hook(lambda *args: None)
+    assert not md.use_spin_tiles(block, messages)
+    handle.remove()
+    block.train()
+    assert not md.use_spin_tiles(block, messages)
+    block.eval()
+
+    # Unequal matrix multiply and convolution precision policies must still use
+    # the original Conv1d. Distinct tiles here also cover empty source ranges.
+    monkeypatch.setattr(torch, "get_float32_matmul_precision", lambda: "medium")
+    messages = messages[:5]
+    projection = (torch.full((4, 1), 36), torch.rand(4, 1), torch.tensor([1]))
+    grid = splat_sphere(messages, 5, 3, 6, *projection)
+    torch.testing.assert_close(md.tiled_spin(block, messages, projection, workspace_bytes=400),
+                               block.pool_grid(grid), rtol=1e-5, atol=1e-6)
