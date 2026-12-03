@@ -103,3 +103,58 @@ def test_xpainn_md_tiles_preserve_supplied_edges_and_forces(periodic):
         torch.testing.assert_close(f, ref["Fa"], atol=1e-11, rtol=1e-10)
     with model.head.output.register_forward_hook(lambda *unused: None):
         assert model.ase_energy_forces(inputs) is None
+
+
+@pytest.mark.parametrize("share_geometry", [True, False])
+def test_full_graph_moments_match_explicit_messages_and_forces(share_geometry):
+    pytest.importorskip("xequinet.nn.xpainn")
+    from enerzyme.models.xpainn.md import full_graph_atomic_energies
+
+    torch.manual_seed(295)
+    model = build_model("xpainn", verbose=0).double().eval()
+    # Biases form a separate radial channel; defaults initialize them to zero.
+    with torch.no_grad():
+        for block in model.blocks:
+            block.message.rbf_lin.bias.normal_(std=.1)
+    pos = torch.randn(11, 3, dtype=torch.float64).mul_(3).requires_grad_()
+    idx_i, idx_j = torch.where(~torch.eye(len(pos), dtype=torch.bool))
+    inputs = dict(Ra=pos, Za=torch.tensor([1, 6, 8, 7, 6, 1, 8, 6, 1, 1, 7]),
+                  N=[len(pos)], batch_seg=torch.zeros(len(pos), dtype=torch.long), idx_i=idx_i, idx_j=idx_j)
+    reference = model(inputs)
+    energies = full_graph_atomic_energies(model, inputs, rows=4, share_geometry=share_geometry)
+    force = -torch.autograd.grad(energies.sum(), pos)[0]
+    torch.testing.assert_close(energies.sum().reshape(1), reference["E"], atol=1e-11, rtol=1e-10)
+    torch.testing.assert_close(force, reference["Fa"], atol=1e-11, rtol=1e-10)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA MD dispatch")
+def test_ase_xpainn_uses_dense_messages_only_for_a_complete_molecule(monkeypatch):
+    pytest.importorskip("xequinet.nn.xpainn")
+    from ase import Atoms
+    from enerzyme.models.xpainn import md
+    from enerzyme.tasks.calculator import ASECalculator
+
+    params, layers = default_params("xpainn")
+    spec = next(layer["params"] for layer in layers if layer["name"] == "Core")
+    spec.update(node_dim=8, edge_irreps="4x0e + 2x1o", hidden_dim=8,
+                hidden_irreps="4x0e + 2x1o", action_blocks=2)
+    model = build_model("xpainn", layers, params, verbose=0).double().cuda().eval()
+    positions = torch.randn(128, 3, generator=torch.Generator().manual_seed(49), dtype=torch.float64) * 3
+    atoms = Atoms(numbers=[6] * len(positions), positions=positions.numpy())
+    calls = []
+    original = md.full_graph_atomic_energies
+
+    def capture(*args, **kwargs):
+        calls.append(len(args[1]["Ra"]))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(md, "full_graph_atomic_energies", capture)
+    for kind in ("full", "cutoff"):
+        calc = ASECalculator(model=model, device=torch.device("cuda"), dtype=torch.float64,
+                             neighbor_list_type=kind, neighbor_list_cutoff=5.0 if kind == "cutoff" else None)
+        calc.freeze_inference_weights()
+        calc.calculate(atoms, properties=["energy", "forces"])
+        reference = model(calc._prepare_input(atoms))
+        torch.testing.assert_close(torch.as_tensor(calc.results["forces"]),
+                                   reference["Fa"].detach().cpu() * calc.E_conversion_factor)
+    assert calls == [128]

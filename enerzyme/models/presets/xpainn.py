@@ -124,13 +124,39 @@ def _md_atomic_energies(core, inputs, tile_size):
     return core.head.output.out_mlp(scalar).squeeze(-1)
 
 
+def _md_explicit_graph(core, inputs):
+    pos = inputs["Ra"]
+    width = max(core.embed.embedding.edge_irreps.dim,
+                *(block.message.hidden_dim for block in core.blocks), 1)
+    # Use bounded tiles for graphs that exceed the activation budget.
+    # Backward recomputes each tile without retaining its edge features.
+    tile_size = max(1, (32 << 20) // (pos.element_size() * width))
+    edges = inputs["idx_i"].numel()
+    stream = edges > 4 * tile_size
+    if stream and pos.is_cuda:
+        # Keep the faster single pass when the message activations across all
+        # layers fit. Leave workspace for the readout and coordinate backward.
+        activation_bytes = edges * width * pos.element_size() * (4 * len(core.schedule) + 3)
+        free, _ = torch.cuda.mem_get_info(pos.device)
+        reusable = torch.cuda.memory_reserved(pos.device) - torch.cuda.memory_allocated(pos.device)
+        available = free + reusable
+        stream = activation_bytes > available // 2
+        tile_bytes = max(8 << 20, min(192 << 20, available // 96))
+        tile_size = max(1, tile_bytes // (pos.element_size() * width))
+    if stream:
+        return _md_atomic_energies(core, inputs, tile_size)
+    basis = _md_harmonics(core.embed.embedding)
+    return core.get_output(**inputs, _atomic_readout=True, _md_xpainn_harmonics=basis)["Ea"]
+
+
 class XPaiNNCore(ComposableCore):
     def ase_energy_forces(self, inputs):
         """Evaluate a canonical XequiNet force model using a single coordinate derivative."""
         from torch.nn.modules import module as nn_module
+        from ..mp.nn.md_kernels import md_cuda_enabled
         from ..layers import DistanceLayer, RangeSeparationLayer
         try:
-            from e3nn.o3 import SphericalHarmonics
+            from e3nn.o3 import ElementwiseTensorProduct, SphericalHarmonics
             from xequinet.nn.output import NegGradOut
             from xequinet.nn.xpainn import XEmbedding, XPainnMessage
         except ImportError:
@@ -163,32 +189,31 @@ class XPaiNNCore(ComposableCore):
                for module in self.modules()):
             return None
         pos = inputs["Ra"]
-        width = max(self.embed.embedding.edge_irreps.dim,
-                    *(block.message.hidden_dim for block in self.blocks), 1)
-        # Use bounded tiles for graphs that exceed the activation budget.
-        # Backward recomputes each tile without retaining its edge features.
-        tile_size = max(1, (32 << 20) // (pos.element_size() * width))
-        edges = inputs["idx_i"].numel()
-        stream = edges > 4 * tile_size
-        if stream and pos.is_cuda:
-            # Keep the faster single pass when the message activations across all
-            # layers fit. Leave workspace for the readout and coordinate backward.
-            activation_bytes = edges * width * pos.element_size() * (4 * len(self.schedule) + 3)
+        dense = (inputs.get("_md_complete_molecule", False) and len(pos) >= 128
+                 and len(self.blocks) > 0 and inputs.get("offsets") is None and md_cuda_enabled(pos)
+                 and inputs["idx_i"].numel() == len(pos) * (len(pos) - 1)
+                 and (pos.dtype != torch.float32 or torch.get_float32_matmul_precision() == "highest")
+                 and all(type(b.message.rsh_conv) is ElementwiseTensorProduct
+                         and type(b.message.rbf_lin) is nn.Linear and b.message.rbf_lin.bias is not None
+                         for b in self.blocks))
+        if dense:
+            from ..xpainn.md import full_graph_atomic_energies
+
+            embedding = self.embed.embedding
+            frequencies = self.blocks[0].message.rbf_lin.in_features + 1
+            # Bound the largest temporary radial-by-harmonic tile.
+            row_bytes = len(pos) * frequencies * (2 * embedding.edge_irreps.lmax + 1) * pos.element_size()
+            rows = max(1, min(len(pos), (96 << 20) // row_bytes))
+            radial_bytes = len(pos)**2 * (frequencies + (embedding.edge_irreps.lmax + 1)**2) * pos.element_size()
             free, _ = torch.cuda.mem_get_info(pos.device)
-            reusable = torch.cuda.memory_reserved(pos.device) - torch.cuda.memory_allocated(pos.device)
-            available = free + reusable
-            stream = activation_bytes > available // 2
-            tile_bytes = max(8 << 20, min(192 << 20, available // 96))
-            tile_size = max(1, tile_bytes // (pos.element_size() * width))
-        if stream:
-            energy = _md_atomic_energies(self, inputs, tile_size)
+            available = free + torch.cuda.memory_reserved(pos.device) - torch.cuda.memory_allocated(pos.device)
+            # Sharing all radial and harmonic values also retains their gradients.
+            energy = full_graph_atomic_energies(self, inputs, rows, share_geometry=radial_bytes < available // 6)
         else:
-            basis = _md_harmonics(self.embed.embedding)
-            energy = self.get_output(**inputs, _atomic_readout=True, _md_xpainn_harmonics=basis)["Ea"]
+            energy = _md_explicit_graph(self, inputs)
         forces = -torch.autograd.grad(energy.sum(), pos)[0]
         return {**inputs, "E": scatter_sum(energy, inputs["batch_seg"], batch_size_from_counts(inputs["N"])),
                 "Fa": forces}
-
 
     def get_output(self, Ra, Za, batch_seg, idx_i, idx_j, offsets=None, N=None, **fields):
         evaluate = super().get_output

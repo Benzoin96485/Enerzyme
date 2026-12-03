@@ -236,6 +236,8 @@ class ASECalculator(Calculator):
                 i, j = full_neighbor_list(n)
                 static["idx_i"] = torch.as_tensor(i, device=positions.device)
                 static["idx_j"] = torch.as_tensor(j, device=positions.device)
+                if getattr(self.model, "architecture", None) == "xpainn":
+                    static["_md_complete_molecule"] = True
             else:
                 neighbors = MolecularNeighborList(cutoff, self.neighbor_list_skin)
             self._full_static_input, self._md_neighbors = static, neighbors
