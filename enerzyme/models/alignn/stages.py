@@ -17,13 +17,14 @@ cutoff as ``ALIGNNAtomWise``.
 from __future__ import annotations
 
 from ..mp.block import BlockState
-from ..mp.core import Embed
+from ..mp.core import ComposableCore, Embed
 
 from typing import Optional
 
 import torch
 from torch import Tensor
 from torch.nn import Module
+from torch.utils.checkpoint import checkpoint
 
 from ..mp.basis.envelope import polynomial_envelope
 from ..layers.atom_embedding import BaseAtomEmbedding
@@ -38,6 +39,16 @@ def _norm_name(value: Optional[str]) -> Optional[str]:
     if value not in ("layer", "batch"):
         raise ValueError(f"norm must be 'layer', 'batch', or null, got {value!r}")
     return str(value)
+
+
+class ALIGNNCore(ComposableCore):
+    def context(self, inputs):
+        ctx = super().context(inputs)
+        if not torch.compiler.is_compiling():
+            from .md import LineGraphTiles, use_line_tiles
+            if use_line_tiles(self, ctx):
+                ctx.cache["alignn_tiles"] = LineGraphTiles(ctx, self.embed)
+        return ctx
 
 
 class ALIGNNEmbed(Embed):
@@ -116,7 +127,7 @@ class ALIGNNEmbed(Embed):
             raise ValueError(f"edge indices must lie in 0..{n_atoms - 1}")
         atom, bond = self._embed(inputs["atom_embedding"], ctx.rbf, ctx.dist)
         angle = None
-        if self.alignn_layers:
+        if self.alignn_layers and "alignn_tiles" not in ctx.cache:
             source, target, angle = self._angles(ctx)
             ctx.cache["line_graph"] = source, target, self.update_order
         return BlockState(scalar=atom, equi=angle, edge=bond)
@@ -165,11 +176,25 @@ def build_stack(core, built_layers: list[Module]) -> None:
 
 
 def alignn_step(layer, state, ctx):
+    if "alignn_tiles" in ctx.cache:
+        tiles = ctx.cache["alignn_tiles"]
+        atom, bond = state.scalar, state.edge
+        if tiles.embed.update_order == "paper":
+            bond = tiles.update(layer.edge_update, bond)
+        atom, bond = checkpoint(layer.node_update, atom, bond, ctx.sender, ctx.receiver,
+                                use_reentrant=False, preserve_rng_state=False)
+        if tiles.embed.update_order == "code":
+            bond = tiles.update(layer.edge_update, bond)
+        return BlockState(scalar=atom, edge=bond)
     src, dst, order = ctx.cache["line_graph"]
     atom, bond, angle = layer(state.scalar, state.edge, state.equi, ctx.sender, ctx.receiver, src, dst, order)
     return BlockState(scalar=atom, equi=angle, edge=bond)
 
 
 def gcn_step(layer, state, ctx):
+    if "alignn_tiles" in ctx.cache:
+        atom, bond = checkpoint(layer, state.scalar, state.edge, ctx.sender, ctx.receiver,
+                                use_reentrant=False, preserve_rng_state=False)
+        return BlockState(scalar=atom, edge=bond)
     atom, bond = layer(state.scalar, state.edge, ctx.sender, ctx.receiver)
     return BlockState(scalar=atom, edge=bond)

@@ -231,6 +231,7 @@ def alignn(
     gate_eps: float = 1e-6,
 ) -> ComposableCore:
     from ..alignn.stages import (
+        ALIGNNCore,
         ALIGNNEmbed,
         build_stack,
         alignn_step,
@@ -322,12 +323,12 @@ def alignn(
     blocks = [FnBlock(layer, alignn_step) for layer in alignn]
     blocks.extend(FnBlock(layer, gcn_step) for layer in gcn)
     head = FeatureHead()
-    return ComposableCore(
+    return ALIGNNCore(
         embed,
         blocks,
         head,
         GraphRequires(optional_cutoff_values=False, topology=(
-            TripletRequest("line_graph", exclude_backtracking=not backtracking),
+            TripletRequest("line_graph", exclude_backtracking=not backtracking, defer=True),
         ) if alignn_layers else ()),
         builder=build_stack,
         positional_fields=("atom_embedding", "rbf", "Dij_sr", "vij_sr", "idx_i_sr", "idx_j_sr"),

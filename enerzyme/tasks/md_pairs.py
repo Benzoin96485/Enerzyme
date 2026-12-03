@@ -4,6 +4,7 @@ import math
 import torch
 from torch.nn.modules import module as nn_module
 
+from ..models.alignn.stages import ALIGNNCore
 from ..models.layers import (
     AtomicAffineLayer, AtomicCharge2DipoleLayer, ChargeConservationLayer,
     DistanceLayer, ElectrostaticEnergyLayer, EnergyReduceLayer, ForceLayer,
@@ -29,7 +30,8 @@ def _names(layer, fields):
 
 def molecular_pair_cutoff(model):
     """Return a sufficient pair radius for a single molecule, or None for full pairs."""
-    if type(model) not in (ComposableCore, DelegatingCore) or model.training or model.requires.edge_set not in ("sr", "internal"):
+    if (type(model) not in (ComposableCore, DelegatingCore, ALIGNNCore) or model.training
+            or model.requires.edge_set not in ("sr", "internal")):
         return None
     if (model._compiled_call_impl is not None
             or any(name in vars(model) for name in ("forward", "_forward", "_run_layers"))):
