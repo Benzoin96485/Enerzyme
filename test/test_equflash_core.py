@@ -356,3 +356,66 @@ def test_equflash_stack_energy_force_and_finite_difference():
             e_minus = _forward_stack(model, minus, za, batch)["E"][0]
             numerical[atom, coord] = -(e_plus - e_minus).detach() / (2 * step)
     assert torch.allclose(analytical, numerical, atol=1e-5, rtol=1e-4)
+
+
+def test_streamed_equflash_convolution_matches_messages_and_gradients():
+    from e3nn import o3
+    from enerzyme.models.equflash.interaction import EquFlashConvolution
+
+    torch.manual_seed(7123)
+    node_irreps = o3.Irreps("3x0e+2x1o")
+    harmonics = o3.Irreps.spherical_harmonics(2)
+    conv = EquFlashConvolution(node_irreps, harmonics, node_irreps,
+                               [5], 3, "silu", 2.5, False).double().requires_grad_(False)
+    # Unsorted senders and receivers, repeated image edges, two isolated
+    # receiver rows, and a single neighborhood wider than the tile budget.
+    recv = torch.tensor([3, 0, 3, 4, 1, 3, 1, 4, 3, 3])
+    send = torch.tensor([1, 5, 4, 1, 0, 4, 5, 3, 2, 4])
+    nodes = torch.randn(6, node_irreps.dim, dtype=torch.float64, requires_grad=True)
+    sh = torch.randn(len(send), harmonics.dim, dtype=torch.float64, requires_grad=True)
+    rbf = torch.randn(len(send), 3, dtype=torch.float64, requires_grad=True)
+    expected = conv(nodes, sh, rbf, send, recv)
+    actual = conv._stream(nodes, sh, rbf, send, recv, budget=3)
+    torch.testing.assert_close(actual, expected, atol=1e-12, rtol=1e-12)
+
+    direction = torch.randn_like(expected)
+    inputs = (nodes, sh, rbf)
+    derivatives = torch.autograd.grad(actual, inputs, direction, create_graph=True)
+    reference = torch.autograd.grad(expected, inputs, direction, create_graph=True)
+    for gradient, original in zip(derivatives, reference):
+        torch.testing.assert_close(gradient, original, atol=1e-11, rtol=1e-11)
+
+    second = torch.autograd.grad(derivatives[0].square().sum(), rbf)[0]
+    expected_second = torch.autograd.grad(reference[0].square().sum(), rbf)[0]
+    torch.testing.assert_close(second, expected_second, atol=1e-10, rtol=1e-11)
+
+
+def test_equflash_stream_guard_respects_live_modules(monkeypatch):
+    from e3nn import o3
+    from enerzyme.models.equflash.interaction import EquFlashConvolution
+    from enerzyme.models.mp.nn.activation import SCALAR_ACTIVATION_REGISTER
+
+    node = o3.Irreps("2x0e+2x1o")
+    sh = o3.Irreps.spherical_harmonics(1)
+    conv = EquFlashConvolution(node, sh, node, [5], 3, "silu", 1, False).eval()
+    assert not conv._can_stream()
+    conv.requires_grad_(False)
+    i, j = _edges(2)
+    conv(torch.randn(2, node.dim), torch.randn(len(i), sh.dim), torch.randn(len(i), 3), i, j)
+    assert conv._can_stream()  # the warmed scripted e3nn modules cache ScriptMethods
+    radial = conv.weight_nn.layer0
+    with radial.register_forward_hook(lambda *args: None):
+        assert not conv._can_stream()
+    for obj, key, value in [(radial, "training", True), (radial, "_compiled_call_impl", radial.forward),
+                            (conv.tp, "forward", conv.tp.forward),
+                            (conv.tp._compiled_main_left_right, "forward", conv.tp._compiled_main_right.forward)]:
+        with monkeypatch.context() as patch:
+            patch.setattr(obj, key, value)
+            assert not conv._can_stream()
+
+    def replacement(x):
+        return x - x.mean(0)
+
+    monkeypatch.setitem(SCALAR_ACTIVATION_REGISTER, "user_activation", replacement)
+    monkeypatch.setattr(radial.act, "f", replacement)
+    assert not conv._can_stream()
