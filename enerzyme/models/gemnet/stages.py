@@ -63,6 +63,7 @@ class GemNetEmbed(Embed):
         mlp_rbf4,
         mlp_cbf4,
         mlp_sbf4,
+        quad_message_width=32,
     ):
         super().__init__()
         self.triplets_only = triplets_only
@@ -81,6 +82,7 @@ class GemNetEmbed(Embed):
         self.mlp_rbf4 = mlp_rbf4
         self.mlp_cbf4 = mlp_cbf4
         self.mlp_sbf4 = mlp_sbf4
+        self.quad_message_width = quad_message_width
 
     def _quad_basis(self, embedding, interaction, rbf_emb):
         assert self.quad_cbf_radial is not None
@@ -97,7 +99,8 @@ class GemNetEmbed(Embed):
                 checkpoint(self.quad_cbf_radial, dist, use_reentrant=False, preserve_rng_state=False)
                 for dist in interaction.dist.split(65536)
             ])
-            tiles = QuadrupletTiles(embedding, interaction, central_radial, self.mlp_cbf4, self.num_spherical)
+            tiles = QuadrupletTiles(embedding, interaction, central_radial, self.mlp_cbf4, self.num_spherical,
+                                    getattr(self, "quad_message_width", 32))
             radial_w = self.mlp_sbf4(self.quad_sbf_radial(embedding.dist))
             return {"rbf4": self.mlp_rbf4(rbf_emb), "radial_w4": radial_w[tiles.edge_order], "quad_tiles": tiles}
         quads = embedding.quadruplets(interaction)

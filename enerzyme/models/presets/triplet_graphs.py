@@ -809,6 +809,7 @@ def gemnet(
         mlp_rbf4,
         mlp_cbf4,
         mlp_sbf4,
+        quad_message_width=block_kwargs["emb_quad"],
     )
     blocks = [GemNetBlock(interaction) for interaction in interactions]
     head = GemNetHead(readouts, output_mode, include_nodes=False)

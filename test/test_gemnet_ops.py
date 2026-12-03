@@ -336,6 +336,9 @@ def test_quadruplet_tiles_match_explicit_messages_and_derivatives(order):
     x = torch.randn(emb.num_edges, 4, dtype=torch.double, requires_grad=True)
     radial = torch.randn(graph.num_edges, order, 2, dtype=torch.double, requires_grad=True)
     radial_w = torch.randn(emb.num_edges, 2, order**2, dtype=torch.double, requires_grad=True)
+    if order == 3:
+        # Custom circular projection hooks must see the original joint basis.
+        cbf.register_forward_hook(lambda module, args, value: value + .125)
     filt = cbf(joint_zonal(radial[quads.int_local], y_lm0(quads.angle_abd, order)))
     messages = layer.scale_cbf(x[quads.edge_db] * layer.mlp_cbf(filt))
     angular = real_spherical_harmonics(quads.angle_cab, quads.dihedral, order)
@@ -391,3 +394,26 @@ def test_checkpointed_md_angles_keep_the_forward_recurrence(device):
     got = torch.autograd.grad(out, vec, weights)[0]
     expected = torch.autograd.grad(ref, vec, weights)[0]
     torch.testing.assert_close(got, expected, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_quad_dihedral_phase_and_force_at_collinearity(dtype):
+    from enerzyme.models.gemnet.quad_phase import _torch_phase, dihedral_phase
+
+    # Parallel, antiparallel, orthogonal, zero-length and padded neighbors.
+    # The last two valid pairs straddle angle_between's cross-norm floor.
+    left = torch.tensor([[[1, 0, 0], [0, 1, 0], [0, 0, 0], [.25, -.5, 1.],
+                          [-.3, .7, 1.2]]], device="cuda", dtype=dtype, requires_grad=True)
+    right = torch.tensor([[[1, 0, 0], [-1, 0, 0], [1, .5e-9, 0], [1, 2e-9, 0],
+                           [-.6, 1.4, 2.4]]], device="cuda", dtype=dtype, requires_grad=True)
+    c = torch.tensor([[1, 2, 3, -1, 4]], device="cuda")
+    d = torch.tensor([[5, 2, 6, 7, 8]], device="cuda")
+    actual = dihedral_phase(left, right, c, d, 7)
+    expected = _torch_phase(left, right, c, d, 7)
+    upstream = torch.linspace(-1, 1, actual.numel(), dtype=dtype, device="cuda").reshape_as(actual)
+    atol = 3e-5 if dtype == torch.float32 else 2e-11
+    torch.testing.assert_close(actual, expected, rtol=atol, atol=atol)
+    for got, ref in zip(torch.autograd.grad(actual, (left, right), upstream),
+                        torch.autograd.grad(expected, (left, right), upstream)):
+        torch.testing.assert_close(got, ref, rtol=atol, atol=atol)
