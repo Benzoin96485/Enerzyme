@@ -7,6 +7,10 @@ from e3nn import o3
 from e3nn.nn import Gate, Activation
 from torch.utils.checkpoint import checkpoint, set_checkpoint_early_stop
 
+from ..layers.gto_electrostatics import (
+    GaussianMultipoleEnergy,
+    GaussianPotentialFeatures,
+)
 from .polar import PolarFieldLayer
 from .blocks import GatedIrrepsMLP
 from .interaction import EquivariantProductBasisBlock
@@ -89,6 +93,29 @@ class PublishedReadout(GatedIrrepsMLP):
         self.linear_2 = o3.Linear(self.gate.irreps_out, self.irreps_out, biases=True)
 
 
+class ScalarSpinField(PolarFieldLayer):
+    """The 1-S scalar node irreps produce only monopoles at every iteration.
+
+    A linear map from the potential to the scalar node irreps consumes only
+    the two radial scalar channels of each spin. Preserve the checkpoint's
+    irrep layout at that interface while avoiding the unused displaced sites.
+    """
+
+    def _spin_potential(self, density, positions, batch, pairs=None):
+        scalar = self.potential.md_features(density[:, :, :1], positions, batch)
+        return (
+            F.pad(scalar, (0, self.field_irreps.dim - scalar.shape[-1])).flatten(1)
+            / self.field_feature_norms
+        )
+
+
+class ScalarCoulomb(GaussianMultipoleEnergy):
+    def atomic_energy(self, multipoles, positions, batch, pairs=None):
+        q = multipoles[:, :1]
+        pair = self._md_energy(q, positions, batch)
+        return pair + 0.5 * (q * self.self_overlap(q)).squeeze(-1)
+
+
 class Polar1S(nn.Module):
     cutoff = 6.0
 
@@ -108,7 +135,7 @@ class Polar1S(nn.Module):
         self.interaction = DensityInteraction(angular, nodes, species)
         self.product = EquivariantProductBasisBlock(angular, nodes, 3, num_elements=1)
         self.readout = o3.Linear(nodes, "0e")
-        self.field = PolarFieldLayer(
+        self.field = ScalarSpinField(
             82,
             feature_irreps=str(nodes),
             num_output_blocks=1,
@@ -117,6 +144,10 @@ class Polar1S(nn.Module):
             field_feature_norms=state["field_feature_norms"].repeat(2).tolist(),
         )
         f = self.field
+        f.potential = GaussianPotentialFeatures(
+            0, 1.5, 0, [1.5, 3.0], include_self=False
+        )
+        f.coulomb = ScalarCoulomb(0, 1.5, include_self=True)
         f.fukui = PublishedReadout(nodes, "16x0e", "2x0e")
         for u in f.updates:
             u.mlp = NormalizedMLP([1024, 64, 64, 64, 512])
@@ -189,7 +220,7 @@ class Polar1S(nn.Module):
             f.coulomb.self_overlap.overlap.copy_(
                 state[
                     "coulomb_energy.realspace_energy.self_interaction.overlap_constants"
-                ]
+                ][:1]
             )
         if set(export["learned"]) != assigned:
             raise ValueError(

@@ -144,7 +144,9 @@ For Tauri use these keys::
 The Tauri long-range cutoff is in Å. Mixed precision forms displacements from
 double-precision coordinates. GPU inference tiles the long-range pair sum
 and its first derivatives. MACE tiles its local interaction by receiving atom
-and recomputes edge tensors during the force calculation.
+and recomputes edge tensors during the force calculation. Its 1-S scalar node
+representations produce monopoles and couple only to scalar potential
+channels, so the native preset uses one Gaussian site per nucleus.
 
 The same presets can be attached to ASE directly::
 
