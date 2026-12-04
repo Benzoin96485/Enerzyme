@@ -6,6 +6,7 @@ from torch.utils.checkpoint import checkpoint
 from ..mp.block import BlockState
 from ..mp.graph import GraphContext
 from ..mp.ops import scatter_sum
+from ..mp.nn.md_kernels import md_cuda_enabled
 from ..mp.nn.activation import ACTIVATION_KEY_TYPE
 from ..layers.electron_embedding import ResidualMLP
 from ..mp.nn.mlp import ResidualStack as _ResidualStack
@@ -98,6 +99,7 @@ class LocalInteraction(Module):
         dij: torch.Tensor,
         idx_i: torch.Tensor,
         idx_j: torch.Tensor,
+        offsets: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """
         Evaluate interaction block.
@@ -114,6 +116,8 @@ class LocalInteraction(Module):
         idx_j (LongTensor [P]):
             Same as idx_i, but for atom j.
         """
+        if not torch.jit.is_scripting() and offsets is not None:
+            return self._md_forward(x, rbf, pij, dij, idx_j, offsets)
         # interaction functions
         gs = self.radial_s(rbf)
         gp = self.radial_p(rbf)
@@ -140,10 +144,38 @@ class LocalInteraction(Module):
         # angular basis, so the backward saves only one edge-by-channel product.
         p = scatter_sum((gp * xp).unsqueeze(-2) * pij.unsqueeze(-1), idx_i, N)
         d = scatter_sum((gd * xd).unsqueeze(-2) * dij.unsqueeze(-1), idx_i, N)
+        return self._project(s, p, d)
+
+    def _project(self, s, p, d):
         # project tensorial features to scalars
         pa, pb = torch.split(self.projection_p(p), p.shape[-1], dim=-1)
         da, db = torch.split(self.projection_d(d), d.shape[-1], dim=-1)
         return self.resblock(s + (pa * pb).sum(-2) + (da * db).sum(-2))
+
+    @torch.jit.unused
+    def _md_forward(self, x, rbf, pij, dij, idx_j, offsets):
+        from .fused import fused_local_message
+
+        radial = self._md_radial(rbf)
+        xx = self.resblock_x(x)
+        scalar, p, d = fused_local_message(
+            radial, pij, dij, self.resblock_s(x), self.resblock_p(x),
+            self.resblock_d(x), idx_j, offsets,
+        )
+        return self._project(xx + scalar, p, d)
+
+    def _md_radial(self, rbf):
+        from torch.nn.modules import module
+
+        layers = (self.radial_s, self.radial_p, self.radial_d)
+        if (module._global_forward_hooks or module._global_forward_pre_hooks
+                or module._global_backward_hooks or module._global_backward_pre_hooks
+                or any(type(layer) is not Linear or "forward" in layer.__dict__ or layer.bias is not None
+                       or layer._forward_hooks or layer._forward_pre_hooks
+                       or layer._backward_hooks or layer._backward_pre_hooks for layer in layers)):
+            return torch.cat([layer(rbf) for layer in layers], dim=-1)
+        # Keep independently checkpointed weights, project all three in one GEMM.
+        return torch.nn.functional.linear(rbf, torch.cat([layer.weight for layer in layers]))
 
 
 class NonlocalInteraction(Module):
@@ -260,6 +292,15 @@ def molecule_mask(ctx: GraphContext, dtype: torch.dtype):
     return ctx.cached("spookynet_molecule_mask", build)
 
 
+def _sorted_orbitals(ctx, pij, dij):
+    # A caller may supply edges in arbitrary order (especially periodic images).
+    # Cache one sorted copy of the edge inputs for every local block in this graph.
+    csr = ctx.csr()
+    perm = csr.perm
+    return (ctx.rbf.index_select(0, perm), pij.index_select(0, perm), dij.index_select(0, perm),
+            ctx.receiver.index_select(0, perm), ctx.sender.index_select(0, perm), csr.offsets)
+
+
 class InteractionModule(Module):
     """
     InteractionModule of SpookyNet, which computes a single iteration.
@@ -361,6 +402,15 @@ class InteractionModule(Module):
             dim_embedding, num_residual_output, activation_fn=activation_fn
         )
 
+    @torch.jit.unused
+    def _md_local(self, x, ctx, pij, dij):
+        from .fused import TRITON_AVAILABLE
+
+        if TRITON_AVAILABLE:
+            args = ctx.cached("spookynet_sorted_orbitals", lambda: _sorted_orbitals(ctx, pij, dij))
+            return self.local_interaction(x, *args)
+        return self.local_interaction(x, ctx.rbf, pij, dij, ctx.receiver, ctx.sender)
+
     def forward(self, state: BlockState, ctx: GraphContext) -> BlockState:
         """One SpookyNet module: ``x`` is updated in place; ``aux["y"]`` is its output contribution."""
         x = self.residual_pre(state.scalar)
@@ -373,6 +423,10 @@ class InteractionModule(Module):
                 self.local_interaction, x, ctx.rbf, pij, dij, ctx.receiver, ctx.sender,
                 use_reentrant=False, preserve_rng_state=False,
             )
+        elif (not torch.jit.is_scripting() and not torch.compiler.is_compiling() and not self.training and self.use_irreps
+              and md_cuda_enabled(x) and ctx.rbf.dtype == x.dtype == pij.dtype == dij.dtype
+              and 0 < x.shape[-1] <= 128 and not torch.are_deterministic_algorithms_enabled()):
+            l = self._md_local(x, ctx, pij, dij)
         else:
             l = self.local_interaction(x, ctx.rbf, pij, dij, ctx.receiver, ctx.sender)
         if self.use_efa:

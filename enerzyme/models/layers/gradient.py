@@ -2,7 +2,47 @@ import torch
 from torch import Tensor
 from torch.autograd import grad
 from torch.autograd.functional import jacobian
-from ..layers import BaseFFLayer
+from ._base_layer import BaseFFCore, BaseFFLayer
+from .reduce import ShallowEnsembleReduceLayer
+
+
+def molecular_dynamics_output(model, net_input, *, mean_forces):
+    """Compute only the force statistics consumed by an ordinary ASE request.
+
+    xPaiNN embeds its force calculation in its property head. For an ensemble,
+    combine only a terminal canonical force/mean pair so custom consumers can
+    still observe the individual forces.
+    """
+    if mean_forces and getattr(model, "architecture", None) == "xpainn":
+        from ..presets.xpainn import XPaiNNCore
+        if type(model) is XPaiNNCore:
+            output = model.ase_energy_forces(net_input)
+            if output is not None:
+                return output
+    if (not mean_forces or not isinstance(model, BaseFFCore) or model.training
+            or getattr(model.forward, "__func__", None) is not BaseFFCore.forward
+            or getattr(model, "_compiled_call_impl", None) is not None
+            or model._forward_hooks or model._forward_pre_hooks
+            or getattr(model._run_layers, "__func__", None) is not BaseFFCore._run_layers
+            or len(model.post_sequence) < 2):
+        return model(net_input)
+    force, reduce = model.post_sequence[-2], model.post_sequence[-1]
+    if (type(force) is not ForceLayer or type(reduce) is not ShallowEnsembleReduceLayer
+            or "Fa" not in reduce.reduce_mean):
+        return model(net_input)
+    from .compiled_grad import has_force_hooks
+    if has_force_hooks(model):
+        return model(net_input)
+    for layer in (force, reduce):
+        if (layer.training or layer.train_only
+                or (layer.test_only and not model.test_mode)
+                or (layer.test_exclude and model.test_mode)
+                or any(k != v for k, v in layer._name_mapping.items())
+                or "forward" in layer.__dict__ or "get_output" in layer.__dict__
+                or layer._forward_hooks or layer._forward_pre_hooks
+                or layer._backward_hooks or layer._backward_pre_hooks):
+            return model(net_input)
+    return model(net_input, _ase_force=force)
 
 
 class ForceLayer(BaseFFLayer):
@@ -20,7 +60,18 @@ class ForceLayer(BaseFFLayer):
             return torch.stack(columns, dim=-1)
         return self._neg_coordinate_grad(torch.sum(E), Ra)
 
+    def reduce_mean_force(self, net_input, reducer):
+        energy = net_input["E"]
+        if energy.ndim != 2 or energy.shape[-1] <= 1:
+            return reducer(self(net_input))
+        # Differentiate the mean once. Keep the original ensemble energies in
+        # the output dictionary so energy statistics remain well-defined.
+        result = self._forward(net_input, extra_inputs={"E": energy.mean(-1, keepdim=True)})
+        return reducer._forward(result, extra_inputs={"mean_force_only": True})
+
     def _neg_coordinate_grad(self, energy: Tensor, Ra: Tensor) -> Tensor:
+        if not self.training and not energy.requires_grad and torch.is_grad_enabled():
+            return torch.zeros_like(Ra)
         coordinate_grad = grad(
             energy,
             Ra,

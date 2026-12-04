@@ -6,7 +6,7 @@ Simulation:
   idx_start_from: 1                                 # for your confusion of indices starting from 0 or 1
   neighbor_list: full                               # you want this to be the same as how the model is trained
   fs_in_t: 1                                        # numerical value of one femtosecond in the time step, friction, etc.
-  Hartree_in_E: 1.0                                 # numerical value of one Hartree in the model
+  # Hartree_in_E: 1.0                               # optional override for Hartree output after inverse transforms
   integrate:                                        
     integrator: Langevin                            # md integrator: Langevin
     time_step: 0.5                                  # md time step

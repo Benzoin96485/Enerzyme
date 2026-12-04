@@ -63,6 +63,7 @@ class FFSimulate:
             calculator_patch_module=self.calculator_patch_module,
             plumed_patch_module=self.plumed_patch_module
         ))
+        self.simulations[-1].calculator.freeze_inference_weights()
         
     def run(self):
         for simulation in self.simulations:

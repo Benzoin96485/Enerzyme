@@ -27,6 +27,9 @@ from typing import List, Optional, Sequence, Tuple
 import torch
 from torch import Tensor, nn
 
+from ..mp.nn.md_kernels import md_cuda_enabled
+from .gto_md import GaussianSiteProjection
+
 # ε₀ in e·V⁻¹·Å⁻¹. FIELD_CONSTANT / (4π) is 1/(4πε₀) in eV·Å.
 FIELD_CONSTANT = 1.0 / (5.526349406e-3)
 
@@ -190,6 +193,29 @@ def _displaced_positions(positions: Tensor, shift_x: Tensor, shift_y: Tensor, sh
     images[:, 2] = shift_y.to(dtype=positions.dtype, device=positions.device)
     images[:, 3] = shift_z.to(dtype=positions.dtype, device=positions.device)
     return (positions.unsqueeze(1) + images).reshape(n_atoms * 4, 3)
+
+
+def _use_md_projection(module, positions, pairs):
+    return (not torch.compiler.is_compiling() and pairs is None and not module.training
+            and len(positions) >= 64 and md_cuda_enabled(positions))
+
+
+def _md_sites(module, multipoles, positions, n_images, source_l):
+    """Return the four displaced charges in xyz site order, for each spin channel."""
+    positions = positions.double()
+    coefficients = multipoles.double()
+    if n_images == 1:
+        return positions, coefficients[..., 0]
+    sites = _displaced_positions(positions, module.shift_x, module.shift_y, module.shift_z)
+    if source_l:
+        if coefficients.shape[-1] < 4:
+            raise ValueError(f"l = 1 multipoles need 4 components (q, y, z, x), got {coefficients.shape[-1]}")
+        dipoles = coefficients[..., [3, 1, 2]] / module.offset
+    else:
+        dipoles = coefficients.new_zeros(*coefficients.shape[:2], 3)
+    center = coefficients[..., :1] - dipoles.sum(dim=-1, keepdim=True)
+    charges = torch.cat((center, dipoles), dim=-1).transpose(1, 2)
+    return sites, charges.reshape(len(sites), coefficients.shape[1])
 
 
 def _pair_node_energy(
@@ -368,7 +394,9 @@ class GaussianMultipoleEnergy(nn.Module):
     def atomic_energy(self, multipoles: Tensor, positions: Tensor, batch: Tensor, pairs: Optional[PairIndices] = None) -> Tensor:
         if multipoles.ndim != 2:
             raise ValueError(f"multipoles must be rank 2, got {tuple(multipoles.shape)}")
-        if self.max_l == 0:
+        if _use_md_projection(self, positions, pairs):
+            node = self._md_energy(multipoles, positions, batch)
+        elif self.max_l == 0:
             node = self._monopole_energy(multipoles[:, 0], positions, batch, pairs)
         else:
             node = self._dipole_energy(multipoles, positions, batch, pairs)
@@ -376,6 +404,13 @@ class GaussianMultipoleEnergy(nn.Module):
             field = self.self_overlap(multipoles)
             node = node + 0.5 * (multipoles * field).sum(dim=-1)
         return node * self.energy_scale
+
+    def _md_energy(self, multipoles: Tensor, positions: Tensor, batch: Tensor) -> Tensor:
+        n_images = 4 if self.max_l else 1
+        sites, charges = _md_sites(self, multipoles.unsqueeze(1), positions, n_images, self.max_l)
+        field = GaussianSiteProjection.apply(sites, charges, batch, sites.new_tensor([self.sigma]), n_images)
+        node = (charges * field[:, 0]).reshape(len(positions), n_images).sum(-1)
+        return (0.5 * coulomb_prefactor() * node).to(multipoles.dtype)
 
     def _monopole_energy(self, charges: Tensor, positions: Tensor, batch: Tensor, pairs: Optional[PairIndices] = None) -> Tensor:
         sender, receiver = _pair_index(batch, 1, pairs)
@@ -472,6 +507,8 @@ class GaussianPotentialFeatures(nn.Module):
         return features
 
     def forward(self, multipoles: Tensor, positions: Tensor, batch: Tensor, pairs: Optional[PairIndices] = None) -> Tensor:
+        if _use_md_projection(self, positions, pairs):
+            return self.md_features(multipoles.unsqueeze(1), positions, batch).squeeze(1)
         if self.density_max_l == 0 and self.projection_max_l == 0:
             features = self._monopole_on_monopole(multipoles, positions, batch, pairs)
         else:
@@ -484,6 +521,23 @@ class GaussianPotentialFeatures(nn.Module):
                 features = features[:, : self.num_radial]
         if self.include_self:
             features = features + self.self_overlap(multipoles)
+        return features
+
+    def md_features(self, multipoles: Tensor, positions: Tensor, batch: Tensor) -> Tensor:
+        """Project all spin channels with the same pair distances and radial kernels."""
+        n_images = 4 if self.density_max_l or self.projection_max_l else 1
+        sites, charges = _md_sites(self, multipoles, positions, n_images, self.density_max_l)
+        field = GaussianSiteProjection.apply(sites, charges, batch, self.total_width.double(), n_images)
+        # [atom, image, spin, width]. Apply the finite difference before casting.
+        field = field.reshape(len(positions), n_images, self.num_radial, -1).transpose(2, 3)
+        features = field[:, 0] * self.l0_factors
+        if self.projection_max_l:
+            vector = field[:, [2, 3, 1]] - field[:, :1]
+            vector = (vector * self.l1_factors).permute(0, 2, 3, 1).flatten(-2)
+            features = torch.cat((features, vector), dim=-1)
+        features = (coulomb_prefactor() * features).to(multipoles.dtype)
+        if self.include_self:
+            features = features + self.self_overlap(multipoles.flatten(0, 1)).reshape_as(features)
         return features
 
     def _monopole_on_monopole(self, multipoles: Tensor, positions: Tensor, batch: Tensor, pairs: Optional[PairIndices] = None) -> Tensor:

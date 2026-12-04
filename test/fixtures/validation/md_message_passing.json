@@ -1,0 +1,711 @@
+{
+  "baseline": "f6612a1294318a1cd0138efbe5a7396e993ef8e5",
+  "implementation": "fde45a78519b90d8a76a5f11c761ac75a16623c2",
+  "method": "scripts/bench_md_messages.py. Four independent processes on one node in reference/candidate/candidate/reference order. Same strict state dict and displaced synthetic molecule across all four. Four warmup frames, then a synchronized ASE energy-and-force calculation per frame, frozen parameters, skin 0.6, non-periodic. CPU runs use one Torch and BLAS thread. SchNet and PhysNet use short-range energy-only heads. Measured forces include their coordinate backward pass.",
+  "units": {
+    "time": "ms per frame, median within each leg",
+    "memory": "MiB of peak allocated CUDA tensors including model",
+    "energy": "eV",
+    "force": "eV/angstrom"
+  },
+  "comparisons": [
+    {
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float32",
+      "atoms": 256,
+      "width": 64,
+      "depth": 3,
+      "frames": 12,
+      "models": {
+        "visnet": {
+          "abba_ms": [
+            16.412,
+            12.577,
+            12.554,
+            15.778
+          ],
+          "reference_ms": 16.094786,
+          "candidate_ms": 12.565201,
+          "change_percent": -21.93,
+          "peak_reference_mib": 671.68,
+          "peak_candidate_mib": 496.28,
+          "max_abs_energy": 1.52588e-05,
+          "max_abs_force": 5.96046e-07
+        },
+        "quinnet": {
+          "abba_ms": [
+            26.055,
+            20.813,
+            20.79,
+            25.903
+          ],
+          "reference_ms": 25.979377,
+          "candidate_ms": 20.801514,
+          "change_percent": -19.93,
+          "peak_reference_mib": 1061.44,
+          "peak_candidate_mib": 872.78,
+          "max_abs_energy": 1.33514e-05,
+          "max_abs_force": 4.02331e-07
+        },
+        "geodite": {
+          "abba_ms": [
+            23.323,
+            21.964,
+            21.408,
+            23.173
+          ],
+          "reference_ms": 23.247734,
+          "candidate_ms": 21.686221,
+          "change_percent": -6.72,
+          "peak_reference_mib": 667.2,
+          "peak_candidate_mib": 533.15,
+          "max_abs_energy": 2.67029e-05,
+          "max_abs_force": 5.84126e-06
+        }
+      }
+    },
+    {
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float64",
+      "atoms": 256,
+      "width": 64,
+      "depth": 3,
+      "frames": 12,
+      "models": {
+        "visnet": {
+          "abba_ms": [
+            23.558,
+            16.841,
+            16.76,
+            23.299
+          ],
+          "reference_ms": 23.428761,
+          "candidate_ms": 16.800642,
+          "change_percent": -28.29,
+          "peak_reference_mib": 1300.83,
+          "peak_candidate_mib": 962.01,
+          "max_abs_energy": 2.4869e-14,
+          "max_abs_force": 1.22125e-15
+        },
+        "quinnet": {
+          "abba_ms": [
+            41.229,
+            31.071,
+            31.013,
+            41.12
+          ],
+          "reference_ms": 41.174734,
+          "candidate_ms": 31.042157,
+          "change_percent": -24.61,
+          "peak_reference_mib": 2062.92,
+          "peak_candidate_mib": 1695.78,
+          "max_abs_energy": 2.13163e-14,
+          "max_abs_force": 9.71445e-16
+        },
+        "geodite": {
+          "abba_ms": [
+            30.444,
+            24.522,
+            24.303,
+            30.193
+          ],
+          "reference_ms": 30.318302,
+          "candidate_ms": 24.412631,
+          "change_percent": -19.48,
+          "peak_reference_mib": 1320.26,
+          "peak_candidate_mib": 1054.56,
+          "max_abs_energy": 6.39488e-14,
+          "max_abs_force": 1.15463e-14
+        }
+      }
+    },
+    {
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float32",
+      "atoms": 32,
+      "width": 32,
+      "depth": 3,
+      "frames": 20,
+      "models": {
+        "visnet": {
+          "abba_ms": [
+            11.628,
+            11.816,
+            11.462,
+            11.989
+          ],
+          "reference_ms": 11.808938,
+          "candidate_ms": 11.638934,
+          "change_percent": -1.44,
+          "peak_reference_mib": 34.61,
+          "peak_candidate_mib": 29.95,
+          "max_abs_energy": 2.38419e-06,
+          "max_abs_force": 5.96046e-07
+        },
+        "quinnet": {
+          "abba_ms": [
+            16.512,
+            16.769,
+            16.069,
+            17.284
+          ],
+          "reference_ms": 16.898022,
+          "candidate_ms": 16.419257,
+          "change_percent": -2.83,
+          "peak_reference_mib": 45.49,
+          "peak_candidate_mib": 40.62,
+          "max_abs_energy": 1.19209e-06,
+          "max_abs_force": 5.06639e-07
+        },
+        "geodite": {
+          "abba_ms": [
+            21.701,
+            21.946,
+            20.691,
+            22.576
+          ],
+          "reference_ms": 22.138652,
+          "candidate_ms": 21.318098,
+          "change_percent": -3.71,
+          "peak_reference_mib": 34.61,
+          "peak_candidate_mib": 31.22,
+          "max_abs_energy": 7.62939e-06,
+          "max_abs_force": 4.29153e-06
+        }
+      }
+    },
+    {
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float32",
+      "atoms": 256,
+      "width": 64,
+      "depth": 3,
+      "frames": 16,
+      "models": {
+        "painn": {
+          "abba_ms": [
+            6.861,
+            6.968,
+            6.99,
+            6.783
+          ],
+          "reference_ms": 6.822047,
+          "candidate_ms": 6.979017,
+          "change_percent": 2.3,
+          "peak_reference_mib": 265.1,
+          "peak_candidate_mib": 235.86,
+          "max_abs_energy": 4.57764e-05,
+          "max_abs_force": 1.43051e-06
+        },
+        "schnet": {
+          "abba_ms": [
+            4.216,
+            4.168,
+            4.266,
+            4.169
+          ],
+          "reference_ms": 4.192479,
+          "candidate_ms": 4.217142,
+          "change_percent": 0.59,
+          "peak_reference_mib": 68.89,
+          "peak_candidate_mib": 68.36,
+          "max_abs_energy": 0.000183105,
+          "max_abs_force": 7.7486e-07
+        },
+        "physnet": {
+          "abba_ms": [
+            8.445,
+            8.45,
+            8.497,
+            8.302
+          ],
+          "reference_ms": 8.373511,
+          "candidate_ms": 8.47373,
+          "change_percent": 1.2,
+          "peak_reference_mib": 52.86,
+          "peak_candidate_mib": 53.24,
+          "max_abs_energy": 3.8147e-06,
+          "max_abs_force": 1.25729e-08
+        }
+      }
+    },
+    {
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float64",
+      "atoms": 256,
+      "width": 64,
+      "depth": 3,
+      "frames": 16,
+      "models": {
+        "painn": {
+          "abba_ms": [
+            8.244,
+            7.323,
+            7.219,
+            8.17
+          ],
+          "reference_ms": 8.206909,
+          "candidate_ms": 7.271014,
+          "change_percent": -11.4,
+          "peak_reference_mib": 513.25,
+          "peak_candidate_mib": 454.45,
+          "max_abs_energy": 8.52651e-14,
+          "max_abs_force": 3.55271e-15
+        }
+      }
+    },
+    {
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float32",
+      "atoms": 512,
+      "width": 128,
+      "depth": 3,
+      "frames": 16,
+      "models": {
+        "painn": {
+          "abba_ms": [
+            13.531,
+            9.648,
+            9.384,
+            13.408
+          ],
+          "reference_ms": 13.46942,
+          "candidate_ms": 9.516115,
+          "change_percent": -29.35,
+          "peak_reference_mib": 1157.74,
+          "peak_candidate_mib": 1021.58,
+          "max_abs_energy": 3.8147e-05,
+          "max_abs_force": 9.53674e-07
+        }
+      }
+    },
+    {
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float32",
+      "atoms": 512,
+      "width": 128,
+      "depth": 3,
+      "frames": 16,
+      "models": {
+        "schnet": {
+          "abba_ms": [
+            6.021,
+            5.185,
+            5.156,
+            5.743
+          ],
+          "reference_ms": 5.882381,
+          "candidate_ms": 5.170623,
+          "change_percent": -12.1,
+          "peak_reference_mib": 250.67,
+          "peak_candidate_mib": 155.67,
+          "max_abs_energy": 0.000183105,
+          "max_abs_force": 7.7486e-07
+        },
+        "physnet": {
+          "abba_ms": [
+            8.518,
+            8.747,
+            8.773,
+            8.618
+          ],
+          "reference_ms": 8.567895,
+          "candidate_ms": 8.760082,
+          "change_percent": 2.24,
+          "peak_reference_mib": 172.09,
+          "peak_candidate_mib": 173.15,
+          "max_abs_energy": 9.53674e-06,
+          "max_abs_force": 1.83936e-08
+        }
+      }
+    },
+    {
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float64",
+      "atoms": 512,
+      "width": 128,
+      "depth": 3,
+      "frames": 16,
+      "models": {
+        "schnet": {
+          "abba_ms": [
+            8.777,
+            6.462,
+            6.834,
+            8.171
+          ],
+          "reference_ms": 8.474324,
+          "candidate_ms": 6.647958,
+          "change_percent": -21.55,
+          "peak_reference_mib": 469.44,
+          "peak_candidate_mib": 285.93,
+          "max_abs_energy": 3.41061e-13,
+          "max_abs_force": 1.85962e-15
+        },
+        "physnet": {
+          "abba_ms": [
+            10.188,
+            9.192,
+            9.407,
+            9.355
+          ],
+          "reference_ms": 9.771367,
+          "candidate_ms": 9.299183,
+          "change_percent": -4.83,
+          "peak_reference_mib": 317.75,
+          "peak_candidate_mib": 320.21,
+          "max_abs_energy": 1.77636e-14,
+          "max_abs_force": 3.55618e-17
+        }
+      }
+    },
+    {
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float32",
+      "atoms": 2048,
+      "width": 128,
+      "depth": 3,
+      "frames": 16,
+      "models": {
+        "physnet": {
+          "abba_ms": [
+            11.5,
+            9.303,
+            9.258,
+            11.456
+          ],
+          "reference_ms": 11.478035,
+          "candidate_ms": 9.280512,
+          "change_percent": -19.15,
+          "peak_reference_mib": 710.12,
+          "peak_candidate_mib": 431.32,
+          "max_abs_energy": 7.62939e-05,
+          "max_abs_force": 2.23517e-08
+        }
+      }
+    },
+    {
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float64",
+      "atoms": 2048,
+      "width": 128,
+      "depth": 3,
+      "frames": 16,
+      "models": {
+        "physnet": {
+          "abba_ms": [
+            17.587,
+            12.544,
+            12.095,
+            17.474
+          ],
+          "reference_ms": 17.530454,
+          "candidate_ms": 12.319459,
+          "change_percent": -29.73,
+          "peak_reference_mib": 1400.78,
+          "peak_candidate_mib": 841.69,
+          "max_abs_energy": 7.10543e-14,
+          "max_abs_force": 4.33681e-17
+        }
+      }
+    },
+    {
+      "device": "cpu",
+      "torch": "2.13.0+cu126",
+      "dtype": "float32",
+      "atoms": 96,
+      "width": 64,
+      "depth": 3,
+      "frames": 16,
+      "models": {
+        "painn": {
+          "abba_ms": [
+            61.944,
+            54.312,
+            56.349,
+            59.311
+          ],
+          "reference_ms": 60.62793,
+          "candidate_ms": 55.330519,
+          "change_percent": -8.74,
+          "max_abs_energy": 0.0,
+          "max_abs_force": 0.0
+        },
+        "schnet": {
+          "abba_ms": [
+            18.285,
+            15.835,
+            17.689,
+            15.782
+          ],
+          "reference_ms": 17.033859,
+          "candidate_ms": 16.762051,
+          "change_percent": -1.6,
+          "max_abs_energy": 0.0,
+          "max_abs_force": 0.0
+        },
+        "physnet": {
+          "abba_ms": [
+            16.379,
+            14.727,
+            15.97,
+            14.265
+          ],
+          "reference_ms": 15.321699,
+          "candidate_ms": 15.348281,
+          "change_percent": 0.17,
+          "max_abs_energy": 0.0,
+          "max_abs_force": 0.0
+        },
+        "visnet": {
+          "abba_ms": [
+            210.156,
+            190.742,
+            205.272,
+            186.461
+          ],
+          "reference_ms": 198.308691,
+          "candidate_ms": 198.007256,
+          "change_percent": -0.15,
+          "max_abs_energy": 0.0,
+          "max_abs_force": 0.0
+        },
+        "quinnet": {
+          "abba_ms": [
+            429.414,
+            402.996,
+            405.183,
+            393.243
+          ],
+          "reference_ms": 411.328585,
+          "candidate_ms": 404.089572,
+          "change_percent": -1.76,
+          "max_abs_energy": 0.0,
+          "max_abs_force": 0.0
+        },
+        "geodite": {
+          "abba_ms": [
+            252.944,
+            217.953,
+            214.813,
+            218.807
+          ],
+          "reference_ms": 235.875009,
+          "candidate_ms": 216.38304,
+          "change_percent": -8.26,
+          "max_abs_energy": 0.0,
+          "max_abs_force": 0.0
+        }
+      }
+    }
+  ],
+  "operator_examples": {
+    "angular_float32": {
+      "shape": [
+        8192,
+        8,
+        64
+      ],
+      "method": "Angular contraction and all three input derivatives on strided degree slices. CUDA events; 15 iterations per leg following five warmups. Memory above inputs.",
+      "reference_ms": 1.402,
+      "candidate_ms": 0.347,
+      "reference_mib": 88.25,
+      "candidate_mib": 34.25
+    },
+    "angular_float64": {
+      "shape": [
+        8192,
+        8,
+        64
+      ],
+      "method": "Angular contraction and all three input derivatives on strided degree slices. CUDA events; 15 iterations per leg following five warmups. Memory above inputs.",
+      "reference_ms": 2.486,
+      "candidate_ms": 0.387,
+      "reference_mib": 176.5,
+      "candidate_mib": 68.5
+    },
+    "painn_float32": {
+      "atoms": 256,
+      "neighbors": 60,
+      "width": 64,
+      "method": "Interaction layer forward and first derivatives for all four inputs; ABBA synchronized CUDA runs with three warmups and nine timed iterations per leg.",
+      "reference_ms": 1.194,
+      "candidate_ms": 0.898,
+      "reference_mib": 105.35,
+      "candidate_mib": 78.08
+    },
+    "painn_float64": {
+      "atoms": 256,
+      "neighbors": 60,
+      "width": 64,
+      "method": "Interaction layer forward and first derivatives for all four inputs; ABBA synchronized CUDA runs with three warmups and nine timed iterations per leg.",
+      "reference_ms": 1.678,
+      "candidate_ms": 1.048,
+      "reference_mib": 183.71,
+      "candidate_mib": 132.06
+    },
+    "painn_force_loss_cuda_float32": {
+      "atoms": 96,
+      "width": 32,
+      "neighbors": 24,
+      "method": "Layer with coordinate-dependent filter and direction. Compare scalar energy, coordinate forces and force-loss parameter derivatives against native equations with the same weights.",
+      "reference_ms": 2.556,
+      "candidate_ms": 2.546,
+      "max_absolute_error": 7.450580596923828e-08
+    },
+    "painn_force_loss_cuda_float64": {
+      "atoms": 96,
+      "width": 32,
+      "neighbors": 24,
+      "method": "Layer with coordinate-dependent filter and direction. Compare scalar energy, coordinate forces and force-loss parameter derivatives against native equations with the same weights.",
+      "reference_ms": 2.541,
+      "candidate_ms": 2.539,
+      "max_absolute_error": 1.6653345369377348e-16
+    },
+    "painn_force_loss_cpu_float32": {
+      "atoms": 96,
+      "width": 32,
+      "neighbors": 24,
+      "method": "Layer with coordinate-dependent filter and direction. Compare scalar energy, coordinate forces and force-loss parameter derivatives against native equations with the same weights.",
+      "reference_ms": 7.646,
+      "candidate_ms": 7.17,
+      "max_absolute_error": 0.0
+    },
+    "painn_force_loss_cpu_float64": {
+      "atoms": 96,
+      "width": 32,
+      "neighbors": 24,
+      "method": "Layer with coordinate-dependent filter and direction. Compare scalar energy, coordinate forces and force-loss parameter derivatives against native equations with the same weights.",
+      "reference_ms": 16.899,
+      "candidate_ms": 15.536,
+      "max_absolute_error": 0.0
+    }
+  },
+  "verification": {
+    "cross_compilation": {
+      "triton": "3.7.1",
+      "targets": [
+        80,
+        89,
+        90,
+        100
+      ],
+      "dtype": [
+        "float32",
+        "float64"
+      ],
+      "kernels": "Angular projection/contraction, PaiNN gated reduction and scalar weighted sender, each with forward and backward.",
+      "compiled_binaries": 64,
+      "scope": "Offline CUDA binary generation only. Runtime timing and parity on Tesla V100."
+    },
+    "model_and_checkpoint_cpu": {
+      "tests": 133,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 13,
+      "passed": 120,
+      "modules": [
+        "test_geodite_core",
+        "test_geodite_ops",
+        "test_md_filtered_sender",
+        "test_md_rejection",
+        "test_painn_core",
+        "test_painn_md_messages",
+        "test_painn_parity_ops",
+        "test_presnapshot_parity",
+        "test_quinnet_core",
+        "test_quinnet_ops",
+        "test_schnet_parity_ops",
+        "test_visnet_core",
+        "test_visnet_ops"
+      ]
+    },
+    "operators_and_md_cuda": {
+      "tests": 72,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 72,
+      "modules": [
+        "test_geodite_ops",
+        "test_md_ensemble_forces",
+        "test_md_filtered_sender",
+        "test_md_messages",
+        "test_md_rejection",
+        "test_molecular_md_pairs",
+        "test_painn_md_messages",
+        "test_painn_parity_ops",
+        "test_quinnet_ops",
+        "test_schnet_parity_ops",
+        "test_visnet_ops"
+      ]
+    },
+    "snapshot_count": 58,
+    "observed_calls_per_ase_frame": {
+      "schnet": {
+        "atoms": 512,
+        "width": 128,
+        "calls": 3,
+        "precisions": [
+          "float32",
+          "float64"
+        ]
+      },
+      "physnet": {
+        "atoms": 2048,
+        "width": 128,
+        "calls": 3,
+        "precisions": [
+          "float32",
+          "float64"
+        ]
+      },
+      "painn": {
+        "atoms": 256,
+        "width": 64,
+        "calls": 3,
+        "precisions": [
+          "float32",
+          "float64"
+        ]
+      },
+      "visnet": {
+        "atoms": 256,
+        "width": 64,
+        "calls": 2,
+        "precisions": [
+          "float32",
+          "float64"
+        ]
+      },
+      "quinnet": {
+        "atoms": 256,
+        "width": 64,
+        "calls": 3,
+        "precisions": [
+          "float32",
+          "float64"
+        ]
+      },
+      "geodite": {
+        "atoms": 256,
+        "width": 64,
+        "calls": 4,
+        "precisions": [
+          "float32",
+          "float64"
+        ]
+      }
+    }
+  }
+}

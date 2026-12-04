@@ -47,11 +47,34 @@ class NodeAttention(GlobalAttention):
 
     def forward(self, data: GraphAttentionData, node_reps: Tensor) -> Tensor:
         node_reps_normalized = self.node_norm(node_reps)
-        node_attn_mask = self.get_node_attention_mask(data, self.radial_weight)
-
         features = node_reps_normalized.unsqueeze(0)
-        attn_output = super().forward(features, features, features, node_attn_mask)
+        if data.node_pair_distances is None:
+            node_attn_mask = self.get_node_attention_mask(data, self.radial_weight)
+            attn_output = super().forward(features, features, features, node_attn_mask)
+        else:
+            attn_output = self._tiled_attention(features, data.node_pair_distances)
         return self.node_attn_res_scale * attn_output.squeeze(0) + node_reps
+
+    def _tiled_attention(self, features, distances, rows=None):
+        from torch.utils.checkpoint import checkpoint
+        from .graph_preprocess import radial_frequencies, radial_sinc
+
+        frequencies = radial_frequencies(distances, self.radial_weight.shape[-1])
+        q, k, v = self.qkv_projection(features, features, features)
+        if rows is None:
+            row_bytes = distances.shape[1] * frequencies.numel() * distances.element_size()
+            rows = max(1, (32 << 20) // max(1, row_bytes))
+
+        def attend(query, dist):
+            basis = radial_sinc(dist.unsqueeze(-1) * frequencies)
+            bias = F.softplus(torch.einsum("ijk,hk->hij", basis, self.radial_weight)) + 1e-6
+            # Normalizing the weights over all pairs adds one constant per
+            # head to log(bias). Softmax cancels it for each query.
+            return self.scaled_dot_product_attention(query, k, v, bias.log().to(query.dtype))
+
+        parts = [checkpoint(attend, query, dist, use_reentrant=False, preserve_rng_state=False)
+                 for query, dist in zip(q.split(rows, dim=2), distances.split(rows))]
+        return torch.cat(parts, dim=1)
 
     def get_node_attention_mask(
         self,

@@ -14,17 +14,19 @@ those dependencies.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import List, Sequence
 
 import torch
-from ..mp.message.irreps import irreps_convolution
 from e3nn import o3
-from ..mp.nn.radial_mlp import e3nn_radial_mlp
 from e3nn.nn import Gate
 from torch import Tensor, nn
 
-from ..mp.nn.activation import resolve_scalar_activation
 from ..mp.equivariant.e3nn import tp_out_irreps_with_instructions
+from ..mp.message.irreps import irreps_convolution
+from ..mp.nn.activation import resolve_scalar_activation
+from ..mp.nn.md_kernels import md_cuda_enabled
+from ..mp.nn.radial_mlp import e3nn_radial_mlp
 
 
 def resolve_activation(name: str):
@@ -131,6 +133,42 @@ class EquFlashConvolution(nn.Module):
             torch.tensor(float(denominator)), requires_grad=train_denominator
         )
 
+    @torch.jit.unused
+    def _edge_budget(self, features):
+        # Bound the largest of the radial weights and the tensor-product message.
+        width = max(self.tp.weight_numel, self.tp.irreps_out.dim, features.shape[-1])
+        return max(1, (128 << 20) // (width * features.element_size()))
+
+    @torch.jit.unused
+    def _can_stream(self):
+        from e3nn.math import normalize2mom
+        from e3nn.nn import FullyConnectedNet
+        from ..mp.message.tensor_product_tiles import frozen_tensor_product_modules
+        from ..mp.nn.activation import _silut_default, shifted_softplus, silut
+
+        if type(self.tp) is not o3.TensorProduct or type(self.weight_nn) is not FullyConnectedNet:
+            return False
+        # FullyConnectedNet's generated dense layers are pointwise in the edge
+        # axis. A replacement layer or a nonlocal activation can mix edges.
+        pointwise = (torch.nn.functional.silu, torch.nn.functional.relu, torch.tanh,
+                     torch.sigmoid, shifted_softplus, _silut_default, torch.abs)
+        for layer in self.weight_nn:
+            if type(layer).__module__ != FullyConnectedNet.__module__ or type(layer).__name__ != "_Layer":
+                return False
+            act = layer.act
+            if act is not None and (type(act) is not normalize2mom or not (
+                act.f in pointwise or isinstance(act.f, partial) and act.f.func is silut
+            )):
+                return False
+        return frozen_tensor_product_modules(self)
+
+    @torch.jit.unused
+    def _stream(self, features, sph, rbf, sender, receiver, budget):
+        from ..mp.message.tensor_product_tiles import streamed_tensor_product
+        out = streamed_tensor_product(self.tp, features, sph, rbf, sender, receiver, budget,
+                                      radial=self.weight_nn)
+        return out / self.denominator
+
     def forward(
         self,
         features: Tensor,
@@ -139,6 +177,12 @@ class EquFlashConvolution(nn.Module):
         idx_sender: Tensor,
         idx_receiver: Tensor,
     ) -> Tensor:
+        if not torch.jit.is_scripting() and not torch.compiler.is_compiling():
+            if md_cuda_enabled(features) and not self.training and (
+                    features.dtype != torch.float32 or torch.get_float32_matmul_precision() == "highest"):
+                budget = self._edge_budget(features)
+                if idx_sender.numel() > budget and self._can_stream():
+                    return self._stream(features, sph, rbf, idx_sender, idx_receiver, budget)
         return irreps_convolution(
             self.tp, self.weight_nn, features, idx_sender, idx_receiver, sph, rbf, denominator=self.denominator
         )

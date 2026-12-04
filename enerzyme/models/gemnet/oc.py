@@ -18,6 +18,7 @@ from torch import Tensor
 from torch.nn import Module, ModuleList
 
 from ..mp.ops import scatter_sum
+from .oc_tiles import atom_pair_sum
 from .layers import (
     AtomUpdate,
     BilinearAggregate,
@@ -31,6 +32,12 @@ from .layers import (
 
 
 _INV_SQRT_2 = 1.0 / math.sqrt(2.0)
+
+
+def _tile_arg(tiles):
+    # The explicit path retains the original argument list for hooks and
+    # user-supplied interaction modules.
+    return () if tiles is None else (tiles,)
 
 
 class AtomEdgeInteraction(Module):
@@ -71,13 +78,14 @@ class AtomEdgeInteraction(Module):
         idx_edge: Tensor,
         swap: Tensor,
         num_main: int,
+        tiles=None,
     ) -> Tensor:
         width = self.up_ca.linear.out_features
         if num_main == 0 or idx_j.numel() == 0:
             return h.new_zeros(num_main, width)
         x = self.down(self.scale_rbf(self.dense(h)[idx_j] * self.mlp_rbf(rbf)))
         aggregated = self.scale_cbf(
-            self.bilinear(x, idx_other, idx_edge, angular, radial_w, num_main)
+            self.bilinear(x, idx_other, idx_edge, angular, radial_w, num_main, *_tile_arg(tiles))
         )
         direct = self.up_ca(aggregated)
         swapped = self.up_ac(aggregated)[swap] if swap.numel() else direct
@@ -120,6 +128,7 @@ class EdgeAtomInteraction(Module):
         idx_edge: Tensor,
         receiver: Tensor,
         num_nodes: int,
+        tiles=None,
     ) -> Tensor:
         width = self.bilinear.units_out
         n_aux = int(receiver.shape[0])
@@ -128,7 +137,7 @@ class EdgeAtomInteraction(Module):
         else:
             x = self.down(self.scale_rbf(self.dense(m) * self.mlp_rbf(rbf)))
             aggregated = self.scale_cbf(
-                self.bilinear(x, idx_other, idx_edge, angular, radial_w, n_aux)
+                self.bilinear(x, idx_other, idx_edge, angular, radial_w, n_aux, *_tile_arg(tiles))
             )
             scattered = scatter_sum(aggregated, receiver, num_nodes)
         return self.up(scattered)
@@ -152,10 +161,12 @@ class AtomPairInteraction(Module):
         self.scale = VarianceScale()
         self.up = GemNetDense(emb_out, emb_atom, activation=True)
 
-    def forward(self, h: Tensor, rbf: Tensor, idx_i: Tensor, idx_j: Tensor) -> Tensor:
+    def forward(self, h: Tensor, rbf: Tensor, idx_i: Tensor, idx_j: Tensor, tiles=None) -> Tensor:
         num_nodes = int(h.shape[0])
         if idx_i.numel() == 0:
             mixed = h.new_zeros(num_nodes, self.emb_rbf * self.emb_in)
+        elif tiles is not None:
+            mixed = atom_pair_sum(self.down(h), rbf, tiles)
         else:
             sender = self.down(h)[idx_j]
             outer = rbf.unsqueeze(-1) * sender.unsqueeze(-2)
@@ -313,22 +324,21 @@ class GemNetOCBlock(Module):
         rbf_a2a: Optional[Tensor] = None,
         a2a_i: Optional[Tensor] = None,
         a2a_j: Optional[Tensor] = None,
+        oc_triplets=None,
+        quad_tiles=None,
+        a2e_tiles=None,
+        e2a_tiles=None,
+        a2a_tiles=None,
     ) -> tuple[Tensor, Tensor]:
         num_main = int(m.shape[0])
         interacted = self.dense_ca(m) + self.trip(
-            m, rbf_e2e, radial_w3, angular3, idx_edge3, idx_other3, swap
+            m, rbf_e2e, radial_w3, angular3, idx_edge3, idx_other3, swap, *_tile_arg(oc_triplets)
         )
         if self.quad is not None:
-            assert (
-                rbf_q is not None
-                and cbf_q is not None
-                and radial_w4 is not None
-                and angular4 is not None
-                and edge_db is not None
-                and edge_ca is not None
-            )
+            assert rbf_q is not None and radial_w4 is not None
+            assert quad_tiles is not None or all(t is not None for t in (cbf_q, angular4, edge_db, edge_ca))
             interacted = interacted + self.quad(
-                m, rbf_q, cbf_q, radial_w4, angular4, edge_db, edge_ca, swap
+                m, rbf_q, cbf_q, radial_w4, angular4, edge_db, edge_ca, swap, *_tile_arg(quad_tiles)
             )
         if self.atom_edge is not None:
             assert (
@@ -349,6 +359,7 @@ class GemNetOCBlock(Module):
                 a2e_edge,
                 swap,
                 num_main,
+                *_tile_arg(a2e_tiles),
             )
         interacted = interacted * self.inv_sqrt_edge
 
@@ -370,10 +381,11 @@ class GemNetOCBlock(Module):
                 e2a_edge,
                 e2a_receiver,
                 h.shape[0],
+                *_tile_arg(e2a_tiles),
             )
         if self.pair is not None:
             assert rbf_a2a is not None and a2a_i is not None and a2a_j is not None
-            h = h + self.pair(h, rbf_a2a, a2a_i, a2a_j)
+            h = h + self.pair(h, rbf_a2a, a2a_i, a2a_j, *_tile_arg(a2a_tiles))
         h = h * self.inv_sqrt_atom
 
         x = interacted

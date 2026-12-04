@@ -471,3 +471,105 @@ def test_energy_is_conservative_and_the_gaussian_is_not_duplicated():
     assert_allclose(
         out_s["Fa"].detach().numpy(), (-grad_s).detach().numpy(), atol=1e-4, rtol=1e-4
     )
+
+
+def test_md_receiver_tiles_match_image_qualified_feature_and_gradient(monkeypatch):
+    from enerzyme.models.gemnet import stages_oc
+
+    torch.manual_seed(562)
+    core = _tiny(num_spherical=3, num_blocks=2, max_neighbors=7,
+                 max_neighbors_aeaint=5, max_neighbors_qint=3).double().eval()
+    inputs = _inputs(n=5)
+    idx_i, idx_j = inputs["idx_i_sr"], inputs["idx_j_sr"]
+    # Reverse images, a duplicate edge, and a periodic self image exercise
+    # all three distinct-image tests on the two ends of the central bond.
+    i = torch.cat((idx_i, torch.tensor([1, 0, 1, 4, 4])))
+    j = torch.cat((idx_j, torch.tensor([0, 1, 0, 4, 4])))
+    shift = torch.zeros(i.numel(), 3, dtype=torch.double)
+    shift[-5:, 0] = torch.tensor([1.5, -1.5, 0., 1.5, -1.5], dtype=torch.double)
+    pos = inputs["pos"].double().requires_grad_()
+    atom = inputs["atom_embedding"].double().requires_grad_()
+    def evaluate():
+        v = pos[j] - pos[i] + shift
+        batched = dict(atom_embedding=atom, rbf=v.new_zeros(i.numel(), 4),
+                       idx_i_sr=i, idx_j_sr=j, vij_sr=v, Dij_sr=v.norm(dim=-1))
+        value = _forward(core, batched)
+        weights = torch.linspace(-1, 1, value.numel(), dtype=value.dtype).view_as(value)
+        return (value, *torch.autograd.grad((value * weights).sum(), (pos, atom, *core.parameters()),
+                                             allow_unused=True))
+
+    reference = evaluate()
+    monkeypatch.setattr("enerzyme.models.mp.core.md_cuda_enabled", lambda _: True)
+    monkeypatch.setattr(stages_oc, "_tile_indices", lambda _: True)
+    monkeypatch.setattr(stages_oc, "_use_md_batched_sums", lambda *_: True)
+    for actual, target in zip(evaluate(), reference):
+        if target is None:
+            assert actual is None
+        else:
+            torch.testing.assert_close(actual, target, rtol=2e-8, atol=2e-8)
+
+
+def test_md_interaction_hooks_and_overrides_keep_explicit_arguments(monkeypatch):
+    from enerzyme.models.gemnet import stages_oc
+
+    core = _tiny().eval()
+    inputs = _inputs()
+    monkeypatch.setattr("enerzyme.models.mp.core.md_cuda_enabled", lambda _: True)
+    monkeypatch.setattr(stages_oc, "_tile_indices", lambda _: True)
+    monkeypatch.setattr(stages_oc, "_use_md_batched_sums", lambda *_: True)
+    assert core.context(inputs).cache["gemnet_oc_tiles"]
+    block = core.blocks[0].interaction
+    observed = []
+    handle = block.trip.register_forward_pre_hook(lambda _, args: observed.append(len(args)))
+    try:
+        assert not core.context(inputs).cache.get("gemnet_oc_tiles")
+        _forward(core, inputs)
+        assert observed == [7]
+    finally:
+        handle.remove()
+    class LegacyTriplet(torch.nn.Module):
+        def __init__(self, original):
+            super().__init__()
+            self.original = original
+
+        def forward(self, m, rbf, radial_w, angular, edge, other, swap):
+            return self.original(m, rbf, radial_w, angular, edge, other, swap)
+
+    reference = _forward(core, inputs)
+    original = block.trip
+    block.trip = LegacyTriplet(original).eval()
+    assert not core.context(inputs).cache.get("gemnet_oc_tiles")
+    torch.testing.assert_close(_forward(core, inputs), reference)
+    block.trip = original
+    block.quad.mlp_cbf.forward = lambda inputs: inputs
+    assert not core.context(inputs).cache.get("gemnet_oc_tiles")
+
+
+def test_md_cached_quad_geometry_releases_layout_without_gc(monkeypatch):
+    import gc
+    import weakref
+    from enerzyme.models.gemnet import stages_oc
+
+    core = _tiny().eval()
+    inputs = _inputs()
+    inputs["vij_sr"].requires_grad_()
+    inputs["Dij_sr"] = inputs["vij_sr"].norm(dim=1)
+    monkeypatch.setattr("enerzyme.models.mp.core.md_cuda_enabled", lambda _: True)
+    monkeypatch.setattr(stages_oc, "_tile_indices", lambda _: True)
+    monkeypatch.setattr(stages_oc, "_use_md_batched_sums", lambda *_: True)
+    def run_step():
+        ctx = core.context(inputs)
+        state = core.embed(inputs, ctx)
+        layout = weakref.ref(ctx.cache["gemnet_interaction"][1]["quad_tiles"])
+        result = core.blocks[0](state, ctx)
+        torch.autograd.grad(result.edge.sum(), inputs["vij_sr"])
+        return layout
+
+    previous = gc.isenabled()
+    gc.disable()
+    try:
+        layout = run_step()
+        assert layout() is None
+    finally:
+        if previous:
+            gc.enable()

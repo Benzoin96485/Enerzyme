@@ -21,6 +21,11 @@ class EnergyReduceLayer(BaseFFLayer):
         Ea = relevant_input["Ea"]
         for k, v in relevant_input.items():
             if k[0] == "E" and k[-1] == "a" and len(k) > 2:
+                # Atom is the leading axis; a shared atomic term applies to every head.
+                if Ea.ndim == 2 and v.ndim == 1:
+                    v = v.unsqueeze(-1)
+                elif Ea.ndim == 1 and v.ndim == 2:
+                    Ea = Ea.unsqueeze(-1)
                 Ea = Ea + v
         if relevant_input["batch_seg"] is not None:
             batch_seg = relevant_input["batch_seg"]
@@ -108,14 +113,18 @@ class ShallowEnsembleReduceLayer(BaseFFLayer):
         self.reduce_mean = reduce_mean
         self.relative_energy = relative_energy
 
-    def get_output(self, **relevant_input: Dict[str, Tensor]) -> Dict[str, Tensor]:
+    def get_output(self, mean_force_only: bool=False, **relevant_input: Dict[str, Tensor]) -> Dict[str, Tensor]:
         output = dict()
         for name in self.var:
+            if mean_force_only and name == "Fa":
+                continue
             if self.relative_energy and name.startswith("E"):
                 output[name + "_var"] = (relevant_input[name] - relevant_input[name].mean(dim=0)).var(dim=-1, unbiased=True)
             else:
                 output[name + "_var"] = relevant_input[name].var(dim=-1, unbiased=True)
         for name in self.std:
+            if mean_force_only and name == "Fa":
+                continue
             if self.relative_energy and name.startswith("E"):
                 output[name + "_std"] = (relevant_input[name] - relevant_input[name].mean(dim=0)).std(dim=-1, unbiased=True)
             else:

@@ -15,6 +15,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
+from ...nn.md_kernels import md_cuda_enabled
 from .geometry import reduce_nodes, scalarize
 
 
@@ -133,11 +134,11 @@ class LocalSubstructure(nn.Module):
             return False
         return not any(
             layer._forward_pre_hooks or layer._forward_hooks or layer._backward_pre_hooks or layer._backward_hooks
-            or "forward" in layer.__dict__
+            or "forward" in layer.__dict__ or layer._compiled_call_impl is not None
             for layer in (self.lin, first, activation, last)
         )
 
-    def _endpoint(self, environment: Tensor, frame: Tensor, nodes: Tensor) -> Tensor:
+    def _endpoint_dense(self, environment: Tensor, frame: Tensor, nodes: Tensor) -> Tensor:
         projected = scalarize(environment[nodes], frame)
         axes = projected.transpose(1, 2)
         if (torch.compiler.is_compiling() and axes.is_cuda and not self.training
@@ -149,6 +150,31 @@ class LocalSubstructure(nn.Module):
         else:
             mixed = self.lin(axes).squeeze(-1)
         return (mixed + projected[:, 0, :]) / self.scale
+
+    @torch.jit.unused
+    def _endpoint_tiles(self, environment: Tensor, frame: Tensor, nodes: Tensor, tile: int) -> Tensor:
+        # Recompute the [edges, features, bottleneck] activation one tile at a
+        # time during the coordinate backward. Splitting once also joins the
+        # frame gradients without a full-size zero gradient per slice.
+        values = [
+            checkpoint(self._endpoint_dense, environment, axes, indices,
+                       use_reentrant=False, preserve_rng_state=False)
+            for axes, indices in zip(frame.split(tile), nodes.split(tile))
+        ]
+        return torch.cat(values)
+
+    def _endpoint(self, environment: Tensor, frame: Tensor, nodes: Tensor) -> Tensor:
+        if not torch.jit.is_scripting() and not torch.compiler.is_compiling():
+            if (not self.training and md_cuda_enabled(environment)
+                    and (environment.dtype != torch.float32 or torch.get_float32_matmul_precision() == "highest")
+                    and self._can_fuse_axis_layers(environment)):
+                bytes_per_edge = self.hidden * self.lin[0].out_features * environment.element_size()
+                # Replaying the MLP costs time on small molecules. Limit the
+                # wide activation only when one endpoint would take at least 1 GiB.
+                if nodes.numel() * bytes_per_edge >= (1 << 30):
+                    tile = max(1, (64 << 20) // bytes_per_edge)
+                    return self._endpoint_tiles(environment, frame, nodes, tile)
+        return self._endpoint_dense(environment, frame, nodes)
 
     def forward(
         self,

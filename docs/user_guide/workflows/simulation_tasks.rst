@@ -28,9 +28,31 @@ Shared Simulation keys
 - :code:`environment: ase`
 - :code:`dtype` — :code:`float64` recommended for optimization
 - :code:`cuda`
-- :code:`neighbor_list` — match training
+- :code:`neighbor_list` — match training. For nonperiodic molecules, ``full``
+  can use a radius graph when the model consumes only short-range edges and
+  supported Coulomb, Grimme D3 or Grimme D4 terms. These heads evaluate
+  their pair contributions in blocks, retaining their configured cutoffs. ``full_pairs`` requests the explicit molecular pair list.
+- :code:`neighbor_list_skin` — optional Verlet skin in coordinate units for that
+  radius graph or an explicit periodic/nonperiodic ``cutoff`` graph. Changes to
+  the cell or periodic axes rebuild the periodic candidates. A positive skin
+  reuses candidate pairs until an atom moves at least half the skin. The
+  default of zero rebuilds a radius graph each frame when one is in use.
+- :code:`fused_kernels` — enables supported CUDA inference operators in the ASE
+  calculator (default ``true``). Set it to ``false`` for the native PyTorch path.
 - :code:`idx_start_from` — 1 (1-based) or 0 (0-based) for constraints and scans
-- :code:`Hartree_in_E`, :code:`fs_in_t` — unit conversion for integrators
+- :code:`Hartree_in_E` — optional override for one Hartree in the energy unit
+  after inverse transforms (1 for Hartree, about 27.211386 for eV).
+- :code:`Bohr_in_R` — optional override for one Bohr in model coordinates
+  (about 0.52917721 for Å, 1 for Bohr). Supply :code:`neighbor_list_cutoff`
+  and :code:`neighbor_list_skin` in those model coordinates.
+- :code:`fs_in_t` — numerical value of one femtosecond in the configured time unit.
+
+For ViSNet-LSRM or E2Former-LSR trained with ``fragment_mode: precomputed``,
+supply one integer fragment label per atom in the ASE array ``cluster_ids``
+(for example, ``atoms.new_array("cluster_ids", labels)``). Fragment membership
+then follows these labels. Both models recompute fragment centers from the
+current coordinates at each force evaluation. The default ``kmeans`` mode
+fits a partition to each frame.
 
 Constraints
 -----------

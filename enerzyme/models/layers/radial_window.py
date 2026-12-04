@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from ase.units import Bohr
+
 import torch
 from torch import Tensor
 from torch.nn import Parameter
@@ -20,6 +22,7 @@ from .covalent import (
     constrained_attenuation_exponents,
     covalent_distance_weight,
     covalent_radii_table,
+    pair_covalent_radius,
 )
 
 
@@ -39,6 +42,7 @@ class RadialWindowLayer(BaseFFLayer):
         envelope_p: int = 6,
         attenuation: str = "none",
         trainable_attenuation: bool = True,
+        Bohr_in_R: float = Bohr,
     ) -> None:
         if float(cutoff_sr) <= 0:
             raise ValueError(f"cutoff_sr must be positive, got {cutoff_sr}")
@@ -65,6 +69,7 @@ class RadialWindowLayer(BaseFFLayer):
         self.attenuation = attenuation
         self.trainable_attenuation = bool(trainable_attenuation)
         if self.attenuation == "covalent":
+            self.bohr = float(Bohr_in_R)
             self.register_buffer(
                 "covalent_radii", covalent_radii_table(self.max_Za)
             )
@@ -108,7 +113,7 @@ class RadialWindowLayer(BaseFFLayer):
                     "covalent attenuation needs Za, idx_i_sr, and idx_j_sr"
                 )
             radii = self.covalent_radii.to(dtype=Dij_sr.dtype)
-            radius_sum = radii[Za[idx_i_sr]] + radii[Za[idx_j_sr]]
+            radius_sum = pair_covalent_radius(radii, Za, idx_i_sr, idx_j_sr, self.bohr)
             p, q = self.exponents()
             window = window * covalent_distance_weight(Dij_sr, radius_sum, p, q)
         return rbf * window.unsqueeze(-1)

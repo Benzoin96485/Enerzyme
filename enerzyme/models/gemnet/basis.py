@@ -10,6 +10,8 @@ DimeNet's ``u(x)/x`` basis.
 
 from __future__ import annotations
 
+import math
+
 import torch
 from torch import Tensor
 from ..mp.basis.angular import spherical_harmonics
@@ -35,10 +37,19 @@ def y_lm0(angle: Tensor, num_spherical: int) -> Tensor:
     """``Y_l^0(angle)`` for ``l = 0 … num_spherical-1``, shape ``(T, L)``."""
     if angle.numel() == 0:
         return angle.new_empty(0, num_spherical)
-    return torch.stack(
-        [real_sph_harm_l0(ell, angle) for ell in range(num_spherical)],
-        dim=-1,
-    )
+    return torch.stack([real_sph_harm_l0(ell, angle) for ell in range(num_spherical)], dim=-1)
+
+
+def md_y_lm0(angle: Tensor, num_spherical: int) -> Tensor:
+    """All zonal harmonics from one Legendre recurrence during MD."""
+    cosine = torch.cos(angle)
+    polynomials = [torch.ones_like(cosine)]
+    if num_spherical > 1:
+        polynomials.append(cosine)
+    for ell in range(1, num_spherical - 1):
+        polynomials.append(((2 * ell + 1) * cosine * polynomials[-1] - ell * polynomials[-2]) / (ell + 1))
+    return torch.stack([math.sqrt((2 * ell + 1) / (4.0 * math.pi)) * poly
+                        for ell, poly in enumerate(polynomials)], dim=-1)
 
 
 def real_spherical_harmonics(theta: Tensor, phi: Tensor, num_spherical: int) -> Tensor:

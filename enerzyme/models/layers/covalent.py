@@ -9,6 +9,7 @@ greater than 1.
 
 from __future__ import annotations
 
+from ase.units import Bohr
 import torch
 import torch.nn.functional as F
 from torch import Tensor
@@ -28,6 +29,13 @@ def covalent_radii_table(max_Za: int, dtype: torch.dtype | None = None) -> Tenso
         pad = table[-1].repeat(width - table.numel())
         table = torch.cat([table, pad])
     return table[:width].contiguous()
+
+
+def pair_covalent_radius(radii: Tensor, Za: Tensor, idx_i: Tensor, idx_j: Tensor, bohr_in_R: float) -> Tensor:
+    """Sum ASE radii in model coordinates, keeping the checkpoint table in Å."""
+    if bohr_in_R != Bohr:
+        radii = radii * (bohr_in_R / Bohr)
+    return radii[Za[idx_i]] + radii[Za[idx_j]]
 
 
 def constrained_attenuation_exponents(p_raw: Tensor, q_raw: Tensor) -> tuple[Tensor, Tensor]:

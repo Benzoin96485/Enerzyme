@@ -21,7 +21,7 @@ from torch.nn import Parameter
 from ..mp.basis.envelope import polynomial_envelope
 from ..mp.ops import scatter_sum
 from . import BaseFFLayer
-from .covalent import covalent_radii_table
+from .covalent import covalent_radii_table, pair_covalent_radius
 
 
 class ScreenedZBLRepulsionEnergyLayer(BaseFFLayer):
@@ -75,7 +75,7 @@ class ScreenedZBLRepulsionEnergyLayer(BaseFFLayer):
             * torch.exp(-self.screen_exponents.view(1, -1) * reduced)
         ).sum(dim=-1)
         radii = self.covalent_radii.to(dtype=energy.dtype)
-        radius_sum = radii[Za[idx_i_sr]] + radii[Za[idx_j_sr]]
+        radius_sum = pair_covalent_radius(radii, Za, idx_i_sr, idx_j_sr, self.bohr)
         envelope = polynomial_envelope(
             Dij_sr, radius_sum.clamp_min(1e-6), self.envelope_p
         )
@@ -165,7 +165,7 @@ class StandardZBLRepulsionEnergyLayer(BaseFFLayer):
             * torch.exp(-self.screen_exponents.view(1, -1) * reduced.unsqueeze(-1))
         ).sum(dim=-1)
         radii = self.covalent_radii.to(dtype=energy.dtype)
-        radius_sum = radii[Za[idx_i_sr]] + radii[Za[idx_j_sr]]
+        radius_sum = pair_covalent_radius(radii, Za, idx_i_sr, idx_j_sr, self.bohr)
         envelope = polynomial_envelope(
             Dij_sr, radius_sum.clamp_min(1e-6), self.envelope_p
         )

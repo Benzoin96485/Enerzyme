@@ -115,6 +115,37 @@ def _contract_edge_features(radial: Tensor, angular_sum: Tensor, weight: Tensor)
     return torch.einsum("eis,sio->eo", mixed, weight)
 
 
+def pack_triplet_angles(angular, edge, other, receiver, csr):
+    """Build one dense angular matrix per atom, reused throughout the stack.
+
+    Rows are (incoming edge, harmonic) and columns are all incoming edges.
+    Excluded pairs, including repeated sender images, have zero weight.
+    """
+    counts, offsets, perm = csr
+    degree = int(counts.max().item())
+    nodes = counts.numel()
+    if nodes * degree * degree > 4 * (edge.numel() + receiver.numel()):
+        # One unusually high-degree atom can make dense padding more expensive
+        # than the indexed representation.
+        return None
+    rank = torch.empty_like(receiver)
+    rank[perm] = torch.arange(perm.numel(), device=perm.device) - offsets[receiver[perm]]
+    slot = receiver * degree + rank
+    harmonics = angular.shape[-1]
+    basis = angular.new_zeros(nodes * degree, harmonics, degree)
+    basis.transpose(1, 2)[slot[edge], rank[other]] = angular
+    return basis.view(nodes, degree * harmonics, degree), slot
+
+
+def packed_triplet_sum(msg, packed):
+    basis, slot = packed
+    nodes, rows, degree = basis.shape
+    features = msg.new_zeros(nodes * degree, msg.shape[-1])
+    features[slot] = msg
+    summed = torch.bmm(basis, features.view(nodes, degree, -1))
+    return summed.view(nodes * degree, rows // degree, -1)[slot]
+
+
 class BilinearAggregate(Module):
     """Sum ``Y · m`` over neighbor edges, then a bilinear map with the radial factor.
 
@@ -139,16 +170,22 @@ class BilinearAggregate(Module):
         angular: Tensor,
         radial_w: Tensor,
         num_edges: int,
+        packed=None,
     ) -> Tensor:
         if num_edges == 0:
             return msg.new_zeros(0, self.units_out)
+        if hasattr(packed, "aggregate"):
+            return packed.aggregate(msg, radial_w, self)
         if idx_dst.numel() == 0:
             return msg.new_zeros(num_edges, self.units_out)
-        gathered = msg[idx_src]
-        contrib = angular.unsqueeze(-1) * gathered.unsqueeze(1)
-        flat = contrib.reshape(contrib.shape[0], -1)
-        summed = scatter_sum(flat, idx_dst, num_edges)
-        sum_k = summed.view(num_edges, angular.shape[-1], self.emb_in)
+        if packed is None:
+            gathered = msg[idx_src]
+            contrib = angular.unsqueeze(-1) * gathered.unsqueeze(1)
+            flat = contrib.reshape(contrib.shape[0], -1)
+            summed = scatter_sum(flat, idx_dst, num_edges)
+            sum_k = summed.view(num_edges, angular.shape[-1], self.emb_in)
+        else:
+            sum_k = packed_triplet_sum(msg, packed)
         if (torch.compiler.is_compiling() and self.recompute_force_inference and msg.is_cuda
                 and not self.training and not torch._C._are_functorch_transforms_active()):
             # Keep the neighbor sum for the force backward. Rebuilding only the
@@ -292,11 +329,12 @@ class TripletInteraction(Module):
         idx_edge: Tensor,
         idx_other: Tensor,
         swap: Tensor,
+        packed=None,
     ) -> Tensor:
         x = self.scale_rbf(self.dense_ba(m) * self.mlp_rbf(rbf))
         x = self.down(x)
         aggregated = self.bilinear(
-            x, idx_other, idx_edge, angular, radial_w, m.shape[0]
+            x, idx_other, idx_edge, angular, radial_w, m.shape[0], packed
         )
         aggregated = self.scale_cbf(aggregated)
         direct = self.up_ca(aggregated)
@@ -338,10 +376,13 @@ class QuadrupletInteraction(Module):
         edge_db: Tensor,
         edge_ca: Tensor,
         swap: Tensor,
+        quad_tiles=None,
     ) -> Tensor:
         x = self.scale_rbf(self.dense_db(m) * self.mlp_rbf(rbf))
         x = self.down(x)
-        if edge_ca.numel() == 0:
+        if quad_tiles is not None:
+            aggregated = quad_tiles.aggregate(x, radial_w, self)
+        elif edge_ca.numel() == 0:
             aggregated = m.new_zeros(m.shape[0], self.bilinear.units_out)
         else:
             filtered = self.scale_cbf(x[edge_db] * self.mlp_cbf(cbf))
@@ -424,20 +465,26 @@ class GemNetInteraction(Module):
         angular4: Optional[Tensor] = None,
         edge_db: Optional[Tensor] = None,
         edge_ca: Optional[Tensor] = None,
+        packed_triplets=None,
+        quad_tiles=None,
     ) -> tuple[Tensor, Tensor]:
-        interacted = self.trip(
-            m, rbf3, radial_w3, angular3, idx_edge, idx_other, swap
-        )
+        triplet_inputs = (m, rbf3, radial_w3, angular3, idx_edge, idx_other, swap, packed_triplets)
+        large_quads = quad_tiles is not None and m.shape[0] >= 65536
+        if large_quads:
+            interacted = checkpoint(self.trip, *triplet_inputs, use_reentrant=False, preserve_rng_state=False)
+        else:
+            interacted = self.trip(*triplet_inputs)
         if self.quad is not None:
             assert (
                 rbf4 is not None
-                and cbf4 is not None
                 and radial_w4 is not None
-                and angular4 is not None
-                and edge_db is not None
-                and edge_ca is not None
+                and (quad_tiles is not None or (cbf4 is not None and angular4 is not None
+                                                and edge_db is not None and edge_ca is not None))
             )
             interacted = interacted + self.quad(
-                m, rbf4, cbf4, radial_w4, angular4, edge_db, edge_ca, swap
+                m, rbf4, cbf4, radial_w4, angular4, edge_db, edge_ca, swap, quad_tiles
             )
+        if large_quads:
+            return checkpoint(self.edges.update, h, m, interacted, rbf_h, idx_i, idx_j,
+                              use_reentrant=False, preserve_rng_state=False)
         return self.edges.update(h, m, interacted, rbf_h, idx_i, idx_j)

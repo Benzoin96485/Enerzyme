@@ -20,14 +20,28 @@ from ..mp.block import BlockState
 from ..mp.core import Embed
 from ..mp.message.triplet_graph import check_gemnet_edges
 
-from typing import Dict, List
+from typing import List
 
-from torch import Tensor
+import torch
 from torch.nn import Module
+from torch.utils.checkpoint import checkpoint
 
 from ..layers import BaseAtomEmbedding, BaseRBF
-from .basis import joint_zonal, real_spherical_harmonics, y_lm0
+from .layers import pack_triplet_angles
+from .basis import joint_zonal, md_y_lm0, real_spherical_harmonics, y_lm0
+from ..mp.nn.md_kernels import md_cuda_enabled
 from ..mp.quadruplets import angle_between
+
+
+def _use_md_batched_sums(module, tensor):
+    # The explicit angular-message products accumulate in their input dtype.
+    # A bmm under autocast or TF32 would change that precision on newer GPUs.
+    return (not module.training and not torch.compiler.is_compiling() and md_cuda_enabled(tensor)
+            and (tensor.dtype != torch.float32 or torch.get_float32_matmul_precision() == "highest"))
+
+
+def _triplet_angles(vec, edge, other, order, angular_basis):
+    return angular_basis(angle_between(vec[edge], vec[other]), order)
 
 
 class GemNetEmbed(Embed):
@@ -49,6 +63,7 @@ class GemNetEmbed(Embed):
         mlp_rbf4,
         mlp_cbf4,
         mlp_sbf4,
+        quad_message_width=32,
     ):
         super().__init__()
         self.triplets_only = triplets_only
@@ -67,13 +82,27 @@ class GemNetEmbed(Embed):
         self.mlp_rbf4 = mlp_rbf4
         self.mlp_cbf4 = mlp_cbf4
         self.mlp_sbf4 = mlp_sbf4
+        self.quad_message_width = quad_message_width
 
-    def _quad_basis(self, embedding, interaction, rbf_emb) -> Dict[str, Tensor]:
+    def _quad_basis(self, embedding, interaction, rbf_emb):
         assert self.quad_cbf_radial is not None
         assert self.quad_sbf_radial is not None
         assert self.mlp_rbf4 is not None
         assert self.mlp_cbf4 is not None
         assert self.mlp_sbf4 is not None
+        if (_use_md_batched_sums(self, rbf_emb) and embedding.num_edges and interaction.num_edges
+                and interaction.num_edges * (embedding.num_edges / embedding.num_nodes) ** 2 > 1000000):
+            from .quad_tiles import QuadrupletTiles
+            # The spherical Bessel recurrence saves multiple tensors per
+            # degree. Recompute its derivative in bounded central-edge slices.
+            central_radial = torch.cat([
+                checkpoint(self.quad_cbf_radial, dist, use_reentrant=False, preserve_rng_state=False)
+                for dist in interaction.dist.split(65536)
+            ])
+            tiles = QuadrupletTiles(embedding, interaction, central_radial, self.mlp_cbf4, self.num_spherical,
+                                    getattr(self, "quad_message_width", 32))
+            radial_w = self.mlp_sbf4(self.quad_sbf_radial(embedding.dist))
+            return {"rbf4": self.mlp_rbf4(rbf_emb), "radial_w4": radial_w[tiles.edge_order], "quad_tiles": tiles}
         quads = embedding.quadruplets(interaction)
         sbf_radial = self.quad_sbf_radial(embedding.dist)
         if quads.edge_ca.numel() == 0:
@@ -100,8 +129,14 @@ class GemNetEmbed(Embed):
         rbf_emb = embedding.rbf
         swap = embedding.reverse_edge()
         edge, other = embedding.triplets("receiver", exclude_same_sender=True)
-        angles = angle_between(embedding.vec[edge], embedding.vec[other])
-        angular3 = y_lm0(angles, self.num_spherical)
+        # CUDA autograd can replay this checkpoint on a different thread.
+        # Choose the recurrence here so both passes save the same intermediates.
+        use_md_bmm = _use_md_batched_sums(self, embedding.vec)
+        angle_inputs = (embedding.vec, edge, other, self.num_spherical, md_y_lm0 if use_md_bmm else y_lm0)
+        if use_md_bmm and edge.numel() >= 2**21:
+            angular3 = checkpoint(_triplet_angles, *angle_inputs, use_reentrant=False, preserve_rng_state=False)
+        else:
+            angular3 = _triplet_angles(*angle_inputs)
         radial_w3 = self.mlp_cbf3(self.triplet_radial(embedding.dist))
         rbf3 = self.mlp_rbf3(rbf_emb)
         rbf_h = self.mlp_rbf_h(rbf_emb)
@@ -109,9 +144,11 @@ class GemNetEmbed(Embed):
 
         h = inputs["atom_embedding"]
         m = self.edge_emb(h, rbf_emb, idx_i, idx_j)
-        quad: Dict[str, Tensor] = {}
+        quad = {}
         if not self.triplets_only:
             quad = self._quad_basis(embedding, ctx.within(self.int_cutoff), rbf_emb)
+        if use_md_bmm and edge.numel() >= 32768:
+            quad["packed_triplets"] = pack_triplet_angles(angular3, edge, other, idx_i, embedding.csr())
         args = (rbf3, rbf_h, radial_w3, angular3, edge, other, swap, idx_i, idx_j)
         ctx.cache["gemnet_interaction"] = args, quad
         ctx.cache["gemnet_readout"] = rbf_out, idx_i

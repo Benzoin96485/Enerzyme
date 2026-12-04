@@ -1,0 +1,1407 @@
+{
+  "baseline": "b30b5af89153231d5f5e6881824deadb4f561af8",
+  "structures": {
+    "hcg545": {
+      "atoms": 545,
+      "source": "example/NNP4MTase/QM_cluster/Yang-case/HcgC/raw/cluster-capped.pdb",
+      "selection": "all",
+      "waters": 19,
+      "sha256": "c9e528064bb7521afad547909f1be66c8fa4886134f3df95b07ab1b7757c3d4e"
+    },
+    "pfpmt": {
+      "atoms": 4245,
+      "source": "example/NNP4MTase/QM_cluster/Yang-case/PfPMT/raw/3uj7holospherev1.pdb",
+      "selection": "solute",
+      "waters": 0,
+      "sha256": "79673ae93a62a44b04e0225f9c42c8e1dec2277c4d77e532b5cb90af1fdce802"
+    },
+    "hcg6000": {
+      "atoms": 5999,
+      "source": "example/NNP4MTase/QM_cluster/Yang-case/HcgC/raw/initial.pdb",
+      "selection": "hydrated",
+      "waters": 434,
+      "sha256": "da279e618627b52f48920bd4f1d2f7037306569de6b5b4baeffeb62528ebe2f9"
+    }
+  },
+  "runtime": "PyTorch 2.13.0+cu126; NVIDIA Tesla V100 PCIe 32 GiB",
+  "implementation": "9973a12f2958a80f7939a763cd68501820c48cc6",
+  "regression": {
+    "selected_CPU_and_CUDA_tests_passed": 136,
+    "job": "6378020",
+    "coverage": "ASE and server PBC, energy/force and parameter derivatives, eager and fullgraph, neighbor-list planning, angular messages, Coulomb and global attention."
+  },
+  "xequinet_revision": "23b902debc1d21b3443056d387df6b0674b26383",
+  "protocol": {
+    "coordinates": "Shared, nonperiodic PDB frames from molecular_pdb_md.json. GemNet-Q 24- and 56-atom inputs use the first atoms of the 545-atom structure. Charge zero and multiplicity one.",
+    "precision": "The grouped DimeNet and GemNet CUDA FP32 operators require highest float32 matrix-multiplication precision with autocast disabled. Configurations that request TF32 or autocast use the original angular path.",
+    "frames": "Positions from the same six-step, 0.1 fs Velocity Verlet replay as molecular_pdb_md.json; each row uses the available initial frames. These timings measure force evaluations on fixed shared inputs.",
+    "initialization": "CPU PyTorch seed 524 for DimeNet and GemNet, 529 for TensorNet2 and 6142 for SO3LR, SO3LR-EFA, AllScAIP and xPaiNN.",
+    "timing": "Synchronized wall-clock milliseconds per ASE energy plus all forces. warm_ms lists the individual post-warmup samples used for each median. Peak allocated GPU memory is in GiB. Speedup is given only for completed paired evaluations.",
+    "models": "Untrained registered presets, identical parameters for each comparison. AllScAIP uses a seeded N(0,0.03) final readout in place of its zero initialization. Parameter digests are reported per row.",
+    "graphs": "Molecular full mode with a 0.6 Angstrom skin unless the graph field specifies the supplied cutoff. xPaiNN full and cutoff are separate model inputs.",
+    "xPaiNN_full_reference": "The independent large-graph reference uses the original XequiNet embedding, message and update modules. Each receiving atom sees all senders in a single index_add. The comparison in FP64 starts from FP32 coordinates and weights converted to double.",
+    "accuracy": "ASE energies in eV and force components in eV/Angstrom. Large-system references, their precision and frame counts are identified per row. Independent same-size explicit force references are unavailable for GemNet-Q at 545 and 5,999 atoms. DimeNet random weights produce unusually large absolute forces. For xPaiNN, the additional 545-atom double-precision and repeated-frame comparisons quantify FP32 sensitivity."
+  },
+  "registry": {
+    "registered": 61,
+    "new_radius_presets": [
+      "allscaip",
+      "so3lr",
+      "so3lr_efa",
+      "tensornet2"
+    ],
+    "radius": 58,
+    "explicit_input": [
+      "xpainn"
+    ],
+    "external_checkpoints": [
+      "uma_flow_qs",
+      "uma_qs"
+    ]
+  },
+  "measurements": [
+    {
+      "model": "dimenet++",
+      "atoms": 545,
+      "dtype": "float32",
+      "weights_sha256": "8db7c14a3611f6bec4c6b55c87003bec2d6ef42bd7d4a0594f7059e398c0b0a7",
+      "baseline": {
+        "status": "ok",
+        "median_ms": 64.78625058662146,
+        "peak_GiB": 3.1984429359436035,
+        "warm_ms": [
+          64.77338913828135,
+          64.79911203496158,
+          64.73608408123255,
+          64.96327114291489
+        ],
+        "first_ms": 82.13023096323013
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 60.75135641731322,
+        "peak_GiB": 1.1593661308288574,
+        "warm_ms": [
+          69.40274103544652,
+          60.65852986648679,
+          60.84418296813965,
+          60.425047064200044
+        ],
+        "first_ms": 396.18012704886496
+      },
+      "force_max_abs_eV_A": 0.014312744140625,
+      "force_relative_l2": 2.20686862664126e-06,
+      "force_reference_max_abs_eV_A": 5596.11328125,
+      "energy_max_abs_eV": 0.01953125,
+      "energy_max_relative": 1.0166858481396682e-06,
+      "reference_source": "same-device original GPU triplets; 5 identical frames (job 6377507)",
+      "reference_frames": 5,
+      "device": "Tesla V100-PCIE-32GB",
+      "system": "hcg545",
+      "graph": "full",
+      "speedup": 1.0664165280786777
+    },
+    {
+      "model": "dimenet++",
+      "atoms": 5999,
+      "dtype": "float32",
+      "weights_sha256": "8db7c14a3611f6bec4c6b55c87003bec2d6ef42bd7d4a0594f7059e398c0b0a7",
+      "baseline": {
+        "status": "oom",
+        "median_ms": null,
+        "peak_GiB": 27.729214191436768,
+        "warm_ms": [],
+        "first_ms": null,
+        "error": "CUDA out of memory. Tried to allocate 3.35 GiB."
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 571.7996145831421,
+        "peak_GiB": 14.996951580047607,
+        "warm_ms": [
+          571.7030391097069,
+          572.7446388918906,
+          571.749489987269,
+          571.8497391790152
+        ],
+        "first_ms": 587.576009100303
+      },
+      "force_max_abs_eV_A": 0.3486328125,
+      "force_relative_l2": 3.5299785295054174e-06,
+      "force_reference_max_abs_eV_A": 142070.59375,
+      "energy_max_abs_eV": 0.03125,
+      "energy_max_relative": 7.059860290659743e-07,
+      "reference_source": "archived b30b5af on CPU; first frame (job 6377419)",
+      "reference_frames": 1,
+      "device": "Tesla V100-PCIE-32GB",
+      "system": "hcg6000",
+      "graph": "full"
+    },
+    {
+      "model": "dimenet",
+      "atoms": 545,
+      "dtype": "float32",
+      "weights_sha256": "37b4b7df5350f52357e3a391813e5e3df1dd3b90e7e6bf0ddea537fb1cc7d3d0",
+      "baseline": {
+        "status": "ok",
+        "median_ms": 443.8024475239217,
+        "peak_GiB": 12.84520959854126,
+        "warm_ms": [
+          444.3215320352465,
+          443.2923789136112,
+          443.5470320750028,
+          444.05786297284067
+        ],
+        "first_ms": 447.91335705667734
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 89.24619352910668,
+        "peak_GiB": 1.586195945739746,
+        "warm_ms": [
+          89.60973098874092,
+          89.1705290414393,
+          89.32185801677406,
+          88.89411599375308
+        ],
+        "first_ms": 97.28299803100526
+      },
+      "force_max_abs_eV_A": 381.671875,
+      "force_relative_l2": 3.860077709022189e-05,
+      "force_reference_max_abs_eV_A": 3638207.75,
+      "energy_max_abs_eV": 10.0,
+      "energy_max_relative": 3.630899330919657e-07,
+      "reference_source": "same-device original GPU triplets; 5 identical frames (job 6377507)",
+      "reference_frames": 5,
+      "device": "Tesla V100-PCIE-32GB",
+      "system": "hcg545",
+      "graph": "full",
+      "speedup": 4.9727885299576435
+    },
+    {
+      "model": "dimenet",
+      "atoms": 5999,
+      "dtype": "float32",
+      "weights_sha256": "37b4b7df5350f52357e3a391813e5e3df1dd3b90e7e6bf0ddea537fb1cc7d3d0",
+      "baseline": {
+        "status": "oom",
+        "median_ms": null,
+        "peak_GiB": 16.20905351638794,
+        "warm_ms": [],
+        "first_ms": null,
+        "error": "CUDA out of memory. Tried to allocate 53.62 GiB."
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 923.96446748171,
+        "peak_GiB": 20.51036787033081,
+        "warm_ms": [
+          923.267835052684,
+          923.8830429967493,
+          924.0458919666708,
+          924.5240830350667
+        ],
+        "first_ms": 937.1279191691428
+      },
+      "force_max_abs_eV_A": 9221.25,
+      "force_relative_l2": 0.00013466142997926544,
+      "force_reference_max_abs_eV_A": 62807060.0,
+      "energy_max_abs_eV": 32.0,
+      "energy_max_relative": 1.1570157093807941e-07,
+      "reference_source": "direct explicit per-triplet GPU bilinear contraction and VJP, tiled only to fit; first frame (job 6377507)",
+      "reference_frames": 1,
+      "device": "Tesla V100-PCIE-32GB",
+      "system": "hcg6000",
+      "graph": "full"
+    },
+    {
+      "model": "gemnet",
+      "atoms": 545,
+      "dtype": "float32",
+      "weights_sha256": "dbc89eed55bb779888d0094707d0f80cacb0cb6bd8e1fd102221f1d56cbfde7f",
+      "device": "Tesla V100-PCIE-32GB",
+      "unit": "ASE eV and eV/Angstrom",
+      "baseline_commit": "b30b5af",
+      "baseline": {
+        "status": "ok",
+        "median_ms": 147.29569491464645,
+        "peak_GiB": 5.885830402374268,
+        "warm_ms": [
+          147.76826999150217,
+          146.82311983779073
+        ],
+        "first_ms": 164.6058929618448,
+        "frames_completed": 3,
+        "job": "6377397",
+        "device": "Tesla V100-PCIE-32GB"
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 50.42483098804951,
+        "peak_GiB": 1.3487071990966797,
+        "warm_ms": [
+          50.73387105949223,
+          50.115790916606784
+        ],
+        "first_ms": 537.1203881222755,
+        "frames_completed": 3,
+        "job": "6378016",
+        "device": "Tesla V100-PCIE-32GB"
+      },
+      "force_max_abs_eV_A": 0.00128173828125,
+      "force_relative_l2": 9.519360575093522e-07,
+      "energy_max_abs_eV": 0.00048828125,
+      "reference_source": "FP32 GPU baseline b30b5af; identical 3 ASE MD frames and weights",
+      "reference_frames": 3,
+      "system": "hcg545",
+      "graph": "full",
+      "speedup": 2.921094469301344
+    },
+    {
+      "model": "gemnet",
+      "atoms": 5999,
+      "dtype": "float32",
+      "weights_sha256": "dbc89eed55bb779888d0094707d0f80cacb0cb6bd8e1fd102221f1d56cbfde7f",
+      "device": "Tesla V100-PCIE-32GB",
+      "unit": "ASE eV and eV/Angstrom",
+      "baseline_commit": "b30b5af",
+      "baseline": {
+        "status": "oom",
+        "median_ms": null,
+        "peak_GiB": 8.026722431182861,
+        "warm_ms": [],
+        "first_ms": null,
+        "frames_completed": 0,
+        "job": "6377397",
+        "device": "Tesla V100-PCIE-32GB",
+        "detail": "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 23.46 GiB. GPU 0 has a total capacity of 31.73 GiB of which 23.16 GiB is free. Including non-PyTorch memory, this process has 8.57 GiB memory in use. Of the allocated memory 8.03 GiB is allocated by PyTorch, and 166.64 MiB is reserved by PyTorch but unallocated"
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 690.9383554011583,
+        "peak_GiB": 9.612380504608154,
+        "warm_ms": [
+          691.2962808273733,
+          690.5804299749434
+        ],
+        "first_ms": 696.2668208871037,
+        "frames_completed": 3,
+        "job": "6378016",
+        "device": "Tesla V100-PCIE-32GB"
+      },
+      "force_max_abs_eV_A": 0.012160379387751163,
+      "force_relative_l2": 8.977156284209724e-06,
+      "energy_max_abs_eV": 0.2422224262409145,
+      "reference_source": "FP64 CPU b30b5af, original explicit outer products partitioned over receiver edges",
+      "reference_frames": 1,
+      "system": "hcg6000",
+      "graph": "full"
+    },
+    {
+      "model": "gemnet",
+      "atoms": 545,
+      "dtype": "float64",
+      "weights_sha256": "dbc89eed55bb779888d0094707d0f80cacb0cb6bd8e1fd102221f1d56cbfde7f",
+      "device": "Tesla V100-PCIE-32GB",
+      "unit": "ASE eV and eV/Angstrom",
+      "baseline_commit": "b30b5af",
+      "baseline": {
+        "status": "ok",
+        "median_ms": 234.00648101232946,
+        "peak_GiB": 11.735307216644287,
+        "warm_ms": [
+          234.79501414112747,
+          233.21794788353145
+        ],
+        "first_ms": 715.6140909064561,
+        "frames_completed": 3,
+        "job": "6378017",
+        "device": "Tesla V100-PCIE-32GB"
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 86.5233299555257,
+        "peak_GiB": 2.6401195526123047,
+        "warm_ms": [
+          86.9652428664267,
+          86.08141704462469
+        ],
+        "first_ms": 402.39349007606506,
+        "frames_completed": 3,
+        "job": "6378015",
+        "device": "Tesla V100-PCIE-32GB"
+      },
+      "force_max_abs_eV_A": 1.2647660696529783e-12,
+      "force_relative_l2": 1.6629634027675044e-15,
+      "energy_max_abs_eV": 3.637978807091713e-12,
+      "reference_source": "FP64 GPU baseline b30b5af; identical 3 ASE MD frames and weights",
+      "reference_frames": 3,
+      "system": "hcg545",
+      "graph": "full",
+      "speedup": 2.7045477922846053
+    },
+    {
+      "model": "gemnet",
+      "atoms": 5999,
+      "dtype": "float64",
+      "weights_sha256": "dbc89eed55bb779888d0094707d0f80cacb0cb6bd8e1fd102221f1d56cbfde7f",
+      "device": "Tesla V100-PCIE-32GB",
+      "unit": "ASE eV and eV/Angstrom",
+      "baseline_commit": "b30b5af",
+      "baseline": {
+        "status": "oom",
+        "median_ms": null,
+        "peak_GiB": 15.565713882446289,
+        "warm_ms": [],
+        "first_ms": null,
+        "frames_completed": 0,
+        "job": "6378017",
+        "device": "Tesla V100-PCIE-32GB",
+        "detail": "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 46.92 GiB. GPU 0 has a total capacity of 31.73 GiB of which 15.42 GiB is free. Including non-PyTorch memory, this process has 16.30 GiB memory in use. Of the allocated memory 15.57 GiB is allocated by PyTorch, and 370.71 MiB is reserved by PyTorch but unallocated"
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 1362.541062058881,
+        "peak_GiB": 18.728328227996826,
+        "warm_ms": [
+          1361.586492974311,
+          1363.4956311434507
+        ],
+        "first_ms": 1379.777308786288,
+        "frames_completed": 3,
+        "job": "6378015",
+        "device": "Tesla V100-PCIE-32GB"
+      },
+      "force_max_abs_eV_A": 5.6843418860808015e-12,
+      "force_relative_l2": 3.540116769255697e-15,
+      "energy_max_abs_eV": 3.2014213502407074e-10,
+      "gpu_reference": {
+        "source": "FP64 CUDA receiver-sliced explicit triplet outer products, frame 0",
+        "job": "6377979",
+        "energy_abs_eV": 1.4551915228366852e-11,
+        "force_max_abs_eV_A": 2.7853275241795927e-12,
+        "force_relative_l2": 2.04811385642177e-15
+      },
+      "reference_source": "FP64 CPU b30b5af, original explicit outer products partitioned over receiver edges",
+      "reference_frames": 1,
+      "system": "hcg6000",
+      "graph": "full"
+    },
+    {
+      "model": "gemnet-q",
+      "atoms": 24,
+      "dtype": "float32",
+      "weights_sha256": "9c4813a315c0fb0102412e235b338aef507f7d90a2179ed7e2c9aca2cf254bee",
+      "device": "Tesla V100-PCIE-32GB",
+      "unit": "ASE eV and eV/Angstrom",
+      "baseline_commit": "b30b5af",
+      "baseline": {
+        "status": "ok",
+        "median_ms": 71.76522456575185,
+        "peak_GiB": 0.789668083190918,
+        "warm_ms": [
+          72.17116607353091,
+          71.35928305797279
+        ],
+        "first_ms": 877.9861282091588,
+        "frames_completed": 3,
+        "job": "6377399",
+        "device": "Tesla V100-PCIE-32GB"
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 65.67794643342495,
+        "peak_GiB": 0.789515495300293,
+        "warm_ms": [
+          66.0076760686934,
+          65.3482167981565
+        ],
+        "first_ms": 1458.6668349802494,
+        "frames_completed": 3,
+        "job": "6378047",
+        "device": "Tesla V100-PCIE-32GB"
+      },
+      "force_max_abs_eV_A": 3.62396240234375e-05,
+      "force_relative_l2": 4.0153822737104745e-07,
+      "energy_max_abs_eV": 2.288818359375e-05,
+      "reference_source": "FP32 GPU baseline b30b5af; identical 3 ASE MD frames and weights",
+      "reference_frames": 3,
+      "system": "hcg545[:24]",
+      "graph": "full",
+      "speedup": 1.0926837464155084
+    },
+    {
+      "model": "gemnet-q",
+      "atoms": 56,
+      "dtype": "float32",
+      "weights_sha256": "9c4813a315c0fb0102412e235b338aef507f7d90a2179ed7e2c9aca2cf254bee",
+      "device": "Tesla V100-PCIE-32GB",
+      "unit": "ASE eV and eV/Angstrom",
+      "baseline_commit": "b30b5af",
+      "baseline": {
+        "status": "ok",
+        "median_ms": 595.2757444465533,
+        "peak_GiB": 21.939926624298096,
+        "warm_ms": [
+          602.3980039171875,
+          588.1534849759191
+        ],
+        "first_ms": 4803.662013961002,
+        "frames_completed": 3,
+        "job": "6377718",
+        "device": "Tesla V100-PCIE-32GB"
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 201.2280869530514,
+        "peak_GiB": 2.2265944480895996,
+        "warm_ms": [
+          198.54536280035973,
+          203.91081110574305
+        ],
+        "first_ms": 276.6677460167557,
+        "frames_completed": 3,
+        "job": "6378047",
+        "device": "Tesla V100-PCIE-32GB"
+      },
+      "force_max_abs_eV_A": 7.62939453125e-05,
+      "force_relative_l2": 6.28506341792875e-07,
+      "energy_max_abs_eV": 0.000213623046875,
+      "reference_source": "FP32 GPU baseline b30b5af; identical 3 ASE MD frames and weights",
+      "reference_frames": 3,
+      "system": "hcg545[:56]",
+      "graph": "full",
+      "speedup": 2.9582140021310113
+    },
+    {
+      "model": "gemnet-q",
+      "atoms": 545,
+      "dtype": "float32",
+      "weights_sha256": "9c4813a315c0fb0102412e235b338aef507f7d90a2179ed7e2c9aca2cf254bee",
+      "device": "Tesla V100-PCIE-32GB",
+      "unit": "ASE eV and eV/Angstrom",
+      "baseline_commit": "b30b5af",
+      "baseline": {
+        "status": "oom",
+        "median_ms": null,
+        "peak_GiB": 28.990813732147217,
+        "warm_ms": [],
+        "first_ms": null,
+        "frames_completed": 0,
+        "job": "6377399",
+        "device": "Tesla V100-PCIE-32GB",
+        "detail": "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 1.85 GiB. GPU 0 has a total capacity of 31.73 GiB of which 980.25 MiB is free. Including non-PyTorch memory, this process has 30.77 GiB memory in use. Of the allocated memory 28.99 GiB is allocated by PyTorch, and 1.40 GiB is reserved by PyTorch but unallocated"
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 14921.920633409172,
+        "peak_GiB": 9.235880851745605,
+        "warm_ms": [
+          14902.548773912713,
+          14941.292492905632
+        ],
+        "first_ms": 14884.998992085457,
+        "frames_completed": 3,
+        "job": "6378047",
+        "device": "Tesla V100-PCIE-32GB"
+      },
+      "force_max_abs_eV_A": null,
+      "force_relative_l2": null,
+      "reference_source": "Baseline exhausted 32 GiB; no same-size eager GPU reference",
+      "reference_frames": 0,
+      "system": "hcg545",
+      "graph": "full"
+    },
+    {
+      "model": "gemnet-q",
+      "atoms": 5999,
+      "dtype": "float32",
+      "weights_sha256": "9c4813a315c0fb0102412e235b338aef507f7d90a2179ed7e2c9aca2cf254bee",
+      "device": "Tesla V100-PCIE-32GB",
+      "unit": "ASE eV and eV/Angstrom",
+      "baseline_commit": "b30b5af",
+      "baseline": {
+        "status": "oom",
+        "median_ms": null,
+        "peak_GiB": 1.0171089172363281,
+        "warm_ms": [],
+        "first_ms": null,
+        "frames_completed": 0,
+        "job": "6377399",
+        "device": "Tesla V100-PCIE-32GB",
+        "detail": "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 37.00 GiB. GPU 0 has a total capacity of 31.73 GiB of which 30.31 GiB is free. Including non-PyTorch memory, this process has 1.42 GiB memory in use. Of the allocated memory 1.02 GiB is allocated by PyTorch, and 26.30 MiB is reserved by PyTorch but unallocated"
+      },
+      "candidate": {
+        "status": "single_frame",
+        "median_ms": null,
+        "peak_GiB": 17.69478130340576,
+        "warm_ms": [],
+        "first_ms": 659167.2863219865,
+        "frames_completed": 1,
+        "job": "6377719",
+        "device": "Tesla V100-PCIE-32GB",
+        "note": "Measured with the same MD-only Legendre recurrence before it was separated from the training function"
+      },
+      "force_max_abs_eV_A": null,
+      "force_relative_l2": null,
+      "reference_source": "Baseline exhausted 32 GiB; no same-size eager GPU reference",
+      "reference_frames": 0,
+      "system": "hcg6000",
+      "graph": "full"
+    },
+    {
+      "model": "TensorNet2",
+      "atoms": 545,
+      "system": "hcg545",
+      "dtype": "float32",
+      "device": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "100fbfe04ad9c924a66c7d65d326621710c9c3c0c231e4af6b81a8a4286dd3a2",
+      "baseline": {
+        "status": "ok",
+        "median_ms": 39.19530101120472,
+        "peak_GiB": 0.9519767761230469,
+        "warm_ms": [
+          39.21985602937639,
+          39.19530101120472,
+          39.13006605580449
+        ],
+        "input_pairs": 296480
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 37.138803862035275,
+        "peak_GiB": 0.7649006843566895,
+        "warm_ms": [
+          37.31587203219533,
+          37.138803862035275,
+          36.507406970486045
+        ],
+        "input_pairs": 20798
+      },
+      "speedup": 1.0553732736468575,
+      "force_max_abs_eV_A": 1.33514404296875e-05,
+      "force_relative_l2": 5.810435010453045e-07,
+      "reference_source": "same-weight explicit b30b5af CUDA ASE",
+      "reference_frames": 5,
+      "energy_max_abs_eV": 5.14984130859375e-05,
+      "graph": "full"
+    },
+    {
+      "model": "TensorNet2",
+      "atoms": 545,
+      "system": "hcg545",
+      "dtype": "float64",
+      "device": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "100fbfe04ad9c924a66c7d65d326621710c9c3c0c231e4af6b81a8a4286dd3a2",
+      "baseline": {
+        "status": "ok",
+        "median_ms": 53.159126080572605,
+        "peak_GiB": 1.8832073211669922,
+        "warm_ms": [
+          53.32010006532073,
+          53.13241295516491,
+          53.159126080572605
+        ],
+        "input_pairs": 296480
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 52.97853494994342,
+        "peak_GiB": 1.5153741836547852,
+        "warm_ms": [
+          53.69900492951274,
+          52.97853494994342,
+          52.68253409303725
+        ],
+        "input_pairs": 20798
+      },
+      "speedup": 1.003408760374363,
+      "force_max_abs_eV_A": 2.6201263381153694e-14,
+      "force_relative_l2": 1.1546839543922006e-15,
+      "reference_source": "same-weight explicit b30b5af CUDA ASE",
+      "reference_frames": 5,
+      "energy_max_abs_eV": 1.2434497875801753e-13,
+      "graph": "full"
+    },
+    {
+      "model": "TensorNet2",
+      "atoms": 5999,
+      "system": "hcg6000",
+      "dtype": "float32",
+      "device": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "100fbfe04ad9c924a66c7d65d326621710c9c3c0c231e4af6b81a8a4286dd3a2",
+      "baseline": {
+        "status": "oom",
+        "median_ms": null,
+        "peak_GiB": null,
+        "warm_ms": [],
+        "input_pairs": null
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 343.27004407532513,
+        "peak_GiB": 9.847731590270996,
+        "warm_ms": [
+          343.27004407532513,
+          343.0847378913313,
+          343.6143498402089
+        ],
+        "input_pairs": 299308
+      },
+      "force_max_abs_eV_A": 2.9087066650390625e-05,
+      "force_relative_l2": 9.849027436775334e-07,
+      "reference_source": "same-weight explicit b30b5af CPU ASE",
+      "reference_frames": 1,
+      "energy_max_abs_eV": 3.0517578125e-05,
+      "graph": "full"
+    },
+    {
+      "model": "TensorNet2",
+      "atoms": 5999,
+      "system": "hcg6000",
+      "dtype": "float64",
+      "device": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "100fbfe04ad9c924a66c7d65d326621710c9c3c0c231e4af6b81a8a4286dd3a2",
+      "baseline": {
+        "status": "oom",
+        "median_ms": null,
+        "peak_GiB": null,
+        "warm_ms": [],
+        "input_pairs": null
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 567.6624779589474,
+        "peak_GiB": 19.669220447540283,
+        "warm_ms": [
+          568.29655286856,
+          567.6326390821487,
+          567.6624779589474
+        ],
+        "input_pairs": 299306
+      },
+      "force_max_abs_eV_A": 6.128431095930864e-14,
+      "force_relative_l2": 1.985314990236281e-15,
+      "reference_source": "same-weight explicit b30b5af CPU ASE",
+      "reference_frames": 1,
+      "energy_max_abs_eV": 9.663381206337363e-13,
+      "graph": "full"
+    },
+    {
+      "model": "TensorNet2",
+      "atoms": 4245,
+      "system": "pfpmt",
+      "dtype": "float32",
+      "device": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "100fbfe04ad9c924a66c7d65d326621710c9c3c0c231e4af6b81a8a4286dd3a2",
+      "baseline": {
+        "status": "ok",
+        "median_ms": 350.79430998302996,
+        "peak_GiB": 16.50092124938965,
+        "warm_ms": [
+          350.7295970339328,
+          350.79430998302996,
+          350.97589204087853
+        ],
+        "input_pairs": 18015780
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 234.80054107494652,
+        "peak_GiB": 6.763157844543457,
+        "warm_ms": [
+          234.60266506299376,
+          234.8811610136181,
+          234.80054107494652
+        ],
+        "input_pairs": 205268
+      },
+      "speedup": 1.4940098024350768,
+      "force_max_abs_eV_A": 2.288818359375e-05,
+      "force_relative_l2": 9.317689894244971e-07,
+      "reference_source": "same-weight explicit b30b5af CUDA ASE",
+      "reference_frames": 5,
+      "energy_max_abs_eV": 0.00038909912109375,
+      "graph": "full"
+    },
+    {
+      "model": "TensorNet2",
+      "atoms": 4245,
+      "system": "pfpmt",
+      "dtype": "float64",
+      "device": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "100fbfe04ad9c924a66c7d65d326621710c9c3c0c231e4af6b81a8a4286dd3a2",
+      "baseline": {
+        "status": "oom",
+        "median_ms": null,
+        "peak_GiB": null,
+        "warm_ms": [],
+        "input_pairs": null
+      },
+      "candidate": {
+        "status": "ok",
+        "median_ms": 383.6322498973459,
+        "peak_GiB": 13.499056816101074,
+        "warm_ms": [
+          383.73998110182583,
+          383.59527196735144,
+          383.6322498973459
+        ],
+        "input_pairs": 205268
+      },
+      "force_max_abs_eV_A": 5.5067062021407764e-14,
+      "force_relative_l2": 2.1041289036075125e-15,
+      "reference_source": "same-weight explicit b30b5af CPU ASE",
+      "reference_frames": 1,
+      "energy_max_abs_eV": 7.105427357601002e-13,
+      "graph": "full"
+    },
+    {
+      "model": "so3lr",
+      "atoms": 545,
+      "system": "hcg545",
+      "dtype": "float32",
+      "device": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "f6170f2fa8bcde913953823f346a4727deedc2ef1ade756e72126b19ec0c43ea",
+      "graph": "full",
+      "baseline": {
+        "status": "ok",
+        "first_ms": 3640.8307750243694,
+        "warm_ms": [
+          28.99105311371386,
+          29.081352055072784,
+          29.087002156302333,
+          29.123054118826985,
+          29.243827797472477
+        ],
+        "median_ms": 29.087002156302333,
+        "peak_GiB": 0.5115618705749512,
+        "frames_completed": 7,
+        "input_pairs": 296480
+      },
+      "candidate": {
+        "status": "ok",
+        "first_ms": 351.8276489339769,
+        "warm_ms": [
+          30.421778094023466,
+          29.599332017824054,
+          29.625184135511518,
+          29.999902937561274,
+          29.85456516034901
+        ],
+        "median_ms": 29.85456516034901,
+        "peak_GiB": 0.36498403549194336,
+        "frames_completed": 7,
+        "input_pairs": 157178
+      },
+      "reference_frames": 7,
+      "force_max_abs_eV_A": 7.62939453125e-06,
+      "force_relative_l2": 4.0799465672398526e-07,
+      "energy_max_abs_eV": 0.000457763671875,
+      "reference_source": "Same weights and frames, explicit b30b5af CUDA ASE",
+      "speedup": 0.9742899285277111
+    },
+    {
+      "model": "so3lr",
+      "atoms": 5999,
+      "system": "hcg6000",
+      "dtype": "float32",
+      "device": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "f6170f2fa8bcde913953823f346a4727deedc2ef1ade756e72126b19ec0c43ea",
+      "graph": "full",
+      "baseline": {
+        "status": "ok",
+        "first_ms": 692.9928800091147,
+        "warm_ms": [
+          398.82174995727837,
+          398.78418599255383,
+          398.98952981457114,
+          399.14362714625895,
+          400.0979771371931
+        ],
+        "median_ms": 398.98952981457114,
+        "peak_GiB": 16.495266437530518,
+        "frames_completed": 7,
+        "input_pairs": 35982002
+      },
+      "candidate": {
+        "status": "ok",
+        "first_ms": 127.16974597424269,
+        "warm_ms": [
+          116.0882180556655,
+          116.00521090440452,
+          116.01868993602693,
+          115.9614771604538,
+          116.50530016049743
+        ],
+        "median_ms": 116.01868993602693,
+        "peak_GiB": 5.053828239440918,
+        "frames_completed": 7,
+        "input_pairs": 3486468
+      },
+      "reference_frames": 7,
+      "force_max_abs_eV_A": 2.288818359375e-05,
+      "force_relative_l2": 5.270945374797526e-07,
+      "energy_max_abs_eV": 0.00537109375,
+      "reference_source": "Same weights and frames, explicit b30b5af CUDA ASE",
+      "speedup": 3.4390108182963903
+    },
+    {
+      "model": "so3lr_efa",
+      "atoms": 545,
+      "system": "hcg545",
+      "dtype": "float32",
+      "device": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "e47644d6104af5c4ddb60222708bab8156763a1966e6ad3a6b883313f02a6bf8",
+      "graph": "full",
+      "baseline": {
+        "status": "ok",
+        "first_ms": 685.7722189743072,
+        "warm_ms": [
+          34.71238003112376,
+          34.74513185210526,
+          34.61771388538182,
+          34.49066914618015,
+          34.60853500291705
+        ],
+        "median_ms": 34.61771388538182,
+        "peak_GiB": 0.6003880500793457,
+        "frames_completed": 7,
+        "input_pairs": 296480
+      },
+      "candidate": {
+        "status": "ok",
+        "first_ms": 369.40461001358926,
+        "warm_ms": [
+          32.93645801022649,
+          32.812739023938775,
+          32.86107908934355,
+          33.201453974470496,
+          33.0762171652168
+        ],
+        "median_ms": 32.93645801022649,
+        "peak_GiB": 0.45336246490478516,
+        "frames_completed": 7,
+        "input_pairs": 157178
+      },
+      "reference_frames": 7,
+      "force_max_abs_eV_A": 8.58306884765625e-06,
+      "force_relative_l2": 3.100383630493222e-07,
+      "energy_max_abs_eV": 7.62939453125e-05,
+      "reference_source": "Same weights and frames, explicit b30b5af CUDA ASE",
+      "speedup": 1.0510454364775141
+    },
+    {
+      "model": "so3lr_efa",
+      "atoms": 5999,
+      "system": "hcg6000",
+      "dtype": "float32",
+      "device": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "e47644d6104af5c4ddb60222708bab8156763a1966e6ad3a6b883313f02a6bf8",
+      "graph": "full",
+      "baseline": {
+        "status": "ok",
+        "first_ms": 749.9928411561996,
+        "warm_ms": [
+          449.03964386321604,
+          449.451798805967,
+          449.4612440466881,
+          451.2605231720954,
+          450.120918918401
+        ],
+        "median_ms": 449.4612440466881,
+        "peak_GiB": 17.46586799621582,
+        "frames_completed": 7,
+        "input_pairs": 35982002
+      },
+      "candidate": {
+        "status": "ok",
+        "first_ms": 179.42678718827665,
+        "warm_ms": [
+          167.79549699276686,
+          167.44060488417745,
+          167.70082898437977,
+          167.45823994278908,
+          168.13782812096179
+        ],
+        "median_ms": 167.70082898437977,
+        "peak_GiB": 6.005959987640381,
+        "frames_completed": 7,
+        "input_pairs": 3486468
+      },
+      "reference_frames": 7,
+      "force_max_abs_eV_A": 1.52587890625e-05,
+      "force_relative_l2": 3.3530595468304604e-07,
+      "energy_max_abs_eV": 0.002197265625,
+      "reference_source": "Same weights and frames, explicit b30b5af CUDA ASE",
+      "speedup": 2.6801372823777303
+    },
+    {
+      "model": "allscaip",
+      "atoms": 545,
+      "system": "hcg545",
+      "dtype": "float32",
+      "device": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "6eab57ce511470105446dbb9aed03cec08e7ea833db74bde557f1cdc370d6935",
+      "graph": "full",
+      "baseline": {
+        "status": "ok",
+        "first_ms": 594.4901679176837,
+        "warm_ms": [
+          98.20072702132165,
+          94.62591516785324,
+          94.09883106127381
+        ],
+        "median_ms": 94.62591516785324,
+        "peak_GiB": 2.78348970413208,
+        "frames_completed": 4,
+        "input_pairs": 296480
+      },
+      "candidate": {
+        "status": "ok",
+        "first_ms": 463.8509708456695,
+        "warm_ms": [
+          94.38297688029706,
+          94.39206402748823,
+          95.44326807372272
+        ],
+        "median_ms": 94.39206402748823,
+        "peak_GiB": 2.3543648719787598,
+        "frames_completed": 4,
+        "input_pairs": 26106
+      },
+      "reference_frames": 4,
+      "force_max_abs_eV_A": 8.940696716308594e-07,
+      "force_relative_l2": 4.7963981283785e-07,
+      "energy_max_abs_eV": 0.00048828125,
+      "reference_source": "Same weights and frames, explicit b30b5af CUDA ASE",
+      "speedup": 1.002477444929024
+    },
+    {
+      "model": "allscaip",
+      "atoms": 5999,
+      "system": "hcg6000",
+      "dtype": "float32",
+      "device": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "6eab57ce511470105446dbb9aed03cec08e7ea833db74bde557f1cdc370d6935",
+      "graph": "full",
+      "baseline": {
+        "status": "oom",
+        "warm_ms": [],
+        "median_ms": null,
+        "peak_GiB": null,
+        "detail": "CUDA out of memory. Tried to allocate 25.74 GiB. GPU 0 has a total capacity of 31.73 GiB of which 16.79 GiB is free. Including non-PyTorch memory, this process has 14.94 GiB memory in use. Of the allocated memory 14.34 GiB is allocated by PyTorch, and 224.52 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segmen",
+        "frames_completed": 0
+      },
+      "candidate": {
+        "status": "ok",
+        "first_ms": 5610.928799957037,
+        "warm_ms": [
+          5596.943252952769,
+          5596.724672010168,
+          5629.518648143858
+        ],
+        "median_ms": 5596.943252952769,
+        "peak_GiB": 21.024099826812744,
+        "frames_completed": 4,
+        "input_pairs": 389968
+      },
+      "reference_frames": 1,
+      "force_max_abs_eV_A": 2.0265579223632812e-06,
+      "force_relative_l2": 7.768282227754445e-07,
+      "energy_max_abs_eV": 0.0390625,
+      "reference_source": "First frame, same weights, explicit b30b5af CPU FP32 ASE"
+    },
+    {
+      "model": "xpainn",
+      "atoms": 545,
+      "system": "hcg545",
+      "dtype": "float32",
+      "device": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "8320271b2616a3ad989551e80ff79d8da02e8e3e0fc088f8a6390c00be1fa0aa",
+      "graph": "full",
+      "baseline": {
+        "status": "ok",
+        "first_ms": 1735.0390069186687,
+        "warm_ms": [
+          269.0135040320456,
+          268.7623722013086,
+          268.91183014959097,
+          268.9999889116734,
+          268.836033064872
+        ],
+        "median_ms": 268.91183014959097,
+        "peak_GiB": 20.061509609222412,
+        "frames_completed": 7,
+        "input_pairs": 296480
+      },
+      "candidate": {
+        "status": "ok",
+        "first_ms": 1580.8735981117934,
+        "warm_ms": [
+          212.6071290113032,
+          212.5886189751327,
+          212.62681088410318,
+          212.74689421989024,
+          212.6218641642481
+        ],
+        "median_ms": 212.6218641642481,
+        "peak_GiB": 13.295331001281738,
+        "frames_completed": 7,
+        "input_pairs": 296480
+      },
+      "reference_frames": 7,
+      "force_max_abs_eV_A": 2.6226043701171875e-06,
+      "force_relative_l2": 4.5244804968948055e-07,
+      "energy_max_abs_eV": 9.1552734375e-05,
+      "reference_source": "Same weights and frames, explicit b30b5af CUDA ASE",
+      "speedup": 1.2647421336775575,
+      "vs_CPU_FP64_on_same_FP32_coordinates": {
+        "baseline": {
+          "reference_frames": 4,
+          "force_max_abs_eV_A": 0.018856090904120076,
+          "force_relative_l2": 0.00041301538927727494,
+          "energy_max_abs_eV": 0.0001086575953195279
+        },
+        "candidate": {
+          "reference_frames": 4,
+          "force_max_abs_eV_A": 0.018855316043737996,
+          "force_relative_l2": 0.0004130056890542162,
+          "energy_max_abs_eV": 0.00012034448235453965
+        }
+      }
+    },
+    {
+      "model": "xpainn",
+      "atoms": 5999,
+      "system": "hcg6000",
+      "dtype": "float32",
+      "device": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "8320271b2616a3ad989551e80ff79d8da02e8e3e0fc088f8a6390c00be1fa0aa",
+      "graph": "full",
+      "baseline": {
+        "status": "oom",
+        "warm_ms": [],
+        "median_ms": null,
+        "peak_GiB": null,
+        "detail": "CUDA out of memory. Tried to allocate 64.34 GiB. GPU 0 has a total capacity of 31.73 GiB of which 15.76 GiB is free. Including non-PyTorch memory, this process has 15.97 GiB memory in use. Of the allocated memory 14.01 GiB is allocated by PyTorch, and 1.58 GiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments",
+        "frames_completed": 0
+      },
+      "candidate": {
+        "status": "ok",
+        "first_ms": 58770.4919190146,
+        "warm_ms": [
+          58246.83632096276,
+          58181.98591400869
+        ],
+        "median_ms": 58214.411117485724,
+        "peak_GiB": 2.5672836303710938,
+        "frames_completed": 3,
+        "input_pairs": 35982002
+      },
+      "reference_frames": 1,
+      "force_max_abs_eV_A": 0.011232495307922363,
+      "force_relative_l2": 0.00012377527973038514,
+      "energy_max_abs_eV": 0.008867873949839122,
+      "reference_source": "First frame, b30b5af, FP32 CUDA, original XequiNet XEmbedding and XPainnMessage run in blocks of 24 complete receiver rows.",
+      "vs_CUDA_FP64_on_same_FP32_coordinates": {
+        "original_blocked": {
+          "reference_frames": 1,
+          "force_max_abs_eV_A": 0.011254277913495647,
+          "force_relative_l2": 8.143776285496254e-05,
+          "energy_max_abs_eV": 0.0028714538566418923
+        },
+        "candidate": {
+          "reference_frames": 1,
+          "force_max_abs_eV_A": 0.007549840340856484,
+          "force_relative_l2": 9.430923309602184e-05,
+          "energy_max_abs_eV": 0.00599642009319723
+        }
+      }
+    },
+    {
+      "model": "xpainn",
+      "atoms": 545,
+      "system": "hcg545",
+      "dtype": "float32",
+      "device": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "8320271b2616a3ad989551e80ff79d8da02e8e3e0fc088f8a6390c00be1fa0aa",
+      "graph": "cutoff (5 Angstrom)",
+      "baseline": {
+        "status": "ok",
+        "first_ms": 1745.362666901201,
+        "warm_ms": [
+          44.840286020189524,
+          44.88174710422754,
+          45.02803785726428,
+          39.163250010460615,
+          42.45728789828718
+        ],
+        "median_ms": 44.840286020189524,
+        "peak_GiB": 1.4377527236938477,
+        "frames_completed": 7,
+        "input_pairs": 19790
+      },
+      "candidate": {
+        "status": "ok",
+        "first_ms": 1607.5833928771317,
+        "warm_ms": [
+          31.48470399901271,
+          31.525889178737998,
+          31.536553986370564,
+          31.251488020643592,
+          31.166359083727002
+        ],
+        "median_ms": 31.48470399901271,
+        "peak_GiB": 0.9372549057006836,
+        "frames_completed": 7,
+        "input_pairs": 19790
+      },
+      "reference_frames": 7,
+      "force_max_abs_eV_A": 1.1920928955078125e-06,
+      "force_relative_l2": 3.125847074080754e-07,
+      "energy_max_abs_eV": 6.103515625e-05,
+      "reference_source": "Same weights and frames, explicit b30b5af CUDA ASE",
+      "speedup": 1.4241927134393773
+    },
+    {
+      "model": "xpainn",
+      "atoms": 5999,
+      "system": "hcg6000",
+      "dtype": "float32",
+      "device": "Tesla V100-PCIE-32GB",
+      "weights_sha256": "8320271b2616a3ad989551e80ff79d8da02e8e3e0fc088f8a6390c00be1fa0aa",
+      "graph": "cutoff (5 Angstrom)",
+      "baseline": {
+        "status": "ok",
+        "first_ms": 439.1550491563976,
+        "warm_ms": [
+          323.4902899712324,
+          323.30724596977234,
+          323.118023108691,
+          323.4093398787081,
+          323.7785429228097
+        ],
+        "median_ms": 323.4093398787081,
+        "peak_GiB": 19.901575565338135,
+        "frames_completed": 7,
+        "input_pairs": 282836
+      },
+      "candidate": {
+        "status": "ok",
+        "first_ms": 386.0255947802216,
+        "warm_ms": [
+          270.48393012955785,
+          270.6507039256394,
+          270.8203748334199,
+          270.75239713303745,
+          271.4206010568887
+        ],
+        "median_ms": 270.75239713303745,
+        "peak_GiB": 12.960567951202393,
+        "frames_completed": 7,
+        "input_pairs": 282836
+      },
+      "reference_frames": 7,
+      "force_max_abs_eV_A": 0.003954052925109863,
+      "force_relative_l2": 1.9390732346975217e-05,
+      "energy_max_abs_eV": 0.001708984375,
+      "reference_source": "Same weights and frames, explicit b30b5af CUDA ASE",
+      "speedup": 1.1944837545419664
+    }
+  ],
+  "tensornet2_48_channel_coulomb": [
+    {
+      "system": "hcg545",
+      "dtype": "float32",
+      "baseline": {
+        "status": "ok",
+        "times_ms": [
+          4.514363128691912,
+          3.753785975277424,
+          3.683198941871524,
+          3.706697141751647,
+          3.7069309037178755
+        ],
+        "median_ms": 3.706697141751647,
+        "peak_GiB": 0.18887901306152344
+      },
+      "candidate": {
+        "status": "ok",
+        "times_ms": [
+          2.7208379469811916,
+          1.8751760944724083,
+          1.7515309154987335,
+          1.7420700751245022,
+          1.7256999853998423
+        ],
+        "median_ms": 1.7420700751245022,
+        "peak_GiB": 0.035204410552978516
+      },
+      "speedup": 2.127754327842832,
+      "max_abs": {
+        "Ea": 3.2782554626464844e-07,
+        "F": 6.705522537231445e-08,
+        "dQ": 1.0058283805847168e-07
+      }
+    },
+    {
+      "system": "hcg545",
+      "dtype": "float64",
+      "baseline": {
+        "status": "ok",
+        "times_ms": [
+          4.635893041267991,
+          4.3297328520566225,
+          4.313490120694041,
+          4.259756999090314,
+          4.2932110372930765
+        ],
+        "median_ms": 4.2932110372930765,
+        "peak_GiB": 0.3516550064086914
+      },
+      "candidate": {
+        "status": "ok",
+        "times_ms": [
+          2.7197389863431454,
+          1.8737909849733114,
+          1.7768950201570988,
+          1.7169879283756018,
+          1.716908998787403
+        ],
+        "median_ms": 1.7169879283756018,
+        "peak_GiB": 0.053705692291259766
+      },
+      "speedup": 2.5004316957282127,
+      "max_abs": {
+        "Ea": 6.106226635438361e-16,
+        "F": 1.0408340855860843e-16,
+        "dQ": 1.8735013540549517e-16
+      }
+    },
+    {
+      "system": "hcg6000",
+      "dtype": "float32",
+      "baseline": {
+        "status": "ok",
+        "times_ms": [
+          229.27567502483726,
+          229.184253141284,
+          228.95941813476384,
+          229.1341528762132,
+          229.07192283309996
+        ],
+        "median_ms": 229.07192283309996,
+        "peak_GiB": 20.392349243164062
+      },
+      "candidate": {
+        "status": "ok",
+        "times_ms": [
+          34.34891882352531,
+          33.74233213253319,
+          33.74460991472006,
+          33.73796585947275,
+          33.84252591058612
+        ],
+        "median_ms": 33.74460991472006,
+        "peak_GiB": 0.262174129486084
+      },
+      "speedup": 6.788400381928088,
+      "max_abs": {
+        "Ea": 1.9669532775878906e-06,
+        "F": 3.0547380447387695e-07,
+        "dQ": 6.109476089477539e-07
+      }
+    },
+    {
+      "system": "hcg6000",
+      "dtype": "float64",
+      "baseline": {
+        "status": "oom",
+        "error": "CUDA out of memory. Tried to allocate 6.44 GiB. GPU 0 has a total capacity of 31.73 GiB of which 3.55 GiB is free. Including non-PyTorch memory, this process has 28.18 GiB memory in use. Of the allocated memory 27.77 GiB is allocated by PyTorch, and 34.84 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://docs.pytorch.org/docs/stable/notes/cuda.html#optimizing-memory-usage-with-pytorch-cuda-alloc-conf)"
+      },
+      "candidate": {
+        "status": "ok",
+        "times_ms": [
+          67.35622207634151,
+          66.7662990745157,
+          66.75000698305666,
+          66.74502696841955,
+          66.71401602216065
+        ],
+        "median_ms": 66.74502696841955,
+        "peak_GiB": 0.26343679428100586
+      }
+    }
+  ],
+  "xpainn_repeated_545_atom_frame": {
+    "False": {
+      "eager_repeats": [
+        {
+          "max_force_delta_eV_A": 2.4437904357910156e-06,
+          "relative_l2": 4.3859361653630913e-07
+        },
+        {
+          "max_force_delta_eV_A": 1.817941665649414e-06,
+          "relative_l2": 4.291132142952847e-07
+        },
+        {
+          "max_force_delta_eV_A": 1.9669532775878906e-06,
+          "relative_l2": 4.4114509023529536e-07
+        },
+        {
+          "max_force_delta_eV_A": 2.1457672119140625e-06,
+          "relative_l2": 4.4009004795952933e-07
+        },
+        {
+          "max_force_delta_eV_A": 2.1457672119140625e-06,
+          "relative_l2": 4.249444600645802e-07
+        }
+      ],
+      "ase_vs_eager": [
+        {
+          "max_force_delta_eV_A": 2.4437904357910156e-06,
+          "relative_l2": 4.4752567873729276e-07
+        },
+        {
+          "max_force_delta_eV_A": 2.1457672119140625e-06,
+          "relative_l2": 4.387773913094861e-07
+        },
+        {
+          "max_force_delta_eV_A": 1.9073486328125e-06,
+          "relative_l2": 4.3304959262968623e-07
+        },
+        {
+          "max_force_delta_eV_A": 2.1457672119140625e-06,
+          "relative_l2": 4.304054641579569e-07
+        },
+        {
+          "max_force_delta_eV_A": 2.0265579223632812e-06,
+          "relative_l2": 4.3946096184299677e-07
+        },
+        {
+          "max_force_delta_eV_A": 1.9073486328125e-06,
+          "relative_l2": 4.4217466665941174e-07
+        }
+      ]
+    },
+    "True": {
+      "eager_repeats": [
+        {
+          "max_force_delta_eV_A": 0.0,
+          "relative_l2": 0.0
+        }
+      ],
+      "ase_vs_eager": [
+        {
+          "max_force_delta_eV_A": 1.6689300537109375e-06,
+          "relative_l2": 3.53020823240513e-07
+        },
+        {
+          "max_force_delta_eV_A": 1.6689300537109375e-06,
+          "relative_l2": 3.53020823240513e-07
+        }
+      ]
+    }
+  }
+}

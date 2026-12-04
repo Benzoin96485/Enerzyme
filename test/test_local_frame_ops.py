@@ -112,6 +112,22 @@ def test_endpoint_order_swaps_the_two_halves():
     assert torch.allclose(weight_s[:, 2 * hidden :], weight_t[:, 2 * hidden :])
 
 
+def test_tiled_endpoint_preserves_repeated_atoms_and_frame_derivatives():
+    generator = torch.Generator().manual_seed(761)
+    layer = LocalSubstructure(8, normalize=True, scale=True, endpoint="target_source").double().eval()
+    environment = torch.randn(5, 3, 8, generator=generator, dtype=torch.float64, requires_grad=True)
+    frames = torch.randn(7, 3, 3, generator=generator, dtype=torch.float64, requires_grad=True)
+    nodes = torch.tensor([2, 0, 2, 4, 0, 2, 4])
+    reference = layer._endpoint_dense(environment, frames, nodes)
+    tiled = layer._endpoint_tiles(environment, frames, nodes, 3)
+    upstream = torch.randn(reference.shape, generator=generator, dtype=reference.dtype)
+    inputs = (environment, frames, *layer.lin.parameters())
+    torch.testing.assert_close(tiled, reference)
+    for got, expected in zip(torch.autograd.grad(tiled, inputs, upstream),
+                             torch.autograd.grad(reference, inputs, upstream)):
+        torch.testing.assert_close(got, expected)
+
+
 def test_graphs_are_centered_separately():
     pos = torch.tensor(
         [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 1.0, 0.0]],
@@ -193,3 +209,17 @@ def test_compiled_local_frame_projection_honors_nested_hook():
         expected_grads = torch.autograd.grad(expected.square().sum(), inputs)
         for actual_grad, expected_grad in zip(actual_grads, expected_grads):
             torch.testing.assert_close(actual_grad, expected_grad)
+
+
+def test_frame_message_replay_respects_available_capacity(monkeypatch):
+    from types import SimpleNamespace
+    from enerzyme.models.mp.message.frame import block
+
+    # A shape-only tensor represents the same edge encoding on each device.
+    edge = torch.empty(576 << 18, device="meta", dtype=torch.float32)
+    monkeypatch.setattr(block, "plain_md_tree", lambda *args: True)
+    for gib, expected in [(16, True), (32, False), (80, False)]:
+        properties = SimpleNamespace(total_memory=gib << 30)
+        monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _: properties)
+        assert block._recompute_message(None, edge) is expected
+    assert block._recompute_message(None, edge.to(torch.float64))

@@ -4,10 +4,25 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
+import torch
 from torch import Tensor, nn
 
 from ..block import BlockState
 from ..graph import GraphContext
+from ..nn.md_kernels import md_cuda_enabled
+
+
+def large_md_filter(weight: Tensor, min_bytes: int = 8 * 1024 * 1024) -> bool:
+    # On small graphs native indexing is cheaper than a custom kernel launch.
+    return (weight.is_cuda and not torch.compiler.is_compiling() and weight.ndim == 2
+            and weight.numel() * weight.element_size() >= min_bytes
+            and md_cuda_enabled(weight))
+
+
+@torch.jit.unused
+def md_filtered_sender(x, weight, sender, envelope=None, *, wrap=False, receiver=None):
+    from .filtered_sender import filtered_sender
+    return filtered_sender(x, weight, sender, envelope, wrap=wrap, receiver=receiver)
 
 
 class FilterMessage(nn.Module):
@@ -36,10 +51,16 @@ class FilterMessage(nn.Module):
 
     def forward(self, state: BlockState, ctx: GraphContext) -> Tensor:
         weight = self.filter(ctx.rbf)
-        if self.edge_envelope:
-            weight = weight * state.edge
-        elif self.envelope is not None:
-            weight = weight * self.envelope(ctx.dist).view(-1, 1)
+        envelope = state.edge if self.edge_envelope else None
+        if self.edge_envelope and envelope is None:
+            raise ValueError("FilterMessage requires an edge envelope in BlockState.edge")
+        if self.envelope is not None:
+            envelope = self.envelope(ctx.dist).view(-1, 1)
+        if not torch.jit.is_scripting() and not self.training and large_md_filter(weight):
+            x = state.scalar if self.pre is None else self.pre(state.scalar)
+            return md_filtered_sender(x, weight, ctx.sender, envelope)
+        if envelope is not None:
+            weight = weight * envelope
         x = state.scalar if self.pre is None else self.pre(state.scalar)
         # index_select backpropagates through index_add_; x[sender] would use the much slower accumulating index_put_ on CPU.
         return x.index_select(0, ctx.sender) * weight

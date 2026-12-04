@@ -11,10 +11,12 @@ from __future__ import annotations
 import math
 
 import torch
+from torch.utils.checkpoint import checkpoint
 from torch import Tensor
 from torch.nn import AvgPool1d, Conv1d, Embedding, GroupNorm, Linear, Module
 
-from ..mp.nn.activation import get_activation_fn
+from ..mp.nn.activation import Swish, get_activation_fn
+from .md import plain_md_tree, tiled_spin, use_spin_tiles
 from .geometry import sphere_projection, splat_sphere
 
 
@@ -92,6 +94,21 @@ class EmbeddingBlock(Module):
         idx_source: Tensor,
         idx_target: Tensor,
     ) -> Tensor:
+        # The expert expansion has shape (E, num_basis, mid_channels).
+        # For very large MD graphs keep its activations only during a tile's VJP.
+        step = max(1, (64 << 20) // (self.num_basis * self.mid_channels * features.element_size()))
+        if (not torch.compiler.is_compiling() and features.shape[0] > 2 * step
+                and type(self) is EmbeddingBlock
+                and plain_md_tree(self, features, (EmbeddingBlock, SpeciesMixture, Linear, Swish))):
+            parts = []
+            for start in range(0, features.shape[0], step):
+                batch = slice(start, start + step)
+                parts.append(checkpoint(self._mix, features[batch], atom_embedding, idx_source[batch],
+                                        idx_target[batch], use_reentrant=False, preserve_rng_state=False))
+            return torch.cat(parts)
+        return self._mix(features, atom_embedding, idx_source, idx_target)
+
+    def _mix(self, features, atom_embedding, idx_source, idx_target):
         weights = self.mixture(atom_embedding, idx_source, idx_target)
         hidden = self.act(self.fc2(self.act(self.fc1(features))))
         hidden = hidden.view(-1, self.num_basis, self.mid_channels)
@@ -215,6 +232,8 @@ class SpinConvolution(Module):
             return messages.new_zeros((0, self.mid_channels))
         if projection is None:
             projection = sphere_projection(vij, idx_i, idx_j, distance, self.cutoff, num_nodes, self.n_lat, self.n_long)
+        if type(self) is SpinConvolution and use_spin_tiles(self, messages):
+            return tiled_spin(self, messages, projection)
         grid = splat_sphere(messages, messages.shape[0], self.n_lat, self.n_long, *projection)
         return self.pool_grid(grid)
 

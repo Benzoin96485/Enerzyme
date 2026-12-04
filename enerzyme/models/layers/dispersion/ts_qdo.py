@@ -127,14 +127,11 @@ class TSQDODispersionEnergyLayer(BaseFFLayer):
         ha = ha.clamp_min(self.eps)
         alphas = self.alphas.to(device=ha.device, dtype=dtype)
         c6 = self.c6_coef.to(device=ha.device, dtype=dtype)
-        zi = Za[idx_i] - 1
-        zj = Za[idx_j] - 1
-        hi = ha[idx_i]
-        hj = ha[idx_j]
-        alpha_i = alphas[zi] * hi
-        alpha_j = alphas[zj] * hj
-        c6_i = c6[zi] * hi.square()
-        c6_j = c6[zj] * hj.square()
+        species = Za - 1
+        polarizability = alphas[species] * ha
+        atomic_c6 = c6[species] * ha.square()
+        alpha_i, alpha_j = polarizability[idx_i], polarizability[idx_j]
+        c6_i, c6_j = atomic_c6[idx_i], atomic_c6[idx_j]
         alpha_ij = 0.5 * (alpha_i + alpha_j)
         den = alpha_i.square() * c6_j + alpha_j.square() * c6_i
         c6_ij = (

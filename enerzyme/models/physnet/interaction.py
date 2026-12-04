@@ -6,6 +6,7 @@ from torch.nn import Dropout, Parameter
 from ..mp.block import BlockState
 from ..mp.graph import GraphContext
 from ..mp.ops import scatter_sum
+from ..mp.message.scalar import large_md_filter, md_filtered_sender
 from ..mp.nn.activation import ACTIVATION_KEY_TYPE, ACTIVATION_PARAM_TYPE
 from ..mp.nn.mlp import DenseLayer as _DenseLayer
 from ..mp.nn.mlp import ResidualStack as _ResidualStack
@@ -99,7 +100,13 @@ class InteractionLayer(NeuronLayer):
         g = self.k2f(rbf)
         #calculate contribution of neighbors and central atom
         xi = self.dense_i(xa)
-        xj = scatter_sum(g * self.dense_j(xa)[idx_j], idx_i, xi.shape[0])
+        source = self.dense_j(xa)
+        # Direct receiver sums pay off on larger radial filters than SchNet's enveloped messages.
+        if (not torch.jit.is_scripting() and not self.training
+                and large_md_filter(g, 64 * 1024 * 1024) and source.size(0) == xi.size(0)):
+            xj = md_filtered_sender(source, g, idx_j, wrap=True, receiver=idx_i)
+        else:
+            xj = scatter_sum(g * source[idx_j], idx_i, xi.shape[0])
         #add contributions to get the "message" 
         m = xi + xj
         m = self.residual_stack(m)

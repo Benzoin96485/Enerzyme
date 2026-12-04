@@ -1,0 +1,516 @@
+{
+  "implementation": "5242e11ed9fd11b9dff1ef08035f96789023c1d3",
+  "unified_baseline": "6ce201f2fc39d5ab33bcd4d9e7ccbf6010d62376",
+  "perf/spookynet-md-speed": "cb97888b357310dcff47e4295ccf6560179e3709",
+  "torch": "2.13.0+cu126",
+  "spookynet": {
+    "model": "small_spookynet() from test/test_md_fastpath.py in the reference MD branch, including its seeded parameter perturbations. All checkouts strictly loaded identical weights using the unified legacy name conversion when required.",
+    "workload": "Single nonperiodic molecule, 96 atoms, four ensemble members, FP64, two interaction blocks, 32 channels, eight radial basis functions, shielded Coulomb without dispersion. Full ASE energy and force evaluations, zero skin.",
+    "frames": "NumPy default_rng(281), 4x4x6 grid with spacing 2.45 and normal jitter (std 0.05), then 16 coordinate perturbations (std 0.012). Species sampled from H, C, N, O, charge -1 and multiplicity 1.",
+    "timing": "One CPU thread. Three warmup frames, then one synchronized time per frame. Independent processes ran legacy, unified baseline, owned weights, external weights and then the reverse order on the same node. Median of the two round medians in ms per frame. CUDA memory is the maximum PyTorch allocated bytes, including model weights.",
+    "numerics": "All 16 energy and force arrays compared to the old branch with atol=rtol=3e-8. Errors are in raw calculator units, with ASE conversion factor 1. Only perturbed frames were timed, with no integrator or trajectory I/O.",
+    "owned_weights": "Calculator with the same parameter-freezing policy as get_calculator, simulate and listen; externally supplied models retained trainable weights.",
+    "cpu": {
+      "job": 6363574,
+      "node": "d-5-1-1",
+      "hardware": "CPU",
+      "legacy_branch": {
+        "round_medians_ms": [
+          31.378101091831923,
+          30.383781529963017
+        ],
+        "median_ms": 30.88094131089747,
+        "max_abs_energy_vs_legacy": 0.0,
+        "max_abs_force_vs_legacy": 0.0
+      },
+      "unified_baseline": {
+        "round_medians_ms": [
+          74.2410495877266,
+          69.539551041089
+        ],
+        "median_ms": 71.8903003144078,
+        "max_abs_energy_vs_legacy": 5.320731588653871e-08,
+        "max_abs_force_vs_legacy": 1.1237846677530916e-09
+      },
+      "owned_weights": {
+        "round_medians_ms": [
+          29.03591888025403,
+          29.270658502355218
+        ],
+        "median_ms": 29.153288691304624,
+        "max_abs_energy_vs_legacy": 5.320731588653871e-08,
+        "max_abs_force_vs_legacy": 1.1237846521405803e-09,
+        "last_frame_short_range_pairs": 1828,
+        "full_pair_count": 9120
+      },
+      "external_weights": {
+        "round_medians_ms": [
+          31.167839071713388,
+          31.723994994536042
+        ],
+        "median_ms": 31.445917033124715,
+        "max_abs_energy_vs_legacy": 5.320731588653871e-08,
+        "max_abs_force_vs_legacy": 1.1237846521405803e-09,
+        "last_frame_short_range_pairs": 1828,
+        "full_pair_count": 9120
+      }
+    },
+    "cuda": {
+      "job": 6363575,
+      "node": "d-7-2-2",
+      "hardware": "Tesla V100-PCIE-32GB",
+      "legacy_branch": {
+        "round_medians_ms": [
+          19.07600904814899,
+          19.032584968954325
+        ],
+        "median_ms": 19.054297008551657,
+        "max_abs_energy_vs_legacy": 1.0658141036401503e-14,
+        "max_abs_force_vs_legacy": 2.636779683484747e-16,
+        "peak_allocated_bytes": 26034176
+      },
+      "unified_baseline": {
+        "round_medians_ms": [
+          42.39101940765977,
+          42.8671445697546
+        ],
+        "median_ms": 42.629081988707185,
+        "max_abs_energy_vs_legacy": 4.9405223023768485e-08,
+        "max_abs_force_vs_legacy": 1.0694471488936763e-09,
+        "peak_allocated_bytes": 45011968
+      },
+      "owned_weights": {
+        "round_medians_ms": [
+          17.717677517794073,
+          17.871730611659586
+        ],
+        "median_ms": 17.79470406472683,
+        "max_abs_energy_vs_legacy": 4.9405226576482164e-08,
+        "max_abs_force_vs_legacy": 1.0694471350158885e-09,
+        "peak_allocated_bytes": 25989120,
+        "last_frame_short_range_pairs": 1828,
+        "full_pair_count": 9120
+      },
+      "external_weights": {
+        "round_medians_ms": [
+          19.777847453951836,
+          20.495775039307773
+        ],
+        "median_ms": 20.136811246629804,
+        "max_abs_energy_vs_legacy": 4.9405223023768485e-08,
+        "max_abs_force_vs_legacy": 1.069447093382525e-09,
+        "peak_allocated_bytes": 29157888,
+        "last_frame_short_range_pairs": 1828,
+        "full_pair_count": 9120
+      }
+    }
+  },
+  "short_range": {
+    "workload": "Short-range SchNet and PaiNN, FP32, two interactions, 32 channels. Twelve perturbed frames, identical weights and coordinates for all paths within a measurement. Two interleaved round medians per path (ms/frame); each output validated with atol=rtol=1e-4. CPU used an 8x8x4 grid, GPU a 16x16x4 grid truncated to the indicated atom count.",
+    "paths": {
+      "pairs": "full_pairs",
+      "full": "automatic full, skin 0",
+      "skin": "automatic full, skin 0.6"
+    },
+    "cpu": {
+      "SchNet": {
+        "32": {
+          "cutoff": 5.0,
+          "medians_ms": {
+            "pairs": [
+              3.022817079909146,
+              2.955834148451686
+            ],
+            "full": [
+              3.007617429830134,
+              3.0855030054226518
+            ],
+            "skin": [
+              3.283140482380986,
+              3.0783044639974833
+            ]
+          }
+        },
+        "256": {
+          "cutoff": 5.0,
+          "medians_ms": {
+            "pairs": [
+              22.72178395651281,
+              26.8598374677822
+            ],
+            "full": [
+              18.152899923734367,
+              19.72037146333605
+            ],
+            "skin": [
+              20.925238030031323,
+              17.643361468799412
+            ]
+          }
+        }
+      },
+      "PaiNN": {
+        "32": {
+          "cutoff": 5.0,
+          "medians_ms": {
+            "pairs": [
+              6.409592111594975,
+              6.335561978630722
+            ],
+            "full": [
+              6.334097939543426,
+              6.191340042278171
+            ],
+            "skin": [
+              6.46438158582896,
+              6.225967430509627
+            ]
+          }
+        },
+        "256": {
+          "cutoff": 5.0,
+          "medians_ms": {
+            "pairs": [
+              62.85745895002037,
+              60.604402562603354
+            ],
+            "full": [
+              57.87930893711746,
+              53.545624017715454
+            ],
+            "skin": [
+              53.808729513548315,
+              52.944150869734585
+            ]
+          }
+        }
+      }
+    },
+    "cuda": {
+      "SchNet": {
+        "32": {
+          "cutoff": 5.0,
+          "medians_ms": {
+            "pairs": [
+              3.590685548260808,
+              3.4347024047747254
+            ],
+            "full": [
+              3.462200053036213,
+              3.451369469985366
+            ],
+            "skin": [
+              3.600052325055003,
+              3.519699559547007
+            ]
+          }
+        },
+        "256": {
+          "cutoff": 5.0,
+          "medians_ms": {
+            "pairs": [
+              3.5223595332354307,
+              3.2714270055294037
+            ],
+            "full": [
+              3.517402336001396,
+              3.2798295142129064
+            ],
+            "skin": [
+              3.680526977404952,
+              3.4342280123382807
+            ]
+          }
+        },
+        "1024": {
+          "cutoff": 5.0,
+          "medians_ms": {
+            "pairs": [
+              3.728026058524847,
+              3.6918570986017585
+            ],
+            "full": [
+              3.9557835552841425,
+              3.9523119339719415
+            ],
+            "skin": [
+              3.4437114372849464,
+              3.447318449616432
+            ]
+          }
+        }
+      },
+      "PaiNN": {
+        "32": {
+          "cutoff": 5.0,
+          "medians_ms": {
+            "pairs": [
+              5.0444010412320495,
+              5.035891546867788
+            ],
+            "full": [
+              5.03529841080308,
+              5.030934466049075
+            ],
+            "skin": [
+              5.1625099731609225,
+              5.163548048585653
+            ]
+          }
+        },
+        "256": {
+          "cutoff": 5.0,
+          "medians_ms": {
+            "pairs": [
+              5.151857505552471,
+              5.151569959707558
+            ],
+            "full": [
+              5.158031941391528,
+              5.1559185376390815
+            ],
+            "skin": [
+              5.298067000694573,
+              5.300399498082697
+            ]
+          }
+        },
+        "1024": {
+          "cutoff": 5.0,
+          "medians_ms": {
+            "pairs": [
+              6.178152863867581,
+              6.177683942951262
+            ],
+            "full": [
+              6.248492514714599,
+              6.231238367035985
+            ],
+            "skin": [
+              5.722688045352697,
+              5.730451550334692
+            ]
+          }
+        }
+      }
+    }
+  },
+  "periodic": {
+    "workload": "128-atom FP32 PaiNN, periodic 16x8x8 cell, cutoff 4.8. Twelve perturbed frames (std 0.02), two round medians per path in ms/frame using identical weights and frames, atol=rtol=1e-4.",
+    "cpu": {
+      "skin0": [
+        44.687620480544865,
+        44.87527394667268
+      ],
+      "skin0.6": [
+        40.9422661177814,
+        41.568834451027215
+      ]
+    },
+    "cuda": {
+      "skin0": [
+        9.649112005718052,
+        9.639575029723346
+      ],
+      "skin0.6": [
+        6.194008979946375,
+        6.205974961631
+      ]
+    }
+  },
+  "ensemble_ablation": {
+    "method": "Same 96-atom workload, external trainable weights, forward and reverse order. Two medians per path (ms/frame). Fused and radius modes include mean forces. The skin mode adds a 0.6 buffer.",
+    "cpu": {
+      "explicit_members": [
+        46.39001039322466,
+        46.43273155670613
+      ],
+      "explicit_mean": [
+        20.115692517720163,
+        20.199036924168468
+      ],
+      "radius_mean": [
+        19.76095896679908,
+        19.55204992555082
+      ],
+      "fused": [
+        19.86418548040092,
+        19.631884060800076
+      ],
+      "fused_skin": [
+        19.500604481436312,
+        19.49621003586799
+      ]
+    },
+    "cuda": {
+      "explicit_members": [
+        44.563364586792886,
+        43.66670292802155
+      ],
+      "explicit_mean": [
+        20.22150345146656,
+        19.942685030400753
+      ],
+      "radius_mean": [
+        21.01901196874678,
+        20.719746476970613
+      ],
+      "fused": [
+        20.733196521177888,
+        21.334580960683525
+      ],
+      "fused_skin": [
+        21.179444040171802,
+        21.823496092110872
+      ]
+    }
+  },
+  "cuda_operator": {
+    "device": "Tesla V100-PCIE-32GB",
+    "method": "LocalInteraction forward and backward with respect to input features, radial basis and angular factors, or Equiformer readout and input gradient. Same weights, three warmups and 16 measured calls in each leg of a baseline/candidate/candidate/baseline order. Sizes are atoms x neighbors x channels. Peak bytes include all live allocations at measurement time.",
+    "results": [
+      {
+        "kind": "local-torch.float32-96x27x32",
+        "device": "cuda",
+        "peak_bytes": {
+          "base": [
+            26582016,
+            26582016
+          ],
+          "new": [
+            20094976,
+            20094976
+          ]
+        },
+        "medians": {
+          "base": 4.29483933839947,
+          "new": 4.241653019562364
+        }
+      },
+      {
+        "kind": "local-torch.float64-96x27x32",
+        "device": "cuda",
+        "peak_bytes": {
+          "base": [
+            35459072,
+            35459072
+          ],
+          "new": [
+            23055360,
+            23055360
+          ]
+        },
+        "medians": {
+          "base": 4.363150452263653,
+          "new": 4.281546571291983
+        }
+      },
+      {
+        "kind": "local-torch.float32-256x80x64",
+        "device": "cuda",
+        "peak_bytes": {
+          "base": [
+            152549888,
+            152549888
+          ],
+          "new": [
+            56286208,
+            56286208
+          ]
+        },
+        "medians": {
+          "base": 4.317812039516866,
+          "new": 4.322611493989825
+        }
+      },
+      {
+        "kind": "local-torch.float64-256x80x64",
+        "device": "cuda",
+        "peak_bytes": {
+          "base": [
+            279302656,
+            279302656
+          ],
+          "new": [
+            92736512,
+            92736512
+          ]
+        },
+        "medians": {
+          "base": 4.442698555067182,
+          "new": 4.315055557526648
+        }
+      },
+      {
+        "kind": "equiformer_readout-torch.float32",
+        "device": "cuda",
+        "peak_bytes": {
+          "base": [
+            21071872,
+            21071872
+          ],
+          "new": [
+            21047296,
+            21047296
+          ]
+        },
+        "medians": {
+          "base": 0.4626644076779485,
+          "new": 0.4688119515776634
+        }
+      },
+      {
+        "kind": "equiformer_readout-torch.float64",
+        "device": "cuda",
+        "peak_bytes": {
+          "base": [
+            21312512,
+            21312512
+          ],
+          "new": [
+            21263360,
+            21263360
+          ]
+        },
+        "medians": {
+          "base": 0.45651092659682035,
+          "new": 0.4618600942194462
+        }
+      }
+    ]
+  },
+  "checks": {
+    "cpu": {
+      "job": 6363599,
+      "passed": 104,
+      "skipped": [
+        "test_md_sorted_messages_first_and_second_derivatives[dtype0]",
+        "test_md_sorted_messages_first_and_second_derivatives[dtype1]"
+      ],
+      "cases_by_module": {
+        "test.test_ase_full_input_cache": 6,
+        "test.test_calculator_pbc": 3,
+        "test.test_md_ensemble_forces": 5,
+        "test.test_md_messages": 5,
+        "test.test_molecular_md_pairs": 11,
+        "test.test_presnapshot_parity": 58,
+        "test.test_shared_pipeline": 12,
+        "test.test_udd": 6
+      }
+    },
+    "cuda": {
+      "job": 6363612,
+      "passed": 40,
+      "skipped": [],
+      "cases_by_module": {
+        "test.test_ase_full_input_cache": 6,
+        "test.test_calculator_pbc": 3,
+        "test.test_compiled_forces": 2,
+        "test.test_md_ensemble_forces": 5,
+        "test.test_md_messages": 7,
+        "test.test_molecular_md_pairs": 17
+      }
+    },
+    "disk_checkpoint": "CPU job 6363598. A PaiNN checkpoint, three frames and a positive skin were loaded through FFSimulate, FFListen and get_calculator. E/F (server F) matched explicit pairs at atol=rtol=1e-10, including concurrent server requests. The saved-trajectory benchmark also completed."
+  }
+}

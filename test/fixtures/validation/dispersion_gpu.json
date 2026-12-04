@@ -1,0 +1,502 @@
+{
+  "baseline_commit": "37d2f48c4eefd7ccafb4387feff95cef0555d615",
+  "device": "Tesla V100-PCIE-32GB",
+  "system_inputs": {
+    "545": "hcg545, nonperiodic, as recorded in molecular_pdb_md.json",
+    "5999": "hcg6000, nonperiodic, as recorded in molecular_pdb_md.json"
+  },
+  "protocol": {
+    "operators": "Synchronized wall time for two-body HF-BJ energy and Cartesian forces, same PDB coordinates in Bohr, all pairs unless explicitly tagged 15A. Reused topology, model and reference tables. Warmup excluded. Median of 3 calls (5 for the CUDA 12 Warp rerun and final native D3). Peak from the PyTorch CUDA allocator, includes setup; other allocators excluded.",
+    "models": "Native/PFN/tad-D3 use Torch 2.13.0+cu126. PFN torch-dftd 0.5.3 uses half edges with 16 C6 chunks. tad-dftd3 0.7.0 uses 300 Bohr cutoffs covering the molecule. tad-dftd4 0.8.0 in its supported NumPy 1.26 environment uses PyTorch 2.4.1, cached D4Model and only TwoBodyTerm. It and native D4 receive the same differentiable zero-sum per-atom charges. ALCHEMI 0.5.0 uses Warp 1.18.0+cu12, supplied frozen native tables, outputs FP32 irrespective of coordinate dtype.",
+    "ASE": "Float64 molecular energy/force replay, unmodified model defaults, seeded weights (4489), skin 0.6 Angstrom, seven stored frames from molecular_pdb_md.json. Original/updated/updated/original order, mean of both five-frame medians after first two frames in each run. Each model was evaluated with both implementations using identical weights and coordinates. This measures one calculator call, not the integrator.",
+    "references": "Errors are relative to the original FP64 Enerzyme D3 or D4 on the same structure. ALCHEMI with 15 Angstrom neighbors also changes the physical interaction range; that row is a different model. Its neighbor setup was timed once after warmup. All-pairs ALCHEMI used an explicit integer neighbor matrix."
+  },
+  "isolated_dispersion": [
+    {
+      "method": "Enerzyme D3 before",
+      "atoms": 545,
+      "input_precision": "float64",
+      "median_ms": 6.04,
+      "torch_peak_GiB": 0.0829,
+      "abs_energy_vs_fp64_Ha": 0.0,
+      "max_force_vs_fp64_Ha_bohr": 0.0
+    },
+    {
+      "method": "Enerzyme D4",
+      "atoms": 545,
+      "input_precision": "float64",
+      "median_ms": 5.207,
+      "torch_peak_GiB": 0.0589,
+      "abs_energy_vs_fp64_Ha": 0.0,
+      "max_force_vs_fp64_Ha_bohr": 0.0
+    },
+    {
+      "method": "Enerzyme D3 after",
+      "atoms": 545,
+      "input_precision": "float64",
+      "median_ms": 4.779,
+      "torch_peak_GiB": 0.073,
+      "abs_energy_vs_fp64_Ha": 0.0,
+      "max_force_vs_fp64_Ha_bohr": 2.7755575615628914e-17
+    },
+    {
+      "method": "torch-dftd",
+      "atoms": 545,
+      "input_precision": "float64",
+      "median_ms": 11.783,
+      "torch_peak_GiB": 0.1817,
+      "abs_energy_vs_fp64_Ha": 1.511235581119763e-11,
+      "max_force_vs_fp64_Ha_bohr": 4.6754267124526905e-14
+    },
+    {
+      "method": "tad-dftd3",
+      "atoms": 545,
+      "input_precision": "float64",
+      "median_ms": 7.148,
+      "torch_peak_GiB": 0.0709,
+      "abs_energy_vs_fp64_Ha": 3.059476227917912e-08,
+      "max_force_vs_fp64_Ha_bohr": 1.2819981753259269e-08
+    },
+    {
+      "method": "tad-dftd4",
+      "atoms": 545,
+      "input_precision": "float64",
+      "median_ms": 9.106,
+      "torch_peak_GiB": 0.2274,
+      "abs_energy_vs_fp64_Ha": 5.76964588105966e-07,
+      "max_force_vs_fp64_Ha_bohr": 3.085443127815585e-08
+    },
+    {
+      "method": "ALCHEMI D3",
+      "atoms": 545,
+      "input_precision": "float64",
+      "median_ms": 0.88,
+      "torch_peak_GiB": 0.012,
+      "abs_energy_vs_fp64_Ha": 3.249347440004158e-07,
+      "max_force_vs_fp64_Ha_bohr": 1.846775624647634e-07,
+      "standalone_neighbor_setup_ms": 0.147
+    },
+    {
+      "method": "ALCHEMI D3, 15 Angstrom",
+      "atoms": 545,
+      "input_precision": "float64",
+      "median_ms": 1.839,
+      "torch_peak_GiB": 0.2758,
+      "abs_energy_vs_fp64_Ha": 0.0002667038738497496,
+      "max_force_vs_fp64_Ha_bohr": 6.0599239634535895e-06,
+      "standalone_neighbor_setup_ms": 2.005
+    },
+    {
+      "method": "Enerzyme D3 before",
+      "atoms": 545,
+      "input_precision": "float32",
+      "median_ms": 5.482,
+      "torch_peak_GiB": 0.0613,
+      "abs_energy_vs_fp64_Ha": 3.249347440004158e-07,
+      "max_force_vs_fp64_Ha_bohr": 1.287145448662652e-07
+    },
+    {
+      "method": "Enerzyme D4",
+      "atoms": 545,
+      "input_precision": "float32",
+      "median_ms": 4.938,
+      "torch_peak_GiB": 0.0398,
+      "abs_energy_vs_fp64_Ha": 4.328007046083826e-07,
+      "max_force_vs_fp64_Ha_bohr": 3.057590449804387e-07
+    },
+    {
+      "method": "Enerzyme D3 after",
+      "atoms": 545,
+      "input_precision": "float32",
+      "median_ms": 4.784,
+      "torch_peak_GiB": 0.0456,
+      "abs_energy_vs_fp64_Ha": 8.017719022035408e-07,
+      "max_force_vs_fp64_Ha_bohr": 1.2685189971703426e-07
+    },
+    {
+      "method": "torch-dftd",
+      "atoms": 545,
+      "input_precision": "float32",
+      "median_ms": 12.071,
+      "torch_peak_GiB": 0.1022,
+      "abs_energy_vs_fp64_Ha": 5.540386966984556e-07,
+      "max_force_vs_fp64_Ha_bohr": 1.203326416947259e-07
+    },
+    {
+      "method": "tad-dftd3",
+      "atoms": 545,
+      "input_precision": "float32",
+      "median_ms": 7.11,
+      "torch_peak_GiB": 0.0457,
+      "abs_energy_vs_fp64_Ha": 1.350334284389021e-05,
+      "max_force_vs_fp64_Ha_bohr": 2.412385662069541e-05
+    },
+    {
+      "method": "tad-dftd4",
+      "atoms": 545,
+      "input_precision": "float32",
+      "median_ms": 7.661,
+      "torch_peak_GiB": 0.1251,
+      "abs_energy_vs_fp64_Ha": 2.66664082371193e-06,
+      "max_force_vs_fp64_Ha_bohr": 1.3284175767594615e-05
+    },
+    {
+      "method": "ALCHEMI D3",
+      "atoms": 545,
+      "input_precision": "float32",
+      "median_ms": 0.874,
+      "torch_peak_GiB": 0.0087,
+      "abs_energy_vs_fp64_Ha": 1.7554462186097908e-06,
+      "max_force_vs_fp64_Ha_bohr": 1.632766389965054e-07,
+      "standalone_neighbor_setup_ms": 0.081
+    },
+    {
+      "method": "ALCHEMI D3, 15 Angstrom",
+      "atoms": 545,
+      "input_precision": "float32",
+      "median_ms": 1.66,
+      "torch_peak_GiB": 0.1605,
+      "abs_energy_vs_fp64_Ha": 0.00026622703669154646,
+      "max_force_vs_fp64_Ha_bohr": 5.9295388030074225e-06,
+      "standalone_neighbor_setup_ms": 1.968
+    },
+    {
+      "method": "Enerzyme D3 before",
+      "atoms": 5999,
+      "input_precision": "float64",
+      "median_ms": 354.998,
+      "torch_peak_GiB": 0.2245,
+      "abs_energy_vs_fp64_Ha": 0.0,
+      "max_force_vs_fp64_Ha_bohr": 0.0
+    },
+    {
+      "method": "Enerzyme D4",
+      "atoms": 5999,
+      "input_precision": "float64",
+      "median_ms": 156.565,
+      "torch_peak_GiB": 0.1568,
+      "abs_energy_vs_fp64_Ha": 0.0,
+      "max_force_vs_fp64_Ha_bohr": 0.0
+    },
+    {
+      "method": "Enerzyme D3 after",
+      "atoms": 5999,
+      "input_precision": "float64",
+      "median_ms": 163.564,
+      "torch_peak_GiB": 0.2087,
+      "abs_energy_vs_fp64_Ha": 0.0,
+      "max_force_vs_fp64_Ha_bohr": 3.122502256758253e-17
+    },
+    {
+      "method": "torch-dftd",
+      "atoms": 5999,
+      "input_precision": "float64",
+      "median_ms": 387.451,
+      "torch_peak_GiB": 18.4206,
+      "abs_energy_vs_fp64_Ha": 1.6280665704471176e-10,
+      "max_force_vs_fp64_Ha_bohr": 4.617486948355065e-14
+    },
+    {
+      "method": "tad-dftd3",
+      "atoms": 5999,
+      "input_precision": "float64",
+      "median_ms": 91.554,
+      "torch_peak_GiB": 5.3036,
+      "abs_energy_vs_fp64_Ha": 1.5188447122227444e-07,
+      "max_force_vs_fp64_Ha_bohr": 1.5491258749736336e-08
+    },
+    {
+      "method": "tad-dftd4",
+      "atoms": 5999,
+      "input_precision": "float64",
+      "median_ms": 163.324,
+      "torch_peak_GiB": 26.3006,
+      "abs_energy_vs_fp64_Ha": 6.52360463959667e-06,
+      "max_force_vs_fp64_Ha_bohr": 3.216683885920446e-08
+    },
+    {
+      "method": "ALCHEMI D3",
+      "atoms": 5999,
+      "input_precision": "float64",
+      "median_ms": 32.769,
+      "torch_peak_GiB": 0.9441,
+      "abs_energy_vs_fp64_Ha": 4.885192058878829e-05,
+      "max_force_vs_fp64_Ha_bohr": 4.449595034277179e-07,
+      "standalone_neighbor_setup_ms": 0.897
+    },
+    {
+      "method": "ALCHEMI D3, 15 Angstrom",
+      "atoms": 5999,
+      "input_precision": "float64",
+      "median_ms": 11.464,
+      "torch_peak_GiB": 2.9907,
+      "abs_energy_vs_fp64_Ha": 0.01855776305340129,
+      "max_force_vs_fp64_Ha_bohr": 8.284235347493646e-05,
+      "standalone_neighbor_setup_ms": 1.982
+    },
+    {
+      "method": "Enerzyme D3 before",
+      "atoms": 5999,
+      "input_precision": "float32",
+      "median_ms": 246.34,
+      "torch_peak_GiB": 0.2863,
+      "abs_energy_vs_fp64_Ha": 4.553841129961711e-06,
+      "max_force_vs_fp64_Ha_bohr": 1.5383012445975563e-07
+    },
+    {
+      "method": "Enerzyme D4",
+      "atoms": 5999,
+      "input_precision": "float32",
+      "median_ms": 77.03,
+      "torch_peak_GiB": 0.1447,
+      "abs_energy_vs_fp64_Ha": 3.472324294762075e-08,
+      "max_force_vs_fp64_Ha_bohr": 2.9032906368516714e-07
+    },
+    {
+      "method": "Enerzyme D3 after",
+      "atoms": 5999,
+      "input_precision": "float32",
+      "median_ms": 83.758,
+      "torch_peak_GiB": 0.2063,
+      "abs_energy_vs_fp64_Ha": 4.553841129961711e-06,
+      "max_force_vs_fp64_Ha_bohr": 1.6326059087273803e-07
+    },
+    {
+      "method": "torch-dftd",
+      "atoms": 5999,
+      "input_precision": "float32",
+      "median_ms": 238.311,
+      "torch_peak_GiB": 9.874,
+      "abs_energy_vs_fp64_Ha": 1.8888729407251503e-05,
+      "max_force_vs_fp64_Ha_bohr": 3.4383536714633484e-06
+    },
+    {
+      "method": "tad-dftd3",
+      "atoms": 5999,
+      "input_precision": "float32",
+      "median_ms": 51.457,
+      "torch_peak_GiB": 2.756,
+      "abs_energy_vs_fp64_Ha": 8.699889324503829e-05,
+      "max_force_vs_fp64_Ha_bohr": 2.976490758506249e-05
+    },
+    {
+      "method": "tad-dftd4",
+      "atoms": 5999,
+      "input_precision": "float32",
+      "median_ms": 92.131,
+      "torch_peak_GiB": 13.158,
+      "abs_energy_vs_fp64_Ha": 3.818169589919762e-05,
+      "max_force_vs_fp64_Ha_bohr": 1.4259257341400766e-05
+    },
+    {
+      "method": "ALCHEMI D3",
+      "atoms": 5999,
+      "input_precision": "float32",
+      "median_ms": 30.342,
+      "torch_peak_GiB": 0.5417,
+      "abs_energy_vs_fp64_Ha": 6.890250666913289e-06,
+      "max_force_vs_fp64_Ha_bohr": 4.3506420107242844e-07,
+      "standalone_neighbor_setup_ms": 0.875
+    },
+    {
+      "method": "ALCHEMI D3, 15 Angstrom",
+      "atoms": 5999,
+      "input_precision": "float32",
+      "median_ms": 9.635,
+      "torch_peak_GiB": 1.7109,
+      "abs_energy_vs_fp64_Ha": 0.01857302184246379,
+      "max_force_vs_fp64_Ha_bohr": 8.295597482903955e-05,
+      "standalone_neighbor_setup_ms": 1.95
+    }
+  ],
+  "production_ASE": [
+    {
+      "model": "SchNet",
+      "atoms": 545,
+      "before_ms": 14.724,
+      "after_ms": 14.114,
+      "speedup": 1.043,
+      "max_abs_E_eV": 7.275957614183426e-12,
+      "max_abs_F_eV_A": 4.263256414560601e-13
+    },
+    {
+      "model": "SchNet",
+      "atoms": 5999,
+      "before_ms": 460.826,
+      "after_ms": 268.767,
+      "speedup": 1.715,
+      "max_abs_E_eV": 1.7462298274040222e-10,
+      "max_abs_F_eV_A": 8.526512829121202e-13
+    },
+    {
+      "model": "PhysNet",
+      "atoms": 545,
+      "before_ms": 24.368,
+      "after_ms": 23.969,
+      "speedup": 1.017,
+      "max_abs_E_eV": 5.684341886080802e-14,
+      "max_abs_F_eV_A": 5.773159728050814e-15
+    },
+    {
+      "model": "PhysNet",
+      "atoms": 5999,
+      "before_ms": 594.198,
+      "after_ms": 403.584,
+      "speedup": 1.472,
+      "max_abs_E_eV": 2.2737367544323206e-12,
+      "max_abs_F_eV_A": 2.6645352591003757e-15
+    }
+  ],
+  "sources": {
+    "tad_d3_C6": "https://github.com/dftd3/tad-dftd3/blob/v0.7.0/src/tad_dftd3/model/c6.py",
+    "alchemi": "https://nvidia.github.io/nvalchemi-toolkit-ops/v0.5.0/modules/torch/dispersion.html"
+  },
+  "analytical_molecular_forces": {
+    "baseline_commit": "5fb630b6804a3f86adbd556c067602f4339e0cce",
+    "torch": "2.13.0+cu126",
+    "device": "Tesla V100-PCIE-32GB",
+    "protocol": "Isolated HcgC, all directed pairs, no cutoff, frozen native reference tables. Same GPU, weights and frames for before/after/after/before. Timings are the mean of the two warm medians for each revision. PyTorch FP32 matmul precision highest.",
+    "operators_protocol": "One warmup then five synchronized wall-clock calls per round. Total energy and Cartesian forces, including the D4 response of differentiable zero-sum charges. Peak live temporary tensor allocation above the pre-call level, maximum of two rounds. Error checks also apply atom-dependent upstream weights, including to the gradient with respect to the D4 charges.",
+    "ase_protocol": "SchNet with D3 and SpookyNet with D4, default model settings, randomly initialized weights (seed 4489). Seven saved MD frames with skin 0.6 Angstrom, FP64. Median of the last five energy and force calls per round, excluding integration.",
+    "operators": [
+      {
+        "correction": "D3",
+        "atoms": 545,
+        "dtype": "float64",
+        "before_ms": 4.97,
+        "before_peak_temporary_MiB": 53.48,
+        "after_ms": 2.958,
+        "after_peak_temporary_MiB": 30.5,
+        "max_atomic_E_Ha": 1.041e-17,
+        "max_force_Ha_bohr": 1.084e-17,
+        "max_weighted_dR": 9.541e-18
+      },
+      {
+        "correction": "D3",
+        "atoms": 545,
+        "dtype": "float32",
+        "before_ms": 4.926,
+        "before_peak_temporary_MiB": 27.33,
+        "after_ms": 2.718,
+        "after_peak_temporary_MiB": 15.57,
+        "max_atomic_E_Ha": 9.313e-09,
+        "max_force_Ha_bohr": 2.794e-09,
+        "max_weighted_dR": 9.313e-09
+      },
+      {
+        "correction": "D3",
+        "atoms": 5999,
+        "dtype": "float64",
+        "before_ms": 163.316,
+        "before_peak_temporary_MiB": 192.41,
+        "after_ms": 60.946,
+        "after_peak_temporary_MiB": 176.62,
+        "max_atomic_E_Ha": 2.082e-17,
+        "max_force_Ha_bohr": 2.429e-17,
+        "max_weighted_dR": 2.429e-17
+      },
+      {
+        "correction": "D3",
+        "atoms": 5999,
+        "dtype": "float32",
+        "before_ms": 83.995,
+        "before_peak_temporary_MiB": 192.22,
+        "after_ms": 32.404,
+        "after_peak_temporary_MiB": 176.3,
+        "max_atomic_E_Ha": 1.118e-08,
+        "max_force_Ha_bohr": 1.304e-08,
+        "max_weighted_dR": 8.382e-09
+      },
+      {
+        "correction": "D4",
+        "atoms": 545,
+        "dtype": "float64",
+        "before_ms": 4.793,
+        "before_peak_temporary_MiB": 35.84,
+        "after_ms": 3.565,
+        "after_peak_temporary_MiB": 19.98,
+        "max_atomic_E_Ha": 6.939e-18,
+        "max_force_Ha_bohr": 2.797e-17,
+        "max_weighted_dR": 1.859e-17,
+        "max_weighted_dQ": 2.776e-17
+      },
+      {
+        "correction": "D4",
+        "atoms": 545,
+        "dtype": "float32",
+        "before_ms": 4.874,
+        "before_peak_temporary_MiB": 18.26,
+        "after_ms": 3.564,
+        "after_peak_temporary_MiB": 10.33,
+        "max_atomic_E_Ha": 1.863e-09,
+        "max_force_Ha_bohr": 8.382e-09,
+        "max_weighted_dR": 6.694e-09,
+        "max_weighted_dQ": 1.49e-08
+      },
+      {
+        "correction": "D4",
+        "atoms": 5999,
+        "dtype": "float64",
+        "before_ms": 156.234,
+        "before_peak_temporary_MiB": 135.82,
+        "after_ms": 57.898,
+        "after_peak_temporary_MiB": 80.6,
+        "max_atomic_E_Ha": 1.041e-17,
+        "max_force_Ha_bohr": 3.686e-17,
+        "max_weighted_dR": 2.168e-17,
+        "max_weighted_dQ": 3.469e-17
+      },
+      {
+        "correction": "D4",
+        "atoms": 5999,
+        "dtype": "float32",
+        "before_ms": 77.19,
+        "before_peak_temporary_MiB": 127.48,
+        "after_ms": 30.417,
+        "after_peak_temporary_MiB": 72.42,
+        "max_atomic_E_Ha": 3.725e-09,
+        "max_force_Ha_bohr": 1.222e-08,
+        "max_weighted_dR": 4.773e-09,
+        "max_weighted_dQ": 1.49e-08
+      }
+    ],
+    "ase": [
+      {
+        "correction": "D3",
+        "atoms": 545,
+        "model": "SchNet",
+        "before_ms": 14.614,
+        "after_ms": 12.635,
+        "max_energy_eV": 1.091e-11,
+        "max_force_eV_A": 3.695e-13
+      },
+      {
+        "correction": "D3",
+        "atoms": 5999,
+        "model": "SchNet",
+        "before_ms": 267.889,
+        "after_ms": 165.204,
+        "max_energy_eV": 3.201e-10,
+        "max_force_eV_A": 9.663e-13
+      },
+      {
+        "correction": "D4",
+        "atoms": 545,
+        "model": "SpookyNet",
+        "before_ms": 29.338,
+        "after_ms": 28.175,
+        "max_energy_eV": 1.364e-12,
+        "max_force_eV_A": 1.776e-14
+      },
+      {
+        "correction": "D4",
+        "atoms": 5999,
+        "model": "SpookyNet",
+        "before_ms": 225.567,
+        "after_ms": 126.659,
+        "max_energy_eV": 3.638e-11,
+        "max_force_eV_A": 2.132e-14
+      }
+    ]
+  }
+}

@@ -25,7 +25,8 @@ from ..mp.head import Head
 from ..mp.nn.field_norm import TensorLayerNorm
 from ..mp.aggregate import Aggregate
 from .geometry import angular_dim, geodite_spherical_harmonics
-from ..mp.ops.rejection import vector_rejection
+from ..mp.equivariant.body_order import angular_inner, rejection_inner
+from ..mp.ops.rejection import vector_rejection as vector_rejection
 from .geometry import split_degrees
 
 
@@ -422,9 +423,10 @@ class InteractionBlock(Module):
         weight = query.new_zeros(edges.shape[0], self.evec_dim)
         for receiver, sender, axis in zip(query_i, key_j, direction):
             if self.edge_spec.reject:
-                receiver = vector_rejection(receiver, axis)
-                sender = vector_rejection(sender, -axis)
-            weight = weight + (receiver * sender).sum(dim=1)
+                contribution = rejection_inner(receiver, sender, axis)
+            else:
+                contribution = angular_inner(receiver, sender)
+            weight = weight + contribution
         return self.edge_mlp(edges) * self.edge_gate(weight)
 
 

@@ -145,3 +145,26 @@ def cutoff_neighbor_list(
         idx_j = np.concatenate((idx_j, atoms))
         offsets = np.concatenate((offsets, np.zeros((len(atoms), 3))))
     return idx_i, idx_j, offsets
+
+
+class CachedCutoffNeighborList:
+    """Reuse candidate periodic images while the cell and displacement bound allow it."""
+
+    def __init__(self):
+        self.reference = None
+        self.geometry = None
+        self.candidates = None
+
+    def __call__(self, positions, cutoff, cell, pbc, skin):
+        geometry = (cutoff, skin, cell.tobytes(), pbc.tobytes())
+        if (self.geometry != geometry or self.reference.shape != positions.shape
+                or not np.all(np.linalg.norm(positions - self.reference, axis=1) < skin / 2)):
+            self.candidates = cutoff_neighbor_list(positions, cutoff + skin, cell, pbc)
+            self.reference = positions.copy()
+            self.geometry = geometry
+        i, j, offsets = self.candidates
+        # Models receiving a cutoff graph may use every edge directly. Strip
+        # the skin after applying image translations to the *current* frame.
+        distances = np.linalg.norm((positions[j] - positions[i]) + offsets, axis=1)
+        inside = distances <= cutoff
+        return i[inside], j[inside], offsets[inside]

@@ -33,6 +33,7 @@ class GraphAttentionData:
     num_graphs: int
     max_num_nodes: int
     num_nodes: int
+    node_pair_distances: Tensor | None = None
 
     def to(self, device: torch.device) -> GraphAttentionData:
         new: dict = {}

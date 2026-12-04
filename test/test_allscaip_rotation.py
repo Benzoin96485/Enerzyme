@@ -378,3 +378,29 @@ def test_prepared_biknn_preserves_periodic_cell_and_coordinate_derivatives():
 
         for result, reference in zip(evaluate(topology), evaluate(None)):
             torch.testing.assert_close(result, reference)
+
+
+def test_tiled_radial_attention_matches_dense_outputs_and_gradients():
+    from types import SimpleNamespace
+    from enerzyme.models.allscaip.graph_preprocess import get_node_attention_mask
+    from enerzyme.models.allscaip.node_attention import NodeAttention
+
+    torch.manual_seed(58)
+    layer = NodeAttention(16, 2, 4, 7, 0., True, True, "layer_norm").double().eval()
+    positions = torch.randn(9, 3, dtype=torch.float64, requires_grad=True)
+    features = torch.randn(1, 9, 16, dtype=torch.float64, requires_grad=True)
+    with torch.no_grad():
+        layer.radial_weight.normal_(std=.25)
+    dist = torch.cdist(positions, positions)
+    sinc, base, valid = get_node_attention_mask(torch.zeros(9, dtype=torch.long), dist, 7)
+    data = SimpleNamespace(node_sincx_matrix=sinc, node_base_attn_mask=base, node_valid_mask=valid)
+    mask = layer.get_node_attention_mask(data, layer.radial_weight)
+    q, k, v = layer.qkv_projection(features, features, features)
+    ref = layer.scaled_dot_product_attention(q, k, v, mask)
+    actual = layer._tiled_attention(features, dist, rows=2)
+    torch.testing.assert_close(actual, ref, rtol=1e-11, atol=1e-12)
+    multiplier = torch.randn_like(actual)
+    variables = (positions, features, layer.radial_weight)
+    ref_grad = torch.autograd.grad((ref * multiplier).sum(), variables, retain_graph=True)
+    actual_grad = torch.autograd.grad((actual * multiplier).sum(), variables)
+    torch.testing.assert_close(actual_grad, ref_grad, rtol=1e-10, atol=1e-12)

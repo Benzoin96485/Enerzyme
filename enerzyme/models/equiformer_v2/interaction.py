@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import math
+from ..mp.message.receiver_tiles import can_tile_degree_rotation, degree_messages, use_receiver_tiles
 from ..mp.ops import segment_softmax
 import copy
 
@@ -223,6 +224,12 @@ class SO2EquivariantGraphAttention(torch.nn.Module):
         # Compute edge scalar features (invariant to rotations)
         # Uses atomic numbers and edge distance as inputs
         rotation = self.SO3_rotation if rotation is None else rotation
+        if (not torch.compiler.is_compiling() and can_tile_degree_rotation(rotation)
+                and use_receiver_tiles(self, edge_distance)):
+            return degree_messages(self._messages, x, atomic_numbers, edge_distance, edge_index, rotation)
+        return self._messages(x, atomic_numbers, edge_distance, edge_index, rotation)
+
+    def _messages(self, x, atomic_numbers, edge_distance, edge_index, rotation):
         if self.use_atom_edge_embedding:
             source_element = atomic_numbers[edge_index[0]]  # Source atom atomic number
             target_element = atomic_numbers[edge_index[1]]  # Target atom atomic number

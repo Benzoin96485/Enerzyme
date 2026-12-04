@@ -462,3 +462,62 @@ def test_layer_stack_energy_forces_and_wrong_basis():
         assert "num_rbf" in str(exc)
     else:
         raise AssertionError("a radial width mismatch must be rejected")
+
+
+def test_streamed_line_graph_matches_explicit_features_and_gradients(monkeypatch):
+    from enerzyme.models.alignn import md
+
+    # Unsorted, directed edges include two images of one bond, an atom with
+    # no incoming edges, and a star large enough to span multiple tiles.
+    receiver = torch.tensor([3, 0, 1, 0, 2, 0, 1, 0, 3, 1, 2, 0])
+    sender = torch.tensor([0, 2, 0, 1, 0, 3, 4, 1, 1, 2, 1, 4])
+    torch.manual_seed(592)
+    positions = torch.randn(5, 3, dtype=torch.float64, requires_grad=True)
+    shift = positions.new_zeros(len(sender), 3)
+    shift[7, 0] = 4.
+    features = torch.randn(5, 8, dtype=positions.dtype)
+    probe = torch.randn_like(features)
+    displacement = torch.randn_like(positions)
+
+    def evaluate(core):
+        vec = positions[sender] - positions[receiver] + shift
+        dist = vec.norm(dim=-1)
+        radial = torch.stack([dist.pow(i) for i in range(1, 5)], dim=-1)
+        y = core.get_output(atom_embedding=features, rbf=radial, Dij_sr=dist, vij_sr=vec,
+                            idx_i_sr=receiver, idx_j_sr=sender)["atom_feature"]
+        grads = torch.autograd.grad((y * probe).sum(), (positions, core.embed.angle_mlp[0].linear.weight),
+                                    create_graph=True)
+        hvp, = torch.autograd.grad((grads[0] * displacement).sum(), positions)
+        return (y, *grads, hvp)
+
+    tiles = md.LineGraphTiles
+    for order, residual, norm in (("code", True, "layer"), ("paper", False, "batch")):
+        core = _tiny(alignn_layers=3, update_order=order, residual=residual, norm=norm,
+                     backtracking=(order == "code")).double().eval()
+        expected = evaluate(core)
+        with monkeypatch.context() as patch:
+            patch.setattr(md, "use_line_tiles", lambda *args: True)
+            patch.setattr(md, "LineGraphTiles", lambda ctx, embed: tiles(ctx, embed, pair_limit=7))
+            actual = evaluate(core)
+        for value, reference in zip(actual, expected):
+            torch.testing.assert_close(value, reference, atol=2e-12, rtol=2e-11)
+
+
+def test_md_line_graph_respects_eager_observers(monkeypatch):
+    from enerzyme.models.alignn import md
+
+    core = _tiny().eval()
+    # The dispatch predicate is the same for all supported CUDA devices.
+    monkeypatch.setattr(md, "md_cuda_enabled", lambda vec: True)
+
+    class Context:
+        num_edges = 2048
+        vec = torch.ones(1, 3)
+
+    assert md.use_line_tiles(core, Context)
+    handle = core.blocks[0].module.edge_update.register_forward_hook(lambda *args: None)
+    try:
+        assert not md.use_line_tiles(core, Context)
+    finally:
+        handle.remove()
+    assert not md.use_line_tiles(core.train(), Context)

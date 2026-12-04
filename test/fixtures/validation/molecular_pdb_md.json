@@ -1,0 +1,1123 @@
+{
+  "baseline": "50874f66ff7348a5dfe3091ab696829fddc9fc0b",
+  "implementation": "1825235748209662f03d51b992535cdd196bbe30",
+  "protocol": {
+    "configurations": "Unmodified registered SpookyNet (D4), PhysNet (D3) and SchNet (D3) defaults. CPU seed 4489. Each Linear and Embedding weight/bias received an independent 0.015 * randn perturbation. Strict weight digests checked on both sides.",
+    "calculator": "Nonperiodic ASE molecular full input, charge zero and multiplicity one, 0.6 angstrom skin, FP64. Uses the same parameter-freezing policy as the production factory. Timed wall clock includes energy and all forces and explicit CUDA synchronization.",
+    "frames": "Seven consecutive frames from six Velocity Verlet steps (0.1 fs) on the real PDB geometry; shared positions across implementations. Skip two frames for warmup and report the median of the final five. CPU all-pairs reference uses the first frame.",
+    "memory": "Peak PyTorch allocated GPU memory in GiB, including model and workspace. OOM denotes failure to finish an evaluation on this GPU."
+  },
+  "structures": {
+    "hcg545": {
+      "atoms": 545,
+      "source": "example/NNP4MTase/QM_cluster/Yang-case/HcgC/raw/cluster-capped.pdb",
+      "selection": "all",
+      "waters": 19,
+      "sha256": "c9e528064bb7521afad547909f1be66c8fa4886134f3df95b07ab1b7757c3d4e"
+    },
+    "pfpmt": {
+      "atoms": 4245,
+      "source": "example/NNP4MTase/QM_cluster/Yang-case/PfPMT/raw/3uj7holospherev1.pdb",
+      "selection": "solute",
+      "waters": 0,
+      "sha256": "79673ae93a62a44b04e0225f9c42c8e1dec2277c4d77e532b5cb90af1fdce802"
+    },
+    "hcg6000": {
+      "atoms": 5999,
+      "source": "example/NNP4MTase/QM_cluster/Yang-case/HcgC/raw/initial.pdb",
+      "selection": "hydrated",
+      "waters": 434,
+      "sha256": "da279e618627b52f48920bd4f1d2f7037306569de6b5b4baeffeb62528ebe2f9"
+    }
+  },
+  "default_models": [
+    {
+      "model": "SpookyNet",
+      "system": "hcg545",
+      "base": {
+        "status": "ok",
+        "device": "Tesla V100-PCIE-32GB",
+        "edges": 296480,
+        "sparse": false,
+        "times_ms": [
+          1960.7479230035096,
+          31.939693028107285,
+          29.91032088175416,
+          29.456224059686065,
+          29.495113994926214,
+          29.380253050476313,
+          29.864697949960828
+        ],
+        "median_ms": 29.495113994926214,
+        "peak_GiB": 0.7865920066833496,
+        "weights_sha256": "0115db83bb30af4947642fe8d890789518405fd0f6b02950a85cb461acd33a79"
+      },
+      "trial": {
+        "status": "ok",
+        "device": "Tesla V100-PCIE-32GB",
+        "edges": 29664,
+        "sparse": true,
+        "times_ms": [
+          1485.2506190072745,
+          30.647935112938285,
+          29.40613916143775,
+          28.947720071300864,
+          29.39557610079646,
+          28.73454289510846,
+          28.755884151905775
+        ],
+        "median_ms": 28.947720071300864,
+        "peak_GiB": 0.2221970558166504,
+        "weights_sha256": "0115db83bb30af4947642fe8d890789518405fd0f6b02950a85cb461acd33a79"
+      },
+      "max_abs_vs_base": {
+        "energy_eV": 9.094947017729282e-13,
+        "force_eV_per_angstrom": 6.039613253960852e-14
+      },
+      "speedup": 1.0189097421930664
+    },
+    {
+      "model": "SpookyNet",
+      "system": "hcg6000",
+      "base": {
+        "status": "oom",
+        "device": "Tesla V100-PCIE-32GB",
+        "edges": 35982002,
+        "sparse": false,
+        "weights_sha256": "0115db83bb30af4947642fe8d890789518405fd0f6b02950a85cb461acd33a79",
+        "reason": "CUDA out of memory. Tried to allocate 13.14 GiB."
+      },
+      "trial": {
+        "status": "ok",
+        "device": "Tesla V100-PCIE-32GB",
+        "edges": 450542,
+        "sparse": true,
+        "times_ms": [
+          226.60542698577046,
+          224.6191070880741,
+          224.66334188356996,
+          224.60793401114643,
+          224.64457713067532,
+          224.6287891175598,
+          224.68584403395653
+        ],
+        "median_ms": 224.64457713067532,
+        "peak_GiB": 2.7563514709472656,
+        "weights_sha256": "0115db83bb30af4947642fe8d890789518405fd0f6b02950a85cb461acd33a79"
+      },
+      "cpu-ref": {
+        "status": "ok",
+        "device": "cpu",
+        "edges": 35982002,
+        "sparse": false,
+        "times_ms": [
+          17887.89758994244
+        ],
+        "median_ms": null,
+        "peak_GiB": null,
+        "weights_sha256": "0115db83bb30af4947642fe8d890789518405fd0f6b02950a85cb461acd33a79"
+      },
+      "max_abs_vs_cpu-ref": {
+        "energy_eV": 7.639755494892597e-11,
+        "force_eV_per_angstrom": 2.3447910280083306e-13
+      }
+    },
+    {
+      "model": "SchNet",
+      "system": "hcg545",
+      "base": {
+        "status": "ok",
+        "device": "Tesla V100-PCIE-32GB",
+        "edges": 296480,
+        "sparse": false,
+        "times_ms": [
+          55.83875812590122,
+          16.743587097153068,
+          16.578721813857555,
+          16.53979392722249,
+          16.505463048815727,
+          16.475049080327153,
+          16.5608380921185
+        ],
+        "median_ms": 16.53979392722249,
+        "peak_GiB": 1.028310775756836,
+        "weights_sha256": "da208d45af595d0835c8d957a3e117d2498d98494fd28fa8f4f8596cf88f7472"
+      },
+      "trial": {
+        "status": "ok",
+        "device": "Tesla V100-PCIE-32GB",
+        "edges": 26106,
+        "sparse": true,
+        "times_ms": [
+          73.60834907740355,
+          16.099384054541588,
+          15.793060883879662,
+          15.618558041751385,
+          15.648123109713197,
+          15.60649392195046,
+          14.55626916140318
+        ],
+        "median_ms": 15.618558041751385,
+        "peak_GiB": 0.30793333053588867,
+        "weights_sha256": "da208d45af595d0835c8d957a3e117d2498d98494fd28fa8f4f8596cf88f7472"
+      },
+      "max_abs_vs_base": {
+        "energy_eV": 1.0913936421275139e-11,
+        "force_eV_per_angstrom": 6.252776074688882e-13
+      },
+      "speedup": 1.058983414666608
+    },
+    {
+      "model": "SchNet",
+      "system": "hcg6000",
+      "base": {
+        "status": "oom",
+        "device": "Tesla V100-PCIE-32GB",
+        "edges": 35982002,
+        "sparse": false,
+        "weights_sha256": "da208d45af595d0835c8d957a3e117d2498d98494fd28fa8f4f8596cf88f7472",
+        "reason": "CUDA out of memory. Tried to allocate 20.11 GiB."
+      },
+      "trial": {
+        "status": "ok",
+        "device": "Tesla V100-PCIE-32GB",
+        "edges": 389966,
+        "sparse": true,
+        "times_ms": [
+          459.298632806167,
+          458.88941385783255,
+          458.6116641294211,
+          458.6454830132425,
+          458.9612069539726,
+          458.8158039841801,
+          458.6769859306514
+        ],
+        "median_ms": 458.6769859306514,
+        "peak_GiB": 3.9317617416381836,
+        "weights_sha256": "da208d45af595d0835c8d957a3e117d2498d98494fd28fa8f4f8596cf88f7472"
+      },
+      "cpu-ref": {
+        "status": "ok",
+        "device": "cpu",
+        "edges": 35982002,
+        "sparse": false,
+        "times_ms": [
+          22320.4650611151
+        ],
+        "median_ms": null,
+        "peak_GiB": null,
+        "weights_sha256": "da208d45af595d0835c8d957a3e117d2498d98494fd28fa8f4f8596cf88f7472"
+      },
+      "max_abs_vs_cpu-ref": {
+        "energy_eV": 2.6193447411060333e-10,
+        "force_eV_per_angstrom": 5.4569682106375694e-12
+      }
+    },
+    {
+      "model": "PhysNet",
+      "system": "hcg545",
+      "base": {
+        "status": "ok",
+        "device": "Tesla V100-PCIE-32GB",
+        "edges": 296480,
+        "sparse": false,
+        "times_ms": [
+          50.48925196751952,
+          25.425929808989167,
+          25.248372927308083,
+          25.169960921630263,
+          25.07993788458407,
+          24.64609290473163,
+          24.66443507000804
+        ],
+        "median_ms": 25.07993788458407,
+        "peak_GiB": 1.5630764961242676,
+        "weights_sha256": "c12d5a1efd12a90ada6841f35b42ae212902752b785b2fb099ac0d8e9297b01b"
+      },
+      "trial": {
+        "status": "ok",
+        "device": "Tesla V100-PCIE-32GB",
+        "edges": 114252,
+        "sparse": true,
+        "times_ms": [
+          54.70933602191508,
+          25.497725000604987,
+          24.86846991814673,
+          24.756165919825435,
+          24.588251020759344,
+          24.291018955409527,
+          23.94947619177401
+        ],
+        "median_ms": 24.588251020759344,
+        "peak_GiB": 0.9703679084777832,
+        "weights_sha256": "c12d5a1efd12a90ada6841f35b42ae212902752b785b2fb099ac0d8e9297b01b"
+      },
+      "max_abs_vs_base": {
+        "energy_eV": 9.947598300641403e-14,
+        "force_eV_per_angstrom": 9.658940314238862e-15
+      },
+      "speedup": 1.0199968213847177
+    },
+    {
+      "model": "PhysNet",
+      "system": "hcg6000",
+      "base": {
+        "status": "oom",
+        "device": "Tesla V100-PCIE-32GB",
+        "edges": 35982002,
+        "sparse": false,
+        "weights_sha256": "c12d5a1efd12a90ada6841f35b42ae212902752b785b2fb099ac0d8e9297b01b",
+        "reason": "CUDA out of memory. Tried to allocate 20.11 GiB."
+      },
+      "trial": {
+        "status": "ok",
+        "device": "Tesla V100-PCIE-32GB",
+        "edges": 2225266,
+        "sparse": true,
+        "times_ms": [
+          592.380627989769,
+          592.7768459077924,
+          592.6958189811558,
+          592.6155268680304,
+          592.5480760633945,
+          592.6518288906664,
+          593.1310961022973
+        ],
+        "median_ms": 592.6518288906664,
+        "peak_GiB": 17.2956223487854,
+        "weights_sha256": "c12d5a1efd12a90ada6841f35b42ae212902752b785b2fb099ac0d8e9297b01b"
+      },
+      "cpu-ref": {
+        "status": "ok",
+        "device": "cpu",
+        "edges": 35982002,
+        "sparse": false,
+        "times_ms": [
+          32354.825844056904
+        ],
+        "median_ms": null,
+        "peak_GiB": null,
+        "weights_sha256": "c12d5a1efd12a90ada6841f35b42ae212902752b785b2fb099ac0d8e9297b01b"
+      },
+      "max_abs_vs_cpu-ref": {
+        "energy_eV": 2.0463630789890885e-12,
+        "force_eV_per_angstrom": 2.609024107869118e-14
+      }
+    }
+  ],
+  "four_member_protocol": "FP64, width 32, two blocks and four shallow members. Shielded Coulomb, no dispersion, skin 0.6 angstrom. Original and updated PR use the same saved weights and HcgC/PfPMT frames, two warmup frames and two rounds of five timed calls. Previous and new rounds ran on separate V100 nodes.",
+  "four_member_spookynet_without_dispersion": [
+    {
+      "system": "hcg545",
+      "device": "Tesla V100-PCIE-32GB",
+      "rounds": [
+        18.14072602428496,
+        17.80243800021708
+      ],
+      "candidate_peak_GiB": 0.09676218032836914,
+      "previous_ms": 17.96254003420472,
+      "candidate_ms": 17.97158201225102,
+      "speedup": 0.9994968735618192,
+      "max_abs": {
+        "energy_eV": 7.275957614183426e-12,
+        "force_eV_per_angstrom": 2.3092638912203256e-14
+      }
+    },
+    {
+      "system": "pfpmt",
+      "device": "Tesla V100-PCIE-32GB",
+      "rounds": [
+        32.298331847414374,
+        32.06718014553189
+      ],
+      "candidate_peak_GiB": 0.9228940010070801,
+      "previous_ms": 46.040420536883175,
+      "candidate_ms": 32.182755996473134,
+      "speedup": 1.4305928473598932,
+      "max_abs": {
+        "energy_eV": 1.4370016288012266e-10,
+        "force_eV_per_angstrom": 4.263256414560601e-13
+      }
+    },
+    {
+      "system": "hcg6000",
+      "device": "Tesla V100-PCIE-32GB",
+      "rounds": [
+        49.45816798135638,
+        49.44832203909755
+      ],
+      "candidate_peak_GiB": 1.1741786003112793,
+      "previous_ms": 74.7955780243501,
+      "candidate_ms": 49.453245010226965,
+      "speedup": 1.5124503560662668,
+      "max_abs": {
+        "energy_eV": 1.9463186617940664e-10,
+        "force_eV_per_angstrom": 1.4132028880453618e-12
+      }
+    }
+  ],
+  "architecture_survey": {
+    "method": "Build every registered canonical default, resolve its aliases and inspect the ASE input on the 5999-atom PDB. The graph scan ran on CPU in FP64 with a 0.6 angstrom skin. The new graph eligibility was measured on the candidate overlay before the final table-isolation fix, which does not change graph eligibility.",
+    "defaults": [
+      {
+        "name": "alignn",
+        "family": "triplet",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 1270126
+      },
+      {
+        "name": "allegro",
+        "family": "irreps",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "allscaip",
+        "family": "hybrid",
+        "aliases": [],
+        "previous_input": "full",
+        "candidate_input": "full",
+        "candidate_edges": 35982002
+      },
+      {
+        "name": "alphanet",
+        "family": "vector",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "botnet",
+        "family": "irreps",
+        "aliases": [
+          "body_ordered",
+          "body-ordered"
+        ],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 218894
+      },
+      {
+        "name": "cace",
+        "family": "carttensor",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 496794
+      },
+      {
+        "name": "camp",
+        "family": "carttensor",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "chgnet",
+        "family": "triplet",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "dimenet",
+        "family": "triplet",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "dimenet++",
+        "family": "triplet",
+        "aliases": [
+          "dimenetpp"
+        ],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "dpa3",
+        "family": "triplet",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 617992
+      },
+      {
+        "name": "dpa4",
+        "family": "so2",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 617992
+      },
+      {
+        "name": "dpa4c",
+        "family": "carttensor",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 617992
+      },
+      {
+        "name": "e2former",
+        "family": "so2",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "e2former_lsr",
+        "family": "so2",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "e2former_v2",
+        "family": "so2",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "efa",
+        "family": "hybrid",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "eqnorm",
+        "family": "irreps",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 617992
+      },
+      {
+        "name": "equflash",
+        "family": "irreps",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 617992
+      },
+      {
+        "name": "equflashv2",
+        "family": "irreps",
+        "aliases": [
+          "equflash_v2"
+        ],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 617992
+      },
+      {
+        "name": "equiformer",
+        "family": "irreps",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "equiformer_v2",
+        "family": "so2",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "equiformer_v3",
+        "family": "so2",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "equireann",
+        "family": "carttensor",
+        "aliases": [
+          "equi-reann",
+          "equi_reann"
+        ],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 617992
+      },
+      {
+        "name": "escn",
+        "family": "so2",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 617992
+      },
+      {
+        "name": "esen",
+        "family": "so2",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 617992
+      },
+      {
+        "name": "et",
+        "family": "vector",
+        "aliases": [
+          "torchmd-et",
+          "torchmd_et",
+          "equivariant-transformer"
+        ],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "facto",
+        "family": "carttensor",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 617992
+      },
+      {
+        "name": "freecg",
+        "family": "vector",
+        "aliases": [
+          "free-cg",
+          "free_cg"
+        ],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "gemnet",
+        "family": "triplet",
+        "aliases": [
+          "gemnet-t",
+          "gemnett"
+        ],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "gemnet-oc",
+        "family": "triplet",
+        "aliases": [
+          "gemnetoc",
+          "gemnet_oc"
+        ],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 3486458
+      },
+      {
+        "name": "gemnet-q",
+        "family": "triplet",
+        "aliases": [
+          "gemnetq"
+        ],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 2225266
+      },
+      {
+        "name": "geodite",
+        "family": "vector",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 617992
+      },
+      {
+        "name": "grace",
+        "family": "carttensor",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 617992
+      },
+      {
+        "name": "leftnet",
+        "family": "vector",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "m3gnet",
+        "family": "triplet",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "mace",
+        "family": "irreps",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "mace_polar",
+        "family": "irreps",
+        "aliases": [
+          "mace-polar",
+          "mace-polar-1"
+        ],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "mattersim",
+        "family": "triplet",
+        "aliases": [
+          "m3gnet-graphormer",
+          "m3gnet_graphormer"
+        ],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "nequip",
+        "family": "irreps",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "nequix",
+        "family": "irreps",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 617992
+      },
+      {
+        "name": "newtonnet",
+        "family": "vector",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "painn",
+        "family": "vector",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "physnet",
+        "family": "scalar",
+        "aliases": [],
+        "previous_input": "full",
+        "candidate_input": "radius",
+        "candidate_edges": 2225266
+      },
+      {
+        "name": "quinnet",
+        "family": "vector",
+        "aliases": [
+          "quin-net",
+          "quin_net"
+        ],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "reann",
+        "family": "carttensor",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "schnet",
+        "family": "scalar",
+        "aliases": [],
+        "previous_input": "full",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "so3krates",
+        "family": "hybrid",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "so3lr",
+        "family": "hybrid",
+        "aliases": [],
+        "previous_input": "full",
+        "candidate_input": "full",
+        "candidate_edges": 35982002
+      },
+      {
+        "name": "so3lr_efa",
+        "family": "hybrid",
+        "aliases": [],
+        "previous_input": "full",
+        "candidate_input": "full",
+        "candidate_edges": 35982002
+      },
+      {
+        "name": "spinconv",
+        "family": "triplet",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 617992
+      },
+      {
+        "name": "spookynet",
+        "family": "scalar",
+        "aliases": [],
+        "previous_input": "full",
+        "candidate_input": "radius",
+        "candidate_edges": 450542
+      },
+      {
+        "name": "tace",
+        "family": "carttensor",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 617992
+      },
+      {
+        "name": "tece",
+        "family": "so2",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 617992
+      },
+      {
+        "name": "tensornet",
+        "family": "carttensor",
+        "aliases": [],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 299306
+      },
+      {
+        "name": "tensornet2",
+        "family": "carttensor",
+        "aliases": [
+          "tensornet-2"
+        ],
+        "previous_input": "full",
+        "candidate_input": "full",
+        "candidate_edges": 35982002
+      },
+      {
+        "name": "uma_flow_qs",
+        "family": "wrapper",
+        "aliases": [],
+        "previous_input": "external_checkpoint_required",
+        "candidate_input": "external_checkpoint_required",
+        "candidate_edges": null
+      },
+      {
+        "name": "uma_qs",
+        "family": "wrapper",
+        "aliases": [],
+        "previous_input": "external_checkpoint_required",
+        "candidate_input": "external_checkpoint_required",
+        "candidate_edges": null
+      },
+      {
+        "name": "visnet",
+        "family": "vector",
+        "aliases": [
+          "vis-net",
+          "vis_net"
+        ],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 389966
+      },
+      {
+        "name": "visnet_lsrm",
+        "family": "vector",
+        "aliases": [
+          "visnet-lsrm",
+          "visnet_lsr",
+          "visnet-lsr"
+        ],
+        "previous_input": "radius",
+        "candidate_input": "radius",
+        "candidate_edges": 218894
+      },
+      {
+        "name": "xpainn",
+        "family": "vector",
+        "aliases": [],
+        "previous_input": "full",
+        "candidate_input": "full",
+        "candidate_edges": 35982002
+      }
+    ],
+    "baseline_cuda_fp32_method": "13 untrained registered defaults, same V100 and PDB coordinates, one warmup and four synchronized frames. These numbers measure the parent revision; standalone model timings do not quantify speedup.",
+    "baseline_cuda_fp32": [
+      {
+        "name": "et",
+        "system": "hcg545",
+        "status": "ok",
+        "median_ms": 28.262218460440636,
+        "peak_GiB": 1.5806207656860352
+      },
+      {
+        "name": "et",
+        "system": "hcg6000",
+        "status": "ok",
+        "median_ms": 304.12469943985343,
+        "peak_GiB": 21.928520679473877
+      },
+      {
+        "name": "dimenet++",
+        "system": "hcg545",
+        "status": "ok",
+        "median_ms": 63.336621038615704,
+        "peak_GiB": 3.1988162994384766
+      },
+      {
+        "name": "dimenet++",
+        "system": "hcg6000",
+        "status": "oom",
+        "median_ms": null,
+        "peak_GiB": 27.728875637054443
+      },
+      {
+        "name": "m3gnet",
+        "system": "hcg545",
+        "status": "ok",
+        "median_ms": 19.10522661637515,
+        "peak_GiB": 0.5015702247619629
+      },
+      {
+        "name": "m3gnet",
+        "system": "hcg6000",
+        "status": "ok",
+        "median_ms": 186.94803363177925,
+        "peak_GiB": 6.856227397918701
+      },
+      {
+        "name": "dpa3",
+        "system": "hcg545",
+        "status": "ok",
+        "median_ms": 18.861452001146972,
+        "peak_GiB": 0.333737850189209
+      },
+      {
+        "name": "dpa3",
+        "system": "hcg6000",
+        "status": "ok",
+        "median_ms": 212.66534249298275,
+        "peak_GiB": 4.65278434753418
+      },
+      {
+        "name": "tensornet",
+        "system": "hcg545",
+        "status": "ok",
+        "median_ms": 28.296518605202436,
+        "peak_GiB": 0.7420125007629395
+      },
+      {
+        "name": "tensornet",
+        "system": "hcg6000",
+        "status": "ok",
+        "median_ms": 288.0039439769462,
+        "peak_GiB": 9.612841606140137
+      },
+      {
+        "name": "nequip",
+        "system": "hcg545",
+        "status": "ok",
+        "median_ms": 28.342067962512374,
+        "peak_GiB": 0.31899595260620117
+      },
+      {
+        "name": "nequip",
+        "system": "hcg6000",
+        "status": "ok",
+        "median_ms": 142.36830547451973,
+        "peak_GiB": 4.176876068115234
+      },
+      {
+        "name": "e2former",
+        "system": "hcg545",
+        "status": "ok",
+        "median_ms": 179.99785405118018,
+        "peak_GiB": 0.7384347915649414
+      },
+      {
+        "name": "e2former",
+        "system": "hcg6000",
+        "status": "ok",
+        "median_ms": 227.71252342499793,
+        "peak_GiB": 7.858941555023193
+      },
+      {
+        "name": "allscaip",
+        "system": "hcg545",
+        "status": "ok",
+        "median_ms": 94.0828894963488,
+        "peak_GiB": 2.785250663757324
+      },
+      {
+        "name": "allscaip",
+        "system": "hcg6000",
+        "status": "oom",
+        "median_ms": null,
+        "peak_GiB": 14.344067573547363
+      },
+      {
+        "name": "gemnet-q",
+        "system": "hcg545",
+        "status": "oom",
+        "median_ms": null,
+        "peak_GiB": 28.991711616516113
+      },
+      {
+        "name": "gemnet-q",
+        "system": "hcg6000",
+        "status": "oom",
+        "median_ms": null,
+        "peak_GiB": 1.0175280570983887
+      },
+      {
+        "name": "visnet_lsrm",
+        "system": "hcg545",
+        "status": "ok",
+        "median_ms": 86.45419706590474,
+        "peak_GiB": 1.001267910003662
+      },
+      {
+        "name": "visnet_lsrm",
+        "system": "hcg6000",
+        "status": "ok",
+        "median_ms": 1631.827030912973,
+        "peak_GiB": 12.598599433898926
+      },
+      {
+        "name": "xpainn",
+        "system": "hcg545",
+        "status": "ok",
+        "median_ms": 268.3594839181751,
+        "peak_GiB": 20.062669277191162
+      },
+      {
+        "name": "xpainn",
+        "system": "hcg6000",
+        "status": "oom",
+        "median_ms": null,
+        "peak_GiB": 15.489483833312988
+      },
+      {
+        "name": "gemnet",
+        "system": "hcg545",
+        "status": "ok",
+        "median_ms": 146.57331502530724,
+        "peak_GiB": 5.8923516273498535
+      },
+      {
+        "name": "gemnet",
+        "system": "hcg6000",
+        "status": "oom",
+        "median_ms": null,
+        "peak_GiB": 8.030230045318604
+      },
+      {
+        "name": "quinnet",
+        "system": "hcg545",
+        "status": "ok",
+        "median_ms": 192.5136464415118,
+        "peak_GiB": 7.617124080657959
+      },
+      {
+        "name": "quinnet",
+        "system": "hcg6000",
+        "status": "oom",
+        "median_ms": null,
+        "peak_GiB": 28.239248275756836
+      }
+    ],
+    "topology_at_5_angstrom": {
+      "radius_A": 5,
+      "directed_edges": 282396,
+      "ordered_wedges": 14056832,
+      "mean_degree": 47.073845640940156,
+      "max_degree": 82
+    }
+  },
+  "independent_D4_oracle_5999": {
+    "atoms": 5999,
+    "edges": 35982002,
+    "threads": 8,
+    "seconds": 27.092011091066524,
+    "original": "50874f6",
+    "dtype": "fp64",
+    "charges": "seed 839, Gaussian 0.2e standard deviation",
+    "per_atom_hartree": {
+      "max_abs_error": 1.97758476261356e-16,
+      "max_abs_reference": 0.07551655888080122
+    },
+    "dR_hartree_per_A": {
+      "max_abs_error": 3.7643499428696714e-16,
+      "max_abs_reference": 0.032818705049778664
+    },
+    "dQ_hartree_per_e": {
+      "max_abs_error": 1.1657341758564144e-15,
+      "max_abs_reference": 0.3699590697460606
+    }
+  },
+  "independent_D3_5999": {
+    "device": "cpu",
+    "system": "hcg6000",
+    "mode": "general",
+    "ms": [
+      52794.06727082096
+    ],
+    "median_ms": 52794.06727082096,
+    "errors": [
+      3.3306690738754696e-16,
+      2.4702462297909733e-15
+    ],
+    "peak_GiB": null,
+    "comparison": "General 25-reference tiled calculation versus separable weights. Errors are maximum absolute atomic energy in eV and force component in eV/angstrom."
+  }
+}

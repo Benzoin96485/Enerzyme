@@ -59,7 +59,7 @@ JSON body (conceptual):
 
 Exact schema follows what :code:`Server.calculate` expects for your model's active features.
 
-For a periodic request, include :code:`features.cell` (three lattice vectors
+Supply positions and cell vectors in Å. For a periodic request, include :code:`features.cell` (three lattice vectors
 as rows) and :code:`features.pbc` (three booleans). For an internal model,
 configure :code:`Server.neighbor_list: cutoff` and
 :code:`Server.neighbor_list_cutoff` with the training search radius.
@@ -67,7 +67,9 @@ configure :code:`Server.neighbor_list: cutoff` and
 Response
 --------
 
-JSON with :code:`outputs` (energy, forces, etc.) and :code:`units` (:code:`Hartree_in_E`, :code:`Bohr_in_R`).
+JSON reports energy and forces in the units described by :code:`units`.
+One Hartree equals :code:`Hartree_in_E` energy units and one Bohr equals
+:code:`Bohr_in_R` length units. Forces are in energy units per length unit.
 
 Multi-model serving
 -------------------

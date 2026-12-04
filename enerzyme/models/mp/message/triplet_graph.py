@@ -2,6 +2,7 @@
 
 import torch
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 
 from ..block import Block, BlockState
 from ..head import Head
@@ -27,7 +28,16 @@ class GemNetBlock(Block):
 
     def forward(self, state, ctx):
         args, extra = ctx.cache["gemnet_interaction"]
-        atom, edge = self.interaction(state.scalar, state.edge, *args, **extra)
+        if state.edge.shape[0] >= 65536 and (
+            extra.get("oc_triplets") is not None
+            or (extra.get("packed_triplets") is not None and self.interaction.quad is None)
+        ):
+            # The dense residual stack would otherwise retain its edge-wide
+            # activations for every block until the coordinate derivative.
+            atom, edge = checkpoint(self.interaction, state.scalar, state.edge, *args, **extra,
+                                    use_reentrant=False, preserve_rng_state=False)
+        else:
+            atom, edge = self.interaction(state.scalar, state.edge, *args, **extra)
         return BlockState(scalar=atom, edge=edge)
 
 

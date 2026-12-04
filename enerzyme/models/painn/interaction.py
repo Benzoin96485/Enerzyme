@@ -15,7 +15,8 @@ from torch.nn import Module, Sequential
 from ..mp.basis.envelope import cosine_transition
 from ..mp.block import Block, BlockState
 from ..mp.core import FieldEmbed
-from ..mp.ops import scatter_sum
+from ..mp.ops import gather_sender, scatter_sum
+from ..mp.ops.gated_vector import MIN_EDGE_FEATURES, gated_vector_sum
 from ..mp.nn.gate import cartesian_dense
 
 
@@ -46,14 +47,27 @@ class PaiNNInteraction(Module):
         idx_j: Tensor,
         n_atoms: int,
     ) -> tuple[Tensor, Tensor]:
-        x = self.interatomic_context_net(q)[idx_j]
+        x = self.interatomic_context_net(q)
+        large = (not torch.jit.is_scripting() and not torch.compiler.is_compiling()
+                 and idx_j.numel() * self.n_atom_basis >= MIN_EDGE_FEATURES
+                 and idx_j.ndim == 1 and idx_j.dtype in (torch.int32, torch.int64) and idx_j.device == q.device)
+        if large:
+            # Preserve negative sender indices when using index_select.
+            idx_j = torch.where(idx_j < 0, idx_j + q.shape[0], idx_j)
+            x = gather_sender(x, idx_j)
+        else:
+            x = x[idx_j]
         x = wij * x
         dq, dmu_r, dmu_mu = torch.split(x, self.n_atom_basis, dim=-1)
         dq = scatter_sum(dq, idx_i, n_atoms)
-        dmu = dmu_r.unsqueeze(-2) * dir_ij.unsqueeze(-1)
-        if self.propagate_vectors:
-            dmu = dmu + dmu_mu.unsqueeze(-2) * mu[idx_j]
-        dmu = scatter_sum(dmu, idx_i, n_atoms)
+        if self.propagate_vectors and large:
+            dmu = gated_vector_sum(mu, dir_ij, dmu_r, dmu_mu, idx_i, idx_j, n_atoms,
+                                   training=self.training)
+        else:
+            dmu = dmu_r.unsqueeze(-2) * dir_ij.unsqueeze(-1)
+            if self.propagate_vectors:
+                dmu = dmu + dmu_mu.unsqueeze(-2) * mu[idx_j]
+            dmu = scatter_sum(dmu, idx_i, n_atoms)
         return q + dq, mu + dmu
 
 

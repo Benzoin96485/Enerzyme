@@ -165,15 +165,20 @@ class EquivariantMultiHeadAttention(Module):
         window: Tensor,
         direction: Tensor,
     ) -> tuple[Tensor, Tensor]:
-        n_atoms = int(scalar.shape[0])
-        normed = self.layernorm(scalar)
-        query = self.q_proj(normed).reshape(n_atoms, self.num_heads, self.head_dim)
+        return self._receiver_update(self.layernorm(scalar), vector, scalar.shape[0], idx_i, idx_j,
+                                     rbf, window, direction)
+
+    def _receiver_update(self, normed, vector, n_receivers, idx_i, idx_j, rbf, window, direction):
+        n_atoms = normed.shape[0]
+        receiver_scalar = normed if n_receivers == n_atoms else normed[:n_receivers]
+        receiver_vector = vector if n_receivers == n_atoms else vector[:n_receivers]
+        query = self.q_proj(receiver_scalar).reshape(n_receivers, self.num_heads, self.head_dim)
         key = self.k_proj(normed).reshape(n_atoms, self.num_heads, self.head_dim)
         value = self.v_proj(normed).reshape(
             n_atoms, self.num_heads, self.head_dim * 3
         )
         vec1, vec2, vec3 = torch.split(
-            self.vec_proj(vector), self.hidden_channels, dim=-1
+            self.vec_proj(receiver_vector), self.hidden_channels, dim=-1
         )
         vector_dot = (vec1 * vec2).sum(dim=1)
         vector_heads = vector.reshape(n_atoms, 3, self.num_heads, self.head_dim)
@@ -207,8 +212,8 @@ class EquivariantMultiHeadAttention(Module):
             -1, 3, 1, 1
         )
 
-        aggregated_scalar = scatter_sum(scalar_message, idx_i, n_atoms).reshape(n_atoms, self.hidden_channels)
-        aggregated_vector = scatter_sum(vector_message, idx_i, n_atoms).reshape(n_atoms, 3, self.hidden_channels)
+        aggregated_scalar = scatter_sum(scalar_message, idx_i, n_receivers).reshape(n_receivers, self.hidden_channels)
+        aggregated_vector = scatter_sum(vector_message, idx_i, n_receivers).reshape(n_receivers, 3, self.hidden_channels)
 
         out_scalar, out_gate, out_bias = torch.split(
             self.o_proj(aggregated_scalar), self.hidden_channels, dim=-1

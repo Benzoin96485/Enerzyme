@@ -13,6 +13,7 @@ from typing import List, Optional, Tuple
 import torch
 from e3nn import o3
 from torch import Tensor, nn
+from ..mp.nn.md_kernels import md_cuda_enabled
 from ..mp.ops import scatter_sum
 
 from ..mp.nn.radial_mlp import RadialMLP
@@ -236,6 +237,39 @@ class CgtpInteraction(nn.Module):
                 resnet_type=resnet_linear_type,
             )
 
+    @torch.jit.unused
+    def _edge_tile_size(self, node_feats, num_edges):
+        if (self.training or not md_cuda_enabled(node_feats)
+                or (node_feats.dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest")):
+            return 0
+        # Small graphs benefit from a single native e3nn call. A large edge
+        # product needs several similarly sized temporaries during force evaluation.
+        rejector = self.rejector
+        if type(rejector) is not O3ScatterTensorProduct or type(rejector.tp) is not o3.TensorProduct:
+            return 0
+        width = max(node_feats.shape[-1], rejector.weight_numel, rejector.irreps_out.dim)
+        row_bytes = width * node_feats.element_size()
+        if num_edges * row_bytes < (1 << 30):
+            return 0
+        from ..mp.message.tensor_product_tiles import frozen_tensor_product_modules
+
+        if (type(self.edge_info) is not RadialMLP or type(self.edge_info.net) is not nn.Sequential
+                or any(type(m) not in (nn.Linear, nn.LayerNorm, nn.SiLU) for m in self.edge_info.net)
+                or rejector._scatter_sum is not scatter_sum):
+            return 0
+        if not frozen_tensor_product_modules(rejector, self.edge_info):
+            return 0
+        return max(1, (128 << 20) // row_bytes)
+
+    @torch.jit.unused
+    def _tiled_message(self, nodes, attrs, feats, edge_index, cutoff, tile):
+        from ..mp.message.tensor_product_tiles import streamed_tensor_product
+
+        return streamed_tensor_product(
+            self.rejector.tp, nodes, attrs, feats, edge_index[0], edge_index[1],
+            tile, radial=self.edge_info, cutoff=cutoff,
+        )
+
     def forward(
         self,
         node_feats: Tensor,
@@ -253,13 +287,18 @@ class CgtpInteraction(nn.Module):
                 sc = self.resnetBB(node_feats)
 
         node_feats = self.linear_up(node_feats)
-        conv_weights = self.edge_info(edge_feats)
-        if cutoff is not None:
-            conv_weights = conv_weights * cutoff
-
-        m_i = self.linear_down(
-            self.rejector(node_feats, edge_attrs, conv_weights, edge_index)
-        )
+        tile = 0
+        if not torch.jit.is_scripting() and not torch.compiler.is_compiling():
+            if cutoff is None or (cutoff.ndim == 2 and cutoff.shape == (edge_feats.shape[0], 1)):
+                tile = self._edge_tile_size(node_feats, edge_feats.shape[0])
+        if tile:
+            message = self._tiled_message(node_feats, edge_attrs, edge_feats, edge_index, cutoff, tile)
+        else:
+            conv_weights = self.edge_info(edge_feats)
+            if cutoff is not None:
+                conv_weights = conv_weights * cutoff
+            message = self.rejector(node_feats, edge_attrs, conv_weights, edge_index)
+        m_i = self.linear_down(message)
 
         if hasattr(self, "edge_density"):
             density = torch.tanh(self.edge_density(edge_feats) ** 2)

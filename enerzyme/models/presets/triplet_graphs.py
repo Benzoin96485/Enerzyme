@@ -231,6 +231,7 @@ def alignn(
     gate_eps: float = 1e-6,
 ) -> ComposableCore:
     from ..alignn.stages import (
+        ALIGNNCore,
         ALIGNNEmbed,
         build_stack,
         alignn_step,
@@ -322,12 +323,12 @@ def alignn(
     blocks = [FnBlock(layer, alignn_step) for layer in alignn]
     blocks.extend(FnBlock(layer, gcn_step) for layer in gcn)
     head = FeatureHead()
-    return ComposableCore(
+    return ALIGNNCore(
         embed,
         blocks,
         head,
         GraphRequires(optional_cutoff_values=False, topology=(
-            TripletRequest("line_graph", exclude_backtracking=not backtracking),
+            TripletRequest("line_graph", exclude_backtracking=not backtracking, defer=True),
         ) if alignn_layers else ()),
         builder=build_stack,
         positional_fields=("atom_embedding", "rbf", "Dij_sr", "vij_sr", "idx_i_sr", "idx_j_sr"),
@@ -809,13 +810,14 @@ def gemnet(
         mlp_rbf4,
         mlp_cbf4,
         mlp_sbf4,
+        quad_message_width=block_kwargs["emb_quad"],
     )
     blocks = [GemNetBlock(interaction) for interaction in interactions]
     head = GemNetHead(readouts, output_mode, include_nodes=False)
     topology = (ReverseEdgeRequest(emb_cutoff), TripletRequest("receiver", edge_cutoff=emb_cutoff,
                                                              exclude_same_sender=True))
     if not triplets_only:
-        topology += (QuadrupletRequest(emb_cutoff, int_cutoff),)
+        topology += (QuadrupletRequest(emb_cutoff, int_cutoff, defer=True),)
     return ComposableCore(
         embed,
         blocks,
@@ -1022,7 +1024,7 @@ def gemnet_oc(
     )
     blocks = [GemNetBlock(interaction) for interaction in interactions]
     head = GemNetHead(readouts, output_mode, include_nodes=True)
-    return ComposableCore(
+    core = ComposableCore(
         embed,
         blocks,
         head,
@@ -1044,3 +1046,5 @@ def gemnet_oc(
         num_rbf=num_rbf,
         envelope_exponent=envelope_exponent,
     )
+    embed._md_module_types = tuple(type(m) for m in embed._tile_modules(core.blocks))
+    return core

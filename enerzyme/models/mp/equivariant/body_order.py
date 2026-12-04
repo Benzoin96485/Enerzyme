@@ -11,6 +11,7 @@ from torch import Tensor, nn
 from ..basis.cartesian import multi_indices
 from .product_ladder import ProductLadder
 from .cartesian import packed_l2_to_stf
+from ..nn.md_kernels import md_cuda_enabled
 from ..ops.rejection import vector_rejection
 
 
@@ -288,12 +289,23 @@ class InvariantSymmetrizer(nn.Module):
         return invariants
 
 
+@torch.jit.unused
+def _md_rejection_inner(left, right, direction):
+    from ..ops.md_rejection import try_md_rejection_inner
+    return try_md_rejection_inner(left, right, direction)
+
+
 def rejection_inner(
     left: Tensor,
     right: Tensor,
     direction: Tensor,
 ) -> Tensor:
     """Inner product of the two rejections. Shape ``[E, C]``."""
+    if not torch.jit.is_scripting():
+        if not torch.compiler.is_compiling() and md_cuda_enabled(left):
+            result = _md_rejection_inner(left, right, direction)
+            if result is not None:
+                return result
     rejected_left = vector_rejection(left, direction)
     rejected_right = vector_rejection(right, -direction)
     return angular_inner(rejected_left, rejected_right)

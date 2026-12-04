@@ -68,11 +68,93 @@ Simulation
 :code:`log_interval`
     Reduce trajectory I/O frequency for long MD.
 
-For repeated ASE evaluations with ``neighbor_list: full``, the calculator keeps
-the molecular pair indices and other static inputs on the model device. Each
-step uses new coordinates and a fresh force graph. The calculation rebuilds
-the inputs when the species, charge, spin, device or precision changes.
-This reuse applies to non-periodic full graphs.
+For repeated molecular ASE evaluations, each frame gets fresh coordinates and
+a fresh force graph. Eligible short-range models can use a radius graph with
+``neighbor_list: full``. Compatible shielded Coulomb heads compute their
+long-range contribution in blocks. Grimme D3 and D4 can also compute their
+coordination and dispersion terms independently of the short-range graph.
+This preserves long-range contributions and the forces due to changes in
+coordination and partial charges. CUDA block sizes depend on the pair workspace
+and available device memory. Unbounded dispersion and Coulomb terms still
+evaluate a quadratic number of pairs. Other full-pair consumers retain
+explicit edges.
+
+For ordinary shallow-ensemble MD, a final force layer followed by a reduction
+to the mean can compute the force from the mean energy in one backward pass.
+Uncertainty calculations keep member forces. A positive ``neighbor_list_skin``
+can amortize neighbor searches across nearby frames, including periodic frames
+with ``neighbor_list: cutoff``. The model still sees its physical cutoff.
+For small molecules, the calculator can reuse an explicit pair list to avoid
+paying for a new radius search at every step. The simulation, server and
+``get_calculator`` loaders freeze compatible inference weights while retaining
+coordinate gradients. Passing a model directly to ``ASECalculator`` preserves
+its parameter gradient settings.
+
+To measure the calculator on a saved trajectory with your own trained weights,
+run from the repository root:
+
+.. code-block:: bash
+
+   PYTHONPATH=. python scripts/bench_molecular_md.py model_dir frames.extxyz --device cuda
+
+The timer covers energy and forces, including ASE input preparation and result
+collection. Trajectory reads and the initial warmup precede the timed rounds.
+Paired SpookyNet timings against the unified baseline and the former MD branch,
+periodic PaiNN timings and CUDA operator memory measurements are recorded in
+:file:`test/fixtures/validation/unified_md_operators.json`.
+
+The default SpookyNet, SchNet and PhysNet presets were also measured on a
+nonperiodic 5,999-atom HcgC structure with their D4 or D3 heads enabled.
+:file:`test/fixtures/validation/molecular_pdb_md.json` records synchronized
+GPU force timings, memory peaks, agreement with the explicit CPU reference
+and the ASE input graph for each registered default. A radius graph controls
+the input edge count. Architectures that enumerate triplets, quadruplets or
+a second internal graph can still exceed device memory.
+
+SchNet can combine sender feature lookup, radial weighting and its cutoff
+envelope on large edge tensors. PhysNet can also sum the weighted messages
+directly into the receiving atoms. PaiNN combines the two gated vector
+messages with their receiver sum. ViSNet, QuinNet and Geodite share a kernel
+for the inner product of two projected angular features. These optional CUDA
+kernels run during eager ASE energy and force evaluation with FP32 or FP64
+inputs. PyTorch handles training, compilation, and unsupported layouts or
+toolchains. Set ``use_fused_kernels=False`` on the calculator to use its
+PyTorch path.
+
+To compare all six models on identical synthetic molecules and weights across
+two checkouts, run:
+
+.. code-block:: bash
+
+   python scripts/bench_md_messages.py --reference-tree /path/to/baseline \
+     --device cuda --dtype float32 --output md-messages.json
+
+The benchmark times individual energy-and-force evaluations after warmup and
+checks the results on each frame. SchNet and PhysNet use short-range energy
+models here. The measured configurations, including the larger scalar graphs,
+are recorded in :file:`test/fixtures/validation/md_message_passing.json`.
+
+For large CUDA graphs, EquFlash and spherical TACE evaluate radial weights
+and tensor products on subsets of edges. ViSNet, FreeCG, TorchMD-ET, eSCN,
+EquiformerV2, EquiformerV3 and TECE can compute all messages for a subset
+of receiving atoms and recompute their edge activations when taking forces.
+Each attention denominator includes the receiver's full neighborhood.
+LEFTNet and AlphaNet can recompute their wide local-frame encodings and
+directional gates. Dispatch uses graph size and precision. The vector and
+local-frame message paths also account for device memory capacity. To compare with
+the ordinary calculation on a given GPU, run :file:`scripts/bench_molecular_md.py`
+on the same checkpoint and trajectory with and without ``--no-fused-kernels``.
+
+The HcgC measurements in :file:`test/fixtures/validation/molecular_md_receiver_tiles.json`
+record synchronized energy and full-force evaluations for 545 and 5,999 atoms,
+the median of five timed frames after two warmups, and peak allocated GPU memory.
+:file:`test/fixtures/validation/molecular_md_latest.csv` lists the latest measured
+latencies for all 59 canonical presets and identifies the source of each row.
+The distinct SpookyNet comparison in
+:file:`test/fixtures/validation/molecular_md_spookynet_branch_replay.json`
+uses one four-member checkpoint to compare the pre-optimization baseline, the
+SpookyNet optimization branch, the development branch and the unified implementation
+on the same GPU.
 
 Measuring training and prediction
 ---------------------------------

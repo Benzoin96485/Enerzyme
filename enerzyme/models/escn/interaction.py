@@ -10,6 +10,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
+from ..mp.message.receiver_tiles import can_tile_degree_rotation, degree_messages, use_receiver_tiles
 from ..mp.equivariant import SO2Block, SO3Grid
 
 
@@ -104,6 +105,14 @@ class MessageBlock(torch.nn.Module):
         SO3_edge_rot,
         mappingReduced,
     ):
+        if (not torch.compiler.is_compiling() and can_tile_degree_rotation(SO3_edge_rot)
+                and use_receiver_tiles(self, rbf)):
+            def apply_tile(nodes, numbers, basis, edges, rotation):
+                return self._messages(nodes, numbers, basis, edges, rotation, mappingReduced)
+            return degree_messages(apply_tile, x, Za, rbf, edge_index, SO3_edge_rot)
+        return self._messages(x, Za, rbf, edge_index, SO3_edge_rot, mappingReduced)
+
+    def _messages(self, x, Za, rbf, edge_index, SO3_edge_rot, mappingReduced):
         x_edge = self.edge_block(
             rbf,
             Za[edge_index[0]],

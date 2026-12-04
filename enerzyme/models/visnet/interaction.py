@@ -299,7 +299,16 @@ class ViSInteraction(Module):
             )
         scalar_n = self.layernorm(scalar)
         vector_n = self.vec_layernorm(vector)
-        query = self.q_proj(scalar_n).reshape(n_atoms, self.num_heads, self.head_dim)
+        return self._receiver_update(scalar_n, vector_n, n_atoms, idx_i, idx_j, edge, window,
+                                     direction, defer_vector=defer_vector)
+
+    def _receiver_update(self, scalar_n, vector_n, n_receivers, idx_i, idx_j, edge, window,
+                         direction, *, defer_vector=False):
+        n_atoms = scalar_n.shape[0]
+        n_edges = idx_i.numel()
+        receiver_scalar = scalar_n if n_receivers == n_atoms else scalar_n[:n_receivers]
+        receiver_vector = vector_n if n_receivers == n_atoms else vector_n[:n_receivers]
+        query = self.q_proj(receiver_scalar).reshape(n_receivers, self.num_heads, self.head_dim)
         key = self.k_proj(scalar_n).reshape(n_atoms, self.num_heads, self.head_dim)
         value = self.v_proj(scalar_n).reshape(n_atoms, self.num_heads, self.head_dim)
         filter_key = F.silu(self.dk_proj(edge)).reshape(
@@ -309,7 +318,7 @@ class ViSInteraction(Module):
             n_edges, self.num_heads, self.head_dim
         )
         vec1, vec2, vec3 = torch.split(
-            self.vec_proj(vector_n), self.hidden_channels, dim=-1
+            self.vec_proj(receiver_vector), self.hidden_channels, dim=-1
         )
         vector_dot = (vec1 * vec2).sum(dim=1)
 
@@ -325,13 +334,13 @@ class ViSInteraction(Module):
         )
         if not defer_vector:
             vector_message = self._vector_message(scalar_message, vector_n, idx_j, direction)
-        aggregated_scalar = scatter_sum(scalar_message, idx_i, n_atoms)
+        aggregated_scalar = scatter_sum(scalar_message, idx_i, n_receivers)
         if not defer_vector:
-            aggregated_vector = scatter_sum(vector_message, idx_i, n_atoms)
+            aggregated_vector = scatter_sum(vector_message, idx_i, n_receivers)
         mixed = self.o_proj(aggregated_scalar)
         if self.vertex_type == "node":
             angle = self._receiver_angle(vector_n, idx_i, direction)
-            aggregated_angle = scatter_sum(angle, idx_i, n_atoms)
+            aggregated_angle = scatter_sum(angle, idx_i, n_receivers)
             out_scale, out_dot, out_angle, out_bias = torch.split(
                 mixed, self.hidden_channels, dim=-1
             )
