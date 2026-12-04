@@ -16,6 +16,17 @@ class FFSimulate:
         self.calculator_patch_module = None
         self.plumed_patch_module = None
         self.simulations = []
+        pretrained = self.config.Simulation.get("pretrained")
+        if pretrained:
+            if calculator_patch or model_config_path:
+                raise ValueError("Simulation.pretrained supplies the complete force field")
+            if plumed_patch:
+                self.plumed_patch_module = self._init_patch_module(plumed_patch)
+            self.simulations.append(Simulation(
+                config=self.config, model=None, model_path=None, out_dir=out_dir,
+                transform=None, pretrained=pretrained, plumed_patch_module=self.plumed_patch_module,
+            ))
+            return
         model_config_path = os.path.join(self.model_dir, 'config.yaml') if model_config_path is None else model_config_path
         model_config = YamlHandler(model_config_path).read_yaml()
         logger.info('Model Config: {}'.format(model_config))

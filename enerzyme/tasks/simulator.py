@@ -56,7 +56,7 @@ def get_optimizer(
 
 
 class Simulation:
-    def __init__(self, config: Dict, model: Module, model_path: str, out_dir: str, transform: Transform, calculator_patch_module: Optional[object]=None, plumed_patch_module: Optional[object]=None) -> None:
+    def __init__(self, config: Dict, model: Optional[Module], model_path: Optional[str], out_dir: str, transform: Optional[Transform], calculator_patch_module: Optional[object]=None, plumed_patch_module: Optional[object]=None, pretrained: Optional[Dict]=None) -> None:
         self.environment = config.Simulation.environment
         self.task = config.Simulation.task
         self.structure_file = config.System.structure_file
@@ -85,9 +85,15 @@ class Simulation:
         self.dtype = DTYPE_MAPPING[config.Simulation.get("dtype", "float64")]
         self.device = torch.device("cuda:0" if torch.cuda.is_available() and self.cuda else "cpu")
         # single ff simulation
-        self.model = model.to(device=self.device, dtype=self.dtype)
-        _load_state_dict(model, self.device, model_path, inference=True)
-        self.model.eval()
+        self.pretrained = pretrained
+        self.model = model
+        if pretrained is None:
+            self.model = model.to(device=self.device, dtype=self.dtype)
+            _load_state_dict(model, self.device, model_path, inference=True)
+            self.model.eval()
+        elif (self.uncertainty_calculator_config or self.external_calculator_config
+              or self.internal_calculator_weight != 1):
+            raise ValueError("Simulation.pretrained uses a single pretrained calculator")
         self.calculator = None
         self.out_dir = out_dir
         self.calculator_patch_module = calculator_patch_module
@@ -101,27 +107,40 @@ class Simulation:
             atoms.info.update({"spin": self.multiplicity, "charge": self.charge})
         self.systems = self.initial_structures.copy()
         self.system = self.systems[-1]
-        if self.calculator_patch_module is not None:
-            from .calculator import get_patched_calculator
-            self.external_calculator = get_patched_calculator(self.calculator_patch_module, self.external_calculator_config)
+        if self.pretrained is not None:
+            from .pretrained import pretrained_calculator
+            options = dict(self.pretrained)
+            name = options.pop("name")
+            options.setdefault("device", str(self.device))
+            if name == "mace-polar-1-s":
+                options.setdefault("default_dtype", str(self.dtype).split(".")[-1])
+            for atoms in self.systems:
+                atoms.info["multiplicity"] = self.multiplicity
+            self.calculator = pretrained_calculator(name, **options)
+            if self.Hartree_in_E is not None:
+                self.calculator.Hartree_in_E = self.Hartree_in_E
         else:
-            self.external_calculator = None
-        self.calculator = ASECalculator(
-            model=self.model,
-            Hartree_in_E=self.Hartree_in_E,
-            Bohr_in_R=self.Bohr_in_R,
-            device=self.device,
-            dtype=self.dtype,
-            neighbor_list_type=self.neighbor_list_type,
-            neighbor_list_cutoff=self.neighbor_list_cutoff,
-            neighbor_list_skin=self.neighbor_list_skin,
-            use_fused_kernels=self.use_fused_kernels,
-            transform=self.transform,
-            internal_calculator_weight=self.internal_calculator_weight,
-            external_calculator=self.external_calculator,
-            external_calculator_config=self.external_calculator_config,
-            uncertainty_calculator_config=self.uncertainty_calculator_config
-        )
+            if self.calculator_patch_module is not None:
+                from .calculator import get_patched_calculator
+                self.external_calculator = get_patched_calculator(self.calculator_patch_module, self.external_calculator_config)
+            else:
+                self.external_calculator = None
+            self.calculator = ASECalculator(
+                model=self.model,
+                Hartree_in_E=self.Hartree_in_E,
+                Bohr_in_R=self.Bohr_in_R,
+                device=self.device,
+                dtype=self.dtype,
+                neighbor_list_type=self.neighbor_list_type,
+                neighbor_list_cutoff=self.neighbor_list_cutoff,
+                neighbor_list_skin=self.neighbor_list_skin,
+                use_fused_kernels=self.use_fused_kernels,
+                transform=self.transform,
+                internal_calculator_weight=self.internal_calculator_weight,
+                external_calculator=self.external_calculator,
+                external_calculator_config=self.external_calculator_config,
+                uncertainty_calculator_config=self.uncertainty_calculator_config
+            )
         if self.constraint_config is not None:
             self.constraints = []
             for k, v in self.constraint_config.items():

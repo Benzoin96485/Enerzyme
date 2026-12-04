@@ -99,3 +99,67 @@ input structure (for example, extended XYZ). Under :code:`Simulation`, set
 :code:`neighbor_list: cutoff` and :code:`neighbor_list_cutoff` to the search
 radius used for training. The calculator rebuilds the periodic images from the
 current positions and cell at each evaluation.
+
+Public MACE-POLAR-1-S and SO3LR-Tauri-M weights
+----------------------------------------------
+
+The native presets support a single nonperiodic system. They report ASE
+energies in eV, forces in eV/Å and atomic charges in elementary charge units.
+Supply the molecular charge and spin multiplicity. The Tauri preset selects
+theory head 5 of the June 2026 medium checkpoint.
+
+Convert each checkpoint once, using the publisher's Python environment
+to decode its serialization format. The converter verifies the release file's
+SHA-256 and writes ordinary tensors. Run the two commands with separate
+Python executables for MACE and SO3LR respectively::
+
+    python scripts/convert_public_md_weights.py mace-polar-1-s MACE-POLAR-1-S.model mace-1s.pt
+    python scripts/convert_public_md_weights.py so3lr-tauri-m-2606 so3lr-tauri-m-2606 tauri.npz
+
+For SO3LR the second model argument can also be the release directory or its
+params.pkl file. Simulation uses the Enerzyme environment. The native MACE
+interaction, symmetric product, spin updates, Gaussian electrostatics,
+So3krates attention and Tauri energy heads run in PyTorch.
+
+Set the following keys in an existing simulation YAML to select MACE::
+
+    Simulation:
+      cuda: true
+      dtype: float64
+      pretrained:
+        name: mace-polar-1-s
+        checkpoint: mace-1s.pt
+        atoms_per_block: 64
+
+For Tauri use these keys::
+
+    Simulation:
+      cuda: true
+      pretrained:
+        name: so3lr-tauri-m-2606
+        checkpoint: tauri.npz
+        precision: mixed
+        lr_cutoff: 100.0
+
+The Tauri long-range cutoff is in Å. Mixed precision forms displacements from
+double-precision coordinates. GPU inference tiles the long-range pair sum
+and its first derivatives. MACE tiles its local interaction by receiving atom
+and recomputes edge tensors during the force calculation.
+
+The same presets can be attached to ASE directly::
+
+    from enerzyme.tasks.pretrained import pretrained_calculator
+
+    atoms.info.update(charge=-3, multiplicity=1)
+    atoms.calc = pretrained_calculator("mace-polar-1-s", "mace-1s.pt")
+    forces = atoms.get_forces()
+
+To repeat the reference comparison, set ENERZYME_MACE_POLAR_1S and
+ENERZYME_SO3LR_TAURI_M to the converted files and run::
+
+    pytest test/test_public_md_weights.py
+
+The fixture contains a synthetic 16-atom molecular doublet and the energy and
+Cartesian forces from the two original repositories. The check_pretrained_md.py
+script also compares identical starting structures, a deterministic
+perturbation and independent short Velocity Verlet trajectories.

@@ -279,6 +279,7 @@ class PolarFieldLayer(BaseFFLayer):
         feature_offset: float = 0.1,
         field_feature_norms: Optional[List[float]] = None,
         electrostatics_backend: str = "displaced",
+        published_s_readout: bool = False,
     ) -> None:
         super().__init__(
             input_fields={"atom_feature", "Za", "Ra", "batch_seg", "Q", "S", "pbc"},
@@ -293,6 +294,7 @@ class PolarFieldLayer(BaseFFLayer):
         )
         if electrostatics_backend not in ("displaced", "analytic"):
             raise ValueError(f"unknown electrostatics_backend {electrostatics_backend!r}")
+        self.published_s_readout = published_s_readout
         self.electrostatics_backend = electrostatics_backend
         self.max_Za = int(max_Za)
         self.node_irreps, self.num_output_blocks = feature_spec(
@@ -494,6 +496,7 @@ class PolarFieldLayer(BaseFFLayer):
             one_hot = one_hot_species(Za.long(), self.max_Za + 1, layers.dtype)
         else:
             one_hot = torch.nn.functional.one_hot(Za.long(), num_classes=self.max_Za + 1).to(layers.dtype)
+        initial_density = density
         for update in self.updates:
             potential = self._spin_potential(density, Ra, batch_seg, potential_pairs)
             correction = update(
@@ -505,11 +508,18 @@ class PolarFieldLayer(BaseFFLayer):
             delta = correction[:, : self.spin_width].view(n_atoms, 2, self.nlm)
             next_fukui = correction[:, self.spin_width :]
             density = self._equilibrate(density + delta, next_fukui, charge, spin, batch_seg)
-        final_potential = self._spin_potential(density, Ra, batch_seg, potential_pairs)
+        # The released S checkpoint uses the field that drove the last update
+        # and the sum of its initial and final equilibrated densities.
+        if self.published_s_readout and len(self.updates):
+            final_potential = potential
+            readout_density = initial_density + density
+        else:
+            final_potential = self._spin_potential(density, Ra, batch_seg, potential_pairs)
+            readout_density = density
         if self.add_nonlocal_energy:
             nonlocal_energy = self.nonlocal_head(
                 layers[:, :, -1],
-                density.reshape(n_atoms, self.spin_width),
+                readout_density.reshape(n_atoms, self.spin_width),
                 final_potential,
             )
         else:
