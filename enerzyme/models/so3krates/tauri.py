@@ -250,7 +250,10 @@ class TauriM(nn.Module):
             (head(x) + shift(z)).squeeze(-1)
             for head, shift in zip(self.heads, self.shifts)
         ]
-        q = q + (charge - q.sum()) / len(z)
+        # The unconstrained head has a large common offset. Accumulate and
+        # subtract it in double precision before returning mixed-precision charges.
+        raw_q = q.double()
+        q = (raw_q + (charge - raw_q.sum()) / len(z)).to(q.dtype)
         a = a.abs() * self.dispersion_alphas[z - 1]
         c = c.abs() * self.dispersion_c6[z - 1]
         rep = (
