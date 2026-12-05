@@ -139,6 +139,7 @@ def test_tauri_table_tracks_electronic_state_and_weights():
     atoms = Atoms(numbers=[1, 8] * 128, positions=np.random.default_rng(5).uniform(0, 30, (256, 3)))
     calc = pretrained_calculator("so3lr-tauri-m-2606", path)
     reference = pretrained_calculator("so3lr-tauri-m-2606", path, attention_tables=False)
+    double = pretrained_calculator("so3lr-tauri-m-2606", path, device="cpu", precision="float64")
     last_table = None
     for charge, spin, swap in [(0, 1, False), (-1, 2, False), (-1, 2, True)]:
         atoms.info.update(charge=charge, multiplicity=spin)
@@ -148,9 +149,25 @@ def test_tauri_table_tracks_electronic_state_and_weights():
         forces = atoms.get_forces()
         key, table = calc._table_cache
         assert table is not None and table is not last_table
+        # Compare the cached coefficients directly. Atomic reductions in the
+        # later layers can round differently even on two identical GPU calls.
+        calc._table_cache = None
+        rebuilt = calc._attention_tables(torch.as_tensor(atoms.numbers, device=calc.device))
+        assert torch.equal(table.types, rebuilt.types)
+        assert torch.equal(table.values, rebuilt.values)
+        assert torch.equal(table.coefficients, rebuilt.coefficients)
+        assert all(torch.equal(a, b) for a, b in zip(table.radial, rebuilt.radial))
+        last_table = rebuilt
+        # This random gas includes a 0.53 Å contact. Assess FP32 accuracy
+        # against direct FP64 forces, accounting for the ordinary mixed path's
+        # own round-off on each electronic state.
+        atoms.calc = double
+        target = atoms.get_forces()
         atoms.calc = reference
-        np.testing.assert_allclose(forces, atoms.get_forces(), atol=3e-4, rtol=2e-5)
-        last_table = table
+        direct_error = atoms.get_forces() - target
+        lookup_error = forces - target
+        assert np.linalg.norm(lookup_error) <= 1.25 * np.linalg.norm(direct_error)
+        assert np.abs(lookup_error).max() <= 1.25 * np.abs(direct_error).max()
     state_dict = calc.model.state_dict()
     calc.model.load_state_dict(state_dict)
     atoms.positions += 0.001

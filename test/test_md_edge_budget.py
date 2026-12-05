@@ -89,3 +89,35 @@ def test_scalar_field_matches_full_projection_only_for_scalar_nodes(monkeypatch,
     for actual, reference in zip(evaluate(), expected):
         torch.testing.assert_close(actual, reference, rtol=1e-10, atol=1e-10)
     assert flags == [irreps == "4x0e"] * (len(layer.updates) + 1)
+
+
+@pytest.mark.parametrize("edge_format", ["sparse", "ordered_sparse"])
+def test_tiled_so3lr_pair_terms_keep_periodic_images_and_atomic_gradients(edge_format):
+    from enerzyme.models.layers.dispersion.ts_qdo import TSQDODispersionEnergyLayer
+    from enerzyme.models.layers.electrostatics import ElectrostaticEnergyLayer
+    from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
+
+    options = dict(cutoff_lr=12., neighborlist_format_lr=edge_format, Hartree_in_E=units.Hartree)
+    electrostatic = ElectrostaticEnergyLayer(flavor="SO3LR", **options).double()
+    dispersion = TSQDODispersionEnergyLayer(cutoff_lr_damping=2., **options).double()
+    z = torch.tensor([1, 8, 11])
+    pos = torch.tensor([0.1, 1.5, 2.3], dtype=torch.float64, requires_grad=True)
+    q = torch.tensor([0.3, -0.8, 0.5], dtype=pos.dtype, requires_grad=True)
+    h = torch.tensor([0., 0.8, 1.1], dtype=pos.dtype, requires_grad=True)
+    # Repeated atom pairs belong to different periodic images, including a self-image.
+    i = torch.tensor([0, 0, 1, 2, 2])
+    j = torch.tensor([1, 1, 2, 0, 2])
+    offsets = pos.new_tensor([0., 5., -5., 10., 5.])
+    if edge_format == "sparse":
+        i, j, offsets = torch.cat((i, j)), torch.cat((j, i)), torch.cat((offsets, -offsets))
+    w = pos.new_tensor([0.3, -1.7, 1.2])
+
+    def evaluate(limit):
+        with md_inference_kernels(enabled=False, edge_limit=limit):
+            r = (pos[i] - pos[j] + offsets).abs()
+            ec = electrostatic.get_E_ele_a(r, q, i, j)
+            ed = dispersion.get_E_disp_a(z, h, r, i, j)
+            return (ec, ed, *torch.autograd.grad((ec*w + ed*w.roll(1)).sum(), (pos, q, h)))
+
+    for tiled, direct in zip(evaluate(2), evaluate(0)):
+        torch.testing.assert_close(tiled, direct, rtol=1e-13, atol=1e-13)
