@@ -119,11 +119,15 @@ class ScalarCoulomb(GaussianMultipoleEnergy):
 class Polar1S(nn.Module):
     cutoff = 6.0
 
-    def __init__(self, path, rows=64):
+    def __init__(self, path, rows=64, grouped_rows=None):
         super().__init__()
         if rows < 1:
             raise ValueError("Atom tile size must be positive")
         self.rows = rows
+        self.grouped_rows = rows if grouped_rows is None else grouped_rows
+        self.register_buffer("_cubic_pairs", None, persistent=False)
+        self.register_buffer("_cubic_weights", None, persistent=False)
+        self._cubic_key = None
         export = torch.load(path, map_location="cpu", weights_only=True)
         if export["model"] != "mace-polar-1-s":
             raise ValueError("Expected numeric MACE-POLAR-1-S weights")
@@ -227,28 +231,48 @@ class Polar1S(nn.Module):
                 f"Unmapped trainable state: {set(export['learned']) ^ assigned}"
             )
 
-    def forward(self, z, pos, send, recv, charge, spin):
+    def forward(self, z, pos, send, recv, charge, spin, *, grouped=False):
         ids = torch.searchsorted(self.atomic_numbers, z)
         if (ids >= len(self.atomic_numbers)).any() or not torch.equal(
             self.atomic_numbers[ids], z
         ):
             raise ValueError("Element missing from the pretrained species table")
-        attrs = F.one_hot(ids, 83).to(pos)
-        x = self.embed(attrs)
+        if not grouped:
+            attrs = F.one_hot(ids, 83).to(pos)
+            x = self.embed(attrs)
         delta = pos[recv] - pos[send]
         dist = delta.norm(dim=-1, keepdim=True)
         sh = self.sh(delta[:, [1, 2, 0]])
         radial = self.prefactor * torch.sin(self.bessel * dist) / dist
         t = dist / self.cutoff
         cut = (1 - 21 * t**5 + 35 * t**6 - 15 * t**7) * (t < 1)
+        if grouped:
+            from .polar_grouped import grouped_features
+            features = grouped_features(self, ids, send, recv, sh, radial, cut)
+        else:
+            features = self._direct_features(attrs, x, pos, send, recv, sh, radial, cut)
+        with md_inference_kernels():
+            fields = self.field.get_output(
+                features, ids, pos, Q=pos.new_tensor([charge]), S=pos.new_tensor([spin])
+            )
+        local = self.readout(features).flatten() * self.scale + self.shift
+        e = (
+            self.e0[ids].sum()
+            + local.sum()
+            + fields["E_nonlocal_a"].sum()
+            + fields["E_coulomb_a"].sum()
+        )
+        return e, fields["Qa"]
+
+    def _direct_features(self, attrs, x, pos, send, recv, sh, radial, cut):
         b = self.interaction
         nodes, skip = b.linear_up(x), b.skip_tp(x)
         source, target = b.source_embedding(attrs), b.target_embedding(attrs)
         res = b.linear_res(nodes)
-        bounds = torch.arange(0, len(z), self.rows, device=z.device)
+        bounds = torch.arange(0, len(x), self.rows, device=pos.device)
         offsets = torch.searchsorted(recv, bounds).tolist() + [len(recv)]
         parts = []
-        for i, start in enumerate(range(0, len(z), self.rows)):
+        for i, start in enumerate(range(0, len(x), self.rows)):
             s = slice(start, start + self.rows)
             edges = slice(offsets[i], offsets[i + 1])
             feat = recompute(
@@ -266,16 +290,4 @@ class Polar1S(nn.Module):
             parts.append(
                 recompute(self.product, feat, skip[s], pos.new_ones(len(res[s]), 1))
             )
-        features = torch.cat(parts)
-        with md_inference_kernels():
-            fields = self.field.get_output(
-                features, ids, pos, Q=pos.new_tensor([charge]), S=pos.new_tensor([spin])
-            )
-        local = self.readout(features).flatten() * self.scale + self.shift
-        e = (
-            self.e0[ids].sum()
-            + local.sum()
-            + fields["E_nonlocal_a"].sum()
-            + fields["E_coulomb_a"].sum()
-        )
-        return e, fields["Qa"]
+        return torch.cat(parts)

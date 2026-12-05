@@ -144,7 +144,20 @@ Set the following keys in an existing simulation YAML to select MACE::
       pretrained:
         name: mace-polar-1-s
         checkpoint: mace-1s.pt
-        atoms_per_block: 64
+        grouped_interaction: true
+
+On Hopper GPUs, frozen MACE-POLAR-1-S FP64 inference can group short-range
+messages by receiver and sender species before the 512-channel projection.
+The grouped path evaluates the checkpoint's scalar product as a cubic
+polynomial and differentiates it analytically. It is enabled by default for
+graphs with at least 100,000 directed edges and up to eight species. Set
+:code:`grouped_interaction: false` to use the original tensor product.
+The default receiver block sizes are 512 for grouped evaluation and 64 for
+direct evaluation. An explicit :code:`atoms_per_block` sets both sizes.
+The calculator retries direct evaluation if the grouped path runs out of
+CUDA memory. For repeated MD steps, :code:`neighbor_list_skin: 0.4`
+can reuse a padded neighbor list. Each step still applies the original
+6 Å short-range cutoff. The default skin for MACE is zero.
 
 For Tauri use these keys::
 

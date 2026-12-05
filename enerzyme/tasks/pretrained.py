@@ -1,5 +1,7 @@
 """ASE calculators using the native Enerzyme pretrained molecular presets."""
 
+from importlib.util import find_spec
+
 import numpy as np
 import torch
 from ase.calculators.calculator import Calculator, all_changes
@@ -20,7 +22,7 @@ class NativeMolecularCalculator(Calculator):
     implemented_properties = ["energy", "free_energy", "forces", "charges"]
 
     def __init__(self, model, device, dtype, mixed, neighbor_list_skin=0.0, attention_mode=None,
-                 attention_tables=False, paired_attention=False):
+                 attention_tables=False, paired_attention=False, grouped_interaction=False):
         super().__init__()
         self.model = model.to(device=device, dtype=dtype).eval().requires_grad_(False)
         self.device = torch.device(device)
@@ -35,6 +37,8 @@ class NativeMolecularCalculator(Calculator):
         self.attention_tables = attention_tables
         self._table_cache = None
         self.paired_attention = paired_attention
+        self.grouped_interaction = grouped_interaction
+        self._grouped_failed_edges = None
 
     def check_state(self, atoms, tol=1e-15):
         changes = super().check_state(atoms, tol)
@@ -87,14 +91,16 @@ class NativeMolecularCalculator(Calculator):
         reusable = torch.cuda.memory_reserved(self.device) - torch.cuda.memory_allocated(self.device)
         return edges * 6144 * width + 2**30 < 0.8 * (free + reusable)
 
+    def _frozen_unobserved(self):
+        return (not self.model.training and not any(p.requires_grad for p in self.model.parameters())
+                and not (nn_module._global_forward_hooks or nn_module._global_forward_pre_hooks
+                         or nn_module._global_backward_hooks or nn_module._global_backward_pre_hooks
+                         or has_module_hooks(self.model)))
+
     def _attention_tables(self, z):
         if (not self.attention_tables or self.device.type != "cuda" or len(z) < 256
                 or self.model.embedding.weight.dtype != torch.float32 or torch.is_autocast_enabled()
-                or self.model.training or any(p.requires_grad for p in self.model.parameters())):
-            return None
-        if (nn_module._global_forward_hooks or nn_module._global_forward_pre_hooks
-                or nn_module._global_backward_hooks or nn_module._global_backward_pre_hooks
-                or has_module_hooks(self.model)):
+                or not self._frozen_unobserved()):
             return None
         numbers = self.atoms.numbers
         # A weight reload, a different atom ordering or an electronic-state
@@ -118,7 +124,21 @@ class NativeMolecularCalculator(Calculator):
             self._table_cache = (key, table)
         return self._table_cache[1]
 
-    def _energy_forces(self, z, pos, send, recv, store):
+    def _use_grouped(self, edges):
+        if (not self.grouped_interaction or self.device.type != "cuda"
+                or self.position_dtype != torch.float64 or not 100_000 <= edges < 2**25
+                or torch.is_autocast_enabled()
+                or (self._grouped_failed_edges is not None and edges >= self._grouped_failed_edges)):
+            return False
+        if (torch.version.hip or torch.cuda.get_device_capability(self.device)[0] != 9
+                or find_spec("triton") is None or not self._frozen_unobserved()):
+            return False
+        species = np.unique(self.atoms.numbers).size
+        # Both the moments and the scalar product use 32-bit tile offsets.
+        rows = min(len(self.atoms), self.model.grouped_rows)
+        return species <= 8 and rows * max(16 * 65 * species, 16 * 512) < 2**31
+
+    def _energy_forces(self, z, pos, send, recv, store, grouped=False):
         kwargs = {} if self.attention_mode is None else {
             "checkpoint_attention": not store, "attention_tables": self._attention_tables(z)
         }
@@ -127,6 +147,8 @@ class NativeMolecularCalculator(Calculator):
                 and MIN_PAIRED_EDGES <= len(send) < 2**24 and len(z) < 2**24):
             from ..models.so3krates.tauri_attention import PairLayout
             kwargs["pair_layout"] = PairLayout.from_reciprocal_edges(send, recv, len(z))
+        if grouped:
+            kwargs["grouped"] = True
         energy, q = self.model(z, pos, send, recv, *self.electronic_state, **kwargs)
         return energy, q, -torch.autograd.grad(energy, pos)[0]
 
@@ -141,13 +163,17 @@ class NativeMolecularCalculator(Calculator):
             pos = torch.tensor(xyz, device=self.device, dtype=self.position_dtype, requires_grad=True)
             send, recv = self._short_edges(xyz, pos)
             store = self._store_attention(send.numel())
+            grouped = self._use_grouped(send.numel())
             retry = False
             try:
-                energy, q, forces = self._energy_forces(z, pos, send, recv, store)
+                energy, q, forces = self._energy_forces(z, pos, send, recv, store, grouped)
             except torch.cuda.OutOfMemoryError:
-                if self.attention_mode != "auto" or not store:
+                if grouped:
+                    self._grouped_failed_edges = send.numel()
+                elif self.attention_mode == "auto" and store:
+                    self._store_failed_edges = send.numel()
+                else:
                     raise
-                self._store_failed_edges = send.numel()
                 retry = True
             if retry:
                 # Leave the exception scope before retrying to release the failed graph.
@@ -166,17 +192,21 @@ def pretrained_calculator(
     device="cuda",
     default_dtype="float64",
     precision="mixed",
-    atoms_per_block=64,
+    atoms_per_block=None,
     lr_cutoff=100.0,
     neighbor_list_skin=None,
     attention_mode=None,
     attention_tables=None,
     paired_attention=None,
+    grouped_interaction=None,
 ):
     """Load numeric weights produced by scripts/convert_public_md_weights.py."""
+    rows = 64 if atoms_per_block is None else atoms_per_block
     if model == "so3lr-tauri-m-2606":
         from ..models.so3krates.tauri import TauriM
 
+        if grouped_interaction is not None:
+            raise ValueError("grouped_interaction applies only to MACE-POLAR-1-S")
         if paired_attention is None:
             paired_attention = True
         if not isinstance(paired_attention, bool):
@@ -191,7 +221,7 @@ def pretrained_calculator(
             raise ValueError("attention_mode must be auto, recompute or store")
         if neighbor_list_skin is None:
             neighbor_list_skin = 0.4
-        network = TauriM(checkpoint, lr_cutoff, atoms_per_block)
+        network = TauriM(checkpoint, lr_cutoff, rows)
         dtype_name = "float32" if precision == "mixed" else precision
         mixed = precision == "mixed"
     elif model == "mace-polar-1-s":
@@ -201,11 +231,16 @@ def pretrained_calculator(
             raise ValueError("attention_mode, attention_tables and paired_attention apply only to SO3LR-Tauri")
         if neighbor_list_skin is None:
             neighbor_list_skin = 0.0
-        network = Polar1S(checkpoint, atoms_per_block)
+        if grouped_interaction is None:
+            grouped_interaction = True
+        if not isinstance(grouped_interaction, bool):
+            raise ValueError("grouped_interaction must be a boolean")
+        network = Polar1S(checkpoint, rows, 512 if atoms_per_block is None else rows)
         dtype_name, mixed = default_dtype, False
     else:
         raise ValueError(f"Unknown model {model!r}")
     if dtype_name not in ("float64", "float32"):
         raise ValueError(f"Unsupported precision {dtype_name!r}")
     return NativeMolecularCalculator(network, device, getattr(torch, dtype_name), mixed,
-                                     neighbor_list_skin, attention_mode, attention_tables, paired_attention)
+                                     neighbor_list_skin, attention_mode, attention_tables,
+                                     paired_attention, grouped_interaction)
