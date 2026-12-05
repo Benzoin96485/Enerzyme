@@ -157,7 +157,7 @@ For Tauri use these keys::
         lr_cutoff: 100.0
         neighbor_list_skin: 0.4
         attention_mode: auto
-        first_layer_table: true
+        attention_tables: true
 
 These are the Tauri inference defaults. The skin is in Å. Candidate neighbors
 are rebuilt once an atom moves half the skin and filtered at the physical
@@ -165,11 +165,14 @@ cutoff on every call. Set the skin to zero to search at each step.
 :code:`attention_mode: auto` retains activations when CUDA memory permits
 and retries by recomputing them on allocation failure. Choose :code:`store`
 for retained activations or :code:`recompute` for the lower-memory path.
-The frozen first-layer attention uses a cubic Hermite table on CUDA for
-FP32 or mixed precision, for at least 256 atoms and at most 16 species.
-Its numerical interpolation also supplies the coordinate derivative. A new
+CUDA inference with frozen FP32 or mixed-precision weights uses cubic Hermite
+tables for at least 256 atoms and at most 16 species. The first layer stores
+attention by element pair. The next two layers tabulate their radial networks
+and evaluate their environment-dependent angular filters from the current
+coordinates at each step. The radial GPU kernel differentiates the same
+interpolant used for energy. A new
 atom ordering, molecular charge, spin or checkpoint invalidates the table.
-Set :code:`first_layer_table: false` to evaluate the radial networks directly.
+Set :code:`attention_tables: false` to evaluate the radial networks directly.
 
 The Tauri long-range cutoff is in Å. Mixed precision forms displacements from
 double-precision coordinates. GPU inference tiles the long-range pair sum

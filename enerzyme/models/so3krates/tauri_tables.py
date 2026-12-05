@@ -1,4 +1,4 @@
-"""Frozen Tauri first-layer attention as a function of element pair and softened radius."""
+"""Hermite tables for the frozen Tauri radial filters and first-layer element-pair attention."""
 import math
 from typing import NamedTuple
 
@@ -8,11 +8,12 @@ from torch.nn import functional as F
 from ..mp.ops import scatter_sum
 
 
-class FirstLayerTable(NamedTuple):
+class TauriAttentionTables(NamedTuple):
     coefficients: torch.Tensor
     types: torch.Tensor
     values: torch.Tensor
     spacing: float
+    radial: tuple[torch.Tensor, ...]
 
     def messages(self, radius, send, recv, harmonics, cutoff):
         coordinate = radius / self.spacing
@@ -30,8 +31,40 @@ class FirstLayerTable(NamedTuple):
         return scatter_sum(inv, recv, dim=0, dim_size=size), scatter_sum(angular * harmonics, recv, dim=0, dim_size=size)
 
 
+def _radial_samples(filters, basis, derivative):
+    first, _, last = filters.mlp_rbf
+    first_bias = None if first.bias is None else first.bias.double()
+    last_bias = None if last.bias is None else last.bias.double()
+    pre = F.linear(basis, first.weight.double(), first_bias)
+    radial = F.linear(F.silu(pre), last.weight.double(), last_bias)
+    sigmoid = pre.sigmoid()
+    dsilu = sigmoid * (1 + pre * (1 - sigmoid))
+    slope = F.linear(F.linear(derivative, first.weight.double()) * dsilu, last.weight.double())
+    return radial, slope
+
+
+def _coefficients(samples, slopes, spacing, dtype):
+    # Input dimensions are [..., grid, channel].
+    dy = samples[..., 1:, :] - samples[..., :-1, :]
+    left = slopes[..., :-1, :] * spacing
+    right = slopes[..., 1:, :] * spacing
+    return torch.stack((samples[..., :-1, :], left, 3 * dy - 2 * left - right,
+                        left + right - 2 * dy), dim=-2).to(dtype).contiguous()
+
+
+def radial_values(radius, coefficients, spacing):
+    if radius.is_cuda and radius.dtype == torch.float32:
+        from .tauri_radial import RadialFilters
+        return RadialFilters.apply(radius, coefficients, spacing)
+    coordinate = radius / spacing
+    index = coordinate.long().clamp(0, len(coefficients) - 1)
+    t = (coordinate - index)[:, None]
+    c0, c1, c2, c3 = coefficients[index].unbind(1)
+    return c0 + t * (c1 + t * (c2 + t * c3))
+
+
 @torch.no_grad()
-def build_first_layer_table(model, z, charge, spin, representatives, types):
+def build_attention_tables(model, z, charge, spin, representatives, types):
     # All atoms of a species share the initial features in this fixed molecule.
     # Compute the electronic embedding on the complete system for its normalization.
     x0 = model.initial_features(z, charge, spin)[representatives]
@@ -58,23 +91,18 @@ def build_first_layer_table(model, z, charge, spin, representatives, types):
     samples, slopes = [], []
     for filters, query, key, norm in ((block.filter_net_inv, qi, ki, block.att_norm_inv),
                                       (block.filter_net_ev, qe, ke, block.att_norm_ev)):
-        first, _, last = filters.mlp_rbf
-        first_bias = None if first.bias is None else first.bias.double()
-        last_bias = None if last.bias is None else last.bias.double()
-        pre = F.linear(basis, first.weight.double(), first_bias)
-        radial = F.linear(F.silu(pre), last.weight.double(), last_bias)
-        sigmoid = pre.sigmoid()
-        dsilu = sigmoid * (1 + pre * (1 - sigmoid))
-        dr = F.linear(F.linear(derivative, first.weight.double()) * dsilu, last.weight.double())
+        radial, dr = _radial_samples(filters, basis, derivative)
         # ev starts at exactly zero, including its contractions on every edge.
         radial = radial + filters.mlp_ev(x.new_zeros(1, 4)).double()
         factor = (query[:, None].double() * key[None, :].double()).flatten(0, 1) / norm
         samples.append(torch.einsum("phd,ghd->pgh", factor, radial.reshape(len(grid), 4, -1)))
         slopes.append(torch.einsum("phd,ghd->pgh", factor, dr.reshape(len(grid), 4, -1)))
-    y = torch.cat(samples, dim=-1)
-    m = torch.cat(slopes, dim=-1) * spacing
-    dy = y[:, 1:] - y[:, :-1]
-    left, right = m[:, :-1], m[:, 1:]
-    coefficients = torch.stack((y[:, :-1], left, 3 * dy - 2 * left - right,
-                                left + right - 2 * dy), dim=2).to(x.dtype)
-    return FirstLayerTable(coefficients, types, values, spacing)
+    pair_table = _coefficients(torch.cat(samples, -1), torch.cat(slopes, -1), spacing, x.dtype)
+    radial_tables = []
+    for layer in model.layers[1:]:
+        filters = layer.attention
+        inv, di = _radial_samples(filters.filter_net_inv, basis, derivative)
+        ev, de = _radial_samples(filters.filter_net_ev, basis, derivative)
+        radial_tables.append(_coefficients(torch.cat((inv, ev), -1), torch.cat((di, de), -1),
+                                           spacing, x.dtype))
+    return TauriAttentionTables(pair_table, types, values, spacing, tuple(radial_tables))

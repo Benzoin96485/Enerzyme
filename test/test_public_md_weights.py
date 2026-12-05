@@ -83,7 +83,7 @@ def test_verlet_neighbors_follow_cutoff_and_rebuild():
 
 def test_tauri_table_energy_and_coordinate_derivative():
     import torch
-    from enerzyme.models.so3krates.tauri_first_layer import build_first_layer_table
+    from enerzyme.models.so3krates.tauri_tables import build_attention_tables
 
     path = os.environ.get("ENERZYME_SO3LR_TAURI_M")
     if path is None:
@@ -94,10 +94,10 @@ def test_tauri_table_energy_and_coordinate_derivative():
     z = torch.as_tensor(atoms.numbers)
     pos = torch.tensor(atoms.positions, requires_grad=True)
     _, first, types = np.unique(atoms.numbers, return_index=True, return_inverse=True)
-    table = build_first_layer_table(calc.model, z, -1, 1, torch.tensor(first), torch.tensor(types))
+    table = build_attention_tables(calc.model, z, -1, 1, torch.tensor(first), torch.tensor(types))
     send, recv = calc._short_edges(atoms.positions, pos)
     def outputs(table):
-        energy, q = calc.model(z, pos, send, recv, -1, 1, first_layer=table)
+        energy, q = calc.model(z, pos, send, recv, -1, 1, attention_tables=table)
         return energy, torch.autograd.grad(energy, pos)[0], q
     for actual, reference in zip(outputs(table), outputs(None)):
         torch.testing.assert_close(actual, reference, rtol=0, atol=2e-6)
@@ -112,7 +112,7 @@ def test_auto_attention_retries_coordinate_force_on_oom(monkeypatch):
     class Trial(nn.Module):
         cutoff = 2.0
 
-        def forward(self, z, pos, send, recv, charge, spin, *, checkpoint_attention, first_layer):
+        def forward(self, z, pos, send, recv, charge, spin, *, checkpoint_attention, attention_tables):
             modes.append(checkpoint_attention)
             if not checkpoint_attention:
                 raise torch.cuda.OutOfMemoryError("simulated exhausted activation storage")
@@ -135,7 +135,7 @@ def test_tauri_table_tracks_electronic_state_and_weights():
     # The published lookup applies only to molecules large enough to amortize initialization.
     atoms = Atoms(numbers=[1, 8] * 128, positions=np.random.default_rng(5).uniform(0, 30, (256, 3)))
     calc = pretrained_calculator("so3lr-tauri-m-2606", path)
-    reference = pretrained_calculator("so3lr-tauri-m-2606", path, first_layer_table=False)
+    reference = pretrained_calculator("so3lr-tauri-m-2606", path, attention_tables=False)
     last_table = None
     for charge, spin, swap in [(0, 1, False), (-1, 2, False), (-1, 2, True)]:
         atoms.info.update(charge=charge, multiplicity=spin)

@@ -111,6 +111,16 @@ class TauriLayer(nn.Module):
         dx, de = self.attention(x, ev, rbf, sender, receiver, harmonics, cutoff)
         return self.update(x, ev, dx, de)
 
+    def tabulated(self, x, ev, radius, sender, receiver, harmonics, cutoff, coefficients, spacing):
+        from .tauri_tables import radial_values
+        block = self.attention
+        radial_inv, radial_ev = radial_values(radius, coefficients, spacing).chunk(2, dim=-1)
+        differences = block.so3_conv_invariants(ev[sender] - ev[receiver])
+        w_inv = radial_inv + block.filter_net_inv.mlp_ev(differences)
+        w_ev = radial_ev + block.filter_net_ev.mlp_ev(differences)
+        dx, de = block._attend(x, ev, w_inv, w_ev, sender, receiver, harmonics, cutoff, False)
+        return self.update(x, ev, dx, de)
+
     def update(self, x, ev, dx, de):
         x, ev = rms(x + dx), ev + de
         x = x + self.residual(F.silu(x))
@@ -225,7 +235,7 @@ class TauriM(nn.Module):
         return (self.embedding(z) + self.electronic[0](z, charge)
                 + self.electronic[1](z, spin)) / math.sqrt(3.0)
 
-    def forward(self, z, pos, sender, receiver, charge, spin, *, checkpoint_attention=True, first_layer=None):
+    def forward(self, z, pos, sender, receiver, charge, spin, *, checkpoint_attention=True, attention_tables=None):
         if len(z) == 0 or (z < 1).any() or (z > len(self.dispersion_c6)).any():
             raise ValueError("The Tauri dispersion tables require nuclei with Z=1..86")
         x0 = self.initial_features(z, charge, spin)
@@ -236,22 +246,27 @@ class TauriM(nn.Module):
         hi = torch.maximum(z[sender], z[receiver]) - 1
         d0 = self.rmin[lo, hi] + 0.05
         rf = torch.where(r >= d0, r, d0 - 0.05 * torch.tanh((d0 - r) / 0.05))
-        t = torch.exp(-0.944863062918464 * rf[:, None])
-        rbf = torch.exp(
-            self.log_binomial + self.k * torch.log(t) + (31 - self.k) * torch.log1p(-t)
-        )
+        if attention_tables is None:
+            t = torch.exp(-0.944863062918464 * rf[:, None])
+            rbf = torch.exp(
+                self.log_binomial + self.k * torch.log(t) + (31 - self.k) * torch.log1p(-t)
+            )
         t = r / self.cutoff
         cut = 1 - 10 * t**3 + 15 * t**4 - 6 * t**5
         x, ev = x0, x0.new_zeros(len(z), 24)
         for i, layer in enumerate(self.layers):
             xin = self.resid_lambdas[i] * x + self.x0_lambdas[i] * x0
-            if i == 0 and first_layer is not None:
-                dx, de = first_layer.messages(rf, sender, receiver, sh, cut)
+            if attention_tables is not None and i == 0:
+                dx, de = attention_tables.messages(rf, sender, receiver, sh, cut)
                 x, ev = layer.update(xin, ev, dx, de)
-            elif checkpoint_attention:
-                x, ev = tiled(layer, xin, ev, rbf, sender, receiver, sh, cut)
+                continue
+            if attention_tables is None:
+                fn, args = layer, (xin, ev, rbf, sender, receiver, sh, cut)
             else:
-                x, ev = layer(xin, ev, rbf, sender, receiver, sh, cut)
+                fn = layer.tabulated
+                args = (xin, ev, rf, sender, receiver, sh, cut, attention_tables.radial[i - 1],
+                        attention_tables.spacing)
+            x, ev = tiled(fn, *args) if checkpoint_attention else fn(*args)
         local = (
             self.local(x)[:, self.head] * self.atomic_scales[z] + self.energy_offset[z]
         )

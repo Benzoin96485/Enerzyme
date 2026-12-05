@@ -256,6 +256,11 @@ class EuclideanAttentionBlock(Module):
         filter_w_inv = self.filter_net_inv(rbf, ev_differences_invariants)
         filter_w_ev = self.filter_net_ev(rbf, ev_differences_invariants)
 
+        return self._attend(inv_features, ev_features, filter_w_inv, filter_w_ev, senders,
+                            receivers, sh_vectors, cutoffs, return_att)
+
+    def _attend(self, inv_features, ev_features, filter_w_inv, filter_w_ev, senders,
+                receivers, sh_vectors, cutoffs, return_att):
         filter_w_inv = filter_w_inv.reshape(-1, self.inv_heads, self.inv_head_dim)
         filter_w_ev = filter_w_ev.reshape(-1, self.ev_heads, self.ev_head_dim)
         inv_features_inv = inv_features.view(-1, self.inv_heads, self.inv_head_dim)

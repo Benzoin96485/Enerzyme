@@ -16,7 +16,7 @@ class NativeMolecularCalculator(Calculator):
     implemented_properties = ["energy", "free_energy", "forces", "charges"]
 
     def __init__(self, model, device, dtype, mixed, neighbor_list_skin=0.0, attention_mode=None,
-                 first_layer_table=False):
+                 attention_tables=False):
         super().__init__()
         self.model = model.to(device=device, dtype=dtype).eval().requires_grad_(False)
         self.device = torch.device(device)
@@ -28,7 +28,7 @@ class NativeMolecularCalculator(Calculator):
         self._neighbor_cache = None
         self.attention_mode = attention_mode
         self._store_failed_edges = None
-        self.first_layer_table = first_layer_table
+        self.attention_tables = attention_tables
         self._table_cache = None
 
     def check_state(self, atoms, tol=1e-15):
@@ -82,8 +82,8 @@ class NativeMolecularCalculator(Calculator):
         reusable = torch.cuda.memory_reserved(self.device) - torch.cuda.memory_allocated(self.device)
         return edges * 6144 * width + 2**30 < 0.8 * (free + reusable)
 
-    def _first_layer(self, z):
-        if (not self.first_layer_table or self.device.type != "cuda" or len(z) < 256
+    def _attention_tables(self, z):
+        if (not self.attention_tables or self.device.type != "cuda" or len(z) < 256
                 or self.model.embedding.weight.dtype != torch.float32 or torch.is_autocast_enabled()
                 or self.model.training or any(p.requires_grad for p in self.model.parameters())):
             return None
@@ -95,15 +95,15 @@ class NativeMolecularCalculator(Calculator):
         # A weight reload, a different atom ordering or an electronic-state
         # change requires rebuilding the frozen element-pair responses.
         versions = tuple((id(t), t._version) for t in (*self.model.parameters(), *self.model.buffers()))
-        key = (numbers.tobytes(), self.electronic_state, z.device, versions)
+        key = (numbers.tobytes(), self.electronic_state, self.model.cutoff, z.device, versions)
         if self._table_cache is None or self._table_cache[0] != key:
-            from ..models.so3krates.tauri_first_layer import build_first_layer_table
+            from ..models.so3krates.tauri_tables import build_attention_tables
             elements, first, types = np.unique(numbers, return_index=True, return_inverse=True)
             table = None
             if (len(elements) <= 16 and elements[0] >= 1 and elements[-1] <= len(self.model.dispersion_c6)
                     and self.model.rmin.min() >= 0 and self.model.rmin.max() + 0.05 < self.model.cutoff):
                 try:
-                    table = build_first_layer_table(
+                    table = build_attention_tables(
                         self.model, z, *self.electronic_state, torch.as_tensor(first, device=z.device),
                         torch.as_tensor(types, device=z.device),
                     )
@@ -115,7 +115,7 @@ class NativeMolecularCalculator(Calculator):
 
     def _energy_forces(self, z, pos, send, recv, store):
         kwargs = {} if self.attention_mode is None else {
-            "checkpoint_attention": not store, "first_layer": self._first_layer(z)
+            "checkpoint_attention": not store, "attention_tables": self._attention_tables(z)
         }
         energy, q = self.model(z, pos, send, recv, *self.electronic_state, **kwargs)
         return energy, q, -torch.autograd.grad(energy, pos)[0]
@@ -160,16 +160,16 @@ def pretrained_calculator(
     lr_cutoff=100.0,
     neighbor_list_skin=None,
     attention_mode=None,
-    first_layer_table=None,
+    attention_tables=None,
 ):
     """Load numeric weights produced by scripts/convert_public_md_weights.py."""
     if model == "so3lr-tauri-m-2606":
         from ..models.so3krates.tauri import TauriM
 
-        if first_layer_table is None:
-            first_layer_table = True
-        if not isinstance(first_layer_table, bool):
-            raise ValueError("first_layer_table must be a boolean")
+        if attention_tables is None:
+            attention_tables = True
+        if not isinstance(attention_tables, bool):
+            raise ValueError("attention_tables must be a boolean")
         if attention_mode is None:
             attention_mode = "auto"
         if attention_mode not in ("auto", "recompute", "store"):
@@ -182,8 +182,8 @@ def pretrained_calculator(
     elif model == "mace-polar-1-s":
         from ..models.mace.polar_1s import Polar1S
 
-        if attention_mode is not None or first_layer_table is not None:
-            raise ValueError("attention_mode and first_layer_table apply only to SO3LR-Tauri")
+        if attention_mode is not None or attention_tables is not None:
+            raise ValueError("attention_mode and attention_tables apply only to SO3LR-Tauri")
         if neighbor_list_skin is None:
             neighbor_list_skin = 0.0
         network = Polar1S(checkpoint, atoms_per_block)
@@ -193,4 +193,4 @@ def pretrained_calculator(
     if dtype_name not in ("float64", "float32"):
         raise ValueError(f"Unsupported precision {dtype_name!r}")
     return NativeMolecularCalculator(network, device, getattr(torch, dtype_name), mixed,
-                                     neighbor_list_skin, attention_mode, first_layer_table)
+                                     neighbor_list_skin, attention_mode, attention_tables)
