@@ -102,3 +102,32 @@ def test_reverse_geometry_and_coordinate_gradient():
     a = torch.autograd.grad(actual, pos, probes)[0]
     b = torch.autograd.grad(ref, pos, probes)[0]
     torch.testing.assert_close(a, b, atol=5e-6, rtol=5e-6)
+
+
+def test_calculator_selects_paired_attention(monkeypatch):
+    pytest.importorskip("triton")
+    from enerzyme.tasks import pretrained
+
+    class Probe(torch.nn.Module):
+        def forward(self, z, pos, sender, receiver, charge, spin, **options):
+            self.layout = options.get("pair_layout")
+            return pos.square().sum(), pos.new_zeros(len(z))
+
+    monkeypatch.setattr(pretrained, "MIN_PAIRED_EDGES", 4)
+    calc = pretrained.NativeMolecularCalculator(Probe(), "cpu", torch.float32, False,
+                                                attention_mode="auto", paired_attention=True)
+    calc.electronic_state = (0, 0)
+    z = torch.ones(3, dtype=torch.long)
+    pos = torch.zeros(3, 3, requires_grad=True)
+    send = torch.tensor([1, 0, 2, 1])
+    recv = torch.tensor([0, 1, 1, 2])
+    for allow, table, store, n_edges, expected in [
+            (True, object(), True, 4, True),
+            (False, object(), True, 4, False),
+            (True, None, True, 4, False),
+            (True, object(), False, 4, False),
+            (True, object(), True, 2, False)]:
+        calc.paired_attention = allow
+        monkeypatch.setattr(calc, "_attention_tables", lambda z, table=table: table)
+        calc._energy_forces(z, pos, send[:n_edges], recv[:n_edges], store)
+        assert (calc.model.layout is not None) == expected
