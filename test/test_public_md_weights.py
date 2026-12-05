@@ -79,6 +79,9 @@ def test_verlet_neighbors_follow_cutoff_and_rebuild():
         assert list(zip(send.tolist(), recv.tolist())) == ([(1, 0), (0, 1)] if inside else [])
         assert (cache is not calc._neighbor_cache) == rebuild
         cache = calc._neighbor_cache
+    xyz[1, 0] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        calc._short_edges(xyz, torch.from_numpy(xyz).float())
 
 
 def test_tauri_table_energy_and_coordinate_derivative():

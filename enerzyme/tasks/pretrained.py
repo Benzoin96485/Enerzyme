@@ -51,7 +51,7 @@ class NativeMolecularCalculator(Calculator):
         rebuild = cache is None or cache[0] != key or skin == 0
         if not rebuild:
             displacement = xyz - cache[1]
-            rebuild = np.any(np.einsum("ij,ij->i", displacement, displacement) >= (skin / 2) ** 2)
+            rebuild = not np.all(np.einsum("ij,ij->i", displacement, displacement) < (skin / 2) ** 2)
         if rebuild:
             pairs = cKDTree(xyz).query_pairs(cutoff + skin, output_type="ndarray")
             send, recv = np.concatenate((pairs, pairs[:, ::-1]), axis=0).T
