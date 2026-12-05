@@ -1,0 +1,104 @@
+"""Check both directions and the coordinate VJP of the frozen Tauri attention kernels."""
+import os
+
+import pytest
+import torch
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() and os.getenv("TRITON_INTERPRET") != "1",
+                    reason="requires CUDA or the Triton interpreter")
+@pytest.mark.parametrize("pairs", [[], [(0, 4)], [(0, j) for j in range(1, 35)] + [(2, 5), (11, 19)]])
+def test_reciprocal_attention(pairs):
+    from enerzyme.models.so3krates.tauri_attention import PairLayout, PairScores
+    from enerzyme.models.so3krates.tauri_messages import WeightedMessages
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    n, norm = 39, 16.
+    rng = torch.Generator(device=device).manual_seed(444)
+    def tensor(*shape):
+        return torch.randn(*shape, generator=rng, device=device, requires_grad=True)
+
+    both = pairs + [(b, a) for a, b in reversed(pairs)]
+    send, recv = torch.tensor(sorted(both, key=lambda p: p[1]), device=device,
+                              dtype=torch.long).reshape(-1, 2).T.contiguous()
+    graph = PairLayout.from_reciprocal_edges(send, recv, n)
+    q, k, v = (tensor(n, 4, 32) for _ in range(3))
+    filt = tensor(len(pairs), 128)
+    sh, angular = tensor(len(send), 24), tensor(len(send), 4)
+    scores = PairScores.apply(q, k, filt, send, graph, norm)
+    weights = filt.view(-1, 4, 32)[graph.edge_to_slot.long() // 2]
+    ref_scores = (q[recv] * (k[send] * weights)).sum(-1) / norm
+    reference_inv = v.new_zeros((n, 4, 32)).index_add(0, recv, ref_scores[:, :, None] * v[send])
+    repeats = torch.tensor([3, 5, 7, 9], device=device)
+    reference_ev = sh.new_zeros((n, 24)).index_add(0, recv, angular.repeat_interleave(repeats, dim=1) * sh)
+    dx, de = WeightedMessages.apply(scores, angular, v, send, recv, sh, graph)
+    probe_x, probe_y = tensor(n, 128), tensor(n, 24)
+    ref = (reference_inv.view(n, 128), reference_ev)
+    for actual, expected in zip((dx, de, scores), (*ref, ref_scores)):
+        torch.testing.assert_close(actual, expected, rtol=4e-5, atol=8e-6)
+    inputs = (q, k, v, filt, sh, angular)
+    grads = torch.autograd.grad((dx, de), inputs, (probe_x, probe_y))
+    reference = torch.autograd.grad(ref, inputs, (probe_x, probe_y))
+    for actual, expected in zip(grads, reference):
+        torch.testing.assert_close(actual, expected, rtol=4e-5, atol=1e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() and os.getenv("TRITON_INTERPRET") != "1",
+                    reason="requires CUDA or the Triton interpreter")
+def test_species_value_messages():
+    from enerzyme.models.so3krates.tauri_attention import PairLayout
+    from enerzyme.models.so3krates.tauri_messages import WeightedMessages
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    send = torch.tensor([1, 0, 3, 1], device=device)
+    recv = torch.tensor([0, 1, 1, 3], device=device)
+    types = torch.tensor([0, 1, 0, 0, 1], device=device)
+    graph = PairLayout.from_reciprocal_edges(send, recv, len(types))
+    generator = torch.Generator(device=device).manual_seed(57)
+    def rand(*shape):
+        return torch.randn(*shape, device=device, generator=generator)
+
+    values = rand(2, 4, 32)
+    heads = rand(4, 8).requires_grad_()
+    inv, angular = heads.chunk(2, dim=-1)
+    sh = rand(4, 24).requires_grad_()
+    ids = types[send]
+    actual = WeightedMessages.apply(inv, angular, values, ids, recv, sh, graph)
+    repeats = torch.tensor([3, 5, 7, 9], device=device)
+    ref_x = sh.new_zeros((5, 128)).index_add(0, recv, (inv[:, :, None] * values[ids]).flatten(1))
+    ref_y = sh.new_zeros((5, 24)).index_add(0, recv, angular.repeat_interleave(repeats, dim=1) * sh)
+    probe = (rand(5, 128), rand(5, 24))
+    for a, b in zip(actual, (ref_x, ref_y)):
+        torch.testing.assert_close(a, b)
+    for a, b in zip(torch.autograd.grad(actual, (heads, sh), probe),
+                    torch.autograd.grad((ref_x, ref_y), (heads, sh), probe)):
+        torch.testing.assert_close(a, b)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() and os.getenv("TRITON_INTERPRET") != "1",
+                    reason="requires CUDA or the Triton interpreter")
+def test_reverse_geometry_and_coordinate_gradient():
+    from enerzyme.models.mp.basis.angular import RealSphericalHarmonics
+    from enerzyme.models.so3krates.tauri_attention import PairLayout
+    from enerzyme.models.so3krates.tauri_geometry import DirectedGeometry
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    generator = torch.Generator(device=device).manual_seed(56)
+    pos = torch.randn(6, 3, generator=generator, device=device, requires_grad=True)
+    send = torch.tensor([2, 5, 4, 0, 1, 0], device=device)
+    recv = torch.tensor([0, 0, 1, 2, 4, 5], device=device)
+    layout = PairLayout.from_reciprocal_edges(send, recv, len(pos))
+    harmonics = RealSphericalHarmonics([1, 2, 3, 4])
+    def features(i, j):
+        delta = pos[i] - pos[j]
+        radius = delta.norm(dim=-1)
+        return radius, radius.exp(), harmonics(delta)
+
+    ref = features(send, recv)
+    actual = DirectedGeometry.apply(*features(layout.first, layout.second), layout.edges)
+    probes = tuple(torch.randn(t.shape, generator=generator, device=device) for t in actual)
+    for a, b in zip(actual, ref):
+        torch.testing.assert_close(a, b)
+    a = torch.autograd.grad(actual, pos, probes)[0]
+    b = torch.autograd.grad(ref, pos, probes)[0]
+    torch.testing.assert_close(a, b, atol=5e-6, rtol=5e-6)

@@ -10,13 +10,17 @@ from torch.nn.modules import module as nn_module
 from ..models.layers.compiled_grad import has_module_hooks
 
 
+# On H200 the extra graph setup is amortized on larger short-range graphs.
+MIN_PAIRED_EDGES = 190_000
+
+
 class NativeMolecularCalculator(Calculator):
     # Used by Enerzyme trajectory logging to convert ASE energies to Hartree.
     Hartree_in_E = Hartree
     implemented_properties = ["energy", "free_energy", "forces", "charges"]
 
     def __init__(self, model, device, dtype, mixed, neighbor_list_skin=0.0, attention_mode=None,
-                 attention_tables=False):
+                 attention_tables=False, paired_attention=False):
         super().__init__()
         self.model = model.to(device=device, dtype=dtype).eval().requires_grad_(False)
         self.device = torch.device(device)
@@ -30,6 +34,7 @@ class NativeMolecularCalculator(Calculator):
         self._store_failed_edges = None
         self.attention_tables = attention_tables
         self._table_cache = None
+        self.paired_attention = paired_attention
 
     def check_state(self, atoms, tol=1e-15):
         changes = super().check_state(atoms, tol)
@@ -117,6 +122,11 @@ class NativeMolecularCalculator(Calculator):
         kwargs = {} if self.attention_mode is None else {
             "checkpoint_attention": not store, "attention_tables": self._attention_tables(z)
         }
+        # The compact graph and Triton pointer offsets use signed 32-bit indices.
+        if (store and self.paired_attention and kwargs.get("attention_tables") is not None
+                and MIN_PAIRED_EDGES <= len(send) < 2**24 and len(z) < 2**24):
+            from ..models.so3krates.tauri_attention import PairLayout
+            kwargs["pair_layout"] = PairLayout.from_reciprocal_edges(send, recv, len(z))
         energy, q = self.model(z, pos, send, recv, *self.electronic_state, **kwargs)
         return energy, q, -torch.autograd.grad(energy, pos)[0]
 
@@ -161,11 +171,16 @@ def pretrained_calculator(
     neighbor_list_skin=None,
     attention_mode=None,
     attention_tables=None,
+    paired_attention=None,
 ):
     """Load numeric weights produced by scripts/convert_public_md_weights.py."""
     if model == "so3lr-tauri-m-2606":
         from ..models.so3krates.tauri import TauriM
 
+        if paired_attention is None:
+            paired_attention = True
+        if not isinstance(paired_attention, bool):
+            raise ValueError("paired_attention must be a boolean")
         if attention_tables is None:
             attention_tables = True
         if not isinstance(attention_tables, bool):
@@ -182,8 +197,8 @@ def pretrained_calculator(
     elif model == "mace-polar-1-s":
         from ..models.mace.polar_1s import Polar1S
 
-        if attention_mode is not None or attention_tables is not None:
-            raise ValueError("attention_mode and attention_tables apply only to SO3LR-Tauri")
+        if any(option is not None for option in (attention_mode, attention_tables, paired_attention)):
+            raise ValueError("attention_mode, attention_tables and paired_attention apply only to SO3LR-Tauri")
         if neighbor_list_skin is None:
             neighbor_list_skin = 0.0
         network = Polar1S(checkpoint, atoms_per_block)
@@ -193,4 +208,4 @@ def pretrained_calculator(
     if dtype_name not in ("float64", "float32"):
         raise ValueError(f"Unsupported precision {dtype_name!r}")
     return NativeMolecularCalculator(network, device, getattr(torch, dtype_name), mixed,
-                                     neighbor_list_skin, attention_mode, attention_tables)
+                                     neighbor_list_skin, attention_mode, attention_tables, paired_attention)

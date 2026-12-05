@@ -158,6 +158,7 @@ For Tauri use these keys::
         neighbor_list_skin: 0.4
         attention_mode: auto
         attention_tables: true
+        paired_attention: true
 
 These are the Tauri inference defaults. The skin is in Å. Candidate neighbors
 are rebuilt once an atom moves half the skin and filtered at the physical
@@ -173,6 +174,12 @@ coordinates at each step. The radial GPU kernel differentiates the same
 interpolant used for energy. A new
 atom ordering, molecular charge, spin or checkpoint invalidates the table.
 Set :code:`attention_tables: false` to evaluate the radial networks directly.
+With tables and retained activations, :code:`paired_attention` shares the
+later layers' radial and angular filters between the two directions of each
+neighbor pair on large graphs (at least 190,000 directed edges). Distances
+and repulsion are evaluated once per pair. Reversing a spherical harmonic
+uses its degree parity. Queries, keys and messages keep their direction. GPU kernels sum messages and their first derivatives by atom.
+Set :code:`paired_attention: false` to use the directed tabulated path.
 
 The Tauri long-range cutoff is in Å. Mixed precision forms displacements from
 double-precision coordinates. GPU inference tiles the long-range pair sum

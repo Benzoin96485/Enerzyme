@@ -15,7 +15,7 @@ class TauriAttentionTables(NamedTuple):
     spacing: float
     radial: tuple[torch.Tensor, ...]
 
-    def messages(self, radius, send, recv, harmonics, cutoff):
+    def messages(self, radius, send, recv, harmonics, cutoff, layout=None):
         coordinate = radius / self.spacing
         intervals = self.coefficients.shape[1]
         index = coordinate.long().clamp(0, intervals - 1)
@@ -24,6 +24,9 @@ class TauriAttentionTables(NamedTuple):
         c0, c1, c2, c3 = self.coefficients[pair, index].unbind(1)
         heads = cutoff[:, None] * (c0 + t * (c1 + t * (c2 + t * c3)))
         inv, ev = heads.chunk(2, dim=-1)
+        if layout is not None:
+            from .tauri_messages import WeightedMessages
+            return WeightedMessages.apply(inv, ev, self.values, self.types[send], recv, harmonics, layout)
         inv = (inv[:, :, None] * self.values[self.types[send]]).flatten(1)
         angular = torch.cat([ev[:, k:k + 1].expand(-1, 2 * degree + 1)
                              for k, degree in enumerate((1, 2, 3, 4))], dim=-1)

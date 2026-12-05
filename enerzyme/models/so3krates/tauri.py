@@ -111,14 +111,29 @@ class TauriLayer(nn.Module):
         dx, de = self.attention(x, ev, rbf, sender, receiver, harmonics, cutoff)
         return self.update(x, ev, dx, de)
 
-    def tabulated(self, x, ev, radius, sender, receiver, harmonics, cutoff, coefficients, spacing):
+    def tabulated(self, x, ev, radius, sender, receiver, harmonics, cutoff, coefficients, spacing,
+                  layout=None):
         from .tauri_tables import radial_values
+
         block = self.attention
+        first, second = (sender, receiver) if layout is None else (layout.first, layout.second)
         radial_inv, radial_ev = radial_values(radius, coefficients, spacing).chunk(2, dim=-1)
-        differences = block.so3_conv_invariants(ev[sender] - ev[receiver])
+        differences = block.so3_conv_invariants(ev[first] - ev[second])
         w_inv = radial_inv + block.filter_net_inv.mlp_ev(differences)
         w_ev = radial_ev + block.filter_net_ev.mlp_ev(differences)
-        dx, de = block._attend(x, ev, w_inv, w_ev, sender, receiver, harmonics, cutoff, False)
+        if layout is None:
+            dx, de = block._attend(x, ev, w_inv, w_ev, sender, receiver, harmonics, cutoff, False)
+        else:
+            from .tauri_attention import PairScores
+            from .tauri_messages import WeightedMessages
+
+            heads = x.view(-1, 4, 32)
+            atoms = torch.arange(len(x), device=x.device)
+            qi, ki, value, qe, ke = block._get_qkv(heads, heads, atoms, atoms)
+            inv = PairScores.apply(qi, ki, w_inv, sender, layout, block.att_norm_inv)
+            angular = PairScores.apply(qe, ke, w_ev, sender, layout, block.att_norm_ev)
+            dx, de = WeightedMessages.apply(inv * cutoff[:, None], angular * cutoff[:, None],
+                                            value, sender, receiver, harmonics, layout)
         return self.update(x, ev, dx, de)
 
     def update(self, x, ev, dx, de):
@@ -235,15 +250,19 @@ class TauriM(nn.Module):
         return (self.embedding(z) + self.electronic[0](z, charge)
                 + self.electronic[1](z, spin)) / math.sqrt(3.0)
 
-    def forward(self, z, pos, sender, receiver, charge, spin, *, checkpoint_attention=True, attention_tables=None):
+    def forward(self, z, pos, sender, receiver, charge, spin, *, checkpoint_attention=True,
+                attention_tables=None, pair_layout=None):
         if len(z) == 0 or (z < 1).any() or (z > len(self.dispersion_c6)).any():
             raise ValueError("The Tauri dispersion tables require nuclei with Z=1..86")
+        if pair_layout is not None and attention_tables is None:
+            raise ValueError("Paired Tauri attention requires frozen attention tables")
         x0 = self.initial_features(z, charge, spin)
-        delta = (pos[sender] - pos[receiver]).to(x0)
+        first, second = (sender, receiver) if pair_layout is None else (pair_layout.first, pair_layout.second)
+        delta = (pos[first] - pos[second]).to(x0)
         r = delta.norm(dim=-1)
         sh = self.sh(delta)
-        lo = torch.minimum(z[sender], z[receiver]) - 1
-        hi = torch.maximum(z[sender], z[receiver]) - 1
+        lo = torch.minimum(z[first], z[second]) - 1
+        hi = torch.maximum(z[first], z[second]) - 1
         d0 = self.rmin[lo, hi] + 0.05
         rf = torch.where(r >= d0, r, d0 - 0.05 * torch.tanh((d0 - r) / 0.05))
         if attention_tables is None:
@@ -254,18 +273,22 @@ class TauriM(nn.Module):
         t = r / self.cutoff
         cut = 1 - 10 * t**3 + 15 * t**4 - 6 * t**5
         x, ev = x0, x0.new_zeros(len(z), 24)
+        filter_radius, repulsion_cutoff = rf, cut
+        if pair_layout is not None:
+            from .tauri_geometry import DirectedGeometry
+            rf, cut, sh = DirectedGeometry.apply(rf, cut, sh, pair_layout.edges)
         for i, layer in enumerate(self.layers):
             xin = self.resid_lambdas[i] * x + self.x0_lambdas[i] * x0
             if attention_tables is not None and i == 0:
-                dx, de = attention_tables.messages(rf, sender, receiver, sh, cut)
+                dx, de = attention_tables.messages(rf, sender, receiver, sh, cut, pair_layout)
                 x, ev = layer.update(xin, ev, dx, de)
                 continue
             if attention_tables is None:
                 fn, args = layer, (xin, ev, rbf, sender, receiver, sh, cut)
             else:
                 fn = layer.tabulated
-                args = (xin, ev, rf, sender, receiver, sh, cut, attention_tables.radial[i - 1],
-                        attention_tables.spacing)
+                args = (xin, ev, filter_radius, sender, receiver, sh, cut, attention_tables.radial[i - 1],
+                        attention_tables.spacing, pair_layout)
             x, ev = tiled(fn, *args) if checkpoint_attention else fn(*args)
         local = (
             self.local(x)[:, self.head] * self.atomic_scales[z] + self.energy_offset[z]
@@ -283,7 +306,8 @@ class TauriM(nn.Module):
         rep = (
             self.repulsion_a[lo, hi] * torch.exp(-self.repulsion_b[lo, hi] * r[:, None])
         ).sum(-1)
-        rep = 0.5 * KE * z[sender] * z[receiver] * rep * cut * switch(r, 0.0, 1.5) / r
+        pair_factor = 0.5 if pair_layout is None else 1.0
+        rep = pair_factor * KE * z[first] * z[second] * rep * repulsion_cutoff * switch(r, 0.0, 1.5) / r
         energy = local.double().sum() + rep.double().sum()
         if pos.is_cuda and q.dtype == torch.float32 and len(z) >= 256:
             from .tauri_pairs import TauriMolecularPairs
