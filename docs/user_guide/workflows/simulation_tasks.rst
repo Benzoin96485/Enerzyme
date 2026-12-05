@@ -115,8 +115,13 @@ support a single site per nucleus during CUDA molecular inference. Vector
 models retain their dipoles. Set :code:`scalar_md: false` in the PolarField
 layer parameters to use the full projection on scalar models as well.
 
+.. _public-md-preset-options:
+
 Public MACE-POLAR-1-S and SO3LR-Tauri-M weights
-----------------------------------------------
+-----------------------------------------------
+
+For download instructions and complete example files, see
+:doc:`/getting_started/pretrained_md`.
 
 The native presets support a single nonperiodic system. They report ASE
 energies in eV, forces in eV/Å and atomic charges in elementary charge units.
@@ -131,9 +136,10 @@ Python executables for MACE and SO3LR respectively::
     python scripts/convert_public_md_weights.py mace-polar-1-s MACE-POLAR-1-S.model mace-1s.pt
     python scripts/convert_public_md_weights.py so3lr-tauri-m-2606 so3lr-tauri-m-2606 tauri.npz
 
-For SO3LR the second model argument can also be the release directory or its
-params.pkl file. Simulation uses the Enerzyme environment. The native MACE
-interaction, symmetric product, spin updates, Gaussian electrostatics,
+For SO3LR the source can also be the complete release directory or the
+``params.pkl`` file inside that directory. Simulation uses the Enerzyme
+environment. The native MACE interaction, symmetric product, spin updates,
+Gaussian electrostatics,
 So3krates attention and Tauri energy heads run in PyTorch.
 
 Set the following keys in an existing simulation YAML to select MACE::

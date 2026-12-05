@@ -3,6 +3,9 @@ Running Simulations with a Trained Model
 
 Enerzyme wraps trained models as ASE calculators for geometry optimization, scans, molecular dynamics, and nudged elastic band (NEB) calculations. Reference configs live in :code:`enerzyme/config/`.
 
+For a published MACE-POLAR-1-S or SO3LR-Tauri checkpoint, follow
+:doc:`pretrained_md` for conversion and ready-to-run MD configurations.
+
 Basic command
 -------------
 
