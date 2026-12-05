@@ -252,6 +252,24 @@ class Polar1(nn.Module):
     def interaction(self):
         return self.interactions[0]
 
+    @property
+    def readout(self):
+        return self.readouts[0]
+
+    def _load_from_state_dict(self, state_dict, prefix, *args):
+        # Native S state dicts saved before the multi-layer presets used
+        # singular names for their sole interaction, product and readout.
+        if len(self.interactions) == 1:
+            for old, new in (("interaction", "interactions.0"), ("product", "products.0"),
+                             ("readout", "readouts.0")):
+                start = prefix + old + "."
+                for key in tuple(state_dict):
+                    if key.startswith(start):
+                        target = prefix + new + "." + key[len(start):]
+                        if target not in state_dict:
+                            state_dict[target] = state_dict.pop(key)
+        super()._load_from_state_dict(state_dict, prefix, *args)
+
     def forward(self, z, pos, send, recv, charge, spin, *, grouped=False):
         ids = torch.searchsorted(self.atomic_numbers, z)
         if (ids >= len(self.atomic_numbers)).any() or not torch.equal(

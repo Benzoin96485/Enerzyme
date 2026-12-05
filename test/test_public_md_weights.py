@@ -86,6 +86,23 @@ def test_mismatched_checkpoint_rejected_before_loading_layers(tmp_path, model, w
         pretrained_calculator(model, path, device="cpu")
 
 
+def test_single_layer_native_mace_state_dict():
+    import torch
+
+    path = os.environ.get("ENERZYME_MACE_POLAR_1S")
+    if path is None:
+        pytest.skip("Requires the converted small MACE checkpoint")
+    network = pretrained_calculator("mace-polar-1-s", path, device="cpu").model
+    container = torch.nn.ModuleList([network])
+    previous = {}
+    for key, value in container.state_dict().items():
+        for old, new in (("interaction", "interactions"), ("product", "products"),
+                         ("readout", "readouts")):
+            key = key.replace(f"0.{new}.0.", f"0.{old}.", 1)
+        previous[key] = value
+    container.load_state_dict(previous, strict=True)
+
+
 def test_verlet_neighbors_follow_cutoff_and_rebuild():
     import torch
     from torch import nn
