@@ -84,12 +84,12 @@ class NativeMolecularCalculator(Calculator):
         if self.device.type != "cuda" or (self._store_failed_edges is not None
                                           and edges >= self._store_failed_edges):
             return False
-        # Three 128-channel attention blocks. Allow for both activations and
-        # their coordinate VJP, with extra headroom for the rest of the model.
-        width = self.model.embedding.weight.element_size()
+        # Allow for attention activations, coordinate gradients and the rest of the model.
+        bytes_per_edge = (16 * len(self.model.layers) * self.model.embedding.embedding_dim
+                          * self.model.embedding.weight.element_size())
         free, _ = torch.cuda.mem_get_info(self.device)
         reusable = torch.cuda.memory_reserved(self.device) - torch.cuda.memory_allocated(self.device)
-        return edges * 6144 * width + 2**30 < 0.8 * (free + reusable)
+        return edges * bytes_per_edge + 2**30 < 0.8 * (free + reusable)
 
     def _frozen_unobserved(self):
         return (not self.model.training and not any(p.requires_grad for p in self.model.parameters())
@@ -202,8 +202,8 @@ def pretrained_calculator(
 ):
     """Load numeric weights produced by scripts/convert_public_md_weights.py."""
     rows = 64 if atoms_per_block is None else atoms_per_block
-    if model == "so3lr-tauri-m-2606":
-        from ..models.so3krates.tauri import TauriM
+    if model in ("so3lr-tauri-s-2606", "so3lr-tauri-m-2606", "so3lr-tauri-l-2606"):
+        from ..models.so3krates.tauri import Tauri
 
         if grouped_interaction is not None:
             raise ValueError("grouped_interaction applies only to MACE-POLAR-1-S")
@@ -221,11 +221,12 @@ def pretrained_calculator(
             raise ValueError("attention_mode must be auto, recompute or store")
         if neighbor_list_skin is None:
             neighbor_list_skin = 0.4
-        network = TauriM(checkpoint, lr_cutoff, rows)
+        network = Tauri(checkpoint, lr_cutoff, rows, model)
+        attention_tables = attention_tables and network.tabulated_layout
         dtype_name = "float32" if precision == "mixed" else precision
         mixed = precision == "mixed"
-    elif model == "mace-polar-1-s":
-        from ..models.mace.polar_1s import Polar1S
+    elif model in ("mace-polar-1-s", "mace-polar-1-m", "mace-polar-1-l"):
+        from ..models.mace.polar_1s import Polar1
 
         if any(option is not None for option in (attention_mode, attention_tables, paired_attention)):
             raise ValueError("attention_mode, attention_tables and paired_attention apply only to SO3LR-Tauri")
@@ -235,7 +236,8 @@ def pretrained_calculator(
             grouped_interaction = True
         if not isinstance(grouped_interaction, bool):
             raise ValueError("grouped_interaction must be a boolean")
-        network = Polar1S(checkpoint, rows, 512 if atoms_per_block is None else rows)
+        grouped_interaction = grouped_interaction and model == "mace-polar-1-s"
+        network = Polar1(checkpoint, rows, 512 if atoms_per_block is None else rows, model)
         dtype_name, mixed = default_dtype, False
     else:
         raise ValueError(f"Unknown model {model!r}")

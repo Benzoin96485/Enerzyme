@@ -113,7 +113,7 @@ class Simulation:
             options = dict(self.pretrained)
             name = options.pop("name")
             options.setdefault("device", str(self.device))
-            if name == "mace-polar-1-s":
+            if name.startswith("mace-polar-1-"):
                 options.setdefault("default_dtype", str(self.dtype).split(".")[-1])
             for atoms in self.systems:
                 atoms.info["multiplicity"] = self.multiplicity

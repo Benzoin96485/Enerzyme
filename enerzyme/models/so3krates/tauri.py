@@ -1,4 +1,4 @@
-"""Molecular SO3LR-Tauri-M preset with Flax weights mapped to native So3krates layers."""
+"""Molecular SO3LR-Tauri presets with Flax weights mapped to native So3krates layers."""
 
 import math
 
@@ -12,7 +12,12 @@ from .interaction import EuclideanAttentionBlock, FilterNet, InteractionBlock
 from ..mp.basis.angular import RealSphericalHarmonics
 from ..layers.dispersion.ts_qdo import TSQDODispersionEnergyLayer
 
-DEGREES = (1, 2, 3, 4)
+# The 2606 release fixes the layer count, heads, width and radial basis per size.
+TAURI_LAYOUTS = {
+    "so3lr-tauri-s-2606": (2, 4, 128, 32),
+    "so3lr-tauri-m-2606": (3, 4, 128, 32),
+    "so3lr-tauri-l-2606": (3, 8, 256, 64),
+}
 KE, BOHR, HARTREE = 14.399645351950548, 0.5291772105638411, 27.211386024367243
 
 
@@ -69,19 +74,19 @@ class ElectronicEmbedding(nn.Module):
     def forward(self, z, total):
         sign = int(total < 0)
         scores = F.softplus(
-            (self.query(z) * self.key.weight[sign]).sum(-1) / math.sqrt(128)
+            (self.query(z) * self.key.weight[sign]).sum(-1) / math.sqrt(self.query.embedding_dim)
         )
         x = (total * scores / scores.sum())[:, None] * self.value.weight[sign]
         return x + self.residual(F.silu(x))
 
 
 class TauriLayer(nn.Module):
-    def __init__(self, w, prefix):
+    def __init__(self, w, prefix, degrees, heads, width, radial, neighbors):
         super().__init__()
         p = prefix + "attention_block/"
         filters = []
         for stream in (1, 2):
-            module = FilterNet(DEGREES, 32, 128)
+            module = FilterNet(degrees, radial, width)
             module.mlp_rbf = w.mlp(
                 p, f"radial_filter{stream}_layer_1", f"radial_filter{stream}_layer_2"
             )
@@ -92,7 +97,8 @@ class TauriLayer(nn.Module):
             )
             filters.append(module)
         self.attention = EuclideanAttentionBlock(
-            DEGREES, 4, 128, *filters, avg_num_neighbors=16, qk_non_linearity=rms
+            degrees, heads, width, *filters, avg_num_neighbors=neighbors,
+            qk_non_linearity=rms, invariant_dtype=torch.float64,
         )
         for name, source in zip(
             ("W_q_inv", "W_k_inv", "W_v_inv", "W_q_ev", "W_k_ev"),
@@ -103,7 +109,7 @@ class TauriLayer(nn.Module):
                 name,
                 nn.Parameter(w.tensor(p + source).transpose(-2, -1).contiguous()),
             )
-        self.exchange = InteractionBlock(DEGREES, 128)
+        self.exchange = InteractionBlock(degrees, width, invariant_dtype=torch.float64)
         self.exchange.linear_layer = w.linear(prefix + "exchange_block/mlp_layer_2")
         self.residual = w.mlp(prefix, "res_mlp_1_layer_1", "res_mlp_1_layer_2")
 
@@ -143,10 +149,8 @@ class TauriLayer(nn.Module):
         return x + dx, ev + de
 
 
-class TauriM(nn.Module):
-    cutoff = 4.5
-
-    def __init__(self, path, lr_cutoff=100.0, rows=64):
+class Tauri(nn.Module):
+    def __init__(self, path, lr_cutoff=100.0, rows=64, model="so3lr-tauri-m-2606"):
         super().__init__()
         if lr_cutoff <= 2 or rows < 1:
             raise ValueError(
@@ -154,6 +158,18 @@ class TauriM(nn.Module):
             )
         self.lr_cutoff, self.rows = float(lr_cutoff), int(rows)
         with np.load(path, allow_pickle=False) as arrays:
+            # Exports predating size selection contain the M release only.
+            if str(arrays.get("static/model", "so3lr-tauri-m-2606")) != model:
+                raise ValueError(f"Expected numeric {model} weights")
+            keys = ("num_layers", "num_heads", "num_features", "num_radial_basis_fn")
+            layers, heads, width, radial = (int(arrays["static/" + key]) for key in keys)
+            if (layers, heads, width, radial) != TAURI_LAYOUTS[model]:
+                raise ValueError(f"Unexpected architecture for {model}")
+            degrees = tuple(int(x) for x in arrays["static/degrees"])
+            neighbors = float(arrays["static/avg_num_neighbors"])
+            self.cutoff = float(arrays["static/cutoff"])
+            self.tabulated_layout = (width == 128 and radial == 32 and heads == 4
+                                     and degrees == (1, 2, 3, 4))
             w = Weights(arrays)
             self.embedding = w.embed("feature_embeddings_0/Embed_0")
             self.electronic = nn.ModuleList(
@@ -165,7 +181,8 @@ class TauriM(nn.Module):
                 ]
             )
             self.layers = nn.ModuleList(
-                [TauriLayer(w, f"layers_{i}/") for i in range(3)]
+                [TauriLayer(w, f"layers_{i}/", degrees, heads, width, radial, neighbors)
+                 for i in range(layers)]
             )
             obs = "observables_0/"
             self.local = w.mlp(obs, "energy_dense_regression", "energy_dense_final")
@@ -206,13 +223,13 @@ class TauriM(nn.Module):
             unused = {k for k in arrays if not k.startswith("static/")} - w.used
             if unused:
                 raise ValueError(f"Unexpected checkpoint arrays: {sorted(unused)}")
-        self.sh = RealSphericalHarmonics(DEGREES)
-        k = torch.arange(32, dtype=torch.float64)
+        self.sh = RealSphericalHarmonics(degrees)
+        k = torch.arange(radial, dtype=torch.float64)
         self.register_buffer("k", k)
         self.register_buffer(
             "log_binomial",
             torch.tensor(
-                [math.log(math.comb(31, i)) for i in range(32)], dtype=k.dtype
+                [math.log(math.comb(radial - 1, i)) for i in range(radial)], dtype=k.dtype
             ),
         )
 
@@ -268,11 +285,11 @@ class TauriM(nn.Module):
         if attention_tables is None:
             t = torch.exp(-0.944863062918464 * rf[:, None])
             rbf = torch.exp(
-                self.log_binomial + self.k * torch.log(t) + (31 - self.k) * torch.log1p(-t)
+                self.log_binomial + self.k * torch.log(t) + (len(self.k) - 1 - self.k) * torch.log1p(-t)
             )
         t = r / self.cutoff
         cut = 1 - 10 * t**3 + 15 * t**4 - 6 * t**5
-        x, ev = x0, x0.new_zeros(len(z), 24)
+        x, ev = x0, x0.new_zeros(len(z), self.sh.m_tot)
         filter_radius, repulsion_cutoff = rf, cut
         if pair_layout is not None:
             from .tauri_geometry import DirectedGeometry
@@ -307,7 +324,10 @@ class TauriM(nn.Module):
             self.repulsion_a[lo, hi] * torch.exp(-self.repulsion_b[lo, hi] * r[:, None])
         ).sum(-1)
         pair_factor = 0.5 if pair_layout is None else 1.0
-        rep = pair_factor * KE * z[first] * z[second] * rep * repulsion_cutoff * switch(r, 0.0, 1.5) / r
+        # Start with the floating distance so the Coulomb coefficient follows
+        # the requested precision even when atomic numbers are integer tensors.
+        nuclear_factor = (z[first] * z[second]) / r
+        rep = (pair_factor * KE) * nuclear_factor * rep * repulsion_cutoff * switch(r, 0.0, 1.5)
         energy = local.double().sum() + rep.double().sum()
         if pos.is_cuda and q.dtype == torch.float32 and len(z) >= 256:
             from .tauri_pairs import TauriMolecularPairs
@@ -320,3 +340,6 @@ class TauriM(nn.Module):
                 self.pair_energy, pos[s], pos, q[s], q, a[s], a, c[s], c, ids[s], ids
             )
         return energy, q
+
+
+TauriM = Tauri  # Existing callers default to the M checkpoint.

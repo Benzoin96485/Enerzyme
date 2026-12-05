@@ -12,13 +12,19 @@ from enerzyme.tasks.pretrained import pretrained_calculator
 
 
 @pytest.mark.parametrize(
-    "name,variable",
+    "name,variable,precision",
     [
-        ("mace-polar-1-s", "ENERZYME_MACE_POLAR_1S"),
-        ("so3lr-tauri-m-2606", "ENERZYME_SO3LR_TAURI_M"),
+        ("mace-polar-1-s", "ENERZYME_MACE_POLAR_1S", "float64"),
+        ("mace-polar-1-m", "ENERZYME_MACE_POLAR_1M", "float64"),
+        ("mace-polar-1-l", "ENERZYME_MACE_POLAR_1L", "float64"),
+        ("so3lr-tauri-s-2606", "ENERZYME_SO3LR_TAURI_S", "float64"),
+        ("so3lr-tauri-l-2606", "ENERZYME_SO3LR_TAURI_L", "float64"),
+        ("so3lr-tauri-s-2606", "ENERZYME_SO3LR_TAURI_S", "mixed"),
+        ("so3lr-tauri-l-2606", "ENERZYME_SO3LR_TAURI_L", "mixed"),
+        ("so3lr-tauri-m-2606", "ENERZYME_SO3LR_TAURI_M", "mixed"),
     ],
 )
-def test_charged_doublet(name, variable):
+def test_charged_doublet(name, variable, precision):
     checkpoint = os.environ.get(variable)
     if checkpoint is None:
         pytest.skip(
@@ -30,30 +36,30 @@ def test_charged_doublet(name, variable):
     atoms = Atoms(numbers=expected["numbers"], positions=expected["positions"])
     atoms.info.update(charge=-1, multiplicity=2)
     calc = pretrained_calculator(
-        name, checkpoint, device="cpu", default_dtype="float64", precision="mixed"
+        name, checkpoint, device="cpu", default_dtype="float64", precision=precision
     )
     atoms.calc = calc
-    mace = name == "mace-polar-1-s"
+    double = precision == "float64"
     # Absolute molecular energies are in eV and Cartesian forces are in eV/angstrom.
     np.testing.assert_allclose(
         atoms.get_potential_energy(),
         expected[name]["energy"],
         rtol=0,
-        atol=1e-9 if mace else 3e-4,
+        atol=1e-9 if double else 3e-4,
     )
     np.testing.assert_allclose(
         atoms.get_forces(),
         expected[name]["forces"],
         rtol=0,
-        atol=1e-10 if mace else 2e-4,
+        atol=1e-10 if double else 2e-4,
     )
     np.testing.assert_allclose(
         atoms.get_charges(),
         expected[name]["charges"],
         rtol=0,
-        atol=1e-12 if mace else 3e-5,
+        atol=1e-12 if double else 3e-5,
     )
-    charge_atol = 1e-12 if mace else 1e-5
+    charge_atol = 1e-12 if double else 1e-5
     np.testing.assert_allclose(
         atoms.get_charges().sum(dtype=np.float64), -1, atol=charge_atol
     )
@@ -61,6 +67,23 @@ def test_charged_doublet(name, variable):
     np.testing.assert_allclose(
         atoms.get_charges().sum(dtype=np.float64), 0, atol=charge_atol
     )
+
+
+@pytest.mark.parametrize("model,wrong", [
+    ("mace-polar-1-l", "mace-polar-1-m"),
+    ("so3lr-tauri-s-2606", "so3lr-tauri-l-2606"),
+])
+def test_mismatched_checkpoint_rejected_before_loading_layers(tmp_path, model, wrong):
+    import torch
+
+    if model.startswith("mace"):
+        path = tmp_path / "wrong.pt"
+        torch.save({"model": wrong}, path)
+    else:
+        path = tmp_path / "wrong.npz"
+        np.savez(path, **{"static/model": wrong})
+    with pytest.raises(ValueError, match=model):
+        pretrained_calculator(model, path, device="cpu")
 
 
 def test_verlet_neighbors_follow_cutoff_and_rebuild():
@@ -84,16 +107,18 @@ def test_verlet_neighbors_follow_cutoff_and_rebuild():
         calc._short_edges(xyz, torch.from_numpy(xyz).float())
 
 
-def test_tauri_table_energy_and_coordinate_derivative():
+@pytest.mark.parametrize("size", ["s", "m"])
+def test_tauri_table_energy_and_coordinate_derivative(size):
     import torch
     from enerzyme.models.so3krates.tauri_tables import build_attention_tables
 
-    path = os.environ.get("ENERZYME_SO3LR_TAURI_M")
+    variable = f"ENERZYME_SO3LR_TAURI_{size.upper()}"
+    path = os.environ.get(variable)
     if path is None:
-        pytest.skip("Set ENERZYME_SO3LR_TAURI_M to the converted public checkpoint")
+        pytest.skip(f"Set {variable} to the converted public checkpoint")
     expected = json.loads(Path(__file__).with_name("pretrained_doublet.json").read_text())
     atoms = Atoms(numbers=expected["numbers"], positions=expected["positions"])
-    calc = pretrained_calculator("so3lr-tauri-m-2606", path, device="cpu", precision="float64")
+    calc = pretrained_calculator(f"so3lr-tauri-{size}-2606", path, device="cpu", precision="float64")
     z = torch.as_tensor(atoms.numbers)
     pos = torch.tensor(atoms.positions, requires_grad=True)
     _, first, types = np.unique(atoms.numbers, return_index=True, return_inverse=True)

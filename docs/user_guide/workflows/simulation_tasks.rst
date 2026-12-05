@@ -117,7 +117,7 @@ layer parameters to use the full projection on scalar models as well.
 
 .. _public-md-preset-options:
 
-Public MACE-POLAR-1-S and SO3LR-Tauri-M weights
+Public MACE-POLAR-1 and SO3LR-Tauri weights
 -----------------------------------------------
 
 For download instructions and complete example files, see
@@ -125,8 +125,7 @@ For download instructions and complete example files, see
 
 The native presets support a single nonperiodic system. They report ASE
 energies in eV, forces in eV/Å and atomic charges in elementary charge units.
-Supply the molecular charge and spin multiplicity. The Tauri preset selects
-theory head 5 of the June 2026 medium checkpoint.
+Supply the molecular charge and spin multiplicity. The presets cover S, M and L for both MACE-POLAR-1 and the June 2026 Tauri release.
 
 Convert each checkpoint once, using the publisher's Python environment
 to decode its serialization format. The converter verifies the release file's
@@ -185,9 +184,9 @@ cutoff on every call. Set the skin to zero to search at each step.
 :code:`attention_mode: auto` retains activations when CUDA memory permits
 and retries by recomputing them on allocation failure. Choose :code:`store`
 for retained activations or :code:`recompute` for the lower-memory path.
-CUDA inference with frozen FP32 or mixed-precision weights uses cubic Hermite
+Tauri-S/M CUDA inference with frozen FP32 or mixed-precision weights uses cubic Hermite
 tables for at least 256 atoms and at most 16 species. The first layer stores
-attention by element pair. The next two layers tabulate their radial networks
+attention by element pair. The remaining layers tabulate their radial networks
 and evaluate their environment-dependent angular filters from the current
 coordinates at each step. The radial GPU kernel differentiates the same
 interpolant used for energy. A new
@@ -207,6 +206,9 @@ and recomputes edge tensors during the force calculation. Its 1-S scalar node
 representations produce monopoles and couple only to scalar potential
 channels, so the native preset uses one Gaussian site per nucleus.
 
+MACE-M/L use directional tensor products and four Gaussian sites per nucleus.
+Tauri-L uses its eight-head short-range filters and the shared GPU long-range kernel.
+
 The same presets can be attached to ASE directly::
 
     from enerzyme.tasks.pretrained import pretrained_calculator
@@ -215,12 +217,17 @@ The same presets can be attached to ASE directly::
     atoms.calc = pretrained_calculator("mace-polar-1-s", "mace-1s.pt")
     forces = atoms.get_forces()
 
-To repeat the reference comparison, set ENERZYME_MACE_POLAR_1S and
-ENERZYME_SO3LR_TAURI_M to the converted files and run::
+To repeat the reference comparison, set the environment variable for each
+converted checkpoint you have and run the tests. For example, for both
+large models::
+
+    export ENERZYME_MACE_POLAR_1L="$PWD/weights/mace-polar-1-l.pt"
+    export ENERZYME_SO3LR_TAURI_L="$PWD/weights/so3lr-tauri-l-2606.npz"
 
     pytest test/test_public_md_weights.py
 
-The fixture contains a synthetic 16-atom molecular doublet and the energy and
-Cartesian forces from the two original repositories. The check_pretrained_md.py
+Use the same variable names ending in S or M for the small or medium releases.
+The fixture contains a synthetic 16-atom molecular doublet with energy,
+Cartesian forces and atomic charges from each model's official calculator. The check_pretrained_md.py
 script also compares identical starting structures, a deterministic
 perturbation and independent short Velocity Verlet trajectories.

@@ -114,6 +114,7 @@ class EuclideanAttentionBlock(Module):
         message_normalization: str = "avg_num_neighbors",
         qk_non_linearity: Optional[Union[Type[Module], Callable]] = None,
         avg_num_neighbors: Optional[float] = None,
+        invariant_dtype: torch.dtype = torch.float32,
     ) -> None:
         super().__init__()
         degrees = list(degrees)
@@ -134,7 +135,7 @@ class EuclideanAttentionBlock(Module):
 
         self.ev_features_dim = int(sum(2 * y + 1 for y in degrees))
         self.inv_features_dim = num_features
-        self.so3_conv_invariants = L0Contraction(degrees=degrees)
+        self.so3_conv_invariants = L0Contraction(degrees=degrees, dtype=invariant_dtype)
 
         self.filter_net_inv = filter_net_inv
         self.filter_net_ev = filter_net_ev
@@ -315,6 +316,7 @@ class InteractionBlock(Module):
         degrees: Sequence[int],
         num_features: int,
         bias: bool = True,
+        invariant_dtype: torch.dtype = torch.float32,
     ) -> None:
         super().__init__()
         degrees = list(degrees)
@@ -324,7 +326,7 @@ class InteractionBlock(Module):
             num_features + len_degrees,
             bias=bias,
         )
-        self.so3_conv_invariants = L0Contraction(degrees=degrees)
+        self.so3_conv_invariants = L0Contraction(degrees=degrees, dtype=invariant_dtype)
         self.register_buffer(
             "degree_repeats",
             torch.tensor([2 * y + 1 for y in degrees], dtype=torch.long),

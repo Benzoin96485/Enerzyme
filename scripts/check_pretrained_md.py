@@ -15,7 +15,7 @@ import numpy as np
 
 def calculator(args):
     key = args.model
-    if key == "mace-polar-1-s":
+    if key.startswith("mace-polar-1-"):
         opts = dict(device=args.device, default_dtype=args.precision)
         if args.backend == "enerzyme":
             from enerzyme.tasks.pretrained import pretrained_calculator
@@ -26,7 +26,7 @@ def calculator(args):
         from mace.calculators import mace_polar
 
         return mace_polar(
-            args.checkpoint or "polar-1-s",
+            args.checkpoint or key.removeprefix("mace-"),
             compute_stress=False,
             pbc_handling="realspace",
             **opts,

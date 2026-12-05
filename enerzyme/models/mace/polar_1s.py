@@ -1,4 +1,4 @@
-"""Native nonperiodic MACE-POLAR-1-S preset and published state-dict mapping."""
+"""Native nonperiodic MACE-POLAR-1 presets and published state-dict mapping."""
 
 import torch
 from torch import nn
@@ -42,18 +42,18 @@ class NormalizedMLP(nn.Module):
 class DensityInteraction(nn.Module):
     """Element-conditioned interaction with the learned scalar density denominator."""
 
-    def __init__(self, angular, nodes, species):
+    def __init__(self, angular, nodes, species, inputs, edges):
         super().__init__()
-        self.source_embedding = o3.Linear(species, nodes)
-        self.target_embedding = o3.Linear(species, nodes)
-        self.linear_up = o3.Linear(nodes, nodes)
-        self.skip_tp = o3.Linear(nodes, nodes)
+        self.source_embedding = o3.Linear(species, angular[:1])
+        self.target_embedding = o3.Linear(species, angular[:1])
+        self.linear_up = o3.Linear(inputs, edges)
+        self.skip_tp = o3.Linear(inputs, nodes)
         sh = o3.Irreps.spherical_harmonics(3)
-        mid, instructions = tp_out_irreps_with_instructions(nodes, sh, angular)
+        mid, instructions = tp_out_irreps_with_instructions(edges, sh, angular)
         self.conv_tp = o3.TensorProduct(
-            nodes, sh, mid, instructions, shared_weights=False, internal_weights=False
+            edges, sh, mid, instructions, shared_weights=False, internal_weights=False
         )
-        self.conv_tp_weights = NormalizedMLP([1032, 64, 64, 64, 2048])
+        self.conv_tp_weights = NormalizedMLP([1032, 64, 64, 64, self.conv_tp.weight_numel])
         self.density_fn = NormalizedMLP([1032, 64, 1])
         self.alpha = nn.Parameter(torch.empty(()))
         self.beta = nn.Parameter(torch.empty(()))
@@ -64,7 +64,7 @@ class DensityInteraction(nn.Module):
             [torch.sigmoid] * 3,
             angular[1:],
         )
-        self.linear_res = o3.Linear(nodes, self.gate.irreps_in.simplify())
+        self.linear_res = o3.Linear(edges, self.gate.irreps_in.simplify())
         self.linear_1 = o3.Linear(mid, self.gate.irreps_in.simplify())
         self.linear_2 = o3.Linear(angular, angular)
         self.reshape = reshape_irreps(angular)
@@ -116,10 +116,10 @@ class ScalarCoulomb(GaussianMultipoleEnergy):
         return pair + 0.5 * (q * self.self_overlap(q)).squeeze(-1)
 
 
-class Polar1S(nn.Module):
+class Polar1(nn.Module):
     cutoff = 6.0
 
-    def __init__(self, path, rows=64, grouped_rows=None):
+    def __init__(self, path, rows=64, grouped_rows=None, model="mace-polar-1-s"):
         super().__init__()
         if rows < 1:
             raise ValueError("Atom tile size must be positive")
@@ -129,29 +129,38 @@ class Polar1S(nn.Module):
         self.register_buffer("_cubic_weights", None, persistent=False)
         self._cubic_key = None
         export = torch.load(path, map_location="cpu", weights_only=True)
-        if export["model"] != "mace-polar-1-s":
-            raise ValueError("Expected numeric MACE-POLAR-1-S weights")
+        if export["model"] != model:
+            raise ValueError(f"Expected numeric {model} weights")
         state = export["state"]
-        nodes, species = o3.Irreps("512x0e"), o3.Irreps("83x0e")
+        depth = {"mace-polar-1-s": 1, "mace-polar-1-m": 2, "mace-polar-1-l": 3}[model]
         angular = o3.Irreps("512x0e+512x1o+512x2e+512x3o")
+        nodes, species = angular[:depth], o3.Irreps("83x0e")
         self.sh = o3.SphericalHarmonics(list(range(4)), True, normalization="component")
-        self.embed = o3.Linear(species, nodes)
-        self.interaction = DensityInteraction(angular, nodes, species)
-        self.product = EquivariantProductBasisBlock(angular, nodes, 3, num_elements=1)
-        self.readout = o3.Linear(nodes, "0e")
-        self.field = ScalarSpinField(
+        self.embed = o3.Linear(species, angular[:1])
+        self.interactions = nn.ModuleList()
+        self.products = nn.ModuleList()
+        self.readouts = nn.ModuleList()
+        for i in range(depth):
+            inputs = angular[:1] if i == 0 else nodes
+            edges = inputs if i == 0 else o3.Irreps([(128, ir) for _, ir in nodes])
+            self.interactions.append(DensityInteraction(angular, nodes, species, inputs, edges))
+            self.products.append(EquivariantProductBasisBlock(angular, nodes, 3, num_elements=1))
+            final_mlp = depth > 1 and i == depth - 1
+            self.readouts.append(PublishedReadout(nodes, "16x0e", "0e") if final_mlp
+                                 else o3.Linear(nodes, "0e"))
+        field_class = ScalarSpinField if depth == 1 else PolarFieldLayer
+        self.field = field_class(
             82,
             feature_irreps=str(nodes),
-            num_output_blocks=1,
+            num_output_blocks=depth,
             field_smearing_widths=[1.5, 3.0],
             published_s_readout=True,
             field_feature_norms=state["field_feature_norms"].repeat(2).tolist(),
         )
         f = self.field
-        f.potential = GaussianPotentialFeatures(
-            0, 1.5, 0, [1.5, 3.0], include_self=False
-        )
-        f.coulomb = ScalarCoulomb(0, 1.5, include_self=True)
+        if depth == 1:
+            f.potential = GaussianPotentialFeatures(0, 1.5, 0, [1.5, 3.0], include_self=False)
+            f.coulomb = ScalarCoulomb(0, 1.5, include_self=True)
         f.fukui = PublishedReadout(nodes, "16x0e", "2x0e")
         for u in f.updates:
             u.mlp = NormalizedMLP([1024, 64, 64, 64, 512])
@@ -173,13 +182,14 @@ class Polar1S(nn.Module):
             self.register_buffer(dst, state[src])
         aliases = {
             "embed": "node_embedding.linear",
-            "interaction": "interactions.0",
-            "product": "products.0",
-            "readout": "readouts.0.linear",
-            "field.sources.linears.0": "lr_source_maps.0.linear",
-            "field.mixer.linears.0": "layer_feature_mixer.linears.0",
             "field.fukui": "fukui_source_map",
         }
+        for i, readout in enumerate(self.readouts):
+            aliases[f"interactions.{i}"] = f"interactions.{i}"
+            aliases[f"products.{i}"] = f"products.{i}"
+            aliases[f"readouts.{i}"] = f"readouts.{i}" + (".linear" if isinstance(readout, o3.Linear) else "")
+            aliases[f"field.sources.linears.{i}"] = f"lr_source_maps.{i}.linear"
+            aliases[f"field.mixer.linears.{i}"] = f"layer_feature_mixer.linears.{i}"
         for i in range(2):
             for dst, src in {
                 "embed_potential": "potential_embedding.potential_linear",
@@ -207,12 +217,15 @@ class Polar1S(nn.Module):
             for name, t in self.named_parameters():
                 prefix = next(k for k in aliases if name.startswith(k + "."))
                 key = aliases[prefix] + name[len(prefix) :]
+                if t.shape != state[key].shape:
+                    raise ValueError(f"Unexpected shape for {key}: {tuple(state[key].shape)}")
                 t.copy_(state[key])
                 assigned.add(key)
             # The angular basis and electrostatic constants are part of the release.
-            for nu in range(1, 4):
-                name = f"symmetric_contractions.contractions.0.U_matrix_{nu}"
-                self.product.get_buffer(name).copy_(state["products.0." + name])
+            for i, product in enumerate(self.products):
+                for key, buffer in product.named_buffers():
+                    if ".U_matrix_" in key:
+                        buffer.copy_(state[f"products.{i}.{key}"])
             for dst, src in {
                 "total_width": "total_width_factors",
                 "l0_factors": "l0_factors",
@@ -224,12 +237,20 @@ class Polar1S(nn.Module):
             f.coulomb.self_overlap.overlap.copy_(
                 state[
                     "coulomb_energy.realspace_energy.self_interaction.overlap_constants"
-                ][:1]
+                ][:f.coulomb.self_overlap.overlap.numel()]
             )
         if set(export["learned"]) != assigned:
             raise ValueError(
                 f"Unmapped trainable state: {set(export['learned']) ^ assigned}"
             )
+
+    @property
+    def product(self):
+        return self.products[0]
+
+    @property
+    def interaction(self):
+        return self.interactions[0]
 
     def forward(self, z, pos, send, recv, charge, spin, *, grouped=False):
         ids = torch.searchsorted(self.atomic_numbers, z)
@@ -248,14 +269,20 @@ class Polar1S(nn.Module):
         cut = (1 - 21 * t**5 + 35 * t**6 - 15 * t**7) * (t < 1)
         if grouped:
             from .polar_grouped import grouped_features
-            features = grouped_features(self, ids, send, recv, sh, radial, cut)
+            if len(self.products) != 1:
+                raise ValueError("Grouped interaction requires MACE-POLAR-1-S")
+            layers = [grouped_features(self, ids, send, recv, sh, radial, cut)]
         else:
-            features = self._direct_features(attrs, x, pos, send, recv, sh, radial, cut)
+            layers = []
+            for interaction, product in zip(self.interactions, self.products):
+                x = self._direct_features(interaction, product, attrs, x, pos, send, recv, sh, radial, cut)
+                layers.append(x)
+        features = layers[0] if len(layers) == 1 else torch.stack(layers, dim=-1)
         with md_inference_kernels():
             fields = self.field.get_output(
                 features, ids, pos, Q=pos.new_tensor([charge]), S=pos.new_tensor([spin])
             )
-        local = self.readout(features).flatten() * self.scale + self.shift
+        local = sum(head(x).flatten() for head, x in zip(self.readouts, layers)) * self.scale + self.shift
         e = (
             self.e0[ids].sum()
             + local.sum()
@@ -264,8 +291,7 @@ class Polar1S(nn.Module):
         )
         return e, fields["Qa"]
 
-    def _direct_features(self, attrs, x, pos, send, recv, sh, radial, cut):
-        b = self.interaction
+    def _direct_features(self, b, product, attrs, x, pos, send, recv, sh, radial, cut):
         nodes, skip = b.linear_up(x), b.skip_tp(x)
         source, target = b.source_embedding(attrs), b.target_embedding(attrs)
         res = b.linear_res(nodes)
@@ -288,6 +314,10 @@ class Polar1S(nn.Module):
                 res[s],
             )
             parts.append(
-                recompute(self.product, feat, skip[s], pos.new_ones(len(res[s]), 1))
+                recompute(product, feat, skip[s], pos.new_ones(len(res[s]), 1))
             )
         return torch.cat(parts)
+
+
+# Keep the original public constructor and its default checkpoint size.
+Polar1S = Polar1
