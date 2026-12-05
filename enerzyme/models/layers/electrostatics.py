@@ -3,6 +3,8 @@ import math
 import torch
 from torch import Tensor
 from . import BaseFFLayer
+from .molecular_blocks import sparse_pair_tiles
+from ..mp.nn.md_kernels import md_edge_limit
 from .molecular_coulomb import MolecularChargePotential, MolecularCoulombTail
 from ..mp.ops import batch_size_from_counts, scatter_sum
 from ..mp.basis.envelope import CUTOFF_KEY_TYPE, CUTOFF_REGISTER
@@ -255,6 +257,11 @@ class ElectrostaticEnergyLayer(BaseFFLayer):
         if self.flavor == "SO3LR":
             if _md_dense_coulomb and not (0 < (self.cutoff_lr or 0) < math.inf):
                 raise ValueError("An untruncated SO3LR potential requires the complete pair list")
+            limit = md_edge_limit(idx_i.numel())
+            if limit:
+                def energy(r, i, j, q):
+                    return self._get_E_ele_a_so3lr(r, q, i, j)
+                return sparse_pair_tiles(energy, Dij_lr.reshape(-1), idx_i, idx_j, (Qa,), limit)
             return self._get_E_ele_a_so3lr(Dij_lr, Qa, idx_i, idx_j)
         if _md_dense_coulomb:
             if self.training or Ra is None or (self.cutoff_lr or 0) > 0:

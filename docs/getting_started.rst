@@ -20,6 +20,7 @@ Optional `Enerzymette <https://github.com/Benzoin96485/Enerzymette>`_ tools assi
    getting_started/training
    getting_started/prediction
    getting_started/simulation
+   getting_started/pretrained_md
    getting_started/enhanced_sampling
    getting_started/active_learning
    getting_started/qm_annotation
