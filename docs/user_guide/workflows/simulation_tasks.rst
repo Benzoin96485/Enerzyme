@@ -100,6 +100,21 @@ input structure (for example, extended XYZ). Under :code:`Simulation`, set
 radius used for training. The calculator rebuilds the periodic images from the
 current positions and cell at each evaluation.
 
+For a trained MACE-POLAR or SO3LR model, set :code:`Simulation.md_edge_limit`
+to a positive integer (for example, 65536) to bound the number of short-range
+edges per inference tile. Each receiver keeps all its neighbors, even when
+a single neighborhood exceeds the budget. SO3LR also streams the two
+long-range terms on the original sparse edge list. The default value of zero
+uses the ordinary execution path. Tiling applies to frozen eager inference on
+graphs larger than the limit. The Python ASE calculator accepts the same
+keyword. Call :code:`model.eval().requires_grad_(False)` for a model supplied
+directly. The simulation loader freezes the weights when this option is set.
+
+For the standard displaced Gaussian PolarField, scalar node representations
+support a single site per nucleus during CUDA molecular inference. Vector
+models retain their dipoles. Set :code:`scalar_md: false` in the PolarField
+layer parameters to use the full projection on scalar models as well.
+
 Public MACE-POLAR-1-S and SO3LR-Tauri-M weights
 ----------------------------------------------
 
@@ -140,6 +155,21 @@ For Tauri use these keys::
         checkpoint: tauri.npz
         precision: mixed
         lr_cutoff: 100.0
+        neighbor_list_skin: 0.4
+        attention_mode: auto
+        first_layer_table: true
+
+These are the Tauri inference defaults. The skin is in Å. Candidate neighbors
+are rebuilt once an atom moves half the skin and filtered at the physical
+cutoff on every call. Set the skin to zero to search at each step.
+:code:`attention_mode: auto` retains activations when CUDA memory permits
+and retries by recomputing them on allocation failure. Choose :code:`store`
+for retained activations or :code:`recompute` for the lower-memory path.
+The frozen first-layer attention uses a cubic Hermite table on CUDA for
+FP32 or mixed precision, for at least 256 atoms and at most 16 species.
+Its numerical interpolation also supplies the coordinate derivative. A new
+atom ordering, molecular charge, spin or checkpoint invalidates the table.
+Set :code:`first_layer_table: false` to evaluate the radial networks directly.
 
 The Tauri long-range cutoff is in Å. Mixed precision forms displacements from
 double-precision coordinates. GPU inference tiles the long-range pair sum

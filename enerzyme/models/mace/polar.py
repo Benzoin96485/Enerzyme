@@ -21,6 +21,7 @@ Open boundaries only: a ``pbc`` tensor with any true entry raises
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Dict, List, NamedTuple, Optional
 
 import torch
@@ -280,6 +281,7 @@ class PolarFieldLayer(BaseFFLayer):
         field_feature_norms: Optional[List[float]] = None,
         electrostatics_backend: str = "displaced",
         published_s_readout: bool = False,
+        scalar_md: bool = True,
     ) -> None:
         super().__init__(
             input_fields={"atom_feature", "Za", "Ra", "batch_seg", "Q", "S", "pbc"},
@@ -294,6 +296,7 @@ class PolarFieldLayer(BaseFFLayer):
         )
         if electrostatics_backend not in ("displaced", "analytic"):
             raise ValueError(f"unknown electrostatics_backend {electrostatics_backend!r}")
+        self.scalar_md = scalar_md
         self.published_s_readout = published_s_readout
         self.electrostatics_backend = electrostatics_backend
         self.max_Za = int(max_Za)
@@ -425,14 +428,17 @@ class PolarFieldLayer(BaseFFLayer):
         return updated
 
     def _spin_potential(self, density: Tensor, positions: Tensor, batch: Tensor,
-                        pairs: Optional[PairIndices] = None) -> Tensor:
+                        pairs: Optional[PairIndices] = None, *, scalar_only=False) -> Tensor:
         if (self.electrostatics_backend == "displaced" and type(self.potential) is GaussianPotentialFeatures
                 and _use_md_projection(self.potential, positions, pairs)
                 and "forward" not in self.potential.__dict__ and self.potential._compiled_call_impl is None
                 and not (nn_module._global_forward_hooks or nn_module._global_forward_pre_hooks
                          or nn_module._global_backward_hooks or nn_module._global_backward_pre_hooks)
                 and not has_module_hooks(self.potential)):
-            projected = self.potential.md_features(density, positions, batch).flatten(1)
+            if scalar_only:
+                projected = self.potential.md_features(density, positions, batch, scalar_only=True).flatten(1)
+            else:
+                projected = self.potential.md_features(density, positions, batch).flatten(1)
             return projected / self.field_feature_norms.to(dtype=projected.dtype)
         project = self.potential.analytic_features if self.electrostatics_backend == "analytic" else self.potential
         extra = {} if pairs is None else {"pairs": pairs}
@@ -496,9 +502,26 @@ class PolarFieldLayer(BaseFFLayer):
             one_hot = one_hot_species(Za.long(), self.max_Za + 1, layers.dtype)
         else:
             one_hot = torch.nn.functional.one_hot(Za.long(), num_classes=self.max_Za + 1).to(layers.dtype)
+        # Scalar node irreps generate only monopoles and consume only l=0 fields.
+        # Keep the full public layout and self-overlap buffers for old checkpoints.
+        scalar_only = (not torch.compiler.is_compiling() and type(self) is PolarFieldLayer
+                       and getattr(self, "scalar_md", True) and self.node_irreps.lmax == 0
+                       and self.electrostatics_backend == "displaced" and _pair_indices is None
+                       and type(self.potential) is GaussianPotentialFeatures
+                       and type(self.coulomb) is GaussianMultipoleEnergy
+                       and _use_md_projection(self.potential, Ra, None)
+                       and not (nn_module._global_forward_hooks or nn_module._global_forward_pre_hooks
+                                or nn_module._global_backward_hooks or nn_module._global_backward_pre_hooks)
+                       and type(self.sources) is _LayerLinearSum and type(self.nonlocal_head) is NonlocalEnergyHead
+                       and all(type(u) is OneBodyFieldUpdate and type(u.readout) is GatedIrrepsMLP
+                               for u in self.updates)
+                       and not any("forward" in vars(m) and not isinstance(m.forward, torch.ScriptMethod)
+                                   for m in self.modules())
+                       and not has_module_hooks(self))
+        spin_potential = partial(self._spin_potential, scalar_only=True) if scalar_only else self._spin_potential
         initial_density = density
         for update in self.updates:
-            potential = self._spin_potential(density, Ra, batch_seg, potential_pairs)
+            potential = spin_potential(density, Ra, batch_seg, potential_pairs)
             correction = update(
                 mixed,
                 one_hot,
@@ -514,7 +537,7 @@ class PolarFieldLayer(BaseFFLayer):
             final_potential = potential
             readout_density = initial_density + density
         else:
-            final_potential = self._spin_potential(density, Ra, batch_seg, potential_pairs)
+            final_potential = spin_potential(density, Ra, batch_seg, potential_pairs)
             readout_density = density
         if self.add_nonlocal_energy:
             nonlocal_energy = self.nonlocal_head(
@@ -526,8 +549,12 @@ class PolarFieldLayer(BaseFFLayer):
             nonlocal_energy = Ra.new_zeros(n_atoms)
         total_density = density.sum(dim=1)
         energy = self.coulomb.analytic_energy if self.electrostatics_backend == "analytic" else self.coulomb.atomic_energy
-        coulomb = (energy(total_density, Ra, batch_seg) if energy_pairs is None
-                   else energy(total_density, Ra, batch_seg, pairs=energy_pairs))
+        if scalar_only:
+            coulomb = energy(total_density, Ra, batch_seg, scalar_only=True)
+        elif energy_pairs is None:
+            coulomb = energy(total_density, Ra, batch_seg)
+        else:
+            coulomb = energy(total_density, Ra, batch_seg, pairs=energy_pairs)
         return {
             "E_nonlocal_a": nonlocal_energy,
             "E_coulomb_a": coulomb,

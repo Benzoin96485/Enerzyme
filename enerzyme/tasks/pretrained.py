@@ -5,6 +5,9 @@ import torch
 from ase.calculators.calculator import Calculator, all_changes
 from ase.units import Hartree
 from scipy.spatial import cKDTree
+from torch.nn.modules import module as nn_module
+
+from ..models.layers.compiled_grad import has_module_hooks
 
 
 class NativeMolecularCalculator(Calculator):
@@ -12,12 +15,21 @@ class NativeMolecularCalculator(Calculator):
     Hartree_in_E = Hartree
     implemented_properties = ["energy", "free_energy", "forces", "charges"]
 
-    def __init__(self, model, device, dtype, mixed):
+    def __init__(self, model, device, dtype, mixed, neighbor_list_skin=0.0, attention_mode=None,
+                 first_layer_table=False):
         super().__init__()
         self.model = model.to(device=device, dtype=dtype).eval().requires_grad_(False)
         self.device = torch.device(device)
         self.position_dtype = torch.float64 if mixed else dtype
         self.electronic_state = None
+        if not np.isfinite(neighbor_list_skin) or neighbor_list_skin < 0:
+            raise ValueError("neighbor_list_skin must be finite and nonnegative")
+        self.neighbor_list_skin = float(neighbor_list_skin)
+        self._neighbor_cache = None
+        self.attention_mode = attention_mode
+        self._store_failed_edges = None
+        self.first_layer_table = first_layer_table
+        self._table_cache = None
 
     def check_state(self, atoms, tol=1e-15):
         changes = super().check_state(atoms, tol)
@@ -31,25 +43,105 @@ class NativeMolecularCalculator(Calculator):
             atoms.info.get("multiplicity", atoms.info.get("spin", 1))
         ) - 1
 
+    def _short_edges(self, xyz, pos):
+        skin = self.neighbor_list_skin
+        cutoff = self.model.cutoff
+        key = (cutoff, skin, xyz.shape, pos.device)
+        cache = self._neighbor_cache
+        rebuild = cache is None or cache[0] != key or skin == 0
+        if not rebuild:
+            displacement = xyz - cache[1]
+            rebuild = np.any(np.einsum("ij,ij->i", displacement, displacement) >= (skin / 2) ** 2)
+        if rebuild:
+            pairs = cKDTree(xyz).query_pairs(cutoff + skin, output_type="ndarray")
+            send, recv = np.concatenate((pairs, pairs[:, ::-1]), axis=0).T
+            order = np.argsort(recv, kind="stable")
+            send, recv = (torch.as_tensor(v[order], device=pos.device) for v in (send, recv))
+            self._neighbor_cache = (key, xyz.copy(), (send, recv)) if skin else None
+        else:
+            send, recv = cache[2]
+        if skin:
+            # Match the CPU tree's float64 geometric cutoff in every precision mode.
+            with torch.no_grad():
+                geometry = (pos if pos.dtype == torch.float64 else
+                            torch.as_tensor(xyz, device=pos.device, dtype=torch.float64))
+                inside = (geometry[send] - geometry[recv]).square().sum(-1) <= cutoff**2
+                return send[inside], recv[inside]
+        return send, recv
+
+    def _store_attention(self, edges):
+        if self.attention_mode != "auto":
+            return self.attention_mode == "store"
+        if self.device.type != "cuda" or (self._store_failed_edges is not None
+                                          and edges >= self._store_failed_edges):
+            return False
+        # Three 128-channel attention blocks. Allow for both activations and
+        # their coordinate VJP, with extra headroom for the rest of the model.
+        width = self.model.embedding.weight.element_size()
+        free, _ = torch.cuda.mem_get_info(self.device)
+        reusable = torch.cuda.memory_reserved(self.device) - torch.cuda.memory_allocated(self.device)
+        return edges * 6144 * width + 2**30 < 0.8 * (free + reusable)
+
+    def _first_layer(self, z):
+        if (not self.first_layer_table or self.device.type != "cuda" or len(z) < 256
+                or self.model.embedding.weight.dtype != torch.float32 or torch.is_autocast_enabled()
+                or self.model.training or any(p.requires_grad for p in self.model.parameters())):
+            return None
+        if (nn_module._global_forward_hooks or nn_module._global_forward_pre_hooks
+                or nn_module._global_backward_hooks or nn_module._global_backward_pre_hooks
+                or has_module_hooks(self.model)):
+            return None
+        numbers = self.atoms.numbers
+        # A weight reload, a different atom ordering or an electronic-state
+        # change requires rebuilding the frozen element-pair responses.
+        versions = tuple((id(t), t._version) for t in (*self.model.parameters(), *self.model.buffers()))
+        key = (numbers.tobytes(), self.electronic_state, z.device, versions)
+        if self._table_cache is None or self._table_cache[0] != key:
+            from ..models.so3krates.tauri_first_layer import build_first_layer_table
+            elements, first, types = np.unique(numbers, return_index=True, return_inverse=True)
+            table = None
+            if (len(elements) <= 16 and elements[0] >= 1 and elements[-1] <= len(self.model.dispersion_c6)
+                    and self.model.rmin.min() >= 0 and self.model.rmin.max() + 0.05 < self.model.cutoff):
+                try:
+                    table = build_first_layer_table(
+                        self.model, z, *self.electronic_state, torch.as_tensor(first, device=z.device),
+                        torch.as_tensor(types, device=z.device),
+                    )
+                except torch.cuda.OutOfMemoryError:
+                    # Building the table is optional even on a crowded device.
+                    pass
+            self._table_cache = (key, table)
+        return self._table_cache[1]
+
+    def _energy_forces(self, z, pos, send, recv, store):
+        kwargs = {} if self.attention_mode is None else {
+            "checkpoint_attention": not store, "first_layer": self._first_layer(z)
+        }
+        energy, q = self.model(z, pos, send, recv, *self.electronic_state, **kwargs)
+        return energy, q, -torch.autograd.grad(energy, pos)[0]
+
     def calculate(self, atoms=None, properties=None, system_changes=all_changes):
         super().calculate(atoms, properties, system_changes)
         if np.any(self.atoms.pbc):
             raise ValueError("This pretrained preset requires a nonperiodic molecule")
         z = torch.as_tensor(self.atoms.numbers, device=self.device)
         xyz = self.atoms.positions
-        pairs = cKDTree(xyz).query_pairs(self.model.cutoff, output_type="ndarray")
-        send, recv = np.concatenate((pairs, pairs[:, ::-1]), axis=0).T
-        order = np.argsort(recv, kind="stable")
-        send, recv = [
-            torch.as_tensor(v[order], device=self.device) for v in (send, recv)
-        ]
         self.electronic_state = self.state(self.atoms)
         with torch.enable_grad():
-            pos = torch.tensor(
-                xyz, device=self.device, dtype=self.position_dtype, requires_grad=True
-            )
-            energy, q = self.model(z, pos, send, recv, *self.electronic_state)
-            forces = -torch.autograd.grad(energy, pos)[0]
+            pos = torch.tensor(xyz, device=self.device, dtype=self.position_dtype, requires_grad=True)
+            send, recv = self._short_edges(xyz, pos)
+            store = self._store_attention(send.numel())
+            retry = False
+            try:
+                energy, q, forces = self._energy_forces(z, pos, send, recv, store)
+            except torch.cuda.OutOfMemoryError:
+                if self.attention_mode != "auto" or not store:
+                    raise
+                self._store_failed_edges = send.numel()
+                retry = True
+            if retry:
+                # Leave the exception scope before retrying to release the failed graph.
+                energy, q, forces = self._energy_forces(z, pos, send, recv, False)
         self.results = dict(
             energy=energy.item(),
             free_energy=energy.item(),
@@ -66,21 +158,39 @@ def pretrained_calculator(
     precision="mixed",
     atoms_per_block=64,
     lr_cutoff=100.0,
+    neighbor_list_skin=None,
+    attention_mode=None,
+    first_layer_table=None,
 ):
     """Load numeric weights produced by scripts/convert_public_md_weights.py."""
     if model == "so3lr-tauri-m-2606":
         from ..models.so3krates.tauri import TauriM
 
+        if first_layer_table is None:
+            first_layer_table = True
+        if not isinstance(first_layer_table, bool):
+            raise ValueError("first_layer_table must be a boolean")
+        if attention_mode is None:
+            attention_mode = "auto"
+        if attention_mode not in ("auto", "recompute", "store"):
+            raise ValueError("attention_mode must be auto, recompute or store")
+        if neighbor_list_skin is None:
+            neighbor_list_skin = 0.4
         network = TauriM(checkpoint, lr_cutoff, atoms_per_block)
         dtype_name = "float32" if precision == "mixed" else precision
         mixed = precision == "mixed"
     elif model == "mace-polar-1-s":
         from ..models.mace.polar_1s import Polar1S
 
+        if attention_mode is not None or first_layer_table is not None:
+            raise ValueError("attention_mode and first_layer_table apply only to SO3LR-Tauri")
+        if neighbor_list_skin is None:
+            neighbor_list_skin = 0.0
         network = Polar1S(checkpoint, atoms_per_block)
         dtype_name, mixed = default_dtype, False
     else:
         raise ValueError(f"Unknown model {model!r}")
     if dtype_name not in ("float64", "float32"):
         raise ValueError(f"Unsupported precision {dtype_name!r}")
-    return NativeMolecularCalculator(network, device, getattr(torch, dtype_name), mixed)
+    return NativeMolecularCalculator(network, device, getattr(torch, dtype_name), mixed,
+                                     neighbor_list_skin, attention_mode, first_layer_table)

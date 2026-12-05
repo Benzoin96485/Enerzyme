@@ -54,6 +54,7 @@ class ASECalculator(Calculator):
         neighbor_list_skin: float=0.0,
         use_fused_kernels: bool=True,
         Bohr_in_R: Optional[float]=None,
+        md_edge_limit: int=0,
         **params: Dict[str, Any]
     ) -> None:
         Calculator.__init__(
@@ -74,6 +75,9 @@ class ASECalculator(Calculator):
             raise ValueError("neighbor_list_skin must be finite and nonnegative")
         self._cutoff_neighbors = CachedCutoffNeighborList()
         self.neighbor_list_skin = neighbor_list_skin
+        if type(md_edge_limit) is not int or md_edge_limit < 0:
+            raise ValueError("md_edge_limit must be a nonnegative integer")
+        self.md_edge_limit = md_edge_limit
         self.use_fused_kernels = use_fused_kernels
         self._md_neighbors = None
         self.transform = transform
@@ -133,7 +137,8 @@ class ASECalculator(Calculator):
 
     def freeze_inference_weights(self):
         """Disable parameter gradients for a model owned by a molecular simulation."""
-        if self.uncertainty_calculator_config is None and molecular_pair_cutoff(self.model) is not None:
+        if self.model is not None and self.uncertainty_calculator_config is None and (
+                self.md_edge_limit or molecular_pair_cutoff(self.model) is not None):
             self.model.requires_grad_(False)
 
     def _calculate_UDD(self, output: Dict[str, Any], A: float, B: float) -> Dict[str, Any]:
@@ -305,7 +310,20 @@ class ASECalculator(Calculator):
     def _calculate_internal(self, atoms: ase.Atoms) -> None:
         results = dict()
         net_input = self._prepare_input(atoms)
-        with md_inference_kernels(enabled=self.use_fused_kernels and not self.model.training
+        edge_limit = self.md_edge_limit
+        if edge_limit:
+            from torch.nn.modules import module
+            from ..models.layers.compiled_grad import has_module_hooks
+            if (self.uncertainty_calculator_config is not None or self.model.training
+                    or any(p.requires_grad for p in self.model.parameters())
+                    or any(m.training or m._compiled_call_impl is not None
+                           or ("forward" in vars(m) and not isinstance(m.forward, torch.ScriptMethod))
+                           for m in self.model.modules())
+                    or module._global_forward_hooks or module._global_forward_pre_hooks
+                    or module._global_backward_hooks or module._global_backward_pre_hooks
+                    or has_module_hooks(self.model)):
+                edge_limit = 0
+        with md_inference_kernels(edge_limit=edge_limit, enabled=self.use_fused_kernels and not self.model.training
                                   and net_input["Ra"].is_cuda):
             mean_forces = self.uncertainty_calculator_config is None and (
                 self.transform is None or type(self.transform) is Transform
@@ -391,7 +409,7 @@ def get_patched_calculator(calculator_patch_module: object, external_calculator_
     return external_calculator
 
 
-def get_calculator(model_dir: str, device: str="cuda", dtype: str="float64", model_config_path: Optional[str] = None, calculator_patch: Optional[str] = None, neighbor_list_type: Optional[str]="full", Hartree_in_E: Optional[float]=None, internal_calculator_weight: float=1.0, uncertainty_calculator_config: Optional[Dict[str, Any]]=None, external_calculator: Optional[Calculator]=None, external_calculator_config: Optional[Dict[str, Any]]=None, neighbor_list_cutoff: Optional[float]=None, neighbor_list_skin: float=0.0, use_fused_kernels: bool=True, Bohr_in_R: Optional[float]=None):
+def get_calculator(model_dir: str, device: str="cuda", dtype: str="float64", model_config_path: Optional[str] = None, calculator_patch: Optional[str] = None, neighbor_list_type: Optional[str]="full", Hartree_in_E: Optional[float]=None, internal_calculator_weight: float=1.0, uncertainty_calculator_config: Optional[Dict[str, Any]]=None, external_calculator: Optional[Calculator]=None, external_calculator_config: Optional[Dict[str, Any]]=None, neighbor_list_cutoff: Optional[float]=None, neighbor_list_skin: float=0.0, use_fused_kernels: bool=True, Bohr_in_R: Optional[float]=None, md_edge_limit: int=0):
     from ..models import get_model_str, build_model, get_pretrain_path
     from ..utils import YamlHandler, logger
     from .trainer import DTYPE_MAPPING, _load_state_dict
@@ -430,6 +448,7 @@ def get_calculator(model_dir: str, device: str="cuda", dtype: str="float64", mod
                 neighbor_list_cutoff=neighbor_list_cutoff,
                 neighbor_list_skin=neighbor_list_skin,
                 use_fused_kernels=use_fused_kernels,
+                md_edge_limit=md_edge_limit,
                 Hartree_in_E=Hartree_in_E,
                 Bohr_in_R=Bohr_in_R,
                 internal_calculator_weight=internal_calculator_weight,

@@ -61,3 +61,96 @@ def test_charged_doublet(name, variable):
     np.testing.assert_allclose(
         atoms.get_charges().sum(dtype=np.float64), 0, atol=charge_atol
     )
+
+
+def test_verlet_neighbors_follow_cutoff_and_rebuild():
+    import torch
+    from torch import nn
+    from enerzyme.tasks.pretrained import NativeMolecularCalculator
+
+    model = nn.Identity()
+    model.cutoff = 2.0
+    calc = NativeMolecularCalculator(model, "cpu", torch.float32, False, neighbor_list_skin=0.4)
+    cache = None
+    for separation, inside, rebuild in [(2.09, False, True), (1.99, True, False),
+                                        (2.0, True, False), (2.50, False, True), (1.8, True, True)]:
+        xyz = np.array([[0., 0., 0.], [separation, 0., 0.]])
+        send, recv = calc._short_edges(xyz, torch.from_numpy(xyz).float())
+        assert list(zip(send.tolist(), recv.tolist())) == ([(1, 0), (0, 1)] if inside else [])
+        assert (cache is not calc._neighbor_cache) == rebuild
+        cache = calc._neighbor_cache
+
+
+def test_tauri_table_energy_and_coordinate_derivative():
+    import torch
+    from enerzyme.models.so3krates.tauri_first_layer import build_first_layer_table
+
+    path = os.environ.get("ENERZYME_SO3LR_TAURI_M")
+    if path is None:
+        pytest.skip("Set ENERZYME_SO3LR_TAURI_M to the converted public checkpoint")
+    expected = json.loads(Path(__file__).with_name("pretrained_doublet.json").read_text())
+    atoms = Atoms(numbers=expected["numbers"], positions=expected["positions"])
+    calc = pretrained_calculator("so3lr-tauri-m-2606", path, device="cpu", precision="float64")
+    z = torch.as_tensor(atoms.numbers)
+    pos = torch.tensor(atoms.positions, requires_grad=True)
+    _, first, types = np.unique(atoms.numbers, return_index=True, return_inverse=True)
+    table = build_first_layer_table(calc.model, z, -1, 1, torch.tensor(first), torch.tensor(types))
+    send, recv = calc._short_edges(atoms.positions, pos)
+    def outputs(table):
+        energy, q = calc.model(z, pos, send, recv, -1, 1, first_layer=table)
+        return energy, torch.autograd.grad(energy, pos)[0], q
+    for actual, reference in zip(outputs(table), outputs(None)):
+        torch.testing.assert_close(actual, reference, rtol=0, atol=2e-6)
+
+
+def test_auto_attention_retries_coordinate_force_on_oom(monkeypatch):
+    import torch
+    from torch import nn
+    from enerzyme.tasks.pretrained import NativeMolecularCalculator
+
+    modes = []
+    class Trial(nn.Module):
+        cutoff = 2.0
+
+        def forward(self, z, pos, send, recv, charge, spin, *, checkpoint_attention, first_layer):
+            modes.append(checkpoint_attention)
+            if not checkpoint_attention:
+                raise torch.cuda.OutOfMemoryError("simulated exhausted activation storage")
+            return pos.square().sum(), torch.zeros_like(z)
+
+    calc = NativeMolecularCalculator(Trial(), "cpu", torch.float64, False, attention_mode="auto")
+    monkeypatch.setattr(calc, "_store_attention", lambda count: True)
+    atoms = Atoms("H2", positions=[[0., 0., 0.], [0.9, 0., 0.]], calculator=calc)
+    np.testing.assert_allclose(atoms.get_forces(), -2 * atoms.positions)
+    assert modes == [False, True]
+    assert calc._store_failed_edges == 2
+
+
+def test_tauri_table_tracks_electronic_state_and_weights():
+    import torch
+
+    path = os.environ.get("ENERZYME_SO3LR_TAURI_M")
+    if path is None or not torch.cuda.is_available():
+        pytest.skip("Needs the released Tauri checkpoint and a CUDA device")
+    # The published lookup applies only to molecules large enough to amortize initialization.
+    atoms = Atoms(numbers=[1, 8] * 128, positions=np.random.default_rng(5).uniform(0, 30, (256, 3)))
+    calc = pretrained_calculator("so3lr-tauri-m-2606", path)
+    reference = pretrained_calculator("so3lr-tauri-m-2606", path, first_layer_table=False)
+    last_table = None
+    for charge, spin, swap in [(0, 1, False), (-1, 2, False), (-1, 2, True)]:
+        atoms.info.update(charge=charge, multiplicity=spin)
+        if swap:
+            atoms.numbers[:2] = atoms.numbers[:2][::-1].copy()
+        atoms.calc = calc
+        forces = atoms.get_forces()
+        key, table = calc._table_cache
+        assert table is not None and table is not last_table
+        atoms.calc = reference
+        np.testing.assert_allclose(forces, atoms.get_forces(), atol=3e-4, rtol=2e-5)
+        last_table = table
+    state_dict = calc.model.state_dict()
+    calc.model.load_state_dict(state_dict)
+    atoms.positions += 0.001
+    atoms.calc = calc
+    atoms.get_forces()
+    assert calc._table_cache[0] != key

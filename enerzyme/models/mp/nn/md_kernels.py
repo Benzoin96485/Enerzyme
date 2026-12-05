@@ -7,17 +7,28 @@ import torch
 from torch.nn.modules import module as nn_module
 
 _nvrtc_unavailable = set()
+_edge_limit = ContextVar("enerzyme_md_edge_limit", default=0)
 _enabled = ContextVar("enerzyme_md_kernels", default=False)
 
 
 @contextmanager
-def md_inference_kernels(enabled=True):
+def md_inference_kernels(enabled=True, edge_limit=0):
     """Scope first-coordinate-derivative inference to this calculator call."""
     token = _enabled.set(enabled)
+    budget = _edge_limit.set(edge_limit)
     try:
         yield
     finally:
+        _edge_limit.reset(budget)
         _enabled.reset(token)
+
+
+def md_edge_limit(edge_count):
+    """Return the requested budget only for a graph large enough to split."""
+    if torch.compiler.is_compiling():
+        return 0
+    limit = _edge_limit.get()
+    return limit if limit and edge_count > limit else 0
 
 
 def md_cuda_enabled(x):

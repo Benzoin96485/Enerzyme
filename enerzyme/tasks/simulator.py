@@ -80,6 +80,7 @@ class Simulation:
         self.neighbor_list_type = config.Simulation.get("neighbor_list", "full")
         self.neighbor_list_cutoff = config.Simulation.get("neighbor_list_cutoff")
         self.neighbor_list_skin = config.Simulation.get("neighbor_list_skin", 0.0)
+        self.md_edge_limit = config.Simulation.get("md_edge_limit", 0)
         self.use_fused_kernels = config.Simulation.get("fused_kernels", True)
         self.cuda = config.Simulation.get('cuda', False)
         self.dtype = DTYPE_MAPPING[config.Simulation.get("dtype", "float64")]
@@ -135,6 +136,7 @@ class Simulation:
                 neighbor_list_cutoff=self.neighbor_list_cutoff,
                 neighbor_list_skin=self.neighbor_list_skin,
                 use_fused_kernels=self.use_fused_kernels,
+                md_edge_limit=self.md_edge_limit,
                 transform=self.transform,
                 internal_calculator_weight=self.internal_calculator_weight,
                 external_calculator=self.external_calculator,

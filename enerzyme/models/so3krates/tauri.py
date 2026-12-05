@@ -109,6 +109,9 @@ class TauriLayer(nn.Module):
 
     def forward(self, x, ev, rbf, sender, receiver, harmonics, cutoff):
         dx, de = self.attention(x, ev, rbf, sender, receiver, harmonics, cutoff)
+        return self.update(x, ev, dx, de)
+
+    def update(self, x, ev, dx, de):
         x, ev = rms(x + dx), ev + de
         x = x + self.residual(F.silu(x))
         dx, de = self.exchange(x, ev)
@@ -218,14 +221,14 @@ class TauriM(nn.Module):
         energy = KE * q1[:, None] * q2 * phi + HARTREE * v * switch(r, rc - 2, rc)
         return 0.5 * torch.where(valid, energy, 0.0).double().sum()
 
-    def forward(self, z, pos, sender, receiver, charge, spin):
+    def initial_features(self, z, charge, spin):
+        return (self.embedding(z) + self.electronic[0](z, charge)
+                + self.electronic[1](z, spin)) / math.sqrt(3.0)
+
+    def forward(self, z, pos, sender, receiver, charge, spin, *, checkpoint_attention=True, first_layer=None):
         if len(z) == 0 or (z < 1).any() or (z > len(self.dispersion_c6)).any():
             raise ValueError("The Tauri dispersion tables require nuclei with Z=1..86")
-        x0 = (
-            self.embedding(z)
-            + self.electronic[0](z, charge)
-            + self.electronic[1](z, spin)
-        ) / math.sqrt(3.0)
+        x0 = self.initial_features(z, charge, spin)
         delta = (pos[sender] - pos[receiver]).to(x0)
         r = delta.norm(dim=-1)
         sh = self.sh(delta)
@@ -242,7 +245,13 @@ class TauriM(nn.Module):
         x, ev = x0, x0.new_zeros(len(z), 24)
         for i, layer in enumerate(self.layers):
             xin = self.resid_lambdas[i] * x + self.x0_lambdas[i] * x0
-            x, ev = tiled(layer, xin, ev, rbf, sender, receiver, sh, cut)
+            if i == 0 and first_layer is not None:
+                dx, de = first_layer.messages(rf, sender, receiver, sh, cut)
+                x, ev = layer.update(xin, ev, dx, de)
+            elif checkpoint_attention:
+                x, ev = tiled(layer, xin, ev, rbf, sender, receiver, sh, cut)
+            else:
+                x, ev = layer(xin, ev, rbf, sender, receiver, sh, cut)
         local = (
             self.local(x)[:, self.head] * self.atomic_scales[z] + self.energy_offset[z]
         )

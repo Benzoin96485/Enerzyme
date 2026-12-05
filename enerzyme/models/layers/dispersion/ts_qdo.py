@@ -17,6 +17,8 @@ from typing import Literal, Optional
 
 import torch
 from torch import Tensor
+from ..molecular_blocks import sparse_pair_tiles
+from ...mp.nn.md_kernels import md_edge_limit
 from ...mp.ops import scatter_sum
 
 from ...mp.basis.envelope import CUTOFF_REGISTER
@@ -118,9 +120,7 @@ class TSQDODispersionEnergyLayer(BaseFFLayer):
                 "undefined for Z>102 without additional reference data."
             )
 
-    def _mixing(
-        self, Za: Tensor, idx_i: Tensor, idx_j: Tensor, ha: Tensor
-    ) -> tuple[Tensor, Tensor]:
+    def _atomic_parameters(self, Za: Tensor, ha: Tensor) -> tuple[Tensor, Tensor]:
         self._check_za(Za)
         dtype = ha.dtype
         # Floor ha so C6 mixing denominator cannot vanish (abs readout can hit 0).
@@ -130,6 +130,9 @@ class TSQDODispersionEnergyLayer(BaseFFLayer):
         species = Za - 1
         polarizability = alphas[species] * ha
         atomic_c6 = c6[species] * ha.square()
+        return polarizability, atomic_c6
+
+    def _mixing(self, polarizability, atomic_c6, idx_i, idx_j):
         alpha_i, alpha_j = polarizability[idx_i], polarizability[idx_j]
         c6_i, c6_j = atomic_c6[idx_i], atomic_c6[idx_j]
         alpha_ij = 0.5 * (alpha_i + alpha_j)
@@ -154,8 +157,15 @@ class TSQDODispersionEnergyLayer(BaseFFLayer):
     ) -> Tensor:
         if ha.dim() > 1:
             ha = ha.squeeze(-1)
+        parameters = self._atomic_parameters(Za, ha)
         r = Dij_lr.reshape(-1)
-        alpha_ij, c6_ij = self._mixing(Za, idx_i, idx_j, ha)
+        limit = md_edge_limit(idx_i.numel())
+        if limit:
+            return sparse_pair_tiles(self._pair_energy, r, idx_i, idx_j, parameters, limit)
+        return self._pair_energy(r, idx_i, idx_j, *parameters)
+
+    def _pair_energy(self, r, idx_i, idx_j, polarizability, atomic_c6):
+        alpha_ij, c6_ij = self._mixing(polarizability, atomic_c6, idx_i, idx_j)
         gamma = self._gamma_cubic_fit(alpha_ij)
         r_au = r / self.Bohr_in_R
         c8 = 5.0 / gamma * c6_ij
@@ -175,4 +185,4 @@ class TSQDODispersionEnergyLayer(BaseFFLayer):
                 float(self.cutoff_lr) - float(self.cutoff_lr_damping),
             )
             edge = edge * torch.where(r > 0, w, torch.zeros_like(w))
-        return scatter_sum(edge, idx_i, len(Za))
+        return scatter_sum(edge, idx_i, len(polarizability))
