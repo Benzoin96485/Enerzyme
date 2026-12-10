@@ -99,3 +99,135 @@ input structure (for example, extended XYZ). Under :code:`Simulation`, set
 :code:`neighbor_list: cutoff` and :code:`neighbor_list_cutoff` to the search
 radius used for training. The calculator rebuilds the periodic images from the
 current positions and cell at each evaluation.
+
+For a trained MACE-POLAR or SO3LR model, set :code:`Simulation.md_edge_limit`
+to a positive integer (for example, 65536) to bound the number of short-range
+edges per inference tile. Each receiver keeps all its neighbors, even when
+a single neighborhood exceeds the budget. SO3LR also streams the two
+long-range terms on the original sparse edge list. The default value of zero
+uses the ordinary execution path. Tiling applies to frozen eager inference on
+graphs larger than the limit. The Python ASE calculator accepts the same
+keyword. Call :code:`model.eval().requires_grad_(False)` for a model supplied
+directly. The simulation loader freezes the weights when this option is set.
+
+For the standard displaced Gaussian PolarField, scalar node representations
+support a single site per nucleus during CUDA molecular inference. Vector
+models retain their dipoles. Set :code:`scalar_md: false` in the PolarField
+layer parameters to use the full projection on scalar models as well.
+
+.. _public-md-preset-options:
+
+Public MACE-POLAR-1 and SO3LR-Tauri weights
+-----------------------------------------------
+
+For download instructions and complete example files, see
+:doc:`/getting_started/pretrained_md`.
+
+The native presets support a single nonperiodic system. They report ASE
+energies in eV, forces in eV/Å and atomic charges in elementary charge units.
+Supply the molecular charge and spin multiplicity. The presets cover S, M and L for both MACE-POLAR-1 and the June 2026 Tauri release.
+
+Convert each checkpoint once, using the publisher's Python environment
+to decode its serialization format. The converter verifies the release file's
+SHA-256 and writes ordinary tensors. Run the two commands with separate
+Python executables for MACE and SO3LR respectively::
+
+    python scripts/convert_public_md_weights.py mace-polar-1-s MACE-POLAR-1-S.model mace-1s.pt
+    python scripts/convert_public_md_weights.py so3lr-tauri-m-2606 so3lr-tauri-m-2606 tauri.npz
+
+For SO3LR the source can also be the complete release directory or the
+``params.pkl`` file inside that directory. Simulation uses the Enerzyme
+environment. The native MACE interaction, symmetric product, spin updates,
+Gaussian electrostatics,
+So3krates attention and Tauri energy heads run in PyTorch.
+
+Set the following keys in an existing simulation YAML to select MACE::
+
+    Simulation:
+      cuda: true
+      dtype: float64
+      pretrained:
+        name: mace-polar-1-s
+        checkpoint: mace-1s.pt
+        grouped_interaction: true
+
+On Hopper GPUs, frozen MACE-POLAR-1-S FP64 inference can group short-range
+messages by receiver and sender species before the 512-channel projection.
+The grouped path evaluates the checkpoint's scalar product as a cubic
+polynomial and differentiates it analytically. It is enabled by default for
+graphs with at least 100,000 directed edges and up to eight species. Set
+:code:`grouped_interaction: false` to use the original tensor product.
+The default receiver block sizes are 512 for grouped evaluation and 64 for
+direct evaluation. An explicit :code:`atoms_per_block` sets both sizes.
+The calculator retries direct evaluation if the grouped path runs out of
+CUDA memory. For repeated MD steps, :code:`neighbor_list_skin: 0.4`
+can reuse a padded neighbor list. Each step still applies the original
+6 Å short-range cutoff. The default skin for MACE is zero.
+
+For Tauri use these keys::
+
+    Simulation:
+      cuda: true
+      pretrained:
+        name: so3lr-tauri-m-2606
+        checkpoint: tauri.npz
+        precision: mixed
+        lr_cutoff: 100.0
+        neighbor_list_skin: 0.4
+        attention_mode: auto
+        attention_tables: true
+        paired_attention: true
+
+These are the Tauri inference defaults. The skin is in Å. Candidate neighbors
+are rebuilt once an atom moves half the skin and filtered at the physical
+cutoff on every call. Set the skin to zero to search at each step.
+:code:`attention_mode: auto` retains activations when CUDA memory permits
+and retries by recomputing them on allocation failure. Choose :code:`store`
+for retained activations or :code:`recompute` for the lower-memory path.
+Tauri-S/M CUDA inference with frozen FP32 or mixed-precision weights uses cubic Hermite
+tables for at least 256 atoms and at most 16 species. The first layer stores
+attention by element pair. The remaining layers tabulate their radial networks
+and evaluate their environment-dependent angular filters from the current
+coordinates at each step. The radial GPU kernel differentiates the same
+interpolant used for energy. A new
+atom ordering, molecular charge, spin or checkpoint invalidates the table.
+Set :code:`attention_tables: false` to evaluate the radial networks directly.
+With tables and retained activations, :code:`paired_attention` shares the
+later layers' radial and angular filters between the two directions of each
+neighbor pair on large graphs (at least 190,000 directed edges). Distances
+and repulsion are evaluated once per pair. Reversing a spherical harmonic
+uses its degree parity. Queries, keys and messages keep their direction. GPU kernels sum messages and their first derivatives by atom.
+Set :code:`paired_attention: false` to use the directed tabulated path.
+
+The Tauri long-range cutoff is in Å. Mixed precision forms displacements from
+double-precision coordinates. GPU inference tiles the long-range pair sum
+and its first derivatives. MACE tiles its local interaction by receiving atom
+and recomputes edge tensors during the force calculation. Its 1-S scalar node
+representations produce monopoles and couple only to scalar potential
+channels, so the native preset uses one Gaussian site per nucleus.
+
+MACE-M/L use directional tensor products and four Gaussian sites per nucleus.
+Tauri-L uses its eight-head short-range filters and the shared GPU long-range kernel.
+
+The same presets can be attached to ASE directly::
+
+    from enerzyme.tasks.pretrained import pretrained_calculator
+
+    atoms.info.update(charge=-3, multiplicity=1)
+    atoms.calc = pretrained_calculator("mace-polar-1-s", "mace-1s.pt")
+    forces = atoms.get_forces()
+
+To repeat the reference comparison, set the environment variable for each
+converted checkpoint you have and run the tests. For example, for both
+large models::
+
+    export ENERZYME_MACE_POLAR_1L="$PWD/weights/mace-polar-1-l.pt"
+    export ENERZYME_SO3LR_TAURI_L="$PWD/weights/so3lr-tauri-l-2606.npz"
+
+    pytest test/test_public_md_weights.py
+
+Use the same variable names ending in S or M for the small or medium releases.
+The fixture contains a synthetic 16-atom molecular doublet with energy,
+Cartesian forces and atomic charges from each model's official calculator. The check_pretrained_md.py
+script also compares identical starting structures, a deterministic
+perturbation and independent short Velocity Verlet trajectories.

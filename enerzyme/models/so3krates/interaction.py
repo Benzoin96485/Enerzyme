@@ -15,6 +15,8 @@ import torch
 from torch import Tensor
 from torch.nn import Identity, Module, Sequential, SiLU
 from torch.nn import Linear, LayerNorm
+from ..mp.nn.md_kernels import md_edge_limit
+from ..mp.message.receiver_tiles import receiver_tiles
 from ..mp.ops import scatter_sum
 
 from ..mp.equivariant import L0Contraction
@@ -112,6 +114,7 @@ class EuclideanAttentionBlock(Module):
         message_normalization: str = "avg_num_neighbors",
         qk_non_linearity: Optional[Union[Type[Module], Callable]] = None,
         avg_num_neighbors: Optional[float] = None,
+        invariant_dtype: torch.dtype = torch.float32,
     ) -> None:
         super().__init__()
         degrees = list(degrees)
@@ -132,7 +135,7 @@ class EuclideanAttentionBlock(Module):
 
         self.ev_features_dim = int(sum(2 * y + 1 for y in degrees))
         self.inv_features_dim = num_features
-        self.so3_conv_invariants = L0Contraction(degrees=degrees)
+        self.so3_conv_invariants = L0Contraction(degrees=degrees, dtype=invariant_dtype)
 
         self.filter_net_inv = filter_net_inv
         self.filter_net_ev = filter_net_ev
@@ -234,11 +237,31 @@ class EuclideanAttentionBlock(Module):
         cutoffs: Tensor,
         return_att: bool = False,
     ):
+        limit = md_edge_limit(senders.numel())
+        if (limit and not return_att and type(self.qk_non_linearity) is Identity
+                and all(type(m) in (FilterNet, Sequential, Linear, SiLU, Identity)
+                        for filters in (self.filter_net_inv, self.filter_net_ev) for m in filters.modules())):
+            def messages(edge, x, ev, radial, angular, cutoff):
+                dx, de = self._messages(x, ev, radial, edge[0], edge[1], angular, cutoff, False)
+                return torch.cat((dx, de), dim=-1)
+
+            output = receiver_tiles(messages, torch.stack((senders, receivers)),
+                                    (inv_features, ev_features), (rbf, sh_vectors, cutoffs),
+                                    edge_limit=limit)
+            return output.split((self.inv_features_dim, self.ev_features_dim), dim=-1)
+        return self._messages(inv_features, ev_features, rbf, senders, receivers, sh_vectors, cutoffs, return_att)
+
+    def _messages(self, inv_features, ev_features, rbf, senders, receivers, sh_vectors, cutoffs, return_att):
         ev_differences = ev_features[senders] - ev_features[receivers]
         ev_differences_invariants = self.so3_conv_invariants(ev_differences)
         filter_w_inv = self.filter_net_inv(rbf, ev_differences_invariants)
         filter_w_ev = self.filter_net_ev(rbf, ev_differences_invariants)
 
+        return self._attend(inv_features, ev_features, filter_w_inv, filter_w_ev, senders,
+                            receivers, sh_vectors, cutoffs, return_att)
+
+    def _attend(self, inv_features, ev_features, filter_w_inv, filter_w_ev, senders,
+                receivers, sh_vectors, cutoffs, return_att):
         filter_w_inv = filter_w_inv.reshape(-1, self.inv_heads, self.inv_head_dim)
         filter_w_ev = filter_w_ev.reshape(-1, self.ev_heads, self.ev_head_dim)
         inv_features_inv = inv_features.view(-1, self.inv_heads, self.inv_head_dim)
@@ -293,6 +316,7 @@ class InteractionBlock(Module):
         degrees: Sequence[int],
         num_features: int,
         bias: bool = True,
+        invariant_dtype: torch.dtype = torch.float32,
     ) -> None:
         super().__init__()
         degrees = list(degrees)
@@ -302,7 +326,7 @@ class InteractionBlock(Module):
             num_features + len_degrees,
             bias=bias,
         )
-        self.so3_conv_invariants = L0Contraction(degrees=degrees)
+        self.so3_conv_invariants = L0Contraction(degrees=degrees, dtype=invariant_dtype)
         self.register_buffer(
             "degree_repeats",
             torch.tensor([2 * y + 1 for y in degrees], dtype=torch.long),

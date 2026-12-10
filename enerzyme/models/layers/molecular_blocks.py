@@ -1,5 +1,6 @@
 """Workspace limits for row-blocked, nonperiodic molecular pair operators."""
 import torch
+from torch.utils.checkpoint import checkpoint
 
 
 def molecular_block_rows(positions: torch.Tensor, *, bytes_per_pair: int = 64) -> int:
@@ -18,3 +19,15 @@ def molecular_block_rows(positions: torch.Tensor, *, bytes_per_pair: int = 64) -
         # Keep CPU tiles cache-friendly while bounding memory on shared hosts.
         pairs = min(1 << 18, (16 << 20) // bytes_per_pair)
     return max(1, min(atoms, pairs // atoms))
+
+
+def sparse_pair_tiles(function, distances, receivers, senders, node_fields, limit):
+    """Sum per-atom contributions on the supplied image-qualified sparse edges."""
+    output = node_fields[0].new_zeros(len(node_fields[0]))
+    for tile in zip(distances.split(limit), receivers.split(limit), senders.split(limit)):
+        if torch.is_grad_enabled():
+            value = checkpoint(function, *tile, *node_fields, use_reentrant=False, preserve_rng_state=False)
+        else:
+            value = function(*tile, *node_fields)
+        output = output + value
+    return output

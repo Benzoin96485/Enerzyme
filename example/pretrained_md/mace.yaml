@@ -1,0 +1,23 @@
+System:
+  structure_file: molecule.xyz
+  charge: 0
+  multiplicity: 1
+Simulation:
+  environment: ase
+  task: md
+  cuda: true
+  dtype: float64
+  pretrained:
+    name: mace-polar-1-s
+    checkpoint: weights/mace-1s.pt
+    grouped_interaction: true
+    neighbor_list_skin: 0.4
+  initialize:
+    temperature_in_K: 300
+  integrate:
+    integrator: Langevin
+    time_step: 0.1
+    temperature_in_K: 300
+    friction: 0.01
+    n_step: 3
+  log_interval: 1

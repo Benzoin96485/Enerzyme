@@ -391,11 +391,11 @@ class GaussianMultipoleEnergy(nn.Module):
             node = node + 0.5 * (multipoles * self.self_overlap(multipoles)).sum(dim=-1)
         return node * self.energy_scale
 
-    def atomic_energy(self, multipoles: Tensor, positions: Tensor, batch: Tensor, pairs: Optional[PairIndices] = None) -> Tensor:
+    def atomic_energy(self, multipoles: Tensor, positions: Tensor, batch: Tensor, pairs: Optional[PairIndices] = None, *, scalar_only: bool = False) -> Tensor:
         if multipoles.ndim != 2:
             raise ValueError(f"multipoles must be rank 2, got {tuple(multipoles.shape)}")
         if _use_md_projection(self, positions, pairs):
-            node = self._md_energy(multipoles, positions, batch)
+            node = self._md_energy(multipoles, positions, batch, scalar_only=scalar_only)
         elif self.max_l == 0:
             node = self._monopole_energy(multipoles[:, 0], positions, batch, pairs)
         else:
@@ -405,8 +405,8 @@ class GaussianMultipoleEnergy(nn.Module):
             node = node + 0.5 * (multipoles * field).sum(dim=-1)
         return node * self.energy_scale
 
-    def _md_energy(self, multipoles: Tensor, positions: Tensor, batch: Tensor) -> Tensor:
-        n_images = 4 if self.max_l else 1
+    def _md_energy(self, multipoles: Tensor, positions: Tensor, batch: Tensor, *, scalar_only=False) -> Tensor:
+        n_images = 4 if self.max_l and not scalar_only else 1
         sites, charges = _md_sites(self, multipoles.unsqueeze(1), positions, n_images, self.max_l)
         field = GaussianSiteProjection.apply(sites, charges, batch, sites.new_tensor([self.sigma]), n_images)
         node = (charges * field[:, 0]).reshape(len(positions), n_images).sum(-1)
@@ -523,15 +523,17 @@ class GaussianPotentialFeatures(nn.Module):
             features = features + self.self_overlap(multipoles)
         return features
 
-    def md_features(self, multipoles: Tensor, positions: Tensor, batch: Tensor) -> Tensor:
+    def md_features(self, multipoles: Tensor, positions: Tensor, batch: Tensor, *, scalar_only=False) -> Tensor:
         """Project all spin channels with the same pair distances and radial kernels."""
-        n_images = 4 if self.density_max_l or self.projection_max_l else 1
+        n_images = 4 if (self.density_max_l or self.projection_max_l) and not scalar_only else 1
         sites, charges = _md_sites(self, multipoles, positions, n_images, self.density_max_l)
         field = GaussianSiteProjection.apply(sites, charges, batch, self.total_width.double(), n_images)
         # [atom, image, spin, width]. Apply the finite difference before casting.
         field = field.reshape(len(positions), n_images, self.num_radial, -1).transpose(2, 3)
         features = field[:, 0] * self.l0_factors
-        if self.projection_max_l:
+        if self.projection_max_l and scalar_only:
+            features = torch.nn.functional.pad(features, (0, self.out_dim - self.num_radial))
+        elif self.projection_max_l:
             vector = field[:, [2, 3, 1]] - field[:, :1]
             vector = (vector * self.l1_factors).permute(0, 2, 3, 1).flatten(-2)
             features = torch.cat((features, vector), dim=-1)

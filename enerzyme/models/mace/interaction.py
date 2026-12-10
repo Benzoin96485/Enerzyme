@@ -14,6 +14,8 @@ from ..mp.equivariant.body_order import SymmetricContraction
 from ..mp.block import BlockState
 from ..mp.graph import GraphContext
 from ..layers.atom_embedding import one_hot_species
+from ..mp.nn.md_kernels import md_edge_limit
+from ..mp.message.receiver_tiles import receiver_tiles
 from ..mp.ops import scatter_sum
 from ..mp.equivariant.e3nn import tp_out_irreps_with_instructions, reshape_irreps, linear_out_irreps
 
@@ -645,6 +647,18 @@ class MACEBlock(Module):
         node_feats = state.equi
         node_attrs = element_one_hot(ctx, self.num_elements, node_feats.dtype)
         edge_attrs = ctx.spherical_harmonics(self.max_ell, "component", True, layout="e3nn", edge_sign=-1.0)
+        limit = md_edge_limit(ctx.sender.numel())
+        if (limit and type(self.interaction) in INTERACTION_CLASSES.values()
+                and type(self.product) is EquivariantProductBasisBlock):
+            def messages(edge, nodes, attrs, species, angular, radial):
+                h, sc = self.interaction(node_attrs=attrs, node_feats=nodes, edge_attrs=angular,
+                                         edge_feats=radial, sender=edge[0], receiver=edge[1])
+                return self.product(node_feats=h, sc=sc, node_attrs=attrs, species=species)
+
+            output = receiver_tiles(messages, torch.stack((ctx.sender, ctx.receiver)),
+                                    (node_feats, node_attrs, ctx.inputs["Za"]), (edge_attrs, ctx.rbf),
+                                    edge_limit=limit)
+            return state._replace(equi=output)
         node_feats, sc = self.interaction(
             node_attrs=node_attrs, node_feats=node_feats, edge_attrs=edge_attrs,
             edge_feats=ctx.rbf, sender=ctx.sender, receiver=ctx.receiver,
