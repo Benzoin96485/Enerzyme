@@ -2,7 +2,8 @@
 
 One permutation folds the m-major layout into the edge rotations. The two
 complex products at each nonzero order become a single real matrix multiply.
-Only node states and narrow geometry fields persist between forward and VJP.
+The tiled path recomputes messages for the coordinate derivative. The Hopper
+path retains half-precision edge messages when GPU memory permits.
 """
 import torch
 from torch.nn import functional as F

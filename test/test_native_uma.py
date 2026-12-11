@@ -103,3 +103,40 @@ def test_hopper_coordinate_kernels():
     observed = (fused, *torch.autograd.grad(fused, args, grad))
     for value, expected in zip(observed, reference):
         torch.testing.assert_close(value, expected, atol=1e-3, rtol=0.035)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA edge-degree kernel")
+def test_hopper_degree_embedding_and_coordinate_gradients():
+    pytest.importorskip("triton")
+    if torch.cuda.get_device_capability()[0] != 9:
+        pytest.skip("validated on Hopper")
+    from enerzyme.models.esen.uma_degree import DegreeScatter
+
+    # The degree embedding rotates only the m=0 row of each degree.
+    mask = torch.zeros(9, 9, device="cuda")
+    for degree in range(3):
+        mask[degree, degree**2:(degree + 1)**2] = 1
+    with torch.random.fork_rng(devices=[torch.cuda.current_device()]):
+        torch.manual_seed(61)
+        rows, nodes, intervals = 13, 5, 7
+        dst = torch.randint(nodes, (rows,), device="cuda")
+        pair = torch.randint(2, (rows,), device="cuda")
+        table = torch.randn(2, intervals, 4, 384, device="cuda")
+        rotation = torch.randn(rows, 9, 9, device="cuda").requires_grad_()
+        envelope = torch.rand(rows, device="cuda").requires_grad_()
+        radius = (torch.rand(rows, device="cuda") * 6).requires_grad_()
+        grad = torch.randn(nodes, 9, 128, device="cuda")
+    selected_rows = rotation * mask
+    coord = radius * (intervals / 6)
+    knot = coord.long().clamp(0, intervals - 1)
+    t = (coord - knot)[:, None]
+    a, b, c, d = table[pair, knot].unbind(1)
+    radial = (a + t * (b + t * (c + t * d))).view(rows, 3, 128)
+    messages = selected_rows[:, :3].transpose(1, 2) @ radial
+    expected = torch.zeros_like(grad).index_add(0, dst, messages * (envelope[:, None, None] / 5))
+    fused = DegreeScatter.apply(selected_rows, envelope, dst, radius, pair, table, nodes)
+    args = (rotation, envelope, radius)
+    reference = (expected, *torch.autograd.grad(expected, args, grad, retain_graph=True))
+    observed = (fused, *torch.autograd.grad(fused, args, grad))
+    for value, exact in zip(observed, reference):
+        torch.testing.assert_close(value, exact, atol=5e-5, rtol=5e-5)
