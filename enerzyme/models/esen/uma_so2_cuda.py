@@ -31,7 +31,7 @@ def _store_orders(a, b, c, edge, l, channel, value, channels: tl.constexpr):
 
 
 @triton.jit
-def _rotate(x, wptr, src, dst, table, dist, pairs, env, a, b, c, dx, dw, dr,
+def _rotate(x, wptr, src, dst, table, dist, pairs, a, b, c, dx, dw, dr,
             intervals: tl.constexpr, mode: tl.constexpr, C: tl.constexpr):
     edge = tl.program_id(0).to(tl.int64)
     tile = tl.program_id(1)
@@ -40,46 +40,39 @@ def _rotate(x, wptr, src, dst, table, dist, pairs, env, a, b, c, dx, dw, dr,
     l = tl.arange(0, 16)
     valid_w = (l[:, None] < 9) & (l[None, :] < 9)
     w = tl.load(wptr + edge * 81 + l[:, None] * 9 + l[None, :], valid_w, 0.).to(tl.float16)
-    if mode == "upstream":
-        node = tl.load(dst + edge)
-    else:
-        node = tl.where(side == 0, tl.load(src + edge), tl.load(dst + edge))
+    node = tl.where(side == 0, tl.load(src + edge), tl.load(dst + edge))
     node_addr = node.to(tl.int64) * 1152 + l[:, None] * 128 + channel[None, :]
     features = tl.load(x + node_addr, l[:, None] < 9, 0.).to(tl.float16)
     aligned = tl.dot(w, features)
-    if mode == "upstream":
-        value = aligned * tl.load(env + edge)
-        _store_orders(a, b, c, edge, l, channel, value, 128)
+    radial_row = tl.where(l < 5, l, tl.where(l < 7, l - 2, 5))
+    columns = radial_row[:, None] * 256 + (side * 128 + channel)[None, :]
+    pair = tl.load(pairs + edge).to(tl.int64)
+    coord = tl.load(dist + edge) * (intervals / 6.)
+    knot = tl.minimum(tl.maximum(coord.to(tl.int32), 0), intervals - 1)
+    t = coord - knot
+    address = table + (pair * intervals + knot) * (4 * 1536) + columns
+    a0 = tl.load(address)
+    a1 = tl.load(address + 1536)
+    a2 = tl.load(address + 3072)
+    a3 = tl.load(address + 4608)
+    radial = (a0 + t * (a1 + t * (a2 + t * a3))).to(tl.float16)
+    if mode == "inputs":
+        value = aligned.to(tl.float16) * radial
+        _store_orders(a, b, c, edge, l, side * 128 + channel, value, 256)
     else:
-        pair = tl.load(pairs + edge).to(tl.int64)
-        coord = tl.load(dist + edge) * (intervals / 6.)
-        knot = tl.minimum(tl.maximum(coord.to(tl.int32), 0), intervals - 1)
-        t = coord - knot
-        radial_row = tl.where(l < 5, l, tl.where(l < 7, l - 2, 5))
-        columns = radial_row[:, None] * 256 + (side * 128 + channel)[None, :]
-        address = table + (pair * intervals + knot) * (4 * 1536) + columns
-        a0 = tl.load(address)
-        a1 = tl.load(address + 1536)
-        a2 = tl.load(address + 3072)
-        a3 = tl.load(address + 4608)
-        radial = (a0 + t * (a1 + t * (a2 + t * a3))).to(tl.float16)
-        if mode == "inputs":
-            value = aligned.to(tl.float16) * radial
-            _store_orders(a, b, c, edge, l, side * 128 + channel, value, 256)
-        else:
-            g = _load_orders(a, b, c, edge, l, side * 128 + channel, 256)
-            direction = (g * radial).to(tl.float16)
-            node_grad = tl.dot(tl.trans(w), direction)
-            tl.atomic_add(dx + node_addr, node_grad, l[:, None] < 9, sem="relaxed")
-            matrix_grad = tl.dot(direction, tl.trans(features))
-            tl.atomic_add(dw + edge * 81 + l[:, None] * 9 + l[None, :], matrix_grad, valid_w, sem="relaxed")
-            slope = (a1 + t * (2. * a2 + 3. * t * a3)) * (intervals / 6.)
-            distance_grad = tl.sum(tl.sum(aligned * g.to(tl.float32) * slope, 1), 0)
-            tl.atomic_add(dr + edge, distance_grad, sem="relaxed")
+        g = _load_orders(a, b, c, edge, l, side * 128 + channel, 256)
+        direction = (g * radial).to(tl.float16)
+        node_grad = tl.dot(tl.trans(w), direction)
+        tl.atomic_add(dx + node_addr, node_grad, l[:, None] < 9, sem="relaxed")
+        matrix_grad = tl.dot(direction, tl.trans(features))
+        tl.atomic_add(dw + edge * 81 + l[:, None] * 9 + l[None, :], matrix_grad, valid_w, sem="relaxed")
+        slope = (a1 + t * (2. * a2 + 3. * t * a3)) * (intervals / 6.)
+        distance_grad = tl.sum(tl.sum(aligned * g.to(tl.float32) * slope, 1), 0)
+        tl.atomic_add(dr + edge, distance_grad, sem="relaxed")
 
 
 @triton.jit
-def _inverse(a, b, c, wptr, env, dst, output, grad, dw, de, backward: tl.constexpr, C: tl.constexpr):
+def _inverse(a, b, c, wptr, env, dst, output, grad, dw, de, d0, d1, d2, backward: tl.constexpr, C: tl.constexpr):
     edge = tl.program_id(0).to(tl.int64)
     channel = tl.program_id(1) * C + tl.arange(0, C)
     l = tl.arange(0, 16)
@@ -89,13 +82,15 @@ def _inverse(a, b, c, wptr, env, dst, output, grad, dw, de, backward: tl.constex
     node = tl.load(dst + edge).to(tl.int64)
     address = node * 1152 + l[:, None] * 128 + channel[None, :]
     scale = tl.load(env + edge)
-    cartesian = tl.dot(tl.trans(w), local)
     if backward:
         g = tl.load(grad + address, l[:, None] < 9, 0.).to(tl.float16)
         dmat = tl.dot(local, tl.trans(g)) * scale
         tl.atomic_add(dw + edge * 81 + l[:, None] * 9 + l[None, :], dmat, valid_w, sem="relaxed")
-        tl.atomic_add(de + edge, tl.sum(tl.sum(cartesian * g.to(tl.float32), 1), 0), sem="relaxed")
+        rotated = tl.dot(w, g)
+        _store_orders(d0, d1, d2, edge, l, channel, rotated * scale, 128)
+        tl.atomic_add(de + edge, tl.sum(tl.sum(rotated * local.to(tl.float32), 1), 0), sem="relaxed")
     else:
+        cartesian = tl.dot(tl.trans(w), local)
         tl.atomic_add(output + address, cartesian * scale, l[:, None] < 9, sem="relaxed")
 
 
@@ -171,23 +166,25 @@ def gate(pre, grads=None):
     return out
 
 
+_CHANNELS = 128
+_WARPS = 1
+
+
 def forward_tile(x, w, src, dst, radius, env, pairs, plan, pre, local, out):
     rows = len(src)
     order = arrays(x, rows, (768, 1024, 512))
-    _rotate[(rows, 4)](x, w, src, dst, plan.table, radius, pairs, env, *order, x, w, radius,
-                       plan.table.shape[1], "inputs", 64)
+    _rotate[(rows, 256 // _CHANNELS)](x, w, src, dst, plan.table, radius, pairs, *order, x, w, radius,
+                       plan.table.shape[1], "inputs", _CHANNELS, num_warps=_WARPS)
     linears(order, plan.first, plan.bias1, pre)
     linears(gate(pre), plan.second, plan.bias2, local)
-    _inverse[(rows, 2)](*local, w, env, dst, out, x, w, radius, False, 64)
+    _inverse[(rows, 128 // _CHANNELS)](*local, w, env, dst, out, x, w, radius, *local, False, _CHANNELS, num_warps=_WARPS)
 
 
 def backward_tile(x, w, src, dst, radius, env, pairs, plan, pre, local, grad, dx, dw, dr, de):
     rows = len(src)
     dlocal = arrays(x, rows, (384, 512, 256))
-    _rotate[(rows, 2)](grad, w, src, dst, plan.table, radius, pairs, env, *dlocal,
-                       dx, dw, dr, plan.table.shape[1], "upstream", 64)
-    _inverse[(rows, 2)](*local, w, env, dst, dx, grad, dw, de, True, 64)
+    _inverse[(rows, 128 // _CHANNELS)](*local, w, env, dst, dx, grad, dw, de, *dlocal, True, _CHANNELS, num_warps=_WARPS)
     dh = [a @ weight for a, weight in zip(dlocal, plan.second)]
     order = [a @ weight for a, weight in zip(gate(pre, dh), plan.first)]
-    _rotate[(rows, 4)](x, w, src, dst, plan.table, radius, pairs, env, *order, dx, dw, dr,
-                       plan.table.shape[1], "vjp", 64)
+    _rotate[(rows, 256 // _CHANNELS)](x, w, src, dst, plan.table, radius, pairs, *order, dx, dw, dr,
+                       plan.table.shape[1], "vjp", _CHANNELS, num_warps=_WARPS)

@@ -260,7 +260,7 @@ eV/Å, and accepts one nonperiodic molecule per ASE calculation. The native
 eSEN blocks, charge/spin conditioning, expert mixing and force evaluation
 run inside Enerzyme. The optional ``uma`` extra installs OmegaConf and PyTorch
 2.6 or later. In a separate Enerzyme environment, install it with
-``python -m pip install -e ".[uma]"` from the repository root.
+``python -m pip install -e ".[uma]"`` from the repository root.
 
 Obtain access to the `official UMA release <https://huggingface.co/facebook/UMA>`_
 and download ``checkpoints/uma-s-1p2p1.pt`` with your authorized account.
@@ -289,7 +289,7 @@ The same calculator is available through the ASE Python API.
     atoms.info.update(charge=0, multiplicity=1)  # set these for your molecule
     atoms.calc = pretrained_calculator(
         "uma-s-1p2p1", "weights/uma-s-1p2p1.pt", device="cuda",
-        precision="mixed", tile_edges=32768, neighbor_list_skin=0.4,
+        precision="mixed", tile_edges=131072, neighbor_list_skin=0.4,
     )
     print(atoms.get_potential_energy(), atoms.get_forces().shape)
 
@@ -300,10 +300,72 @@ FP32 eSEN path used for the numerical reference checks. CPU uses FP32.
 The ``tile_edges`` budget controls peak memory during force evaluation.
 Reduce it when memory is limited. The default 0.4 Å skin lets successive
 MD steps reuse candidate neighbors while updating all distances and
-applying the 6 Å cutoff to the current positions.
+applying the 6 Å cutoff to the current positions. The molecular preset supports
+up to 300 neighbors per atom inside this cutoff.
 
-
-For systems with up to eight elements and enough available GPU memory, mixed
-precision also caches the local edge messages needed for forces and evaluates
+On Hopper GPUs with Triton, up to eight elements and enough available GPU memory,
+mixed precision also caches the local edge messages needed for forces and evaluates
 the radial filters using cubic Hermite interpolation at 257 knots over 6 Å.
 Set ``radial_tables: false`` to recompute the filters and messages in tiles.
+
+Single-H200 measurements on 2FP2
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The Biochem-SG sphere around chorismate mutase 2FP2 comprises 27,178
+physical nuclei after removing TIP4P virtual sites. Both calculators
+used the OMol head, the same relaxed coordinates and initial velocities,
+a single NVIDIA H200, and ASE Velocity Verlet at 0.1 fs. Timings include
+neighbor-list work, coordinate gradients, force transfer and integration.
+Peak allocated memory is measured by PyTorch. The reported wall times
+exclude initialization, warm-up and trajectory I/O.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Physical nuclei
+     - Calculator
+     - Mean s/step
+     - Peak GiB
+   * - 27,178
+     - Enerzyme mixed
+     - 0.4894
+     - 49.70
+   * - 27,178
+     - fairchem Nitro
+     - Out of memory at first force
+     - 135.75 allocated at failure
+   * - 10,619
+     - Enerzyme mixed
+     - 0.1945
+     - 20.81
+   * - 10,619
+     - fairchem Nitro
+     - 0.2069
+     - 103.19
+
+The full-system native time averages 20 steps after three warm-up steps.
+The smaller system was built by adding whole residues and waters in order
+of distance from the cluster center. It has charge −3 and multiplicity 2.
+Adding the next water (10,622 nuclei) exhausted Nitro memory during CUDA
+graph capture. Two same-card runs in opposite order, each with four warm-up
+and 40 timed steps per calculator, gave Enerzyme 6.4% higher throughput
+on the 10,619-atom structure.
+
+On identical full-system coordinates at the start and end of the native
+run, the force-component RMS differences from the official FP32 calculator
+were 0.000579 and 0.000602 eV/Å. The corresponding absolute total-energy
+differences divided by atom count were 0.00595 and 0.00504 meV/atom.
+The starting-frame FP32 native force RMS difference was 0.00000528 eV/Å.
+
+To repeat the timing from the repository root, set charge and multiplicity
+in the extended XYZ header. Run each backend in its own Python process.
+Use an environment with fairchem and its Nitro dependencies for the
+official comparison. The reference used
+`fairchem revision ecd9463 <https://github.com/facebookresearch/fairchem/commit/ecd9463688a547f5be4bf6e252cf106127502a49>`_.
+
+.. code-block:: bash
+
+    python scripts/benchmark_uma_md.py subset.extxyz weights/uma-s-1p2p1.pt \
+        --backend native --warmup 4 --steps 40 --output native.json
+    python scripts/benchmark_uma_md.py subset.extxyz weights/uma-s-1p2p1.pt \
+        --backend nitro --warmup 4 --steps 40 --output nitro.json

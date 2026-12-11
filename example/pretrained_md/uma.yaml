@@ -10,7 +10,7 @@ Simulation:
     name: uma-s-1p2p1
     checkpoint: weights/uma-s-1p2p1.pt
     precision: mixed
-    tile_edges: 32768
+    tile_edges: 131072
     neighbor_list_skin: 0.4
   initialize:
     temperature_in_K: 300

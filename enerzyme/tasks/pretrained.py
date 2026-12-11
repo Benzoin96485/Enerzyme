@@ -259,13 +259,16 @@ def pretrained_calculator(
     radial_tables=None,
 ):
     """Load a native public molecular model by its release name."""
-    if model == "uma-s-1p2p1":
-        if any(v is not None for v in (attention_mode, attention_tables, paired_attention, grouped_interaction, atoms_per_block)):
+    if model in ("uma-s-1p2p1", "uma-s-1.2.1"):
+        unsupported = (attention_mode, attention_tables, paired_attention, grouped_interaction, atoms_per_block)
+        if any(v is not None for v in unsupported):
             raise ValueError("UMA uses tile_edges to configure its edge budget")
         if radial_tables is not None and not isinstance(radial_tables, bool):
             raise ValueError("radial_tables must be a boolean")
-        return UMAMolecularCalculator(checkpoint, device, 0.4 if neighbor_list_skin is None else neighbor_list_skin,
-                                      32768 if tile_edges is None else tile_edges, precision, radial_tables is not False)
+        if tile_edges is None:
+            tile_edges = 131072 if precision == "mixed" and torch.device(device).type == "cuda" else 8192
+        skin = 0.4 if neighbor_list_skin is None else neighbor_list_skin
+        return UMAMolecularCalculator(checkpoint, device, skin, tile_edges, precision, radial_tables is not False)
     if tile_edges is not None or radial_tables is not None:
         raise ValueError("tile_edges and radial_tables apply only to UMA")
     rows = 64 if atoms_per_block is None else atoms_per_block

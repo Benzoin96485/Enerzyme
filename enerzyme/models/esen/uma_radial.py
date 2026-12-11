@@ -29,17 +29,3 @@ def radial_table(radial, embed, elements, intervals=256):
                                  slope[:-1] + slope[1:] - 2 * delta), 1)
             table[i * len(elements) + j].copy_(coeff)
     return table
-
-
-def sample_radial(table, pair, distance, derivative=False):
-    if distance.is_cuda:
-        from .uma_radial_cuda import interpolate
-        return interpolate(table, pair, distance, derivative)
-    intervals = table.shape[1]
-    coord = distance * (intervals / 6.)
-    index = coord.long().clamp(0, intervals - 1)
-    t = (coord - index)[:, None]
-    a, b, c, d = table[pair, index].unbind(1)
-    if derivative:
-        return (intervals / 6.) * (b + t * (2 * c + 3 * t * d))
-    return a + t * (b + t * (c + t * d))

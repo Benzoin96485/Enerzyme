@@ -1,6 +1,7 @@
 """Map the UMA-s-1.2.1 release onto an Enerzyme eSEN core for OMol MD."""
 from collections import defaultdict
 from hashlib import sha256
+from importlib.util import find_spec
 from typing import Any
 
 import torch
@@ -110,25 +111,45 @@ class MolecularUMA(nn.Module):
             self.core.get_parameter(name).copy_(bank.merged_weight(coefficients))
 
         if self.core.embed.packed:
-            from importlib.util import find_spec
-            from .uma_edges import PackedConvolution
-            from .uma_radial import radial_table
-
-            embed = self.core.embed
-            elements = counts.nonzero().flatten().to(self.condition.device)
-            embed.element_types = None
-            if len(elements) <= 8 and self.radial_tables and find_spec("triton") is not None:
-                embed.element_types = torch.zeros(100, device=elements.device, dtype=torch.long)
-                embed.element_types[elements] = torch.arange(len(elements), device=elements.device)
-                embed.num_types = len(elements)
-            for block in self.core.blocks:
-                plan = PackedConvolution(block.module.edge_wise, torch.float16)
-                if embed.element_types is not None:
-                    plan.table = radial_table(plan.radial, embed, elements)
-                block.module.packed_plan = plan
+            self._prepare_edge_plans(counts)
         self._prepared = (key, tuple((id(p), p._version) for p in self.parameters()))
 
+    def _prepare_edge_plans(self, counts):
+        from .uma_edges import PackedConvolution
+        from .uma_radial import radial_table
+
+        embed = self.core.embed
+        device = self.condition.device
+        elements = counts.nonzero().flatten().to(device)
+        embed.element_types = embed.degree_table = None
+        plans = []
+        for block in self.core.blocks:
+            block.module.packed_plan = PackedConvolution(block.module.edge_wise, torch.float16)
+            plans.append(block.module.packed_plan)
+
+        # Reserve room for fitting one pair in FP64 plus all five FP32 tables.
+        table_bytes = len(elements)**2 * 256 * 4 * 4 * (384 + 4 * 1536)
+        available = (torch.cuda.mem_get_info(device)[0] + torch.cuda.memory_reserved(device)
+                     - torch.cuda.memory_allocated(device))
+        if (not self.radial_tables or len(elements) > 8 or torch.version.hip is not None
+                or torch.cuda.get_device_capability(device)[0] != 9 or find_spec("triton") is None
+                or table_bytes + 512 * 2**20 >= available):
+            return
+        try:
+            tables = [radial_table(radial, embed, elements)
+                      for radial in (embed.degree.rad_func, *(plan.radial for plan in plans))]
+        except torch.cuda.OutOfMemoryError:
+            return
+        embed.degree_table = tables[0]
+        for plan, table in zip(plans, tables[1:]):
+            plan.table = table
+        embed.element_types = torch.zeros(100, device=device, dtype=torch.long)
+        embed.element_types[elements] = torch.arange(len(elements), device=device)
+        embed.num_types = len(elements)
+
     def forward(self, numbers, pos, src, dst, charge):
+        if self._prepared is None:
+            raise RuntimeError("Prepare the UMA experts for the molecular composition and electronic state first")
         result = self.core.get_output(Za=numbers, Q=charge, condition=self.condition,
                                       idx_i_sr=dst, idx_j_sr=src, vij_sr=pos[src] - pos[dst])
         return result["Ea"].double().sum() * self.scale + self.references[numbers].sum()

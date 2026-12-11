@@ -37,6 +37,7 @@ class UMAEmbed(Embed):
         self.basis = GaussianSmearing(0., 6., 32, 2.)
         self.packed = False
         self.register_buffer("element_types", None, persistent=False)
+        self.register_buffer("degree_table", None, persistent=False)
 
     def forward(self, inputs, ctx):
         z, condition = inputs["Za"], inputs["condition"]
@@ -46,10 +47,8 @@ class UMAEmbed(Embed):
             return BlockState(equi=x, edge=torch.stack((src, dst)),
                               aux={"condition": condition, "charge": inputs["Q"]})
         d = ctx.edge_length()
-        basis = self.basis(d)
         wigner, _ = ctx.edge_rotation(2, "cg")
         state = BlockState(equi=x, edge=torch.stack((src, dst)), aux=dict(
-            radial=torch.cat((basis, self.source(z[src]), self.target(z[dst])), -1),
             distance=d, wigner=wigner, mapping=self.mapping.to(x.device), tile_edges=self.tile_edges,
             condition=condition, charge=inputs["Q"],
         ))
@@ -65,6 +64,14 @@ class UMAEmbed(Embed):
                 if required < available:
                     types = self.element_types[z]
                     state.aux["pair"] = types[src] * self.num_types + types[dst]
+
+        if x.is_cuda and "pair" in state.aux and getattr(self, "degree_table", None) is not None:
+            from ..esen.uma_degree import DegreeScatter
+            degree_sum = DegreeScatter.apply(state.aux["packed_rotation"], state.aux["envelope"], dst,
+                                             d, state.aux["pair"], self.degree_table, len(x))
+            return state._replace(equi=x + degree_sum)
+
+        state.aux["radial"] = torch.cat((self.basis(d), self.source(z[src]), self.target(z[dst])), -1)
 
         def degree(nodes, radial, distance, edges, rotation):
             return self.degree(radial, distance, edges, rotation, nodes.shape[0])

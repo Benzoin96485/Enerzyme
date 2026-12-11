@@ -45,19 +45,6 @@ def test_streamed_esen_energy_and_coordinate_vjp():
         torch.testing.assert_close(observed, expected, rtol=3e-5, atol=1e-6)
 
 
-    # Force the saved-activation VJP with learned radial interpolation on CPU.
-    from enerzyme.models.esen.uma_radial import radial_table
-    elements = numbers.unique()
-    model.embed.element_types = torch.zeros(100, dtype=torch.long)
-    model.embed.element_types[elements] = torch.arange(len(elements))
-    model.embed.num_types = len(elements)
-    for block in model.blocks:
-        plan = block.module.packed_plan
-        plan.table = radial_table(plan.radial, model.embed, elements)
-    for observed, expected in zip(evaluate(), reference):
-        torch.testing.assert_close(observed, expected, rtol=3e-5, atol=4e-6)
-
-
 @pytest.mark.skipif("ENERZYME_UMA_CHECKPOINT" not in os.environ, reason="requires the public UMA checkpoint")
 def test_release_matches_fairchem_omol():
     from ase import Atoms
@@ -66,6 +53,7 @@ def test_release_matches_fairchem_omol():
 
     calc = pretrained_calculator("uma-s-1p2p1", os.environ["ENERZYME_UMA_CHECKPOINT"], device="cpu")
     fixtures = json.loads(Path(__file__).with_name("uma_omol_reference.json").read_text())
+    # Reference fixtures come from fairchem ecd9463, OMol, full FP32.
     # Reuse one calculator to exercise rerouting between molecules.
     for frame in fixtures:
         atoms = Atoms(numbers=frame["z"], positions=frame["r"])
@@ -74,9 +62,44 @@ def test_release_matches_fairchem_omol():
         assert atoms.get_potential_energy() == pytest.approx(frame["e"], abs=2e-5, rel=0)
         np.testing.assert_allclose(atoms.get_forces(), frame["f"], rtol=1e-5, atol=8e-6)
 
-
     # This release predicts isolated atoms through the same model.
     atom = Atoms("He", positions=[[0., 0., 0.]])
     atom.calc = calc
     assert atom.get_potential_energy() == pytest.approx(-78.82042503283247, abs=2e-5, rel=0)
     np.testing.assert_array_equal(atom.get_forces(), np.zeros((1, 3)))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA edge kernels")
+def test_hopper_coordinate_kernels():
+    pytest.importorskip("triton")
+    if torch.cuda.get_device_capability()[0] != 9:
+        pytest.skip("validated on Hopper")
+
+    from enerzyme.models.esen.uma_edges import PackedConvolution, _FusedEdges, _StreamEdges
+    from enerzyme.models.esen.uma_radial import radial_table
+    from enerzyme.models.presets.uma import uma_omol
+
+    with torch.random.fork_rng(devices=[torch.cuda.current_device()]):
+        torch.manual_seed(434)
+        core = uma_omol().cuda().requires_grad_(False)
+        plan = PackedConvolution(core.blocks[0].module.edge_wise, torch.float16)
+        rows, nodes = 37, 11
+        elements = torch.tensor([1], device="cuda")
+        plan.table = radial_table(plan.radial, core.embed, elements)
+        src, dst = torch.randint(nodes, (2, rows), device="cuda")
+        pair = torch.zeros_like(src)
+        x = torch.randn(nodes, 9, 128, device="cuda").requires_grad_()
+        w = (torch.randn(rows, 9, 9, device="cuda") * 0.3).requires_grad_()
+        radius = (torch.rand(rows, device="cuda") * 6).requires_grad_()
+        envelope = torch.rand(rows, device="cuda").requires_grad_()
+        grad = torch.randn_like(x) * 0.1
+    args = (x, w, radius, envelope)
+
+    exact_inputs = torch.cat((core.embed.basis(radius), core.embed.source(elements).expand(rows, -1),
+                              core.embed.target(elements).expand(rows, -1)), -1)
+    eager = _StreamEdges.apply(x, w, exact_inputs, envelope, src, dst, plan, 17)
+    fused = _FusedEdges.apply(*args, pair, src, dst, plan, 17)
+    reference = (eager, *torch.autograd.grad(eager, args, grad))
+    observed = (fused, *torch.autograd.grad(fused, args, grad))
+    for value, expected in zip(observed, reference):
+        torch.testing.assert_close(value, expected, atol=1e-3, rtol=0.035)
