@@ -186,6 +186,57 @@ class NativeMolecularCalculator(Calculator):
         )
 
 
+class UMAMolecularCalculator(NativeMolecularCalculator):
+    implemented_properties = ["energy", "free_energy", "forces"]
+
+    def __init__(self, checkpoint, device, skin, tile_edges):
+        from ..models.esen.uma_weights import MolecularUMA
+
+        if isinstance(tile_edges, bool) or not isinstance(tile_edges, int) or tile_edges < 1:
+            raise ValueError("tile_edges must be a positive integer")
+        model = MolecularUMA(checkpoint, tile_edges)
+        # Keep archived banks on the host. Only the merged linears run during MD.
+        Calculator.__init__(self)
+        self.model = model.eval().requires_grad_(False)
+        self.device = torch.device(device)
+        self.model.core.to(self.device)
+        self.model.condition = self.model.condition.to(self.device)
+        self.model.references = self.model.references.to(self.device)
+        if not np.isfinite(skin) or skin < 0:
+            raise ValueError("neighbor_list_skin must be finite and nonnegative")
+        self.neighbor_list_skin = skin
+        self.electronic_state = self._neighbor_cache = self._composition = None
+
+    @staticmethod
+    def state(atoms):
+        q = float(atoms.info.get("charge", 0))
+        m = float(atoms.info.get("multiplicity", atoms.info.get("spin", 1)))
+        if not q.is_integer() or not -100 <= q <= 100 or not m.is_integer() or not 1 <= m <= 100:
+            raise ValueError("UMA requires integer charge in [-100, 100] and multiplicity in [1, 100]")
+        return int(q), int(m)
+
+    def calculate(self, atoms=None, properties=None, system_changes=all_changes):
+        Calculator.calculate(self, atoms, properties, system_changes)
+        atoms = self.atoms
+        if atoms.pbc.any() or len(atoms) == 0 or atoms.numbers.min() < 1 or atoms.numbers.max() >= 100:
+            raise ValueError("UMA OMol expects a nonempty, nonperiodic molecule with Z in [1, 99]")
+        state = self.state(atoms)
+        counts = np.bincount(atoms.numbers, minlength=100)
+        if self._composition != counts.tobytes() or self.electronic_state != state:
+            self.model.prepare(torch.from_numpy(counts), *state)
+            self._composition, self.electronic_state = counts.tobytes(), state
+        with torch.enable_grad():
+            pos = torch.tensor(atoms.positions, dtype=torch.float32, device=self.device, requires_grad=True)
+            numbers = torch.as_tensor(atoms.numbers, device=self.device)
+            src, dst = self._short_edges(atoms.positions, pos)
+            if dst.numel() and torch.bincount(dst).max().item() > 300:
+                raise ValueError("UMA OMol neighbor count exceeds the supported release limit of 300")
+            energy = self.model(numbers, pos, src, dst, state[0])
+            force = -torch.autograd.grad(energy + pos.sum() * 0., pos)[0]
+        value = float(energy.detach())
+        self.results = {"energy": value, "free_energy": value, "forces": force.detach().cpu().numpy()}
+
+
 def pretrained_calculator(
     model,
     checkpoint,
@@ -199,8 +250,14 @@ def pretrained_calculator(
     attention_tables=None,
     paired_attention=None,
     grouped_interaction=None,
+    tile_edges=None,
 ):
     """Load numeric weights produced by scripts/convert_public_md_weights.py."""
+    if model == "uma-s-1p2p1":
+        return UMAMolecularCalculator(checkpoint, device, 0.4 if neighbor_list_skin is None else neighbor_list_skin,
+                                      8192 if tile_edges is None else tile_edges)
+    if tile_edges is not None:
+        raise ValueError("tile_edges applies only to UMA")
     rows = 64 if atoms_per_block is None else atoms_per_block
     if model in ("so3lr-tauri-s-2606", "so3lr-tauri-m-2606", "so3lr-tauri-l-2606"):
         from ..models.so3krates.tauri import Tauri
