@@ -4,6 +4,8 @@ from torch import nn
 from torch.nn import functional as F
 
 from .so2 import esen
+from ..mp.basis.envelope import polynomial_envelope
+from ..mp.basis.radial import GaussianSmearing
 from ..mp.block import BlockState, FnBlock
 from ..mp.core import ComposableCore, Embed
 from ..mp.equivariant.rotation.so3_rotation import DegreeRotation
@@ -32,20 +34,37 @@ class UMAEmbed(Embed):
         self.mapping = base.mapping
         self.tile_edges = tile_edges
         self.sphere = nn.Embedding(100, 128)
-        self.register_buffer("centers", torch.linspace(0, 6, 32), persistent=False)
+        self.basis = GaussianSmearing(0., 6., 32, 2.)
+        self.packed = False
+        self.register_buffer("element_types", None, persistent=False)
 
     def forward(self, inputs, ctx):
         z, condition = inputs["Za"], inputs["condition"]
         x = F.pad((self.sphere(z) + condition).unsqueeze(1), (0, 0, 0, 8))
         src, dst = ctx.sender, ctx.receiver
+        if not ctx.num_edges:
+            return BlockState(equi=x, edge=torch.stack((src, dst)),
+                              aux={"condition": condition, "charge": inputs["Q"]})
         d = ctx.edge_length()
-        basis = torch.exp((-0.5 / (2 * 6 / 31)**2) * (d[:, None] - self.centers).square())
+        basis = self.basis(d)
         wigner, _ = ctx.edge_rotation(2, "cg")
         state = BlockState(equi=x, edge=torch.stack((src, dst)), aux=dict(
             radial=torch.cat((basis, self.source(z[src]), self.target(z[dst])), -1),
             distance=d, wigner=wigner, mapping=self.mapping.to(x.device), tile_edges=self.tile_edges,
             condition=condition, charge=inputs["Q"],
         ))
+
+        if self.packed:
+            state.aux["packed_rotation"] = wigner.index_select(1, self.mapping.to_m.argmax(1))
+            state.aux["envelope"] = polynomial_envelope(d, 6., 5)
+            if self.element_types is not None:
+                # Four retained edge blocks plus the geometry, VJP and GEMM workspace.
+                required = 38000 * len(src) + 4 * 2**30
+                available = (torch.cuda.mem_get_info(x.device)[0] + torch.cuda.memory_reserved(x.device)
+                             - torch.cuda.memory_allocated(x.device)) if x.is_cuda else float("inf")
+                if required < available:
+                    types = self.element_types[z]
+                    state.aux["pair"] = types[src] * self.num_types + types[dst]
 
         def degree(nodes, radial, distance, edges, rotation):
             return self.degree(radial, distance, edges, rotation, nodes.shape[0])
@@ -55,9 +74,15 @@ class UMAEmbed(Embed):
 
 def conditioned_esen(block, state, ctx):
     x = state.equi
-    normalized = block.norm_1(x)
-    normalized = torch.cat((normalized[:, :1] + state.aux["condition"], normalized[:, 1:]), 1)
-    x = x + _messages(block.edge_wise, normalized, state)
+    if ctx.num_edges:
+        normalized = block.norm_1(x)
+        normalized = torch.cat((normalized[:, :1] + state.aux["condition"], normalized[:, 1:]), 1)
+        plan = getattr(block, "packed_plan", None)
+        if plan is None:
+            x = x + _messages(block.edge_wise, normalized, state)
+        else:
+            from ..esen.uma_edges import stream_convolution
+            x = x + stream_convolution(plan, normalized, state)
     x = x + block.atom_wise(block.norm_2(x))
     # Each of UMA's three latent charge channels must sum to the molecular charge.
     channels = x[:, 0, :3]

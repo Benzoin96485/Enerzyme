@@ -1,10 +1,10 @@
-Run MD with public MACE-POLAR-1 or SO3LR-Tauri weights
-========================================================
+Run MD with public MACE-POLAR-1, SO3LR-Tauri or UMA weights
+===========================================================
 
-Choose a model, convert its public checkpoint once, then run a three-step
-molecular dynamics example with Enerzyme. Each example uses the native
-Enerzyme calculator for a single nonperiodic molecule. Energies are in eV,
-forces in eV/Å and atomic charges in units of the elementary charge.
+These ASE examples use a single nonperiodic molecule. Energies are in eV
+and forces in eV/Å. MACE-POLAR and SO3LR-Tauri also report atomic charges.
+For UMA, go to :ref:`native-uma-omol` to load the public checkpoint directly.
+For MACE-POLAR and SO3LR-Tauri, convert the checkpoint once as described below.
 
 Prepare a working directory
 ---------------------------
@@ -248,3 +248,62 @@ performs a new evaluation at these coordinates.
 respectively. ``False`` is expected for the water example. On a larger graph,
 check the device, precision, graph size and, for Tauri, available GPU memory.
 Other optimizations, such as neighbor-list reuse, can still be active.
+
+.. _native-uma-omol:
+
+UMA-s-1.2.1 for molecular dynamics
+----------------------------------
+
+Enerzyme loads the public UMA-s-1.2.1 checkpoint directly. The molecular
+preset uses the OMol head, gives energies in eV and conservative forces in
+eV/Å, and accepts one nonperiodic molecule per ASE calculation. The native
+eSEN blocks, charge/spin conditioning, expert mixing and force evaluation
+run inside Enerzyme. The optional ``uma`` extra installs OmegaConf and PyTorch
+2.6 or later. In a separate Enerzyme environment, install it with
+``python -m pip install -e ".[uma]"` from the repository root.
+
+Obtain access to the `official UMA release <https://huggingface.co/facebook/UMA>`_
+and download ``checkpoints/uma-s-1p2p1.pt`` with your authorized account.
+Place it at ``weights/uma-s-1p2p1.pt``. The tested file has SHA-256
+``b2673b85037b075674c25f55c34ffe1ff1e15db924be977b10a184765df0d5ce``.
+The checkpoint stays on the host while Enerzyme mixes the 64 experts for
+the current composition and electronic state. Only the active network runs
+on the accelerator.
+
+Copy :download:`uma.yaml <../../example/pretrained_md/uma.yaml>` into the
+working directory. Set ``System.structure_file`` to an XYZ or extended XYZ
+that contains physical nuclei. Set ``System.charge`` to the integer net
+charge and ``System.multiplicity`` to the spin multiplicity (2S+1).
+For the 27,178-atom 2FP2 benchmark these values are −3 and 1.
+Create the output directory with ``mkdir -p out-uma`` and run
+``enerzyme simulate -c uma.yaml -o out-uma``.
+
+The same calculator is available through the ASE Python API.
+
+.. code-block:: python
+
+    from ase.io import read
+    from enerzyme.tasks.pretrained import pretrained_calculator
+
+    atoms = read("molecule.xyz")
+    atoms.info.update(charge=0, multiplicity=1)  # set these for your molecule
+    atoms.calc = pretrained_calculator(
+        "uma-s-1p2p1", "weights/uma-s-1p2p1.pt", device="cuda",
+        precision="mixed", tile_edges=32768, neighbor_list_skin=0.4,
+    )
+    print(atoms.get_potential_energy(), atoms.get_forces().shape)
+
+On CUDA, ``precision="mixed"`` packs the two real components of each SO(2)
+order into half-precision matrix products. Node accumulation and the
+charge constraint use FP32. ``precision="float32"`` selects the native
+FP32 eSEN path used for the numerical reference checks. CPU uses FP32.
+The ``tile_edges`` budget controls peak memory during force evaluation.
+Reduce it when memory is limited. The default 0.4 Å skin lets successive
+MD steps reuse candidate neighbors while updating all distances and
+applying the 6 Å cutoff to the current positions.
+
+
+For systems with up to eight elements and enough available GPU memory, mixed
+precision also caches the local edge messages needed for forces and evaluates
+the radial filters using cubic Hermite interpolation at 257 knots over 6 Å.
+Set ``radial_tables: false`` to recompute the filters and messages in tiles.

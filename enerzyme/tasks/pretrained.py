@@ -16,41 +16,23 @@ from ..models.layers.compiled_grad import has_module_hooks
 MIN_PAIRED_EDGES = 190_000
 
 
-class NativeMolecularCalculator(Calculator):
-    # Used by Enerzyme trajectory logging to convert ASE energies to Hartree.
+class _MolecularNeighborCalculator(Calculator):
+    """Electronic-state invalidation and nonperiodic Verlet neighbor lists."""
     Hartree_in_E = Hartree
-    implemented_properties = ["energy", "free_energy", "forces", "charges"]
 
-    def __init__(self, model, device, dtype, mixed, neighbor_list_skin=0.0, attention_mode=None,
-                 attention_tables=False, paired_attention=False, grouped_interaction=False):
+    def __init__(self, neighbor_list_skin):
         super().__init__()
-        self.model = model.to(device=device, dtype=dtype).eval().requires_grad_(False)
-        self.device = torch.device(device)
-        self.position_dtype = torch.float64 if mixed else dtype
         self.electronic_state = None
         if not np.isfinite(neighbor_list_skin) or neighbor_list_skin < 0:
             raise ValueError("neighbor_list_skin must be finite and nonnegative")
         self.neighbor_list_skin = float(neighbor_list_skin)
         self._neighbor_cache = None
-        self.attention_mode = attention_mode
-        self._store_failed_edges = None
-        self.attention_tables = attention_tables
-        self._table_cache = None
-        self.paired_attention = paired_attention
-        self.grouped_interaction = grouped_interaction
-        self._grouped_failed_edges = None
 
     def check_state(self, atoms, tol=1e-15):
         changes = super().check_state(atoms, tol)
         if self.electronic_state != self.state(atoms):
             changes.append("electronic_state")
         return changes
-
-    @staticmethod
-    def state(atoms):
-        return float(atoms.info.get("charge", 0)), float(
-            atoms.info.get("multiplicity", atoms.info.get("spin", 1))
-        ) - 1
 
     def _short_edges(self, xyz, pos):
         skin = self.neighbor_list_skin
@@ -77,6 +59,30 @@ class NativeMolecularCalculator(Calculator):
                 inside = (geometry[send] - geometry[recv]).square().sum(-1) <= cutoff**2
                 return send[inside], recv[inside]
         return send, recv
+
+
+class NativeMolecularCalculator(_MolecularNeighborCalculator):
+    implemented_properties = ["energy", "free_energy", "forces", "charges"]
+
+    def __init__(self, model, device, dtype, mixed, neighbor_list_skin=0.0, attention_mode=None,
+                 attention_tables=False, paired_attention=False, grouped_interaction=False):
+        super().__init__(neighbor_list_skin)
+        self.model = model.to(device=device, dtype=dtype).eval().requires_grad_(False)
+        self.device = torch.device(device)
+        self.position_dtype = torch.float64 if mixed else dtype
+        self.attention_mode = attention_mode
+        self._store_failed_edges = None
+        self.attention_tables = attention_tables
+        self._table_cache = None
+        self.paired_attention = paired_attention
+        self.grouped_interaction = grouped_interaction
+        self._grouped_failed_edges = None
+
+    @staticmethod
+    def state(atoms):
+        return float(atoms.info.get("charge", 0)), float(
+            atoms.info.get("multiplicity", atoms.info.get("spin", 1))
+        ) - 1
 
     def _store_attention(self, edges):
         if self.attention_mode != "auto":
@@ -186,26 +192,26 @@ class NativeMolecularCalculator(Calculator):
         )
 
 
-class UMAMolecularCalculator(NativeMolecularCalculator):
+class UMAMolecularCalculator(_MolecularNeighborCalculator):
     implemented_properties = ["energy", "free_energy", "forces"]
 
-    def __init__(self, checkpoint, device, skin, tile_edges):
+    def __init__(self, checkpoint, device, skin, tile_edges, precision, radial_tables):
         from ..models.esen.uma_weights import MolecularUMA
 
         if isinstance(tile_edges, bool) or not isinstance(tile_edges, int) or tile_edges < 1:
             raise ValueError("tile_edges must be a positive integer")
+        if precision not in ("mixed", "float32"):
+            raise ValueError("UMA precision must be mixed or float32")
         model = MolecularUMA(checkpoint, tile_edges)
         # Keep archived banks on the host. Only the merged linears run during MD.
-        Calculator.__init__(self)
+        super().__init__(skin)
         self.model = model.eval().requires_grad_(False)
+        self.model.radial_tables = radial_tables
         self.device = torch.device(device)
         self.model.core.to(self.device)
+        self.model.core.embed.packed = self.device.type == "cuda" and precision == "mixed"
         self.model.condition = self.model.condition.to(self.device)
         self.model.references = self.model.references.to(self.device)
-        if not np.isfinite(skin) or skin < 0:
-            raise ValueError("neighbor_list_skin must be finite and nonnegative")
-        self.neighbor_list_skin = skin
-        self.electronic_state = self._neighbor_cache = self._composition = None
 
     @staticmethod
     def state(atoms):
@@ -216,15 +222,14 @@ class UMAMolecularCalculator(NativeMolecularCalculator):
         return int(q), int(m)
 
     def calculate(self, atoms=None, properties=None, system_changes=all_changes):
-        Calculator.calculate(self, atoms, properties, system_changes)
+        super().calculate(atoms, properties, system_changes)
         atoms = self.atoms
         if atoms.pbc.any() or len(atoms) == 0 or atoms.numbers.min() < 1 or atoms.numbers.max() >= 100:
             raise ValueError("UMA OMol expects a nonempty, nonperiodic molecule with Z in [1, 99]")
         state = self.state(atoms)
         counts = np.bincount(atoms.numbers, minlength=100)
-        if self._composition != counts.tobytes() or self.electronic_state != state:
-            self.model.prepare(torch.from_numpy(counts), *state)
-            self._composition, self.electronic_state = counts.tobytes(), state
+        self.model.prepare(torch.from_numpy(counts), *state)
+        self.electronic_state = state
         with torch.enable_grad():
             pos = torch.tensor(atoms.positions, dtype=torch.float32, device=self.device, requires_grad=True)
             numbers = torch.as_tensor(atoms.numbers, device=self.device)
@@ -251,13 +256,18 @@ def pretrained_calculator(
     paired_attention=None,
     grouped_interaction=None,
     tile_edges=None,
+    radial_tables=None,
 ):
-    """Load numeric weights produced by scripts/convert_public_md_weights.py."""
+    """Load a native public molecular model by its release name."""
     if model == "uma-s-1p2p1":
+        if any(v is not None for v in (attention_mode, attention_tables, paired_attention, grouped_interaction, atoms_per_block)):
+            raise ValueError("UMA uses tile_edges to configure its edge budget")
+        if radial_tables is not None and not isinstance(radial_tables, bool):
+            raise ValueError("radial_tables must be a boolean")
         return UMAMolecularCalculator(checkpoint, device, 0.4 if neighbor_list_skin is None else neighbor_list_skin,
-                                      8192 if tile_edges is None else tile_edges)
-    if tile_edges is not None:
-        raise ValueError("tile_edges applies only to UMA")
+                                      32768 if tile_edges is None else tile_edges, precision, radial_tables is not False)
+    if tile_edges is not None or radial_tables is not None:
+        raise ValueError("tile_edges and radial_tables apply only to UMA")
     rows = 64 if atoms_per_block is None else atoms_per_block
     if model in ("so3lr-tauri-s-2606", "so3lr-tauri-m-2606", "so3lr-tauri-l-2606"):
         from ..models.so3krates.tauri import Tauri

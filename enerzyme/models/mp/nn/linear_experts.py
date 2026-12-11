@@ -12,10 +12,10 @@ class LinearExperts(nn.Module):
         self.weights = nn.Parameter(weights)
         self.bias = nn.Parameter(bias) if bias is not None else None
 
-    def merged_weight(self, probabilities):
-        if probabilities.shape != self.weights.shape[:1]:
+    def merged_weight(self, coefficients):
+        if coefficients.shape != self.weights.shape[:1]:
             raise ValueError("Expected one routing coefficient per expert")
-        return torch.matmul(probabilities, self.weights.flatten(1)).view(self.weights.shape[1:])
+        return torch.matmul(coefficients, self.weights.flatten(1)).view(self.weights.shape[1:])
 
-    def forward(self, features, probabilities):
-        return F.linear(features, self.merged_weight(probabilities), self.bias)
+    def forward(self, features, coefficients):
+        return F.linear(features, self.merged_weight(coefficients), self.bias)

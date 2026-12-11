@@ -1,5 +1,6 @@
 """Map the UMA-s-1.2.1 release onto an Enerzyme eSEN core for OMol MD."""
 from collections import defaultdict
+from hashlib import sha256
 from typing import Any
 
 import torch
@@ -19,6 +20,13 @@ def _read_release(path):
     from omegaconf.base import ContainerMetadata, Metadata
     from omegaconf.nodes import AnyNode
 
+    # Verify the exact release before allowlisting its legacy metadata types.
+    digest = sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != "b2673b85037b075674c25f55c34ffe1ff1e15db924be977b10a184765df0d5ce":
+        raise ValueError("Checkpoint SHA-256 does not match the public UMA-s-1.2.1 release")
     types = [(_Release, "fairchem.core.units.mlip_unit.api.inference.MLIPInferenceCheckpoint"),
              defaultdict, Any, list, int, dict, DictConfig, ListConfig, ContainerMetadata, Metadata, AnyNode]
     with torch.serialization.safe_globals(types):
@@ -57,8 +65,8 @@ class MolecularUMA(nn.Module):
         release = _read_release(path)
         ema = {k.removeprefix("module."): v for k, v in release.ema_state_dict.items()}
         backbone = {k.removeprefix("backbone."): v for k, v in ema.items() if k.startswith("backbone.")}
-        self.router = UMARouter(backbone)
-        self.core = uma_omol(tile_edges)
+        self.router = UMARouter(backbone).float()
+        self.core = uma_omol(tile_edges).float()
         self.banks = nn.ModuleList()
         self.destinations = []
         prefix = "output_heads.energyandforcehead.head.energy_block."
@@ -85,14 +93,40 @@ class MolecularUMA(nn.Module):
         self.scale = float(task["normalizer"]["rmsd"])
         self.register_buffer("references", torch.tensor(
             task["element_references"]["element_references"]["_args_"][0], dtype=torch.float64))
-        self.register_buffer("condition", torch.zeros(128), persistent=False)
+        self.radial_tables = True
+        self._prepared = None
+        self.register_buffer("condition", torch.zeros(128, dtype=torch.float32), persistent=False)
 
     @torch.no_grad()
     def prepare(self, counts, charge, multiplicity):
-        condition, probabilities = self.router(counts, charge, multiplicity)
+        versions = tuple((id(p), p._version) for p in self.parameters())
+        key = (tuple(counts.tolist()), charge, multiplicity, self.condition.device,
+               self.core.embed.packed, self.radial_tables)
+        if self._prepared == (key, versions):
+            return
+        condition, coefficients = self.router(counts, charge, multiplicity)
         self.condition.copy_(condition)
         for name, bank in zip(self.destinations, self.banks):
-            self.core.get_parameter(name).copy_(bank.merged_weight(probabilities))
+            self.core.get_parameter(name).copy_(bank.merged_weight(coefficients))
+
+        if self.core.embed.packed:
+            from importlib.util import find_spec
+            from .uma_edges import PackedConvolution
+            from .uma_radial import radial_table
+
+            embed = self.core.embed
+            elements = counts.nonzero().flatten().to(self.condition.device)
+            embed.element_types = None
+            if len(elements) <= 8 and self.radial_tables and find_spec("triton") is not None:
+                embed.element_types = torch.zeros(100, device=elements.device, dtype=torch.long)
+                embed.element_types[elements] = torch.arange(len(elements), device=elements.device)
+                embed.num_types = len(elements)
+            for block in self.core.blocks:
+                plan = PackedConvolution(block.module.edge_wise, torch.float16)
+                if embed.element_types is not None:
+                    plan.table = radial_table(plan.radial, embed, elements)
+                block.module.packed_plan = plan
+        self._prepared = (key, tuple((id(p), p._version) for p in self.parameters()))
 
     def forward(self, numbers, pos, src, dst, charge):
         result = self.core.get_output(Za=numbers, Q=charge, condition=self.condition,
