@@ -9,6 +9,7 @@ setup(
                       'lightning', "torch-scatter", "flask", "waitress",
                       ],
     extras_require={
+        "uma": ["omegaconf>=2.3", "torch>=2.6"],
         # ODE integration for architecture uma_flow_qs / Generator predict
         "flow": ["torchdiffeq"],
         # Optional Q/S prior backends for Datahub transforms (runtime-checked in deps.py)

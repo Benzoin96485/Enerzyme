@@ -115,6 +115,14 @@ support a single site per nucleus during CUDA molecular inference. Vector
 models retain their dipoles. Set :code:`scalar_md: false` in the PolarField
 layer parameters to use the full projection on scalar models as well.
 
+Public UMA-s-1.2.1 molecular weights
+-----------------------------------
+
+Use the native OMol preset for a single nonperiodic molecule. It provides
+ASE energies and forces. Set the molecular charge and spin multiplicity in
+the system configuration. :ref:`native-uma-omol` covers the public checkpoint,
+H200 mixed precision, the FP32 reference, and the edge memory budget.
+
 .. _public-md-preset-options:
 
 Public MACE-POLAR-1 and SO3LR-Tauri weights

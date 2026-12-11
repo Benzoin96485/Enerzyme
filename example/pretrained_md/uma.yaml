@@ -1,0 +1,23 @@
+System:
+  structure_file: molecule.xyz
+  charge: 0
+  multiplicity: 1
+Simulation:
+  environment: ase
+  task: md
+  cuda: true
+  pretrained:
+    name: uma-s-1p2p1
+    checkpoint: weights/uma-s-1p2p1.pt
+    precision: mixed
+    tile_edges: 131072
+    neighbor_list_skin: 0.4
+  initialize:
+    temperature_in_K: 300
+  integrate:
+    integrator: Langevin
+    temperature_in_K: 300
+    friction: 0.01
+    time_step: 0.1
+    n_step: 10
+  log_interval: 1
