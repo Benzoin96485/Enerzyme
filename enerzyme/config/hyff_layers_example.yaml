@@ -1,0 +1,24 @@
+# A Mol-Flash short-range training stack. S is multiplicity minus one.
+# Set atomic_numbers to your dataset or omit it to allocate all experts.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: hyff
+      active: true
+      build_params:
+        preset: mol-flash
+        dim_embedding: 32
+        chemical_width: 48
+        max_Za: 118
+        cutoff_sr: 5.0
+        Hartree_in_E: 1.0
+        Bohr_in_R: 0.5291772108
+      layers:
+        - name: RangeSeparation
+        - name: AtomicStateEmbedding
+        - name: Core
+          params:
+            atomic_numbers: [1, 6, 7, 8]
+        - name: NormalizedEnergyReadout
+        - name: EnergyReduce
+        - name: Force

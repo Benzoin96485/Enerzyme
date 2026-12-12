@@ -37,6 +37,7 @@ from .spin import SpinConservationLayer
 from .nse import NeuralSpinChargeEquilibrationLayer
 from .readout import (
     SimpleReadout,
+    NormalizedEnergyReadout,
     EdgeReadout,
     HierachicalReadout,
     NSEReadout,
@@ -59,7 +60,7 @@ from ..grace.readout import GRACEEnergyReadout
 from ..cace.readout import CACEEnergyReadout
 from ..camp.readout import CAMPEnergyReadout
 from ..mp.equivariant.s2.sample_readout import SphereSampleReadout
-from .charge_spin_embedding import ChargeSpinEmbeddingLayer
+from .charge_spin_embedding import ChargeSpinEmbeddingLayer, AtomicStateEmbeddingLayer
 from ..mace.readout import MACEEnergyReadout
 from ..botnet.readout import BOTNetEnergyReadout
 from ..mace.polar import PolarFieldLayer
