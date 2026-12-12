@@ -1257,10 +1257,11 @@ both endpoints. :code:`pima_backend: dense` folds Cartesian axes into the
 atom axes and sums repeated image blocks. This reuses one matrix across all
 steps without gathering edge-sized feature tensors. :code:`sparse` filters
 the edge list and uses batched products and receiver sums. :code:`auto`
-selects dense when the batch has at most 1024 atoms and the supplied edge
-count is at least one quarter of the squared atom count.
+selects dense for nonempty graphs with at most 1024 atoms when the number
+of directed edges plus diagonal slots reaches one eighth of the squared
+atom count. This includes batches of up to eight equal full molecules.
 
-Run :code:`python scripts/bench_visnet_pima.py --device cuda` to compare
+Run :code:`python scripts/bench_visnet_pima.py --device cuda --batch-size 4` to compare
 median energy and force times, force-loss backward times and peak allocated
 memory for the two paths. :code:`test/test_visnet_pima.py` checks the
 operators against an edge-wise calculation, including second derivatives.

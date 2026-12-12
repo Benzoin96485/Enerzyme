@@ -161,3 +161,26 @@ def test_singleton_and_empty_graph(backend):
     assert torch.isfinite(out["E"]).all()
     assert not out["Fa"].count_nonzero()
     assert not out["atom_vector_feature"].count_nonzero()
+
+
+@pytest.mark.parametrize("batch_size,dense", [(4, True), (8, True), (16, False)])
+def test_auto_operator_on_disjoint_full_molecules(batch_size, dense):
+    torch.manual_seed(27)
+    block = PIMABlock(8, 1, 15.).double()
+    labels = torch.arange(batch_size).repeat_interleave(3)
+    n = labels.numel()
+    i, j = ((labels[:, None] == labels[None, :]) & ~torch.eye(n, dtype=torch.bool)).nonzero().T
+    pos = torch.randn(n, 3, dtype=torch.double)
+    ctx = GraphContext(None, None, n, inputs=dict(idx_i=i, idx_j=j, vij_lr=pos[j] - pos[i]))
+    state = BlockState(torch.randn(n, 8, dtype=torch.double), torch.randn(n, 3, 8, dtype=torch.double))
+    ranks = []
+    handle = block.integration.register_forward_pre_hook(lambda _, args: ranks.append(args[3].ndim))
+    try:
+        out = block(state, ctx)
+    finally:
+        handle.remove()
+    assert ranks == [2 if dense else 3]
+    block.backend = "sparse" if dense else "dense"
+    reference = block(state, ctx)
+    torch.testing.assert_close(out.scalar, reference.scalar)
+    torch.testing.assert_close(out.equi, reference.equi)

@@ -109,8 +109,11 @@ class PIMABlock(Block):
         n = x.shape[0]
         # The same operator serves all response layers and integration. Bound the
         # dense workspace and avoid allocating quadratic storage on sparse graphs.
+        # Count diagonal slots when estimating occupancy. For B equal full
+        # molecules the resulting fraction is 1/B, independent of atom count.
         dense = self.backend == "dense" or (
-            self.backend == "auto" and n <= 1024 and n * n <= 4 * i.numel()
+            self.backend == "auto" and n <= 1024 and i.numel() > 0
+            and n * n <= 8 * (i.numel() + n)
         )
         if i.ndim != 1 or j.shape != i.shape or vij.shape != (i.numel(), 3):
             raise ValueError("PIMA expects matching idx_i, idx_j and [E, 3] vij_lr")
