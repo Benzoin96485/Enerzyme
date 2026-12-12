@@ -41,6 +41,8 @@ DATA_TYPES = {
     "offsets": IS_IDX,
     # E2Former-LSR / BRICS fragment labels (optional Datahub fields)
     "cluster_ids": IS_INT | IS_ATOMIC,
+    # Fixed molecular topology, 1 only for the oxygen of an intact water.
+    "hoh_o_mask": IS_INT | IS_ATOMIC,
     "cluster_centers": IS_ATOMIC | (TENSOR_RANK_BASE * 1),
     # Periodic boundary conditions: molecular (one per datapoint, not atomic),
     # consumed by the "cutoff" neighbor list builder and DistanceLayer's offsets.

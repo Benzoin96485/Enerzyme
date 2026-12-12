@@ -36,6 +36,8 @@ def snapshot(arch: str, out_dir: str, seed: int = 7) -> str:
     model = build(arch).float()
     state = {k: v.detach().clone() for k, v in model.state_dict().items()}
     batch = make_batch(random_molecules(seed, [9, 6, 11]), dtype=torch.float64)
+    if arch == "e2former_v3_flash":
+        batch["hoh_o_mask"] = torch.zeros_like(batch["Za"])
     try:
         dtype = torch.float64
         out = targets(forward(model.double(), batch, dtype))

@@ -81,6 +81,25 @@ class RadialMLP(nn.Module):
         return f_out
 
 
+class PairRadialMLP(nn.Module):
+    """MLP on [rbf, receiver features, sender features] without the edge concatenation.
+
+    Split the first affine map into three terms and evaluate the two node
+    terms before gathering. No [E, 2 * node_width] tensor is required.
+    """
+
+    def __init__(self, num_rbf: int, node_width: int, hidden: int, out: int):
+        super().__init__()
+        self.radial = nn.Linear(num_rbf, hidden)
+        self.receiver = nn.Linear(node_width, hidden, bias=False)
+        self.sender = nn.Linear(node_width, hidden, bias=False)
+        self.net = nn.Sequential(nn.LayerNorm(hidden), nn.SiLU(), RadialMLP([hidden, hidden, out]))
+
+    def forward(self, rbf, receiver_nodes, sender_nodes, receiver, sender):
+        x = self.radial(rbf) + self.receiver(receiver_nodes).index_select(0, receiver)
+        return self.net(x + self.sender(sender_nodes).index_select(0, sender))
+
+
 def radial_mlp(
     n_in: int,
     n_out: int,

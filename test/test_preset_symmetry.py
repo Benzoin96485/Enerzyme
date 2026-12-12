@@ -60,6 +60,8 @@ def case(request):
         field.setdefault("params", {})["electrostatics_backend"] = "analytic"
     model = build(name, layers, params).double().eval()
     sample, = random_molecules(42, [5], density=0.14)
+    if name == "e2former_v3_flash":
+        sample["hoh_o_mask"] = np.zeros_like(sample["Za"])
     xyz = torch.from_numpy(sample["Ra"])
     return name, model, sample, xyz, _run(model, sample, xyz, torch.arange(len(xyz)))
 

@@ -399,6 +399,36 @@ class SimpleReadout(BaseReadout):
         return self._split_field_outputs(self.head(self._scalar_atom_feature(atom_feature)))
 
 
+class RoleReadout(BaseFFLayer):
+    """Apply independent scalar heads to two partitions and restore atom order.
+
+    The upstream latent supplies the widths in `role_widths` and the inverse
+    of the high-then-low permutation in `atom_restore_index`.
+    """
+
+    def __init__(self, built_layers, output_fields, head_type="two_layer",
+                 shallow_ensemble_size=1, **head_params):
+        super().__init__(
+            input_fields={"high_atom_feature", "low_atom_feature", "atom_restore_index"},
+            output_fields=set(output_fields),
+        )
+        widths = next((layer.role_widths for layer in reversed(built_layers)
+                       if hasattr(layer, "role_widths")), None)
+        if widths is None:
+            raise ValueError("RoleReadout requires a Core with role_widths")
+        self.heads = ModuleList([
+            SimpleReadout(output_fields, [], head_type=head_type, dim_embedding=width,
+                          shallow_ensemble_size=shallow_ensemble_size, **head_params)
+            for width in widths
+        ])
+
+    def get_output(self, high_atom_feature, low_atom_feature, atom_restore_index):
+        high = self.heads[0].get_output(high_atom_feature)
+        low = self.heads[1].get_output(low_atom_feature)
+        return {key: torch.cat((high[key], low[key])).index_select(0, atom_restore_index)
+                for key in self._output_fields}
+
+
 class EdgeReadout(SimpleReadout):
     """Property head on a per-edge latent.
 
