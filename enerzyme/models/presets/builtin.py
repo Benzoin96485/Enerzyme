@@ -75,3 +75,4 @@ _add('so3krates', '.presets.hybrid:so3krates', '.so3krates:DEFAULT_BUILD_PARAMS'
 _add('so3lr', '.presets.hybrid:so3krates', '.so3krates.so3lr:DEFAULT_BUILD_PARAMS', '.so3krates.so3lr:DEFAULT_LAYER_PARAMS', family='hybrid')
 _add('efa', '.presets.hybrid:so3krates', '.so3krates.efa:DEFAULT_BUILD_PARAMS', '.so3krates.efa:DEFAULT_LAYER_PARAMS', family='hybrid')
 _add('so3lr_efa', '.presets.hybrid:so3krates', '.so3krates.so3lr_efa:DEFAULT_BUILD_PARAMS', '.so3krates.so3lr_efa:DEFAULT_LAYER_PARAMS', family='hybrid')
+_add('hyff', '.presets.hyff:hyff', '.hyff:DEFAULT_BUILD_PARAMS', '.hyff:DEFAULT_LAYER_PARAMS', family='hybrid')

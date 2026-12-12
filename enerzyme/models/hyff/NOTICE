@@ -1,0 +1,9 @@
+HyFF neural network equations and model configurations
+Copyright (C) 2026 Tencent. All rights reserved.
+https://github.com/Tencent-Hunyuan/Hyra-results/tree/c418ac717723e5d85bbfc80aa9e24d126dfe947a/AI4Science/hyff
+Apache License 2.0, reproduced in LICENSE.
+
+The Enerzyme implementation separates embeddings and readout, uses the shared
+graph and representation operators, groups expert weights, compresses the
+spherical input and output paths and adds fixed-list CUDA Graph inference.
+No Tencent weights are distributed.

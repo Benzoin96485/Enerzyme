@@ -32,6 +32,9 @@ Internal architectures
 +----------------+----------+--------+--------+-------------+------------------+
 | Architecture   | Charge   | Dipole | Modular| Shallow ens.| Notes            |
 +================+==========+========+========+=============+==================+
+| HyFF           | via      | via    | yes    | via         | Cartesian V1 and |
+|                | readout  | charges|        | readout     | Flash, SO(3) Pro |
++----------------+----------+--------+--------+-------------+------------------+
 | SchNet         | yes      | yes    | partial| yes         | Good baseline    |
 +----------------+----------+--------+--------+-------------+------------------+
 | PaiNN          | via      | tensor | yes    | via         | Cartesian        |
@@ -213,6 +216,101 @@ Internal architectures
 | SO3LR+EFA      | via      | via    | yes    | via         | SO3LR stack +    |
 |                | readout  | readout|        | readout     | EFA nonlocal     |
 +----------------+----------+--------+--------+-------------+------------------+
+
+HyFF
+~~~~
+
+Use :code:`architecture: hyff` for the short-range graph networks in
+`Wang (2026), sections 2.3–2.4 <https://arxiv.org/abs/2612.07616>`_.
+The default is Presto. The
+`reference implementation <https://github.com/Tencent-Hunyuan/Hyra-results/tree/c418ac717723e5d85bbfc80aa9e24d126dfe947a/AI4Science/hyff>`_
+supplies the block layouts and widths. Training and inference use Enerzyme and
+PyTorch throughout.
+
+.. code-block:: python
+
+   from enerzyme.models.ff import build_model
+   from enerzyme.models.hyff import build_params
+
+   params = build_params("mol-flash")
+   params["atomic_numbers"] = [1, 6, 7, 8]
+   model = build_model("hyff", build_params=params)
+
+.. list-table:: Published network sizes. H is the scalar width, T the width per higher order and C the edge width.
+   :header-rows: 1
+
+   * - Preset
+     - H / T / C
+     - Layer radii (Å)
+   * - presto
+     - 32 / 16 / 8
+     - 3.5, 4.5
+   * - vivace
+     - 64 / 32 / 8
+     - 3.5, 3.5, 4.5
+   * - moderato
+     - 128 / 64 / 16
+     - 3.5, 3.5, 6, 8
+   * - andante
+     - 256 / 128 / 32
+     - 3.5, 3.5, 4.5, 6, 8
+   * - largo
+     - 672 / 336 / 84
+     - 3.5, 3.5, 4.5, 6, 8
+   * - mol-flash
+     - 32 / 8 / 8
+     - 2.6, 3, 3.2, 5
+   * - mat-flash
+     - 32 / 8 / 8
+     - 3.5, 4, 4.5, 6
+   * - mol-pro, mat-pro
+     - 384 / 160 / 32
+     - 6 in all six layers
+
+For YAML, use :file:`enerzyme/config/hyff_layers_example.yaml` or serialize
+the entire mapping returned by :code:`build_params(preset)`. The outer
+:code:`cutoff_sr` must cover every layer. The example limits the expert bank
+to four elements. Set :code:`atomic_numbers` to the training species to reduce
+memory, especially for Largo. Preserve those species and their ordering when
+reloading a checkpoint. Pro uses shared dense weights and takes no expert list.
+Enerzymette reads the active entry under :code:`Modelhub.internal_FFs` from
+the run's resolved :file:`config.yaml`. Keep the architecture, build parameters
+and layer stack with the checkpoint.
+
+:code:`AtomicStateEmbedding` supplies a trainable element table and graph
+conditioning using total charge :code:`Q` and spin excess :code:`S`
+(multiplicity minus one). Missing values default to zero. V1 uses the two
+per-atom densities. Pro additionally uses the undivided totals scaled by 0.25.
+Use both directed edges for each pair and supply Cartesian :code:`offsets`
+for periodic images.
+
+* V1 transports scalar, vector and symmetric traceless tensor channels.
+  Andante and Largo add projector-based edge-frame mixing inside 3.5 Å.
+  Largo allocates charge and spin by separate graph softmaxes after each block.
+* Flash uses symmetric pair-conditioned radial filters, low-rank element
+  experts and electronic attention. Its last two blocks reduce to scalar
+  transport with a four-channel outer shell.
+* Pro keeps orders up to :math:`\ell=5` and :math:`|m|\leq 2` in the bond
+  frame. A shared Wigner rotation serves every block. The grid FFN evaluates
+  both parities on 43 representatives of the 86-point Lebedev rule.
+  Both material presets use a seventh-degree switch with three continuous
+  derivatives.
+
+The Core emits :code:`atom_feature` with shape :code:`(atoms, H, layers)`
+for V1 and Pro. Flash exposes one final tap of shape :code:`(atoms, H + 50, 1)`
+at the published chemical width, including chemistry and the last charge/spin
+allocation. :code:`NormalizedEnergyReadout` normalizes the H scalar channels,
+applies a separate two-layer SiLU network to each tap, and scales the sum by
+the inverse square root of the tap count. :code:`EnergyReduce` and
+:code:`Force` provide the total energy and its negative coordinate gradient.
+
+The default stack starts from random weights. It uses a learned lookup in
+place of the reference V1.5 factorized periodic-table embedding. Published
+checkpoints, elemental references, separate pair energies, ZBL and long-range
+charge, dipole and dispersion terms are outside this implementation. Configure
+additional physics separately, for example :code:`AtomicAffine` and
+:code:`StandardZBLRepulsionEnergy` before :code:`EnergyReduce`, in the units
+of the training labels. See :ref:`hyff-performance` for inference and checks.
 
 External wrappers
 -----------------

@@ -116,3 +116,37 @@ class ChargeSpinEmbeddingLayer(BaseFFLayer):
         psi = Q if self.attribute == "charge" else S
         emb = self._embed(Za, psi, batch_seg, N)
         return {f"{self.attribute}_embedding": emb}
+
+
+class AtomicStateEmbeddingLayer(BaseFFLayer):
+    """Element lookup and linear conditioning on Q/N and S/N.
+
+    Optionally project a separate chemical embedding and include extensive
+    charge/spin features. Downstream blocks can reuse the graph statistics.
+    """
+
+    def __init__(self, dim_embedding: int, max_Za: int, chemical_width: Optional[int] = None,
+                 include_totals: bool = False):
+        super().__init__({"Za", "batch_seg", "N", "Q", "S"},
+                         {"atom_embedding", "element_embedding", "graph_state", "electronic_state"})
+        self.element = torch.nn.Embedding(max_Za + 1, chemical_width or dim_embedding)
+        torch.nn.init.normal_(self.element.weight, std=0.32)
+        self.project = Linear(chemical_width, dim_embedding) if chemical_width else torch.nn.Identity()
+        self.include_totals = include_totals
+        self.condition = Linear(4 if include_totals else 2, dim_embedding, bias=False)
+
+    def get_output(self, Za, batch_seg=None, N=None, Q=None, S=None):
+        chem = self.element(Za.long())
+        batch = torch.zeros_like(Za, dtype=torch.long) if batch_seg is None else batch_seg.long()
+        size = batch_size_from_counts(N)
+        if size is None:
+            size = Q.numel() if Q is not None else S.numel() if S is not None else None
+        counts = scatter_sum(chem.new_ones(len(Za)), batch, size).clamp_min(1)
+        totals = torch.stack([torch.zeros_like(counts) if x is None else x.to(chem).reshape_as(counts)
+                              for x in (Q, S)], -1)
+        density = totals / counts[:, None]
+        state = torch.cat((density, 0.25 * totals), -1)
+        shift = self.condition(state if self.include_totals else density)
+        return {"atom_embedding": self.project(chem) + shift[batch], "element_embedding": chem,
+                "graph_state": torch.cat((totals, counts.log1p()[:, None]), -1),
+                "electronic_state": state[batch]}

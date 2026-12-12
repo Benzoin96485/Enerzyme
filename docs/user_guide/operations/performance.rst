@@ -235,6 +235,81 @@ image offsets on the target card:
 
    python -m pytest -q test/test_e2former_triton_parity.py test/test_cuda_periodic_forces.py
 
+.. _hyff-performance:
+
+HyFF inference
+--------------
+
+Cartesian HyFF evaluates the radial basis once per forward pass. Blocks
+with the same radius reuse a filtered graph. Setting :code:`prune_edges: false`
+keeps the entire candidate list and uses the same smooth switches. Element
+experts group atoms once per batch and select one weight matrix per active
+element. Pro shares the angular geometry and omits the zero input orders in
+the first block.
+
+For repeated evaluations of a single system on CUDA, the standard Cartesian
+stack supports optional graph replay. Start with a model in evaluation mode,
+a CUDA batch, and a directed candidate list covering **every** pair that can
+enter the outer radius during the segment.
+
+.. code-block:: python
+
+   from enerzyme.models.hyff.inference import FixedGraph
+
+   evaluate = FixedGraph(model.eval(), batch, skin=0.4)
+   energy, forces = evaluate(new_positions)
+
+The graph caches the species partition, embedding, periodic offsets and
+per-layer candidate indices. Each layer retains a 0.4 Å buffer by default.
+At a displacement of 0.2 Å or more from the initial coordinates, the evaluator
+uses eager execution on the supplied candidate list. It cannot recover missing
+outer neighbors. Rebuild the list and evaluator when that list becomes invalid.
+Recapture after changing weights, dtype, device, atom order, offsets, charge or
+spin. Use the regular model for training, multi-structure batches, Pro and
+custom layers.
+
+.. code-block:: bash
+
+   PYTHONPATH=. python scripts/benchmark_hyff.py --device cuda --atoms 2586
+
+The benchmark uses identical random weights for each comparison and checks
+energy and force agreement. It reports median wall time over 20 warmed steps,
+including coordinate gradients and CUDA synchronization. The random box has
+2,586 H/C/N/O atoms at 0.1 atoms/Å³. Neighbor construction, graph capture
+and MD integration are excluded. These measurements use one Tesla V100 PCIe
+32 GB, PyTorch 2.13.0+cu126, FP32 and four element experts.
+
+.. list-table:: Milliseconds per energy and force evaluation
+   :header-rows: 1
+
+   * - Preset
+     - All edges
+     - Layer pruning
+     - CUDA Graph
+   * - Presto
+     - 17.90
+     - 18.41
+     - 15.13
+   * - Mol-Flash
+     - 36.46
+     - 36.64
+     - 20.76
+   * - Moderato
+     - 201.21
+     - 110.67
+     - 116.37
+
+The best mode depends on the degree distribution and the hardware. These
+numbers compare Enerzyme execution modes only. The paper measures complete
+MD steps with custom kernels on an H20.
+
+Run :file:`test/test_hyff_core.py` for symmetry, periodic offsets, isolated
+atoms, mixed derivatives, routing and replay. To compare short-range energies
+and forces using the same weights, put :file:`AI4Science/hyff/src` from the
+reference checkout on :code:`PYTHONPATH` and run :file:`test/test_hyff_parity.py`.
+The optional tests cover Presto, Mol-Flash, a reduced-width Mat-Pro and the
+projector-based edge-frame operator. They require no downloaded checkpoints.
+
 PENNe molecular inference
 -------------------------
 
