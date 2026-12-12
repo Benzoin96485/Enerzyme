@@ -36,13 +36,24 @@ class VirtualSiteEmbeddingLayer(BaseFFLayer):
             charge = Q_init_a.reshape_as(core).to(core)
         if Q is not None:
             batch = torch.zeros_like(Za) if batch_seg is None else batch_seg
-            q = Q.reshape(-1).to(core)
             if Q_init_a is None:
+                q = Q.reshape(-1).to(core)
                 counts = scatter_sum(torch.ones_like(core), batch, len(q))
                 charge = (q / counts.clamp_min(1))[batch]
             else:
-                total = scatter_sum(charge, batch, len(q))
-                if not torch.allclose(total, q, atol=1.e-5):
+                # Accumulate before casting to model precision. Even an FP64
+                # sum cannot recover the rounding of individual FP32 thirds.
+                values = Q_init_a.reshape(-1).to(device=core.device, dtype=torch.float64)
+                expected = Q.reshape(-1).to(values)
+                total, magnitude = scatter_sum(
+                    torch.stack((values, values.abs()), dim=1), batch, len(expected)
+                ).unbind(1)
+                tolerance = 1.e-5 * (1 + expected.abs())
+                if Q_init_a.dtype == torch.float32:
+                    rounding = (0.5 * torch.finfo(torch.float32).eps) * magnitude
+                    tolerance = torch.maximum(tolerance, rounding)
+                error = (total - expected).abs()
+                if not (torch.isfinite(error) & (error <= tolerance)).all():
                     raise ValueError("Q_init_a must sum to Q in each structure")
         return dict(initial_charge=charge, initial_core=core, initial_alpha=alpha,
                     site_width=0.01 + 0.19 * width.sigmoid())

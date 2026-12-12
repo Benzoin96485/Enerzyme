@@ -271,7 +271,9 @@ map the dataset's per-atom **resonant charges** to :code:`Q_init_a` and
 set :code:`require_resonant: true` on this layer. These are formal charges
 averaged over allowed resonance structures for each molecular graph. Compute
 them from topology before training, for example with msys. Their sum must
-match :code:`Q` for each structure. The default accepts missing values and
+match :code:`Q` for each structure. The check sums in float64 and accounts
+for rounding of individual float32 charges within that structure. It leaves
+the supplied charges unchanged. The default accepts missing values and
 uses :code:`Q/N`, or zero when both inputs are absent. This approximation
 loses fragment charge information, especially in neutral ion pairs. Keep
 the :code:`Qa` target separate.

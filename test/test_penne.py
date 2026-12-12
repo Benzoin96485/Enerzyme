@@ -8,6 +8,7 @@ import torch
 import yaml
 
 from enerzyme.models.ff import build_model, get_ff_core
+from enerzyme.models.layers.virtual_sites import VirtualSiteEmbeddingLayer
 from enerzyme.models.mp.core import ComposableCore
 from enerzyme.models.presets import default_params
 
@@ -111,6 +112,49 @@ def test_reference_tiling_and_force_gradients():
         return {k: out[k] for k in ("E", "Fa", "Qa", "site_offset", "drude_offset")}, grads
 
     torch.testing.assert_close(fit(tiled), fit(dense), rtol=1.e-8, atol=1.e-8)
+
+
+@pytest.mark.parametrize("groups", [100, 512])
+@pytest.mark.parametrize("device", ["cpu", pytest.param(
+    "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA reduction"))])
+def test_resonant_charge_cancellation_is_checked_per_structure(groups, device):
+    # Each three equivalent sites share -1 e. Grouping the negatives first
+    # exposes both FP32 summation error and rounding of the individual thirds.
+    layer = VirtualSiteEmbeddingLayer(8).to(device, torch.float32)
+    q = torch.tensor([-1 / 3] * (3 * groups) + [1.] * groups + [.5, .5], dtype=torch.float32, device=device)
+    z = torch.ones(len(q), dtype=torch.long, device=device)
+    batch = torch.zeros_like(z)
+    batch[-2:] = 1
+    target = q.new_tensor([0., 1.])
+    out = layer.get_output(z, q, target, batch)
+    torch.testing.assert_close(out["initial_charge"], q, rtol=0, atol=0)
+    # The large structure's numerical allowance must not mask an error in the small one.
+    with pytest.raises(ValueError, match="sum to Q"):
+        layer.get_output(z, q, target + q.new_tensor([0., 5.e-5]), batch)
+    with pytest.raises(ValueError, match="sum to Q"):
+        layer.get_output(z, q, target.flip(0), batch)
+    # FP64 inputs still use the original tolerance even on a float32 model.
+    precise = q.double()
+    precise[:3 * groups] = -1 / 3
+    with pytest.raises(ValueError, match="sum to Q"):
+        layer.get_output(z, precise, target + q.new_tensor([2.e-5, 0.]), batch)
+
+
+def test_ase_infers_resonant_charge_in_double_precision():
+    from ase import Atoms
+    from enerzyme.tasks.calculator import ASECalculator
+
+    q = np.array([-1 / 3] * 300 + [1.] * 100, dtype=np.float32)
+    atoms = Atoms(numbers=np.ones(len(q), dtype=int))
+    atoms.new_array("Q_init_a", q)
+    model = _model().float().eval()
+    calc = ASECalculator(model=model, dtype=torch.float32, device="cpu")
+    inputs = calc._prepare_input(atoms)
+    assert inputs["Q"].item() == pytest.approx(q.sum(dtype=np.float64), abs=1.e-10)
+    model.pre_sequence[-1](inputs)
+    atoms.info["charge"] = 1.
+    with pytest.raises(ValueError, match="sum to Q"):
+        model.pre_sequence[-1](calc._prepare_input(atoms))
 
 
 def test_input_charges_and_ase_cache():

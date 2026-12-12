@@ -213,7 +213,9 @@ class ASECalculator(Calculator):
 
     def _prepare_input(self, atoms: ase.Atoms) -> Dict[str, Any]:
         initial = self._initial_charges(atoms)
-        charge = atoms.info.get("charge", 0 if initial is None else initial.sum())
+        charge = atoms.info.get("charge", 0)
+        if initial is not None and "charge" not in atoms.info:
+            charge = initial.sum(dtype=np.float64)
         spin = atoms.info.get("spin", 0) - 1
         if (self.neighbor_list_type in ("full", "full_pairs") and not atoms.pbc.any()
                 and np.isscalar(charge) and np.isscalar(spin)):
@@ -221,7 +223,8 @@ class ASECalculator(Calculator):
         else:
             net_input = self._neighbor_input(atoms, charge, spin)
         if initial is not None:
-            net_input["Q_init_a"] = torch.as_tensor(initial, device=self.device, dtype=self.dtype)
+            # Preserve the source precision for the per-structure charge check.
+            net_input["Q_init_a"] = torch.as_tensor(initial, device=self.device)
         labels = self._fragment_labels(atoms)
         if labels is not None:
             if labels.size != len(atoms) or not np.issubdtype(labels.dtype, np.integer):
