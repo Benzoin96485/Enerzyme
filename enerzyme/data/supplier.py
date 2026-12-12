@@ -101,6 +101,9 @@ class PickleSupplier(Supplier):
                     "spin": data[s_key] + 1 if s_key is not None and s_key in data else 1,
                 }
             )
+            mask_key = self.features.get("hoh_o_mask", "hoh_o_mask")
+            if mask_key in data:
+                atoms.new_array("hoh_o_mask", np.asarray(data[mask_key]))
             yield atoms
 
 

@@ -113,6 +113,19 @@ An XYZ-only round trip can lose this information. Set
 :code:`require_resonant: true` on :code:`VirtualSiteEmbedding` to catch
 missing fields. See :ref:`penne-stack` for unit and neighbor settings.
 
+For E2Former-V3 keep the active FF key and the preset
+(``e2former_v3`` or ``e2former_v3_flash``) fixed across AL rounds.
+For Flash, map ``hoh_o_mask: hoh_o_mask`` under each dataset's ``features``.
+Carry the array through the structure pool, selection and annotation, and
+permute or subset it together with the atoms. The Enerzyme pickle supplier
+and annotation writers preserve this field in standard and Enerzymette
+pickles and ASE LMDB row data. Include it in custom ``pickle_fields`` maps.
+A plain four-column XYZ cannot carry the mask. Use extended XYZ and check
+that each external conversion preserves the array. See
+:doc:`/user_guide/workflows/simulation_tasks` for preparation.
+For distributed training with empty roles, enable
+``Trainer.find_unused_parameters`` because a rank can skip whole blocks.
+
 For ViSNet-PIMA, keep :code:`architecture: visnet_pima` and the active
 force-field key stable across iterations. The example in
 :code:`enerzyme/config/visnet_pima_layers_example.yaml` supplies the model

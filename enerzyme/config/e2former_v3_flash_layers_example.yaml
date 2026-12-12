@@ -1,0 +1,39 @@
+# Flash requires Datahub features.hoh_o_mask or ASE atoms.arrays["hoh_o_mask"].
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: e2former_v3_flash
+      active: true
+      build_params:
+        dim_embedding: 256
+        num_rbf: 256
+        max_Za: 118
+        cutoff_sr: 5.0
+        cutoff_fn: polynomial_p5
+      layers:
+        - name: RangeSeparation
+        - name: GaussianRBF
+          params: {flavor: SchNet, apply_cutoff_fn: false}
+        - name: RandomAtomEmbedding
+        - name: ChargeSpinEmbedding
+          params: {attribute: charge}
+        - name: ChargeSpinEmbedding
+          params: {attribute: spin}
+        - name: GatherAtomEmbedding
+        - name: Core
+          params:
+            channels: 256
+            num_attn_heads: 128
+            attn_scalar_head: 8
+            light_channels: 32
+            light_attn_heads: 16
+            light_attn_scalar_head: 4
+            num_cycles: 2
+            grid_resolution: 12
+            a2h_kv_union: true
+            a2h_kv_union_max_ratio: 0.9
+            use_triton: false
+        - name: RoleReadout
+          params: {output_fields: [Ea], head_type: two_layer}
+        - name: EnergyReduce
+        - name: Force

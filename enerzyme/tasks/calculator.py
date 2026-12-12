@@ -181,9 +181,9 @@ class ASECalculator(Calculator):
             results["polarizability"] = output["polarizability"][0]
         return results, biases
 
-    def _fragment_labels(self, atoms):
-        if atoms is not None and "cluster_ids" in atoms.arrays and "cluster_ids" in getattr(self.model, "_input_fields", ()):
-            return atoms.arrays["cluster_ids"]
+    def _topology_array(self, atoms, field):
+        if atoms is not None and field in getattr(self.model, "_input_fields", ()):
+            return atoms.arrays.get(field)
         return None
 
     def _initial_charges(self, atoms):
@@ -194,14 +194,15 @@ class ASECalculator(Calculator):
 
     def check_state(self, atoms, tol=1e-15):
         changes = super().check_state(atoms, tol)
-        # ASE compares standard arrays only. Changing the partition changes
-        # the energy of a precomputed LSR model even at fixed coordinates.
-        old = self._fragment_labels(self.atoms)
-        new = self._fragment_labels(atoms)
-        if old is not new and (
-            old is None or new is None or old.dtype != new.dtype or not np.array_equal(old, new)
-        ):
-            changes.append("cluster_ids")
+        # ASE compares standard arrays only. A different partition can
+        # change the energy even at fixed coordinates.
+        for field in ("cluster_ids", "hoh_o_mask"):
+            old = self._topology_array(self.atoms, field)
+            new = self._topology_array(atoms, field)
+            if old is not new and (
+                old is None or new is None or old.dtype != new.dtype or not np.array_equal(old, new)
+            ):
+                changes.append(field)
         if not np.array_equal(self._initial_charges(self.atoms), self._initial_charges(atoms)):
             changes.append("Q_init_a")
         return changes
@@ -225,11 +226,16 @@ class ASECalculator(Calculator):
         if initial is not None:
             # Preserve the source precision for the per-structure charge check.
             net_input["Q_init_a"] = torch.as_tensor(initial, device=self.device)
-        labels = self._fragment_labels(atoms)
+        labels = self._topology_array(atoms, "cluster_ids")
         if labels is not None:
             if labels.size != len(atoms) or not np.issubdtype(labels.dtype, np.integer):
                 raise ValueError("cluster_ids must contain one integer fragment label per atom")
             net_input["cluster_ids"] = torch.as_tensor(labels.reshape(-1), device=self.device, dtype=torch.long)
+        mask = self._topology_array(atoms, "hoh_o_mask")
+        if mask is not None:
+            if mask.size != len(atoms) or mask.dtype.kind not in "biu":
+                raise ValueError("hoh_o_mask must contain one boolean or integer per atom")
+            net_input["hoh_o_mask"] = torch.as_tensor(mask.reshape(-1), device=self.device, dtype=torch.long)
         return net_input
 
     def _neighbor_input(self, atoms, charge, spin):

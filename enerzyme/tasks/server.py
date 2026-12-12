@@ -84,6 +84,8 @@ class Server:
             cell=features.get("cell"),
             pbc=features.get("pbc"),
         )
+        if "hoh_o_mask" in features:
+            atoms.new_array("hoh_o_mask", np.asarray(features["hoh_o_mask"]))
         atoms.info["charge"] = features.get("Q", 0)
         atoms.info["spin"] = features.get("S", 0) + 1
 
