@@ -287,6 +287,11 @@ def test_static_water_topology_and_periodic_guess():
 
     atoms = Atoms("OHH", positions=[[.1, 0, 0], [5.14, 0, 0], [.34, .93, 0]], cell=[6.] * 3, pbc=True)
     np.testing.assert_array_equal(water_oxygen_mask(atoms), [True, False, False])
+    # ASE now finds O's own images along z as well as the O-H bond across x.
+    atoms.set_cell([6., 6., 1.5])
+    np.testing.assert_array_equal(water_oxygen_mask(atoms), [True, False, False])
+    with pytest.raises(ValueError, match="distinct"):
+        water_oxygen_mask(atoms, [(0, 0), (0, 1), (0, 2)])
     np.testing.assert_array_equal(water_oxygen_mask(atoms, [(1, 0), (0, 1), (0, 2)]), [True, False, False])
     # Hydronium and a hydrogen shared with a second oxygen are not water.
     assert not water_oxygen_mask(Atoms("OHHH"), [(0, 1), (0, 2), (0, 3)]).any()

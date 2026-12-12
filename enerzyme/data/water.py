@@ -20,7 +20,9 @@ def water_oxygen_mask(atoms, bonds=None):
         known = np.flatnonzero(np.isfinite(vdw_radii))
         radii[known] = vdw_radii[known]
         i, j, d = neighbor_list("ijd", atoms, cutoff=0.55 * radii[z])
-        bonds = np.column_stack((i[d > 0.1], j[d > 0.1]))
+        # A periodic image of the same atom is not a distinct bond partner.
+        keep = (i != j) & (d > 0.1)
+        bonds = np.column_stack((i[keep], j[keep]))
     pairs = np.asarray(bonds)
     if not pairs.size:
         return np.zeros(len(z), dtype=bool)
