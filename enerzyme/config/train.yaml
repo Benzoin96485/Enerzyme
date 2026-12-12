@@ -2373,6 +2373,52 @@ Modelhub:
             keep_feature: false
         - name: EnergyReduce
         - name: Force
+    FF42:
+      suffix:
+      # ViSNet-PIMA uses both directions of every pair up to cutoff_lr.
+      # Set pima_charge_charge to true to include latent charges.
+      architecture: visnet_pima
+      active: false
+      loss:
+        mse:
+          Fa: 0.95
+          E: 0.05
+      Metric:
+        Fa:
+          mae: 1
+        E:
+          mae: 1
+      build_params:
+        dim_embedding: 128
+        num_rbf: 32
+        max_Za: 100
+        cutoff_sr: 5.0
+        cutoff_lr: 15.0
+        cutoff_fn: cosine
+      layers:
+        - name: RangeSeparation
+        - name: ExpNormalSmearing
+          params:
+            trainable: false
+        - name: RandomAtomEmbedding
+        - name: Core
+          params:
+            num_layers: 6
+            ind_num_layers: 3
+            pima_charge_charge: false
+            pima_backend: auto
+            num_heads: 8
+            lmax: 1
+            vertex_type: none
+            vecnorm_type: max_min
+            trainable_vecnorm: false
+            neighbor_embedding: true
+            include_self: true
+            activation: silu
+            attn_activation: silu
+        - name: EquivariantScalar
+        - name: EnergyReduce
+        - name: Force
 Trainer:
   Splitter:
     method: random                          # splitting method: random

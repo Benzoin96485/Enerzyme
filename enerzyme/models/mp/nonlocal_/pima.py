@@ -1,0 +1,135 @@
+"""Physics-informed multipole aggregator (Cui et al., doi:10.1038/s42256-026-01367-w).
+
+The dipole path follows AI2BMD/ViSNet-PIMA's Chignolin and MD22 model.
+The charge path uses IndMatrix and InteractionMatrix from AI2BMD-PIMA_train.
+Displacements point from receiver to sender in both implementations.
+"""
+
+import math
+
+import torch
+from torch import Tensor, nn
+
+from ..block import Block, BlockState
+from ..nn.field_norm import VecLayerNorm
+from ..nn.mlp import xavier_linear
+from ..ops import scatter_sum
+
+
+def multipole_kernel(vij: Tensor, cutoff: float, charges: bool) -> Tensor:
+    """One block per directed pair. Zero-length pairs have no self interaction."""
+    r2 = vij.square().sum(-1, keepdim=True)
+    active = (r2 > 0) & (r2 < cutoff * cutoff)
+    inv = torch.where(active, r2, 1.0).rsqrt() * active
+    unit = vij * inv
+    eye = torch.eye(3, device=vij.device, dtype=vij.dtype)
+    dd = (eye - 3 * unit.unsqueeze(-1) * unit.unsqueeze(1)) * inv.pow(3).unsqueeze(-1)
+    if not charges:
+        return dd
+    qd = unit * inv.square()
+    top = torch.cat((inv, qd), dim=1).unsqueeze(1)
+    bottom = torch.cat((-qd.unsqueeze(-1), dd), dim=2)
+    return torch.cat((top, bottom), dim=1)
+
+
+def dense_operator(kernel: Tensor, i: Tensor, j: Tensor, n: int) -> Tensor:
+    """Fold the two Cartesian axes into the atom axes, summing periodic images."""
+    d = kernel.shape[-1]
+    pairs = scatter_sum(kernel, i * n + j, n * n)
+    return pairs.view(n, n, d, d).transpose(1, 2).reshape(n * d, n * d)
+
+
+def _projection(width, xavier=False):
+    net = nn.Sequential(nn.Linear(width, 2 * width), nn.SiLU(), nn.Linear(2 * width, width))
+    if xavier:
+        xavier_linear(net[0])
+        xavier_linear(net[2])
+    return net
+
+
+class _MultipoleStep(nn.Module):
+    """Apply source and receiver projections once per atom, outside the edge sum."""
+
+    def __init__(self, width, norm, trainable, response):
+        super().__init__()
+        self.layernorm = nn.LayerNorm(width)
+        self.vec_layernorm = VecLayerNorm(width, trainable, norm)
+        self.pole = _projection(width, xavier=True)
+        self.q_proj = _projection(width) if response else None
+
+    def forward(self, x, mu, charge, operator, i, j):
+        norm = self.layernorm(x)
+        target = self.pole(norm).unsqueeze(1)
+        moments = self.vec_layernorm(mu)
+        if charge is not None:
+            # Normalize the scalar and vector sectors separately with shared gains.
+            q = self.vec_layernorm.normalize_field(charge)
+            moments = torch.cat((q, moments), dim=1)
+        source = (self.q_proj(norm).unsqueeze(1) if self.q_proj is not None else target) * moments
+        if operator.ndim == 2:
+            field = (operator @ source.flatten(0, 1)).view_as(source)
+        else:
+            rows = operator[:, -3:] if self.q_proj is not None else operator
+            messages = torch.bmm(rows, source.index_select(0, j))
+            field = scatter_sum(messages, i, x.shape[0])
+        if self.q_proj is not None:
+            # The bottom three rows are the 3x4 induction operator. q stays fixed.
+            return mu + target * field[:, -3:]
+        return x + (source * field).sum(dim=1)
+
+
+class PIMABlock(Block):
+    """Iterative polarization and invariant integration on the full input graph."""
+
+    input_fields = ("idx_i", "idx_j", "vij_lr")
+
+    def __init__(self, width, num_layers, cutoff, charges=False, norm="max_min",
+                 trainable=False, backend="auto"):
+        super().__init__()
+        if cutoff is None or not math.isfinite(cutoff) or cutoff <= 0:
+            raise ValueError("cutoff_lr must be finite and positive")
+        if not isinstance(num_layers, int) or num_layers < 0:
+            raise ValueError("ind_num_layers must be a nonnegative integer")
+        if backend not in ("auto", "dense", "sparse"):
+            raise ValueError("pima_backend must be auto, dense or sparse")
+        self.cutoff = cutoff
+        self.backend = backend
+        self.pole = _projection(width)
+        self.charge = _projection(width) if charges else None
+        self.responses = nn.ModuleList(
+            _MultipoleStep(width, norm, trainable, True) for _ in range(num_layers)
+        )
+        self.integration = _MultipoleStep(width, norm, trainable, False)
+
+    def forward(self, state, ctx):
+        x, vector = state.scalar, state.equi
+        i, j, vij = (ctx.inputs.get(name) for name in self.input_fields)
+        if i is None or j is None or vij is None:
+            raise ValueError("PIMA requires the long-range idx_i, idx_j and vij_lr")
+        n = x.shape[0]
+        # The same operator serves all response layers and integration. Bound the
+        # dense workspace and avoid allocating quadratic storage on sparse graphs.
+        # Count diagonal slots when estimating occupancy. For B equal full
+        # molecules the resulting fraction is 1/B, independent of atom count.
+        dense = self.backend == "dense" or (
+            self.backend == "auto" and n <= 1024 and i.numel() > 0
+            and n * n <= 8 * (i.numel() + n)
+        )
+        if i.ndim != 1 or j.shape != i.shape or vij.shape != (i.numel(), 3):
+            raise ValueError("PIMA expects matching idx_i, idx_j and [E, 3] vij_lr")
+        i, j, vij = i.long(), j.long(), vij.to(x.dtype)
+        if not dense:
+            # A full neighbor list can extend far beyond the field radius.
+            # Compact it before any [edges, components, channels] gather.
+            keep = (vij.square().sum(-1) < self.cutoff ** 2).nonzero().flatten()
+            i, j, vij = i.index_select(0, keep), j.index_select(0, keep), vij.index_select(0, keep)
+        kernel = multipole_kernel(vij, self.cutoff, self.charge is not None)
+        operator = dense_operator(kernel, i, j, n) if dense else kernel
+        initial = self.pole(x).unsqueeze(1) * vector
+        charge = None if self.charge is None else (self.charge(x) * x).unsqueeze(1)
+        mu = initial
+        for layer in self.responses:
+            mu = layer(x, mu, charge, operator, i, j)
+        scalar = self.integration(x, mu, charge, operator, i, j)
+        # AI2BMD-PIMA_train uses relaxed dipoles for the scalar update only.
+        return BlockState(scalar, mu if charge is None else initial, state.edge, state.aux)

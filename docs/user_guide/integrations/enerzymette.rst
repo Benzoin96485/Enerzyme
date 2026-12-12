@@ -103,6 +103,13 @@ suffixes, and pretrain paths — no Enerzymette code changes are required when a
 new Enerzyme Core. Future shallow-ensemble or larger-degree EquiformerV2 configs remain
 YAML-only as long as checkpoint paths stay stable.
 
+For ViSNet-PIMA, keep :code:`architecture: visnet_pima` and the active
+force-field key stable across iterations. The example in
+:code:`enerzyme/config/visnet_pima_layers_example.yaml` supplies the model
+section. Use :code:`neighbor_list: full` for finite molecules or a neighbor
+list covering both radii in training, prediction and simulation. The default
+needs only the usual atom types, coordinates and connectivity.
+
 Recommended task directory
 --------------------------
 

@@ -17,7 +17,7 @@ if REPO not in sys.path:
 
 ARCHITECTURES = [
     "schnet", "physnet", "spookynet", "mace",
-    "painn", "newtonnet", "et", "visnet", "freecg", "quinnet", "visnet_lsrm", "geodite",
+    "painn", "newtonnet", "et", "visnet", "freecg", "quinnet", "visnet_lsrm", "visnet_pima", "geodite",
     "leftnet", "alphanet",
     "reann", "equireann", "dpa3", "allscaip", "so3krates", "so3lr", "efa", "so3lr_efa",
     "botnet", "mace_polar", "nequip", "allegro", "equflash", "equflashv2", "nequix", "eqnorm",

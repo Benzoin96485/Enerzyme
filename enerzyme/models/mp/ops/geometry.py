@@ -15,6 +15,18 @@ import torch
 from torch import Tensor
 
 
+def zero_safe_norm(x: Tensor, dim: int, keepdim: bool = False) -> Tensor:
+    """Euclidean norm with zero first and second derivatives at the origin.
+
+    Clamping the result of vector_norm alone still differentiates the singular
+    backward at zero during force fitting. Guard each channel before the norm.
+    """
+    zero = (x == 0).all(dim=dim, keepdim=True)
+    length = torch.linalg.vector_norm(torch.where(zero, 1., x), dim=dim, keepdim=True)
+    result = torch.where(zero, 0., length)
+    return result if keepdim else result.squeeze(dim)
+
+
 def smooth_norm(x: Tensor, eps: float = 1e-7, *, dim: int = -1, keepdim: bool = True) -> Tensor:
     """Euclidean norm with the squared guard used by quaternion edge frames."""
     return torch.sqrt((x * x).sum(dim=dim, keepdim=keepdim) + eps * eps)

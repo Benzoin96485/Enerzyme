@@ -46,7 +46,7 @@ from .readout import (
     AbsoluteLinearReadout,
 )
 from .pair_embedding import PairChemicalRadialLayer
-from .tensorial import EquivariantDipoleLayer, EquivariantPolarizabilityLayer
+from .tensorial import EquivariantDipoleLayer, EquivariantPolarizabilityLayer, EquivariantScalarLayer
 from .response import DerivativePolarizabilityLayer
 # Architecture-specific readouts: defined next to interaction / so3 readout,
 # re-exported for layer-stack name discovery (``Layers.EquiformerGraphAttentionReadout``, …).

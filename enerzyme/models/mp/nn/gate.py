@@ -17,6 +17,7 @@ import torch
 from torch import Tensor
 from torch.nn import Module, Sequential, SiLU
 
+from ..ops.geometry import zero_safe_norm
 from .mlp import DenseLayer
 
 
@@ -63,6 +64,7 @@ class GatedEquivariantBlock(Module):
         n_vout: int,
         n_hidden: int,
         sactivation: bool = False,
+        n_norm: Optional[int] = None,
     ) -> None:
         super().__init__()
         self.n_sin = n_sin
@@ -70,9 +72,10 @@ class GatedEquivariantBlock(Module):
         self.n_sout = n_sout
         self.n_vout = n_vout
         self.n_hidden = n_hidden
-        self.mix_vectors = cartesian_dense(n_vin, 2 * n_vout, bias=False, activation=False)
+        self.n_norm = n_vout if n_norm is None else n_norm
+        self.mix_vectors = cartesian_dense(n_vin, self.n_norm + n_vout, bias=False, activation=False)
         self.scalar_net = Sequential(
-            cartesian_dense(n_sin + n_vout, n_hidden, activation=True),
+            cartesian_dense(n_sin + self.n_norm, n_hidden, activation=True),
             cartesian_dense(n_hidden, n_sout + n_vout, activation=False),
         )
         self.sactivation = SiLU() if sactivation else None
@@ -80,8 +83,9 @@ class GatedEquivariantBlock(Module):
     def forward(self, inputs: Tuple[Tensor, Tensor]) -> Tuple[Tensor, Tensor]:
         scalars, vectors = inputs
         mixed = self.mix_vectors(vectors)
-        vectors_v, vectors_w = torch.split(mixed, self.n_vout, dim=-1)
-        vectors_vn = torch.linalg.vector_norm(vectors_v, dim=-2)
+        vectors_v, vectors_w = torch.split(mixed, [self.n_norm, self.n_vout], dim=-1)
+        # The zero field of an isolated atom must have finite force derivatives.
+        vectors_vn = zero_safe_norm(vectors_v, dim=-2)
         ctx = torch.cat([scalars, vectors_vn], dim=-1)
         x = self.scalar_net(ctx)
         s_out, gate = torch.split(x, [self.n_sout, self.n_vout], dim=-1)

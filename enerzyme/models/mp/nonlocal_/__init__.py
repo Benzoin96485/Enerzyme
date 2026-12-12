@@ -1,5 +1,6 @@
 """Long-range attention for entire molecules and atom-fragment graphs."""
 
+from .pima import PIMABlock
 from .performer import Performer
 from .fragment import FragmentLR
 from .global_attention import GlobalAttention
@@ -21,6 +22,7 @@ from .rope import (
 )
 
 __all__ = [
+    "PIMABlock",
     "Performer",
     "FragmentLR",
     "GlobalAttention",
