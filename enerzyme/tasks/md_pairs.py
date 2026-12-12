@@ -7,6 +7,7 @@ from torch.nn.modules import module as nn_module
 from ..models.alignn.stages import ALIGNNCore
 from ..models.layers import (
     AtomicAffineLayer, AtomicCharge2DipoleLayer, ChargeConservationLayer,
+    DrudeEnergyLayer, SoftenedDispersionEnergyLayer,
     DistanceLayer, ElectrostaticEnergyLayer, EnergyReduceLayer, ForceLayer,
     GatherAtomEmbedding, GrimmeD3EnergyLayer, GrimmeD4EnergyLayer, RangeSeparationLayer,
     HirshfeldReadout, ShallowEnsembleReduceLayer, SimpleReadout, TSQDODispersionEnergyLayer,
@@ -127,6 +128,10 @@ def molecular_pair_cutoff(model):
                 return None
             limit = layer.cutoff_lr if type(layer) is GrimmeD3EnergyLayer else layer.cutoff
             if limit is not None and (not math.isfinite(limit) or limit <= 0):
+                return None
+        elif type(layer) in (DrudeEnergyLayer, SoftenedDispersionEnergyLayer):
+            # For open systems these layers rebuild all pairs directly from Ra.
+            if any(k != v for k, v in layer._name_mapping.items()):
                 return None
         elif _names(layer, layer._input_fields) & _FULL_FIELDS:
             return None

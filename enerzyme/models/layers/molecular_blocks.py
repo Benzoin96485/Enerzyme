@@ -1,6 +1,10 @@
-"""Workspace limits for row-blocked, nonperiodic molecular pair operators."""
+"""Workspace limits, isolated pair tiles and periodic image selection."""
+import math
+
 import torch
 from torch.utils.checkpoint import checkpoint
+
+from ..mp.ops import scatter_sum
 
 
 def molecular_block_rows(positions: torch.Tensor, *, bytes_per_pair: int = 64) -> int:
@@ -31,3 +35,56 @@ def sparse_pair_tiles(function, distances, receivers, senders, node_fields, limi
             value = function(*tile, *node_fields)
         output = output + value
     return output
+
+
+def unique_pair_tiles(n, limit, device):
+    """One copy of each unordered pair, keeping index memory bounded."""
+    if n * (n - 1) // 2 <= limit:
+        yield torch.triu_indices(n, n, 1, device=device)
+        return
+    block = math.isqrt(limit)
+    for start in range(0, n, block):
+        for other in range(start, n, block):
+            a, b = min(block, n - start), min(block, n - other)
+            i, j = torch.triu_indices(a, b, 1 if start == other else -a, device=device)
+            yield i + start, j + other
+
+
+def molecular_systems(Ra, batch_seg, cell, pbc, N):
+    """Yield global atom indices and an optional cell for each independent system."""
+    size = len(N) if isinstance(N, (tuple, list)) or getattr(N, "ndim", 0) else None
+    if size is None:
+        size = int(batch_seg.max()) + 1 if batch_seg is not None and len(Ra) else 1
+    if size > 1 and batch_seg is None:
+        raise ValueError("Multiple structures require batch_seg")
+    cells = None if cell is None else cell.reshape(-1, 3, 3).to(Ra)
+    flags = None if pbc is None else pbc.reshape(-1, 3).bool().tolist()
+    if (cells is not None and len(cells) != size) or (flags is not None and len(flags) != size):
+        raise ValueError("Expected one cell and one set of pbc flags per structure")
+    for g in range(size):
+        periodic = cells is not None if flags is None else any(flags[g])
+        if periodic and (cells is None or (flags is not None and not all(flags[g]))):
+            raise ValueError("Periodic virtual sites require a cell and full 3D periodicity")
+        ids = torch.arange(len(Ra), device=Ra.device) if size == 1 else (batch_seg == g).nonzero().flatten()
+        yield ids, cells[g] if periodic else None
+
+
+def periodic_pairs(ids, n, i, j, vec, cutoff):
+    """Select one of each pair of opposite images, including self images.
+
+    Requires a bidirectional list. Use the first nonzero coordinate of the
+    displacement to break ties for images of one host.
+    """
+    local = ids.new_full((n,), -1)
+    local[ids] = torch.arange(len(ids), device=ids.device)
+    r2 = vec.square().sum(-1)
+    x, y, z = vec.unbind(-1)
+    positive = (x > 0) | ((x == 0) & ((y > 0) | ((y == 0) & (z > 0))))
+    first = (i < j) | ((i == j) & positive)
+    mask = first & (local[i] >= 0) & (local[j] >= 0) & (r2 < cutoff**2)
+    edges = mask.nonzero().flatten()
+    return local[i[edges]], local[j[edges]], -vec.index_select(0, edges)
+
+
+def split_pair_energy(values, i, j, n):
+    return 0.5 * (scatter_sum(values, i, n) + scatter_sum(values, j, n))

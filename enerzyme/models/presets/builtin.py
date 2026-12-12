@@ -14,6 +14,7 @@ def _add(name, core, build, layers, aliases=(), losses=None, family=""):
 
 _add('schnet', '.presets.scalar:schnet', '.schnet:DEFAULT_BUILD_PARAMS', '.schnet:DEFAULT_LAYER_PARAMS', family='scalar')
 _add('painn', '.presets.cartesian_vector:painn', '.painn:DEFAULT_BUILD_PARAMS', '.painn:DEFAULT_LAYER_PARAMS', family='vector')
+_add('penne', '.presets.penne:penne', '.penne:DEFAULT_BUILD_PARAMS', '.penne:DEFAULT_LAYER_PARAMS', family='vector')
 _add('newtonnet', '.presets.cartesian_vector:newtonnet', '.newtonnet:DEFAULT_BUILD_PARAMS', '.newtonnet:DEFAULT_LAYER_PARAMS', losses='.newtonnet:LOSS_REGISTER', family='vector')
 _add('tensornet', '.presets.cartesian_tensor:tensornet', '.tensornet:DEFAULT_BUILD_PARAMS', '.tensornet:DEFAULT_LAYER_PARAMS', family='carttensor')
 _add('tensornet2', '.presets.cartesian_tensor:tensornet2', '.tensornet:DEFAULT_BUILD_PARAMS_2', '.tensornet:DEFAULT_LAYER_PARAMS_2', aliases=('tensornet-2',), family='carttensor')

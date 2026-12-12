@@ -1,0 +1,37 @@
+# Dick et al., arXiv:2612.04288, Table S1. Positions in Å, energy in kcal/mol.
+# Map Q_init_a to resonant charges in the dataset features. Set require_resonant
+# on VirtualSiteEmbedding to reject the uniform Q/N fallback.
+# Use both edge directions within 6 Å for open systems or 9 Å with periodic images.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: penne
+      active: true
+      build_params:
+        dim_embedding: 64
+        max_Za: 99
+        num_rbf: 16
+        vector_channels: 8
+        num_sites: 4
+        cutoff_sr: 6.0
+        Hartree_in_E: 627.509474
+        Bohr_in_R: 0.5291772108
+      layers:
+        - name: RangeSeparation
+        - name: RandomAtomEmbedding
+        - name: VirtualSiteEmbedding
+        - name: Core
+          params:
+            layer_cutoffs: [6.0, 6.0, 6.0, 4.0]
+            message_hidden: [256, 128]
+        - name: VirtualSiteReadout
+          params:
+            readout_hidden: [256, 128]
+        - name: DrudeEnergy
+          params:
+            polarization: true
+            scf_depth: 8
+            scf_tol: 0.0001
+        - name: SoftenedDispersionEnergy
+        - name: EnergyReduce
+        - name: Force

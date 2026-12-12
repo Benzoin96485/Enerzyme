@@ -64,3 +64,6 @@ from .charge_spin_embedding import ChargeSpinEmbeddingLayer, AtomicStateEmbeddin
 from ..mace.readout import MACEEnergyReadout
 from ..botnet.readout import BOTNetEnergyReadout
 from ..mace.polar import PolarFieldLayer
+from .virtual_sites import VirtualSiteEmbeddingLayer, VirtualSiteReadoutLayer
+from .drude import DrudeEnergyLayer
+from .dispersion.softened import SoftenedDispersionEnergyLayer
