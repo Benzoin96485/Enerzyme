@@ -18,7 +18,7 @@ from ..mp.equivariant.sph.linear import SO3Linear
 from ..mp.equivariant.kernels import sparse_qk, sparse_v_agg
 from ..mp.nn.radial_mlp import PairRadialMLP
 from ..mp.ops import scatter_sum, segment_softmax
-from .interaction import _S2FeedForward
+from ..equiformer_v3.interaction import FeedForwardNetwork
 from .so3_ops import SO3Linear2Scalar
 
 
@@ -81,7 +81,7 @@ class RoleAttention(nn.Module):
             return F.softplus(logits) * eta * graph.cutoff
         # A null weight implements the additive 1e-3 *before* max subtraction.
         return segment_softmax(logits, graph.i, q.size(0), envelope=graph.cutoff,
-                               null_logit=logits.new_tensor(math.log(1e-3)), detach_max=True)
+                               null_logit=logits.new_full((), math.log(1e-3)), detach_max=True)
 
     def forward(self, target, source, nodes, graph):
         n = target.size(0)
@@ -118,11 +118,12 @@ class RoleBlock(Block):
         self.norm = get_normalization_layer("rms_norm_sh", lmax=2, num_channels=width)
         self.attention = RoleAttention(width, heads, head_dim, node_width, num_rbf, hidden, flash)
         self.ffn_norm = get_normalization_layer("rms_norm_sh", lmax=2, num_channels=width)
-        self.ffn = _S2FeedForward(width, width, 2, grid, use_grid_mlp=True)
+        self.ffn = FeedForwardNetwork(width, width, width, 2, 2, [grid, grid],
+                                      activation="sep_s2", use_grid_mlp=True)
 
-    def _banks(self, high, low, graph):
+    def _banks(self, high, low, graph, target):
         if self.role == "H2A":
-            query = self.norm(torch.cat((high, low)))
+            query = self.norm(target)
             return query, query[:high.size(0)]
         if self.role == "A2L":
             query = self.norm(low)
@@ -144,7 +145,7 @@ class RoleBlock(Block):
         else:
             target = high if self.role == "A2H" else low
         if graph.i.numel():
-            q, kv = self._banks(high, low, graph)
+            q, kv = self._banks(high, low, graph, target)
             target = target + self.attention(q, kv, ctx.inputs["atom_embedding"], graph)
         target = target + self.ffn(self.ffn_norm(target))
         if self.role == "H2A":

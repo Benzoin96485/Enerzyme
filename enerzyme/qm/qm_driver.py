@@ -40,6 +40,7 @@ ENERZYMETTE_PICKLE_FIELDS: Dict[str, str] = {
     "Za": "atom_type",
     "Q": "total_chrg",
     "S": "total_spin",
+    "hoh_o_mask": "hoh_o_mask",
 }
 
 _PICKLE_SUFFIXES = {".pkl", ".pickle"}
@@ -129,7 +130,7 @@ def _build_standard_pickle_datapoint(
     """Driver results (E/Fa in eV) → standard Enerzyme pickle fields (E/Fa in Ha / Ha·Å⁻¹)."""
     energy_ev = float(result_package["E"])
     forces_ev = np.asarray(result_package["Fa"], dtype=float)
-    return {
+    datapoint = {
         "E": energy_ev / Ha,
         "Fa": forces_ev / Ha,
         "M2": np.asarray(result_package.get("M2", np.zeros(3)), dtype=float),
@@ -140,6 +141,9 @@ def _build_standard_pickle_datapoint(
         "S": int(atoms.info.get("spin", 1)) - 1,
         "index": int(atoms.info["index"]),
     }
+    if "hoh_o_mask" in atoms.arrays:
+        datapoint["hoh_o_mask"] = atoms.arrays["hoh_o_mask"].copy()
+    return datapoint
 
 
 def _apply_pickle_fields(
@@ -398,6 +402,8 @@ class QMDriver(ABC):
                 "spin": atoms.info.get("spin", 1),
                 "index": index,
             }
+            if "hoh_o_mask" in atoms.arrays:
+                atom_info["hoh_o_mask"] = atoms.arrays["hoh_o_mask"]
             results = {}
             for qm_property, ase_property in QM_CALCULATED_TO_ASE_PROPERTY.items():
                 if qm_property in result_package:

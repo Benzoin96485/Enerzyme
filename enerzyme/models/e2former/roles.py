@@ -29,17 +29,19 @@ def partition_atoms(numbers: Tensor, flash: bool, hoh_o_mask: Tensor | None):
         if hoh_o_mask.shape != numbers.shape:
             raise ValueError("hoh_o_mask must have the same shape as Za")
         valid = (hoh_o_mask == 0) | ((hoh_o_mask == 1) & (numbers == 8))
-        message = "hoh_o_mask must be binary and mark only water oxygens"
-        if valid.is_cuda or torch.compiler.is_compiling():
-            torch._assert_async(valid.all(), message)
-        elif not valid.all():
-            raise ValueError(message)
         low = low | hoh_o_mask.bool()
-    h = (~low).nonzero(as_tuple=True)[0]
-    l = low.nonzero(as_tuple=True)[0]
-    order = torch.cat((h, l))
+        # Exclude invalid rows from both partitions. Check the lengths that
+        # nonzero already returns, avoiding a device assertion or extra sync.
+        high_ids = (valid & ~low).nonzero(as_tuple=True)[0]
+        low_ids = (valid & low).nonzero(as_tuple=True)[0]
+        if high_ids.numel() + low_ids.numel() != numbers.numel():
+            raise ValueError("hoh_o_mask must be binary and mark only water oxygens")
+    else:
+        high_ids = (~low).nonzero(as_tuple=True)[0]
+        low_ids = low.nonzero(as_tuple=True)[0]
+    order = torch.cat((high_ids, low_ids))
     restore = torch.empty_like(order).scatter_(0, order, torch.arange(order.numel(), device=order.device))
-    return h, l, restore
+    return high_ids, low_ids, restore
 
 
 class Neighbors(NamedTuple):
@@ -69,29 +71,37 @@ def padded_neighbors(i, j, rows):
 class RoleGraph(NamedTuple):
     i: Tensor
     j: Tensor
-    rbf: Tensor
-    cutoff: Tensor
-    sh: Tensor
+    edges: Tensor
     query_atoms: Tensor
     source_atoms: Tensor
     high_rows: Tensor | None
     low_rows: Tensor | None
     neighbors: Neighbors | None
+    rbf: Tensor | None = None
+    cutoff: Tensor | None = None
+    sh: Tensor | None = None
+
+    def with_geometry(self, ctx):
+        return self._replace(
+            rbf=ctx.rbf.index_select(0, self.edges),
+            cutoff=ctx.cutoff_values.index_select(0, self.edges).unsqueeze(-1),
+            sh=ctx.spherical_harmonics(2).index_select(0, self.edges),
+        )
 
 
-def role_graph(ctx, h, l, i, j, role, union_ratio, use_triton):
+def role_graph(high_ids, low_ids, i, j, role, union_ratio, use_triton):
     """Restrict target/source roles, optionally remapping the reachable A2H bank."""
-    n = h.numel()
+    n = high_ids.numel()
     high_rows = low_rows = None
     if role == "H2A":
         edges = (j < n).nonzero(as_tuple=True)[0]
-        target = torch.cat((h, l))
-        source = h
+        target = torch.cat((high_ids, low_ids))
+        source = high_ids
     else:
         to_high = role == "A2H"
         edges = ((i < n) if to_high else (i >= n)).nonzero(as_tuple=True)[0]
-        target = h if to_high else l
-        source = torch.cat((h, l))
+        target = high_ids if to_high else low_ids
+        source = torch.cat((high_ids, low_ids))
     receiver = i.index_select(0, edges)
     if role == "A2L":
         receiver = receiver - n
@@ -109,12 +119,7 @@ def role_graph(ctx, h, l, i, j, role, union_ratio, use_triton):
     table = None
     if use_triton and edges.numel():
         table = padded_neighbors(receiver, sender, target.numel())
-    return RoleGraph(
-        receiver, sender, ctx.rbf.index_select(0, edges),
-        ctx.cutoff_values.index_select(0, edges).unsqueeze(-1),
-        ctx.spherical_harmonics(2).index_select(0, edges),
-        target, source, high_rows, low_rows, table,
-    )
+    return RoleGraph(receiver, sender, edges, target, source, high_rows, low_rows, table)
 
 
 class DegreeMessages(nn.Module):
@@ -153,22 +158,33 @@ class RoleEmbed(Embed):
         self.high = DegreeMessages(node_width, num_rbf, hidden, widths[0])
         self.low = DegreeMessages(node_width, num_rbf, hidden, widths[1])
 
-    def forward(self, inputs, ctx):
+    def topology(self, inputs, receiver, sender):
         nodes = inputs["atom_embedding"]
-        h, l, restore = partition_atoms(inputs["Za"], self.flash, inputs.get("hoh_o_mask"))
-        i = restore.index_select(0, ctx.receiver)
-        j = restore.index_select(0, ctx.sender)
+        high, low, restore = partition_atoms(inputs["Za"], self.flash, inputs.get("hoh_o_mask"))
+        i = restore.index_select(0, receiver)
+        j = restore.index_select(0, sender)
         triton = (self.use_triton and nodes.is_cuda and nodes.dtype == torch.float32
                   and not torch.compiler.is_compiling() and triton_kernels_available())
-        high = role_graph(ctx, h, l, i, j, "A2H", self.union_ratio, triton)
-        low = role_graph(ctx, h, l, i, j, "A2L", 0, triton and self.flash)
-        graphs = {"A2H": high}
-        if self.flash:
-            graphs["A2L"] = low
-        else:
-            graphs["H2A"] = role_graph(ctx, h, l, i, j, "H2A", 0, triton)
-        return BlockState(equi=(self.high(nodes, high), self.low(nodes, low)),
-                          edge=graphs, aux={"restore": restore})
+        graphs = {
+            "A2H": role_graph(high, low, i, j, "A2H", self.union_ratio, triton),
+            "A2L": role_graph(high, low, i, j, "A2L", 0, triton and self.flash),
+        }
+        if not self.flash:
+            graphs["H2A"] = role_graph(high, low, i, j, "H2A", 0, triton)
+        return graphs, restore
+
+    def forward(self, inputs, ctx):
+        topology = inputs.get("_role_topology")
+        if topology is None:
+            topology = self.topology(inputs, ctx.receiver, ctx.sender)
+        indices, restore = topology
+        graphs = {role: index.with_geometry(ctx) for role, index in indices.items()}
+        nodes = inputs["atom_embedding"]
+        high = self.high(nodes, graphs["A2H"])
+        low = self.low(nodes, graphs["A2L"])
+        if not self.flash:
+            del graphs["A2L"]
+        return BlockState(equi=(high, low), edge=graphs, aux={"restore": restore})
 
 
 class RoleFeatures(Head):

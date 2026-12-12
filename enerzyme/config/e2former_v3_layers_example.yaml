@@ -29,7 +29,7 @@ Modelhub:
             grid_resolution: 12
             a2h_kv_union: true
             a2h_kv_union_max_ratio: 0.9
-            use_triton: true
+            use_triton: false
         - name: RoleReadout
           params: {output_fields: [Ea], head_type: two_layer}
         - name: EnergyReduce

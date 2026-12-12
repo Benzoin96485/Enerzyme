@@ -47,6 +47,28 @@ Shared Simulation keys
   and :code:`neighbor_list_skin` in those model coordinates.
 - :code:`fs_in_t` — numerical value of one femtosecond in the configured time unit.
 
+E2Former-V3 Flash reads one binary ``hoh_o_mask`` per atom from ASE arrays
+or from ``features.hoh_o_mask`` in server requests. Mark only the oxygen of
+each intact water molecule. Hydrogen routing follows the atomic number.
+Standard needs no mask. To prepare extended XYZ from a reference frame
+and a list of zero-based covalent bond pairs, use
+
+.. code-block:: python
+
+   from ase.io import write
+   from enerzyme.data.water import water_oxygen_mask
+
+   mask = water_oxygen_mask(atoms, bonds)
+   atoms.set_array("hoh_o_mask", mask.astype("int32"))
+   write("initial.extxyz", atoms)
+
+Without a bond list, ``water_oxygen_mask(atoms)`` estimates connectivity
+using ASE van der Waals radii and the periodic cell. Inspect the assignment
+once and keep it fixed throughout MD. Recomputing it at every step can
+introduce energy jumps. Use a cutoff list covering at least 5 Å for Flash
+or 6 Å for Standard with the default presets. Set ``atoms.info["spin"]``
+to the multiplicity when calling the ASE calculator directly.
+
 For ViSNet-LSRM or E2Former-LSR trained with ``fragment_mode: precomputed``,
 supply one integer fragment label per atom in the ASE array ``cluster_ids``
 (for example, ``atoms.new_array("cluster_ids", labels)``). Fragment membership
@@ -116,7 +138,7 @@ models retain their dipoles. Set :code:`scalar_md: false` in the PolarField
 layer parameters to use the full projection on scalar models as well.
 
 Public UMA-s-1.2.1 molecular weights
------------------------------------
+---------------------------------------
 
 Use the native OMol preset for a single nonperiodic molecule. It provides
 ASE energies and forces. Set the molecular charge and spin multiplicity in

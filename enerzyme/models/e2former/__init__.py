@@ -2,6 +2,7 @@
 
 Li et al., NeurIPS 2025 Spotlight (arXiv:2501.19216).
 E2Former-V2: Huang et al., arXiv:2601.16622 (SO2/EAAS + optional Triton).
+E2Former-V3: Peng et al., arXiv:2611.27111 (atom-role-aware Standard and Flash).
 E2Former-LSR: Wang et al., arXiv:2601.03774 (fragment long-range).
 Adapted from https://github.com/liyy2/E2Former and
 https://github.com/IQuestLab/UBio-MolFM (MIT).

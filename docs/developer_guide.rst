@@ -1094,6 +1094,21 @@ Same latent contract and post-core stack as V1. Example:
 :code:`e2former_v2_layers_example.yaml`. Tests: :code:`test/test_e2former_v2_core.py`,
 :code:`test/test_e2former_so2_tp.py`, :code:`test/test_e2former_triton_parity.py`.
 
+E2Former-V3 (``e2former_v3``, ``e2former_v3_flash``)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The :mod:`enerzyme.models.presets.so2` factories build a ``ComposableCore``.
+:mod:`enerzyme.models.e2former.roles` packs atom indices in high/low
+order. Each role graph addresses its own query and source rows. Periodic
+images share projected primary atoms and keep their individual edge data.
+:mod:`enerzyme.models.e2former.v3` reuses invariant Q/K projections,
+SO(3) linear maps, RMS normalization, EquiformerV3's S² grid MLP and
+segment softmax. The latter uses a null logit of log(0.001) so the
+softmax floor has the same scale before and after stabilization.
+``PairRadialMLP`` projects the two node terms before edge gathering.
+``RoleReadout`` is a separate layer. Run ``test/test_e2former_v3.py``
+for equation, masking, periodic, training and replay checks.
+
 E2Former-LSR (:code:`e2former_lsr`)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

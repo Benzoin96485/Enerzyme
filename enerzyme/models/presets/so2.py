@@ -1028,12 +1028,11 @@ def e2former_v3(
     radial_hidden: int = 128,
     a2h_kv_union: bool = True,
     a2h_kv_union_max_ratio: float = 0.9,
-    use_triton: bool = True,
+    use_triton: bool = False,
 ) -> ComposableCore:
     """Atom-role-aware Standard and Flash schedules from Peng et al., Table 4."""
     from ..e2former.roles import RoleEmbed, RoleFeatures
     from ..e2former.v3 import RoleBlock
-    from ..mp.equivariant import build_so3_grid_table
 
     if variant not in ("standard", "flash"):
         raise ValueError("E2Former-V3 variant must be 'standard' or 'flash'")
@@ -1044,13 +1043,12 @@ def e2former_v3(
     if not 0 <= a2h_kv_union_max_ratio <= 1:
         raise ValueError("a2h_kv_union_max_ratio must be in [0, 1]")
     ratio = a2h_kv_union_max_ratio if a2h_kv_union else 0
-    grid = build_so3_grid_table(2, resolution=grid_resolution)
     schedule = (("A2H", "A2H", "A2L") if flash else ("A2H", "H2A")) * num_cycles
     blocks = [
         RoleBlock(role, flash, widths,
                   light_attn_heads if role == "A2L" else num_attn_heads,
                   light_attn_scalar_head if role == "A2L" else attn_scalar_head,
-                  dim_embedding, num_rbf, radial_hidden, grid)
+                  dim_embedding, num_rbf, radial_hidden, grid_resolution)
         for role in schedule
     ]
     fields = ("Za", "hoh_o_mask") if flash else ("Za",)
@@ -1063,5 +1061,6 @@ def e2former_v3(
         role_widths=widths, num_layers=len(blocks), dim_embedding=dim_embedding,
         dim_feature_out=channels, feature_irreps=f"{channels}x0e", lmax=2,
     )
+
 
 e2former_v3_flash = partial(e2former_v3, variant="flash")

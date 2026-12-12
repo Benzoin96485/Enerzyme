@@ -191,6 +191,9 @@ Internal architectures
 |                | readout  | readout|        | readout     | sparse Triton    |
 |                |          |        |        |             | attention        |
 +----------------+----------+--------+--------+-------------+------------------+
+| E2Former-V3    | via      | via    | yes    | via         | Static roles,    |
+| Standard/Flash | readout  | readout|        | readout     | sparse attention |
++----------------+----------+--------+--------+-------------+------------------+
 | E2Former-LSR   | via      | via    | yes    | via         | Fragment         |
 |                | readout  | readout|        | readout     | bipartite        |
 |                |          |        |        |             | long-range MP    |
@@ -466,6 +469,31 @@ The radial basis, window, residual, readout, and wall stay outside the Core. :co
 **E2Former** (:code:`architecture: e2former`) is a native port of Li et al. (NeurIPS 2025 Spotlight, arXiv:2501.19216) under :code:`enerzyme/models/e2former/`, adapted from `liyy2/E2Former <https://github.com/liyy2/E2Former>`_ (MIT). The Core uses **Wigner-6j** factorization to shift expensive equivariant tensor products from edges toward nodes, with QK attention and configurable order (:code:`attn_type: first-order` default; also :code:`zero-order` / :code:`second-order`). It reuses shared :code:`so3` RMSNorm / :code:`SO3Linear`, :code:`blocks.radial_mlp.RadialFunction`, and EquiformerV2's S² :code:`FeedForwardNetwork`. Requires equal channel multiplicity across degrees (e.g. :code:`64x0e+64x1e+64x2e`). Emits the same :code:`atom_feature` / :code:`atom_sphere_feature` latent pair as eSCN/EquiformerV2. Default stacks use :code:`SimpleReadout` + :code:`EnergyReduce` + :code:`Force`. No fairchem dependency. Example: :code:`enerzyme/config/e2former_layers_example.yaml`. Tests: :code:`test/test_e2former_core.py`, :code:`test/test_e2former_wigner6j.py`, :code:`test/test_e2former_parity_ops.py`. Enerzymette only needs :code:`architecture: e2former` plus a resolved :code:`config.yaml`.
 
 **E2Former-V2** (:code:`architecture: e2former_v2`) ports Huang et al. (2026, arXiv:2601.16622) from `UBio-MolFM <https://github.com/IQuestLab/UBio-MolFM>`_ (MIT). It **reuses** :code:`E2FormerCore` with defaults in :code:`e2former/v2.py`: :code:`attn_type: so2-first-order` (EAAS / SO2 first-order TP + on-the-fly Wigner frames) and :code:`tp_type: QK_alpha+triton` (optional N×K Triton sparse QK/V; PyTorch fallback when CUDA is unavailable). Same latent contract and post-core stack as V1. Example: :code:`enerzyme/config/e2former_v2_layers_example.yaml`. Tests: :code:`test/test_e2former_v2_core.py`, :code:`test/test_e2former_so2_tp.py`, :code:`test/test_e2former_parity_ops.py`. Enerzymette: :code:`architecture: e2former_v2` + resolved :code:`config.yaml`.
+
+**E2Former-V3** implements the two schedules in Table 4 of
+`Peng et al. <https://arxiv.org/abs/2611.27111>`_. Both retain all atoms and
+degrees 0, 1 and 2. The two energy heads feed a single conservative force calculation.
+
+* ``e2former_v3`` (Standard) assigns hydrogen to the low role. Both roles
+  have 256 channels per degree. The schedule repeats A2H then H2A twice,
+  giving four updates to high rows and two to low rows. Standard uses a
+  6 Å cutoff and directional softmax with an additive 0.001 denominator term.
+* ``e2former_v3_flash`` (Flash) assigns hydrogen and intact water oxygen
+  to the low role. Supply the fixed ``hoh_o_mask`` even for a dry system
+  (all zeros). Flash carries 256 and 32 channels per degree and repeats
+  A2H, A2H, A2L twice. It uses a 5 Å cutoff, degree-wise up/down projections
+  and an unnormalized softplus with both edge gates. A pure-water input
+  executes only the two low-resolution updates.
+
+Defaults follow the paper's Section 3. At
+`UBio-MolFM d814d60 <https://github.com/IQuestLab/UBio-MolFM/tree/d814d60158d00b9a62c9458c1729fda7d5bf84a6/config_file/backbone_config>`_
+the example Standard uses six blocks, softplus and concatenated layer
+outputs, and Flash uses 5.5 Å. The native Enerzyme stacks use their own
+embeddings and readouts and require training or an Enerzyme checkpoint.
+See :file:`enerzyme/config/e2former_v3_layers_example.yaml` and
+:file:`enerzyme/config/e2former_v3_flash_layers_example.yaml`.
+See :ref:`e2former-v3-performance` for inference options.
+
 **E2Former-LSR** (:code:`architecture: e2former_lsr`) ports Wang et al. (arXiv:2601.03774) from the `UBio-MolFM <https://github.com/IQuestLab/UBio-MolFM>`_ tag :code:`E2Former-LSR` (distinct from E2Former-V2 on :code:`main`, and from SO3LR physics priors). It reuses the short-range E2Former package, then adds atom–fragment bipartite long-range attention (:code:`cutoff_lr≈15` Å, :code:`long_layers`), mean-pool fragment irreps, and late fusion (:code:`SO3Linear(cat(h_short, x_long))`). Fragmentation defaults to online k-means (:code:`fragment_mode: kmeans`); paper-style BRICS uses :code:`fragment_mode: precomputed` with Datahub field :code:`cluster_ids` (centers are recomputed as means of current :code:`Ra` so COM frames stay consistent). Still emits :code:`atom_feature` / :code:`atom_sphere_feature`. Example: :code:`enerzyme/config/e2former_lsr_layers_example.yaml`. Tests: :code:`test/test_e2former_lsr_core.py`. Enerzymette only needs :code:`architecture: e2former_lsr` plus a resolved :code:`config.yaml`.
 
 **DPA3** (:code:`architecture: dpa3`) is Zhang et al. (arXiv:2506.01686) under :code:`enerzyme/models/dpa3/`. DeePMD-kit is LGPL-3.0 and is not imported; its checkpoints do not load. The Core is the order-2 repflow stack: an atom carries a node state, a directed neighbor pair carries an edge state, and an ordered pair of edges at the same receiver (including a bond with itself) carries an angle state. Six published layers use widths 128 / 64 / 32 (:code:`PUBLISHED_CORE_PARAMS`). The checked-in stack is smaller. The initial node state is :code:`RandomAtomEmbedding` passed through SiLU (or :code:`silut`). The Core builds the radial gate, the :math:`1/r` edge seed, and the cosine angle seed. :func:`enerzyme.models.cutoff.polynomial_transition` is the DeePMD polynomial gate; :func:`enerzyme.models.cutoff.exponential_switch` is Eq. 12. :func:`enerzyme.models.layers.symmetrize.dp_symmetrize` is the embedding-matrix contraction shared with the Deep Potential descriptor. Messages scatter with :func:`enerzyme.models.functional.reduce_edge`. The latent is invariant :code:`atom_feature` ``(N, n_dim)`` with ``feature_irreps = "{n_dim}x0e"``. :code:`SimpleReadout`, :code:`EnergyReduce`, and :code:`Force` give conservative forces. :code:`AtomicAffine` is the per-element energy bias. A dataset one-hot is a fitting input and is not concatenated inside the Core. Leave ``cutoff_fn`` unset on :code:`RangeSeparation`; ``cutoff_sr`` must be at least ``e_rcut`` (6 Å). ``e_sel`` and ``a_sel`` set the neighbor normalization :math:`N_m`, not a pad length. ``smooth_edge_update: true`` is Eq. 12. Order-3 dihedrals are outside this Core. Example: :code:`enerzyme/config/dpa3_layers_example.yaml`. Tests: :code:`test/test_dpa3_ops.py`, :code:`test/test_dpa3_core.py`. Enerzymette only needs :code:`architecture: dpa3` plus a resolved :code:`config.yaml`.

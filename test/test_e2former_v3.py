@@ -40,7 +40,8 @@ def water(shift=0.):
 
 
 def batch(*mols, device="cpu", dtype=torch.float64):
-    return _decorate_batch_input([(m, None) for m in mols], dtype=dtype, device=torch.device(device))[0]
+    data = _decorate_batch_input([(m, None) for m in mols], dtype=dtype, device=torch.device(device))[0]
+    return {k: v.to(device) if torch.is_tensor(v) else v for k, v in data.items()}
 
 
 def test_fixed_topology():
@@ -118,6 +119,24 @@ def test_masks_schedule_readout_and_batch(name):
 
 
 @pytest.mark.parametrize("name", [STANDARD, FLASH])
+def test_conservative_force_with_fixed_roles(name):
+    torch.manual_seed(53)
+    model = model_for(name).eval().requires_grad_(False)
+    sample = molecule()
+    result = model(batch(sample))
+    direction = np.random.default_rng(5).normal(size=sample["Ra"].shape)
+    h = 1e-5
+
+    def energy(delta):
+        displaced = dict(sample, Ra=sample["Ra"] + delta * direction)
+        return model(batch(displaced))["E"].item()
+
+    projected_force = (result["Fa"] * torch.from_numpy(direction)).sum().item()
+    assert projected_force == pytest.approx((energy(-h) - energy(h)) / (2 * h), rel=1e-5, abs=1e-7)
+    torch.testing.assert_close(result["Fa"].sum(0), torch.zeros(3, dtype=torch.double), atol=1e-10, rtol=0)
+
+
+@pytest.mark.parametrize("name", [STANDARD, FLASH])
 def test_paper_attention_and_padded_backend(name):
     torch.manual_seed(9)
     model = model_for(name)
@@ -125,7 +144,7 @@ def test_paper_attention_and_padded_backend(name):
     state = model.embed(data, model.context(data))
     block = model.blocks[0]
     graph = state.edge["A2H"]
-    target, source = block._banks(*state.equi, graph)
+    target, source = block._banks(*state.equi, graph, state.equi[0])
     att = block.attention
     nodes = data["atom_embedding"]
     edge = att.radial(graph.rbf, nodes[graph.query_atoms], nodes[graph.source_atoms], graph.i, graph.j)
@@ -137,7 +156,7 @@ def test_paper_attention_and_padded_backend(name):
         weight = torch.nn.functional.softplus(g * dot) * eta * graph.cutoff
     else:
         dots = att.dot(target)[graph.i, :, 0] * graph.sh
-        s = torch.stack([dots[:, l**2:(l+1)**2].sum(1) for l in range(3)], 1)
+        s = torch.stack([dots[:, degree**2:(degree+1)**2].sum(1) for degree in range(3)], 1)
         numerator = (att.direction(s) * edge * dot).exp() * graph.cutoff
         weight = torch.stack([row / (1e-3 + numerator[graph.i == i].sum(0))
                               for row, i in zip(numerator, graph.i)])
@@ -233,3 +252,65 @@ def test_triton_mixed_gradients(name):
         model.embed.use_triton = False
         expected = derivatives(model, data) if training else model(data)["Fa"]
         torch.testing.assert_close(actual, expected, atol=3e-5, rtol=3e-4)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_invalid_mask_does_not_invalidate_cuda_context():
+    z = torch.tensor([8, 1, 6], device="cuda")
+    with pytest.raises(ValueError, match="hoh_o_mask"):
+        partition_atoms(z, True, torch.ones_like(z))
+    assert partition_atoms(z, True, z == 8)[0].tolist() == [2]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("name", [STANDARD, FLASH])
+def test_cuda_fixed_list_cutoff_crossing(name):
+    from enerzyme.models.e2former.inference import FixedGraph
+
+    model = model_for(name, cutoff_sr=2.).float().cuda().eval().requires_grad_(False)
+    data = batch(molecule(), water(), device="cuda", dtype=torch.float32)
+    data.pop("N")  # Capture must infer the batch size outside the graph.
+    data["offsets"] = torch.zeros_like(data["Ra"][data["idx_i"]])
+    replay = FixedGraph(model, data)
+    first = replay(data["Ra"])
+    for scale in (.9, 1.5, 4., 1.):
+        positions = data["Ra"] * scale
+        actual = replay(positions)
+        expected = model(dict(data, Ra=positions))
+        torch.testing.assert_close(actual, (expected["E"], expected["Fa"]), atol=5e-5, rtol=3e-4)
+    torch.testing.assert_close(first, actual, atol=5e-5, rtol=3e-4)
+
+
+def test_static_water_topology_and_periodic_guess():
+    from ase import Atoms
+    from enerzyme.data.water import water_oxygen_mask
+
+    atoms = Atoms("OHH", positions=[[.1, 0, 0], [5.14, 0, 0], [.34, .93, 0]], cell=[6.] * 3, pbc=True)
+    np.testing.assert_array_equal(water_oxygen_mask(atoms), [True, False, False])
+    np.testing.assert_array_equal(water_oxygen_mask(atoms, [(1, 0), (0, 1), (0, 2)]), [True, False, False])
+    # Hydronium and a hydrogen shared with a second oxygen are not water.
+    assert not water_oxygen_mask(Atoms("OHHH"), [(0, 1), (0, 2), (0, 3)]).any()
+    assert not water_oxygen_mask(Atoms("OHHO"), [(0, 1), (0, 2), (2, 3)]).any()
+
+
+def test_enerzymette_pickle_and_server(tmp_path):
+    import pickle
+    from addict import Dict
+    from enerzyme.data.supplier import PickleSupplier
+    from enerzyme.qm.qm_driver import ENERZYMETTE_PICKLE_FIELDS, _result_package_to_pickle_datapoint
+    from enerzyme.tasks.server import Server
+
+    data = molecule()
+    source = tmp_path / "frame.pkl"
+    source.write_bytes(pickle.dumps([data]))
+    atoms = next(PickleSupplier(str(source)).suppl())
+    record = _result_package_to_pickle_datapoint(
+        atoms, {"E": 0., "Fa": np.zeros((len(atoms), 3))}, ENERZYMETTE_PICKLE_FIELDS)
+    np.testing.assert_array_equal(record["hoh_o_mask"], data["hoh_o_mask"])
+    model = model_for().eval()
+    checkpoint = tmp_path / "model.pt"
+    torch.save({"model_state_dict": model.state_dict()}, checkpoint)
+    server = Server(Dict(Server={"dtype": "float64"}), model, checkpoint)
+    result = server.calculate({"features": data})
+    reference = model(batch(data))
+    np.testing.assert_allclose(result["Fa"][0], reference["Fa"].detach(), atol=1e-10)
