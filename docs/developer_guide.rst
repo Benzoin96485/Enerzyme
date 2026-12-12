@@ -1240,6 +1240,31 @@ ViSNet (:code:`visnet`)
 
 Wang et al. (Nat. Commun. 2024, doi:10.1038/s41467-023-43720-2) live under :code:`enerzyme/models/visnet/` (:code:`interaction.py`). Register via :code:`get_ff_core("visnet")`. Aliases are :code:`vis-net` and :code:`vis_net`. The pure PyTorch rules follow ``visnet.models.visnet_block`` on `microsoft/AI2BMD <https://github.com/microsoft/AI2BMD/tree/ViSNet>`_ branch ``ViSNet`` (MIT). Do not import that package and do not expect its checkpoints to load. Reuse :code:`ExpNormalSmearing`, :code:`cosine` windows from :code:`RangeSeparation`, :code:`RandomAtomEmbedding`, :class:`~enerzyme.models.et.interaction.ETNeighborEmbedding`, :func:`enerzyme.models.mp.ops.self_pairs.insert_missing_self_pairs`, :func:`enerzyme.models.mp.basis.angular.polynomial_spherical_harmonics`, :func:`enerzyme.models.mp.ops.rejection.vector_rejection`, and :code:`SimpleReadout` (``two_layer`` + ``pyramidal: true``, exact SiLU). ``lmax`` 1 or 2 only; VecLayerNorm accepts 3 or 8 angular channels. The public vector is the ``l = 1`` slice, so the Cartesian tensor heads apply at ``lmax: 2``. ``atom_l2_feature`` is the other five channels. ``vertex_type: none`` is the published YAML null. The reference neighbor cap of 32 is not applied. MD17 widths are :code:`PUBLISHED_MD17_CORE_PARAMS`. QM9 is :code:`PUBLISHED_QM9_CORE_PARAMS` (``vecnorm_type: max_min``). :meth:`ViSNetCore.encode_state` is the pre-norm stack ViSNet-LSRM calls. Example: :code:`visnet_layers_example.yaml`. Tests: :code:`test/test_visnet_ops.py`, :code:`test/test_visnet_core.py`. Enerzymette: :code:`architecture: visnet` + resolved :code:`config.yaml`.
 
+ViSNet-PIMA (:code:`visnet_pima`)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+:class:`~enerzyme.models.mp.nonlocal_.pima.PIMABlock` runs after the last
+ViSNet residual and before :code:`AngularFeatureHead`. For displacement
+``r = R_j + offset - R_i``, the dipole kernel is
+``(I - 3 u u^T) / |r|^3``, where ``u = r / |r|``. In charge mode the
+first row is ``[1/|r|, r^T/|r|^3]`` and the first column below it is
+``-r/|r|^3``. The response uses only the bottom three rows. Separate
+scalar and vector normalization shares a per-channel gain.
+
+Each layer applies its source projection before aggregation and the receiver
+projection afterwards. The integration step uses the same projection at
+both endpoints. :code:`pima_backend: dense` folds Cartesian axes into the
+atom axes and sums repeated image blocks. This reuses one matrix across all
+steps without gathering edge-sized feature tensors. :code:`sparse` filters
+the edge list and uses batched products and receiver sums. :code:`auto`
+selects dense when the batch has at most 1024 atoms and the supplied edge
+count is at least one quarter of the squared atom count.
+
+Run :code:`python scripts/bench_visnet_pima.py --device cuda` to compare
+median energy and force times, force-loss backward times and peak allocated
+memory for the two paths. :code:`test/test_visnet_pima.py` checks the
+operators against an edge-wise calculation, including second derivatives.
+
 FreeCG (:code:`freecg`)
 ^^^^^^^^^^^^^^^^^^^^^^^
 

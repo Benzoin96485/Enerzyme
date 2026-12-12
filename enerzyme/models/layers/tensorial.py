@@ -3,13 +3,14 @@
 Any Core that emits ``atom_feature`` ``[N, F]`` and ``atom_vector_feature``
 ``[N, 3, F]`` can use these layers. They are not PaiNN-specific.
 
+* :class:`EquivariantScalarLayer` — gated atomic scalar energy.
 * :class:`EquivariantDipoleLayer` — Eq. 13, latent charges plus atomic dipoles.
   Charge-only dipoles stay on ``SimpleReadout(Qa)`` + ``AtomicCharge2Dipole``.
 * :class:`EquivariantPolarizabilityLayer` — Eq. 14, isotropic scalar plus
   ``ν ⊗ r + r ⊗ ν``. Scalar latents without a Cartesian vector use
   :class:`~enerzyme.models.layers.response.DerivativePolarizabilityLayer`.
 
-Both follow SchNetPack 2.0.4 ``DipoleMoment`` / ``Polarizability`` (MIT),
+The dipole and polarizability heads follow SchNetPack 2.0.4 ``DipoleMoment`` / ``Polarizability`` (MIT),
 including the gated MLP width schedule. Coordinates are used as stored.
 SchNetPack's spectra configs subtract the center of mass in the data
 pipeline; do that before these layers when the reference frame should be
@@ -27,7 +28,7 @@ from torch.nn import Module
 
 from ..mp.ops import scatter_sum
 from . import BaseFFLayer
-from ..mp.nn.gate import build_gated_equivariant_mlp
+from ..mp.nn.gate import GatedEquivariantBlock, build_gated_equivariant_mlp
 
 
 def resolve_cartesian_feature_dim(
@@ -99,6 +100,31 @@ def _latent_pair(
             f"and vector {atom_vector_feature.shape[-1]}"
         )
     return atom_feature, atom_vector_feature
+
+
+class EquivariantScalarLayer(BaseFFLayer):
+    """Atomic scalar readout from invariants and Cartesian vector norms.
+
+    Each gate measures as many vector norms as there are input channels.
+    The terminal map omits the unused vector branch of the ViSNet scalar head.
+    """
+
+    def __init__(self, built_layers=None, dim_embedding=None, shallow_ensemble_size: int = 1):
+        super().__init__(input_fields={"atom_feature", "atom_vector_feature"}, output_fields={"Ea"})
+        width = resolve_cartesian_feature_dim(built_layers, dim_embedding)
+        hidden = max(1, width // 2)
+        self.n_in = width
+        if shallow_ensemble_size < 1:
+            raise ValueError("shallow_ensemble_size must be positive")
+        self.outnet = torch.nn.Sequential(
+            GatedEquivariantBlock(width, width, hidden, hidden, width, sactivation=True, n_norm=width),
+            GatedEquivariantBlock(hidden, hidden, shallow_ensemble_size, 0, hidden, n_norm=hidden),
+        )
+
+    def get_Ea(self, atom_feature: Tensor, atom_vector_feature: Tensor) -> Tensor:
+        features = _latent_pair(atom_feature, atom_vector_feature, self.n_in)
+        energy, _ = self.outnet(features)
+        return energy.squeeze(-1)
 
 
 class EquivariantDipoleLayer(BaseFFLayer):

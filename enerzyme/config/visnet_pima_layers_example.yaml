@@ -1,0 +1,40 @@
+# Cui et al., Nature Machine Intelligence (2026), doi:10.1038/s42256-026-01367-w.
+# Supply both directed pairs up to cutoff_lr, e.g. Datahub neighbor_list: full.
+# The paper illustrates 15 Å. For the released Chignolin setup use 100 Å.
+# Set pima_charge_charge to true for charge and dipole interactions.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: visnet_pima
+      active: true
+      build_params:
+        dim_embedding: 128
+        num_rbf: 32
+        max_Za: 100
+        cutoff_sr: 5.0
+        cutoff_lr: 15.0
+        cutoff_fn: cosine
+      layers:
+        - name: RangeSeparation
+        - name: ExpNormalSmearing
+          params:
+            trainable: false
+        - name: RandomAtomEmbedding
+        - name: Core
+          params:
+            num_layers: 6
+            ind_num_layers: 3
+            pima_charge_charge: false
+            pima_backend: auto
+            num_heads: 8
+            lmax: 1
+            vertex_type: none
+            vecnorm_type: max_min
+            trainable_vecnorm: false
+            neighbor_embedding: true
+            include_self: true
+            activation: silu
+            attn_activation: silu
+        - name: EquivariantScalar
+        - name: EnergyReduce
+        - name: Force

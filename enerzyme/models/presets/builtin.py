@@ -21,6 +21,7 @@ _add('et', '.presets.cartesian_vector:et', '.et:DEFAULT_BUILD_PARAMS', '.et:DEFA
 _add('visnet', '.presets.cartesian_vector:visnet', '.visnet:DEFAULT_BUILD_PARAMS', '.visnet:DEFAULT_LAYER_PARAMS', aliases=('vis-net', 'vis_net'), family='vector')
 _add('freecg', '.presets.cartesian_vector:freecg', '.freecg:DEFAULT_BUILD_PARAMS', '.freecg:DEFAULT_LAYER_PARAMS', aliases=('free-cg', 'free_cg'), family='vector')
 _add('quinnet', '.presets.cartesian_vector:quinnet', '.quinnet:DEFAULT_BUILD_PARAMS', '.quinnet:DEFAULT_LAYER_PARAMS', aliases=('quin-net', 'quin_net'), family='vector')
+_add('visnet_pima', '.presets.cartesian_vector:visnet_pima', '.visnet.pima:DEFAULT_BUILD_PARAMS', '.visnet.pima:DEFAULT_LAYER_PARAMS', aliases=('visnet-pima',), family='vector')
 _add('visnet_lsrm', '.presets.cartesian_vector:visnet_lsrm', '.visnet.lsr:DEFAULT_BUILD_PARAMS', '.visnet.lsr:DEFAULT_LAYER_PARAMS', aliases=('visnet-lsrm', 'visnet_lsr', 'visnet-lsr'), family='vector')
 _add('equflash', '.presets.irreps:equflash', '.equflash:DEFAULT_BUILD_PARAMS', '.equflash:DEFAULT_LAYER_PARAMS', family='irreps')
 _add('facto', '.presets.cartesian_tensor:facto', '.facto:DEFAULT_BUILD_PARAMS', '.facto:DEFAULT_LAYER_PARAMS', family='carttensor')

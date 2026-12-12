@@ -283,3 +283,15 @@ def test_compiled_edge_embedding_preserves_node_and_endpoint_derivatives():
             expected = derivatives(scalar, original)
             for result, reference in zip(actual, expected):
                 torch.testing.assert_close(result, reference, atol=1e-13, rtol=1e-13)
+
+
+def test_mixed_zero_field_has_finite_second_derivatives():
+    for kind in ("rms", "max_min"):
+        norm = VecLayerNorm(5, trainable=False, norm_type=kind).double()
+        field = torch.randn(3, 3, 5, dtype=torch.double)
+        field[0] = 0
+        field[1, :, 2] = 0
+        field.requires_grad_()
+        gradient, = torch.autograd.grad(norm(field).square().sum(), field, create_graph=True)
+        hessian, = torch.autograd.grad(gradient.sum(), field)
+        assert torch.isfinite(gradient).all() and torch.isfinite(hessian).all()

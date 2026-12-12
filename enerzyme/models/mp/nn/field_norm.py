@@ -6,6 +6,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from ..ops.geometry import zero_safe_norm
 from .norm import balanced_degree_moment, degree_index, inverse_rms
 
 VECNORM_TYPES = ("none", "rms", "max_min")
@@ -60,32 +61,28 @@ class VecLayerNorm(nn.Module):
         return self._field_norm(vec, rms=False)
 
     def _field_norm(self, vec: Tensor, rms: bool) -> Tensor:
-        if torch.compiler.is_compiling():
-            # The all-zero reference field has zero first and second derivatives.
-            # Keep the inactive norm away from its singularity during force fitting.
-            all_zero = (vec == 0).all()
-            vec = torch.where(all_zero, torch.ones_like(vec), vec)
-        dist = torch.linalg.vector_norm(vec, dim=1, keepdim=True)
-        if not torch.compiler.is_compiling() and bool((dist == 0).all()):
-            return torch.zeros_like(vec)
-        dist = dist.clamp(min=self.eps)
+        dist = zero_safe_norm(vec, dim=1, keepdim=True)
+        # For max_min the zero span already produces zero and a flat ReLU.
+        # RMS needs the explicit all-zero convention of the reference model.
         if rms:
-            scale = torch.sqrt(torch.mean(dist.square(), dim=-1, keepdim=True))
-            result = vec / F.relu(scale)
-        else:
-            direction = vec / dist
-            maximum = torch.max(dist, dim=-1, keepdim=True).values
-            minimum = torch.min(dist, dim=-1, keepdim=True).values
-            span = maximum - minimum
-            span = torch.where(span == 0, torch.ones_like(span), span)
-            result = F.relu((dist - minimum) / span) * direction
-        if torch.compiler.is_compiling():
-            return torch.where(all_zero, torch.zeros_like(vec), result)
-        return result
+            all_zero = (dist == 0).all()
+            scale = torch.sqrt(torch.mean(dist.clamp_min(self.eps).square(), dim=-1, keepdim=True))
+            return torch.where(all_zero, torch.zeros_like(vec), vec / scale)
+        dist = dist.clamp_min(self.eps)
+        direction = vec / dist
+        maximum = torch.max(dist, dim=-1, keepdim=True).values
+        minimum = torch.min(dist, dim=-1, keepdim=True).values
+        span = maximum - minimum
+        span = torch.where(span == 0, torch.ones_like(span), span)
+        return F.relu((dist - minimum) / span) * direction
+
+    def normalize_field(self, vec: Tensor) -> Tensor:
+        """Apply the shared gain to one irreducible field, including a monopole."""
+        return self._norm(vec) * self.weight.view(1, 1, -1)
 
     def forward(self, vec: Tensor) -> Tensor:
         if vec.shape[1] == 3:
-            normalized = self._norm(vec)
+            return self.normalize_field(vec)
         elif vec.shape[1] == 8:
             vec1, vec2 = torch.split(vec, [3, 5], dim=1)
             normalized = torch.cat((self._norm(vec1), self._norm(vec2)), dim=1)

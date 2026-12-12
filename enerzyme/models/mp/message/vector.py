@@ -116,7 +116,13 @@ class VectorAttentionEmbed(Embed):
             if inputs.get("Za") is None:
                 raise ValueError("neighbor_embedding requires atomic numbers Za")
             x = self.neighborhood(inputs["Za"].long(), x, receiver, sender, basis, window)
-        vectors = x.new_zeros(n, self.angular_dim, self.dim_embedding)
+        vectors = inputs.get("atom_vector_embedding")
+        if vectors is None:
+            vectors = x.new_zeros(n, self.angular_dim, self.dim_embedding)
+        elif vectors.shape != (n, self.angular_dim, self.dim_embedding):
+            raise ValueError(f"atom_vector_embedding must have shape [{n}, {self.angular_dim}, {self.dim_embedding}]")
+        else:
+            vectors = vectors.to(x.dtype)
         edges = None if self.edge_embedding is None else self.edge_embedding(receiver, sender, basis, x)
         ctx.cache["attention_edges"] = receiver, sender, basis, window, direction
         return BlockState(x, vectors, edges)

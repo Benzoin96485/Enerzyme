@@ -518,3 +518,47 @@ def geodite(
         steerable_layout="geodite_polynomial", emits_isolated_atom_feature=True, lmax=lmax,
         attn_dropout=attn_dropout, angular_dim=embed.angular_dim, _match_training_dropout=0 < attn_dropout < 1,
     )
+
+
+def visnet_pima(
+    dim_embedding: int = 128,
+    num_rbf: int = 32,
+    max_Za: int = 100,
+    cutoff_sr: float = 5.0,
+    cutoff_lr: float = 15.0,
+    num_layers: int = 6,
+    ind_num_layers: int = 3,
+    pima_charge_charge: bool = False,
+    pima_backend: str = "auto",
+    num_heads: int = 8,
+    lmax: int = 1,
+    vertex_type: object = "none",
+    vecnorm_type: object = "max_min",
+    trainable_vecnorm: bool = False,
+    neighbor_embedding: bool = True,
+    include_self: bool = True,
+    activation: object = "silu",
+    attn_activation: object = "silu",
+) -> ComposableCore:
+    from ..mp.message.vector import build_attention_stack, edge_attention_step
+    from ..mp.nonlocal_ import PIMABlock
+    from ..visnet.interaction import ViSInteraction
+
+    if lmax != 1:
+        raise ValueError("ViSNet-PIMA requires Cartesian dipoles (lmax=1)")
+    embed, layers, head = _vis_parts(
+        dim_embedding, num_rbf, max_Za, cutoff_sr, num_layers, num_heads, lmax,
+        vertex_type, vecnorm_type, trainable_vecnorm, neighbor_embedding, include_self,
+        activation, attn_activation, ViSInteraction,
+    )
+    blocks = [FnBlock(layer, edge_attention_step) for layer in layers]
+    blocks.append(PIMABlock(dim_embedding, ind_num_layers, cutoff_lr, pima_charge_charge,
+                            vecnorm_type, trainable_vecnorm, pima_backend))
+    return ComposableCore(
+        embed, blocks, head, GraphRequires(optional_fields=("atom_vector_embedding",)),
+        builder=build_attention_stack,
+        positional_fields=_ATTENTION_INPUTS + PIMABlock.input_fields + ("atom_vector_embedding",),
+        architecture="visnet_pima", lmax=lmax, angular_dim=embed.angular_dim,
+        num_heads=num_heads, num_layers=num_layers, cutoff_lr=cutoff_lr,
+        is_parity=True, **vector_metadata(dim_embedding),
+    )

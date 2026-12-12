@@ -33,3 +33,8 @@ Lebedev quadrature data and Euclidean Fast Attention are credited in
 nonlocal_/NOTICE.
 
 equivariant/kernels/_e2former_qk.py and _e2former_value.py adapt the sparse attention kernels from IQuestLab/UBio-MolFM under the MIT license.
+
+nonlocal_/pima.py implements Cui et al. (doi:10.1038/s42256-026-01367-w).
+The dipole and charge conventions follow the ViSNet-PIMA branch of AI2BMD
+(MIT, Copyright (c) 2025 Tong Wang).
+https://github.com/WangGroup-AI/AI2BMD/tree/6ce79abfdf8747e674012822a0288966119bb8ff/code
