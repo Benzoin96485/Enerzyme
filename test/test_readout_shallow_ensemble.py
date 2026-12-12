@@ -13,7 +13,7 @@ from torch.nn import Module
 from enerzyme.models.mp.nn.mlp import DenseLayer
 from enerzyme.models.layers.denormalize import AtomicAffineLayer
 from enerzyme.models.layers.electrostatics import ChargeConservationLayer
-from enerzyme.models.layers.readout import HierachicalReadout, SimpleReadout
+from enerzyme.models.layers.readout import HierachicalReadout, RoleReadout, SimpleReadout
 from enerzyme.models.layers.reduce import EnergyReduceLayer, ShallowEnsembleReduceLayer
 from enerzyme.models.layers.spin import SpinConservationLayer
 from enerzyme.models.loss import MSELoss
@@ -73,6 +73,19 @@ def test_simple_readout_3d_atom_feature_uses_last_block():
     out = readout.get_output(feat)
     assert out["Qa"].shape == (n, ensemble)
     assert out["Sa"].shape == (n, ensemble)
+
+
+def test_role_readout_restores_atoms_and_preserves_members():
+    prev = _DummyPrev()
+    prev.role_widths = (8, 4)
+    readout = RoleReadout([prev], ["Ea", "Qa"], shallow_ensemble_size=3)
+    high, low = torch.randn(2, 8), torch.randn(3, 4)
+    restore = torch.tensor([2, 0, 3, 4, 1])
+    out = readout.get_output(high, low, restore)
+    for key in ("Ea", "Qa"):
+        assert out[key].shape == (5, 3)
+        torch.testing.assert_close(out[key][[1, 4]], readout.heads[0].get_output(high)[key])
+        torch.testing.assert_close(out[key][[0, 2, 3]], readout.heads[1].get_output(low)[key])
 
 
 def test_simple_readout_residual_layer_ensemble():

@@ -58,6 +58,12 @@ def polynomial_transition(x_: Tensor, zeros: Tensor, ones: Tensor) -> Tensor:
 
 
 @scale
+def polynomial_p5_transition(x: Tensor, zeros: Tensor, ones: Tensor) -> Tensor:
+    """p=5 envelope in factored form to avoid cancellation near the cutoff."""
+    return (1 - x).pow(3) * (1 + x * (3 + x * (6 + x * (10 + 15 * x))))
+
+
+@scale
 def bump_transition(x_: Tensor, zeros: Tensor, ones: Tensor) -> Tensor:
     """
     Smooth cutoff function that goes from f(x) = 1 to f(x) = 0 in the interval
@@ -208,6 +214,7 @@ def facto_pair_window(distance: Tensor, cutoff: float, r_short: float) -> Tensor
 
 CUTOFF_REGISTER = {
     "polynomial": polynomial_transition,
+    "polynomial_p5": polynomial_p5_transition,
     # SO3LR / So3krates-torch alias for the PhysNet polynomial envelope.
     "phys": polynomial_transition,
     "bump": bump_transition,
@@ -219,7 +226,7 @@ CUTOFF_REGISTER = {
 }
 CUTOFF_KEY_TYPE = Literal[
     "polynomial", "phys", "bump", "smooth", "cosine", "xplor", "exponential",
-    "nequip", "facto",
+    "nequip", "facto", "polynomial_p5",
 ]
 
 

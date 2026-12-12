@@ -67,6 +67,8 @@ _add('nequix', '.presets.irreps:nequix', '.nequix:DEFAULT_BUILD_PARAMS', '.nequi
 _add('eqnorm', '.presets.irreps:eqnorm', '.eqnorm:DEFAULT_BUILD_PARAMS', '.eqnorm:DEFAULT_LAYER_PARAMS', family='irreps')
 _add('e2former', '.presets.so2:e2former', '.e2former.defaults:DEFAULT_BUILD_PARAMS', '.e2former.defaults:DEFAULT_LAYER_PARAMS', family='so2')
 _add('e2former_v2', '.presets.so2:e2former', '.e2former.v2:DEFAULT_BUILD_PARAMS', '.e2former.v2:DEFAULT_LAYER_PARAMS', family='so2')
+_add('e2former_v3', '.presets.so2:e2former_v3', '.e2former.v3:DEFAULT_BUILD_PARAMS', '.e2former.v3:DEFAULT_LAYER_PARAMS', aliases=('e2former-v3', 'e2former_v3_standard'), family='so2')
+_add('e2former_v3_flash', '.presets.so2:e2former_v3_flash', '.e2former.v3:FLASH_BUILD_PARAMS', '.e2former.v3:DEFAULT_LAYER_PARAMS', aliases=('e2former-v3-flash',), family='so2')
 _add('e2former_lsr', '.presets.so2:e2former_lsr', '.e2former.lsr:DEFAULT_BUILD_PARAMS', '.e2former.lsr:DEFAULT_LAYER_PARAMS', family='so2')
 _add('dpa3', '.presets.triplet_graphs:dpa3', '.dpa3:DEFAULT_BUILD_PARAMS', '.dpa3:DEFAULT_LAYER_PARAMS', family='triplet')
 _add('dpa4', '.presets.so2:dpa4', '.dpa4.defaults:DEFAULT_BUILD_PARAMS', '.dpa4.defaults:DEFAULT_LAYER_PARAMS', family='so2')

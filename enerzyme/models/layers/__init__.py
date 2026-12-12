@@ -38,6 +38,7 @@ from .nse import NeuralSpinChargeEquilibrationLayer
 from .readout import (
     SimpleReadout,
     NormalizedEnergyReadout,
+    RoleReadout,
     EdgeReadout,
     HierachicalReadout,
     NSEReadout,

@@ -338,3 +338,87 @@ dense evaluation of both experts, the default routed stack and replay.
 The script checks energy and force agreement before reporting replay time.
 Use :code:`--train` without :code:`--replay` for force-loss backpropagation.
 Routing can reduce memory while adding latency for small GPU batches.
+
+
+.. _e2former-v3-performance:
+
+E2Former-V3 sparse attention and CUDA Graphs
+-----------------------------------------------
+
+The default ``a2h_kv_union: true`` computes the union of senders reachable
+from high-resolution targets once per forward. The default threshold
+``a2h_kv_union_max_ratio: 0.9`` keeps a full source bank above 90% coverage.
+``use_triton: true`` enables the existing sparse Q/K and value kernels for
+eager CUDA FP32 when available. Native COO attention handles FP64, compilation
+and highly uneven degrees. Triton can lower peak memory. On small inputs
+padding and autotuning can add latency, so the default is false.
+
+For repeated inference on a fixed candidate list, use the default layer stack
+in evaluation mode. Build the list with enough skin for all positions
+evaluated between rebuilds. The graph reuses the input species, charges,
+spins, roles, pair indices and image offsets. Every replay recomputes
+distances, harmonics, smooth cutoffs and energy gradients.
+
+.. code-block:: python
+
+   from enerzyme.models.e2former.inference import FixedGraph
+
+   model.eval().requires_grad_(False)
+   replay = FixedGraph(model, cuda_batch)
+   energy, forces = replay(next_positions)
+
+Recreate ``FixedGraph`` whenever a captured input other than coordinates
+changes, including weights and the periodic cell. The caller must rebuild
+the candidate list before any omitted pair enters range. Use the ordinary
+model for training or dynamically changing neighbour lists.
+
+The following medians in milliseconds measure a single V100 PCIe 32 GB,
+PyTorch 2.13.0+cu126, frozen random weights and FP32 energy plus conservative
+forces. The synthetic water lattice has three solute atoms. Each measurement
+uses three warmups and 15 timed calls, excluding graph capture and list
+construction. The full bank and pruned bank use the same V3 weights.
+Replay uses the pruned bank and native PyTorch operations.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Preset
+     - Atoms
+     - Reachable
+     - Full
+     - Pruned
+     - Pruned + Triton
+     - Replay
+   * - Flash
+     - 648
+     - 69
+     - 67.44
+     - 66.62
+     - 67.90
+     - 25.88
+   * - Flash
+     - 3,993
+     - 69
+     - 155.39
+     - 104.94
+     - 102.58
+     - 101.90
+   * - Standard
+     - 375
+     - 375
+     - 54.64
+     - 54.90
+     - 54.14
+     - 51.89
+
+For the larger Flash sample the full, pruned and pruned Triton paths
+peaked at 5,370, 4,479 and 3,888 MiB allocated, respectively. Across the
+three cases the largest absolute force component difference from the full
+bank was below 4e-6 in model units. These timings depend on the source
+coverage and hardware. Reproduce them from the repository root with
+
+.. code-block:: bash
+
+   PYTHONPATH=. python scripts/bench_e2former_v3.py --device cuda --side 6 --reps 15
+   PYTHONPATH=. python scripts/bench_e2former_v3.py --device cuda --side 11 --reps 15
+   PYTHONPATH=. python scripts/bench_e2former_v3.py --device cuda --side 5 --standard --reps 15

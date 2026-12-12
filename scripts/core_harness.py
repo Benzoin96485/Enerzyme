@@ -23,7 +23,7 @@ ARCHITECTURES = [
     "botnet", "mace_polar", "nequip", "allegro", "equflash", "equflashv2", "nequix", "eqnorm",
     "equiformer",
     "escn", "esen", "equiformer_v2", "equiformer_v3", "dpa4", "tece", "e2former", "e2former_v2",
-    "e2former_lsr",
+    "e2former_v3", "e2former_v3_flash", "e2former_lsr",
     "dimenet", "dimenet++", "gemnet", "gemnet-q", "gemnet-oc", "m3gnet", "mattersim", "chgnet",
     "alignn", "spinconv",
     "tensornet", "tensornet2", "cace", "camp", "grace", "facto", "dpa4c", "tace",

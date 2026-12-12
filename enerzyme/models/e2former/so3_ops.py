@@ -17,7 +17,8 @@ class SO3Linear2Scalar(torch.nn.Module):
     Port of upstream ``SO3_Linear2Scalar_e2former`` used by QK attention alphas.
     """
 
-    def __init__(self, in_features: int, out_features: int, lmax: int) -> None:
+    def __init__(self, in_features: int, out_features: int, lmax: int, *,
+                 hidden_features: int | None = None) -> None:
         super().__init__()
         self.in_features = in_features
         self.out_features = out_features
@@ -39,11 +40,12 @@ class SO3Linear2Scalar(torch.nn.Module):
             expand_index[start_idx : (start_idx + length)] = lval
         self.register_buffer("expand_index", expand_index)
 
+        hidden = out_features if hidden_features is None else hidden_features
         self.final_linear = nn.Sequential(
-            nn.Linear(half * (lmax + 1), out_features),
-            nn.LayerNorm(out_features),
+            nn.Linear(half * (lmax + 1), hidden),
+            nn.LayerNorm(hidden),
             nn.SiLU(),
-            nn.Linear(out_features, out_features),
+            nn.Linear(hidden, out_features),
         )
 
     def forward(self, input_embedding: torch.Tensor) -> torch.Tensor:
@@ -58,8 +60,6 @@ class SO3Linear2Scalar(torch.nn.Module):
 
         weight2 = torch.index_select(self.weight2, dim=0, index=self.expand_index)
         out2 = torch.einsum("bmi, moi -> bmo", x, weight2)
-        out2 = out2.clone()
-        out2[:, 0:1, :] = out2.narrow(1, 0, 1)
 
         chunks = []
         for lval in range(self.lmax + 1):

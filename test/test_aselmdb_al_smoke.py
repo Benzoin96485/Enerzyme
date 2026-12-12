@@ -657,3 +657,21 @@ def test_warn_unused_qm_kwargs_and_legacy_keys(caplog, monkeypatch):
     assert "bs" in text and "xc" in text
     assert "mystery" in text
     assert "engine" not in text  # silently consumed by annotate wiring
+
+
+def test_annotate_keeps_water_topology(tmp_path):
+    import pickle
+    from enerzyme.data.datahub import ASELMDBDataset
+    from enerzyme.data.supplier import get_supplier
+
+    source = tmp_path / "sample.pkl"
+    mask = np.array([1, 0, 0])
+    source.write_bytes(pickle.dumps([dict(Za=[8, 1, 1], Ra=np.eye(3), hoh_o_mask=mask)]))
+    driver = FakeQMDriver(
+        supplier=get_supplier(str(source)), tmp_dir=str(tmp_path / "tmp"),
+        output_dir=str(tmp_path / "out"), output_file="labels.aselmdb",
+        template_input_file=str(FIXTURES / "terachem_template.in"), n_processes=1,
+    )
+    driver.run()
+    ds = ASELMDBDataset(str(driver.output_path))
+    np.testing.assert_array_equal(ds["hoh_o_mask"][0], mask)

@@ -209,6 +209,24 @@ defaults to SO2/EAAS attention (:code:`attn_type: so2-first-order`) with optiona
 Triton sparse kernels (:code:`tp_type: QK_alpha+triton`).
 :code:`e2former_lsr` extends that package with fragment bipartite long-range
 attention (see :doc:`architecture_catalog`).
+
+E2Former-V3 uses ``RangeSeparation`` with ``cutoff_fn: polynomial_p5``,
+an unwindowed Gaussian basis, ``RandomAtomEmbedding``, two
+``ChargeSpinEmbedding`` layers and ``GatherAtomEmbedding``. The Core consumes
+these vectors, the role labels and the short-range graph. The first
+message step forms a cutoff-weighted average of degree-specific radial
+channels times spherical harmonics. A denominator floor of 1e-8 handles
+empty neighbourhoods. Subsequent blocks exchange messages across roles.
+
+``high_sphere_feature`` and ``low_sphere_feature`` have shapes
+``[N_high, 9, C_high]`` and ``[N_low, 9, C_low]``. The scalar views
+``high_atom_feature`` and ``low_atom_feature`` feed the two independent
+``SimpleReadout`` heads inside ``RoleReadout``. This layer restores the original
+order with ``atom_restore_index`` before ``EnergyReduce`` and ``Force``.
+For a shared property head, ``atom_feature`` provides the scalar rows in
+input order with zero padding to the high width. No spherical padding is
+needed. Physics layers can be added separately before reduction.
+
 All external Equiformer / EquiformerV2 readouts
 (:code:`SimpleReadout` including :code:`equiformer_linear_rs`,
 :code:`EquiformerGraphAttentionReadout`, :code:`EquiformerV2FeedForwardReadout`)

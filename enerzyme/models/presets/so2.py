@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import List, Literal, Optional, Sequence, Union
 
 import torch
@@ -1009,3 +1010,57 @@ def e2former_lsr(
         dim_embedding=dim_embedding, scalar_dim=short.scalar_dim, num_layers=num_layers, num_rbf=num_rbf,
         min_nodes_per_group=min_nodes_per_group, attn_type=attn_type, long_layers=long_layers, lmax=short.lmax,
     )
+
+
+def e2former_v3(
+    dim_embedding: int,
+    num_rbf: int,
+    *,
+    variant: str = "standard",
+    channels: int = 256,
+    light_channels: int = 32,
+    num_attn_heads: int = 128,
+    attn_scalar_head: int = 8,
+    light_attn_heads: int = 16,
+    light_attn_scalar_head: int = 4,
+    num_cycles: int = 2,
+    grid_resolution: int = 12,
+    radial_hidden: int = 128,
+    a2h_kv_union: bool = True,
+    a2h_kv_union_max_ratio: float = 0.9,
+    use_triton: bool = False,
+) -> ComposableCore:
+    """Atom-role-aware Standard and Flash schedules from Peng et al., Table 4."""
+    from ..e2former.roles import RoleEmbed, RoleFeatures
+    from ..e2former.v3 import RoleBlock
+
+    if variant not in ("standard", "flash"):
+        raise ValueError("E2Former-V3 variant must be 'standard' or 'flash'")
+    flash = variant == "flash"
+    widths = (channels, light_channels if flash else channels)
+    if num_cycles < 1 or min(widths) < 1 or widths[1] > widths[0] or radial_hidden < 1:
+        raise ValueError("Use positive widths and cycles with light_channels <= channels")
+    if not 0 <= a2h_kv_union_max_ratio <= 1:
+        raise ValueError("a2h_kv_union_max_ratio must be in [0, 1]")
+    ratio = a2h_kv_union_max_ratio if a2h_kv_union else 0
+    schedule = (("A2H", "A2H", "A2L") if flash else ("A2H", "H2A")) * num_cycles
+    blocks = [
+        RoleBlock(role, flash, widths,
+                  light_attn_heads if role == "A2L" else num_attn_heads,
+                  light_attn_scalar_head if role == "A2L" else attn_scalar_head,
+                  dim_embedding, num_rbf, radial_hidden, grid_resolution)
+        for role in schedule
+    ]
+    fields = ("Za", "hoh_o_mask") if flash else ("Za",)
+    return ComposableCore(
+        RoleEmbed(dim_embedding, num_rbf, radial_hidden, widths, flash, ratio, use_triton),
+        blocks, RoleFeatures(),
+        GraphRequires(distances=False, cutoff_values=True, fields=fields),
+        positional_fields=(*_CHANNEL_INPUTS, "cutoff_values_sr", *fields[1:]),
+        architecture="e2former_v3_flash" if flash else "e2former_v3",
+        role_widths=widths, num_layers=len(blocks), dim_embedding=dim_embedding,
+        dim_feature_out=channels, feature_irreps=f"{channels}x0e", lmax=2,
+    )
+
+
+e2former_v3_flash = partial(e2former_v3, variant="flash")

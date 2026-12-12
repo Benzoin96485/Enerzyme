@@ -243,6 +243,8 @@ def _worker(arch, reps, threads, use_compile, systems="default", precision="floa
         if graph_options is not None:
             graph_options.pbc = name == "bulk_256"
         batch = _batch(name, sizes, dtype, cutoff)
+        if arch == "e2former_v3_flash":  # Synthetic samples contain no water topology.
+            batch["hoh_o_mask"] = torch.zeros_like(batch["Za"])
         _add_fixture_features(batch, atom_features, dtype)
         batch = {k: (v.to(device) if torch.is_tensor(v) else v) for k, v in batch.items()}
         entry = result[name] = {}
