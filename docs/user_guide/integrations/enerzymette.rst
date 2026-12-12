@@ -103,6 +103,16 @@ suffixes, and pretrain paths — no Enerzymette code changes are required when a
 new Enerzyme Core. Future shallow-ensemble or larger-degree EquiformerV2 configs remain
 YAML-only as long as checkpoint paths stay stable.
 
+For PENNe, keep :code:`architecture: penne`, the force-field key and the
+resolved layer stack stable across rounds. Use
+:code:`enerzyme/config/penne_layers_example.yaml` for the model section.
+Preserve the topology-derived :code:`Q_init_a` array in atom order when
+annotating and merging frames. Map the field in the Datahub features and
+provide the same array in :code:`atoms.arrays["Q_init_a"]` for ASE.
+An XYZ-only round trip can lose this information. Set
+:code:`require_resonant: true` on :code:`VirtualSiteEmbedding` to catch
+missing fields. See :ref:`penne-stack` for unit and neighbor settings.
+
 For ViSNet-PIMA, keep :code:`architecture: visnet_pima` and the active
 force-field key stable across iterations. The example in
 :code:`enerzyme/config/visnet_pima_layers_example.yaml` supplies the model

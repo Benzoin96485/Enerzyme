@@ -259,6 +259,53 @@ EQNorm
 
 With :code:`architecture: eqnorm`, pre-core layers are :code:`BesselRBF` (``flavor: equflash``, trainable frequencies) and :code:`OneHotAtomEmbedding`. :code:`RangeSeparation` with :code:`cutoff_fn: nequip` multiplies the basis by the polynomial envelope. That cutoff key is fixed at ``p = 6``. The species linear stays in the Core and starts both branches. The Core returns the scalar accumulator as even-scalar :code:`atom_feature`. Energy uses :code:`SimpleReadout` (``head_type: variance_preserving``, hidden width ``F / 2``, bias-free SiLU) → :code:`AtomicAffine` (``order: scale_then_shift``) → :code:`EnergyReduce` → :code:`Force`. ``normalization: constant`` divides each message by ``sqrt(avg_num_neighbors)`` (MPtrj uses 61.84). ``normalization: degree`` divides the aggregated message by the square root of the receiver degree. ``message_envelope: true`` multiplies the polynomial window onto the tensor-product output a second time. Core ``polynomial_p`` is that second window and is read only in this mode, so keep it at 6 to match ``cutoff_fn: nequip``. The checked-in stack is small. Published widths are :code:`PUBLISHED_MPTRJ_CORE_PARAMS`, :code:`PUBLISHED_MAX_CORE_PARAMS` (the second envelope), and :code:`PUBLISHED_OMAT_CORE_PARAMS` (degree normalization). Example: :code:`enerzyme/config/eqnorm_layers_example.yaml`.
 
+.. _penne-stack:
+
+PENNe and virtual charges
+-------------------------
+
+:code:`RangeSeparation` and :code:`RandomAtomEmbedding` provide the short
+graph and scalar embedding. :code:`VirtualSiteEmbedding` learns the initial
+core charge, polarizability and diffuse width by species. For the paper input,
+map the dataset's per-atom **resonant charges** to :code:`Q_init_a` and
+set :code:`require_resonant: true` on this layer. These are formal charges
+averaged over allowed resonance structures for each molecular graph. Compute
+them from topology before training, for example with msys. Their sum must
+match :code:`Q` for each structure. The default accepts missing values and
+uses :code:`Q/N`, or zero when both inputs are absent. This approximation
+loses fragment charge information, especially in neutral ion pairs. Keep
+the :code:`Qa` target separate.
+
+The Core exposes :code:`atom_feature` (N × 64), :code:`atom_vector_feature`
+(N × 3 × 8) and :code:`charge_feature` (N). :code:`VirtualSiteReadout`
+returns local :code:`Ea`, :code:`Qa`, :code:`core_charge`, the charge of
+each site :code:`site_charge` (N), :code:`site_offset` (N × 4 × 3),
+:code:`atomic_alpha`, :code:`C6` and :code:`E_mbd_a`. The separate
+:code:`Embd` sum supports direct supervision against molecular many-body
+dispersion references. :code:`DrudeEnergy` adds :code:`E_ele_a` and
+:code:`E_pol_a` and exposes the induced displacement :code:`drude_offset`.
+:code:`SoftenedDispersionEnergy` adds :code:`E_disp_a`. :code:`EnergyReduce`
+includes each atomic term once and :code:`Force` differentiates the sum.
+
+* For isolated structures, supply both directions up to 6 Å. A full list also
+  works. Each physical layer accounts for all pairs within each structure
+  independently of the message list. The cost is quadratic. Use
+  :code:`pair_chunk` on either layer to tune the number of pairs per tile.
+* For 3D periodic systems, supply :code:`cell`, :code:`pbc` and both
+  directions of the image list with Cartesian :code:`offsets`. The default
+  list must cover 9 Å. In general use at least the maximum of :code:`cutoff_sr`,
+  :code:`split + 1.6` (the two displacement caps) and :code:`dispersion_cutoff`.
+  For the paper's water and liquid protocol, increase the dispersion cutoff
+  and neighbor radius to 11 Å. The uniform tail correction contributes to
+  energy only. Set :code:`density_tail: false` to omit it.
+* The periodic far field uses an FFT u-series mesh with sixth-order cardinal
+  B-splines. The paper used CubeS2. The zero mode is omitted. Prefer neutral
+  periodic cells and check convergence by reducing :code:`mesh_spacing`
+  from its default of 0.8 Å. Slab and wire boundary conditions are unsupported.
+* Drude relaxation uses Anderson mixing (depth 8), a maximum site displacement
+  residual of 0.0001 Å and a 64-step limit. Nonconvergence raises an error.
+  Tighten :code:`scf_tol` and use float64 for numerical derivative checks.
+
 PaiNN and Cartesian tensor heads
 --------------------------------
 

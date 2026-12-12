@@ -234,3 +234,32 @@ image offsets on the target card:
 .. code-block:: bash
 
    python -m pytest -q test/test_e2former_triton_parity.py test/test_cuda_periodic_forces.py
+
+PENNe molecular inference
+-------------------------
+
+For repeated energy and force evaluations on a single isolated molecule,
+capture the default stack once on CUDA. Use the same floating-point dtype
+and device for the model and batch. The following assumes a trained model
+and an Enerzyme input dictionary.
+
+.. code-block:: python
+
+   from enerzyme.models.penne.inference import MolecularReplay
+
+   replay = MolecularReplay(model.eval(), batch, skin=0.5, scf_steps=4)
+   energy, forces = replay(batch["Ra"])
+
+The captured graph owns a snapshot of the weights, species and charges.
+It builds buffered neighbor lists and caches the H and heavy-atom indices.
+Each call recomputes distances, energy and forces. If any atom moves half
+the skin from the reference point, the evaluator uses a fresh neighbor list
+and eager evaluation. Recapture around the new coordinates to restore the
+fast path. If the captured SCF budget is insufficient, the evaluator retries
+with the model's full iteration budget. The returned tensors are detached.
+
+Use :code:`python scripts/bench_penne.py --device cuda --replay` to compare
+dense evaluation of both experts, the default routed stack and replay.
+The script checks energy and force agreement before reporting replay time.
+Use :code:`--train` without :code:`--replay` for force-loss backpropagation.
+Routing can reduce memory while adding latency for small GPU batches.

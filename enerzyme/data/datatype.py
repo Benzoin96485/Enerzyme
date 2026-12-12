@@ -20,6 +20,7 @@ DATA_TYPES = {
     "S_init_a": IS_ATOMIC,
     "S_flow_a": IS_ATOMIC,
     "E": IS_TARGET,
+    "Embd": IS_TARGET,  # Many-body dispersion energy per structure
     "Fa": IS_ATOMIC | (TENSOR_RANK_BASE * 1) | IS_TARGET | IS_GRAD,
     "M2": TENSOR_RANK_BASE * 1 | IS_TARGET,
     "M2a": IS_ATOMIC | (TENSOR_RANK_BASE * 1) | IS_TARGET,

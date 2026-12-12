@@ -1,40 +1,10 @@
 """Compare PIMA backends on identical energy and force workloads."""
 
 import argparse
-import statistics
-import time
 
 import torch
 
-from core_harness import build, make_batch, random_molecules
-
-
-def measure(model, batch, training, repeats):
-    device = batch["Ra"].device
-    cuda = device.type == "cuda"
-    model.train(training)
-
-    def run():
-        model.zero_grad(set_to_none=True)
-        out = model({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
-        if training:
-            (out["E"].square().mean() + out["Fa"].square().mean()).backward()
-        return out["E"].detach(), out["Fa"].detach()
-
-    for _ in range(3):
-        run()
-    if cuda:
-        torch.cuda.synchronize()
-        torch.cuda.reset_peak_memory_stats()
-    times = []
-    for _ in range(repeats):
-        start = time.perf_counter()
-        outputs = run()
-        if cuda:
-            torch.cuda.synchronize()
-        times.append((time.perf_counter() - start) * 1000)
-    memory = torch.cuda.max_memory_allocated() / 2**20 if cuda else None
-    return statistics.median(times), memory, outputs
+from core_harness import build, make_batch, measure_energy_forces as measure, random_molecules
 
 
 def main():

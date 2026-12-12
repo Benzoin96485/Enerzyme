@@ -17,7 +17,7 @@ if REPO not in sys.path:
 
 ARCHITECTURES = [
     "schnet", "physnet", "spookynet", "mace",
-    "painn", "newtonnet", "et", "visnet", "freecg", "quinnet", "visnet_lsrm", "visnet_pima", "geodite",
+    "painn", "penne", "newtonnet", "et", "visnet", "freecg", "quinnet", "visnet_lsrm", "visnet_pima", "geodite",
     "leftnet", "alphanet",
     "reann", "equireann", "dpa3", "allscaip", "so3krates", "so3lr", "efa", "so3lr_efa",
     "botnet", "mace_polar", "nequip", "allegro", "equflash", "equflashv2", "nequix", "eqnorm",
@@ -90,3 +90,39 @@ def forward(model, batch: Dict, dtype: torch.dtype, train: bool = False) -> Dict
 
 def targets(out: Dict) -> Dict[str, torch.Tensor]:
     return {k: v.detach().clone() for k, v in out.items() if k in TARGETS and torch.is_tensor(v)}
+
+
+def measure_energy_forces(model, batch, training, repeats):
+    """Median latency, optional CUDA peak MiB and final detached E/F predictions."""
+    model.train(training)
+
+    def run():
+        model.zero_grad(set_to_none=True)
+        out = model({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
+        if training:
+            (out["E"].square().mean() + out["Fa"].square().mean()).backward()
+        return out["E"].detach(), out["Fa"].detach()
+
+    return measure_steps(run, batch["Ra"].device, repeats)
+
+
+def measure_steps(run, device, repeats):
+    """Time identical warmed-up steps, synchronizing every GPU sample."""
+    import statistics
+    import time
+
+    cuda = device.type == "cuda"
+    for _ in range(3):
+        run()
+    if cuda:
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+    times = []
+    for _ in range(repeats):
+        start = time.perf_counter()
+        outputs = run()
+        if cuda:
+            torch.cuda.synchronize()
+        times.append((time.perf_counter() - start) * 1000)
+    memory = torch.cuda.max_memory_allocated() / 2**20 if cuda else None
+    return statistics.median(times), memory, outputs

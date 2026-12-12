@@ -1240,6 +1240,36 @@ ViSNet (:code:`visnet`)
 
 Wang et al. (Nat. Commun. 2024, doi:10.1038/s41467-023-43720-2) live under :code:`enerzyme/models/visnet/` (:code:`interaction.py`). Register via :code:`get_ff_core("visnet")`. Aliases are :code:`vis-net` and :code:`vis_net`. The pure PyTorch rules follow ``visnet.models.visnet_block`` on `microsoft/AI2BMD <https://github.com/microsoft/AI2BMD/tree/ViSNet>`_ branch ``ViSNet`` (MIT). Do not import that package and do not expect its checkpoints to load. Reuse :code:`ExpNormalSmearing`, :code:`cosine` windows from :code:`RangeSeparation`, :code:`RandomAtomEmbedding`, :class:`~enerzyme.models.et.interaction.ETNeighborEmbedding`, :func:`enerzyme.models.mp.ops.self_pairs.insert_missing_self_pairs`, :func:`enerzyme.models.mp.basis.angular.polynomial_spherical_harmonics`, :func:`enerzyme.models.mp.ops.rejection.vector_rejection`, and :code:`SimpleReadout` (``two_layer`` + ``pyramidal: true``, exact SiLU). ``lmax`` 1 or 2 only; VecLayerNorm accepts 3 or 8 angular channels. The public vector is the ``l = 1`` slice, so the Cartesian tensor heads apply at ``lmax: 2``. ``atom_l2_feature`` is the other five channels. ``vertex_type: none`` is the published YAML null. The reference neighbor cap of 32 is not applied. MD17 widths are :code:`PUBLISHED_MD17_CORE_PARAMS`. QM9 is :code:`PUBLISHED_QM9_CORE_PARAMS` (``vecnorm_type: max_min``). :meth:`ViSNetCore.encode_state` is the pre-norm stack ViSNet-LSRM calls. Example: :code:`visnet_layers_example.yaml`. Tests: :code:`test/test_visnet_ops.py`, :code:`test/test_visnet_core.py`. Enerzymette: :code:`architecture: visnet` + resolved :code:`config.yaml`.
 
+PENNe (:code:`penne`)
+^^^^^^^^^^^^^^^^^^^^^^
+
+The factory in :code:`models/presets/penne.py` combines :code:`FieldEmbed`,
+:code:`SiteInteraction` blocks and a feature head. The vector sign in S1 is
+the opposite of Enerzyme's :code:`vij_sr`. All C site charges start equal
+and receive the same transfer in S6, so the state stores one total per atom.
+Adding each directed transfer to the sender and subtracting it from the
+receiver handles periodic images without a reverse-edge lookup.
+
+Table S1 does not specify the intermediate projection width or a function
+for bounding the vector coefficients. :code:`dim_interaction` defaults to
+the scalar width and a half-scaled tanh bounds the coefficients before
+tapering. The readout floors polarizability at 1e-6 Å³ for the spring solve.
+The first block collapses identical radial inputs into one projection.
+Later blocks reuse nuclear Fourier features and expert indices. The
+:code:`chunk_size` option trades recomputation for activation memory on
+large edge lists. Use :code:`route_experts: false` and
+:code:`prune_edges: false` to evaluate the dense reference path.
+
+The soft kernel uses the b ≈ 1.63 parameterization of
+`Predescu et al. <https://arxiv.org/abs/1911.01377>`_ (Eq. 24 and Table 1).
+SCF iterates run outside the autograd graph. At stationarity the first
+derivative holds the solution fixed. During force fitting a quadratic
+correction with zero value and gradient adds the inverse spring Hessian
+term to mixed second derivatives, omitting electrostatic curvature as in
+S1.6.5. Check :code:`test/test_penne.py` and :code:`test/test_drude.py`
+for the edge equations, charge conservation, convergence and reciprocal
+reference checks.
+
 ViSNet-PIMA (:code:`visnet_pima`)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

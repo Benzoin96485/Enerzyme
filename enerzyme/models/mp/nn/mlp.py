@@ -376,3 +376,12 @@ def xavier_linear(layer: torch.nn.Linear) -> None:
     torch.nn.init.xavier_uniform_(layer.weight)
     if layer.bias is not None:
         layer.bias.data.fill_(0)
+
+
+def gelu_mlp(widths):
+    layers = []
+    for n_in, n_out in zip(widths, widths[1:]):
+        if layers:
+            layers.append(torch.nn.GELU())
+        layers.append(torch.nn.Linear(n_in, n_out))
+    return torch.nn.Sequential(*layers)
