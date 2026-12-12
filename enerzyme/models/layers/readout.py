@@ -824,3 +824,33 @@ class AbsoluteLinearReadout(BaseFFLayer):
             self.ordered_output_fields,
             self.shallow_ensemble_size,
         )
+
+
+class NormalizedEnergyReadout(BaseFFLayer):
+    """Sum normalized per-layer SiLU energy heads with inverse-root depth scaling.
+
+    The first dim_embedding channels carry node features. Optional trailing
+    conditioning features enter each MLP without layer normalization.
+    """
+
+    def __init__(self, built_layers, dim_embedding: int, readout_hidden: Optional[int] = None):
+        super().__init__({"atom_feature"}, {"Ea"})
+        spec = IrrepsSpec.from_layers(built_layers, dim_embedding)
+        hidden = dim_embedding if readout_hidden is None else readout_hidden
+        self.width = dim_embedding
+        self.norms = ModuleList(torch.nn.LayerNorm(self.width) for _ in range(spec.num_taps))
+        self.heads = ModuleList(
+            Sequential(Linear(spec.scalar_width, hidden), torch.nn.SiLU(), Linear(hidden, 1))
+            for _ in range(spec.num_taps)
+        )
+
+    def get_Ea(self, atom_feature: Tensor) -> Tensor:
+        if atom_feature.ndim != 3 or atom_feature.size(-1) != len(self.heads):
+            raise ValueError("NormalizedEnergyReadout expects (atoms, channels, layers)")
+        energies = []
+        for x, norm, head in zip(atom_feature.unbind(-1), self.norms, self.heads):
+            values = norm(x[:, :self.width])
+            if x.size(1) > self.width:
+                values = torch.cat((values, x[:, self.width:]), -1)
+            energies.append(head(values).squeeze(-1))
+        return sum(energies) / math.sqrt(len(energies))
