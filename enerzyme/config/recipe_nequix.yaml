@@ -1,0 +1,83 @@
+# Nequix with the 89-element MPtrj vocabulary and the default two interactions.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 89
+        num_rbf: 8
+        max_Za: 94
+        cutoff_sr: 6.0
+        cutoff_fn: nequip
+        atomic_numbers: [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+          21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+          41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
+          61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+          81, 82, 83, 89, 90, 91, 92, 93, 94
+        ]
+        e3nn_codegen: fx
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          output_state: scalar_out
+          state:
+            scalar_out: {domain: node, irrep: 0e, width: 8}
+            polar: {domain: node, irrep: 1o, width: 4}
+            quad: {domain: node, irrep: 2e, width: 4}
+          blocks:
+            first:
+              ops:
+                - &sh [sh, irreps_harmonics, 2]
+                - [mix, irreps_linear, x, Cx0e]
+                - &send [source, sender, mix]
+                - [weights, radial_mlp, rbf, {widths: [32, 32, 3C], init_scale: 4.0}]
+                - [messages, irreps_tp, source, sh, weights, {out: [0e, 1o, 2e], merge: false}]
+                - &sum [sum, sum_receiver, messages]
+                # Inverse square root of the mean neighbor count, 57.413687022442645.
+                - &scale [normalized, scale, sum, 0.13197518554217982]
+                - [conv, irreps_linear, normalized, &expanded 16x0e + 4x1o + 4x2e]
+                - [skip, irreps_linear, x, {out: *expanded, allow_missing: true}]
+                - &add [hidden, add, conv, skip]
+                - &norm [balanced, irreps_rms_norm, hidden, {balance: block, centering: false}]
+                - [[s, p, q], irreps_gate, balanced, &layout 8x0e + 4x1o + 4x2e]
+              returns: {x: x, scalar_out: s, polar: p, quad: q}
+            second:
+              ops:
+                - *sh
+                - [vectors, irreps_pack, polar, quad]
+                - [features, irreps_pack, scalar_out, vectors]
+                - [mix, irreps_linear, features, *layout]
+                - *send
+                - [weights, radial_mlp, rbf, {widths: [32, 32, 16], init_scale: 4.0}]
+                # The final projection sees three separate 0e paths of widths 8, 4 and 4.
+                - [messages, irreps_tp, source, sh, weights, {out: [0e], merge: false}]
+                - *sum
+                - *scale
+                - [conv, irreps_linear, normalized, 8x0e]
+                - [skip, irreps_linear, features, 8x0e]
+                - *add
+                - *norm
+                - [s, irreps_gate, balanced, 8x0e]
+              returns: {x: x, scalar_out: s, polar: polar, quad: quad}
+          schedule: [first, second]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: equflash, trainable: false, apply_cutoff_fn: true}
+        - name: OneHotAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: dense, use_bias: false}
+        - name: AtomicAffine
+          params:
+            order: scale_then_shift
+            scales: {Ea: {values: 1.0, learnable: false}}
+            shifts: {Ea: {values: 0.0, learnable: true}}
+        - name: EnergyReduce
+        - name: Force

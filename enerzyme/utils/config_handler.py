@@ -64,15 +64,10 @@ def addict2dict(addict_obj):
     dict
         convert result
     '''
-    if isinstance(addict_obj, Dict):
-        dict_obj = {}
-        for key, vals in addict_obj.items():
-            if isinstance(vals, Dict):
-                dict_obj[key] = addict2dict(vals)
-            elif isinstance(vals, (tuple, list)):
-                dict_obj[key] = [addict2dict(val) for val in vals]
-            else:
-                dict_obj[key] = vals
-        return dict_obj
-    else:
-        return addict_obj
+    # Instructions can contain mappings inside several levels of lists.
+    # A surviving addict.Dict would produce a Python-specific YAML tag.
+    if isinstance(addict_obj, dict):
+        return {key: addict2dict(value) for key, value in addict_obj.items()}
+    if isinstance(addict_obj, (tuple, list)):
+        return [addict2dict(value) for value in addict_obj]
+    return addict_obj

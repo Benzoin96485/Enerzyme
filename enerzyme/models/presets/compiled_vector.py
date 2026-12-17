@@ -44,8 +44,17 @@ def has_training_hooks(core):
 
 def _supports_terminal_update(core):
     last = core.blocks[core.schedule[-1]]
-    if (type(last) is not FnBlock or "forward" in vars(last) or "forward" in vars(last.module)
-            or "forward" in vars(core.head)):
+    if getattr(core, "_terminal_vector", None) is not None:
+        return all("forward" not in vars(stage) for stage in (last, last.fn, core.head))
+    if type(last) is not FnBlock:
+        if not hasattr(core, "block_recipe"):
+            return False
+        from ..mp.recipe.bind_vector import _EdgeStep
+        from ..mp.recipe.vector_long import _FragmentStep
+
+        if type(last) not in (_EdgeStep, _FragmentStep) or "forward" in vars(last.fn):
+            return False
+    if "forward" in vars(last) or "forward" in vars(last.module) or "forward" in vars(core.head):
         return False
     if core.architecture == "visnet_lsrm":
         from ..mp.nonlocal_ import FragmentLR
@@ -67,7 +76,10 @@ def _deferred_layers(core, inputs):
     """Select independent built-in vector heads and the suffix already after Force."""
     if type(core) is not ComposableCore or not core.schedule or not _supports_terminal_update(core):
         return None
-    private_fields = _FRAGMENT_INPUTS if core.architecture == "visnet_lsrm" else _VECTOR_INPUTS
+    terminal = getattr(core, "_terminal_vector", None)
+    private_fields = terminal.fields if terminal else (
+        _FRAGMENT_INPUTS if core.architecture == "visnet_lsrm" else _VECTOR_INPUTS
+    )
     if any(key in inputs for key in private_fields):
         return None
     layers = core.post_sequence
@@ -119,6 +131,13 @@ def _scalar_prefix(core, topology, inputs):
     state = core.embed(fields, ctx)
     for i in core.schedule[:-1]:
         state = core.blocks[i](state, ctx)
+    terminal = getattr(core, "_terminal_vector", None)
+    if terminal is not None:
+        scalar, *values = core.blocks[core.schedule[-1]](state, ctx, prefix=terminal.prefix)
+        return {
+            **inputs, core._name_mapping["atom_feature"]: scalar,
+            **dict(zip(terminal.fields, values)),
+        }
     if core.architecture == "visnet_lsrm":
         return _fragment_scalar_outputs(core, inputs, state, ctx)
     receiver, sender, _, window, direction = ctx.cache["attention_edges"]
@@ -163,6 +182,16 @@ def _fragment_vector_outputs(core, outputs):
 
 def _vector_outputs(core, state):
     outputs = state.copy()
+    terminal = getattr(core, "_terminal_vector", None)
+    if terminal is not None:
+        values = tuple(outputs.pop(k) for k in terminal.fields)
+        n = outputs[core._name_mapping["atom_feature"]].shape[0]
+        vector, = terminal.suffix(core.blocks[core.schedule[-1]].fn, values, n)
+        if core.head.split_angular:
+            outputs[core._name_mapping["atom_l2_feature"]] = vector[:, 3:].contiguous()
+            vector = vector[:, :3].contiguous()
+        outputs[core._name_mapping["atom_vector_feature"]] = vector
+        return outputs
     if core.architecture == "visnet_lsrm":
         return _fragment_vector_outputs(core, outputs)
     message, vector_n, vec3, scale, receiver, sender, direction, residual = (
@@ -185,21 +214,28 @@ def _vector_outputs(core, state):
 @torch.compiler.disable(recursive=False)
 def train_with_vector_outputs(core, inputs, edges, topology, post_pairs):
     """Separate differentiable graphs so unused auxiliary outputs keep absent gradients."""
-    if core.architecture == "visnet_lsrm" and getattr(core, "_force_topology_block", None) is not None:
-        from ..visnet.long_range import FragmentTopology
+    has_messages = (any(e.numel() for e in edges) if isinstance(edges, tuple)
+                    else edges is not None and edges.numel() > 0)
+    if ((core.architecture == "visnet_lsrm" and getattr(core, "_force_topology_block", None) is not None)
+            or (getattr(core, "_terminal_vector", None) is not None and hasattr(core.embed, "fragments"))):
+        from ..mp.nonlocal_.fragment_graph import FragmentTopology
 
         if not isinstance(topology, FragmentTopology):
             # A preprocessing layer or live hook may replace positions or fragment labels.
             return native_forces(core, inputs)
-        if not topology.edges.numel() or (not core.embed.include_self and edges is not None and not edges.numel()):
+        if not topology.edges.numel() or (
+            not getattr(core.embed, "include_self", False) and edges is not None and not has_messages
+        ):
             # Empty fragment updates return disconnected zeros in eager mode.
             # Reuse the selected topology so native autograd does not recluster.
             return native_forces(core, inputs, topology)
     deferred = _deferred_layers(core, inputs)
+    if deferred is None and getattr(core, "_terminal_vector", None) is not None:
+        return native_forces(core, inputs, topology)
     # With no messages, returning the last block's empty projection inputs
     # makes AOT send zero gradients to otherwise disconnected earlier layers.
     if deferred is None or (
-        not getattr(core.embed, "include_self", False) and (edges is None or edges.numel() == 0)
+        not getattr(core.embed, "include_self", False) and not has_messages
     ):
         return forward_with_coordinate_gradients(core, inputs, edges, topology, post_pairs)
     out = forward_with_coordinate_gradients(

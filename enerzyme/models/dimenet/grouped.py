@@ -8,7 +8,6 @@ from torch.nn.functional import linear
 from torch.nn.modules import module as nn_module
 from torch.utils.checkpoint import checkpoint
 
-from ..mp.basis.fourier_bessel import normalized_spherical_bessel
 from ..mp.graph import receiver_csr
 from ..mp.nn.md_kernels import md_cuda_enabled
 
@@ -69,8 +68,9 @@ def grouped_geometry(ctx, basis):
     order = buckets.argsort()
     labels, counts = torch.unique_consecutive(buckets[order], return_counts=True)
     layout = torch.stack((labels, counts), dim=-1).tolist()
-    scaled = ctx.dist / basis.cutoff
-    radial = normalized_spherical_bessel(scaled, basis.zeros, basis.normalizer, basis.envelope(scaled))
+    radial = ctx.inputs.get("triplet_rbf")
+    if radial is None:  # Standalone graph contexts can omit the pre-Core layers.
+        radial = basis.radial(ctx.dist)
     unit = ctx.vec / torch.linalg.vector_norm(ctx.vec, dim=-1, keepdim=True).clamp_min(torch.finfo(ctx.vec.dtype).tiny)
     groups = []
     flat_edges = []

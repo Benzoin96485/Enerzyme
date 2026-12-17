@@ -1,0 +1,169 @@
+# Compact tensornet2 with two independent O(3) updates. The skew part
+# carries polar vectors, the symmetric part carries even moments.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 12
+        num_rbf: 8
+        max_Za: 94
+        cutoff_sr: 4.5
+        cutoff_fn: cosine
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: true
+          window_input: cutoff_values_sr
+          state:
+            tensor: {domain: node, irrep: matrix, width: C}
+            old_q: &charge {domain: node, irrep: 0e, width: 3}
+            last_q: *charge
+            q: *charge
+            history: {domain: node, irrep: 0e, width: 9}
+          output_features: {atom_tensor_feature: tensor, charge_channels: history}
+          blocks:
+            seed:
+              ops:
+                - [xi, receiver, x]
+                - [xj, sender, x]
+                - [pair, concat, xi, xj]
+                - [pair_mix, linear, pair, &c {width: C, init: torch}]
+                - [pair_weight, mul, window, pair_mix]
+                - [radial_i, linear, rbf, *c]
+                - [radial_a, linear, rbf, *c]
+                - [radial_s, linear, rbf, *c]
+                - [wi, mul, pair_weight, radial_i]
+                - [wa, mul, pair_weight, radial_a]
+                - [ws, mul, pair_weight, radial_s]
+                - [outer, cartesian_dyad, bond_direction, 2]
+                - [wv, mul, wa, bond_direction]
+                - [wt, mul, ws, outer]
+                - [iso, sum_receiver, wi]
+                - [polar, sum_receiver, wv]
+                - [moment, sum_receiver, wt]
+                - [stf, stf_matrix, moment]
+                - [initial, matrix_pack, iso, polar, stf]
+                - [magnitude, dot, initial, initial]
+                - [init_norm, layer_norm, magnitude]
+                - [gate_hidden, linear, init_norm, &two {width: 2C, init: torch}]
+                - [hidden, silu, gate_hidden]
+                - [gate_out, linear, hidden, &three {width: 3C, init: torch}]
+                - [gates, silu, gate_out]
+                - [[gi, ga, gs], split, gates]
+                - [proj_i, linear_no_bias, iso, *c]
+                - [proj_a, linear_no_bias, polar, *c]
+                - [proj_s, linear_no_bias, stf, *c]
+                - [ii, mul, gi, proj_i]
+                - [aa, mul, ga, proj_a]
+                - [ss, mul, gs, proj_s]
+                - [updated, matrix_pack, ii, aa, ss]
+                # Each stage predicts its own charges and redistribution weights.
+                - sequence: &balance
+                    - [[qi, qa, qs], matrix_split, updated]
+                    - [qv, dot, qa, qa]
+                    - [qskew, scale, qv, 2]
+                    - [qmoment, dot, qs, qs]
+                    - [qia, concat, qi, qskew]
+                    - [invariants_q, concat, qia, qmoment]
+                    - [charge_norm, layer_norm, invariants_q]
+                    - [charge_in, linear, charge_norm, *c]
+                    - [q1, silu, charge_in]
+                    - [charge_hidden, linear, q1, *c]
+                    - [q2, silu, charge_hidden]
+                    - [charge_out, linear, q2, {width: 6, init: torch}]
+                    - [[raw, weight], split, charge_out]
+                    - [positive, mul, weight, weight]
+                    - [corrected, equilibrate_charge, raw, positive, total_charge]
+              returns: &roll {x: x, v: v, tensor: updated, q: corrected, last_q: q, old_q: last_q, history: history}
+            update: &interaction
+              ops:
+                - [ci, receiver, q]
+                - [cj, sender, q]
+                - [conditioned, concat, rbf, ci]
+                - [bond, concat, conditioned, cj]
+                - [edge_in, linear, bond, *c]
+                - [edge1, silu, edge_in]
+                - [edge_hidden, linear, edge1, *two]
+                - [edge2, silu, edge_hidden]
+                - [edge_out, linear, edge2, *three]
+                - [edge3, silu, edge_out]
+                - [gates, mul, window, edge3]
+                - [[gi, ga, gs], split, gates]
+                # Normalize the state before mixing each irreducible component.
+                - [f2, dot, tensor, tensor]
+                - [unit, ones_like, f2]
+                - [denom, add, f2, unit]
+                - [base, normalize_moment, tensor, denom]
+                - [[iso, polar, stf], matrix_split, base]
+                - [proj_i, linear_no_bias, iso, *c]
+                - [proj_a, linear_no_bias, polar, *c]
+                - [proj_s, linear_no_bias, stf, *c]
+                - [node, matrix_pack, proj_i, proj_a, proj_s]
+                - [si, sender, proj_i]
+                - [sa, sender, proj_a]
+                - [ss, sender, proj_s]
+                - [wi, mul, gi, si]
+                - [wa, mul, ga, sa]
+                - [ws, mul, gs, ss]
+                - [mi, sum_receiver, wi]
+                - [ma, sum_receiver, wa]
+                - [ms, sum_receiver, ws]
+                - [message, matrix_pack, mi, ma, ms]
+                - [mixed, anticommutator, node, message]
+                - [[di, da, ds], matrix_split, mixed]
+                - [m2, dot, mixed, mixed]
+                - [norm, add, m2, unit]
+                - [ni, normalize_moment, di, norm]
+                - [na, normalize_moment, da, norm]
+                - [ns, normalize_moment, ds, norm]
+                - [out_i, linear_no_bias, ni, *c]
+                - [out_a, linear_no_bias, na, *c]
+                - [out_s, linear_no_bias, ns, *c]
+                - [delta, matrix_pack, out_i, out_a, out_s]
+                - [residual, add, base, delta]
+                - [second, matrix_square, delta]
+                - [updated, add, residual, second]
+                - sequence: *balance
+              returns: *roll
+            refine: *interaction
+            project:
+              ops:
+                - [[iso, polar, stf], matrix_split, tensor]
+                - [ii, mul, iso, iso]
+                - [m0, scale, ii, 3]
+                - [vv, dot, polar, polar]
+                - [m1, scale, vv, 2]
+                - [m2, dot, stf, stf]
+                - [m01, concat, m0, m1]
+                - [invariants, concat, m01, m2]
+                - [out_norm, layer_norm, invariants]
+                - [out_linear, linear, out_norm, *c]
+                - [feature, silu, out_linear]
+                - [earlier, concat, old_q, last_q]
+                - [stages, concat, earlier, q]
+              returns: {x: feature, v: polar, tensor: tensor, q: q, last_q: last_q, old_q: old_q, history: stages}
+          schedule: [seed, update, refine, project]
+      layers:
+        - name: RangeSeparation
+          params: {include_self: true}
+        - name: ExpNormalSmearing
+          params: {trainable: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: two_layer
+            pyramidal: true
+            activation_fn: swish
+            activation_params: {dim_feature: 1, initial_alpha: 1.0, initial_beta: 1.0, learnable: false}
+            keep_feature: false
+        - name: WeightedCoulombEnergy
+          params: {layer_weights: [1.0, 2.0, 3.0], damping_cutoff: 4.6, pairs: all_to_all}
+        - name: EnergyReduce
+        - name: Force

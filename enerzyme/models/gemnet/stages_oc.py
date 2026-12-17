@@ -121,7 +121,7 @@ class GemNetOCGraphRequest:
         # PreparedTopology builds an indices-only graph (no RBF input) for
         # compiled forces. It must receive complete tables even in an MD scope.
         defer = not explicit and ctx.rbf is not None and _tile_indices(ctx)
-        if defer:
+        if ctx.rbf is not None:
             ctx = _geometry_view(ctx)
         capped_ids = ctx.closest_indices(*self.main)
         capped = self.neighbor_view(ctx, "main", capped_ids)
@@ -203,6 +203,7 @@ class GemNetOCEmbed(Embed):
         self.num_spherical = num_spherical
         self.emb_size_cbf = emb_size_cbf
         self.radial_basis = None
+        self.precomputed_cutoff = None
         self.edge_emb = edge_emb
         self.mlp_rbf_tint = mlp_rbf_tint
         self.mlp_rbf_h = mlp_rbf_h
@@ -228,25 +229,19 @@ class GemNetOCEmbed(Embed):
         return layer(raw.unsqueeze(1).expand(-1, n_angular, -1).contiguous())
 
     def _md_down(self, layer, raw):
-        # OC uses the same Gaussian for each degree. Flatten the learned
-        # degree-dependent filters into one GEMM, feeding each edge only once.
+        from .layers import project_shared_basis
+
         degree, _, channels = layer.weight.shape
-        filters = layer.weight.permute(2, 0, 1).flatten(0, 1)
-        return torch.nn.functional.linear(raw, filters).view(raw.shape[0], channels, degree)
+        return project_shared_basis(layer, raw).view(raw.shape[0], channels, degree)
 
-    def _circular(
-        self,
-        layer: BasisDownProjection,
-        distance: Tensor,
-        angle: Tensor,
-        cutoff: float,
-    ) -> Tensor:
-        if angle.numel() == 0:
-            return distance.new_zeros(0, int(layer.weight.shape[-1]))
-        projected = self._down(layer, self._basis(distance, cutoff))
-        return (projected * y_lm0(angle, self.num_spherical).unsqueeze(1)).sum(dim=-1)
+    def _view_basis(self, graph, cutoff, root_basis, rows):
+        # A shorter cutoff changes both the scaled Gaussian and its envelope.
+        # Only rows from the identical expansion can be shared.
+        if self.precomputed_cutoff == cutoff and root_basis is not None:
+            return root_basis.index_select(0, rows)
+        return self._basis(graph.dist, cutoff)
 
-    def _quadruplet_basis(self, main, interaction, rbf_main, indices) -> dict:
+    def _quadruplet_basis(self, main, interaction, rbf_main, indices, root_basis, rows) -> dict:
         assert self.mlp_rbf_qint is not None
         assert self.mlp_cbf_qint is not None
         assert self.mlp_sbf_qint is not None
@@ -258,12 +253,11 @@ class GemNetOCEmbed(Embed):
             cbf_q = rbf_main.new_zeros(0, self.emb_size_cbf)
             angular4 = rbf_main.new_zeros(0, n_sph)
         else:
-            cbf_q = self._circular(
-                self.mlp_cbf_qint,
-                interaction.dist[quads.int_local],
-                quads.angle_abd,
-                self.cutoff_qint,
-            )
+            # Each bridge can support many dihedrals. Project its radial
+            # filter once before gathering the participating outer pairs.
+            central = self._down(self.mlp_cbf_qint, self._view_basis(interaction, self.cutoff_qint, root_basis, rows))
+            angular = y_lm0(quads.angle_abd, self.num_spherical)
+            cbf_q = (central[quads.int_local] * angular.unsqueeze(1)).sum(dim=-1)
             angular4 = legendre_outer(quads.angle_cab, quads.dihedral, self.num_spherical)
         return {
             "rbf_q": rbf_q,
@@ -316,15 +310,22 @@ class GemNetOCEmbed(Embed):
         tiled = indices.triplets is None and ctx.cache.get("gemnet_oc_tiles", False)
         if indices.triplets is None and not tiled:
             indices = request._indices(ctx, explicit=True)
-        geometry = _geometry_view(ctx) if tiled else ctx
-        main, swap = _main_graph(request.neighbor_view(geometry, "main", indices.capped), indices.canonical)
+        geometry = _geometry_view(ctx)
+        root_basis = None if tiled else ctx.rbf
+        capped = request.neighbor_view(geometry, "main", indices.capped)
+        main, swap = _main_graph(capped, indices.canonical)
         main_i, main_j, main_d = main.receiver, main.sender, main.dist
         if self.atom_edge_interaction or self.edge_atom_interaction:
             ae = request.neighbor_view(geometry, "atom_edge", indices.atom_edge)
         if self.atom_interaction:
             a2a = request.neighbor_view(geometry, "atom_atom", indices.atom_atom)
 
-        rbf_main = self._basis(main_d, self.cutoff)
+        if self.precomputed_cutoff == self.cutoff and root_basis is not None:
+            # Compose integer selections before touching the wide radial rows.
+            rows = indices.capped[indices.canonical]
+            rbf_main = root_basis.index_select(0, torch.cat((rows, rows)))
+        else:
+            rbf_main = self._basis(main_d, self.cutoff)
         rbf_e2e = self.mlp_rbf_tint(rbf_main)
         rbf_h = self.mlp_rbf_h(rbf_main)
         rbf_out = self.mlp_rbf_out(rbf_main)
@@ -353,9 +354,11 @@ class GemNetOCEmbed(Embed):
                              quad_tiles=OCQuadruplets(main_edges, IncomingEdges(interaction), central,
                                                      self.num_spherical))
             else:
-                extra.update(self._quadruplet_basis(main, interaction, rbf_main, indices.quadruplets))
+                extra.update(self._quadruplet_basis(
+                    main, interaction, rbf_main, indices.quadruplets, root_basis, indices.quad_edges,
+                ))
         if self.atom_edge_interaction:
-            raw_ae = self._basis(ae.dist, self.cutoff_aeaint)
+            raw_ae = self._view_basis(ae, self.cutoff_aeaint, root_basis, indices.atom_edge)
             if tiled:
                 extra.update(a2e_tiles=OCTriplets(main_edges, aux_edges, self.num_spherical),
                              angular_a2e=angular3, a2e_other=empty, a2e_edge=empty)
@@ -366,8 +369,8 @@ class GemNetOCEmbed(Embed):
             extra.update(rbf_a2e=self.mlp_rbf_aeint(raw_ae),
                          radial_a2e=down(self.mlp_cbf_aeint, rbf_main), a2e_sender=ae.sender)
         if self.edge_atom_interaction:
-            if not tiled or not self.atom_edge_interaction:
-                raw_ae = self._basis(ae.dist, self.cutoff_aeaint)
+            if not self.atom_edge_interaction:
+                raw_ae = self._view_basis(ae, self.cutoff_aeaint, root_basis, indices.atom_edge)
             if tiled:
                 extra.update(e2a_tiles=OCTriplets(aux_edges, main_edges, self.num_spherical),
                              angular_e2a=angular3, e2a_other=empty, e2a_edge=empty)
@@ -382,7 +385,7 @@ class GemNetOCEmbed(Embed):
                 extra["a2a_tiles"] = IncomingEdges(a2a)
                 radial = torch.cat([_recompute(self._atom_radial, part) for part in a2a.dist.split(32768)])
             else:
-                radial = self._atom_radial(a2a.dist)
+                radial = self.mlp_rbf_aint(self._view_basis(a2a, self.cutoff_aint, root_basis, indices.atom_atom))
             extra.update(rbf_a2a=radial, a2a_i=a2a.receiver, a2a_j=a2a.sender)
 
         h = inputs["atom_embedding"]
@@ -455,3 +458,10 @@ def build_stack(core, built_layers: List[Module]) -> None:
     # The layer already lives in pre_sequence. A second registration would
     # parent it twice.
     object.__setattr__(core.embed, "radial_basis", radial)
+    from ..mp.radial_stack import guard_shared_radial_views, producer
+
+    if producer(core.pre_sequence, core._name_mapping["rbf"]) is radial:
+        core.embed.precomputed_cutoff = radial.cutoff_sr
+        request = core.embed.graph_request
+        views = (request.main, request.atom_edge, request.atom_atom, request.quadruplet)
+        guard_shared_radial_views(core, (radial for view in views if view and view[0] == radial.cutoff_sr))

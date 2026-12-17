@@ -245,11 +245,23 @@ def upgrade_checkpoint(model: nn.Module, loaded_info: Dict[str, Any],
     ``None``); state that cannot be matched is dropped with a warning. EMA
     state must match.
     """
-    if not needs_upgrade(model, loaded_info):
+    old_state = loaded_info.get("model_state_dict", {})
+    if getattr(model, "_legacy_radial_keys", None):
+        # Moving parameters to the input stack also moves them ahead of
+        # the readout in model.parameters(). A module key hook alone cannot
+        # restore positional EMA tensors and optimizer moments.
+        from ..mp.radial_stack import radial_key_map
+
+        key_map = radial_key_map(model, old_state)
+        if not key_map:
+            return loaded_info
+        architecture = getattr(model, "architecture", "radial")
+        new_state = OrderedDict((key_map.get(key, key), value) for key, value in old_state.items())
+    elif needs_upgrade(model, loaded_info):
+        architecture = _architecture(model)
+        new_state, key_map = convert_state_dict(architecture, old_state)
+    else:
         return loaded_info
-    architecture = _architecture(model)
-    old_state = loaded_info["model_state_dict"]
-    new_state, key_map = convert_state_dict(architecture, old_state)
     loaded_info = dict(loaded_info)
     loaded_info["model_state_dict"] = new_state
     named = list(model.named_parameters())
@@ -273,7 +285,11 @@ def upgrade_checkpoint(model: nn.Module, loaded_info: Dict[str, Any],
                 name_of = {id(p): name for name, p in named}
                 new_groups = [[name_of[id(p)] for p in group["params"]] for group in optimizer.param_groups]
             saved = loaded_info["optimizer_state_dict"]
-            old_groups = main_optimizer_groups(architecture, old_order, shapes, len(saved.get("param_groups", [])))
+            groups = len(saved.get("param_groups", []))
+            # A moved weight changes groups under Muon. Do not attach a
+            # hidden-weight optimizer slot to an auxiliary parameter.
+            old_groups = (main_optimizer_groups(architecture, old_order, shapes, groups)
+                          if groups == 1 or architecture in MAIN_MUON_HEADS else None)
             converted = convert_optimizer_state_dict(saved, old_groups, new_groups, shapes)
         if converted is None:
             logger.warning(f"dropping optimizer state of the legacy {architecture} checkpoint: layout not mappable")

@@ -1,6 +1,8 @@
 """Value and distance derivative of frozen eSEN radial filters by element pair."""
 import torch
 
+from ..mp.basis.hermite import hermite_coefficients
+
 
 @torch.no_grad()
 def radial_table(radial, embed, elements, intervals=256):
@@ -23,9 +25,6 @@ def radial_table(radial, embed, elements, intervals=256):
                 return functional_call(radial, parameters, inputs)
 
             value, slope = jvp(response, (grid,), (torch.ones_like(grid),))
-            slope = slope * (6. / intervals)
-            delta = value[1:] - value[:-1]
-            coeff = torch.stack((value[:-1], slope[:-1], 3 * delta - 2 * slope[:-1] - slope[1:],
-                                 slope[:-1] + slope[1:] - 2 * delta), 1)
+            coeff = hermite_coefficients(value, slope, 6. / intervals)
             table[i * len(elements) + j].copy_(coeff)
     return table

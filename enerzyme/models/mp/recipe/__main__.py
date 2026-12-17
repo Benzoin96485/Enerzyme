@@ -1,0 +1,139 @@
+"""Check a standalone recipe or Modelhub pipeline and print its execution plan."""
+
+import argparse
+import json
+
+import yaml
+
+from . import build_recipe, explain_rewrites
+from .ir import load_model_document
+from ..fusion_cost import DEFAULT_MAX_VARIANTS, SEARCH_STRATEGIES
+
+
+def _build_pipeline(entry, args):
+    from ...pipeline import build_model
+
+    if entry["architecture"] != "recipe":
+        if args.reference or args.no_edge_fusion or args.cartesian or args.modelhub:
+            raise ValueError("for named architectures set block_backend and fuse_layers in build_params")
+        return build_model(entry["architecture"], entry.get("layers"), entry.get("build_params"), verbose=0)
+
+    params = entry["build_params"]
+    layers = entry.get("layers")
+    overrides = {}
+    if args.reference:
+        overrides["optimize"] = False
+    if args.no_edge_fusion:
+        overrides["fuse_edges"] = False
+    if args.cartesian:
+        overrides["use_cartesian"] = True
+    # Explicit Core parameters take precedence over build_params.
+    params.update(overrides)
+    for layer in layers or ():
+        if layer["name"] == "Core" and overrides:
+            layer["params"] = {**layer.get("params", {}), **overrides}
+    return build_model("recipe", layers, params, verbose=0)
+
+
+def _named_plan(core, entry, ff_id):
+    from ..fusion import explain_layers
+
+    binding = getattr(core, "block_recipe", None)
+    plan = getattr(core, "layer_plan", None)
+    return dict(
+        ff=ff_id,
+        architecture=entry["architecture"],
+        block_backend="recipe" if binding is not None else "native",
+        schedule=getattr(core, "schedule", None),
+        rewrites=binding.get("rewrites", []) if binding is not None else [],
+        layer_fusion="off" if plan is None else ("static" if plan.policy is None else "policy"),
+        layer_candidates=explain_layers(core),
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("path", help="standalone YAML or JSON recipe, or a Modelhub pipeline")
+    parser.add_argument("--ff", help="Modelhub force field ID (default FF01)")
+    parser.add_argument("--reference", action="store_true", help="disable graph rewrites and radial caching")
+    parser.add_argument(
+        "--no-edge-fusion",
+        action="store_true",
+        help="disable species, gated reduction and spherical message fusion",
+    )
+    parser.add_argument("--cartesian", action="store_true", help="use Cartesian Wigner polynomials at low degrees")
+    parser.add_argument("--modelhub", action="store_true", help="emit a Modelhub YAML fragment")
+    parser.add_argument("--algebra", action="store_true", help="search transport, irreps and SO(2) identities")
+    parser.add_argument("--search-strategy", choices=SEARCH_STRATEGIES,
+                        help="candidate order (coverage with --algebra, otherwise breadth_first)")
+    parser.add_argument(
+        "--variants", action="store_true", help="show alternative recipe graphs without timing them"
+    )
+    parser.add_argument(
+        "--max-variants", type=int, default=DEFAULT_MAX_VARIANTS, help="maximum candidates excluding the reference"
+    )
+    args = parser.parse_args()
+    if args.variants and (args.modelhub or args.reference):
+        parser.error("--variants requires an optimized plan and JSON output")
+    if args.algebra and not args.variants:
+        parser.error("--algebra requires --variants")
+    if args.search_strategy and not args.variants:
+        parser.error("--search-strategy requires --variants")
+    try:
+        spec, entry = load_model_document(args.path, args.ff or "FF01")
+        if entry is None:
+            if args.ff:
+                parser.error("--ff requires a Modelhub document")
+            core = build_recipe(
+                spec, optimize=not args.reference, fuse_edges=not args.no_edge_fusion, use_cartesian=args.cartesian
+            )
+        else:
+            core = _build_pipeline(entry, args)
+            if entry["architecture"] != "recipe":
+                if not args.variants:
+                    print(json.dumps(_named_plan(core, entry, args.ff or "FF01"), indent=2))
+                    return
+                if not hasattr(core, "block_recipe"):
+                    parser.error("--variants needs block_backend: recipe in build_params or Core.params")
+        if args.variants:
+            search = explain_rewrites(
+                core, max_variants=args.max_variants, algebra=args.algebra, search_strategy=args.search_strategy,
+            )
+            print(json.dumps(search, indent=2))
+            return
+    except (OSError, ValueError, TypeError, NotImplementedError, yaml.YAMLError) as error:
+        parser.error(str(error))
+    if args.modelhub and entry is None:
+        params = dict(
+            dim_embedding=spec["channels"],
+            num_rbf=spec["num_rbf"],
+            max_Za=94,
+            cutoff_sr=spec["cutoff"],
+            optimize=not args.reference,
+            fuse_edges=core.recipe_plan["fuse_edges"],
+            use_cartesian=args.cartesian,
+            recipe=spec,
+        )
+        entry = dict(
+            architecture="recipe", active=True, suffix=None, build_params=params, loss={"mse": {"E": 1, "Fa": 1}}
+        )
+        if (
+            "readout" in spec
+            or spec.get("embedding_inputs")
+            or spec.get("radial_inputs")
+            or spec.get("triplets", {}).get("basis", {}).get("kind") == "zonal"
+        ):
+            from ...presets.recipe import default_layers
+
+            try:
+                entry["layers"] = default_layers(spec)
+            except ValueError as error:
+                parser.error(str(error))
+    if args.modelhub:
+        print(yaml.safe_dump({"Modelhub": {"internal_FFs": {args.ff or "FF01": entry}}}, sort_keys=False), end="")
+    else:
+        print(json.dumps({"recipe": core.recipe_spec, "plan": core.recipe_plan}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

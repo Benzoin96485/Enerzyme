@@ -12,6 +12,9 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from ...nn.guards import can_inline
+from .utils import can_pack_order_view, order_block_sizes, packed_complex_pair
+
 
 class FocusSO2Linear(nn.Module):
     """SO(2)-equivariant linear in m-major reduced layout with focus streams.
@@ -31,6 +34,8 @@ class FocusSO2Linear(nn.Module):
         out_channels: int,
         n_focus: int = 1,
         bias: bool = False,
+        *,
+        pack: bool = False,
     ) -> None:
         super().__init__()
         self.lmax = lmax
@@ -39,6 +44,7 @@ class FocusSO2Linear(nn.Module):
         self.out_channels = out_channels
         self.n_focus = n_focus
         self.use_bias = bias
+        self.pack = pack
 
         num_l_m0 = lmax + 1
         self.weight_m0 = nn.Parameter(
@@ -65,12 +71,25 @@ class FocusSO2Linear(nn.Module):
             2 * (lmax - m + 1) for m in range(1, mmax + 1)
         )
 
+    def _can_pack(self, x):
+        return (
+            not torch.compiler.is_compiling()
+            and self.mmax > 0
+            and x.shape[2:] == (self.reduced_dim, self.in_channels)
+            and can_pack_order_view(x, self.lmax * self.in_channels)
+            and can_inline(self)
+        )
+
     def forward(self, x: Tensor) -> Tensor:
         """x: (F, E, D_m_trunc, Cin) -> (F, E, D_m_trunc, Cout)."""
         F, E = x.shape[0], x.shape[1]
         num_l_m0 = self.lmax + 1
 
-        x_m0 = x[:, :, :num_l_m0, :]
+        parts = None
+        if getattr(self, "pack", False) and self._can_pack(x):
+            sizes = tuple(num_l_m0 - m for m in range(self.mmax + 1))
+            parts = x.split(order_block_sizes(sizes), dim=2)
+        x_m0 = parts[0] if parts is not None else x[:, :, :num_l_m0, :]
         x_m0_flat = x_m0.reshape(F, E, num_l_m0 * self.in_channels)
         out_m0 = torch.bmm(x_m0_flat, self.weight_m0)
         out_m0 = out_m0.reshape(F, E, num_l_m0, self.out_channels)
@@ -88,6 +107,14 @@ class FocusSO2Linear(nn.Module):
         offset = num_l_m0
         for m_idx, m in enumerate(range(1, self.mmax + 1)):
             num_l = self.lmax - m + 1
+            if parts is not None:
+                # Flatten signs and degrees as a view. A single split lets
+                # autograd concatenate all order gradients in one pass.
+                pair = parts[m].view(F, E, 2, num_l * self.in_channels)
+                w = self.weight_m[m_idx].transpose(-2, -1)
+                y = packed_complex_pair(pair, w)
+                blocks.append(y.view(F, E, 2 * num_l, self.out_channels))
+                continue
             x_neg = x[:, :, offset : offset + num_l, :]
             x_pos = x[:, :, offset + num_l : offset + 2 * num_l, :]
             offset += 2 * num_l

@@ -100,6 +100,14 @@ def build_rotate_inv_rescale(
     return rescale
 
 
+def build_full_inv_rescale(lmax: int, mmax: int) -> np.ndarray:
+    """Scale only the retained rows of the packed output after rotation back."""
+    packed = np.ones(get_so3_dim(lmax), dtype=np.float64)
+    degrees = build_m_major_l_index(lmax, mmax)
+    packed[build_m_major_index(lmax, mmax)] = build_rotate_inv_rescale(lmax, mmax, degrees)
+    return packed
+
+
 def project_D_to_m(
     D_full: Tensor,
     coeff_index_m: Tensor,

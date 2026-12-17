@@ -110,6 +110,12 @@ class BasisDownProjection(Module):
         return torch.einsum("eln,lni->eil", radial, self.weight)
 
 
+def project_shared_basis(layer: BasisDownProjection, radial: Tensor) -> Tensor:
+    """Apply every angular filter to the same radial rows in one linear map."""
+    weights = layer.weight.permute(2, 0, 1).flatten(0, 1)
+    return torch.nn.functional.linear(radial, weights)
+
+
 def _contract_edge_features(radial: Tensor, angular_sum: Tensor, weight: Tensor) -> Tensor:
     mixed = torch.einsum("eil,els->eis", radial, angular_sum)
     return torch.einsum("eis,sio->eo", mixed, weight)
@@ -151,6 +157,7 @@ class BilinearAggregate(Module):
 
     ``radial_w`` has shape ``(E, interm, n_sph)`` and lives on the destination
     edge. ``weight`` has shape ``(emb_in, interm, units_out)``.
+    Pass ``idx_src=None`` when messages already have one row per angle.
     """
 
     recompute_force_inference = False
@@ -165,7 +172,7 @@ class BilinearAggregate(Module):
     def forward(
         self,
         msg: Tensor,
-        idx_src: Tensor,
+        idx_src: Optional[Tensor],
         idx_dst: Tensor,
         angular: Tensor,
         radial_w: Tensor,
@@ -179,7 +186,7 @@ class BilinearAggregate(Module):
         if idx_dst.numel() == 0:
             return msg.new_zeros(num_edges, self.units_out)
         if packed is None:
-            gathered = msg[idx_src]
+            gathered = msg if idx_src is None else msg[idx_src]
             contrib = angular.unsqueeze(-1) * gathered.unsqueeze(1)
             flat = contrib.reshape(contrib.shape[0], -1)
             summed = scatter_sum(flat, idx_dst, num_edges)
@@ -388,7 +395,7 @@ class QuadrupletInteraction(Module):
             filtered = self.scale_cbf(x[edge_db] * self.mlp_cbf(cbf))
             aggregated = self.bilinear(
                 filtered,
-                torch.arange(filtered.shape[0], device=filtered.device),
+                None,
                 edge_ca,
                 angular,
                 radial_w,

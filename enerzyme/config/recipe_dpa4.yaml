@@ -1,0 +1,128 @@
+# DPA4 with two independently parameterized interactions and a single focus.
+# Sample one axial roll per bond during training, shared across all blocks.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      build_params:
+        dim_embedding: 32
+        num_rbf: 16
+        max_Za: 94
+        cutoff_sr: 6.0
+        recipe:
+          schema: 2
+          edge_convention: swap
+          vectors: false
+          sphere: {lmax: 2, mmax: 1, edge_sign: -1}
+          sphere_backend: quaternion
+          window_input: edge_envelope_weight
+          # Width per degree, supplied by the projection before Core.
+          embedding_inputs: {edge_radial_features: C}
+          blocks:
+            seed:
+              ops:
+                - [square, mul, window, window]
+                - [count, index_add_receiver, square]
+                - [inv_count, rsqrt_offset, count, 1.0e-7]
+                # Lift the unscaled m=0 radial coefficients into a global sphere.
+                - [zonal, zonal_seed, edge_radial_features, C]
+                - [geometric, rotate_transpose, zonal]
+                - [moments, index_add_receiver, geometric]
+                - [initial, mul, inv_count, moments]
+                # Condition the scalar row on the local environment.
+                - [types, species, {endpoint: node, width: 16, elements: 96, init: padded_normal}]
+                - [src, sender, types]
+                - [dst, receiver, types]
+                - [pair, concat, src, dst]
+                - [rbf_in, linear_no_bias, rbf, {width: 32, init: torch}]
+                - [rbf_act, silu, rbf_in]
+                - [rbf_out, linear_no_bias, rbf_act, {width: 32, init: torch}]
+                - [features, concat, rbf_out, pair]
+                - [env_in, linear_no_bias, features, {width: 64, init: torch}]
+                - [env_act, silu, env_in]
+                - [env_out, linear_no_bias, env_act, {width: 64, init: torch}]
+                - [vector, scale, bond_vector, -1]
+                - [r2, dot, vector, vector]
+                - [inv_r, rsqrt_offset, r2, 1.0e-14]
+                - [taper, mul, window, inv_r]
+                - [unit, mul, inv_r, vector]
+                - [directional, mul, taper, unit]
+                - [scalar_message, mul, taper, env_out]
+                - [vector_message, mul, env_out, directional]
+                - [env_scalar, index_add_receiver, scalar_message]
+                - [env_vector, index_add_receiver, vector_message]
+                - [env0, mul, inv_count, env_scalar]
+                - [env1, mul, inv_count, env_vector]
+                - [descriptor, scalar_vector_gram, env0, env1, 8]
+                - [film, zero_linear_no_bias, descriptor, 2C]
+                - [[gain, shift], split, film]
+                - [bounded, tanh, gain]
+                - [one, ones_like, gain]
+                - [multiplier, add, one, bounded]
+                - [projection, linear, x, {width: C, init: torch}]
+                - [scaled, mul, multiplier, projection]
+                - [scalar, add, scaled, shift]
+                - [seeded, replace_scalar, initial, scalar]
+              returns: {x: x, s: seeded}
+            first: &interaction
+              ops:
+                - [pre, linear_no_bias, s, {width: C, init: torch}]
+                - [source, sender, pre]
+                - [local, rotate, source]
+                - [zonal, zonal_seed, edge_radial_features, C]
+                - [radial, linear_no_bias, zonal, {width: C, init: torch}]
+                - [mixed, dynamic_degree_mix, local, radial, {mode: degree_channel, rank: 1}]
+                - [linear1, focus_so2_linear, mixed, {width: 2C}]
+                - [[value1, gate1], split, linear1]
+                - [delta1, focus_gate, value1, gate1, {focus: 1}]
+                - [local1, add, mixed, delta1]
+                - [linear2, focus_so2_linear, local1, {width: 2C}]
+                - [[value2, gate2], split, linear2]
+                - [delta2, focus_gate, value2, gate2, {focus: 1}]
+                - [local2, add, local1, delta2]
+                - [linear3, focus_so2_linear, local2, {width: 2C}]
+                - [[value3, gate3], split, linear3]
+                - [delta3, focus_gate, value3, gate3, {focus: 1}]
+                - [local3, add, local2, delta3]
+                # The envelope enters both attention normalization and the message.
+                - [radial0, degree, radial, 0]
+                - [logits, linear_no_bias, radial0, {width: 1, init: torch}]
+                - [alpha, attention, logits, window, {normalization: dpa4, focus: 1, eps: 1.0e-7}]
+                - [weights, mul, alpha, window]
+                - [weighted, head_mul, weights, local3]
+                - [message, rotate_inv, weighted]
+                - [aggregate, sum_receiver, message]
+                - [post, zero_linear_no_bias, aggregate, C]
+                - [update, degree_rms, post, {eps: 1.0e-5}]
+                - [residual, add, s, update]
+                # Pointwise SwiGLU on the Lebedev grid.
+                - [normalized, degree_rms, residual, {eps: 1.0e-5}]
+                - [up, focus_so3_linear, normalized, {width: 6C}]
+                - [grid, s2_grid, up, {quadrature: lebedev}]
+                - [[values, gates], split, grid]
+                - [activated, silu, gates]
+                - [product, mul, activated, values]
+                - [coefficients, s2_project, product]
+                - [down, focus_so3_linear, coefficients, {width: C, zero: true}]
+                - [result, add, residual, down]
+              returns: {x: x, s: result}
+            second: *interaction
+            output:
+              ops:
+                - [normalized, degree_rms, s, {eps: 1.0e-5}]
+                - [scalar, degree, normalized, 0]
+              returns: {x: scalar, s: normalized}
+          schedule: [seed, first, second, output]
+      layers:
+        - name: RangeSeparation
+        - name: RandomAtomEmbedding
+        - name: DPA4Radial
+          params: {basis_type: bessel, n_radial: 16, envelope_exponent: 5}
+        - name: DPA4Projection
+          params: {num_rbf: 16, lmax: 2, channels: 32}
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: dense, keep_feature: false}
+        - name: EnergyReduce
+        - name: Force

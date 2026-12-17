@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import torch
 from torch import Tensor
-from torch.nn import Dropout, GELU, LayerNorm, Linear, Module, Sequential
+from torch.nn import GELU, LayerNorm, Linear, Module, Sequential
 
 from ..mp.basis.envelope import polynomial_envelope
 from ..mp.aggregate import SoftmaxAttention
 from ..mp.message.attention import dot_product_attention_logits
-from ..mp.ops import scatter_sum
+from ..mp.nn.drop import NativeDropout
+from ..mp.nn.guards import can_inline
+from ..mp.nn.radial_projection import projection_key
+from ..mp.ops.scatter import affine_scatter_sum
 from ..mp.ops import segment_softmax as receiver_softmax
 
 
@@ -48,15 +51,7 @@ class CentralityEncoding(Module):
         mask = polynomial_envelope(dist, cutoff, 3)
         if idx_i.numel() == 0:
             return basis.new_zeros(n_atoms, self.linear.out_features)
-        if torch.compiler.is_compiling() and basis.device.type == "cpu":
-            # Pool the masked basis and its neighbor count together. Each edge
-            # contributes the linear bias once, including periodic images.
-            features = torch.cat((basis * mask.unsqueeze(-1), torch.ones_like(mask[:, None])), dim=-1)
-            pooled = scatter_sum(features, idx_i, n_atoms)
-            weight = torch.cat((self.linear.weight, self.linear.bias[:, None]), dim=-1)
-            return torch.nn.functional.linear(pooled, weight)
-        mapped = self.linear(basis * mask.unsqueeze(-1))
-        return scatter_sum(mapped, idx_i, n_atoms)
+        return affine_scatter_sum(self.linear, basis * mask.unsqueeze(-1), idx_i, n_atoms)
 
 
 class GraphormerBlock(Module):
@@ -97,7 +92,7 @@ class GraphormerBlock(Module):
             Linear(int(ffn_dim), self.dim),
         )
         self.norm_ffn = LayerNorm(self.dim)
-        self.dropout = Dropout(float(dropout)) if float(dropout) > 0 else None
+        self.dropout = NativeDropout(float(dropout)) if float(dropout) > 0 else None
 
     def attend(
         self,
@@ -106,6 +101,8 @@ class GraphormerBlock(Module):
         mask: Tensor,
         idx_i: Tensor,
         idx_j: Tensor,
+        *,
+        projected_bias: Tensor | None = None,
     ) -> Tensor:
         """Attention update before the residual connection. ``(N, F)``."""
         n_atoms = int(node.shape[0])
@@ -114,7 +111,7 @@ class GraphormerBlock(Module):
         qkv = self.qkv(node).view(n_atoms, 3, self.num_heads, self.head_dim)
         query, key, value = qkv.unbind(dim=1)
         logits = dot_product_attention_logits(query[idx_i], key[idx_j], scale=self.scale)
-        logits = logits + self.distance_bias(basis)
+        logits = logits + (self.distance_bias(basis) if projected_bias is None else projected_bias)
         message = self.aggregate(value[idx_j], logits, idx_i, n_atoms, mask.unsqueeze(-1))
         return self.out(message.reshape(n_atoms, self.dim))
 
@@ -125,8 +122,13 @@ class GraphormerBlock(Module):
         mask: Tensor,
         idx_i: Tensor,
         idx_j: Tensor,
+        *,
+        projected_bias: Tensor | None = None,
     ) -> Tensor:
-        update = self.attend(node, basis, mask, idx_i, idx_j)
+        if projected_bias is None:
+            update = self.attend(node, basis, mask, idx_i, idx_j)
+        else:
+            update = self.attend(node, basis, mask, idx_i, idx_j, projected_bias=projected_bias)
         if self.dropout is not None:
             update = self.dropout(update)
         node = self.norm_attn(node + update)
@@ -137,8 +139,27 @@ class GraphormerBlock(Module):
 
 
 class GraphormerMessage(GraphormerBlock):
+    def named_radial_projections(self):
+        layer = self.distance_bias
+        if (type(self) is GraphormerMessage and can_inline(self) and "attend" not in vars(self)
+                and type(layer) is Linear and can_inline(layer)):
+            return (("graphormer_rbf", layer),)
+        return ()
+
     def forward(self, state, ctx):
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_material import attention_step
+
+            return attention_step(self, state, ctx)
+        return self.native_step(state, ctx)
+
+    def native_step(self, state, ctx):
+        projected = None
+        if not torch.compiler.is_compiling() and "_projection_group" in ctx.cache:
+            for source, layer in self.named_radial_projections():
+                projected = ctx.cache.get(projection_key(layer, source))
         node = super().forward(
-            state.scalar, ctx.inputs["graphormer_rbf"], state.aux["attention_mask"], ctx.receiver, ctx.sender
+            state.scalar, ctx.inputs["graphormer_rbf"], state.aux["attention_mask"], ctx.receiver, ctx.sender,
+            projected_bias=projected,
         )
         return state._replace(scalar=node)

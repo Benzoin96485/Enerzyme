@@ -5,6 +5,7 @@ from torch.nn.modules import module as nn_module
 
 from ...layers.compiled_grad import has_module_hooks
 from ..graph import receiver_csr, receiver_tile_ranges
+from ..nn.guards import has_forward_override
 
 
 def frozen_tensor_product_modules(*roots):
@@ -18,12 +19,7 @@ def frozen_tensor_product_modules(*roots):
         for module in root.modules():
             if module.training or module._compiled_call_impl is not None:
                 return False
-            forward = vars(module).get("forward")
-            if forward is not None and not (
-                isinstance(module, torch.jit.ScriptModule)
-                and isinstance(forward, torch.ScriptMethod) and forward.name == "forward"
-                and forward.owner == module._c
-            ):
+            if has_forward_override(module):
                 return False
     return True
 

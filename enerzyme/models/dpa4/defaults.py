@@ -9,6 +9,8 @@ DEFAULT_BUILD_PARAMS = {
 DEFAULT_LAYER_PARAMS = [
     {"name": "RangeSeparation"},
     {"name": "RandomAtomEmbedding"},
+    {"name": "DPA4Radial"},
+    {"name": "DPA4Projection"},
     {
         "name": "Core",
         "params": {
@@ -25,8 +27,6 @@ DEFAULT_LAYER_PARAMS = [
             "ffn_so3_grid": True,
             "message_node_so3": False,
             "use_env_seed": True,
-            "n_radial": 16,
-            "basis_type": "bessel",
             "sandwich_norm": [False, True, True, False],
             "ffn_blocks": 1,
             "ffn_neurons": 96,

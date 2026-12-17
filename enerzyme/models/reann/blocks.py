@@ -9,42 +9,49 @@ from torch import nn
 
 from ..mp.block import BlockState
 from ..mp.core import Embed
+from ..mp.ops.powers import packed_power_density
 from ..equireann.message import add_neighbor_orbital
 from .density import (
     aggregate_weighted_orbitals,
     angular_momentum_index,
     invariant_orbital_density,
-    pair_gaussian_orbitals,
-    validate_species,
+    lift_orbitals,
 )
 from .network import SpeciesMLP
 
 
 class OrbitalEmbed(Embed):
-    input_fields = ("atom_embedding", "Za")
+    input_fields = ("atom_embedding", "Za", "edge_envelope_weight")
 
-    def __init__(self, dim_embedding, max_Za, cutoff_sr, lmax, nwave, n_orbit, coeff_init):
+    def __init__(self, dim_embedding, lmax, nwave, n_orbit, coeff_init, radial):
         super().__init__()
         self.dim_embedding = dim_embedding
-        self.max_Za = max_Za
         self.lmax = lmax
         self.nwave = nwave
         self.n_orbit = n_orbit
-        self.cutoff_sr = cutoff_sr
         self.coeff_init = coeff_init
         self.register_buffer(
             "l_of_channel",
             angular_momentum_index(self.lmax),
             persistent=False,
         )
-        self.rs = nn.Parameter(torch.rand(self.max_Za + 1, self.nwave) * self.cutoff_sr)
-        self.inta = nn.Parameter(-(torch.rand(self.max_Za + 1, self.nwave) + 0.2))
+        # Compatibility for callers inspecting embed.rs and embed.inta. Only
+        # the pipeline registers these tensors and owns their checkpoint keys.
+        object.__setattr__(self, "_radial", radial)
         hyper = torch.empty(self.nwave, self.n_orbit)
         nn.init.xavier_uniform_(hyper)
         self.hyper = nn.Parameter(hyper.unsqueeze(0).repeat(self.lmax + 1, 1, 1))
         self.coeff = nn.Linear(self.dim_embedding, self.nwave)
         nn.init.zeros_(self.coeff.weight)
         nn.init.constant_(self.coeff.bias, self.coeff_init)
+
+    @property
+    def rs(self):
+        return self._radial.rs
+
+    @property
+    def inta(self):
+        return self._radial.inta
 
     def enable_orbital_messages(self, iterations):
         """EquiREANN uses a separately learned contraction at every iteration."""
@@ -86,7 +93,12 @@ class OrbitalEmbed(Embed):
             raise ValueError(
                 f"Za has {species.shape[0]} atoms but atom_embedding has {atom_embedding.shape[0]}"
             )
-        validate_species(species, self.max_Za, "Za")
+        if ctx.rbf is None or ctx.rbf.shape != (ctx.num_edges, self.nwave):
+            raise ValueError(f"orbital rbf must have shape [edges, {self.nwave}]")
+        window = inputs.get("edge_envelope_weight")
+        if window is None or window.shape not in ((ctx.num_edges,), (ctx.num_edges, 1)):
+            raise ValueError("edge_envelope_weight requires one scalar per edge")
+        window = window.reshape(-1).to(ctx.vec)
         coeff = self.coeff(atom_embedding)
         if ctx.receiver.numel() == 0:
             return BlockState(scalar=atom_embedding.new_zeros(ctx.num_nodes, self.n_orbit), equi=(coeff, species, None))
@@ -98,9 +110,8 @@ class OrbitalEmbed(Embed):
             not torch.compiler.is_compiling()
             or (ctx.vec.is_cuda and not self.training and not torch._C._are_functorch_transforms_active())
         )
-        pair, window = pair_gaussian_orbitals(
-            ctx.receiver, ctx.sender, ctx.vec, ctx.dist, species, self.rs, self.inta, self.lmax, self.cutoff_sr,
-            species_checked=True,
+        pair = lift_orbitals(
+            ctx.vec, ctx.rbf, window, self.lmax,
             symmetric_channels=(self.representatives, self.multiplicities) if packed else None,
         )
         psi = aggregate_weighted_orbitals(pair, coeff, ctx.receiver, ctx.sender, ctx.num_nodes)
@@ -112,8 +123,7 @@ class OrbitalEmbed(Embed):
 
 def _project_orbitals(psi, hyper, shell, packed):
     if packed:
-        projection = torch.bmm(psi.transpose(0, 1), hyper.to(psi)[shell])
-        return projection.square().sum(0)
+        return packed_power_density(psi, hyper, shell)
     return invariant_orbital_density(psi, hyper, shell, ordered_shells=True)
 
 
@@ -123,6 +133,12 @@ class OrbitalUpdate(SpeciesMLP):
         self.orbital_step = orbital_step
 
     def forward(self, state, ctx):
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_orbital import step
+
+            result = step(self, state, ctx)
+            if result is not None:
+                return result
         coeff, species, psi = state.equi
         coeff = coeff + super().forward(state.scalar, species)
         if state.edge is None:
@@ -138,16 +154,24 @@ class OrbitalUpdate(SpeciesMLP):
         return BlockState(scalar=density, equi=(coeff, species, psi), edge=(pair, window, hyper, shell, packed))
 
 
-def build_orbital_stack(core, built_layers) -> None:
-    from ..layers.geometry import RangeSeparationLayer
+def orbital_inputs(built_layers, max_Za, cutoff, nwave, default_width):
+    """Bind an explicit basis and window, including legacy stacks without either."""
+    from ..layers.geometry import EdgeEnvelopeLayer
+    from ..layers.rbf import SpeciesGaussianRBFLayer
+    from ..mp.radial_stack import producer
 
-    for candidate in built_layers:
-        if not isinstance(candidate, RangeSeparationLayer):
-            continue
-        if abs(float(candidate.cutoff_sr) - core.cutoff_sr) > 1e-4:
-            raise ValueError(
-                "RangeSeparation cutoff_sr "
-                f"({candidate.cutoff_sr}) must equal REANN cutoff_sr "
-                f"({core.cutoff_sr})"
-            )
-    core.adopt_radius_stack(built_layers)
+    basis = producer(built_layers, "rbf")
+    window = producer(built_layers, "edge_envelope_weight")
+    width = int(nwave if nwave is not None else (getattr(basis, "num_rbf", None) or default_width))
+    if basis is None:
+        basis = SpeciesGaussianRBFLayer(max_Za, cutoff, width)
+    elif isinstance(basis, SpeciesGaussianRBFLayer) and basis.num_rbf is None:
+        basis.bind_width(width)
+    elif getattr(basis, "num_rbf", width) != width:
+        raise ValueError("nwave must match the radial layer width")
+    if window is None:
+        window = EdgeEnvelopeLayer(cutoff, kind="squared_cosine")
+    for layer in (basis, window):
+        if abs(getattr(layer, "cutoff_sr", cutoff) - cutoff) > 1e-4:
+            raise ValueError("orbital input layers must match cutoff_sr")
+    return width, basis, window

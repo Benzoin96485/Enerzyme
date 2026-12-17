@@ -23,6 +23,9 @@ setup(
     packages=find_packages(include=["enerzyme", "enerzyme.*"]),
     package_data={"enerzyme": [
         "data/periodic-table.csv", 
+        "config/recipes/*.yaml",
+        "config/recipe_*.yaml",
+        "config/recipes/recipe.schema.json",
         "models/layers/dispersion/grimme_d3_tables/*.npy", 
         "models/layers/dispersion/grimme_d4_tables/*.pth",
         "models/mp/equivariant/data/Jd.pt",

@@ -22,8 +22,13 @@ from torch.nn import Identity, LayerNorm, Linear, Module, ModuleList, Sequential
 from ..mp.block import Block, BlockState
 from ..mp.core import Embed
 from ..mp.head import Head
+from ..mp.message.angular_tiles import angular_tile_size, angular_tiles
 from ..mp.nn.field_norm import TensorLayerNorm
+from ..mp.nn.guards import can_inline
+from ..mp.nn.radial_projection import projection_key
 from ..mp.aggregate import Aggregate
+from ..mp.ops import scatter_sum
+from ..mp.ops.gated_vector import gated_vector_sum
 from .geometry import angular_dim, geodite_spherical_harmonics
 from ..mp.equivariant.body_order import angular_inner, rejection_inner
 from ..mp.ops.rejection import vector_rejection as vector_rejection
@@ -123,7 +128,9 @@ class Dense(Module):
         torch.nn.init.xavier_uniform_(self.linear.weight)
 
     def forward(self, inputs: Tensor) -> Tensor:
-        output = self.linear(inputs)
+        return self.finish(self.linear(inputs))
+
+    def finish(self, output: Tensor) -> Tensor:
         if self.norm is not None:
             output = self.norm(output)
         if self.activation is not None:
@@ -178,14 +185,19 @@ class NodeInit(Module):
         rbf: Tensor,
         idx_i: Tensor,
         idx_j: Tensor,
+        projected=None,
     ) -> Tensor:
         number, channels = atom_embedding.shape
         if idx_j.numel() == 0:
             message = atom_embedding.new_zeros((number, channels))
         else:
             neighbor = self.neighbor_embedding(atomic_numbers.long())
-            radial = self.radial_proj(rbf)
-            density = torch.tanh(self.density(rbf).square())
+            if projected is None:
+                radial, raw = self.radial_proj(rbf), self.density(rbf)
+            else:
+                radial = self.radial_proj.finish(projected[0])
+                raw = self.density.finish(projected[1])
+            density = torch.tanh(raw.square())
             message = self.aggregate.reduce(neighbor[idx_j] * radial, idx_i, number, density)
         return self.update(torch.cat([atom_embedding, message], dim=-1))
 
@@ -204,10 +216,12 @@ class EdgeInit(Module):
         rbf: Tensor,
         idx_i: Tensor,
         idx_j: Tensor,
+        projected=None,
     ) -> Tensor:
         if idx_j.numel() == 0:
             return scalars.new_zeros((0, self.channels))
-        return (scalars[idx_i] + scalars[idx_j]) * self.radial_proj(rbf)
+        radial = self.radial_proj(rbf) if projected is None else self.radial_proj.finish(projected)
+        return (scalars[idx_i] + scalars[idx_j]) * radial
 
 
 class EquivariantCoupling(Module):
@@ -369,37 +383,65 @@ class InteractionBlock(Module):
         key = self.key(scalars).reshape(number, self.num_heads, self.head_dim)
         filtered = self.scalar_filter(scalars)
         values = self.value(scalars)
-        attended = self.edge_attention(edges).reshape(-1, self.num_heads, self.head_dim)
-        logits = (query[idx_i] * key[idx_j] * attended).sum(dim=-1, keepdim=True)
-        attention = F.silu(logits) / math.sqrt(self.channels)
+        tile = self.tile_size(steerable, idx_i)
+        nodes = (query, key, filtered, values, steerable)
+        fields = (edges, harmonics, idx_i, idx_j)
+        if tile:
+            sums, _ = angular_tiles(self._message_sums, tile, nodes, fields)
+        else:
+            sums, _ = self._message_sums(*nodes, *fields)
+        # Density and its additive constant belong to the full neighborhood.
+        density = torch.tanh(self.density(rbf / self.num_rbf).square())
+        norm = self.aggregate.normalizer(idx_i, number, sums[0], density)
+        scalars = scalars + self.aggregate.apply_normalizer(sums[0], norm)
+        steerable = steerable + self.aggregate.apply_normalizer(sums[1], norm)
+        if self.update_edges:
+            # Both endpoints must see their complete steerable residual.
+            edges = edges + self._edge_update(steerable, harmonics, edges, idx_i, idx_j, tile)
+        return scalars, steerable, edges
+
+    def tile_size(self, steerable, idx_i):
+        return angular_tile_size(
+            self, steerable, idx_i,
+            (InteractionBlock, TensorLayerNorm, Sequential, ModuleList, Dense, Linear,
+             LayerNorm, Aggregate, Identity, torch.nn.SiLU, torch.nn.Sigmoid, torch.nn.Tanh),
+            self.evec_dim if self.update_edges else 0,
+        )
+
+    def drop_attention(self, attention):
         if torch.compiler.is_compiling() and self.training and 0.0 < self.dropout < 1.0:
             # The composite dropout checks numel() under the coordinate VJP.
             # The native operator accepts a symbolic edge count.
-            attention = torch.ops.aten.native_dropout.default(attention, self.dropout, True)[0]
-        else:
-            attention = F.dropout(attention, p=self.dropout, training=self.training)
-        neighbor_values = values[idx_j]
-        if torch.compiler.is_compiling() and values.device.type == "cpu":
+            return torch.ops.aten.native_dropout.default(attention, self.dropout, True)[0]
+        return F.dropout(attention, p=self.dropout, training=self.training)
+
+    def apply_attention(self, attention, neighbor_values):
+        if torch.compiler.is_compiling() and neighbor_values.device.type == "cpu":
             # A scalar/vector split can cut through a head. CPU Inductor drops
             # the partial head when fusing the flattened broadcast into a scatter.
-            channel_weights = attention.squeeze(-1).index_select(1, self._value_head)
-            mixed = channel_weights * neighbor_values
+            channel_weights = attention.index_select(1, self._value_head)
+            return channel_weights * neighbor_values
         else:
             value_heads = neighbor_values.reshape(-1, self.num_heads, 3 * self.head_dim)
-            mixed = (attention * value_heads).reshape(-1, 3 * self.channels)
+            return (attention.unsqueeze(-1) * value_heads).reshape(-1, 3 * self.channels)
+
+    def _message_sums(self, query, key, filtered, values, steerable, edges, harmonics, idx_i, idx_j):
+        number = steerable.shape[0]
+        attended = self.edge_attention(edges).reshape(-1, self.num_heads, self.head_dim)
+        logits = (query[idx_i] * key[idx_j] * attended).sum(dim=-1, keepdim=True)
+        attention = F.silu(logits) / math.sqrt(self.channels)
+        attention = self.drop_attention(attention)
+        neighbor_values = values[idx_j]
+        mixed = self.apply_attention(attention.squeeze(-1), neighbor_values)
         mixed = mixed + self.edge_filter(edges) * filtered[idx_j]
         scalar_message, direction_gate, feature_gate = mixed.split(self.channels, dim=-1)
-        steerable_message = (
-            direction_gate.unsqueeze(1) * harmonics.unsqueeze(-1)
-            + feature_gate.unsqueeze(1) * steerable[idx_j]
+        # The advanced indexing above also accepts negative senders.
+        sender = torch.where(idx_j < 0, idx_j + number, idx_j)
+        vectors = gated_vector_sum(
+            steerable, harmonics, direction_gate, feature_gate, idx_i, sender, number,
+            training=self.training,
         )
-        density = torch.tanh(self.density(rbf / self.num_rbf).square())
-        norm = self.aggregate.normalizer(idx_i, number, scalar_message, density)
-        scalars = scalars + self.aggregate.reduce_with_normalizer(scalar_message, idx_i, number, norm)
-        steerable = steerable + self.aggregate.reduce_with_normalizer(steerable_message, idx_i, number, norm)
-        if self.update_edges:
-            edges = edges + self._edge_update(steerable, harmonics, edges, idx_i, idx_j)
-        return scalars, steerable, edges
+        return (scatter_sum(scalar_message, idx_i, number), vectors), None
 
     def _edge_update(
         self,
@@ -408,6 +450,7 @@ class InteractionBlock(Module):
         edges: Tensor,
         idx_i: Tensor,
         idx_j: Tensor,
+        tile: int = 0,
     ) -> Tensor:
         query = self.value_query(steerable)
         key_parts = [
@@ -417,6 +460,13 @@ class InteractionBlock(Module):
             )
         ]
         key = torch.cat(key_parts, dim=1)
+        if tile:
+            _, update = angular_tiles(self._edge_terms, tile, (query, key), (harmonics, edges, idx_i, idx_j))
+        else:
+            _, update = self._edge_terms(query, key, harmonics, edges, idx_i, idx_j)
+        return update
+
+    def _edge_terms(self, query, key, harmonics, edges, idx_i, idx_j):
         query_i = split_degrees(query[idx_i], self.lmax, dim=1)
         key_j = split_degrees(key[idx_j], self.lmax, dim=1)
         direction = split_degrees(harmonics, self.lmax, dim=1)
@@ -427,7 +477,7 @@ class InteractionBlock(Module):
             else:
                 contribution = angular_inner(receiver, sender)
             weight = weight + contribution
-        return self.edge_mlp(edges) * self.edge_gate(weight)
+        return (), self.edge_mlp(edges) * self.edge_gate(weight)
 
 
 class GeoditeEmbed(Embed):
@@ -442,6 +492,16 @@ class GeoditeEmbed(Embed):
         self.node_init = NodeInit(width, num_rbf, max_Za)
         self.edge_init = EdgeInit(width, num_rbf)
 
+    def radial_projections(self):
+        if (type(self.node_init) is not NodeInit or type(self.edge_init) is not EdgeInit
+                or not all(can_inline(m) for m in (self, self.node_init, self.edge_init))):
+            return ()
+        maps = self.node_init.radial_proj, self.node_init.density, self.edge_init.radial_proj
+        if any(type(m) is not Dense or type(m.linear) is not Linear or m.linear.bias is not None
+               or not can_inline(m) or not can_inline(m.linear) for m in maps):
+            return ()
+        return tuple(m.linear for m in maps)
+
     def forward(self, inputs, ctx):
         x = inputs["atom_embedding"]
         z = inputs["Za"].long()
@@ -451,8 +511,13 @@ class GeoditeEmbed(Embed):
             raise ValueError(f"rbf must have shape [E, {self.num_rbf}], got {tuple(ctx.rbf.shape)}")
         if x.shape[0] != z.shape[0]:
             raise ValueError(f"atom_embedding has {x.shape[0]} atoms but Za has {z.shape[0]}")
-        scalar = self.node_init(x, z, ctx.rbf, ctx.receiver, ctx.sender)
-        edges = self.edge_init(scalar, ctx.rbf, ctx.receiver, ctx.sender)
+        nodes, pair = (), ()
+        if not torch.compiler.is_compiling() and "_projection_group" in ctx.cache:
+            projected = [ctx.cache.get(projection_key(m, "rbf")) for m in self.radial_projections()]
+            if projected and all(value is not None for value in projected):
+                nodes, pair = (projected[:2],), (projected[2],)
+        scalar = self.node_init(x, z, ctx.rbf, ctx.receiver, ctx.sender, *nodes)
+        edges = self.edge_init(scalar, ctx.rbf, ctx.receiver, ctx.sender, *pair)
         vector = scalar.new_zeros((ctx.num_nodes, self.angular_dim, self.width))
         harmonics = (geodite_spherical_harmonics(ctx.unit(), self.lmax) if ctx.num_edges else
                      ctx.vec.new_zeros((0, self.angular_dim)))
@@ -476,9 +541,17 @@ class GeoditeBlock(Block):
         self.coupling = coupling
 
     def forward(self, state, ctx):
-        x, v, edges = self.message(state.scalar, state.equi, state.edge,
-                                   ctx.cache["geodite_harmonics"], ctx.rbf, ctx.receiver, ctx.sender)
-        x, v = self.coupling(x, v)
+        result = None
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_geodite import execute
+
+            result = execute(self, state, ctx)
+        if result is None:
+            x, v, edges = self.message(state.scalar, state.equi, state.edge,
+                                       ctx.cache["geodite_harmonics"], ctx.rbf, ctx.receiver, ctx.sender)
+            x, v = self.coupling(x, v)
+        else:
+            x, v, edges = result
         x0, v0 = self.message.norm(state.aux["isolated"], state.aux["isolated_vector"])
         x0, v0 = self.coupling(x0, v0)
         return BlockState(x, v, edges, {"isolated": x0, "isolated_vector": v0})

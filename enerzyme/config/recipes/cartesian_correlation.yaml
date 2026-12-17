@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# Carry a symmetric traceless rank-two moment across two shared interactions.
+schema: 2
+channels: 8
+num_rbf: 8
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+element_types: 101
+state:
+  axes: {domain: edge, irrep: 'cartesian:2', width: 1}
+  moment: {domain: node, irrep: 'cartesian:2', width: C}
+blocks:
+  seed:
+    ops:
+      - [dyad, cartesian_dyad, bond_vector, 2]
+      - [harmonic, cartesian_project, dyad]
+      - [initial, cartesian_zeros, x, 2]
+    returns: {x: x, axes: harmonic, moment: initial}
+  step:
+    ops:
+      - [radial, linear_no_bias, rbf, C]
+      - [gate, mul, window, radial]
+      - [neighbor, sender, x]
+      - [weighted, mul, gate, neighbor]
+      - [message, mul, weighted, axes]
+      - [pooled, sum_receiver, message]
+      - [delta, cartesian_linear, pooled, C]
+      - [updated, add, moment, delta]
+      - [invariant, cartesian_couple, updated, updated, 0]
+      - [shift, cartesian_conditioned, invariant, attributes, {width: C, bias: true}]
+      - [result, add, x, shift]
+    returns: {x: result, axes: axes, moment: updated}
+schedule: [seed, step, step]

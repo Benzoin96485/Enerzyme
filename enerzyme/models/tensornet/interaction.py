@@ -85,6 +85,8 @@ class TensorNetEmbedding(Module):
         hat: Tensor,
         rbf: Tensor,
         window: Tensor,
+        *,
+        projections: tuple[Tensor, Tensor, Tensor] | None = None,
     ) -> Tensor:
         n_atoms = atom_embedding.shape[0]
         width = self.dim_embedding
@@ -94,14 +96,9 @@ class TensorNetEmbedding(Module):
         projected = F.linear(atom_embedding, weights).reshape(n_atoms, width, 2)
         receiver = projected[..., 0] + self.pair_mix.bias
         pair = receiver[idx_i] + projected[..., 1][idx_j]
-        radial = torch.stack(
-            (
-                self.distance_proj1(rbf),
-                self.distance_proj2(rbf),
-                self.distance_proj3(rbf),
-            ),
-            dim=1,
-        )
+        if projections is None:
+            projections = self.distance_proj1(rbf), self.distance_proj2(rbf), self.distance_proj3(rbf)
+        radial = torch.stack(projections, dim=1)
         processed = window.unsqueeze(-1).unsqueeze(-1) * pair.unsqueeze(1) * radial
         iso, skew, traceless = aggregate_edge_tensors(
             hat, processed, idx_i, n_atoms
@@ -118,11 +115,12 @@ class TensorNetEmbedding(Module):
         return compose_tensor(iso, skew, traceless)
 
 
-def scalar_edge_gates(edge_input: Tensor, linears_scalar: ModuleList, window: Tensor, width: int) -> Tensor:
+def scalar_edge_gates(edge_input: Tensor, linears_scalar: ModuleList, window: Tensor, width: int,
+                      projected: Tensor | None = None) -> Tensor:
     """SiLU MLP, cutoff window, then ``[E, 3, F]`` gates."""
     edge = edge_input
-    for linear in linears_scalar:
-        edge = F.silu(linear(edge))
+    for k, linear in enumerate(linears_scalar):
+        edge = F.silu(projected if k == 0 and projected is not None else linear(edge))
     return (edge * window.unsqueeze(-1)).reshape(-1, 3, width)
 
 
@@ -202,8 +200,10 @@ class TensorNetInteraction(Module):
         rbf: Tensor,
         window: Tensor,
         charge_scale: Tensor,
+        *,
+        projected: Tensor | None = None,
     ) -> Tensor:
-        edge = scalar_edge_gates(rbf, self.linears_scalar, window, self.dim_embedding)
+        edge = scalar_edge_gates(rbf, self.linears_scalar, window, self.dim_embedding, projected)
         return tensor_message_update(
             features,
             edge,

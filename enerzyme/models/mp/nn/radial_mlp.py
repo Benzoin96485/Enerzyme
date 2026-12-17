@@ -157,39 +157,23 @@ class RadialFunctionExpand(RadialMLP):
         self.use_rad_l_parametrization = use_rad_l_parametrization
         self.use_expand = use_expand
         if self.use_expand:
-            if not self.use_rad_l_parametrization:
-                expand_index = []
-                offset = 0
-                for m in range(self.mmax + 1):
-                    index = torch.arange((self.lmax + 1 - m))
-                    index = index + offset
-                    expand_index.append(index)
-                    if m > 0:
-                        expand_index.append(index)
-                    offset = offset + len(index)
-                expand_index = torch.cat(expand_index, dim=0).long()
-                self.register_buffer("expand_index", expand_index)
-                self.num_m_components = offset
-                assert channels_list[-1] % self.num_m_components == 0
-            else:
-                assert self.lmax == self.mmax
-                expand_index = torch.zeros([((self.lmax + 1) ** 2)]).long()
-                start_idx = 0
-                for l in range(self.lmax + 1):
-                    length = 2 * l + 1
-                    expand_index[start_idx : (start_idx + length)] = l
-                    start_idx = start_idx + length
-                self.register_buffer("expand_index", expand_index)
-                assert channels_list[-1] % (self.lmax + 1) == 0
+            from ..equivariant.so2.utils import so2_expand_index, so3_expand_index
 
-    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+            expand = so3_expand_index if self.use_rad_l_parametrization else so2_expand_index
+            count, expand_index = expand(self.mmax, self.lmax)
+            if not self.use_rad_l_parametrization:
+                self.num_m_components = count
+            self.register_buffer("expand_index", expand_index)
+            assert channels_list[-1] % count == 0
+
+    def forward(self, inputs: torch.Tensor, *, compact: bool = False) -> torch.Tensor:
+        """Optionally return one row per degree/order before broadcasting."""
         outputs = super().forward(inputs)
         if self.use_expand:
-            if not self.use_rad_l_parametrization:
-                outputs = outputs.view(outputs.shape[0], self.num_m_components, -1)
-            else:
-                outputs = outputs.view(outputs.shape[0], (self.lmax + 1), -1)
-            outputs = torch.index_select(outputs, dim=1, index=self.expand_index)
+            count = self.lmax + 1 if self.use_rad_l_parametrization else self.num_m_components
+            outputs = outputs.unflatten(-1, (count, outputs.shape[-1] // count))
+            if not compact:
+                outputs = torch.index_select(outputs, dim=1, index=self.expand_index)
         return outputs
 
 
@@ -212,6 +196,7 @@ class NequixRadialMLP(nn.Module):
 
     def __init__(self, sizes: Sequence[int], init_scale: float = 4.0) -> None:
         super().__init__()
+        self.init_scale = float(init_scale)
         widths = [int(size) for size in sizes]
         if len(widths) < 2:
             raise ValueError(f"radial MLP needs at least two widths, got {widths}")

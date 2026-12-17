@@ -14,14 +14,17 @@ import math
 from typing import Dict, List, Optional, Sequence
 
 import torch
-from ..mp.message.irreps import irreps_convolution
 from e3nn import o3
 from e3nn.nn import Gate, NormActivation
 from torch import Tensor, nn
 
-from ..mp.nn.activation import resolve_scalar_activation
+from ..mp.block import Block, BlockState
 from ..mp.equivariant.e3nn import tp_out_irreps_with_instructions
-from ..mp.nn.radial_mlp import radial_mlp
+from ..mp.message.irreps import irreps_convolution, nequip_update
+from ..mp.nn.activation import resolve_scalar_activation
+from ..mp.nn.guards import can_inline
+from ..mp.nn.radial_mlp import RadialMLP, radial_mlp
+from ..mp.nn.radial_projection import cached_projection, linear_prefix, projected_tail
 
 
 def _parity_key(parity: int) -> str:
@@ -179,13 +182,16 @@ class NequIPInteraction(nn.Module):
         edge_dst: Tensor,
         edge_attr: Tensor,
         edge_embed: Tensor,
+        radial_weights: Optional[Tensor] = None,
     ) -> Tensor:
         if self.sc is not None:
             skip = self.sc(features, node_attrs)
         else:
             skip = None
         mixed = self.linear_1(features) * self.neighbor_scale.to(dtype=features.dtype)
-        aggregated = irreps_convolution(self.tp, self.radial_mlp, mixed, edge_src, edge_dst, edge_attr, edge_embed)
+        aggregated = irreps_convolution(
+            self.tp, self.radial_mlp, mixed, edge_src, edge_dst, edge_attr, edge_embed, weights=radial_weights
+        )
         out = self.linear_2(aggregated)
         if skip is not None:
             out = out + skip
@@ -236,7 +242,9 @@ class NequIPConv(nn.Module):
             )
         scalar_acts = _resolve_acts(nonlinearity_scalars)
         gate_acts = _resolve_acts(nonlinearity_gates)
+        self.activation_options = dict(mode=nonlinearity_type, even=scalar_acts["e"])
         if nonlinearity_type == "gate":
+            self.activation_options.update(odd=scalar_acts["o"], gate=gate_acts["e"])
             if gated.dim > 0:
                 gate_ir = (
                     "0e" if tp_path_exists(self.irreps_in, edge, "0e") else "0o"
@@ -293,12 +301,48 @@ class NequIPConv(nn.Module):
         edge_dst: Tensor,
         edge_attr: Tensor,
         edge_embed: Tensor,
+        radial_weights: Optional[Tensor] = None,
     ) -> Tensor:
         previous = features
-        updated = self.interaction(
-            features, node_attrs, edge_src, edge_dst, edge_attr, edge_embed
-        )
+        args = features, node_attrs, edge_src, edge_dst, edge_attr, edge_embed
+        if radial_weights is None:
+            updated = self.interaction(*args)
+        else:
+            updated = self.interaction(*args, radial_weights)
         updated = self.nonlin(updated)
         if self.resnet:
             updated = previous + updated
         return updated
+
+
+class NequIPBlock(Block):
+    """Expose the affine prefix of the radial MLP feeding the tensor product."""
+
+    def __init__(self, module: NequIPConv):
+        super().__init__()
+        self.module = module
+
+    def radial_projection(self):
+        if type(self) is not NequIPBlock or type(self.module) is not NequIPConv:
+            return None
+        interaction = self.module.interaction
+        if type(interaction) is not NequIPInteraction or type(interaction.radial_mlp) is not RadialMLP:
+            return None
+        radial = interaction.radial_mlp
+        if radial.offset is not None or not all(can_inline(m) for m in (self, self.module, interaction, radial)):
+            return None
+        return linear_prefix(radial.net)
+
+    def forward(self, state, ctx):
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_irreps import nequip_step
+
+            result = nequip_step(self, state, ctx)
+            if result is not None:
+                return result
+        projected = cached_projection(self, ctx)
+        if projected is None:
+            return nequip_update(self.module, state, ctx)
+        weights = projected_tail(self.module.interaction.radial_mlp.net, projected)
+        x = self.module(state.equi, ctx.inputs["atom_embedding"], ctx.sender, ctx.receiver, state.edge, ctx.rbf, weights)
+        return BlockState(equi=x, edge=state.edge)

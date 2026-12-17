@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# Keep signed scalars and take the norm of each higher degree before
+# the attention heads compare neighbors. Include only valid rows in the mean.
+schema: 2
+channels: 16
+num_rbf: 8
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+biknn: {max_neighbors: 12, heads: 2, frequencies: 8, edge_lmax: 2, node_lmax: 1, use_freq_mask: false}
+blocks:
+  environment:
+    ops:
+      - [hidden, linear, x, 8]
+      - [source, slot_gather, hidden, slot_graph]
+      - [angular, slot_invariants, source, slot_graph, 4]
+      - [pair, concat, angular, slot_rbf]
+      - [project, linear, pair, C]
+      - [active, silu, project]
+      - [attended, slot_attention, active, slot_graph]
+      - [environment, slot_mean, attended, slot_valid]
+      - [out, add, x, environment]
+    returns: {x: out}
+schedule: [environment]

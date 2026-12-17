@@ -1,4 +1,5 @@
 from functools import partial
+import json
 from typing import Iterable, Optional, Callable, Dict, Any, Literal, List
 from collections import defaultdict
 import time, os, logging, contextlib, random
@@ -750,6 +751,18 @@ class Trainer:
         if self.refresh_patience is not None:
             refresh_patience = self.refresh_patience
         self._set_seed(self.seed + (model_rank if model_rank is not None else 0))
+        if hasattr(model, "recipe_plan") or hasattr(model, "block_recipe"):
+            def save_recipe():
+                if hasattr(model, "block_recipe"):
+                    plan = {"architecture": model.block_recipe.get("preset") or model.architecture,
+                            "block_recipe": model.block_recipe}
+                else:
+                    plan = {"recipe": model.recipe_spec, "plan": model.recipe_plan}
+                with atomic_output(os.path.join(dump_dir, "recipe_plan.json")) as path:
+                    with open(path, "w", encoding="utf8") as output:
+                        json.dump(plan, output, indent=2)
+
+            run_rank0_exclusive(save_recipe, sync_dir=dump_dir, name="recipe_plan")
         if self.lightning:
             return self._fit_lightning(model, pretrain_path, train_dataset, valid_dataset, test_dataset,
                                        loss_terms, dump_dir, transform)

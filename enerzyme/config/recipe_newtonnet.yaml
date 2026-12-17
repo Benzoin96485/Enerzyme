@@ -1,0 +1,90 @@
+# The three interactions have independent weights. Each carries Cartesian
+# force and displacement features plus a single latent force per atom.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+        # latent_force_cosine: {weight: 1.0}
+      build_params:
+        dim_embedding: 128
+        num_rbf: 20
+        max_Za: 94
+        cutoff_sr: 5.0
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: true
+          window_exponent: 9
+          state:
+            displacement: {domain: node, irrep: 1o, width: C}
+            latent: {domain: node, irrep: 1o, width: 1}
+          output_features:
+            latent_force: {state: latent, reduce: sum}
+          blocks:
+            layer0: &interaction
+              ops:
+                # Window the bias as well as the radial contribution.
+                - [radial, linear, rbf, C]
+                - [edge, mul, radial, window]
+                - [a_hidden, linear, x, C]
+                - [a_act, silu, a_hidden]
+                - [a, linear, a_act, C]
+                - [center, receiver, a]
+                - [neighbor, sender, a]
+                - [weighted, mul, edge, center]
+                - [message, mul, weighted, neighbor]
+                - [delta, sum_receiver, message]
+                - [atom, add, x, delta]
+                # Symmetric magnitudes give opposite forces on reverse edges.
+                - [magnitude, linear_no_bias, message, 1]
+                - [pair, mul, magnitude, direction]
+                - [net, sum_receiver, pair]
+                - [next_latent, add, latent, net]
+                - [f_hidden, linear_no_bias, message, C]
+                - [f_act, silu, f_hidden]
+                - [f, linear_no_bias, f_act, C]
+                - [force_edge, mul, f, pair]
+                - [force_update, sum_receiver, force_edge]
+                - [force, add, v, force_update]
+                # Replace the displacement with a force response and a
+                # weighted sum of the neighbors' previous displacements.
+                - [r_hidden, linear, atom, {width: C, gain: 0.001}]
+                - [r_act, silu, r_hidden]
+                - [r, linear, r_act, C]
+                - [response, mul, r, force]
+                - [ext_hidden, linear_no_bias, message, C]
+                - [ext_act, silu, ext_hidden]
+                - [ext, linear_no_bias, ext_act, C]
+                - [previous, sender, displacement]
+                - [transport, mul, ext, previous]
+                - [incoming_dr, sum_receiver, transport]
+                - [dr, add, incoming_dr, response]
+                - [work, dot, force, dr]
+                - [u_hidden, linear, atom, C]
+                - [u_act, silu, u_hidden]
+                - [u, linear, u_act, C]
+                - [correction, mul, u, work]
+                - [next_atom, sub, atom, correction]
+              returns: {x: next_atom, v: force, displacement: dr, latent: next_latent}
+            layer1: *interaction
+            layer2: *interaction
+          schedule: [layer0, layer1, layer2]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: default, trainable: false, apply_cutoff_fn: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: mlp
+            hidden_dims: [128, 64]
+            activation_fn: swish
+            activation_params: {dim_feature: 1, initial_alpha: 1.0, initial_beta: 1.0, learnable: false}
+        - name: EnergyReduce
+        - name: Force

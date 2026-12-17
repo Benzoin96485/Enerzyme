@@ -1,0 +1,103 @@
+# DPA4C Nano. The radial layer emits the projected amplitudes and window
+# separately, so that the same taper applies to the learned pair shift.
+# To fit the optional diagonal calibration, pass atom_feature from an
+# uncalibrated batch to model.blocks[0].fn.op_calibrated.fit_output_calibration.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      build_params:
+        dim_embedding: 8
+        num_rbf: 8
+        max_Za: 94
+        cutoff_sr: 6.0
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          window_input: edge_envelope_weight
+          state:
+            descriptor: {domain: node, irrep: 0e, width: 70}
+          output_state: descriptor
+          blocks:
+            moments:
+              ops:
+                # Ordered pair SwiGLU and bounded FiLM scale and shift.
+                - [center, receiver, x]
+                - [neighbor, sender, x]
+                - [pair, concat, center, neighbor]
+                - [pre, linear_no_bias, pair, {width: 96, init: torch}]
+                - [[gate, value], split, pre]
+                - [activated, silu, gate]
+                - [hidden, mul, activated, value]
+                - [logits, linear_no_bias, hidden, {width: 2C, init: torch}]
+                - [bounded_input, scale, logits, 0.1]
+                - [bounded, tanh, bounded_input]
+                - [[delta, offset], split, bounded]
+                - [unit, ones_like, delta]
+                - [gain, add, unit, delta]
+                - [pair_sum, add, center, neighbor]
+                - [shift, add, pair_sum, offset]
+                - [scaled, mul, gain, rbf]
+                - [amplitude, add, scaled, shift]
+
+                # Weighted scalar and directional moments have distinct masses.
+                - [window2, mul, window, window]
+                - [window4, mul, window2, window2]
+                - [powers, concat, window2, window4]
+                - [power_sum, sum_receiver, powers]
+                - [masses, sqrt_offset, power_sum, 0.25]
+                - [[mass0, massL], split, masses]
+                - [weighted, mul, amplitude, window]
+                - [sum0, sum_receiver, weighted]
+                - [moment0, normalize_moment, sum0, mass0]
+                - [[prefix, unused], split, weighted]
+                - [angular, mul, prefix, window]
+                - [[y1, y2], cartesian_harmonics, bond_vector, {lmax: 2, epsilon: 1.0e-7}]
+                - [msg1, mul, angular, y1]
+                - [msg2, mul, angular, y2]
+                - [sum1, sum_receiver, msg1]
+                - [sum2, sum_receiver, msg2]
+                - [moment1, normalize_moment, sum1, massL]
+                - [moment2, normalize_moment, sum2, massL]
+
+                # Align before both exact Grams and low-rank probe contractions.
+                - [mix1, zero_linear_no_bias, moment1, 4]
+                - [mix2, zero_linear_no_bias, moment2, 4]
+                - [aligned1, add, moment1, mix1]
+                - [aligned2, add, moment2, mix2]
+                - [gram1, channel_gram, aligned1]
+                - [gram2, channel_gram, aligned2]
+                - [probe1, orthonormal_probe, aligned1, 4]
+                - [probe2, orthonormal_probe, aligned2, 2]
+                - [[cubic112, quartic], vector_tensor_invariants, probe1, probe2]
+                - [cubic222, gaunt_bispectrum, probe2, probe2, probe2]
+                - [grams, concat, gram1, gram2]
+                - [cubics, concat, cubic112, cubic222]
+                - [low, concat, moment0, grams]
+                - [high, concat, cubics, quartic]
+                - [invariants, concat, low, high]
+                - [tail, concat, masses, x]
+                - [raw, concat, invariants, tail]
+                - [calibrated, descriptor_calibration, raw, C]
+              returns: {x: x, descriptor: calibrated}
+          schedule: [moments]
+      layers:
+        - name: RangeSeparation
+        - name: RandomAtomEmbedding
+        - name: DPA4CRadial
+          params: {basis_type: bessel, n_radial: 16, radial_modes: 0}
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: mlp
+            hidden_dims: [96, 96, 96]
+            identity_residual: true
+            use_bias_out: true
+            activation_fn: swish
+            activation_params: {initial_beta: 1.0, learnable: false}
+            keep_feature: false
+        - name: EnergyReduce
+        - name: Force

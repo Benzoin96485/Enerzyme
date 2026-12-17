@@ -24,6 +24,10 @@ Modelhub:
         - name: RandomAtomEmbedding
         - name: Core
           params:
+            # Enable independently without changing native checkpoint names.
+            # use_fused_edges: true
+            # use_fused_grid: true
+            # use_cartesian: true
             sphere_channels: 64
             attn_hidden_channels: 64
             num_heads: 4

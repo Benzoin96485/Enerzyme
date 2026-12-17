@@ -21,51 +21,23 @@ from typing import List
 import torch
 from torch import Tensor, nn
 
-from ..mp.basis.envelope import exponential_switch, polynomial_transition
+from ..mp.radial_stack import build_radial_stack
 from ..layers import BaseAtomEmbedding, RangeSeparationLayer
 from .geometry import AnglePairs
 
 
 class DPA3Embed(Embed):
-    def __init__(
-        self,
-        n_dim,
-        a_dim,
-        e_rcut,
-        e_rcut_smth,
-        a_rcut,
-        a_rcut_smth,
-        update_angle,
-        edge_init_use_dist,
-        switch,
-        switch_decay,
-        env_protection,
-        stat_std,
-        act,
-        edge_embed,
-        angle_embed,
-    ):
+    def __init__(self, n_dim, a_dim, e_rcut, a_rcut, update_angle, stat_std, num_rbf, act, angle_embed):
         super().__init__()
         self.n_dim = n_dim
         self.a_dim = a_dim
         self.e_rcut = e_rcut
-        self.e_rcut_smth = e_rcut_smth
         self.a_rcut = a_rcut
-        self.a_rcut_smth = a_rcut_smth
         self.update_angle = update_angle
-        self.edge_init_use_dist = edge_init_use_dist
-        self.switch = switch
-        self.switch_decay = switch_decay
-        self.env_protection = env_protection
         self.stat_std = stat_std
+        self.num_rbf = num_rbf
         self.act = act
-        self.edge_embed = edge_embed
         self.angle_embed = angle_embed
-
-    def _switch(self, distance: Tensor, cutoff: float, cuton: float) -> Tensor:
-        if self.switch == "polynomial":
-            return polynomial_transition(distance, cutoff, cuton)
-        return exponential_switch(distance, cutoff, cuton, self.switch_decay)
 
     def _embed_angles(self, pairs: AnglePairs, vij: Tensor, dist: Tensor) -> Tensor:
         assert self.angle_embed is not None
@@ -117,22 +89,27 @@ class DPA3Embed(Embed):
         num_nodes = int(inputs["atom_embedding"].shape[0])
         if inputs["atom_embedding"].ndim != 2 or inputs["atom_embedding"].shape[-1] != self.n_dim:
             raise ValueError(
-                f"atom_embedding must be (N, {self.n_dim}), got {tuple(inputs["atom_embedding"].shape)}"
+                f"atom_embedding must be (N, {self.n_dim}), got {tuple(inputs['atom_embedding'].shape)}"
             )
         self._check_edges(ctx.dist, ctx.vec, ctx.receiver, ctx.sender, num_nodes)
 
+        if ctx.rbf.shape != (ctx.num_edges, self.num_rbf):
+            raise ValueError(f"DPA3 rbf must have shape [edges, {self.num_rbf}]")
         edges = ctx.within(self.e_rcut)
-        dist, vij = edges.dist, edges.vec
-        idx_i, idx_j = edges.receiver, edges.sender
-        edge_switch = self._switch(dist, self.e_rcut, self.e_rcut_smth)
-        angle_switch = self._switch(dist, self.a_rcut, self.a_rcut_smth)
-        denom = (dist + self.env_protection).clamp(min=1e-12)
-        radial = (edge_switch / denom / self.stat_std).unsqueeze(-1)
-        h = edge_switch.unsqueeze(-1) * vij / denom.square().unsqueeze(-1) / self.stat_std
-        if self.edge_init_use_dist:
-            edge = self.edge_embed(dist.unsqueeze(-1))
-        else:
-            edge = self.act(self.edge_embed(radial))
+        idx_i, idx_j, vij = edges.receiver, edges.sender, edges.vec
+        # Split all fields in one operation. A slice + unbind and a second
+        # slice can lose a coordinate-gradient contribution in CPU Inductor.
+        dist, edge_switch, angle_switch, denom2, edge = edges.rbf.split((1, 1, 1, 1, self.num_rbf - 4), dim=-1)
+        dist = dist.squeeze(-1)
+        edge_switch = edge_switch.squeeze(-1)
+        angle_switch = angle_switch.squeeze(-1)
+        denom2 = denom2.squeeze(-1)
+        # Packing with the length promotes a low-precision linear output.
+        # Restore the original edge state before residual updates in AMP.
+        if edge.dtype != torch.float64 and torch.is_autocast_enabled(edge.device.type):
+            edge = edge.to(dtype=torch.get_autocast_dtype(edge.device.type))
+        # Preserve the order of the original directional weighting.
+        h = edge_switch.unsqueeze(-1) * vij / denom2.unsqueeze(-1) / self.stat_std
 
         if self.update_angle:
             first, second = edges.triplets("receiver", cutoff=self.a_rcut, include_self=True, strict=True)
@@ -158,7 +135,6 @@ class DPA3Embed(Embed):
 
 
 def build_stack(core, built_layers: List[nn.Module]) -> None:
-    core.adopt_radius_stack(built_layers)
     for layer in built_layers:
         if isinstance(layer, BaseAtomEmbedding) and int(layer.dim_embedding) != core.n_dim:
             raise ValueError(f"atom embedding width {layer.dim_embedding} must equal DPA3 n_dim {core.n_dim}")
@@ -168,6 +144,7 @@ def build_stack(core, built_layers: List[nn.Module]) -> None:
                     f"RangeSeparation cutoff_sr ({layer.cutoff_sr}) must be "
                     f">= DPA3 e_rcut ({core.e_rcut})"
                 )
+    build_radial_stack(core, built_layers, allow_larger_cutoff=True)
 
 
 def repflow_step(block, state, ctx):

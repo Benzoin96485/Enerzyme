@@ -4,9 +4,10 @@ import torch
 
 from .. import layers
 from ..mp.ops import batch_size_from_counts
+from ..mp.replay import EnergyForceReplay
 
 
-class FixedGraph:
+class FixedGraph(EnergyForceReplay):
     """Capture an eval stack for repeated energy and force calls.
 
     Supply a complete candidate list, including periodic images and a skin
@@ -25,10 +26,8 @@ class FixedGraph:
                 or tuple(map(type, model.pre_sequence)) != pre
                 or tuple(map(type, model.post_sequence)) != post):
             raise ValueError("FixedGraph requires the default E2Former-V3 stack in eval mode")
-        if not batch["Ra"].is_cuda:
-            raise ValueError("FixedGraph requires CUDA positions")
+        super().__init__(batch["Ra"])
         self.model = model
-        self.positions = batch["Ra"].detach().clone().requires_grad_()
         with torch.cuda.device(self.positions.device), torch.enable_grad():
             self._capture(batch)
 
@@ -61,25 +60,6 @@ class FixedGraph:
                 idx_i_sr=i, idx_j_sr=j, vij_sr=geometry["vij"], cutoff_values_sr=cutoff,
                 rbf=basis.get_rbf(d, cutoff),
             )
-            out = model.post_sequence(dict(**static, **features, Ra=self.positions))
-            return out["E"].detach(), out["Fa"].detach()
+            return model.post_sequence(dict(**static, **features, Ra=self.positions))
 
-        stream = torch.cuda.Stream(device=self.positions.device)
-        current = torch.cuda.current_stream()
-        stream.wait_stream(current)
-        with torch.cuda.stream(stream):
-            for _ in range(3):
-                step()
-        current.wait_stream(stream)
-        self.graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(self.graph, stream=stream):
-            self.energy, self.forces = step()
-
-    def __call__(self, positions):
-        if (positions.device != self.positions.device or positions.dtype != self.positions.dtype
-                or positions.shape != self.positions.shape):
-            raise ValueError("Expected captured position shape, device and dtype")
-        with torch.cuda.device(self.positions.device), torch.no_grad():
-            self.positions.copy_(positions)
-            self.graph.replay()
-            return self.energy.clone(), self.forces.clone()
+        self._record(step)

@@ -1,0 +1,112 @@
+# ALIGNN atom-wise potential. Each pair of coupled layers first updates atoms and
+# bonds, then treats the new bonds as line-graph nodes and angles as edges.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 64
+        num_rbf: 80
+        max_Za: 94
+        cutoff_sr: 8.0
+        Hartree_in_E: 27.211386245988
+        Bohr_in_R: 0.5291772105638411
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          triplets:
+            kind: line_graph
+            backtracking: true
+            basis: {kind: gaussian_cosine, width: 40}
+          state:
+            bond: {domain: edge, irrep: 0e, width: C}
+            angle: {domain: triplet, irrep: 0e, width: C}
+          blocks:
+            seed:
+              ops:
+                - [atom_linear, linear, x, &channels {width: C, init: torch}]
+                - [atom_norm, feature_norm, atom_linear, layer]
+                - [atom_embedding_out, silu, atom_norm]
+                - [bond1_linear, linear, rbf, *channels]
+                - [bond1_norm, feature_norm, bond1_linear, layer]
+                - [bond1, silu, bond1_norm]
+                - [bond2_linear, linear, bond1, *channels]
+                - [bond2_norm, feature_norm, bond2_linear, layer]
+                - [bond2, silu, bond2_norm]
+                - [angle1_linear, linear, angular, *channels]
+                - [angle1_norm, feature_norm, angle1_linear, layer]
+                - [angle1, silu, angle1_norm]
+                - [angle2_linear, linear, angle1, *channels]
+                - [angle2_norm, feature_norm, angle2_linear, layer]
+                - [angle2, silu, angle2_norm]
+              returns: {x: atom_embedding_out, bond: bond2, angle: angle2}
+            layer0: &coupled
+              ops:
+                - sequence: &atom_update
+                    - [src_gate, linear, x, *channels]
+                    - [dst_gate, linear, x, *channels]
+                    - [edge_gate, linear, bond, *channels]
+                    - [src, sender, src_gate]
+                    - [dst, receiver, dst_gate]
+                    - [pair, add, src, dst]
+                    - [message, add, pair, edge_gate]
+                    - [gate, sigmoid, message]
+                    - [src_update, linear, x, *channels]
+                    - [dst_update, linear, x, *channels]
+                    - [value, sender, dst_update]
+                    - [weighted, mul, value, gate]
+                    - [numerator, sum_receiver, weighted]
+                    - [denominator, sum_receiver, gate]
+                    - [mean, divide_offset, numerator, denominator, 1.0e-6]
+                    - [updated, add, src_update, mean]
+                    - [norm_nodes, feature_norm, updated, layer]
+                    - [delta, silu, norm_nodes]
+                    - [next_atom, add, x, delta]
+                    - [norm_edges, feature_norm, message, layer]
+                    - [edge_delta, silu, norm_edges]
+                    - [mid_bond, add, bond, edge_delta]
+                - [line_src_gate, linear, mid_bond, *channels]
+                - [line_dst_gate, linear, mid_bond, *channels]
+                - [line_edge_gate, linear, angle, *channels]
+                - [line_src, incoming, line_src_gate]
+                - [line_dst, outgoing, line_dst_gate]
+                - [line_pair, add, line_src, line_dst]
+                - [line_message, add, line_pair, line_edge_gate]
+                - [line_gate, sigmoid, line_message]
+                - [line_src_update, linear, mid_bond, *channels]
+                - [line_dst_update, linear, mid_bond, *channels]
+                - [line_value, incoming, line_dst_update]
+                - [line_weighted, mul, line_value, line_gate]
+                - [line_numerator, sum_triplets, line_weighted]
+                - [line_denominator, sum_triplets, line_gate]
+                - [line_mean, divide_offset, line_numerator, line_denominator, 1.0e-6]
+                - [line_updated, add, line_src_update, line_mean]
+                - [line_norm_nodes, feature_norm, line_updated, layer]
+                - [line_delta, silu, line_norm_nodes]
+                - [next_bond, add, mid_bond, line_delta]
+                - [line_norm_edges, feature_norm, line_message, layer]
+                - [angle_delta, silu, line_norm_edges]
+                - [next_angle, add, angle, angle_delta]
+              returns: {x: next_atom, bond: next_bond, angle: next_angle}
+            layer1: *coupled
+            gcn0: &gcn
+              ops:
+                - sequence: *atom_update
+              returns: {x: next_atom, bond: mid_bond, angle: angle}
+            gcn1: *gcn
+          schedule: [seed, layer0, layer1, gcn0, gcn1]
+      layers:
+        - name: RangeSeparation
+        - name: GaussianRBF
+          params: {flavor: alignn, apply_cutoff_fn: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: dense, use_bias: true}
+        - name: EnergyReduce
+        - name: Force

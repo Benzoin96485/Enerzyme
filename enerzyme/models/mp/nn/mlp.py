@@ -5,6 +5,7 @@ from torch import Tensor
 from torch.nn import Module, init, Sequential, Parameter, Dropout
 import torch.nn.functional as F
 import torch
+from .drop import NativeDropout
 from .activation import ACTIVATION_KEY_TYPE, ACTIVATION_PARAM_TYPE, get_activation_fn, shifted_softplus
 from ...init import semi_orthogonal_glorot_weights
 
@@ -267,16 +268,16 @@ class GatedMLP(Module):
         drop = float(dropout)
         for index, (dim_in, dim_out) in enumerate(zip(dims, dims[1:])):
             if self._external_activation and index == last and len(hidden_dims) == 0 and drop > 0:
-                value.append(Dropout(drop))
-                gate.append(Dropout(drop))
+                value.append(NativeDropout(drop))
+                gate.append(NativeDropout(drop))
             value.append(torch.nn.Linear(dim_in, dim_out, bias=use_bias))
             gate.append(torch.nn.Linear(dim_in, dim_out, bias=use_bias))
             if index < last:
                 value.append(torch.nn.SiLU())
                 gate.append(torch.nn.SiLU())
                 if self._external_activation and index == last - 1 and drop > 0:
-                    value.append(Dropout(drop))
-                    gate.append(Dropout(drop))
+                    value.append(NativeDropout(drop))
+                    gate.append(NativeDropout(drop))
             elif not self._external_activation:
                 if activate_last:
                     value.append(torch.nn.SiLU())

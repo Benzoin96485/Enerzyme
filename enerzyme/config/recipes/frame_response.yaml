@@ -1,0 +1,25 @@
+# Each receiver projects its mean vector onto a local frame, then sends
+# the result back to the neighbors that contributed to the average.
+schema: 2
+channels: 32
+num_rbf: 16
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+local_frame: {center: molecule, eps: 1.e-10}
+blocks:
+  response:
+    ops:
+      - [radial, linear_no_bias, rbf, C]
+      - [filter, mul, window, radial]
+      - [source, sender, x]
+      - [contribution, mul, filter, source]
+      - [moment, mul, contribution, frame_direction]
+      - [environment, mean_receiver, moment]
+      - [projection, frame_reduce, environment, node_frame]
+      - [response, receiver, projection]
+      - [weighted, mul, filter, response]
+      - [update, sum_sender, weighted]
+      - [result, add, x, update]
+    returns: [result]
+schedule: [response, response]

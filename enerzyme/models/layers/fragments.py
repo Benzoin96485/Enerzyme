@@ -260,5 +260,6 @@ def weighted_fragment_centers(
     weighted.index_add_(0, ids, Ra * weight.unsqueeze(-1))
     sum_w.index_add_(0, ids, weight.unsqueeze(-1))
     mixed = weighted / sum_w.clamp_min(1e-12)
-    empty = sum_w.squeeze(-1) <= 0
-    return torch.where(empty.unsqueeze(-1), uniform, mixed)
+    # A singleton is its own center exactly. The rounded (Z * r) / Z
+    # can create a spurious direction of unit length on its self edge.
+    return torch.where((counts == 1) | (sum_w <= 0), uniform, mixed)

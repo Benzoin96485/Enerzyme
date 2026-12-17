@@ -1,0 +1,83 @@
+# Both taps feed the energy readout and the spin-dependent multipole iteration.
+# Two interactions, each followed by a second-order symmetric contraction.
+# Density coefficients use degrees 0..2. The residual stream keeps degrees 0 and 1.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 32
+        num_rbf: 8
+        max_Za: 94
+        cutoff_sr: 5.0
+        e3nn_codegen: fx
+        recipe:
+          schema: 2
+          edge_convention: swap
+          harmonics_sign: -1
+          vectors: false
+          add_embeddings: [charge_embedding, spin_embedding]
+          sphere: {lmax: 1, mmax: 1, edge_sign: -1}
+          element_types: 95
+          output_state: s
+          output_mode: layers
+          blocks:
+            first:
+              ops:
+                - [skip, irreps_fc, x, attributes, &hidden Cx0e + Cx1o]
+                - [up, irreps_linear, x, Cx0e]
+                - [weights, radial_mlp, rbf, {widths: [64, 64, 64, 3C], style: e3nn}]
+                - &interaction
+                  sequence:
+                    - [neighbor, sender, up]
+                    - [sh, irreps_harmonics, 2]
+                    - [message, irreps_tp, neighbor, sh, weights, [0e, 1o, 2e]]
+                    - [aggregate, sum_receiver, message]
+                    - [mixed, irreps_linear, aggregate, Cx0e + Cx1o + Cx2e]
+                    - [density, divide, mixed, 8.0]
+                - &product
+                  sequence:
+                    - [contracted, irreps_symmetric, density, attributes, {out: *hidden, correlation: 2}]
+                    - [projected, irreps_linear, contracted, *hidden]
+                    - [result, add, projected, skip]
+                    - [updated, irreps_to_sphere, result]
+              returns: {x: x, s: updated}
+            second:
+              ops:
+                - [previous, sphere_to_irreps, s]
+                - [skip, irreps_fc, previous, attributes, *hidden]
+                - [up, irreps_linear, previous, *hidden]
+                # The scalar and vector inputs give 3 and 4 paths respectively.
+                - [weights, radial_mlp, rbf, {widths: [64, 64, 64, 7C], style: e3nn}]
+                - *interaction
+                - *product
+              returns: {x: x, s: updated}
+          schedule: [first, second]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: mace, trainable: false, polynomial_p: 5}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: MACEEnergyReadout
+        - name: AtomicAffine
+          params:
+            shifts: {Ea: {values: 0.0, learnable: true}}
+            scales: {Ea: {values: 1.0, learnable: true}}
+        # Open-boundary Gaussian multipoles. Long-range pairs are independent
+        # of the local cutoff and reused across both spin-density updates.
+        - name: PolarField
+          params:
+            density_max_l: 1
+            density_smearing_width: 1.5
+            field_max_l: 1
+            field_smearing_widths: [1.5, 2.0]
+            num_update: 2
+            electrostatics_backend: displaced
+            displaced_precision: native
+        - name: EnergyReduce
+        - name: Force

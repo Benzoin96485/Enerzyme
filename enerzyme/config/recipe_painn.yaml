@@ -1,0 +1,68 @@
+# Add this Modelhub section to a training or prediction configuration.
+# The YAML anchor copies instructions. Each distinct block name owns its weights.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 128
+        num_rbf: 20
+        max_Za: 94
+        cutoff_sr: 5.0
+        cutoff_fn: cosine
+        recipe:
+          schema: 1
+          edge_convention: receiver_i
+          vectors: true
+          blocks:
+            layer0: &interaction
+              ops:
+                - [radial, linear, rbf, 3C]
+                - [w, mul, radial, window]
+                - [hidden, linear, x, C]
+                - [activated, silu, hidden]
+                - [h, linear, activated, 3C]
+                - [h_j, sender, h]
+                - [message, mul, w, h_j]
+                - [[scalar, a, b], split, message]
+                - [dx, sum_receiver, scalar]
+                - [dv, transport_sum, v, a, b]
+                - [p, add, x, dx]
+                - [u, add, v, dv]
+                - [mixed, linear_no_bias, u, 2C]
+                - [[left, right], split, mixed]
+                - [length, norm, left, 1.0e-8]
+                - [features, concat, p, length]
+                - [context, linear, features, C]
+                - [act, silu, context]
+                - [coeff, linear, act, 3C]
+                - [[shift, gate, scale], split, coeff]
+                - [inner, dot, left, right]
+                - [product, mul, scale, inner]
+                - [delta, add, shift, product]
+                - [x_out, add, p, delta]
+                - [update, mul, gate, right]
+                - [v_out, add, u, update]
+              returns: [x_out, v_out]
+            layer1: *interaction
+            layer2: *interaction
+          schedule: [layer0, layer1, layer2]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: painn, trainable: false, apply_cutoff_fn: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: two_layer
+            pyramidal: true
+            activation_fn: swish
+            activation_params: {dim_feature: 1, initial_alpha: 1.0, initial_beta: 1.0, learnable: false}
+        - name: EnergyReduce
+        - name: Force

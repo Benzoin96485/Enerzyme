@@ -1,0 +1,157 @@
+# Two Geodite interactions, lmax=2, linw_mlpa_ln, attention dropout disabled.
+# Changing C or R also changes the divisors sqrt(C) and R below.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 16
+        num_rbf: &radials 12
+        max_Za: 100
+        cutoff_sr: 6.0
+        Hartree_in_E: 27.211386245988
+        Bohr_in_R: 0.5291772105638411
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          output_mode: layers
+          isolated_references: true
+          output_features: {atom_steerable_feature: steerable}
+          state:
+            bond: {domain: edge, irrep: 0e, width: C}
+            axis: {domain: edge, irrep: "polynomial:2", width: 1}
+            steerable: {domain: node, irrep: "polynomial:2", width: C}
+          blocks:
+            seed:
+              ops:
+                # A second species table supplies only the neighbor features.
+                - [neighbor, species, {endpoint: sender, elements: 101, width: C, init: normal}]
+                - [radial, linear_no_bias, rbf, C]
+                - [neighbor_msg, mul, neighbor, radial]
+                - [neighbors, sum_receiver, neighbor_msg]
+                - [node_density, linear_no_bias, rbf, 1]
+                - [node_raw, silu, node_density]
+                - [node_square, mul, node_raw, node_raw]
+                - [node_mass, tanh, node_square]
+                - [node_total, sum_receiver, node_mass]
+                - [node_offset, ones_like, node_total]
+                - [node_norm, add, node_total, node_offset]
+                - [environment, normalize_moment, neighbors, node_norm]
+                - [context, concat, x, environment]
+                - [update, linear_no_bias, context, C]
+                - [activated, silu, update]
+                - [initial, linear_no_bias, activated, C]
+                - [left, receiver, initial]
+                - [right, sender, initial]
+                - [pair, add, left, right]
+                - [edge_radial, linear_no_bias, rbf, C]
+                - [edges, mul, pair, edge_radial]
+                - [harmonics, polynomial_harmonics, direction, 2]
+                - [[s, t], tensor_rms, initial, steerable, &epsilon 1.0e-6]
+                - [edge_logits, linear_no_bias, edges, C]
+                - [edge_filter, linear_no_bias, edges, 3C]
+                - sequence: &message
+                    # Sparse SiLU attention. Each head spans 3*C/heads values.
+                    - [query, linear_no_bias, s, C]
+                    - [key, linear_no_bias, s, C]
+                    - [q, receiver, query]
+                    - [k, sender, key]
+                    - [qk, mul, q, k]
+                    - [attended, silu, edge_logits]
+                    - [logits, head_dot, qk, attended, 4]
+                    - [scores, silu, logits]
+                    - [weights, divide, scores, 4.0]  # sqrt(C)
+                    - [value_hidden, linear_no_bias, s, C]
+                    - [value_act, silu, value_hidden]
+                    - [value, linear_no_bias, value_act, 3C]
+                    - [values, sender, value]
+                    - [attention, head_mul, weights, values]
+                    - [filter_hidden, linear_no_bias, s, C]
+                    - [filter_act, silu, filter_hidden]
+                    - [filter_out, linear_no_bias, filter_act, 3C]
+                    - [filtered, sender, filter_out]
+                    - [pair_filter, mul, edge_filter, filtered]
+                    - [messages, add, attention, pair_filter]
+                    - [[scalar_msg, inject, carry], split, messages]
+                    - [injection, mul, inject, harmonics]
+                    - [source, sender, t]
+                    - [transport, mul, carry, source]
+                    - [tensor_msg, add, injection, transport]
+                    - [scalar_sum, sum_receiver, scalar_msg]
+                    - [tensor_sum, sum_receiver, tensor_msg]
+                    # Both reductions use the same learned neighborhood mass.
+                    - [scaled_rbf, divide, rbf, *radials]
+                    - [density, linear_no_bias, scaled_rbf, 1]
+                    - [raw, silu, density]
+                    - [square, mul, raw, raw]
+                    - [mass, tanh, square]
+                    - [total, sum_receiver, mass]
+                    - [offset, ones_like, total]
+                    - [normalizer, add, total, offset]
+                    - [ds, normalize_moment, scalar_sum, normalizer]
+                    - [dt, normalize_moment, tensor_sum, normalizer]
+                    - [scalar, add, s, ds]
+                    - [tensor, add, t, dt]
+                # Query weights are shared between degrees. Keys are independent.
+                - [value_query, linear_no_bias, tensor, C]
+                - [dst, receiver, value_query]
+                - [[dst1, dst2], split_degrees, dst]
+                - [[part1, part2], split_degrees, tensor]
+                - [value_key1, linear_no_bias, part1, C]
+                - [value_key2, linear_no_bias, part2, C]
+                - [src1, sender, value_key1]
+                - [src2, sender, value_key2]
+                - [[axis1, axis2], split_degrees, harmonics]
+                - [score1, rejection_inner, dst1, src1, axis1]
+                - [score2, rejection_inner, dst2, src2, axis2]
+                - [score, add, score1, score2]
+                - [edge_norm, layer_norm, score]
+                - [edge_gate, linear_no_bias, edge_norm, C]
+                - [edge_hidden, linear_no_bias, edges, C]
+                - [edge_act, silu, edge_hidden]
+                - [edge_out, linear_no_bias, edge_act, C]
+                - [edge_value, silu, edge_out]
+                - [delta, mul, edge_value, edge_gate]
+                - [next_bond, add, edges, delta]
+                - sequence: &coupling
+                    - [mixed, linear_no_bias, tensor, C]
+                    - [magnitude, dot, mixed, mixed]
+                    - [invariants, concat, scalar, magnitude]
+                    - [gate_hidden, linear_no_bias, invariants, C]
+                    - [gate_act, silu, gate_hidden]
+                    - [gate_out, linear_no_bias, gate_act, 2C]
+                    - [[scalar_gate, tensor_gate], split, gate_out]
+                    - [next_x, add, scalar, scalar_gate]
+                    - [gated, mul, tensor_gate, mixed]
+                    - [next_t, add, tensor, gated]
+              returns: {x: next_x, bond: next_bond, axis: harmonics, steerable: next_t}
+            final:
+              ops:
+                - [[s, t], tensor_rms, x, steerable, *epsilon]
+                - [edge_logits, linear_no_bias, bond, C]
+                - [edge_filter, linear_no_bias, bond, 3C]
+                - [harmonics, scale, axis, 1]
+                - sequence: *message
+                - sequence: *coupling
+              returns: {x: next_x, bond: bond, axis: axis, steerable: next_t}
+          schedule: [seed, final]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {trainable: false, apply_cutoff_fn: false}
+        - name: RadialWindow
+          params: {envelope: polynomial, envelope_p: 6, attenuation: covalent, trainable_attenuation: true}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: IsolatedAtomResidual
+        - name: HierachicalReadout
+          params: {output_fields: [Ea], head_type: dense, use_bias: false, initial_weight: xavier_uniform}
+        - name: ScreenedZBLRepulsionEnergy
+          params: {envelope_p: 5}
+        - name: EnergyReduce
+        - name: Force

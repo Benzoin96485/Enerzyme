@@ -1,0 +1,475 @@
+"""Portable fusion decisions. No timing, synchronization or tuning in a forward.
+
+The target and workload must both match. A profile is data, never executable
+code. All timings are paired wall-clock measurements in milliseconds.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import platform
+import statistics
+from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+import torch
+
+
+FORMAT = 1
+DEFAULT_MAX_VARIANTS = 16
+SEARCH_STRATEGIES = ("breadth_first", "coverage")
+MAX_ADJUSTED_TAIL = 0.05
+_AUDIT = ContextVar("enerzyme_fusion_audit", default=None)
+_KERNEL = ContextVar("enerzyme_layer_kernel", default=None)
+_CELL_GRAD = ContextVar("enerzyme_periodic_derivatives", default=None)
+
+
+@contextmanager
+def periodic_derivatives(model, fields):
+    """Keep stress and force workloads distinct even inside a short-range core."""
+    offsets = fields.get("offsets")
+    token = _CELL_GRAD.set(
+        (model, fields["cell"].requires_grad, torch.is_tensor(offsets) and offsets.requires_grad)
+    )
+    try:
+        yield
+    finally:
+        _CELL_GRAD.reset(token)
+
+
+@dataclass
+class _Dispatch:
+    layer: torch.nn.Module
+    used: bool = False
+    choose: Callable[..., bool] | None = None
+
+
+def planned_kernel(layer):
+    active = _KERNEL.get()
+    return active if active is not None and active.layer is layer else None
+
+
+def run_kernel(rule, layer, state, *, choose=None):
+    """Allow selection after a layer has built its actual workload, e.g. a mesh."""
+    dispatch = _Dispatch(layer)
+    selected = choose is None
+    if choose is not None:
+
+        def decide(*args, **kwargs):
+            nonlocal selected
+            selected = choose(*args, **kwargs)
+            return selected
+
+        dispatch.choose = decide
+    token = _KERNEL.set(dispatch)
+    try:
+        result = layer(state)
+        if selected and not dispatch.used:
+            declined(rule)
+        return result
+    finally:
+        _KERNEL.reset(token)
+
+
+@contextmanager
+def trace_fusions():
+    """Record choices on the caller's actual pass. No tensors are retained."""
+    rows = []
+    token = _AUDIT.set(rows)
+    try:
+        yield rows
+    finally:
+        _AUDIT.reset(token)
+
+
+def declined(rule):
+    """A backend guard won after selection. Never attribute that time to fusion."""
+    rows = _AUDIT.get()
+    if rows is not None:
+        for row in reversed(rows):
+            if row["workload"]["rule"] == rule and row["selected"]:
+                row.update(selected=False, reason="backend declined")
+                break
+
+
+@lru_cache(maxsize=1)
+def _cpu():
+    name = platform.processor()
+    try:
+        with open("/proc/cpuinfo") as f:
+            name = next((line.split(":", 1)[1].strip() for line in f if line.startswith("model name")), name)
+    except OSError:
+        pass
+    return name or platform.machine()
+
+
+def target(device):
+    """Performance identity shared by equivalent devices, independent of CUDA ordinal."""
+    device = torch.device(device)
+    info = dict(
+        device=device.type,
+        torch=str(torch.__version__),
+        cpu=_cpu(),
+        threads=torch.get_num_threads(),
+        precision=torch.get_float32_matmul_precision(),
+        deterministic=torch.are_deterministic_algorithms_enabled(),
+    )
+    if device.type == "cuda":
+        props = torch.cuda.get_device_properties(device)
+        info.update(
+            accelerator=props.name,
+            capability=[props.major, props.minor],
+            multiprocessors=props.multi_processor_count,
+            memory=props.total_memory,
+            cuda=torch.version.cuda,
+            hip=torch.version.hip,
+        )
+    return info
+
+
+def program_signature(model):
+    """Separate model layouts and schedules, without depending on learned values."""
+    signature = dict(
+        modules=[(path, type(m).__module__, type(m).__qualname__) for path, m in model.named_modules()],
+        parameters=[(path, tuple(p.shape)) for path, p in model.named_parameters()],
+        schedule=getattr(model, "schedule", ()),
+        recipe=getattr(model, "recipe_plan", None),
+    )
+    stages = getattr(model, "block_recipe", {}).get("stages")
+    if stages:
+        # A graph can run on different native owners or use different slices
+        # of one owner. Include the ordered binding in the workload identity.
+        signature["stages"] = list(stages.items())
+    return hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()
+
+
+def _positive(value, name):
+    if type(value) is not int or value < 1:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
+def variant_limit(value):
+    limit = _positive(value, "max_variants")
+    if limit > 128:
+        raise ValueError("max_variants must be at most 128")
+    return limit
+
+
+def resolve_search_strategy(strategy, algebra):
+    if type(algebra) is not bool:
+        raise ValueError("algebra must be boolean")
+    if strategy is None:
+        return "coverage" if algebra else "breadth_first"
+    if strategy not in SEARCH_STRATEGIES:
+        raise ValueError(f"search_strategy must be one of {SEARCH_STRATEGIES}")
+    return strategy
+
+
+def _number(x):
+    try:
+        return type(x) in (int, float) and math.isfinite(x) and x > 0
+    except OverflowError:
+        return False
+
+
+@dataclass(frozen=True)
+class Estimate:
+    """Conservative saving from paired steps and a one-time startup charge."""
+
+    saving_ms: float
+    startup_ms: float
+    break_even_calls: int | None
+    peak_extra_bytes: int
+    adjusted_tail: float | None = None
+
+
+def _paired_cost(row, first):
+    """Discount one median absolute deviation and require a majority of wins."""
+    ref, alt = row.get("plain_ms"), row.get("candidate_ms")
+    peak = row.get("peak_extra_bytes", 0)
+    if (
+        not isinstance(ref, list)
+        or not isinstance(alt, list)
+        or len(ref) != len(alt)
+        or len(ref) < 3
+        or any(not _number(t) for t in ref + alt)
+        or not _number(first)
+        or type(peak) is not int
+        or peak < 0
+    ):
+        raise ValueError("Invalid fusion timings, first call or memory estimate")
+    deltas = [a - b for a, b in zip(ref, alt)]
+    center = statistics.median(deltas)
+    mad = statistics.median(abs(d - center) for d in deltas)
+    saving = center - mad if sum(d > 0 for d in deltas) > len(deltas) / 2 else 0.0
+    startup = max(0.0, first - statistics.median(alt))
+    return saving, startup, peak
+
+
+def _win_tail(first, second, comparisons):
+    """One-sided sign-test screen. Count ties as losses and include every graph tried."""
+    wins = pairs = 0
+    for sample in (first, second):
+        pairs += len(sample["plain_ms"])
+        wins += sum(a > b for a, b in zip(sample["plain_ms"], sample["candidate_ms"]))
+    tail = sum(math.comb(pairs, i) for i in range(wins, pairs + 1)) / (1 << pairs)
+    return min(1.0, variant_limit(comparisons) * tail)
+
+
+def estimate(row, *, comparisons=None):
+    """For a retested graph both rounds must pay off within the horizon."""
+    first = row.get("first_ms")
+    saving, startup, peak = _paired_cost(row, first)
+    count = row.get("comparisons") if comparisons is None else comparisons
+    adjusted_tail = None
+    if "confirmation" in row:
+        check = row["confirmation"]
+        if not isinstance(check, dict):
+            raise ValueError("Invalid fusion confirmation")
+        second, cold, extra = _paired_cost(check, first)
+        saving = min(saving, second)
+        startup = max(startup, cold)
+        peak = max(peak, extra)
+        if count is not None:
+            adjusted_tail = _win_tail(row, check, count)
+    elif count is not None and saving > 0:
+        # A truncated profile must not turn a first-round result into a winner.
+        adjusted_tail = 1.0
+    # Strictly profitable after paying startup, including a tie at an exact integer.
+    ratio = startup / saving if saving > 0 else None
+    if not all(math.isfinite(t) for t in (saving, startup, ratio or 0)):
+        raise ValueError("Invalid fusion cost estimate")
+    calls = math.floor(ratio) + 1 if ratio is not None else None
+    if adjusted_tail is not None and adjusted_tail > MAX_ADJUSTED_TAIL:
+        calls = None
+    return Estimate(saving, startup, calls, peak, adjusted_tail)
+
+
+class FusionPolicy:
+    """Choose measured rewrites on this target and decline unsupported transfers."""
+
+    def __init__(
+        self, profile=None, *, expected_calls=1, workspace_bytes=32 * 1024**2, max_variants=None,
+        algebra=None, search_strategy=None,
+    ):
+        self.expected_calls = _positive(expected_calls, "expected_calls")
+        self.workspace_bytes = _positive(workspace_bytes, "workspace_bytes")
+        if isinstance(profile, (str, Path)):
+            profile = json.loads(Path(profile).read_text())
+        if profile is None:
+            profile = {"format": FORMAT, "records": []}
+        elif isinstance(profile, dict) and search_strategy is None:
+            # Older profiles encode a prefix of the original breadth-first
+            # traversal. Keep every measured graph reachable at the same cap.
+            search_strategy = profile.get("search_strategy", "breadth_first")
+        if (
+            not isinstance(profile, dict)
+            or type(profile.get("format")) is not int
+            or profile.get("format") != FORMAT
+            or not isinstance(profile.get("records"), list)
+        ):
+            raise ValueError("Invalid fusion profile format")
+        if max_variants is None:
+            max_variants = profile.get("max_variants", DEFAULT_MAX_VARIANTS)
+        self.max_variants = variant_limit(max_variants)
+        self.algebra = profile.get("algebra", False) if algebra is None else algebra
+        self.search_strategy = resolve_search_strategy(search_strategy, self.algebra)
+        self.records = []
+        self.rejections = []
+        skipped = profile.get("skipped", [])
+        if not isinstance(skipped, list):
+            raise ValueError("Invalid skipped fusion records")
+        for row in skipped:
+            if (
+                not isinstance(row, dict)
+                or not isinstance(row.get("target"), dict)
+                or not isinstance(row.get("workload"), dict)
+                or not isinstance(row.get("reason"), str)
+            ):
+                raise ValueError("Invalid skipped fusion record")
+            self.rejections.append((deepcopy(row["target"]), deepcopy(row["workload"]), row["reason"]))
+        # A combined calibration can explore a different number of graphs
+        # for each architecture, even with a common search budget.
+        searches = profile.get("searches", {})
+        if not isinstance(searches, dict) or not all(isinstance(info, dict) for info in searches.values()):
+            raise ValueError("Invalid per-model fusion searches")
+        for row in profile["records"]:
+            if (
+                not isinstance(row, dict)
+                or not isinstance(row.get("target"), dict)
+                or not isinstance(row.get("workload"), dict)
+                or type(row.get("verified")) is not bool
+            ):
+                raise ValueError("Invalid fusion calibration record")
+            workload = row["workload"]
+            count = None
+            if profile.get("algebra") and workload.get("rule") == "recipe_contractions":
+                details = searches.get(workload.get("architecture"), profile)
+                search = details.get("search")
+                if isinstance(search, dict) and search.get("candidates"):
+                    count = variant_limit(len(search["candidates"]))
+            cost = estimate(row, comparisons=count)
+            self.records.append((deepcopy(row["target"]), deepcopy(row["workload"]), row["verified"], cost))
+        # The graph ID only narrows the lookup. The full target and workload
+        # must still match, and duplicate measurements remain ambiguous.
+        self._graph_records = {}
+        self._graph_rejections = {}
+        self._recipe_options = {}
+        self._targets = []
+        for record in self.records:
+            if record[0] not in self._targets:
+                self._targets.append(record[0])
+            graph = record[1].get("graph_id")
+            if isinstance(graph, str):
+                self._graph_records.setdefault(graph, []).append(record)
+                _, key, verified, cost = record
+                program = key.get("program")
+                if (verified and cost.break_even_calls is not None and isinstance(program, str)
+                        and key.get("rule") == "recipe_contractions"):
+                    self._recipe_options.setdefault(program, []).append((graph, cost))
+        for row in self.rejections:
+            graph = row[1].get("graph_id")
+            if isinstance(graph, str):
+                self._graph_rejections.setdefault(graph, []).append(row)
+        self._trial = None
+
+    def recipe_graph_ids(self, signature):
+        """Return a shortlist for workspace estimation, or None for a full trace.
+
+        Admission still goes through decide() with the live target, workload,
+        workspace, skipped records and all duplicates. Never cache a winner.
+        """
+        if _AUDIT.get() is not None:
+            return None
+        if self._trial is not None:
+            if self._trial.get("rule") != "recipe_contractions":
+                return ()
+            return (self._trial.get("graph_id"),)
+        if signature is None or not hasattr(self, "_recipe_options"):
+            return None if self.considering("recipe_contractions") else ()
+        return {
+            graph for graph, cost in self._recipe_options.get(signature, ())
+            if cost.break_even_calls <= self.expected_calls and cost.peak_extra_bytes <= self.workspace_bytes
+        }
+
+    def considering(self, rule):
+        """Avoid creating temporary inputs for a rule with no calibration."""
+        if _AUDIT.get() is not None:
+            return True
+        if self._trial is not None:
+            return self._trial["rule"] == rule
+        return any(
+            verified
+            and cost.break_even_calls is not None
+            and cost.break_even_calls <= self.expected_calls
+            and cost.peak_extra_bytes <= self.workspace_bytes
+            and w.get("rule") == rule
+            for _, w, verified, cost in self.records
+        )
+
+    def decide(self, device, workload, workspace):
+        if workspace > self.workspace_bytes:
+            return False, "workspace budget", None
+        if self._trial is not None:
+            return self._trial == workload, "calibration", None
+        graph = workload.get("graph_id")
+        indexed = isinstance(graph, str) and hasattr(self, "_graph_records")
+        rejected = self._graph_rejections.get(graph, ()) if indexed else getattr(self, "rejections", ())
+        for target_key, key, reason in rejected:
+            if target_key == device and key == workload:
+                return False, reason, None
+        if not self.records:
+            return False, "no measurements", None
+        records = self._graph_records.get(graph, ()) if indexed else self.records
+        matches = [r for r in records if r[0] == device and r[1] == workload]
+        if not matches:
+            here = device in self._targets if indexed else any(r[0] == device for r in self.records)
+            if not here:
+                return False, "target mismatch", None
+            return False, "unmeasured workload", None
+        if len(matches) > 1:
+            return False, "ambiguous measurements", None
+        _, _, verified, cost = matches[0]
+        if not verified:
+            return False, "validation failed", cost
+        if cost.peak_extra_bytes > self.workspace_bytes:
+            return False, "measured memory budget", cost
+        if cost.saving_ms > 0 and cost.adjusted_tail is not None and cost.adjusted_tail > MAX_ADJUSTED_TAIL:
+            return False, "inconclusive after graph search", cost
+        if cost.break_even_calls is None:
+            return False, "no consistent saving", cost
+        if cost.break_even_calls > self.expected_calls:
+            return False, "startup cost", cost
+        return True, "measured saving", cost
+
+    def choose(self, model, rule, x, *, workspace=0, traffic=0, flops=0, **features):
+        """Keep cost features separate from semantic and backend guards."""
+        return (
+            self.select(model, rule, x, [(True, {}, workspace)], traffic=traffic, flops=flops, **features) is True
+        )
+
+    def select(self, model, rule, x, variants, *, traffic=0, flops=0, **features):
+        """Select one measured variant by net savings over the requested horizon.
+
+        Each entry supplies a return value, workload fields and workspace.
+        Never compose independent measurements into an unverified variant.
+        """
+        if not self.records and self._trial is None and _AUDIT.get() is None:
+            return None
+        hardware = target(x.device)
+        periodic = _CELL_GRAD.get()
+        if periodic is not None and periodic[0] is model:
+            features.setdefault("cell_grad", periodic[1])
+            features.setdefault("offsets_grad", periodic[2])
+        # Presets such as E2Former and V2 can share a factory and runtime
+        # architecture. Keep their calibration records with their own search.
+        preset = getattr(model, "block_recipe", {}).get("preset")
+        base = dict(
+            rule=rule,
+            architecture=preset or getattr(model, "architecture", type(model).__name__),
+            program=getattr(getattr(model, "layer_plan", None), "signature", None) or program_signature(model),
+            frozen=not any(p.requires_grad for p in model.parameters()),
+            training=model.training,
+            test_mode=model.test_mode,
+            grad=torch.is_grad_enabled(),
+            requires_grad=x.requires_grad,
+            dtype=str(x.dtype),
+            shape=list(x.shape),
+            stride=list(x.stride()),
+            **features,
+        )
+        rows = _AUDIT.get()
+        winner, best = None, -math.inf
+        selected = None
+        for value, extra, workspace in variants:
+            key = {**base, **extra}
+            apply, reason, cost = self.decide(hardware, key, workspace)
+            entry = None
+            if rows is not None:
+                entry = dict(
+                    target=hardware,
+                    workload=key,
+                    workspace_bytes=workspace,
+                    traffic_bytes=traffic,
+                    flops=flops,
+                    selected=apply,
+                    reason=reason,
+                    break_even_calls=cost.break_even_calls if cost else None,
+                )
+                rows.append(entry)
+            if apply:
+                score = cost.saving_ms - cost.startup_ms / self.expected_calls if cost else 0.0
+                if score > best:
+                    winner, best = value, score
+                    selected, entry = entry, selected
+                if entry is not None:
+                    entry.update(selected=False, reason="another variant saves more")
+        return winner

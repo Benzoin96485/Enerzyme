@@ -1,0 +1,134 @@
+# Two edge cluster expansions with radial rotary attention.
+# Reusing the interaction instructions preserves independent layer weights.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 48
+        num_rbf: 8
+        max_Za: 86
+        cutoff_sr: 6.0
+        cutoff_fn: polynomial
+        Hartree_in_E: 1
+        Bohr_in_R: 0.5291772108
+        e3nn_codegen: fx
+        recipe:
+          schema: 2
+          edge_convention: swap
+          vectors: false
+          sphere: {lmax: 2, mmax: 2, edge_sign: -1}
+          sphere_backend: recursive
+          harmonics_sign: -1
+          element_types: 87
+          output_state: s
+          window_kind: polynomial
+          state:
+            edge: {domain: edge, irrep: 0e, width: C}
+          blocks:
+            seed:
+              ops:
+                - [radial, irreps_affine, rbf, {out: Cx0e, bias: false}]
+                - [encoded, normalized_silu, radial]
+                - [sender_attrs, sender, attributes]
+                - [receiver_attrs, receiver, attributes]
+                - [source, irreps_affine, sender_attrs, &species {out: Cx0e, init: small_uniform}]
+                - [target, irreps_affine, receiver_attrs, *species]
+                - [pair, concat, source, target]
+                - [inputs, concat, rbf, pair]
+                - [profile, radial_mlp, inputs, [C, C, 3C]]
+                - [weights, mul, profile, window]
+                - [unit, ones_like, x]
+                - [neighbor, sender, unit]
+                - [sh, irreps_harmonics, 2]
+                - [messages, irreps_tp, neighbor, sh, weights, &degrees [0e, 1o, 2e]]
+                - [aggregate, sum_receiver, messages]
+                - [mean, divide, aggregate, 8]
+                - [base, irreps_embed, x, &tower Cx0e + Cx1o + Cx2e]
+                - [lift, add, mean, base]
+                - [initial, irreps_to_sphere, lift]
+              returns: {x: x, s: initial, edge: encoded}
+            first:
+              ops:
+                - &interaction
+                  sequence:
+                    - [features, sphere_to_irreps, s]
+                    - [sender_attrs, sender, attributes]
+                    - [receiver_attrs, receiver, attributes]
+                    - [source, irreps_affine, sender_attrs, &species_no_bias {out: Cx0e, init: small_uniform, bias: false}]
+                    - [target, irreps_affine, receiver_attrs, *species_no_bias]
+                    - [elements, concat, target, source]
+                    - [inputs, concat, edge, elements]
+                    - [hidden1, linear_no_bias, inputs, &hidden {width: 64, init: torch}]
+                    - [act1, silu, hidden1]
+                    - [hidden2, linear_no_bias, act1, *hidden]
+                    - [act2, silu, hidden2]
+                    - [weights, linear_no_bias, act2, {width: 12C, init: torch}]
+                    - [up, irreps_affine, features, *tower]
+                    - [nodes, irreps_to_sphere, up]
+                    # Rotate both endpoints before applying the radial weights.
+                    - [src, sender, nodes]
+                    - [dst, receiver, nodes]
+                    - [pair, concat, src, dst]
+                    - [local, rotate, pair]
+                    - [[src_local, dst_local], split, local]
+                    - [key, so2_uv, src_local, &local_proj {width: C, layout: local, weight_type: w1}]
+                    - [query, so2_uv, dst_local, *local_proj]
+                    - [rotary, zero_linear, rbf, 2]
+                    - [[bias, offset], split, rotary]
+                    - [phase_unit, tanh, offset]
+                    - [phase, scale, phase_unit, 3.141592653589793]
+                    - [score, rotary_dot, query, key, phase, {normalization: uniform}]
+                    - [tempered, bounded_scale, score, {lower: 0.25, upper: 4.0, initial: 1.0}]
+                    - [logits, add, tempered, bias]
+                    - [alpha, attention, logits, window, {normalization: graph_softmax, eps: 1.0e-16}]
+                    # Use the zero-order features to weight the seven order-product paths.
+                    - [filtered, so2_modulate, local, weights]
+                    - [[m0, m1, m2], so2_split, filtered]
+                    - [raw_coefs, linear, m0, {width: 21C, init: torch}]
+                    - [coefs, scaled_activation, raw_coefs, sigmoid]
+                    - [right, so2_uv, filtered, {width: C, layout: uniform, weight_type: w1}]
+                    - [[left, gates], so2_uv, filtered, {width: C, layout: uniform, weight_type: w1, gates: positive}]
+                    - [gated, so2_gate, left, gates, {scalar: sigmoid, tensor: sigmoid}]
+                    - [product, so2_product, left, right, coefs, {m1m2: ">="}]
+                    - [activated, add, left, gated]
+                    - [expanded, add, activated, product]
+                    - [value, so2_uv, expanded, *local_proj]
+                    - [weighted, head_mul, alpha, value]
+                    - [world, rotate_inv, weighted]
+                    - [pooled, sum_receiver, world]
+                    # Each order of the node expansion has its own element-conditioned map.
+                    - [flat, sphere_to_irreps, pooled]
+                    - [pre_gate, irreps_affine, flat, 3Cx0e + Cx1o + Cx2e]
+                    - [post_gate, irreps_sigmoid_gate, pre_gate, {out: *tower, scalar: sigmoid}]
+                    - [projected, irreps_affine, post_gate, *tower]
+                    - [first_order, irreps_conditioned, projected, attributes, *tower]
+                    - [square, irreps_square, projected, *degrees]
+                    - [second_order, irreps_conditioned, square, attributes, *tower]
+                    - [sum, add, first_order, second_order]
+                    - [mixed, irreps_affine, sum, *tower]
+                - [updated, irreps_to_sphere, mixed]
+              returns: {x: x, s: updated, edge: edge}
+            residual:
+              ops:
+                - *interaction
+                - [skip, irreps_conditioned, features, attributes, *tower]
+                - [result, add, mixed, skip]
+                - [updated, irreps_to_sphere, result]
+              returns: {x: x, s: updated, edge: edge}
+          schedule: [seed, first, residual]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {trainable: false}
+        - name: NuclearEmbedding
+          params: {element_embedding_cueq_config: null, compute_cueq_config: null}
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: dense, keep_feature: false}
+        - name: EnergyReduce
+        - name: Force

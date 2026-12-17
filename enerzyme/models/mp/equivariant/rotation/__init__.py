@@ -1,5 +1,7 @@
 """Wigner-D edge-frame rotations in the real e3nn basis."""
 
+import torch
+
 from .fused import EdgeRotation, OrderProjection, SO3RotationFused
 from .so3_rotation import init_edge_rot_mat
 from .wigner_cg import WignerD, init_edge_rot_mat_quaternion, wigner_from_cg
@@ -19,6 +21,12 @@ def edge_rotation(unit, lmax, backend="cg", *, frame=None, mmax=None):
     folds the m-primary permutation and truncation into the forward matrix
     and its rescaled inverse. Pass a configured module in place of a backend
     name to reuse coefficient buffers across forwards.
+
+    For example, pass ``SO3RotationFused(2, 1, use_cartesian=True).to(unit)``
+    as the backend with ``lmax=2, mmax=1`` to enable the low-degree polynomial.
+    It is used for internally generated frames of degrees 1 through 3 on CPU
+    or CUDA with float32 or float64, outside autocast and rotation masking.
+    Explicit matrices retain the JD convention even off the rotation group.
     """
     if not isinstance(lmax, int) or lmax < 0 or (mmax is not None and not 0 <= mmax <= lmax):
         raise ValueError(f"expected 0 <= mmax <= lmax, got {mmax=}, {lmax=}")
@@ -34,7 +42,8 @@ def edge_rotation(unit, lmax, backend="cg", *, frame=None, mmax=None):
     elif backend.lmax != lmax:
         raise ValueError(f"rotation module has lmax={backend.lmax}, requested {lmax}")
 
-    if frame is None:
+    internal = frame is None
+    if internal:
         if isinstance(backend, WignerDCalculator):
             frame = backend.cartesian_frame(build_edge_quaternion(unit))
         elif backend == "cg" or isinstance(backend, WignerD):
@@ -45,6 +54,14 @@ def edge_rotation(unit, lmax, backend="cg", *, frame=None, mmax=None):
         frame = frame.to(unit)
     if backend == "cg":
         wigner = wigner_from_cg(frame, lmax)
+    elif (
+        internal and type(backend) is SO3RotationFused
+        and getattr(backend, "cartesian", None) is not None
+        and not backend.use_rotation_mask and frame.dtype in (torch.float32, torch.float64)
+        and frame.device.type in ("cpu", "cuda")
+        and not torch.is_autocast_enabled(frame.device.type)
+    ):
+        wigner = backend.cartesian.from_edge_frame(frame)
     elif isinstance(backend, (WignerD, SO3RotationFused)):
         wigner = backend._rotation_to_wigner_matrix(frame, 0, lmax)
     else:

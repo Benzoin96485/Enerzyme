@@ -18,7 +18,7 @@ from ..nequix.defaults import PUBLISHED_MP_CORE_PARAMS
 from ..mp.block import FnBlock
 from ..mp.message.irreps import (
     ChannelwiseBlock, IrrepsEmbed, dual_branch_update, equflash_update,
-    nequip_update, separable_update,
+    separable_update,
 )
 
 _IRREPS_INPUTS = ("atom_embedding", "rbf", "idx_i_sr", "idx_j_sr", "vij_sr")
@@ -167,7 +167,7 @@ def nequip(
     """Condition equivariant convolutions and self-connections on species embeddings."""
     from e3nn import o3
     from ..mp.equivariant.e3nn import scalar_0e_dim
-    from ..nequip.interaction import NequIPConv, hidden_irreps
+    from ..nequip.interaction import NequIPBlock, NequIPConv, hidden_irreps
     from ..nequip.defaults import _resolve
 
     if int(dim_embedding) < 1:
@@ -249,7 +249,7 @@ def nequip(
             nonlinearity_scalars=nonlinearity_scalars,
             nonlinearity_gates=nonlinearity_gates,
         )
-        blocks.append(FnBlock(conv, nequip_update))
+        blocks.append(NequIPBlock(conv))
         irreps = conv.irreps_out
     feature_irreps = str(irreps)
     dim_feature_out = scalar_0e_dim(irreps)
@@ -446,10 +446,12 @@ def equflash(
     return ComposableCore(
         IrrepsEmbed(dim_embedding, num_rbf, sph),
         blocks, FeatureHead(source="equi"), GraphRequires(distances=False, optional_cutoff_values=False),
-        positional_fields=_IRREPS_INPUTS, architecture="equflash",
+        positional_fields=_IRREPS_INPUTS, architecture="equflash", _joint_cpu_force_inference_if_fx=True,
         dim_embedding=dim_embedding, num_rbf=num_rbf, num_layers=num_layers,
         lmax=lmax, parity=parity, irreps_sh=irreps_sh,
         irreps_schedule=irreps_schedule, feature_irreps=feature_irreps, dim_feature_out=dim_feature_out,
+        radial_activation=act_radial, normalize_sph=normalize_sph,
+        gate_options=dict(even=act_scalar_even, odd=act_scalar_odd, gate=act_gate_even),
         banner="""
 ################################################################################
 # EquFlash (SamsungDS/GGNN)                                                    #
@@ -1067,7 +1069,7 @@ def equiformer(
     from ..mp.equivariant.e3nn import Activation, EquivariantDropout, LinearRS, scalar_0e_dim
     from ..equiformer.embedding import EdgeDegreeEmbeddingNetwork
     from ..equiformer.interaction import GraphAttention, TransBlock, get_norm_layer, _RESCALE
-    from ..equiformer.stages import DegreeEmbed, graph_attention_update, AttentionHead
+    from ..equiformer.stages import AttentionBlock, AttentionHead, DegreeEmbed
 
     if fc_neurons is None:
         fc_neurons = [64, 64]
@@ -1146,9 +1148,10 @@ def equiformer(
 
     return ComposableCore(
         DegreeEmbed(edge_deg_embed, irreps_edge_attr),
-        [FnBlock(block, graph_attention_update) for block in blocks],
+        [AttentionBlock(block) for block in blocks],
         AttentionHead(norm, out_dropout, readout, use_attn_head),
-        GraphRequires(distances=False, optional_cutoff_values=False, optional_fields=("batch_seg",)),
+        GraphRequires(distances=False, optional_cutoff_values=False,
+                      optional_fields=("batch_seg", "N") if drop_path_rate > 0 else ("batch_seg",)),
         positional_fields=("vij_sr", "idx_i_sr", "idx_j_sr", "rbf", "atom_embedding", "batch_seg"),
         architecture="equiformer", banner="Equiformer (ICLR 2023)",
         output_mode=output_mode, feature_irreps=feature_irreps, dim_feature_out=dim_feature_out,

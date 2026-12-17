@@ -1,0 +1,64 @@
+# GRACE Finnis–Sinclair student with spherical Bessel functions and linear radial filters.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 64
+        num_rbf: 120
+        max_Za: 94
+        cutoff_sr: 7.0
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          state:
+            densities: {domain: node, irrep: 0e, width: 4}
+          output_state: densities
+          blocks:
+            products:
+              ops:
+                - [chemical, linear_no_bias, x, {width: 20, init: torch}]
+                - [neighbor, sender, chemical]
+                - [harmonics, irreps_harmonics, 5]
+                - [message, degree_modulate, rbf, neighbor, harmonics]
+                - [pooled, sum_receiver, message]
+                - [atomic, divide, pooled, 1.0]
+                - [mix_pair, degree_mix, atomic, {width: 15}]
+                - [pair, sparse_cg, mix_pair, mix_pair, 3]
+                - [mix_triple_left, degree_mix, pair, {width: 10}]
+                # Only the one-particle input to the third order needs angular truncation.
+                - [mix_triple_right, degree_mix, atomic, {width: 10, lmax: 4}]
+                - [triple, sparse_cg, mix_triple_left, mix_triple_right, 0]
+                - [mix_quad, degree_mix, pair, {width: 5}]
+                - [quad, sparse_cg, mix_quad, mix_quad, 0]
+                - [order1, degree_scalars, atomic]
+                - [order2, degree_scalars, pair]
+                - [first, concat, order1, order2]
+                - [last, concat, triple, quad]
+                - [invariants, concat, first, last]
+                - [projected, species_linear, invariants, {elements: 95, width: 4, bias: true}]
+              returns: {x: x, densities: projected}
+          schedule: [products]
+      layers:
+        - name: RangeSeparation
+        - name: RandomAtomEmbedding
+        - name: GRACERadial
+          params:
+            basis: sbessel
+            n_basis: 20
+            widths: [120]
+            cutoff_order: 5
+            hidden: 0
+            activation: silu
+        - name: Core
+        - name: GRACEEnergyReadout
+          params:
+            head: finnis_sinclair
+            fs_terms: [[1.0, 1.0], [1.0, 0.5], [1.0, 2.0], [1.0, 0.75]]
+        - name: EnergyReduce
+        - name: Force

@@ -15,6 +15,19 @@ from ..nn.md_kernels import md_cuda_enabled
 from ..ops.rejection import vector_rejection
 
 
+class PathMix(nn.Module):
+    """Per-channel weighted sum of a leading path axis ``(P, C, ...)``."""
+
+    def __init__(self, n_paths: int, n_channels: int) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.empty(n_paths, n_channels))
+        bound = n_paths ** -0.5
+        nn.init.uniform_(self.weight, -bound, bound)
+
+    def forward(self, features: Tensor) -> Tensor:
+        return torch.einsum("pc,pc...->c...", self.weight, features)
+
+
 def contract_feature_dyad(
     feature: Tensor, dyad: Tensor, feature_rank: int, dyad_rank: int
 ) -> Tensor:

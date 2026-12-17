@@ -10,8 +10,6 @@ import torch
 import e3nn
 from e3nn import o3
 
-from e3nn.nn.models.v2106.gate_points_message_passing import tp_path_exists
-
 import collections
 from e3nn.math import perm
 
@@ -231,8 +229,43 @@ def sort_irreps_even_first(irreps):
     out = sorted(out)
     inv = tuple(i for _, _, i, _ in out)
     p = perm.inverse(inv)
-    irreps = o3.Irreps([(mul, (l, -p)) for l, p, _, mul in out])
+    irreps = o3.Irreps([(mul, (degree, -parity)) for degree, parity, _, mul in out])
     return Ret(irreps, p, inv)
+
+
+def depthwise_paths(left, right, target):
+    """Enumerate uvu paths in input order and group outputs by degree, even first.
+
+    Keep distinct paths to the same type separate. An external radial weight
+    addresses an input pair, independent of the output permutation.
+    """
+    terms, paths = [], []
+    for i, (mul, a) in enumerate(left):
+        for j, (_, b) in enumerate(right):
+            for ir in a * b:
+                if ir in target:
+                    paths.append((i, j, len(terms)))
+                    terms.append((mul, ir))
+    output, order, _ = sort_irreps_even_first(o3.Irreps(terms))
+    return output, [(i, j, order[k], "uvu", True) for i, j, k in paths]
+
+
+def depthwise_tensor_product(left, right, target, *, internal_weights=False, bias=False):
+    """Channel-preserving tensor product with per-edge or shared path weights."""
+    output, paths = depthwise_paths(left, right, target)
+    return TensorProductRescale(
+        left, right, output, paths, internal_weights=internal_weights,
+        shared_weights=internal_weights, bias=bias, rescale=True,
+    )
+
+
+def external_tensor_product(left, right, output, instructions):
+    """e3nn product with per-row weights and stable checkpoint keys."""
+    from .dispatch import preserve_buffer_keys
+
+    return preserve_buffer_keys(
+        o3.TensorProduct(left, right, output, instructions, shared_weights=False, internal_weights=False)
+    )
 
 
 class UUUTensorProduct(torch.nn.Module):
@@ -261,14 +294,7 @@ class UUUTensorProduct(torch.nn.Module):
             trainable=trainable,
             identical_inputs=identical_inputs,
         )
-        self.tp = o3.TensorProduct(
-            irreps_in1,
-            irreps_in2,
-            actual_out,
-            instructions,
-            shared_weights=False,
-            internal_weights=False,
-        )
+        self.tp = external_tensor_product(irreps_in1, irreps_in2, actual_out, instructions)
         self.irreps_out = actual_out
         self.weight_numel = self.tp.weight_numel
         if warning:
@@ -306,14 +332,7 @@ class O3ScatterTensorProduct(torch.nn.Module):
             l1l2=l1l2,
             e3nn_mode="uvu",
         )
-        self.tp = o3.TensorProduct(
-            irreps_in1,
-            irreps_in2,
-            actual_out,
-            instructions,
-            shared_weights=False,
-            internal_weights=False,
-        )
+        self.tp = external_tensor_product(irreps_in1, irreps_in2, actual_out, instructions)
         self.irreps_out = actual_out
         self.weight_numel = self.tp.weight_numel
         self._scatter_sum = scatter_sum
@@ -380,4 +399,3 @@ if __name__ == '__main__':
     fctp_rs.init_rescale_bias()
     out_fctp_rs = fctp_rs.forward(inputs_1, inputs_2)
     print('[FCTP] after rescaling difference: {}'.format(torch.max(torch.abs(out_fctp - out_fctp_rs))))
-    

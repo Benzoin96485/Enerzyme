@@ -24,8 +24,14 @@ class GatherAtomEmbedding(BaseFFLayer):
         return relevant_input_fields
         
     def get_output(self, **relevant_input: Dict[str, Tensor]) -> Dict[str, Tensor]:
-        stacked = torch.stack([v for v in relevant_input.values()], dim=0)
-        emb = torch.sum(stacked, dim=0)
+        values = tuple(relevant_input.values())
+        if (len(values) in (2, 3) and values[0].dtype in (torch.float32, torch.float64)
+                and all(x.shape == values[0].shape and x.dtype == values[0].dtype for x in values[1:])):
+            emb = values[0] + values[1]
+            if len(values) == 3:
+                emb = emb + values[2]
+        else:
+            emb = torch.stack(values, dim=0).sum(dim=0)
         if self.scale_by_sqrt_count:
-            emb = emb / (stacked.shape[0] ** 0.5)
+            emb = emb / (len(values) ** 0.5)
         return {"atom_embedding": emb}

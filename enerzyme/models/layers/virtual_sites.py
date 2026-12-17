@@ -16,10 +16,13 @@ class VirtualSiteEmbeddingLayer(BaseFFLayer):
     The fallback distributes Q uniformly for data without molecular topology.
     """
 
-    def __init__(self, max_Za, require_resonant=False):
-        super().__init__(input_fields={"Za", "Q_init_a", "Q", "batch_seg"},
-                         output_fields={"initial_charge", "initial_core", "initial_alpha", "site_width"})
+    def __init__(self, max_Za, require_resonant=False, pack_charges=False):
+        outputs = {"initial_charge", "initial_core", "initial_alpha", "site_width"}
+        if pack_charges:
+            outputs.add("charge_embedding")
+        super().__init__(input_fields={"Za", "Q_init_a", "Q", "batch_seg"}, output_fields=outputs)
         self.require_resonant = require_resonant
+        self.pack_charges = pack_charges
         self.species = nn.Embedding(max_Za + 1, 3)
         with torch.no_grad():
             self.species.weight[:] = self.species.weight.new_tensor([1., 1., 0.])
@@ -53,10 +56,17 @@ class VirtualSiteEmbeddingLayer(BaseFFLayer):
                     rounding = (0.5 * torch.finfo(torch.float32).eps) * magnitude
                     tolerance = torch.maximum(tolerance, rounding)
                 error = (total - expected).abs()
-                if not (torch.isfinite(error) & (error <= tolerance)).all():
-                    raise ValueError("Q_init_a must sum to Q in each structure")
-        return dict(initial_charge=charge, initial_core=core, initial_alpha=alpha,
-                    site_width=0.01 + 0.19 * width.sigmoid())
+                valid = (torch.isfinite(error) & (error <= tolerance)).all()
+                message = "Q_init_a must sum to Q in each structure"
+                if torch.compiler.is_compiling():
+                    torch._assert_async(valid, message)
+                elif not valid:
+                    raise ValueError(message)
+        fields = dict(initial_charge=charge, initial_core=core, initial_alpha=alpha,
+                      site_width=0.01 + 0.19 * width.sigmoid())
+        if self.pack_charges:
+            fields["charge_embedding"] = torch.stack((charge, core), -1)
+        return fields
 
 
 class VirtualSiteReadoutLayer(BaseFFLayer):

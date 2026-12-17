@@ -1,0 +1,127 @@
+# DPA3 default RepFlow. The two updates share a definition and own distinct weights.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 32
+        num_rbf: 20
+        max_Za: 94
+        cutoff_sr: 6.0
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          triplets: {kind: receiver, cutoff: 4.0, include_self: true, strict: true}
+          state:
+            bond: {domain: edge, irrep: 0e, width: 16}
+            angle: {domain: triplet, irrep: 0e, width: 16}
+            gate: {domain: edge, irrep: 0e, width: 1}
+            h: {domain: edge, irrep: 1o, width: 1}
+            joint_window: {domain: triplet, irrep: 0e, width: 1}
+          blocks:
+            init:
+              ops:
+                # The embedding layer supplies both windows and protected radial inputs.
+                - [[dist, sw, asw, r2, edge_seed], split_widths, rbf, [1, 1, 1, 1, 16]]
+                - [weighted_vec, mul, sw, bond_vector]
+                - [protected, normalize_moment, weighted_vec, r2]
+                - [directional, divide, protected, 0.3]
+                - [outgoing_vec, outgoing, bond_vector]
+                - [incoming_vec, incoming, bond_vector]
+                - [numerator, dot, outgoing_vec, incoming_vec]
+                - [r1, outgoing, dist]
+                - [r2_leg, incoming, dist]
+                - [span, mul, r1, r2_leg]
+                - [safe, clamp, span, {min: 1.0e-12}]
+                - [ratio, normalize_moment, numerator, safe]
+                - [cosine, clamp, ratio, {min: -1.0, max: 1.0}]
+                - [shrunk, scale, cosine, 0.999999]
+                # The angular embedding takes the rescaled cosine divided by sqrt(pi).
+                - [scaled, divide, shrunk, 1.7724538509055159]
+                - [angle_embed, linear_no_bias, scaled, {width: 16, init: torch}]
+                - [g1, outgoing, asw]
+                - [g2, incoming, asw]
+                - [gate_pair, mul, g1, g2]
+                - [nodes, silu, x]
+              returns: {x: nodes, bond: edge_seed, angle: angle_embed, gate: sw, h: directional, joint_window: gate_pair}
+            layer0: &interaction
+              ops:
+                - [center, receiver, x]
+                - [neighbor, sender, x]
+                - [node_self, linear, x, {width: C, init: torch}]
+                - [self_message, silu, node_self]
+                # With e_sel = 16, scale both moments by 1/sqrt(16) before
+                # contracting their first four channels with the full set.
+                - [gated_edge, mul, bond, gate]
+                - [scaled_edge, scale, gated_edge, 0.25]
+                - [vectors_edge, mul, scaled_edge, h]
+                - [moment_edge, sum_receiver, vectors_edge]
+                - [[left_edge, unused_edge], split_widths, moment_edge, [4, 12]]
+                - [gram_edge, cross_gram, left_edge, moment_edge]
+                - [sym_edge, divide, gram_edge, 3.0]
+                - [gated_node, mul, neighbor, gate]
+                - [scaled_node, scale, gated_node, 0.25]
+                - [vectors_node, mul, scaled_node, h]
+                - [moment_node, sum_receiver, vectors_node]
+                - [[left_node, unused_node], split_widths, moment_node, [4, 28]]
+                - [gram_node, cross_gram, left_node, moment_node]
+                - [sym_node, divide, gram_node, 3.0]
+                - [sym, concat, sym_edge, sym_node]
+                - [node_sym, linear, sym, {width: C, init: torch}]
+                - [sym_message, silu, node_sym]
+                - [atoms, concat, center, neighbor]
+                - [pair, concat, atoms, bond]
+                - [node_edge, linear, pair, {width: C, init: torch}]
+                - [edge_message, silu, node_edge]
+                - [filtered, mul, edge_message, gate]
+                - [gathered, sum_receiver, filtered]
+                - [edge_update, divide, gathered, 16.0]
+                - [edge_self, linear, pair, {width: 16, init: torch}]
+                - [direct, silu, edge_self]
+                - [r_self, channel_scale, self_message, 0.1]
+                - [r_sym, channel_scale, sym_message, 0.1]
+                - [r_edge, channel_scale, edge_update, 0.1]
+                - [node1, add, x, r_self]
+                - [node2, add, node1, r_sym]
+                - [next_x, add, node2, r_edge]
+                - [r_direct, channel_scale, direct, 0.1]
+                # Edge and angle updates both use the pre-update atom and bond state.
+                - [center_triplet, outgoing, center]
+                - [supply, incoming, bond]
+                - [target, outgoing, bond]
+                - [angular, concat, angle, center_triplet]
+                - [with_supply, concat, angular, supply]
+                - [packed, concat, with_supply, target]
+                - [angle_to_edge, linear, packed, {width: 16, init: torch}]
+                - [hidden, silu, angle_to_edge]
+                - [weighted, mul, hidden, joint_window]
+                - [reduced, sum_triplets, weighted]
+                # a_sel = 8 for the angular sum.
+                - [normalized, divide, reduced, 2.8284271247461903]
+                - [edge_from_angle, linear, normalized, {width: 16, init: torch}]
+                - [angle_message, silu, edge_from_angle]
+                - [angle_self, linear, packed, {width: 16, init: torch}]
+                - [angle_update, silu, angle_self]
+                - [r_indirect, channel_scale, angle_message, 0.1]
+                - [r_angle, channel_scale, angle_update, 0.1]
+                - [bond1, add, bond, r_direct]
+                - [next_bond, add, bond1, r_indirect]
+                - [next_angle, add, angle, r_angle]
+              returns: {x: next_x, bond: next_bond, angle: next_angle, gate: gate, h: h, joint_window: joint_window}
+            layer1: *interaction
+          schedule: [init, layer0, layer1]
+      layers:
+        - name: RangeSeparation
+        - name: RandomAtomEmbedding
+        - name: DPA3Radial
+          params: {e_dim: 16}
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: dense, keep_feature: false}
+        - name: EnergyReduce
+        - name: Force

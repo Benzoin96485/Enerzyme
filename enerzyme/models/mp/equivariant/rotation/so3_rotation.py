@@ -35,23 +35,29 @@ class DegreeRotation:
         self.lmax = lmax
         self.mapping = CoefficientMapping([self.lmax], [self.lmax], self.device)
 
-    def rotate(self, embedding: torch.Tensor, out_lmax: int, out_mmax: int) -> torch.Tensor:
+    def matrix(self, out_lmax: int, out_mmax: int) -> torch.Tensor:
         if out_lmax == out_mmax == self.lmax:
-            return torch.bmm(self.wigner, embedding)
+            return self.wigner
         out_mask = self.mapping.coefficient_idx(out_lmax, out_mmax)
-        wigner = self.wigner[:, out_mask, :]
-        return torch.bmm(wigner, embedding)
+        return self.wigner[:, out_mask, :]
 
-    def rotate_inv(self, embedding: torch.Tensor, in_lmax: int, in_mmax: int) -> torch.Tensor:
+    def inverse_matrix(self, in_lmax: int, in_mmax: int) -> torch.Tensor:
+        """Return the inverse with the same truncation scale used by rotate_inv."""
         if in_lmax == in_mmax == self.lmax:
-            return torch.bmm(self.wigner_inv, embedding)
+            return self.wigner_inv
         in_mask = self.mapping.coefficient_idx(in_lmax, in_mmax)
         wigner_inv = self.wigner_inv[:, :, in_mask]
         if self.apply_rotate_inv_rescale and in_mmax < in_lmax:
             wigner_inv = wigner_inv * self.mapping.get_rotate_inv_rescale(
                 in_lmax, in_mmax
             )
-        return torch.bmm(wigner_inv, embedding)
+        return wigner_inv
+
+    def rotate(self, embedding: torch.Tensor, out_lmax: int, out_mmax: int) -> torch.Tensor:
+        return torch.bmm(self.matrix(out_lmax, out_mmax), embedding)
+
+    def rotate_inv(self, embedding: torch.Tensor, in_lmax: int, in_mmax: int) -> torch.Tensor:
+        return torch.bmm(self.inverse_matrix(in_lmax, in_mmax), embedding)
 
 
 class SO3_Rotation(DegreeRotation):

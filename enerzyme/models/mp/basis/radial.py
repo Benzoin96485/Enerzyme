@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from abc import abstractmethod
+from functools import lru_cache
 from typing import Literal, Optional
 
 import numpy as np
@@ -13,6 +14,7 @@ from torch import Tensor, nn
 from torch.nn import Parameter
 
 from ...functional import softplus_inverse
+from ..nn.md_kernels import allow_eager_kernels
 from .envelope import C3CutoffEnvelope, CUTOFF_KEY_TYPE, CUTOFF_REGISTER, polynomial_envelope
 from .fourier_bessel import spherical_bessel_expansion, register_bessel_tables
 
@@ -50,10 +52,13 @@ class DistanceBasis(nn.Module):
         rbf = self._get_rbf(Dij_sr)
         if not self.apply_cutoff_fn:
             return rbf
+        return self._cutoff_column(Dij_sr, cutoff_values_sr) * rbf
+
+    def _cutoff_column(self, Dij_sr, cutoff_values_sr):
         if cutoff_values_sr is None:
             cuton = getattr(self, "cuton", 0.0)
             cutoff_values_sr = self.cutoff_fn(Dij_sr, self.cutoff_sr, cuton)
-        return cutoff_values_sr.view(-1, 1) * rbf
+        return cutoff_values_sr.view(-1, 1)
 
     @abstractmethod
     def _get_rbf(self, Dij: Tensor) -> Tensor:
@@ -119,9 +124,59 @@ def spinconv_gaussian_terms(
     return centers, coeff
 
 
-def gaussian_expansion(distance: Tensor, center: Tensor, coeff: Tensor | float) -> Tensor:
-    """``exp(coeff · (r - μ)²)`` for every center."""
-    return torch.exp(coeff * (distance.reshape(-1, 1) - center) ** 2)
+@lru_cache(maxsize=1)
+def _gaussian_backend():
+    try:
+        from ._gaussian_cuda import fused_gaussian
+    except ImportError:
+        return None
+    return fused_gaussian
+
+
+def gaussian_expansion(distance: Tensor, center: Tensor, coeff: Tensor | float, *,
+                       envelope: Optional[Tensor] = None, use_fused_rbf: bool = False) -> Tensor:
+    """``exp(coeff · (z - μ)²)`` with an optional window of shape ``[edges, 1]``.
+
+    The coordinate z can already be scaled or transformed. A supplied window
+    is applied exactly once, and its derivative is independent of that of z.
+    """
+    z = distance.reshape(-1, 1)
+    if (use_fused_rbf and isinstance(coeff, Tensor) and not torch.jit.is_scripting()
+            and not torch.compiler.is_compiling()):
+        if z.is_cuda and z.numel() * center.numel() >= 65536 and allow_eager_kernels():
+            backend = _gaussian_backend()
+            if backend is not None:
+                result = backend(z, center, coeff, envelope)
+                if result is not None:
+                    return result
+        elif (z.device.type == "cpu" and z.numel() * center.numel() >= 1048576
+              and not torch.is_grad_enabled() and z.dtype == center.dtype == coeff.dtype
+              and center.ndim == 1 and coeff.ndim <= 1 and coeff.numel() in (1, center.numel())
+              and z.dtype in (torch.float32, torch.float64)
+              and not torch.is_autocast_enabled("cpu")
+              and not torch._C._are_functorch_transforms_active()
+              and getattr(torch.autograd.forward_ad, "_current_level", 0) < 0):
+            result = (z - center).square_().mul_(coeff).exp_()
+            return result if envelope is None else envelope * result
+    values = torch.exp(coeff * (z - center) ** 2)
+    return values if envelope is None else envelope * values
+
+
+def validate_species(species: Tensor, maximum: int, field: str) -> None:
+    message = f"{field} must lie in 0..{maximum}"
+    if species.is_cuda or torch.compiler.is_compiling():
+        torch._assert_async(((species >= 0) & (species <= maximum)).all(), message)
+    elif species.numel():
+        low, high = torch.aminmax(species)
+        if bool((low < 0) | (high > maximum)):
+            raise ValueError(f"{message}, got {int(low)}..{int(high)}")
+
+
+def species_gaussian_expansion(distance: Tensor, neighbor: Tensor, rs: Tensor, inta: Tensor) -> Tensor:
+    """Select the Gaussian parameters of the sender for each directed edge."""
+    centers = rs.index_select(0, neighbor).to(dtype=distance.dtype)
+    exponents = inta.index_select(0, neighbor).to(dtype=distance.dtype)
+    return gaussian_expansion(distance, centers, exponents)
 
 
 def gaussian_grid(start: float, stop: float, count: int, width: float) -> tuple[Tensor, float]:
@@ -179,6 +234,8 @@ def gemnet_oc_gaussian(
     center: Tensor,
     coeff: Tensor,
     exponent: int,
+    *,
+    use_fused_rbf: bool = False,
 ) -> Tensor:
     """``u_p(r/c) · exp(-½ ((r/c - μ) / Δ)²)`` with centers on ``[0, 1]``.
 
@@ -193,13 +250,14 @@ def gemnet_oc_gaussian(
     if float(cutoff) <= 0:
         raise ValueError(f"cutoff must be positive, got {cutoff}")
     scaled = distance / float(cutoff)
-    basis = gaussian_expansion(
+    envelope = polynomial_envelope(distance, float(cutoff), int(exponent))
+    return gaussian_expansion(
         scaled,
         center.to(dtype=distance.dtype, device=distance.device),
         coeff.to(dtype=distance.dtype, device=distance.device),
+        envelope=envelope.unsqueeze(-1),
+        use_fused_rbf=use_fused_rbf,
     )
-    envelope = polynomial_envelope(distance, float(cutoff), int(exponent))
-    return envelope.unsqueeze(-1) * basis
 
 
 class GaussianBasis(DistanceBasis):
@@ -235,6 +293,9 @@ class GaussianBasis(DistanceBasis):
       uses that for the interaction hierarchy.
 
     Cutoff envelope application is controlled separately by ``apply_cutoff_fn``.
+    Set ``use_fused_rbf=True`` to reduce intermediates for large eager expansions.
+    CUDA fusion requires fixed centers and widths. The CPU implementation
+    reuses its workspace only when gradients are disabled.
     """
 
     def __init__(
@@ -248,11 +309,13 @@ class GaussianBasis(DistanceBasis):
         ] = "PhysNet",
         basis_width_scalar: Optional[float] = None,
         envelope_exponent: int = 5,
+        use_fused_rbf: bool = False,
     ) -> None:
         if apply_cutoff_fn and cutoff_fn is None:
             cutoff_fn = "bump"
         super().__init__(num_rbf, cutoff_sr, cutoff_fn, apply_cutoff_fn=apply_cutoff_fn)
         self.flavor = flavor
+        self.use_fused_rbf = use_fused_rbf
         self.basis_width_scalar = None
         if flavor == "PhysNet":
             # float64 buffers match historical SpookyNet / PhysNet parity.
@@ -328,6 +391,16 @@ class GaussianBasis(DistanceBasis):
                 f"only to flavor 'spinconv', got flavor {flavor!r}"
             )
 
+    def get_rbf(self, Dij_sr: Tensor, cutoff_values_sr: Optional[Tensor] = None, **kwargs) -> Tensor:
+        if (self.apply_cutoff_fn and getattr(self, "use_fused_rbf", False)
+                and not torch.compiler.is_compiling()
+                and type(self)._get_rbf is GaussianBasis._get_rbf and "_get_rbf" not in vars(self)):
+            return gaussian_expansion(
+                Dij_sr, self.center, self.coeff,
+                envelope=self._cutoff_column(Dij_sr, cutoff_values_sr), use_fused_rbf=True,
+            )
+        return super().get_rbf(Dij_sr, cutoff_values_sr, **kwargs)
+
     def _get_rbf(self, Dij: Tensor) -> Tensor:
         """
         Evaluates radial basis functions given distances.
@@ -349,13 +422,16 @@ class GaussianBasis(DistanceBasis):
                     from torch.utils.checkpoint import checkpoint
                     return torch.cat([
                         checkpoint(gemnet_oc_gaussian, part, self.cutoff_sr, self.center, self.coeff,
-                                   self.envelope_exponent, use_reentrant=False, preserve_rng_state=False)
+                                   self.envelope_exponent, use_reentrant=False, preserve_rng_state=False,
+                                   use_fused_rbf=getattr(self, "use_fused_rbf", False))
                         for part in Dij.split(32768)
                     ])
             return gemnet_oc_gaussian(
-                Dij, self.cutoff_sr, self.center, self.coeff, self.envelope_exponent
+                Dij, self.cutoff_sr, self.center, self.coeff, self.envelope_exponent,
+                use_fused_rbf=getattr(self, "use_fused_rbf", False),
             )
-        return gaussian_expansion(Dij, self.center, self.coeff)
+        return gaussian_expansion(Dij, self.center, self.coeff,
+                                  use_fused_rbf=getattr(self, "use_fused_rbf", False))
 
     def expansion(self, distance: Tensor, cutoff: float) -> Tensor:
         """GemNet-OC Gaussian at ``cutoff``, using this layer's centers.
@@ -370,7 +446,8 @@ class GaussianBasis(DistanceBasis):
                 f"got flavor {self.flavor!r}"
             )
         return gemnet_oc_gaussian(
-            distance, cutoff, self.center, self.coeff, self.envelope_exponent
+            distance, cutoff, self.center, self.coeff, self.envelope_exponent,
+            use_fused_rbf=getattr(self, "use_fused_rbf", False),
         )
 
 
@@ -556,7 +633,8 @@ class ExponentialGaussianBasis(ExponentialBasis):
         learnable_shape: bool=True,
         cutoff_sr: float=float("inf"),
         cutoff_fn: Literal["polynomial", "bump"]="polynomial",
-        init_width_flavor: Literal["PhysNet", "SpookyNet"]="PhysNet"
+        init_width_flavor: Literal["PhysNet", "SpookyNet"]="PhysNet",
+        use_fused_rbf: bool = False,
     ) -> None:
         r'''
         Radial basis functions based on exponential Gaussian functions given by:
@@ -594,6 +672,9 @@ class ExponentialGaussianBasis(ExponentialBasis):
         - `PhysNet`: A constant number (2K^{-1}(1-\exp(-`cutoff`)))^{-2}, where K is `num_basis_functions` [1].
         - `SpookyNet`: A constant number K or K+1 (`no_basis_function_at_infinity=True`).
 
+        use_fused_rbf: Use the optional CUDA Gaussian expansion with trainable
+        centers and widths for sufficiently large inputs.
+
         References
         ----------
         [1] J. Chem. Theory Comput. 2019, 15, 3678−3693.
@@ -607,6 +688,7 @@ class ExponentialGaussianBasis(ExponentialBasis):
             cutoff_sr=cutoff_sr,
             cutoff_fn=cutoff_fn
         )
+        self.use_fused_rbf = use_fused_rbf
         if cutoff_sr == float("inf") and no_basis_at_infinity:
             self.register_parameter(
                 "centers", Parameter(
@@ -626,6 +708,33 @@ class ExponentialGaussianBasis(ExponentialBasis):
                 )
             )
         self._init_width(init_width_flavor)
+
+    def get_rbf(self, Dij_sr: Tensor, cutoff_values_sr: Optional[Tensor] = None, **kwargs) -> Tensor:
+        plan = None
+        if Dij_sr.is_cuda and not torch.compiler.is_compiling():
+            from ..fusion_cost import planned_kernel
+            plan = planned_kernel(self)
+        if (Dij_sr.is_cuda and not torch.compiler.is_compiling()
+                and (plan is not None or (getattr(self, "use_fused_rbf", False) and Dij_sr.numel() * self.num_rbf >= 65536))
+                and allow_eager_kernels() and self.apply_cutoff_fn
+                and type(self)._get_rbf is ExponentialBasis._get_rbf and "_get_rbf" not in vars(self)
+                and type(self).inner_fn is ExponentialGaussianBasis.inner_fn and "inner_fn" not in vars(self)):
+            backend = _gaussian_backend()
+            if backend is not None:
+                z = torch.exp(-F.softplus(self.alpha) * Dij_sr.view(-1, 1))
+                window = self._cutoff_column(Dij_sr, cutoff_values_sr)
+                center, coeff = F.softplus(self.centers), -F.softplus(self.widths)
+                # Preserve (Gaussian * z) * window with exponential weighting.
+                scale = z if self.exp_weighting else window
+                values = backend(z, center, coeff, scale, learned_shapes=True)
+                if plan is not None:
+                    if values is None:
+                        return super().get_rbf(Dij_sr, cutoff_values_sr, **kwargs)
+                    plan.used = True
+                if values is None:
+                    values = torch.exp(coeff * (z - center).square()) * scale
+                return window * values if self.exp_weighting else values
+        return super().get_rbf(Dij_sr, cutoff_values_sr, **kwargs)
 
     def _init_width(self, init_width_flavor: Literal["PhysNet", "SpookyNet"]="PhysNet") -> None:
         '''
@@ -982,6 +1091,8 @@ class ExpNormalBasis(DistanceBasis):
     ``alpha`` scales the exponent ``exp(-alpha * r)``. The TorchMD-Net default is
     ``5 / (cutoff - cuton)``. LEFTNet uses ``alpha=1`` (plain ``exp(-r)``). At a
     5 Å cutoff and ``cuton=0`` the two choices coincide.
+    ``use_fused_rbf=True`` shares the optional Gaussian expansion while keeping
+    this basis's own exponential coordinate and cosine window.
     """
 
     def __init__(
@@ -991,12 +1102,14 @@ class ExpNormalBasis(DistanceBasis):
         cuton: float = 0.0,
         trainable: bool = False,
         alpha: Optional[float] = None,
+        use_fused_rbf: bool = False,
     ) -> None:
         super().__init__(num_rbf, cutoff_sr, apply_cutoff_fn=False)
         self.num_rbf = num_rbf
         self.cutoff_sr = cutoff_sr
         self.cuton = cuton
         self.trainable = trainable
+        self.use_fused_rbf = use_fused_rbf
         if alpha is None:
             self.alpha = 5.0 / (cutoff_sr - cuton)
         else:
@@ -1041,9 +1154,10 @@ class ExpNormalBasis(DistanceBasis):
 
     def _get_rbf(self, Dij_sr: Tensor) -> Tensor:
         dist = Dij_sr.view(-1, 1)
-        return self._cosine_cutoff(dist) * torch.exp(
-            -self.betas
-            * (torch.exp(self.alpha * (-dist + self.cuton)) - self.means) ** 2
+        window = self._cosine_cutoff(dist)
+        return gaussian_expansion(
+            torch.exp(self.alpha * (-dist + self.cuton)), self.means, -self.betas,
+            envelope=window, use_fused_rbf=getattr(self, "use_fused_rbf", False),
         )
 
 
@@ -1206,13 +1320,20 @@ class SpeciesPairChebyshev(nn.Module):
                 "distance, zi, and zj must share a shape, "
                 f"got {tuple(distance.shape)}, {tuple(zi.shape)}, {tuple(zj.shape)}"
             )
+        return self.project(self.expand_distances(distance), zi, zj)
+
+    def expand_distances(self, distance: Tensor) -> Tensor:
+        """Window the common basis once for all pair tables on this graph."""
         basis = chebyshev_first(self.degree, distance / self.cutoff)
         window = polynomial_envelope(distance, self.cutoff, self.envelope_p).to(
             dtype=distance.dtype
         )
+        return basis * window
+
+    def project(self, basis: Tensor, zi: Tensor, zj: Tensor) -> Tensor:
         # coeff rows: (E, C, degree + 1). basis: (degree + 1, E).
         pair = self.coeff[zi.long(), zj.long()]
-        return torch.einsum("ecd,de->ec", pair, basis * window)
+        return torch.einsum("ecd,de->ec", pair, basis)
 
 
 class ChebyshevBasis(DistanceBasis):

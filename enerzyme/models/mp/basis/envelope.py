@@ -31,7 +31,20 @@ def scale(cutoff_fn: Callable[[Tensor, Tensor, Tensor], Tensor]):
         x_ = (x - cuton) / (cutoff - cuton)
         kernel = cutoff_fn(x_, zeros, ones)
         return torch.where(x_ > 0, torch.where(x_ < 1, kernel, zeros), ones)
+    # A serialized layer resolves its cutoff by the decorated module-level
+    # name. Keep the public (distance, cutoff, cuton) signature on the wrapper.
+    scaled_transition_fn.__name__ = cutoff_fn.__name__
+    scaled_transition_fn.__qualname__ = cutoff_fn.__qualname__
     return scaled_transition_fn
+
+
+def smoothstep_window(r: Tensor, cutoff: float, width: float, c3: bool) -> Tensor:
+    """Switch from one to zero over the final width with C² or C³ continuity."""
+    # Evaluate from the outside to avoid cancellation near the cutoff.
+    x = ((cutoff - r) / width).clamp(0, 1)
+    if c3:
+        return x**4 * (35 + x * (-84 + x * (70 - 20 * x)))
+    return x**3 * (10 + x * (-15 + 6 * x))
 
 
 @scale
@@ -180,6 +193,16 @@ def facto_polynomial_cutoff(x_: Tensor, zeros: Tensor, ones: Tensor) -> Tensor:
     return 1.0 - 84.0 * x6 + 216.0 * x6 * x_ - 189.0 * x6 * x2 + 56.0 * x6 * x3
 
 
+def power_window(distance: Tensor, cutoff: float, power: int) -> Tensor:
+    return (1 - distance / cutoff).clamp_min(0).pow(power)
+
+
+def windowed_sine(distance: Tensor, cutoff: float, modes: Tensor) -> Tensor:
+    """One bank of sine modes per distance, with a sixth-power window."""
+    x = distance[..., None] / cutoff
+    return (x * torch.pi * modes).sin() * (1 - x).clamp_min(0).pow(6)
+
+
 def powered_cosine_window(distance: Tensor, cutoff: float, order: int) -> Tensor:
     """``0.5 * (1 + cos(pi (r/rc)^p))`` on ``[0, rc)``, else 0.
 
@@ -212,6 +235,11 @@ def facto_pair_window(distance: Tensor, cutoff: float, r_short: float) -> Tensor
     return outer * (1.0 - inner)
 
 
+def squared_cosine_window(distance: Tensor, cutoff: float, cuton: float = 0.0) -> Tensor:
+    """Squared cosine applied once to every angular degree and transmitted orbital."""
+    return cosine_transition(distance, cutoff, cuton).square()
+
+
 CUTOFF_REGISTER = {
     "polynomial": polynomial_transition,
     "polynomial_p5": polynomial_p5_transition,
@@ -220,13 +248,14 @@ CUTOFF_REGISTER = {
     "bump": bump_transition,
     "smooth": smooth_transition,
     "cosine": cosine_transition,
+    "squared_cosine": squared_cosine_window,
     "xplor": xplor_transition,
     "exponential": exponential_switch,
     "facto": facto_polynomial_cutoff,
 }
 CUTOFF_KEY_TYPE = Literal[
     "polynomial", "phys", "bump", "smooth", "cosine", "xplor", "exponential",
-    "nequip", "facto", "polynomial_p5",
+    "nequip", "facto", "polynomial_p5", "squared_cosine",
 ]
 
 
@@ -253,6 +282,19 @@ class Envelope(torch.nn.Module):
         self.cutoff = float(cutoff)
         self.cuton = float(cuton)
         self.exponent = int(exponent)
+
+    def signature(self):
+        fn = CUTOFF_REGISTER.get(self.kind)
+        return (fn, self.cutoff, self.cuton) if fn is not None and type(self) is Envelope else None
+
+    def on_graph(self, ctx):
+        if "_shared_window" in ctx.inputs:
+            from ..nn.guards import can_inline
+            if can_inline(self):
+                values = ctx.shared_window(self.signature())
+                if values is not None:
+                    return values
+        return self(ctx.dist)
 
     def forward(self, distance: Tensor) -> Tensor:
         if self.c3 is not None:

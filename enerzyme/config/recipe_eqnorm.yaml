@@ -1,0 +1,90 @@
+# EQNorm keeps the tensor state and the scalar accumulator separate.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 4
+        num_rbf: 8
+        max_Za: 8
+        cutoff_sr: 6.0
+        cutoff_fn: nequip
+        atomic_numbers: [1, 6, 7, 8]
+        e3nn_codegen: fx
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          output_state: scalar_out
+          state:
+            scalar_out: {domain: node, irrep: 0e, width: 8}
+            polar: {domain: node, irrep: 1o, width: 4}
+            even: {domain: node, irrep: 0e, width: 8}
+          blocks:
+            first:
+              ops:
+                - &sh [sh, irreps_harmonics, 1]
+                - [species, irreps_linear, x, &scalar 8x0e]
+                - [base, irreps_unpack, species]
+                - [skip, irreps_linear, species, {out: &expanded 12x0e + 4x1o, allow_missing: true}]
+                - [mix, irreps_linear, species, *scalar]
+                - [weights, radial_mlp, rbf, {widths: [16, 16, 16], style: e3nn}]
+                - &tensor
+                  sequence:
+                    - [source, sender, mix]
+                    - [messages, irreps_tp, source, sh, weights, {out: [0e, 1o], order: input}]
+                    - [sum, sum_receiver, messages]
+                    # Divide by the square root of the mean neighbor count, 61.84.
+                    - [normalized, divide, sum, &neighbor_scale 7.863841300535]
+                    - [conv, irreps_linear, normalized, *expanded]
+                    - [hidden, add, conv, skip]
+                    - [balanced, irreps_rms_norm, hidden, &norm {balance: channel, centering: false}]
+                    - [[s, p], irreps_gate, balanced, &layout 8x0e + 4x1o]
+                    - [state_out, irreps_pack, s, p]
+                - &invariant
+                  sequence:
+                    - [scalar_skip, irreps_linear, state_out, *scalar]
+                    - [scalar_mix, irreps_linear, state_out, *layout]
+                    - [scalar_source, sender, scalar_mix]
+                    - [scalar_weights, radial_mlp, rbf, {widths: [16, 16, 12], style: e3nn}]
+                    - [scalar_messages, irreps_tp, scalar_source, sh, scalar_weights, {out: [0e], order: input}]
+                    - [scalar_sum, sum_receiver, scalar_messages]
+                    - [scalar_normalized, divide, scalar_sum, *neighbor_scale]
+                    - [scalar_conv, irreps_linear, scalar_normalized, *scalar]
+                    - [scalar_hidden, add, scalar_conv, scalar_skip]
+                    - [scalar_balanced, irreps_rms_norm, scalar_hidden, *norm]
+                    - [scalar_value, irreps_unpack, scalar_balanced]
+                    - [delta, silu, scalar_value]
+                - [accumulated, add, base, delta]
+              returns: {x: x, scalar_out: accumulated, even: s, polar: p}
+            second:
+              ops:
+                - *sh
+                - [features, irreps_pack, even, polar]
+                - [skip, irreps_linear, features, *expanded]
+                - [mix, irreps_linear, features, *layout]
+                - [weights, radial_mlp, rbf, {widths: [16, 16, 24], style: e3nn}]
+                - *tensor
+                - *invariant
+                - [accumulated, add, scalar_out, delta]
+              returns: {x: x, scalar_out: accumulated, even: s, polar: p}
+          schedule: [first, second]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: equflash, trainable: true, apply_cutoff_fn: true}
+        - name: OneHotAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: variance_preserving, hidden_layers_width: 4, nonlinearity: silu, use_bias: false}
+        - name: AtomicAffine
+          params:
+            order: scale_then_shift
+            scales: {Ea: {values: 1.0, learnable: false}}
+            shifts: {Ea: {values: 0.0, learnable: true}}
+        - name: EnergyReduce
+        - name: Force

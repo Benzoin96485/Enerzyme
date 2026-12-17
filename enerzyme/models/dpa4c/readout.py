@@ -15,6 +15,7 @@ from torch import Tensor, nn
 
 from ..mp.equivariant.cg import gaunt
 from ..mp.equivariant.body_order import bispectrum_contraction, vector_tensor_invariants
+from ..mp.nn.descriptor import channel_gram, orthonormal_probe
 from .geometry import (
     degree_offsets,
     derive_bispectrum_ranks,
@@ -22,17 +23,6 @@ from .geometry import (
     enumerate_degree_triples,
     probe_entries,
 )
-
-
-def _orthonormal_columns(width: int, rank: int) -> Tensor:
-    gaussian = torch.randn(width, rank, dtype=torch.float64)
-    orthogonal, triangular = torch.linalg.qr(gaussian, mode="reduced")
-    sign = torch.where(
-        torch.diagonal(triangular) < 0,
-        torch.tensor(-1.0, dtype=orthogonal.dtype),
-        torch.tensor(1.0, dtype=orthogonal.dtype),
-    )
-    return (orthogonal * sign.unsqueeze(0)).to(dtype=torch.get_default_dtype())
 
 
 class InvariantReadout(nn.Module):
@@ -67,14 +57,7 @@ class InvariantReadout(nn.Module):
 
         self.probes = nn.ModuleList()
         for width, rank in zip(self.degree_channels[1:], self.ranks):
-            if rank == width:
-                self.probes.append(nn.Identity())
-                continue
-            layer = nn.Linear(width, rank, bias=False)
-            basis = _orthonormal_columns(width, rank)
-            with torch.no_grad():
-                layer.weight.copy_(basis.transpose(0, 1).to(dtype=layer.weight.dtype))
-            self.probes.append(layer)
+            self.probes.append(orthonormal_probe(width, rank))
 
         probe_index_parts = []
         probe_scale_parts = []
@@ -136,10 +119,8 @@ class InvariantReadout(nn.Module):
         scale = torch.ones_like(offdiag, dtype=blocks[0].dtype).masked_fill_(offdiag, math.sqrt(2.0))
         parts = []
         for degree, block in enumerate(blocks[1:], start=1):
-            gram = torch.matmul(block.transpose(-1, -2), block)
-            flat = gram.reshape(block.shape[0], self.degree_channels[degree] ** 2)
             start, stop = self.gram_offsets[degree - 1 : degree + 1]
-            parts.append(flat.index_select(1, index[start:stop]) * scale[start:stop])
+            parts.append(channel_gram(block, index[start:stop], scale[start:stop]))
         return parts
 
     def _bispectrum(self, projected: Sequence[Tensor]) -> Tuple[List[Tensor], Tensor]:

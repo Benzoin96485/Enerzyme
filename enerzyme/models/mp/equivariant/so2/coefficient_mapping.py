@@ -10,6 +10,31 @@ import math
 
 import torch
 
+from ..sph.embedding import SO3_Embedding
+from .utils import order_permutation
+
+
+def reorder_embedding(x, mapping, *, to_degree: bool):
+    """Permute a native embedding without multiplying by a dense one-hot matrix.
+
+    Preserve the embedding's own conversion for custom implementations, old
+    pickles and autocast, where einsum can change the output dtype.
+    """
+    if (
+        type(x) is SO3_Embedding
+        and type(mapping) is CoefficientMapping
+        and hasattr(mapping, "order_index")
+        and x.embedding.device.type in ("cpu", "cuda")
+        and not torch.is_autocast_enabled(x.embedding.device.type)
+        and x.embedding.size(1) == mapping.order_index.numel()
+    ):
+        index = mapping.degree_index if to_degree else mapping.order_index
+        x.embedding = x.embedding.index_select(1, index.to(x.embedding.device))
+    elif to_degree:
+        x._l_primary(mapping)
+    else:
+        x._m_primary(mapping)
+
 
 class CoefficientMapping:
     """Maps between degree-major and order-major layouts of SH coefficients.
@@ -58,22 +83,12 @@ class CoefficientMapping:
         self.to_m = torch.zeros(
             [num_coefficients, num_coefficients], device=self.device
         )
-        order_sizes = []
-
-        offset = 0
-        for m in range(max(self.mmax_list) + 1):
-            idx_r, idx_i = self.complex_idx(m)
-
-            for idx_out, idx_in in enumerate(idx_r):
-                self.to_m[idx_out + offset, idx_in] = 1.0
-            offset = offset + len(idx_r)
-            order_sizes.append(len(idx_r))
-
-            for idx_out, idx_in in enumerate(idx_i):
-                self.to_m[idx_out + offset, idx_in] = 1.0
-            offset = offset + len(idx_i)
-
-        self.order_sizes = tuple(order_sizes)
+        self.order_index, self.degree_index = order_permutation(self.m_complex)
+        self.to_m.scatter_(1, self.order_index[:, None], 1.)
+        self.order_sizes = tuple(
+            sum(max(0, degree + 1 - m) for degree, limit in zip(lmax_list, mmax_list) if limit >= m)
+            for m in range(max(self.mmax_list) + 1)
+        )
         self.m_size = torch.tensor(self.order_sizes, dtype=torch.long, device=self.device)
         self.to_m = self.to_m.detach()
 
@@ -117,7 +132,7 @@ class CoefficientMapping:
         self._rotate_inv_rescale_cache = None
         return mask_indices
 
-    def get_rotate_inv_rescale(self, lmax: int, mmax: int) -> torch.Tensor:
+    def get_rotate_inv_rescale(self, lmax: int, mmax: int, *, dtype=None) -> torch.Tensor:
         """Rescale for rotate-back when only ``m ≤ mmax`` components were used.
 
         Identity (ones) when ``mmax >= lmax``. Required by EquiformerV2 when
@@ -129,12 +144,13 @@ class CoefficientMapping:
             and self._lmax_cache == lmax
             and self._mmax_cache == mmax
             and self._rotate_inv_rescale_cache is not None
+            and (dtype is None or self._rotate_inv_rescale_cache.dtype == dtype)
         ):
             return self._rotate_inv_rescale_cache
 
         mask_indices = self.coefficient_idx(lmax, mmax)
         rotate_inv_rescale = torch.ones(
-            (1, (lmax + 1) ** 2, (lmax + 1) ** 2), device=self.device
+            (1, (lmax + 1) ** 2, (lmax + 1) ** 2), device=self.device, dtype=dtype
         )
         for lval in range(lmax + 1):
             if lval <= mmax:
@@ -158,6 +174,9 @@ class CoefficientMapping:
         self.l_harmonic = self.l_harmonic.to(device)
         self.m_harmonic = self.m_harmonic.to(device)
         self.m_complex = self.m_complex.to(device)
+        if hasattr(self, "order_index"):
+            self.order_index = self.order_index.to(device)
+            self.degree_index = self.degree_index.to(device)
         self.res_size = self.res_size.to(device)
         self.to_m = self.to_m.to(device)
         self.m_size = self.m_size.to(device)

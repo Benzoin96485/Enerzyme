@@ -1,0 +1,111 @@
+# MatterSim default stack. Each scheduled block name owns distinct parameters.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 64
+        num_rbf: 3
+        max_l: 3
+        max_Za: 94
+        cutoff_sr: 5.0
+        Hartree_in_E: 1
+        Bohr_in_R: 0.5291772108
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          triplets:
+            kind: receiver
+            cutoff: 4.0
+            window_exponent: 3
+            basis: {kind: zonal, degrees: 3}
+          radial_inputs:
+            - {name: gaussian, width: 16}
+          window_exponent: 3
+          state:
+            bond: {domain: edge, irrep: 0e, width: C}
+          blocks:
+            init:
+              ops:
+                - [edge_embed, linear, rbf, C]
+                - [bonds, silu, edge_embed]
+                - [masked, mul, gaussian, window]
+                - [centrality, linear, masked, C]
+                - [pooled, sum_receiver, centrality]
+                - [initial, add, x, pooled]
+              returns: {x: initial, bond: bonds}
+            material1: &material
+              ops:
+                - [coeff, linear, x, 9]
+                - [gates, sigmoid, coeff]
+                - [neighbors, sender, gates]
+                - [other, incoming, neighbors]
+                - [oriented, mul, angular, other]
+                - [weighted, mul, oriented, triplet_window]
+                - [three_body, sum_triplets, weighted]
+                - [bond_update, gated_mlp, three_body, {widths: [C], bias: false, activate_last: true}]
+                - [bond3, add, bond, bond_update]
+                - [center, receiver, x]
+                - [neighbor, sender, x]
+                - [atoms, concat, center, neighbor]
+                - [bond_inputs, concat, atoms, bond3]
+                - [edge_weight, linear_no_bias, rbf, C]
+                - [edge_mlp, gated_mlp, bond_inputs, {widths: [C, C, C], bias: true, activate_last: true}]
+                - [edge_delta, mul, edge_mlp, edge_weight]
+                - [new_bond, add, bond3, edge_delta]
+                - [node_inputs, concat, atoms, new_bond]
+                - [node_weight, linear_no_bias, rbf, C]
+                - [node_mlp, gated_mlp, node_inputs, {widths: [C, C, C], bias: true, activate_last: true}]
+                - [message, mul, node_mlp, node_weight]
+                - [update, sum_receiver, message]
+                - [new_x, add, x, update]
+              returns: {x: new_x, bond: new_bond}
+            material2: *material
+            material3: *material
+            attention1: &attention
+              ops:
+                - [qkv, linear, x, 3C]
+                - [[q, k, v_node], split, qkv]
+                - [query, receiver, q]
+                - [key, sender, k]
+                - [score, head_dot, query, key, 4]
+                - [scaled, scale, score, 0.25]
+                - [distance_bias, linear_no_bias, gaussian, 4]
+                - [logits, add, scaled, distance_bias]
+                - [prob, softmax_receiver, logits, {clamp_min: 1.0e-12, detach_max: false}]
+                - [weight, mul, prob, window]
+                - [value, sender, v_node]
+                - [weighted, head_mul, weight, value]
+                - [pooled, sum_receiver, weighted]
+                - [out, linear_no_bias, pooled, C]
+                - [updated, edge_residual, x, out]
+                - [norm_attn, layer_norm, updated]
+                - [hidden, linear, norm_attn, C]
+                - [activated, gelu, hidden]
+                - [ffn, linear, activated, C]
+                - [residual, add, norm_attn, ffn]
+                - [norm_ffn, layer_norm, residual]
+              returns: {x: norm_ffn, bond: bond}
+            attention2: *attention
+          schedule: [init, material1, attention1, material2, attention2, material3]
+      layers:
+        - name: RangeSeparation
+        - name: SphericalBesselRBF
+        - name: GaussianRBF
+          params: {num_rbf: 16, flavor: SchNet, apply_cutoff_fn: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: gated
+            num_hidden_layers: 2
+            activate_last: false
+            use_bias: true
+        - name: EnergyReduce
+        - name: Force

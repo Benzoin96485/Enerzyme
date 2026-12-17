@@ -16,7 +16,7 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 
-from ...ops import scatter_sum
+from ...ops import batch_size_from_counts, scatter_sum
 
 
 def reduce_nodes(src: Tensor, index: Tensor, dim_size: int, reduce: str = "sum") -> Tensor:
@@ -85,7 +85,7 @@ def require_matching_distance(vij: Tensor, dij: Tensor, tol: float = 1e-4) -> No
     _require(~torch.any((given - actual).abs() > tol * scale), "Dij_sr must be the Euclidean norm of vij_sr")
 
 
-def subtract_graph_mean(pos: Tensor, batch: Tensor | None) -> Tensor:
+def subtract_graph_mean(pos: Tensor, batch: Tensor | None, counts=None) -> Tensor:
     """Subtract each graph's mean position.
 
     LEFTNet builds ``pos_i × pos_j`` after centering the molecule
@@ -96,9 +96,13 @@ def subtract_graph_mean(pos: Tensor, batch: Tensor | None) -> Tensor:
     n_atoms = pos.shape[0]
     if n_atoms == 0:
         return pos
+    # The number of structures is shape metadata. Reading max(batch)
+    # would synchronize CUDA and break a compiled coordinate derivative.
+    size = batch_size_from_counts(counts)
     if batch is None:
         batch = torch.zeros(n_atoms, dtype=torch.long, device=pos.device)
-    total = scatter_sum(pos, batch)
+        size = 1
+    total = scatter_sum(pos, batch, size)
     count = scatter_sum(pos.new_ones(n_atoms), batch, total.shape[0]).clamp_min(1)
     return pos - (total / count.unsqueeze(-1))[batch]
 
@@ -157,7 +161,16 @@ def leftnet_node_frame(
     mean, count = neighbor_mean(pos, idx_i, idx_j)
     displacement = pos - mean
     diff = unit_vector(displacement, eps)
-    cross = unit_vector(torch.cross(pos, mean, dim=-1), eps)
+    # A complete neighborhood in a centered molecule has mean = -pos / count.
+    # Its normal is exactly zero. Normalizing the residual of two rounded
+    # products can otherwise turn it into an arbitrary unit axis (and amplify
+    # its derivative by 1/eps). Keep the longitudinal axis in that limit.
+    normal = torch.cross(pos, mean, dim=-1)
+    scale = torch.linalg.vector_norm(pos, dim=-1, keepdim=True) * torch.linalg.vector_norm(mean, dim=-1, keepdim=True)
+    noise = 32 * torch.finfo(pos.dtype).eps * scale
+    collinear = torch.linalg.vector_norm(normal, dim=-1, keepdim=True) <= noise
+    normal = torch.where(collinear, torch.zeros_like(normal), normal)
+    cross = unit_vector(normal, eps)
     vertical = torch.cross(diff, cross, dim=-1)
     frame = torch.stack((diff, cross, vertical), dim=-1)
     # A missing neighborhood used to look like a centroid at the origin.

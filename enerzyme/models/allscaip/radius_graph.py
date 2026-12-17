@@ -12,7 +12,6 @@ import torch
 
 from ..mp.ops import safe_norm
 from .radius_utils import (
-    envelope_fn,
     hard_rank,
     soft_rank,
     soft_rank_low_mem,
@@ -231,7 +230,9 @@ def batched_radius_graph(
     padded_disp = torch.zeros((max_atoms, pad_size, 3), device=device, dtype=disp.dtype)
     src_env = torch.full((max_atoms, pad_size), torch.inf, device=device, dtype=env.dtype)
     dst_env = torch.full((max_atoms, pad_size), torch.inf, device=device, dtype=env.dtype)
-    edge_index = torch.stack([padded_index, padded_index], dim=0)
+    # Padding has no source atom. The embedding uses this sentinel both to
+    # mask rows and to count the true neighbors in an invariant average.
+    edge_index = torch.full((2, max_atoms, pad_size), -1, dtype=torch.long, device=device)
     src_index = torch.stack([padded_index, padded_rank], dim=0)
     dst_index = torch.stack([padded_index, padded_rank], dim=0)
 
@@ -302,6 +303,8 @@ def _cells(Ra, cell, pbc, count):
 
 def prepare_biknn(Ra, batch_seg, cell, hp):
     """Select discrete images, neighbor ranks and padding for this minibatch."""
+    if batch_seg is None:
+        batch_seg = torch.zeros(Ra.shape[0], dtype=torch.long, device=Ra.device)
     if hp.preprocess_on_cpu and Ra.device.type == "cuda":
         Ra, batch_seg = Ra.cpu(), batch_seg.cpu()
         if cell is not None:

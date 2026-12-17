@@ -1,4 +1,5 @@
-import os, math
+import math
+import os
 from typing import Optional
 import torch
 from torch import Tensor
@@ -8,6 +9,7 @@ from .. import BaseFFLayer
 from ...functional import softplus_inverse
 from ...mp.ops import scatter_sum
 from ...mp.basis.envelope import smooth_transition
+from .interpolation import pair_coefficients, project_species, species_groups
 
 
 """
@@ -320,10 +322,18 @@ class GrimmeD4EnergyLayer(BaseFFLayer):
         weights = self._coordination_weights(Za, scatter_sum(cn, idx_i, len(Za)))
         radii = math.sqrt(3) * self.sqrt_r4r2[Zi] * self.sqrt_r4r2[Zj]
         damping = self._damping(distances, radii, parameters)
+        groups = species_groups(Za, idx_i, weights)
+        if groups is not None:
+            elements, types = groups
+            tables = self.refc6[elements[:, None], elements]
 
         def per_member(charges):
             zeta = self._charge_weights(Za, charges, weights)
-            c6 = self._explicit_c6(zeta, Zi, Zj, idx_i, idx_j)
+            if groups is None:
+                c6 = self._explicit_c6(zeta, Zi, Zj, idx_i, idx_j)
+            else:
+                projected = project_species(zeta, tables, types)
+                c6 = pair_coefficients(zeta, projected, types, idx_i, idx_j)
             return scatter_sum(-c6 * damping * self.Hartree_in_E / 2, idx_i, len(Za))
 
         if Qa.ndim == 2 and Qa.size(1) > 1:

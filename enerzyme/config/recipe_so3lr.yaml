@@ -1,0 +1,127 @@
+# SO3LR.
+# Each named block has independent parameters, including copies made with YAML anchors.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 128
+        num_rbf: 32
+        max_Za: 118
+        cutoff_sr: 4.5
+        cutoff_fn: phys
+        cutoff_lr: 12.0
+        Bohr_in_R: 0.5291772105638411
+        Hartree_in_E: 27.211386245988
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          sphc: {degrees: [1, 2, 3, 4], edge_sign: -1, init: zeros}
+          window_kind: phys
+          blocks:
+            local0: &local
+              ops:
+                - [chi_j, sender, chi]
+                - [chi_i, receiver, chi]
+                - [diff, sub, chi_j, chi_i]
+                - [inv, sphc_invariants, diff]
+                # The two attention streams learn separate filters from the same inputs.
+                - [inv_radial_in, linear, rbf, C]
+                - [inv_radial_act, silu, inv_radial_in]
+                - [inv_radial, linear, inv_radial_act, C]
+                - [inv_diff_in, linear, inv, 32]
+                - [inv_diff_act, silu, inv_diff_in]
+                - [inv_diff, linear, inv_diff_act, C]
+                - [inv_filter, add, inv_radial, inv_diff]
+                - [ev_radial_in, linear, rbf, C]
+                - [ev_radial_act, silu, ev_radial_in]
+                - [ev_radial, linear, ev_radial_act, C]
+                - [ev_diff_in, linear, inv, 32]
+                - [ev_diff_act, silu, ev_diff_in]
+                - [ev_diff, linear, ev_diff_act, C]
+                - [ev_filter, add, ev_radial, ev_diff]
+                # Scalar features use four attention heads.
+                - [q_inv, head_linear, x, 4]
+                - [k_inv, head_linear, x, 4]
+                - [v_inv, head_linear, x, 4]
+                - [q_i, receiver, q_inv]
+                - [k_j, sender, k_inv]
+                - [v_j, sender, v_inv]
+                - [filtered_k, mul, k_j, inv_filter]
+                - [score, head_dot, q_i, filtered_k, 4]
+                - [alpha, divide, score, 13.168995780096482]
+                - [weights, mul, window, alpha]
+                - [inv_msg, head_mul, weights, v_j]
+                - [inv_sum, sum_receiver, inv_msg]
+                - [att_inv, add, x, inv_sum]
+                # Each angular degree has a head that gates its edge harmonics.
+                - [q_ev, head_linear, x, 4]
+                - [k_ev, head_linear, x, 4]
+                - [ev_q_i, receiver, q_ev]
+                - [ev_k_j, sender, k_ev]
+                - [ev_filtered_k, mul, ev_k_j, ev_filter]
+                - [ev_score, head_dot, ev_q_i, ev_filtered_k, 4]
+                - [ev_alpha, divide, ev_score, 13.168995780096482]
+                - [ev_weights, mul, window, ev_alpha]
+                - [ev_msg, sphc_gate, sh, ev_weights]
+                - [ev_sum, sum_receiver, ev_msg]
+                - [att_ev, add, chi, ev_sum]
+                - [norm1, layer_norm, att_inv, 1.0e-6]
+                - [act1, silu, norm1]
+                - [mlp1, linear, act1, C]
+                - [act2, silu, mlp1]
+                - [mlp2, linear, act2, C]
+                - [refined, add, norm1, mlp2]
+                # Couple the streams using a scalar contraction for each degree.
+                - [ev_invariants, sphc_invariants, att_ev]
+                - [features, concat, refined, ev_invariants]
+                - [transformed, linear, features, 132]
+                - [[dx, gate], split_widths, transformed, [C, 4]]
+                - [dchi, sphc_gate, att_ev, gate]
+                - [next_chi, add, att_ev, dchi]
+                - [updated, add, refined, dx]
+                - [norm2, layer_norm, updated, 1.0e-6]
+              returns: {x: norm2, chi: next_chi}
+            local1: *local
+            local2: *local
+          schedule: [local0, local1, local2]
+      layers:
+        - name: RangeSeparation
+          params: {cutoff_fn: phys}
+        - name: BernsteinRBF
+          params: {cutoff_fn: phys}
+        - name: RandomAtomEmbedding
+        - name: ChargeSpinEmbedding
+          params: {attribute: charge}
+        - name: ChargeSpinEmbedding
+          params: {attribute: spin}
+        - name: GatherAtomEmbedding
+          params: {scale_by_sqrt_count: true}
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea, Qa], head_type: dense, keep_feature: true}
+        - name: AtomicAffine
+          params:
+            shifts:
+              Qa: {values: 0.0, learnable: true}
+            scales:
+              Qa: {values: 1.0, learnable: false}
+        - name: ChargeConservation
+        - name: HirshfeldReadout
+        - name: ZBLRepulsionEnergy
+          params: {switch_off: 1.5}
+        - name: ElectrostaticEnergy
+          params: {flavor: SO3LR, electrostatic_energy_scale: 4.0, neighborlist_format_lr: sparse}
+        - name: TSQDODispersionEnergy
+          params:
+            dispersion_energy_scale: 1.2
+            cutoff_lr_damping: 2.0
+            neighborlist_format_lr: sparse
+        - name: AtomicCharge2Dipole
+        - name: EnergyReduce
+        - name: Force

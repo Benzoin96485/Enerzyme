@@ -16,6 +16,8 @@ import torch
 from torch import Tensor
 from torch.fx.experimental.symbolic_shapes import statically_known_true
 
+from ..nn.guards import has_hooks
+
 try:
     import torch_scatter as _torch_scatter
 except ImportError:  # pragma: no cover - optional dependency
@@ -51,6 +53,25 @@ def _use_torch_scatter(src: Tensor) -> bool:
     if _torch_scatter is None or torch.compiler.is_compiling():
         return False
     return src.numel() <= TORCH_SCATTER_MAX_NUMEL
+
+
+def affine_scatter_sum(layer, src: Tensor, index: Tensor, dim_size: int) -> Tensor:
+    """Sum a biased edge map with exactly one bias contribution per edge.
+
+    CPU Inductor can miscompile the expanded affine followed by index_add_
+    during force training. Reduce the inputs and row counts together there.
+    The original module call remains observable in eager mode and with hooks.
+    """
+    if (torch.compiler.is_compiling() and src.device.type == "cpu"
+            and src.dtype in (torch.float32, torch.float64) and not torch.is_autocast_enabled("cpu")
+            and type(layer) is torch.nn.Linear and layer.bias is not None
+            and not has_hooks(layer) and "forward" not in layer.__dict__
+            and not statically_known_true(index.numel() == 0)):
+        features = torch.cat((src, torch.ones_like(src[:, :1])), dim=-1)
+        pooled = scatter_sum(features, index, dim_size)
+        weight = torch.cat((layer.weight, layer.bias[:, None]), dim=-1)
+        return torch.nn.functional.linear(pooled, weight)
+    return scatter_sum(layer(src), index, dim_size)
 
 
 def scatter_sum(src: Tensor, index: Tensor, dim_size: Optional[int] = None, dim: int = 0) -> Tensor:

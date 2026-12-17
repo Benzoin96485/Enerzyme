@@ -1,12 +1,13 @@
-from typing import Dict, List, Literal, Optional, Sequence, Tuple
+from typing import Dict, List, Literal, NamedTuple, Optional, Sequence, Tuple
 import math
 import torch
 from torch import Tensor
 from . import BaseFFLayer
-from .molecular_blocks import sparse_pair_tiles
+from .molecular_blocks import intramolecular_pairs, sparse_pair_tiles
 from ..mp.nn.md_kernels import md_edge_limit
 from .molecular_coulomb import MolecularChargePotential, MolecularCoulombTail
 from ..mp.ops import batch_size_from_counts, scatter_sum
+from ..mp.ops.attention import sparse_head_dot
 from ..mp.basis.envelope import CUTOFF_KEY_TYPE, CUTOFF_REGISTER
 
 
@@ -201,12 +202,12 @@ class ElectrostaticEnergyLayer(BaseFFLayer):
         return torch.erf(r / sigma) / r
 
     @staticmethod
-    def _erf_force(r: Tensor, sigma: float) -> Tensor:
+    def _erf_shifts(r: Tensor, sigma: float) -> Tuple[Tensor, Tensor]:
         r = r.clamp_min(1e-12)
-        return (
-            2.0 * r * torch.exp(-((r / sigma) ** 2)) / (math.sqrt(math.pi) * sigma)
-            - torch.erf(r / sigma)
-        ) / (r ** 2)
+        scaled = r / sigma
+        value = torch.erf(scaled)
+        slope = (2.0 * r * torch.exp(-(scaled ** 2)) / (math.sqrt(math.pi) * sigma) - value) / (r ** 2)
+        return value / r, slope
 
     def _get_E_ele_a_so3lr(
         self, Dij_lr: Tensor, Qa: Tensor, idx_i: Tensor, idx_j: Tensor
@@ -222,14 +223,9 @@ class ElectrostaticEnergyLayer(BaseFFLayer):
         else:
             cutoff = float(self.cutoff_lr)
             f = self._switch(r, cutoff, self.cuton)
-            shift = self._erf_potential(
-                torch.tensor(cutoff, dtype=r.dtype, device=r.device), self.sigma
-            )
-            force_shift = self._erf_force(
-                torch.tensor(cutoff, dtype=r.dtype, device=r.device), self.sigma
-            )
+            shift, force_shift = self._erf_shifts(r.new_full((), cutoff), self.sigma)
             energy_shifted = pairwise - shift
-            force_shifted = pairwise - shift - force_shift * (r - cutoff)
+            force_shifted = energy_shifted - force_shift * (r - cutoff)
             blended = f * energy_shifted + (1.0 - f) * force_shifted
             edge = self.pair_kehalf * qi * qj * blended / self.dielectric_constant
             edge = torch.where(r < cutoff, edge, torch.zeros_like(edge))
@@ -289,7 +285,7 @@ class ElectrostaticEnergyLayer(BaseFFLayer):
             Eele_ordinary, Eele_shielded, condition, zeros = self.lr_shield(Dij_lr)
             # combine shielded and ordinary interactions and apply prefactors
             Eele = fac * (switch * Eele_shielded + cswitch * Eele_ordinary).view(view_shape)
-            Eele = torch.where(condition, Eele, zeros)
+            Eele = torch.where(condition.view(view_shape), Eele, zeros.view(view_shape))
         return scatter_sum(Eele, idx_i, len(Qa))
 
 
@@ -331,6 +327,49 @@ def require_uniform_molecular_charge(values: Tensor, batch_seg: Optional[Tensor]
             raise ValueError("batch_seg must be non-negative")
         if not uniform:
             raise ValueError(message)
+
+
+def resolve_total_charge(
+    n_atoms: int,
+    charge: Optional[Tensor],
+    batch_seg: Optional[Tensor],
+    like: Tensor,
+) -> Tensor:
+    """Molecular total charge written on every atom. Missing ``Q`` is 0.
+
+    A length-``N`` ``Q`` is that total already copied onto each atom. Values
+    inside one molecule have to match; pass one value per molecule with
+    ``batch_seg`` when the molecules differ.
+    """
+    if n_atoms == 0:
+        return like.new_zeros(0)
+    if charge is None:
+        return like.new_zeros(n_atoms)
+    values = charge.to(device=like.device, dtype=like.dtype).reshape(-1)
+    if values.numel() == 1:
+        return values.expand(n_atoms)
+    if values.numel() == n_atoms:
+        require_uniform_molecular_charge(values, batch_seg)
+        return values
+    if batch_seg is None:
+        raise ValueError(
+            f"Q has {values.numel()} values for {n_atoms} atoms; pass batch_seg "
+            "when Q is the per-molecule total charge"
+        )
+    index = batch_seg.to(device=like.device).long()
+    if index.numel() != n_atoms:
+        raise ValueError(
+            f"batch_seg length {index.numel()} != number of atoms {n_atoms}"
+        )
+    if torch.compiler.is_compiling():
+        torch._assert_async((index < values.numel()).all(),
+                            "batch_seg indexes outside the supplied molecular charges")
+    elif index.numel() and int(index.max()) >= values.numel():
+        raise ValueError(
+            f"Q has {values.numel()} molecule values but batch_seg "
+            f"indexes {int(index.max())}"
+        )
+    return values[index]
 
 
 def neutral_charge_equilibration(
@@ -464,6 +503,10 @@ def expand_coulomb_weights(
 def intramolecular_pair_indices(positions: Tensor, batch_seg: Optional[Tensor]) -> Tuple[Tensor, Tensor]:
     """Distinct atom pairs in the same molecule, in upper-triangle order."""
     n_atoms = positions.shape[0]
+    if (batch_seg is not None and not torch.compiler.is_compiling()
+            and n_atoms >= (2048 if positions.is_cuda else 128) and batch_seg.dtype in (torch.int32, torch.int64)
+            and batch_seg.ndim == 1 and batch_seg.shape[0] == n_atoms and batch_seg.device == positions.device):
+        return intramolecular_pairs(batch_seg)
     left, right = torch.triu_indices(n_atoms, n_atoms, offset=1, device=positions.device)
     if batch_seg is not None:
         same_molecule = torch.where(batch_seg[left] == batch_seg[right])[0]
@@ -595,8 +638,8 @@ class WeightedCoulombEnergyLayer(BaseFFLayer):
             distance = Dij_lr.reshape(-1).to(dtype=Ra.dtype)
             add_both = False
         if self.cutoff is not None and distance.numel():
-            keep = distance < self.cutoff
-            left, right, distance = left[keep], right[keep], distance[keep]
+            keep = (distance < self.cutoff).nonzero(as_tuple=True)[0]
+            left, right, distance = (v.index_select(0, keep) for v in (left, right, distance))
         if distance.numel() == 0:
             return energy
         damping = aimnet_charge_damping(distance, self.damping_cutoff)
@@ -604,12 +647,56 @@ class WeightedCoulombEnergyLayer(BaseFFLayer):
             distance, self.cutoff, self.epsilon_solvent, self.reaction_field
         )
         pair = self.kehalf * damping * kernel
-        channel = pair.unsqueeze(-1) * charge_channels[left] * charge_channels[right]
-        edge = (channel * weights.unsqueeze(0)).sum(dim=-1)
+        edge = _charge_pair_energy(pair, charge_channels, weights, left, right)
         energy = energy.index_add(0, left, edge)
         if add_both:
             energy = energy.index_add(0, right, edge)
         return energy
+
+
+def _charge_pair_energy(pair, charges, weights, left, right):
+    """Move stage weights to the atoms and factor the scalar distance kernel out of the sum."""
+    if (not torch.compiler.is_compiling() and charges.dtype == pair.dtype == weights.dtype
+            and pair.dtype in (torch.float32, torch.float64) and not torch.is_autocast_enabled(pair.device.type)
+            and pair.numel() >= max(charges.shape[0], 256) and charges.shape[1] > 1
+            and (not pair.is_cuda or pair.numel() * charges.shape[1] >= (1 << 20)
+                 or (torch.is_grad_enabled() and (charges.requires_grad or pair.requires_grad)))):
+        scores = sparse_head_dot(charges * weights, charges, left, right, 1)
+        return pair * scores.squeeze(-1)
+    channel = pair.unsqueeze(-1) * charges[left] * charges[right]
+    return (channel * weights.unsqueeze(0)).sum(dim=-1)
+
+
+class _ConjugateModes(NamedTuple):
+    """One representative of each ±k pair, including in a prepared force graph."""
+
+    atoms: Optional[Tensor]  # None represents the complete input in a single cell.
+    modes: Tensor
+
+
+class _PhaseFactors(torch.autograd.Function):
+    """The phase VJP reuses both structure-factor bases, including at higher orders."""
+
+    generate_vmap_rule = True
+
+    @staticmethod
+    def forward(phase):
+        return torch.cos(phase), torch.sin(phase)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        ctx.save_for_backward(*output)
+        ctx.save_for_forward(*output)
+
+    @staticmethod
+    def backward(ctx, grad_cos, grad_sin):
+        cosine, sine = ctx.saved_tensors
+        return torch.addcmul(grad_sin * cosine, grad_cos, sine, value=-1)
+
+    @staticmethod
+    def jvp(ctx, tangent):
+        cosine, sine = ctx.saved_tensors
+        return -tangent * sine, tangent * cosine
 
 
 class EwaldElectrostaticEnergyLayer(BaseFFLayer):
@@ -628,6 +715,12 @@ class EwaldElectrostaticEnergyLayer(BaseFFLayer):
     proportion to their squared charge, with the same small offset as
     SpookyNet. Each charge channel of an ensemble is summed independently.
 
+    With ``use_fused_ewald=True``, use conjugate symmetry of real charges to
+    evaluate half the reciprocal modes. Eager derivatives reuse the sine
+    and cosine factors. Apply the receiver charge once per atom after
+    the real-space sum. Both branches retain cell
+    gradients inside a fixed neighbor list and reciprocal shell.
+
     .. rubric:: References
 
     * P. P. Ewald, Ann. Phys. 369, 253–287 (1921).
@@ -639,16 +732,20 @@ class EwaldElectrostaticEnergyLayer(BaseFFLayer):
     """
 
     _force_pair_fields = ("Ra", "cell", "batch_seg", "pbc")
+    use_fused_ewald = False  # full-module checkpoints created before this option
 
     def __init__(
         self, cutoff_real: float, k_cutoff: float, alpha: Optional[float] = None,
         Bohr_in_R: float = 0.5291772108, Hartree_in_E: float = 1,
-        dielectric_constant: float = 1,
+        dielectric_constant: float = 1, use_fused_ewald: bool = False,
     ) -> None:
         super().__init__(input_fields={"Ra", "Qa", "idx_i", "idx_j", "Dij_lr", "cell", "pbc", "batch_seg"},
                          output_fields={"E_ele_a"})
         self.cutoff_real = float(cutoff_real)
         self.k_cutoff = float(k_cutoff)
+        if type(use_fused_ewald) is not bool:
+            raise ValueError("use_fused_ewald must be boolean")
+        self.use_fused_ewald = use_fused_ewald
         self.dielectric_constant = dielectric_constant
         if not all(math.isfinite(x) and x > 0 for x in (self.cutoff_real, dielectric_constant)):
             raise ValueError("Ewald cutoff_real and dielectric_constant must be positive and finite")
@@ -681,25 +778,37 @@ class EwaldElectrostaticEnergyLayer(BaseFFLayer):
             raise ValueError("Ewald requires a finite, nonsingular cell for each periodic structure")
         if pbc is not None and (pbc.numel() != 3 * len(cell) or not pbc.all()):
             raise ValueError("Ewald requires periodicity along all three axes of every structure")
+        single = self.use_fused_ewald and len(cell) == 1
         if batch_seg is None:
             if len(cell) != 1:
                 raise ValueError("Ewald requires batch_seg to assign atoms to multiple cells")
-            batch_seg = torch.zeros(Ra.shape[0], device=Ra.device, dtype=torch.long)
-        if batch_seg.shape != (Ra.shape[0],):
+            if not single:
+                batch_seg = torch.zeros(Ra.shape[0], device=Ra.device, dtype=torch.long)
+        elif batch_seg.shape != (Ra.shape[0],):
             raise ValueError("Ewald requires one batch_seg index per atom")
-        if batch_seg.numel() and ((batch_seg < 0) | (batch_seg >= len(cell))).any():
+        elif batch_seg.numel() and ((batch_seg < 0) | (batch_seg >= len(cell))).any():
             raise ValueError("Ewald batch_seg must reference a cell for every structure")
         # For k = n @ reciprocal, n_i = k · cell[i] / (2 pi). This bound
         # includes cancelling reciprocal vectors even for a skewed lattice.
         bounds = (self.k_cutoff / (2 * math.pi) * cell.norm(dim=-1)).ceil().long()
         result = []
+        # Read all three integer extents of all cells with a single transfer.
+        # Scalar extraction also works on storage-less torch.func wrappers.
+        if self.use_fused_ewald:
+            bounds = bounds.cpu()
         for graph, row in enumerate(bounds.unbind()):
             extents = [int(n.item()) for n in row.unbind()]
-            atoms = (batch_seg == graph).nonzero(as_tuple=True)[0]
-            axes = [torch.arange(-n, n + 1, device=cell.device) for n in extents]
+            atoms = None if single else (batch_seg == graph).nonzero(as_tuple=True)[0]
+            axes = [torch.arange(-n, 1 if self.use_fused_ewald and axis == 0 else n + 1, device=cell.device)
+                    for axis, n in enumerate(extents)]
             modes = torch.cartesian_prod(*axes)
+            if self.use_fused_ewald:
+                # Lexicographic order pairs row j with row -1-j. The origin is
+                # the middle row of the original symmetric integer box.
+                modes = modes[:math.prod(2 * n + 1 for n in extents) // 2]
             k2 = (modes.to(Ra.dtype) @ reciprocal[graph]).square().sum(dim=1)
-            result.append((atoms, modes[(k2 > 0) & (k2 <= self.k_cutoff ** 2)]))
+            modes = modes[(k2 > 0) & (k2 <= self.k_cutoff ** 2)]
+            result.append(_ConjugateModes(atoms, modes) if self.use_fused_ewald else (atoms, modes))
         return tuple(result)
 
     @torch.no_grad()
@@ -708,13 +817,18 @@ class EwaldElectrostaticEnergyLayer(BaseFFLayer):
         # vectors, volumes, structure factors and charges remain differentiable.
         return self._sites_and_modes(Ra, batch_seg, pbc, *self._lattices(Ra, cell))
 
-    def _reciprocal_graph(self, positions, charges, volume, k):
+    def _reciprocal_graph(self, positions, charges, volume, k, multiplicity=1):
         k2 = k.square().sum(dim=1)
         phase = positions @ k.T
-        real = torch.cos(phase).T.to(charges.dtype) @ charges
-        imag = torch.sin(phase).T.to(charges.dtype) @ charges
+        if self.use_fused_ewald and not torch.compiler.is_compiling() and phase.requires_grad:
+            cosine, sine = _PhaseFactors.apply(phase)
+        else:
+            cosine, sine = torch.cos(phase), torch.sin(phase)
+        real = cosine.T.to(charges.dtype) @ charges
+        imag = sine.T.to(charges.dtype) @ charges
         kernel = torch.exp(-k2 / (4 * self.alpha2)) / k2
-        reciprocal = (2 * math.pi / volume) * (kernel[:, None] * (real.square() + imag.square())).sum(0)
+        prefactor = (multiplicity * 2 * math.pi) / volume
+        reciprocal = prefactor * (kernel[:, None] * (real.square() + imag.square())).sum(0)
         background = -math.pi * charges.sum(0).square() / (2 * volume * self.alpha2)
         weights = charges.square() + 1e-8
         return weights / weights.sum(0).clamp_min(1e-8) * (reciprocal + background)
@@ -733,13 +847,24 @@ class EwaldElectrostaticEnergyLayer(BaseFFLayer):
         charges = charges.to(torch.promote_types(Ra.dtype, Qa.dtype))
         r = Dij_lr.clamp_min(1e-12)
         kernel = torch.where(Dij_lr < self.cutoff_real, torch.erfc(self.alpha * r) / r, 0.0)
-        pairs = 0.5 * kernel[:, None] * charges[idx_i] * charges[idx_j]
-        real = scatter_sum(pairs, idx_i, Ra.shape[0])
-        reciprocal = torch.zeros_like(charges)
-        for graph, (atoms, modes) in enumerate(_pair_indices):
-            k = modes.to(Ra.dtype) @ lattices[graph]
-            atomic = self._reciprocal_graph(Ra[atoms], charges[atoms], volumes[graph], k)
-            reciprocal.index_copy_(0, atoms, atomic)
+        if self.use_fused_ewald:
+            source = kernel[:, None] * charges.index_select(0, idx_j)
+            real = 0.5 * charges * scatter_sum(source, idx_i, Ra.shape[0])
+        else:
+            pairs = 0.5 * kernel[:, None] * charges[idx_i] * charges[idx_j]
+            real = scatter_sum(pairs, idx_i, Ra.shape[0])
+        if len(_pair_indices) == 1 and _pair_indices[0][0] is None:
+            # Avoid a dynamic nonzero, two gathers and a scatter for one cell.
+            k = _pair_indices[0].modes.to(Ra.dtype) @ lattices[0]
+            reciprocal = self._reciprocal_graph(Ra, charges, volumes[0], k, 2)
+        else:
+            reciprocal = torch.zeros_like(charges)
+            for graph, prepared in enumerate(_pair_indices):
+                atoms, modes = prepared
+                k = modes.to(Ra.dtype) @ lattices[graph]
+                multiplicity = 2 if isinstance(prepared, _ConjugateModes) else 1
+                atomic = self._reciprocal_graph(Ra[atoms], charges[atoms], volumes[graph], k, multiplicity)
+                reciprocal.index_copy_(0, atoms, atomic)
         energy = (self.ke / self.dielectric_constant) * (
             real + reciprocal - self.alpha / math.sqrt(math.pi) * charges.square()
         )

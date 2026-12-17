@@ -1,11 +1,11 @@
 # REANN (Zhang, Xia, and Jiang, J. Chem. Phys. 156, 114801, 2022).
-# The Core is the recursive embedded-atom density. RandomAtomEmbedding supplies
-# the initial orbital coefficients. SimpleReadout, EnergyReduce, and Force stay
-# outside. num_iterations: 0 is the embedded-atom network without message passing.
+# SpeciesGaussianRBF and EdgeEnvelope supply distance features and the window.
+# The recursive density uses initial coefficients projected from RandomAtomEmbedding.
+# SimpleReadout, EnergyReduce, and Force follow the Core. num_iterations: 0 is the embedded-atom network without message passing.
 #
 # Checked-in widths follow the repository defaults (nwave 8, lmax 2, one
 # coefficient update, hidden 128, cutoff 5 Å). MD17 in Table I is
-# PUBLISHED_MD17_CORE_PARAMS with cutoff 8 Å and nwave 20. Set elemental: true
+# PUBLISHED_MD17_CORE_PARAMS with cutoff 8 Å and num_rbf 20. Set elemental: true
 # and atomic_numbers to the species in the dataset for per-element coefficient
 # networks. Checkpoints from https://github.com/zhangylch/REANN do not load.
 #
@@ -20,16 +20,19 @@ Modelhub:
       architecture: reann
       active: true
       build_params:
+        num_rbf: 8
         dim_embedding: 32
         max_Za: 94
         cutoff_sr: 5.0
       layers:
         - name: RangeSeparation
         - name: RandomAtomEmbedding
+        - name: SpeciesGaussianRBF
+        - name: EdgeEnvelope
+          params: {kind: squared_cosine}
         - name: Core
           params:
             lmax: 2
-            nwave: 8
             num_iterations: 1
             nblock: 1
             hidden_dims: [128, 128]

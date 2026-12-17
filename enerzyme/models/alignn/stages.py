@@ -27,6 +27,7 @@ from torch.nn import Module
 from torch.utils.checkpoint import checkpoint
 
 from ..mp.basis.envelope import polynomial_envelope
+from ..mp.basis.radial import gaussian_expansion
 from ..layers.atom_embedding import BaseAtomEmbedding
 from ..layers.geometry import RangeSeparationLayer
 from ..layers.rbf import BaseRBF, GaussianRBFLayer
@@ -42,6 +43,11 @@ def _norm_name(value: Optional[str]) -> Optional[str]:
 
 
 class ALIGNNCore(ComposableCore):
+    # Keep the discrete number of oriented paths outside the coordinate VJP.
+    _joint_cpu_force_inference = True
+    # Joint CUDA inference retains more path activations than checkpointed convolutions.
+    _joint_cuda_force_inference = False
+
     def context(self, inputs):
         ctx = super().context(inputs)
         if not torch.compiler.is_compiling():
@@ -91,11 +97,11 @@ class ALIGNNEmbed(Embed):
             bond = bond * envelope.unsqueeze(-1)
         return atom, bond
 
-    def _angles(self, ctx):
+    def angular_basis(self, ctx):
         src_edge, dst_edge = ctx.triplets("line_graph", exclude_backtracking=not self.backtracking)
         cosine = line_graph_cosine(ctx.vec, src_edge, dst_edge)
-        expanded = torch.exp(self.angle_coeff * (cosine.unsqueeze(-1) - self.angle_centers) ** 2)
-        return src_edge, dst_edge, self.angle_mlp(expanded)
+        expanded = gaussian_expansion(cosine, self.angle_centers, self.angle_coeff)
+        return src_edge, dst_edge, expanded
 
     def forward(self, inputs, ctx):
         if inputs["atom_embedding"].ndim != 2 or inputs["atom_embedding"].shape[-1] != self.dim_embedding:
@@ -125,10 +131,17 @@ class ALIGNNEmbed(Embed):
             or int(ctx.sender.min()) < 0
         ):
             raise ValueError(f"edge indices must lie in 0..{n_atoms - 1}")
+        if hasattr(self, "fn") and "alignn_tiles" not in ctx.cache:
+            from ..mp.recipe.bind_line import alignn_initial
+
+            bound = alignn_initial(self, inputs["atom_embedding"], ctx)
+            if bound is not None:
+                return bound
         atom, bond = self._embed(inputs["atom_embedding"], ctx.rbf, ctx.dist)
         angle = None
         if self.alignn_layers and "alignn_tiles" not in ctx.cache:
-            source, target, angle = self._angles(ctx)
+            source, target, basis = self.angular_basis(ctx)
+            angle = self.angle_mlp(basis)
             ctx.cache["line_graph"] = source, target, self.update_order
         return BlockState(scalar=atom, equi=angle, edge=bond)
 
@@ -186,6 +199,12 @@ def alignn_step(layer, state, ctx):
         if tiles.embed.update_order == "code":
             bond = tiles.update(layer.edge_update, bond)
         return BlockState(scalar=atom, edge=bond)
+    if hasattr(layer, "fn"):
+        from ..mp.recipe.bind_line import alignn_update
+
+        bound = alignn_update(layer, state, ctx, ctx.cache["line_graph"])
+        if bound is not None:
+            return bound
     src, dst, order = ctx.cache["line_graph"]
     atom, bond, angle = layer(state.scalar, state.edge, state.equi, ctx.sender, ctx.receiver, src, dst, order)
     return BlockState(scalar=atom, equi=angle, edge=bond)
@@ -196,5 +215,11 @@ def gcn_step(layer, state, ctx):
         atom, bond = checkpoint(layer, state.scalar, state.edge, ctx.sender, ctx.receiver,
                                 use_reentrant=False, preserve_rng_state=False)
         return BlockState(scalar=atom, edge=bond)
+    if hasattr(layer, "fn"):
+        from ..mp.recipe.bind_line import alignn_update
+
+        bound = alignn_update(layer, state, ctx)
+        if bound is not None:
+            return bound
     atom, bond = layer(state.scalar, state.edge, ctx.sender, ctx.receiver)
     return BlockState(scalar=atom, edge=bond)

@@ -7,17 +7,21 @@ LGPL-3.0 and is not imported.
 
 from __future__ import annotations
 
-import itertools
-import math
 from typing import List, Sequence, Tuple
 
-import numpy as np
 import torch
 from torch import Tensor
 
-from ..mp.basis.angular import spherical_harmonics
-from ..mp.equivariant.cartesian import packed_l2_to_stf
-from ..mp.equivariant.gaunt import DegreeTriple, cached_couplings, coupling_tables, enumerate_degree_triples
+from ..mp.basis.angular import cartesian_harmonics as cartesian_harmonics
+from ..mp.equivariant.cartesian import packed_l2_to_stf as packed_l2_to_stf
+from ..mp.equivariant.gaunt import (
+    DegreeTriple as DegreeTriple,
+    cached_couplings as cached_couplings,
+    coupling_tables as coupling_tables,
+    enumerate_degree_triples,
+    probe_entries as probe_entries,
+    probe_feature_count,
+)
 
 
 SUPPORTED_CHANNELS = (8, 16, 32, 64, 128)
@@ -70,20 +74,7 @@ def degree_offsets(degree_channels: Sequence[int]) -> Tuple[int, ...]:
 
 def bispectrum_feature_count(lmax: int, ranks: Sequence[int]) -> int:
     """Number of independent cubic probe contractions."""
-    total = 0
-    for degree_1, degree_2, degree_3 in enumerate_degree_triples(lmax):
-        rank_1 = int(ranks[degree_1 - 1])
-        rank_2 = int(ranks[degree_2 - 1])
-        rank_3 = int(ranks[degree_3 - 1])
-        if degree_1 == degree_3:
-            total += rank_1 * (rank_1 + 1) * (rank_1 + 2) // 6
-        elif degree_1 == degree_2:
-            total += rank_1 * (rank_1 + 1) // 2 * rank_3
-        elif degree_2 == degree_3:
-            total += rank_1 * rank_2 * (rank_2 + 1) // 2
-        else:
-            total += rank_1 * rank_2 * rank_3
-    return total
+    return sum(probe_feature_count(degrees, ranks) for degrees in enumerate_degree_triples(lmax))
 
 
 def invariant_width(channels: int, lmax: int) -> int:
@@ -98,55 +89,6 @@ def invariant_width(channels: int, lmax: int) -> int:
         + bispectrum_feature_count(lmax, ranks)
         + ranks[0] * ranks[1]
     )
-
-
-def cartesian_harmonics(direction: Tensor, lmax: int) -> Tensor:
-    """DPA4C solid harmonics with Cartesian degree one and increasing m above it."""
-    return spherical_harmonics(direction, lmax=lmax, layout="dpa4c", normalize_input=False)
-
-
-def probe_entries(
-    degrees: DegreeTriple,
-    ranks: Sequence[int],
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Independent probe indices and isometric orbit scales.
-
-    Equal-degree axes are represented by the nondecreasing index, scaled by
-    the square root of the orbit size.
-    """
-    rank_1 = int(ranks[degrees[0] - 1])
-    rank_2 = int(ranks[degrees[1] - 1])
-    rank_3 = int(ranks[degrees[2] - 1])
-    entries: List[Tuple[int, int, int]] = []
-    scales: List[float] = []
-    if degrees[0] == degrees[2]:
-        for entry in itertools.combinations_with_replacement(range(rank_1), 3):
-            entries.append(entry)
-            counts = [entry.count(value) for value in set(entry)]
-            multiplicity = math.factorial(3)
-            for count in counts:
-                multiplicity //= math.factorial(count)
-            scales.append(math.sqrt(float(multiplicity)))
-    elif degrees[0] == degrees[1]:
-        for first, second in itertools.combinations_with_replacement(range(rank_1), 2):
-            scale = 1.0 if first == second else math.sqrt(2.0)
-            for third in range(rank_3):
-                entries.append((first, second, third))
-                scales.append(scale)
-    elif degrees[1] == degrees[2]:
-        for first in range(rank_1):
-            for second, third in itertools.combinations_with_replacement(range(rank_2), 2):
-                entries.append((first, second, third))
-                scales.append(1.0 if second == third else math.sqrt(2.0))
-    else:
-        for entry in itertools.product(range(rank_1), range(rank_2), range(rank_3)):
-            entries.append(entry)
-            scales.append(1.0)
-    index = np.asarray(
-        [(first * rank_2 + second) * rank_3 + third for first, second, third in entries],
-        dtype=np.int64,
-    )
-    return index, np.asarray(scales, dtype=np.float64)
 
 
 def legendre(degree: int, value: Tensor) -> Tensor:

@@ -11,10 +11,10 @@ from __future__ import annotations
 
 from typing import List, Optional, Sequence, Union
 
-import torch
 from torch import Tensor, nn
 
 from ..layers._base_layer import BaseFFLayer
+from ..mp.repr import FeatureLayout
 from .radial import resolve_hidden_layers, silu_mlp
 
 
@@ -27,9 +27,9 @@ class CAMPEnergyReadout(BaseFFLayer):
         hidden: Optional[Union[int, Sequence[int]]] = None,
     ) -> None:
         super().__init__(input_fields={"atom_feature"}, output_fields={"Ea"})
-        core = _find_camp_core(built_layers)
-        self.n_channels = int(core.dim_embedding)
-        self.num_layers = int(core.num_layers)
+        core = _find_camp_core(built_layers, explicit_hidden=hidden is not None)
+        self.n_channels = core.feature_spec.scalar_width
+        self.num_layers = core.feature_spec.num_taps
         spec = core.output_mlp_hidden_layers if hidden is None else hidden
         widths = resolve_hidden_layers(spec, self.n_channels)
         self.heads = nn.ModuleList(
@@ -50,8 +50,14 @@ class CAMPEnergyReadout(BaseFFLayer):
         return energy
 
 
-def _find_camp_core(built_layers: List[nn.Module]) -> nn.Module:
+def _find_camp_core(built_layers: List[nn.Module], *, explicit_hidden: bool) -> nn.Module:
     for layer in reversed(built_layers):
         if getattr(layer, "is_camp_core", False):
             return layer
-    raise TypeError("CAMPEnergyReadout must follow the CAMP preset in the layer list")
+        spec = getattr(layer, "feature_spec", None)
+        if spec is not None:
+            stacked = getattr(getattr(layer, "head", None), "output_mode", None) == "layers"
+            if explicit_hidden and stacked and spec.layout == FeatureLayout.SCALAR:
+                return layer
+            break
+    raise TypeError("CAMPEnergyReadout needs the CAMP preset or stacked scalar features and explicit hidden widths")

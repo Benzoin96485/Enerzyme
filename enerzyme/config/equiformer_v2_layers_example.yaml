@@ -24,6 +24,8 @@ Modelhub:
         - name: RandomAtomEmbedding
         - name: Core
           params:
+            # Optional shared SO(2) and attention paths keep native checkpoint names.
+            # use_fused_edges: true
             sphere_channels: 64
             attn_hidden_channels: 64
             num_heads: 4

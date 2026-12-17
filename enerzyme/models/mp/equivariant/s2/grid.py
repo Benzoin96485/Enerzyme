@@ -39,6 +39,8 @@ class SO3Grid(nn.Module):
         ``lmax != mmax``.
     use_m_primary : bool
         Remap the coefficient axis with EquiformerV3's ``to_m`` ordering.
+    persistent : bool
+        Include the fixed quadrature matrices in the checkpoint.
     """
 
     def __init__(
@@ -51,6 +53,7 @@ class SO3Grid(nn.Module):
         resolution_list: list[int] | None = None,
         rescale_by_mmax: bool | None = None,
         use_m_primary: bool = False,
+        persistent: bool = True,
     ) -> None:
         super().__init__()
         self.lmax = int(lmax)
@@ -136,8 +139,8 @@ class SO3Grid(nn.Module):
             to_grid_mat = torch.einsum("ai,ji->aj", to_grid_mat, temp.to_m)
             from_grid_mat = torch.einsum("ia,ji->ja", from_grid_mat, temp.to_m)
 
-        self.register_buffer("to_grid_mat", to_grid_mat)
-        self.register_buffer("from_grid_mat", from_grid_mat)
+        self.register_buffer("to_grid_mat", to_grid_mat, persistent=persistent)
+        self.register_buffer("from_grid_mat", from_grid_mat, persistent=persistent)
         self.grid_size = int(to_grid_mat.shape[0])
         self.n_coeff = int(to_grid_mat.shape[1])
 
@@ -153,7 +156,7 @@ class SO3Grid(nn.Module):
         """``(N, D, C)`` → ``(N, G, C)``."""
         return torch.einsum(
             "aj,njc->nac",
-            self.to_grid_mat.to(dtype=embedding.dtype),
+            self.to_grid_mat.to(embedding),
             embedding,
         )
 
@@ -161,7 +164,7 @@ class SO3Grid(nn.Module):
         """``(N, G, C)`` → ``(N, D, C)``."""
         return torch.einsum(
             "ja,nac->njc",
-            self.from_grid_mat.to(dtype=grid.dtype),
+            self.from_grid_mat.to(grid),
             grid,
         )
 
@@ -189,6 +192,7 @@ def build_so3_grid_table(
     resolution_list: list[int] | None = None,
     rescale_by_mmax: bool | None = None,
     use_m_primary: bool = False,
+    persistent: bool = True,
 ) -> nn.ModuleList:
     """Square ``ModuleList[l][m]`` of :class:`SO3Grid` for eSCN / EquiformerV2."""
     table = nn.ModuleList()
@@ -204,6 +208,7 @@ def build_so3_grid_table(
                     resolution_list=resolution_list,
                     rescale_by_mmax=rescale_by_mmax,
                     use_m_primary=use_m_primary,
+                    persistent=persistent,
                 )
             )
         table.append(row)

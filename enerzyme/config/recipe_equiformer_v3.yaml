@@ -1,0 +1,107 @@
+# Default EquiformerV3. Both blocks use independent weights for the same instructions.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 64
+        num_rbf: 32
+        max_Za: 94
+        cutoff_sr: 5.0
+        cutoff_fn: polynomial
+        recipe:
+          schema: 2
+          edge_convention: swap
+          vectors: false
+          sphere: {lmax: 2, mmax: 2, edge_sign: -1}
+          window_exponent: 5
+          window_input: edge_envelope_weight
+          blocks:
+            seed:
+              ops:
+                - [projection, linear, x, {width: C, init: torch}]
+                - [initial, sphere_seed, projection]
+                - &edge_inputs
+                  sequence:
+                    - [source_embedding, species, {endpoint: sender, elements: 95, width: C}]
+                    - [target_embedding, species, {endpoint: receiver, elements: 95, width: C}]
+                    - [elements, concat, source_embedding, target_embedding]
+                    - [features, concat, rbf, elements]
+                - [rad_func, radial_mlp, features, [C, C, 3C]]
+                - [gated, mul, rad_func, window]
+                - [local, zonal_seed, gated, C]
+                - [global_value, rotate_inv, local]
+                - [aggregate, sum_receiver, global_value]
+                - [mean, divide, aggregate, 15.57930850982666]
+                - [seed_out, add, initial, mean]
+              returns: {x: x, s: seed_out}
+            first:
+              ops:
+                - *edge_inputs
+                - &attention
+                  sequence:
+                    - [norm_1, sphere_norm, s, merge_layer_norm]
+                    - [rad_func, radial_mlp, features, {widths: [C, C, 6C], output_gain: &merge_gain 0.7071067811865475}]
+                    - [src, sender, norm_1]
+                    - [dst, receiver, norm_1]
+                    - [pair, concat, src, dst]
+                    - [gated, degree_gate, pair, rad_func]
+                    - [local, rotate, gated]
+                    - [[so2_linear_1, alpha, gates], so2_linear, local, {width: 2C, extra: [2C, 3C]}]
+                    - [act, s2_swiglu, so2_linear_1, gates, [8, 8]]
+                    - [so2_linear_2, so2_linear, act, {width: C, scalar_gain: *merge_gain}]
+                    - [alpha_norm, head_norm, alpha, 4]
+                    - [activated, smooth_leaky_relu, alpha_norm]
+                    - [alpha_dot, head_score, activated, 4]
+                    - [weights, attention, alpha_dot, window, {normalization: graph_softmax, eps: 1.0e-16}]
+                    - [weighted, head_mul, weights, so2_linear_2]
+                    - [global_value, rotate_inv, weighted]
+                    - [aggregate, sum_receiver, global_value]
+                    - [proj, so3_linear, aggregate, C]
+                    - [residual, add, proj, s]
+                - &ffn
+                  sequence:
+                    - [norm_2, sphere_norm, residual, merge_layer_norm]
+                    - [scalar, degree, norm_2, 0]
+                    - [scalar_mlp, linear, scalar, {width: 8C, init: torch}]
+                    - [[scalar_gate, scalar_value], split, scalar_mlp]
+                    - [activated_gate, silu, scalar_gate]
+                    - [separate, mul, activated_gate, scalar_value]
+                    - [branch, sphere_seed, separate]
+                    - [up, so3_linear, norm_2, 4C]
+                    - [grid, s2_grid, up, {normalization: component, resolution: [8, 8]}]
+                    - [gate, linear, scalar, {width: 4C, init: torch}]
+                    - [gate_act, sigmoid, gate]
+                    - [grid_linear_1, linear_no_bias, grid, {width: 8C, init: torch}]
+                    - [[grid_left, grid_right], split, grid_linear_1]
+                    - [left, mul, gate_act, grid_left]
+                    - [product, mul, left, grid_right]
+                    - [grid_linear_2, linear_no_bias, product, {width: 4C, init: torch}]
+                    - [coefficients, s2_project, grid_linear_2]
+                    - [merged, add, coefficients, branch]
+                    - [down, so3_linear, merged, {width: C, scalar_gain: *merge_gain}]
+                    - [updated, add, down, residual]
+              returns: {x: x, s: updated}
+            final:
+              ops:
+                - *edge_inputs
+                - *attention
+                - *ffn
+                - [norm, sphere_norm, updated, merge_layer_norm]
+                - [out, degree, norm, 0]
+              returns: {x: out, s: norm}
+          schedule: [seed, first, final]
+      layers:
+        - name: RangeSeparation
+        - name: GaussianRBF
+          params: {flavor: SchNet, apply_cutoff_fn: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: dense, keep_feature: false}
+        - name: EnergyReduce
+        - name: Force

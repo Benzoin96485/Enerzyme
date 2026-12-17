@@ -7,6 +7,11 @@ def _pad_edge_rows(values: Tensor) -> Tensor:
     return torch.cat((values, values.new_zeros((2, values.shape[1]))))
 
 
+def _trace_edge_product(kernel, features, harmonics, weights):
+    return kernel(_pad_edge_rows(features), _pad_edge_rows(harmonics),
+                  _pad_edge_rows(weights)).narrow(0, 0, features.shape[0])
+
+
 def prepare_edge_tensor_products(core) -> None:
     """Give e3nn's contraction a provably nonsingleton batch of independent edges.
 
@@ -15,9 +20,16 @@ def prepare_edge_tensor_products(core) -> None:
     for equality to one. Append two zero feature/weight rows and remove their
     outputs so Dynamo can prove the internal layout without inspecting positions.
     """
+    from ..mp.equivariant.e3nn.dispatch import _GeneratedKernel
+
     core._native_empty_short_range_forces = True
     for block in core.blocks:
         kernel = block.interaction.conv_tp._compiled_main_left_right
+        if isinstance(kernel, _GeneratedKernel):
+            # The original graph also rebuilds the eager script on load. Keep
+            # it unchanged and add the padding only while tracing.
+            kernel.trace_adapter = _trace_edge_product
+            continue
         graph = kernel.graph
         inputs = [(node, tuple(node.users)) for node in graph.nodes if node.op == "placeholder"]
         first_operation = next(node for node in graph.nodes if node.op != "placeholder")

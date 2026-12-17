@@ -25,6 +25,12 @@ from ..mp.nn.norm import feature_norm as normalization
 from ..mp.ops import scatter_sum
 
 
+def checkpoint_inference(layer: Module, node: Tensor) -> bool:
+    """The split CUDA path can recompute gates outside a coordinate transform."""
+    return (torch.compiler.is_compiling() and node.is_cuda and not layer.training
+            and not torch._C._are_functorch_transforms_active())
+
+
 def _apply_norm(norm: Optional[Module], features: Tensor) -> Tensor:
     if norm is None or features.shape[0] == 0:
         return features
@@ -115,8 +121,7 @@ class EdgeGatedGraphConv(Module):
         src: Tensor,
         dst: Tensor,
     ) -> tuple[Tensor, Tensor]:
-        if (torch.compiler.is_compiling() and node.is_cuda and not self.training
-                and not torch._C._are_functorch_transforms_active()):
+        if checkpoint_inference(self, node):
             from torch._dynamo import config
             from ..layers.compiled_grad import compiling_fullgraph
 
@@ -140,8 +145,7 @@ class EdgeGatedGraphConv(Module):
             if self.residual:
                 updated = node + updated
             return updated, edge
-        if (torch.compiler.is_compiling() and node.is_cuda and not self.training
-                and not torch._C._are_functorch_transforms_active() and self._can_recompute_gates()):
+        if checkpoint_inference(self, node) and self._can_recompute_gates():
             # Rebuild the edge projections during the force backward instead of
             # retaining the hidden state of every line-graph edge.
             message = checkpoint(

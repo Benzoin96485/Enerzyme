@@ -1,0 +1,129 @@
+# AlphaNet with three independent interactions. The temporal state stores
+# real then imaginary channels. The rotary state stores angles in radians.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 128
+        num_rbf: 96
+        max_Za: 94
+        cutoff_sr: 5.0
+        cutoff_fn: cosine
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: true
+          local_frame: {center: neighbors, eps: 1.e-10}
+          state:
+            weights: {domain: edge, irrep: 0e, width: 3C+R}
+            quantum: {domain: node, irrep: 0e, width: 48}
+            rope: {domain: node, irrep: 0e, width: 64}
+          output_features: {quantum_feature: quantum}
+          blocks:
+            environment:
+              ops:
+                - [species, layer_norm, x, {affine: false}]
+                - [initial, linear_no_bias, species, 48]
+                - [basis, linear, rbf, C]
+                - [hidden, silu, basis]
+                - [filter, linear, hidden, C]
+                - [radial, mul, window, filter]
+                - [neighbor, sender, species]
+                - [message, mul, radial, neighbor]
+                - [neighbors, sum_receiver, message]
+                - [scalar, edge_residual, species, neighbors]
+                # Project each endpoint's environment onto the same local frame.
+                - [projected, linear, scalar, C]
+                - [normalized, layer_norm, projected, {affine: false}]
+                - [activated, silu, normalized]
+                - [source, sender, activated]
+                - [directions, mul, radial, frame_direction]
+                - [weighted, mul, source, directions]
+                - [vectors, sum_receiver, weighted]
+                - [pair, frame_pair, vectors, edge_frame, {order: receiver_sender, normalize: true}]
+                - [masked, mul, window, pair]
+                - [combined, concat, masked, radial]
+                - [edges, concat, combined, rbf]
+              returns: {x: scalar, v: v, quantum: initial, rope: rope, weights: edges}
+            layer0: &interaction
+              ops:
+                # The initial angle is zero. Later steps use the preceding layer's angle.
+                - [rotated, rotary, x, rope]
+                - [normalized, layer_norm, rotated]
+                - [node_hidden, linear, normalized, C]
+                - [node_act, silu, node_hidden]
+                - [node_proj, linear, node_act, 3C]
+                - [rbf_proj, linear, rbf, 3C]
+                - [edge_hidden, linear, weights, 3C]
+                - [edge_act, silu, edge_hidden]
+                - [edge_proj, linear, edge_act, 3C]
+                - [gate, mul, rbf_proj, edge_proj]
+                - [source, sender, node_proj]
+                - [message, mul, gate, source]
+                - [[scalar, vector, radial], split, message]
+                - [vector_gate, scale, vector, 0.5773502691896258]
+                - [neighbor, sender, v]
+                - [transport, mul, vector_gate, neighbor]
+                - [directional, mul, radial, frame_direction]
+                - [total, add, transport, directional]
+                - [scaled, scale, total, inv_sqrt_C]
+                - [dv, sum_receiver, scaled]
+                - [v1, edge_residual, v, dv]
+                # Aggregate phase and scalar jointly before splitting their updates.
+                - [phase, mps_phase, scalar, gate, {heads: 16, hidden: 96, channels: 24, rank: 6, dropout: true}]
+                - [joint, concat, phase, scalar]
+                - [aggregate, sum_receiver, joint]
+                - [norm_before, layer_norm, aggregate]
+                - [[angles, dx], split_widths, norm_before, [24, C]]
+                - [next_rope, linear, angles, 64]
+                - [s1, edge_residual, x, dx]
+                - [next_quantum, complex_contract, s1, quantum, 1.e-10]
+                # The vector transition uses a rotationally invariant L2 norm.
+                - [projection, linear_no_bias, v1, 2C]
+                - [[a, b], split, projection]
+                - [length, norm, a, 1.e-10]
+                - [product, dot, a, b]
+                - [correlation, scale, product, inv_sqrt_C]
+                - [inputs, concat, s1, length]
+                - [mix, linear, inputs, C]
+                - [mix_act, silu, mix]
+                - [mixed, linear, mix_act, 3C]
+                - [[u, w, factor], split, mixed]
+                - [uw, add, u, w]
+                - [update, add, uw, correlation]
+                - [delta_s, scale, update, 0.7071067811865475]
+                - [delta_v, mul, factor, b]
+                - [s2, add, s1, delta_s]
+                - [v2, add, v1, delta_v]
+              returns: {x: s2, v: v2, quantum: next_quantum, rope: next_rope, weights: weights}
+            layer1: *interaction
+            layer2: *interaction
+            finish:
+              ops:
+                - [quantum_mix, linear, quantum, C]
+                - [correction, divide, quantum_mix, 24]
+                - [features, add, x, correction]
+                - [packed, divide, quantum, 24]
+              returns: {x: features, v: v, quantum: packed, rope: rope, weights: weights}
+          schedule: [environment, layer0, layer1, layer2, finish]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: equflash, apply_cutoff_fn: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: dense}
+        - name: AtomicAffine
+          params:
+            scales:
+              Ea: {values: 1, learnable: true}
+            shifts:
+              Ea: {values: 0, learnable: true}
+        - name: EnergyReduce
+        - name: Force

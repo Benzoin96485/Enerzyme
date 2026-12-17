@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# The same parameters and the same static edge features are reused twice.
+schema: 2
+channels: 64
+num_rbf: 32
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+blocks:
+  filter:
+    ops:
+      - [element_i, species, {endpoint: receiver, elements: 95, width: C}]
+      - [element_j, species, {endpoint: sender, elements: 95, width: C}]
+      - [left, concat, element_j, rbf]
+      - [pair, concat, left, element_i]
+      - [profile, radial_mlp, pair, [C, C]]
+      - [score, linear_no_bias, profile, 1]
+      - [scale, attention, score, window, {normalization: softmax, eps: 1.0e-12, null_mass: 1.0}]
+      - [weight, mul, scale, profile]
+      - [projected, linear_no_bias, x, C]
+      - [neighbor, sender, projected]
+      - [message, mul, neighbor, weight]
+      - [received, sum_receiver, message]
+      - [center, receiver, x]
+      - [local, mul, scale, center]
+      - [correction, sum_receiver, local]
+      - [combined, add, received, correction]
+      - [activated, silu, combined]
+      - [delta, linear, activated, C]
+      - [updated, add, delta, x]
+    returns: [updated]
+schedule: [filter, filter]

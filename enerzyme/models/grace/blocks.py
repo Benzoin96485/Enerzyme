@@ -14,22 +14,24 @@ from ..mp.equivariant.body_order import ProductLadder
 from .basis import AtomicBasis
 from .coupling import EquivariantIndicator, OrderSpec
 from .features import split_spherical_harmonics
-from .radial import RadialEmbedding
 
 
 class GRACEEmbed(Embed):
     input_fields = ("atom_embedding", "Za")
 
-    def __init__(self, width: int, avg_n_neigh: float, lmax: int):
+    def __init__(self, width: int, avg_n_neigh: float, lmax: int, num_rbf: int):
         super().__init__()
         self.width = width
         self.lmax = lmax
+        self.num_rbf = num_rbf
         self.register_buffer("avg_n_neigh", torch.tensor(float(avg_n_neigh)))
 
     def forward(self, inputs, ctx):
         embedding = inputs["atom_embedding"]
         if embedding.shape[-1] != self.width:
             raise ValueError(f"atom_embedding width {embedding.shape[-1]} != dim_embedding {self.width}")
+        if ctx.rbf is None or ctx.rbf.shape != (ctx.num_edges, self.num_rbf):
+            raise ValueError(f"GRACE requires rbf with shape [edges, {self.num_rbf}]")
         harmonics = ctx.spherical_harmonics(self.lmax)
         scale = (1.0 / self.avg_n_neigh).to(dtype=embedding.dtype)
         return BlockState(scalar=embedding, edge=(harmonics, scale, inputs["Za"].long()))
@@ -48,7 +50,7 @@ class GRACEDensityHead(Head):
 
 
 class GRACEBlock(Block):
-    """Radial embedding, atomic basis, and product ladder for one message layer.
+    """Atomic basis and product ladder for one message layer.
 
     ``incoming_lmax`` is the angular momentum of the neighbor message this
     layer consumes. ``outgoing_lmax`` is the message it emits for the next
@@ -59,12 +61,7 @@ class GRACEBlock(Block):
         self,
         orders: Sequence[OrderSpec],
         *,
-        n_basis: int,
-        cutoff: float,
-        cutoff_order: int,
-        basis: str,
-        radial_hidden: int,
-        radial_activation: str,
+        radial_offset: int,
         embedding_dim: int,
         incoming_lmax: Optional[int],
         outgoing_lmax: Optional[int],
@@ -79,16 +76,8 @@ class GRACEBlock(Block):
         self.n_rad = int(orders[0].channels)
         self.incoming_lmax = None if incoming_lmax is None else int(incoming_lmax)
         self.outgoing_lmax = None if outgoing_lmax is None else int(outgoing_lmax)
-        self.radial = RadialEmbedding(
-            n_basis,
-            self.n_rad,
-            self.lmax,
-            cutoff,
-            cutoff_order,
-            basis=basis,
-            hidden=radial_hidden,
-            activation=radial_activation,
-        )
+        self.radial_offset = radial_offset
+        self.radial_width = self.n_rad * (self.lmax + 1)
         self.atomic = AtomicBasis(
             self.n_rad,
             self.lmax,
@@ -111,10 +100,17 @@ class GRACEBlock(Block):
             )
 
     def forward(self, state: BlockState, ctx: GraphContext) -> BlockState:
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_grace import step
+
+            result = step(self, state, ctx)
+            if result is not None:
+                return result
         embedding = state.scalar
         packed, neighbor_scale, species = state.edge
         harmonics = split_spherical_harmonics(packed[:, :(self.lmax + 1)**2], self.lmax)
-        radial = self.radial(ctx.dist)
+        radial = ctx.rbf.narrow(1, self.radial_offset, self.radial_width)
+        radial = radial.unflatten(-1, (self.n_rad, self.lmax + 1))
         atomic = self.atomic(
             radial,
             harmonics,

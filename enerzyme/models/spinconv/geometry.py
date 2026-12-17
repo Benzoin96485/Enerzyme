@@ -328,6 +328,16 @@ class SpinProjectionRequest:
             return ctx
         return ctx.subset(selected, key=("spinconv_selected", self.max_neighbors))
 
+    def for_step(self, edges, projection, index):
+        """Select the same frame sample as an independently evaluated spin step."""
+        if not isinstance(projection, _SpinFrameSamples):
+            return projection
+        return sphere_projection(
+            edges.vec, edges.receiver, edges.sender, edges.dist, self.cutoff,
+            edges.num_nodes, self.n_lat, self.n_long, pairs=projection.pairs,
+            averaged=projection.receiver_sums[index],
+        )
+
     def _projection(self, ctx):
         i, j = ctx.receiver, ctx.sender
         if i.ndim != 1 or j.shape != i.shape or ctx.dist.shape != i.shape or ctx.vec.shape != (i.shape[0], 3):

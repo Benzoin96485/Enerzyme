@@ -16,6 +16,7 @@ from ..layers import BaseFFCore
 from .block import BlockState
 from .graph import GraphContext, GraphRequires
 from .repr import IrrepsSpec
+from .nn.guards import has_hooks
 from .nn.md_kernels import md_cuda_enabled
 from .head import FeatureHead, Head, ReadoutHead  # noqa: F401
 
@@ -27,6 +28,18 @@ class Embed(nn.Module):
 
     def forward(self, inputs: Dict[str, Any], ctx: GraphContext) -> BlockState:  # pragma: no cover
         raise NotImplementedError
+
+
+def initial_angular_features(
+    values: Optional[Tensor], reference: Tensor, nodes: int, components: int, channels: int,
+) -> Tensor:
+    """Read optional node moments in the same layout for native and recipe embeddings."""
+    shape = (nodes, components, channels)
+    if values is None:
+        return reference.new_zeros(shape)
+    if not torch.is_tensor(values) or values.shape != shape:
+        raise ValueError(f"atom_vector_embedding must have shape [{nodes}, {components}, {channels}]")
+    return values.to(reference.dtype)
 
 
 class FieldEmbed(Embed):
@@ -131,12 +144,50 @@ class ComposableCore(BaseFFCore):
 
     def build(self, built_layers: List[nn.Module]) -> None:
         self._builder(self, built_layers)
+        # A preprocessor may share a discrete selection with the Core.
+        # Prepare membership once for both training and retained inference.
+        if any(getattr(layer, "_joint_cpu_force_inference", False) for layer in self.pre_sequence):
+            self._joint_cpu_force_inference = True
+        # A readout can require native force training for a particular dtype.
+        # Preserve any stronger restriction already set by the preset.
+        readout_dtypes = (layer._native_force_training_dtype for layer in self.post_sequence
+                          if getattr(layer, "_native_force_training_dtype", None) is not None)
+        self._native_force_training_dtypes = tuple(dict.fromkeys(
+            (*getattr(self, "_native_force_training_dtypes", ()), *readout_dtypes)
+        ))
+        for layer in self.post_sequence:
+            if dtype := getattr(layer, "_native_cpu_inductor_forces", None):
+                existing = getattr(self, "_native_cpu_inductor_forces", False)
+                self._native_cpu_inductor_forces = True if existing and existing != dtype else dtype
+            if backends := getattr(layer, "_force_inference_backends", None):
+                existing = getattr(self, "_force_inference_backends", {})
+                if any(existing[key] != backends[key] for key in existing.keys() & backends.keys()):
+                    raise ValueError("conflicting inference backends for the same device and dtype")
+                self._force_inference_backends = {**existing, **backends}
+            if getattr(layer, "_joint_cpu_force_inference", False):
+                self._joint_cpu_force_inference = True
+            for key in ("_cpu_force_training_option", "_cpu_force_inference_option"):
+                if option := getattr(layer, key, None):
+                    from ..layers.compiled_grad import cpu_force_options
+
+                    existing = cpu_force_options(getattr(self, key, None))
+                    required = cpu_force_options(option)
+                    if any(existing[k] != required[k] for k in existing.keys() & required.keys()):
+                        raise ValueError(f"conflicting force compiler options for {key}")
+                    setattr(self, key, {**existing, **required} if existing else option)
         # e3nn's generated TorchScript kernels cannot participate in a
         # compiled coordinate VJP. FX versions of the same kernels can.
         self._scripted_force_kernels = any(
             isinstance(getattr(module, name), torch.jit.ScriptModule)
             for module in self.modules() for name in getattr(module, "__codegen__", ())
         )
+        # Scripted kernels still allow individual layers to compile during
+        # inference. Request a joint graph only when their FX forms are live.
+        if not self._scripted_force_kernels and any(
+            getattr(layer, "_joint_cpu_force_inference_if_fx", False)
+            for layer in (*self.pre_sequence, self, *self.post_sequence)
+        ):
+            self._joint_cpu_force_inference = True
 
     def compute_dtype(self, inputs: Dict[str, Any]) -> Optional[torch.dtype]:
         node = inputs.get(self.node_field)
@@ -155,6 +206,16 @@ class ComposableCore(BaseFFCore):
             self.embed.prepare_interactions(ctx, self.blocks)
         return ctx
 
+    def _forward(self, net_input, extra_inputs=None):
+        state = super()._forward(net_input, extra_inputs)
+        # Structured geometry is local to the Core. Do not retain its
+        # activations in the caller's dictionary or PyG Data object.
+        for field in getattr(self, "_temporary_inputs", ()):
+            name = self._name_mapping[field]
+            if name in state:
+                del state[name]
+        return state
+
     def get_output(self, *args: Any, **inputs: Any) -> Dict[str, Tensor]:
         if args:
             if len(args) > len(self.positional_fields):
@@ -163,13 +224,36 @@ class ComposableCore(BaseFFCore):
                 if field in inputs:
                     raise TypeError(f"get_output got multiple values for {field!r}")
                 inputs[field] = value
+        # The pipeline already ran these providers. Legacy direct callers
+        # can still pass bare distances, and may override either result.
+        if hasattr(self, "_direct_inputs"):
+            for field, position in self._direct_inputs.items():
+                if inputs.get(field) is None:
+                    provider = self.pre_sequence[position]
+                    generated = provider(inputs)
+                    # One provider may share geometry between multiple
+                    # outputs. Keep user-supplied overrides for its siblings.
+                    for output in provider._output_fields:
+                        key = provider._name_mapping[output]
+                        if key in generated and inputs.get(key) is None:
+                            inputs[key] = generated[key]
         ctx = self.context(inputs)
+        if not torch.compiler.is_compiling() and (plan := getattr(self, "layer_plan", None)) is not None:
+            plan.prepare(self, ctx)
         state = self.embed(inputs, ctx)
-        taps: Optional[List[BlockState]] = [state] if self.head.needs_taps else None
+        # A head may summarize a tap immediately, so that the list need not
+        # keep every intermediate edge tensor alive through the full stack.
+        project = getattr(self.head, "project_tap", None) if self.head.needs_taps else None
+        if project is not None and has_hooks(self.head):
+            # Instrumentation on the head receives the original tap states.
+            project = None
+        taps: Optional[List[BlockState]] = None
+        if self.head.needs_taps:
+            taps = [project(state, ctx, 0) if project is not None else state]
         for index in self.schedule:
             state = self.blocks[index](state, ctx)
             if taps is not None:
-                taps.append(state)
+                taps.append(project(state, ctx, len(taps)) if project is not None else state)
         return self.head(state, ctx, taps, inputs)
 
 

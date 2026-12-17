@@ -6,11 +6,19 @@ import e3nn.o3 as o3
 from e3nn.util.jit import compile_mode
 from e3nn.o3 import Irreps
 
-from ...._e3nn_codegen import traceable_e3nn_kernels
+from ...._e3nn_codegen import traceable_e3nn_kernels as traceable_e3nn_kernels
 from ..cg import wigner_3j
 
 _INPUT = namedtuple("_INPUT", "tensor, start, stop")
 _TP = namedtuple("_TP", "op, args")
+
+
+def prune_e3nn_fx(module):
+    """Drop unused outer products emitted by e3nn for eager FX tensor products."""
+    for kernel in module.modules():
+        if isinstance(kernel, torch.fx.GraphModule) and kernel.graph.eliminate_dead_code():
+            kernel.recompile()
+    return module
 
 
 def scalar_0e_dim(irreps: Union[str, Irreps, None]) -> Optional[int]:
@@ -67,12 +75,17 @@ def linear_out_irreps(irreps: Irreps, target_irreps: Irreps) -> Irreps:
 
 
 def tp_out_irreps_with_instructions(
-    irreps1: Irreps, irreps2: Irreps, target_irreps: Irreps
+    irreps1: Irreps,
+    irreps2: Irreps,
+    target_irreps: Irreps,
+    *,
+    sort_by_output: bool = True,
 ) -> Tuple[Irreps, List]:
+    """Build sorted uvu output blocks, numbering weight slots by input or output order."""
     trainable = True
 
     # Collect possible irreps and their instructions
-    irreps_out_list: List[Tuple[int, Irreps]] = []
+    irreps_out_list: List[Tuple[int, o3.Irrep]] = []
     instructions = []
     for i, (mul, ir_in) in enumerate(irreps1):
         for j, (_, ir_edge) in enumerate(irreps2):
@@ -93,7 +106,8 @@ def tp_out_irreps_with_instructions(
         for i_in1, i_in2, i_out, mode, train in instructions
     ]
 
-    instructions = sorted(instructions, key=lambda x: x[2])
+    if sort_by_output:
+        instructions = sorted(instructions, key=lambda x: x[2])
 
     return irreps_out, instructions
 
@@ -308,14 +322,16 @@ def U_matrix_real(
     out = []
     stack = torch.tensor([])
 
+    # Remove only a scalar output axis. Even a scalar-only input needs
+    # one unit-length contraction axis per factor in the product.
     for ir, _, base_o3 in wigners:
         if ir in irreps_out and ir == current_ir:
-            stack = torch.cat((stack, base_o3.squeeze().unsqueeze(-1)), dim=-1)
+            stack = torch.cat((stack, base_o3.squeeze(0).unsqueeze(-1)), dim=-1)
             last_ir = current_ir
         elif ir in irreps_out and ir != current_ir:
             if len(stack) != 0:
                 out += [last_ir, stack]
-            stack = base_o3.squeeze().unsqueeze(-1)
+            stack = base_o3.squeeze(0).unsqueeze(-1)
             current_ir, last_ir = ir, ir
         else:
             current_ir = ir

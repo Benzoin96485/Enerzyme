@@ -1,0 +1,144 @@
+"""Project one edge basis through independent linear maps."""
+
+from typing import Sequence
+
+import torch
+import torch.nn.functional as F
+from torch import Tensor, nn
+
+from .guards import can_inline
+
+
+def projection_key(layer, source):
+    """A shared affine map can read several equally wide basis fields."""
+    if source == "rbf":
+        return ("radial_projection", layer)
+    return ("radial_projection", layer, source)
+
+
+def linear_prefix(net):
+    """Identify an uninstrumented affine prefix with a safe, out-of-place tail."""
+    if type(net) is not nn.Sequential or not net or type(net[0]) is not nn.Linear or not can_inline(net):
+        return None
+    # A projection is a view into the joint output. In-place activations and
+    # hooks on later layers must continue to receive independent tensors.
+    for layer in net:
+        if (type(layer) not in (nn.Linear, nn.SiLU, nn.LayerNorm)
+                or getattr(layer, "inplace", False) or not can_inline(layer)):
+            return None
+    return net[0]
+
+
+def projected_tail(net, value):
+    """Run the rest of a checked sequence without constructing a slice module."""
+    for index, layer in enumerate(net):
+        if index:
+            value = layer(value)
+    return value
+
+
+def cached_projection(owner, ctx):
+    """Recheck a single RBF read before consuming its graph-local projection."""
+    if not torch.jit.is_scripting() and not torch.compiler.is_compiling() and "_projection_group" in ctx.cache:
+        first = owner.radial_projection()
+        if first is not None:
+            return ctx.cache.get(projection_key(first, "rbf"))
+    return None
+
+
+class _Project(torch.autograd.Function):
+    """Keep unused branches disconnected, including under weight decay."""
+
+    @staticmethod
+    def forward(ctx, rbf, n, *params):
+        weights, biases = params[:n], params[n:]
+        ctx.save_for_backward(rbf, *weights)
+        ctx.biased = bool(biases)
+        ctx.set_materialize_grads(False)
+        y = F.linear(rbf, torch.cat(weights), torch.cat(biases) if biases else None)
+        outputs = y.split([len(w) for w in weights], dim=-1)
+        if not rbf.requires_grad:
+            ctx.mark_non_differentiable(
+                *(
+                    out
+                    for i, out in enumerate(outputs)
+                    if not weights[i].requires_grad and not (biases and biases[i].requires_grad)
+                )
+            )
+        return outputs
+
+    @staticmethod
+    def backward(ctx, *grads):
+        rbf, *weights = ctx.saved_tensors
+        live = [i for i, grad in enumerate(grads) if grad is not None]
+        cols = [len(weights[i]) for i in live]
+        dy = torch.cat([grads[i] for i in live], dim=-1)
+        dx = dy @ torch.cat([weights[i] for i in live]) if ctx.needs_input_grad[0] else None
+        n = len(grads)
+        other = [None] * (2 * n if ctx.biased else n)
+        if any(ctx.needs_input_grad[2 : 2 + n]):
+            # Gaussian tails contain subnormals. On CPU put the narrow
+            # basis on the left to avoid repeatedly processing those inputs
+            # in every output tile. Keep the normal floating-point mode.
+            dw = (rbf.T @ dy).T if rbf.device.type == "cpu" else dy.T @ rbf
+            for i, gw in zip(live, dw.split(cols)):
+                other[i] = gw
+        if ctx.biased and any(ctx.needs_input_grad[2 + n :]):
+            for i, gb in zip(live, dy.sum(0).split(cols)):
+                other[n + i] = gb
+        return dx, None, *other
+
+
+def project_radial_group(
+    rbf: Tensor,
+    weights: Sequence[Tensor],
+    *,
+    biases: Sequence[Tensor] | None = None,
+    max_output_bytes: int | None = None,
+) -> tuple[Tensor, ...] | None:
+    """Return channel views of one GEMM, or None to keep per-block evaluation.
+
+    Callers verify module semantics and instrumentation. The combined output
+    stays live across blocks, so bound it before concatenating any parameters.
+    """
+    if (
+        torch.compiler.is_compiling()
+        or len(weights) < 2
+        or rbf is None
+        or rbf.ndim != 2
+        or not rbf.numel()
+        or rbf.device.type not in ("cpu", "cuda")
+        or rbf.dtype not in (torch.float32, torch.float64)
+        or torch.is_autocast_enabled(rbf.device.type)
+        or torch._C._are_functorch_transforms_active()
+        or getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0
+        or rbf.layout != torch.strided
+        or (rbf.dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest")
+    ):
+        return None
+    if any(
+        w.ndim != 2
+        or not w.shape[0]
+        or w.shape[1] != rbf.shape[1]
+        or w.dtype != rbf.dtype
+        or w.device != rbf.device
+        or w.layout != torch.strided
+        for w in weights
+    ):
+        return None
+    widths = [w.shape[0] for w in weights]
+    budget = max_output_bytes if max_output_bytes is not None else (32 if rbf.is_cuda else 8) * 1024**2
+    if rbf.shape[0] * sum(widths) * rbf.element_size() > budget:
+        return None
+    if biases is not None and (
+        len(biases) != len(widths)
+        or any(
+            b.shape != (width,) or b.device != rbf.device or b.dtype != rbf.dtype or b.layout != torch.strided
+            for b, width in zip(biases, widths)
+        )
+    ):
+        return None
+    if torch.is_grad_enabled() and any(t.requires_grad for t in (rbf, *weights, *(biases or ()))):
+        return _Project.apply(rbf, len(weights), *weights, *(biases or ()))
+    bias = torch.cat(tuple(biases)) if biases is not None else None
+    return F.linear(rbf, torch.cat(tuple(weights)), bias).split(widths, dim=-1)

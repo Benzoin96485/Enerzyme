@@ -1,0 +1,180 @@
+# ViSNet-LSRM uses the short-range basis for both neighborhood mixing and
+# the initial edge state. The six short-range blocks own independent weights.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 128
+        num_rbf: 50
+        max_Za: 100
+        cutoff_sr: 4.0
+        cutoff_lr: 9.0
+        cutoff_fn: cosine
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: true
+          fragments: {mode: kmeans, center: atomic_number, cutoff: 9.0, min_nodes: 24, seed: 0}
+          output_state: features
+          output_features: {atom_vector_feature: vectors_out}
+          state:
+            links: {domain: fragment_edge, irrep: 0e, width: C}
+            short_x: {domain: node, irrep: 0e, width: C}
+            short_v: {domain: node, irrep: 1o, width: C}
+            features: {domain: node, irrep: 0e, width: 2C}
+            vectors_out: {domain: node, irrep: 1o, width: 2C}
+            edge: {domain: edge, irrep: 0e, width: C}
+          blocks:
+            embed:
+              ops:
+                - [species_j, species, {endpoint: sender, elements: 101, width: C, init: normal}]
+                - [distance_proj, linear, rbf, C]
+                - [filter, mul, distance_proj, window]
+                - [message, mul, filter, species_j]
+                - [neighbors, sum_other_receiver, message]
+                - [mixed, concat, x, neighbors]
+                - [combine, linear, mixed, C]
+                - [left, receiver, combine]
+                - [right, sender, combine]
+                - [pair, add, left, right]
+                - [edge_proj, linear, rbf, C]
+                - [initial, mul, pair, edge_proj]
+              returns: {x: combine, v: v, edge: initial, links: links, short_x: short_x, short_v: short_v, features: features, vectors_out: vectors_out}
+            short1: &short
+              ops:
+                - &attention
+                  sequence:
+                    - [layernorm, layer_norm, x]
+                    - [vec_layernorm, vector_norm, v, &vnorm {mode: max_min, trainable: false}]
+                    - [q_proj, linear, layernorm, C]
+                    - [k_proj, linear, layernorm, C]
+                    - [v_proj, linear, layernorm, C]
+                    - [dk_proj, linear, edge, C]
+                    - [dv_proj, linear, edge, C]
+                    - [key_filter, silu, dk_proj]
+                    - [value_filter, silu, dv_proj]
+                    - [query, receiver, q_proj]
+                    - [key, sender, k_proj]
+                    - [value, sender, v_proj]
+                    - [pair, mul, query, key]
+                    - [score, head_dot, pair, key_filter, 8]
+                    - [weight, silu, score]
+                    - [alpha, mul, weight, window]
+                    - [filtered, mul, value, value_filter]
+                    - [message, head_mul, alpha, filtered]
+                    - [aggregated, sum_receiver, message]
+                    - [s_proj, linear, message, 2C]
+                    - [gates, silu, s_proj]
+                    - [[gate, coeff], split, gates]
+                    - [transported, transport_sum, vec_layernorm, coeff, gate]
+                    - [vec_proj, linear_no_bias, vec_layernorm, 3C]
+                    - [[vec1, vec2, vec3], split, vec_proj]
+                    - [inner, dot, vec1, vec2]
+                    - [o_proj, linear, aggregated, 3C]
+                    - [[scale, factor, shift], split, o_proj]
+                    - [dot_term, mul, inner, factor]
+                    - [dx, add, dot_term, shift]
+                    - [scaled, mul, scale, vec3]
+                    - [dv, add, scaled, transported]
+                    - [x_out, add, x, dx]
+                    - [v_out, add, v, dv]
+                - [w_src_proj, linear_no_bias, vec_layernorm, C]
+                - [w_trg_proj, linear_no_bias, vec_layernorm, C]
+                - [src, sender, w_src_proj]
+                - [dst, receiver, w_trg_proj]
+                - [dihedral, rejection_inner, dst, src, direction]
+                - [f_proj, linear, edge, C]
+                - [filter, silu, f_proj]
+                - [de, mul, filter, dihedral]
+                - [edge_out, add, edge, de]
+              returns: {x: x_out, v: v_out, edge: edge_out, links: links, short_x: short_x, short_v: short_v, features: features, vectors_out: vectors_out}
+            short2: *short
+            short3: *short
+            short4: *short
+            short5: *short
+            short6:
+              ops:
+                - *attention
+                - [long_rbf, exp_normal, fragment_distance, {width: 50, cutoff: 9.0, trainable: true}]
+                - [long_rbf_proj, linear, long_rbf, C]
+              returns: {x: x_out, v: v_out, edge: edge, links: long_rbf_proj, short_x: x_out, short_v: v_out, features: features, vectors_out: vectors_out}
+            long1:
+              ops:
+                - &long
+                  sequence:
+                    # Pool the current node states at the start of each long-range step.
+                    - [group_x, fragment_mean, x]
+                    - [group_v, fragment_mean, v]
+                    - [norm_node, layer_norm, x]
+                    - [norm_group, layer_norm, group_x]
+                    - [norm_node_vec, vector_norm, v, *vnorm]
+                    - [norm_group_vec, vector_norm, group_v, *vnorm]
+                    - [q_proj, linear, norm_node, C]
+                    - [k_proj, linear, norm_group, C]
+                    - [v_proj, linear, norm_group, C]
+                    - [query, fragment_receiver, q_proj]
+                    - [key, fragment_sender, k_proj]
+                    - [value, fragment_sender, v_proj]
+                    - [qk, mul, query, key]
+                    - [score, head_dot, qk, links, 8]
+                    - [scaled, divide, score, 4]
+                    - [alpha, silu, scaled]
+                    - [message, head_mul, alpha, value]
+                    - [pos1, linear, message, C]
+                    - [pos_act, silu, pos1]
+                    - [pos2, linear, pos_act, C]
+                    - [vec1, linear, message, C]
+                    - [vec_act, silu, vec1]
+                    - [vec2, linear, vec_act, C]
+                    - [remote, fragment_sender, norm_group_vec]
+                    - [along, mul, pos2, fragment_direction]
+                    - [aligned, mul, vec2, remote]
+                    - [vector_msg, add, along, aligned]
+                    - [aggregate, sum_fragment_edges, message]
+                    - [vectors_sum, sum_fragment_edges, vector_msg]
+                    - [mix0, linear_no_bias, aggregate, C]
+                    - [mix1, linear_no_bias, norm_node_vec, C]
+                    - [mix2, linear_no_bias, norm_node_vec, C]
+                    - [mix3, linear_no_bias, norm_node_vec, C]
+                    - [mix4, linear_no_bias, aggregate, C]
+                    - [mix5, linear_no_bias, aggregate, C]
+                    - [inner, dot, mix2, mix3]
+                    - [term, mul, inner, mix4]
+                    - [dx, add, term, mix5]
+                    - [gated, mul, mix0, mix1]
+                    - [dv, add, vectors_sum, gated]
+                    - [x_out, fragment_residual, x, dx]
+                    - [v_out, fragment_residual, v, dv]
+              returns: {x: x_out, v: v_out, edge: edge, links: links, short_x: short_x, short_v: short_v, features: features, vectors_out: vectors_out}
+            long2:
+              ops:
+                - *long
+                - [short_norm, layer_norm, short_x]
+                - [short_vec_norm, vector_norm, short_v, *vnorm]
+                - [long_norm, layer_norm, x_out]
+                - [long_vec_norm, vector_norm, v_out, *vnorm]
+                - [joined, concat, short_norm, long_norm]
+                - [joined_v, concat, short_vec_norm, long_vec_norm]
+              returns: {x: x_out, v: v_out, edge: edge, links: links, short_x: short_x, short_v: short_v, features: joined, vectors_out: joined_v}
+          schedule: [embed, short1, short2, short3, short4, short5, short6, long1, long2]
+      layers:
+        - name: RangeSeparation
+        - name: ExpNormalSmearing
+          params: {trainable: true}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: two_layer
+            pyramidal: true
+            activation_fn: swish
+            activation_params: {dim_feature: 1, initial_alpha: 1.0, initial_beta: 1.0, learnable: false}
+            keep_feature: false
+        - name: EnergyReduce
+        - name: Force

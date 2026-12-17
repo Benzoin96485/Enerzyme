@@ -15,6 +15,8 @@ class Head(nn.Module):
     """Maps the final state (and optional per-block taps) to the Core's output fields.
 
     ``taps[0]`` is the embedded state and ``taps[k]`` the state after block ``k``.
+    Define ``project_tap(state, ctx, k) -> BlockState`` to keep a summary
+    instead of the full state at each step. The next block still gets the full state.
     """
 
     input_fields: Tuple[str, ...] = ()

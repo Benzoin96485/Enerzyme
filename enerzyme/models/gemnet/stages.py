@@ -6,8 +6,8 @@ GemNet-T (angles at the receiver). ``triplets_only=False`` is GemNet-Q
 Hippocratic-licensed and is not imported; this module is an original
 implementation of the published block structure.
 
-The Core owns edge states, Fourier–Bessel angular bases, and the interaction
-stack. Species embeddings and the radial Bessel basis are pre-core layers
+The Core owns edge states, angular functions, and the interaction
+stack. Species embeddings and all radial Bessel factors are pre-core layers
 (``RandomAtomEmbedding``, ``BesselRBF`` with ``flavor: gemnet``). Each block
 emits an atom latent for :class:`~enerzyme.models.layers.readout.HierachicalReadout`;
 the bias-free linear map from that latent to energy stays outside the Core.
@@ -72,19 +72,21 @@ class GemNetEmbed(Embed):
         self.int_cutoff = int_cutoff
         self.num_spherical = num_spherical
         self.edge_emb = edge_emb
-        self.triplet_radial = triplet_radial
+        # The pre-stack owns the tables. Preserve the public table handles
+        # without registering duplicate buffers or optimizer paths.
+        object.__setattr__(self, "triplet_radial", triplet_radial)
         self.mlp_rbf3 = mlp_rbf3
         self.mlp_cbf3 = mlp_cbf3
         self.mlp_rbf_h = mlp_rbf_h
         self.mlp_rbf_out = mlp_rbf_out
-        self.quad_cbf_radial = quad_cbf_radial
-        self.quad_sbf_radial = quad_sbf_radial
+        object.__setattr__(self, "quad_cbf_radial", quad_cbf_radial)
+        object.__setattr__(self, "quad_sbf_radial", quad_sbf_radial)
         self.mlp_rbf4 = mlp_rbf4
         self.mlp_cbf4 = mlp_cbf4
         self.mlp_sbf4 = mlp_sbf4
         self.quad_message_width = quad_message_width
 
-    def _quad_basis(self, embedding, interaction, rbf_emb):
+    def _quad_basis(self, embedding, interaction, rbf_emb, central_radial, sbf_radial):
         assert self.quad_cbf_radial is not None
         assert self.quad_sbf_radial is not None
         assert self.mlp_rbf4 is not None
@@ -93,23 +95,16 @@ class GemNetEmbed(Embed):
         if (_use_md_batched_sums(self, rbf_emb) and embedding.num_edges and interaction.num_edges
                 and interaction.num_edges * (embedding.num_edges / embedding.num_nodes) ** 2 > 1000000):
             from .quad_tiles import QuadrupletTiles
-            # The spherical Bessel recurrence saves multiple tensors per
-            # degree. Recompute its derivative in bounded central-edge slices.
-            central_radial = torch.cat([
-                checkpoint(self.quad_cbf_radial, dist, use_reentrant=False, preserve_rng_state=False)
-                for dist in interaction.dist.split(65536)
-            ])
             tiles = QuadrupletTiles(embedding, interaction, central_radial, self.mlp_cbf4, self.num_spherical,
                                     getattr(self, "quad_message_width", 32))
-            radial_w = self.mlp_sbf4(self.quad_sbf_radial(embedding.dist))
+            radial_w = self.mlp_sbf4(sbf_radial)
             return {"rbf4": self.mlp_rbf4(rbf_emb), "radial_w4": radial_w[tiles.edge_order], "quad_tiles": tiles}
         quads = embedding.quadruplets(interaction)
-        sbf_radial = self.quad_sbf_radial(embedding.dist)
         if quads.edge_ca.numel() == 0:
             cbf = rbf_emb.new_empty(0, self.mlp_cbf4.linear.out_features)
             angular = rbf_emb.new_empty(0, self.quad_sbf_radial.angular_dim)
         else:
-            radial_ab = self.quad_cbf_radial(interaction.dist)[quads.int_local]
+            radial_ab = central_radial[quads.int_local]
             joint = joint_zonal(radial_ab, y_lm0(quads.angle_abd, self.num_spherical))
             cbf = self.mlp_cbf4(joint)
             angular = real_spherical_harmonics(quads.angle_cab, quads.dihedral, self.num_spherical)
@@ -137,7 +132,7 @@ class GemNetEmbed(Embed):
             angular3 = checkpoint(_triplet_angles, *angle_inputs, use_reentrant=False, preserve_rng_state=False)
         else:
             angular3 = _triplet_angles(*angle_inputs)
-        radial_w3 = self.mlp_cbf3(self.triplet_radial(embedding.dist))
+        radial_w3 = self.mlp_cbf3(inputs["triplet_rbf"])
         rbf3 = self.mlp_rbf3(rbf_emb)
         rbf_h = self.mlp_rbf_h(rbf_emb)
         rbf_out = self.mlp_rbf_out(rbf_emb)
@@ -146,7 +141,8 @@ class GemNetEmbed(Embed):
         m = self.edge_emb(h, rbf_emb, idx_i, idx_j)
         quad = {}
         if not self.triplets_only:
-            quad = self._quad_basis(embedding, ctx.within(self.int_cutoff), rbf_emb)
+            quad = self._quad_basis(embedding, ctx.within(self.int_cutoff), rbf_emb,
+                                    inputs["central_rbf"], inputs["spherical_rbf"])
         if use_md_bmm and edge.numel() >= 32768:
             quad["packed_triplets"] = pack_triplet_angles(angular3, edge, other, idx_i, embedding.csr())
         args = (rbf3, rbf_h, radial_w3, angular3, edge, other, swap, idx_i, idx_j)
@@ -155,8 +151,26 @@ class GemNetEmbed(Embed):
         return BlockState(scalar=h, edge=m)
 
 
+def radial_inputs(core):
+    from ..layers.rbf import SubgraphRadialLayer
+    from ..mp.radial_stack import register_radial_inputs
+
+    providers, legacy = {}, {}
+    for field, attr in (("triplet_rbf", "triplet_radial"), ("central_rbf", "quad_cbf_radial"),
+                        ("spherical_rbf", "quad_sbf_radial")):
+        basis = getattr(core.embed, attr)
+        if basis is not None:
+            providers[field] = SubgraphRadialLayer(
+                basis, field, checkpoint_size=65536 if field == "central_rbf" else None
+            )
+            legacy.update({f"embed.{attr}.{key}": (field, "basis." + key) for key in basis.state_dict()})
+    return register_radial_inputs(core, None, legacy, **providers)
+
+
 def build_stack(core, built_layers: List[Module]) -> None:
-    core.adopt_radius_stack(built_layers)
+    from ..mp.radial_stack import build_radial_stack
+
+    build_radial_stack(core, built_layers, allow_larger_cutoff=True)
     if core.output_mode == "last":
         from ..layers.readout import HierachicalNSEReadout, HierachicalReadout
 

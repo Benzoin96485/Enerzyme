@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# Normalize over the full neighbor list, then taper messages at a shorter radius.
+schema: 2
+channels: 32
+num_rbf: 16
+cutoff: 5.0
+window_cutoff: 3.5
+window_exponent: 3
+edge_convention: receiver_i
+vectors: false
+blocks:
+  attention:
+    ops:
+      - [qkv, linear, x, 3C]
+      - [[q, k, v_node], split, qkv]
+      - [query, receiver, q]
+      - [key, sender, k]
+      - [score, head_dot, query, key, 2]
+      - [scaled, scale, score, 0.25]
+      - [bias, linear_no_bias, rbf, 2]
+      - [logits, add, scaled, bias]
+      - [prob, softmax_receiver, logits, {clamp_min: 1.0e-12, detach_max: false}]
+      - [weight, mul, prob, window]
+      - [value, sender, v_node]
+      - [weighted, head_mul, weight, value]
+      - [pooled, sum_receiver, weighted]
+      - [projected, linear_no_bias, pooled, C]
+      - [sampled, dropout, projected, {p: 0.15, skip_empty: true}]
+      - [updated, edge_residual, x, sampled]
+      - [out, layer_norm, updated]
+    returns: [out]
+schedule: [attention, attention]

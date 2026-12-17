@@ -28,6 +28,19 @@ class BaseAtomEmbedding(BaseFFLayer):
         return self.get_embedding(Za)
 
 
+class FACTOAtomEmbedding(BaseAtomEmbedding):
+    """Fixed elemental descriptors with a shared learned projection."""
+
+    def __init__(self, max_Za: int, dim_embedding: int) -> None:
+        from ..facto.descriptors import DescriptorProjection
+
+        super().__init__(max_Za, dim_embedding)
+        self.projection = DescriptorProjection(max_Za, dim_embedding)
+
+    def get_embedding(self, Za: Tensor) -> Tensor:
+        return self.projection.embedding_table()[Za]
+
+
 class OneHotAtomEmbedding(BaseAtomEmbedding):
     """One-hot species embedding.
 
@@ -225,6 +238,12 @@ class NuclearEmbedding(BaseAtomEmbedding):
                 self.electron_config.size(1), dim_embedding, bias=False
             )
         self.reset_parameters(zero_init)
+        # config_linear loads after this module's own parameters. Refresh only
+        # after the full subtree has received its checkpoint, including assign=True.
+        self.register_load_state_dict_post_hook(NuclearEmbedding._after_load)
+
+    def _after_load(self, incompatible_keys) -> None:
+        self._refresh_table()
 
     def reset_parameters(self, zero_init: bool=True) -> None:
         """ Initialize parameters. """
@@ -236,18 +255,27 @@ class NuclearEmbedding(BaseAtomEmbedding):
             init.uniform_(self.element_embedding, -math.sqrt(3), math.sqrt(3))
             if self.use_electron_config:
                 init.orthogonal_(self.config_linear.weight)
+        self._refresh_table()
 
-    def train(self, mode: bool=True) -> None:
-        """ Switch between training and evaluation mode. """
-        super().train(mode=mode)
+    def _table(self) -> Tensor:
+        if not self.use_electron_config:
+            return self.element_embedding
+        config = self.electron_config
+        if self.max_Za + 1 < config.size(0):
+            config = config[:self.max_Za + 1]
+        return self.element_embedding + self.config_linear(config)
+
+    def _refresh_table(self) -> None:
         if not self.training:
             with torch.no_grad():
-                if self.use_electron_config:
-                    self.embedding = self.element_embedding + self.config_linear(
-                        self.electron_config
-                    )
-                else:
-                    self.embedding = self.element_embedding
+                # Without the electronic configuration the table is itself a parameter.
+                self.embedding = self._table().detach()
+
+    def train(self, mode: bool=True):
+        """Cache only the inference table, never a live training graph."""
+        super().train(mode=mode)
+        self._refresh_table()
+        return self
 
     def get_embedding(self, Za: Tensor) -> Tensor:
         """
@@ -263,19 +291,7 @@ class NuclearEmbedding(BaseAtomEmbedding):
             x (FloatTensor [N, num_features]):
                 Embeddings of all atoms.
         """
-        if self.training:  # during training, the embedding needs to be recomputed
-            if self.use_electron_config:
-                embedding = self.element_embedding + self.config_linear(
-                    self.electron_config
-                )
-            else:
-                embedding = self.element_embedding
-            # A functional coordinate VJP wraps its tensors for the duration
-            # of the transform. Its temporary table must not escape as a buffer.
-            if not torch.compiler.is_compiling():
-                self.embedding = embedding
-        else:
-            embedding = self.embedding
+        embedding = self._table() if self.training else self.embedding
         if embedding.device.type == "cpu":  # indexing is faster on CPUs
             return embedding[Za]
         else:  # gathering is faster on GPUs

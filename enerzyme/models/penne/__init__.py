@@ -15,6 +15,7 @@ DEFAULT_LAYER_PARAMS = [
     {"name": "RangeSeparation"},
     {"name": "RandomAtomEmbedding"},
     {"name": "VirtualSiteEmbedding"},
+    {"name": "PENNeRadial"},
     {"name": "Core", "params": {"layer_cutoffs": [6., 6., 6., 4.], "message_hidden": [256, 128]}},
     {"name": "VirtualSiteReadout", "params": {"readout_hidden": [256, 128]}},
     {"name": "DrudeEnergy", "params": {"polarization": True, "scf_depth": 8, "scf_tol": 1.e-4}},

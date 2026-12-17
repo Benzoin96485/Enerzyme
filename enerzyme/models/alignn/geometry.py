@@ -19,6 +19,7 @@ from typing import Optional
 import torch
 from torch import Tensor
 
+from ..mp.basis.triplet import line_graph_cosine as line_graph_cosine
 from ..mp.graph import path_pairs
 
 
@@ -75,24 +76,3 @@ def directed_line_graph(
     gap = (vij[src_edge] + vij[dst_edge]).abs().amax(dim=-1)
     drop = returns & (gap <= float(atol))
     return src_edge[~drop], dst_edge[~drop]
-
-
-def line_graph_cosine(vij: Tensor, src_edge: Tensor, dst_edge: Tensor) -> Tensor:
-    """Cosine of the angle at the shared atom, in ``[-1, 1]``.
-
-    ALIGNN stores ``r = R[destination] - R[source] = -vij`` and evaluates
-    ``(-r_src) · r_dst``. That is ``-(vij_src · vij_dst)`` after normalizing.
-    A bond and its reverse give cosine ``+1``.
-    """
-    if src_edge.numel() == 0:
-        return vij.new_zeros(0)
-    if src_edge.shape[0] != dst_edge.shape[0]:
-        raise ValueError(
-            "line-graph endpoints must have the same length, "
-            f"got {src_edge.shape[0]} and {dst_edge.shape[0]}"
-        )
-    left = vij[src_edge]
-    right = vij[dst_edge]
-    dot = -(left * right).sum(dim=-1)
-    denom = left.norm(dim=-1).clamp_min(1e-12) * right.norm(dim=-1).clamp_min(1e-12)
-    return (dot / denom).clamp(-1.0, 1.0)

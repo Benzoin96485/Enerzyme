@@ -22,9 +22,11 @@ import torch
 from torch import Tensor
 
 from ..mp.ops import scatter_sum
+from ..mp.ops.powers import power_density
 
 from ..mp.basis.cartesian import cartesian_powers
-from ..mp.basis.envelope import cosine_transition
+from ..mp.basis.envelope import squared_cosine_window as squared_cosine_window
+from ..mp.basis.radial import species_gaussian_expansion, validate_species
 
 
 def default_n_orbit(nwave: int, lmax: int) -> int:
@@ -57,11 +59,6 @@ def angular_momentum_index(lmax: int, device: torch.device | None = None) -> Ten
     return torch.cat(chunks)
 
 
-def squared_cosine_window(distance: Tensor, cutoff: float) -> Tensor:
-    """Repository cutoff ``[0.5 * cos(pi r / rc) + 0.5]^2``."""
-    return cosine_transition(distance, float(cutoff)).square()
-
-
 def cartesian_angular(vectors: Tensor, window: Tensor, lmax: int) -> Tensor:
     """Window, then ``window * r``, then ``window * r ⊗ r``, and so on.
 
@@ -75,16 +72,6 @@ def cartesian_angular(vectors: Tensor, window: Tensor, lmax: int) -> Tensor:
         return vectors.new_zeros((n_angular, 0))
     powers = cartesian_powers(vectors, lmax, weight=window)
     return torch.cat([part.reshape(n_edges, -1) for part in powers.values()], dim=1).transpose(0, 1)
-
-
-def validate_species(species: Tensor, maximum: int, field: str) -> None:
-    message = f"{field} must lie in 0..{maximum}"
-    if species.is_cuda or torch.compiler.is_compiling():
-        torch._assert_async(((species >= 0) & (species <= maximum)).all(), message)
-    elif species.numel():
-        low, high = torch.aminmax(species)
-        if bool((low < 0) | (high > maximum)):
-            raise ValueError(f"{message}, got {int(low)}..{int(high)}")
 
 
 def pair_gaussian_orbitals(
@@ -137,16 +124,19 @@ def pair_gaussian_orbitals(
     if not species_checked:
         validate_species(neighbor, rs.shape[0] - 1, "neighbor atomic numbers")
     dtype = vij.dtype
-    centers = rs.index_select(0, neighbor).to(dtype=dtype)
-    exponents = inta.index_select(0, neighbor).to(dtype=dtype)
-    radial = torch.exp(exponents * (distance.to(dtype=dtype).unsqueeze(-1) - centers).square())
+    radial = species_gaussian_expansion(distance.to(dtype=dtype), neighbor, rs, inta)
     window = squared_cosine_window(distance, cutoff).to(dtype=dtype)
-    angular = cartesian_angular(vij.to(dtype=dtype), window, int(lmax))
+    return lift_orbitals(vij, radial, window, lmax, symmetric_channels), window
+
+
+def lift_orbitals(vij, radial, window, lmax, symmetric_channels=None):
+    """Combine precomputed scalar features with ordered displacement powers."""
+    angular = cartesian_angular(vij, window, int(lmax))
     if symmetric_channels is not None:
         representatives, multiplicities = symmetric_channels
-        angular = angular.index_select(0, representatives) * multiplicities.to(dtype).sqrt()[:, None]
+        angular = angular.index_select(0, representatives) * multiplicities.to(vij).sqrt()[:, None]
     orbital = angular.transpose(0, 1).unsqueeze(-1) * radial.unsqueeze(1)
-    return orbital, window
+    return orbital
 
 
 def aggregate_weighted_orbitals(
@@ -214,16 +204,7 @@ def invariant_orbital_density(
         # All 3**degree Cartesian components use exactly the same radial
         # weights. One GEMM per shell also accumulates their weight gradients
         # directly, without duplicating the hyper matrix for each component.
-        result = None
-        offset = 0
-        for degree in range(n_shell):
-            width = 3 ** degree
-            block = accumulated.narrow(1, offset, width)
-            projected = block.flatten(0, 1) @ hyper[degree].to(accumulated)
-            density = projected.view(block.shape[0], width, hyper.shape[-1]).square().sum(dim=1)
-            result = density if result is None else result + density
-            offset += width
-        return result
+        return power_density(accumulated, hyper, tuple(3 ** degree for degree in range(n_shell)))
 
     shell = hyper.to(dtype=accumulated.dtype, device=accumulated.device).index_select(
         0, l_of_channel.to(device=accumulated.device)

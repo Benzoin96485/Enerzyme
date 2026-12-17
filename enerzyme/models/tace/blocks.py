@@ -54,6 +54,12 @@ class SphericalTACEBlock(Block):
         self.product = product
 
     def forward(self, state, ctx):
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_cluster import cluster_step
+
+            result = cluster_step(self, state, ctx, local=False)
+            if result is not None:
+                return result
         node_attrs, edge_index = state.aux["node_attrs"], state.aux["edge_index"]
         edge_feats = self.edge_update(node_attrs, state.edge, edge_index)
         features, skip = self.interaction(

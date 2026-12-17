@@ -6,10 +6,15 @@ import torch
 from torch import nn
 from torch_geometric.data import Data
 
+from ..layers.gradient import ForceLayer
+from ..layers.xpainn_embedding import XPaiNNEmbeddingLayer, _md_basis
+from ..mp.radial_stack import build_radial_stack, producer, register_radial_inputs
 from ..mp.block import BlockState
 from ..mp.core import ComposableCore, Embed
 from ..mp.graph import GraphRequires
 from ..mp.head import Head
+from ..mp.nn.guards import can_inline
+from ..mp.nn.radial_projection import cached_projection
 from ..mp.ops import batch_size_from_counts, scatter_sum
 
 
@@ -18,42 +23,25 @@ def _md_harmonics(embedding):
     return irreps.lmax, tuple((mul, ir.l) for mul, ir in irreps)
 
 
-def _md_basis(embedding, harmonics, positions, receiver, sender, shifts):
-    vec = positions[receiver] - positions[sender]
-    if shifts is not None:
-        vec = vec - shifts
-    distance = torch.linalg.vector_norm(vec, dim=-1, keepdim=True)
-    lmax, layout = harmonics
-    directions = torch.nn.functional.normalize(vec[:, [1, 2, 0]], dim=-1)
-    values = embedding.sph_harm.sph_func(lmax, *directions.unbind(dim=-1))
-    # All channels of a given degree share the same angular basis. Broadcast
-    # multiplicities so the backward needs one reduction per irrep group.
-    parts = [values[:, None, ell * ell:(ell + 1) ** 2].expand(-1, mul, -1).flatten(1)
-             for mul, ell in layout]
-    return embedding.rbf(distance), embedding.cutoff_fn(distance), torch.cat(parts, dim=-1)
-
-
 class XPaiNNEmbed(Embed):
-    input_fields = ("Ra", "Za", "offsets")
+    input_fields = ("atom_embedding", "edge_envelope_weight", "edge_harmonics", "offsets")
 
-    def __init__(self, embedding):
+    def __init__(self, provider):
         super().__init__()
-        self.embedding = embedding
+        # Compatibility for callers of core.embed.embedding. The registered
+        # owner is the pre-Core layer, including after deepcopy or casting.
+        object.__setattr__(self, "_provider", provider)
+
+    @property
+    def embedding(self):
+        return self._provider.embedding
 
     def forward(self, inputs, ctx):
-        edge_index = torch.stack((ctx.receiver, ctx.sender))
-        positions = inputs["Ra"]
-        shifts = inputs.get("offsets")
-        md_basis = inputs.get("_md_xpainn_harmonics")
-        if md_basis is None:
-            if shifts is None:
-                shifts = positions.new_zeros((edge_index.shape[1], 3))
-            scalar, rbf, cutoff, harmonics = self.embedding(inputs["Za"], positions, edge_index, shifts)
-        else:
-            scalar = self.embedding.node_lin(self.embedding.int2c1e(inputs["Za"]))
-            rbf, cutoff, harmonics = _md_basis(self.embedding, md_basis, positions, *edge_index, shifts)
+        scalar, harmonics = inputs["atom_embedding"], inputs["edge_harmonics"]
         equi = scalar.new_zeros((ctx.num_nodes, harmonics.shape[-1]))
-        return BlockState(scalar=scalar, equi=equi, edge=(rbf, cutoff, harmonics, edge_index))
+        edge_index = torch.stack((ctx.receiver, ctx.sender))
+        edge = (inputs["rbf"], inputs["edge_envelope_weight"], harmonics, edge_index)
+        return BlockState(scalar=scalar, equi=equi, edge=edge)
 
 
 class XPaiNNBlock(nn.Module):
@@ -62,8 +50,33 @@ class XPaiNNBlock(nn.Module):
         self.message = message
         self.update = update
 
+    def radial_projection(self):
+        from xequinet.nn.xpainn import XPainnMessage
+
+        if (type(self.message) is XPainnMessage and type(self.message.rbf_lin) is nn.Linear
+                and all(can_inline(m) for m in (self, self.message, self.message.rbf_lin))):
+            return self.message.rbf_lin
+
     def forward(self, state, ctx):
-        scalar, equi = self.message(state.scalar, state.equi, *state.edge)
+        # Keep the native block type for the tiled and dense MD entry points.
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_xpainn import execute
+
+            result = execute(self, state, ctx)
+            if result is not None:
+                return result
+        projected = cached_projection(self, ctx) if state.edge[0] is ctx.rbf else None
+        if projected is None:
+            scalar, equi = self.message(state.scalar, state.equi, *state.edge)
+        else:
+            message = self.message
+            _, cutoff, harmonics, index = state.edge
+            features = message.norm(state.scalar)
+            spherical = message.o3norm(state.equi)
+            ds, de = _edge_messages(message, message.scalar_mlp(features), spherical,
+                                    projected * cutoff, harmonics, index[1])
+            scalar = state.scalar.index_add(0, index[0], ds)
+            equi = state.equi.index_add(0, index[0], de)
         scalar, equi = self.update(scalar, equi)
         return BlockState(scalar=scalar, equi=equi, edge=state.edge)
 
@@ -84,14 +97,18 @@ class XPaiNNHead(Head):
         return {"E": energy.squeeze(-1), "Fa": forces}
 
 
-def _md_tile(message, embedding, basis, projected, spherical, positions, receiver, sender, shifts):
-    rbf, cutoff, harmonics = _md_basis(embedding, basis, positions, receiver, sender, shifts)
-    filters = message.rbf_lin(rbf) * cutoff
+def _edge_messages(message, projected, spherical, filters, harmonics, sender):
     gates = projected[sender] * filters
     state_gate, edge_gate, scalar = gates.split(
         (message.edge_num_irreps, message.edge_num_irreps, message.node_dim), dim=-1
     )
     equi = message.rsh_conv(spherical[sender], state_gate) + message.rsh_conv(harmonics, edge_gate)
+    return scalar, equi
+
+
+def _md_tile(message, embedding, basis, projected, spherical, positions, receiver, sender, shifts):
+    rbf, cutoff, harmonics = _md_basis(embedding, basis, positions, receiver, sender, shifts)
+    scalar, equi = _edge_messages(message, projected, spherical, message.rbf_lin(rbf) * cutoff, harmonics, sender)
     count = len(projected)
     return scatter_sum(scalar, receiver, count), scatter_sum(equi, receiver, count)
 
@@ -149,7 +166,21 @@ def _md_explicit_graph(core, inputs):
     return core.get_output(**inputs, _atomic_readout=True, _md_xpainn_harmonics=basis)["Ea"]
 
 
+def _build_stack(core, layers):
+    # The coordinate VJP must include the embedding. Old stacks only
+    # declared a Core because the upstream output combined E and Fa.
+    layers = list(layers)
+    if core.gradient_output and not any(isinstance(m, ForceLayer) for m in layers):
+        layers.insert(layers.index(core) + 1, ForceLayer())
+    build_radial_stack(core, layers)
+
+
 class XPaiNNCore(ComposableCore):
+    def _forward(self, net_input, extra_inputs=None):
+        if self.gradient_output and len(self.post_sequence):
+            extra_inputs = {**(extra_inputs or {}), "_pipeline_energy": True}
+        return super()._forward(net_input, extra_inputs)
+
     def ase_energy_forces(self, inputs):
         """Evaluate a canonical XequiNet force model using a single coordinate derivative."""
         from torch.nn.modules import module as nn_module
@@ -164,7 +195,8 @@ class XPaiNNCore(ComposableCore):
 
         if (inputs.get("batch_seg") is None or inputs.get("N") is None
                 or self.training or self._compiled_call_impl is not None or not self.gradient_output
-                or len(self.post_sequence) or type(self.head) is not XPaiNNHead
+                or tuple(map(type, self.post_sequence)) != (ForceLayer,) or type(self.head) is not XPaiNNHead
+                or any(k != v for k, v in self.post_sequence[0]._name_mapping.items())
                 or type(self.head.output) is not NegGradOut or type(self.embed) is not XPaiNNEmbed
                 or type(self.embed.embedding) is not XEmbedding
                 or type(self.embed.embedding.sph_harm) is not SphericalHarmonics
@@ -180,6 +212,10 @@ class XPaiNNCore(ComposableCore):
         # The default distance/range stages only add auxiliary geometry. A custom
         # stack may transform the supplied edges or coordinates before XequiNet.
         for layer in self.pre_sequence:
+            if type(layer) is XPaiNNEmbeddingLayer and layer is self.embed._provider:
+                if any(k != v for k, v in layer._name_mapping.items()):
+                    return None
+                continue
             if (type(layer) not in (DistanceLayer, RangeSeparationLayer)
                     or any(layer._name_mapping[k] in self._input_fields for k in layer._output_fields)):
                 return None
@@ -218,7 +254,12 @@ class XPaiNNCore(ComposableCore):
     def get_output(self, Ra, Za, batch_seg, idx_i, idx_j, offsets=None, N=None, **fields):
         evaluate = super().get_output
         inputs = dict(Za=Za, batch_seg=batch_seg, idx_i=idx_i, idx_j=idx_j, offsets=offsets, N=N, **fields)
-        if not torch.compiler.is_compiling() or not self.gradient_output:
+        if inputs.pop("_pipeline_energy", False):
+            energies = evaluate(Ra=Ra, _atomic_readout=True, **inputs)["Ea"]
+            if batch_seg is None:
+                return {"E": energies.sum().reshape(1)}
+            return {"E": scatter_sum(energies, batch_seg, batch_size_from_counts(N))}
+        if not torch.compiler.is_compiling() or not self.gradient_output or inputs.get("_atomic_readout", False):
             return evaluate(Ra=Ra, **inputs)
 
         # XequiNet differentiates the sum of atomic energies, before batched
@@ -237,10 +278,10 @@ def xpainn(
     cutoff_sr: float, embed_basis: str, aux_basis: str, node_dim: int, edge_irreps: str,
     hidden_dim: int, hidden_irreps: str, rbf_kernel: str, num_basis: int, cutoff_fn: str,
     max_edges: int, action_blocks: int, activation: str, norm_type: str, output_mode: str,
-    output_dim: int, node_average: Union[bool, float], default_dtype: str,
+    output_dim: int, node_average: Union[bool, float], default_dtype: str, built_layers=None,
 ) -> ComposableCore:
     try:
-        from ..mp.equivariant.e3nn.tools import traceable_e3nn_kernels
+        from ..mp.equivariant.e3nn.tools import prune_e3nn_fx, traceable_e3nn_kernels
         from xequinet.nn.model import XPaiNN
         from xequinet.utils.config import NetConfig
     except ImportError as exc:
@@ -255,16 +296,28 @@ def xpainn(
     )
     with traceable_e3nn_kernels():
         external = XPaiNN(config)
-    # e3nn's FX tensor products contain unused outer products, which its
-    # scripted executor prunes automatically. Prune them for eager FX as well.
-    for kernel in external.modules():
-        if isinstance(kernel, torch.fx.GraphModule) and kernel.graph.eliminate_dead_code():
-            kernel.recompile()
-    return XPaiNNCore(
-        XPaiNNEmbed(external.embed),
+    prune_e3nn_fx(external)
+    provider = producer(built_layers, "rbf")
+    if provider is None:
+        provider = XPaiNNEmbeddingLayer()
+    if not isinstance(provider, XPaiNNEmbeddingLayer):
+        raise ValueError("xPaiNN needs an XPaiNNEmbedding on the original edge list")
+    provider.embedding = external.embed
+    provider.num_rbf = num_basis
+    core = XPaiNNCore(
+        XPaiNNEmbed(provider),
         [XPaiNNBlock(message, update) for message, update in zip(external.message, external.update)],
         XPaiNNHead(external.out),
-        GraphRequires(edge_set="lr", vectors=False, distances=False, rbf=False, optional_cutoff_values=False),
+        GraphRequires(edge_set="lr", vectors=False, distances=False, optional_cutoff_values=False),
         node_field="Za", positional_fields=("Ra", "Za", "batch_seg", "idx_i", "idx_j"), architecture="xpainn",
-        gradient_output=output_mode == "grad",
+        gradient_output=output_mode == "grad", builder=_build_stack, cutoff_sr=cutoff_sr, num_rbf=num_basis,
+        _calibrate_fp32_projections=True,
+    )
+    if norm_type.lower() == "batch":
+        # torch.func.vjp cannot mutate captured running statistics. The
+        # native derivative executes both BatchNorm updates exactly once.
+        core._native_force_training_dtypes = (torch.float32, torch.float64)
+    legacy = {f"embed.embedding.{key}": f"embedding.{key}" for key in provider.embedding.state_dict()}
+    return register_radial_inputs(
+        core, provider, legacy, window=provider, atom_embedding=provider, edge_harmonics=provider,
     )

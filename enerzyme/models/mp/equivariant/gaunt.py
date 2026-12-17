@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import itertools
 import math
+from collections import Counter
 from functools import lru_cache
-from typing import Tuple
+from typing import List, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -31,6 +32,58 @@ def enumerate_degree_triples(lmax: int) -> Tuple[DegreeTriple, ...]:
                     continue
                 triples.append((degree_1, degree_2, degree_3))
     return tuple(triples)
+
+
+def probe_feature_count(degrees: DegreeTriple, ranks: Sequence[int]) -> int:
+    """Independent channels of a symmetric probe contraction, before allocation."""
+    return math.prod(
+        math.comb(ranks[degree - 1] + count - 1, count)
+        for degree, count in Counter(degrees).items()
+    )
+
+
+def probe_entries(
+    degrees: DegreeTriple,
+    ranks: Sequence[int],
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Independent probe indices and isometric orbit scales.
+
+    Equal-degree axes are represented by the nondecreasing index, scaled by
+    the square root of the orbit size.
+    """
+    rank_1 = int(ranks[degrees[0] - 1])
+    rank_2 = int(ranks[degrees[1] - 1])
+    rank_3 = int(ranks[degrees[2] - 1])
+    entries: List[Tuple[int, int, int]] = []
+    scales: List[float] = []
+    if degrees[0] == degrees[2]:
+        for entry in itertools.combinations_with_replacement(range(rank_1), 3):
+            entries.append(entry)
+            counts = [entry.count(value) for value in set(entry)]
+            multiplicity = math.factorial(3)
+            for count in counts:
+                multiplicity //= math.factorial(count)
+            scales.append(math.sqrt(float(multiplicity)))
+    elif degrees[0] == degrees[1]:
+        for first, second in itertools.combinations_with_replacement(range(rank_1), 2):
+            scale = 1.0 if first == second else math.sqrt(2.0)
+            for third in range(rank_3):
+                entries.append((first, second, third))
+                scales.append(scale)
+    elif degrees[1] == degrees[2]:
+        for first in range(rank_1):
+            for second, third in itertools.combinations_with_replacement(range(rank_2), 2):
+                entries.append((first, second, third))
+                scales.append(1.0 if second == third else math.sqrt(2.0))
+    else:
+        for entry in itertools.product(range(rank_1), range(rank_2), range(rank_3)):
+            entries.append(entry)
+            scales.append(1.0)
+    index = np.asarray(
+        [(first * rank_2 + second) * rank_3 + third for first, second, third in entries],
+        dtype=np.int64,
+    )
+    return index, np.asarray(scales, dtype=np.float64)
 
 
 def _symmetrize_equal_degrees(coupling: np.ndarray, degrees: DegreeTriple) -> np.ndarray:

@@ -5,6 +5,7 @@ DEFAULT_BUILD_PARAMS = {
 }
 DEFAULT_LAYER_PARAMS = [
     {'name': 'RangeSeparation'},
+    {"name": "XPaiNNEmbedding"},
     {"name": "Core", "params": {
         'embed_basis': "gfn2-xtb",                  # embedding basis type
         'aux_basis': "aux56",                       # auxiliary basis type
@@ -23,5 +24,6 @@ DEFAULT_LAYER_PARAMS = [
         'output_dim': 1,                            # output dimension of multi-task (only for `scalar` mode)
         'node_average': False,                      # whether to add the node average to the output (only for `scalar` mode)
         'default_dtype': "float32"                 # default data type
-    }}
+    }},
+    {"name": "Force"},
 ]

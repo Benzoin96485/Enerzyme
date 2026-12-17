@@ -16,6 +16,7 @@ Modelhub:
       layers:
         - name: RangeSeparation
         - name: AtomicStateEmbedding
+        - name: HyFFRadial
         - name: Core
           params:
             atomic_numbers: [1, 6, 7, 8]

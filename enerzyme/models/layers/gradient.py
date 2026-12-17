@@ -9,7 +9,7 @@ from .reduce import ShallowEnsembleReduceLayer
 def molecular_dynamics_output(model, net_input, *, mean_forces):
     """Compute only the force statistics consumed by an ordinary ASE request.
 
-    xPaiNN embeds its force calculation in its property head. For an ensemble,
+    xPaiNN can stream its embedding and messages for ASE. For an ensemble,
     combine only a terminal canonical force/mean pair so custom consumers can
     still observe the individual forces.
     """

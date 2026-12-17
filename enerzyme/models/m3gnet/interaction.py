@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import torch
 from torch import Tensor
-from torch.nn import Dropout, Linear, Module, Sigmoid
+from torch.nn import Linear, Module, Sigmoid
 
+from ..mp.nn.drop import NativeDropout
 from ..mp.nn.mlp import GatedMLP
 from ..mp.ops import scatter_sum
 
@@ -55,7 +56,7 @@ class M3GNetBlock(Module):
         )
         self.edge_weight = Linear(self.degree, self.dim_edge, bias=False)
         self.node_weight = Linear(self.degree, self.dim_node, bias=False)
-        self.dropout = Dropout(float(dropout)) if float(dropout) > 0 else None
+        self.dropout = NativeDropout(float(dropout)) if float(dropout) > 0 else None
 
     def forward(
         self,
@@ -68,6 +69,9 @@ class M3GNetBlock(Module):
         idx_ik: Tensor,
         joint: Tensor,
         envelope: Tensor,
+        *,
+        radial_edge: Tensor | None = None,
+        radial_node: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
         if edge.shape[0] == 0:
             return node, edge
@@ -84,11 +88,15 @@ class M3GNetBlock(Module):
         center = node[idx_i]
         neighbor_state = node[idx_j]
         packed = torch.cat((center, neighbor_state, edge), dim=-1)
-        radial_edge = self.edge_weight(rbf)
+        if radial_edge is None:
+            radial_edge = self.edge_weight(rbf)
         edge = edge + self.edge_mlp(packed) * radial_edge
 
         packed = torch.cat((center, neighbor_state, edge), dim=-1)
-        message = self.node_mlp(packed) * self.node_weight(rbf)
+        message = self.node_mlp(packed)
+        if radial_node is None:
+            radial_node = self.node_weight(rbf)
+        message = message * radial_node
         node = node + scatter_sum(message, idx_i, node.shape[0])
         if self.dropout is not None:
             edge = self.dropout(edge)

@@ -30,6 +30,7 @@ from torch import Tensor, nn
 from torch.nn.modules import module as nn_module
 
 from ..mp.ops import scatter_sum
+from ..mp.nn.guards import can_inline
 from ..layers._base_layer import BaseFFLayer
 from ..layers.atom_embedding import one_hot_species
 from ..layers.compiled_grad import has_module_hooks
@@ -228,6 +229,17 @@ class _PolarPairs(NamedTuple):
 
 
 class PolarFieldLayer(BaseFFLayer):
+    # Prepare molecular membership and image pairs before tracing retained
+    # inference, exactly as for the differentiable force training graph.
+    _joint_cpu_force_inference_if_fx = True
+    # Spin-specific Fukui sums can nearly cancel. A small FP32 change in
+    # the numerator then affects many force-loss gradients even with FP64
+    # field kernels. The functional coordinate VJP changes the accumulation
+    # order even without Inductor. Preserve eager mixed derivatives on both
+    # CPU and CUDA when a float32 force loss crosses the field updates.
+    _native_force_training_dtype = torch.float32
+    # Preserve both subsequent coordinate derivatives on charged systems.
+    _force_inference_backends = {("cpu", torch.float32): "aot_eager"}
     _force_pair_fields = ("Ra", "batch_seg", "pbc")
 
     def _prepare_force_pairs(self, Ra: Tensor, batch_seg: Optional[Tensor], pbc: Optional[Tensor]) -> _PolarPairs:
@@ -282,6 +294,7 @@ class PolarFieldLayer(BaseFFLayer):
         electrostatics_backend: str = "displaced",
         published_s_readout: bool = False,
         scalar_md: bool = True,
+        displaced_precision: str = "native",
     ) -> None:
         super().__init__(
             input_fields={"atom_feature", "Za", "Ra", "batch_seg", "Q", "S", "pbc"},
@@ -299,6 +312,11 @@ class PolarFieldLayer(BaseFFLayer):
         self.scalar_md = scalar_md
         self.published_s_readout = published_s_readout
         self.electrostatics_backend = electrostatics_backend
+        if displaced_precision not in ("native", "mixed", "float64"):
+            raise ValueError("displaced_precision must be native, mixed or float64")
+        if electrostatics_backend != "displaced" and displaced_precision != "native":
+            raise ValueError("displaced_precision applies only to the displaced electrostatics backend")
+        self.displaced_precision = displaced_precision
         self.max_Za = int(max_Za)
         self.node_irreps, self.num_output_blocks = feature_spec(
             built_layers, feature_irreps, num_output_blocks
@@ -427,9 +445,16 @@ class PolarFieldLayer(BaseFFLayer):
         updated[:, 1, 0] = density[:, 1, 0] + weights[:, 1] * (target_down - predicted[:, 1])
         return updated
 
+    def _share_projection(self, positions, pairs):
+        return (not torch.compiler.is_compiling() and type(self) is PolarFieldLayer
+                and self.electrostatics_backend == "displaced" and "_spin_potential" not in vars(self)
+                and (positions.dtype == torch.float64 or getattr(self, "displaced_precision", "native") != "native")
+                and type(self.potential) is GaussianPotentialFeatures and can_inline(self.potential)
+                and not _use_md_projection(self.potential, positions, pairs))
+
     def _spin_potential(self, density: Tensor, positions: Tensor, batch: Tensor,
-                        pairs: Optional[PairIndices] = None, *, scalar_only=False) -> Tensor:
-        if (self.electrostatics_backend == "displaced" and type(self.potential) is GaussianPotentialFeatures
+                        pairs: Optional[PairIndices] = None, *, scalar_only=False, projection=None) -> Tensor:
+        if (projection is None and self.electrostatics_backend == "displaced" and type(self.potential) is GaussianPotentialFeatures
                 and _use_md_projection(self.potential, positions, pairs)
                 and "forward" not in self.potential.__dict__ and self.potential._compiled_call_impl is None
                 and not (nn_module._global_forward_hooks or nn_module._global_forward_pre_hooks
@@ -440,10 +465,18 @@ class PolarFieldLayer(BaseFFLayer):
             else:
                 projected = self.potential.md_features(density, positions, batch).flatten(1)
             return projected / self.field_feature_norms.to(dtype=projected.dtype)
-        project = self.potential.analytic_features if self.electrostatics_backend == "analytic" else self.potential
-        extra = {} if pairs is None else {"pairs": pairs}
-        up = project(density[:, 0, :], positions, batch, **extra)
-        down = project(density[:, 1, :], positions, batch, **extra)
+        promote = getattr(self, "displaced_precision", "native") == "float64"
+        source = density.double() if promote else density
+        if projection is not None:
+            up = self.potential.project(source[:, 0, :], projection)
+            down = self.potential.project(source[:, 1, :], projection)
+        else:
+            project = self.potential.analytic_features if self.electrostatics_backend == "analytic" else self.potential
+            extra = {} if pairs is None else {"pairs": pairs}
+            up = project(source[:, 0, :], positions, batch, **extra)
+            down = project(source[:, 1, :], positions, batch, **extra)
+        if promote:
+            up, down = up.to(density.dtype), down.to(density.dtype)
         return torch.cat((up, down), dim=-1) / self.field_feature_norms.to(dtype=up.dtype)
 
     def _dipole(self, total_density: Tensor, positions: Tensor, batch: Tensor, n_graphs: int) -> Tensor:
@@ -519,9 +552,16 @@ class PolarFieldLayer(BaseFFLayer):
                                    for m in self.modules())
                        and not has_module_hooks(self))
         spin_potential = partial(self._spin_potential, scalar_only=True) if scalar_only else self._spin_potential
+        precision = getattr(self, "displaced_precision", "native")
+        field_positions = Ra.double() if precision == "float64" else Ra
+        if self._share_projection(field_positions, potential_pairs):
+            # Both spins and every density update use the same geometry. Keep
+            # its graph attached for coordinate forces and the force loss.
+            projection = self.potential.prepare_projection(field_positions, batch_seg, potential_pairs)
+            spin_potential = partial(self._spin_potential, projection=projection)
         initial_density = density
         for update in self.updates:
-            potential = spin_potential(density, Ra, batch_seg, potential_pairs)
+            potential = spin_potential(density, field_positions, batch_seg, potential_pairs)
             correction = update(
                 mixed,
                 one_hot,
@@ -537,7 +577,7 @@ class PolarFieldLayer(BaseFFLayer):
             final_potential = potential
             readout_density = initial_density + density
         else:
-            final_potential = spin_potential(density, Ra, batch_seg, potential_pairs)
+            final_potential = spin_potential(density, field_positions, batch_seg, potential_pairs)
             readout_density = density
         if self.add_nonlocal_energy:
             nonlocal_energy = self.nonlocal_head(
@@ -549,7 +589,11 @@ class PolarFieldLayer(BaseFFLayer):
             nonlocal_energy = Ra.new_zeros(n_atoms)
         total_density = density.sum(dim=1)
         energy = self.coulomb.analytic_energy if self.electrostatics_backend == "analytic" else self.coulomb.atomic_energy
-        if scalar_only:
+        if precision != "native" and not _use_md_projection(self.coulomb, Ra, energy_pairs):
+            # Finite differences of charges separated by the small energy
+            # offset amplify cancellation. Form the sites in FP64 as well.
+            coulomb = energy(total_density.double(), Ra.double(), batch_seg, pairs=energy_pairs).to(total_density.dtype)
+        elif scalar_only:
             coulomb = energy(total_density, Ra, batch_seg, scalar_only=True)
         elif energy_pairs is None:
             coulomb = energy(total_density, Ra, batch_seg)

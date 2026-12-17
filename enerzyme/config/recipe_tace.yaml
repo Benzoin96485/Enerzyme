@@ -1,0 +1,97 @@
+# Two spherical cluster expansions. Bond messages keep degree three, while
+# the element-conditioned atom updates and the residual keep degrees 0 to 2.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 48
+        num_rbf: 8
+        max_Za: 86
+        cutoff_sr: 6.0
+        cutoff_fn: polynomial
+        Hartree_in_E: 1
+        Bohr_in_R: 0.5291772108
+        e3nn_codegen: fx
+        recipe:
+          schema: 2
+          # Messages go from i to j using harmonics of the original displacement.
+          edge_convention: swap
+          harmonics_sign: -1
+          vectors: false
+          sphere: {lmax: 2, mmax: 2, edge_sign: -1}
+          element_types: 87
+          window_kind: polynomial
+          output_state: s
+          state:
+            edge: {domain: edge, irrep: 0e, width: C}
+          blocks:
+            embed:
+              ops:
+                - [radial, irreps_affine, rbf, {out: Cx0e, bias: false}]
+                - [encoded, normalized_silu, radial]
+              returns: {x: x, s: s, edge: encoded}
+            first:
+              ops:
+                - &profile
+                  sequence:
+                    - [sender_attrs, sender, attributes]
+                    - [receiver_attrs, receiver, attributes]
+                    - [source, irreps_affine, sender_attrs, &species {out: Cx0e, bias: false, init: small_uniform}]
+                    - [target, irreps_affine, receiver_attrs, *species]
+                    - [elements, concat, target, source]
+                    - [inputs, concat, edge, elements]
+                    - [hidden1, linear_no_bias, inputs, &hidden {width: 64, init: torch}]
+                    - [act1, silu, hidden1]
+                    - [hidden2, linear_no_bias, act1, *hidden]
+                    - [act2, silu, hidden2]
+                    - [hidden3, linear_no_bias, act2, *hidden]
+                    - [act3, silu, hidden3]
+                # A scalar times each of the four harmonic degrees.
+                - [radial_weights, linear_no_bias, act3, {width: 4C, init: torch}]
+                - [up, irreps_affine, x, Cx0e]
+                - &expansion
+                  sequence:
+                    - [weights, mul, radial_weights, window]
+                    - [neighbor, sender, up]
+                    - [sh, irreps_harmonics, 3]
+                    - [messages, irreps_tp, neighbor, sh, weights, [0e, 1o, 2e, 3o]]
+                    - [aggregate, sum_receiver, messages]
+                    - [pre_gate, irreps_affine, aggregate, 4Cx0e + Cx1o + Cx2e + Cx3o]
+                    - [normalized, divide, pre_gate, 8]
+                    - [gated, irreps_sigmoid_gate, normalized, {out: &full Cx0e + Cx1o + Cx2e + Cx3o, scalar: sigmoid}]
+                    - [projected, irreps_affine, gated, *full]
+                    - [first_order, irreps_conditioned, projected, attributes, &tower Cx0e + Cx1o + Cx2e]
+                    - [square, irreps_square, projected, [0e, 1o, 2e]]
+                    - [second_order, irreps_conditioned, square, attributes, *tower]
+                    - [sum, add, first_order, second_order]
+                    - [mixed, irreps_affine, sum, *tower]
+                - [updated, irreps_to_sphere, mixed]
+              returns: {x: x, s: updated, edge: edge}
+            residual:
+              ops:
+                - *profile
+                # The second layer has 17 allowed (input, harmonic, output) degree triples.
+                - [radial_weights, linear_no_bias, act3, {width: 17C, init: torch}]
+                - [features, sphere_to_irreps, s]
+                - [up, irreps_affine, features, *tower]
+                - *expansion
+                - [skip, irreps_conditioned, features, attributes, *tower]
+                - [result, add, mixed, skip]
+                - [updated, irreps_to_sphere, result]
+              returns: {x: x, s: updated, edge: edge}
+          schedule: [embed, first, residual]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {trainable: false}
+        - name: NuclearEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: dense, keep_feature: false}
+        - name: EnergyReduce
+        - name: Force

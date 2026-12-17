@@ -520,7 +520,9 @@ class GraphContext:
             receiver=receiver, sender=sender, num_nodes=int(num_nodes), vec=vec, dist=dist, rbf=rbf,
             cutoff_values=cutoff_values, batch=inputs.get("batch_seg"), inputs=inputs, key=(),
         )
-        if "_prepared_topology" in inputs:
+        # A pre-Core geometry layer may own an independent discrete
+        # ordering (e.g. BiKNN) alongside the ordinary radius graph.
+        if hasattr(inputs.get("_prepared_topology"), "apply"):
             inputs["_prepared_topology"].apply(ctx)
 
         if requires.csr:
@@ -528,9 +530,9 @@ class GraphContext:
         if requires.unit:
             ctx.unit()
         for request in requires.topology + requires.harmonics + requires.rotations:
-            # MD blocks can contract neighborhoods without enumerating every
-            # tuple. PreparedTopology still resolves explicit indices for compilation.
-            if not (isinstance(request, (TripletRequest, QuadrupletRequest)) and request.defer):
+            # Eager blocks may choose a specialized layout or skip enumeration.
+            # PreparedTopology still resolves explicit indices for compilation.
+            if not getattr(request, "defer", False):
                 request.prepare(ctx)
         if requires.path_triplets:
             ctx.path_pairs(exclude_backtracking=True)
@@ -539,6 +541,13 @@ class GraphContext:
     @property
     def num_edges(self) -> int:
         return 0 if self.receiver is None else int(self.receiver.numel())
+
+    def shared_window(self, signature):
+        """A matching transition is reusable only on the very same distances."""
+        entry = self.inputs.get("_shared_window")
+        if entry is not None and self.dist is entry[1] and signature == entry[0]:
+            return entry[2]
+        return None
 
     def cached(self, key: Hashable, fn: Callable[[], Any]) -> Any:
         if key not in self.cache:

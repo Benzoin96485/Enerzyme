@@ -52,6 +52,7 @@ DEFAULT_BUILD_PARAMS = build_params()
 DEFAULT_LAYER_PARAMS = [
     {"name": "RangeSeparation"},
     {"name": "AtomicStateEmbedding"},
+    {"name": "HyFFRadial"},
     {"name": "Core"},
     {"name": "NormalizedEnergyReadout"},
     {"name": "EnergyReduce"},

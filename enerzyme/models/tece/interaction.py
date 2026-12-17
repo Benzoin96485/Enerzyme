@@ -16,10 +16,12 @@ import torch
 from e3nn import o3
 from torch import Tensor, nn
 from torch.nn import Linear
+from ..mp.equivariant.so2.rotary import rotary_score
 from ..mp.message.receiver_tiles import receiver_tiles, use_receiver_tiles
 from ..mp.ops import scatter_sum
 
 from ..mp.nn.activation import get_scaled_activation
+from ..mp.nn.norm import neighbor_density_divisor
 from ..mp.nn.radial_mlp import RadialMLP
 from ..mp.equivariant.e3nn import IrrepsLinear, get_gated_nonlinear, get_resnet_layer, to_possible_tp_irreps
 from ..mp.ops import GraphSoftmax
@@ -193,49 +195,16 @@ class UvSO2TensorProduct(nn.Module):
                 )
 
     def _complex_qk_attention(
-        self, query: torch.Tensor, key: torch.Tensor, edge_feats: torch.Tensor
-    ) -> torch.Tensor:
-        B = query.size(0)
-        H = self.num_head
-        C = self.num_channel_per_head
-
+        self, query: Tensor, key: Tensor, edge_feats: Tensor, projected: bool = False
+    ) -> Tensor:
+        radial = edge_feats if projected else self.radial_proj(edge_feats)
+        phase: Optional[Tensor] = None
         if self.use_radial_phase:
-            radial_proj = self.radial_proj(edge_feats)
-            radial_bias = radial_proj[:, :H]
-            radial_phase = math.pi * torch.tanh(radial_proj[:, H:])
+            radial_bias = radial[:, :self.num_head]
+            phase = math.pi * torch.tanh(radial[:, self.num_head:])
         else:
-            radial_bias = self.radial_proj(edge_feats)
-
-        n = self.lmax + 1
-        query_m0 = query[:, :n].view(B, n, H, C)
-        key_m0 = key[:, :n].view(B, n, H, C)
-        score = (query_m0 * key_m0).sum(dim=(1, 3))
-
-        if self.use_radial_phase:
-            offset = n
-            for m in range(1, self.mmax + 1):
-                n_m = self.lmax + 1 - m
-                query_m = query[:, offset : offset + 2 * n_m].view(B, 2, n_m, H, C)
-                key_m = key[:, offset : offset + 2 * n_m].view(B, 2, n_m, H, C)
-                offset += 2 * n_m
-                phase = (m * radial_phase).view(B, 1, H, 1)
-                cos_phase = torch.cos(phase)
-                sin_phase = torch.sin(phase)
-                key_real = cos_phase * key_m[:, 0] - sin_phase * key_m[:, 1]
-                key_imag = sin_phase * key_m[:, 0] + cos_phase * key_m[:, 1]
-                score = score + (
-                    query_m[:, 0] * key_real + query_m[:, 1] * key_imag
-                ).sum(dim=(1, 3))
-        else:
-            offset = n
-            for m in range(1, self.mmax + 1):
-                n_m = self.lmax + 1 - m
-                query_m = query[:, offset : offset + 2 * n_m].view(B, 2, n_m, H, C)
-                key_m = key[:, offset : offset + 2 * n_m].view(B, 2, n_m, H, C)
-                offset += 2 * n_m
-                score = score + (
-                    query_m[:, 0] * key_m[:, 0] + query_m[:, 1] * key_m[:, 1]
-                ).sum(dim=(1, 3))
+            radial_bias = radial
+        score = rotary_score(query, key, phase, self.lmax, self.mmax, self.num_head)
 
         if self.use_temperature:
             temperature = self.temperature_min + (
@@ -253,14 +222,16 @@ class UvSO2TensorProduct(nn.Module):
         wigner: torch.Tensor,
         wigner_inv: torch.Tensor,
         radial_basis: torch.Tensor,
+        projected: bool = False,
     ) -> torch.Tensor:
+        extra = (True,) if projected else ()
         if not torch.compiler.is_compiling() and use_receiver_tiles(self, radial_basis):
             def messages(edges, node, weights, envelope, forward, inverse, basis):
-                return self._messages(node, weights, edges, envelope, forward, inverse, basis)
+                return self._messages(node, weights, edges, envelope, forward, inverse, basis, *extra)
             return receiver_tiles(messages, edge_index, (x,), (w, cutoff, wigner, wigner_inv, radial_basis))
-        return self._messages(x, w, edge_index, cutoff, wigner, wigner_inv, radial_basis)
+        return self._messages(x, w, edge_index, cutoff, wigner, wigner_inv, radial_basis, *extra)
 
-    def _messages(self, x, w, edge_index, cutoff, wigner, wigner_inv, radial_basis):
+    def _messages(self, x, w, edge_index, cutoff, wigner, wigner_inv, radial_basis, projected=False):
         num_nodes = x.size(0)
         num_edges = w.size(0)
         x = self.reshape_in(x)
@@ -270,7 +241,9 @@ class UvSO2TensorProduct(nn.Module):
         if self.use_graph_softmax:
             key = self.key_proj(m_ij[:, :, : self.num_channel])
             query = self.query_proj(m_ij[:, :, self.num_channel :])
-            real_alpha = self._complex_qk_attention(query, key, radial_basis)
+            args = query, key, radial_basis
+            real_alpha = (self._complex_qk_attention(*args, projected=True)
+                          if projected else self._complex_qk_attention(*args))
 
         w = w.view(num_edges, self.num_components, self.num_channel * 2)
         w = torch.index_select(w, dim=1, index=self.expand_index)
@@ -406,7 +379,7 @@ class UvSO2Interaction(nn.Module):
         self.irreps_sh = o3.Irreps.spherical_harmonics(lmax=lmax, p=-1)
         if target_irreps is None:
             target_irreps = o3.Irreps(
-                [(1, (l, (-1) ** l)) for l in range(Lmax + 1)]
+                [(1, (degree, (-1) ** degree)) for degree in range(Lmax + 1)]
             )
         self.target_irreps = o3.Irreps(target_irreps)
 
@@ -502,6 +475,7 @@ class UvSO2Interaction(nn.Module):
         wigner_inv: Tensor,
         radial_basis: Tensor,
         cutoff: Optional[Tensor] = None,
+        projected: bool = False,
     ) -> Tuple[Tensor, Optional[Tensor]]:
         sc = None
         if hasattr(self, "resnetBB"):
@@ -513,27 +487,15 @@ class UvSO2Interaction(nn.Module):
         node_feats = self.linear_up(node_feats)
         conv_weights = self.edge_info(edge_feats)
         # Cutoff is applied inside rejector (attention path) or after (non-attn).
-        m_i = self.linear_down(
-            self.rejector(
-                node_feats,
-                conv_weights,
-                edge_index,
-                cutoff,
-                wigner,
-                wigner_inv,
-                radial_basis,
-            )
-        )
+        args = node_feats, conv_weights, edge_index, cutoff, wigner, wigner_inv, radial_basis
+        message = self.rejector(*args, projected=True) if projected else self.rejector(*args)
+        m_i = self.linear_down(message)
 
         if hasattr(self, "edge_density"):
-            density = torch.tanh(self.edge_density(edge_feats) ** 2)
-            if cutoff is not None and self.apply_density_cutoff:
-                density = density * cutoff
-            density = scatter_sum(
-                density, edge_index[1], dim=0, dim_size=node_attrs.size(0)
+            density = neighbor_density_divisor(
+                self.edge_density(edge_feats), edge_index[1], node_attrs.size(0),
+                self.alpha, self.beta, cutoff if self.apply_density_cutoff else None,
             )
-            density = density * self.beta + self.alpha
-            density = density.masked_fill(density == 0, 1e-9)
             m_i = m_i / density
         elif self.scatter_norm == "avg_num_neighbors":
             m_i = m_i / self._avg_num_neighbors

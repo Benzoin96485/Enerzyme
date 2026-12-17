@@ -8,6 +8,7 @@ from ..mp.graph import GraphContext
 from ..mp.ops import scatter_sum
 from ..mp.message.scalar import large_md_filter, md_filtered_sender
 from ..mp.nn.activation import ACTIVATION_KEY_TYPE, ACTIVATION_PARAM_TYPE
+from ..mp.nn.guards import can_inline
 from ..mp.nn.mlp import DenseLayer as _DenseLayer
 from ..mp.nn.mlp import ResidualStack as _ResidualStack
 from ..mp.nn.mlp import INITIAL_WEIGHT_TYPE, INITIAL_BIAS_TYPE, NeuronLayer, ResidualMLP
@@ -91,13 +92,17 @@ class InteractionLayer(NeuronLayer):
         self.u = Parameter(torch.ones([dim_embedding]))
 
     def forward(self, x: Tensor, rbf: Tensor, idx_i: Tensor, idx_j: Tensor) -> Tensor:
+        return self._interact(x, rbf, idx_i, idx_j, None)
+
+    def _interact(self, x: Tensor, rbf: Tensor, idx_i: Tensor, idx_j: Tensor,
+                  projected: Optional[Tensor]) -> Tensor:
         #pre-activation
         if self.activation_fn is not None: 
             xa = self.dropout(self.activation_fn(x))
         else:
             xa = self.dropout(x)
         #calculate feature mask from radial basis functions
-        g = self.k2f(rbf)
+        g = self.k2f(rbf) if projected is None else projected
         #calculate contribution of neighbors and central atom
         xi = self.dense_i(xa)
         source = self.dense_j(xa)
@@ -131,8 +136,31 @@ class InteractionBlock(NeuronLayer):
         #residual layers
         self.residual_stack = ResidualStack(dim_embedding, num_residual_atomic, activation_fn, activation_params, dropout_rate=dropout_rate)
 
+    def radial_projection(self) -> Optional[_DenseLayer]:
+        """Expose only an uninstrumented linear map on the unmodified graph basis."""
+        if type(self) is not InteractionBlock or type(self.interaction) is not InteractionLayer:
+            return None
+        layer = self.interaction.k2f
+        if (type(layer) is _DenseLayer and layer.bias is None and layer.activation_fn is None
+                and layer.shallow_ensemble_size == 1 and can_inline(self)
+                and can_inline(self.interaction) and can_inline(layer)):
+            return layer
+        return None
+
     def forward(self, state: BlockState, ctx: GraphContext) -> BlockState:
-        x = self.interaction(state.scalar, ctx.rbf, ctx.receiver, ctx.sender)
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_physnet import step
+
+            result = step(self, state, ctx)
+            if result is not None:
+                return result
+        projected = None
+        if ctx.cache and not torch.compiler.is_compiling() and type(self.interaction) is InteractionLayer:
+            projected = ctx.cache.get(("radial_projection", self.interaction.k2f))
+        if projected is None:
+            x = self.interaction(state.scalar, ctx.rbf, ctx.receiver, ctx.sender)
+        else:
+            x = self.interaction._interact(state.scalar, ctx.rbf, ctx.receiver, ctx.sender, projected)
         return state._replace(scalar=self.residual_stack(x))
     
 

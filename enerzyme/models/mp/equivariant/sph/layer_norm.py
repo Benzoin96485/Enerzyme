@@ -15,21 +15,19 @@ from ...nn.norm import EquivariantNorm, inverse_rms, rms_normalize
 from ...nn.norm import degree_index as get_l_to_all_m_expand_index  # noqa: F401
 
 
+SPHERE_NORMS = (
+    "layer_norm", "layer_norm_sh", "rms_norm_sh", "equivariant_layer_norm", "sep_layer_norm",
+    "merge_layer_norm", "merge_layer_norm_attn_rms_norm", "merge_rms_norm",
+)
+
+
 def get_normalization_layer(
     norm_type, lmax, num_channels, eps=1e-5, affine=True, normalization="component"
 ):
     """Factory for SH-array norms (EquiformerV2 + EquiformerV3 names)."""
     from functools import partial
 
-    v2_types = ("layer_norm", "layer_norm_sh", "rms_norm_sh")
-    v3_types = (
-        "equivariant_layer_norm",
-        "sep_layer_norm",
-        "merge_layer_norm",
-        "merge_layer_norm_attn_rms_norm",
-        "merge_rms_norm",
-    )
-    assert norm_type in v2_types + v3_types, f"Unknown norm_type={norm_type!r}"
+    assert norm_type in SPHERE_NORMS, f"Unknown norm_type={norm_type!r}"
     if norm_type == "layer_norm":
         norm_class = EquivariantLayerNormArray
     elif norm_type == "layer_norm_sh":
@@ -211,8 +209,8 @@ class EquivariantDegreeRMSNorm(nn.Module):
         self.register_buffer("expand_index", torch.as_tensor(expand, dtype=torch.long))
         weights = []
         scale = 1.0 / ((self.lmax + 1) * self.channels)
-        for l in expand.tolist():
-            weights.append(scale / (2 * int(l) + 1))
+        for degree in expand.tolist():
+            weights.append(scale / (2 * int(degree) + 1))
         self.register_buffer(
             "balance_weight", torch.tensor(weights, dtype=torch.float32)
         )

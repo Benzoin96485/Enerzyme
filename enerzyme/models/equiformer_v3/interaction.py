@@ -6,7 +6,6 @@ transformer_block.py
 
 import torch
 import math
-import torch_geometric
 import copy
 
 from ..mp.nn.activation import SmoothLeakyReLU
@@ -18,11 +17,14 @@ from ..mp.equivariant.s2.activation_v3 import (
     prepare_activation_forward_param,
     LinearSwiGLU,
     LinearSquare,
-    SwiGLU,
 )
 from ..mp.equivariant.sph.layer_norm import get_normalization_layer, RMSNorm
 from ..mp.nn.radial_mlp import RadialFunctionExpand as RadialFunction
 from ..mp.equivariant.so2.ops import SO2Linear
+from ..mp.equivariant.so2.radial import gather_degree_rotate
+from ..mp.nn.guards import can_inline
+from ..mp.ops.head_score import activation_head_score
+from ..mp.ops.rotated_sum import rotated_sum
 from ..mp.equivariant.sph.linear import SO3Linear
 from ..mp.equivariant.s2.grid import SO3Grid
 from ..mp.ops import scatter_sum
@@ -266,22 +268,13 @@ class EquivariantGraphAttention(torch.nn.Module):
         return self._messages(x, source_atomic_numbers, target_atomic_numbers, edge_distance,
                               edge_index, edge_envelope_weight, rotation)
 
-    def _messages(self, x, source_atomic_numbers, target_atomic_numbers, edge_distance,
-                  edge_index, edge_envelope_weight, rotation):
-        num_nodes = x.shape[0]
-
-        # Compute edge scalar features (invariant to rotations)
-        # Uses atomic numbers and edge distance as inputs
-        if self.use_atom_edge_embedding:
-            #source_element = atomic_numbers[edge_index[0]]  # Source atom atomic number
-            #target_element = atomic_numbers[edge_index[1]]  # Target atom atomic number
-            source_embedding = self.source_embedding(source_atomic_numbers)
-            target_embedding = self.target_embedding(target_atomic_numbers)
-            x_edge = torch.cat((edge_distance, source_embedding, target_embedding), dim=1)
-        else:
-            x_edge = edge_distance
-
-        # Radial function
+    def _local_features(self, x, x_edge, edge_index, rotation, fuse):
+        if (fuse and self.use_rad_l_parametrization and not self.use_add_merge
+                and type(self.rad_func) is RadialFunction and can_inline(self.rad_func)):
+            gates = self.rad_func(x_edge, compact=True)
+            return gather_degree_rotate(
+                x, gates, rotation.wigner, self.rad_func.expand_index, edge_index[0], edge_index[1]
+            )
         x_edge_weight = self.rad_func(x_edge)
 
         # Merge source/target node features
@@ -305,13 +298,26 @@ class EquivariantGraphAttention(torch.nn.Module):
             x_target = x_target * x_edge_weight_target
             x_message = x_source + x_target
             x_message = rotation.rotate(x_message)
-        
+        return x_message
+
+    def _messages(self, x, source_atomic_numbers, target_atomic_numbers, edge_distance,
+                  edge_index, edge_envelope_weight, rotation):
+        num_nodes = x.shape[0]
+        if self.use_atom_edge_embedding:
+            source_embedding = self.source_embedding(source_atomic_numbers)
+            target_embedding = self.target_embedding(target_atomic_numbers)
+            x_edge = torch.cat((edge_distance, source_embedding, target_embedding), dim=1)
+        else:
+            x_edge = edge_distance
+
+        fuse = getattr(self, "fuse_edges", False) and type(rotation) is EdgeRotation
+        x_message = self._local_features(x, x_edge, edge_index, rotation, fuse)
         x_message, x_m0_extra = self.so2_linear_1(x_message)
 
         # S2/gate activation
         if has_scalars(self.activation):
-            x_alpha  = x_m0_extra.narrow(1, 0, self.split_m0_channels_list[0])
-            x_scalar = x_m0_extra.narrow(1, self.split_m0_channels_list[0], self.split_m0_channels_list[1])
+            # The two branches are disjoint. Concatenate their gradients once.
+            x_alpha, x_scalar = x_m0_extra.split(self.split_m0_channels_list, dim=1)
         else:
             x_alpha  = x_m0_extra
             x_scalar = None
@@ -326,11 +332,9 @@ class EquivariantGraphAttention(torch.nn.Module):
 
         # Graph attention
         x_alpha = x_alpha.view(-1, self.num_heads, self.attn_alpha_channels)
-        x_alpha = self.alpha_norm(x_alpha)
-        x_alpha = self.alpha_act(x_alpha)
-        x_alpha = self.alpha_dropout(x_alpha)
-        alpha = torch.einsum('bik, ik -> bi', x_alpha, self.alpha_dot)
-        #alpha = torch_geometric.utils.softmax(alpha, edge_index[1], num_nodes=num_nodes)
+        alpha = activation_head_score(
+            self.alpha_norm(x_alpha), self.alpha_dot, self.alpha_act, dropout=self.alpha_dropout, optimize=fuse
+        )
         alpha = self.attn_softmax(alpha, edge_index[1], num_nodes=num_nodes, exp_rescale=edge_envelope_weight)
         if edge_envelope_weight is not None:
             alpha = alpha * edge_envelope_weight
@@ -338,6 +342,13 @@ class EquivariantGraphAttention(torch.nn.Module):
         alpha = self.attn_weights_dropout(alpha)
         if torch.is_autocast_enabled():
             alpha = alpha.to(torch.float16)
+
+        if fuse:
+            aggregated = rotated_sum(
+                alpha.reshape(alpha.shape[0], self.num_heads), x_message, rotation.wigner_inv,
+                edge_index[1], num_nodes,
+            )
+            return self.proj(aggregated)
 
         # Attention weights * non-linear messages
         attn = x_message
@@ -730,6 +741,7 @@ class TransBlockV3(torch.nn.Module):
         edge_envelope_weight=None,  # for smooth cutoff
         batch=None,                 # for GraphDropPath
         rotation=None,
+        num_graphs=None,
     ):
         outputs = x
         x_res = x
@@ -745,7 +757,7 @@ class TransBlockV3(torch.nn.Module):
         )
 
         if self.drop_path is not None:
-            outputs = self.drop_path(outputs, batch)
+            outputs = self.drop_path(outputs, batch, num_graphs)
         if self.proj_drop is not None:
             outputs = self.proj_drop(outputs)
 
@@ -756,7 +768,7 @@ class TransBlockV3(torch.nn.Module):
         outputs = self.ffn(outputs)
 
         if self.drop_path is not None:
-            outputs = self.drop_path(outputs, batch)
+            outputs = self.drop_path(outputs, batch, num_graphs)
         if self.proj_drop is not None:
             outputs = self.proj_drop(outputs)
 

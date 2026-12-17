@@ -7,9 +7,8 @@ tensor product with real spherical harmonics, a residual linear, and
 Receivers are ``idx_i`` and senders are ``idx_j``. ``edge_sh`` is ``Y(R_j - R_i)``.
 
 Path instructions stay in creation order. That is the radial-weight layout
-of the reference ``get_path``. :func:`enerzyme.models.mp.equivariant.e3nn.tp_out_irreps_with_instructions`
-sorts the same paths, which would move those weights; Nequix wants the
-sorted layout, so this module keeps its own enumeration.
+of the reference ``get_path``. Nequix uses the same enumeration with the
+weight slots sorted by output block.
 
 Each interaction runs two convolutions. The tensor convolution writes
 scalars, gate channels, and higher-order irreps, then an ``e3nn`` gate
@@ -24,12 +23,13 @@ from typing import List, Optional, Tuple
 
 import torch
 import torch.nn.functional as F
-from ..mp.message.irreps import weighted_messages
 from e3nn import o3
-from ..mp.nn.radial_mlp import e3nn_radial_mlp
 from e3nn.nn import Gate
 from torch import Tensor, nn
 
+from ..mp.equivariant.e3nn.tools import tp_out_irreps_with_instructions
+from ..mp.message.irreps import weighted_messages
+from ..mp.nn.radial_mlp import e3nn_radial_mlp
 from ..mp.ops import scatter_sum
 from ..nequip.interaction import tp_path_exists
 from .layernorm import EqnormRMSNorm, one_irrep_per_degree
@@ -46,22 +46,7 @@ def eqnorm_tp_paths(
     radial network trained against ``yzchen08/eqnorm`` addresses the same
     weight slots.
     """
-    irreps_mid: List[Tuple[int, o3.Irrep]] = []
-    instructions = []
-    for i, (mul, ir_in) in enumerate(irreps_in1):
-        for j, (_, ir_sh) in enumerate(irreps_in2):
-            for ir_out in ir_in * ir_sh:
-                if ir_out in irreps_out:
-                    k = len(irreps_mid)
-                    irreps_mid.append((mul, ir_out))
-                    instructions.append((i, j, k, "uvu", True))
-    irreps_mid = o3.Irreps(irreps_mid)
-    irreps_mid, permut, _ = irreps_mid.sort()
-    instructions = [
-        (i_in1, i_in2, permut[i_out], mode, train)
-        for i_in1, i_in2, i_out, mode, train in instructions
-    ]
-    return irreps_mid, instructions
+    return tp_out_irreps_with_instructions(irreps_in1, irreps_in2, irreps_out, sort_by_output=False)
 
 
 def _acts(irreps: o3.Irreps):

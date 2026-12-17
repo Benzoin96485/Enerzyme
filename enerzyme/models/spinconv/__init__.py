@@ -6,7 +6,8 @@ in `facebookresearch/fairchem <https://github.com/facebookresearch/fairchem/blob
 not load.
 
 The Core reads ``GaussianRBF`` with ``flavor: spinconv`` and
-``RandomAtomEmbedding``. The latitude–longitude projection, the circular
+``RandomAtomEmbedding``. The scaled variant inserts ``PairGaussianRBF`` before
+the Core. The latitude–longitude projection, the circular
 convolution, and the species mixture stay inside the Core. The energy head
 is a linear ``SimpleReadout`` on the mixed node state.
 """

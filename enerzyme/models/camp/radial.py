@@ -1,4 +1,4 @@
-"""Species-pair Chebyshev radial basis used inside each CAMP layer.
+"""Species-pair Chebyshev parameters for the radial input to CAMP.
 
 ``T_n`` is the Chebyshev polynomial of the first kind on ``x = r / cutoff``,
 the MTP argument. GRACE evaluates the same polynomials on ``2r/cutoff - 1``.
@@ -13,9 +13,9 @@ from __future__ import annotations
 from typing import List, Optional, Sequence, Union
 
 import torch
-from torch import Tensor, nn
+from torch import nn
 
-from ..mp.basis.radial import SpeciesPairChebyshev, chebyshev_first
+from ..mp.basis.radial import SpeciesPairChebyshev as SpeciesPairChebyshev, chebyshev_first as chebyshev_first
 
 
 HiddenSpec = Union[int, Sequence[int], None]
@@ -68,3 +68,20 @@ def species_lookup(max_Za: int, atomic_numbers: Optional[Sequence[int]]) -> tupl
     for index, atomic_number in enumerate(numbers):
         lookup[atomic_number] = index
     return lookup, len(numbers)
+
+
+def legacy_radial_keys(banks, blocks):
+    """Translate rank-labelled in-block MLPs to the same ordered path slots."""
+    keys = {"embed.index_of_z": "index_of_z"}
+    for step, (bank, block) in enumerate(zip(banks, blocks)):
+        src, dst = f"blocks.{step}.atomic", f"banks.{step}"
+        keys[f"{src}.radial.coeff"] = f"{dst}.radial.coeff"
+        names = [
+            f"{rank}_{feature}_{dyad}"
+            for rank, paths in block.atomic.paths.items()
+            for feature, dyad in paths
+        ]
+        for index, name in enumerate(names):
+            for key in bank.paths[index].state_dict():
+                keys[f"{src}.radial_mlp.{name}.{key}"] = f"{dst}.paths.{index}.{key}"
+    return keys

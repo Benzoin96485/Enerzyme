@@ -5,7 +5,7 @@ import math
 import torch
 
 from .._base_layer import BaseFFLayer
-from ..molecular_blocks import periodic_pairs, unique_pair_tiles, split_pair_energy, molecular_systems
+from ..molecular_blocks import periodic_pairs, unique_pair_tiles, split_pair_energy, molecular_systems, prepare_molecules
 
 
 def softened_c6(distance, a, b, radius):
@@ -27,6 +27,9 @@ def _tail(c6, volume, cutoff):
 
 
 class SoftenedDispersionEnergyLayer(BaseFFLayer):
+    _force_pair_fields = ("Ra", "batch_seg", "cell", "pbc", "N")
+    _prepare_force_pairs = staticmethod(prepare_molecules)
+
     def __init__(self, soft_radius=6., dispersion_cutoff=9., density_tail=True,
                  pair_chunk=262144, Hartree_in_E=627.509474):
         super().__init__(input_fields={"Ra", "C6", "batch_seg", "N", "cell", "pbc", "idx_i", "idx_j", "vij_lr"},
@@ -38,9 +41,9 @@ class SoftenedDispersionEnergyLayer(BaseFFLayer):
         self.scale = Hartree_in_E / 627.509474
 
     def get_output(self, Ra, C6, batch_seg=None, N=None, cell=None, pbc=None,
-                   idx_i=None, idx_j=None, vij_lr=None):
+                   idx_i=None, idx_j=None, vij_lr=None, _pair_indices=None):
         result = torch.zeros_like(C6)
-        for ids, lattice in molecular_systems(Ra, batch_seg, cell, pbc, N):
+        for ids, lattice in molecular_systems(Ra, batch_seg, cell, pbc, N, _pair_indices):
             c = C6[ids]
             if lattice is None:
                 pos = Ra[ids]

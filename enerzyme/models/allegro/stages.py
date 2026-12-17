@@ -38,8 +38,9 @@ class PairEmbed(Embed):
         projected = self.pair_projection(scalar)
         ctx.cache["pair_basis"] = basis
         species = inputs.get("Za")
-        if torch.compiler.is_compiling() and species is not None:
-            # The fixed node axis keeps this allocation inside the coordinate VJP.
+        if species is not None:
+            # Use the node axis directly, avoiding a synchronization on the
+            # largest receiver and a data-dependent size in the coordinate VJP.
             ctx.cache["pair_centers"] = species.shape[0]
         else:
             ctx.cache["pair_centers"] = int(ctx.receiver.max()) + 1 if ctx.num_edges else 0
@@ -58,10 +59,18 @@ class PairProduct(Block):
         self.tensor_width = tensor_width
 
     def forward(self, state, ctx):
-        env = self.weighter(ctx.cache["pair_basis"], state.aux["env_weight"])
-        env = scatter_sum(env, ctx.receiver, ctx.cache["pair_centers"]) * ctx.cache["neighbor_scale"]
-        tensor = self.product(state.equi, env.index_select(0, ctx.receiver))
-        updated = self.latent(torch.cat((*state.edge, tensor[:, :self.tensor_width]), dim=-1))
+        bound = None
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_allegro import execute
+
+            bound = execute(self, state, ctx)
+        if bound is None:
+            env = self.weighter(ctx.cache["pair_basis"], state.aux["env_weight"])
+            env = scatter_sum(env, ctx.receiver, ctx.cache["pair_centers"]) * ctx.cache["neighbor_scale"]
+            tensor = self.product(state.equi, env.index_select(0, ctx.receiver))
+            updated = self.latent(torch.cat((*state.edge, tensor[:, :self.tensor_width]), dim=-1))
+        else:
+            tensor, updated = bound
         return BlockState(equi=tensor, edge=(*state.edge, updated[:, :self.scalar_width]),
                           aux={"env_weight": updated[:, self.scalar_width:]})
 
@@ -79,3 +88,8 @@ def pair_stack(core, layers):
         width = getattr(layer, "dim_edge", core.dim_edge)
         if width is not None and int(width) != core.dim_edge:
             raise ValueError(f"Allegro dim_edge {core.dim_edge} != embedding dim_edge {width}")
+        # The pair Core consumes edge_embedding only. Recover the radial
+        # metadata of the standalone program from the preceding layer.
+        if (hasattr(core, "block_recipe") and hasattr(layer, "num_rbf")
+                and "edge_embedding" in getattr(layer, "_output_fields", ())):
+            core.block_recipe["template"]["num_rbf"] = layer.num_rbf

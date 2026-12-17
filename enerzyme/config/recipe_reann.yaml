@@ -1,0 +1,72 @@
+# REANN. The initial and updated densities share the same shell projection.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 32
+        num_rbf: 8
+        max_Za: 94
+        cutoff_sr: 5.0
+        recipe:
+          schema: 2
+          num_rbf: 8
+          edge_convention: receiver_i
+          vectors: false
+          window_input: edge_envelope_weight
+          window_kind: squared_cosine
+          state:
+            features: {domain: node, irrep: 0e, width: 108}
+          output_state: features
+          blocks:
+            orbital:
+              ops:
+                - [powers, cartesian_powers, bond_vector, window, 2]
+                - [pair, mul, rbf, powers]
+                - [coeff, linear, x, {width: 8, init: zero, bias: 0.1}]
+                - [neighbor0, sender, coeff]
+                - [weighted0, mul, neighbor0, pair]
+                - [psi0, sum_receiver, weighted0]
+                - [bank, power_filter, psi0, {width: 108, count: 1}]
+                - [mixed0, power_mix, psi0, bank, 0]
+                - [density0, power_norm, mixed0]
+                # Residual coefficient update with two pre-activated projections.
+                - [proj1, linear, density0, 128]
+                - [act1a, tempered, proj1, {kind: relu_like, fan: 108}]
+                - [norm1a, layer_norm, act1a]
+                - [linear1a, linear, norm1a, 128]
+                - [act1b, tempered, linear1a, {kind: relu_like, fan: 128}]
+                - [norm1b, layer_norm, act1b]
+                - [linear1b, zero_linear, norm1b, 128]
+                - [residual1, add, proj1, linear1b]
+                - [act1out, tempered, residual1, {kind: relu_like, fan: 128}]
+                - [out1, zero_linear, act1out, 8]
+                - [coeff1, add, coeff, out1]
+                - [neighbor1, sender, coeff1]
+                - [weighted1, mul, neighbor1, pair]
+                - [psi1, sum_receiver, weighted1]
+                - [mixed1, power_mix, psi1, bank, 0]
+                - [density1, power_norm, mixed1]
+              returns: {x: x, features: density1}
+          schedule: [orbital]
+      layers:
+        - name: RangeSeparation
+        - name: RandomAtomEmbedding
+        - name: SpeciesGaussianRBF
+        - name: EdgeEnvelope
+          params: {kind: squared_cosine}
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: mlp
+            hidden_dims: [128, 128]
+            activation_fn: relu_like
+            activation_params: {dim_feature: 1, initial_alpha: 1.0, initial_beta: 1.0, learnable: false}
+            keep_feature: false
+        - name: EnergyReduce
+        - name: Force

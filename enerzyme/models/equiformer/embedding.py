@@ -74,10 +74,10 @@ class EdgeDegreeEmbeddingNetwork(torch.nn.Module):
         self.scale_scatter = ScaledScatter(avg_aggregate_num)
         
     
-    def forward(self, node_input, edge_attr, edge_scalars, edge_src, edge_dst, batch):
+    def forward(self, node_input, edge_attr, edge_scalars, edge_src, edge_dst, batch, radial_weight=None):
         node_features = torch.ones_like(node_input.narrow(1, 0, 1))
         node_features = self.exp(node_features)
-        weight = self.rad(edge_scalars)
+        weight = self.rad(edge_scalars) if radial_weight is None else radial_weight
         edge_features = self.dw(node_features[edge_src], edge_attr, weight)
         edge_features = self.proj(edge_features)
         node_features = self.scale_scatter(edge_features, edge_dst, dim=0, 

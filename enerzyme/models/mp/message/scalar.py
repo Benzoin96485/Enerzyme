@@ -9,6 +9,8 @@ from torch import Tensor, nn
 
 from ..block import BlockState
 from ..graph import GraphContext
+from ..nn.activation import ShiftedSoftplus
+from ..nn.guards import can_inline
 from ..nn.md_kernels import md_cuda_enabled
 
 
@@ -49,8 +51,25 @@ class FilterMessage(nn.Module):
         self.edge_envelope = edge_envelope
         self.envelope = envelope
 
+    def radial_projection(self):
+        """Expose just the affine prefix of a pointwise filter."""
+        net = self.filter
+        if (type(self) is FilterMessage and type(net) is nn.Sequential and len(net) == 3
+                and type(net[0]) is nn.Linear and type(net[1]) is ShiftedSoftplus and type(net[2]) is nn.Linear
+                and can_inline(self) and all(can_inline(m) for m in net.modules())):
+            return net[0]
+        return None
+
     def forward(self, state: BlockState, ctx: GraphContext) -> Tensor:
-        weight = self.filter(ctx.rbf)
+        projected = None
+        if not torch.compiler.is_compiling() and "_projection_group" in ctx.cache:
+            first = self.radial_projection()
+            if first is not None:
+                projected = ctx.cache.get(("radial_projection", first))
+        if projected is None:
+            weight = self.filter(ctx.rbf)
+        else:
+            weight = self.filter[2](self.filter[1](projected))
         envelope = state.edge if self.edge_envelope else None
         if self.edge_envelope and envelope is None:
             raise ValueError("FilterMessage requires an edge envelope in BlockState.edge")

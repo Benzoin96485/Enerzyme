@@ -15,6 +15,7 @@ import torch
 from torch import Tensor
 from torch.nn import Embedding
 
+from ..mp.nn.guards import can_inline
 from ..mp.nn.mlp import VariancePreservingMLP
 from . import BaseFFLayer
 
@@ -79,9 +80,20 @@ class PairChemicalRadialLayer(BaseFFLayer):
             )
         centers = idx_i_sr.long()
         neighbors = idx_j_sr.long()
-        chemical = torch.cat(
-            (self.center(species[centers]), self.neighbor(species[neighbors])),
-            dim=-1,
-        )
+        if (species.device.type == "cpu" and centers.numel() >= 4 * (self.max_Za + 1)
+                and not torch.compiler.is_compiling()
+                and all(type(m) is Embedding and can_inline(m) and m.padding_idx is None and m.max_norm is None
+                        and not m.sparse and not m.scale_grad_by_freq for m in (self.center, self.neighbor))):
+            # Interleave the two small species tables instead of concatenating
+            # two edge-sized tensors. Even rows are centers, odd rows neighbors.
+            table = torch.stack((self.center.weight, self.neighbor.weight), dim=1).flatten(0, 1)
+            even = species * 2
+            rows = torch.stack((even[centers], even[neighbors] + 1), dim=-1)
+            chemical = torch.nn.functional.embedding(rows, table).flatten(-2)
+        else:
+            chemical = torch.cat(
+                (self.center(species[centers]), self.neighbor(species[neighbors])),
+                dim=-1,
+            )
         radial = self.basis(rbf.to(dtype=chemical.dtype))
         return {"edge_embedding": chemical * radial}

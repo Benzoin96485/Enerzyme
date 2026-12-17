@@ -1,0 +1,107 @@
+# CHGNet with three atom/bond/angle updates and a final atom update.
+# Reverse images share one bond state. The two trainable Bessel bases
+# live on directed edges and use different cutoffs.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 64
+        num_rbf: &radial 9
+        max_Za: 94
+        cutoff_sr: 5.0
+        envelope_exponent: 5
+        Hartree_in_E: 27.211386245988
+        Bohr_in_R: 0.5291772105638411
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          radial_inputs:
+            - {name: bond_rbf, width: *radial}
+          # Both bonds meet at the center. The left bond includes the
+          # cutoff radius and the right bond must lie strictly inside.
+          bond_graph: {cutoff: &bond_cutoff 3.0}
+          state:
+            bond: {domain: bond, irrep: 0e, width: C}
+            angle: {domain: bond_angle, irrep: 0e, width: C}
+            atom_gate: {domain: edge, irrep: 0e, width: C}
+            bond_gate: {domain: bond_angle, irrep: 0e, width: C}
+            charge: {domain: node, irrep: 0e, width: C}
+          output_features: {atom_feature_charge: charge}
+          blocks:
+            seed:
+              ops:
+                - [atom_basis, row_gather, rbf, bond_representative]
+                - [bond_basis, row_gather, bond_rbf, bond_representative]
+                - [bond_embed, linear_no_bias, atom_basis, &projection {width: C, init: torch}]
+                - [atom_weight, linear_no_bias, atom_basis, *projection]
+                - [bond_weight, linear_no_bias, bond_basis, *projection]
+                - [fourier, fourier_basis, angle_radians, {order: 4, learnable: true}]
+                - [angle_embed, linear_no_bias, fourier, *projection]
+                # These gates are shared by every interaction.
+                - [atom_filter, row_gather, atom_weight, edge_bond]
+                - [left_filter, row_gather, bond_weight, angle_left]
+                - [right_filter, row_gather, bond_weight, angle_right]
+                - [pair_filter, mul, left_filter, right_filter]
+              returns: {x: x, bond: bond_embed, angle: angle_embed, atom_gate: atom_filter, bond_gate: pair_filter, charge: x}
+            update1: &interaction
+              ops:
+                - sequence: &atoms
+                    - [dst, receiver, x]
+                    - [src, sender, x]
+                    - [directed, row_gather, bond, edge_bond]
+                    - [dst_bond, concat, dst, directed]
+                    - [atom_inputs, concat, dst_bond, src]
+                    - [atom_message, gated_mlp, atom_inputs, &gate {widths: [C, C], bias: true, activate_last: true, norm: layer}]
+                    - [atom_filtered, mul, atom_message, atom_gate]
+                    - [atom_sum, sum_receiver, atom_filtered]
+                    - [atom_delta, linear_no_bias, atom_sum, *projection]
+                    - [atoms, add, x, atom_delta]
+                # The bond update uses the new atoms and the old angles.
+                - [center, row_gather, atoms, angle_center]
+                - [left, row_gather, bond, angle_left]
+                - [right, row_gather, bond, angle_right]
+                - [sides, concat, left, right]
+                - [vertex, concat, angle, center]
+                - [bond_inputs, concat, sides, vertex]
+                - [bond_message, gated_mlp, bond_inputs, *gate]
+                - [bond_filtered, mul, bond_message, bond_gate]
+                - [bond_sum, row_sum, bond_filtered, angle_left, bond]
+                - [bond_delta, linear_no_bias, bond_sum, *projection]
+                - [bonds, row_residual, bond, bond_delta, angle_left]
+                # Update each ordered angle using both newly updated bonds.
+                - [new_left, row_gather, bonds, angle_left]
+                - [new_right, row_gather, bonds, angle_right]
+                - [new_sides, concat, new_left, new_right]
+                - [angle_inputs, concat, new_sides, vertex]
+                - [angle_delta, gated_mlp, angle_inputs, {widths: [C], bias: true, activate_last: true, norm: layer}]
+                - [angles, add, angle, angle_delta]
+              returns: {x: atoms, bond: bonds, angle: angles, atom_gate: atom_gate, bond_gate: bond_gate, charge: charge}
+            update2: *interaction
+            update3: *interaction
+            final:
+              ops:
+                - sequence: *atoms
+                - [normalized, layer_norm, atoms]
+              # Magnetic moments read the state before the last atom update.
+              returns: {x: normalized, bond: bond, angle: angle, atom_gate: atom_gate, bond_gate: bond_gate, charge: x}
+          schedule: [seed, update1, update2, update3, final]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: gemnet, trainable: true}
+        - name: BesselRBF
+          params: {flavor: gemnet, trainable: true, cutoff_sr: *bond_cutoff}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: AbsoluteLinearReadout
+          params: {output_fields: [Ma]}
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: mlp, num_hidden_layers: 2, activation_fn: swish, use_bias_out: true}
+        - name: EnergyReduce
+        - name: Force

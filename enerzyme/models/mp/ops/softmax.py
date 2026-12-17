@@ -12,6 +12,7 @@ from typing import Optional
 
 import torch
 from torch import Tensor
+from torch.fx.experimental.symbolic_shapes import statically_known_true
 from torch.nn import functional as F
 
 from .scatter import _broadcast_index, scatter_reduce, scatter_sum
@@ -45,7 +46,7 @@ def segment_softmax(
     over the non-edge dimensions. The output contains only the edge weights.
     ``ordered_sum`` uses indexed accumulation for the denominator.
     """
-    if logits.numel() == 0 and null_logit is None and envelope is None:
+    if null_logit is None and envelope is None and statically_known_true(logits.numel() == 0):
         return logits
     dim = dim + logits.dim() if dim < 0 else dim
     if envelope is not None:

@@ -24,23 +24,21 @@ the current coordinates. ``center='atomic_number'`` is the released
 
 from __future__ import annotations
 
-from typing import Optional
-
 import torch
-from torch import Tensor
 from torch.nn import LayerNorm, Linear
 from ..mp.ops import scatter_mean
 
 from ..layers.rbf import ExpNormalSmearing
 from ..mp.block import Block, BlockState
 from ..mp.head import Head
-from .interaction import VecLayerNorm, _xavier_linear
+from .interaction import VecLayerNorm
 from .long_range import (
-    FragmentBipartiteBlock,
+    batch_index as _batch_index,
+    FragmentBipartiteBlock as FragmentBipartiteBlock,
     bipartite_radius_edges as bipartite_radius_edges,
     fragment_geometry,
-    normalize_center,
-    normalize_fragment_mode,
+    normalize_center as normalize_center,
+    normalize_fragment_mode as normalize_fragment_mode,
     resolve_long_range_fragments as resolve_long_range_fragments,
     select_fragment_topology,
 )
@@ -109,17 +107,6 @@ DEFAULT_LAYER_PARAMS = [
 ]
 
 
-def _batch_index(batch_seg: Optional[Tensor], n_atoms: int, device: torch.device) -> Tensor:
-    if batch_seg is None:
-        return torch.zeros(n_atoms, dtype=torch.long, device=device)
-    index = batch_seg.reshape(-1).long()
-    if index.shape[0] != n_atoms:
-        raise ValueError(
-            f"batch_seg must have length {n_atoms}, got {index.shape[0]}"
-        )
-    return index
-
-
 class FragmentEdges(Block):
     """Seed the long-range state and prepare the atom-to-fragment graph once."""
 
@@ -139,7 +126,9 @@ class FragmentEdges(Block):
         self.long_rbf_proj = Linear(num_rbf, width)
 
     def prepare_force_topology(self, Ra, Za, batch_seg, cluster_ids):
-        if (not self.active or not self.training or Ra is None or not Ra.shape[0]
+        # Bound inference also differentiates energy and forces together.
+        # Keep discrete clustering and contact selection outside that trace.
+        if (not self.active or (not self.training and not hasattr(self, "fn")) or Ra is None or not Ra.shape[0]
                 or torch.is_autocast_enabled(Ra.device.type)):
             return None
         batch = _batch_index(batch_seg, Ra.shape[0], Ra.device)
@@ -174,6 +163,10 @@ class FragmentEdges(Block):
         )
         if not torch.compiler.is_compiling() and idx_atom.numel() == 0:
             edge_attr = scalar.new_zeros(0, self.dim_embedding)
+        elif hasattr(self, "fn"):
+            from ..mp.recipe.vector_long import fragment_links
+
+            edge_attr = fragment_links(self, ctx, distance)
         else:
             edge_attr = self.long_rbf_proj(self.long_rbf.get_rbf(distance))
         ctx.cache["fragment_graph"] = flat_ids, idx_atom, idx_fragment, edge_attr, direction

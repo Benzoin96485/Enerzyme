@@ -1,9 +1,10 @@
+import math
 from typing import Optional, Dict, Literal
 import torch
 from torch import Tensor
 import torch.nn.functional as F
 from . import BaseFFLayer
-from ..mp.basis.envelope import CUTOFF_KEY_TYPE, CUTOFF_REGISTER
+from ..mp.basis.envelope import CUTOFF_KEY_TYPE, CUTOFF_REGISTER, Envelope
 
 
 class DistanceLayer(BaseFFLayer):
@@ -64,8 +65,12 @@ class RangeSeparationLayer(BaseFFLayer):
         cutoff_sr,
         cutoff_fn: Optional[CUTOFF_KEY_TYPE]=None,
         cuton: float=0.0,
+        include_self: bool=False,
     ) -> None:
-        super().__init__()
+        super().__init__(input_fields={"Dij_lr", "idx_i_lr", "idx_j_lr", "vij_lr"})
+        self.include_self = False
+        if include_self:
+            self.enable_self_pairs()
         self.cutoff_sr = cutoff_sr
         self.cuton = float(cuton)
         if self.cuton < 0:
@@ -75,26 +80,57 @@ class RangeSeparationLayer(BaseFFLayer):
         else:
             self.cutoff_fn = None
 
-    def get_output(self, Dij_lr: Tensor, idx_i_lr: Tensor, idx_j_lr: Tensor, vij_lr: Optional[Tensor]=None) -> Dict[
+    def enable_self_pairs(self):
+        """Include isolated atoms before the window and basis see the graph."""
+        self.include_self = True
+        self._joint_cpu_force_inference = True
+        self._input_fields.add("Ra")
+        self._output_fields.add("idx_added_self_sr")
+        self._relevant_fields.update(("Ra", "idx_added_self_sr"))
+        self._name_mapping.update(Ra="Ra", idx_added_self_sr="idx_added_self_sr")
+
+    def _edge_indices(self, Dij_lr, idx_i_lr, idx_j_lr, vij_lr, Ra):
+        # Search once for all fields. Self membership is also discrete and
+        # can be prepared before differentiating continuous coordinates.
+        edges = (Dij_lr < self.cutoff_sr).nonzero(as_tuple=True)[0]
+        if not self.include_self:
+            return edges
+        from ..mp.ops.self_pairs import self_pair_mask
+
+        if Ra is None:
+            raise ValueError("RangeSeparation with include_self requires Ra")
+        # A periodic self-image is still a neighbor when only lengths
+        # are available. A single zero component then means zero length.
+        displacement = vij_lr if vij_lr is not None else Dij_lr.reshape(-1, 1)
+        present = self_pair_mask(len(Ra), idx_i_lr[edges], idx_j_lr[edges], displacement[edges])
+        return edges, (~present).nonzero(as_tuple=True)[0]
+
+    def get_output(self, Dij_lr: Tensor, idx_i_lr: Tensor, idx_j_lr: Tensor, vij_lr: Optional[Tensor]=None,
+                   Ra: Optional[Tensor]=None) -> Dict[
         Literal["Dij_sr", "idx_i_sr", "idx_j_sr", "vij_sr", "cutoff_values_sr"], Tensor
     ]:
-        # Boolean indexing would repeat the same nonzero search and device
-        # synchronization for distances, both endpoint arrays and vectors.
-        edges = (Dij_lr < self.cutoff_sr).nonzero(as_tuple=True)[0]
+        edges = self._edge_indices(Dij_lr, idx_i_lr, idx_j_lr, vij_lr, Ra)
         return self._select_edges(edges, Dij_lr, idx_i_lr, idx_j_lr, vij_lr)
 
-    def _select_edges(self, edges, Dij_lr, idx_i_lr, idx_j_lr, vij_lr):
+    def _select_edges(self, edges, Dij_lr, idx_i_lr, idx_j_lr, vij_lr, Ra=None):
+        if self.include_self:
+            edges, added = edges
         relevant_output = {
             "Dij_sr": Dij_lr.index_select(0, edges),
             "idx_i_sr": idx_i_lr.index_select(0, edges),
             "idx_j_sr": idx_j_lr.index_select(0, edges),
         }
+        if vij_lr is not None:
+            relevant_output["vij_sr"] = vij_lr.index_select(0, edges)
+        if self.include_self:
+            for key, value in relevant_output.items():
+                tail = added.to(value.dtype) if key.startswith("idx_") else value.new_zeros((added.numel(), *value.shape[1:]))
+                relevant_output[key] = torch.cat((value, tail), dim=0)
+            relevant_output["idx_added_self_sr"] = added
         if self.cutoff_fn is not None:
             relevant_output["cutoff_values_sr"] = self.cutoff_fn(
                 relevant_output["Dij_sr"], self.cutoff_sr, self.cuton
             )
-        if vij_lr is not None:
-            relevant_output["vij_sr"] = vij_lr.index_select(0, edges)
         return relevant_output
 
 
@@ -108,3 +144,17 @@ class RadiusGraphLayer(BaseFFLayer):
         from torch_geometric.nn import radius_graph
         edge_index = radius_graph(Ra, r=self.cutoff, batch=batch_seg, max_num_neighbors=self.max_num_neighbors)
         return {"idx_i_sr": edge_index[0], "idx_j_sr": edge_index[1]}
+
+
+class EdgeEnvelopeLayer(BaseFFLayer):
+    """Publish the cutoff independently of the radial basis and angular features."""
+
+    def __init__(self, cutoff_sr: float, kind: str = "cosine", exponent: int = 5, cuton: float = 0.0):
+        if not 0 <= float(cuton) < float(cutoff_sr) < math.inf:
+            raise ValueError("EdgeEnvelope requires 0 <= cuton < cutoff_sr")
+        super().__init__(input_fields={"Dij_sr"}, output_fields={"edge_envelope_weight"})
+        self.cutoff_sr = float(cutoff_sr)
+        self.window = Envelope(kind, cutoff_sr, cuton, exponent)
+
+    def get_edge_envelope_weight(self, Dij_sr):
+        return self.window(Dij_sr.reshape(-1))

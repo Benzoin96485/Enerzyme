@@ -73,8 +73,8 @@ class StructureVector(nn.Module):
         return reduce_nodes(message, idx_i, scalar.shape[0])
 
 
-class LocalSubstructure(nn.Module):
-    """Edge weights ``A_ij`` from overlapping one-hop neighborhoods.
+class FramePair(nn.Module):
+    """Project two environments onto one edge frame with a shared axis MLP.
 
     ``endpoint='source_target'`` is LEFTNet (sender scalar, then receiver).
     ``endpoint='target_source'`` is AlphaNet, which names those atoms in the
@@ -85,16 +85,18 @@ class LocalSubstructure(nn.Module):
     def __init__(
         self,
         hidden: int,
-        normalize: bool,
         scale: bool,
         endpoint: str,
+        *,
+        structure: StructureVector | None = None,
     ) -> None:
         super().__init__()
         if endpoint not in {"source_target", "target_source"}:
             raise ValueError(
                 f"endpoint must be 'source_target' or 'target_source', got {endpoint!r}"
             )
-        self.structure = StructureVector(hidden, normalize=normalize)
+        if structure is not None:
+            self.structure = structure
         bottleneck = max(hidden // 4, 1)
         self.lin = nn.Sequential(
             nn.Linear(3, bottleneck),
@@ -176,6 +178,24 @@ class LocalSubstructure(nn.Module):
                     return self._endpoint_tiles(environment, frame, nodes, tile)
         return self._endpoint_dense(environment, frame, nodes)
 
+    def _pair(self, environment: Tensor, edge_frame: Tensor, idx_i: Tensor, idx_j: Tensor) -> Tensor:
+        source = self._endpoint(environment, edge_frame, idx_j)
+        target = self._endpoint(environment, edge_frame, idx_i)
+        if self.endpoint == "source_target":
+            return torch.cat((source, target), dim=-1)
+        return torch.cat((target, source), dim=-1)
+
+    def forward(self, environment: Tensor, edge_frame: Tensor, idx_i: Tensor, idx_j: Tensor) -> Tensor:
+        return self._pair(environment, edge_frame, idx_i, idx_j)
+
+
+class LocalSubstructure(FramePair):
+    """Shared environment construction and windowed edge weights for the frame presets."""
+
+    def __init__(self, hidden: int, normalize: bool, scale: bool, endpoint: str) -> None:
+        # Keep the original initialization order and parameter paths.
+        super().__init__(hidden, scale, endpoint, structure=StructureVector(hidden, normalize))
+
     def forward(
         self,
         scalar: Tensor,
@@ -190,13 +210,7 @@ class LocalSubstructure(nn.Module):
         environment = self.structure(
             scalar, edge_unit, radial_hidden, idx_i, idx_j
         )
-        source = self._endpoint(environment, edge_frame, idx_j)
-        target = self._endpoint(environment, edge_frame, idx_i)
-        if self.endpoint == "source_target":
-            pair = torch.cat((source, target), dim=-1)
-        else:
-            pair = torch.cat((target, source), dim=-1)
-        pair = pair * window.unsqueeze(-1)
+        pair = self._pair(environment, edge_frame, idx_i, idx_j) * window.unsqueeze(-1)
         return torch.cat((pair, radial_hidden, rbf), dim=-1)
 
 

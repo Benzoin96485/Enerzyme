@@ -63,7 +63,7 @@ class FFSimulate:
     
     def _init_model(self, FF_key, FF_params):
         model_str = get_model_str(FF_key, FF_params)
-        model = build_model(FF_params.architecture, FF_params.layers, FF_params.build_params)
+        model = build_model(FF_params.architecture, FF_params.get("layers"), FF_params.get("build_params"))
         model_path = get_pretrain_path(os.path.join(self.model_dir, model_str), "best")
         self.simulations.append(Simulation(
             config=self.config,

@@ -93,6 +93,8 @@ class EdgeDegreeEmbedding(nn.Module):
         edge_index: Tensor,
         rotation,
         num_nodes: int,
+        *,
+        window: Optional[Tensor] = None,
     ) -> Tensor:
         if edge_index.shape[1] == 0:
             return x_edge.new_zeros((num_nodes, self.sph_dim, self.sphere_channels))
@@ -108,8 +110,9 @@ class EdgeDegreeEmbedding(nn.Module):
         emb._l_primary(self.mapping)
         emb._rotate_inv(rotation, self.mapping)
         if self.use_envelope:
-            env = polynomial_envelope(edge_distance, self.cutoff, 5)
-            emb.embedding = emb.embedding * env.view(-1, 1, 1)
+            if window is None:
+                window = polynomial_envelope(edge_distance, self.cutoff, 5)
+            emb.embedding = emb.embedding * window.view(-1, 1, 1)
         return self.aggregate.reduce(emb.embedding, edge_index[1], num_nodes)
 
 
@@ -185,6 +188,8 @@ class Edgewise(nn.Module):
         edge_distance: Tensor,
         edge_index: Tensor,
         rotation,
+        *,
+        window: Optional[Tensor] = None,
     ) -> Tensor:
         num_nodes = node.shape[0]
         if edge_index.shape[1] == 0:
@@ -208,8 +213,9 @@ class Edgewise(nn.Module):
         )
         out = self.so2_conv_2(hidden2, x_edge)
         if self.use_envelope:
-            env = polynomial_envelope(edge_distance, self.cutoff, 5)
-            out.embedding = out.embedding * env.view(-1, 1, 1)
+            if window is None:
+                window = polynomial_envelope(edge_distance, self.cutoff, 5)
+            out.embedding = out.embedding * window.view(-1, 1, 1)
         out._rotate_inv(rotation, self.mapping)
         out._reduce_edge(edge_index[1], num_nodes)
         return out.embedding
@@ -317,6 +323,8 @@ class eSENBlock(nn.Module):
         edge_distance: Optional[Tensor],
         edge_index: Tensor,
         rotation,
+        *,
+        window: Optional[Tensor] = None,
     ) -> Tensor:
         residual = node
         updated = self.edge_wise(
@@ -325,6 +333,7 @@ class eSENBlock(nn.Module):
             edge_distance if edge_distance is not None else node.new_zeros((0,)),
             edge_index,
             rotation,
+            window=window,
         )
         node = residual + updated
         residual = node

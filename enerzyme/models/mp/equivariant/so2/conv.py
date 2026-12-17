@@ -8,6 +8,9 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
+from .utils import combine_complex_pair, order_block_sizes
+from .coefficient_mapping import reorder_embedding
+
 
 class SO2Conv(torch.nn.Module):
     """SO(2) convolution for a single nonzero order ``m``."""
@@ -58,10 +61,7 @@ class SO2Conv(torch.nn.Module):
         x_i = x_i * x_edge[:, 1:2, :]
         x_i = self.fc2_i(x_i)
 
-        x_m_r = x_r[:, 0] - x_i[:, 1]
-        x_m_i = x_r[:, 1] + x_i[:, 0]
-
-        return torch.stack((x_m_r, x_m_i), dim=1).contiguous()
+        return combine_complex_pair(x_r, x_i)
 
 
 class SO2Block(torch.nn.Module):
@@ -109,31 +109,25 @@ class SO2Block(torch.nn.Module):
     def forward(self, x, x_edge: torch.Tensor, mappingReduced):
         num_edges = len(x_edge)
 
-        x._m_primary(mappingReduced)
+        reorder_embedding(x, mappingReduced, to_degree=False)
+        sizes = mappingReduced.order_sizes
+        parts = x.embedding.split(order_block_sizes(sizes), dim=1)
 
         x_edge_0 = self.act(self.fc1_dist0(x_edge))
 
-        x_0 = x.embedding[:, 0 : mappingReduced.order_sizes[0]].contiguous()
-        x_0 = x_0.view(num_edges, self.fc1_m0.in_features)
+        x_0 = parts[0].contiguous().view(num_edges, self.fc1_m0.in_features)
 
         x_0 = self.fc1_m0(x_0)
         x_0 = x_0 * x_edge_0
         x_0 = self.fc2_m0(x_0)
-        x_0 = x_0.view(num_edges, mappingReduced.order_sizes[0], x.num_channels)
+        x_0 = x_0.view(num_edges, sizes[0], x.num_channels)
 
         orders = [x_0]
 
-        offset = mappingReduced.order_sizes[0]
-        for m in range(1, max(self.mmax_list) + 1):
-            x_m = x.embedding[
-                :, offset : offset + 2 * mappingReduced.order_sizes[m]
-            ].contiguous()
-            x_m = x_m.view(num_edges, 2, mappingReduced.order_sizes[m] * x.num_channels)
-            x_m = self.so2_conv[m - 1](x_m, x_edge)
-            x_m = x_m.view(num_edges, 2 * mappingReduced.order_sizes[m], x.num_channels)
-            orders.append(x_m)
-            offset = offset + 2 * mappingReduced.order_sizes[m]
+        for m, conv in enumerate(self.so2_conv, 1):
+            x_m = parts[m].contiguous().view(num_edges, 2, sizes[m] * x.num_channels)
+            orders.append(conv(x_m, x_edge).view(num_edges, 2 * sizes[m], x.num_channels))
 
         x.embedding = torch.cat(orders, dim=1)
-        x._l_primary(mappingReduced)
+        reorder_embedding(x, mappingReduced, to_degree=True)
         return x

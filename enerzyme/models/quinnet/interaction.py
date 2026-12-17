@@ -38,9 +38,12 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 from torch.nn import LayerNorm, Linear, Module, Parameter
+from torch.nn.modules import module as nn_module
 
 from ..et.interaction import normalize_distance_influence
+from ..mp.message.angular_tiles import angular_tile_size, angular_tiles
 from ..mp.ops import gather_sender, scatter_sum
+from ..mp.ops.gated_vector import gated_vector_message, gated_vector_sum
 from ..mp.ops.rejection import vector_rejection
 from ..mp.equivariant.body_order import angular_inner, angular_norm_squared, rejection_inner
 from ..visnet.interaction import normalize_activation
@@ -157,42 +160,55 @@ class QuinNetInteraction(Module):
             if isinstance(layer, Linear):
                 _xavier_linear(layer)
 
-    def _edge_invariants(
-        self,
-        vector: Tensor,
-        normal_i: Tensor,
-        edge: Tensor,
-        idx_i: Tensor,
-        idx_j: Tensor,
-        direction: Tensor,
-    ) -> tuple[Tensor, Tensor, Tensor]:
-        """Edge channels for five-body III, five-body II, and torsion.
+    def _node_projections(self, vector: Tensor, normal: Tensor):
+        """Project each angular row once, including the receiver-only squared norm."""
+        # The maps move past three edge filters. Preserve their call order
+        # if any of the affected modules is observable or customized.
+        layers = (self.dst_proj1, self.src_proj1, self.src_proj2, self.trg_proj, self.src_proj,
+                  self.f_proj1, self.f_proj2, self.f_proj3)
+        if (
+            nn_module._global_forward_hooks or nn_module._global_forward_pre_hooks
+            or nn_module._global_backward_hooks or nn_module._global_backward_pre_hooks
+            or any(type(layer) is not Linear or "forward" in layer.__dict__ or layer._compiled_call_impl is not None
+                   or layer._forward_hooks or layer._forward_pre_hooks
+                   or layer._backward_hooks or layer._backward_pre_hooks for layer in layers)
+        ):
+            return None
+        return (self.dst_proj1(normal), self.src_proj1(normal),
+                angular_norm_squared(self.src_proj2(normal)), self.trg_proj(vector), self.src_proj(vector))
 
-        ``normal_i`` is the five-body I rejection at every atom. The
-        reference names ``edge_index[0]`` ``dst`` and ``edge_index[1]``
-        ``src``, so ``dst`` is the sender and ``src`` is the receiver.
-        """
-        sender = gather_sender(vector, idx_j)
-        receiver = vector.index_select(0, idx_i)
-        normal_sender = normal_i.index_select(0, idx_j)
-        normal_receiver = normal_i.index_select(0, idx_i)
-        five_iii = F.silu(self.f_proj2(edge)) * angular_inner(
-            self.dst_proj1(normal_sender), self.src_proj1(normal_receiver)
-        )
-        five_ii = F.silu(self.f_proj3(edge)) * angular_norm_squared(self.src_proj2(normal_receiver))
-        # A contiguous edge projection lowers to one matrix multiply when the
-        # fullgraph compiler does not know the number of selected edges.
-        torsion = F.silu(self.f_proj1(edge)) * rejection_inner(
-            self.trg_proj(receiver), self.src_proj(sender.contiguous()), direction
-        )
+    def _edge_invariants(self, vector, normal, projected, edge, idx_i, idx_j, direction):
+        # The reference names edge_index[0] (sender) dst and edge_index[1]
+        # (receiver) src. Only the torsion depends on the bond direction.
+        if projected is None:
+            sender = gather_sender(vector, idx_j)
+            receiver = vector.index_select(0, idx_i)
+            normal_sender = normal.index_select(0, idx_j)
+            normal_receiver = normal.index_select(0, idx_i)
+            five_iii = F.silu(self.f_proj2(edge)) * angular_inner(
+                self.dst_proj1(normal_sender), self.src_proj1(normal_receiver)
+            )
+            five_ii = F.silu(self.f_proj3(edge)) * angular_norm_squared(self.src_proj2(normal_receiver))
+            torsion = F.silu(self.f_proj1(edge)) * rejection_inner(
+                self.trg_proj(receiver), self.src_proj(sender.contiguous()), direction
+            )
+        else:
+            dst, src, squared, target, source = projected
+            five_iii = F.silu(self.f_proj2(edge)) * angular_inner(
+                dst.index_select(0, idx_j), src.index_select(0, idx_i)
+            )
+            five_ii = F.silu(self.f_proj3(edge)) * squared.index_select(0, idx_i)
+            torsion = F.silu(self.f_proj1(edge)) * rejection_inner(
+                target.index_select(0, idx_i), gather_sender(source, idx_j), direction
+            )
         return five_iii, five_ii, torsion
 
+    def _vector_gates(self, scalar_message: Tensor):
+        return torch.split(F.silu(self.s_proj(scalar_message)), self.hidden_channels, dim=-1)
+
     def _vector_message(self, scalar_message: Tensor, vector: Tensor, idx_j: Tensor, direction: Tensor) -> Tensor:
-        gate, coeff = torch.split(
-            F.silu(self.s_proj(scalar_message)), self.hidden_channels, dim=-1
-        )
-        vector_message = gather_sender(vector, idx_j) * gate.unsqueeze(1)
-        return vector_message + coeff.unsqueeze(1) * direction.unsqueeze(-1)
+        gate, coeff = self._vector_gates(scalar_message)
+        return gated_vector_message(vector, direction, coeff, gate, idx_j)
 
     @staticmethod
     def _vector_residual(vec3: Tensor, out_scale: Tensor, aggregated: Tensor) -> Tensor:
@@ -261,13 +277,41 @@ class QuinNetInteraction(Module):
             self.vec_proj_improper3(vector), self.vec_proj_improper4(vector)
         )
         improper = angular_inner(normal_improper, self.vec_proj_improper5(vector))
-        five_iii_edge, five_ii_edge, torsion_edge = self._edge_invariants(
-            vector, normal_i, edge, idx_i, idx_j, direction
+        projected = self._node_projections(vector, normal_i)
+        tile = angular_tile_size(self, vector, idx_i, (QuinNetInteraction, Linear, LayerNorm))
+        nodes = (vector, normal_i, projected, query, key, value)
+        if tile and not defer_vector and "_vector_message" not in vars(self):
+            fields = (edge, idx_i, idx_j, window.reshape(-1).expand(n_edges), direction)
+            sums, delta_edge = angular_tiles(self._edge_sums, tile, nodes, fields)
+        else:
+            sums, delta_edge = self._edge_sums(
+                *nodes, edge, idx_i, idx_j, window, direction, defer_vector=defer_vector
+            )
+        five_iii, five_ii, torsion, aggregated_scalar, vector_result = sums
+        out_scale, out_gate, out_bias = torch.split(
+            self.o_proj(aggregated_scalar), self.hidden_channels, dim=-1
         )
-        node_shape = (n_atoms, self.hidden_channels)
-        five_iii = scatter_sum(five_iii_edge, idx_j, node_shape[0])
-        five_ii = scatter_sum(five_ii_edge, idx_j, node_shape[0])
-        torsion = scatter_sum(torsion_edge, idx_j, node_shape[0])
+        terms = torch.stack(
+            (three_body, five_i, five_iii, five_ii, torsion, improper), dim=0
+        )
+        mixed = (terms * self.ratio.to(dtype=terms.dtype).view(-1, 1, 1)).sum(dim=0)
+        delta_scalar = mixed * out_gate + out_bias
+        if defer_vector:
+            return delta_scalar, (vector_result, vector, vec3, out_scale)
+        delta_vector = self._vector_residual(vec3, out_scale, vector_result)
+        return delta_scalar, delta_vector, delta_edge
+
+    def _edge_sums(
+        self, vector, normal_i, projected, query, key, value,
+        edge, idx_i, idx_j, window, direction, *, defer_vector=False,
+    ):
+        n_atoms, n_edges = vector.shape[0], edge.shape[0]
+        five_iii_edge, five_ii_edge, torsion_edge = self._edge_invariants(
+            vector, normal_i, projected, edge, idx_i, idx_j, direction
+        )
+        five_iii = scatter_sum(five_iii_edge, idx_j, n_atoms)
+        five_ii = scatter_sum(five_ii_edge, idx_j, n_atoms)
+        torsion = scatter_sum(torsion_edge, idx_j, n_atoms)
 
         filter_key = None
         if self.dk_proj is not None:
@@ -292,23 +336,18 @@ class QuinNetInteraction(Module):
         scalar_message = (value_j * attention.unsqueeze(-1)).reshape(
             n_edges, self.hidden_channels
         )
-        if not defer_vector:
-            vector_message = self._vector_message(scalar_message, vector, idx_j, direction)
-        aggregated_scalar = scatter_sum(scalar_message, idx_i, node_shape[0])
-        if not defer_vector:
-            aggregated_vector = scatter_sum(vector_message, idx_i, n_atoms)
-        out_scale, out_gate, out_bias = torch.split(
-            self.o_proj(aggregated_scalar), self.hidden_channels, dim=-1
-        )
-        terms = torch.stack(
-            (three_body, five_i, five_iii, five_ii, torsion, improper), dim=0
-        )
-        mixed = (terms * self.ratio.to(dtype=terms.dtype).view(-1, 1, 1)).sum(dim=0)
-        delta_scalar = mixed * out_gate + out_bias
         if defer_vector:
-            return delta_scalar, (scalar_message, vector, vec3, out_scale)
-        delta_vector = self._vector_residual(vec3, out_scale, aggregated_vector)
-        delta_edge = None
-        if not self.last_layer:
-            delta_edge = torsion_edge + five_iii_edge + five_ii_edge
-        return delta_scalar, delta_vector, delta_edge
+            # Compiled force training completes the terminal vector output separately.
+            vector_result = scalar_message
+        elif (torch.jit.is_scripting() or torch.compiler.is_compiling()
+              or getattr(self._vector_message, "__func__", None) is not QuinNetInteraction._vector_message):
+            message = self._vector_message(scalar_message, vector, idx_j, direction)
+            vector_result = scatter_sum(message, idx_i, n_atoms)
+        else:
+            gate, coeff = self._vector_gates(scalar_message)
+            vector_result = gated_vector_sum(
+                vector, direction, coeff, gate, idx_i, idx_j, n_atoms, training=self.training
+            )
+        aggregated_scalar = scatter_sum(scalar_message, idx_i, n_atoms)
+        delta_edge = None if self.last_layer else torsion_edge + five_iii_edge + five_ii_edge
+        return (five_iii, five_ii, torsion, aggregated_scalar, vector_result), delta_edge

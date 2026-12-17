@@ -322,6 +322,11 @@ def spherical_harmonics(
     return blocks[0] if len(blocks) == 1 else torch.cat(blocks, dim=-1)
 
 
+def cartesian_harmonics(direction: Tensor, lmax: int) -> Tensor:
+    """Solid harmonics with Cartesian degree one and increasing m above it."""
+    return spherical_harmonics(direction, lmax=lmax, layout="dpa4c", normalize_input=False)
+
+
 def polynomial_spherical_harmonics(unit_vectors: Tensor, lmax: int) -> Tensor:
     """Upstream ViSNet/Geodite polynomial features, omitting degree zero."""
     if unit_vectors.ndim != 2 or not 1 <= lmax <= 4:

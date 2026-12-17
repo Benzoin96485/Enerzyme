@@ -16,9 +16,22 @@ import torch
 from torch import Tensor
 from torch.nn import Module
 
-_indx_fn = lambda x: int((x + 1) ** 2) if x >= 0 else 0
-
 _CGMATRIX_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "cgmatrix.npz")
+
+
+def _indx_fn(x):
+    return int((x + 1) ** 2) if x >= 0 else 0
+
+
+def repeat_degree_weights(value: Tensor, degrees, repeats: Tensor, width: int) -> Tensor:
+    """Broadcast one gate per declared degree over its magnetic components."""
+    if torch.compiler.is_compiling() and value.device.type == "cpu":
+        # Keep the backward reduction for each angular degree explicit.
+        return torch.cat([
+            value[..., i:i + 1].expand(*value.shape[:-1], 2 * degree + 1)
+            for i, degree in enumerate(degrees)
+        ], dim=-1)
+    return torch.repeat_interleave(value, repeats, dim=-1, output_size=width)
 
 
 def load_cgmatrix() -> np.ndarray:

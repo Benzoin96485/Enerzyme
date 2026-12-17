@@ -1,0 +1,106 @@
+# Four O(3) convolutions with independent weights, lmax=1 and both parities.
+# Each gate returns named single-degree fields. Only reachable products are
+# allocated, so the axial vector first appears in block two and 0o in three.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 32
+        num_rbf: 8
+        max_Za: 94
+        cutoff_sr: 5.0
+        cuda_force_inference: joint
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          embedding_inputs: {atom_embedding: C}
+          state:
+            polar: {domain: node, irrep: 1o, width: C}
+            axial: {domain: node, irrep: 1e, width: C}
+            pseudo: {domain: node, irrep: 0o, width: C}
+          blocks:
+            first:
+              ops:
+                - &sh [sh, irreps_harmonics, 1]
+                - [mix, irreps_linear, x, Cx0e]
+                - &sender [source, sender, mix]
+                - &hidden [hidden, linear_no_bias, rbf, 128]
+                - &act [act, silu, hidden]
+                - [weights, linear_no_bias, act, 2C]
+                - [message, irreps_tp, source, sh, weights, [0e, 1o]]
+                - &sum [pooled, sum_receiver, message]
+                - [conv, irreps_linear, pooled, 2Cx0e + Cx1o]
+                - [[s, p], irreps_gate, conv, Cx0e + Cx1o]
+              returns: {x: s, polar: p, axial: axial, pseudo: pseudo}
+            second:
+              ops:
+                - *sh
+                - [atoms, irreps_pack, x, polar]
+                - [mix, irreps_linear, atoms, Cx0e + Cx1o]
+                - *sender
+                - *hidden
+                - *act
+                - [weights, linear_no_bias, act, 5C]
+                - [message, irreps_tp, source, sh, weights, [0e, 1o, 1e]]
+                - *sum
+                - [conv, irreps_linear, pooled, &second 3Cx0e + Cx1o + Cx1e]
+                - [skip, irreps_fc, atoms, atom_embedding, *second]
+                - &add [total, add, conv, skip]
+                - [[s, a, p], irreps_gate, total, Cx0e + Cx1e + Cx1o]
+              returns: {x: s, polar: p, axial: a, pseudo: pseudo}
+            third:
+              ops:
+                - *sh
+                - &vectors [both, irreps_pack, axial, polar]
+                - [atoms, irreps_pack, x, both]
+                - [mix, irreps_linear, atoms, Cx0e + Cx1e + Cx1o]
+                - *sender
+                - *hidden
+                - *act
+                - [weights, linear_no_bias, act, 8C]
+                - [message, irreps_tp, source, sh, weights, [0o, 0e, 1o, 1e]]
+                - *sum
+                - [conv, irreps_linear, pooled, &third Cx0o + 3Cx0e + Cx1o + Cx1e]
+                - [skip, irreps_fc, atoms, atom_embedding, *third]
+                - *add
+                - [[s, q, a, p], irreps_gate, total, Cx0e + Cx0o + Cx1e + Cx1o]
+              returns: {x: s, polar: p, axial: a, pseudo: q}
+            final:
+              ops:
+                - *sh
+                - *vectors
+                - [scalars, irreps_pack, x, pseudo]
+                - [atoms, irreps_pack, scalars, both]
+                - [mix, irreps_linear, atoms, Cx0e + Cx0o + Cx1e + Cx1o]
+                - *sender
+                - *hidden
+                - *act
+                - [weights, linear_no_bias, act, 2C]
+                - [message, irreps_tp, source, sh, weights, [0e]]
+                - *sum
+                - [conv, irreps_linear, pooled, Cx0e]
+                - [skip, irreps_fc, atoms, atom_embedding, Cx0e]
+                - *add
+                - [s, irreps_gate, total, Cx0e]
+              returns: {x: s, polar: polar, axial: axial, pseudo: pseudo}
+          schedule: [first, second, third, final]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: nequip, trainable: false, polynomial_p: 6}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: dense, use_bias: false}
+        - name: AtomicAffine
+          params:
+            shifts: {Ea: {values: 0, learnable: true}}
+            scales: {Ea: {values: 1, learnable: true}}
+        - name: EnergyReduce
+        - name: Force

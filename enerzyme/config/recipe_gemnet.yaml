@@ -1,0 +1,183 @@
+# Compact GemNet-T with two independent interactions and three readout taps.
+# The second expansion stores six radial modes for each of three orders.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 16
+        num_rbf: 6
+        max_Za: 94
+        cutoff_sr: 5.0
+        Hartree_in_E: 1
+        Bohr_in_R: 0.5291772108
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          radial_inputs:
+            - {name: circular_radial, width: 18}
+          triplets:
+            kind: receiver
+            exclude_same_sender: true
+            basis: {kind: legendre, degrees: &orders 3}
+          output_mode: layers
+          output_state: prediction
+          state:
+            bond: {domain: edge, irrep: 0e, width: C}
+            triplet_rbf: &rbf_state {domain: edge, irrep: 0e, width: 4}
+            atom_rbf: *rbf_state
+            output_rbf: *rbf_state
+            circular: {domain: edge, irrep: 0e, width: 12}
+            prediction: {domain: node, irrep: 0e, width: C}
+          blocks:
+            seed:
+              ops:
+                # Shared projections are evaluated once, before either interaction.
+                - [triplet_basis, linear_no_bias, rbf, &radial {width: 4, init: he_orthogonal}]
+                - [atom_basis, linear_no_bias, rbf, *radial]
+                - [output_basis, linear_no_bias, rbf, *radial]
+                - [angular_basis, basis_projection, circular_radial, {orders: *orders, width: 4}]
+                - [dst, receiver, x]
+                - [src, sender, x]
+                - [pair, concat, dst, src]
+                - [edge_input, concat, pair, rbf]
+                - [edge_proj, linear_no_bias, edge_input, &wide {width: C, init: he_orthogonal}]
+                - [edge_act, silu, edge_proj]
+                - [edges, scale, edge_act, &swish 1.6666666666666667]
+                - [read_gate, linear_no_bias, output_basis, *wide]
+                - sequence: &output
+                    - [read_msg, mul, edges, read_gate]
+                    - [read_sum, sum_receiver, read_msg]
+                    - [read_scale, variance_scale, read_sum]
+                    - [read_dense, linear_no_bias, read_scale, *wide]
+                    - [read_act, silu, read_dense]
+                    - [read_hidden, scale, read_act, *swish]
+                    - [read1, linear_no_bias, read_hidden, *wide]
+                    - [read_act1, silu, read1]
+                    - [read_mid, scale, read_act1, *swish]
+                    - [read2, linear_no_bias, read_mid, *wide]
+                    - [read_act2, silu, read2]
+                    - [read_delta, scale, read_act2, *swish]
+                    - [read_skip, add, read_hidden, read_delta]
+                    - [read_out, scale, read_skip, &half 0.7071067811865475]
+              returns:
+                x: x
+                bond: edges
+                triplet_rbf: triplet_basis
+                atom_rbf: atom_basis
+                output_rbf: output_basis
+                circular: angular_basis
+                prediction: read_out
+            update: &interaction
+              ops:
+                # Filter b→a, gather all b distinct from c, sum onto c→a.
+                - [ba, linear_no_bias, bond, *wide]
+                - [ba_act, silu, ba]
+                - [ba_value, scale, ba_act, *swish]
+                - [radial_filter, linear_no_bias, triplet_rbf, *wide]
+                - [filtered, mul, ba_value, radial_filter]
+                - [filtered_scale, variance_scale, filtered]
+                - [down, linear_no_bias, filtered_scale, {width: 8, init: he_orthogonal}]
+                - [down_act, silu, down]
+                - [down_value, scale, down_act, *swish]
+                - [neighbors, incoming, down_value]
+                - [bilinear, angular_bilinear, neighbors, angular, circular, triplet_target, 8]
+                - [triplet_scale, variance_scale, bilinear]
+                - [up_ca, linear_no_bias, triplet_scale, *wide]
+                - [ca_act, silu, up_ca]
+                - [direct, scale, ca_act, *swish]
+                - [up_ac, linear_no_bias, triplet_scale, *wide]
+                - [ac_act, silu, up_ac]
+                - [opposite, scale, ac_act, *swish]
+                - [swapped, edge_reverse, opposite]
+                - [directions, add, direct, swapped]
+                - [interaction, scale, directions, *half]
+                # Residual maps before and after the edge skip.
+                - [edge_skip, linear_no_bias, bond, *wide]
+                - [skip_act, silu, edge_skip]
+                - [skip_value, scale, skip_act, *swish]
+                - [combined, add, skip_value, interaction]
+                - [merged, scale, combined, *half]
+                - [before1, linear_no_bias, merged, *wide]
+                - [before_act1, silu, before1]
+                - [before_mid, scale, before_act1, *swish]
+                - [before2, linear_no_bias, before_mid, *wide]
+                - [before_act2, silu, before2]
+                - [before_delta, scale, before_act2, *swish]
+                - [before_sum, add, merged, before_delta]
+                - [before, scale, before_sum, *half]
+                - [skip_sum, add, bond, before]
+                - [skip, scale, skip_sum, *half]
+                - [after1, linear_no_bias, skip, *wide]
+                - [after_act1, silu, after1]
+                - [after_mid, scale, after_act1, *swish]
+                - [after2, linear_no_bias, after_mid, *wide]
+                - [after_act2, silu, after2]
+                - [after_delta, scale, after_act2, *swish]
+                - [after_sum, add, skip, after_delta]
+                - [after, scale, after_sum, *half]
+                # Edge-to-node reduction and node residual.
+                - [atom_gate, linear_no_bias, atom_rbf, *wide]
+                - [atom_msg, mul, after, atom_gate]
+                - [atom_sum, sum_receiver, atom_msg]
+                - [atom_scale, variance_scale, atom_sum]
+                - [atom_dense, linear_no_bias, atom_scale, *wide]
+                - [atom_act, silu, atom_dense]
+                - [atom_hidden, scale, atom_act, *swish]
+                - [atom1, linear_no_bias, atom_hidden, *wide]
+                - [atom_act1, silu, atom1]
+                - [atom_mid, scale, atom_act1, *swish]
+                - [atom2, linear_no_bias, atom_mid, *wide]
+                - [atom_act2, silu, atom2]
+                - [atom_delta, scale, atom_act2, *swish]
+                - [atom_skip, add, atom_hidden, atom_delta]
+                - [atom_out, scale, atom_skip, *half]
+                - [node_sum, add, x, atom_out]
+                - [nodes, scale, node_sum, *half]
+                # Feed the updated endpoints back into each bond.
+                - [dst, receiver, nodes]
+                - [src, sender, nodes]
+                - [pair, concat, dst, src]
+                - [edge_input, concat, pair, after]
+                - [edge_proj, linear_no_bias, edge_input, *wide]
+                - [edge_act, silu, edge_proj]
+                - [edge_hidden, scale, edge_act, *swish]
+                - [edge1, linear_no_bias, edge_hidden, *wide]
+                - [edge_act1, silu, edge1]
+                - [edge_mid, scale, edge_act1, *swish]
+                - [edge2, linear_no_bias, edge_mid, *wide]
+                - [edge_act2, silu, edge2]
+                - [edge_delta, scale, edge_act2, *swish]
+                - [edge_sum, add, edge_hidden, edge_delta]
+                - [edge_out, scale, edge_sum, *half]
+                - [residual, add, after, edge_out]
+                - [edges, scale, residual, *half]
+                - [read_gate, linear_no_bias, output_rbf, *wide]
+                - sequence: *output
+              returns:
+                x: nodes
+                bond: edges
+                triplet_rbf: triplet_rbf
+                atom_rbf: atom_rbf
+                output_rbf: output_rbf
+                circular: circular
+                prediction: read_out
+            refine: *interaction
+          schedule: [seed, update, refine]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: gemnet, trainable: true, envelope_exponent: 5}
+        - name: SphericalBesselRadial
+          params: {num_spherical: *orders, envelope_exponent: 5}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: HierachicalReadout
+          params: {output_fields: [Ea], head_type: dense, use_bias: false, initial_weight: orthogonal, keep_feature: false}
+        - name: EnergyReduce
+        - name: Force

@@ -8,7 +8,9 @@ from ...basis.envelope import cosine_transition
 from ...block import Block, BlockState
 from ...core import Embed
 from ...head import Head
+from ...nn.guards import can_inline
 from ...nn.md_kernels import plain_md_tree
+from ...nn.radial_projection import cached_projection, linear_prefix, projected_tail
 from .encoding import LocalSubstructure, RadialFilter, aggregate_neighbors
 from .geometry import (alphanet_edge_frame, leftnet_edge_frame, leftnet_node_frame,
                        require_matching_distance, require_same_graph, subtract_graph_mean)
@@ -45,6 +47,12 @@ class FrameEmbed(Embed):
         self.lse = LocalSubstructure(width, normalize=quantum, scale=quantum,
                                      endpoint="target_source" if quantum else "source_target")
 
+    def radial_projection(self):
+        if (type(self) is FrameEmbed and type(self.radial) is RadialFilter
+                and can_inline(self) and can_inline(self.radial)):
+            return linear_prefix(self.radial.net)
+        return None
+
     def forward(self, inputs, ctx):
         x, pos = inputs["atom_embedding"], inputs["Ra"]
         if x.shape[-1] != self.width:
@@ -63,7 +71,11 @@ class FrameEmbed(Embed):
         window = (cosine_transition(ctx.dist.reshape(-1), self.cutoff) if ctx.cutoff_values is None
                   else ctx.cutoff_values.reshape(-1))
         species = self.embed_norm(x) if self.quantum else x
-        radial = self.radial(ctx.rbf, window)
+        projected = cached_projection(self, ctx)
+        if projected is None:
+            radial = self.radial(ctx.rbf, window)
+        else:
+            radial = projected_tail(self.radial.net, projected) * window.unsqueeze(-1)
         scalar = aggregate_neighbors(species, radial, i, j)
         vector = scalar.new_zeros(ctx.num_nodes, 3, self.width)
         node_frame = weight = direction = None
@@ -75,7 +87,7 @@ class FrameEmbed(Embed):
         else:
             quantum = None
             if ctx.num_edges or self.scalarization == "frame":
-                centered = subtract_graph_mean(pos, ctx.batch)
+                centered = subtract_graph_mean(pos, ctx.batch, inputs.get("N"))
                 if ctx.num_edges:
                     frame, direction = leftnet_edge_frame(centered, ctx.vec, i, j, self.eps)
                 if self.scalarization == "frame":
@@ -94,17 +106,37 @@ class FrameBlock(Block):
         self.quantum_layer = quantum_layer
         self.eps = eps
 
+    def radial_projection(self):
+        if type(self) is not FrameBlock or type(self.message) not in (CartesianMessage, AlphaNetMessage):
+            return None
+        embed = self.message.embed
+        if type(embed) is not DirectionalEmbedding or type(embed.rbf_proj) is not nn.Linear:
+            return None
+        if all(can_inline(m) for m in (self, self.message, embed, embed.rbf_proj)):
+            return embed.rbf_proj
+        return None
+
     def forward(self, state, ctx):
         scalar, vector = state.scalar, state.equi
         weight, direction, node_frame = ctx.cache["local_frames"]
         aux = None
         rope = None
         if weight is not None:
+            replay = (not torch.jit.is_scripting() and not torch.compiler.is_compiling()
+                      and _recompute_message(self.message, weight))
+            if hasattr(self, "fn") and not replay:
+                from ...recipe.bind_leftnet import execute
+
+                result = execute(self, state, ctx, weight, direction, node_frame)
+                if result is not None:
+                    return result
             args = scalar, vector, ctx.rbf, weight, direction, ctx.receiver, ctx.sender
             if self.quantum_layer is not None:
                 args += (state.aux["rope"],)
-            if (not torch.jit.is_scripting() and not torch.compiler.is_compiling()
-                    and _recompute_message(self.message, weight)):
+            projected = cached_projection(self, ctx)
+            if projected is not None:
+                args += (projected,)
+            if replay:
                 # Keep the shared edge encoding once. Recompute this layer's
                 # directional gates and Cartesian messages for the force VJP.
                 updates = checkpoint(self.message, *args, use_reentrant=False, preserve_rng_state=False)

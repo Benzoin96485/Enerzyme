@@ -16,6 +16,7 @@ from torch import Tensor, nn
 from ..mp.nn.md_kernels import md_cuda_enabled
 from ..mp.ops import scatter_sum
 
+from ..mp.nn.norm import neighbor_density_divisor
 from ..mp.nn.radial_mlp import RadialMLP
 from ..mp.equivariant.e3nn import (
     Activation,
@@ -162,6 +163,7 @@ class CgtpInteraction(nn.Module):
         self.resnet_type = resnet_type
         self.resnet_linear_type = resnet_linear_type
         self.correlation = int(correlation)
+        self.l1l2 = l1l2
         self.avg_num_neighbors = float(avg_num_neighbors)
         self.register_buffer(
             "_avg_num_neighbors",
@@ -173,7 +175,7 @@ class CgtpInteraction(nn.Module):
         if target_irreps is None:
             if not parity:
                 target_irreps = o3.Irreps(
-                    [(1, (l, (-1) ** l)) for l in range(Lmax + 1)]
+                    [(1, (degree, (-1) ** degree)) for degree in range(Lmax + 1)]
                 )
             else:
                 target_irreps = o3.Irreps.spherical_harmonics(Lmax, p=-1)
@@ -301,14 +303,10 @@ class CgtpInteraction(nn.Module):
         m_i = self.linear_down(message)
 
         if hasattr(self, "edge_density"):
-            density = torch.tanh(self.edge_density(edge_feats) ** 2)
-            if cutoff is not None and self.apply_density_cutoff:
-                density = density * cutoff
-            density = scatter_sum(
-                density, edge_index[1], dim=0, dim_size=node_attrs.size(0)
+            density = neighbor_density_divisor(
+                self.edge_density(edge_feats), edge_index[1], node_attrs.size(0),
+                self.alpha, self.beta, cutoff if self.apply_density_cutoff else None,
             )
-            density = density * self.beta + self.alpha
-            density = density.masked_fill(density == 0, 1e-9)
             m_i = m_i / density
         elif self.scatter_norm == "avg_num_neighbors":
             m_i = m_i / self._avg_num_neighbors
@@ -353,6 +351,7 @@ class CgtpACE(nn.Module):
 
         self.layer = layer
         self.correlation = correlation
+        self.l1l2 = l1l2
         self.num_channel = num_channel
         self.num_elements = num_elements
         self.agnostic = agnostic

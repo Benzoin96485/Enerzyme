@@ -1,0 +1,91 @@
+# EquiREANN. Each update adds neighboring orbitals to the previous edge state.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 32
+        num_rbf: 20
+        max_Za: 94
+        cutoff_sr: 6.0
+        recipe:
+          schema: 2
+          num_rbf: 20
+          edge_convention: receiver_i
+          vectors: false
+          window_input: edge_envelope_weight
+          window_kind: squared_cosine
+          state:
+            features: {domain: node, irrep: 0e, width: 630}
+          output_state: features
+          blocks:
+            orbital:
+              ops:
+                - [powers, cartesian_powers, bond_vector, window, 2]
+                - [pair, mul, rbf, powers]
+                - [coeff, linear, x, {width: 20, init: zero, bias: 0.1}]
+                - [neighbor0, sender, coeff]
+                - [weighted0, mul, neighbor0, pair]
+                - [psi0, sum_receiver, weighted0]
+                - [bank, power_filter, psi0, {width: 630, count: 3}]
+                - [mixed0, power_mix, psi0, bank, 0]
+                - [density0, power_norm, mixed0]
+                # First coefficient update and orbital message.
+                - [proj1, linear, density0, 32]
+                - [act1a, tempered, proj1, {kind: tanh_like, fan: 630}]
+                - [linear1a, linear, act1a, 32]
+                - [act1b, tempered, linear1a, {kind: tanh_like, fan: 32}]
+                - [linear1b, zero_linear, act1b, 32]
+                - [residual1, add, proj1, linear1b]
+                - [act1out, tempered, residual1, {kind: tanh_like, fan: 32}]
+                - [out1, zero_linear, act1out, 20]
+                - [coeff1, add, coeff, out1]
+                - [source1, sender, psi0]
+                - [message1, mul, window, source1]
+                - [pair1, add, pair, message1]
+                - [neighbor1, sender, coeff1]
+                - [weighted1, mul, neighbor1, pair1]
+                - [psi1, sum_receiver, weighted1]
+                - [mixed1, power_mix, psi1, bank, 1]
+                - [density1, power_norm, mixed1]
+                # The second step carries both previous updates through pair1 and coeff1.
+                - [proj2, linear, density1, 32]
+                - [act2a, tempered, proj2, {kind: tanh_like, fan: 630}]
+                - [linear2a, linear, act2a, 32]
+                - [act2b, tempered, linear2a, {kind: tanh_like, fan: 32}]
+                - [linear2b, zero_linear, act2b, 32]
+                - [residual2, add, proj2, linear2b]
+                - [act2out, tempered, residual2, {kind: tanh_like, fan: 32}]
+                - [out2, zero_linear, act2out, 20]
+                - [coeff2, add, coeff1, out2]
+                - [source2, sender, psi1]
+                - [message2, mul, window, source2]
+                - [pair2, add, pair1, message2]
+                - [neighbor2, sender, coeff2]
+                - [weighted2, mul, neighbor2, pair2]
+                - [psi2, sum_receiver, weighted2]
+                - [mixed2, power_mix, psi2, bank, 2]
+                - [density2, power_norm, mixed2]
+              returns: {x: x, features: density2}
+          schedule: [orbital]
+      layers:
+        - name: RangeSeparation
+        - name: RandomAtomEmbedding
+        - name: SpeciesGaussianRBF
+        - name: EdgeEnvelope
+          params: {kind: squared_cosine}
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: mlp
+            hidden_dims: [32, 32]
+            activation_fn: relu_like
+            activation_params: {dim_feature: 1, initial_alpha: 1.0, initial_beta: 1.0, learnable: false}
+            keep_feature: false
+        - name: EnergyReduce
+        - name: Force

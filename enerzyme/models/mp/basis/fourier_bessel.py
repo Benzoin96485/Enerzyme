@@ -190,20 +190,29 @@ class SphericalFourierBesselBasis(Module):
     def out_dim(self) -> int:
         return self.num_spherical * self.num_radial
 
-    def forward(self, dist: Tensor, angle: Tensor, idx_kj: Tensor) -> Tensor:
+    def radial(self, dist: Tensor) -> Tensor:
+        """Compute the distance factor once per directed edge before gathering paths."""
+        scaled = dist / self.cutoff
+        return normalized_spherical_bessel(scaled, self.zeros, self.normalizer, envelope=self.envelope(scaled))
+
+    def forward(
+        self, dist: Tensor, angle: Tensor, idx_kj: Tensor, *, radial: Tensor | None = None,
+    ) -> Tensor:
         """Evaluate SBF on triplets.
 
         Args:
             dist: pairwise distances ``d_ji`` aligned with directed edges ``(E,)``.
             angle: triplet angles ``α_(kj,ji)`` ``(T,)``.
             idx_kj: edge index of incoming ``k→j`` for each triplet ``(T,)``.
+            radial: precomputed edge factors ``(E, num_spherical, num_radial)``.
 
         Returns:
             ``(T, num_spherical * num_radial)`` joint basis.
         """
-        d_scaled = dist / self.cutoff
-        env = self.envelope(d_scaled)
-        radial = normalized_spherical_bessel(d_scaled, self.zeros, self.normalizer, envelope=env)
+        if radial is None:
+            radial = self.radial(dist)
+        elif radial.shape != (dist.shape[0], self.num_spherical, self.num_radial):
+            raise ValueError("triplet_rbf must have shape (edges, degrees, radial frequencies)")
         rbf = radial.index_select(0, idx_kj)
         angular = torch.stack(
             [real_sph_harm_l0(ell, angle) for ell in range(self.num_spherical)],
@@ -264,4 +273,6 @@ class SphericalBesselRadial(Module):
         if not self.repeat_m:
             return radial
         repeats = self.degree_repeats.to(device=dist.device)
-        return torch.repeat_interleave(radial, repeats, dim=1)
+        # The multiplicities 1, 3, …, 2L-1 sum to L². Supply that static
+        # dimension so the projected angular width stays known under Dynamo.
+        return torch.repeat_interleave(radial, repeats, dim=1, output_size=self.angular_dim)

@@ -13,15 +13,22 @@ from ..mp.head import Head
 from ..mp.nn.element_experts import ElementMLP, element_groups
 from ..mp.nn.radial_mlp import radial_mlp
 from ..mp.ops import gather, scatter_sum
-from .common import ElectronicAttention, RadialBasis, coordination, switch
+from ..mp.ops.coordination import coordination_scale
+from .common import ElectronicAttention, coordination, switch
 
 
 class CartesianInput(FieldEmbed):
-    """Share the Gaussian basis, species partition and STF map across layers."""
+    """Share the species partition, pair chemistry and STF map across layers."""
 
-    def __init__(self, width, count, cutoff, family, chemical_width, atomic_numbers, max_z):
+    topology_fields = ("Za",)
+
+    def prepare_force_topology(self, Za):
+        # Species counts determine split sizes. No coordinate enters this
+        # host-side grouping and all expert weights stay in the force graph.
+        return element_groups(self.lookup.index_select(0, Za.long()))
+
+    def __init__(self, width, family, chemical_width, atomic_numbers, max_z):
         super().__init__(width=width)
-        self.basis = RadialBasis(count, cutoff, family)
         self.chem = nn.Linear(chemical_width, 8, bias=False) if family == "flash" else None
         self.register_buffer("stf", packed_l2_to_stf(torch.eye(5, dtype=torch.float64)), persistent=False)
         lookup = torch.full((max_z + 1,), -1, dtype=torch.long)
@@ -30,10 +37,10 @@ class CartesianInput(FieldEmbed):
 
     def forward(self, inputs, ctx):
         s = super().forward(inputs, ctx).scalar
-        groups = inputs.get("_element_groups")
+        groups = inputs.get("_element_groups", ctx.cache.get("element_groups"))
         if groups is None:
-            groups = element_groups(self.lookup.index_select(0, inputs["Za"].long()))
-        rbf = self.basis(ctx.dist)
+            groups = self.prepare_force_topology(inputs["Za"])
+        rbf = ctx.rbf
         if self.chem is not None:
             p = self.chem(inputs["element_embedding"])
             rbf = torch.cat((rbf, gather(p, ctx.sender) + gather(p, ctx.receiver)), -1)
@@ -156,20 +163,25 @@ class CartesianBlock(Block):
         return aggregate(graph, s, mv, mt)
 
     def forward(self, state, ctx):
-        ctx = state.edge
-        graph = ctx.within(self.cutoff) if self.prune else ctx
+        graph = state.edge.within(self.cutoff) if self.prune else state.edge
         env = graph.cached(
             ("hyff_switch", self.cutoff, self.width, self.c3),
             lambda: switch(graph.dist, self.cutoff, self.width, self.c3),
         )
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_hyff import step
+
+            result = step(self, state, ctx, graph, env)
+            if result is not None:
+                return result
+        ctx = state.edge
         norm = self.scalar_norm(state.scalar)
         ds, dv, dt = self.transport(state, norm, graph, env)
         cond = None
         extra = ()
         if self.flash:
             degree = scatter_sum(env, graph.receiver, ctx.num_nodes)
-            ratio = torch.log(21 / (1 + degree))
-            gate = (1 + self.receiver(norm)) * torch.exp(ratio[:, None] * self.exponent.sigmoid())
+            gate = (1 + self.receiver(norm)) * coordination_scale(degree[:, None], self.exponent, 20)
             if self.scalar_only:
                 ds = ds * gate
             else:
@@ -237,9 +249,15 @@ class ThinShell(Block):
         self.out = nn.Sequential(nn.Linear(e, h), nn.SiLU(), nn.Linear(h, h))
 
     def forward(self, state, ctx):
+        env = switch(state.edge.dist, self.cutoff, self.width, self.c3)
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_flash import thin_step
+
+            result = thin_step(self, state, ctx, env)
+            if result is not None:
+                return result
         ctx = state.edge
         norm = self.norm(state.scalar)
-        env = switch(ctx.dist, self.cutoff, self.width, self.c3)
         msg = gather(self.sender(norm), ctx.sender) * self.radial(ctx.rbf) * (0.25 * env[:, None])
         agg = scatter_sum(msg, ctx.receiver, ctx.num_nodes)
         s = state.scalar + self.out(agg * (1 + self.receiver(norm)) / math.sqrt(21))

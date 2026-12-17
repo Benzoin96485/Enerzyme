@@ -1,0 +1,114 @@
+"""Configuration entry point for a declarative short-range Core."""
+
+from copy import deepcopy
+from pathlib import Path
+
+from ..mp.recipe import build_recipe, load_recipe
+from ..newtonnet import LOSS_REGISTER as NEWTONNET_LOSSES
+from ..physnet import LOSS_REGISTER as PHYSNET_LOSSES
+
+
+LOSS_REGISTER = {**PHYSNET_LOSSES, **NEWTONNET_LOSSES}
+DEFAULT_BUILD_PARAMS = {"dim_embedding": 32, "num_rbf": 16, "max_Za": 94, "cutoff_sr": 5.0}
+DEFAULT_LAYER_PARAMS = [
+    {"name": "RangeSeparation"},
+    {"name": "GaussianRBF", "params": {"flavor": "SchNet", "apply_cutoff_fn": False}},
+    {"name": "RandomAtomEmbedding"},
+    {"name": "Core"},
+    {
+        "name": "SimpleReadout",
+        "params": {
+            "output_fields": ["Ea"],
+            "head_type": "two_layer",
+            "activation_fn": "shifted_softplus",
+        },
+    },
+    {"name": "EnergyReduce"},
+    {"name": "Force"},
+]
+
+
+def default_layers(spec):
+    """Adapt the default energy pipeline to an inline or standalone recipe."""
+    from ..mp.recipe import check_recipe
+    from ..mp.recipe.ir import _width
+
+    state, _ = check_recipe(spec)
+    channels = spec["channels"]
+    if "readout" in spec and "Ea" not in spec["readout"]["fields"]:
+        raise ValueError("the default Modelhub energy template requires an Ea readout")
+    layers = deepcopy(DEFAULT_LAYER_PARAMS)
+    if "readout" in spec:
+        layers = [layer for layer in layers if layer["name"] != "SimpleReadout"]
+    if spec.get("output_field") == "edge_feature":
+        pos = next(i for i, layer in enumerate(layers) if layer["name"] == "SimpleReadout")
+        layers[pos : pos + 1] = [
+            {"name": "EdgeReadout", "params": {"output_fields": ["Eij"]}},
+            {"name": "EdgeEnergyReduce"},
+        ]
+    pos = next(i for i, layer in enumerate(layers) if layer["name"] == "GaussianRBF")
+    basis = spec.get("triplets", {}).get("basis", {})
+    if basis.get("kind") == "zonal":
+        layers[pos] = {"name": "SphericalBesselRBF", "params": {"max_l": basis["degrees"]}}
+    elif spec["num_rbf"] == 1:
+        # SchNet derives the width from the spacing between two centers.
+        layers[pos]["params"]["flavor"] = "PhysNet"
+    for offset, field in enumerate(spec.get("radial_inputs", ()), 1):
+        width = field["width"]
+        params = dict(num_rbf=width, flavor="SchNet" if width > 1 else "PhysNet", apply_cutoff_fn=False)
+        layers.insert(pos + offset, {"name": "GaussianRBF", "params": params})
+    embeddings = spec.get("embedding_inputs", {})
+    for name, width in embeddings.items():
+        if name == "edge_embedding":
+            if "atom_embedding" not in embeddings:
+                layers = [layer for layer in layers if layer["name"] != "RandomAtomEmbedding"]
+            core = next(i for i, layer in enumerate(layers) if layer["name"] == "Core")
+            params = {"dim_edge": _width(width, channels)}
+            layers.insert(core, {"name": "PairChemicalRadial", "params": params})
+            continue
+        if name == "atom_embedding":
+            if isinstance(width, dict):
+                layout = state["x"].irrep.removeprefix("irreps:")
+                if "x0e" not in layout:
+                    raise ValueError("the default atom_embedding requires at least one 0e channel")
+                pos = next(i for i, layer in enumerate(layers) if layer["name"] == "RandomAtomEmbedding")
+                layers[pos] = {"name": "EquiformerNodeEmbedding", "params": {"irreps_node_embedding": layout}}
+            continue
+        if (
+            isinstance(width, dict)
+            or name not in ("charge_embedding", "spin_embedding")
+            or _width(width, channels) != channels
+        ):
+            raise ValueError(f"provide a custom pre-Core layer for {name} in Modelhub")
+        core = next(i for i, layer in enumerate(layers) if layer["name"] == "Core")
+        params = dict(attribute=name.removesuffix("_embedding"), num_residual=1)
+        layers.insert(core, {"name": "ElectronicEmbedding", "params": params})
+    return layers
+
+
+def recipe(
+    dim_embedding,
+    num_rbf,
+    cutoff_sr,
+    recipe=None,
+    optimize=True,
+    fuse_edges=True,
+    use_cartesian=False,
+    shallow_ensemble_size=None,
+):
+    """Inline recipes inherit dimensions from the surrounding layer stack."""
+    sizes = {"channels": dim_embedding, "num_rbf": num_rbf, "cutoff": cutoff_sr}
+    if recipe is None:
+        example = Path(__file__).parents[2] / "config" / "recipes" / "hybrid.yaml"
+        recipe = {**load_recipe(example), **sizes}
+    if not isinstance(recipe, dict):
+        raise ValueError("recipe must be an inline mapping")
+    for key, value in sizes.items():
+        if key in recipe and recipe[key] != value:
+            raise ValueError(f"recipe {key}={recipe[key]} disagrees with layer stack value {value}")
+    if shallow_ensemble_size is not None and isinstance(recipe.get("readout"), dict):
+        head = recipe["readout"]
+        if head.get("ensemble_size", shallow_ensemble_size) != shallow_ensemble_size:
+            raise ValueError("recipe readout ensemble_size disagrees with shallow_ensemble_size")
+        recipe = {**recipe, "readout": {**head, "ensemble_size": shallow_ensemble_size}}
+    return build_recipe({**sizes, **recipe}, optimize=optimize, fuse_edges=fuse_edges, use_cartesian=use_cartesian)

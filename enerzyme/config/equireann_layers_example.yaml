@@ -1,13 +1,14 @@
 # EquiREANN (Wu, Xia, Zhang, and Jiang, J. Phys. Chem. A 2024, 128, 11061).
 # The Core is the REANN density plus the equivariant orbital message.
-# RandomAtomEmbedding supplies the initial orbital coefficients.
+# SpeciesGaussianRBF and EdgeEnvelope run before the Core. The same window
+# gates the pair orbitals and messages from the previous iteration.
 # SimpleReadout, EnergyReduce, and Force stay outside.
 # num_iterations: 0 is the embedded-atom density with no orbital message.
 #
 # Checked-in widths follow bjiangch/EquiREANN para/input_density and para/input_nn:
 # nwave 20, lmax 2 (nipsin 2 before the repository adds one), two coefficient
 # updates, hidden 32, tanh_like without LayerNorm, cutoff 6 Å.
-# The cumulene experiment is PUBLISHED_CUMULENE_CORE_PARAMS (Nφ 8, L 2, T 2,
+# The cumulene experiment uses PUBLISHED_CUMULENE_CORE_PARAMS (num_rbf 8, L 2, T 2,
 # 16×16, cutoff 6 Å). Checkpoints from https://github.com/bjiangch/EquiREANN
 # do not load. REANN checkpoints do not load either: this Core stores one
 # contraction per iteration.
@@ -22,16 +23,19 @@ Modelhub:
       architecture: equireann
       active: true
       build_params:
+        num_rbf: 20
         dim_embedding: 32
         max_Za: 94
         cutoff_sr: 6.0
       layers:
         - name: RangeSeparation
         - name: RandomAtomEmbedding
+        - name: SpeciesGaussianRBF
+        - name: EdgeEnvelope
+          params: {kind: squared_cosine}
         - name: Core
           params:
             lmax: 2
-            nwave: 20
             num_iterations: 2
             nblock: 1
             hidden_dims: [32, 32]

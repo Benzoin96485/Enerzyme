@@ -1,0 +1,449 @@
+"""Lower search results ahead of time without creating or retaining model weights."""
+
+from collections import Counter
+from dataclasses import dataclass
+import math
+
+import torch
+from torch import fx
+
+from ..fusion_cost import resolve_search_strategy
+from ..nn.guards import can_inline
+from .geometry import triplet_indices
+from .lower import lower
+from .optimize import split_radial
+from .search import enumerate_rewrites, search_inputs
+
+
+@dataclass(frozen=True)
+class BlockCode:
+    fn: fx.GraphModule
+    radial: fx.GraphModule | None
+
+
+def _lower_block(program, block, shared, fuse_edges):
+    radial, dynamic = split_radial(program) if shared else (None, program)
+    if (radial is None) != (block.radial is None):
+        raise ValueError("rewrite changed radial parameter ownership")
+    extra = [k for k, _ in block.extra] + list(block.fixed_inputs)
+    fixed = None
+    if radial is not None:
+        fixed = lower(radial, (), True, radial_only=True, borrowed=True)
+        extra.extend(radial.returns)
+    fn = lower(dynamic, extra, True, fuse_edges=fuse_edges, borrowed=True)
+    return BlockCode(fn, fixed)
+
+
+def _edge_input(ctx):
+    # Pair potentials may expose the precomputed edge embedding alone.
+    if ctx.rbf is not None:
+        return ctx.rbf
+    slots = ctx.inputs.get("biknn_graph")
+    return slots.edge_distance_expansion if slots is not None else ctx.inputs.get("edge_embedding")
+
+
+@dataclass(frozen=True)
+class Execution:
+    key: dict
+    blocks: tuple[BlockCode, ...]
+    grouped: bool
+    fixed: int
+    packed_columns: int
+    per_node: int
+    per_edge: tuple[int, ...]
+    per_triplet: tuple[int, ...]
+    per_slot: int = 0
+
+    def workspace(self, ctx, layout, *, nodes=None):
+        # Additional table, projected and packed values. CUDA calibration
+        # also checks the measured extra peak of the entire step.
+        nodes = ctx.num_nodes if nodes is None else nodes
+        if self.per_slot:
+            # A fixed-capacity slot graph also projects its padded atom rows.
+            nodes = ctx.inputs["biknn_graph"].neighbor_index.shape[1]
+        elements = self.fixed + self.per_node * nodes + self.packed_columns * ctx.num_edges
+        elements += sum(width * edges for width, (edges, _) in zip(self.per_edge, layout))
+        elements += sum(width * paths for width, (_, paths) in zip(self.per_triplet, layout))
+        if self.per_slot:
+            elements += self.per_slot * ctx.inputs["biknn_graph"].neighbor_index[0].numel()
+        return elements * _edge_input(ctx).element_size()
+
+
+def _compile(alt, code, packed, columns, *, packed_shells=0):
+    fixed = packed if alt.grouped else 0
+    per_node = 0
+    per_edge = [0] * len(code)
+    per_triplet = [0] * len(code)
+    per_slot = 0
+    for i, program in enumerate(alt.blocks.values()):
+        for op in program.ops:
+            if op.kind == "species_projection":
+                fixed += op.literal["elements"] * op.literal["widths"][0]
+            elif op.kind == "gather_concat_projection":
+                # Each selected side has one projected node table and one
+                # gather. Slot grids can be larger than the radius graph.
+                port = program.ports[op.name]
+                columns_gathered = sum(port.width for k in op.literal["gathers"] if k)
+                per_node += columns_gathered
+                if port.domain == "slot":
+                    per_slot += columns_gathered
+                else:
+                    per_edge[i] += columns_gathered
+            elif op.kind == "triplet_projection":
+                width = program.ports[op.name].width
+                per_edge[i] += width * sum(bool(k) for k in op.literal["gathers"])
+                per_triplet[i] += width * (len(op.inputs) - 1)
+            elif op.kind == "bilinear_sum":
+                # Materialize the outer product both before and after pooling.
+                left, right, _ = op.literal["shape"]
+                per_edge[i] += left * right
+                if op.literal["reduce"] == "sum_triplets":
+                    per_triplet[i] += left * right
+                else:
+                    per_node += left * right
+            elif op.kind == "gated_density_product":
+                # Rematerialize the radial basis and scale the chemical
+                # channels before expanding from shells to monomials.
+                per_edge[i] += program.ports[op.name].coefficients + program.ports[op.inputs[3]].width
+            elif op.kind in ("weighted_channels_sum", "scalar_tp_sum", "degree_modulate_sum", "density_sum"):
+                # Reduced components remain live until the flat output is assembled.
+                per_node += math.prod(program.ports[op.name].shape)
+                if op.kind in ("scalar_tp_sum", "degree_modulate_sum"):
+                    radial = op.inputs[2] if op.kind == "scalar_tp_sum" else op.inputs[0]
+                    per_edge[i] += program.ports[radial].width
+                    if op.kind == "scalar_tp_sum" and len(op.inputs) == 4:
+                        per_edge[i] += program.ports[op.inputs[0]].width
+                elif op.kind == "density_sum":
+                    per_edge[i] += program.ports[op.inputs[0]].width * sum(op.literal)
+                    if len(op.inputs) == 4:
+                        per_edge[i] += program.ports[op.inputs[3]].width
+            elif op.kind == "power_density" and packed_shells:
+                # A packed projection indexes one matrix per representative
+                # Cartesian monomial, retained by the batched product.
+                fixed += packed_shells * program.ports[op.inputs[0]].width * program.ports[op.name].width
+            elif op.kind == "packed_moment_sum":
+                # The concatenated angular coordinates have one channel.
+                per_edge[i] += sum(program.ports[key].shape[0] for key in op.inputs[1:])
+            elif op.kind == "dyad_sum":
+                # A contracted scalar and a gated scalar per channel, plus
+                # the powers used to project and expand the message.
+                from .cartesian_moments import _rank
+
+                feature = program.ports[op.inputs[1]]
+                rank = _rank(feature)
+                per_edge[i] += feature.width + program.ports[op.name].width
+                if len(op.inputs) == 3:  # Otherwise both powers are already live.
+                    per_edge[i] += sum(3**j for j in range(1, max(rank, op.literal - rank) + 1))
+            elif op.kind == "paired_neighbor_sum":
+                # Concatenating both banks creates an extra source tensor.
+                # A fragment bank has at most one source per atom.
+                per_node += sum(math.prod(program.ports[key].shape) for key in op.inputs[:2])
+            elif op.kind == "irreps_weighted_sum":
+                from .irreps import _layout
+
+                layout = _layout(program.ports[op.inputs[1]])
+                active = op.literal or (True,) * len(layout)
+                width = sum(term.dim for term, live in zip(layout, active) if live)
+                per_edge[i] += width
+                per_node += width
+            elif op.kind == "so2_linear" and "contraction" in op.literal:
+                method = op.literal["contraction"]
+                for m in range(1, program.sphere.mmax + 1):
+                    degrees = program.sphere.lmax + 1 - m
+                    inputs = degrees * program.ports[op.inputs[0]].width
+                    outputs = degrees * op.literal["width"]
+                    if method == "packed":
+                        fixed += 6 * inputs * outputs
+                        # With one degree, a grid's two signs may still be
+                        # separated by the edge axis after the order reshape.
+                        if degrees == 1:
+                            per_edge[i] += 2 * inputs
+                    elif method == "separate":
+                        per_edge[i] += 2 * outputs
+                    elif method == "gauss":
+                        fixed += inputs * outputs
+                        per_edge[i] += 2 * inputs + outputs
+            elif op.kind == "factor_species_gates":
+                # Two hidden tables, their logits and the two endpoint gathers.
+                per_node += 2 * (op.literal["hidden"] + op.literal["experts"])
+                per_edge[i] += 2 * op.literal["experts"]
+            elif op.kind == "spin_fft":
+                # Full-length impulse, complex spectra and their contiguous copies.
+                frame = program.ports[op.inputs[1]]
+                length = frame.coefficients
+                spectral = 4 * (length // 2 + 1)
+                channels = program.ports[op.inputs[0]].width * frame.width
+                outputs = op.literal["width"]
+                groups = program.ports[op.inputs[0]].width // op.literal["group_channels"]
+                fixed += (length + spectral) * channels * (outputs // groups)
+                per_edge[i] += spectral * (channels + outputs)
+            elif op.kind == "local_so3_linear":
+                per_edge[i] += math.prod(program.ports[op.name].shape)
+            elif op.name.startswith("_"):
+                port = program.ports[op.name]
+                if port.domain == "node":
+                    per_node += math.prod(port.shape)
+                else:
+                    per_edge[i] += math.prod(port.shape)
+    return Execution(
+        alt.describe(), code, alt.grouped, fixed, columns if alt.grouped else 0,
+        per_node, tuple(per_edge), tuple(per_triplet), per_slot
+    )
+
+
+def _stage_layout(model, ctx, binding):
+    """Count the same rows as each live kernel, reusing its cached topology."""
+    preset = binding["preset"]
+    if "alignn_tiles" in ctx.cache:
+        return None
+    if not ctx.num_edges and preset in ("cace", "alignn", "chgnet", "mattersim", "m3gnet", "dimenet", "dimenet++"):
+        return None
+    if preset in ("dimenet", "dimenet++") and not model.embed.training:
+        from ...dimenet.grouped import grouped_md_enabled
+
+        if grouped_md_enabled(ctx):
+            return None
+    if preset == "schnet" and not model.training:
+        from ..nn.md_kernels import md_cuda_enabled
+
+        if md_cuda_enabled(ctx.rbf):
+            return None
+    rows = {None: [ctx.num_edges, 0], "node": [0, 0]}
+    layout = []
+    for stage in binding["stages"].values():
+        kind = stage["layout"]
+        if kind not in rows:
+            if kind == "line_graph":
+                paths = ctx.triplets("line_graph", exclude_backtracking=not model.embed.backtracking)[0]
+            elif kind == "chgnet":
+                _, angles = model.requires.topology[0].prepare(ctx)
+                paths = angles.idx_ij
+            elif kind == "receiver":
+                paths = ctx.triplets("receiver", cutoff=model.threebody_cutoff)[0]
+            elif kind == "path":
+                paths = ctx.triplets("path", exclude_backtracking=True)[0]
+            else:
+                raise ValueError(f"unknown recipe stage layout {kind!r}")
+            rows[kind] = [ctx.num_edges, paths.numel()]
+        layout.append(rows[kind])
+    return layout
+
+
+def _layout(model, ctx, binding):
+    if "stages" in binding:
+        return _stage_layout(model, ctx, binding)
+    preset = binding.get("preset")
+    layout = []
+    main = None
+    if preset in ("gemnet", "gemnet-q"):
+        local = ctx.within(model.emb_cutoff)
+        main = [local.num_edges, local.triplets("receiver", exclude_same_sender=True)[0].numel()]
+    elif preset == "gemnet-oc":
+        indices = model.embed.graph_request.prepare(ctx)
+        if indices.triplets is None:
+            return None  # Native MD kernels tile the interactions.
+        main = [2 * indices.canonical.numel(), indices.triplets[0].numel()]
+    elif "main" in getattr(model, "recipe_spec", {}).get("edge_views", {}):
+        # A standalone program can have the same capped or mirrored bond
+        # graph as a bound interaction. Reuse its prepared integer tables.
+        views = model.embed.geometry.views
+        selection, pairs, _ = views.prepare(ctx)
+        rows, reverse = selection["main"]
+        count = rows.numel() if reverse is None else reverse.numel()
+        paths = next((pairs[k][0].numel() for k, t, s, *_ in views.angles if t == s == "main"), 0)
+        main = [count, paths]
+    for block in model.blocks:
+        if main is not None:
+            layout.append(main)
+        elif preset in ("hyff", "penne"):
+            local = ctx.within(block.cutoff) if getattr(block, "prune", False) else ctx
+            layout.append([local.num_edges, 0])
+        elif preset == "dpa3":
+            local = ctx.within(model.e_rcut)
+            triplets = triplet_indices(ctx, model.requires.topology[0]) if model.embed.update_angle else None
+            layout.append([local.num_edges, 0 if triplets is None else len(triplets[0])])
+        elif binding:
+            layout.append([ctx.num_edges, 0])
+        else:
+            local = ctx.within(block.cutoff)
+            layout.append([local.num_edges, len(triplet_indices(ctx, block.request)[0]) if block.triplets else 0])
+    return layout
+
+
+def _active_variants(stages, layout, reference, candidates):
+    """Ignore edits to skipped paths, including duplicates of the reference."""
+    active = []
+    has_angles = any(paths for _, paths in layout)
+    for i, stage in enumerate(stages.values()):
+        if stage["attr"] in ("atom_fn", "pair_fn"):
+            if has_angles:
+                continue
+        elif stage["layout"] in ("path", "receiver", "chgnet", "line_graph") and not layout[i][1]:
+            # ALIGNN still embeds atoms and bonds on an empty line graph.
+            if stage["layout"] != "line_graph" or stage["owner"] != "embed":
+                continue
+        active.append(i)
+    if len(active) == len(stages):
+        return candidates
+
+    # compile_search shares BlockCode for identical per-stage graphs.
+    def signature(execution):
+        return execution.grouped, tuple(execution.blocks[i] for i in active)
+
+    # The static plan gets enumerated first. If a simpler candidate has
+    # identical live code, prefer it so dormant edits get no timing credit.
+    unique = {}
+    for candidate in candidates:
+        key = signature(candidate)
+        if key not in unique or len(candidate.key["sites"]) < len(unique[key].key["sites"]):
+            unique[key] = candidate
+    unique.pop(signature(reference), None)
+    return unique.values()
+
+
+@dataclass(frozen=True)
+class RecipeSearch:
+    reference: Execution
+    candidates: tuple[Execution, ...]
+    truncated: bool
+    strategy: str = "breadth_first"
+
+    def describe(self):
+        return dict(
+            strategy=self.strategy,
+            reference=self.reference.key,
+            candidates=[c.key for c in self.candidates],
+            truncated=self.truncated,
+        )
+
+    def choose(self, model, ctx, policy):
+        x = _edge_input(ctx)
+        eligible = policy.recipe_graph_ids(getattr(getattr(model, "layer_plan", None), "signature", None))
+        if (
+            x is None
+            or (eligible is not None and not eligible)
+            or x.dtype not in (torch.float32, torch.float64)
+            or x.device.type not in ("cpu", "cuda")
+            or torch.is_autocast_enabled(x.device.type)
+            or torch.jit.is_tracing()
+            or torch._C._are_functorch_transforms_active()
+            or getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0
+            or (x.is_cuda and torch.cuda.is_current_stream_capturing())
+            or not can_inline(model)
+            or not can_inline(model.embed)
+            or any(not can_inline(m) for m in model.blocks.modules())
+        ):
+            return self.reference
+        binding = getattr(model, "block_recipe", {})
+        preset = binding.get("preset")
+        if "stages" in binding:
+            if any(not can_inline(m) for owner in (model.embed, model.head) for m in owner.modules()):
+                return self.reference
+        elif "embedding_program" in binding and any(not can_inline(m) for m in model.embed.modules()):
+            return self.reference
+        if preset == "spinconv" or "spin_grid" in getattr(model, "recipe_spec", {}):
+            # Key calibration by the number of rows actually entering the
+            # block, including both directions of symmetrically kept pairs.
+            request = model.embed.projection if preset == "spinconv" else model.embed.spin
+            selected, _ = request.prepare(ctx)
+            ctx = request.selected_graph(ctx, selected)
+        nodes = ctx.num_nodes
+        if model.node_field == "edge_embedding":
+            # The pair embedding is edge-indexed. The reduction still needs
+            # a row for every center, including atoms with no neighbors.
+            if ctx.inputs.get("Za") is None:
+                return self.reference
+            nodes = ctx.inputs["Za"].shape[0]
+        layout = _layout(model, ctx, binding)
+        if layout is None:
+            return self.reference
+        trainable = [p.requires_grad for p in model.blocks.parameters()]
+        candidates = self.candidates
+        if "stages" in binding:
+            candidates = _active_variants(binding["stages"], layout, self.reference, candidates)
+            trainable.extend(p.requires_grad for owner in (model.embed, model.head) for p in owner.parameters())
+        elif "embedding_program" in binding:
+            layout.append([ctx.num_edges, 0])
+            trainable.extend(p.requires_grad for p in model.embed.parameters())
+        variants = []
+        for c in candidates:
+            key = c.key
+            # Canonicalize dormant stages first. An unmeasured equivalent
+            # may be the canonical live graph and must not be displaced.
+            if eligible is not None and key["graph_id"] not in eligible:
+                continue
+            if c.per_slot:
+                key = dict(key, slot_shape=list(ctx.inputs["biknn_graph"].neighbor_index.shape[1:]))
+            variants.append((c, key, c.workspace(ctx, layout, nodes=nodes)))
+        if not variants:
+            return self.reference
+        winner = policy.select(
+            model,
+            "recipe_contractions",
+            x,
+            variants,
+            nodes=nodes,
+            layout=layout,
+            trainable=trainable,
+        )
+        return winner or self.reference
+
+
+def compile_search(model, groups, max_variants, *, algebra=False, search_strategy=None):
+    """Share stateless code between alternatives and scheduled uses of each block."""
+    bound = getattr(model, "block_recipe", {})
+    spec, programs, fuse_edges = search_inputs(model)
+    strategy = resolve_search_strategy(search_strategy, algebra)
+    reference, candidates, truncated = enumerate_rewrites(
+        programs,
+        fuse_edges=fuse_edges,
+        projections=bool(groups),
+        max_variants=max_variants,
+        algebra=algebra,
+        search_strategy=strategy,
+    )
+    if not candidates:
+        return None
+    packed = columns = 0
+    for group in groups:
+        for path in group:
+            layer = model.get_submodule(path)
+            packed += layer.weight.numel() + (layer.bias.numel() if layer.bias is not None else 0)
+            # nn.Linear and DenseLayer both store rows in output-channel order.
+            columns += layer.weight.shape[0]
+    calls = Counter(spec["schedule"])
+    shells = getattr(model.embed, "packed_shells", None)
+    cache = {}
+    if "stages" in bound:
+        from .bind import lower_stage
+    elif "interaction_ports" in bound:
+        from .bind import interaction_adapter
+
+        ports = bound["interaction_ports"]
+        lower_bound = interaction_adapter(bound["preset"]).lower_block
+    elif bound:
+        from .bind_irreps import _lower as lower_bound
+
+        ports = bound["irreps_ports"]
+
+    def compile_one(alt):
+        code = []
+        for index, (name, program) in enumerate(alt.blocks.items()):
+            key = name, repr(program.ops)
+            if key not in cache:
+                if "stages" in bound:
+                    cache[key] = BlockCode(lower_stage(program, bound["stages"][name]), None)
+                elif bound:
+                    if name == bound.get("embedding_program"):
+                        inputs, _ = bound["embedding_ports"]
+                        paths = bound["embedding_bindings"]
+                    else:
+                        inputs, _ = ports[name]
+                        paths = bound["bindings"][name]
+                    cache[key] = BlockCode(lower_bound(program, inputs, paths), None)
+                else:
+                    cache[key] = _lower_block(program, model.blocks[index], calls[name] > 1, fuse_edges)
+            code.append(cache[key])
+        return _compile(alt, tuple(code), packed, columns, packed_shells=0 if shells is None else shells.numel())
+
+    return RecipeSearch(compile_one(reference), tuple(map(compile_one, candidates)), truncated, strategy)

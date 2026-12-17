@@ -5,6 +5,37 @@ from __future__ import annotations
 import torch
 from torch import Tensor, nn
 
+from ..ops.scatter import scatter_sum
+
+
+def density_denominator(density: Tensor, alpha: Tensor, beta: Tensor) -> Tensor:
+    """Scale the pooled neighbor density, protecting only exact zeros."""
+    denominator = density * beta + alpha
+    return denominator.masked_fill(denominator == 0, 1e-9)
+
+
+def neighbor_density_divisor(
+    logits: Tensor, receiver: Tensor, num_nodes: int, alpha: Tensor, beta: Tensor, cutoff: Tensor | None = None,
+) -> Tensor:
+    """Pool bounded edge densities before normalizing the receiving atom."""
+    density = torch.tanh(logits.square())
+    if cutoff is not None:
+        density = density * cutoff
+    pooled = scatter_sum(density, receiver, dim=0, dim_size=num_nodes)
+    return density_denominator(pooled, alpha, beta)
+
+
+class DensityNormalize(nn.Module):
+    """Learn one affine divisor for the channels of each atom."""
+
+    def __init__(self, alpha: float, beta: float):
+        super().__init__()
+        self.alpha = nn.Parameter(torch.tensor(float(alpha)))
+        self.beta = nn.Parameter(torch.tensor(float(beta)))
+
+    def forward(self, x: Tensor, density: Tensor) -> Tensor:
+        return x / density_denominator(density, self.alpha, self.beta)
+
 
 def inverse_rms(moment: Tensor, eps: float, eps_mode: str = "inside") -> Tensor:
     """Inverse RMS with the architecture's additive epsilon or variance floor."""

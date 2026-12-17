@@ -70,12 +70,15 @@ class SphericalGate(nn.Module):
             degree = torch.as_tensor(build_m_major_l_index(lmax, mmax))[1:]
         else:
             degree = torch.tensor(
-                [l for l in range(1, lmax + 1) for _ in range(2 * min(l, mmax) + 1)],
+                [ell for ell in range(1, lmax + 1) for _ in range(2 * min(ell, mmax) + 1)],
                 dtype=torch.long,
             )
         self.register_buffer("expand_index", degree - 1)
         self.scalar_act = nn.SiLU()
         self.gate_act = nn.Sigmoid()
+
+    def forward(self, inputs: Tensor, scalars: Tensor) -> Tensor:
+        return self.gate(inputs, scalars)
 
     def gate(self, inputs: Tensor, scalars: Tensor) -> Tensor:
         gates = self.gate_act(scalars).reshape(

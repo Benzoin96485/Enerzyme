@@ -8,15 +8,15 @@ longitude axis, SiLU, then average pooling over longitude.
 
 from __future__ import annotations
 
-import math
-
 import torch
 from torch.utils.checkpoint import checkpoint
 from torch import Tensor
-from torch.nn import AvgPool1d, Conv1d, Embedding, GroupNorm, Linear, Module
+from torch.nn import AvgPool1d, Conv1d, GroupNorm, Linear, Module
 
 from ..mp.nn.activation import Swish, get_activation_fn
-from .md import plain_md_tree, tiled_spin, use_spin_tiles
+from ..mp.nn.pair import PairDistanceScale as PairDistanceScale
+from ..mp.nn.pair import SpeciesMixture, expert_sum
+from .md import full_longitude_kernel, longitude_pool, plain_md_tree, tiled_spin, use_spin_tiles
 from .geometry import sphere_projection, splat_sphere
 
 
@@ -26,35 +26,6 @@ def _swish() -> Module:
         "swish",
         {"dim_feature": 1, "initial_alpha": 1.0, "initial_beta": 1.0, "learnable": False},
     )
-
-
-class SpeciesMixture(Module):
-    """Softmax weights over ``num_basis`` experts from the two endpoints.
-
-    The source and target maps start near zero, so the mixture begins at
-    the bias of the logit layer. That matches the released embedding tables,
-    which are drawn from ``U(-1e-4, 1e-4)``.
-    """
-
-    def __init__(self, dim_embedding: int, embedding_size: int, num_basis: int) -> None:
-        super().__init__()
-        self.source = Linear(int(dim_embedding), int(embedding_size), bias=False)
-        self.target = Linear(int(dim_embedding), int(embedding_size), bias=False)
-        self.logits = Linear(2 * int(embedding_size), int(num_basis))
-        torch.nn.init.uniform_(self.source.weight, -1e-4, 1e-4)
-        torch.nn.init.uniform_(self.target.weight, -1e-4, 1e-4)
-
-    def forward(
-        self,
-        atom_embedding: Tensor,
-        idx_source: Tensor,
-        idx_target: Tensor,
-    ) -> Tensor:
-        if idx_source.numel() == 0:
-            return atom_embedding.new_zeros((0, self.logits.out_features))
-        source = self.source(atom_embedding[idx_source])
-        target = self.target(atom_embedding[idx_target])
-        return torch.softmax(self.logits(torch.cat((source, target), dim=-1)), dim=-1)
 
 
 class EmbeddingBlock(Module):
@@ -111,59 +82,13 @@ class EmbeddingBlock(Module):
     def _mix(self, features, atom_embedding, idx_source, idx_target):
         weights = self.mixture(atom_embedding, idx_source, idx_target)
         hidden = self.act(self.fc2(self.act(self.fc1(features))))
-        hidden = hidden.view(-1, self.num_basis, self.mid_channels)
-        mixed = (hidden * weights.unsqueeze(-1)).sum(dim=1)
+        mixed = expert_sum(hidden, weights)
         if self.fc3 is None:
             return mixed
         return self.fc3(mixed)
 
 
-def _reject_atomic_numbers(za: Tensor, span: int) -> None:
-    """Require every atomic number to index the species-pair table."""
-    if torch.compiler.is_compiling():
-        torch._assert_async(((za >= 0) & (za < span)).all(), f"atomic numbers must lie in 0..max_Za ({span - 1})")
-        return
-    if za.numel() == 0:
-        return
-    low = int(za.min())
-    high = int(za.max())
-    if low < 0 or high >= span:
-        raise ValueError(
-            f"atomic numbers must lie in 0..max_Za ({span - 1}), "
-            f"got min {low} and max {high}"
-        )
-
-
-class PairDistanceScale(Module):
-    """Per-species-pair gain and offset applied before the Gaussian expansion.
-
-    The gain lies in ``[1 / scale_max, scale_max]``. Both tables start near
-    zero, so the gain starts at 1 and the offset starts at 0.
-    """
-
-    def __init__(self, max_Za: int, scale_max: float) -> None:
-        super().__init__()
-        if float(scale_max) <= 0:
-            raise ValueError(f"distance_scale_max must be positive, got {scale_max}")
-        self.span = int(max_Za) + 1
-        self.scale_max = float(scale_max)
-        self.log_scale = math.log(self.scale_max)
-        self.gain = Embedding(self.span * self.span, 1)
-        self.offset = Embedding(self.span * self.span, 1)
-        torch.nn.init.uniform_(self.gain.weight, -1e-4, 1e-4)
-        torch.nn.init.uniform_(self.offset.weight, -1e-4, 1e-4)
-
-    def forward(self, distance: Tensor, za_source: Tensor, za_target: Tensor) -> Tensor:
-        _reject_atomic_numbers(za_source, self.span)
-        _reject_atomic_numbers(za_target, self.span)
-        index = za_source.long() * self.span + za_target.long()
-        raw = 2.0 * torch.sigmoid(self.gain(index).view(-1)) - 1.0
-        gain = torch.exp(self.log_scale * raw)
-        offset = self.offset(index).view(-1)
-        return gain * distance + offset
-
-
-class SpinConvolution(Module):
+class ProjectedSpinConvolution(Module):
     """Project incoming source messages, convolve around the bond, and pool.
 
     The kernel width equals the longitude count, with circular padding of
@@ -180,14 +105,12 @@ class SpinConvolution(Module):
         n_lat: int,
         n_long: int,
         group_channels: int,
-        cutoff: float,
     ) -> None:
         super().__init__()
         self.hidden_channels = int(hidden_channels)
         self.mid_channels = int(mid_channels)
         self.n_lat = int(n_lat)
         self.n_long = int(n_long)
-        self.cutoff = float(cutoff)
         groups = self.hidden_channels // int(group_channels)
         self.groups = groups
         self.act = _swish()
@@ -218,24 +141,54 @@ class SpinConvolution(Module):
             return self.norm(hidden.mean(dim=-1))
         return self.norm(self.pool(hidden).reshape(grid.shape[0], self.mid_channels))
 
-    def forward(
-        self,
-        messages: Tensor,
-        idx_i: Tensor,
-        idx_j: Tensor,
-        vij: Tensor,
-        distance: Tensor,
-        num_nodes: int,
-        projection=None,
-    ) -> Tensor:
+    def forward(self, messages: Tensor, projection) -> Tensor:
         if messages.shape[0] == 0:
             return messages.new_zeros((0, self.mid_channels))
-        if projection is None:
-            projection = sphere_projection(vij, idx_i, idx_j, distance, self.cutoff, num_nodes, self.n_lat, self.n_long)
-        if type(self) is SpinConvolution and use_spin_tiles(self, messages):
+        if type(self) in (SpinConvolution, ProjectedSpinConvolution) and use_spin_tiles(self, messages):
             return tiled_spin(self, messages, projection)
         grid = splat_sphere(messages, messages.shape[0], self.n_lat, self.n_long, *projection)
         return self.pool_grid(grid)
+
+
+def spin_fft(spin, messages, projection):
+    """Search-only full-grid counterpart of the tiled MD convolution."""
+    from ..mp.nn.guards import can_inline
+
+    def direct():
+        if type(spin) is SpinConvolution:
+            return spin(messages, projection=projection)
+        return spin(messages, projection)
+
+    # An even native kernel produces an extra sample before the pointwise
+    # activation. An FFT yields just the samples retained by the pool.
+    if (type(spin) not in (ProjectedSpinConvolution, SpinConvolution) or not full_longitude_kernel(spin)
+            or type(spin.act) is not Swish or not all(map(can_inline, (spin, spin.conv, spin.act)))
+            or messages.dtype not in (torch.float32, torch.float64)
+            or (messages.dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest")):
+        from ..mp.fusion_cost import declined
+
+        declined("recipe_contractions")
+        return direct()
+    if not messages.shape[0]:
+        return direct()
+    grid = splat_sphere(messages, messages.shape[0], spin.n_lat, spin.n_long, *projection)
+    return spin.norm(longitude_pool(spin, grid))
+
+
+class SpinConvolution(ProjectedSpinConvolution):
+    """Also accept the raw bond graph when no interpolation table is supplied."""
+
+    def __init__(self, hidden_channels: int, mid_channels: int, n_lat: int,
+                 n_long: int, group_channels: int, cutoff: float):
+        super().__init__(hidden_channels, mid_channels, n_lat, n_long, group_channels)
+        self.cutoff = float(cutoff)
+
+    def forward(self, messages, idx_i=None, idx_j=None, vij=None, distance=None, num_nodes=None, projection=None):
+        if projection is None and messages.shape[0]:
+            if any(value is None for value in (idx_i, idx_j, vij, distance, num_nodes)):
+                raise ValueError("SpinConvolution requires a projection or the complete bond graph")
+            projection = sphere_projection(vij, idx_i, idx_j, distance, self.cutoff, num_nodes, self.n_lat, self.n_long)
+        return super().forward(messages, projection)
 
 
 class MessageBlock(Module):

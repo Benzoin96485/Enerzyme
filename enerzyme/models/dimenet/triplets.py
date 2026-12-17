@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Tuple
 
-import torch
 from torch import Tensor
 
+from ..mp.basis.triplet import triplet_angles as triplet_angles
 from ..mp.graph import path_pairs
 
 
@@ -38,26 +38,3 @@ def directed_triplets(
         triplet_j[mask],
         triplet_k[mask],
     )
-
-
-def triplet_angles(
-    vij: Tensor,
-    idx_kj: Tensor,
-    idx_ji: Tensor,
-) -> Tensor:
-    """Angle at atom ``j`` between directed messages ``k→j`` and ``j→i``.
-
-    ``vij[e] = R[sender] - R[receiver]`` from :class:`DistanceLayer`.
-    The paper / DimeNet++ convention (not the official pretrained TF bug)::
-
-        vec_{j→i} = R_i - R_j = -vij[ji]
-        vec_{j→k} = R_k - R_j =  vij[kj]
-        α = atan2(|vec_ji × vec_jk|, vec_ji · vec_jk)
-    """
-    if idx_kj.numel() == 0:
-        return vij.new_zeros(0)
-    vec_ji = -vij[idx_ji]
-    vec_jk = vij[idx_kj]
-    cosine_like = (vec_ji * vec_jk).sum(dim=-1)
-    sine_like = torch.linalg.cross(vec_ji, vec_jk, dim=-1).norm(dim=-1)
-    return torch.atan2(sine_like, cosine_like)

@@ -8,6 +8,7 @@ from torch.nn import functional as F
 from torch.nn.modules import module as nn_module
 from torch.utils.checkpoint import checkpoint
 
+from ..mp.basis.radial import gaussian_expansion
 from ..mp.block import FnBlock
 from ..mp.graph import _OPPOSITE_TOL, receiver_csr
 from ..mp.head import FeatureHead
@@ -30,7 +31,11 @@ def use_line_tiles(core, ctx):
              nn.Sequential, nn.Linear, nn.LayerNorm, nn.BatchNorm1d)
     if any(block._fn not in (alignn_step, gcn_step) for block in core.blocks if type(block) is FnBlock):
         return False
-    return all(type(m) in plain and not m.training and m._compiled_call_impl is None
+    # Bound FX programs are parameter-free and skipped in the tiled path.
+    programs = {getattr(core.embed, "fn", None)}
+    programs.update(getattr(b.module, "fn", None) for b in core.blocks if type(b) is FnBlock)
+    return all((type(m) in plain or (m in programs and isinstance(m, torch.fx.GraphModule)))
+               and not m.training and m._compiled_call_impl is None
                and "forward" not in vars(m) and not (m._forward_hooks or m._forward_pre_hooks
                or m._backward_hooks or m._backward_pre_hooks)
                and (type(m) is not nn.BatchNorm1d or m.running_mean is not None)
@@ -110,7 +115,7 @@ def _aggregate(embed, layers, size, offsets, counts, endpoints, v_in, v_out, len
     left, right = v_in[src], v_out[dst]
     denom = len_in[src] * len_out[dst]
     cosine = (-(left * right).sum(-1) / denom).clamp(-1.0, 1.0)
-    expanded = torch.exp(embed.angle_coeff * (cosine.unsqueeze(-1) - embed.angle_centers).square())
+    expanded = gaussian_expansion(cosine, embed.angle_centers, embed.angle_coeff)
     angle = embed.angle_mlp(expanded)
     for i, layer in enumerate(layers):
         message = projections[2 * i][src] + projections[2 * i + 1][dst] + layer.edge_gate(angle)

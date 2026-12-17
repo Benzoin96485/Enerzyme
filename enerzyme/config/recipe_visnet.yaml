@@ -1,0 +1,120 @@
+# ViSNet with three independent updates. Carry the bond harmonics across steps.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 16
+        num_rbf: 8
+        max_Za: 100
+        cutoff_sr: 5.0
+        cutoff_fn: cosine
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          window_input: cutoff_values_sr
+          embedding_inputs: {atom_vector_embedding: {irrep: "polynomial:2", width: C}}
+          output_features: {atom_vector_feature: angular}
+          state:
+            angular: {domain: node, irrep: "polynomial:2", width: C}
+            axis: {domain: edge, irrep: "polynomial:2", width: 1}
+            edge: {domain: edge, irrep: 0e, width: C}
+          blocks:
+            embed:
+              ops:
+                - [harmonics, polynomial_harmonics, direction, 2]
+                - [species_j, species, {endpoint: sender, elements: 101, width: C, init: normal}]
+                - [distance_proj, linear, rbf, C]
+                - [filter, mul, distance_proj, window]
+                - [message, mul, filter, species_j]
+                - [neighbors, sum_other_receiver, message]
+                - [mixed, concat, x, neighbors]
+                - [combine, linear, mixed, C]
+                - [left, receiver, combine]
+                - [right, sender, combine]
+                - [pair, add, left, right]
+                - [edge_proj, linear, rbf, C]
+                - [initial, mul, pair, edge_proj]
+              returns: {x: combine, angular: atom_vector_embedding, edge: initial, axis: harmonics}
+            layer1: &layer
+              ops:
+                - &attention
+                  sequence:
+                    - [layernorm, layer_norm, x]
+                    - [vec_layernorm, vector_norm, angular, &vnorm {mode: none, trainable: false}]
+                    - [q_proj, linear, layernorm, C]
+                    - [k_proj, linear, layernorm, C]
+                    - [v_proj, linear, layernorm, C]
+                    - [dk_proj, linear, edge, C]
+                    - [dv_proj, linear, edge, C]
+                    - [key_filter, silu, dk_proj]
+                    - [value_filter, silu, dv_proj]
+                    - [query, receiver, q_proj]
+                    - [key, sender, k_proj]
+                    - [value, sender, v_proj]
+                    - [pair, mul, query, key]
+                    - [logits, head_dot, pair, key_filter, 4]
+                    - [weight, silu, logits]
+                    - [alpha, mul, weight, window]
+                    - [filtered, mul, value, value_filter]
+                    - [message, head_mul, alpha, filtered]
+                    - [aggregated, sum_receiver, message]
+                    - [s_proj, linear, message, 2C]
+                    - [gates, silu, s_proj]
+                    - [[gate, coeff], split, gates]
+                    - [source, sender, vec_layernorm]
+                    - [carried, mul, gate, source]
+                    - [injected, mul, coeff, axis]
+                    - [vector_msg, add, injected, carried]
+                    - [transported, sum_receiver, vector_msg]
+                    - [vec_proj, linear_no_bias, vec_layernorm, 3C]
+                    - [[vec1, vec2, vec3], split, vec_proj]
+                    - [inner, dot, vec1, vec2]
+                    - [o_proj, linear, aggregated, 3C]
+                    - [[scale, factor, shift], split, o_proj]
+                    - [scaled, mul, scale, vec3]
+                    - [dot_term, mul, inner, factor]
+                    - [dx, add, dot_term, shift]
+                    - [x_out, add, x, dx]
+                    - [dv, add, scaled, transported]
+                    - [angular_out, add, angular, dv]
+                - [w_src_proj, linear_no_bias, vec_layernorm, C]
+                - [w_trg_proj, linear_no_bias, vec_layernorm, C]
+                - [src, sender, w_src_proj]
+                - [dst, receiver, w_trg_proj]
+                - [dihedral, rejection_inner, dst, src, axis]
+                - [f_proj, linear, edge, C]
+                - [filter, silu, f_proj]
+                - [de, mul, filter, dihedral]
+                - [edge_out, add, edge, de]
+              returns: {x: x_out, angular: angular_out, edge: edge_out, axis: axis}
+            layer2: *layer
+            layer3:
+              ops:
+                - *attention
+                - [out_norm, layer_norm, x_out]
+                - [vec_out_norm, vector_norm, angular_out, *vnorm]
+              returns: {x: out_norm, angular: vec_out_norm, edge: edge, axis: axis}
+          schedule: [embed, layer1, layer2, layer3]
+      layers:
+        - name: RangeSeparation
+          params: {include_self: true}
+        - name: ExpNormalSmearing
+          params: {trainable: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: two_layer
+            pyramidal: true
+            activation_fn: swish
+            activation_params: {dim_feature: 1, initial_alpha: 1.0, initial_beta: 1.0, learnable: false}
+            keep_feature: false
+        - name: EnergyReduce
+        - name: Force

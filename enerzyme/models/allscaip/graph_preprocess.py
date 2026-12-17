@@ -28,24 +28,21 @@ def get_edge_distance_expansion(
     edge_distance: Tensor,
     device: torch.device,
     dtype: torch.dtype,
+    distance_map: SiLUSmearing | None = None,
 ) -> Tensor:
+    if distance_function == "silu":
+        if distance_map is None:
+            raise ValueError("SiLU distance expansion requires an initialized SiLUSmearing distance_map")
+        # CPU preprocessing can supply distances to a CUDA-resident map.
+        values = distance_map(edge_distance.flatten().to(distance_map.fc1.weight))
+        return values.to(device=device, dtype=dtype)
     expansion_cls = {
         "gaussian": GaussianSmearing,
         "sigmoid": SigmoidSmearing,
         "linear_sigmoid": LinearSigmoidSmearing,
-        "silu": SiLUSmearing,
     }[distance_function]
-    if distance_function == "silu":
-        edge_distance_expansion_func = expansion_cls(
-            0.0, max_radius, edge_distance_expansion_size, basis_width_scalar=2.0
-        ).to(device=device, dtype=dtype)
-    else:
-        edge_distance_expansion_func = expansion_cls(
-            0.0, max_radius, edge_distance_expansion_size, basis_width_scalar=2.0
-        ).to(device=device, dtype=dtype)
-    flat = edge_distance.flatten()
-    out = edge_distance_expansion_func(flat)
-    return out
+    basis = expansion_cls(0.0, max_radius, edge_distance_expansion_size, basis_width_scalar=2.0)
+    return basis.to(device=device, dtype=dtype)(edge_distance.flatten())
 
 
 def get_frequency_vectors(
@@ -137,7 +134,7 @@ def get_node_attention_mask(
         if not use_sincx_mask:
             return None, None, None
         base_mask = None
-        valid_mask = None
+        valid_mask = torch.ones((N_pad, N_pad), dtype=torch.bool, device=node_batch.device)
     else:
         same_graph = node_batch.unsqueeze(1) == node_batch.unsqueeze(0)
         real = node_batch.unsqueeze(0) != -1
@@ -182,7 +179,8 @@ def pad_batch(
     num_graphs: int,
 ) -> tuple[
     Tensor,
-    Tensor,
+    Tensor | None,
+    Tensor | None,
     Tensor,
     Tensor,
     Tensor,
@@ -193,7 +191,6 @@ def pad_batch(
     Tensor | None,
     Tensor,
 ]:
-    device = atomic_numbers.device
     _, num_nodes, _ = neighbor_index.shape
     pad_size = max_atoms - num_nodes
     if pad_size < 0:
@@ -277,12 +274,13 @@ def _default_freequency_list(head_dim: int, lmax: int) -> List[int]:
 def build_graph_attention_data(
     Ra: Tensor,
     Za: Tensor,
-    batch_seg: Tensor,
+    batch_seg: Tensor | None,
     hparams: AllScAIPGraphHParams | None = None,
     charge: Tensor | None = None,
     spin: Tensor | None = None,
     cell: Tensor | None = None,
     prepared: PreparedBiKNN | None = None,
+    distance_map: SiLUSmearing | None = None,
 ) -> GraphAttentionData:
     """
     Build ``GraphAttentionData`` from Enerzyme fields (positions, species, batch).
@@ -290,6 +288,8 @@ def build_graph_attention_data(
     Tensor layout matches fairchem ``data_preprocess_radius_graph`` output.
     """
     hp = hparams or AllScAIPGraphHParams()
+    if batch_seg is None:
+        batch_seg = torch.zeros(Ra.shape[0], dtype=torch.long, device=Ra.device)
     original_device = Ra.device
     if hp.preprocess_on_cpu and original_device.type == "cuda":
         Ra = Ra.cpu()
@@ -311,6 +311,8 @@ def build_graph_attention_data(
     batch_seg = batch_seg.to(device=work_device)
     num_graphs = len(prepared.sizes) if prepared is not None else int(batch_seg.max().item()) + 1
     num_nodes = Za.shape[0]
+    if hp.single_system_no_padding and (num_graphs != 1 or hp.use_padding):
+        raise ValueError("single_system_no_padding requires one unpadded system")
 
     head_dim = hp.hidden_size // hp.atten_num_heads
     lmax_edge = hp.edge_direction_expansion_size - 1
@@ -339,7 +341,9 @@ def build_graph_attention_data(
         knn_lse_scale=hp.knn_lse_scale,
         knn_use_low_mem=hp.knn_use_low_mem,
         knn_pad_size=hp.knn_pad_size,
-        max_atoms=hp.max_atoms if hp.use_padding else None,
+        # pad_batch must see the real atom count so coordinates, species,
+        # masks and pair distances all gain the same number of rows.
+        max_atoms=None,
         compute_dist_pairwise=need_dist_pairwise,
         cell=cell,
         pbc=hp.pbc,
@@ -348,11 +352,10 @@ def build_graph_attention_data(
 
     edge_direction = safe_normalize(disp, dim=-1)
     edge_distance = torch.linalg.vector_norm(disp, dim=-1)
-    src_mask = src_env
-    dst_mask = dst_env
-    if hp.use_envelope:
-        src_mask = envelope_fn(src_env, True)
-        dst_mask = envelope_fn(dst_env, True)
+    # Disabling the smooth envelope keeps the hard attention mask. The
+    # rank tables use +inf to represent absent entries, never valid logits.
+    src_mask = envelope_fn(src_env, hp.use_envelope)
+    dst_mask = envelope_fn(dst_env, hp.use_envelope)
 
     atomic_numbers = Za.long()
     node_batch = batch_seg
@@ -415,6 +418,7 @@ def build_graph_attention_data(
         edge_distance,
         work_device,
         Ra.dtype,
+        distance_map,
     ).view(edge_distance.shape[0], edge_distance.shape[1], hp.edge_distance_expansion_size)
 
     edge_direction_expansion = _spherical_harmonics(

@@ -14,6 +14,8 @@ SO(3) scalar invariance of the edge-frame stack).
 
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn as nn
 from torch import Tensor
@@ -161,3 +163,34 @@ class WignerDCalculator(nn.Module):
         if not zonal_parts:
             return torch.zeros(edge_quaternion.shape[0], 0, device=edge_quaternion.device)
         return torch.cat(zonal_parts, dim=-1)
+
+
+def quaternion_edge_frame(vij: Tensor, edge_len: Tensor | None, wigner_calc: WignerDCalculator, random_gamma: bool):
+    """Return the two degree-major rotations and the sampled quaternion of each bond.
+
+    Both the radial basis and the frame can use the same smooth length. During
+    training the optional independent axial roll must be drawn once per graph.
+    """
+    from . import edge_rotation
+    from .wigner_cg import wigner_from_cg
+
+    device, dtype = vij.device, vij.dtype
+    if edge_len is None:
+        edge_len = safe_norm(vij)
+    edge_quat = build_edge_quaternion(vij, edge_len)
+    if random_gamma and wigner_calc.training:
+        gamma = torch.rand(vij.shape[0], device=device, dtype=dtype) * (2 * math.pi)
+        edge_quat = quaternion_multiply(quaternion_z_rotation(gamma), edge_quat)
+    frame = wigner_calc.cartesian_frame(edge_quat)
+    if (torch.compiler.is_compiling() and wigner_calc.training and vij.is_cuda
+            and dtype == torch.float32 and wigner_calc.lmax == 2 and not torch.is_autocast_enabled()):
+        # Rounding near an Euler pole can make acos singular in force training.
+        # Couple two copies of the same Cartesian l=1 rotation for the l=2 block.
+        quadrupole = getattr(wigner_calc, "_quadrupole_cg", None)
+        coefficients = (lambda _: quadrupole.to(frame)) if quadrupole is not None else None
+        D_full = wigner_from_cg(frame, 2, coefficients=coefficients)
+        Dt_full = D_full.transpose(-1, -2)
+    else:
+        D_full, Dt_full = edge_rotation(vij, wigner_calc.lmax, wigner_calc, frame=frame)
+
+    return D_full, Dt_full, edge_quat

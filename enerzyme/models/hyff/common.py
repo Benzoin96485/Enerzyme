@@ -5,16 +5,12 @@ import math
 import torch
 from torch import nn
 
+from ..mp.basis.envelope import smoothstep_window
 from ..mp.basis.radial import GaussianSmearing
 from ..mp.ops import segment_softmax
+from ..mp.ops.coordination import coordination as coordination
 
-
-def switch(r, cutoff, width, c3):
-    # Evaluate from the outside to avoid cancellation near the cutoff.
-    x = ((cutoff - r) / width).clamp(0, 1)
-    if c3:
-        return x**4 * (35 + x * (-84 + x * (70 - 20 * x)))
-    return x**3 * (10 + x * (-15 + 6 * x))
+switch = smoothstep_window
 
 
 class RadialBasis(GaussianSmearing):
@@ -33,10 +29,6 @@ class RadialBasis(GaussianSmearing):
         if self.cosine:
             basis = basis * (0.5 + 0.5 * torch.cos(r * (math.pi / self.cutoff)))[:, None]
         return basis
-
-
-def coordination(degree, typical):
-    return torch.stack((torch.log1p(degree / typical), degree / (degree + typical)), -1)
 
 
 class ElectronicAttention(nn.Module):

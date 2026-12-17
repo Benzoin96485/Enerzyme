@@ -37,6 +37,28 @@ def sparse_pair_tiles(function, distances, receivers, senders, node_fields, limi
     return output
 
 
+def intramolecular_pairs(batch_seg: torch.Tensor):
+    """List i < j with equal graph labels, lexicographically, using O(N + pairs) space.
+
+    Stable grouping keeps each molecule's atom indices in their original order.
+    For each original row i, its valid partners are precisely the suffix after
+    its position in that group. Generate only these suffixes, even if atoms
+    are interleaved or the labels have gaps.
+    """
+    labels = batch_seg.contiguous()
+    grouped, order = labels.sort(stable=True)
+    rank = torch.empty_like(order)
+    rank.scatter_(0, order, torch.arange(labels.numel(), device=order.device))
+    end = torch.searchsorted(grouped, labels, right=True)
+    counts = end - rank - 1
+    left = torch.repeat_interleave(counts)
+    # The last output index of a row plus this offset equals end[i] - 1.
+    offsets = end - counts.cumsum(0)
+    right = offsets.index_select(0, left)
+    right.add_(torch.arange(left.numel(), device=order.device))
+    return left, order.index_select(0, right)
+
+
 def unique_pair_tiles(n, limit, device):
     """One copy of each unordered pair, keeping index memory bounded."""
     if n * (n - 1) // 2 <= limit:
@@ -50,8 +72,19 @@ def unique_pair_tiles(n, limit, device):
             yield i + start, j + other
 
 
-def molecular_systems(Ra, batch_seg, cell, pbc, N):
+def prepare_molecules(Ra, batch_seg, cell, pbc, N):
+    """Freeze only isolated molecule membership, never coordinates or a lattice."""
+    if cell is not None or pbc is not None:
+        return None
+    return tuple(ids for ids, _ in molecular_systems(Ra, batch_seg, cell, pbc, N))
+
+
+def molecular_systems(Ra, batch_seg, cell, pbc, N, prepared=None):
     """Yield global atom indices and an optional cell for each independent system."""
+    if prepared is not None:
+        for ids in prepared:
+            yield ids, None
+        return
     size = len(N) if isinstance(N, (tuple, list)) or getattr(N, "ndim", 0) else None
     if size is None:
         size = int(batch_seg.max()) + 1 if batch_seg is not None and len(Ra) else 1

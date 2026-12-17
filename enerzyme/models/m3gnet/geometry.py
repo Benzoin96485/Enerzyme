@@ -8,15 +8,13 @@ stay in the triplet list: they are different bonds even when ``idx_j`` matches.
 
 from __future__ import annotations
 
-from typing import NamedTuple, Tuple
+from typing import NamedTuple
 
 import torch
 from torch import Tensor
 
+from ..mp.basis.triplet import bond_angle as bond_angle
 from ..mp.graph import receiver_pairs
-
-
-_COS_EPS = 1e-7
 
 
 class ThreeBodyPairs(NamedTuple):
@@ -44,20 +42,3 @@ def receiver_triplets(
     kept = torch.where(dist <= float(threebody_cutoff))[0]
     pairs = receiver_pairs(idx_i, num_nodes, kept)
     return ThreeBodyPairs(pairs.first, pairs.second)
-
-
-def bond_angle(vij: Tensor, idx_ij: Tensor, idx_ik: Tensor) -> Tensor:
-    """Angle at the receiver between ``vij[ij]`` and ``vij[ik]``, in ``(0, π)``.
-
-    Cosine is clamped away from ±1, the same tolerance matgl uses before
-    ``acos``.
-    """
-    if idx_ij.numel() == 0:
-        return vij.new_zeros(0)
-    left = vij[idx_ij]
-    right = vij[idx_ik]
-    norm_left = left.norm(dim=-1).clamp(min=1e-12)
-    norm_right = right.norm(dim=-1).clamp(min=1e-12)
-    cosine = (left * right).sum(dim=-1) / (norm_left * norm_right)
-    cosine = cosine.clamp(min=-1.0 + _COS_EPS, max=1.0 - _COS_EPS)
-    return torch.acos(cosine)

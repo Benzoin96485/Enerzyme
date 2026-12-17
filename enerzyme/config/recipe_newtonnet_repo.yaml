@@ -1,0 +1,70 @@
+# The InteractionNet variant transports Cartesian force features. Its
+# latent force sums the channels of v. Fa still comes from the energy.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 128
+        num_rbf: 20
+        max_Za: 94
+        cutoff_sr: 5.0
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: true
+          window_exponent: 9
+          output_features:
+            latent_force: {state: v, reduce: sum}
+          blocks:
+            layer0: &interaction
+              ops:
+                - [radial, linear_no_bias, rbf, C]
+                - [edge, mul, radial, window]
+                - [a_hidden, linear, x, C]
+                - [a_act, silu, a_hidden]
+                - [a, linear, a_act, C]
+                - [center, receiver, a]
+                - [neighbor, sender, a]
+                - [weighted, mul, edge, center]
+                - [message, mul, weighted, neighbor]
+                - [delta, sum_receiver, message]
+                - [atom, add, x, delta]
+                - [dir_hidden, linear_no_bias, message, C]
+                - [dir_act, silu, dir_hidden]
+                - [dir_gate, linear_no_bias, dir_act, C]
+                - [directional, mul, dir_gate, direction]
+                - [gate_hidden, linear_no_bias, message, C]
+                - [gate_act, silu, gate_hidden]
+                - [gate, linear_no_bias, gate_act, C]
+                - [previous, sender, v]
+                - [transport, mul, gate, previous]
+                - [total, add, directional, transport]
+                - [force_update, sum_receiver, total]
+                - [force, add, v, force_update]
+                - [mixed, linear_no_bias, force, C]
+                - [correction, dot, force, mixed]
+                - [next_atom, add, atom, correction]
+              returns: [next_atom, force]
+            layer1: *interaction
+            layer2: *interaction
+          schedule: [layer0, layer1, layer2]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: default, trainable: false, apply_cutoff_fn: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: mlp
+            num_hidden_layers: 2
+            activation_fn: swish
+            activation_params: {dim_feature: 1, initial_alpha: 1.0, initial_beta: 1.0, learnable: false}
+        - name: EnergyReduce
+        - name: Force

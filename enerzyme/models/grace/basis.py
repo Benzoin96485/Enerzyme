@@ -15,16 +15,9 @@ import torch
 from torch import Tensor
 from torch.nn import Linear, Module
 
+from ..mp.equivariant.degree_blocks import modulate_harmonics
 from .coupling import DegreeMix, SparseCGProduct
 from .features import scatter_blocks, scale_features, zeros_like_degrees
-
-
-def _scale_harmonics(radial: Tensor, harmonics: Sequence[Tensor]) -> List[Tensor]:
-    """``R_{n l}(r) Y_{lm}`` with a radial channel on every degree."""
-    scaled: List[Tensor] = []
-    for degree, block in enumerate(harmonics):
-        scaled.append(radial[:, :, degree].unsqueeze(-1) * block.unsqueeze(1))
-    return scaled
 
 
 class AtomicBasis(Module):
@@ -61,18 +54,6 @@ class AtomicBasis(Module):
                 epsilon=epsilon,
             )
 
-    def _scalar_edges(
-        self, radial: Tensor, harmonics: Sequence[Tensor], weights: Tensor
-    ) -> List[Tensor]:
-        edges: List[Tensor] = []
-        for degree, block in enumerate(harmonics):
-            edges.append(
-                radial[:, :, degree].unsqueeze(-1)
-                * weights.unsqueeze(-1)
-                * block.unsqueeze(1)
-            )
-        return edges
-
     def forward(
         self,
         radial: Tensor,
@@ -93,7 +74,7 @@ class AtomicBasis(Module):
         if radial.shape[0] == 0:
             return zeros_like_degrees(neighbor_scale, n_atoms, self.n_rad, self.lmax)
         scalar = scatter_blocks(
-            self._scalar_edges(radial, harmonics, self.embed(embedding)[senders]),
+            modulate_harmonics(radial, harmonics, self.embed(embedding)[senders]),
             receivers,
             n_atoms,
         )
@@ -103,7 +84,7 @@ class AtomicBasis(Module):
         if messages is None:
             raise RuntimeError("this GRACE layer expects an equivariant indicator")
         gathered = [block[senders] for block in messages]
-        coupled = self.edge_product(_scale_harmonics(radial, harmonics), gathered)
+        coupled = self.edge_product(modulate_harmonics(radial, harmonics), gathered)
         coupled = scale_features(
             scatter_blocks(coupled, receivers, n_atoms), neighbor_scale
         )

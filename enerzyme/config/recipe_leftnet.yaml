@@ -1,0 +1,101 @@
+# The environment and frame weights are computed once, then used by four
+# independently parameterized message and transition blocks.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 128
+        num_rbf: 32
+        max_Za: 94
+        cutoff_sr: 5.0
+        cutoff_fn: cosine
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: true
+          local_frame: {center: molecule, eps: 1.e-10}
+          state:
+            weights: {domain: edge, irrep: 0e, width: 3C+R}
+          blocks:
+            environment:
+              ops:
+                - [basis, linear, rbf, C]
+                - [hidden, silu, basis]
+                - [filter, linear, hidden, C]
+                - [radial, mul, window, filter]
+                - [neighbor, sender, x]
+                - [message, mul, radial, neighbor]
+                - [neighbors, sum_receiver, message]
+                - [scalar, edge_residual, x, neighbors]
+                - [projected, linear, scalar, C]
+                - [activated, silu, projected]
+                - [source, sender, activated]
+                - [directions, mul, radial, frame_direction]
+                - [weighted, mul, source, directions]
+                - [vectors, sum_receiver, weighted]
+                - [pair, frame_pair, vectors, edge_frame, {order: sender_receiver, normalize: false}]
+                - [masked, mul, window, pair]
+                - [combined, concat, masked, radial]
+                - [edges, concat, combined, rbf]
+              returns: {x: scalar, v: v, weights: edges}
+            layer0: &interaction
+              ops:
+                - [node_hidden, linear, x, C]
+                - [node_act, silu, node_hidden]
+                - [node_proj, linear, node_act, 3C]
+                - [rbf_proj, linear, rbf, 3C]
+                - [edge_hidden, linear, weights, 3C]
+                - [edge_act, silu, edge_hidden]
+                - [edge_proj, linear, edge_act, 3C]
+                - [gate, mul, rbf_proj, edge_proj]
+                - [source, sender, node_proj]
+                - [message, mul, gate, source]
+                - [[scalar, vector, radial], split, message]
+                - [vector_gate, scale, vector, 0.5773502691896258]
+                - [neighbor, sender, v]
+                - [transport, mul, vector_gate, neighbor]
+                - [directional, mul, radial, frame_direction]
+                - [total, add, transport, directional]
+                - [scaled, scale, total, inv_sqrt_C]
+                - [ds, sum_receiver, scalar]
+                - [dv, sum_receiver, scaled]
+                - [s1, edge_residual, x, ds]
+                - [v1, edge_residual, v, dv]
+                # Replace the norm with [length, frame_reduce, a, node_frame]
+                # to use the learned three-axis node-frame projection.
+                - [projection, linear_no_bias, v1, 2C]
+                - [[a, b], split, projection]
+                - [length, norm, a, 1.e-10]
+                - [product, dot, a, b]
+                - [correlation, scale, product, inv_sqrt_C]
+                - [inputs, concat, s1, length]
+                - [mix, linear, inputs, C]
+                - [mix_act, silu, mix]
+                - [mixed, linear, mix_act, 3C]
+                - [[u, w, factor], split, mixed]
+                - [uw, add, u, w]
+                - [update, add, uw, correlation]
+                - [delta_s, scale, update, 0.7071067811865475]
+                - [delta_v, mul, factor, b]
+                - [s2, add, s1, delta_s]
+                - [v2, add, v1, delta_v]
+              returns: {x: s2, v: v2, weights: weights}
+            layer1: *interaction
+            layer2: *interaction
+            layer3: *interaction
+          schedule: [environment, layer0, layer1, layer2, layer3]
+      layers:
+        - name: RangeSeparation
+        - name: ExpNormalSmearing
+          params: {alpha: 1.0, trainable: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: dense}
+        - name: EnergyReduce
+        - name: Force

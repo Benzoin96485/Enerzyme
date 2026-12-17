@@ -65,6 +65,12 @@ def _residual(dim: int, scale: float, mode: str) -> nn.Parameter:
     return weight
 
 
+def angle_weight(angle_switch, edge_ij, edge_ik):
+    if torch.compiler.is_compiling() and angle_switch.device.type == "cpu":
+        # A single indexed backward preserves contributions from both legs.
+        return angle_switch[torch.stack((edge_ij, edge_ik))].prod(0)
+    return angle_switch[edge_ij] * angle_switch[edge_ik]
+
 
 class RepFlowBlock(nn.Module):
     """Parallel or sequential node / edge / angle update."""
@@ -97,6 +103,8 @@ class RepFlowBlock(nn.Module):
         self.n_multi_edge_message = n_multi_edge_message
         self.update_angle = update_angle
         self.update_style = update_style
+        self.update_residual = update_residual
+        self.update_residual_init = update_residual_init
         self.activation = activation
         self.a_compress_rate = a_compress_rate
         self.a_compress_use_split = a_compress_use_split
@@ -243,12 +251,7 @@ class RepFlowBlock(nn.Module):
         num_edges: int,
     ) -> Tensor:
         assert self.edge_from_angle is not None
-        if torch.compiler.is_compiling() and angle_switch.device.type == "cpu":
-            # Accumulate both legs of the angular switch in a single indexed
-            # backward. Separate reads can lose a contribution in CPU fusion.
-            weight = angle_switch[torch.stack((edge_ij, edge_ik))].prod(0)
-        else:
-            weight = angle_switch[edge_ij] * angle_switch[edge_ik]
+        weight = angle_weight(angle_switch, edge_ij, edge_ik)
         reduced = scatter_sum(hidden * weight.unsqueeze(-1), edge_ij, num_edges)
         reduced = reduced / self.angular_scale
         if not self.smooth_edge_update:

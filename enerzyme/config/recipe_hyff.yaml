@@ -1,0 +1,151 @@
+# HyFF Presto. The first shell seeds vectors and traceless rank-two tensors.
+# The second transports all three orders over the wider neighborhood.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 32
+        num_rbf: 32
+        max_Za: &elements 83
+        cutoff_sr: 4.5
+        Hartree_in_E: 1.0
+        Bohr_in_R: 0.5291772108
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          state:
+            vector: {domain: node, irrep: 1o, width: 16}
+            tensor: {domain: node, irrep: 'stf:2', width: 16}
+          output_mode: layers
+          blocks:
+            seed:
+              cutoff: 3.5
+              ops:
+                - sequence: &encode
+                    - [scalar_norm, layer_norm, x]
+                    - [sender0, linear, scalar_norm, &channels {width: C, init: torch}]
+                    - [sender1, silu, sender0]
+                    - [radial0, linear, rbf, {width: 64, init: torch}]
+                    - [radial1, silu, radial0]
+                    - [safe, clamp, bond_length, {min: 1.0e-9}]
+                    - [u, normalize_moment, bond_vector, safe]
+                    - [q, stf_outer, u, u]
+                - [sender2, linear, sender1, &seed_width {width: 24, init: torch}]
+                - [radial2, linear, radial1, *seed_width]
+                - [env, switch_window, bond_length, {cutoff: 3.5, width: 1.0, order: 2}]
+                - sequence: &gates
+                    - [neighbor, sender, sender2]
+                    - [quarter, scale, env, 0.25]
+                    - [filter, mul, quarter, radial2]
+                    - [weights, mul, neighbor, filter]
+                - [[ms, vr, tr], split, weights]
+                - [mv, mul, vr, u]
+                - [mt, mul, tr, q]
+                - sequence: &aggregate
+                    - [ds, sum_receiver, ms]
+                    - [dv, sum_receiver, mv]
+                    - [dt, sum_receiver, mt]
+                    - [s_out, linear_no_bias, ds, *channels]
+                    - [s, add, x, s_out]
+                - [v_current, linear_no_bias, dv, &tensor_width {width: 16, init: torch}]
+                - [t_current, linear_no_bias, dt, *tensor_width]
+                - sequence: &invariants
+                    - [v_mix, linear_no_bias, v_current, *channels]
+                    - [t_mix, linear_no_bias, t_current, *channels]
+                    - [[vu, vv], split, v_mix]
+                    - [[tu, tv], split, t_mix]
+                    - [v2, dot, vv, vv]
+                    - [t2, dot, tv, tv]
+                    - [squared, concat, v2, t2]
+                    - [norms, sqrt_offset, squared, 1.0e-8]
+                    - [inv_v, rsqrt_offset, v2, 1.0]
+                    - [inv_t, rsqrt_offset, t2, 1.0]
+                    - [vn, mul, inv_v, vv]
+                    - [tn, mul, inv_t, tv]
+                    - [cubic, stf_trace_cube, tn]
+                    - [applied, stf_apply, vn, tn]
+                    - [vTv, dot, applied, vn]
+                    - [vTTv, dot, applied, applied]
+                    - [update_norm, layer_norm, s]
+                    - [scalars, concat, update_norm, norms]
+                    - [moments, concat, scalars, cubic]
+                    - [mixed, concat, vTv, vTTv]
+                    - [environment, concat, moments, mixed]
+                - [expert, species_mlp, environment, {max_Za: *elements, hidden: 64, width: 96}]
+                - [[us, vd, vg, td, tg], split_widths, expert, [C, 16, 16, 16, 16]]
+                - sequence: &scalar_update
+                    - [dots_v, dot, vu, vv]
+                    - [dots_t, dot, tu, tv]
+                    - [dots, concat, dots_v, dots_t]
+                    - [scales, concat, vd, td]
+                    - [gated, mul, scales, dots]
+                    - [closure, linear_no_bias, gated, *channels]
+                    - [residual, add, s, us]
+                    - [updated, add, residual, closure]
+                - [cv, stf_apply, vv, tu]
+                - [ct, stf_outer, vv, vu]
+                - [gain_v, tanh_channel_scale, cv, 0.05]
+                - [gain_t, tanh_channel_scale, ct, 0.0]
+                - [vu_cross, add, vu, gain_v]
+                - [tu_cross, add, tu, gain_t]
+                - [v_step, mul, vg, vu_cross]
+                - [t_step, mul, tg, tu_cross]
+                - [v_next, add, v_current, v_step]
+                - [t_next, add, t_current, t_step]
+              returns: {x: updated, vector: v_next, tensor: t_next}
+            refine:
+              ops:
+                - sequence: *encode
+                - [sender2, linear, sender1, &refine_width {width: 56, init: torch}]
+                - [radial2, linear, radial1, *refine_width]
+                - [env, switch_window, bond_length, {cutoff: 4.5, width: 1.0, order: 2}]
+                - sequence: *gates
+                - [[ss, vr, wv, wtv, tr, wt, wvt], split, weights]
+                - [v_in, linear_no_bias, vector, &edge_width {width: 8, init: torch}]
+                - [t_in, linear_no_bias, tensor, *edge_width]
+                - [v_src, sender, v_in]
+                - [t_src, sender, t_in]
+                - [uv, dot, u, v_src]
+                - [qt, dot, q, t_src]
+                - [s_from_v, mul, wvt, uv]
+                - [s_from_t, mul, wtv, qt]
+                - [sv, add, ss, s_from_v]
+                - [ms, add, sv, s_from_t]
+                - [v_self, mul, wv, v_src]
+                - [v_radial, mul, vr, u]
+                - [tv_src, stf_apply, u, t_src]
+                - [v_from_t, mul, wtv, tv_src]
+                - [v_pair, add, v_self, v_radial]
+                - [mv, add, v_pair, v_from_t]
+                - [t_self, mul, wt, t_src]
+                - [t_radial, mul, tr, q]
+                - [vt_src, stf_outer, u, v_src]
+                - [t_from_v, mul, wvt, vt_src]
+                - [t_pair, add, t_self, t_radial]
+                - [mt, add, t_pair, t_from_v]
+                - sequence: *aggregate
+                - [v_out, linear_no_bias, dv, *tensor_width]
+                - [t_out, linear_no_bias, dt, *tensor_width]
+                - [v_current, add, v_out, vector]
+                - [t_current, add, t_out, tensor]
+                - sequence: *invariants
+                - [expert, species_mlp, environment, {max_Za: *elements, hidden: 64, width: 64}]
+                - [[us, vd, td], split_widths, expert, [C, 16, 16]]
+                - sequence: *scalar_update
+              returns: {x: updated, vector: v_current, tensor: t_current}
+          schedule: [seed, refine]
+      layers:
+        - name: RangeSeparation
+        - name: AtomicStateEmbedding
+        - name: HyFFRadial
+          params: {family: cartesian}
+        - name: Core
+        - name: NormalizedEnergyReadout
+        - name: EnergyReduce
+        - name: Force

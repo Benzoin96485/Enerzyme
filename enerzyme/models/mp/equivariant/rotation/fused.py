@@ -16,6 +16,7 @@ from typing import NamedTuple
 
 import torch
 
+from .wigner_cartesian import CartesianWigner
 from .wigner_jd import (
     rotation_matrix_to_euler,
     wigner_D,
@@ -190,11 +191,17 @@ class OrderProjection(torch.nn.Module):
 
 
 class SO3RotationFused(OrderProjection):
-    """EquiformerV3 rotation with fused m-primary permutation."""
+    """EquiformerV3 rotation with fused m-primary permutation.
 
-    def __init__(self, lmax, mmax, use_rotation_mask=False):
+    Set ``use_cartesian=True`` to use the low-degree polynomial in
+    ``edge_rotation`` for internally constructed frames. Passing a matrix
+    directly always retains the existing Euler-angle interpretation.
+    """
+
+    def __init__(self, lmax, mmax, use_rotation_mask=False, *, use_cartesian=False):
         super().__init__(lmax, mmax)
         self.use_rotation_mask = use_rotation_mask
+        self.cartesian = CartesianWigner(lmax) if use_cartesian and 1 <= lmax <= 3 else None
 
     def for_edges(self, rot_mat3x3):
         wigner = self._rotation_to_wigner_matrix(rot_mat3x3, 0, self.lmax)

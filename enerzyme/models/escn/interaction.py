@@ -41,8 +41,9 @@ class EdgeBlock(torch.nn.Module):
         rbf: torch.Tensor,
         source_element: torch.Tensor,
         target_element: torch.Tensor,
+        projected: bool = False,
     ) -> torch.Tensor:
-        x_dist = self.fc1_dist(rbf)
+        x_dist = rbf if projected else self.fc1_dist(rbf)
         source_embedding = self.source_embedding(source_element)
         target_embedding = self.target_embedding(target_element)
         x_edge = self.act(source_embedding + target_embedding + x_dist)
@@ -104,20 +105,21 @@ class MessageBlock(torch.nn.Module):
         edge_index: torch.Tensor,
         SO3_edge_rot,
         mappingReduced,
+        projected: bool = False,
     ):
+        extra = (True,) if projected else ()
         if (not torch.compiler.is_compiling() and can_tile_degree_rotation(SO3_edge_rot)
                 and use_receiver_tiles(self, rbf)):
+            # Reorder and slice the projected rows with the same permutation
+            # as the rotations when receiver tiling is active.
             def apply_tile(nodes, numbers, basis, edges, rotation):
-                return self._messages(nodes, numbers, basis, edges, rotation, mappingReduced)
+                return self._messages(nodes, numbers, basis, edges, rotation, mappingReduced, *extra)
             return degree_messages(apply_tile, x, Za, rbf, edge_index, SO3_edge_rot)
-        return self._messages(x, Za, rbf, edge_index, SO3_edge_rot, mappingReduced)
+        return self._messages(x, Za, rbf, edge_index, SO3_edge_rot, mappingReduced, *extra)
 
-    def _messages(self, x, Za, rbf, edge_index, SO3_edge_rot, mappingReduced):
-        x_edge = self.edge_block(
-            rbf,
-            Za[edge_index[0]],
-            Za[edge_index[1]],
-        )
+    def _messages(self, x, Za, rbf, edge_index, SO3_edge_rot, mappingReduced, projected=False):
+        args = rbf, Za[edge_index[0]], Za[edge_index[1]]
+        x_edge = self.edge_block(*args, projected=True) if projected else self.edge_block(*args)
 
         x_source = x.clone()
         x_target = x.clone()
@@ -192,15 +194,10 @@ class LayerBlock(torch.nn.Module):
         edge_index: torch.Tensor,
         SO3_edge_rot,
         mappingReduced,
+        projected: bool = False,
     ):
-        x_message = self.message_block(
-            x,
-            Za,
-            rbf,
-            edge_index,
-            SO3_edge_rot,
-            mappingReduced,
-        )
+        args = x, Za, rbf, edge_index, SO3_edge_rot, mappingReduced
+        x_message = self.message_block(*args, projected=True) if projected else self.message_block(*args)
 
         max_lmax = max(self.lmax_list)
         x_grid_message = x_message.to_grid(self.SO3_grid, lmax=max_lmax)

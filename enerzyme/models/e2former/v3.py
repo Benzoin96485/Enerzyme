@@ -6,18 +6,14 @@ The schedules and attention equations follow the paper. See IQuestLab/UBio-MolFM
 
 from __future__ import annotations
 
-import math
-
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from ..mp.block import Block
 from ..mp.equivariant import get_normalization_layer
 from ..mp.equivariant.sph.linear import SO3Linear
-from ..mp.equivariant.kernels import sparse_qk, sparse_v_agg
 from ..mp.nn.radial_mlp import PairRadialMLP
-from ..mp.ops import scatter_sum, segment_softmax
+from ..mp.ops.attention import attention_weights, sparse_head_dot, sparse_weighted_sum
 from ..equiformer_v3.interaction import FeedForwardNetwork
 from .so3_ops import SO3Linear2Scalar
 
@@ -69,37 +65,28 @@ class RoleAttention(nn.Module):
             directional = torch.stack([part.sum(-1) for part in dots.split((1, 3, 5), -1)], -1)
             gate = self.direction(directional) * edge
 
-        table = graph.neighbors
-        if table is None:
-            logits = (q.index_select(0, graph.i) * k.index_select(0, graph.j)).sum(-1)
-            logits = logits * gate * self.scale
-        else:
-            padded = sparse_qk(q, k, table.index, table.pad(gate), scale=self.scale)
-            logits = padded.flatten(0, 1).index_select(0, table.slots)
-
+        logits = sparse_head_dot(
+            q, k, graph.i, graph.j, self.heads, gate=gate, scale=self.scale,
+            table=graph.neighbors, optimize=graph.neighbors is not None,
+        )
         if self.flash:
-            return F.softplus(logits) * eta * graph.cutoff
+            return attention_weights(logits, graph.i, q.size(0), normalization="softplus",
+                                     eta=eta, cutoff=graph.cutoff)
         # A null weight implements the additive 1e-3 *before* max subtraction.
-        return segment_softmax(logits, graph.i, q.size(0), envelope=graph.cutoff,
-                               null_logit=logits.new_full((), math.log(1e-3)), detach_max=True)
+        return attention_weights(logits, graph.i, q.size(0), cutoff=graph.cutoff, null_mass=1e-3)
 
     def forward(self, target, source, nodes, graph):
         n = target.size(0)
-        q = self.query(target).view(n, self.heads, self.head_dim)
-        k = self.key(source).view(source.size(0), self.heads, self.head_dim)
+        q = self.query(target)
+        k = self.key(source)
         edge = self.radial(graph.rbf, nodes.index_select(0, graph.query_atoms),
                            nodes.index_select(0, graph.source_atoms), graph.i, graph.j)
         alpha = self._weights(q, k, target, edge, graph)
         # One weight per head, shared across all magnetic components.
-        v = self.value(source).unflatten(-1, (self.heads, -1))
-        if graph.neighbors is None:
-            messages = v.index_select(0, graph.j) * alpha[:, None, :, None]
-            result = scatter_sum(messages, graph.i, n).flatten(2)
-        else:
-            table = graph.neighbors
-            values = v.transpose(2, 3).flatten(1, 2)
-            result = sparse_v_agg(values, table.pad(alpha), table.index)
-            result = result.view(n, 9, -1, self.heads).transpose(2, 3).flatten(2)
+        result = sparse_weighted_sum(
+            alpha, self.value(source), graph.i, graph.j, n,
+            table=graph.neighbors, optimize=graph.neighbors is not None,
+        )
         return self.out(result)
 
 

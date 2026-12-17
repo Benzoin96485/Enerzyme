@@ -5,6 +5,7 @@ from typing import NamedTuple
 import torch
 from torch.nn import functional as F
 
+from ..mp.basis.hermite import hermite_coefficients, hermite_values
 from ..mp.ops import scatter_sum
 
 
@@ -16,13 +17,8 @@ class TauriAttentionTables(NamedTuple):
     radial: tuple[torch.Tensor, ...]
 
     def messages(self, radius, send, recv, harmonics, cutoff, layout=None):
-        coordinate = radius / self.spacing
-        intervals = self.coefficients.shape[1]
-        index = coordinate.long().clamp(0, intervals - 1)
-        t = (coordinate - index)[:, None]
         pair = self.types[recv] * len(self.values) + self.types[send]
-        c0, c1, c2, c3 = self.coefficients[pair, index].unbind(1)
-        heads = cutoff[:, None] * (c0 + t * (c1 + t * (c2 + t * c3)))
+        heads = cutoff[:, None] * hermite_values(radius, self.coefficients, self.spacing, pair)
         inv, ev = heads.chunk(2, dim=-1)
         if layout is not None:
             from .tauri_messages import WeightedMessages
@@ -46,24 +42,11 @@ def _radial_samples(filters, basis, derivative):
     return radial, slope
 
 
-def _coefficients(samples, slopes, spacing, dtype):
-    # Input dimensions are [..., grid, channel].
-    dy = samples[..., 1:, :] - samples[..., :-1, :]
-    left = slopes[..., :-1, :] * spacing
-    right = slopes[..., 1:, :] * spacing
-    return torch.stack((samples[..., :-1, :], left, 3 * dy - 2 * left - right,
-                        left + right - 2 * dy), dim=-2).to(dtype).contiguous()
-
-
 def radial_values(radius, coefficients, spacing):
     if radius.is_cuda and radius.dtype == torch.float32:
         from .tauri_radial import RadialFilters
         return RadialFilters.apply(radius, coefficients, spacing)
-    coordinate = radius / spacing
-    index = coordinate.long().clamp(0, len(coefficients) - 1)
-    t = (coordinate - index)[:, None]
-    c0, c1, c2, c3 = coefficients[index].unbind(1)
-    return c0 + t * (c1 + t * (c2 + t * c3))
+    return hermite_values(radius, coefficients, spacing)
 
 
 @torch.no_grad()
@@ -100,12 +83,13 @@ def build_attention_tables(model, z, charge, spin, representatives, types):
         factor = (query[:, None].double() * key[None, :].double()).flatten(0, 1) / norm
         samples.append(torch.einsum("phd,ghd->pgh", factor, radial.reshape(len(grid), 4, -1)))
         slopes.append(torch.einsum("phd,ghd->pgh", factor, dr.reshape(len(grid), 4, -1)))
-    pair_table = _coefficients(torch.cat(samples, -1), torch.cat(slopes, -1), spacing, x.dtype)
+    pair_table = hermite_coefficients(torch.cat(samples, -1), torch.cat(slopes, -1), spacing, x.dtype)
     radial_tables = []
     for layer in model.layers[1:]:
         filters = layer.attention
         inv, di = _radial_samples(filters.filter_net_inv, basis, derivative)
         ev, de = _radial_samples(filters.filter_net_ev, basis, derivative)
-        radial_tables.append(_coefficients(torch.cat((inv, ev), -1), torch.cat((di, de), -1),
-                                           spacing, x.dtype))
+        radial_tables.append(hermite_coefficients(
+            torch.cat((inv, ev), -1), torch.cat((di, de), -1), spacing, x.dtype
+        ))
     return TauriAttentionTables(pair_table, types, values, spacing, tuple(radial_tables))

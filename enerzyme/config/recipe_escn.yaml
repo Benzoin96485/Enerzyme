@@ -1,0 +1,136 @@
+# Two eSCN layers with independent parameters. Only layer two has a skip.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 64
+        num_rbf: 32
+        max_Za: 94
+        cutoff_sr: 6.0
+        cutoff_fn: polynomial
+        recipe:
+          schema: 2
+          edge_convention: swap
+          vectors: false
+          sphere: {lmax: 2, mmax: 2, edge_sign: -1}
+          blocks:
+            seed:
+              ops:
+                - [seed, linear, x, &C {width: C, init: torch}]
+                - [initial, sphere_seed, seed]
+              returns: {x: seed, s: initial}
+            first:
+              ops:
+                - &interaction
+                  sequence:
+                    - [dist, linear, rbf, *C]
+                    - [source, species, {endpoint: sender, elements: 95, width: C}]
+                    - [target, species, {endpoint: receiver, elements: 95, width: C}]
+                    - [pair, add, source, target]
+                    - [attr, add, pair, dist]
+                    - [act, silu, attr]
+                    - [edge_proj, linear, act, *C]
+                    - [edge, silu, edge_proj]
+                    # Each order has separate input, gate and output maps.
+                    - [src_features, sender, s]
+                    - [src_local, rotate, src_features]
+                    - [[src_m0, src_m1, src_m2], so2_split, src_local]
+                    - [src_fc1_dist0, linear, edge, &H {width: 2C, init: torch}]
+                    - [src_gate0, silu, src_fc1_dist0]
+                    - [src_fc1_m0, linear_no_bias, src_m0, *H]
+                    - [src_gated0, mul, src_gate0, src_fc1_m0]
+                    - [src_fc2_m0, linear_no_bias, src_gated0, &L0 {width: 3C, init: torch}]
+                    # Nonzero orders share weights across the two signs.
+                    - [src_m1_fc1_dist, linear, edge, &pair_H {width: 4C, init: torch}]
+                    - [src_m1_gates, silu, src_m1_fc1_dist]
+                    - [[src_m1_gate_r, src_m1_gate_i], split, src_m1_gates]
+                    - [src_m1_fc1_r, linear_no_bias, src_m1, *H]
+                    - [src_m1_gated_r, mul, src_m1_gate_r, src_m1_fc1_r]
+                    - [src_m1_fc2_r, linear_no_bias, src_m1_gated_r, *H]
+                    - [src_m1_fc1_i, linear_no_bias, src_m1, *H]
+                    - [src_m1_gated_i, mul, src_m1_gate_i, src_m1_fc1_i]
+                    - [src_m1_fc2_i, linear_no_bias, src_m1_gated_i, *H]
+                    - [src_m1_out, so2_complex, src_m1_fc2_r, src_m1_fc2_i]
+                    - [src_m2_fc1_dist, linear, edge, *pair_H]
+                    - [src_m2_gates, silu, src_m2_fc1_dist]
+                    - [[src_m2_gate_r, src_m2_gate_i], split, src_m2_gates]
+                    - [src_m2_fc1_r, linear_no_bias, src_m2, *H]
+                    - [src_m2_gated_r, mul, src_m2_gate_r, src_m2_fc1_r]
+                    - [src_m2_fc2_r, linear_no_bias, src_m2_gated_r, *C]
+                    - [src_m2_fc1_i, linear_no_bias, src_m2, *H]
+                    - [src_m2_gated_i, mul, src_m2_gate_i, src_m2_fc1_i]
+                    - [src_m2_fc2_i, linear_no_bias, src_m2_gated_i, *C]
+                    - [src_m2_out, so2_complex, src_m2_fc2_r, src_m2_fc2_i]
+                    - [src_out, so2_merge, src_fc2_m0, src_m1_out, src_m2_out]
+                    # The receiver has its own weights.
+                    - [dst_features, receiver, s]
+                    - [dst_local, rotate, dst_features]
+                    - [[dst_m0, dst_m1, dst_m2], so2_split, dst_local]
+                    - [dst_fc1_dist0, linear, edge, *H]
+                    - [dst_gate0, silu, dst_fc1_dist0]
+                    - [dst_fc1_m0, linear_no_bias, dst_m0, *H]
+                    - [dst_gated0, mul, dst_gate0, dst_fc1_m0]
+                    - [dst_fc2_m0, linear_no_bias, dst_gated0, *L0]
+                    - [dst_m1_fc1_dist, linear, edge, *pair_H]
+                    - [dst_m1_gates, silu, dst_m1_fc1_dist]
+                    - [[dst_m1_gate_r, dst_m1_gate_i], split, dst_m1_gates]
+                    - [dst_m1_fc1_r, linear_no_bias, dst_m1, *H]
+                    - [dst_m1_gated_r, mul, dst_m1_gate_r, dst_m1_fc1_r]
+                    - [dst_m1_fc2_r, linear_no_bias, dst_m1_gated_r, *H]
+                    - [dst_m1_fc1_i, linear_no_bias, dst_m1, *H]
+                    - [dst_m1_gated_i, mul, dst_m1_gate_i, dst_m1_fc1_i]
+                    - [dst_m1_fc2_i, linear_no_bias, dst_m1_gated_i, *H]
+                    - [dst_m1_out, so2_complex, dst_m1_fc2_r, dst_m1_fc2_i]
+                    - [dst_m2_fc1_dist, linear, edge, *pair_H]
+                    - [dst_m2_gates, silu, dst_m2_fc1_dist]
+                    - [[dst_m2_gate_r, dst_m2_gate_i], split, dst_m2_gates]
+                    - [dst_m2_fc1_r, linear_no_bias, dst_m2, *H]
+                    - [dst_m2_gated_r, mul, dst_m2_gate_r, dst_m2_fc1_r]
+                    - [dst_m2_fc2_r, linear_no_bias, dst_m2_gated_r, *C]
+                    - [dst_m2_fc1_i, linear_no_bias, dst_m2, *H]
+                    - [dst_m2_gated_i, mul, dst_m2_gate_i, dst_m2_fc1_i]
+                    - [dst_m2_fc2_i, linear_no_bias, dst_m2_gated_i, *C]
+                    - [dst_m2_out, so2_complex, dst_m2_fc2_r, dst_m2_fc2_i]
+                    - [dst_out, so2_merge, dst_fc2_m0, dst_m1_out, dst_m2_out]
+                    # Activate on the local grid, then scatter in global axes.
+                    - [message, add, src_out, dst_out]
+                    - [local_grid, s2_grid, message, &grid {normalization: integral}]
+                    - [local_act, silu, local_grid]
+                    - [local_update, s2_project, local_act]
+                    - [global_update, rotate_transpose, local_update]
+                    - [aggregate, index_add_receiver, global_update]
+                    # Pointwise channel mixing on the global grid.
+                    - [current, s2_grid, s, *grid]
+                    - [incoming, s2_grid, aggregate, *grid]
+                    - [joined, concat, current, incoming]
+                    - [fc1_sphere, linear_no_bias, joined, *C]
+                    - [act1, silu, fc1_sphere]
+                    - [fc2_sphere, linear_no_bias, act1, *C]
+                    - [act2, silu, fc2_sphere]
+                    - [fc3_sphere, linear_no_bias, act2, *C]
+                    - [update, s2_project, fc3_sphere]
+                - [scalar, degree, update, 0]
+              returns: {s: update, x: scalar}
+            residual:
+              # Reuse the instructions. This separate block owns new weights.
+              ops:
+                - *interaction
+                - [result, add, s, update]
+                - [scalar, degree, result, 0]
+              returns: {s: result, x: scalar}
+          schedule: [seed, first, residual]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {cutoff_fn: polynomial, trainable: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: dense, keep_feature: false}
+        - name: EnergyReduce
+        - name: Force

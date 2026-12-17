@@ -6,11 +6,14 @@ from torch.utils.checkpoint import checkpoint
 from ..mp.block import BlockState
 from ..mp.graph import GraphContext
 from ..mp.ops import scatter_sum
+from ..mp.nn.guards import can_inline
 from ..mp.nn.md_kernels import md_cuda_enabled
+from ..mp.nn.radial_projection import projection_key
 from ..mp.nn.activation import ACTIVATION_KEY_TYPE
 from ..layers.electron_embedding import ResidualMLP
 from ..mp.nn.mlp import ResidualStack as _ResidualStack
 from ..mp.nonlocal_ import Performer
+from ..mp.nonlocal_.performer import molecule_mask
 from ..mp.nonlocal_ import EFABlock
 
 
@@ -30,6 +33,10 @@ def ResidualStack(
         initial_weight1="orthogonal", initial_weight2="zero" if zero_init else "orthogonal",
         use_bias=use_bias
     )
+
+
+def _plain_radial(layers):
+    return all(type(layer) is Linear and layer.bias is None and can_inline(layer) for layer in layers)
 
 
 class LocalInteraction(Module):
@@ -108,7 +115,7 @@ class LocalInteraction(Module):
 
         x (FloatTensor [N, num_features]):
             Atomic feature vectors.
-        rbf (FloatTensor [N, num_basis_functions]):
+        rbf (FloatTensor [P, num_basis_functions]):
             Values of the radial basis functions for the pairwise distances.
         idx_i (LongTensor [P]):
             Index of atom i for all atomic pairs ij. Each pair must be
@@ -122,6 +129,9 @@ class LocalInteraction(Module):
         gs = self.radial_s(rbf)
         gp = self.radial_p(rbf)
         gd = self.radial_d(rbf)
+        return self._from_projected(x, pij, dij, idx_i, idx_j, gs, gp, gd)
+
+    def _from_projected(self, x, pij, dij, idx_i, idx_j, gs, gp, gd):
         # atom featurizations
         xx = self.resblock_x(x)
         xs = self.resblock_s(x)
@@ -165,14 +175,8 @@ class LocalInteraction(Module):
         return self._project(xx + scalar, p, d)
 
     def _md_radial(self, rbf):
-        from torch.nn.modules import module
-
         layers = (self.radial_s, self.radial_p, self.radial_d)
-        if (module._global_forward_hooks or module._global_forward_pre_hooks
-                or module._global_backward_hooks or module._global_backward_pre_hooks
-                or any(type(layer) is not Linear or "forward" in layer.__dict__ or layer.bias is not None
-                       or layer._forward_hooks or layer._forward_pre_hooks
-                       or layer._backward_hooks or layer._backward_pre_hooks for layer in layers)):
+        if not _plain_radial(layers):
             return torch.cat([layer(rbf) for layer in layers], dim=-1)
         # Keep independently checkpointed weights, project all three in one GEMM.
         return torch.nn.functional.linear(rbf, torch.cat([layer.weight for layer in layers]))
@@ -272,24 +276,6 @@ def edge_orbitals(ctx: GraphContext, use_irreps: bool) -> Tuple[torch.Tensor, to
         return pij, dij
 
     return ctx.cached(("spookynet_orbitals", bool(use_irreps)), build)
-
-
-def molecule_mask(ctx: GraphContext, dtype: torch.dtype):
-    """``(num_batch, mask)`` for batch-restricted attention; ``mask`` is None for one molecule."""
-    def build():
-        batch_seg = ctx.batch
-        if batch_seg is None or not batch_seg.numel():
-            return 1, None
-        sizes = ctx.inputs.get("N")
-        if isinstance(sizes, (list, tuple)) or (torch.is_tensor(sizes) and sizes.ndim > 0):
-            num_batch = len(sizes)
-        else:
-            num_batch = int(batch_seg.max()) + 1
-        if num_batch > 1:
-            return num_batch, (batch_seg[:, None] == batch_seg).to(dtype)
-        return num_batch, None
-
-    return ctx.cached("spookynet_molecule_mask", build)
 
 
 def _sorted_orbitals(ctx, pij, dij):
@@ -402,6 +388,29 @@ class InteractionModule(Module):
             dim_embedding, num_residual_output, activation_fn=activation_fn
         )
 
+    def radial_projections(self):
+        local = self.local_interaction
+        if (type(self) is not InteractionModule or type(local) is not LocalInteraction
+                or not can_inline(self) or not can_inline(local)):
+            return ()
+        layers = (local.radial_s, local.radial_p, local.radial_d)
+        if not _plain_radial(layers):
+            return ()
+        # CUDA MD sorts edges by receiver before computing a contiguous
+        # [s | p | d] matrix. The graph-wide projection uses input edge order.
+        if not self.training and self.use_irreps and md_cuda_enabled(local.radial_s.weight):
+            return ()
+        return layers
+
+    @torch.jit.unused
+    def _cached_radial(self, ctx):
+        layers = self.radial_projections()
+        if layers:
+            projected = tuple(ctx.cache.get(projection_key(layer, "rbf")) for layer in layers)
+            if all(value is not None for value in projected):
+                return projected
+        return None
+
     @torch.jit.unused
     def _md_local(self, x, ctx, pij, dij):
         from .fused import TRITON_AVAILABLE
@@ -411,24 +420,40 @@ class InteractionModule(Module):
             return self.local_interaction(x, *args)
         return self.local_interaction(x, ctx.rbf, pij, dij, ctx.receiver, ctx.sender)
 
+    @torch.jit.unused
+    def _recipe_step(self, state, ctx):
+        from ..mp.recipe.bind_spookynet import step
+
+        return step(self, state, ctx)
+
     def forward(self, state: BlockState, ctx: GraphContext) -> BlockState:
         """One SpookyNet module: ``x`` is updated in place; ``aux["y"]`` is its output contribution."""
+        if not torch.jit.is_scripting() and hasattr(self, "fn"):
+            result = self._recipe_step(state, ctx)
+            if result is not None:
+                return result
         x = self.residual_pre(state.scalar)
         pij, dij = edge_orbitals(ctx, self.use_irreps)
         if (torch.compiler.is_compiling() and x.is_cuda and not self.training
                 and not torch._C._are_functorch_transforms_active()):
             # Rebuild private edge features during the force pullback. The
             # returned energy can be differentiated again using the same inputs.
-            l = checkpoint(
+            local = checkpoint(
                 self.local_interaction, x, ctx.rbf, pij, dij, ctx.receiver, ctx.sender,
                 use_reentrant=False, preserve_rng_state=False,
             )
         elif (not torch.jit.is_scripting() and not torch.compiler.is_compiling() and not self.training and self.use_irreps
               and md_cuda_enabled(x) and ctx.rbf.dtype == x.dtype == pij.dtype == dij.dtype
               and 0 < x.shape[-1] <= 128 and not torch.are_deterministic_algorithms_enabled()):
-            l = self._md_local(x, ctx, pij, dij)
+            local = self._md_local(x, ctx, pij, dij)
         else:
-            l = self.local_interaction(x, ctx.rbf, pij, dij, ctx.receiver, ctx.sender)
+            projected = None
+            if not torch.jit.is_scripting() and not torch.compiler.is_compiling() and "_projection_group" in ctx.cache:
+                projected = self._cached_radial(ctx)
+            if projected is None:
+                local = self.local_interaction(x, ctx.rbf, pij, dij, ctx.receiver, ctx.sender)
+            else:
+                local = self.local_interaction._from_projected(x, pij, dij, ctx.receiver, ctx.sender, *projected)
         if self.use_efa:
             Ra = ctx.inputs.get("Ra")
             if Ra is None:
@@ -436,9 +461,9 @@ class InteractionModule(Module):
             batch_seg = ctx.batch
             if batch_seg is None:
                 batch_seg = torch.zeros(x.shape[0], dtype=torch.long, device=x.device)
-            n = self.efa_nonlocal(x, Ra, batch_seg)
+            nonlocal_update = self.efa_nonlocal(x, Ra, batch_seg)
         else:
             num_batch, mask = molecule_mask(ctx, x.dtype)
-            n = self.nonlocal_interaction(x, num_batch, ctx.batch, mask)
-        x = self.residual_post(x + l + n)
+            nonlocal_update = self.nonlocal_interaction(x, num_batch, ctx.batch, mask)
+        x = self.residual_post(x + local + nonlocal_update)
         return state._replace(scalar=x).with_aux(y=self.resblock(x))

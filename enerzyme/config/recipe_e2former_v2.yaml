@@ -1,0 +1,133 @@
+# First-order axial products with four independently gated attention heads.
+# YAML aliases share instructions. Distinct blocks have independent parameters.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 64
+        num_rbf: 32
+        max_Za: 94
+        cutoff_sr: 5.0
+        cutoff_fn: polynomial
+        e3nn_codegen: fx
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          sphere: {lmax: 2, mmax: 2, edge_sign: 1}
+          neighbors: {max_neighbors: 32}
+          blocks:
+            seed:
+              ops:
+                - [projection, linear, x, {width: C, init: torch}]
+                - [stem, sphere_seed, projection]
+                - [target, species, &species {endpoint: node, elements: 95, width: 32}]
+                - [source, species, *species]
+                - [dst, neighbor_receiver, target, neighbor_source]
+                - [src, neighbor_sender, source, neighbor_source]
+                - [pair, concat, neighbor_rbf, dst]
+                - [encoded, concat, pair, src]
+                - [p0, radial_mlp, encoded, &profile [32, 32, C]]
+                - [p1, radial_mlp, encoded, *profile]
+                - [p2, radial_mlp, encoded, *profile]
+                - [p01, concat, p0, p1]
+                - [profiles, concat, p01, p2]
+                - [harmonics, neighbor_harmonics, neighbor_vector]
+                - [weighted, degree_gate, harmonics, profiles]
+                - [degree_sum, sum_neighbors, weighted, neighbor_mask]
+                - [mean, divide, degree_sum, 15.57930850982666]
+                - [initial, add, stem, mean]
+              returns: {x: x, s: initial}
+            short1:
+              ops:
+                - &query
+                  sequence:
+                    - [normalized, sphere_norm, s, rms_norm_sh]
+                    - [target, species, &atom {endpoint: node, elements: 95, width: 128}]
+                    - [q0, degree_bilinear, normalized, C]
+                    - [q1, linear, q0, &hidden {width: 2C, init: torch}]
+                    - [qn, layer_norm, q1]
+                    - [qa, silu, qn]
+                    - [query, linear, qa, *hidden]
+                - &short_inputs
+                  sequence:
+                    - [source, species, *atom]
+                    - [dst, neighbor_receiver, target, neighbor_source]
+                    - [src, neighbor_sender, source, neighbor_source]
+                    - [pair, concat, neighbor_rbf, dst]
+                    - [k0, degree_bilinear, normalized, C]
+                - &key
+                  sequence:
+                    - [k1, linear, k0, *hidden]
+                    - [kn, layer_norm, k1]
+                    - [ka, silu, kn]
+                    - [key, linear, ka, *hidden]
+                - &short_qk
+                  sequence:
+                    - [q, neighbor_receiver, query, neighbor_source]
+                    - [k, neighbor_sender, key, neighbor_source]
+                - &score
+                  sequence:
+                    - [encoded, concat, pair, src]
+                    - [dot, head_dot, q, k, 4]
+                    - [edge_gate, radial_mlp, encoded, [16, 16, 4]]
+                    - [raw, mul, edge_gate, dot]
+                    - [scaled, divide, raw, 5.656854249492381]
+                    - [logits, smooth_leaky_relu, scaled]
+                    - [profile, radial_mlp, encoded, [16, 16, 4]]
+                - &short_sum
+                  sequence:
+                    - [alpha, neighbor_softmax, logits, neighbor_mask]
+                    - [modulated, mul, alpha, profile]
+                    - [coefficients, distance_divide, modulated, neighbor_distance, 1.0e-8]
+                    - [value, so3_linear, normalized, C]
+                    - [expanded, axial_product, node_position, value]
+                    - [source_sum, neighbor_value_sum, expanded, coefficients, neighbor_source]
+                    - [value_sum, neighbor_value_sum, value, coefficients, neighbor_source]
+                    - [target_paths, axial_product, node_position, value_sum]
+                    - [difference, sub, target_paths, source_sum]
+                    - [moment, path_mix, difference, C]
+                - &update
+                  sequence:
+                    - [projected, so3_linear, moment, C]
+                    - [residual, add, s, projected]
+                    - [pre, sphere_norm, residual, rms_norm_sh]
+                    - [f0, degree, pre, 0]
+                    - [gate, linear, f0, *hidden]
+                    - [scalar, silu, gate]
+                    - [up, so3_linear, pre, 2C]
+                    - [grid, s2_grid, up, {normalization: component}]
+                    - [activated, silu, grid]
+                    - [coeff, s2_project, activated]
+                    - [separated, replace_scalar, coeff, scalar]
+                    - [down, so3_linear, separated, C]
+                    - [ffout, add, residual, down]
+              returns: {x: x, s: ffout}
+            short2:
+              ops:
+                - *query
+                - *short_inputs
+                - *key
+                - *short_qk
+                - *score
+                - *short_sum
+                - *update
+                - [norm, sphere_norm, ffout, rms_norm_sh]
+                - [out, degree, norm, 0]
+              returns: {x: out, s: norm}
+          schedule: [seed, short1, short2]
+      layers:
+        - name: RangeSeparation
+        - name: GaussianRBF
+          params: {flavor: SchNet, apply_cutoff_fn: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: dense, keep_feature: false}
+        - name: EnergyReduce
+        - name: Force

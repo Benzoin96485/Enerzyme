@@ -1,0 +1,47 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# A recurrent line graph, edge memory and a degree-two node field.
+schema: 1
+channels: 12
+num_rbf: 6
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: true
+state:
+  angle: {domain: triplet, irrep: 0e, width: 1}
+  bond: {domain: edge, irrep: 0e, width: C}
+  q: {domain: node, irrep: 2e, width: C}
+blocks:
+  exchange:
+    ops:
+      - [k_to_j, incoming, direction]
+      - [j_to_i, outgoing, direction]
+      - [cosine, dot, k_to_j, j_to_i]
+      - [next_angle, add, angle, cosine]
+      - [r, linear, rbf, C]
+      - [radial, mul, r, window]
+      - [source, incoming, radial]
+      - [paths, mul, next_angle, source]
+      - [neighbors, sum_triplets, paths]
+      - [history, add, bond, neighbors]
+      - [combined, add, history, radial]
+      - [next_bond, silu, combined]
+      - [x_j, sender, x]
+      - [filtered, mul, next_bond, x_j]
+      - [strength, mul, window, filtered]
+      - [polar, mul, strength, direction]
+      - [dv, sum_receiver, polar]
+      - [u, add, v, dv]
+      - [y2, harmonics, 2]
+      - [projected, linear_no_bias, y2, C]
+      - [q_j, sender, q]
+      - [carried, axial_linear, q_j, C]
+      - [field, add, carried, projected]
+      - [weighted, mul, strength, field]
+      - [dq, sum_receiver, weighted]
+      - [next_q, add, q, dq]
+      - [response, couple, next_q, u, 1]
+      - [invariant, dot, response, u]
+      - [delta, linear, invariant, C]
+      - [next_x, add, x, delta]
+    returns: {x: next_x, v: u, q: next_q, angle: next_angle, bond: next_bond}
+schedule: [exchange, exchange]

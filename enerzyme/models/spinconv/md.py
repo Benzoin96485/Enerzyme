@@ -9,10 +9,14 @@ from .geometry import splat_sphere
 
 
 def use_spin_tiles(spin, messages):
-    conv = spin.conv
     return (not torch.compiler.is_compiling() and messages.shape[0] >= 2048
             and plain_md_tree(spin, messages, (type(spin), nn.Conv1d, nn.AvgPool1d, nn.GroupNorm, Swish))
-            and type(conv) is nn.Conv1d and conv.kernel_size == (spin.n_long,)
+            and full_longitude_kernel(spin))
+
+
+def full_longitude_kernel(spin):
+    conv = spin.conv
+    return (type(conv) is nn.Conv1d and conv.kernel_size == (spin.n_long,)
             and conv.padding_mode == "circular" and conv.padding == (spin.n_long // 2,)
             and conv.stride == conv.dilation == (1,) and "pool_grid" not in vars(spin))
 
@@ -36,6 +40,14 @@ def _longitude_conv(grid, spectrum, bias):
     y = y.view(groups, frequencies, edges, outputs).permute(2, 0, 3, 1).contiguous()
     result = torch.fft.irfft(y.view(edges, groups * outputs, frequencies), n=width)
     return result if bias is None else result + bias.view(1, -1, 1)
+
+
+def longitude_pool(spin, grid, spectrum=None):
+    """Evaluate one full periodic cross-correlation, activate and average."""
+    if spectrum is None:
+        spectrum = _longitude_filter(spin.conv)
+    hidden = spin.act(_longitude_conv(grid, spectrum, spin.conv.bias))
+    return spin.pool(hidden).reshape(grid.shape[0], spin.mid_channels)
 
 
 def tiled_spin(spin, messages, projection, *, workspace_bytes=32 << 20, save_bytes=512 << 20):
@@ -65,8 +77,7 @@ def tiled_spin(spin, messages, projection, *, workspace_bytes=32 << 20, save_byt
                             weights, sources)
         if spectrum is None:
             return spin.pool_grid(grid)
-        hidden = spin.act(_longitude_conv(grid, spectrum, spin.conv.bias))
-        return spin.pool(hidden).reshape(size, spin.mid_channels)
+        return longitude_pool(spin, grid, spectrum)
 
     recompute = edges * spin.mid_channels * spin.n_long * messages.element_size() > save_bytes
     pieces = []
