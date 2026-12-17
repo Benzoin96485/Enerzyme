@@ -242,6 +242,13 @@ _TENSORNET_KEYS = [
     (r"^(out_linear|out_norm)\.", r"head.\1."),
 ]
 KEY_MAPS.update({
+    "camp": [(r"^layers\.", "blocks.")],
+    "grace": [(r"^layers\.", "blocks."), (r"^density\.", "head.density.")],
+    "facto": [(r"^embed\.", "embed.linear."), (r"^geometry\.", "embed.geometry.")],
+    "dpa4c": [
+        (r"^(radial_basis|radial|pair_film|readout)\.", r"blocks.0.\1."),
+        (r"^calib_", "head.calib_"),
+    ],
     "tace": [
         (r"^node_proj\.", "embed.node_proj."),
         (r"^edge_embedding_mod\.", "embed.edge_embedding."),
@@ -294,6 +301,11 @@ def remap_snapshot(arch: str, old_state: Dict[str, torch.Tensor], old_param_name
         rules = KEY_MAPS.get(arch)
     if rules is not None:
         renamed = _rename(old_state, rules)
+        if getattr(model, "_legacy_radial_keys", None):
+            from enerzyme.models.mp.radial_stack import radial_key_map
+
+            for old, new in radial_key_map(model, renamed).items():
+                renamed[new] = renamed.pop(old)
         merged = dict(new_state)
         for key, value in renamed.items():
             if key in merged:

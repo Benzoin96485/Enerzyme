@@ -474,3 +474,96 @@ def test_normal_compiled_polar_force_training_captures_the_molecular_interaction
             torch.testing.assert_close(p.grad, q.grad, msg=name)
     finally:
         torch.compiler.reset()
+
+
+def test_displaced_potential_is_shared_across_spin_updates_in_one_graph():
+    from unittest.mock import patch
+
+    from enerzyme.models.ff import build_model
+    from enerzyme.models.mace.polar import PolarFieldLayer
+
+    torch.manual_seed(80)
+    layers = _polar_layers(num_update=2, include_feature_self_interaction=True)
+    model = build_model("mace_polar", layers, _build(), verbose=0).double().train()
+    polar = next(layer for layer in model.post_sequence if isinstance(layer, PolarFieldLayer))
+    potential = polar.potential
+    z = torch.tensor([8, 1, 6, 1, 1, 1, 8])
+    batch = torch.tensor([0, 1, 1, 0, 0, 1, 2])
+    pos = torch.randn(len(z), 3, dtype=torch.float64)
+    total = pos.new_tensor([0., -1., 1.])
+    spin = pos.new_tensor([0., 1., 0.])
+    direction = torch.randn_like(pos)
+
+    def run(coordinates):
+        model.zero_grad(set_to_none=True)
+        results = _run(model, coordinates.clone().requires_grad_(), z, batch, total, spin)
+        ((direction * results["Fa"]).sum() + results["E"].square().sum()).backward()
+        grads = {k: p.grad.detach() for k, p in model.named_parameters() if p.grad is not None}
+        outputs = [results[k].detach() for k in ("E", "Fa", "Qa", "Sa", "spin_multipole", "dipole")]
+        return outputs, grads
+
+    with patch.object(potential, "prepare_projection", wraps=potential.prepare_projection) as prepare:
+        actual = run(pos)
+        assert prepare.call_count == 1
+        shifted = run(pos + direction * 0.01)
+        assert prepare.call_count == 2
+        assert not torch.equal(actual[0][1], shifted[0][1])
+    # A user observing the original module must still see two spins for
+    # each of the two corrections and for the final potential.
+    calls = []
+    with potential.register_forward_hook(lambda *args: calls.append(1)):
+        reference = run(pos)
+    assert len(calls) == 6
+    torch.testing.assert_close(actual, reference, atol=1.e-10, rtol=1.e-9)
+
+
+def test_displaced_pair_precision_and_public_output_dtype():
+    import copy
+    import pytest
+    from unittest.mock import patch
+    from enerzyme.models.ff import build_model
+    from enerzyme.models.mace.polar import PolarFieldLayer
+
+    torch.manual_seed(39)
+    z = torch.tensor([8, 1, 1, 6, 7])
+    batch = torch.zeros_like(z)
+    pos = torch.randn(len(z), 3)
+    model = build_model("mace_polar", _polar_layers(displaced_precision="mixed"), _build(), verbose=0).float()
+    polar = next(layer for layer in model.post_sequence if isinstance(layer, PolarFieldLayer))
+    # Use the same FP32 neural network and cast only the requested physical
+    # terms, with separate calls for both spins and all updates.
+    reference = copy.deepcopy(model)
+    baseline = next(layer for layer in reference.post_sequence if isinstance(layer, PolarFieldLayer))
+    baseline.displaced_precision = "native"
+    explicit_energy = baseline.coulomb.atomic_energy
+    explicit_field = baseline.potential.forward
+
+    def energy64(density, positions, *args, **kwargs):
+        return explicit_energy(density.double(), positions.double(), *args, **kwargs).to(density.dtype)
+
+    def field64(density, positions, *args, **kwargs):
+        return explicit_field(density.double(), positions.double(), *args, **kwargs).to(density.dtype)
+
+    for precision in ("mixed", "float64"):
+        model.zero_grad(set_to_none=True)
+        polar.displaced_precision = precision
+        projection = field64 if precision == "float64" else explicit_field
+        with patch.object(baseline.coulomb, "atomic_energy", energy64):
+            with patch.object(baseline.potential, "forward", projection):
+                expected = _run(reference, pos.clone().requires_grad_(), z, batch)
+        with patch.object(polar.potential, "prepare_projection", wraps=polar.potential.prepare_projection) as project:
+            with patch.object(polar.coulomb, "atomic_energy", wraps=polar.coulomb.atomic_energy) as energy:
+                out = _run(model, pos.clone().requires_grad_(), z, batch)
+        project.assert_called_once()
+        assert project.call_args.args[0].dtype == (torch.float64 if precision == "float64" else torch.float32)
+        assert all(t.dtype == torch.float64 for t in energy.call_args.args[:2])
+        for name in ("E", "Fa", "Qa", "dipole", "E_coulomb_a"):
+            torch.testing.assert_close(out[name], expected[name], rtol=2.e-5, atol=2.e-5, msg=name)
+        out["Fa"].square().sum().backward()
+        assert all(p.grad is None or p.grad.isfinite().all() for p in model.parameters())
+    del polar.displaced_precision  # historical pickled models
+    assert not polar._share_projection(pos, None)
+    with pytest.raises(ValueError, match="displaced_precision"):
+        PolarFieldLayer(10, displaced_precision="fp16")
+    with pytest.raises(ValueError, match="displaced_precision"):
+        PolarFieldLayer(10, electrostatics_backend="analytic", displaced_precision="mixed")

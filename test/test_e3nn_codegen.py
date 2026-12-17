@@ -7,8 +7,47 @@ import pytest
 import torch
 
 from enerzyme.models import pipeline
+from enerzyme.models._e3nn_codegen import DEFAULT_DUAL_PRESETS
 from enerzyme.models.ff import get_ff_core
 from scripts.core_harness import build, forward, make_batch, random_molecules
+
+
+def test_dual_spherical_harmonics_remains_scriptable():
+    from enerzyme.models.mp.equivariant.e3nn.dispatch import _dispatch_spherical_harmonics
+
+    xyz = torch.eye(3, dtype=torch.float64).unbind(-1)
+    scripted = torch.jit.script(_dispatch_spherical_harmonics)
+    torch.testing.assert_close(scripted(2, *xyz), _dispatch_spherical_harmonics(2, *xyz))
+
+
+@pytest.mark.parametrize("architecture", sorted(DEFAULT_DUAL_PRESETS))
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+def test_eager_coordinate_vjp_retains_force_loss_gradients(architecture, device):
+    """Exercise the exact VJP path left eager after a Dynamo cache miss."""
+    from enerzyme.models.layers.compiled_grad import forward_with_coordinate_gradients
+
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(163)
+        _, params, _ = get_ff_core(architecture)
+        model = build(architecture, build_params={**params, "e3nn_codegen": "dual"}).double().to(device).train()
+    batch = make_batch(random_molecules(107, [5, 4]), torch.float64)
+    batch = {k: v.to(device) if torch.is_tensor(v) else v for k, v in batch.items()}
+    weights = {k: p for k, p in model.named_parameters() if p.requires_grad}
+
+    def evaluate(runner):
+        fields = {**batch, "Ra": batch["Ra"].clone().requires_grad_()}
+        out = runner(fields)
+        loss = (out["Fa"] - fields["Ra"].cos()).square().mean()
+        gradients = torch.autograd.grad(loss, tuple(weights.values()), allow_unused=True)
+        return out["E"], out["Fa"], dict(zip(weights, gradients, strict=True))
+
+    expected = evaluate(model)
+    actual = evaluate(lambda inputs: forward_with_coordinate_gradients(model, inputs))
+    assert any(v is not None and v.norm() > 0 for v in expected[2].values())
+    torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-10)
 
 
 @pytest.mark.parametrize("architecture", ["nequip", "allegro", "botnet"])
@@ -19,7 +58,7 @@ def test_fx_codegen_preserves_checkpoint_derivatives_and_captures_contractions(a
         _, build_params, _ = get_ff_core(architecture)
         reference = build(architecture).double()
         model = build(architecture, build_params={**build_params, "e3nn_codegen": "fx"}).double()
-        assert reference._scripted_force_kernels == (architecture == "botnet")
+        assert not reference._scripted_force_kernels
         assert not model._scripted_force_kernels
         model.load_state_dict(reference.state_dict(), strict=True)
 
@@ -85,7 +124,7 @@ def test_concurrent_default_build_keeps_the_callers_e3nn_configuration(monkeypat
     entered, release, default_started, default_read = Event(), Event(), Event(), Event()
     original = e3nn.get_optimization_defaults()["jit_script_fx"]
 
-    def read_codegen(_core, _layers, params, _verbose):
+    def read_codegen(_core, _layers, params, _verbose, _preset):
         if params.get("e3nn_codegen") == "fx":
             entered.set()
             assert release.wait(timeout=10)
@@ -95,7 +134,7 @@ def test_concurrent_default_build_keeps_the_callers_e3nn_configuration(monkeypat
 
     def default_build():
         default_started.set()
-        return pipeline.build_model("botnet", [], {})
+        return pipeline.build_model("physnet", [], {})
 
     monkeypatch.setattr(pipeline, "_build_layers", read_codegen)
     with ThreadPoolExecutor(2) as pool:
@@ -112,7 +151,7 @@ def test_concurrent_default_build_keeps_the_callers_e3nn_configuration(monkeypat
     assert e3nn.get_optimization_defaults()["jit_script_fx"] is original
 
 
-@pytest.mark.parametrize("architecture", ["nequip", "allegro"])
+@pytest.mark.parametrize("architecture", ["nequip", "allegro", "body-ordered", "equflash_v2"])
 def test_default_compiled_kernels_match_the_scripted_checkpoint(architecture):
     import copy
     import io
@@ -125,6 +164,8 @@ def test_default_compiled_kernels_match_the_scripted_checkpoint(architecture):
         model = build(architecture).double()
         assert reference._scripted_force_kernels
         assert not model._scripted_force_kernels
+        if architecture == "equflash_v2":
+            assert model._cpu_force_training_option == "cpp.simdlen"
         assert model.state_dict().keys() == reference.state_dict().keys()
         model.load_state_dict(reference.state_dict(), strict=True, assign=True)
         model = copy.deepcopy(model)
@@ -159,6 +200,68 @@ def test_default_compiled_kernels_match_the_scripted_checkpoint(architecture):
         assert calls & {"tensordot", "einsum"}
     finally:
         torch.compiler.reset()
+
+
+@pytest.mark.parametrize("architecture,dtype", [
+    ("e2former", torch.float64),
+    ("equflash", torch.float32),
+    ("equflash", torch.float64),
+])
+def test_opt_in_dual_kernels_preserve_gradients_and_precision_guards(architecture, dtype):
+    import copy
+    from scripts.check_compiled_forces import step
+    from enerzyme.models.mp.equivariant.e3nn.dispatch import _GeneratedKernel
+
+    torch.compiler.reset()
+    try:
+        torch.manual_seed(21)
+        from enerzyme.models.presets import default_params
+
+        params, layers = default_params(architecture)
+        if architecture == "equflash":
+            params.update(dim_embedding=4, num_rbf=3)
+            core = next(layer["params"] for layer in layers if layer["name"] == "Core")
+            core.update(num_layers=2, lmax=1, radial_hidden=[8])
+        reference = build(architecture, layers, params).to(dtype)
+        model = build(architecture, layers, {**params, "e3nn_codegen": "dual"}).to(dtype)
+        assert reference._scripted_force_kernels and not model._scripted_force_kernels
+        model.load_state_dict(reference.state_dict(), strict=True)
+        model = copy.deepcopy(model)
+        if architecture == "e2former":
+            products = [m for m in model.modules() if type(m).__name__ == "FullyConnectedTensorProductWigner6j"]
+            assert products and all(not m.__codegen__ for m in products)
+            assert all(isinstance(m._compiled_main_left_right, _GeneratedKernel) for m in products)
+        graphs = []
+
+        def record(graph, _):
+            graphs.append(graph)
+            return graph.forward
+
+        batch = make_batch(random_molecules(107, [5, 4]), dtype)
+        expected = step(reference, reference, batch, dtype)
+        for runner in (model, torch.compile(model, backend=record)):
+            actual = step(model, runner, batch, dtype)
+            torch.testing.assert_close(actual, expected)
+        if architecture == "equflash":
+            assert model._cpu_force_training_option_dtype == torch.float32
+        assert len(graphs) == 1
+        assert any(n.target in (torch.einsum, torch.tensordot) for n in graphs[0].graph.nodes)
+    finally:
+        torch.compiler.reset()
+
+
+def test_default_respects_process_wide_fx_and_restores_codegen_after_failure():
+    from enerzyme.models.mp.equivariant.e3nn.dispatch import _GeneratedKernel
+
+    previous = e3nn.get_optimization_defaults()["jit_script_fx"]
+    with pipeline.traceable_e3nn_kernels():
+        model = build("EQUFLASH_V2")
+        assert not any(isinstance(m, _GeneratedKernel) for m in model.modules())
+        assert not model._scripted_force_kernels
+        assert model._cpu_force_training_option == "cpp.simdlen"
+    with pytest.raises(NotImplementedError):
+        pipeline.build_model("botnet", [{"name": "MissingLayer"}], {"e3nn_codegen": "dual"})
+    assert e3nn.get_optimization_defaults()["jit_script_fx"] is previous
 
 
 def test_generated_tensor_product_keeps_one_set_of_movable_constants():

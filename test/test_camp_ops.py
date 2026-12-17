@@ -100,35 +100,33 @@ def test_hyper_moment_scalar_is_the_supplement_contraction():
 
 
 def test_atomic_moment_with_identity_maps_counts_one_neighbor():
+    from enerzyme.models.layers.camp_radial import CAMPRadialLayer
+
     torch.manual_seed(0)
+    radial = CAMPRadialLayer(
+        1, 1, 5.0, path_counts=[2], max_chebyshev_degree=0,
+        radial_mlp_hidden_layers=[], atomic_numbers=[1],
+    )
     moment = AtomicMoment(
         n_channels=1,
-        n_species=1,
         max_v=1,
         max_feature_rank=0,
         avg_num_neighbors=1.0,
-        degree=0,
-        cutoff=5.0,
-        envelope_p=6,
-        radial_hidden=[],
     )
     with torch.no_grad():
-        moment.radial.coeff.fill_(1.0)
-        linear = moment.radial_mlp["0_0_0"][0]
-        linear.weight.copy_(torch.eye(1))
-        linear.bias.zero_()
-        linear = moment.radial_mlp["1_0_1"][0]
-        linear.weight.copy_(torch.eye(1))
-        linear.bias.zero_()
+        radial.banks[0].radial.coeff.fill_(1.0)
+        for path in radial.banks[0].paths:
+            path[0].weight.copy_(torch.eye(1))
+            path[0].bias.zero_()
         moment.channel_mix["0"].weight.copy_(torch.eye(1))
         moment.channel_mix["1"].weight.copy_(torch.eye(1))
     distance = torch.tensor([1.0])
     vectors = torch.tensor([[0.0, 2.0, 0.0]])
-    species = torch.zeros(1, dtype=torch.long)
     receivers = torch.zeros(1, dtype=torch.long)
     senders = torch.ones(1, dtype=torch.long)
     features = {0: torch.ones(1, 2)}
-    out = moment(distance, vectors, species, species, receivers, senders, features, 2)
+    gates = radial.get_rbf(torch.ones(2, dtype=torch.long), distance, receivers, senders)
+    out = moment(gates, cartesian_dyads(vectors, 1), receivers, senders, features, 2)
     window = polynomial_envelope(distance, 5.0, 6)
     assert out[0].shape == (1, 2)
     assert out[1].shape == (1, 2, 3)
@@ -138,10 +136,8 @@ def test_atomic_moment_with_identity_maps_counts_one_neighbor():
     # Rotating the neighbor rotates the vector moment and keeps the scalar.
     rotation = torch.tensor([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
     rotated = moment(
-        distance,
-        vectors @ rotation,
-        species,
-        species,
+        gates,
+        cartesian_dyads(vectors @ rotation, 1),
         receivers,
         senders,
         features,
@@ -149,3 +145,18 @@ def test_atomic_moment_with_identity_maps_counts_one_neighbor():
     )
     assert torch.allclose(rotated[0], out[0])
     assert torch.allclose(rotated[1][0, 0], out[1][0, 0] @ rotation)
+
+
+def test_radial_layout_requires_matching_path_counts():
+    import pytest
+
+    from enerzyme.models.layers.camp_radial import CAMPRadialLayer
+    from enerzyme.models.presets.cartesian_tensor import camp
+
+    with pytest.raises(ValueError, match="positive integer"):
+        CAMPRadialLayer(4, 8, 5., path_counts=[0, 6])
+    with pytest.raises(ValueError, match="num_rbf=36"):
+        CAMPRadialLayer(4, 8, 5., path_counts=[3, 6], num_rbf=24)
+    with pytest.raises(ValueError, match="path counts"):
+        radial = CAMPRadialLayer(4, 8, 5., path_counts=[6, 3])
+        camp(4, 8, 5., preset="custom", built_layers=[radial])

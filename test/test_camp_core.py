@@ -87,8 +87,9 @@ def test_registration_presets_and_yaml():
         assert build_params["cutoff_sr"] == 5.0
         assert layers[0]["name"] == "RangeSeparation"
         assert layers[1]["name"] == "RandomAtomEmbedding"
-        assert layers[2]["params"]["preset"] == "water"
-        assert layers[3]["name"] == "CAMPEnergyReadout"
+        assert layers[2]["name"] == "CAMPRadial"
+        assert layers[3]["params"]["preset"] == "water"
+        assert layers[4]["name"] == "CAMPEnergyReadout"
 
     water = PAPER_PRESETS["water"]
     assert water["max_u"] == 32 and water["dim_embedding"] == 33
@@ -114,8 +115,11 @@ def test_registration_presets_and_yaml():
     assert published.max_chebyshev_degree == 8 and published.n_species == 2
     assert published.dim_feature_out == 33 and published.num_output_blocks == 3
     assert published.feature_irreps == "33x0e"
-    assert published.blocks[0].atomic.radial.coeff.shape == (2, 2, 33, 9)
-    assert published.blocks[0].atomic.radial.coeff is not published.blocks[1].atomic.radial.coeff
+    banks = published.pre_sequence[published._direct_rbf_index].banks
+    assert banks[0].radial.coeff.shape == (2, 2, 33, 9)
+    assert banks[0].radial.coeff is not banks[1].radial.coeff
+    assert [len(bank.paths) for bank in banks] == [3, 6, 6]
+    assert not any("radial" in key for key in published.blocks.state_dict())
 
     with EXAMPLE.open() as stream:
         ff = yaml.safe_load(stream)["Modelhub"]["internal_FFs"]["FF01"]
@@ -353,3 +357,91 @@ def test_rank_zero_reduces_to_scalar_messages():
     far[1, 0] = 12.0
     isolated = core.get_output(**_inputs(far, embedding, atomic_numbers, 5.0))
     assert torch.allclose(isolated["atom_feature"], torch.zeros_like(isolated["atom_feature"]))
+
+
+def test_radial_sharing_and_direct_override(monkeypatch):
+    import pytest
+
+    from enerzyme.models.camp.radial import SpeciesPairChebyshev
+
+    calls = []
+    expand = SpeciesPairChebyshev.expand_distances
+
+    def record(module, distance):
+        calls.append(module)
+        return expand(module, distance)
+
+    monkeypatch.setattr(SpeciesPairChebyshev, "expand_distances", record)
+    core = _tiny(max_v=2, num_layers=3).double()
+    data = _inputs(
+        torch.randn(4, 3, dtype=torch.double),
+        torch.randn(4, 2, dtype=torch.double),
+        torch.tensor([1, 6, 8, 1]), 50.0,
+    )
+    data["Dij_sr"] = data["Dij_sr"].float()
+    expected = core.get_output(*data.values())["atom_feature"]
+    radial = core.pre_sequence[core._direct_rbf_index]
+    assert calls == [radial.banks[0].radial]
+    gates = radial(data)["rbf"]
+    assert gates.dtype == torch.double and gates.shape == (12, 30)
+    inputs = {k: v for k, v in data.items() if k not in ("Za", "Dij_sr")}
+    actual = core.get_output(**inputs, rbf=gates)["atom_feature"]
+    torch.testing.assert_close(actual, expected)
+    assert torch.autograd.grad(actual.square().sum(), gates)[0].abs().sum() > 0
+    with pytest.raises(ValueError, match="rbf"):
+        core.get_output(**inputs, rbf=gates[:, :-1])
+    assert len(calls) == 2
+
+
+def test_strict_load_of_old_camp_weights():
+    import pytest
+
+    core = _tiny()
+    state = dict(core.state_dict())
+    state["embed.index_of_z"] = state.pop("pre_sequence.0.index_of_z")
+    for index, labels in enumerate((("0_0_0", "1_0_1"), ("0_0_0", "0_1_1", "1_0_1"))):
+        old = f"blocks.{index}.atomic"
+        new = f"pre_sequence.0.banks.{index}"
+        state[f"{old}.radial.coeff"] = state.pop(f"{new}.radial.coeff")
+        for path, name in enumerate(labels):
+            for key in ("weight", "bias"):
+                state[f"{old}.radial_mlp.{name}.0.{key}"] = state.pop(f"{new}.paths.{path}.0.{key}")
+    restored = _tiny()
+    restored.load_state_dict(state, strict=True)
+    torch.testing.assert_close(restored.state_dict(), core.state_dict(), atol=0, rtol=0)
+    state["pre_sequence.0.index_of_z"] = state["embed.index_of_z"]
+    with pytest.raises(RuntimeError, match="duplicate radial weights"):
+        restored.load_state_dict(state, strict=True)
+
+
+def test_can_replace_path_gates_with_an_external_basis():
+    import pytest
+
+    from enerzyme.models.ff import build_model
+    from enerzyme.models.layers.rbf import GaussianRBFLayer
+
+    def model(width):
+        return build_model(
+            "camp",
+            layer_params=[
+                {"name": "RangeSeparation"},
+                {"name": "RandomAtomEmbedding"},
+                {"name": "GaussianRBF", "params": {"num_rbf": width}},
+                {"name": "Core", "params": {"preset": "custom", "max_v": 1}},
+                {"name": "CAMPEnergyReadout"},
+                {"name": "EnergyReduce"},
+                {"name": "Force"},
+            ],
+            build_params={"dim_embedding": 2, "max_Za": 8, "cutoff_sr": 5.0},
+            verbose=0,
+        )
+
+    with pytest.raises(ValueError, match="num_rbf"):
+        model(9)
+    core = model(10).double()
+    assert isinstance(core.pre_sequence[core._direct_rbf_index], GaussianRBFLayer)
+    assert not any("banks" in key or "index_of_z" in key for key in core.state_dict())
+    ra = torch.tensor([[0., 0., 0.], [1., 0., 0.]], dtype=torch.double, requires_grad=True)
+    out = _forward(core, ra, torch.tensor([1, 8]), torch.tensor([0, 0]))
+    assert out["rbf"].shape == (2, 10)
+    assert torch.isfinite(out["Fa"]).all()

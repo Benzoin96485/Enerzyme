@@ -86,9 +86,10 @@ def test_registration_presets_and_yaml():
         assert core_cls.__name__ == "facto"
         assert build_params["cutoff_sr"] == 6.0
         assert build_params["cutoff_fn"] == "facto"
-        assert layers[1]["params"]["preset"] == "S"
-        assert layers[2]["name"] == "FACTOEnergyReadout"
-        assert layers[3]["name"] == "ZBLRepulsionEnergy"
+        assert layers[1]["name"] == "FACTORadial"
+        assert layers[2]["params"]["preset"] == "S"
+        assert layers[3]["name"] == "FACTOEnergyReadout"
+        assert layers[4]["name"] == "ZBLRepulsionEnergy"
 
     assert PAPER_PRESETS["S"]["tensor_transport"] is False
     assert PAPER_PRESETS["M"]["tensor_transport"] is False

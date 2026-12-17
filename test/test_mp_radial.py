@@ -5,9 +5,16 @@ import torch
 
 from enerzyme.models.layers import rbf
 from enerzyme.models.mp.basis.envelope import (
-    C3CutoffEnvelope, Envelope, facto_polynomial_cutoff, polynomial_transition,
+    C3CutoffEnvelope, CUTOFF_REGISTER, Envelope, facto_polynomial_cutoff, polynomial_transition,
 )
 from enerzyme.models.mp.basis.radial import RadialBasis
+
+
+def test_registered_cutoff_round_trip():
+    import pickle
+
+    for transition in CUTOFF_REGISTER.values():
+        assert pickle.loads(pickle.dumps(transition)) is transition
 
 
 @pytest.mark.parametrize(("kind", "layer"), [

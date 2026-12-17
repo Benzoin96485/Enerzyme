@@ -75,6 +75,23 @@ def test_xpainn_generated_contractions_feed_the_output():
     assert all(node.users for node in contractions)
 
 
+def test_xpainn_legacy_pipeline_and_checkpoint():
+    pytest.importorskip("xequinet.nn.model")
+    from enerzyme.models.layers import ForceLayer, XPaiNNEmbeddingLayer
+
+    params, layers = default_params("xpainn")
+    old = [l for l in layers if l["name"] not in ("XPaiNNEmbedding", "Force")]
+    model = build_model("xpainn", old, params, verbose=0)
+    assert isinstance(model.pre_sequence[-1], XPaiNNEmbeddingLayer)
+    assert model.embed.embedding is model.pre_sequence[-1].embedding
+    assert isinstance(model.post_sequence[-1], ForceLayer)
+    old_state = {k.replace("pre_sequence.2.embedding.", "embed.embedding."): v for k, v in model.state_dict().items()}
+    assert any(k.startswith("embed.embedding.") for k in old_state)
+    explicit = build_model("xpainn", layers, params, verbose=0)
+    explicit.load_state_dict(old_state, strict=True)
+    torch.testing.assert_close(explicit.state_dict(), model.state_dict(), atol=0, rtol=0)
+
+
 @pytest.mark.parametrize("periodic", [False, True])
 def test_xpainn_md_tiles_preserve_supplied_edges_and_forces(periodic):
     pytest.importorskip("xequinet.nn.xpainn")

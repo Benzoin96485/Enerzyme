@@ -83,11 +83,13 @@ def test_registration_presets_and_example_yaml():
         assert core_cls.__name__ == "reann"
         assert build_params["cutoff_sr"] == 5.0
         assert build_params["dim_embedding"] == 32
-        assert layers[2]["params"]["nwave"] == 8
-        assert layers[2]["params"]["lmax"] == 2
-        assert layers[2]["params"]["num_iterations"] == 1
-        assert layers[2]["params"]["elemental"] is False
-        assert layers[3]["params"]["hidden_dims"] == [128, 128]
+        assert build_params["num_rbf"] == 8
+        assert [layer["name"] for layer in layers[2:5]] == ["SpeciesGaussianRBF", "EdgeEnvelope", "Core"]
+        config = {layer["name"]: layer.get("params", {}) for layer in layers}
+        assert config["Core"]["lmax"] == 2
+        assert config["Core"]["num_iterations"] == 1
+        assert config["Core"]["elemental"] is False
+        assert config["SimpleReadout"]["hidden_dims"] == [128, 128]
 
     assert PUBLISHED_MD17_CORE_PARAMS["nwave"] == 20
     assert PUBLISHED_MD17_CORE_PARAMS["elemental"] is True

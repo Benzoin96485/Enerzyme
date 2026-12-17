@@ -2,25 +2,16 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import torch
 from numpy.testing import assert_allclose
 from torch import Tensor
 
+from equiformer_fixture import upstream_fixture
+
 FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "equiformer_v3_upstream"
-# Prefer EquiformerV3 fixture over other so3 fixtures when both are on sys.path.
-for rival in (
-    Path(__file__).resolve().parent / "fixtures" / "escn_upstream",
-    Path(__file__).resolve().parent / "fixtures" / "equiformer_v2_upstream",
-):
-    rival_s = str(rival)
-    if rival_s in sys.path:
-        sys.path.remove(rival_s)
-if str(FIXTURE_ROOT) in sys.path:
-    sys.path.remove(str(FIXTURE_ROOT))
-sys.path.insert(0, str(FIXTURE_ROOT))
+upstream = upstream_fixture(FIXTURE_ROOT)
 
 PARITY_HPARAMS = {
     "lmax": 2,

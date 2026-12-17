@@ -286,11 +286,10 @@ def test_dpa4_compiled_wigner_coordinate_hessian_at_euler_poles():
     vectors = torch.tensor([[0., 0., 1.], [0., 0., -1.], [1e-5, 0., 1.], [0.1, 0.3, -0.8]], device="cuda")
     indices = torch.arange(len(vectors), device="cuda")
     calculator = WignerDCalculator(2).float().cuda()
-    identity = torch.nn.Identity()
-
     def compiled_frame(v):
+        length = safe_norm(v)
         return build_edge_cache(idx_i=indices, idx_j=indices, vij=v, n_nodes=len(v),
-                                radial_basis=identity, envelope=identity, wigner_calc=calculator).D_full
+                                edge_rbf=length, edge_env=length, edge_len=length, wigner_calc=calculator).D_full
 
     reference = WignerDCalculator(2).double().cuda()
 

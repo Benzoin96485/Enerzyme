@@ -102,6 +102,19 @@ def test_singleton_fragment_distance_keeps_energy_force_and_hessian_finite():
         torch.testing.assert_close(derivatives(compiled), expected)
 
 
+def test_weighted_singleton_has_exactly_zero_self_distance_and_direction():
+    # In FP32, (1.19 * 7) / 7 differs from 1.19 by one ulp.
+    positions = torch.tensor([[1.19, 0.4, 0.1], [0.0, -0.5, 0.7], [0.2, 0.1, -0.1]], dtype=torch.float32)
+    numbers = torch.tensor([7, 1, 8])
+    labels = torch.tensor([0, 1, 1])
+    _, atoms, fragments, distance, direction = fragment_geometry(
+        positions, torch.zeros_like(labels), "precomputed", "atomic_number", numbers, labels, 24, 0, 5.0
+    )
+    pair = (atoms == 0) & (fragments == 0)
+    assert distance[pair].item() == 0
+    assert torch.count_nonzero(direction[pair]) == 0
+
+
 def test_atomic_number_center_matches_z_weighted_mean():
     ra = torch.tensor(
         [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [0.0, 4.0, 0.0]],
