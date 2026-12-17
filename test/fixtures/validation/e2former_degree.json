@@ -1,0 +1,182 @@
+{
+  "timing_job": 6490621,
+  "baseline": {
+    "branch": "codex/composable-core-ir",
+    "base_commit": "e623e74be49ac693962971dc953a4c65c40e30ee",
+    "packed_so3_ops_blob": "da68b46dd43f0d88a0c77ab56f9d86f214f3eb8d"
+  },
+  "comparison": "Both paths use the same model instance and weights on the same working tree. The packed baseline restores the previous single einsum and split implementation of SO3Linear2Scalar. CPU uses three GEMMs for wide degree-2 inputs. CUDA keeps a packed BMM and fuses degree contractions with Triton, including first and second adjoints.",
+  "commands": {
+    "cuda": "CUBLAS_WORKSPACE_CONFIG=:4096:8 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python -m scripts.bench_e2former_degree --device cuda --repeats 8",
+    "cpu": "CUBLAS_WORKSPACE_CONFIG=:4096:8 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python -m scripts.bench_e2former_degree --device cpu --repeats 4",
+    "tests": "CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m pytest -q -rs test/test_e2former_degree.py test/test_e2former_projection.py test/test_e2former_v3.py::test_cuda_fixed_list_cutoff_crossing",
+    "double_cpu": "CUBLAS_WORKSPACE_CONFIG=:4096:8 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python -m scripts.bench_e2former_degree --device cpu --check-double",
+    "double_cuda": "CUBLAS_WORKSPACE_CONFIG=:4096:8 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python -m scripts.bench_e2former_degree --device cuda --check-double"
+  },
+  "measurement": {
+    "torch": "2.13.0+cu126",
+    "cuda": "12.6",
+    "model": "Default E2Former-V3 with 5 angstrom short-range cutoff, eager FP32 and highest matmul precision",
+    "graph": {
+      "source": "test/pretrained_doublet.json",
+      "rotation_vector_rad": [
+        0.411,
+        -0.237,
+        0.163
+      ],
+      "atoms": 16,
+      "charge": -1,
+      "spin": 1,
+      "candidate_edges": 240,
+      "inside_cutoff": 180,
+      "cutoff_angstrom": 5.0
+    },
+    "order": "packed, degree, degree, packed, repeated twice for each mode",
+    "warmups_per_block": 3,
+    "timing": "Median of four block medians per path. Each block has 8 individually synchronized steps on CUDA or 4 steps on CPU, after warmup. Two CPU threads. No profiler instrumentation or model construction in timing.",
+    "speedup": "Packed median divided by degree median on each device",
+    "peak_allocated_mib": "Last block per path, CUDA peak allocated tensor memory after warmup and reset",
+    "energy_forces": "Evaluation mode with coordinate gradients for conservative forces",
+    "force_training": "zero_grad(set_to_none=True), E and F, backward(mean(E²) + mean(F²)), no optimizer",
+    "fp32_check": "Last E and F of each degree block checked against first packed block with atol=5e-5 and rtol=3e-4",
+    "triton": "3.7.1",
+    "fp64_check": "Same full model in float64, comparing E, F, gradients of mean(F²) w.r.t. positions and all used parameters. Same seed, atoms, graph and initial FP32 weights before casting.",
+    "scope": "Single 16-atom graph, warm eager execution. CUDA compilation time is excluded. Relative timings within paired runs are comparable. CPU timings vary with host load."
+  },
+  "cuda": {
+    "model": "e2former_v3",
+    "dtype": "float32",
+    "repeats": 8,
+    "seed": 41,
+    "device": "Tesla V100-PCIE-32GB",
+    "energy_forces": {
+      "block_medians_ms": {
+        "packed": [
+          49.4932,
+          49.7474,
+          50.1042,
+          49.9423
+        ],
+        "degree": [
+          49.0183,
+          48.4841,
+          48.3746,
+          48.3073
+        ]
+      },
+      "packed_ms": 49.84485,
+      "degree_ms": 48.42935,
+      "speedup": 1.0292281436773363,
+      "peak_allocated_mib": {
+        "packed": 314.515625,
+        "degree": 314.3515625
+      },
+      "max_abs_error": {
+        "energy": 1.430511474609375e-06,
+        "force": 1.0728836059570312e-06
+      }
+    },
+    "force_training": {
+      "block_medians_ms": {
+        "packed": [
+          164.5469,
+          164.6369,
+          164.5363,
+          164.84
+        ],
+        "degree": [
+          158.3951,
+          159.0872,
+          159.176,
+          158.6573
+        ]
+      },
+      "packed_ms": 164.5919,
+      "degree_ms": 158.87225,
+      "speedup": 1.0360015672969949,
+      "peak_allocated_mib": {
+        "packed": 517.564453125,
+        "degree": 517.416015625
+      },
+      "max_abs_error": {
+        "energy": 9.5367431640625e-07,
+        "force": 1.3709068298339844e-06
+      }
+    },
+    "fp64_max_abs_error": {
+      "energy": 2.6645352591003757e-15,
+      "force": 2.4702462297909733e-15,
+      "force_loss_wrt_positions": 1.1546319456101628e-14,
+      "force_loss_wrt_parameters": 1.304512053934559e-15
+    }
+  },
+  "cpu": {
+    "model": "e2former_v3",
+    "dtype": "float32",
+    "repeats": 4,
+    "seed": 41,
+    "device": "CPU",
+    "energy_forces": {
+      "block_medians_ms": {
+        "packed": [
+          186.1111,
+          168.7759,
+          160.8424,
+          154.8626
+        ],
+        "degree": [
+          130.5739,
+          142.3777,
+          134.9105,
+          128.782
+        ]
+      },
+      "packed_ms": 164.80915,
+      "degree_ms": 132.74220000000003,
+      "speedup": 1.2415731395140353,
+      "peak_allocated_mib": {
+        "packed": null,
+        "degree": null
+      },
+      "max_abs_error": {
+        "energy": 1.9073486328125e-06,
+        "force": 2.0265579223632812e-06
+      }
+    },
+    "force_training": {
+      "block_medians_ms": {
+        "packed": [
+          552.6345,
+          483.4014,
+          450.054,
+          553.8209
+        ],
+        "degree": [
+          404.9861,
+          390.1258,
+          386.9428,
+          460.7909
+        ]
+      },
+      "packed_ms": 518.01795,
+      "degree_ms": 397.55595000000005,
+      "speedup": 1.3030064070227096,
+      "peak_allocated_mib": {
+        "packed": null,
+        "degree": null
+      },
+      "max_abs_error": {
+        "energy": 1.9073486328125e-06,
+        "force": 1.0728836059570312e-06
+      }
+    },
+    "cpu_model": "Intel(R) Xeon(R) Gold 6130 CPU @ 2.10GHz",
+    "fp64_max_abs_error": {
+      "energy": 0.0,
+      "force": 1.5543122344752192e-15,
+      "force_loss_wrt_positions": 9.769962616701378e-15,
+      "force_loss_wrt_parameters": 8.743006318923108e-16
+    }
+  },
+  "fp64_and_test_job": 6490674
+}

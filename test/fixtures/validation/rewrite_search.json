@@ -1,0 +1,493 @@
+{
+  "scope": "Initialized models on shared systems. These summaries are observations, unsuitable for use as a FusionPolicy profile. Calibrate separately with local weights, graphs, loss and hardware.",
+  "command": "python -m scripts.calibrate_layers --recipe enerzyme/config/recipes/RECIPE --mode train --device DEVICE --dtype DTYPE --reference REFERENCE --max-variants LIMIT --repeats REPEATS --expected-calls 10000 --replay --out local.json GEOMETRY",
+  "geometry": "Use --atoms N for seed 25, or --hcg-frame 0 --holdout 3 6 for the 545-atom HcgC system.",
+  "protocol": "Torch seed 241. One host thread. Mean squared energy plus mean squared force and backward, without optimizer updates. The reference preserves radial caching and backend settings. Both graphs share weights. Verify energy, forces and all participating parameter gradients. Each graph is checked as a whole. Complete enumeration in each run. The workspace budget is 32 MiB. Matched trials alternate the order and synchronize GPU calls. Retest positive estimated savings after the search in reverse order. Take the smaller conservative saving, larger startup charge and larger peak difference. Replay uses a separate warmed median on the same batch, followed by holdouts where available. Small differences on shared machines can reflect noise, including when the reference wins.",
+  "units": "Timings are milliseconds. Replay lists reference then policy. Error pairs list maximum pointwise scaled error for outputs then gradients. Divide absolute error by one plus the absolute reference entry. FP64 reference trials also require native agreement. An absent second measurement means the first round did not justify it. CUDA peaks refer to extra allocated memory during a step. Installation and graph generation precede timing.",
+  "jobs": "V100 jobs 6492541 and 6492550. The second adds the larger attention example and two FP32 HcgC checks with an explicit reproducibility guard. The guard was added after the first job, in which all cases included here passed the reference repeat test.",
+  "targets": {
+    "cpu": {
+      "device": "cpu",
+      "torch": "2.13.0+cu126",
+      "cpu": "Intel(R) Xeon(R) Gold 6130 CPU @ 2.10GHz",
+      "threads": 1,
+      "precision": "highest",
+      "deterministic": false
+    },
+    "v100": {
+      "device": "cuda",
+      "torch": "2.13.0+cu126",
+      "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+      "threads": 1,
+      "precision": "highest",
+      "deterministic": false,
+      "accelerator": "Tesla V100-PCIE-32GB",
+      "capability": [7, 0],
+      "multiprocessors": 80,
+      "memory": 34072559616,
+      "cuda": "12.6",
+      "hip": null
+    }
+  },
+  "trial_columns": ["graph_id_prefix", "decision", "output_error", "gradient_error", "second_output_error", "second_gradient_error", "plain_ms", "candidate_ms", "conservative_saving_ms", "confirmation_saving_ms", "peak_extra_bytes", "break_even_calls"],
+  "skipped_columns": ["graph_id_prefix", "decision", "output_error", "gradient_error", "native_output_error_if_promoted", "native_gradient_error_if_promoted"],
+  "graphs": {
+    "7711f04f8c45": ["species_filter.yaml", ["filter.profile:species_projection", "filter.received:gather_weighted_sum", "filter.correction:factor_sum"]],
+    "79855a6a07a4": ["species_filter.yaml", ["filter.profile:species_projection"]],
+    "78fc9ce366dd": ["species_filter.yaml", ["filter.received:gather_weighted_sum"]],
+    "2bc0e19915c6": ["species_filter.yaml", ["filter.correction:factor_sum"]],
+    "055078535b1f": ["species_filter.yaml", ["filter.profile:species_projection", "filter.received:gather_weighted_sum"]],
+    "fd6b3114b367": ["species_filter.yaml", ["filter.profile:species_projection", "filter.correction:factor_sum"]],
+    "23054ae75637": ["species_filter.yaml", ["filter.received:gather_weighted_sum", "filter.correction:factor_sum"]],
+    "8100391b7cf2": ["so2_transport.yaml", ["transport.projected:project_before_gather", "transport.local:gather_degree_rotate"]],
+    "744369292cdf": ["so2_transport.yaml", ["transport.projected:project_before_gather"]],
+    "c41d5a7eaee3": ["sparse_attention.yaml", ["attention.score:sparse_head_dot", "attention.update:sparse_weighted_sum"]],
+    "6315a02a7482": ["sparse_attention.yaml", ["attention.score:sparse_head_dot"]],
+    "1fb45e88e56a": ["sparse_attention.yaml", ["attention.update:sparse_weighted_sum"]],
+    "912d49bf681c": ["sparse_attention.yaml", ["attention.update:weighted_sum"]],
+    "bdab2c740345": ["sparse_attention.yaml", ["attention.score:sparse_head_dot", "attention.update:weighted_sum"]],
+    "b4ca26332227": ["equivariant_attention.yaml", ["message.local:gather_degree_rotate", "message.alpha_dot:activation_head_score", "message.aggregate:rotated_sum", "message.rad_func:species_projection"]],
+    "e9d983ada6f9": ["equivariant_attention.yaml", ["message.local:gather_degree_rotate"]],
+    "a1c2513e751b": ["equivariant_attention.yaml", ["message.alpha_dot:activation_head_score"]],
+    "f8f6b96dc357": ["equivariant_attention.yaml", ["message.aggregate:rotated_sum"]],
+    "84b142a9505c": ["equivariant_attention.yaml", ["message.aggregate:rotate_before_weight"]],
+    "227a1d1eb695": ["equivariant_attention.yaml", ["message.rad_func:species_projection"]],
+    "d43eaae1bea4": ["equivariant_attention.yaml", ["message.local:gather_degree_rotate", "message.alpha_dot:activation_head_score"]],
+    "84525c113748": ["equivariant_attention.yaml", ["message.local:gather_degree_rotate", "message.aggregate:rotated_sum"]],
+    "2b0aa8292dcd": ["equivariant_attention.yaml", ["message.local:gather_degree_rotate", "message.aggregate:rotate_before_weight"]],
+    "a18f6f8cf715": ["equivariant_attention.yaml", ["message.local:gather_degree_rotate", "message.rad_func:species_projection"]],
+    "3ae560763a1f": ["equivariant_attention.yaml", ["message.alpha_dot:activation_head_score", "message.aggregate:rotated_sum"]],
+    "7d25fc869589": ["equivariant_attention.yaml", ["message.alpha_dot:activation_head_score", "message.aggregate:rotate_before_weight"]],
+    "ae3ffa2c4049": ["equivariant_attention.yaml", ["message.alpha_dot:activation_head_score", "message.rad_func:species_projection"]],
+    "3c1f32786fc8": ["equivariant_attention.yaml", ["message.aggregate:rotated_sum", "message.rad_func:species_projection"]],
+    "77209982e484": ["equivariant_attention.yaml", ["message.aggregate:rotate_before_weight", "message.rad_func:species_projection"]],
+    "50d5b3f909fd": ["equivariant_attention.yaml", ["message.local:gather_degree_rotate", "message.alpha_dot:activation_head_score", "message.aggregate:rotated_sum"]],
+    "a1ec96669ff0": ["equivariant_attention.yaml", ["message.local:gather_degree_rotate", "message.alpha_dot:activation_head_score", "message.aggregate:rotate_before_weight"]],
+    "23600e9162a6": ["equivariant_attention.yaml", ["message.local:gather_degree_rotate", "message.alpha_dot:activation_head_score", "message.rad_func:species_projection"]],
+    "68c9c5b0ea10": ["equivariant_attention.yaml", ["message.local:gather_degree_rotate", "message.aggregate:rotated_sum", "message.rad_func:species_projection"]],
+    "905ca07416e3": ["equivariant_attention.yaml", ["message.local:gather_degree_rotate", "message.aggregate:rotate_before_weight", "message.rad_func:species_projection"]],
+    "3ae57a677ac4": ["equivariant_attention.yaml", ["message.alpha_dot:activation_head_score", "message.aggregate:rotated_sum", "message.rad_func:species_projection"]],
+    "2c7cc79b6e1b": ["equivariant_attention.yaml", ["message.alpha_dot:activation_head_score", "message.aggregate:rotate_before_weight", "message.rad_func:species_projection"]],
+    "12f5c7390bac": ["equivariant_attention.yaml", ["message.local:gather_degree_rotate", "message.alpha_dot:activation_head_score", "message.aggregate:rotate_before_weight", "message.rad_func:species_projection"]]
+  },
+  "runs": {
+    "cpu-s": {
+      "target": "cpu",
+      "recipe": "species_filter.yaml",
+      "geometry": "32 atoms, seed 25",
+      "short_range_edges": 504,
+      "dtype": "torch.float32",
+      "reference": "native",
+      "tolerance": 0.0001,
+      "max_variants": 16,
+      "repeats": 10,
+      "reference_repeat_errors": [0.0, 0.0],
+      "reference_repeat_verified": true,
+      "selected": "fd6b3114b367",
+      "replay_ms": [15.7778, 12.905],
+      "replay_absolute_error": {
+        "E": 2.86102e-06,
+        "Fa": 2.38419e-07
+      },
+      "trials": [
+        ["7711f04f8c45", "another variant saves more", 1.68419e-07, 1.24569e-05, 1.68419e-07, 1.24569e-05, 17.9505, 14.0446, 2.37908, 1.78956, null, 2],
+        ["79855a6a07a4", "another variant saves more", 1.32036e-07, 8.65033e-06, 1.32036e-07, 8.65033e-06, 16.3272, 13.6058, 2.29686, 0.59036, null, 5],
+        ["78fc9ce366dd", "no consistent saving", 0.0, 0.0, null, null, 20.3596, 20.7491, 0.0, null, null, null],
+        ["2bc0e19915c6", "no consistent saving", 1.79259e-07, 9.48209e-06, null, null, 19.2249, 18.0743, -1.08924, null, null, null],
+        ["055078535b1f", "another variant saves more", 1.32036e-07, 8.65033e-06, 1.32036e-07, 8.65033e-06, 17.2852, 16.2655, 1.64777, 1.11047, null, 3],
+        ["fd6b3114b367", "measured saving", 1.68419e-07, 1.24569e-05, 1.68419e-07, 1.24569e-05, 15.7962, 12.698, 2.52846, 2.0137, null, 1],
+        ["23054ae75637", "no consistent saving", 1.79259e-07, 9.48209e-06, 1.79259e-07, 9.48209e-06, 15.6201, 15.6044, 0.0245883, 0.0, null, null]
+      ]
+    },
+    "cpu-t": {
+      "target": "cpu",
+      "recipe": "so2_transport.yaml",
+      "geometry": "32 atoms, seed 25",
+      "short_range_edges": 504,
+      "dtype": "torch.float64",
+      "reference": "native",
+      "tolerance": 1e-08,
+      "max_variants": 16,
+      "repeats": 8,
+      "reference_repeat_errors": [0.0, 0.0],
+      "reference_repeat_verified": true,
+      "selected": "8100391b7cf2",
+      "replay_ms": [162.14, 152.407],
+      "replay_absolute_error": {
+        "E": 0.0,
+        "Fa": 5.20417e-18
+      },
+      "trials": [
+        ["8100391b7cf2", "measured saving", 5.17031e-18, 2.56666e-16, 5.17031e-18, 2.56666e-16, 142.893, 130.41, 5.19194, 3.65941, null, 3],
+        ["744369292cdf", "another variant saves more", 5.17031e-18, 2.56666e-16, 5.17031e-18, 2.56666e-16, 151.155, 137.27, 8.15783, 2.44156, null, 1]
+      ]
+    },
+    "cpu-a": {
+      "target": "cpu",
+      "recipe": "sparse_attention.yaml",
+      "geometry": "64 atoms, seed 25",
+      "short_range_edges": 1306,
+      "dtype": "torch.float32",
+      "reference": "native",
+      "tolerance": 0.0001,
+      "max_variants": 16,
+      "repeats": 8,
+      "reference_repeat_errors": [0.0, 0.0],
+      "reference_repeat_verified": true,
+      "selected": null,
+      "replay_ms": [31.2854, 30.9563],
+      "replay_absolute_error": {
+        "E": 0.0,
+        "Fa": 0.0
+      },
+      "trials": [
+        ["c41d5a7eaee3", "no consistent saving", 0.0, 0.0, null, null, 31.0036, 30.9984, 0.0, null, null, null],
+        ["6315a02a7482", "no consistent saving", 0.0, 0.0, null, null, 30.8924, 30.7299, -1.00071, null, null, null],
+        ["1fb45e88e56a", "no consistent saving", 0.0, 0.0, null, null, 30.5741, 30.6855, 0.0, null, null, null],
+        ["912d49bf681c", "no consistent saving", 0.0, 0.0, null, null, 31.1911, 32.3044, 0.0, null, null, null],
+        ["bdab2c740345", "no consistent saving", 0.0, 0.0, null, null, 31.4209, 31.5477, 0.0, null, null, null]
+      ]
+    },
+    "cpu-eq": {
+      "target": "cpu",
+      "recipe": "equivariant_attention.yaml",
+      "geometry": "24 atoms, seed 25",
+      "short_range_edges": 334,
+      "dtype": "torch.float64",
+      "reference": "native",
+      "tolerance": 1e-08,
+      "max_variants": 24,
+      "repeats": 8,
+      "reference_repeat_errors": [0.0, 0.0],
+      "reference_repeat_verified": true,
+      "selected": null,
+      "replay_ms": [281.557, 297.423],
+      "replay_absolute_error": {
+        "E": 0.0,
+        "Fa": 0.0
+      },
+      "trials": [
+        ["b4ca26332227", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 331.62, 326.672, 0.0, null, null, null],
+        ["e9d983ada6f9", "no consistent saving", 0.0, 0.0, null, null, 322.216, 310.25, -3.64033, null, null, null],
+        ["a1c2513e751b", "no consistent saving", 0.0, 0.0, null, null, 276.238, 285.099, 0.0, null, null, null],
+        ["f8f6b96dc357", "no consistent saving", 0.0, 6.77077e-18, null, null, 281.166, 280.76, 0.0, null, null, null],
+        ["84b142a9505c", "no consistent saving", 0.0, 6.77077e-18, null, null, 303.769, 303.525, 0.0, null, null, null],
+        ["227a1d1eb695", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 294.462, 294.06, -2.54186, null, null, null],
+        ["d43eaae1bea4", "no consistent saving", 0.0, 0.0, 0.0, 0.0, 297.523, 294.243, 0.122061, 0.0, null, null],
+        ["84525c113748", "no consistent saving", 0.0, 6.77077e-18, null, null, 278.842, 280.556, 0.0, null, null, null],
+        ["2b0aa8292dcd", "no consistent saving", 0.0, 6.77077e-18, null, null, 288.773, 289.747, 0.0, null, null, null],
+        ["a18f6f8cf715", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 287.25, 288.801, -3.6147, null, null, null],
+        ["3ae560763a1f", "no consistent saving", 0.0, 6.77077e-18, null, null, 292.865, 289.997, 0.0, null, null, null],
+        ["7d25fc869589", "no consistent saving", 0.0, 6.77077e-18, null, null, 295.394, 291.219, 0.0, null, null, null],
+        ["ae3ffa2c4049", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 306.403, 312.893, 0.0, null, null, null],
+        ["3c1f32786fc8", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 309.239, 304.996, -2.6518, null, null, null],
+        ["77209982e484", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 291.019, 288.568, -0.179141, null, null, null],
+        ["50d5b3f909fd", "no consistent saving", 0.0, 6.77077e-18, null, null, 288.352, 285.895, -1.95703, null, null, null],
+        ["a1ec96669ff0", "no consistent saving", 0.0, 6.77077e-18, null, null, 289.928, 291.204, 0.0, null, null, null],
+        ["23600e9162a6", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 298.035, 309.154, 0.0, null, null, null],
+        ["68c9c5b0ea10", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 299.134, 304.547, 0.0, null, null, null],
+        ["905ca07416e3", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 293.183, 295.669, 0.0, null, null, null],
+        ["3ae57a677ac4", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 304.183, 306.444, 0.0, null, null, null],
+        ["2c7cc79b6e1b", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 288.986, 286.572, 0.0, null, null, null],
+        ["12f5c7390bac", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 279.603, 283.103, 0.0, null, null, null]
+      ]
+    },
+    "v100-s": {
+      "target": "v100",
+      "recipe": "species_filter.yaml",
+      "geometry": "32 atoms, seed 25",
+      "short_range_edges": 504,
+      "dtype": "torch.float32",
+      "reference": "native",
+      "tolerance": 0.0001,
+      "max_variants": 16,
+      "repeats": 10,
+      "reference_repeat_errors": [1.65397e-07, 6.88569e-06],
+      "reference_repeat_verified": true,
+      "selected": null,
+      "replay_ms": [13.3189, 13.5115],
+      "replay_absolute_error": {
+        "E": 9.53674e-07,
+        "Fa": 2.98023e-07
+      },
+      "trials": [
+        ["7711f04f8c45", "no consistent saving", 1.53479e-07, 8.65045e-06, null, null, 13.1056, 13.4777, 0.0, null, 0, null],
+        ["79855a6a07a4", "no consistent saving", 1.53479e-07, 7.25011e-06, null, null, 13.0711, 13.372, 0.0, null, 0, null],
+        ["78fc9ce366dd", "no consistent saving", 1.48244e-07, 7.58975e-06, null, null, 13.0706, 13.4917, 0.0, null, 0, null],
+        ["2bc0e19915c6", "no consistent saving", 1.49461e-07, 5.41018e-06, null, null, 13.094, 13.096, 0.0, null, 0, null],
+        ["055078535b1f", "no consistent saving", 1.66042e-07, 1.12197e-05, null, null, 13.0452, 13.5916, 0.0, null, 0, null],
+        ["fd6b3114b367", "no consistent saving", 1.40689e-07, 6.76992e-06, null, null, 13.0219, 13.1852, 0.0, null, 0, null],
+        ["23054ae75637", "no consistent saving", 1.18538e-07, 4.39063e-06, null, null, 13.074, 13.3679, 0.0, null, 0, null]
+      ]
+    },
+    "v100-t": {
+      "target": "v100",
+      "recipe": "so2_transport.yaml",
+      "geometry": "32 atoms, seed 25",
+      "short_range_edges": 504,
+      "dtype": "torch.float64",
+      "reference": "native",
+      "tolerance": 1e-08,
+      "max_variants": 16,
+      "repeats": 8,
+      "reference_repeat_errors": [6.02452e-18, 3.91379e-16],
+      "reference_repeat_verified": true,
+      "selected": null,
+      "replay_ms": [44.9964, 45.3064],
+      "replay_absolute_error": {
+        "E": 0.0,
+        "Fa": 4.33681e-18
+      },
+      "trials": [
+        ["8100391b7cf2", "no consistent saving", 1.09172e-16, 1.63302e-15, null, null, 44.5812, 44.83, 0.0, null, 0, null],
+        ["744369292cdf", "no consistent saving", 1.09172e-16, 1.63302e-15, null, null, 44.8445, 44.8773, -0.233373, null, 0, null]
+      ]
+    },
+    "v100-a": {
+      "target": "v100",
+      "recipe": "sparse_attention.yaml",
+      "geometry": "64 atoms, seed 25",
+      "short_range_edges": 1306,
+      "dtype": "torch.float32",
+      "reference": "native",
+      "tolerance": 0.0001,
+      "max_variants": 16,
+      "repeats": 8,
+      "reference_repeat_errors": [2.92015e-07, 2.79104e-05],
+      "reference_repeat_verified": true,
+      "selected": null,
+      "replay_ms": [13.2849, 13.4273],
+      "replay_absolute_error": {
+        "E": 0.0,
+        "Fa": 3.59491e-07
+      },
+      "trials": [
+        ["c41d5a7eaee3", "no consistent saving", 3.24281e-07, 3.09782e-05, null, null, 13.1162, 13.3275, 0.0, null, 0, null],
+        ["6315a02a7482", "no consistent saving", 3.14947e-07, 2.49725e-05, null, null, 13.0607, 13.2556, 0.0, null, 0, null],
+        ["1fb45e88e56a", "no consistent saving", 2.5029e-07, 3.07053e-05, null, null, 13.1022, 13.274, 0.0, null, 0, null],
+        ["912d49bf681c", "no consistent saving", 2.25047e-07, 2.53497e-05, null, null, 13.2139, 13.213, 0.0, null, 0, null],
+        ["bdab2c740345", "no consistent saving", 3.0026e-07, 1.91547e-05, null, null, 13.0588, 13.2453, 0.0, null, 0, null]
+      ]
+    },
+    "v100-eq": {
+      "target": "v100",
+      "recipe": "equivariant_attention.yaml",
+      "geometry": "24 atoms, seed 25",
+      "short_range_edges": 334,
+      "dtype": "torch.float64",
+      "reference": "native",
+      "tolerance": 1e-08,
+      "max_variants": 24,
+      "repeats": 8,
+      "reference_repeat_errors": [4.2756e-17, 2.56723e-16],
+      "reference_repeat_verified": true,
+      "selected": "d43eaae1bea4",
+      "replay_ms": [35.9229, 35.6062],
+      "replay_absolute_error": {
+        "E": 2.22045e-16,
+        "Fa": 4.01155e-17
+      },
+      "trials": [
+        ["b4ca26332227", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 35.1347, 35.0611, 0.0, null, 0, null],
+        ["e9d983ada6f9", "no consistent saving", 4.2756e-17, 2.50395e-16, null, null, 34.9297, 35.3742, 0.0, null, 0, null],
+        ["a1c2513e751b", "no consistent saving", 6.22767e-17, 1.97553e-16, null, null, 34.9236, 34.973, 0.0, null, 0, null],
+        ["f8f6b96dc357", "no consistent saving", 8.5512e-17, 3.77486e-16, null, null, 35.1729, 35.4927, 0.0, null, 0, null],
+        ["84b142a9505c", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 35.0321, 35.3421, 0.0, null, 0, null],
+        ["227a1d1eb695", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 34.9727, 35.3796, 0.0, null, 0, null],
+        ["d43eaae1bea4", "measured saving", 5.44921e-17, 2.50395e-16, 4.5423e-17, 2.31907e-16, 35.0233, 34.6883, 0.188199, 0.201254, 0, 6],
+        ["84525c113748", "no consistent saving", 3.97858e-17, 2.13936e-16, null, null, 35.1526, 35.4076, 0.0, null, 0, null],
+        ["2b0aa8292dcd", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 34.9221, 35.2502, 0.0, null, 0, null],
+        ["a18f6f8cf715", "no consistent saving", 5.36272e-17, 2.31907e-16, null, null, 34.9545, 35.2537, 0.0, null, 0, null],
+        ["3ae560763a1f", "no consistent saving", 8.5512e-17, 4.63813e-16, 1.28268e-16, 5.79767e-16, 35.0556, 34.7981, 0.095133, 0.0, 0, null],
+        ["7d25fc869589", "no consistent saving", 4.53688e-17, 1.45356e-16, null, null, 35.2296, 34.9409, 0.0, null, 0, null],
+        ["ae3ffa2c4049", "no consistent saving", 4.67075e-17, 2.31907e-16, null, null, 34.9779, 35.1689, 0.0, null, 0, null],
+        ["3c1f32786fc8", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 34.8971, 35.4181, 0.0, null, 0, null],
+        ["77209982e484", "no consistent saving", 4.2756e-17, 2.31907e-16, null, null, 34.9799, 35.7081, 0.0, null, 0, null],
+        ["50d5b3f909fd", "no consistent saving", 4.2756e-17, 2.31907e-16, 3.62689e-17, 1.45356e-16, 35.0056, 34.8833, 0.0410125, -0.208306, 0, null],
+        ["a1ec96669ff0", "no consistent saving", 4.78351e-17, 2.31907e-16, 4.32477e-17, 2.50395e-16, 35.0879, 34.855, 0.0683436, -0.00541052, 0, null],
+        ["23600e9162a6", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 34.9074, 35.0824, -0.137079, null, 0, null],
+        ["68c9c5b0ea10", "no consistent saving", 5.53571e-17, 2.31907e-16, null, null, 34.9281, 35.4858, 0.0, null, 0, null],
+        ["905ca07416e3", "no consistent saving", 4.47996e-17, 1.45356e-16, null, null, 34.9614, 35.4414, 0.0, null, 0, null],
+        ["3ae57a677ac4", "no consistent saving", 5.4475e-17, 2.56723e-16, null, null, 35.0079, 35.1499, 0.0, null, 0, null],
+        ["2c7cc79b6e1b", "no consistent saving", 4.2756e-17, 2.31907e-16, null, null, 34.8932, 35.044, 0.0, null, 0, null],
+        ["12f5c7390bac", "no consistent saving", 8.5512e-17, 4.63813e-16, null, null, 34.9608, 35.133, 0.0, null, 0, null]
+      ]
+    },
+    "v100-trials": {
+      "target": "v100",
+      "recipe": "equivariant_attention.yaml",
+      "geometry": "64 atoms, seed 25",
+      "short_range_edges": 1306,
+      "dtype": "torch.float64",
+      "reference": "native",
+      "tolerance": 1e-08,
+      "max_variants": 24,
+      "repeats": 10,
+      "reference_repeat_errors": [1.24359e-16, 7.72832e-16],
+      "reference_repeat_verified": true,
+      "selected": "d43eaae1bea4",
+      "replay_ms": [43.8404, 43.7911],
+      "replay_absolute_error": {
+        "E": 1.11022e-16,
+        "Fa": 7.17742e-17
+      },
+      "trials": [
+        ["b4ca26332227", "no consistent saving", 1.86538e-16, 7.01595e-16, null, null, 43.2983, 43.305, -0.0764445, null, 0, null],
+        ["e9d983ada6f9", "no consistent saving", 2.48718e-16, 7.83779e-16, null, null, 43.3139, 43.5882, 0.0, null, 0, null],
+        ["a1c2513e751b", "another variant saves more", 1.86538e-16, 7.01595e-16, 6.21795e-17, 6.54374e-16, 43.5032, 43.1356, 0.130192, 0.215556, 0, 7],
+        ["f8f6b96dc357", "no consistent saving", 4.35256e-16, 1.18418e-15, null, null, 43.3415, 43.6879, 0.0, null, 0, null],
+        ["84b142a9505c", "no consistent saving", 3.73077e-16, 1.16558e-15, null, null, 43.3296, 43.8281, 0.0, null, 0, null],
+        ["227a1d1eb695", "no consistent saving", 3.73077e-16, 1.21626e-15, null, null, 43.5116, 43.733, 0.0, null, 1940480, null],
+        ["d43eaae1bea4", "measured saving", 1.86538e-16, 7.01595e-16, 3.73077e-16, 1.14024e-15, 43.4087, 43.0245, 0.205769, 0.434644, 0, 1],
+        ["84525c113748", "no consistent saving", 1.86538e-16, 7.01595e-16, null, null, 43.27, 43.6064, 0.0, null, 0, null],
+        ["2b0aa8292dcd", "no consistent saving", 3.73077e-16, 1.20359e-15, null, null, 43.5005, 43.9497, 0.0, null, 0, null],
+        ["a18f6f8cf715", "no consistent saving", 1.86538e-16, 7.01595e-16, null, null, 43.2979, 43.9182, 0.0, null, 1940480, null],
+        ["3ae560763a1f", "no consistent saving", 4.52441e-17, 4.37473e-16, null, null, 43.3049, 43.05, -0.0576056, null, 0, null],
+        ["7d25fc869589", "another variant saves more", 1.24359e-16, 7.60163e-16, 1.24359e-16, 7.85502e-16, 43.3823, 42.9895, 0.0793737, 0.201064, 0, 1],
+        ["ae3ffa2c4049", "another variant saves more", 2.48718e-16, 7.83779e-16, 6.21795e-17, 6.54374e-16, 43.4223, 43.0224, 0.165942, 0.169111, 0, 4],
+        ["3c1f32786fc8", "no consistent saving", 1.86538e-16, 7.01595e-16, null, null, 43.5788, 43.8045, 0.0, null, 753664, null],
+        ["77209982e484", "no consistent saving", 1.24359e-16, 7.60163e-16, null, null, 43.2977, 43.9185, 0.0, null, 753664, null],
+        ["50d5b3f909fd", "no consistent saving", 1.86538e-16, 7.01595e-16, null, null, 43.3974, 43.2678, -0.0483691, null, 0, null],
+        ["a1ec96669ff0", "no consistent saving", 1.86538e-16, 7.01595e-16, null, null, 43.2989, 43.0279, -0.0176589, null, 0, null],
+        ["23600e9162a6", "another variant saves more", 2.48718e-16, 7.83779e-16, 3.10897e-16, 8.76994e-16, 43.4476, 43.1218, 0.0995571, 0.101094, 0, 2],
+        ["68c9c5b0ea10", "no consistent saving", 3.73077e-16, 1.19092e-15, null, null, 43.3839, 43.9053, 0.0, null, 753664, null],
+        ["905ca07416e3", "no consistent saving", 3.10897e-16, 9.12195e-16, null, null, 43.3943, 43.9115, 0.0, null, 753664, null],
+        ["3ae57a677ac4", "no consistent saving", 2.48718e-16, 7.68528e-16, null, null, 43.3229, 43.2388, -0.0302059, null, 0, null],
+        ["2c7cc79b6e1b", "no consistent saving", 1.86538e-16, 7.01595e-16, null, null, 43.3661, 43.1821, -0.0948175, null, 0, null],
+        ["12f5c7390bac", "no consistent saving", 1.24359e-16, 7.60163e-16, null, null, 43.3013, 43.1948, 0.0, null, 0, null]
+      ]
+    },
+    "v100-native": {
+      "target": "v100",
+      "recipe": "species_filter.yaml",
+      "geometry": "HcgC 545 frame 0",
+      "short_range_edges": 19772,
+      "dtype": "torch.float32",
+      "reference": "native",
+      "tolerance": 0.0001,
+      "max_variants": 16,
+      "repeats": 10,
+      "reference_repeat_errors": [3.09499e-07, 0.000179694],
+      "reference_repeat_verified": false,
+      "selected": null,
+      "replay_ms": [13.606, 13.5389],
+      "replay_absolute_error": {
+        "E": 3.05176e-05,
+        "Fa": 2.98023e-07
+      },
+      "trials": [
+        ["7711f04f8c45", "validation failed", 2.89058e-07, 0.00187643, null, null],
+        ["79855a6a07a4", "validation failed", 2.3799e-07, 0.00169414, null, null],
+        ["78fc9ce366dd", "validation failed", 2.08859e-07, 0.000117288, null, null],
+        ["2bc0e19915c6", "validation failed", 3.09499e-07, 0.000229396, null, null],
+        ["055078535b1f", "validation failed", 2.41392e-07, 0.00256013, null, null],
+        ["fd6b3114b367", "validation failed", 3.09499e-07, 0.0017191, null, null],
+        ["23054ae75637", "validation failed", 2.06333e-07, 0.000214103, null, null]
+      ],
+      "holdout": {
+        "3": {
+          "reasons": {
+            "no measurements": 7
+          },
+          "replay_ms": [13.6959, 13.4894],
+          "selected": []
+        },
+        "6": {
+          "reasons": {
+            "no measurements": 7
+          },
+          "replay_ms": [13.5075, 13.503],
+          "selected": []
+        }
+      }
+    },
+    "v100-promote": {
+      "target": "v100",
+      "recipe": "species_filter.yaml",
+      "geometry": "HcgC 545 frame 0",
+      "short_range_edges": 19772,
+      "dtype": "torch.float32",
+      "reference": "float64",
+      "tolerance": 0.0001,
+      "max_variants": 16,
+      "repeats": 10,
+      "reference_repeat_errors": [2.08373e-07, 0.000267695],
+      "reference_repeat_verified": false,
+      "selected": null,
+      "replay_ms": [13.5074, 13.5129],
+      "replay_absolute_error": {
+        "E": 0.0,
+        "Fa": 2.38419e-07
+      },
+      "trials": [
+        ["7711f04f8c45", "validation failed", 8.38465e-07, 0.00207046, 2.66619e-07, 0.0020461],
+        ["79855a6a07a4", "validation failed", 8.15783e-07, 0.00194615, 2.78788e-07, 0.0019218],
+        ["78fc9ce366dd", "validation failed", 7.70418e-07, 0.000170647, 3.09499e-07, 0.000103254],
+        ["2bc0e19915c6", "validation failed", 9.06513e-07, 0.000145936, 1.90575e-07, 0.000152968],
+        ["055078535b1f", "validation failed", 9.06513e-07, 0.00262986, 2.49695e-07, 0.00260549],
+        ["fd6b3114b367", "validation failed", 8.8383e-07, 0.00175969, 2.35906e-07, 0.00173533],
+        ["23054ae75637", "validation failed", 8.8383e-07, 0.000190714, 2.06333e-07, 0.000113705]
+      ],
+      "holdout": {
+        "3": {
+          "reasons": {
+            "no measurements": 7
+          },
+          "replay_ms": [13.3761, 13.4554],
+          "selected": []
+        },
+        "6": {
+          "reasons": {
+            "no measurements": 7
+          },
+          "replay_ms": [13.3821, 13.4445],
+          "selected": []
+        }
+      }
+    },
+    "v100-hcg64": {
+      "target": "v100",
+      "recipe": "species_filter.yaml",
+      "geometry": "HcgC 545 frame 0",
+      "short_range_edges": 19772,
+      "dtype": "torch.float64",
+      "reference": "native",
+      "tolerance": 1e-08,
+      "max_variants": 16,
+      "repeats": 10,
+      "reference_repeat_errors": [4.50535e-16, 4.27333e-13],
+      "reference_repeat_verified": true,
+      "selected": "fd6b3114b367",
+      "replay_ms": [16.1109, 15.4801],
+      "replay_absolute_error": {
+        "E": 1.13687e-13,
+        "Fa": 6.66134e-16
+      },
+      "trials": [
+        ["7711f04f8c45", "another variant saves more", 5.23574e-16, 1.21675e-12, 5.05814e-16, 2.28438e-12, 15.9622, 15.3748, 0.528501, 0.486162, 0, 3],
+        ["79855a6a07a4", "no consistent saving", 6.14636e-16, 1.9761e-12, null, null, 15.9821, 15.9662, -0.0280731, null, 0, null],
+        ["78fc9ce366dd", "no consistent saving", 3.95768e-16, 4.487e-13, null, null, 15.9509, 16.257, 0.0, null, 0, null],
+        ["2bc0e19915c6", "another variant saves more", 4.21536e-16, 2.06544e-13, 4.43438e-16, 1.923e-13, 15.9364, 15.4308, 0.37552, 0.510772, 0, 1],
+        ["055078535b1f", "no consistent saving", 5.31125e-16, 1.25719e-12, null, null, 15.9462, 16.0908, 0.0, null, 0, null],
+        ["fd6b3114b367", "measured saving", 4.80321e-16, 3.85309e-12, 4.8114e-16, 2.12187e-12, 15.935, 15.2804, 0.542089, 0.604842, 0, 1],
+        ["23054ae75637", "another variant saves more", 3.749e-16, 1.49567e-13, 3.78699e-16, 2.564e-13, 15.9646, 15.5302, 0.384332, 0.393153, 0, 1]
+      ],
+      "holdout": {
+        "3": {
+          "reasons": {
+            "unmeasured workload": 7
+          },
+          "replay_ms": [16.0462, 16.3336],
+          "selected": []
+        },
+        "6": {
+          "reasons": {
+            "unmeasured workload": 7
+          },
+          "replay_ms": [16.0662, 16.3064],
+          "selected": []
+        }
+      }
+    }
+  }
+}

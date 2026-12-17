@@ -1,0 +1,1200 @@
+{
+  "torch": "2.13.0+cu126",
+  "gpu": "Tesla V100-PCIE-32GB",
+  "atol_and_rtol": {
+    "float32": 0.0005,
+    "float64": 1e-08
+  },
+  "audit": {
+    "registered": 67,
+    "named": 64,
+    "built": 64,
+    "basis_probes": 64,
+    "ungrouped_basis_reads": {},
+    "native_projection_presets": 25,
+    "standalone": 13,
+    "modelhub": 52,
+    "named_examples": 48,
+    "without_example": [
+      "alignn",
+      "allscaip",
+      "chgnet",
+      "dimenet",
+      "eqnorm",
+      "equflash",
+      "esen",
+      "et",
+      "freecg",
+      "mace_polar",
+      "nequix",
+      "quinnet",
+      "spinconv",
+      "visnet",
+      "visnet_pima",
+      "xpainn"
+    ],
+    "unassigned": [
+      "recipe_layers_example"
+    ],
+    "grammar_ops": 207,
+    "missing_ops": [],
+    "rewrite_rules": 36,
+    "unobserved_rules": [],
+    "native_force_options": {
+      "gemnet-oc": {
+        "max_fusion_size": 1
+      }
+    },
+    "command": "python -m scripts.audit_coverage --probe-rbf --probe-forces --out coverage.json",
+    "method": "The FP64 force probe uses a Dynamo recording backend. Operation and rewrite counts measure coverage in the shipped programs.",
+    "modelhub_graphs": 49,
+    "native_force_controls": [
+      "recipe_dpa4",
+      "recipe_e2former_lsr",
+      "recipe_equiformer"
+    ],
+    "examples": {
+      "dpa4": {
+        "parameters": 341235,
+        "greedy": [
+          "rotated_sum"
+        ],
+        "cpu_training_options": {},
+        "force_capture": {
+          "graphs": 0,
+          "learned_ops": {},
+          "gradients": 60,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "geodite": {
+        "parameters": 15856,
+        "greedy": [
+          "transport_sum"
+        ],
+        "cpu_training_options": {},
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "einsum": 4,
+            "embedding": 2,
+            "index_add_": 10,
+            "linear": 45
+          },
+          "gradients": 49,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "e2former_v3": {
+        "parameters": 27958,
+        "greedy": [
+          "sparse_head_dot",
+          "sparse_weighted_sum"
+        ],
+        "cpu_training_options": {},
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "bmm": 4,
+            "einsum": 18,
+            "embedding": 1,
+            "index_add_": 11,
+            "linear": 68
+          },
+          "gradients": 191,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "e2former_v3_flash": {
+        "parameters": 31082,
+        "greedy": [
+          "sparse_head_dot",
+          "sparse_weighted_sum"
+        ],
+        "cpu_training_options": {
+          "force_pointwise_cat": true
+        },
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "bmm": 6,
+            "einsum": 27,
+            "embedding": 1,
+            "index_add_": 10,
+            "linear": 79
+          },
+          "gradients": 236,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "tensornet": {
+        "parameters": 8401,
+        "greedy": [
+          "gather_weighted_sum"
+        ],
+        "cpu_training_options": {},
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "embedding": 1,
+            "index_add_": 10,
+            "linear": 30,
+            "matmul": 6
+          },
+          "gradients": 50,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "tensornet2": {
+        "parameters": 10795,
+        "greedy": [
+          "gather_weighted_sum"
+        ],
+        "cpu_training_options": {},
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "embedding": 1,
+            "index_add_": 22,
+            "linear": 39,
+            "matmul": 6
+          },
+          "gradients": 74,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "gemnet": {
+        "parameters": 13526,
+        "greedy": [],
+        "cpu_training_options": {},
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "einsum": 5,
+            "embedding": 1,
+            "index_add_": 8,
+            "linear": 53
+          },
+          "gradients": 58,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "gemnet_q": {
+        "parameters": 15822,
+        "greedy": [],
+        "cpu_training_options": {},
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "einsum": 11,
+            "embedding": 1,
+            "index_add_": 10,
+            "linear": 66
+          },
+          "gradients": 75,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "gemnet_oc": {
+        "parameters": 13104,
+        "greedy": [],
+        "cpu_training_options": {
+          "max_fusion_size": 1
+        },
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "einsum": 16,
+            "embedding": 1,
+            "index_add_": 18,
+            "linear": 108
+          },
+          "gradients": 117,
+          "changed": [],
+          "failed": []
+        }
+      }
+    },
+    "native_projections": {
+      "tensornet": [
+        [
+          "embed.embedding.distance_proj1",
+          "embed.embedding.distance_proj2",
+          "embed.embedding.distance_proj3",
+          "blocks.0.interaction.linears_scalar.0",
+          "blocks.1.interaction.linears_scalar.0"
+        ]
+      ],
+      "tensornet2": [
+        [
+          "embed.embedding.distance_proj1",
+          "embed.embedding.distance_proj2",
+          "embed.embedding.distance_proj3"
+        ]
+      ]
+    }
+  },
+  "native_vs_recipe": {
+    "command": "python -m pytest -q test/test_recipe_directional.py",
+    "method": "Native versus compile_layers(recipe) with mapped weights. E, Fa and max_gradient give maximum absolute differences. Gradients count compared parameter tensors.",
+    "weights": "Use the parameter maps in test_recipe_NAME. DPA4 uses the native preset with activated zero projections. The remaining examples use compact configurations. Geodite attention dropout is zero.",
+    "batch": "Use test_recipe_tensornet._batch() including an isolated atom, or test_recipe_e2former_v3._batch(\"mixed\") for both V3 examples. Set seeds 188 before construction and 268 before each step. Individual fixtures set their own initialization seeds.",
+    "loss": "mean(E**2) + mean((Fa - cos(Ra))**2)",
+    "changed_gradient_participation": [],
+    "outside_tolerance": [],
+    "cpu": {
+      "dpa4": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 1.7763568394002505e-15,
+          "max_gradient": 1.4210854715202004e-14,
+          "gradients": 60
+        },
+        "float32": {
+          "E": 1.1920928955078125e-07,
+          "Fa": 6.705522537231445e-07,
+          "max_gradient": 4.291534423828125e-06,
+          "gradients": 60
+        }
+      },
+      "geodite": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 7.216449660063518e-16,
+          "max_gradient": 1.5631940186722204e-13,
+          "gradients": 49
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 1.7881393432617188e-07,
+          "max_gradient": 6.103515625e-05,
+          "gradients": 49
+        }
+      },
+      "e2former_v3": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 3.469446951953614e-17,
+          "max_gradient": 1.7763568394002505e-15,
+          "gradients": 191
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 2.9802322387695312e-08,
+          "max_gradient": 9.5367431640625e-07,
+          "gradients": 191
+        }
+      },
+      "e2former_v3_flash": {
+        "float64": {
+          "E": 1.3877787807814457e-16,
+          "Fa": 1.3877787807814457e-16,
+          "max_gradient": 6.661338147750939e-16,
+          "gradients": 236
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 2.9802322387695312e-08,
+          "max_gradient": 1.1920928955078125e-07,
+          "gradients": 236
+        }
+      },
+      "tensornet": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 2.7755575615628914e-17,
+          "max_gradient": 4.5102810375396984e-17,
+          "gradients": 50
+        },
+        "float32": {
+          "E": 7.450580596923828e-09,
+          "Fa": 2.60770320892334e-08,
+          "max_gradient": 2.9802322387695312e-08,
+          "gradients": 50
+        }
+      },
+      "tensornet2": {
+        "float64": {
+          "E": 3.122502256758253e-17,
+          "Fa": 2.7755575615628914e-17,
+          "max_gradient": 1.1102230246251565e-16,
+          "gradients": 74
+        },
+        "float32": {
+          "E": 1.6763806343078613e-08,
+          "Fa": 1.6763806343078613e-08,
+          "max_gradient": 5.960464477539063e-08,
+          "gradients": 74
+        }
+      },
+      "gemnet": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 5.551115123125783e-16,
+          "max_gradient": 4.440892098500626e-16,
+          "gradients": 58
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 2.384185791015625e-07,
+          "max_gradient": 5.960464477539062e-07,
+          "gradients": 58
+        }
+      },
+      "gemnet_q": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 4.440892098500626e-16,
+          "max_gradient": 1.3322676295501878e-15,
+          "gradients": 75
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 1.1920928955078125e-07,
+          "max_gradient": 4.76837158203125e-07,
+          "gradients": 75
+        }
+      },
+      "gemnet_oc": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 1.1102230246251565e-16,
+          "max_gradient": 4.996003610813204e-16,
+          "gradients": 117
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 1.1920928955078125e-07,
+          "max_gradient": 3.5762786865234375e-07,
+          "gradients": 117
+        }
+      }
+    },
+    "cuda": {
+      "dpa4": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 1.3322676295501878e-15,
+          "max_gradient": 5.329070518200751e-15,
+          "gradients": 60
+        },
+        "float32": {
+          "E": 3.5762786865234375e-07,
+          "Fa": 1.9073486328125e-06,
+          "max_gradient": 1.33514404296875e-05,
+          "gradients": 60
+        }
+      },
+      "geodite": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 6.661338147750939e-16,
+          "max_gradient": 1.1368683772161603e-13,
+          "gradients": 49
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 3.5762786865234375e-07,
+          "max_gradient": 8.0108642578125e-05,
+          "gradients": 49
+        }
+      },
+      "e2former_v3": {
+        "float64": {
+          "E": 4.440892098500626e-16,
+          "Fa": 1.734723475976807e-16,
+          "max_gradient": 2.6645352591003757e-15,
+          "gradients": 191
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 4.842877388000488e-08,
+          "max_gradient": 9.5367431640625e-07,
+          "gradients": 191
+        }
+      },
+      "e2former_v3_flash": {
+        "float64": {
+          "E": 3.3306690738754696e-16,
+          "Fa": 1.942890293094024e-16,
+          "max_gradient": 8.881784197001252e-16,
+          "gradients": 236
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 4.470348358154297e-08,
+          "max_gradient": 2.384185791015625e-07,
+          "gradients": 236
+        }
+      },
+      "tensornet": {
+        "float64": {
+          "E": 6.938893903907228e-18,
+          "Fa": 2.0816681711721685e-17,
+          "max_gradient": 1.1102230246251565e-16,
+          "gradients": 50
+        },
+        "float32": {
+          "E": 1.4901161193847656e-08,
+          "Fa": 1.955777406692505e-08,
+          "max_gradient": 4.470348358154297e-08,
+          "gradients": 50
+        }
+      },
+      "tensornet2": {
+        "float64": {
+          "E": 2.42861286636753e-17,
+          "Fa": 5.204170427930421e-17,
+          "max_gradient": 9.71445146547012e-17,
+          "gradients": 74
+        },
+        "float32": {
+          "E": 2.2351741790771484e-08,
+          "Fa": 3.166496753692627e-08,
+          "max_gradient": 1.1920928955078125e-07,
+          "gradients": 74
+        }
+      },
+      "gemnet": {
+        "float64": {
+          "E": 1.6653345369377348e-16,
+          "Fa": 1.1102230246251565e-15,
+          "max_gradient": 1.2212453270876722e-15,
+          "gradients": 58
+        },
+        "float32": {
+          "E": 1.1920928955078125e-07,
+          "Fa": 3.5762786865234375e-07,
+          "max_gradient": 3.5762786865234375e-07,
+          "gradients": 58
+        }
+      },
+      "gemnet_q": {
+        "float64": {
+          "E": 1.1102230246251565e-16,
+          "Fa": 4.440892098500626e-16,
+          "max_gradient": 8.881784197001252e-16,
+          "gradients": 75
+        },
+        "float32": {
+          "E": 1.1920928955078125e-07,
+          "Fa": 2.384185791015625e-07,
+          "max_gradient": 9.5367431640625e-07,
+          "gradients": 75
+        }
+      },
+      "gemnet_oc": {
+        "float64": {
+          "E": 3.3306690738754696e-16,
+          "Fa": 2.220446049250313e-16,
+          "max_gradient": 1.7763568394002505e-15,
+          "gradients": 117
+        },
+        "float32": {
+          "E": 2.384185791015625e-07,
+          "Fa": 8.940696716308594e-08,
+          "max_gradient": 7.152557373046875e-07,
+          "gradients": 117
+        }
+      }
+    }
+  },
+  "cpu_inductor": {
+    "command": "python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_NAME.yaml --device cpu --dtype DTYPE --mode MODE --atol TOL --rtol TOL --require-projection",
+    "native": "For -native entries use the default architecture name in place of recipe and omit --recipe-config. Equiformer V2 and V3 are existing recipe controls for spherical reduction.",
+    "inputs": "Set --activate-zero-matrices 0.04 --match-rng for DPA4. Add --probe-charge-spin for both E2Former-V3 and both TensorNet families. One oxygen takes the water branch in Flash.",
+    "method": "Seed 142, molecules 107 with [5, 4] atoms at density 0.12. Compare torch.compile with CPU Inductor against eager execution of the same model. Training differentiates sum(E**2) + sum(Fa**2). Inference differentiates energy twice with the saved graph and reports the larger absolute deviation.",
+    "limits": "Projection graphs include an embedding, dense map or matrix contraction. Integer topology can run separately. DPA4 FP64 training uses native derivatives and omits --require-projection.",
+    "outside_tolerance": [],
+    "changed_gradient_participation": [],
+    "cases": {
+      "dpa4": {
+        "float32_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 9.5367431640625e-07,
+          "Fa": 1.6689300537109375e-06,
+          "relative_l2_Fa": 2.3237292908282152e-07,
+          "max_gradient": 0.00042724609375,
+          "parameter_at_max": "blocks.2.fn.op_post.weight",
+          "relative_l2_at_max": 5.249152680228832e-07,
+          "gradients": 60
+        },
+        "float32_inference": {
+          "graphs": 11,
+          "projection_graphs": 4,
+          "E": 1.430511474609375e-06,
+          "Fa": 1.7285346984863281e-06,
+          "relative_l2_Fa": 3.1581253969567495e-07,
+          "max_repeated_derivative": 1.7285346984863281e-06
+        },
+        "float64_training": {
+          "graphs": 0,
+          "projection_graphs": 0,
+          "E": 0.0,
+          "Fa": 0.0,
+          "relative_l2_Fa": 0.0,
+          "max_gradient": 0.0,
+          "parameter_at_max": "pre_sequence.2.embedding.weight",
+          "relative_l2_at_max": 0.0,
+          "gradients": 60
+        },
+        "float64_inference": {
+          "graphs": 26,
+          "projection_graphs": 11,
+          "E": 0.0,
+          "Fa": 1.7763568394002505e-15,
+          "relative_l2_Fa": 3.252226141499237e-16,
+          "max_repeated_derivative": 1.7763568394002505e-15
+        }
+      },
+      "geodite": {
+        "float32_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 0.00014495849609375,
+          "Fa": 0.000732421875,
+          "relative_l2_Fa": 1.6862682128294398e-06,
+          "max_gradient": 12.5,
+          "parameter_at_max": "post_sequence.2.screen_exponents",
+          "relative_l2_at_max": 5.176120609407454e-06,
+          "gradients": 49
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 0.00014495849609375,
+          "Fa": 0.000732421875,
+          "relative_l2_Fa": 1.686268389293505e-06,
+          "max_repeated_derivative": 0.000732421875
+        },
+        "float64_training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 3.126388037344441e-13,
+          "Fa": 2.2737367544323206e-13,
+          "relative_l2_Fa": 4.515991681128825e-16,
+          "max_gradient": 2.3283064365386963e-09,
+          "parameter_at_max": "post_sequence.2.screen_coefs",
+          "relative_l2_at_max": 1.4797017113026863e-15,
+          "gradients": 49
+        },
+        "float64_inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 3.126388037344441e-13,
+          "Fa": 2.2737367544323206e-13,
+          "relative_l2_Fa": 4.515980285539607e-16,
+          "max_repeated_derivative": 2.2737367544323206e-13
+        }
+      },
+      "e2former_v3": {
+        "float32_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.7881393432617188e-07,
+          "Fa": 4.470348358154297e-08,
+          "relative_l2_Fa": 2.3157655076285356e-07,
+          "max_gradient": 3.814697265625e-06,
+          "parameter_at_max": "blocks.0.fn.op_p0.net.2.net.3.weight",
+          "relative_l2_at_max": 2.741566516354431e-07,
+          "gradients": 191
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.7881393432617188e-07,
+          "Fa": 9.12696123123169e-08,
+          "relative_l2_Fa": 4.2797111101859734e-07,
+          "max_repeated_derivative": 9.12696123123169e-08
+        },
+        "float64_training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 4.440892098500626e-16,
+          "Fa": 1.942890293094024e-16,
+          "relative_l2_Fa": 7.72496402175102e-16,
+          "max_gradient": 3.552713678800501e-15,
+          "parameter_at_max": "post_sequence.0.heads.0.head.1.weight",
+          "relative_l2_at_max": 2.1304170059933192e-16,
+          "gradients": 191
+        },
+        "float64_inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 4.440892098500626e-16,
+          "Fa": 1.3877787807814457e-16,
+          "relative_l2_Fa": 6.026637855697216e-16,
+          "max_repeated_derivative": 1.3877787807814457e-16
+        }
+      },
+      "e2former_v3_flash": {
+        "float32_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 0.0,
+          "Fa": 2.086162567138672e-07,
+          "relative_l2_Fa": 5.027383817943214e-07,
+          "max_gradient": 3.814697265625e-06,
+          "parameter_at_max": "blocks.1.fn.op_p0.net.2.net.0.weight",
+          "relative_l2_at_max": 1.6069432621549187e-07,
+          "gradients": 236
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 3.5762786865234375e-07,
+          "Fa": 2.086162567138672e-07,
+          "relative_l2_Fa": 4.3998382915174915e-07,
+          "max_repeated_derivative": 2.086162567138672e-07
+        },
+        "float64_training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 4.440892098500626e-16,
+          "Fa": 2.42861286636753e-16,
+          "relative_l2_Fa": 7.528947991387049e-16,
+          "max_gradient": 7.105427357601002e-15,
+          "parameter_at_max": "blocks.1.fn.op_p0.net.2.net.0.weight",
+          "relative_l2_at_max": 2.7420049930864034e-16,
+          "gradients": 236
+        },
+        "float64_inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 8.881784197001252e-16,
+          "Fa": 4.579669976578771e-16,
+          "relative_l2_Fa": 8.891123193243946e-16,
+          "max_repeated_derivative": 4.579669976578771e-16
+        }
+      },
+      "tensornet": {
+        "float32_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 5.21540641784668e-08,
+          "Fa": 4.470348358154297e-08,
+          "relative_l2_Fa": 6.679179816574413e-07,
+          "max_gradient": 7.152557373046875e-07,
+          "parameter_at_max": "post_sequence.0.head.1.bias",
+          "relative_l2_at_max": 5.233837386765928e-07,
+          "gradients": 50
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 5.21540641784668e-08,
+          "Fa": 5.587935447692871e-08,
+          "relative_l2_Fa": 7.231320397871953e-07,
+          "max_repeated_derivative": 5.587935447692871e-08
+        },
+        "float64_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.7755575615628914e-17,
+          "Fa": 3.469446951953614e-17,
+          "relative_l2_Fa": 6.492589853458768e-16,
+          "max_gradient": 4.440892098500626e-16,
+          "parameter_at_max": "post_sequence.0.head.1.bias",
+          "relative_l2_at_max": 3.2495949740838312e-16,
+          "gradients": 50
+        },
+        "float64_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.7755575615628914e-17,
+          "Fa": 4.85722573273506e-17,
+          "relative_l2_Fa": 8.939088999666787e-16,
+          "max_repeated_derivative": 4.85722573273506e-17
+        }
+      },
+      "tensornet2": {
+        "float32_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.9802322387695312e-08,
+          "Fa": 4.470348358154297e-08,
+          "relative_l2_Fa": 2.50522785184318e-07,
+          "max_gradient": 4.76837158203125e-07,
+          "parameter_at_max": "blocks.0.fn.op_pair_mix.weight",
+          "relative_l2_at_max": 2.514113141590248e-07,
+          "gradients": 74
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.9802322387695312e-08,
+          "Fa": 3.725290298461914e-08,
+          "relative_l2_Fa": 2.3178006205144737e-07,
+          "max_repeated_derivative": 3.725290298461914e-08
+        },
+        "float64_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 3.469446951953614e-17,
+          "Fa": 1.8041124150158794e-16,
+          "relative_l2_Fa": 1.06236690955515e-15,
+          "max_gradient": 2.6645352591003757e-15,
+          "parameter_at_max": "blocks.0.fn.op_pair_mix.weight",
+          "relative_l2_at_max": 1.330076209319867e-15,
+          "gradients": 74
+        },
+        "float64_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 3.469446951953614e-17,
+          "Fa": 1.8041124150158794e-16,
+          "relative_l2_Fa": 1.116928779269434e-15,
+          "max_repeated_derivative": 1.8041124150158794e-16
+        }
+      },
+      "gemnet": {
+        "float32_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.043081283569336e-07,
+          "Fa": 2.7939677238464355e-07,
+          "relative_l2_Fa": 2.606842857312328e-07,
+          "max_gradient": 2.86102294921875e-06,
+          "parameter_at_max": "post_sequence.0.heads.0.weight",
+          "relative_l2_at_max": 3.837623089523348e-07,
+          "gradients": 58
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.043081283569336e-07,
+          "Fa": 2.682209014892578e-07,
+          "relative_l2_Fa": 3.414259005075621e-07,
+          "max_repeated_derivative": 2.682209014892578e-07
+        },
+        "float64_training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 6.106226635438361e-16,
+          "Fa": 4.440892098500626e-16,
+          "relative_l2_Fa": 3.6636370941672194e-16,
+          "max_gradient": 4.884981308350689e-15,
+          "parameter_at_max": "post_sequence.0.heads.0.weight",
+          "relative_l2_at_max": 5.645214471464777e-16,
+          "gradients": 58
+        },
+        "float64_inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 6.106226635438361e-16,
+          "Fa": 4.440892098500626e-16,
+          "relative_l2_Fa": 3.833034004123166e-16,
+          "max_repeated_derivative": 4.440892098500626e-16
+        }
+      },
+      "gemnet_q": {
+        "float32_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.1920928955078125e-07,
+          "Fa": 2.980232238769531e-07,
+          "relative_l2_Fa": 3.859048964240911e-07,
+          "max_gradient": 3.814697265625e-06,
+          "parameter_at_max": "blocks.0.fn.op_output_basis.weight",
+          "relative_l2_at_max": 4.11354764109714e-07,
+          "gradients": 75
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.1920928955078125e-07,
+          "Fa": 2.980232238769531e-07,
+          "relative_l2_Fa": 3.901807399778693e-07,
+          "max_repeated_derivative": 2.980232238769531e-07
+        },
+        "float64_training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 2.220446049250313e-16,
+          "Fa": 5.828670879282072e-16,
+          "relative_l2_Fa": 6.282433395489097e-16,
+          "max_gradient": 7.105427357601002e-15,
+          "parameter_at_max": "blocks.0.fn.op_edge_proj.weight",
+          "relative_l2_at_max": 9.40669427319332e-16,
+          "gradients": 75
+        },
+        "float64_inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 2.220446049250313e-16,
+          "Fa": 5.273559366969494e-16,
+          "relative_l2_Fa": 5.026068561954562e-16,
+          "max_repeated_derivative": 5.273559366969494e-16
+        }
+      },
+      "gemnet_oc": {
+        "float32_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.384185791015625e-07,
+          "Fa": 1.7881393432617188e-07,
+          "relative_l2_Fa": 1.3089546961194582e-07,
+          "max_gradient": 3.814697265625e-06,
+          "parameter_at_max": "post_sequence.0.heads.0.weight",
+          "relative_l2_at_max": 2.1408530654498558e-07,
+          "gradients": 117
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.384185791015625e-07,
+          "Fa": 2.980232238769531e-07,
+          "relative_l2_Fa": 2.1529103963241005e-07,
+          "max_repeated_derivative": 2.384185791015625e-07
+        },
+        "float64_training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 4.440892098500626e-16,
+          "Fa": 4.440892098500626e-16,
+          "relative_l2_Fa": 3.431460759568168e-16,
+          "max_gradient": 9.769962616701378e-15,
+          "parameter_at_max": "blocks.0.fn.op_output_basis.weight",
+          "relative_l2_at_max": 8.38025229163477e-16,
+          "gradients": 117
+        },
+        "float64_inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 4.440892098500626e-16,
+          "Fa": 4.440892098500626e-16,
+          "relative_l2_Fa": 3.6630103110949467e-16,
+          "max_repeated_derivative": 3.885780586188048e-16
+        }
+      },
+      "tensornet-native": {
+        "float32_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 9.313225746154785e-09,
+          "Fa": 8.940696716308594e-08,
+          "relative_l2_Fa": 1.0596173732085133e-06,
+          "max_gradient": 4.023313522338867e-07,
+          "parameter_at_max": "embed.embedding.pair_mix.weight",
+          "relative_l2_at_max": 1.7380112738238152e-06,
+          "gradients": 50
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 9.313225746154785e-09,
+          "Fa": 8.195638656616211e-08,
+          "relative_l2_Fa": 1.0545624837760427e-06,
+          "max_repeated_derivative": 8.195638656616211e-08
+        },
+        "float64_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.949029909160572e-17,
+          "Fa": 1.942890293094024e-16,
+          "relative_l2_Fa": 2.217633508660026e-15,
+          "max_gradient": 6.938893903907228e-16,
+          "parameter_at_max": "head.out_linear.weight",
+          "relative_l2_at_max": 2.7168713940348844e-15,
+          "gradients": 50
+        },
+        "float64_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.949029909160572e-17,
+          "Fa": 1.6653345369377348e-16,
+          "relative_l2_Fa": 2.1923069210016625e-15,
+          "max_repeated_derivative": 1.6653345369377348e-16
+        }
+      },
+      "tensornet2-native": {
+        "float32_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 3.5390257835388184e-08,
+          "Fa": 2.9802322387695312e-08,
+          "relative_l2_Fa": 1.582685718640255e-07,
+          "max_gradient": 7.152557373046875e-07,
+          "parameter_at_max": "embed.embedding.distance_proj1.bias",
+          "relative_l2_at_max": 7.241576223283643e-07,
+          "gradients": 74
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 3.5390257835388184e-08,
+          "Fa": 7.450580596923828e-08,
+          "relative_l2_Fa": 3.5778893308154754e-07,
+          "max_repeated_derivative": 7.450580596923828e-08
+        },
+        "float64_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 8.326672684688674e-17,
+          "Fa": 2.498001805406602e-16,
+          "relative_l2_Fa": 1.180908197272775e-15,
+          "max_gradient": 1.887379141862766e-15,
+          "parameter_at_max": "embed.embedding.distance_proj1.bias",
+          "relative_l2_at_max": 1.8626459672945632e-15,
+          "gradients": 74
+        },
+        "float64_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 8.326672684688674e-17,
+          "Fa": 1.6653345369377348e-16,
+          "relative_l2_Fa": 8.400153524273535e-16,
+          "max_repeated_derivative": 1.6653345369377348e-16
+        }
+      },
+      "gemnet-native": {
+        "float32_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.341104507446289e-07,
+          "Fa": 5.960464477539062e-07,
+          "relative_l2_Fa": 3.4598531097667623e-07,
+          "max_gradient": 1.1444091796875e-05,
+          "parameter_at_max": "post_sequence.0.heads.0.weight",
+          "relative_l2_at_max": 3.875023766917427e-07,
+          "gradients": 122
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.341104507446289e-07,
+          "Fa": 9.5367431640625e-07,
+          "relative_l2_Fa": 5.167816436104501e-07,
+          "max_repeated_derivative": 9.5367431640625e-07
+        },
+        "float64_training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 1.6653345369377348e-16,
+          "Fa": 2.220446049250313e-15,
+          "relative_l2_Fa": 9.300533775612312e-16,
+          "max_gradient": 4.973799150320701e-14,
+          "parameter_at_max": "post_sequence.0.heads.0.weight",
+          "relative_l2_at_max": 1.1144569493989335e-15,
+          "gradients": 122
+        },
+        "float64_inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 1.6653345369377348e-16,
+          "Fa": 1.1102230246251565e-15,
+          "relative_l2_Fa": 7.396457038767093e-16,
+          "max_repeated_derivative": 1.1102230246251565e-15
+        }
+      },
+      "gemnet-q-native": {
+        "float32_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 7.450580596923828e-07,
+          "Fa": 1.0728836059570312e-06,
+          "relative_l2_Fa": 6.011857099655486e-07,
+          "max_gradient": 1.1444091796875e-05,
+          "parameter_at_max": "post_sequence.0.heads.1.weight",
+          "relative_l2_at_max": 1.2013788960372757e-06,
+          "gradients": 153
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 7.450580596923828e-07,
+          "Fa": 1.2516975402832031e-06,
+          "relative_l2_Fa": 6.701734485107311e-07,
+          "max_repeated_derivative": 1.2516975402832031e-06
+        },
+        "float64_training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 1.1102230246251565e-16,
+          "Fa": 1.1102230246251565e-15,
+          "relative_l2_Fa": 8.743636325190293e-16,
+          "max_gradient": 2.3092638912203256e-14,
+          "parameter_at_max": "post_sequence.0.heads.1.weight",
+          "relative_l2_at_max": 1.7259105325285846e-15,
+          "gradients": 153
+        },
+        "float64_inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 1.1102230246251565e-16,
+          "Fa": 1.5543122344752192e-15,
+          "relative_l2_Fa": 8.582585735055198e-16,
+          "max_repeated_derivative": 1.5543122344752192e-15
+        }
+      },
+      "gemnet-oc-native": {
+        "float32_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 3.5762786865234375e-07,
+          "Fa": 7.152557373046875e-07,
+          "relative_l2_Fa": 7.010986886757006e-07,
+          "max_gradient": 9.298324584960938e-06,
+          "parameter_at_max": "embed.mlp_rbf_out.linear.weight",
+          "relative_l2_at_max": 8.731941836558698e-07,
+          "gradients": 293
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.384185791015625e-07,
+          "Fa": 6.854534149169922e-07,
+          "relative_l2_Fa": 7.051682809912533e-07,
+          "max_repeated_derivative": 6.854534149169922e-07
+        },
+        "float64_training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 9.992007221626409e-16,
+          "Fa": 1.0547118733938987e-15,
+          "relative_l2_Fa": 1.2670442268280011e-15,
+          "max_gradient": 1.687538997430238e-14,
+          "parameter_at_max": "embed.mlp_rbf_out.linear.weight",
+          "relative_l2_at_max": 1.965195211971887e-15,
+          "gradients": 293
+        },
+        "float64_inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 9.992007221626409e-16,
+          "Fa": 1.4432899320127035e-15,
+          "relative_l2_Fa": 1.5009503729630468e-15,
+          "max_repeated_derivative": 1.4432899320127035e-15
+        }
+      },
+      "equiformer_v2": {
+        "float32_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 4.76837158203125e-07,
+          "Fa": 2.384185791015625e-07,
+          "relative_l2_Fa": 2.1856474894945695e-07,
+          "max_gradient": 1.33514404296875e-05,
+          "parameter_at_max": "post_sequence.0.head.weight",
+          "relative_l2_at_max": 5.938217876593609e-07,
+          "gradients": 89
+        },
+        "float32_inference": {
+          "graphs": 10,
+          "projection_graphs": 3,
+          "E": 4.76837158203125e-07,
+          "Fa": 3.5762786865234375e-07,
+          "relative_l2_Fa": 3.627211562315317e-07,
+          "max_repeated_derivative": 3.5762786865234375e-07
+        },
+        "float64_training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 1.3322676295501878e-15,
+          "Fa": 9.992007221626409e-16,
+          "relative_l2_Fa": 7.211848710585363e-16,
+          "max_gradient": 1.9539925233402755e-14,
+          "parameter_at_max": "post_sequence.0.head.weight",
+          "relative_l2_at_max": 9.90437257103525e-16,
+          "gradients": 89
+        },
+        "float64_inference": {
+          "graphs": 10,
+          "projection_graphs": 3,
+          "E": 2.6645352591003757e-15,
+          "Fa": 7.771561172376096e-16,
+          "relative_l2_Fa": 7.319984053289078e-16,
+          "max_repeated_derivative": 7.771561172376096e-16
+        }
+      },
+      "equiformer_v3": {
+        "float32_training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 8.344650268554688e-07,
+          "Fa": 2.980232238769531e-07,
+          "relative_l2_Fa": 5.233528871420307e-07,
+          "max_gradient": 3.814697265625e-05,
+          "parameter_at_max": "blocks.1.fn.op_down.weight",
+          "relative_l2_at_max": 5.877720932819598e-07,
+          "gradients": 97
+        },
+        "float32_inference": {
+          "graphs": 10,
+          "projection_graphs": 3,
+          "E": 9.5367431640625e-07,
+          "Fa": 5.811452865600586e-07,
+          "relative_l2_Fa": 6.091547423034402e-07,
+          "max_repeated_derivative": 5.811452865600586e-07
+        },
+        "float64_training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 1.1102230246251565e-15,
+          "Fa": 1.3877787807814457e-15,
+          "relative_l2_Fa": 1.6548601930426714e-15,
+          "max_gradient": 3.552713678800501e-14,
+          "parameter_at_max": "blocks.1.fn.op_down.weight",
+          "relative_l2_at_max": 6.901267905174969e-16,
+          "gradients": 97
+        },
+        "float64_inference": {
+          "graphs": 10,
+          "projection_graphs": 3,
+          "E": 1.5543122344752192e-15,
+          "Fa": 8.881784197001252e-16,
+          "relative_l2_Fa": 1.4769769431604627e-15,
+          "max_repeated_derivative": 8.881784197001252e-16
+        }
+      }
+    },
+    "error_scale": "E, Fa and max_gradient give absolute maxima. Compare using both atol and rtol. The largest FP32 training difference is in the Geodite screened repulsion exponents. relative_l2_at_max is the relative L2 error for that entire parameter tensor.",
+    "shared_gaussian": {
+      "method": "Set num_rbf to 64 or 128 and cutoff_sr and all four view cutoffs to 12 in recipe_gemnet_oc. Use the same CPU Inductor training protocol. Retain the compact channel widths and two interaction blocks.",
+      "scope": "Apply max_fusion_size=1 only to CPU force training for repeated views of the same GemNet-OC Gaussian. Both default-width native and 64-basis recipe force derivatives failed without this option.",
+      "cases": {
+        "128_float32": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.980232238769531e-07,
+          "Fa": 1.1920928955078125e-07,
+          "max_gradient": 2.384185791015625e-06,
+          "gradients": 117
+        },
+        "64_float32": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.7881393432617188e-07,
+          "Fa": 2.086162567138672e-07,
+          "max_gradient": 9.5367431640625e-07,
+          "gradients": 117
+        },
+        "128_float64": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 1.1102230246251565e-16,
+          "Fa": 5.551115123125783e-16,
+          "max_gradient": 5.329070518200751e-15,
+          "gradients": 117
+        },
+        "64_float64": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 1.1102230246251565e-16,
+          "Fa": 7.771561172376096e-16,
+          "max_gradient": 4.440892098500626e-15,
+          "gradients": 117
+        }
+      }
+    }
+  }
+}

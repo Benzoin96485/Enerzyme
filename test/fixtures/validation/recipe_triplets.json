@@ -1,0 +1,176 @@
+{
+  "scope": "Complete recipe pipelines with synthetic inputs and random weights. Each check compares its own eager and compiled paths. No timing or accuracy claims.",
+  "torch": "2.13.0+cu126",
+  "device": "cpu",
+  "threads": 1,
+  "native_parity": {
+    "command": "python -m pytest -q test/test_recipe_materials.py test/test_recipe_dimenetpp.py",
+    "comparison": "Explicit one-to-one weight mapping from native presets. Both recipe optimization modes, FP64, energy and forces plus gradients of a joint loss including absent gradients.",
+    "structures": [
+      "two molecules",
+      "two dimers",
+      "multiple images of a neighbor",
+      "isolated atom"
+    ],
+    "atol_and_rtol": 1e-10
+  },
+  "coverage_command": "python -m scripts.audit_coverage --probe-rbf --probe-forces --out coverage.json",
+  "inductor_command": "python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_{name}.yaml --dtype {dtype} --atol {tol} --rtol {tol}",
+  "inductor_workload": "Seed 142. random_molecules(107, [5, 4], density=0.12). Ordinary CPU torch.compile with Inductor lowering, then backward through sum(E**2) + sum(Fa**2).",
+  "inductor_tolerance": {
+    "float64": 1e-08,
+    "float32": 0.0005
+  },
+  "mattersim_cpu_regression": {
+    "scope": "FP64 force training. Disabling recipe rewrites also reproduced the pre-fix error. Pooling inputs and counts avoids the failure while leaving Inductor horizontal fusion enabled.",
+    "before_max_abs": {
+      "E": 0.039432861787546625,
+      "Fa": 0.016112824188564627,
+      "parameter_gradients": 0.23773659376947354
+    },
+    "late_hook": "After warmup, multiply the centrality linear output by 1.5. Compare E, Fa and parameter gradients to eager at each step with the same weights. The hook call uses native derivatives. Removing it restores the compiled path.",
+    "mismatches_before_during_after_hook": [0, 0, 0],
+    "participation_changes_before_during_after_hook": [0, 0, 0],
+    "reference_variant": "For float64_optimize_false, set FF01.build_params.optimize to false."
+  },
+  "pipelines": {
+    "dimenetpp": {
+      "parameters": 1885830,
+      "projection_sources": {
+        "rbf": 9
+      },
+      "affine_sums": {},
+      "alternatives": 31,
+      "search_truncated": false,
+      "dynamo_recording": {
+        "graphs": 1,
+        "learned_ops": {
+          "embedding": 1,
+          "index_add_": 10,
+          "linear": 92
+        },
+        "gradients": 147,
+        "changed": [],
+        "failed": []
+      },
+      "inductor": {
+        "float64": {
+          "graph_ops": [
+            658
+          ],
+          "parameter_gradients": 147,
+          "max_abs": {
+            "E": 1.887379141862766e-15,
+            "Fa": 1.4210854715202004e-14,
+            "parameter_gradients": 2.8421709430404007e-12
+          },
+          "outside_tolerance": [],
+          "changed_gradient_participation": []
+        }
+      }
+    },
+    "m3gnet": {
+      "parameters": 280221,
+      "projection_sources": {
+        "rbf": 6
+      },
+      "affine_sums": {},
+      "alternatives": 1,
+      "search_truncated": false,
+      "dynamo_recording": {
+        "graphs": 1,
+        "learned_ops": {
+          "embedding": 1,
+          "index_add_": 7,
+          "linear": 58
+        },
+        "gradients": 105,
+        "changed": [],
+        "failed": []
+      },
+      "inductor": {
+        "float64": {
+          "graph_ops": [
+            373
+          ],
+          "parameter_gradients": 105,
+          "max_abs": {
+            "E": 0.0,
+            "Fa": 1.4230153513872246e-19,
+            "parameter_gradients": 2.220446049250313e-16
+          },
+          "outside_tolerance": [],
+          "changed_gradient_participation": []
+        }
+      }
+    },
+    "mattersim": {
+      "parameters": 331741,
+      "projection_sources": {
+        "rbf": 6,
+        "recipe_gaussian": 2
+      },
+      "affine_sums": {
+        "init": {
+          "centrality": "sum_receiver"
+        }
+      },
+      "alternatives": 71,
+      "search_truncated": false,
+      "dynamo_recording": {
+        "graphs": 1,
+        "learned_ops": {
+          "embedding": 1,
+          "index_add_": 12,
+          "linear": 69
+        },
+        "gradients": 131,
+        "changed": [],
+        "failed": []
+      },
+      "inductor": {
+        "float32": {
+          "graph_ops": [
+            498
+          ],
+          "parameter_gradients": 131,
+          "max_abs": {
+            "E": 2.9802322387695312e-08,
+            "Fa": 2.0023435354232788e-08,
+            "parameter_gradients": 7.450580596923828e-08
+          },
+          "outside_tolerance": [],
+          "changed_gradient_participation": []
+        },
+        "float64": {
+          "graph_ops": [
+            498,
+            498
+          ],
+          "parameter_gradients": 131,
+          "max_abs": {
+            "E": 8.326672684688674e-17,
+            "Fa": 3.8163916471489756e-17,
+            "parameter_gradients": 1.1102230246251565e-16
+          },
+          "outside_tolerance": [],
+          "changed_gradient_participation": []
+        },
+        "float64_optimize_false": {
+          "graph_ops": [
+            504,
+            504
+          ],
+          "parameter_gradients": 131,
+          "max_abs": {
+            "E": 8.326672684688674e-17,
+            "Fa": 3.8163916471489756e-17,
+            "parameter_gradients": 1.1102230246251565e-16
+          },
+          "outside_tolerance": [],
+          "changed_gradient_participation": []
+        }
+      }
+    }
+  }
+}

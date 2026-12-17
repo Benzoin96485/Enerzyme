@@ -1,0 +1,600 @@
+{
+  "scope": "Synthetic inputs with initialized weights. The files describe the tested configurations. Times and peak allocations are specific to the recorded workloads.",
+  "torch": "2.13.0+cu126",
+  "audit": {
+    "command": "python -m scripts.audit_coverage --probe-rbf --probe-forces --out coverage.json",
+    "named": 64,
+    "built": 64,
+    "basis_probes": 53,
+    "native_projection_presets": 20,
+    "ungrouped_basis_reads": {},
+    "standalone": 12,
+    "modelhub": 33,
+    "named_examples": 30,
+    "unassigned": [
+      "recipe_layers_example"
+    ],
+    "without_example": 34,
+    "grammar_ops": 144,
+    "missing_ops": [],
+    "rewrite_rules": 31,
+    "unobserved_rules": [],
+    "mace": {
+      "parameters": 406654,
+      "explored": [
+        "indexed_contraction",
+        "scalar_tp_sum"
+      ],
+      "greedy": [],
+      "variants": 3,
+      "truncated": false
+    },
+    "allegro": {
+      "parameters": 68478,
+      "explored": [
+        "weighted_channels_sum"
+      ],
+      "greedy": [],
+      "variants": 1,
+      "truncated": false
+    },
+    "cace": {
+      "parameters": 69602,
+      "explored": [
+        "density_sum",
+        "gate_before_density"
+      ],
+      "greedy": [],
+      "variants": 3,
+      "truncated": false
+    },
+    "cace_ethanol": {
+      "parameters": 261988,
+      "explored": [
+        "density_sum",
+        "gate_before_density"
+      ],
+      "greedy": [],
+      "variants": 3,
+      "truncated": false
+    },
+    "botnet": {
+      "parameters": 184270,
+      "explored": [
+        "scalar_tp_sum"
+      ],
+      "greedy": [],
+      "variants": 1,
+      "truncated": false
+    },
+    "nequip": {
+      "parameters": 441534,
+      "explored": [
+        "radial_projection",
+        "scalar_tp_sum"
+      ],
+      "greedy": [],
+      "variants": 3,
+      "truncated": false
+    },
+    "tace": {
+      "parameters": 8879921,
+      "explored": [
+        "project_before_gather",
+        "scalar_tp_sum"
+      ],
+      "greedy": [
+        "project_before_gather"
+      ],
+      "variants": 3,
+      "truncated": false
+    },
+    "tece": {
+      "parameters": 7739879,
+      "explored": [
+        "project_before_gather",
+        "radial_projection",
+        "rotate_before_weight",
+        "rotated_sum",
+        "scalar_tp_sum"
+      ],
+      "greedy": [
+        "project_before_gather",
+        "rotated_sum"
+      ],
+      "variants": 71,
+      "truncated": false
+    }
+  },
+  "parity": {
+    "comparison": "FP64 native and recipe weights mapped by test/test_recipe_{mace,allegro,cace}.py. Maximum absolute differences over batches, sparse graphs, directed half edge lists and isolated atoms. Both optimization and layer compilation were tested on and off. Missing gradients matched. BPA uses the ethanol graph with the BPA dimensions and cutoff.",
+    "periodic": "test/test_recipe_periodic_moments.py compares stress to an independent strain derivative for a cluster crossing a periodic boundary. All ten alternatives per device matched the FP64 energy, force and stress training gradients within 1e-8.",
+    "mace": {
+      "native_tensors": 33,
+      "mapped_tensors": 33,
+      "unused_on_isolated": 10,
+      "max_abs": {
+        "cpu": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_feature": 0.0,
+          "Ea": 0.0,
+          "E": 0.0,
+          "Fa": 3.1225e-17,
+          "gradient": 1.73472e-18
+        },
+        "cuda": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_feature": 5.55112e-17,
+          "Ea": 1.38778e-17,
+          "E": 1.38778e-17,
+          "Fa": 5.37764e-17,
+          "gradient": 2.77556e-17
+        }
+      }
+    },
+    "allegro": {
+      "native_tensors": 17,
+      "mapped_tensors": 17,
+      "unused_on_isolated": 15,
+      "max_abs": {
+        "cpu": {
+          "rbf": 0.0,
+          "edge_embedding": 0.0,
+          "edge_feature": 0.0,
+          "Eij": 0.0,
+          "Ea": 0.0,
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradient": 0.0
+        },
+        "cuda": {
+          "rbf": 0.0,
+          "edge_embedding": 0.0,
+          "edge_feature": 1.11022e-16,
+          "Eij": 1.38778e-17,
+          "Ea": 2.77556e-17,
+          "E": 2.77556e-17,
+          "Fa": 1.94289e-16,
+          "gradient": 6.245e-17
+        }
+      }
+    },
+    "cace": {
+      "native_tensors": 14,
+      "mapped_tensors": 14,
+      "unused_on_isolated": 6,
+      "max_abs": {
+        "cpu": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_feature": 0.0,
+          "Ea": 0.0,
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradient": 4.33681e-19
+        },
+        "cuda": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_feature": 2.77556e-17,
+          "Ea": 6.93889e-18,
+          "E": 2.77556e-17,
+          "Fa": 6.93889e-18,
+          "gradient": 2.77556e-17
+        }
+      }
+    },
+    "cace_ethanol": {
+      "native_tensors": 17,
+      "mapped_tensors": 17,
+      "unused_on_isolated": 8,
+      "max_abs": {
+        "cpu": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_feature": 0.0,
+          "Ea": 0.0,
+          "E": 0.0,
+          "Fa": 8.67362e-18,
+          "gradient": 6.93889e-18
+        },
+        "cuda": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_feature": 5.55112e-17,
+          "Ea": 1.38778e-17,
+          "E": 1.11022e-16,
+          "Fa": 1.04083e-17,
+          "gradient": 2.22045e-16
+        }
+      }
+    },
+    "cace_bpa": {
+      "native_tensors": 17,
+      "mapped_tensors": 17,
+      "unused_on_isolated": 8,
+      "max_abs": {
+        "cpu": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_feature": 0.0,
+          "Ea": 0.0,
+          "E": 0.0,
+          "Fa": 3.46945e-18,
+          "gradient": 1.38778e-17
+        },
+        "cuda": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_feature": 5.55112e-17,
+          "Ea": 6.93889e-18,
+          "E": 2.77556e-17,
+          "Fa": 4.77049e-18,
+          "gradient": 1.11022e-16
+        }
+      }
+    }
+  },
+  "cpu_inductor": {
+    "command": "python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_NAME.yaml --mode MODE --dtype DTYPE --atol TOL --rtol TOL",
+    "tolerance": {
+      "float32": 0.0005,
+      "float64": 1e-08
+    },
+    "comparison": "Compiled and eager recipes share parameters and seed. Training compares energy and force loss gradients. Inference compares repeated retained energy gradients. Operations refers to the largest captured graph. Both CACE recipes use cpp.simdlen=1.",
+    "changed_gradient_participation": [],
+    "outside_tolerance": [],
+    "mace": {
+      "float32_training": {
+        "graphs": 1,
+        "operations": 595,
+        "E_max_abs": 7.45058e-09,
+        "Fa_max_abs": 1.49012e-08,
+        "parameter_gradients": 33,
+        "gradient_max_abs": 2.98023e-08
+      },
+      "float32_inference": {
+        "graphs": 11,
+        "operations": 447,
+        "E_max_abs": 7.45058e-09,
+        "Fa_max_abs": 2.98023e-08,
+        "retained_gradient_max_abs": 2.98023e-08
+      },
+      "float64_training": {
+        "graphs": 2,
+        "operations": 595,
+        "E_max_abs": 1.73472e-17,
+        "Fa_max_abs": 2.25514e-17,
+        "parameter_gradients": 33,
+        "gradient_max_abs": 4.16334e-17
+      },
+      "float64_inference": {
+        "graphs": 11,
+        "operations": 447,
+        "E_max_abs": 1.73472e-17,
+        "Fa_max_abs": 1.56125e-17,
+        "retained_gradient_max_abs": 1.56125e-17
+      }
+    },
+    "allegro": {
+      "float32_training": {
+        "graphs": 1,
+        "operations": 286,
+        "E_max_abs": 1.49012e-08,
+        "Fa_max_abs": 2.08616e-07,
+        "parameter_gradients": 17,
+        "gradient_max_abs": 7.15256e-07
+      },
+      "float32_inference": {
+        "graphs": 10,
+        "operations": 181,
+        "E_max_abs": 1.49012e-08,
+        "Fa_max_abs": 1.2666e-07,
+        "retained_gradient_max_abs": 1.2666e-07
+      },
+      "float64_training": {
+        "graphs": 2,
+        "operations": 286,
+        "E_max_abs": 2.77556e-17,
+        "Fa_max_abs": 3.19189e-16,
+        "parameter_gradients": 17,
+        "gradient_max_abs": 1.88738e-15
+      },
+      "float64_inference": {
+        "graphs": 10,
+        "operations": 181,
+        "E_max_abs": 2.77556e-17,
+        "Fa_max_abs": 6.38378e-16,
+        "retained_gradient_max_abs": 6.38378e-16
+      }
+    },
+    "cace": {
+      "float32_training": {
+        "graphs": 1,
+        "operations": 244,
+        "E_max_abs": 0.0,
+        "Fa_max_abs": 2.6077e-08,
+        "parameter_gradients": 14,
+        "gradient_max_abs": 9.53674e-07
+      },
+      "float32_inference": {
+        "graphs": 10,
+        "operations": 180,
+        "E_max_abs": 0.0,
+        "Fa_max_abs": 1.86265e-08,
+        "retained_gradient_max_abs": 1.86265e-08
+      },
+      "float64_training": {
+        "graphs": 1,
+        "operations": 244,
+        "E_max_abs": 0.0,
+        "Fa_max_abs": 4.16334e-17,
+        "parameter_gradients": 14,
+        "gradient_max_abs": 5.32907e-15
+      },
+      "float64_inference": {
+        "graphs": 10,
+        "operations": 180,
+        "E_max_abs": 0.0,
+        "Fa_max_abs": 2.77556e-17,
+        "retained_gradient_max_abs": 2.77556e-17
+      }
+    },
+    "cace_ethanol": {
+      "float32_training": {
+        "graphs": 1,
+        "operations": 274,
+        "E_max_abs": 2.98023e-08,
+        "Fa_max_abs": 5.21541e-08,
+        "parameter_gradients": 17,
+        "gradient_max_abs": 2.98023e-07
+      },
+      "float32_inference": {
+        "graphs": 10,
+        "operations": 210,
+        "E_max_abs": 2.98023e-08,
+        "Fa_max_abs": 5.21541e-08,
+        "retained_gradient_max_abs": 5.21541e-08
+      },
+      "float64_training": {
+        "graphs": 2,
+        "operations": 274,
+        "E_max_abs": 5.55112e-17,
+        "Fa_max_abs": 1.11022e-16,
+        "parameter_gradients": 17,
+        "gradient_max_abs": 1.22125e-15
+      },
+      "float64_inference": {
+        "graphs": 10,
+        "operations": 210,
+        "E_max_abs": 5.55112e-17,
+        "Fa_max_abs": 1.11022e-16,
+        "retained_gradient_max_abs": 1.11022e-16
+      }
+    }
+  },
+  "calibration": {
+    "command": "python -m scripts.calibrate_layers --recipe enerzyme/config/recipe_NAME.yaml --device DEVICE --atoms N --mode train --dtype float32 --max-variants 16 --algebra --repeats 7 --replay --expected-calls 1000 --out local.json",
+    "settings": "One CPU thread. torch.use_deterministic_algorithms(True). Synthetic molecule seed 25 and initialization seed 241. Entrywise tolerance 1e-4. Each selected timing is the median end-to-end replay with and without the policy. The CPU repeat uses 15 pairs.",
+    "targets": {
+      "cpu": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+      "cuda": "Tesla V100-PCIE-32GB"
+    },
+    "workloads": {
+      "cpu_mace_16": {
+        "verified": 3,
+        "worst_gradient_elementwise": 1.83589e-09,
+        "selected": [
+          "indexed_contraction",
+          "scalar_tp_sum"
+        ],
+        "reference_ms": 54.3505,
+        "policy_ms": 52.4002
+      },
+      "cpu_mace_64": {
+        "verified": 3,
+        "worst_gradient_elementwise": 1.31326e-08,
+        "selected": [
+          "indexed_contraction",
+          "scalar_tp_sum"
+        ],
+        "reference_ms": 162.323,
+        "policy_ms": 156.433
+      },
+      "cpu_mace_64-repeat": {
+        "verified": 3,
+        "worst_gradient_elementwise": 1.31326e-08,
+        "selected": [
+          "indexed_contraction"
+        ],
+        "reference_ms": 124.277,
+        "policy_ms": 125.66
+      },
+      "cpu_allegro_16": {
+        "verified": 1,
+        "worst_gradient_elementwise": 0.0,
+        "selected": []
+      },
+      "cpu_allegro_64": {
+        "verified": 1,
+        "worst_gradient_elementwise": 0.0,
+        "selected": []
+      },
+      "cpu_cace_16": {
+        "verified": 3,
+        "worst_gradient_elementwise": 7.57769e-08,
+        "selected": []
+      },
+      "cpu_cace_64": {
+        "verified": 3,
+        "worst_gradient_elementwise": 7.30176e-07,
+        "selected": []
+      },
+      "cpu_cace_ethanol_16": {
+        "verified": 3,
+        "worst_gradient_elementwise": 3.70069e-08,
+        "selected": [
+          "density_sum",
+          "gate_before_density"
+        ],
+        "reference_ms": 101.338,
+        "policy_ms": 97.1191
+      },
+      "cpu_cace_ethanol_64": {
+        "verified": 3,
+        "worst_gradient_elementwise": 1.26516e-07,
+        "selected": []
+      },
+      "cpu_botnet_16": {
+        "verified": 1,
+        "worst_gradient_elementwise": 6.96477e-10,
+        "selected": []
+      },
+      "cpu_botnet_64": {
+        "verified": 1,
+        "worst_gradient_elementwise": 1.35687e-08,
+        "selected": [
+          "scalar_tp_sum"
+        ],
+        "reference_ms": 99.7048,
+        "policy_ms": 109.176
+      },
+      "cpu_botnet_64-repeat": {
+        "verified": 1,
+        "worst_gradient_elementwise": 1.35687e-08,
+        "selected": []
+      },
+      "cpu_nequip_16": {
+        "verified": 3,
+        "worst_gradient_elementwise": 1.08466e-08,
+        "selected": []
+      },
+      "cpu_nequip_64": {
+        "verified": 3,
+        "worst_gradient_elementwise": 4.82754e-08,
+        "selected": []
+      },
+      "cuda_mace_16": {
+        "verified": 3,
+        "worst_gradient_elementwise": 3.64245e-09,
+        "selected": [
+          "indexed_contraction",
+          "scalar_tp_sum"
+        ],
+        "reference_ms": 54.2402,
+        "policy_ms": 53.1082
+      },
+      "cuda_mace_64": {
+        "verified": 3,
+        "worst_gradient_elementwise": 1.28457e-08,
+        "selected": [
+          "indexed_contraction",
+          "scalar_tp_sum"
+        ],
+        "reference_ms": 51.1533,
+        "policy_ms": 50.5667
+      },
+      "cuda_allegro_16": {
+        "verified": 1,
+        "worst_gradient_elementwise": 0.0,
+        "selected": []
+      },
+      "cuda_allegro_64": {
+        "verified": 1,
+        "worst_gradient_elementwise": 0.0,
+        "selected": []
+      },
+      "cuda_cace_16": {
+        "verified": 3,
+        "worst_gradient_elementwise": 1.54694e-07,
+        "selected": []
+      },
+      "cuda_cace_64": {
+        "verified": 3,
+        "worst_gradient_elementwise": 5.16469e-07,
+        "selected": []
+      },
+      "cuda_cace_ethanol_16": {
+        "verified": 3,
+        "worst_gradient_elementwise": 4.44644e-08,
+        "selected": []
+      },
+      "cuda_cace_ethanol_64": {
+        "verified": 3,
+        "worst_gradient_elementwise": 1.4422e-07,
+        "selected": []
+      },
+      "cuda_botnet_16": {
+        "verified": 1,
+        "worst_gradient_elementwise": 1.39083e-09,
+        "selected": []
+      },
+      "cuda_botnet_64": {
+        "verified": 1,
+        "worst_gradient_elementwise": 1.30849e-08,
+        "selected": []
+      },
+      "cuda_nequip_16": {
+        "verified": 3,
+        "worst_gradient_elementwise": 7.2723e-09,
+        "selected": []
+      },
+      "cuda_nequip_64": {
+        "verified": 3,
+        "worst_gradient_elementwise": 6.69468e-08,
+        "selected": []
+      }
+    },
+    "memory_comparison": {
+      "settings": "64 atoms on CUDA. Maximum extra allocated bytes above the step baseline and median training step time across seven paired trials. Each candidate ran separately, independent of replay selection.",
+      "cace": {
+        "edges": 1610,
+        "measurements": {
+          "density_sum+density_sum": {
+            "plain_bytes": 60926464,
+            "candidate_bytes": 41829376,
+            "plain_ms": 26.5072,
+            "candidate_ms": 33.0524
+          },
+          "gate_before_density": {
+            "plain_bytes": 60926464,
+            "candidate_bytes": 55975424,
+            "plain_ms": 26.537,
+            "candidate_ms": 27.0553
+          },
+          "gate_before_density+density_sum": {
+            "plain_bytes": 60926464,
+            "candidate_bytes": 56268288,
+            "plain_ms": 26.5294,
+            "candidate_ms": 29.7594
+          }
+        }
+      },
+      "cace_ethanol": {
+        "edges": 748,
+        "measurements": {
+          "density_sum+density_sum": {
+            "plain_bytes": 322020352,
+            "candidate_bytes": 302498304,
+            "plain_ms": 31.014,
+            "candidate_ms": 39.4117
+          },
+          "gate_before_density": {
+            "plain_bytes": 322020352,
+            "candidate_bytes": 306196992,
+            "plain_ms": 30.9197,
+            "candidate_ms": 31.5687
+          },
+          "gate_before_density+density_sum": {
+            "plain_bytes": 322020352,
+            "candidate_bytes": 306465280,
+            "plain_ms": 31.408,
+            "candidate_ms": 35.143
+          }
+        }
+      }
+    }
+  }
+}

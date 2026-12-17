@@ -1,0 +1,787 @@
+{
+  "torch": "2.13.0+cu126",
+  "cuda_device": "Tesla V100-PCIE-32GB",
+  "coverage": {
+    "command": "python -m scripts.audit_coverage --probe-rbf --out coverage.json",
+    "grammar_ops": 233,
+    "missing_ops": [],
+    "rewrite_rules": 40,
+    "unobserved_rules": [],
+    "observed": {
+      "recipe_allscaip": [
+        "gather_concat_projection"
+      ],
+      "recipe_dpa4c": [
+        "gather_concat_projection"
+      ],
+      "recipe_spinconv": [
+        "factor_species_gates",
+        "spin_fft"
+      ],
+      "recipe_tensornet": [
+        "gather_concat_projection"
+      ],
+      "recipe_tensornet2": [
+        "gather_concat_projection"
+      ],
+      "degree_normalized": [
+        "factor_species_gates"
+      ],
+      "radial_modes": [
+        "gather_concat_projection"
+      ]
+    }
+  },
+  "bound_force_training": {
+    "command": "python -m scripts.audit_recipe_migration schnet painn newtonnet --probe-device cpu --probe-device cuda --out pair.json",
+    "reference": "Native eager versus bound preset with compile_layers. Default widths, 5 + 4 + 1 atoms, seed 107, density 0.12. Gradients of the sum of squared energies and forces.",
+    "cuda": {
+      "newtonnet": {
+        "cuda_torch.float64": {
+          "atol_rtol": 1e-08,
+          "energy_max_abs": 3.3306690738754696e-16,
+          "forces_max_abs": 3.3306690738754696e-16,
+          "gradient_max_abs": 4.884981308350689e-15,
+          "parameter_gradients": 63,
+          "unused_parameters": []
+        },
+        "cuda_torch.float32": {
+          "atol_rtol": 0.0005,
+          "energy_max_abs": 1.4901161193847656e-07,
+          "forces_max_abs": 1.9371509552001953e-07,
+          "gradient_max_abs": 3.0994415283203125e-06,
+          "parameter_gradients": 63,
+          "unused_parameters": []
+        }
+      },
+      "painn": {
+        "cuda_torch.float64": {
+          "atol_rtol": 1e-08,
+          "energy_max_abs": 8.881784197001252e-16,
+          "forces_max_abs": 6.661338147750939e-16,
+          "gradient_max_abs": 2.842170943040401e-14,
+          "parameter_gradients": 34,
+          "unused_parameters": []
+        },
+        "cuda_torch.float32": {
+          "atol_rtol": 0.0005,
+          "energy_max_abs": 4.76837158203125e-07,
+          "forces_max_abs": 2.980232238769531e-07,
+          "gradient_max_abs": 1.52587890625e-05,
+          "parameter_gradients": 34,
+          "unused_parameters": []
+        }
+      },
+      "schnet": {
+        "cuda_torch.float64": {
+          "atol_rtol": 1e-08,
+          "energy_max_abs": 8.881784197001252e-16,
+          "forces_max_abs": 1.0824674490095276e-15,
+          "gradient_max_abs": 2.842170943040401e-14,
+          "parameter_gradients": 48,
+          "unused_parameters": []
+        },
+        "cuda_torch.float32": {
+          "atol_rtol": 0.0005,
+          "energy_max_abs": 2.384185791015625e-07,
+          "forces_max_abs": 3.725290298461914e-07,
+          "gradient_max_abs": 1.52587890625e-05,
+          "parameter_gradients": 48,
+          "unused_parameters": []
+        }
+      }
+    }
+  },
+  "inductor_cpu": {
+    "command": "python -m scripts.check_compiled_forces <preset> --block-backend recipe --mode <mode> --dtype <dtype> --atol <atol_rtol> --rtol <atol_rtol>",
+    "reference": "Native eager versus torch.compile on the bound preset. Maximum absolute errors over output and gradient tensors. Inference includes two retained coordinate gradients.",
+    "atol_rtol": {
+      "float32": 0.0005,
+      "float64": 1e-08
+    },
+    "runs": {
+      "newtonnet-float32-inference": {
+        "graphs": 10,
+        "parameter_gradients": 0,
+        "energy": 4.172325134277344e-07,
+        "forces": 1.7881393432617188e-07,
+        "max_gradient": 1.7881393432617188e-07,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {}
+      },
+      "newtonnet-float32-training": {
+        "graphs": 1,
+        "parameter_gradients": 63,
+        "energy": 4.172325134277344e-07,
+        "forces": 1.7881393432617188e-07,
+        "max_gradient": 2.6226043701171875e-06,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {}
+      },
+      "newtonnet-float64-inference": {
+        "graphs": 11,
+        "parameter_gradients": 0,
+        "energy": 2.220446049250313e-16,
+        "forces": 3.3306690738754696e-16,
+        "max_gradient": 3.3306690738754696e-16,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {}
+      },
+      "newtonnet-float64-training": {
+        "graphs": 2,
+        "parameter_gradients": 63,
+        "energy": 2.220446049250313e-16,
+        "forces": 4.440892098500626e-16,
+        "max_gradient": 7.105427357601002e-15,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {}
+      },
+      "painn-float32-inference": {
+        "graphs": 10,
+        "parameter_gradients": 0,
+        "energy": 4.76837158203125e-07,
+        "forces": 5.960464477539062e-07,
+        "max_gradient": 5.960464477539062e-07,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {}
+      },
+      "painn-float32-training": {
+        "graphs": 1,
+        "parameter_gradients": 34,
+        "energy": 4.76837158203125e-07,
+        "forces": 4.76837158203125e-07,
+        "max_gradient": 8.821487426757812e-06,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {}
+      },
+      "painn-float64-inference": {
+        "graphs": 10,
+        "parameter_gradients": 0,
+        "energy": 8.881784197001252e-16,
+        "forces": 6.661338147750939e-16,
+        "max_gradient": 6.661338147750939e-16,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {}
+      },
+      "painn-float64-training": {
+        "graphs": 1,
+        "parameter_gradients": 34,
+        "energy": 8.881784197001252e-16,
+        "forces": 6.661338147750939e-16,
+        "max_gradient": 1.4654943925052066e-14,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {}
+      },
+      "schnet-float32-inference": {
+        "graphs": 10,
+        "parameter_gradients": 0,
+        "energy": 4.76837158203125e-07,
+        "forces": 6.556510925292969e-07,
+        "max_gradient": 6.556510925292969e-07,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {}
+      },
+      "schnet-float32-training": {
+        "graphs": 1,
+        "parameter_gradients": 48,
+        "energy": 4.76837158203125e-07,
+        "forces": 6.556510925292969e-07,
+        "max_gradient": 9.5367431640625e-06,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {}
+      },
+      "schnet-float64-inference": {
+        "graphs": 10,
+        "parameter_gradients": 0,
+        "energy": 4.440892098500626e-16,
+        "forces": 2.55351295663786e-15,
+        "max_gradient": 2.55351295663786e-15,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {}
+      },
+      "schnet-float64-training": {
+        "graphs": 2,
+        "parameter_gradients": 48,
+        "energy": 4.440892098500626e-16,
+        "forces": 2.55351295663786e-15,
+        "max_gradient": 4.973799150320701e-14,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {}
+      }
+    }
+  },
+  "calibration": {
+    "method": "Medians in milliseconds for complete recipe energy and force calls. Training includes backward on a force and energy loss. Confirmation is a second sampled round. A finite break_even_calls is specific to that run.",
+    "spinconv_and_degree_normalized": "Torch seed 64, random_molecules seed 70, one molecule at density 0.10, 512 MiB workspace. SpinConv uses the FFT candidate alone. The degree-normalized program uses the endpoint logit rewrite alone.",
+    "allscaip_and_dpa4c": "Torch seed 123, random_molecules seed 418, equal molecules of 64 atoms except the 64-atom probe uses four molecules of 16 atoms. First molecule Q=1 and second S=2. AllScAIP zero matrices activated with standard deviation 0.03. Workspace 32 MiB.",
+    "runs": [
+      {
+        "model": "spinconv",
+        "rule": "spin_fft",
+        "device": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+        "threads": 1,
+        "dtype": "torch.float32",
+        "training": false,
+        "nodes": 32,
+        "edges": 740,
+        "workspace_bytes": 206684160,
+        "tolerance": 0.0001,
+        "errors": {
+          "E": 0.0,
+          "Fa": 3.092281986027956e-11,
+          "outputs_scaled": 3.092053004080971e-11,
+          "outputs_elementwise": 3.092212597088917e-11,
+          "gradients_scaled": 0.0,
+          "gradients_elementwise": 0.0,
+          "gradients": 0
+        },
+        "first": {
+          "repeats": 7,
+          "plain_ms": 1223.478239029646,
+          "candidate_ms": 614.3175759352744
+        },
+        "confirmation": {
+          "repeats": 7,
+          "plain_ms": 1244.464989984408,
+          "candidate_ms": 623.8341419957578
+        },
+        "break_even_calls": 1
+      },
+      {
+        "model": "spinconv",
+        "rule": "spin_fft",
+        "device": "Tesla V100-PCIE-32GB",
+        "threads": 1,
+        "dtype": "torch.float32",
+        "training": false,
+        "nodes": 32,
+        "edges": 740,
+        "workspace_bytes": 206684160,
+        "tolerance": 0.0001,
+        "errors": {
+          "E": 2.9802322387695312e-08,
+          "Fa": 1.2005330063402653e-10,
+          "outputs_scaled": 2.357622471650297e-08,
+          "outputs_elementwise": 2.3576225416377383e-08,
+          "gradients_scaled": 0.0,
+          "gradients_elementwise": 0.0,
+          "gradients": 0
+        },
+        "first": {
+          "repeats": 7,
+          "plain_ms": 34.4808209920302,
+          "candidate_ms": 15.979242976754904,
+          "peak_extra_bytes": 21869568
+        },
+        "confirmation": {
+          "repeats": 7,
+          "plain_ms": 34.26817792933434,
+          "candidate_ms": 15.85383398924023,
+          "peak_extra_bytes": 21949440
+        },
+        "break_even_calls": 4
+      },
+      {
+        "model": "spinconv",
+        "rule": "spin_fft",
+        "device": "Tesla V100-PCIE-32GB",
+        "threads": 1,
+        "dtype": "torch.float32",
+        "training": false,
+        "nodes": 12,
+        "edges": 132,
+        "workspace_bytes": 49790976,
+        "tolerance": 0.0001,
+        "errors": {
+          "E": 7.450580596923828e-09,
+          "Fa": 3.637978807091713e-11,
+          "outputs_scaled": 6.715747543525616e-09,
+          "outputs_elementwise": 6.715747957741769e-09,
+          "gradients_scaled": 0.0,
+          "gradients_elementwise": 0.0,
+          "gradients": 0
+        },
+        "first": {
+          "repeats": 7,
+          "plain_ms": 16.084181028418243,
+          "candidate_ms": 14.802327961660922,
+          "peak_extra_bytes": 11095552
+        },
+        "confirmation": {
+          "repeats": 7,
+          "plain_ms": 16.107065021060407,
+          "candidate_ms": 14.792848960496485,
+          "peak_extra_bytes": 11095552
+        },
+        "break_even_calls": 83
+      },
+      {
+        "model": "degree_normalized",
+        "rule": "factor_species_gates",
+        "device": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+        "threads": 1,
+        "dtype": "torch.float32",
+        "training": false,
+        "nodes": 384,
+        "edges": 13768,
+        "workspace_bytes": 502016,
+        "tolerance": 0.0001,
+        "errors": {
+          "E": 0.0,
+          "Fa": 1.1175870895385742e-08,
+          "outputs_scaled": 1.0132420741773176e-08,
+          "outputs_elementwise": 1.1148587830689394e-08,
+          "gradients_scaled": 0.0,
+          "gradients_elementwise": 0.0,
+          "gradients": 0
+        },
+        "first": {
+          "repeats": 8,
+          "plain_ms": 49.463159492006525,
+          "candidate_ms": 41.71223851153627
+        },
+        "confirmation": {
+          "repeats": 8,
+          "plain_ms": 49.915583978872746,
+          "candidate_ms": 42.95374848879874
+        },
+        "break_even_calls": 1
+      },
+      {
+        "model": "allscaip",
+        "rule": "gather_concat_projection",
+        "device": "Tesla V100-PCIE-32GB",
+        "threads": 1,
+        "dtype": "torch.float64",
+        "training": false,
+        "nodes": 960,
+        "edges": 19910,
+        "workspace_bytes": 32440320,
+        "tolerance": 1e-08,
+        "errors": {
+          "E": 2.942091015256665e-15,
+          "Fa": 1.3314002678121994e-16,
+          "M2": 1.3322676295501878e-14,
+          "E_ele_a": 1.951563910473908e-17,
+          "outputs_scaled": 2.429877870800156e-15,
+          "outputs_elementwise": 8.132048333665204e-15,
+          "gradients_scaled": 0.0,
+          "gradients_elementwise": 0.0,
+          "gradients": 0
+        },
+        "slot_shape": [
+          960,
+          32
+        ],
+        "first": {
+          "repeats": 10,
+          "plain_ms": 252.86760652670637,
+          "candidate_ms": 252.66087998170406,
+          "peak_extra_bytes": 0
+        },
+        "confirmation": {
+          "repeats": 10,
+          "plain_ms": 252.83643248258159,
+          "candidate_ms": 252.5996249751188,
+          "peak_extra_bytes": 0
+        },
+        "break_even_calls": 14
+      },
+      {
+        "model": "allscaip",
+        "rule": "gather_concat_projection",
+        "device": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+        "threads": 1,
+        "dtype": "torch.float64",
+        "training": false,
+        "nodes": 256,
+        "edges": 5550,
+        "workspace_bytes": 8650752,
+        "tolerance": 1e-08,
+        "errors": {
+          "E": 0.0,
+          "Fa": 2.42861286636753e-17,
+          "M2": 0.0,
+          "E_ele_a": 0.0,
+          "outputs_scaled": 2.21974414687404e-17,
+          "outputs_elementwise": 2.3818335184231342e-17,
+          "gradients_scaled": 0.0,
+          "gradients_elementwise": 0.0,
+          "gradients": 0
+        },
+        "slot_shape": [
+          256,
+          32
+        ],
+        "first": {
+          "repeats": 10,
+          "plain_ms": 3936.2522939336486,
+          "candidate_ms": 3859.5397080644034
+        },
+        "confirmation": {
+          "repeats": 10,
+          "plain_ms": 3906.2089794897474,
+          "candidate_ms": 3796.7973899794742
+        },
+        "break_even_calls": 1
+      },
+      {
+        "model": "spinconv",
+        "rule": "spin_fft",
+        "device": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+        "threads": 1,
+        "dtype": "torch.float32",
+        "training": true,
+        "nodes": 32,
+        "edges": 740,
+        "workspace_bytes": 206684160,
+        "tolerance": 0.0001,
+        "errors": {
+          "E": 0.0,
+          "Fa": 3.092281986027956e-11,
+          "outputs_scaled": 3.092053004058475e-11,
+          "outputs_elementwise": 3.092247985447827e-11,
+          "gradients_scaled": 2.441011313916569e-08,
+          "gradients_elementwise": 2.6023228016924804e-08,
+          "gradients": 113
+        },
+        "first": {
+          "repeats": 7,
+          "plain_ms": 3752.445620018989,
+          "candidate_ms": 1942.042191978544
+        },
+        "confirmation": {
+          "repeats": 7,
+          "plain_ms": 3537.1377650881186,
+          "candidate_ms": 1871.0879690479487
+        },
+        "break_even_calls": 1
+      },
+      {
+        "model": "spinconv",
+        "rule": "spin_fft",
+        "device": "Tesla V100-PCIE-32GB",
+        "threads": 1,
+        "dtype": "torch.float32",
+        "training": true,
+        "nodes": 32,
+        "edges": 740,
+        "workspace_bytes": 206684160,
+        "tolerance": 0.0001,
+        "errors": {
+          "E": 0.0,
+          "Fa": 1.0368239600211382e-10,
+          "outputs_scaled": 1.0367471835251546e-10,
+          "outputs_elementwise": 1.036816535404661e-10,
+          "gradients_scaled": 4.2625322604425965e-08,
+          "gradients_elementwise": 4.57145006294013e-08,
+          "gradients": 113
+        },
+        "first": {
+          "repeats": 7,
+          "plain_ms": 116.80765508208424,
+          "candidate_ms": 40.03121401183307,
+          "peak_extra_bytes": 21096960
+        },
+        "confirmation": {
+          "repeats": 7,
+          "plain_ms": 117.11074190679938,
+          "candidate_ms": 40.098489029332995,
+          "peak_extra_bytes": 21609984
+        },
+        "break_even_calls": 1
+      },
+      {
+        "model": "spinconv",
+        "rule": "spin_fft",
+        "device": "Tesla V100-PCIE-32GB",
+        "threads": 1,
+        "dtype": "torch.float32",
+        "training": true,
+        "nodes": 12,
+        "edges": 132,
+        "workspace_bytes": 49790976,
+        "tolerance": 0.0001,
+        "errors": {
+          "E": 0.0,
+          "Fa": 2.7284841053187847e-11,
+          "outputs_scaled": 2.728335846789196e-11,
+          "outputs_elementwise": 2.7284756051737524e-11,
+          "gradients_scaled": 7.041645559334103e-09,
+          "gradients_elementwise": 7.099397514309658e-09,
+          "gradients": 113
+        },
+        "first": {
+          "repeats": 7,
+          "plain_ms": 37.865738035179675,
+          "candidate_ms": 37.756570032797754,
+          "peak_extra_bytes": 12137984
+        },
+        "break_even_calls": null
+      },
+      {
+        "model": "degree_normalized",
+        "rule": "factor_species_gates",
+        "device": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+        "threads": 1,
+        "dtype": "torch.float32",
+        "training": true,
+        "nodes": 384,
+        "edges": 13768,
+        "workspace_bytes": 502016,
+        "tolerance": 0.0001,
+        "errors": {
+          "E": 0.0,
+          "Fa": 1.1175870895385742e-08,
+          "outputs_scaled": 1.0132420741773176e-08,
+          "outputs_elementwise": 1.1148587830689394e-08,
+          "gradients_scaled": 3.3616479336034193e-07,
+          "gradients_elementwise": 3.5057737477472983e-06,
+          "gradients": 10
+        },
+        "first": {
+          "repeats": 8,
+          "plain_ms": 106.5697279991582,
+          "candidate_ms": 91.18534551816992
+        },
+        "confirmation": {
+          "repeats": 8,
+          "plain_ms": 102.40802200860344,
+          "candidate_ms": 88.02373099024408
+        },
+        "break_even_calls": 1
+      },
+      {
+        "model": "allscaip",
+        "rule": "gather_concat_projection",
+        "device": "Tesla V100-PCIE-32GB",
+        "threads": 1,
+        "dtype": "torch.float64",
+        "training": true,
+        "nodes": 960,
+        "edges": 19910,
+        "workspace_bytes": 32440320,
+        "tolerance": 1e-08,
+        "errors": {
+          "E": 3.011479954295737e-15,
+          "Fa": 1.1752751549742868e-16,
+          "M2": 9.880984919163893e-15,
+          "E_ele_a": 1.734723475976807e-17,
+          "outputs_scaled": 1.8021594208434495e-15,
+          "outputs_elementwise": 6.6139780703646145e-15,
+          "gradients_scaled": 1.0479706152517453e-14,
+          "gradients_elementwise": 1.8445387527895056e-14,
+          "gradients": 244
+        },
+        "slot_shape": [
+          960,
+          32
+        ],
+        "first": {
+          "repeats": 7,
+          "plain_ms": 736.1022190889344,
+          "candidate_ms": 734.4930580584332,
+          "peak_extra_bytes": 0
+        },
+        "confirmation": {
+          "repeats": 7,
+          "plain_ms": 736.1084120348096,
+          "candidate_ms": 734.4551819842309,
+          "peak_extra_bytes": 0
+        },
+        "break_even_calls": 1
+      },
+      {
+        "model": "allscaip",
+        "rule": "gather_concat_projection",
+        "device": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+        "threads": 1,
+        "dtype": "torch.float64",
+        "training": true,
+        "nodes": 256,
+        "edges": 5550,
+        "workspace_bytes": 8650752,
+        "tolerance": 1e-08,
+        "errors": {
+          "E": 0.0,
+          "Fa": 2.0816681711721685e-17,
+          "M2": 0.0,
+          "E_ele_a": 0.0,
+          "outputs_scaled": 1.9026378401777485e-17,
+          "outputs_elementwise": 2.0686112554420803e-17,
+          "gradients_scaled": 9.185977345484089e-16,
+          "gradients_elementwise": 1.3084019542824783e-15,
+          "gradients": 244
+        },
+        "slot_shape": [
+          256,
+          32
+        ],
+        "first": {
+          "repeats": 7,
+          "plain_ms": 9796.399598009884,
+          "candidate_ms": 9736.35263799224
+        },
+        "confirmation": {
+          "repeats": 7,
+          "plain_ms": 9671.75794497598,
+          "candidate_ms": 9638.676972943358
+        },
+        "break_even_calls": null
+      },
+      {
+        "model": "dpa4c",
+        "rule": "gather_concat_projection",
+        "device": "Tesla V100-PCIE-32GB",
+        "threads": 1,
+        "dtype": "torch.float32",
+        "training": true,
+        "nodes": 64,
+        "edges": 900,
+        "workspace_bytes": 740352,
+        "tolerance": 0.0001,
+        "errors": {
+          "E": 3.0517578125e-05,
+          "Fa": 1.52587890625e-05,
+          "outputs_scaled": 2.398023021860318e-07,
+          "outputs_elementwise": 3.288623247499345e-06,
+          "gradients_scaled": 4.746328667312547e-07,
+          "gradients_elementwise": 0.0001282183511648327,
+          "gradients": 17
+        },
+        "declined": "validation failed"
+      },
+      {
+        "model": "dpa4c",
+        "rule": "gather_concat_projection",
+        "device": "Tesla V100-PCIE-32GB",
+        "threads": 1,
+        "dtype": "torch.float32",
+        "training": true,
+        "nodes": 256,
+        "edges": 8082,
+        "workspace_bytes": 6403584,
+        "tolerance": 0.0001,
+        "errors": {
+          "E": 3.0517578125e-05,
+          "Fa": 3.0517578125e-05,
+          "outputs_scaled": 3.7982917182996946e-07,
+          "outputs_elementwise": 9.332419722341001e-06,
+          "gradients_scaled": 3.4298218436207027e-07,
+          "gradients_elementwise": 0.00029547602753154933,
+          "gradients": 17
+        },
+        "declined": "validation failed"
+      }
+    ]
+  },
+  "allscaip_isolated_projection": {
+    "setup": "FP64 on V100, 960 nodes, 32 slots, concatenated 128 + 128 columns to 128 outputs. Seed 50412, 6 warmups, 17 alternating pairs. Backward includes second derivatives.",
+    "runs": [
+      {
+        "backward": false,
+        "plain_ms": 0.8770513037840525,
+        "candidate_ms": 0.4203206626698375,
+        "max_abs": 4.440892098500626e-15
+      },
+      {
+        "backward": true,
+        "plain_ms": 9.311432018876076,
+        "candidate_ms": 3.25048400554806,
+        "max_abs": 4.440892098500626e-15
+      }
+    ]
+  },
+  "spinconv_periodic": {
+    "setup": "V100 deterministic FP64 training, 8 atoms, seed 73, density 0.15, symmetric cap 2, nonzero image offsets. Compared with the static recipe plan.",
+    "runs": [
+      {
+        "operations": [
+          "factor_species_gates"
+        ],
+        "edges": 22,
+        "verified": true,
+        "errors": {
+          "E": 9.540979117872439e-18,
+          "Fa": 1.6093625997831706e-20,
+          "stress": 1.6940658945086007e-21,
+          "outputs_scaled": 9.486546981402673e-18,
+          "outputs_elementwise": 9.486546981402673e-18,
+          "gradients_scaled": 1.398195101430336e-16,
+          "gradients_elementwise": 1.398195101430336e-16,
+          "gradients": 113
+        }
+      },
+      {
+        "operations": [
+          "spin_fft"
+        ],
+        "edges": 22,
+        "verified": true,
+        "errors": {
+          "E": 0.0,
+          "Fa": 1.5246593050577406e-20,
+          "stress": 8.205631676526035e-22,
+          "outputs_scaled": 1.52461739882732e-20,
+          "outputs_elementwise": 1.5246535230453e-20,
+          "gradients_scaled": 4.33063385661679e-19,
+          "gradients_elementwise": 4.3325026163201685e-19,
+          "gradients": 113
+        }
+      },
+      {
+        "operations": [
+          "factor_species_gates",
+          "spin_fft"
+        ],
+        "edges": 22,
+        "verified": true,
+        "errors": {
+          "E": 0.0,
+          "Fa": 1.6940658945086007e-20,
+          "stress": 1.2705494208814505e-21,
+          "outputs_scaled": 1.6940193320303554e-20,
+          "outputs_elementwise": 1.6940594700503336e-20,
+          "gradients_scaled": 8.654723585120364e-19,
+          "gradients_elementwise": 8.656262920821941e-19,
+          "gradients": 113
+        }
+      }
+    ]
+  },
+  "spinconv_policy_replay": {
+    "command": "python -m scripts.calibrate_layers --recipe enerzyme/config/recipe_spinconv.yaml --atoms 32 --device cuda --mode train --algebra --workspace-mib 512 --repeats 7 --expected-calls 256 --replay --out replay.json",
+    "source": "32 atoms, seed 25",
+    "weights": "Initialized defaults, seed 241",
+    "rule_decisions": [
+      {
+        "selected": false,
+        "operations": [
+          "factor_species_gates"
+        ],
+        "reason": "no consistent saving"
+      },
+      {
+        "selected": false,
+        "operations": [
+          "spin_fft"
+        ],
+        "reason": "another variant saves more"
+      },
+      {
+        "selected": true,
+        "operations": [
+          "factor_species_gates",
+          "spin_fft"
+        ],
+        "reason": "measured saving"
+      }
+    ],
+    "plain_ms": 113.45682095270604,
+    "auto_ms": 38.72254490852356,
+    "abs_error_vs_plain": {
+      "E": 0.0,
+      "Fa": 9.458744898438454e-11
+    }
+  }
+}

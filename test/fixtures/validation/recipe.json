@@ -1,0 +1,127 @@
+{
+  "setup": "ABBA, two warmups per arm, synchronized median over all samples per mode. One CPU thread, synthetic nonperiodic directed graph with cyclic offsets 1..degree. Random weights shared by both plans. Inference times include energies and forces, force loss times include parameter gradients. CUDA peak MiB is the increment above the resident models and inputs. No optimizer steps or neighbor list generation.",
+  "commands": [
+    "python -m scripts.bench_recipe enerzyme/config/recipes/hybrid.yaml --width 128 --dtype float64",
+    "python -m scripts.bench_recipe enerzyme/config/recipes/hybrid.yaml --width 128 --dtype float32",
+    "python -m scripts.bench_recipe enerzyme/config/recipes/hybrid.yaml --width 128 --dtype float64 --device cuda --atoms 512 --degree 32 --reps 15",
+    "python -m scripts.bench_recipe enerzyme/config/recipes/hybrid.yaml --width 128 --dtype float32 --device cuda --atoms 512 --degree 32 --reps 15"
+  ],
+  "results": [
+    {
+      "recipe": "hybrid.yaml",
+      "width": 128,
+      "atoms": 128,
+      "degree": 24,
+      "device": "CPU",
+      "torch": "2.13.0+cu126",
+      "dtype": "float64",
+      "samples": 10,
+      "seed": 56,
+      "energy_forces": {
+        "max_abs_energy": 0.0,
+        "max_abs_force": 2.7755575615628914e-16,
+        "reference_ms": 152.60970348026603,
+        "optimized_ms": 110.54280702956021,
+        "speedup": 1.3805484733118523
+      },
+      "force_loss": {
+        "max_abs_energy": 0.0,
+        "max_abs_force": 2.7755575615628914e-16,
+        "reference_ms": 404.2818039888516,
+        "optimized_ms": 280.94416856765747,
+        "speedup": 1.439011195889947,
+        "max_abs_gradient": 2.7755575615628914e-17,
+        "gradients": 12
+      }
+    },
+    {
+      "recipe": "hybrid.yaml",
+      "width": 128,
+      "atoms": 128,
+      "degree": 24,
+      "device": "CPU",
+      "torch": "2.13.0+cu126",
+      "dtype": "float32",
+      "samples": 10,
+      "seed": 56,
+      "energy_forces": {
+        "max_abs_energy": 0.0,
+        "max_abs_force": 1.1175870895385742e-07,
+        "reference_ms": 85.86707251379266,
+        "optimized_ms": 54.93313999613747,
+        "speedup": 1.5631196854909488
+      },
+      "force_loss": {
+        "max_abs_energy": 0.0,
+        "max_abs_force": 1.1920928955078125e-07,
+        "reference_ms": 191.0323014599271,
+        "optimized_ms": 146.13815949996933,
+        "speedup": 1.3072034170511584,
+        "max_abs_gradient": 1.4901161193847656e-08,
+        "gradients": 12
+      }
+    },
+    {
+      "recipe": "hybrid.yaml",
+      "width": 128,
+      "atoms": 512,
+      "degree": 32,
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float64",
+      "samples": 30,
+      "seed": 56,
+      "energy_forces": {
+        "max_abs_energy": 1.4210854715202004e-14,
+        "max_abs_force": 5.551115123125783e-16,
+        "reference_ms": 10.480679047759622,
+        "optimized_ms": 5.6553015019744635,
+        "speedup": 1.8532485039215771,
+        "reference_peak_MiB": 700.44287109375,
+        "optimized_peak_MiB": 463.81787109375
+      },
+      "force_loss": {
+        "max_abs_energy": 7.105427357601002e-15,
+        "max_abs_force": 4.440892098500626e-16,
+        "reference_ms": 28.952569526154548,
+        "optimized_ms": 22.214079916011542,
+        "speedup": 1.3033431785435332,
+        "max_abs_gradient": 7.632783294297951e-17,
+        "gradients": 12,
+        "reference_peak_MiB": 1306.83935546875,
+        "optimized_peak_MiB": 1035.96435546875
+      }
+    },
+    {
+      "recipe": "hybrid.yaml",
+      "width": 128,
+      "atoms": 512,
+      "degree": 32,
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float32",
+      "samples": 30,
+      "seed": 56,
+      "energy_forces": {
+        "max_abs_energy": 3.0517578125e-05,
+        "max_abs_force": 3.5762786865234375e-07,
+        "reference_ms": 6.2651989865116775,
+        "optimized_ms": 4.37630747910589,
+        "speedup": 1.4316176403107082,
+        "reference_peak_MiB": 350.06591796875,
+        "optimized_peak_MiB": 231.75341796875
+      },
+      "force_loss": {
+        "max_abs_energy": 3.814697265625e-05,
+        "max_abs_force": 3.427267074584961e-07,
+        "reference_ms": 16.484294494148344,
+        "optimized_ms": 13.66108504589647,
+        "speedup": 1.2066607036532513,
+        "max_abs_gradient": 4.470348358154297e-08,
+        "gradients": 12,
+        "reference_peak_MiB": 653.26416015625,
+        "optimized_peak_MiB": 517.82666015625
+      }
+    }
+  ]
+}

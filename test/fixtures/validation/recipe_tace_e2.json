@@ -1,0 +1,995 @@
+{
+  "scope": "Synthetic structures with initialized weights. Numerical parity and execution checks only.",
+  "torch": "2.13.0+cu126",
+  "audit": {
+    "command": "python -m scripts.audit_coverage --probe-rbf --probe-forces --out coverage.json",
+    "named": 64,
+    "built": 64,
+    "basis_probes": 53,
+    "native_projection_presets": 20,
+    "ungrouped_basis_reads": {},
+    "standalone": 12,
+    "modelhub": 25,
+    "named_examples": 23,
+    "unassigned": [
+      "recipe_layers_example"
+    ],
+    "without_example": 41,
+    "grammar_ops": 128,
+    "missing_ops": [],
+    "rewrite_rules": 24,
+    "unobserved_rules": [],
+    "variants": {
+      "tace": 1,
+      "e2former": 3,
+      "e2former_lsr": 3,
+      "tece": 35
+    },
+    "training_capture": {
+      "tace": {
+        "graphs": 1,
+        "learned_ops": {
+          "einsum": 161,
+          "index_add_": 3,
+          "linear": 10
+        },
+        "gradients": 43,
+        "changed": [],
+        "failed": []
+      },
+      "e2former": {
+        "graphs": 1,
+        "learned_ops": {
+          "bmm": 4,
+          "einsum": 94,
+          "embedding": 7,
+          "index_add_": 3,
+          "linear": 33,
+          "matmul": 24
+        },
+        "gradients": 145,
+        "changed": [],
+        "failed": []
+      },
+      "e2former_lsr": {
+        "graphs": 0,
+        "learned_ops": {},
+        "gradients": 359,
+        "changed": [],
+        "failed": []
+      }
+    },
+    "training_cpu_options": {
+      "e2former": {
+        "pattern_matcher": false
+      },
+      "e2former_lsr": {
+        "native_cpu": true
+      }
+    }
+  },
+  "parity": {
+    "tests": [
+      "test/test_recipe_tace.py",
+      "test/test_recipe_e2former.py"
+    ],
+    "comparison": "FP64 with and without recipe optimization and layer fusion. Every matched weight is checked for gradient presence and value.",
+    "unused": "Native QK blocks leave alpha_dot inactive. The native fragment head also leaves the single-branch norm inactive.",
+    "cpu": {
+      "e2former": {
+        "native": 149,
+        "recipe": 147,
+        "numel": 561291,
+        "max_abs": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_sphere_feature": 1.7763568394002505e-15,
+          "atom_feature": 1.7763568394002505e-15,
+          "Ea": 1.1102230246251565e-15,
+          "E": 3.552713678800501e-15,
+          "Fa": 5.551115123125783e-16,
+          "grad": 2.842170943040401e-14
+        },
+        "cases": [
+          "batch",
+          "sparse",
+          "isolated",
+          "asymmetric",
+          "fragments"
+        ],
+        "comparisons": 20
+      },
+      "e2former_lsr": {
+        "native": 373,
+        "recipe": 365,
+        "numel": 1608671,
+        "max_abs": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_sphere_feature": 2.4424906541753444e-15,
+          "atom_feature": 2.4424906541753444e-15,
+          "Ea": 1.2212453270876722e-15,
+          "E": 2.4424906541753444e-15,
+          "Fa": 6.661338147750939e-16,
+          "grad": 1.7763568394002505e-14
+        },
+        "cases": [
+          "batch",
+          "sparse",
+          "isolated",
+          "asymmetric",
+          "fragments"
+        ],
+        "comparisons": 20
+      },
+      "tace": {
+        "native": 43,
+        "recipe": 43,
+        "numel": 8879921,
+        "max_abs": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_feature": 0.0,
+          "Ea": 0.0,
+          "E": 0.0,
+          "Fa": 1.0842021724855044e-19,
+          "grad": 6.776263578034403e-21
+        },
+        "cases": [
+          "batch",
+          "sparse",
+          "isolated",
+          "asymmetric"
+        ],
+        "comparisons": 16
+      }
+    },
+    "v100": {
+      "e2former": {
+        "native": 149,
+        "recipe": 147,
+        "numel": 561291,
+        "max_abs": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_sphere_feature": 1.7763568394002505e-15,
+          "atom_feature": 1.7763568394002505e-15,
+          "Ea": 1.1102230246251565e-15,
+          "E": 1.7763568394002505e-15,
+          "Fa": 6.661338147750939e-16,
+          "grad": 3.552713678800501e-14
+        },
+        "cases": [
+          "batch",
+          "sparse",
+          "isolated",
+          "asymmetric",
+          "fragments"
+        ],
+        "comparisons": 20
+      },
+      "e2former_lsr": {
+        "native": 373,
+        "recipe": 365,
+        "numel": 1608671,
+        "max_abs": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_sphere_feature": 1.7763568394002505e-15,
+          "atom_feature": 1.7763568394002505e-15,
+          "Ea": 1.1102230246251565e-15,
+          "E": 1.5543122344752192e-15,
+          "Fa": 7.979727989493313e-16,
+          "grad": 1.0658141036401503e-14
+        },
+        "cases": [
+          "batch",
+          "sparse",
+          "isolated",
+          "asymmetric",
+          "fragments"
+        ],
+        "comparisons": 20
+      },
+      "tace": {
+        "native": 43,
+        "recipe": 43,
+        "numel": 8879921,
+        "max_abs": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_feature": 4.87890977618477e-19,
+          "Ea": 0.0,
+          "E": 0.0,
+          "Fa": 1.6263032587282567e-19,
+          "grad": 4.336808689942018e-19
+        },
+        "cases": [
+          "batch",
+          "sparse",
+          "isolated",
+          "asymmetric"
+        ],
+        "comparisons": 16
+      }
+    }
+  },
+  "cpu_compiler": {
+    "command": "python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_NAME.yaml --mode MODE --dtype DTYPE --atol TOL --rtol TOL",
+    "tolerance": {
+      "float32": 0.0005,
+      "float64": 1e-08
+    },
+    "activation_std": 0.08,
+    "training_choice": {
+      "e2former": "pattern_matcher_off",
+      "e2former_lsr": "native_control",
+      "tace": "training"
+    },
+    "active_fragment_check": {
+      "case": "Precomputed labels for 3, 2 and 1 groups, short cap 2, FP64 aot_eager",
+      "gradients": 359,
+      "nonzero": 359,
+      "max_abs": 2.6645352591003757e-14
+    },
+    "notes": "Per-capture operation counts. The other errors cover weight gradients for training or two repeated derivatives of E for inference. For Wigner attention see training_choice. The pattern control disables Inductor pattern matching. The buffer control disables inplace_buffers and allow_buffer_reuse. Native controls capture no graphs.",
+    "fp32_e2former_controls": {
+      "aot_eager": {
+        "ops": [
+          1082
+        ],
+        "gradients": 145,
+        "failures": 0,
+        "max_abs": {
+          "E": 0.0,
+          "Fa": 0.0
+        },
+        "max_other_error": 2.384185791015625e-07
+      },
+      "no_recipe_optimization": {
+        "ops": [
+          1084
+        ],
+        "gradients": 145,
+        "failures": 147,
+        "max_abs": {
+          "E": 0.054908037185668945,
+          "Fa": 0.47595396637916565
+        },
+        "max_other_error": 13.49303674697876
+      },
+      "no_buffer_reuse_or_inplace": {
+        "ops": [
+          1082
+        ],
+        "gradients": 145,
+        "failures": 0,
+        "max_abs": {
+          "E": 4.76837158203125e-07,
+          "Fa": 2.384185791015625e-07
+        },
+        "max_other_error": 2.288818359375e-05
+      },
+      "no_pattern_matching": {
+        "ops": [
+          1082
+        ],
+        "gradients": 145,
+        "failures": 0,
+        "max_abs": {
+          "E": 4.76837158203125e-07,
+          "Fa": 2.384185791015625e-07
+        },
+        "max_other_error": 2.288818359375e-05
+      }
+    },
+    "tace": {
+      "float32": {
+        "inference": {
+          "ops": [
+            5,
+            1,
+            21,
+            8,
+            1,
+            1051,
+            4,
+            6,
+            1,
+            1
+          ],
+          "gradients": 0,
+          "failures": 0,
+          "max_abs": {
+            "E": 2.384185791015625e-07,
+            "Fa": 2.9103830456733704e-10
+          },
+          "max_other_error": 2.9103830456733704e-10
+        },
+        "training": {
+          "ops": [
+            1131
+          ],
+          "gradients": 43,
+          "failures": 0,
+          "max_abs": {
+            "E": 2.384185791015625e-07,
+            "Fa": 2.9103830456733704e-10
+          },
+          "max_other_error": 2.288818359375e-05
+        },
+        "activated": {
+          "ops": [
+            1131
+          ],
+          "gradients": 43,
+          "failures": 0,
+          "max_abs": {
+            "E": 1.1920928955078125e-06,
+            "Fa": 1.7462298274040222e-10
+          },
+          "max_other_error": 3.0517578125e-05,
+          "nonzero_gradients": 43
+        }
+      },
+      "float64": {
+        "inference": {
+          "ops": [
+            5,
+            1,
+            21,
+            8,
+            1,
+            1051,
+            4,
+            6,
+            1,
+            1
+          ],
+          "gradients": 0,
+          "failures": 0,
+          "max_abs": {
+            "E": 4.440892098500626e-16,
+            "Fa": 3.2526065174565133e-19
+          },
+          "max_other_error": 3.2526065174565133e-19
+        },
+        "training": {
+          "ops": [
+            1131,
+            1131
+          ],
+          "gradients": 43,
+          "failures": 0,
+          "max_abs": {
+            "E": 4.440892098500626e-16,
+            "Fa": 3.2526065174565133e-19
+          },
+          "max_other_error": 5.684341886080802e-14
+        },
+        "activated": {
+          "ops": [
+            1131,
+            1131
+          ],
+          "gradients": 43,
+          "failures": 0,
+          "max_abs": {
+            "E": 3.1086244689504383e-15,
+            "Fa": 5.421010862427522e-19
+          },
+          "max_other_error": 5.684341886080802e-14,
+          "nonzero_gradients": 43
+        }
+      }
+    },
+    "e2former": {
+      "float32": {
+        "inference": {
+          "ops": [
+            1083
+          ],
+          "gradients": 0,
+          "failures": 0,
+          "max_abs": {
+            "E": 4.76837158203125e-07,
+            "Fa": 3.5762786865234375e-07
+          },
+          "max_other_error": 3.5762786865234375e-07
+        },
+        "unrestricted_training": {
+          "ops": [
+            1082
+          ],
+          "gradients": 145,
+          "failures": 147,
+          "max_abs": {
+            "E": 0.054907917976379395,
+            "Fa": 0.475954033434391
+          },
+          "max_other_error": 13.493037700653076
+        },
+        "pattern_matcher_off": {
+          "ops": [
+            1082
+          ],
+          "gradients": 145,
+          "failures": 0,
+          "max_abs": {
+            "E": 4.76837158203125e-07,
+            "Fa": 2.384185791015625e-07
+          },
+          "max_other_error": 2.288818359375e-05
+        },
+        "buffer_reuse_off": {
+          "ops": [
+            1082
+          ],
+          "gradients": 145,
+          "failures": 0,
+          "max_abs": {
+            "E": 4.76837158203125e-07,
+            "Fa": 2.384185791015625e-07
+          },
+          "max_other_error": 2.288818359375e-05
+        },
+        "native_control": {
+          "ops": [],
+          "gradients": 145,
+          "failures": 0,
+          "max_abs": {
+            "E": 0.0,
+            "Fa": 0.0
+          },
+          "max_other_error": 0.0
+        },
+        "simdlen_one_control": {
+          "ops": [
+            1082
+          ],
+          "gradients": 145,
+          "failures": 147,
+          "max_abs": {
+            "E": 0.05490684509277344,
+            "Fa": 0.4759542793035507
+          },
+          "max_other_error": 13.493034839630127
+        }
+      },
+      "float64": {
+        "inference": {
+          "ops": [
+            1083,
+            1083
+          ],
+          "gradients": 0,
+          "failures": 0,
+          "max_abs": {
+            "E": 1.5543122344752192e-15,
+            "Fa": 6.661338147750939e-16
+          },
+          "max_other_error": 6.661338147750939e-16
+        },
+        "unrestricted_training": {
+          "ops": [
+            1082,
+            1082
+          ],
+          "gradients": 145,
+          "failures": 147,
+          "max_abs": {
+            "E": 0.05490763637924223,
+            "Fa": 0.47595374697762605
+          },
+          "max_other_error": 13.49305494918063
+        },
+        "pattern_matcher_off": {
+          "ops": [
+            1082,
+            1082
+          ],
+          "gradients": 145,
+          "failures": 0,
+          "max_abs": {
+            "E": 1.5543122344752192e-15,
+            "Fa": 7.771561172376096e-16
+          },
+          "max_other_error": 7.105427357601002e-14
+        },
+        "buffer_reuse_off": {
+          "ops": [
+            1082,
+            1082
+          ],
+          "gradients": 145,
+          "failures": 0,
+          "max_abs": {
+            "E": 1.5543122344752192e-15,
+            "Fa": 7.771561172376096e-16
+          },
+          "max_other_error": 7.105427357601002e-14
+        },
+        "native_control": {
+          "ops": [],
+          "gradients": 145,
+          "failures": 0,
+          "max_abs": {
+            "E": 0.0,
+            "Fa": 0.0
+          },
+          "max_other_error": 0.0
+        },
+        "simdlen_one_control": {
+          "ops": [
+            1082,
+            1082
+          ],
+          "gradients": 145,
+          "failures": 147,
+          "max_abs": {
+            "E": 0.05490763637924245,
+            "Fa": 0.4759537469776255
+          },
+          "max_other_error": 13.493054949180635
+        }
+      }
+    },
+    "e2former_lsr": {
+      "float32": {
+        "inference": {
+          "ops": [
+            2768
+          ],
+          "gradients": 0,
+          "failures": 0,
+          "max_abs": {
+            "E": 9.5367431640625e-07,
+            "Fa": 4.76837158203125e-07
+          },
+          "max_other_error": 4.76837158203125e-07
+        },
+        "unrestricted_training": {
+          "ops": [
+            2767
+          ],
+          "gradients": 359,
+          "failures": 300,
+          "max_abs": {
+            "E": 0.10814642906188965,
+            "Fa": 0.2105240374803543
+          },
+          "max_other_error": 24.070977687835693
+        },
+        "pattern_matcher_off": {
+          "ops": [
+            2767
+          ],
+          "gradients": 359,
+          "failures": 195,
+          "max_abs": {
+            "E": 9.5367431640625e-07,
+            "Fa": 4.470348358154297e-07
+          },
+          "max_other_error": 4.06202507019043
+        },
+        "buffer_reuse_off": {
+          "ops": [
+            2767
+          ],
+          "gradients": 359,
+          "failures": 195,
+          "max_abs": {
+            "E": 9.5367431640625e-07,
+            "Fa": 4.470348358154297e-07
+          },
+          "max_other_error": 4.06202507019043
+        },
+        "native_control": {
+          "ops": [],
+          "gradients": 359,
+          "failures": 0,
+          "max_abs": {
+            "E": 0.0,
+            "Fa": 0.0
+          },
+          "max_other_error": 0.0
+        },
+        "simdlen_one_control": {
+          "ops": [
+            2767
+          ],
+          "gradients": 359,
+          "failures": 300,
+          "max_abs": {
+            "E": 0.10814547538757324,
+            "Fa": 0.2105240300297737
+          },
+          "max_other_error": 24.070973873138428
+        },
+        "both_off": {
+          "ops": [
+            2767
+          ],
+          "gradients": 359,
+          "failures": 195,
+          "max_abs": {
+            "E": 9.5367431640625e-07,
+            "Fa": 4.470348358154297e-07
+          },
+          "max_other_error": 4.06202507019043
+        }
+      },
+      "float64": {
+        "inference": {
+          "ops": [
+            2768,
+            2768
+          ],
+          "gradients": 0,
+          "failures": 0,
+          "max_abs": {
+            "E": 8.881784197001252e-16,
+            "Fa": 8.881784197001252e-16
+          },
+          "max_other_error": 8.881784197001252e-16
+        },
+        "unrestricted_training": {
+          "ops": [
+            2767,
+            2767
+          ],
+          "gradients": 359,
+          "failures": 301,
+          "max_abs": {
+            "E": 0.10814497131750622,
+            "Fa": 0.2105242460453845
+          },
+          "max_other_error": 24.070981945475335
+        },
+        "pattern_matcher_off": {
+          "ops": [
+            2767,
+            2767
+          ],
+          "gradients": 359,
+          "failures": 295,
+          "max_abs": {
+            "E": 8.881784197001252e-16,
+            "Fa": 7.771561172376096e-16
+          },
+          "max_other_error": 4.0620237775242884
+        },
+        "buffer_reuse_off": {
+          "ops": [
+            2767,
+            2767
+          ],
+          "gradients": 359,
+          "failures": 295,
+          "max_abs": {
+            "E": 8.881784197001252e-16,
+            "Fa": 7.771561172376096e-16
+          },
+          "max_other_error": 4.0620237775242884
+        },
+        "native_control": {
+          "ops": [],
+          "gradients": 359,
+          "failures": 0,
+          "max_abs": {
+            "E": 0.0,
+            "Fa": 0.0
+          },
+          "max_other_error": 0.0
+        },
+        "simdlen_one_control": {
+          "ops": [
+            2767,
+            2767
+          ],
+          "gradients": 359,
+          "failures": 301,
+          "max_abs": {
+            "E": 0.10814497131750755,
+            "Fa": 0.21052424604538456
+          },
+          "max_other_error": 24.070981945475353
+        },
+        "both_off": {
+          "ops": [
+            2767,
+            2767
+          ],
+          "gradients": 359,
+          "failures": 295,
+          "max_abs": {
+            "E": 8.881784197001252e-16,
+            "Fa": 7.771561172376096e-16
+          },
+          "max_other_error": 4.0620237775242884
+        }
+      }
+    },
+    "activation_command_option": "--activate-zero-matrices 0.08",
+    "activation_tensors": [
+      "pre_sequence.3.element_embedding",
+      "pre_sequence.3.config_linear.weight",
+      "blocks.1.fn.op_first_order.bias",
+      "blocks.1.fn.op_second_order.bias",
+      "blocks.2.fn.op_first_order.bias",
+      "blocks.2.fn.op_second_order.bias",
+      "blocks.2.fn.op_skip.bias"
+    ]
+  },
+  "calibration": {
+    "settings": "FP32 deterministic train, 16 atoms, seed 25, initialized weights seed 241, 5 repeats, 64 candidates allowed, algebra, 1000 expected calls. Medians are [reference, candidate]. All numerical checks passed before replay.",
+    "cpu": {
+      "target": {
+        "device": "cpu",
+        "torch": "2.13.0+cu126",
+        "cpu": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+        "threads": 1,
+        "precision": "highest",
+        "deterministic": true
+      },
+      "tece": {
+        "candidates": 35,
+        "verified": 35,
+        "max_grad_error": 1.4425983863475267e-05,
+        "replay_choice": "reference"
+      },
+      "tace": {
+        "candidates": [
+          {
+            "rules": [
+              "project_before_gather"
+            ],
+            "sites": 4,
+            "median_ms": [
+              217.264,
+              218.416
+            ],
+            "max_grad_error": 1.3875377513627996e-09,
+            "extra_peak_bytes": 0
+          }
+        ],
+        "replay_choice": "reference",
+        "replay_abs_error": {
+          "E": 0.0,
+          "Fa": 0.0
+        }
+      },
+      "e2former": {
+        "candidates": [
+          {
+            "rules": [
+              "neighbor_degree_sum"
+            ],
+            "sites": 1,
+            "median_ms": [
+              174.021,
+              173.315
+            ],
+            "max_grad_error": 4.840040855924599e-05,
+            "extra_peak_bytes": 0
+          },
+          {
+            "rules": [
+              "neighbor_qk"
+            ],
+            "sites": 2,
+            "median_ms": [
+              175.072,
+              176.733
+            ],
+            "max_grad_error": 5.073916781839216e-06,
+            "extra_peak_bytes": 0
+          },
+          {
+            "rules": [
+              "neighbor_degree_sum",
+              "neighbor_qk"
+            ],
+            "sites": 3,
+            "median_ms": [
+              175.765,
+              175.215
+            ],
+            "max_grad_error": 4.9668888095766306e-05,
+            "extra_peak_bytes": 0
+          }
+        ],
+        "replay_choice": "reference",
+        "replay_abs_error": {
+          "E": 0.0,
+          "Fa": 0.0
+        }
+      },
+      "e2former_lsr": {
+        "candidates": [
+          {
+            "rules": [
+              "neighbor_degree_sum"
+            ],
+            "sites": 1,
+            "median_ms": [
+              542.987,
+              548.98
+            ],
+            "max_grad_error": 2.4313329049618915e-05,
+            "extra_peak_bytes": 0
+          },
+          {
+            "rules": [
+              "neighbor_qk"
+            ],
+            "sites": 6,
+            "median_ms": [
+              525.075,
+              537.987
+            ],
+            "max_grad_error": 6.881950866954867e-06,
+            "extra_peak_bytes": 0
+          },
+          {
+            "rules": [
+              "neighbor_degree_sum",
+              "neighbor_qk"
+            ],
+            "sites": 7,
+            "median_ms": [
+              531.297,
+              526.899
+            ],
+            "max_grad_error": 2.229665915365331e-05,
+            "extra_peak_bytes": 0
+          }
+        ],
+        "replay_choice": "reference",
+        "replay_abs_error": {
+          "E": 0.0,
+          "Fa": 0.0
+        }
+      }
+    },
+    "cuda": {
+      "target": {
+        "device": "cuda",
+        "torch": "2.13.0+cu126",
+        "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+        "threads": 1,
+        "precision": "highest",
+        "deterministic": true,
+        "accelerator": "Tesla V100-PCIE-32GB",
+        "capability": [
+          7,
+          0
+        ],
+        "multiprocessors": 80,
+        "memory": 34072559616,
+        "cuda": "12.6",
+        "hip": null
+      },
+      "tece": {
+        "candidates": 35,
+        "verified": 35,
+        "max_grad_error": 2.644962842168752e-05,
+        "replay_choice": "reference"
+      },
+      "tace": {
+        "candidates": [
+          {
+            "rules": [
+              "project_before_gather"
+            ],
+            "sites": 4,
+            "median_ms": [
+              121.32,
+              125.262
+            ],
+            "max_grad_error": 6.967321164452756e-10,
+            "extra_peak_bytes": 0
+          }
+        ],
+        "replay_choice": "reference",
+        "replay_abs_error": {
+          "E": 0.0,
+          "Fa": 0.0
+        }
+      },
+      "e2former": {
+        "candidates": [
+          {
+            "rules": [
+              "neighbor_degree_sum"
+            ],
+            "sites": 1,
+            "median_ms": [
+              124.568,
+              126.212
+            ],
+            "max_grad_error": 2.3287066142074764e-05,
+            "extra_peak_bytes": 0
+          },
+          {
+            "rules": [
+              "neighbor_qk"
+            ],
+            "sites": 2,
+            "median_ms": [
+              125.174,
+              125.206
+            ],
+            "max_grad_error": 2.52626614383189e-05,
+            "extra_peak_bytes": 0
+          },
+          {
+            "rules": [
+              "neighbor_degree_sum",
+              "neighbor_qk"
+            ],
+            "sites": 3,
+            "median_ms": [
+              123.609,
+              129.544
+            ],
+            "max_grad_error": 1.9102204532828182e-05,
+            "extra_peak_bytes": 0
+          }
+        ],
+        "replay_choice": "reference",
+        "replay_abs_error": {
+          "E": 0.0,
+          "Fa": 0.0
+        }
+      },
+      "e2former_lsr": {
+        "candidates": [
+          {
+            "rules": [
+              "neighbor_degree_sum"
+            ],
+            "sites": 1,
+            "median_ms": [
+              355.783,
+              346.371
+            ],
+            "max_grad_error": 2.3469079678761773e-05,
+            "extra_peak_bytes": 0
+          },
+          {
+            "rules": [
+              "neighbor_qk"
+            ],
+            "sites": 6,
+            "median_ms": [
+              338.831,
+              343.906
+            ],
+            "max_grad_error": 1.2579722351802047e-05,
+            "extra_peak_bytes": 0
+          },
+          {
+            "rules": [
+              "neighbor_degree_sum",
+              "neighbor_qk"
+            ],
+            "sites": 7,
+            "median_ms": [
+              338.27,
+              342.878
+            ],
+            "max_grad_error": 1.9517634427757002e-05,
+            "extra_peak_bytes": 0
+          }
+        ],
+        "replay_choice": "reference",
+        "replay_abs_error": {
+          "E": 0.0,
+          "Fa": 0.0
+        }
+      }
+    },
+    "error_metric": "max_grad_error is the maximum of abs(candidate - reference) / (1 + abs(reference)) across gradient elements."
+  }
+}

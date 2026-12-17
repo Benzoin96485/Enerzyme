@@ -1,0 +1,1504 @@
+{
+  "presets": 67,
+  "stacks": {
+    "alignn": [
+      "RangeSeparation",
+      "GaussianRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "allegro": [
+      "RangeSeparation",
+      "BesselRBF",
+      "PairChemicalRadial",
+      "Core",
+      "EdgeReadout",
+      "EdgeEnergyReduce",
+      "AtomicAffine",
+      "EnergyReduce",
+      "Force"
+    ],
+    "allscaip": [
+      "RangeSeparation",
+      "BesselRBF",
+      "NuclearEmbedding",
+      "ElectronicEmbedding",
+      "ElectronicEmbedding",
+      "Core",
+      "SimpleReadout",
+      "AtomicAffine",
+      "ChargeConservation",
+      "ElectrostaticEnergy",
+      "AtomicCharge2Dipole",
+      "EnergyReduce",
+      "Force"
+    ],
+    "alphanet": [
+      "RangeSeparation",
+      "BesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "AtomicAffine",
+      "EnergyReduce",
+      "Force"
+    ],
+    "botnet": [
+      "RangeSeparation",
+      "BesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "BOTNetEnergyReadout",
+      "AtomicAffine",
+      "EnergyReduce",
+      "Force"
+    ],
+    "cace": [
+      "RangeSeparation",
+      "BesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "CACEEnergyReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "camp": [
+      "RangeSeparation",
+      "RandomAtomEmbedding",
+      "CAMPRadial",
+      "Core",
+      "CAMPEnergyReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "chgnet": [
+      "RangeSeparation",
+      "BesselRBF",
+      "BesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "AbsoluteLinearReadout",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "dimenet": [
+      "RangeSeparation",
+      "BesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "HierachicalReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "dimenet++": [
+      "RangeSeparation",
+      "BesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "HierachicalReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "dpa3": [
+      "RangeSeparation",
+      "RandomAtomEmbedding",
+      "DPA3Radial",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "dpa4": [
+      "RangeSeparation",
+      "RandomAtomEmbedding",
+      "DPA4Radial",
+      "DPA4Projection",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "dpa4c": [
+      "RangeSeparation",
+      "RandomAtomEmbedding",
+      "DPA4CRadial",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "e2former": [
+      "RangeSeparation",
+      "GaussianRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "e2former_lsr": [
+      "RangeSeparation",
+      "GaussianRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "e2former_v2": [
+      "RangeSeparation",
+      "GaussianRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "e2former_v3": [
+      "RangeSeparation",
+      "GaussianRBF",
+      "RandomAtomEmbedding",
+      "ChargeSpinEmbedding",
+      "ChargeSpinEmbedding",
+      "GatherAtomEmbedding",
+      "Core",
+      "RoleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "e2former_v3_flash": [
+      "RangeSeparation",
+      "GaussianRBF",
+      "RandomAtomEmbedding",
+      "ChargeSpinEmbedding",
+      "ChargeSpinEmbedding",
+      "GatherAtomEmbedding",
+      "Core",
+      "RoleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "efa": [
+      "RangeSeparation",
+      "BernsteinRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "eqnorm": [
+      "RangeSeparation",
+      "BesselRBF",
+      "OneHotAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "AtomicAffine",
+      "EnergyReduce",
+      "Force"
+    ],
+    "equflash": [
+      "RangeSeparation",
+      "BesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "equflashv2": [
+      "RangeSeparation",
+      "BesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "AtomicAffine",
+      "EnergyReduce",
+      "Force"
+    ],
+    "equiformer": [
+      "RangeSeparation",
+      "ExpNormalSmearing",
+      "EquiformerNodeEmbedding",
+      "Core",
+      "SimpleReadout",
+      "AtomicAffine",
+      "ChargeConservation",
+      "AtomicCharge2Dipole",
+      "EnergyReduce",
+      "Force"
+    ],
+    "equiformer_v2": [
+      "RangeSeparation",
+      "GaussianRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "equiformer_v3": [
+      "RangeSeparation",
+      "GaussianRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "equireann": [
+      "RangeSeparation",
+      "RandomAtomEmbedding",
+      "SpeciesGaussianRBF",
+      "EdgeEnvelope",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "escn": [
+      "RangeSeparation",
+      "BesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "esen": [
+      "RangeSeparation",
+      "GaussianRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "et": [
+      "RangeSeparation",
+      "ExpNormalSmearing",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "facto": [
+      "RangeSeparation",
+      "FACTORadial",
+      "Core",
+      "FACTOEnergyReadout",
+      "ZBLRepulsionEnergy",
+      "EnergyReduce",
+      "Force"
+    ],
+    "freecg": [
+      "RangeSeparation",
+      "ExpNormalSmearing",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "gemnet": [
+      "RangeSeparation",
+      "BesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "HierachicalReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "gemnet-oc": [
+      "RangeSeparation",
+      "GaussianRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "HierachicalReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "gemnet-q": [
+      "RangeSeparation",
+      "BesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "HierachicalReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "geodite": [
+      "RangeSeparation",
+      "BesselRBF",
+      "RadialWindow",
+      "RandomAtomEmbedding",
+      "Core",
+      "IsolatedAtomResidual",
+      "HierachicalReadout",
+      "ScreenedZBLRepulsionEnergy",
+      "EnergyReduce",
+      "Force"
+    ],
+    "grace": [
+      "RangeSeparation",
+      "RandomAtomEmbedding",
+      "GRACERadial",
+      "Core",
+      "GRACEEnergyReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "hyff": [
+      "RangeSeparation",
+      "AtomicStateEmbedding",
+      "HyFFRadial",
+      "Core",
+      "NormalizedEnergyReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "leftnet": [
+      "RangeSeparation",
+      "ExpNormalSmearing",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "m3gnet": [
+      "RangeSeparation",
+      "SphericalBesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "mace": [
+      "RangeSeparation",
+      "BesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "MACEEnergyReadout",
+      "AtomicAffine",
+      "EnergyReduce",
+      "Force"
+    ],
+    "mace_polar": [
+      "RangeSeparation",
+      "BesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "MACEEnergyReadout",
+      "AtomicAffine",
+      "PolarField",
+      "EnergyReduce",
+      "Force"
+    ],
+    "mattersim": [
+      "RangeSeparation",
+      "SphericalBesselRBF",
+      "GaussianRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "nequip": [
+      "RangeSeparation",
+      "BesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "AtomicAffine",
+      "EnergyReduce",
+      "Force"
+    ],
+    "nequix": [
+      "RangeSeparation",
+      "BesselRBF",
+      "OneHotAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "AtomicAffine",
+      "EnergyReduce",
+      "Force"
+    ],
+    "newtonnet": [
+      "RangeSeparation",
+      "BesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "painn": [
+      "RangeSeparation",
+      "BesselRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "penne": [
+      "RangeSeparation",
+      "RandomAtomEmbedding",
+      "VirtualSiteEmbedding",
+      "PENNeRadial",
+      "Core",
+      "VirtualSiteReadout",
+      "DrudeEnergy",
+      "SoftenedDispersionEnergy",
+      "EnergyReduce",
+      "Force"
+    ],
+    "physnet": [
+      "RangeSeparation",
+      "ExponentialGaussianRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "AtomicAffine",
+      "ChargeConservation",
+      "AtomicCharge2Dipole",
+      "ElectrostaticEnergy",
+      "GrimmeD3Energy",
+      "EnergyReduce",
+      "Force"
+    ],
+    "quinnet": [
+      "RangeSeparation",
+      "ExpNormalSmearing",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "reann": [
+      "RangeSeparation",
+      "RandomAtomEmbedding",
+      "SpeciesGaussianRBF",
+      "EdgeEnvelope",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "recipe": [
+      "RangeSeparation",
+      "GaussianRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "schnet": [
+      "RangeSeparation",
+      "GaussianRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "AtomicAffine",
+      "ChargeConservation",
+      "AtomicCharge2Dipole",
+      "ElectrostaticEnergy",
+      "GrimmeD3Energy",
+      "EnergyReduce",
+      "Force"
+    ],
+    "so3krates": [
+      "RangeSeparation",
+      "BernsteinRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "so3lr": [
+      "RangeSeparation",
+      "BernsteinRBF",
+      "RandomAtomEmbedding",
+      "ChargeSpinEmbedding",
+      "ChargeSpinEmbedding",
+      "GatherAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "AtomicAffine",
+      "ChargeConservation",
+      "HirshfeldReadout",
+      "ZBLRepulsionEnergy",
+      "ElectrostaticEnergy",
+      "TSQDODispersionEnergy",
+      "AtomicCharge2Dipole",
+      "EnergyReduce",
+      "Force"
+    ],
+    "so3lr_efa": [
+      "RangeSeparation",
+      "BernsteinRBF",
+      "RandomAtomEmbedding",
+      "ChargeSpinEmbedding",
+      "ChargeSpinEmbedding",
+      "GatherAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "AtomicAffine",
+      "ChargeConservation",
+      "HirshfeldReadout",
+      "ZBLRepulsionEnergy",
+      "ElectrostaticEnergy",
+      "TSQDODispersionEnergy",
+      "AtomicCharge2Dipole",
+      "EnergyReduce",
+      "Force"
+    ],
+    "spinconv": [
+      "RangeSeparation",
+      "GaussianRBF",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "spookynet": [
+      "RangeSeparation",
+      "ExponentialBernsteinRBF",
+      "NuclearEmbedding",
+      "ElectronicEmbedding",
+      "ElectronicEmbedding",
+      "Core",
+      "AtomicAffine",
+      "ChargeConservation",
+      "AtomicCharge2Dipole",
+      "ZBLRepulsionEnergy",
+      "ElectrostaticEnergy",
+      "GrimmeD4Energy",
+      "EnergyReduce",
+      "Force"
+    ],
+    "tace": [
+      "RangeSeparation",
+      "BesselRBF",
+      "NuclearEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "tece": [
+      "RangeSeparation",
+      "BesselRBF",
+      "NuclearEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "tensornet": [
+      "RangeSeparation",
+      "ExpNormalSmearing",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "tensornet2": [
+      "RangeSeparation",
+      "ExpNormalSmearing",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "WeightedCoulombEnergy",
+      "EnergyReduce",
+      "Force"
+    ],
+    "uma_flow_qs": [],
+    "uma_qs": [],
+    "visnet": [
+      "RangeSeparation",
+      "ExpNormalSmearing",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "visnet_lsrm": [
+      "RangeSeparation",
+      "ExpNormalSmearing",
+      "RandomAtomEmbedding",
+      "Core",
+      "SimpleReadout",
+      "EnergyReduce",
+      "Force"
+    ],
+    "visnet_pima": [
+      "RangeSeparation",
+      "ExpNormalSmearing",
+      "RandomAtomEmbedding",
+      "Core",
+      "EquivariantScalar",
+      "EnergyReduce",
+      "Force"
+    ],
+    "xpainn": [
+      "RangeSeparation",
+      "XPaiNNEmbedding",
+      "Core",
+      "Force"
+    ]
+  },
+  "layers": {
+    "AbsoluteLinearReadout": {
+      "calls": 1,
+      "presets": [
+        "chgnet"
+      ]
+    },
+    "AtomicAffine": {
+      "calls": 16,
+      "presets": [
+        "allegro",
+        "allscaip",
+        "alphanet",
+        "botnet",
+        "eqnorm",
+        "equflashv2",
+        "equiformer",
+        "mace",
+        "mace_polar",
+        "nequip",
+        "nequix",
+        "physnet",
+        "schnet",
+        "so3lr",
+        "so3lr_efa",
+        "spookynet"
+      ]
+    },
+    "AtomicCharge2Dipole": {
+      "calls": 7,
+      "presets": [
+        "allscaip",
+        "equiformer",
+        "physnet",
+        "schnet",
+        "so3lr",
+        "so3lr_efa",
+        "spookynet"
+      ]
+    },
+    "AtomicStateEmbedding": {
+      "calls": 1,
+      "presets": [
+        "hyff"
+      ]
+    },
+    "BOTNetEnergyReadout": {
+      "calls": 1,
+      "presets": [
+        "botnet"
+      ]
+    },
+    "BernsteinRBF": {
+      "calls": 4,
+      "presets": [
+        "efa",
+        "so3krates",
+        "so3lr",
+        "so3lr_efa"
+      ]
+    },
+    "BesselRBF": {
+      "calls": 24,
+      "presets": [
+        "allegro",
+        "allscaip",
+        "alphanet",
+        "botnet",
+        "cace",
+        "chgnet",
+        "dimenet",
+        "dimenet++",
+        "eqnorm",
+        "equflash",
+        "equflashv2",
+        "escn",
+        "gemnet",
+        "gemnet-q",
+        "geodite",
+        "mace",
+        "mace_polar",
+        "nequip",
+        "nequix",
+        "newtonnet",
+        "painn",
+        "tace",
+        "tece"
+      ]
+    },
+    "CACEEnergyReadout": {
+      "calls": 1,
+      "presets": [
+        "cace"
+      ]
+    },
+    "CAMPEnergyReadout": {
+      "calls": 1,
+      "presets": [
+        "camp"
+      ]
+    },
+    "CAMPRadial": {
+      "calls": 1,
+      "presets": [
+        "camp"
+      ]
+    },
+    "ChargeConservation": {
+      "calls": 7,
+      "presets": [
+        "allscaip",
+        "equiformer",
+        "physnet",
+        "schnet",
+        "so3lr",
+        "so3lr_efa",
+        "spookynet"
+      ]
+    },
+    "ChargeSpinEmbedding": {
+      "calls": 8,
+      "presets": [
+        "e2former_v3",
+        "e2former_v3_flash",
+        "so3lr",
+        "so3lr_efa"
+      ]
+    },
+    "Core": {
+      "calls": 65,
+      "presets": [
+        "alignn",
+        "allegro",
+        "allscaip",
+        "alphanet",
+        "botnet",
+        "cace",
+        "camp",
+        "chgnet",
+        "dimenet",
+        "dimenet++",
+        "dpa3",
+        "dpa4",
+        "dpa4c",
+        "e2former",
+        "e2former_lsr",
+        "e2former_v2",
+        "e2former_v3",
+        "e2former_v3_flash",
+        "efa",
+        "eqnorm",
+        "equflash",
+        "equflashv2",
+        "equiformer",
+        "equiformer_v2",
+        "equiformer_v3",
+        "equireann",
+        "escn",
+        "esen",
+        "et",
+        "facto",
+        "freecg",
+        "gemnet",
+        "gemnet-oc",
+        "gemnet-q",
+        "geodite",
+        "grace",
+        "hyff",
+        "leftnet",
+        "m3gnet",
+        "mace",
+        "mace_polar",
+        "mattersim",
+        "nequip",
+        "nequix",
+        "newtonnet",
+        "painn",
+        "penne",
+        "physnet",
+        "quinnet",
+        "reann",
+        "recipe",
+        "schnet",
+        "so3krates",
+        "so3lr",
+        "so3lr_efa",
+        "spinconv",
+        "spookynet",
+        "tace",
+        "tece",
+        "tensornet",
+        "tensornet2",
+        "visnet",
+        "visnet_lsrm",
+        "visnet_pima",
+        "xpainn"
+      ]
+    },
+    "DPA3Radial": {
+      "calls": 1,
+      "presets": [
+        "dpa3"
+      ]
+    },
+    "DPA4CRadial": {
+      "calls": 1,
+      "presets": [
+        "dpa4c"
+      ]
+    },
+    "DPA4Projection": {
+      "calls": 1,
+      "presets": [
+        "dpa4"
+      ]
+    },
+    "DPA4Radial": {
+      "calls": 1,
+      "presets": [
+        "dpa4"
+      ]
+    },
+    "DrudeEnergy": {
+      "calls": 1,
+      "presets": [
+        "penne"
+      ]
+    },
+    "EdgeEnergyReduce": {
+      "calls": 1,
+      "presets": [
+        "allegro"
+      ]
+    },
+    "EdgeEnvelope": {
+      "calls": 2,
+      "presets": [
+        "equireann",
+        "reann"
+      ]
+    },
+    "EdgeReadout": {
+      "calls": 1,
+      "presets": [
+        "allegro"
+      ]
+    },
+    "ElectronicEmbedding": {
+      "calls": 4,
+      "presets": [
+        "allscaip",
+        "spookynet"
+      ]
+    },
+    "ElectrostaticEnergy": {
+      "calls": 6,
+      "presets": [
+        "allscaip",
+        "physnet",
+        "schnet",
+        "so3lr",
+        "so3lr_efa",
+        "spookynet"
+      ]
+    },
+    "EnergyReduce": {
+      "calls": 64,
+      "presets": [
+        "alignn",
+        "allegro",
+        "allscaip",
+        "alphanet",
+        "botnet",
+        "cace",
+        "camp",
+        "chgnet",
+        "dimenet",
+        "dimenet++",
+        "dpa3",
+        "dpa4",
+        "dpa4c",
+        "e2former",
+        "e2former_lsr",
+        "e2former_v2",
+        "e2former_v3",
+        "e2former_v3_flash",
+        "efa",
+        "eqnorm",
+        "equflash",
+        "equflashv2",
+        "equiformer",
+        "equiformer_v2",
+        "equiformer_v3",
+        "equireann",
+        "escn",
+        "esen",
+        "et",
+        "facto",
+        "freecg",
+        "gemnet",
+        "gemnet-oc",
+        "gemnet-q",
+        "geodite",
+        "grace",
+        "hyff",
+        "leftnet",
+        "m3gnet",
+        "mace",
+        "mace_polar",
+        "mattersim",
+        "nequip",
+        "nequix",
+        "newtonnet",
+        "painn",
+        "penne",
+        "physnet",
+        "quinnet",
+        "reann",
+        "recipe",
+        "schnet",
+        "so3krates",
+        "so3lr",
+        "so3lr_efa",
+        "spinconv",
+        "spookynet",
+        "tace",
+        "tece",
+        "tensornet",
+        "tensornet2",
+        "visnet",
+        "visnet_lsrm",
+        "visnet_pima"
+      ]
+    },
+    "EquiformerNodeEmbedding": {
+      "calls": 1,
+      "presets": [
+        "equiformer"
+      ]
+    },
+    "EquivariantScalar": {
+      "calls": 1,
+      "presets": [
+        "visnet_pima"
+      ]
+    },
+    "ExpNormalSmearing": {
+      "calls": 10,
+      "presets": [
+        "equiformer",
+        "et",
+        "freecg",
+        "leftnet",
+        "quinnet",
+        "tensornet",
+        "tensornet2",
+        "visnet",
+        "visnet_lsrm",
+        "visnet_pima"
+      ]
+    },
+    "ExponentialBernsteinRBF": {
+      "calls": 1,
+      "presets": [
+        "spookynet"
+      ]
+    },
+    "ExponentialGaussianRBF": {
+      "calls": 1,
+      "presets": [
+        "physnet"
+      ]
+    },
+    "FACTOEnergyReadout": {
+      "calls": 1,
+      "presets": [
+        "facto"
+      ]
+    },
+    "FACTORadial": {
+      "calls": 1,
+      "presets": [
+        "facto"
+      ]
+    },
+    "Force": {
+      "calls": 65,
+      "presets": [
+        "alignn",
+        "allegro",
+        "allscaip",
+        "alphanet",
+        "botnet",
+        "cace",
+        "camp",
+        "chgnet",
+        "dimenet",
+        "dimenet++",
+        "dpa3",
+        "dpa4",
+        "dpa4c",
+        "e2former",
+        "e2former_lsr",
+        "e2former_v2",
+        "e2former_v3",
+        "e2former_v3_flash",
+        "efa",
+        "eqnorm",
+        "equflash",
+        "equflashv2",
+        "equiformer",
+        "equiformer_v2",
+        "equiformer_v3",
+        "equireann",
+        "escn",
+        "esen",
+        "et",
+        "facto",
+        "freecg",
+        "gemnet",
+        "gemnet-oc",
+        "gemnet-q",
+        "geodite",
+        "grace",
+        "hyff",
+        "leftnet",
+        "m3gnet",
+        "mace",
+        "mace_polar",
+        "mattersim",
+        "nequip",
+        "nequix",
+        "newtonnet",
+        "painn",
+        "penne",
+        "physnet",
+        "quinnet",
+        "reann",
+        "recipe",
+        "schnet",
+        "so3krates",
+        "so3lr",
+        "so3lr_efa",
+        "spinconv",
+        "spookynet",
+        "tace",
+        "tece",
+        "tensornet",
+        "tensornet2",
+        "visnet",
+        "visnet_lsrm",
+        "visnet_pima",
+        "xpainn"
+      ]
+    },
+    "GRACEEnergyReadout": {
+      "calls": 1,
+      "presets": [
+        "grace"
+      ]
+    },
+    "GRACERadial": {
+      "calls": 1,
+      "presets": [
+        "grace"
+      ]
+    },
+    "GatherAtomEmbedding": {
+      "calls": 4,
+      "presets": [
+        "e2former_v3",
+        "e2former_v3_flash",
+        "so3lr",
+        "so3lr_efa"
+      ]
+    },
+    "GaussianRBF": {
+      "calls": 14,
+      "presets": [
+        "alignn",
+        "e2former",
+        "e2former_lsr",
+        "e2former_v2",
+        "e2former_v3",
+        "e2former_v3_flash",
+        "equiformer_v2",
+        "equiformer_v3",
+        "esen",
+        "gemnet-oc",
+        "mattersim",
+        "recipe",
+        "schnet",
+        "spinconv"
+      ]
+    },
+    "GrimmeD3Energy": {
+      "calls": 2,
+      "presets": [
+        "physnet",
+        "schnet"
+      ]
+    },
+    "GrimmeD4Energy": {
+      "calls": 1,
+      "presets": [
+        "spookynet"
+      ]
+    },
+    "HierachicalReadout": {
+      "calls": 6,
+      "presets": [
+        "dimenet",
+        "dimenet++",
+        "gemnet",
+        "gemnet-oc",
+        "gemnet-q",
+        "geodite"
+      ]
+    },
+    "HirshfeldReadout": {
+      "calls": 2,
+      "presets": [
+        "so3lr",
+        "so3lr_efa"
+      ]
+    },
+    "HyFFRadial": {
+      "calls": 1,
+      "presets": [
+        "hyff"
+      ]
+    },
+    "IsolatedAtomResidual": {
+      "calls": 1,
+      "presets": [
+        "geodite"
+      ]
+    },
+    "MACEEnergyReadout": {
+      "calls": 2,
+      "presets": [
+        "mace",
+        "mace_polar"
+      ]
+    },
+    "NormalizedEnergyReadout": {
+      "calls": 1,
+      "presets": [
+        "hyff"
+      ]
+    },
+    "NuclearEmbedding": {
+      "calls": 4,
+      "presets": [
+        "allscaip",
+        "spookynet",
+        "tace",
+        "tece"
+      ]
+    },
+    "OneHotAtomEmbedding": {
+      "calls": 2,
+      "presets": [
+        "eqnorm",
+        "nequix"
+      ]
+    },
+    "PENNeRadial": {
+      "calls": 1,
+      "presets": [
+        "penne"
+      ]
+    },
+    "PairChemicalRadial": {
+      "calls": 1,
+      "presets": [
+        "allegro"
+      ]
+    },
+    "PolarField": {
+      "calls": 1,
+      "presets": [
+        "mace_polar"
+      ]
+    },
+    "RadialWindow": {
+      "calls": 1,
+      "presets": [
+        "geodite"
+      ]
+    },
+    "RandomAtomEmbedding": {
+      "calls": 54,
+      "presets": [
+        "alignn",
+        "alphanet",
+        "botnet",
+        "cace",
+        "camp",
+        "chgnet",
+        "dimenet",
+        "dimenet++",
+        "dpa3",
+        "dpa4",
+        "dpa4c",
+        "e2former",
+        "e2former_lsr",
+        "e2former_v2",
+        "e2former_v3",
+        "e2former_v3_flash",
+        "efa",
+        "equflash",
+        "equflashv2",
+        "equiformer_v2",
+        "equiformer_v3",
+        "equireann",
+        "escn",
+        "esen",
+        "et",
+        "freecg",
+        "gemnet",
+        "gemnet-oc",
+        "gemnet-q",
+        "geodite",
+        "grace",
+        "leftnet",
+        "m3gnet",
+        "mace",
+        "mace_polar",
+        "mattersim",
+        "nequip",
+        "newtonnet",
+        "painn",
+        "penne",
+        "physnet",
+        "quinnet",
+        "reann",
+        "recipe",
+        "schnet",
+        "so3krates",
+        "so3lr",
+        "so3lr_efa",
+        "spinconv",
+        "tensornet",
+        "tensornet2",
+        "visnet",
+        "visnet_lsrm",
+        "visnet_pima"
+      ]
+    },
+    "RangeSeparation": {
+      "calls": 65,
+      "presets": [
+        "alignn",
+        "allegro",
+        "allscaip",
+        "alphanet",
+        "botnet",
+        "cace",
+        "camp",
+        "chgnet",
+        "dimenet",
+        "dimenet++",
+        "dpa3",
+        "dpa4",
+        "dpa4c",
+        "e2former",
+        "e2former_lsr",
+        "e2former_v2",
+        "e2former_v3",
+        "e2former_v3_flash",
+        "efa",
+        "eqnorm",
+        "equflash",
+        "equflashv2",
+        "equiformer",
+        "equiformer_v2",
+        "equiformer_v3",
+        "equireann",
+        "escn",
+        "esen",
+        "et",
+        "facto",
+        "freecg",
+        "gemnet",
+        "gemnet-oc",
+        "gemnet-q",
+        "geodite",
+        "grace",
+        "hyff",
+        "leftnet",
+        "m3gnet",
+        "mace",
+        "mace_polar",
+        "mattersim",
+        "nequip",
+        "nequix",
+        "newtonnet",
+        "painn",
+        "penne",
+        "physnet",
+        "quinnet",
+        "reann",
+        "recipe",
+        "schnet",
+        "so3krates",
+        "so3lr",
+        "so3lr_efa",
+        "spinconv",
+        "spookynet",
+        "tace",
+        "tece",
+        "tensornet",
+        "tensornet2",
+        "visnet",
+        "visnet_lsrm",
+        "visnet_pima",
+        "xpainn"
+      ]
+    },
+    "RoleReadout": {
+      "calls": 2,
+      "presets": [
+        "e2former_v3",
+        "e2former_v3_flash"
+      ]
+    },
+    "ScreenedZBLRepulsionEnergy": {
+      "calls": 1,
+      "presets": [
+        "geodite"
+      ]
+    },
+    "SimpleReadout": {
+      "calls": 42,
+      "presets": [
+        "alignn",
+        "allscaip",
+        "alphanet",
+        "chgnet",
+        "dpa3",
+        "dpa4",
+        "dpa4c",
+        "e2former",
+        "e2former_lsr",
+        "e2former_v2",
+        "efa",
+        "eqnorm",
+        "equflash",
+        "equflashv2",
+        "equiformer",
+        "equiformer_v2",
+        "equiformer_v3",
+        "equireann",
+        "escn",
+        "esen",
+        "et",
+        "freecg",
+        "leftnet",
+        "m3gnet",
+        "mattersim",
+        "nequip",
+        "nequix",
+        "newtonnet",
+        "painn",
+        "quinnet",
+        "reann",
+        "recipe",
+        "so3krates",
+        "so3lr",
+        "so3lr_efa",
+        "spinconv",
+        "tace",
+        "tece",
+        "tensornet",
+        "tensornet2",
+        "visnet",
+        "visnet_lsrm"
+      ]
+    },
+    "SoftenedDispersionEnergy": {
+      "calls": 1,
+      "presets": [
+        "penne"
+      ]
+    },
+    "SpeciesGaussianRBF": {
+      "calls": 2,
+      "presets": [
+        "equireann",
+        "reann"
+      ]
+    },
+    "SphericalBesselRBF": {
+      "calls": 2,
+      "presets": [
+        "m3gnet",
+        "mattersim"
+      ]
+    },
+    "TSQDODispersionEnergy": {
+      "calls": 2,
+      "presets": [
+        "so3lr",
+        "so3lr_efa"
+      ]
+    },
+    "VirtualSiteEmbedding": {
+      "calls": 1,
+      "presets": [
+        "penne"
+      ]
+    },
+    "VirtualSiteReadout": {
+      "calls": 1,
+      "presets": [
+        "penne"
+      ]
+    },
+    "WeightedCoulombEnergy": {
+      "calls": 1,
+      "presets": [
+        "tensornet2"
+      ]
+    },
+    "XPaiNNEmbedding": {
+      "calls": 1,
+      "presets": [
+        "xpainn"
+      ]
+    },
+    "ZBLRepulsionEnergy": {
+      "calls": 4,
+      "presets": [
+        "facto",
+        "so3lr",
+        "so3lr_efa",
+        "spookynet"
+      ]
+    }
+  }
+}

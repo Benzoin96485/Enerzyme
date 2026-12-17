@@ -31,7 +31,7 @@ freecg,vector,207.353,381.447,6369.825,12822.668,default,molecular_md_receiver_t
 gemnet,triplet,48.878,88.231,690.352,1360.509,default,molecular_md_registry.json
 gemnet-oc,triplet,1012.627,1276.348,20192.486,OOM,default,molecular_md_registry.json
 gemnet-q,triplet,9801.163,12387.918,238024.998,OOM,default,molecular_md_registry.json
-geodite,vector,81.831,148.352,OOM,OOM,default,molecular_md_registry.json
+geodite,vector,61.74,108.1,2456.227,4880.579,default,md_angular_tiles.json
 grace,carttensor,34.338,35.427,119.615,181.192,default,molecular_md_registry.json
 leftnet,vector,41.22,75.215,608.885,1422.199,default,molecular_md_receiver_tiles.json
 m3gnet,triplet,19.163,26.805,187.136,270.971,default,molecular_md_registry.json
@@ -43,7 +43,7 @@ nequix,irreps,11.905,14.059,65.641,111.143,default,molecular_md_registry.json
 newtonnet,vector,11.189,18.553,110.156,196.561,default,molecular_md_registry.json
 painn,vector,8.148,10.603,65.874,112.659,default,molecular_md_registry.json
 physnet,scalar,21.121,22.182,197.208,297.668,default,molecular_md_registry.json
-quinnet,vector,192.697,362.05,OOM,OOM,default,molecular_md_registry.json
+quinnet,vector,93.987,161.615,3173.129,6366.182,default,md_angular_tiles.json
 reann,carttensor,5.705,5.579,13.529,18.711,default,molecular_md_registry.json
 schnet,scalar,10.349,12.497,90.163,164.735,default,molecular_md_registry.json
 so3krates,hybrid,14.32,19.422,118.998,194.079,default,molecular_md_registry.json

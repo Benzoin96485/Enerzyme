@@ -1,0 +1,1119 @@
+{
+  "torch": "2.13.0+cu126",
+  "devices": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+    "cuda": "Tesla V100-PCIE-32GB"
+  },
+  "protocol": {
+    "migration": "python -m scripts.audit_recipe_migration dimenet dimenet++ --deterministic --probe-device cpu --probe-device cuda",
+    "derivatives": "python -m scripts.check_compiled_forces PRESET --block-backend BACKEND --dtype DTYPE --device DEVICE --mode MODE --require-projection --atol TOL --rtol TOL",
+    "standalone": "Use recipe --recipe-config enerzyme/config/recipe_PRESET.yaml instead of PRESET --block-backend BACKEND. The file stem for DimeNet++ is dimenetpp.",
+    "selection": "Use --backend for a raw compiler probe. Each row records the actual backend. Training through ordinary torch.compile uses the preset policy. Inference uses a joint energy and coordinate gradient graph.",
+    "reference": "Native and bound rows compare to native eager with identical weights. Standalone rows use that YAML model in eager mode. Model seed 142, structures [5,4], density 0.12, seed 107.",
+    "training": "Squared energy and force loss. Compare every parameter gradient and its participation. CUDA training uses --deterministic and CUBLAS_WORKSPACE_CONFIG=:4096:8. Inference uses the normal reduction algorithm.",
+    "inference": "Two further calls to autograd.grad of the energy on the returned coordinate tensor, with retain_graph=True.",
+    "atol_rtol": {
+      "float32": 0.0005,
+      "float64": 1e-08
+    },
+    "precision": "Errors and timings rounded to six significant figures. Tolerances were applied to unrounded values elementwise.",
+    "limitations": "Small synthetic inputs. CUDA measurements cover one accelerator family. Passing rows establish agreement on these inputs, not speedups or guarantees on other devices."
+  },
+  "strict_load_and_layer_fusion": {
+    "dimenet": {
+      "cpu_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.5631940186722204e-13,
+        "gradient_max_abs": 3.762543201446533e-07,
+        "parameter_gradients": 188,
+        "unused_parameters": []
+      },
+      "cpu_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "gradient_max_abs": 0.0,
+        "parameter_gradients": 188,
+        "unused_parameters": []
+      },
+      "cuda_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 4.547473508864641e-13,
+        "gradient_max_abs": 3.632158041000366e-07,
+        "parameter_gradients": 188,
+        "unused_parameters": []
+      },
+      "cuda_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "gradient_max_abs": 0.0,
+        "parameter_gradients": 188,
+        "unused_parameters": []
+      }
+    },
+    "dimenet++": {
+      "cpu_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 7.105427357601002e-15,
+        "gradient_max_abs": 5.4569682106375694e-12,
+        "parameter_gradients": 147,
+        "unused_parameters": []
+      },
+      "cpu_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "gradient_max_abs": 0.0,
+        "parameter_gradients": 147,
+        "unused_parameters": []
+      },
+      "cuda_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 4.440892098500626e-15,
+        "gradient_max_abs": 3.637978807091713e-12,
+        "parameter_gradients": 147,
+        "unused_parameters": []
+      },
+      "cuda_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "gradient_max_abs": 0.0,
+        "parameter_gradients": 147,
+        "unused_parameters": []
+      }
+    }
+  },
+  "diagnostics": {
+    "cpu_raw_inductor_before_policy": {
+      "dimenet-native-torch.float32": 170,
+      "dimenetpp-native-torch.float32": 6,
+      "dimenet-native-torch.float64": 9,
+      "dimenetpp-native-torch.float64": 0
+    },
+    "cpu_float32_dimenet_aot_outside_tolerance": {
+      "original": 48,
+      "rowwise_path_and_atoms": 0
+    },
+    "cpu_float32_dimenet_dynamo_eager_outside_tolerance": {
+      "rowwise_atoms_only": 48,
+      "rowwise_paths_only": 0,
+      "rowwise_both": 0
+    },
+    "cuda_float32_dimenet_deterministic_outside_tolerance": {
+      "functional_vjp": 0,
+      "dynamo_eager": 0,
+      "aot_eager": 61
+    },
+    "cuda_float32_repeated_native": "On the migration inputs, repeated eager steps without deterministic algorithms exceeded tolerance for 164 DimeNet and 4 DimeNet++ fields. Both repeated steps matched exactly under deterministic algorithms. Counts from atomic reductions can vary across runs."
+  },
+  "sparse_training": {
+    "protocol": "One interaction, two spherical degrees, CPU FP32, native versus bound ordinary torch.compile, seed 142. Both sparse cases match gradient participation after the empty-edge fallback.",
+    "dimenet": {
+      "isolated_unused": 29,
+      "two_dimers_unused": 5
+    },
+    "dimenetpp": {
+      "isolated_unused": 32,
+      "two_dimers_unused": 7
+    },
+    "isolated_backend": "native autograd",
+    "two_dimers_backend": "aot_eager"
+  },
+  "endpoint_concat": {
+    "scope": "Bundled programs with and without the rule. Counts of concat and concat_many over the scheduled greedy programs. Search uses algebra=True and max_variants=128, excluding the reference.",
+    "examples": {
+      "dimenet": {
+        "before": {
+          "cats_per_schedule": 2,
+          "variants": 3,
+          "truncated": false
+        },
+        "after": {
+          "cats_per_schedule": 1,
+          "variants": 7,
+          "truncated": false
+        }
+      },
+      "dimenetpp": {
+        "before": {
+          "cats_per_schedule": 2,
+          "variants": 31,
+          "truncated": false
+        },
+        "after": {
+          "cats_per_schedule": 1,
+          "variants": 63,
+          "truncated": false
+        }
+      },
+      "dpa4": {
+        "before": {
+          "cats_per_schedule": 2,
+          "variants": 3,
+          "truncated": false
+        },
+        "after": {
+          "cats_per_schedule": 1,
+          "variants": 7,
+          "truncated": false
+        }
+      },
+      "gemnet": {
+        "before": {
+          "cats_per_schedule": 6,
+          "variants": 1,
+          "truncated": false
+        },
+        "after": {
+          "cats_per_schedule": 3,
+          "variants": 3,
+          "truncated": false
+        }
+      },
+      "tace": {
+        "before": {
+          "cats_per_schedule": 4,
+          "variants": 3,
+          "truncated": false
+        },
+        "after": {
+          "cats_per_schedule": 2,
+          "variants": 5,
+          "truncated": false
+        }
+      },
+      "tece": {
+        "before": {
+          "cats_per_schedule": 8,
+          "variants": 71,
+          "truncated": false
+        },
+        "after": {
+          "cats_per_schedule": 6,
+          "variants": 107,
+          "truncated": false
+        }
+      },
+      "tensornet2": {
+        "before": {
+          "cats_per_schedule": 15,
+          "variants": 128,
+          "truncated": true
+        },
+        "after": {
+          "cats_per_schedule": 13,
+          "variants": 128,
+          "truncated": true
+        }
+      }
+    }
+  },
+  "compiled": {
+    "checks": 48,
+    "graphs_with_learned_projections_per_check": 1,
+    "outside_tolerance": 0,
+    "changed_gradient_participation": 0,
+    "rows": [
+      {
+        "device": "cpu",
+        "preset": "dimenet",
+        "dtype": "float32",
+        "mode": "training",
+        "implementation": "native",
+        "backend": "aot_eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 0.0,
+        "parameter_gradients": 188,
+        "gradient_max_abs": 0.0,
+        "gradient_max_relative_l2": 0.0
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet",
+        "dtype": "float32",
+        "mode": "training",
+        "implementation": "recipe",
+        "backend": "aot_eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 0.0,
+        "parameter_gradients": 188,
+        "gradient_max_abs": 0.0,
+        "gradient_max_relative_l2": 0.0
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet",
+        "dtype": "float32",
+        "mode": "training",
+        "implementation": "standalone",
+        "backend": "aot_eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 0.0,
+        "parameter_gradients": 188,
+        "gradient_max_abs": 0.0,
+        "gradient_max_relative_l2": 0.0
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet",
+        "dtype": "float32",
+        "mode": "inference",
+        "implementation": "native",
+        "backend": "inductor",
+        "energy_max_abs": 0.00012207,
+        "forces_max_abs": 0.00610352,
+        "energy_relative_l2": 2.82793e-07,
+        "forces_relative_l2": 1.48342e-06,
+        "caller_gradient_max_abs": 0.00610352,
+        "caller_gradient_max_relative_l2": 1.48342e-06
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet",
+        "dtype": "float32",
+        "mode": "inference",
+        "implementation": "recipe",
+        "backend": "inductor",
+        "energy_max_abs": 0.00012207,
+        "forces_max_abs": 0.00610352,
+        "energy_relative_l2": 2.82793e-07,
+        "forces_relative_l2": 1.48342e-06,
+        "caller_gradient_max_abs": 0.00610352,
+        "caller_gradient_max_relative_l2": 1.48342e-06
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet",
+        "dtype": "float32",
+        "mode": "inference",
+        "implementation": "standalone",
+        "backend": "inductor",
+        "energy_max_abs": 9.15527e-05,
+        "forces_max_abs": 0.0012207,
+        "energy_relative_l2": 3.30786e-07,
+        "forces_relative_l2": 1.0588e-06,
+        "caller_gradient_max_abs": 0.0012207,
+        "caller_gradient_max_relative_l2": 1.0588e-06
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet",
+        "dtype": "float64",
+        "mode": "training",
+        "implementation": "native",
+        "backend": "aot_eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 0.0,
+        "parameter_gradients": 188,
+        "gradient_max_abs": 0.0,
+        "gradient_max_relative_l2": 0.0
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet",
+        "dtype": "float64",
+        "mode": "training",
+        "implementation": "recipe",
+        "backend": "aot_eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 0.0,
+        "parameter_gradients": 188,
+        "gradient_max_abs": 0.0,
+        "gradient_max_relative_l2": 0.0
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet",
+        "dtype": "float64",
+        "mode": "training",
+        "implementation": "standalone",
+        "backend": "aot_eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 0.0,
+        "parameter_gradients": 188,
+        "gradient_max_abs": 0.0,
+        "gradient_max_relative_l2": 0.0
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet",
+        "dtype": "float64",
+        "mode": "inference",
+        "implementation": "native",
+        "backend": "inductor",
+        "energy_max_abs": 5.11591e-13,
+        "forces_max_abs": 1.90994e-11,
+        "energy_relative_l2": 1.1851e-15,
+        "forces_relative_l2": 5.21183e-15,
+        "caller_gradient_max_abs": 1.90994e-11,
+        "caller_gradient_max_relative_l2": 5.21183e-15
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet",
+        "dtype": "float64",
+        "mode": "inference",
+        "implementation": "recipe",
+        "backend": "inductor",
+        "energy_max_abs": 5.11591e-13,
+        "forces_max_abs": 1.90994e-11,
+        "energy_relative_l2": 1.1851e-15,
+        "forces_relative_l2": 5.21183e-15,
+        "caller_gradient_max_abs": 1.90994e-11,
+        "caller_gradient_max_relative_l2": 5.21183e-15
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet",
+        "dtype": "float64",
+        "mode": "inference",
+        "implementation": "standalone",
+        "backend": "inductor",
+        "energy_max_abs": 7.38964e-13,
+        "forces_max_abs": 4.88853e-12,
+        "energy_relative_l2": 2.66982e-15,
+        "forces_relative_l2": 2.70518e-15,
+        "caller_gradient_max_abs": 4.88853e-12,
+        "caller_gradient_max_relative_l2": 2.70518e-15
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenetpp",
+        "dtype": "float32",
+        "mode": "training",
+        "implementation": "native",
+        "backend": "aot_eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 0.0,
+        "parameter_gradients": 147,
+        "gradient_max_abs": 0.0,
+        "gradient_max_relative_l2": 0.0
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenetpp",
+        "dtype": "float32",
+        "mode": "training",
+        "implementation": "recipe",
+        "backend": "aot_eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 0.0,
+        "parameter_gradients": 147,
+        "gradient_max_abs": 0.0,
+        "gradient_max_relative_l2": 0.0
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenetpp",
+        "dtype": "float32",
+        "mode": "training",
+        "implementation": "standalone",
+        "backend": "aot_eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 0.0,
+        "parameter_gradients": 147,
+        "gradient_max_abs": 0.0,
+        "gradient_max_relative_l2": 0.0
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenetpp",
+        "dtype": "float32",
+        "mode": "inference",
+        "implementation": "native",
+        "backend": "inductor",
+        "energy_max_abs": 7.15256e-07,
+        "forces_max_abs": 2.57492e-05,
+        "energy_relative_l2": 2.1339e-07,
+        "forces_relative_l2": 2.42916e-06,
+        "caller_gradient_max_abs": 2.57492e-05,
+        "caller_gradient_max_relative_l2": 2.42916e-06
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenetpp",
+        "dtype": "float32",
+        "mode": "inference",
+        "implementation": "recipe",
+        "backend": "inductor",
+        "energy_max_abs": 7.15256e-07,
+        "forces_max_abs": 2.57492e-05,
+        "energy_relative_l2": 2.1339e-07,
+        "forces_relative_l2": 2.42916e-06,
+        "caller_gradient_max_abs": 2.57492e-05,
+        "caller_gradient_max_relative_l2": 2.42916e-06
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenetpp",
+        "dtype": "float32",
+        "mode": "inference",
+        "implementation": "standalone",
+        "backend": "inductor",
+        "energy_max_abs": 4.47035e-07,
+        "forces_max_abs": 1.14441e-05,
+        "energy_relative_l2": 7.9366e-07,
+        "forces_relative_l2": 7.65858e-07,
+        "caller_gradient_max_abs": 1.14441e-05,
+        "caller_gradient_max_relative_l2": 7.65858e-07
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenetpp",
+        "dtype": "float64",
+        "mode": "training",
+        "implementation": "native",
+        "backend": "inductor",
+        "energy_max_abs": 5.32907e-15,
+        "forces_max_abs": 2.13163e-14,
+        "energy_relative_l2": 1.56825e-15,
+        "forces_relative_l2": 2.34509e-15,
+        "parameter_gradients": 147,
+        "gradient_max_abs": 5.45697e-12,
+        "gradient_max_relative_l2": 6.38115e-15
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenetpp",
+        "dtype": "float64",
+        "mode": "training",
+        "implementation": "recipe",
+        "backend": "inductor",
+        "energy_max_abs": 5.32907e-15,
+        "forces_max_abs": 2.13163e-14,
+        "energy_relative_l2": 1.56825e-15,
+        "forces_relative_l2": 2.34509e-15,
+        "parameter_gradients": 147,
+        "gradient_max_abs": 5.45697e-12,
+        "gradient_max_relative_l2": 6.38115e-15
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenetpp",
+        "dtype": "float64",
+        "mode": "training",
+        "implementation": "standalone",
+        "backend": "inductor",
+        "energy_max_abs": 1.88738e-15,
+        "forces_max_abs": 1.42109e-14,
+        "energy_relative_l2": 3.9039e-15,
+        "forces_relative_l2": 1.08756e-15,
+        "parameter_gradients": 147,
+        "gradient_max_abs": 2.84217e-12,
+        "gradient_max_relative_l2": 3.69945e-15
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenetpp",
+        "dtype": "float64",
+        "mode": "inference",
+        "implementation": "native",
+        "backend": "inductor",
+        "energy_max_abs": 5.32907e-15,
+        "forces_max_abs": 3.90799e-14,
+        "energy_relative_l2": 1.56825e-15,
+        "forces_relative_l2": 4.09199e-15,
+        "caller_gradient_max_abs": 3.90799e-14,
+        "caller_gradient_max_relative_l2": 4.09199e-15
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenetpp",
+        "dtype": "float64",
+        "mode": "inference",
+        "implementation": "recipe",
+        "backend": "inductor",
+        "energy_max_abs": 5.32907e-15,
+        "forces_max_abs": 3.90799e-14,
+        "energy_relative_l2": 1.56825e-15,
+        "forces_relative_l2": 4.09199e-15,
+        "caller_gradient_max_abs": 3.90799e-14,
+        "caller_gradient_max_relative_l2": 4.09199e-15
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenetpp",
+        "dtype": "float64",
+        "mode": "inference",
+        "implementation": "standalone",
+        "backend": "inductor",
+        "energy_max_abs": 1.88738e-15,
+        "forces_max_abs": 8.88178e-15,
+        "energy_relative_l2": 3.9039e-15,
+        "forces_relative_l2": 8.15759e-16,
+        "caller_gradient_max_abs": 8.88178e-15,
+        "caller_gradient_max_relative_l2": 8.15759e-16
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet",
+        "dtype": "float32",
+        "mode": "training",
+        "implementation": "native",
+        "backend": "eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 0.0,
+        "parameter_gradients": 188,
+        "gradient_max_abs": 0.0,
+        "gradient_max_relative_l2": 0.0
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet",
+        "dtype": "float32",
+        "mode": "training",
+        "implementation": "recipe",
+        "backend": "eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 0.0,
+        "parameter_gradients": 188,
+        "gradient_max_abs": 0.0,
+        "gradient_max_relative_l2": 0.0
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet",
+        "dtype": "float32",
+        "mode": "training",
+        "implementation": "standalone",
+        "backend": "eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 0.0,
+        "parameter_gradients": 188,
+        "gradient_max_abs": 0.0,
+        "gradient_max_relative_l2": 0.0
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet",
+        "dtype": "float32",
+        "mode": "inference",
+        "implementation": "native",
+        "backend": "inductor",
+        "energy_max_abs": 6.10352e-05,
+        "forces_max_abs": 0.0100098,
+        "energy_relative_l2": 1.41386e-07,
+        "forces_relative_l2": 2.8522e-06,
+        "caller_gradient_max_abs": 0.0102539,
+        "caller_gradient_max_relative_l2": 2.87183e-06
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet",
+        "dtype": "float32",
+        "mode": "inference",
+        "implementation": "recipe",
+        "backend": "inductor",
+        "energy_max_abs": 0.000335693,
+        "forces_max_abs": 0.00878906,
+        "energy_relative_l2": 7.77627e-07,
+        "forces_relative_l2": 2.62255e-06,
+        "caller_gradient_max_abs": 0.00878906,
+        "caller_gradient_max_relative_l2": 2.62458e-06
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet",
+        "dtype": "float32",
+        "mode": "inference",
+        "implementation": "standalone",
+        "backend": "inductor",
+        "energy_max_abs": 6.10352e-05,
+        "forces_max_abs": 0.00244141,
+        "energy_relative_l2": 2.20542e-07,
+        "forces_relative_l2": 1.50123e-06,
+        "caller_gradient_max_abs": 0.00256348,
+        "caller_gradient_max_relative_l2": 1.58484e-06
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet",
+        "dtype": "float64",
+        "mode": "training",
+        "implementation": "native",
+        "backend": "aot_eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 4.54747e-13,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 9.38953e-17,
+        "parameter_gradients": 188,
+        "gradient_max_abs": 7.7486e-07,
+        "gradient_max_relative_l2": 3.44924e-15
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet",
+        "dtype": "float64",
+        "mode": "training",
+        "implementation": "recipe",
+        "backend": "aot_eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 4.54747e-13,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 9.38953e-17,
+        "parameter_gradients": 188,
+        "gradient_max_abs": 7.7486e-07,
+        "gradient_max_relative_l2": 3.44924e-15
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet",
+        "dtype": "float64",
+        "mode": "training",
+        "implementation": "standalone",
+        "backend": "aot_eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.13687e-13,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 4.63793e-17,
+        "parameter_gradients": 188,
+        "gradient_max_abs": 4.84288e-08,
+        "gradient_max_relative_l2": 2.62139e-15
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet",
+        "dtype": "float64",
+        "mode": "inference",
+        "implementation": "native",
+        "backend": "inductor",
+        "energy_max_abs": 1.13687e-13,
+        "forces_max_abs": 2.27374e-11,
+        "energy_relative_l2": 2.63746e-16,
+        "forces_relative_l2": 6.42374e-15,
+        "caller_gradient_max_abs": 2.36469e-11,
+        "caller_gradient_max_relative_l2": 6.54167e-15
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet",
+        "dtype": "float64",
+        "mode": "inference",
+        "implementation": "recipe",
+        "backend": "inductor",
+        "energy_max_abs": 3.41061e-13,
+        "forces_max_abs": 1.15961e-11,
+        "energy_relative_l2": 7.90126e-16,
+        "forces_relative_l2": 4.69104e-15,
+        "caller_gradient_max_abs": 1.29603e-11,
+        "caller_gradient_max_relative_l2": 4.93406e-15
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet",
+        "dtype": "float64",
+        "mode": "inference",
+        "implementation": "standalone",
+        "backend": "inductor",
+        "energy_max_abs": 3.41061e-13,
+        "forces_max_abs": 6.82121e-12,
+        "energy_relative_l2": 1.23222e-15,
+        "forces_relative_l2": 4.28048e-15,
+        "caller_gradient_max_abs": 5.91172e-12,
+        "caller_gradient_max_relative_l2": 3.81062e-15
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenetpp",
+        "dtype": "float32",
+        "mode": "training",
+        "implementation": "native",
+        "backend": "aot_eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 0.0,
+        "parameter_gradients": 147,
+        "gradient_max_abs": 0.000198364,
+        "gradient_max_relative_l2": 3.49428e-07
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenetpp",
+        "dtype": "float32",
+        "mode": "training",
+        "implementation": "recipe",
+        "backend": "aot_eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 0.0,
+        "parameter_gradients": 147,
+        "gradient_max_abs": 0.000198364,
+        "gradient_max_relative_l2": 3.49428e-07
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenetpp",
+        "dtype": "float32",
+        "mode": "training",
+        "implementation": "standalone",
+        "backend": "aot_eager",
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "energy_relative_l2": 0.0,
+        "forces_relative_l2": 0.0,
+        "parameter_gradients": 147,
+        "gradient_max_abs": 0.000366211,
+        "gradient_max_relative_l2": 3.63771e-07
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenetpp",
+        "dtype": "float32",
+        "mode": "inference",
+        "implementation": "native",
+        "backend": "inductor",
+        "energy_max_abs": 9.53674e-07,
+        "forces_max_abs": 1.23978e-05,
+        "energy_relative_l2": 2.89286e-07,
+        "forces_relative_l2": 1.07258e-06,
+        "caller_gradient_max_abs": 1.23978e-05,
+        "caller_gradient_max_relative_l2": 1.08751e-06
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenetpp",
+        "dtype": "float32",
+        "mode": "inference",
+        "implementation": "recipe",
+        "backend": "inductor",
+        "energy_max_abs": 9.53674e-07,
+        "forces_max_abs": 1.28746e-05,
+        "energy_relative_l2": 2.89286e-07,
+        "forces_relative_l2": 1.3188e-06,
+        "caller_gradient_max_abs": 1.62125e-05,
+        "caller_gradient_max_relative_l2": 1.56052e-06
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenetpp",
+        "dtype": "float32",
+        "mode": "inference",
+        "implementation": "standalone",
+        "backend": "inductor",
+        "energy_max_abs": 2.98023e-07,
+        "forces_max_abs": 8.58307e-06,
+        "energy_relative_l2": 5.64866e-07,
+        "forces_relative_l2": 5.38357e-07,
+        "caller_gradient_max_abs": 9.53674e-06,
+        "caller_gradient_max_relative_l2": 6.09103e-07
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenetpp",
+        "dtype": "float64",
+        "mode": "training",
+        "implementation": "native",
+        "backend": "inductor",
+        "energy_max_abs": 9.76996e-15,
+        "forces_max_abs": 8.17124e-14,
+        "energy_relative_l2": 2.87809e-15,
+        "forces_relative_l2": 6.43938e-15,
+        "parameter_gradients": 147,
+        "gradient_max_abs": 1.87583e-11,
+        "gradient_max_relative_l2": 2.06322e-14
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenetpp",
+        "dtype": "float64",
+        "mode": "training",
+        "implementation": "recipe",
+        "backend": "inductor",
+        "energy_max_abs": 9.76996e-15,
+        "forces_max_abs": 8.17124e-14,
+        "energy_relative_l2": 2.87809e-15,
+        "forces_relative_l2": 6.43938e-15,
+        "parameter_gradients": 147,
+        "gradient_max_abs": 1.8531e-11,
+        "gradient_max_relative_l2": 2.03448e-14
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenetpp",
+        "dtype": "float64",
+        "mode": "training",
+        "implementation": "standalone",
+        "backend": "inductor",
+        "energy_max_abs": 4.44089e-15,
+        "forces_max_abs": 1.33227e-14,
+        "energy_relative_l2": 7.83708e-15,
+        "forces_relative_l2": 1.00767e-15,
+        "parameter_gradients": 147,
+        "gradient_max_abs": 6.59384e-12,
+        "gradient_max_relative_l2": 7.09503e-15
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenetpp",
+        "dtype": "float64",
+        "mode": "inference",
+        "implementation": "native",
+        "backend": "inductor",
+        "energy_max_abs": 8.43769e-15,
+        "forces_max_abs": 8.88178e-14,
+        "energy_relative_l2": 2.48306e-15,
+        "forces_relative_l2": 7.19438e-15,
+        "caller_gradient_max_abs": 1.01252e-13,
+        "caller_gradient_max_relative_l2": 8.67713e-15
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenetpp",
+        "dtype": "float64",
+        "mode": "inference",
+        "implementation": "recipe",
+        "backend": "inductor",
+        "energy_max_abs": 4.88498e-15,
+        "forces_max_abs": 1.1191e-13,
+        "energy_relative_l2": 1.44349e-15,
+        "forces_relative_l2": 9.84707e-15,
+        "caller_gradient_max_abs": 1.1191e-13,
+        "caller_gradient_max_relative_l2": 9.62589e-15
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenetpp",
+        "dtype": "float64",
+        "mode": "inference",
+        "implementation": "standalone",
+        "backend": "inductor",
+        "energy_max_abs": 1.44329e-15,
+        "forces_max_abs": 7.10543e-15,
+        "energy_relative_l2": 2.5418e-15,
+        "forces_relative_l2": 5.79448e-16,
+        "caller_gradient_max_abs": 7.10543e-15,
+        "caller_gradient_max_relative_l2": 5.22482e-16
+      }
+    ]
+  },
+  "binding_time": {
+    "command": "python -m scripts.bench_recipe_binding PRESET --device DEVICE --sizes N N --warmup 3 --repeats 12 [--training]",
+    "protocol": "Both models use compile_layers with default settings, FP32, one CPU thread, seed 142. Median milliseconds over 12 calls after 3 warmups. Training includes the backward pass. Timings exclude torch.compile. Ratio is native time divided by bound time.",
+    "rows": [
+      {
+        "device": "cpu",
+        "preset": "dimenet",
+        "sizes": [
+          8,
+          8
+        ],
+        "training": false,
+        "native_ms": 69.7938,
+        "recipe_ms": 69.858,
+        "ratio": 0.99908
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet",
+        "sizes": [
+          8,
+          8
+        ],
+        "training": true,
+        "native_ms": 217.216,
+        "recipe_ms": 215.18,
+        "ratio": 1.00946
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet",
+        "sizes": [
+          16,
+          16
+        ],
+        "training": false,
+        "native_ms": 376.08,
+        "recipe_ms": 377.634,
+        "ratio": 0.995886
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet",
+        "sizes": [
+          16,
+          16
+        ],
+        "training": true,
+        "native_ms": 1199.06,
+        "recipe_ms": 1223.22,
+        "ratio": 0.980251
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet++",
+        "sizes": [
+          8,
+          8
+        ],
+        "training": false,
+        "native_ms": 25.515,
+        "recipe_ms": 25.9911,
+        "ratio": 0.981681
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet++",
+        "sizes": [
+          8,
+          8
+        ],
+        "training": true,
+        "native_ms": 76.8898,
+        "recipe_ms": 77.5725,
+        "ratio": 0.9912
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet++",
+        "sizes": [
+          16,
+          16
+        ],
+        "training": false,
+        "native_ms": 52.302,
+        "recipe_ms": 52.664,
+        "ratio": 0.993126
+      },
+      {
+        "device": "cpu",
+        "preset": "dimenet++",
+        "sizes": [
+          16,
+          16
+        ],
+        "training": true,
+        "native_ms": 166.049,
+        "recipe_ms": 166.909,
+        "ratio": 0.994848
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet",
+        "sizes": [
+          8,
+          8
+        ],
+        "training": false,
+        "native_ms": 32.1085,
+        "recipe_ms": 32.4878,
+        "ratio": 0.988325
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet",
+        "sizes": [
+          8,
+          8
+        ],
+        "training": true,
+        "native_ms": 89.1328,
+        "recipe_ms": 89.7184,
+        "ratio": 0.993474
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet",
+        "sizes": [
+          16,
+          16
+        ],
+        "training": false,
+        "native_ms": 32.7364,
+        "recipe_ms": 32.6639,
+        "ratio": 1.00222
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet",
+        "sizes": [
+          16,
+          16
+        ],
+        "training": true,
+        "native_ms": 85.7516,
+        "recipe_ms": 86.245,
+        "ratio": 0.994279
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet++",
+        "sizes": [
+          8,
+          8
+        ],
+        "training": false,
+        "native_ms": 24.3395,
+        "recipe_ms": 24.7878,
+        "ratio": 0.981917
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet++",
+        "sizes": [
+          8,
+          8
+        ],
+        "training": true,
+        "native_ms": 72.1455,
+        "recipe_ms": 72.8202,
+        "ratio": 0.990734
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet++",
+        "sizes": [
+          16,
+          16
+        ],
+        "training": false,
+        "native_ms": 25.6471,
+        "recipe_ms": 25.6065,
+        "ratio": 1.00158
+      },
+      {
+        "device": "cuda",
+        "preset": "dimenet++",
+        "sizes": [
+          16,
+          16
+        ],
+        "training": true,
+        "native_ms": 74.4342,
+        "recipe_ms": 74.6719,
+        "ratio": 0.996817
+      }
+    ]
+  }
+}

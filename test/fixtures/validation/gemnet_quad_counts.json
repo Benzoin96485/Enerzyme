@@ -1,0 +1,78 @@
+{
+  "architecture": "GemNet-Q",
+  "embedding_cutoff_angstrom": 5.0,
+  "interaction_cutoff_angstrom": 10.0,
+  "topology": "First frame, nonperiodic, FP64 distances, strict cutoffs, directed edges",
+  "percentiles": "Nearest rank over all directed central bonds, including empty neighborhoods",
+  "memory": "Logical sizes of overlapping index sets in explicit enumeration",
+  "frames": [
+    {
+      "atoms": 545,
+      "xyz_sha256_le_float64": "d4cd3b8917be6862b53afe047f8c25eaa15b4aca84aafdec064aa342575f8258",
+      "embedding_edges": 19772,
+      "central_bonds": 101212,
+      "candidates": 167541354,
+      "excluded_c_eq_b_or_d_eq_a": 1606980,
+      "excluded_c_eq_d": 793604,
+      "kept": 165140770,
+      "per_central_bond": {
+        "candidates": {
+          "p0": 88,
+          "p50": 1584,
+          "p90": 2745,
+          "p95": 3038,
+          "p99": 3575,
+          "p100": 4489
+        },
+        "kept": {
+          "p0": 63,
+          "p50": 1562,
+          "p90": 2703,
+          "p95": 3004,
+          "p99": 3510,
+          "p100": 4485
+        }
+      },
+      "explicit_index_bytes": {
+        "one_candidate_int64_array": 1340330832,
+        "one_kept_int64_array": 1321126160,
+        "kept_edge_ca_and_edge_db": 2642252320,
+        "kept_QuadrupletIndices": 9247883120
+      }
+    },
+    {
+      "atoms": 5999,
+      "xyz_sha256_le_float64": "b4a0f771b04ccc3f0dc4ff97d064a7feee1fd779f58d5c6611985a3c02f4e079",
+      "embedding_edges": 282396,
+      "central_bonds": 1905102,
+      "candidates": 4965902578,
+      "excluded_c_eq_b_or_d_eq_a": 28396060,
+      "excluded_c_eq_d": 14056832,
+      "kept": 4923449686,
+      "per_central_bond": {
+        "candidates": {
+          "p0": 45,
+          "p50": 2728,
+          "p90": 3657,
+          "p95": 3906,
+          "p99": 4536,
+          "p100": 6560
+        },
+        "kept": {
+          "p0": 28,
+          "p50": 2700,
+          "p90": 3630,
+          "p95": 3896,
+          "p99": 4484,
+          "p100": 6358
+        }
+      },
+      "explicit_index_bytes": {
+        "one_candidate_int64_array": 39727220624,
+        "one_kept_int64_array": 39387597488,
+        "kept_edge_ca_and_edge_db": 78775194976,
+        "kept_QuadrupletIndices": 275713182416
+      }
+    }
+  ]
+}

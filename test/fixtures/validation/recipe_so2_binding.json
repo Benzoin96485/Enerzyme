@@ -1,0 +1,581 @@
+{
+  "torch": "2.13.0+cu126",
+  "devices": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+    "cuda": "Tesla V100-PCIE-32GB"
+  },
+  "protocol": {
+    "checkpoint": "python -m scripts.audit_recipe_migration escn esen equiformer_v3 --probe-device cpu --probe-device cuda --deterministic",
+    "checkpoint_scope": "Default presets, weights seed 82, molecules [5, 4, 1]. Strict load both ways. Native eager compared with bound layer execution using deterministic reductions.",
+    "forces": "python -m scripts.check_compiled_forces PRESET --block-backend recipe --device DEVICE --mode MODE --dtype DTYPE --atol TOL --rtol TOL --require-projection",
+    "force_scope": "Native eager compared with the bound preset under Inductor. Weights seed 142, molecules [5, 4], seed 107, density 0.12. TOL is 5e-4 for FP32 and 1e-8 for FP64. Counts include successfully compiled graphs with learned operations.",
+    "derivatives": "Training compares every parameter gradient of sum(E**2) + sum(Fa**2) and checks for changes in missing gradients. Inference requests two further coordinate gradients of the returned energy after obtaining forces.",
+    "calibration": "python -m scripts.calibrate_layers --only escn esen equiformer_v3 --block-backend recipe --mode train --algebra --max-variants 12 --reference float64 --dtype float32 --device DEVICE --repeats 8 --atoms 24 --expected-calls 1000 --replay --out policy.json",
+    "calibration_scope": "Whole force-training steps, initialized defaults seed 241, 24 atoms seed 25. Alternatives to the reference binding must pass FP32 and FP64 checks, including each gradient entry. The relative metric is max(abs(actual-reference)/(1+abs(reference))). CUDA reduction order can change the number of accepted candidates near the threshold. Only eSCN exhausted its search space.",
+    "timing": "python -m scripts.bench_recipe_binding PRESET --device DEVICE --sizes 24 --repeats 16",
+    "timing_scope": "FP32 force inference with compile_layers, no torch.compile. Initialized weights seed 142, molecule seed 107, density 0.12. Three warmups, then 16 alternating pairs. The ratio is the median of paired native/bound times. Measurements apply to this synthetic workload only.",
+    "environment": "One CPU math thread. CUBLAS_WORKSPACE_CONFIG=:4096:8. CUDA uses default reductions except for the deterministic checkpoint probe."
+  },
+  "checkpoint": {
+    "equiformer_v3": {
+      "cpu_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 1.5543122344752192e-15,
+        "forces_max_abs": 4.718447854656915e-16,
+        "gradient_max_abs": 7.105427357601002e-14,
+        "parameter_gradients": 97,
+        "unused_parameters": []
+      },
+      "cpu_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 4.76837158203125e-07,
+        "forces_max_abs": 4.76837158203125e-07,
+        "gradient_max_abs": 3.0517578125e-05,
+        "parameter_gradients": 97,
+        "unused_parameters": []
+      },
+      "cuda_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 1.3322676295501878e-15,
+        "forces_max_abs": 6.661338147750939e-16,
+        "gradient_max_abs": 7.105427357601002e-14,
+        "parameter_gradients": 97,
+        "unused_parameters": []
+      },
+      "cuda_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 5.960464477539063e-08,
+        "forces_max_abs": 3.5762786865234375e-07,
+        "gradient_max_abs": 1.52587890625e-05,
+        "parameter_gradients": 97,
+        "unused_parameters": []
+      }
+    },
+    "escn": {
+      "cpu_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 1.3877787807814457e-17,
+        "forces_max_abs": 2.168404344971009e-19,
+        "gradient_max_abs": 1.6653345369377348e-16,
+        "parameter_gradients": 87,
+        "unused_parameters": []
+      },
+      "cpu_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 1.862645149230957e-09,
+        "forces_max_abs": 2.1827872842550278e-10,
+        "gradient_max_abs": 2.9802322387695312e-08,
+        "parameter_gradients": 87,
+        "unused_parameters": []
+      },
+      "cuda_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 1.6479873021779667e-17,
+        "forces_max_abs": 1.6263032587282567e-19,
+        "gradient_max_abs": 1.6653345369377348e-16,
+        "parameter_gradients": 87,
+        "unused_parameters": []
+      },
+      "cuda_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 8.847564458847046e-09,
+        "forces_max_abs": 1.0186340659856796e-10,
+        "gradient_max_abs": 8.940696716308594e-08,
+        "parameter_gradients": 87,
+        "unused_parameters": []
+      }
+    },
+    "esen": {
+      "cpu_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 8.881784197001252e-16,
+        "forces_max_abs": 2.498001805406602e-16,
+        "gradient_max_abs": 2.6645352591003757e-14,
+        "parameter_gradients": 83,
+        "unused_parameters": []
+      },
+      "cpu_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 9.5367431640625e-07,
+        "forces_max_abs": 1.7881393432617188e-07,
+        "gradient_max_abs": 2.288818359375e-05,
+        "parameter_gradients": 83,
+        "unused_parameters": []
+      },
+      "cuda_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 4.440892098500626e-16,
+        "forces_max_abs": 3.0531133177191805e-16,
+        "gradient_max_abs": 3.730349362740526e-14,
+        "parameter_gradients": 83,
+        "unused_parameters": []
+      },
+      "cuda_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 4.76837158203125e-07,
+        "forces_max_abs": 1.4901161193847656e-07,
+        "gradient_max_abs": 1.52587890625e-05,
+        "parameter_gradients": 83,
+        "unused_parameters": []
+      }
+    }
+  },
+  "force_comparisons": {
+    "equiformer_v3": {
+      "cpu_float32": {
+        "atol_rtol": 0.0005,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {},
+        "training": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 9.5367431640625e-07,
+          "forces_max_abs": 2.980232238769531e-07,
+          "gradients": 97,
+          "gradient_max_abs": 2.09808349609375e-05
+        },
+        "inference": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.1920928955078125e-06,
+          "forces_max_abs": 4.842877388000488e-07,
+          "coordinate_gradient_max_abs": 4.842877388000488e-07
+        }
+      },
+      "cpu_float64": {
+        "atol_rtol": 1e-08,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {},
+        "training": {
+          "backend": "inductor",
+          "compile_attempts": 2,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.7763568394002505e-15,
+          "forces_max_abs": 8.881784197001252e-16,
+          "gradients": 97,
+          "gradient_max_abs": 3.552713678800501e-14
+        },
+        "inference": {
+          "backend": "inductor",
+          "compile_attempts": 2,
+          "projection_graphs": 1,
+          "energy_max_abs": 2.6645352591003757e-15,
+          "forces_max_abs": 7.806255641895632e-16,
+          "coordinate_gradient_max_abs": 7.806255641895632e-16
+        }
+      },
+      "cuda_float32": {
+        "atol_rtol": 0.0005,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {},
+        "training": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 7.152557373046875e-07,
+          "forces_max_abs": 6.705522537231445e-07,
+          "gradients": 97,
+          "gradient_max_abs": 2.5272369384765625e-05
+        },
+        "inference": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 9.5367431640625e-07,
+          "forces_max_abs": 7.003545761108398e-07,
+          "coordinate_gradient_max_abs": 7.37607479095459e-07
+        }
+      },
+      "cuda_float64": {
+        "atol_rtol": 1e-08,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {},
+        "training": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 8.881784197001252e-16,
+          "forces_max_abs": 6.661338147750939e-16,
+          "gradients": 97,
+          "gradient_max_abs": 2.842170943040401e-14
+        },
+        "inference": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.7763568394002505e-15,
+          "forces_max_abs": 3.885780586188048e-16,
+          "coordinate_gradient_max_abs": 6.661338147750939e-16
+        }
+      }
+    },
+    "escn": {
+      "cpu_float32": {
+        "atol_rtol": 0.0005,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {},
+        "training": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 3.725290298461914e-09,
+          "forces_max_abs": 2.3283064365386963e-10,
+          "gradients": 87,
+          "gradient_max_abs": 2.3283064365386963e-09
+        },
+        "inference": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.1175870895385742e-08,
+          "forces_max_abs": 2.0372681319713593e-10,
+          "coordinate_gradient_max_abs": 2.0372681319713593e-10
+        }
+      },
+      "cpu_float64": {
+        "atol_rtol": 1e-08,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {},
+        "training": {
+          "backend": "inductor",
+          "compile_attempts": 2,
+          "projection_graphs": 1,
+          "energy_max_abs": 6.938893903907228e-18,
+          "forces_max_abs": 9.215718466126788e-19,
+          "gradients": 87,
+          "gradient_max_abs": 1.1102230246251565e-16
+        },
+        "inference": {
+          "backend": "inductor",
+          "compile_attempts": 2,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.3877787807814457e-17,
+          "forces_max_abs": 1.0299920638612292e-18,
+          "coordinate_gradient_max_abs": 1.0299920638612292e-18
+        }
+      },
+      "cuda_float32": {
+        "atol_rtol": 0.0005,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {},
+        "training": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.1175870895385742e-08,
+          "forces_max_abs": 2.0372681319713593e-10,
+          "gradients": 87,
+          "gradient_max_abs": 2.7939677238464355e-09
+        },
+        "inference": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 3.725290298461914e-09,
+          "forces_max_abs": 2.255546860396862e-10,
+          "coordinate_gradient_max_abs": 2.1827872842550278e-10
+        }
+      },
+      "cuda_float64": {
+        "atol_rtol": 1e-08,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {},
+        "training": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 2.0816681711721685e-17,
+          "forces_max_abs": 5.149960319306146e-19,
+          "gradients": 87,
+          "gradient_max_abs": 3.3306690738754696e-16
+        },
+        "inference": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 6.938893903907228e-18,
+          "forces_max_abs": 3.7947076036992655e-19,
+          "coordinate_gradient_max_abs": 2.710505431213761e-19
+        }
+      }
+    },
+    "esen": {
+      "cpu_float32": {
+        "atol_rtol": 0.0005,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {},
+        "training": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 4.76837158203125e-07,
+          "forces_max_abs": 1.4901161193847656e-07,
+          "gradients": 83,
+          "gradient_max_abs": 6.103515625e-05
+        },
+        "inference": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 4.76837158203125e-07,
+          "forces_max_abs": 1.7881393432617188e-07,
+          "coordinate_gradient_max_abs": 1.7881393432617188e-07
+        }
+      },
+      "cpu_float64": {
+        "atol_rtol": 1e-08,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {},
+        "training": {
+          "backend": "inductor",
+          "compile_attempts": 2,
+          "projection_graphs": 1,
+          "energy_max_abs": 8.881784197001252e-16,
+          "forces_max_abs": 5.551115123125783e-16,
+          "gradients": 83,
+          "gradient_max_abs": 8.881784197001252e-14
+        },
+        "inference": {
+          "backend": "inductor",
+          "compile_attempts": 2,
+          "projection_graphs": 1,
+          "energy_max_abs": 8.881784197001252e-16,
+          "forces_max_abs": 5.551115123125783e-16,
+          "coordinate_gradient_max_abs": 5.551115123125783e-16
+        }
+      },
+      "cuda_float32": {
+        "atol_rtol": 0.0005,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {},
+        "training": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 4.76837158203125e-07,
+          "forces_max_abs": 1.7881393432617188e-07,
+          "gradients": 83,
+          "gradient_max_abs": 6.103515625e-05
+        },
+        "inference": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 4.76837158203125e-07,
+          "forces_max_abs": 2.980232238769531e-07,
+          "coordinate_gradient_max_abs": 2.384185791015625e-07
+        }
+      },
+      "cuda_float64": {
+        "atol_rtol": 1e-08,
+        "outside_tolerance": [],
+        "changed_gradient_participation": {},
+        "training": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 2.6645352591003757e-15,
+          "forces_max_abs": 4.440892098500626e-16,
+          "gradients": 83,
+          "gradient_max_abs": 8.526512829121202e-14
+        },
+        "inference": {
+          "backend": "inductor",
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 8.881784197001252e-16,
+          "forces_max_abs": 2.42861286636753e-16,
+          "coordinate_gradient_max_abs": 3.3306690738754696e-16
+        }
+      }
+    }
+  },
+  "calibration": {
+    "equiformer_v3": {
+      "cpu": {
+        "candidates": 12,
+        "verified": 12,
+        "rejected": 0,
+        "selected": 1,
+        "tolerance": 0.0001,
+        "baseline_gradient_error_vs_fp64": 8.857983272840303e-05,
+        "replay_reasons": {
+          "measured saving": 1,
+          "no consistent saving": 10,
+          "another variant saves more": 1
+        },
+        "sites": [
+          [
+            "layer0.local:gather_degree_rotate",
+            "layer0.alpha_dot:activation_head_score",
+            "layer0.aggregate:rotated_sum",
+            "layer0.rad_func:species_projection",
+            "layer1.local:gather_degree_rotate",
+            "layer1.alpha_dot:activation_head_score",
+            "layer1.aggregate:rotated_sum",
+            "layer1.rad_func:species_projection"
+          ]
+        ],
+        "reference_ms": 363.6743999668397,
+        "replay_ms": 363.59662999166176
+      },
+      "cuda": {
+        "candidates": 12,
+        "verified": 5,
+        "rejected": 7,
+        "selected": 0,
+        "tolerance": 0.0001,
+        "baseline_gradient_error_vs_fp64": 0.00010321840262259992,
+        "replay_reasons": {
+          "no consistent saving": 5,
+          "validation failed": 7
+        },
+        "failed_gradient_checks": [
+          {
+            "sites": [
+              "layer0.local:gather_degree_rotate"
+            ],
+            "vs_fp64": 0.00010884862180657796,
+            "vs_fp32": 2.7591202524490654e-05
+          },
+          {
+            "sites": [
+              "layer0.alpha_dot:activation_head_score"
+            ],
+            "vs_fp64": 0.00010209235878580431,
+            "vs_fp32": 2.133001726178918e-05
+          },
+          {
+            "sites": [
+              "layer0.rad_func:species_projection"
+            ],
+            "vs_fp64": 0.00010306128022676797,
+            "vs_fp32": 3.148431278532371e-05
+          },
+          {
+            "sites": [
+              "layer0.local:rotate_before_map"
+            ],
+            "vs_fp64": 0.00011394200613813018,
+            "vs_fp32": 3.015391484950669e-05
+          },
+          {
+            "sites": [
+              "layer0.so2_linear_1:so2_separate"
+            ],
+            "vs_fp64": 0.00010738214611214647,
+            "vs_fp32": 3.446161645115353e-05
+          },
+          {
+            "sites": [
+              "layer0.so2_linear_1:so2_gauss"
+            ],
+            "vs_fp64": 0.00010468487831703141,
+            "vs_fp32": 2.1334739358280785e-05
+          },
+          {
+            "sites": [
+              "layer0.so2_linear_2:so2_separate"
+            ],
+            "vs_fp64": 0.00011311711356001246,
+            "vs_fp32": 2.5041663320735097e-05
+          }
+        ]
+      }
+    },
+    "escn": {
+      "cpu": {
+        "candidates": 7,
+        "verified": 7,
+        "rejected": 0,
+        "selected": 0,
+        "tolerance": 0.0001,
+        "baseline_gradient_error_vs_fp64": 1.2952615458062252e-07,
+        "replay_reasons": {
+          "no consistent saving": 7
+        }
+      },
+      "cuda": {
+        "candidates": 7,
+        "verified": 7,
+        "rejected": 0,
+        "selected": 0,
+        "tolerance": 0.0001,
+        "baseline_gradient_error_vs_fp64": 2.4341439132175407e-07,
+        "replay_reasons": {
+          "no consistent saving": 7
+        }
+      }
+    },
+    "esen": {
+      "cpu": {
+        "candidates": 12,
+        "verified": 12,
+        "rejected": 0,
+        "selected": 0,
+        "tolerance": 0.0001,
+        "baseline_gradient_error_vs_fp64": 1.6492775818486162e-05,
+        "replay_reasons": {
+          "no consistent saving": 12
+        }
+      },
+      "cuda": {
+        "candidates": 12,
+        "verified": 12,
+        "rejected": 0,
+        "selected": 0,
+        "tolerance": 0.0001,
+        "baseline_gradient_error_vs_fp64": 1.2071255775378552e-05,
+        "replay_reasons": {
+          "no consistent saving": 12
+        }
+      }
+    }
+  },
+  "inference_timing": {
+    "equiformer_v3": {
+      "cpu": {
+        "native_ms": 160.6074,
+        "bound_ms": 161.2425,
+        "paired_native_over_bound": 1.005,
+        "bound_faster_pairs": 10
+      },
+      "cuda": {
+        "native_ms": 35.4242,
+        "bound_ms": 35.2269,
+        "paired_native_over_bound": 1.0068,
+        "bound_faster_pairs": 9
+      }
+    },
+    "escn": {
+      "cpu": {
+        "native_ms": 100.5097,
+        "bound_ms": 91.0699,
+        "paired_native_over_bound": 1.0959,
+        "bound_faster_pairs": 16
+      },
+      "cuda": {
+        "native_ms": 26.7922,
+        "bound_ms": 24.5825,
+        "paired_native_over_bound": 1.0903,
+        "bound_faster_pairs": 16
+      }
+    },
+    "esen": {
+      "cpu": {
+        "native_ms": 34.082,
+        "bound_ms": 32.3372,
+        "paired_native_over_bound": 1.0492,
+        "bound_faster_pairs": 16
+      },
+      "cuda": {
+        "native_ms": 28.4986,
+        "bound_ms": 27.2506,
+        "paired_native_over_bound": 1.0469,
+        "bound_faster_pairs": 16
+      }
+    }
+  }
+}

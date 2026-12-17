@@ -1,0 +1,1294 @@
+{
+  "format": 1,
+  "scope": "Single-cell mesh calibration on shared hosts. Initialized parameters and synthetic periodic data. Generate a new profile for the deployment workload.",
+  "commands": {
+    "cpu": "python -m scripts.calibrate_periodic_mesh --device cpu --repeats 6 --side 3 --out cpu.json",
+    "cuda": "python -m scripts.calibrate_periodic_mesh --device cuda --repeats 6 --side 3 --out cuda.json",
+    "tests": "python -m pytest -q --disable-warnings test/test_periodic_mesh_field.py test/test_drude.py test/test_drude_fused.py test/test_penne.py test/test_periodic_mesh_policy.py test/test_fusion_cost.py"
+  },
+  "protocol": "Initialized PENNe, seed 47, four sites. One triclinic periodic system. Frozen E+F or training with mean(E\u00b2)+mean(F\u00b2)+sum(stress\u00b2). Replay uses a JSON round trip and moves atom zero by (0.002, -0.003, 0.001) angstrom at fixed image indices. Alternating whole-step median against the unplanned model. Timings exclude layer planning and neighbor-list generation.",
+  "criteria": "Native reference with elementwise |difference|/(1+|reference|) at most 1e-4 for float32 and 1e-8 for float64. Each promising candidate must also pass a second round. CPU and CUDA both rejected float32 stress training. In those rows replay times and errors compare fallback against the unplanned model.",
+  "repeats": 6,
+  "atoms": 27,
+  "expected_calls": 100,
+  "records": [
+    {
+      "target": {
+        "device": "cpu",
+        "torch": "2.13.0+cu126",
+        "cpu": "Intel(R) Xeon(R) Gold 6130 CPU @ 2.10GHz",
+        "threads": 1,
+        "precision": "highest",
+        "deterministic": false
+      },
+      "workload": {
+        "rule": "drude_mesh_field",
+        "architecture": "penne",
+        "program": "3782ffb2cc21a4a5fd5d5542941565ccf56a1680329c9d13f5d611c830b93f82",
+        "frozen": true,
+        "training": false,
+        "test_mode": false,
+        "grad": true,
+        "requires_grad": true,
+        "dtype": "torch.float32",
+        "shape": [
+          27,
+          3
+        ],
+        "stride": [
+          3,
+          1
+        ],
+        "mesh": [
+          12,
+          12,
+          12
+        ],
+        "series_terms": 5,
+        "cell_grad": false,
+        "offsets_grad": false,
+        "trainable": [
+          true,
+          false,
+          true,
+          true,
+          false,
+          true,
+          true
+        ],
+        "sites": 4,
+        "edges": 3078,
+        "real_pairs": 954,
+        "split": 6.0,
+        "spacing": 0.8,
+        "scf": [
+          8,
+          0.0001,
+          64
+        ],
+        "tile": 16384,
+        "ke": 332.06,
+        "layer_training": false
+      },
+      "workspace_bytes": 266112,
+      "traffic_bytes": 0,
+      "flops": 0,
+      "first_ms": 99.93184404447675,
+      "verified": true,
+      "errors": {
+        "E": 7.62939453125e-06,
+        "Fa": 6.67572021484375e-06,
+        "E_ele_a": 0.0,
+        "E_disp_a": 0.0,
+        "E_pol_a": 2.5033950805664062e-06,
+        "drude_offset": 1.862645149230957e-08,
+        "outputs_scaled": 1.5141735294779303e-06,
+        "outputs_elementwise": 3.4892914300144184e-06,
+        "gradients_scaled": 0.0,
+        "gradients_elementwise": 0.0,
+        "gradients": 0
+      },
+      "plain_ms": [
+        72.73442600853741,
+        65.47811499331146,
+        65.10965607594699,
+        67.87947297561914,
+        68.27682792209089,
+        69.03067603707314
+      ],
+      "candidate_ms": [
+        62.033472931943834,
+        61.170625034719706,
+        60.67340902518481,
+        60.05969503894448,
+        60.4970509884879,
+        61.558946035802364
+      ],
+      "peak_extra_bytes": 0,
+      "peaks": null,
+      "break_even_calls": 8,
+      "confirmation_errors": {
+        "E": 7.62939453125e-06,
+        "Fa": 6.67572021484375e-06,
+        "E_ele_a": 0.0,
+        "E_disp_a": 0.0,
+        "E_pol_a": 2.5033950805664062e-06,
+        "drude_offset": 1.862645149230957e-08,
+        "outputs_scaled": 1.5141735294779303e-06,
+        "outputs_elementwise": 3.4892914300144184e-06,
+        "gradients_scaled": 0.0,
+        "gradients_elementwise": 0.0,
+        "gradients": 0
+      },
+      "confirmation": {
+        "plain_ms": [
+          70.63481502700597,
+          63.827082980424166,
+          68.35964205674827,
+          66.02770695462823,
+          69.67447802890092,
+          67.5796790746972
+        ],
+        "candidate_ms": [
+          57.953360956162214,
+          58.88321006204933,
+          62.78565293177962,
+          60.79038104508072,
+          63.47778404597193,
+          61.75960798282176
+        ],
+        "peak_extra_bytes": 0,
+        "peaks": null
+      }
+    },
+    {
+      "target": {
+        "device": "cpu",
+        "torch": "2.13.0+cu126",
+        "cpu": "Intel(R) Xeon(R) Gold 6130 CPU @ 2.10GHz",
+        "threads": 1,
+        "precision": "highest",
+        "deterministic": false
+      },
+      "workload": {
+        "rule": "drude_mesh_field",
+        "architecture": "penne",
+        "program": "3782ffb2cc21a4a5fd5d5542941565ccf56a1680329c9d13f5d611c830b93f82",
+        "frozen": true,
+        "training": false,
+        "test_mode": false,
+        "grad": true,
+        "requires_grad": true,
+        "dtype": "torch.float64",
+        "shape": [
+          27,
+          3
+        ],
+        "stride": [
+          3,
+          1
+        ],
+        "mesh": [
+          12,
+          12,
+          12
+        ],
+        "series_terms": 5,
+        "cell_grad": false,
+        "offsets_grad": false,
+        "trainable": [
+          true,
+          false,
+          true,
+          true,
+          false,
+          true,
+          true
+        ],
+        "sites": 4,
+        "edges": 3078,
+        "real_pairs": 954,
+        "split": 6.0,
+        "spacing": 0.8,
+        "scf": [
+          8,
+          0.0001,
+          64
+        ],
+        "tile": 16384,
+        "ke": 332.06,
+        "layer_training": false
+      },
+      "workspace_bytes": 532224,
+      "traffic_bytes": 0,
+      "flops": 0,
+      "first_ms": 93.31395395565778,
+      "verified": true,
+      "errors": {
+        "E": 0.0,
+        "Fa": 1.4210854715202004e-14,
+        "E_ele_a": 0.0,
+        "E_disp_a": 0.0,
+        "E_pol_a": 2.3037127760972e-15,
+        "drude_offset": 2.7755575615628914e-17,
+        "outputs_scaled": 1.3934030302019996e-15,
+        "outputs_elementwise": 4.80517749225669e-15,
+        "gradients_scaled": 0.0,
+        "gradients_elementwise": 0.0,
+        "gradients": 0
+      },
+      "plain_ms": [
+        99.33959902264178,
+        100.32606997992843,
+        102.85943991038948,
+        106.97640501894057,
+        104.32758904062212,
+        105.8659260161221
+      ],
+      "candidate_ms": [
+        93.0563269648701,
+        89.12262006197125,
+        93.63824396859854,
+        86.15544100757688,
+        88.59158598352224,
+        95.04934900905937
+      ],
+      "peak_extra_bytes": 0,
+      "peaks": null,
+      "break_even_calls": 1,
+      "confirmation_errors": {
+        "E": 0.0,
+        "Fa": 1.4210854715202004e-14,
+        "E_ele_a": 0.0,
+        "E_disp_a": 0.0,
+        "E_pol_a": 2.3037127760972e-15,
+        "drude_offset": 2.7755575615628914e-17,
+        "outputs_scaled": 1.3934030302019996e-15,
+        "outputs_elementwise": 4.80517749225669e-15,
+        "gradients_scaled": 0.0,
+        "gradients_elementwise": 0.0,
+        "gradients": 0
+      },
+      "confirmation": {
+        "plain_ms": [
+          99.61605002172291,
+          96.83906810823828,
+          99.53740297351032,
+          104.5628150459379,
+          97.47271495871246,
+          99.89173302892596
+        ],
+        "candidate_ms": [
+          91.70000604353845,
+          87.75388996582478,
+          91.18251095060259,
+          90.37117892876267,
+          90.22096800617874,
+          88.21047097444534
+        ],
+        "peak_extra_bytes": 0,
+        "peaks": null
+      }
+    },
+    {
+      "target": {
+        "device": "cpu",
+        "torch": "2.13.0+cu126",
+        "cpu": "Intel(R) Xeon(R) Gold 6130 CPU @ 2.10GHz",
+        "threads": 1,
+        "precision": "highest",
+        "deterministic": false
+      },
+      "workload": {
+        "rule": "drude_mesh_field",
+        "architecture": "penne",
+        "program": "3782ffb2cc21a4a5fd5d5542941565ccf56a1680329c9d13f5d611c830b93f82",
+        "frozen": false,
+        "training": true,
+        "test_mode": false,
+        "grad": true,
+        "requires_grad": true,
+        "dtype": "torch.float64",
+        "shape": [
+          27,
+          3
+        ],
+        "stride": [
+          3,
+          1
+        ],
+        "mesh": [
+          12,
+          12,
+          12
+        ],
+        "series_terms": 5,
+        "cell_grad": true,
+        "offsets_grad": true,
+        "trainable": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          true
+        ],
+        "sites": 4,
+        "edges": 3078,
+        "real_pairs": 954,
+        "split": 6.0,
+        "spacing": 0.8,
+        "scf": [
+          8,
+          0.0001,
+          64
+        ],
+        "tile": 16384,
+        "ke": 332.06,
+        "layer_training": true
+      },
+      "workspace_bytes": 661824,
+      "traffic_bytes": 0,
+      "flops": 0,
+      "first_ms": 397.5390469422564,
+      "verified": true,
+      "errors": {
+        "E": 0.0,
+        "Fa": 1.4210854715202004e-14,
+        "E_ele_a": 0.0,
+        "E_disp_a": 0.0,
+        "E_pol_a": 2.3037127760972e-15,
+        "drude_offset": 2.7755575615628914e-17,
+        "stress": 5.0306980803327406e-17,
+        "outputs_scaled": 1.3934030302019996e-15,
+        "outputs_elementwise": 4.80517749225669e-15,
+        "gradients_scaled": 5.109823492187712e-15,
+        "gradients_elementwise": 1.934800925713678e-12,
+        "gradients": 65
+      },
+      "plain_ms": [
+        421.3948620017618,
+        407.4992029927671,
+        404.82339705340564,
+        408.63091801293194,
+        413.16903301049024,
+        410.1722929626703
+      ],
+      "candidate_ms": [
+        406.6198980435729,
+        391.0688989562914,
+        388.94604495726526,
+        392.9535330971703,
+        382.3899420676753,
+        385.80876390915364
+      ],
+      "peak_extra_bytes": 0,
+      "peaks": null,
+      "break_even_calls": 2,
+      "confirmation_errors": {
+        "E": 0.0,
+        "Fa": 1.4210854715202004e-14,
+        "E_ele_a": 0.0,
+        "E_disp_a": 0.0,
+        "E_pol_a": 2.3037127760972e-15,
+        "drude_offset": 2.7755575615628914e-17,
+        "stress": 5.0306980803327406e-17,
+        "outputs_scaled": 1.3934030302019996e-15,
+        "outputs_elementwise": 4.80517749225669e-15,
+        "gradients_scaled": 5.109823492187712e-15,
+        "gradients_elementwise": 1.934800925713678e-12,
+        "gradients": 65
+      },
+      "confirmation": {
+        "plain_ms": [
+          417.0843029860407,
+          421.4426541002467,
+          491.83895089663565,
+          411.86324798036367,
+          411.91490192431957,
+          432.76647897437215
+        ],
+        "candidate_ms": [
+          414.0376049326733,
+          405.5584219750017,
+          473.99429709184915,
+          385.4219410568476,
+          409.8346499959007,
+          385.6218990404159
+        ],
+        "peak_extra_bytes": 0,
+        "peaks": null
+      }
+    },
+    {
+      "target": {
+        "device": "cuda",
+        "torch": "2.13.0+cu126",
+        "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+        "threads": 1,
+        "precision": "highest",
+        "deterministic": false,
+        "accelerator": "Tesla V100-PCIE-32GB",
+        "capability": [
+          7,
+          0
+        ],
+        "multiprocessors": 80,
+        "memory": 34072559616,
+        "cuda": "12.6",
+        "hip": null
+      },
+      "workload": {
+        "rule": "drude_mesh_field",
+        "architecture": "penne",
+        "program": "3782ffb2cc21a4a5fd5d5542941565ccf56a1680329c9d13f5d611c830b93f82",
+        "frozen": true,
+        "training": false,
+        "test_mode": false,
+        "grad": true,
+        "requires_grad": true,
+        "dtype": "torch.float32",
+        "shape": [
+          27,
+          3
+        ],
+        "stride": [
+          3,
+          1
+        ],
+        "mesh": [
+          12,
+          12,
+          12
+        ],
+        "series_terms": 5,
+        "cell_grad": false,
+        "offsets_grad": false,
+        "trainable": [
+          true,
+          false,
+          true,
+          true,
+          false,
+          true,
+          true
+        ],
+        "sites": 4,
+        "edges": 3078,
+        "real_pairs": 954,
+        "split": 6.0,
+        "spacing": 0.8,
+        "scf": [
+          8,
+          0.0001,
+          64
+        ],
+        "tile": 16384,
+        "ke": 332.06,
+        "layer_training": false
+      },
+      "workspace_bytes": 266112,
+      "traffic_bytes": 0,
+      "flops": 0,
+      "first_ms": 40.154107962735,
+      "verified": true,
+      "errors": {
+        "E": 7.62939453125e-06,
+        "Fa": 5.0067901611328125e-06,
+        "E_ele_a": 1.430511474609375e-06,
+        "E_disp_a": 1.1920928955078125e-07,
+        "E_pol_a": 1.862645149230957e-06,
+        "drude_offset": 1.5832483768463135e-08,
+        "outputs_scaled": 1.1266268762483475e-06,
+        "outputs_elementwise": 4.583248482958879e-06,
+        "gradients_scaled": 0.0,
+        "gradients_elementwise": 0.0,
+        "gradients": 0
+      },
+      "plain_ms": [
+        47.17452195473015,
+        47.69234103150666,
+        47.85810806788504,
+        48.72617404907942,
+        47.28430102113634,
+        47.485260060057044
+      ],
+      "candidate_ms": [
+        38.1481540389359,
+        38.34147599991411,
+        38.334648008458316,
+        38.35072205401957,
+        38.23733900208026,
+        40.45780503656715
+      ],
+      "peak_extra_bytes": 0,
+      "peaks": [
+        18128896,
+        18128896
+      ],
+      "break_even_calls": 1,
+      "confirmation_errors": {
+        "E": 1.52587890625e-05,
+        "Fa": 7.510185241699219e-06,
+        "E_ele_a": 1.1920928955078125e-06,
+        "E_disp_a": 1.1920928955078125e-07,
+        "E_pol_a": 1.5497207641601562e-06,
+        "drude_offset": 1.4901161193847656e-08,
+        "outputs_scaled": 9.373535610386252e-07,
+        "outputs_elementwise": 6.874872724438319e-06,
+        "gradients_scaled": 0.0,
+        "gradients_elementwise": 0.0,
+        "gradients": 0
+      },
+      "confirmation": {
+        "plain_ms": [
+          49.7019300237298,
+          47.254652017727494,
+          47.982566989958286,
+          47.52504103817046,
+          47.03481693286449,
+          47.104196972213686
+        ],
+        "candidate_ms": [
+          37.99312002956867,
+          38.13196998089552,
+          38.192512933164835,
+          38.217394961975515,
+          37.892777007073164,
+          38.06833806447685
+        ],
+        "peak_extra_bytes": 0,
+        "peaks": [
+          18128896,
+          18128896
+        ]
+      }
+    },
+    {
+      "target": {
+        "device": "cuda",
+        "torch": "2.13.0+cu126",
+        "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+        "threads": 1,
+        "precision": "highest",
+        "deterministic": false,
+        "accelerator": "Tesla V100-PCIE-32GB",
+        "capability": [
+          7,
+          0
+        ],
+        "multiprocessors": 80,
+        "memory": 34072559616,
+        "cuda": "12.6",
+        "hip": null
+      },
+      "workload": {
+        "rule": "drude_mesh_field",
+        "architecture": "penne",
+        "program": "3782ffb2cc21a4a5fd5d5542941565ccf56a1680329c9d13f5d611c830b93f82",
+        "frozen": true,
+        "training": false,
+        "test_mode": false,
+        "grad": true,
+        "requires_grad": true,
+        "dtype": "torch.float64",
+        "shape": [
+          27,
+          3
+        ],
+        "stride": [
+          3,
+          1
+        ],
+        "mesh": [
+          12,
+          12,
+          12
+        ],
+        "series_terms": 5,
+        "cell_grad": false,
+        "offsets_grad": false,
+        "trainable": [
+          true,
+          false,
+          true,
+          true,
+          false,
+          true,
+          true
+        ],
+        "sites": 4,
+        "edges": 3078,
+        "real_pairs": 954,
+        "split": 6.0,
+        "spacing": 0.8,
+        "scf": [
+          8,
+          0.0001,
+          64
+        ],
+        "tile": 16384,
+        "ke": 332.06,
+        "layer_training": false
+      },
+      "workspace_bytes": 532224,
+      "traffic_bytes": 0,
+      "flops": 0,
+      "first_ms": 34.40880903508514,
+      "verified": true,
+      "errors": {
+        "E": 1.4210854715202004e-14,
+        "Fa": 1.7763568394002505e-14,
+        "E_ele_a": 1.7763568394002505e-15,
+        "E_disp_a": 5.551115123125783e-17,
+        "E_pol_a": 3.4416913763379853e-15,
+        "drude_offset": 3.5561831257524545e-17,
+        "outputs_scaled": 2.0817105511452055e-15,
+        "outputs_elementwise": 9.392531852994393e-15,
+        "gradients_scaled": 0.0,
+        "gradients_elementwise": 0.0,
+        "gradients": 0
+      },
+      "plain_ms": [
+        39.71209202427417,
+        39.69895397312939,
+        39.84018100891262,
+        39.70715403556824,
+        39.8709800792858,
+        39.47152500040829
+      ],
+      "candidate_ms": [
+        33.744069980457425,
+        33.837575116194785,
+        33.80578197538853,
+        33.93816796597093,
+        34.58467603195459,
+        34.00695789605379
+      ],
+      "peak_extra_bytes": 0,
+      "peaks": [
+        35683840,
+        35683840
+      ],
+      "break_even_calls": 1,
+      "confirmation_errors": {
+        "E": 1.4210854715202004e-14,
+        "Fa": 1.0658141036401503e-14,
+        "E_ele_a": 1.7763568394002505e-15,
+        "E_disp_a": 5.551115123125783e-17,
+        "E_pol_a": 4.315992008230296e-15,
+        "drude_offset": 2.949029909160572e-17,
+        "outputs_scaled": 2.6105321830893507e-15,
+        "outputs_elementwise": 8.536857744651062e-15,
+        "gradients_scaled": 0.0,
+        "gradients_elementwise": 0.0,
+        "gradients": 0
+      },
+      "confirmation": {
+        "plain_ms": [
+          39.61501503363252,
+          39.507556008175015,
+          39.49438501149416,
+          39.73578999284655,
+          39.58512400276959,
+          39.62513501755893
+        ],
+        "candidate_ms": [
+          33.70673500467092,
+          33.65348104853183,
+          33.8178580859676,
+          33.84045697748661,
+          34.18723098002374,
+          33.57042500283569
+        ],
+        "peak_extra_bytes": 0,
+        "peaks": [
+          35683840,
+          35683840
+        ]
+      }
+    },
+    {
+      "target": {
+        "device": "cuda",
+        "torch": "2.13.0+cu126",
+        "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+        "threads": 1,
+        "precision": "highest",
+        "deterministic": false,
+        "accelerator": "Tesla V100-PCIE-32GB",
+        "capability": [
+          7,
+          0
+        ],
+        "multiprocessors": 80,
+        "memory": 34072559616,
+        "cuda": "12.6",
+        "hip": null
+      },
+      "workload": {
+        "rule": "drude_mesh_field",
+        "architecture": "penne",
+        "program": "3782ffb2cc21a4a5fd5d5542941565ccf56a1680329c9d13f5d611c830b93f82",
+        "frozen": false,
+        "training": true,
+        "test_mode": false,
+        "grad": true,
+        "requires_grad": true,
+        "dtype": "torch.float64",
+        "shape": [
+          27,
+          3
+        ],
+        "stride": [
+          3,
+          1
+        ],
+        "mesh": [
+          12,
+          12,
+          12
+        ],
+        "series_terms": 5,
+        "cell_grad": true,
+        "offsets_grad": true,
+        "trainable": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          true
+        ],
+        "sites": 4,
+        "edges": 3078,
+        "real_pairs": 954,
+        "split": 6.0,
+        "spacing": 0.8,
+        "scf": [
+          8,
+          0.0001,
+          64
+        ],
+        "tile": 16384,
+        "ke": 332.06,
+        "layer_training": true
+      },
+      "workspace_bytes": 661824,
+      "traffic_bytes": 0,
+      "flops": 0,
+      "first_ms": 127.95522401574999,
+      "verified": true,
+      "errors": {
+        "E": 0.0,
+        "Fa": 1.2434497875801753e-14,
+        "E_ele_a": 1.7763568394002505e-15,
+        "E_disp_a": 2.220446049250313e-16,
+        "E_pol_a": 2.886579864025407e-15,
+        "drude_offset": 4.336808689942018e-17,
+        "stress": 2.42861286636753e-16,
+        "outputs_scaled": 1.7459507848314652e-15,
+        "outputs_elementwise": 6.097755531893666e-15,
+        "gradients_scaled": 4.281203466427234e-15,
+        "gradients_elementwise": 1.0011428287329756e-12,
+        "gradients": 65
+      },
+      "plain_ms": [
+        143.4970049886033,
+        140.94469894189388,
+        141.07153192162514,
+        141.40670897904783,
+        140.954170958139,
+        141.52543095406145
+      ],
+      "candidate_ms": [
+        127.56624596659094,
+        126.98192894458771,
+        127.49915197491646,
+        129.42025694064796,
+        127.59168399497867,
+        127.65483208931983
+      ],
+      "peak_extra_bytes": 0,
+      "peaks": [
+        156765184,
+        154964992
+      ],
+      "break_even_calls": 1,
+      "confirmation_errors": {
+        "E": 0.0,
+        "Fa": 1.509903313490213e-14,
+        "E_ele_a": 8.881784197001252e-16,
+        "E_disp_a": 1.1102230246251565e-16,
+        "E_pol_a": 2.8727020762175925e-15,
+        "drude_offset": 3.8163916471489756e-17,
+        "stress": 2.220446049250313e-16,
+        "outputs_scaled": 1.7375567906736215e-15,
+        "outputs_elementwise": 1.1076674802012486e-14,
+        "gradients_scaled": 1.7953433891469048e-15,
+        "gradients_elementwise": 8.670844416301461e-13,
+        "gradients": 65
+      },
+      "confirmation": {
+        "plain_ms": [
+          140.7935139723122,
+          141.2545390194282,
+          141.2789219757542,
+          141.08252001460642,
+          141.1408520070836,
+          140.84404008463025
+        ],
+        "candidate_ms": [
+          127.86844198126346,
+          127.65362905338407,
+          128.09857004322112,
+          127.0057059591636,
+          127.33356701210141,
+          126.88614299986511
+        ],
+        "peak_extra_bytes": 0,
+        "peaks": [
+          156765184,
+          154964992
+        ]
+      }
+    }
+  ],
+  "skipped": [
+    {
+      "target": {
+        "device": "cpu",
+        "torch": "2.13.0+cu126",
+        "cpu": "Intel(R) Xeon(R) Gold 6130 CPU @ 2.10GHz",
+        "threads": 1,
+        "precision": "highest",
+        "deterministic": false
+      },
+      "workload": {
+        "rule": "drude_mesh_field",
+        "architecture": "penne",
+        "program": "3782ffb2cc21a4a5fd5d5542941565ccf56a1680329c9d13f5d611c830b93f82",
+        "frozen": false,
+        "training": true,
+        "test_mode": false,
+        "grad": true,
+        "requires_grad": true,
+        "dtype": "torch.float32",
+        "shape": [
+          27,
+          3
+        ],
+        "stride": [
+          3,
+          1
+        ],
+        "mesh": [
+          12,
+          12,
+          12
+        ],
+        "series_terms": 5,
+        "cell_grad": true,
+        "offsets_grad": true,
+        "trainable": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          true
+        ],
+        "sites": 4,
+        "edges": 3078,
+        "real_pairs": 954,
+        "split": 6.0,
+        "spacing": 0.8,
+        "scf": [
+          8,
+          0.0001,
+          64
+        ],
+        "tile": 16384,
+        "ke": 332.06,
+        "layer_training": true
+      },
+      "workspace_bytes": 330912,
+      "traffic_bytes": 0,
+      "flops": 0,
+      "selected": false,
+      "reason": "validation failed",
+      "break_even_calls": null,
+      "errors": {
+        "E": 7.62939453125e-06,
+        "Fa": 6.67572021484375e-06,
+        "E_ele_a": 0.0,
+        "E_disp_a": 0.0,
+        "E_pol_a": 2.5033950805664062e-06,
+        "drude_offset": 1.862645149230957e-08,
+        "stress": 2.995147951878607e-08,
+        "outputs_scaled": 1.5141735294779303e-06,
+        "outputs_elementwise": 3.4892914300144184e-06,
+        "gradients_scaled": 7.043517072743961e-06,
+        "gradients_elementwise": 0.00306747411377728,
+        "gradients": 65
+      }
+    },
+    {
+      "target": {
+        "device": "cuda",
+        "torch": "2.13.0+cu126",
+        "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+        "threads": 1,
+        "precision": "highest",
+        "deterministic": false,
+        "accelerator": "Tesla V100-PCIE-32GB",
+        "capability": [
+          7,
+          0
+        ],
+        "multiprocessors": 80,
+        "memory": 34072559616,
+        "cuda": "12.6",
+        "hip": null
+      },
+      "workload": {
+        "rule": "drude_mesh_field",
+        "architecture": "penne",
+        "program": "3782ffb2cc21a4a5fd5d5542941565ccf56a1680329c9d13f5d611c830b93f82",
+        "frozen": false,
+        "training": true,
+        "test_mode": false,
+        "grad": true,
+        "requires_grad": true,
+        "dtype": "torch.float32",
+        "shape": [
+          27,
+          3
+        ],
+        "stride": [
+          3,
+          1
+        ],
+        "mesh": [
+          12,
+          12,
+          12
+        ],
+        "series_terms": 5,
+        "cell_grad": true,
+        "offsets_grad": true,
+        "trainable": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          true
+        ],
+        "sites": 4,
+        "edges": 3078,
+        "real_pairs": 954,
+        "split": 6.0,
+        "spacing": 0.8,
+        "scf": [
+          8,
+          0.0001,
+          64
+        ],
+        "tile": 16384,
+        "ke": 332.06,
+        "layer_training": true
+      },
+      "workspace_bytes": 330912,
+      "traffic_bytes": 0,
+      "flops": 0,
+      "selected": false,
+      "reason": "validation failed",
+      "break_even_calls": null,
+      "errors": {
+        "E": 0.0,
+        "Fa": 1.4781951904296875e-05,
+        "E_ele_a": 9.5367431640625e-07,
+        "E_disp_a": 0.0,
+        "E_pol_a": 1.2367963790893555e-06,
+        "drude_offset": 2.0489096641540527e-08,
+        "stress": 2.3469328880310059e-07,
+        "outputs_scaled": 1.2929810896927635e-06,
+        "outputs_elementwise": 1.3531649528886192e-05,
+        "gradients_scaled": 7.414228497625222e-07,
+        "gradients_elementwise": 0.0001114697806769982,
+        "gradients": 65
+      }
+    }
+  ],
+  "replay": {
+    "cpu": {
+      "float32_frozen": {
+        "verified": true,
+        "errors": {
+          "E": 0.0,
+          "Fa": 6.198883056640625e-06,
+          "E_ele_a": 0.0,
+          "E_disp_a": 0.0,
+          "E_pol_a": 4.76837158203125e-07,
+          "drude_offset": 1.6763806343078613e-08,
+          "outputs_scaled": 5.422178763227718e-07,
+          "outputs_elementwise": 4.9039254008675925e-06,
+          "gradients_scaled": 0.0,
+          "gradients_elementwise": 0.0,
+          "gradients": 0
+        },
+        "choices": [
+          {
+            "rule": "drude_mesh_field",
+            "selected": true,
+            "reason": "measured saving"
+          }
+        ],
+        "plain_ms": 69.42185101797804,
+        "replay_ms": 61.29222299205139,
+        "speedup": 1.1326371867272775,
+        "tolerance": 0.0001
+      },
+      "float32_train_stress": {
+        "verified": true,
+        "errors": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "E_ele_a": 0.0,
+          "E_disp_a": 0.0,
+          "E_pol_a": 0.0,
+          "drude_offset": 0.0,
+          "stress": 0.0,
+          "outputs_scaled": 0.0,
+          "outputs_elementwise": 0.0,
+          "gradients_scaled": 0.0,
+          "gradients_elementwise": 0.0,
+          "gradients": 65
+        },
+        "choices": [
+          {
+            "rule": "drude_mesh_field",
+            "selected": false,
+            "reason": "validation failed"
+          }
+        ],
+        "plain_ms": 259.50591353466734,
+        "replay_ms": 256.77549047395587,
+        "speedup": 1.010633503437854,
+        "tolerance": 0.0001,
+        "reference_repeat_verified": true,
+        "reference_repeat_errors": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "E_ele_a": 0.0,
+          "E_disp_a": 0.0,
+          "E_pol_a": 0.0,
+          "drude_offset": 0.0,
+          "stress": 0.0,
+          "outputs_scaled": 0.0,
+          "outputs_elementwise": 0.0,
+          "gradients_scaled": 0.0,
+          "gradients_elementwise": 0.0,
+          "gradients": 65
+        }
+      },
+      "float64_frozen": {
+        "verified": true,
+        "errors": {
+          "E": 0.0,
+          "Fa": 1.4210854715202004e-14,
+          "E_ele_a": 0.0,
+          "E_disp_a": 0.0,
+          "E_pol_a": 2.3314683517128287e-15,
+          "drude_offset": 3.946495907847236e-17,
+          "outputs_scaled": 1.4101464178104121e-15,
+          "outputs_elementwise": 6.003468325848912e-15,
+          "gradients_scaled": 0.0,
+          "gradients_elementwise": 0.0,
+          "gradients": 0
+        },
+        "choices": [
+          {
+            "rule": "drude_mesh_field",
+            "selected": true,
+            "reason": "measured saving"
+          }
+        ],
+        "plain_ms": 99.0974489832297,
+        "replay_ms": 90.14427254442126,
+        "speedup": 1.0993205246001236,
+        "tolerance": 1e-08
+      },
+      "float64_train_stress": {
+        "verified": true,
+        "errors": {
+          "E": 0.0,
+          "Fa": 1.4210854715202004e-14,
+          "E_ele_a": 0.0,
+          "E_disp_a": 0.0,
+          "E_pol_a": 2.3314683517128287e-15,
+          "drude_offset": 3.946495907847236e-17,
+          "stress": 6.240938755369685e-17,
+          "outputs_scaled": 1.4101464178104121e-15,
+          "outputs_elementwise": 6.003468325848912e-15,
+          "gradients_scaled": 3.727907665027936e-15,
+          "gradients_elementwise": 7.768614427157382e-13,
+          "gradients": 65
+        },
+        "choices": [
+          {
+            "rule": "drude_mesh_field",
+            "selected": true,
+            "reason": "measured saving"
+          }
+        ],
+        "plain_ms": 407.2146940161474,
+        "replay_ms": 394.2000360111706,
+        "speedup": 1.0330153648301748,
+        "tolerance": 1e-08,
+        "reference_repeat_verified": true,
+        "reference_repeat_errors": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "E_ele_a": 0.0,
+          "E_disp_a": 0.0,
+          "E_pol_a": 0.0,
+          "drude_offset": 0.0,
+          "stress": 0.0,
+          "outputs_scaled": 0.0,
+          "outputs_elementwise": 0.0,
+          "gradients_scaled": 0.0,
+          "gradients_elementwise": 0.0,
+          "gradients": 65
+        }
+      }
+    },
+    "cuda": {
+      "float32_frozen": {
+        "verified": true,
+        "errors": {
+          "E": 7.62939453125e-06,
+          "Fa": 7.033348083496094e-06,
+          "E_ele_a": 9.5367431640625e-07,
+          "E_disp_a": 1.1920928955078125e-07,
+          "E_pol_a": 1.2367963790893555e-06,
+          "drude_offset": 1.4901161193847656e-08,
+          "outputs_scaled": 7.480609359262556e-07,
+          "outputs_elementwise": 4.583260306390002e-06,
+          "gradients_scaled": 0.0,
+          "gradients_elementwise": 0.0,
+          "gradients": 0
+        },
+        "choices": [
+          {
+            "rule": "drude_mesh_field",
+            "selected": true,
+            "reason": "measured saving"
+          }
+        ],
+        "plain_ms": 47.10799898020923,
+        "replay_ms": 38.19747897796333,
+        "speedup": 1.2332750809912485,
+        "tolerance": 0.0001
+      },
+      "float32_train_stress": {
+        "verified": true,
+        "errors": {
+          "E": 0.0,
+          "Fa": 8.58306884765625e-06,
+          "E_ele_a": 1.9073486328125e-06,
+          "E_disp_a": 1.1920928955078125e-07,
+          "E_pol_a": 1.8477439880371094e-06,
+          "drude_offset": 1.955777406692505e-08,
+          "stress": 1.7881393432617188e-07,
+          "outputs_scaled": 1.1175850127091046e-06,
+          "outputs_elementwise": 6.765772923245095e-06,
+          "gradients_scaled": 7.412373697784923e-07,
+          "gradients_elementwise": 7.162296969909221e-05,
+          "gradients": 65
+        },
+        "choices": [
+          {
+            "rule": "drude_mesh_field",
+            "selected": false,
+            "reason": "validation failed"
+          }
+        ],
+        "plain_ms": 186.527841957286,
+        "replay_ms": 185.3925929754041,
+        "speedup": 1.0061234861849766,
+        "tolerance": 0.0001,
+        "reference_repeat_verified": false,
+        "reference_repeat_errors": {
+          "E": 7.62939453125e-06,
+          "Fa": 8.58306884765625e-06,
+          "E_ele_a": 1.430511474609375e-06,
+          "E_disp_a": 2.9802322387695312e-08,
+          "E_pol_a": 1.4007091522216797e-06,
+          "drude_offset": 2.2351741790771484e-08,
+          "stress": 1.6245394363068044e-07,
+          "outputs_scaled": 8.472228000562123e-07,
+          "outputs_elementwise": 7.857086529838853e-06,
+          "gradients_scaled": 5.486529088242664e-06,
+          "gradients_elementwise": 0.0017988940235227346,
+          "gradients": 65
+        }
+      },
+      "float64_frozen": {
+        "verified": true,
+        "errors": {
+          "E": 0.0,
+          "Fa": 9.992007221626409e-15,
+          "E_ele_a": 1.3322676295501878e-15,
+          "E_disp_a": 2.220446049250313e-16,
+          "E_pol_a": 2.3037127760972e-15,
+          "drude_offset": 2.7647155398380363e-17,
+          "outputs_scaled": 1.3933589604555398e-15,
+          "outputs_elementwise": 9.146749624895627e-15,
+          "gradients_scaled": 0.0,
+          "gradients_elementwise": 0.0,
+          "gradients": 0
+        },
+        "choices": [
+          {
+            "rule": "drude_mesh_field",
+            "selected": true,
+            "reason": "measured saving"
+          }
+        ],
+        "plain_ms": 39.85770599683747,
+        "replay_ms": 33.8689039926976,
+        "speedup": 1.1768230234267723,
+        "tolerance": 1e-08
+      },
+      "float64_train_stress": {
+        "verified": true,
+        "errors": {
+          "E": 0.0,
+          "Fa": 8.881784197001252e-15,
+          "E_ele_a": 2.6645352591003757e-15,
+          "E_disp_a": 1.6653345369377348e-16,
+          "E_pol_a": 2.886579864025407e-15,
+          "drude_offset": 2.949029909160572e-17,
+          "stress": 2.220446049250313e-16,
+          "outputs_scaled": 1.745895564908146e-15,
+          "outputs_elementwise": 6.123220632421614e-15,
+          "gradients_scaled": 2.62334243094541e-15,
+          "gradients_elementwise": 2.932510396971691e-13,
+          "gradients": 65
+        },
+        "choices": [
+          {
+            "rule": "drude_mesh_field",
+            "selected": true,
+            "reason": "measured saving"
+          }
+        ],
+        "plain_ms": 140.84570400882512,
+        "replay_ms": 126.77121203159913,
+        "speedup": 1.1110227767935024,
+        "tolerance": 1e-08,
+        "reference_repeat_verified": true,
+        "reference_repeat_errors": {
+          "E": 0.0,
+          "Fa": 8.659739592076221e-15,
+          "E_ele_a": 1.7763568394002505e-15,
+          "E_disp_a": 2.7755575615628914e-17,
+          "E_pol_a": 2.886579864025407e-15,
+          "drude_offset": 6.245004513516506e-17,
+          "stress": 2.42861286636753e-16,
+          "outputs_scaled": 1.7459507848314652e-15,
+          "outputs_elementwise": 5.86412195400661e-15,
+          "gradients_scaled": 1.9334467267735897e-15,
+          "gradients_elementwise": 7.036763785159689e-13,
+          "gradients": 65
+        }
+      }
+    }
+  }
+}

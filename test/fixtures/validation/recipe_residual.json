@@ -1,0 +1,324 @@
+{
+  "scope": "Synthetic inputs and initialized models. Comparisons test execution and derivative agreement.",
+  "torch": "2.13.0+cu126",
+  "parity": {
+    "devices": [
+      "cpu",
+      "Tesla V100"
+    ],
+    "command": "python -m pytest -q test/test_recipe_physnet.py test/test_recipe_spookynet.py",
+    "comparison": "Mapped native weights with four combinations of recipe optimization and layer fusion, FP64. Compare outputs, forces and parameter gradients including absent gradients. PhysNet tap hooks run with layer fusion off.",
+    "physnet": "One or three ensemble members. A charged batch and an isolated atom. Nonzero radial and readout projections and perturbed residual gates. Include the configured non-hierarchicality term and the ensemble L2 penalty.",
+    "spookynet": "Charged multi-molecule batch, single molecule and isolated atom. Copy three fixed Performer matrices and activate zero input and block projections. Include forces in the loss.",
+    "atol_and_rtol": 1e-10
+  },
+  "cpu_inductor": {
+    "command": "python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_{name}.yaml --dtype {dtype} --atol {tol} --rtol {tol} {flags}",
+    "flags": {
+      "default": "",
+      "activated": "--activate-zero-matrices 0.08",
+      "charged": "--activate-zero-matrices 0.08 --probe-charge-spin"
+    },
+    "tolerance": {
+      "float32": 0.0005,
+      "float64": 1e-08
+    },
+    "workload": "CPU, one thread. Seed 142, two molecules with 5 and 4 atoms. Backpropagate sum(E**2) + sum(Fa**2). Count nonzero reference gradients separately from present gradients.",
+    "checks": 12,
+    "graphs_per_check": 1,
+    "changed_gradient_participation": 0,
+    "outside_tolerance": 0
+  },
+  "audit": {
+    "command": "python -m scripts.audit_coverage --probe-rbf --probe-forces --out coverage.json",
+    "named_presets": 64,
+    "built": 64,
+    "presets_with_projection_groups": 11,
+    "remaining_repeated_reads": {
+      "alphanet": [
+        4
+      ],
+      "equflashv2": [
+        2
+      ],
+      "equiformer": [
+        3
+      ],
+      "escn": [
+        2
+      ],
+      "leftnet": [
+        5
+      ],
+      "nequip": [
+        4
+      ],
+      "newtonnet": [
+        3
+      ],
+      "tece": [
+        2
+      ],
+      "visnet_lsrm": [
+        2
+      ]
+    }
+  },
+  "native_spookynet_projections": {
+    "target": {
+      "device": "cpu",
+      "torch": "2.13.0+cu126",
+      "cpu": "Intel(R) Xeon(R) Gold 6130 CPU @ 2.10GHz",
+      "threads": 1,
+      "precision": "highest",
+      "deterministic": false
+    },
+    "measurement": "One 16-atom molecule and 240 directed edges. Nonzero nuclear embedding and output taps. Hold the rest of the plan fixed. Median time for separate projections divided by grouped time over five ABBA rounds. No dispatch policy inferred.",
+    "speedup": {
+      "torch.float64": {
+        "frozen_energy_forces": 0.9735,
+        "force_training": 0.9758,
+        "gradient_relative_l2": 1.2958123101587856e-16
+      },
+      "torch.float32": {
+        "frozen_energy_forces": 0.9562,
+        "force_training": 0.9997,
+        "gradient_relative_l2": 5.46018241679704e-08
+      }
+    }
+  },
+  "pipelines": {
+    "physnet": {
+      "parameters": 1971014,
+      "projection_group_sizes": [
+        5
+      ],
+      "greedy": [
+        "gather_weighted_sum"
+      ],
+      "alternatives": 63,
+      "truncated": false,
+      "native_parity": {
+        "cpu": {
+          "comparisons": 16,
+          "max_abs": {
+            "E": 2.220446049250313e-16,
+            "E_disp_a": 0.0,
+            "E_ele_a": 0.0,
+            "Ea": 2.220446049250313e-16,
+            "Fa": 1.942890293094024e-16,
+            "M2": 0.0,
+            "Q": 7.771561172376096e-16,
+            "Qa": 0.0,
+            "gradients": 1.887379141862766e-15,
+            "l2_penalty": 0.0,
+            "nh_loss": 8.881784197001252e-16,
+            "readouts": 4.0245584642661925e-16,
+            "states": 2.886579864025407e-15
+          }
+        },
+        "cuda": {
+          "comparisons": 16,
+          "max_abs": {
+            "E": 1.6653345369377348e-15,
+            "E_disp_a": 0.0,
+            "E_ele_a": 8.326672684688674e-17,
+            "Ea": 6.661338147750939e-16,
+            "Fa": 1.8041124150158794e-16,
+            "M2": 2.6645352591003757e-15,
+            "Q": 1.7763568394002505e-15,
+            "Qa": 5.551115123125783e-16,
+            "gradients": 2.9976021664879227e-15,
+            "l2_penalty": 0.0,
+            "nh_loss": 0.0,
+            "readouts": 3.3306690738754696e-16,
+            "states": 2.831068712794149e-15
+          }
+        }
+      },
+      "cpu_inductor": {
+        "float64": {
+          "default": {
+            "gradients_compared": 176,
+            "max_abs": {
+              "E": 6.938893903907228e-18,
+              "Fa": 3.469446951953614e-17,
+              "gradients": 2.220446049250313e-16
+            }
+          },
+          "activated": {
+            "gradients_compared": 176,
+            "activated_matrices": 10,
+            "nonzero_gradients": 176,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 1.887379141862766e-15,
+              "gradients": 1.1368683772161603e-13
+            }
+          },
+          "charged": {
+            "gradients_compared": 176,
+            "activated_matrices": 10,
+            "nonzero_gradients": 176,
+            "max_abs": {
+              "E": 1.7763568394002505e-15,
+              "Fa": 1.5543122344752192e-15,
+              "gradients": 1.1368683772161603e-13
+            }
+          }
+        },
+        "float32": {
+          "default": {
+            "gradients_compared": 176,
+            "max_abs": {
+              "E": 1.862645149230957e-09,
+              "Fa": 2.7939677238464355e-09,
+              "gradients": 2.9802322387695312e-08
+            }
+          },
+          "activated": {
+            "gradients_compared": 176,
+            "activated_matrices": 10,
+            "nonzero_gradients": 176,
+            "max_abs": {
+              "E": 9.5367431640625e-07,
+              "Fa": 8.344650268554688e-07,
+              "gradients": 6.103515625e-05
+            }
+          },
+          "charged": {
+            "gradients_compared": 176,
+            "activated_matrices": 10,
+            "nonzero_gradients": 176,
+            "max_abs": {
+              "E": 1.9073486328125e-06,
+              "Fa": 5.662441253662109e-07,
+              "gradients": 6.866455078125e-05
+            }
+          }
+        }
+      }
+    },
+    "spookynet": {
+      "parameters": 498540,
+      "projection_group_sizes": [
+        9
+      ],
+      "greedy": [
+        "gather_weighted_sum"
+      ],
+      "alternatives": 15,
+      "truncated": false,
+      "native_parity": {
+        "cpu": {
+          "comparisons": 12,
+          "max_abs": {
+            "x": 1.3877787807814457e-16,
+            "y": 8.326672684688674e-17,
+            "raw_Ea": 2.7755575615628914e-17,
+            "raw_Qa": 2.7755575615628914e-17,
+            "rbf": 0.0,
+            "atom_embedding": 0.0,
+            "charge_embedding": 0.0,
+            "spin_embedding": 0.0,
+            "Ea": 2.7755575615628914e-17,
+            "Qa": 2.7755575615628914e-17,
+            "Q": 5.551115123125783e-17,
+            "M2": 2.220446049250313e-16,
+            "E_zbl_a": 0.0,
+            "E_ele_a": 3.469446951953614e-18,
+            "E_disp_a": 0.0,
+            "E": 5.551115123125783e-17,
+            "Fa": 2.220446049250313e-16,
+            "gradients": 2.220446049250313e-16
+          }
+        },
+        "cuda": {
+          "comparisons": 12,
+          "max_abs": {
+            "x": 1.6653345369377348e-16,
+            "y": 7.632783294297951e-17,
+            "raw_Ea": 4.163336342344337e-17,
+            "raw_Qa": 2.0816681711721685e-17,
+            "rbf": 0.0,
+            "atom_embedding": 0.0,
+            "charge_embedding": 0.0,
+            "spin_embedding": 0.0,
+            "Ea": 5.551115123125783e-17,
+            "Qa": 5.551115123125783e-17,
+            "Q": 1.3877787807814457e-17,
+            "M2": 1.3877787807814457e-17,
+            "E_zbl_a": 0.0,
+            "E_ele_a": 3.469446951953614e-18,
+            "E_disp_a": 0.0,
+            "E": 5.551115123125783e-17,
+            "Fa": 1.1102230246251565e-16,
+            "gradients": 1.6653345369377348e-16
+          }
+        }
+      },
+      "cpu_inductor": {
+        "float64": {
+          "default": {
+            "gradients_compared": 435,
+            "max_abs": {
+              "E": 3.469446951953614e-18,
+              "Fa": 1.1102230246251565e-16,
+              "gradients": 1.4210854715202004e-14
+            }
+          },
+          "activated": {
+            "gradients_compared": 435,
+            "activated_matrices": 51,
+            "nonzero_gradients": 409,
+            "max_abs": {
+              "E": 5.551115123125783e-17,
+              "Fa": 1.1102230246251565e-16,
+              "gradients": 2.1316282072803006e-14
+            }
+          },
+          "charged": {
+            "gradients_compared": 435,
+            "activated_matrices": 51,
+            "nonzero_gradients": 435,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 1.1102230246251565e-16,
+              "gradients": 3.552713678800501e-15
+            }
+          }
+        },
+        "float32": {
+          "default": {
+            "gradients_compared": 435,
+            "max_abs": {
+              "E": 7.450580596923828e-09,
+              "Fa": 5.960464477539063e-08,
+              "gradients": 3.814697265625e-06
+            }
+          },
+          "activated": {
+            "gradients_compared": 435,
+            "activated_matrices": 51,
+            "nonzero_gradients": 409,
+            "max_abs": {
+              "E": 5.960464477539063e-08,
+              "Fa": 1.1175870895385742e-08,
+              "gradients": 1.9073486328125e-06
+            }
+          },
+          "charged": {
+            "gradients_compared": 435,
+            "activated_matrices": 51,
+            "nonzero_gradients": 435,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 5.960464477539063e-08,
+              "gradients": 3.814697265625e-06
+            }
+          }
+        }
+      }
+    }
+  }
+}

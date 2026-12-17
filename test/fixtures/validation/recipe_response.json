@@ -1,0 +1,771 @@
+{
+  "torch": "2.13.0+cu126",
+  "scope": "Synthetic examples and initialized weights on the listed systems. Recalibrate before enabling an execution plan on a new workload.",
+  "atol_and_rtol": {
+    "float32": 0.0005,
+    "float64": 1e-08
+  },
+  "audit": {
+    "registered": 67,
+    "named": 64,
+    "built": 64,
+    "basis_probes": 64,
+    "ungrouped_basis_reads": {},
+    "native_projection_presets": 23,
+    "standalone": 13,
+    "modelhub": 43,
+    "named_examples": 39,
+    "without_example": [
+      "alignn",
+      "allscaip",
+      "chgnet",
+      "dimenet",
+      "dpa4",
+      "e2former_v3",
+      "e2former_v3_flash",
+      "eqnorm",
+      "equflash",
+      "esen",
+      "et",
+      "freecg",
+      "gemnet",
+      "gemnet-oc",
+      "gemnet-q",
+      "geodite",
+      "mace_polar",
+      "nequix",
+      "quinnet",
+      "spinconv",
+      "tensornet",
+      "tensornet2",
+      "visnet",
+      "visnet_pima",
+      "xpainn"
+    ],
+    "unassigned": [
+      "recipe_layers_example"
+    ],
+    "grammar_ops": 181,
+    "missing_ops": [],
+    "rewrite_rules": 36,
+    "unobserved_rules": [],
+    "command": "python -m scripts.audit_coverage --probe-rbf --probe-forces --out coverage.json",
+    "method": "The force probe uses a Dynamo recording backend. Operator and rewrite coverage counts occurrences in shipped programs.",
+    "modelhub_graphs": 41,
+    "native_force_controls": [
+      "recipe_e2former_lsr",
+      "recipe_equiformer"
+    ],
+    "examples": {
+      "dpa3": {
+        "parameters": 31377,
+        "greedy": [],
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "embedding": 1,
+            "index_add_": 9,
+            "linear": 17,
+            "matmul": 4
+          },
+          "gradients": 32,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "facto": {
+        "parameters": 19724,
+        "greedy": [
+          "gather_weighted_sum"
+        ],
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "index_add_": 13,
+            "linear": 81
+          },
+          "gradients": 106,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "hyff": {
+        "parameters": 2088610,
+        "greedy": [],
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "bmm": 4,
+            "einsum": 4,
+            "embedding": 1,
+            "index_add_": 8,
+            "linear": 43,
+            "matmul": 6
+          },
+          "gradients": 62,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "penne": {
+        "parameters": 6855,
+        "greedy": [],
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "embedding": 2,
+            "index_add_": 27,
+            "linear": 20
+          },
+          "gradients": 37,
+          "changed": [],
+          "failed": []
+        }
+      }
+    },
+    "native_projections": {
+      "dpa4": [
+        [
+          "pre_sequence.4.radial_feat_mlp.net.0",
+          "embed.env_embed.rbf_proj.0"
+        ]
+      ],
+      "geodite": [
+        [
+          "embed.node_init.radial_proj.linear",
+          "embed.node_init.density.linear",
+          "embed.edge_init.radial_proj.linear"
+        ]
+      ],
+      "xpainn": [
+        [
+          "blocks.0.message.rbf_lin",
+          "blocks.1.message.rbf_lin",
+          "blocks.2.message.rbf_lin"
+        ]
+      ]
+    }
+  },
+  "mapped_comparison": {
+    "method": "Mapped native weights versus compile_layers(recipe) with force loss. E, Fa and max_gradient are maximum absolute differences. Gradients count compared native parameter tensors. HyFF stacks the two gain gradients before comparison.",
+    "weights": "Use test_recipe_dpa3._models and _map_parameters with seed 70, test_recipe_facto._models, test_recipe_hyff._models and test_penne._matched_sites(True).",
+    "batch": "random_molecules(107, [5, 4, 1], density=0.12) or test_penne._inputs() for PENNe. Its SCF tolerance is 1e-4 in FP32 and 1e-10 in FP64.",
+    "loss": "mean(E**2) + mean((Fa - cos(Ra))**2)",
+    "changed_gradient_participation": [],
+    "outside_tolerance": [],
+    "cpu": {
+      "dpa3": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 3.469446951953614e-18,
+          "max_gradient": 1.1102230246251565e-16,
+          "gradients": 32
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 1.1641532182693481e-10,
+          "max_gradient": 5.960464477539063e-08,
+          "gradients": 32
+        }
+      },
+      "facto": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "max_gradient": 3.5670251474773096e-17,
+          "gradients": 106
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "max_gradient": 3.018067218363285e-08,
+          "gradients": 106
+        }
+      },
+      "hyff": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 9.75781955236954e-19,
+          "max_gradient": 2.7755575615628914e-17,
+          "gradients": 61
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 4.656612873077393e-10,
+          "max_gradient": 5.960464477539063e-08,
+          "gradients": 61
+        }
+      },
+      "penne": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 4.440892098500626e-16,
+          "max_gradient": 2.842170943040401e-14,
+          "gradients": 37
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 2.9802322387695312e-08,
+          "max_gradient": 0.0001220703125,
+          "gradients": 37
+        }
+      }
+    },
+    "cuda": {
+      "dpa3": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 1.734723475976807e-18,
+          "max_gradient": 5.551115123125783e-17,
+          "gradients": 32
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 1.862645149230957e-09,
+          "max_gradient": 2.9802322387695312e-08,
+          "gradients": 32
+        }
+      },
+      "facto": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "max_gradient": 4.603200551853495e-17,
+          "gradients": 106
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "max_gradient": 1.5730620361864567e-08,
+          "gradients": 106
+        }
+      },
+      "hyff": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 1.951563910473908e-18,
+          "max_gradient": 1.942890293094024e-16,
+          "gradients": 61
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 9.313225746154785e-10,
+          "max_gradient": 5.960464477539063e-08,
+          "gradients": 61
+        }
+      },
+      "penne": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 2.7755575615628914e-17,
+          "max_gradient": 1.1368683772161603e-13,
+          "gradients": 37
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 2.9802322387695312e-08,
+          "max_gradient": 1.52587890625e-05,
+          "gradients": 37
+        }
+      }
+    }
+  },
+  "cpu_inductor": {
+    "command": "python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_NAME.yaml --device cpu --dtype DTYPE --mode MODE --atol TOL --rtol TOL",
+    "native": "For the -native rows pass the architecture name instead of the recipe arguments. Add --activate-zero-matrices 0.04 --match-rng for DPA4.",
+    "method": "Seed 142, molecules 107 with [5, 4] atoms at density 0.12. Ordinary torch.compile with CPU Inductor. Training compares the gradient of sum(E**2) + sum(Fa**2). Inference differentiates the retained energy twice in separate calls. E, Fa, repeated_derivative and max_gradient give maximum absolute differences from eager execution. Acceptance uses elementwise absolute plus relative tolerances. Relative L2 is given for the gradient tensor with the largest absolute error.",
+    "limits": "Graph counts refer to the differentiable portion. Neighbor selection, opaque physical solvers and guarded native calls may execute separately. DPA4 keeps native FP64 training and native attention weights and degree norms in FP64 inference.",
+    "outside_tolerance": [],
+    "changed_gradient_participation": [],
+    "dpa4_active_fp64_inference": {
+      "method": "Active matrices with normal noise of standard deviation 0.04. Compare the same weights and input before and after preserving native envelope weights.",
+      "before": {
+        "E": {
+          "max_abs": 1.9234962422842727e-07,
+          "relative_l2": 1.7995146561453526e-08
+        },
+        "Fa": {
+          "max_abs": 8.437924403636998e-08,
+          "relative_l2": 1.503435491369945e-08
+        },
+        "energy_coordinate_gradient": {
+          "max_abs": 8.437924403636998e-08,
+          "relative_l2": 1.503435491369945e-08
+        },
+        "repeated_energy_coordinate_gradient": {
+          "max_abs": 8.437924403636998e-08,
+          "relative_l2": 1.503435491369945e-08
+        }
+      },
+      "after": {
+        "E": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "Fa": {
+          "max_abs": 8.881784197001252e-15,
+          "relative_l2": 8.577469339946808e-16
+        },
+        "energy_coordinate_gradient": {
+          "max_abs": 8.881784197001252e-15,
+          "relative_l2": 8.577469339946808e-16
+        },
+        "repeated_energy_coordinate_gradient": {
+          "max_abs": 8.881784197001252e-15,
+          "relative_l2": 8.577469339946808e-16
+        }
+      }
+    },
+    "results": {
+      "dpa3": {
+        "float32_training": {
+          "graphs": 1,
+          "operations": 322,
+          "E": 0.0,
+          "Fa": 1.4901161193847656e-08,
+          "max_gradient": 2.384185791015625e-07,
+          "parameter_at_max": "post_sequence.0.head.weight",
+          "relative_l2_for_parameter_at_max": 1.1835736268489242e-08,
+          "gradients": 32
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "operations": 323,
+          "E": 0.0,
+          "Fa": 1.4901161193847656e-08,
+          "repeated_derivative": 1.4901161193847656e-08
+        },
+        "float64_training": {
+          "graphs": 1,
+          "operations": 322,
+          "E": 0.0,
+          "Fa": 5.551115123125783e-17,
+          "max_gradient": 1.7763568394002505e-15,
+          "parameter_at_max": "post_sequence.0.head.bias",
+          "relative_l2_for_parameter_at_max": 1.7466481879380728e-16,
+          "gradients": 32
+        },
+        "float64_inference": {
+          "graphs": 1,
+          "operations": 323,
+          "E": 0.0,
+          "Fa": 4.163336342344337e-17,
+          "repeated_derivative": 4.163336342344337e-17
+        }
+      },
+      "facto": {
+        "float32_training": {
+          "graphs": 1,
+          "operations": 700,
+          "E": 7.450580596923828e-09,
+          "Fa": 7.450580596923828e-09,
+          "max_gradient": 1.9073486328125e-06,
+          "parameter_at_max": "post_sequence.1._apow",
+          "relative_l2_for_parameter_at_max": 1.6104637628340877e-07,
+          "gradients": 106
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "operations": 701,
+          "E": 7.450580596923828e-09,
+          "Fa": 7.450580596923828e-09,
+          "repeated_derivative": 7.450580596923828e-09
+        },
+        "float64_training": {
+          "graphs": 1,
+          "operations": 700,
+          "E": 1.1102230246251565e-16,
+          "Fa": 5.551115123125783e-17,
+          "max_gradient": 1.0658141036401503e-14,
+          "parameter_at_max": "post_sequence.1._a3",
+          "relative_l2_for_parameter_at_max": 5.642174290263049e-16,
+          "gradients": 106
+        },
+        "float64_inference": {
+          "graphs": 1,
+          "operations": 701,
+          "E": 1.1102230246251565e-16,
+          "Fa": 5.551115123125783e-17,
+          "repeated_derivative": 5.551115123125783e-17
+        }
+      },
+      "hyff": {
+        "float32_training": {
+          "graphs": 1,
+          "operations": 524,
+          "E": 5.960464477539063e-08,
+          "Fa": 3.725290298461914e-09,
+          "max_gradient": 1.9073486328125e-06,
+          "parameter_at_max": "post_sequence.0.heads.0.2.bias",
+          "relative_l2_for_parameter_at_max": 1.4088318825417413e-07,
+          "gradients": 62
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "operations": 525,
+          "E": 5.960464477539063e-08,
+          "Fa": 2.7939677238464355e-09,
+          "repeated_derivative": 2.7939677238464355e-09
+        },
+        "float64_training": {
+          "graphs": 1,
+          "operations": 524,
+          "E": 2.220446049250313e-16,
+          "Fa": 1.3877787807814457e-17,
+          "max_gradient": 1.7763568394002505e-15,
+          "parameter_at_max": "post_sequence.0.heads.0.2.bias",
+          "relative_l2_for_parameter_at_max": 1.31207701451104e-16,
+          "gradients": 62
+        },
+        "float64_inference": {
+          "graphs": 1,
+          "operations": 525,
+          "E": 2.220446049250313e-16,
+          "Fa": 1.214306433183765e-17,
+          "repeated_derivative": 1.214306433183765e-17
+        }
+      },
+      "penne": {
+        "float32_training": {
+          "graphs": 1,
+          "operations": 1041,
+          "E": 3.9637088775634766e-05,
+          "Fa": 1.0013580322265625e-05,
+          "max_gradient": 0.0017547607421875,
+          "parameter_at_max": "post_sequence.0.network.4.bias",
+          "relative_l2_for_parameter_at_max": 1.4462862286346746e-05,
+          "gradients": 37
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "operations": 980,
+          "E": 3.9637088775634766e-05,
+          "Fa": 1.0013580322265625e-05,
+          "repeated_derivative": 1.0013580322265625e-05
+        },
+        "float64_training": {
+          "graphs": 1,
+          "operations": 1041,
+          "E": 3.247402347028583e-14,
+          "Fa": 8.221201497349284e-14,
+          "max_gradient": 3.0411229090532288e-12,
+          "parameter_at_max": "post_sequence.0.network.4.bias",
+          "relative_l2_for_parameter_at_max": 2.5024347088839237e-14,
+          "gradients": 37
+        },
+        "float64_inference": {
+          "graphs": 1,
+          "operations": 980,
+          "E": 3.241851231905457e-14,
+          "Fa": 8.221201497349284e-14,
+          "repeated_derivative": 8.221201497349284e-14
+        }
+      },
+      "dpa4-native": {
+        "float32_training": {
+          "graphs": 1,
+          "operations": 1120,
+          "E": 9.5367431640625e-07,
+          "Fa": 2.86102294921875e-06,
+          "max_gradient": 0.00031280517578125,
+          "parameter_at_max": "pre_sequence.4.radial_feat_mlp.net.0.weight",
+          "relative_l2_for_parameter_at_max": 7.296175140555714e-07,
+          "gradients": 60
+        },
+        "float32_inference": {
+          "graphs": 11,
+          "operations": 1041,
+          "E": 9.5367431640625e-07,
+          "Fa": 2.86102294921875e-06,
+          "repeated_derivative": 2.86102294921875e-06
+        },
+        "float64_training": {
+          "graphs": 0,
+          "operations": 0,
+          "E": 0.0,
+          "Fa": 0.0,
+          "max_gradient": 0.0,
+          "parameter_at_max": "pre_sequence.2.embedding.weight",
+          "relative_l2_for_parameter_at_max": 0.0,
+          "gradients": 60
+        },
+        "float64_inference": {
+          "graphs": 19,
+          "operations": 607,
+          "E": 0.0,
+          "Fa": 8.881784197001252e-15,
+          "repeated_derivative": 8.881784197001252e-15
+        }
+      },
+      "geodite-native": {
+        "float32_training": {
+          "graphs": 1,
+          "operations": 935,
+          "E": 0.00014495849609375,
+          "Fa": 0.000732421875,
+          "max_gradient": 3.5,
+          "parameter_at_max": "post_sequence.2.screen_exponents",
+          "relative_l2_for_parameter_at_max": 1.45002033653522e-06,
+          "gradients": 93
+        },
+        "float32_inference": {
+          "graphs": 13,
+          "operations": 882,
+          "E": 0.00014495849609375,
+          "Fa": 0.000762939453125,
+          "repeated_derivative": 0.000762939453125
+        },
+        "float64_training": {
+          "graphs": 2,
+          "operations": 1870,
+          "E": 3.268496584496461e-13,
+          "Fa": 2.2737367544323206e-13,
+          "max_gradient": 2.3283064365386963e-09,
+          "parameter_at_max": "post_sequence.2.screen_coefs",
+          "relative_l2_for_parameter_at_max": 1.480433320783084e-15,
+          "gradients": 93
+        },
+        "float64_inference": {
+          "graphs": 13,
+          "operations": 882,
+          "E": 3.410605131648481e-13,
+          "Fa": 2.2737367544323206e-13,
+          "repeated_derivative": 2.2737367544323206e-13
+        }
+      },
+      "xpainn-native": {
+        "float32_training": {
+          "graphs": 1,
+          "operations": 1089,
+          "E": 1.4901161193847656e-08,
+          "Fa": 7.450580596923828e-09,
+          "max_gradient": 2.35741026699543e-07,
+          "parameter_at_max": "blocks.0.update.update_V.bias",
+          "relative_l2_for_parameter_at_max": 8.937412047240838e-06,
+          "gradients": 52
+        },
+        "float32_inference": {
+          "graphs": 7,
+          "operations": 1061,
+          "E": 1.4901161193847656e-08,
+          "Fa": 1.4901161193847656e-08,
+          "repeated_derivative": 1.4901161193847656e-08
+        },
+        "float64_training": {
+          "graphs": 1,
+          "operations": 1089,
+          "E": 5.551115123125783e-17,
+          "Fa": 1.3877787807814457e-17,
+          "max_gradient": 4.490765398434959e-16,
+          "parameter_at_max": "blocks.0.update.update_V.bias",
+          "relative_l2_for_parameter_at_max": 1.7493421268524083e-14,
+          "gradients": 52
+        },
+        "float64_inference": {
+          "graphs": 7,
+          "operations": 1061,
+          "E": 5.551115123125783e-17,
+          "Fa": 1.3877787807814457e-17,
+          "repeated_derivative": 1.3877787807814457e-17
+        }
+      },
+      "penne-native": {
+        "float32_training": {
+          "graphs": 1,
+          "operations": 1281,
+          "E": 5.2034854888916016e-05,
+          "Fa": 2.6345252990722656e-05,
+          "max_gradient": 0.0012974739074707031,
+          "parameter_at_max": "post_sequence.0.network.4.bias",
+          "relative_l2_for_parameter_at_max": 4.922991762782623e-05,
+          "gradients": 65
+        },
+        "float32_inference": {
+          "graphs": 1,
+          "operations": 1220,
+          "E": 5.2034854888916016e-05,
+          "Fa": 2.6345252990722656e-05,
+          "repeated_derivative": 2.6345252990722656e-05
+        },
+        "float64_training": {
+          "graphs": 1,
+          "operations": 1281,
+          "E": 6.816769371198461e-14,
+          "Fa": 1.7763568394002505e-14,
+          "max_gradient": 1.0440537323574972e-12,
+          "parameter_at_max": "post_sequence.0.network.4.bias",
+          "relative_l2_for_parameter_at_max": 3.198157324047577e-14,
+          "gradients": 65
+        },
+        "float64_inference": {
+          "graphs": 1,
+          "operations": 1220,
+          "E": 6.816769371198461e-14,
+          "Fa": 1.7763568394002505e-14,
+          "repeated_derivative": 1.7763568394002505e-14
+        }
+      }
+    }
+  },
+  "radial_calibration": {
+    "command": "python -m scripts.calibrate_layers --only NAME --device DEVICE --atoms 32 --mode train --dtype float32 --max-variants 12 --algebra --repeats 9 --replay --expected-calls 1000 --out profile.json",
+    "settings": "Calibration tolerance 1e-4. Deterministic algorithms, one CPU thread. Seed 25 for the batch and 241 for default weights. Only compare plain_ms and auto_ms as distinct execution paths when selected is true.",
+    "targets": {
+      "cpu": {
+        "device": "cpu",
+        "torch": "2.13.0+cu126",
+        "cpu": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+        "threads": 1,
+        "precision": "highest",
+        "deterministic": true
+      },
+      "cuda": {
+        "device": "cuda",
+        "torch": "2.13.0+cu126",
+        "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+        "threads": 1,
+        "precision": "highest",
+        "deterministic": true,
+        "accelerator": "Tesla V100-PCIE-32GB",
+        "capability": [
+          7,
+          0
+        ],
+        "multiprocessors": 80,
+        "memory": 34072559616,
+        "cuda": "12.6",
+        "hip": null
+      }
+    },
+    "workloads": {
+      "cpu": {
+        "dpa4": {
+          "input_shape": [
+            710,
+            16
+          ],
+          "widths": [
+            64,
+            32
+          ],
+          "verified": true,
+          "selected": false,
+          "reason": "no consistent saving",
+          "break_even_calls": null,
+          "plain_ms": 316.0376,
+          "auto_ms": 316.6624,
+          "abs_error_vs_plain": {
+            "E": 0.0,
+            "Fa": 0.0
+          }
+        },
+        "geodite": {
+          "input_shape": [
+            710,
+            12
+          ],
+          "widths": [
+            192,
+            1,
+            192
+          ],
+          "verified": true,
+          "selected": false,
+          "reason": "no consistent saving",
+          "break_even_calls": null,
+          "plain_ms": 564.0355,
+          "auto_ms": 565.5787,
+          "abs_error_vs_plain": {
+            "E": 0.0,
+            "Fa": 0.0
+          }
+        },
+        "xpainn": {
+          "input_shape": [
+            992,
+            20
+          ],
+          "widths": [
+            576,
+            576,
+            576
+          ],
+          "verified": true,
+          "selected": false,
+          "reason": "no consistent saving",
+          "break_even_calls": null,
+          "plain_ms": 295.1539,
+          "auto_ms": 293.4443,
+          "abs_error_vs_plain": {
+            "E": 0.0,
+            "Fa": 0.0
+          }
+        }
+      },
+      "cuda": {
+        "dpa4": {
+          "input_shape": [
+            710,
+            16
+          ],
+          "widths": [
+            64,
+            32
+          ],
+          "verified": true,
+          "selected": false,
+          "reason": "no consistent saving",
+          "break_even_calls": null,
+          "plain_ms": 109.7278,
+          "auto_ms": 110.499,
+          "abs_error_vs_plain": {
+            "E": 0.0,
+            "Fa": 0.0
+          }
+        },
+        "geodite": {
+          "input_shape": [
+            710,
+            12
+          ],
+          "widths": [
+            192,
+            1,
+            192
+          ],
+          "verified": true,
+          "selected": true,
+          "reason": "measured saving",
+          "break_even_calls": 25,
+          "plain_ms": 89.7746,
+          "auto_ms": 88.3615,
+          "abs_error_vs_plain": {
+            "E": 0.0,
+            "Fa": 8.344650268554688e-07
+          }
+        },
+        "xpainn": {
+          "input_shape": [
+            992,
+            20
+          ],
+          "widths": [
+            576,
+            576,
+            576
+          ],
+          "verified": true,
+          "selected": false,
+          "reason": "no consistent saving",
+          "break_even_calls": null,
+          "plain_ms": 95.2416,
+          "auto_ms": 90.2121,
+          "abs_error_vs_plain": {
+            "E": 0.0,
+            "Fa": 0.0
+          }
+        }
+      }
+    }
+  }
+}

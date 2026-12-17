@@ -1,0 +1,1044 @@
+{
+  "scope": "Benchmark summary. Generate a deployment profile on the target machine. Initialized weights with seed 241. One host thread, FP32, highest matmul precision. Shared machines. CPU and GPU use the same geometries for 32 and 64 atoms.",
+  "protocol": [
+    "Median synchronized wall time in ms. Each candidate measured alone with all other policy choices off. The reference may reuse an identical cutoff tensor. Alternate the order of the two paths after warmup. Training includes energy, forces and backward of mean(E\u00b2) + mean(F\u00b2), no optimizer.",
+    "A verified rule needs a majority of positive paired savings, median gain minus one median absolute deviation above zero, and enough expected calls (10000) to strictly repay max(first_ms - candidate_ms, 0). 32 MiB additional workspace budget per rule. First call includes dispatch and available compiler caches.",
+    "Max absolute error per tensor divided by 1 + absolute maximum of the reference. Bound 1e-4 on outputs and gradients. Native reference unless --reference float64 is explicitly chosen. The double-precision reference is excluded from timing. Rejected numerical trials are not timed.",
+    "HcgC uses frame 0 for calibration. Fresh TorchInductor and Triton cache directories for the native experiment, then reuse of these directories for the double-reference experiment. Holdout frames use the unchanged policy against the original pipeline with the plan off. The native FP32 path can vary between executions.",
+    "All runs use initialized defaults. SO3LR shares the SO3krates core. Speedups, memory and startup estimates depend on the hardware, code, system load and cached compilations."
+  ],
+  "targets": {
+    "cpu": {
+      "device": "cpu",
+      "torch": "2.13.0+cu126",
+      "cpu": "Intel(R) Xeon(R) Gold 6130 CPU @ 2.10GHz",
+      "threads": 1,
+      "precision": "highest",
+      "deterministic": false
+    },
+    "cuda": {
+      "device": "cuda",
+      "torch": "2.13.0+cu126",
+      "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+      "threads": 1,
+      "precision": "highest",
+      "deterministic": false,
+      "accelerator": "Tesla V100-PCIE-32GB",
+      "capability": [
+        7,
+        0
+      ],
+      "multiprocessors": 80,
+      "memory": 34072559616,
+      "cuda": "12.6",
+      "hip": null
+    }
+  },
+  "experiments": [
+    {
+      "command": "python -m scripts.calibrate_layers --device cpu --only physnet schnet --atoms 32 --mode train --repeats 10 --expected-calls 10000 --out cpu-final.json",
+      "target": "cpu",
+      "source": "32 atoms, seed 25",
+      "mode": "train",
+      "reference": "native",
+      "trials": [
+        {
+          "model": "physnet",
+          "rule": "radial_projection",
+          "shape": [
+            992,
+            64
+          ],
+          "workspace_bytes": 2703360,
+          "plain_ms": 60.53106,
+          "candidate_ms": 60.75817,
+          "first_ms": 60.39959,
+          "peak_extra_bytes": null,
+          "paired_deltas_ms": [
+            3.620712,
+            -3.711575,
+            0.277532,
+            -1.939782,
+            -10.23789,
+            -7.6198,
+            -8.834954,
+            0.753891,
+            -0.284534,
+            4.187395
+          ],
+          "saving_ms": 0.0,
+          "break_even_calls": null,
+          "selected": false,
+          "reason": "no consistent saving",
+          "errors": {
+            "E": 0.0,
+            "Fa": 0.0,
+            "E_ele_a": 0.0,
+            "E_disp_a": 0.0,
+            "outputs_scaled": 0.0,
+            "gradients_scaled": 0.0,
+            "gradients": 176
+          }
+        },
+        {
+          "model": "schnet",
+          "rule": "radial_projection",
+          "shape": [
+            504,
+            128
+          ],
+          "workspace_bytes": 1296384,
+          "plain_ms": 87.91914,
+          "candidate_ms": 73.86976,
+          "first_ms": 68.72542,
+          "peak_extra_bytes": null,
+          "paired_deltas_ms": [
+            17.25894,
+            20.16671,
+            19.09857,
+            6.130431,
+            11.7299,
+            10.7166,
+            37.42785,
+            23.07767,
+            14.52696,
+            9.226087
+          ],
+          "saving_ms": 11.1679,
+          "break_even_calls": 1,
+          "selected": true,
+          "reason": "measured saving",
+          "errors": {
+            "E": 0.0,
+            "Fa": 1.013279e-06,
+            "E_ele_a": 0.0,
+            "E_disp_a": 0.0,
+            "outputs_scaled": 1.638879e-07,
+            "gradients_scaled": 1.958708e-07,
+            "gradients": 48
+          }
+        }
+      ]
+    },
+    {
+      "command": "python -m scripts.calibrate_layers --device cuda --only physnet schnet --atoms 32 --mode train --repeats 10 --expected-calls 10000 --out cuda32.json",
+      "target": "cuda",
+      "source": "32 atoms, seed 25",
+      "mode": "train",
+      "reference": "native",
+      "trials": [
+        {
+          "model": "physnet",
+          "rule": "exponential_gaussian",
+          "shape": [
+            992
+          ],
+          "workspace_bytes": 0,
+          "plain_ms": 44.7047,
+          "candidate_ms": 44.43225,
+          "first_ms": 1194.254,
+          "peak_extra_bytes": 0,
+          "paired_deltas_ms": [
+            0.650796,
+            -3.172708,
+            0.378019,
+            -0.089355,
+            -0.566535,
+            0.017188,
+            -0.522421,
+            0.452801,
+            0.515888,
+            -0.635305
+          ],
+          "saving_ms": 0.0,
+          "break_even_calls": null,
+          "selected": false,
+          "reason": "no consistent saving",
+          "errors": {
+            "E": 0.0,
+            "Fa": 1.862645e-09,
+            "E_ele_a": 0.0,
+            "E_disp_a": 4.656613e-10,
+            "outputs_scaled": 1.830726e-09,
+            "gradients_scaled": 0.0,
+            "gradients": 176
+          }
+        },
+        {
+          "model": "physnet",
+          "rule": "radial_projection",
+          "shape": [
+            992,
+            64
+          ],
+          "workspace_bytes": 2703360,
+          "plain_ms": 44.51221,
+          "candidate_ms": 44.23495,
+          "first_ms": 48.45792,
+          "peak_extra_bytes": 1523712,
+          "paired_deltas_ms": [
+            1.048465,
+            -0.203073,
+            -0.479726,
+            -0.867867,
+            0.54477,
+            0.331683,
+            -0.521436,
+            -0.393925,
+            -0.509871,
+            0.647652
+          ],
+          "saving_ms": 0.0,
+          "break_even_calls": null,
+          "selected": false,
+          "reason": "no consistent saving",
+          "errors": {
+            "E": 0.0,
+            "Fa": 1.862645e-09,
+            "E_ele_a": 0.0,
+            "E_disp_a": 9.313226e-10,
+            "outputs_scaled": 1.830726e-09,
+            "gradients_scaled": 9.207338e-10,
+            "gradients": 176
+          }
+        },
+        {
+          "model": "schnet",
+          "rule": "radial_projection",
+          "shape": [
+            504,
+            128
+          ],
+          "workspace_bytes": 1296384,
+          "plain_ms": 19.14194,
+          "candidate_ms": 19.57672,
+          "first_ms": 19.76669,
+          "peak_extra_bytes": 0,
+          "paired_deltas_ms": [
+            -1.746584,
+            -0.578451,
+            -0.86172,
+            -0.612195,
+            -0.17592,
+            -0.269252,
+            -0.44493,
+            0.006382,
+            -0.047524,
+            -0.351837
+          ],
+          "saving_ms": 0.0,
+          "break_even_calls": null,
+          "selected": false,
+          "reason": "no consistent saving",
+          "errors": {
+            "E": 4.768372e-07,
+            "Fa": 1.907349e-06,
+            "E_ele_a": 2.980232e-08,
+            "E_disp_a": 0.0,
+            "outputs_scaled": 3.084948e-07,
+            "gradients_scaled": 3.182901e-07,
+            "gradients": 48
+          }
+        }
+      ],
+      "job": 6492283
+    },
+    {
+      "command": "python -m scripts.calibrate_layers --device cpu --only physnet schnet --atoms 64 --mode train --repeats 10 --expected-calls 10000 --out cpu64.json",
+      "target": "cpu",
+      "source": "64 atoms, seed 25",
+      "mode": "train",
+      "reference": "native",
+      "trials": [
+        {
+          "model": "physnet",
+          "rule": "radial_projection",
+          "shape": [
+            3872,
+            64
+          ],
+          "workspace_bytes": 10076160,
+          "plain_ms": 132.8654,
+          "candidate_ms": 142.8742,
+          "first_ms": 153.5886,
+          "peak_extra_bytes": null,
+          "paired_deltas_ms": [
+            10.76202,
+            -18.23655,
+            -13.92086,
+            -23.6613,
+            -17.28393,
+            -6.07974,
+            -16.43331,
+            -8.953981,
+            -8.153404,
+            -3.729446
+          ],
+          "saving_ms": 0.0,
+          "break_even_calls": null,
+          "selected": false,
+          "reason": "no consistent saving",
+          "errors": {
+            "E": 0.0,
+            "Fa": 0.0,
+            "E_ele_a": 0.0,
+            "E_disp_a": 0.0,
+            "outputs_scaled": 0.0,
+            "gradients_scaled": 0.0,
+            "gradients": 176
+          }
+        },
+        {
+          "model": "schnet",
+          "rule": "radial_projection",
+          "shape": [
+            1306,
+            128
+          ],
+          "workspace_bytes": 2938880,
+          "plain_ms": 215.8583,
+          "candidate_ms": 167.918,
+          "first_ms": 168.1909,
+          "peak_extra_bytes": null,
+          "paired_deltas_ms": [
+            86.88985,
+            56.86748,
+            50.16059,
+            77.90634,
+            46.50874,
+            55.33888,
+            45.38972,
+            50.69505,
+            37.12329,
+            28.08044
+          ],
+          "saving_ms": 44.68894,
+          "break_even_calls": 1,
+          "selected": true,
+          "reason": "measured saving",
+          "errors": {
+            "E": 0.0,
+            "Fa": 1.072884e-06,
+            "E_ele_a": 0.0,
+            "E_disp_a": 0.0,
+            "outputs_scaled": 1.94612e-07,
+            "gradients_scaled": 1.994031e-07,
+            "gradients": 48
+          }
+        }
+      ]
+    },
+    {
+      "command": "python -m scripts.calibrate_layers --device cuda --only physnet schnet penne --atoms 64 --mode train --repeats 10 --expected-calls 10000 --out short-train.json",
+      "target": "cuda",
+      "source": "64 atoms, seed 25",
+      "mode": "train",
+      "reference": "native",
+      "trials": [
+        {
+          "model": "physnet",
+          "rule": "exponential_gaussian",
+          "shape": [
+            3872
+          ],
+          "workspace_bytes": 0,
+          "plain_ms": 45.57501,
+          "candidate_ms": 46.27669,
+          "first_ms": 1242.558,
+          "peak_extra_bytes": 0,
+          "paired_deltas_ms": [
+            -0.106242,
+            -3.853963,
+            -0.826144,
+            -0.0617,
+            -0.85289,
+            -1.410873,
+            -1.411076,
+            -0.851977,
+            -1.169598,
+            0.362424
+          ],
+          "saving_ms": 0.0,
+          "break_even_calls": null,
+          "selected": false,
+          "reason": "no consistent saving",
+          "errors": {
+            "E": 5.960464e-08,
+            "Fa": 2.328306e-09,
+            "E_ele_a": 0.0,
+            "E_disp_a": 2.793968e-09,
+            "outputs_scaled": 4.062052e-08,
+            "gradients_scaled": 2.344301e-07,
+            "gradients": 176
+          }
+        },
+        {
+          "model": "physnet",
+          "rule": "radial_projection",
+          "shape": [
+            3872,
+            64
+          ],
+          "workspace_bytes": 10076160,
+          "plain_ms": 45.62429,
+          "candidate_ms": 45.7479,
+          "first_ms": 51.37735,
+          "peak_extra_bytes": 6971392,
+          "paired_deltas_ms": [
+            -0.477284,
+            1.065671,
+            0.315289,
+            0.053408,
+            1.674051,
+            -0.005392,
+            0.510521,
+            0.479807,
+            0.812733,
+            -0.783475
+          ],
+          "saving_ms": -0.01151452,
+          "break_even_calls": null,
+          "selected": false,
+          "reason": "no consistent saving",
+          "errors": {
+            "E": 2.980232e-08,
+            "Fa": 1.210719e-08,
+            "E_ele_a": 0.0,
+            "E_disp_a": 4.656613e-09,
+            "outputs_scaled": 2.031026e-08,
+            "gradients_scaled": 1.918806e-07,
+            "gradients": 176
+          }
+        },
+        {
+          "model": "schnet",
+          "rule": "radial_projection",
+          "shape": [
+            1306,
+            128
+          ],
+          "workspace_bytes": 2938880,
+          "plain_ms": 20.58653,
+          "candidate_ms": 20.79055,
+          "first_ms": 22.05794,
+          "peak_extra_bytes": 2531840,
+          "paired_deltas_ms": [
+            -0.270811,
+            -0.638366,
+            0.361577,
+            -0.378617,
+            -0.242171,
+            -0.008655,
+            -0.266279,
+            -0.104979,
+            0.398745,
+            -0.823185
+          ],
+          "saving_ms": 0.0,
+          "break_even_calls": null,
+          "selected": false,
+          "reason": "no consistent saving",
+          "errors": {
+            "E": 6.67572e-06,
+            "Fa": 1.66893e-06,
+            "E_ele_a": 5.587935e-08,
+            "E_disp_a": 1.862645e-09,
+            "outputs_scaled": 4.050211e-07,
+            "gradients_scaled": 1.69521e-06,
+            "gradients": 48
+          }
+        },
+        {
+          "model": "penne",
+          "rule": "drude_pairs",
+          "shape": [
+            64,
+            3
+          ],
+          "workspace_bytes": 0,
+          "plain_ms": 67.37721,
+          "candidate_ms": 54.83795,
+          "first_ms": 295.917,
+          "peak_extra_bytes": 0,
+          "paired_deltas_ms": [
+            13.35635,
+            12.96788,
+            13.2719,
+            12.77779,
+            12.29279,
+            11.64086,
+            11.54707,
+            12.15292,
+            12.35797,
+            13.13788
+          ],
+          "saving_ms": 12.0754,
+          "break_even_calls": 20,
+          "selected": true,
+          "reason": "measured saving",
+          "errors": {
+            "E": 0.0001335144,
+            "Fa": 0.0002012253,
+            "E_ele_a": 0.0001202226,
+            "E_disp_a": 1.788139e-07,
+            "E_pol_a": 8.968607e-05,
+            "drude_offset": 8.1287e-08,
+            "outputs_scaled": 8.924356e-05,
+            "gradients_scaled": 1.693947e-05,
+            "gradients": 65
+          }
+        }
+      ],
+      "job": 6492252
+    },
+    {
+      "command": "python -m scripts.calibrate_layers --device cuda --only physnet schnet penne --atoms 64 --mode frozen --repeats 10 --expected-calls 10000 --out short-frozen.json",
+      "target": "cuda",
+      "source": "64 atoms, seed 25",
+      "mode": "frozen",
+      "reference": "native",
+      "trials": [
+        {
+          "model": "physnet",
+          "rule": "exponential_gaussian",
+          "shape": [
+            3872
+          ],
+          "workspace_bytes": 0,
+          "plain_ms": 15.55823,
+          "candidate_ms": 15.96562,
+          "first_ms": 1155.077,
+          "peak_extra_bytes": 0,
+          "paired_deltas_ms": [
+            -0.274859,
+            -0.407021,
+            -0.321745,
+            -0.555313,
+            -0.563918,
+            -0.682361,
+            -0.530104,
+            -0.510156,
+            -0.057376,
+            -0.464154
+          ],
+          "saving_ms": 0.0,
+          "break_even_calls": null,
+          "selected": false,
+          "reason": "no consistent saving",
+          "errors": {
+            "E": 0.0,
+            "Fa": 1.234002e-08,
+            "E_ele_a": 0.0,
+            "E_disp_a": 9.313226e-10,
+            "outputs_scaled": 1.206327e-08,
+            "gradients_scaled": 0.0,
+            "gradients": 0
+          }
+        },
+        {
+          "model": "physnet",
+          "rule": "radial_projection",
+          "shape": [
+            3872,
+            64
+          ],
+          "workspace_bytes": 10076160,
+          "plain_ms": 16.03118,
+          "candidate_ms": 16.21613,
+          "first_ms": 29.30199,
+          "peak_extra_bytes": 15892480,
+          "paired_deltas_ms": [
+            -0.402053,
+            -0.680185,
+            0.104598,
+            -1.228766,
+            -0.758231,
+            -9.3e-05,
+            -0.207663,
+            -0.341499,
+            -0.542715,
+            0.112845
+          ],
+          "saving_ms": 0.0,
+          "break_even_calls": null,
+          "selected": false,
+          "reason": "no consistent saving",
+          "errors": {
+            "E": 0.0,
+            "Fa": 3.72529e-09,
+            "E_ele_a": 0.0,
+            "E_disp_a": 4.656613e-10,
+            "outputs_scaled": 3.641741e-09,
+            "gradients_scaled": 0.0,
+            "gradients": 0
+          }
+        },
+        {
+          "model": "schnet",
+          "rule": "radial_projection",
+          "shape": [
+            1306,
+            128
+          ],
+          "workspace_bytes": 2938880,
+          "plain_ms": 7.70359,
+          "candidate_ms": 8.14294,
+          "first_ms": 8.494163,
+          "peak_extra_bytes": 4372992,
+          "paired_deltas_ms": [
+            -0.105189,
+            -0.544216,
+            -0.272122,
+            -0.348006,
+            -0.772775,
+            -0.581301,
+            -0.40638,
+            -0.308178,
+            -0.436042,
+            -0.315003
+          ],
+          "saving_ms": 0.0,
+          "break_even_calls": null,
+          "selected": false,
+          "reason": "no consistent saving",
+          "errors": {
+            "E": 3.814697e-06,
+            "Fa": 1.370907e-06,
+            "E_ele_a": 3.911555e-08,
+            "E_disp_a": 1.862645e-09,
+            "outputs_scaled": 2.486709e-07,
+            "gradients_scaled": 0.0,
+            "gradients": 0
+          }
+        },
+        {
+          "model": "penne",
+          "rule": "drude_pairs",
+          "shape": [
+            64,
+            3
+          ],
+          "workspace_bytes": 0,
+          "selected": false,
+          "reason": "validation failed",
+          "errors": {
+            "E": 0.0004396439,
+            "Fa": 0.0002002716,
+            "E_ele_a": 0.0001202822,
+            "E_disp_a": 1.192093e-07,
+            "E_pol_a": 0.0001158069,
+            "drude_offset": 8.35862e-08,
+            "outputs_scaled": 0.0001152347,
+            "gradients_scaled": 0.0,
+            "gradients": 0
+          }
+        }
+      ],
+      "job": 6492252
+    },
+    {
+      "command": "python -m scripts.calibrate_layers --device cuda --only so3lr penne --hcg-frame 0 --holdout 3 6 --mode train --repeats 8 --expected-calls 10000 --out long-final.json",
+      "target": "cuda",
+      "source": "HcgC 545 frame 0",
+      "mode": "train",
+      "reference": "native",
+      "trials": [
+        {
+          "model": "so3lr",
+          "rule": "pair_energies",
+          "shape": [
+            296480
+          ],
+          "workspace_bytes": 0,
+          "plain_ms": 87.35447,
+          "candidate_ms": 73.88966,
+          "first_ms": 47307.67,
+          "peak_extra_bytes": 0,
+          "paired_deltas_ms": [
+            13.60032,
+            13.4678,
+            13.44196,
+            13.27615,
+            12.32384,
+            13.38223,
+            13.44862,
+            14.01162
+          ],
+          "saving_ms": 13.33625,
+          "break_even_calls": 3542,
+          "selected": true,
+          "reason": "measured saving",
+          "errors": {
+            "E": 0.0,
+            "Fa": 3.814697e-06,
+            "E_ele_a": 8.583069e-06,
+            "E_disp_a": 1.490116e-08,
+            "outputs_scaled": 7.414902e-07,
+            "gradients_scaled": 7.242735e-07,
+            "gradients": 121
+          }
+        },
+        {
+          "model": "penne",
+          "rule": "drude_pairs",
+          "shape": [
+            545,
+            3
+          ],
+          "workspace_bytes": 0,
+          "selected": false,
+          "reason": "validation failed",
+          "errors": {
+            "E": 0.002960205,
+            "Fa": 0.0002499819,
+            "E_ele_a": 0.0002305508,
+            "E_disp_a": 5.960464e-07,
+            "E_pol_a": 0.0002635559,
+            "drude_offset": 3.749738e-07,
+            "outputs_scaled": 0.000260895,
+            "gradients_scaled": 3.374586e-05,
+            "gradients": 65
+          }
+        }
+      ],
+      "job": 6492251,
+      "holdout": {
+        "so3lr": {
+          "3": {
+            "plain_ms": 89.72945,
+            "auto_ms": 75.09909,
+            "abs_error_vs_plain": {
+              "E": 9.155273e-05,
+              "Fa": 4.291534e-06
+            },
+            "choices": [
+              {
+                "rule": "pair_energies",
+                "selected": true,
+                "reason": "measured saving"
+              }
+            ]
+          },
+          "6": {
+            "plain_ms": 89.85373,
+            "auto_ms": 74.94493,
+            "abs_error_vs_plain": {
+              "E": 3.051758e-05,
+              "Fa": 5.722046e-06
+            },
+            "choices": [
+              {
+                "rule": "pair_energies",
+                "selected": true,
+                "reason": "measured saving"
+              }
+            ]
+          }
+        },
+        "penne": {
+          "3": {
+            "plain_ms": 542.5689,
+            "auto_ms": 545.3788,
+            "abs_error_vs_plain": {
+              "E": 0.001831055,
+              "Fa": 0.0001173019
+            },
+            "choices": [
+              {
+                "rule": "drude_pairs",
+                "selected": false,
+                "reason": "no measurements"
+              }
+            ]
+          },
+          "6": {
+            "plain_ms": 544.9305,
+            "auto_ms": 546.7224,
+            "abs_error_vs_plain": {
+              "E": 0.0003967285,
+              "Fa": 6.866455e-05
+            },
+            "choices": [
+              {
+                "rule": "drude_pairs",
+                "selected": false,
+                "reason": "no measurements"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "command": "python -m scripts.calibrate_layers --device cuda --only penne --hcg-frame 0 --holdout 3 6 --reference float64 --mode train --repeats 8 --expected-calls 10000 --out long-gold.json",
+      "target": "cuda",
+      "source": "HcgC 545 frame 0",
+      "mode": "train",
+      "reference": "float64",
+      "trials": [
+        {
+          "model": "penne",
+          "rule": "drude_pairs",
+          "shape": [
+            545,
+            3
+          ],
+          "workspace_bytes": 0,
+          "plain_ms": 541.0456,
+          "candidate_ms": 74.32443,
+          "first_ms": 1264.767,
+          "peak_extra_bytes": 0,
+          "paired_deltas_ms": [
+            468.9585,
+            467.2384,
+            653.1837,
+            466.4488,
+            466.0607,
+            464.5438,
+            470.3512,
+            465.3694
+          ],
+          "saving_ms": 465.0491,
+          "break_even_calls": 3,
+          "selected": true,
+          "reason": "measured saving",
+          "errors": {
+            "E": 6.107065e-05,
+            "Fa": 7.676075e-06,
+            "E_ele_a": 1.185423e-06,
+            "E_disp_a": 1.539466e-06,
+            "E_pol_a": 1.662771e-07,
+            "drude_offset": 1.662215e-08,
+            "outputs_scaled": 6.543816e-07,
+            "gradients_scaled": 8.083486e-07,
+            "gradients": 65
+          }
+        }
+      ],
+      "job": 6492251,
+      "native_errors": {
+        "penne": {
+          "E": 0.002433741,
+          "Fa": 0.000245253,
+          "E_ele_a": 0.0002443273,
+          "E_disp_a": 1.420257e-06,
+          "E_pol_a": 0.0002888842,
+          "drude_offset": 3.759453e-07,
+          "outputs_scaled": 0.0002859978,
+          "gradients_scaled": 2.81582e-05,
+          "gradients": 65
+        }
+      },
+      "holdout": {
+        "penne": {
+          "3": {
+            "plain_ms": 541.8853,
+            "auto_ms": 74.39771,
+            "abs_error_vs_plain": {
+              "E": 0.005722046,
+              "Fa": 0.0002417564
+            },
+            "choices": [
+              {
+                "rule": "drude_pairs",
+                "selected": true,
+                "reason": "measured saving"
+              }
+            ]
+          },
+          "6": {
+            "plain_ms": 543.7608,
+            "auto_ms": 74.18697,
+            "abs_error_vs_plain": {
+              "E": 0.001312256,
+              "Fa": 0.0002307892
+            },
+            "choices": [
+              {
+                "rule": "drude_pairs",
+                "selected": true,
+                "reason": "measured saving"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "independent_check": {
+    "command": "python -m scripts.bench_drude --seed 241 --frame 0 --nodes 545 --repeats 1 --output drude241.json",
+    "job": 6492239,
+    "description": "PENNe. Full-model errors against the original FP64 model on the same weights. The trajectory check runs the SCF solve again on each frame.",
+    "max_abs_vs_native64": {
+      "native32": {
+        "E": 0.002922023,
+        "Fa": 0.0002636572,
+        "E_ele_a": 0.0002343216,
+        "E_pol_a": 0.0002762121,
+        "drude_offset": 3.507996e-07,
+        "force_parameters": 0.0001449739,
+        "parameters": 21.52874
+      },
+      "fused32": {
+        "E": 5.344125e-05,
+        "Fa": 9.084611e-06,
+        "E_ele_a": 1.185423e-06,
+        "E_pol_a": 1.709338e-07,
+        "drude_offset": 1.557441e-08,
+        "force_parameters": 3.816233e-05,
+        "parameters": 0.2837565
+      },
+      "fused64": {
+        "E": 1.159606e-11,
+        "Fa": 4.960476e-13,
+        "E_ele_a": 5.518919e-13,
+        "E_pol_a": 6.750513e-13,
+        "drude_offset": 4.31404e-16,
+        "force_parameters": 9.237056e-14,
+        "parameters": 8.533243e-08
+      }
+    },
+    "trajectory": [
+      {
+        "frame": 0,
+        "scf_iterations": {
+          "native32": 4,
+          "fused32": 4,
+          "native64": 4
+        },
+        "abs_error_vs_native64": {
+          "native32": {
+            "E": 0.002387965,
+            "Fa": 0.000239544,
+            "drude_offset": 3.696588e-07
+          },
+          "fused32": {
+            "E": 3.811148e-05,
+            "Fa": 9.084611e-06,
+            "drude_offset": 1.680369e-08
+          }
+        }
+      },
+      {
+        "frame": 1,
+        "scf_iterations": {
+          "native32": 4,
+          "fused32": 4,
+          "native64": 4
+        },
+        "abs_error_vs_native64": {
+          "native32": {
+            "E": 0.002959285,
+            "Fa": 0.0002392032,
+            "drude_offset": 3.583529e-07
+          },
+          "fused32": {
+            "E": 6.011501e-05,
+            "Fa": 9.029886e-06,
+            "drude_offset": 1.255698e-08
+          }
+        }
+      },
+      {
+        "frame": 2,
+        "scf_iterations": {
+          "native32": 4,
+          "fused32": 4,
+          "native64": 4
+        },
+        "abs_error_vs_native64": {
+          "native32": {
+            "E": 0.001401446,
+            "Fa": 0.0002821258,
+            "drude_offset": 3.566208e-07
+          },
+          "fused32": {
+            "E": 4.050993e-05,
+            "Fa": 7.468405e-06,
+            "drude_offset": 1.699913e-08
+          }
+        }
+      },
+      {
+        "frame": 3,
+        "scf_iterations": {
+          "native32": 4,
+          "fused32": 4,
+          "native64": 4
+        },
+        "abs_error_vs_native64": {
+          "native32": {
+            "E": 0.005298993,
+            "Fa": 0.000237066,
+            "drude_offset": 3.320205e-07
+          },
+          "fused32": {
+            "E": 4.192991e-06,
+            "Fa": 6.844285e-06,
+            "drude_offset": 2.293514e-08
+          }
+        }
+      },
+      {
+        "frame": 4,
+        "scf_iterations": {
+          "native32": 4,
+          "fused32": 4,
+          "native64": 4
+        },
+        "abs_error_vs_native64": {
+          "native32": {
+            "E": 0.001514594,
+            "Fa": 0.0002232317,
+            "drude_offset": 3.958484e-07
+          },
+          "fused32": {
+            "E": 5.737992e-05,
+            "Fa": 7.813516e-06,
+            "drude_offset": 1.509264e-08
+          }
+        }
+      },
+      {
+        "frame": 5,
+        "scf_iterations": {
+          "native32": 4,
+          "fused32": 4,
+          "native64": 4
+        },
+        "abs_error_vs_native64": {
+          "native32": {
+            "E": 0.001515655,
+            "Fa": 0.0002479005,
+            "drude_offset": 3.723695e-07
+          },
+          "fused32": {
+            "E": 7.369936e-05,
+            "Fa": 7.932093e-06,
+            "drude_offset": 1.44793e-08
+          }
+        }
+      },
+      {
+        "frame": 6,
+        "scf_iterations": {
+          "native32": 4,
+          "fused32": 4,
+          "native64": 4
+        },
+        "abs_error_vs_native64": {
+          "native32": {
+            "E": 0.000978848,
+            "Fa": 0.0002323642,
+            "drude_offset": 3.199218e-07
+          },
+          "fused32": {
+            "E": 0.0001274143,
+            "Fa": 7.34138e-06,
+            "drude_offset": 1.190421e-08
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,1331 @@
+{
+  "presets": [
+    "alignn",
+    "chgnet"
+  ],
+  "torch": "2.13.0+cu126",
+  "hardware": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+    "cuda": "Tesla V100-PCIE-32GB"
+  },
+  "force_training": {
+    "command": "python -m scripts.audit_recipe_migration alignn chgnet --probe-device cpu --probe-device cuda",
+    "reference": "Native eager and compile_layers on the bound recipe, with identical weights and strict loading in both directions. Energy and force supervision only.",
+    "runs": {
+      "alignn": {
+        "cpu_torch.float64": {
+          "atol_rtol": 1e-08,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 5.551115123125783e-16,
+          "gradient_max_abs": 2.842170943040401e-14,
+          "parameter_gradients": 103,
+          "unused_parameters": [
+            "blocks.1.module.edge_update.norm_edges.weight",
+            "blocks.1.module.edge_update.norm_edges.bias",
+            "blocks.3.module.norm_edges.weight",
+            "blocks.3.module.norm_edges.bias"
+          ]
+        },
+        "cpu_torch.float32": {
+          "atol_rtol": 0.0005,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 2.5331974029541016e-07,
+          "gradient_max_abs": 1.52587890625e-05,
+          "parameter_gradients": 103,
+          "unused_parameters": [
+            "blocks.1.module.edge_update.norm_edges.weight",
+            "blocks.1.module.edge_update.norm_edges.bias",
+            "blocks.3.module.norm_edges.weight",
+            "blocks.3.module.norm_edges.bias"
+          ]
+        },
+        "cuda_torch.float64": {
+          "atol_rtol": 1e-08,
+          "energy_max_abs": 8.881784197001252e-16,
+          "forces_max_abs": 6.106226635438361e-16,
+          "gradient_max_abs": 5.684341886080802e-14,
+          "parameter_gradients": 103,
+          "unused_parameters": [
+            "blocks.1.module.edge_update.norm_edges.weight",
+            "blocks.1.module.edge_update.norm_edges.bias",
+            "blocks.3.module.norm_edges.weight",
+            "blocks.3.module.norm_edges.bias"
+          ]
+        },
+        "cuda_torch.float32": {
+          "atol_rtol": 0.0005,
+          "energy_max_abs": 9.5367431640625e-07,
+          "forces_max_abs": 2.980232238769531e-07,
+          "gradient_max_abs": 6.103515625e-05,
+          "parameter_gradients": 103,
+          "unused_parameters": [
+            "blocks.1.module.edge_update.norm_edges.weight",
+            "blocks.1.module.edge_update.norm_edges.bias",
+            "blocks.3.module.norm_edges.weight",
+            "blocks.3.module.norm_edges.bias"
+          ]
+        }
+      },
+      "chgnet": {
+        "cpu_torch.float64": {
+          "atol_rtol": 1e-08,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 1.942890293094024e-16,
+          "gradient_max_abs": 8.881784197001252e-16,
+          "parameter_gradients": 127,
+          "unused_parameters": [
+            "post_sequence.0.head.weight",
+            "post_sequence.0.head.bias",
+            "blocks.2.angle.message.value_net.0.weight",
+            "blocks.2.angle.message.value_net.0.bias",
+            "blocks.2.angle.message.gate_net.0.weight",
+            "blocks.2.angle.message.gate_net.0.bias",
+            "blocks.2.angle.message.value_norm.weight",
+            "blocks.2.angle.message.value_norm.bias",
+            "blocks.2.angle.message.gate_norm.weight",
+            "blocks.2.angle.message.gate_norm.bias"
+          ]
+        },
+        "cpu_torch.float32": {
+          "atol_rtol": 0.0005,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 1.1734664440155029e-07,
+          "gradient_max_abs": 4.76837158203125e-07,
+          "parameter_gradients": 127,
+          "unused_parameters": [
+            "post_sequence.0.head.weight",
+            "post_sequence.0.head.bias",
+            "blocks.2.angle.message.value_net.0.weight",
+            "blocks.2.angle.message.value_net.0.bias",
+            "blocks.2.angle.message.gate_net.0.weight",
+            "blocks.2.angle.message.gate_net.0.bias",
+            "blocks.2.angle.message.value_norm.weight",
+            "blocks.2.angle.message.value_norm.bias",
+            "blocks.2.angle.message.gate_norm.weight",
+            "blocks.2.angle.message.gate_norm.bias"
+          ]
+        },
+        "cuda_torch.float64": {
+          "atol_rtol": 1e-08,
+          "energy_max_abs": 2.7755575615628914e-16,
+          "forces_max_abs": 1.6653345369377348e-16,
+          "gradient_max_abs": 3.552713678800501e-15,
+          "parameter_gradients": 127,
+          "unused_parameters": [
+            "post_sequence.0.head.weight",
+            "post_sequence.0.head.bias",
+            "blocks.2.angle.message.value_net.0.weight",
+            "blocks.2.angle.message.value_net.0.bias",
+            "blocks.2.angle.message.gate_net.0.weight",
+            "blocks.2.angle.message.gate_net.0.bias",
+            "blocks.2.angle.message.value_norm.weight",
+            "blocks.2.angle.message.value_norm.bias",
+            "blocks.2.angle.message.gate_norm.weight",
+            "blocks.2.angle.message.gate_norm.bias"
+          ]
+        },
+        "cuda_torch.float32": {
+          "atol_rtol": 0.0005,
+          "energy_max_abs": 5.960464477539063e-08,
+          "forces_max_abs": 5.21540641784668e-08,
+          "gradient_max_abs": 7.152557373046875e-07,
+          "parameter_gradients": 127,
+          "unused_parameters": [
+            "post_sequence.0.head.weight",
+            "post_sequence.0.head.bias",
+            "blocks.2.angle.message.value_net.0.weight",
+            "blocks.2.angle.message.value_net.0.bias",
+            "blocks.2.angle.message.gate_net.0.weight",
+            "blocks.2.angle.message.gate_net.0.bias",
+            "blocks.2.angle.message.value_norm.weight",
+            "blocks.2.angle.message.value_norm.bias",
+            "blocks.2.angle.message.gate_norm.weight",
+            "blocks.2.angle.message.gate_norm.bias"
+          ]
+        }
+      }
+    }
+  },
+  "inductor": {
+    "command": "python -m scripts.check_compiled_forces <model> --device <device> --mode <mode> --dtype <dtype> --atol <tol> --rtol <tol> --require-projection",
+    "bound": "Use the named preset with --block-backend recipe for a comparison against native eager.",
+    "standalone": "Use recipe --recipe-config enerzyme/config/recipe_<preset>.yaml for a comparison against its own eager model.",
+    "options": "Inference adds --inference-path joint and two further coordinate gradients of the returned energy. Magnetic rows add --probe-magnetic to compare Ma and include a squared moment loss in training.",
+    "tol": {
+      "float32": 0.0005,
+      "float64": 1e-08
+    },
+    "checks": "All cases passed with unchanged gradient participation and one successful graph containing learned projections.",
+    "runs": [
+      {
+        "preset": "alignn",
+        "backend": "bound",
+        "device": "cpu",
+        "dtype": "float32",
+        "mode": "training",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 1.9073486328125e-06,
+        "forces_max_abs": 2.980232238769531e-07,
+        "parameter_gradients": 103,
+        "gradient_max_abs": 0.00018310546875
+      },
+      {
+        "preset": "alignn",
+        "backend": "bound",
+        "device": "cpu",
+        "dtype": "float32",
+        "mode": "inference",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 1.9073486328125e-06,
+        "forces_max_abs": 2.980232238769531e-07,
+        "coordinate_gradients_max_abs": [
+          2.980232238769531e-07,
+          2.980232238769531e-07
+        ]
+      },
+      {
+        "preset": "alignn",
+        "backend": "bound",
+        "device": "cpu",
+        "dtype": "float64",
+        "mode": "training",
+        "magnetic": false,
+        "attempts": 2,
+        "energy_max_abs": 8.881784197001252e-16,
+        "forces_max_abs": 6.661338147750939e-16,
+        "parameter_gradients": 103,
+        "gradient_max_abs": 1.1368683772161603e-13
+      },
+      {
+        "preset": "alignn",
+        "backend": "bound",
+        "device": "cpu",
+        "dtype": "float64",
+        "mode": "inference",
+        "magnetic": false,
+        "attempts": 2,
+        "energy_max_abs": 8.881784197001252e-16,
+        "forces_max_abs": 6.661338147750939e-16,
+        "coordinate_gradients_max_abs": [
+          6.661338147750939e-16,
+          6.661338147750939e-16
+        ]
+      },
+      {
+        "preset": "chgnet",
+        "backend": "bound",
+        "device": "cpu",
+        "dtype": "float32",
+        "mode": "training",
+        "magnetic": true,
+        "attempts": 1,
+        "energy_max_abs": 2.086162567138672e-07,
+        "forces_max_abs": 1.7881393432617188e-07,
+        "moments_max_abs": 1.7881393432617188e-07,
+        "parameter_gradients": 129,
+        "gradient_max_abs": 3.814697265625e-06
+      },
+      {
+        "preset": "chgnet",
+        "backend": "bound",
+        "device": "cpu",
+        "dtype": "float32",
+        "mode": "inference",
+        "magnetic": true,
+        "attempts": 1,
+        "energy_max_abs": 2.086162567138672e-07,
+        "forces_max_abs": 8.195638656616211e-08,
+        "moments_max_abs": 1.7881393432617188e-07,
+        "coordinate_gradients_max_abs": [
+          8.195638656616211e-08,
+          8.195638656616211e-08
+        ]
+      },
+      {
+        "preset": "chgnet",
+        "backend": "bound",
+        "device": "cpu",
+        "dtype": "float64",
+        "mode": "training",
+        "magnetic": true,
+        "attempts": 2,
+        "energy_max_abs": 3.885780586188048e-16,
+        "forces_max_abs": 5.551115123125783e-16,
+        "moments_max_abs": 3.3306690738754696e-16,
+        "parameter_gradients": 129,
+        "gradient_max_abs": 3.552713678800501e-15
+      },
+      {
+        "preset": "chgnet",
+        "backend": "bound",
+        "device": "cpu",
+        "dtype": "float64",
+        "mode": "inference",
+        "magnetic": true,
+        "attempts": 2,
+        "energy_max_abs": 3.885780586188048e-16,
+        "forces_max_abs": 4.718447854656915e-16,
+        "moments_max_abs": 3.3306690738754696e-16,
+        "coordinate_gradients_max_abs": [
+          4.718447854656915e-16,
+          4.718447854656915e-16
+        ]
+      },
+      {
+        "preset": "chgnet",
+        "backend": "bound",
+        "device": "cpu",
+        "dtype": "float32",
+        "mode": "training",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 2.086162567138672e-07,
+        "forces_max_abs": 1.7881393432617188e-07,
+        "parameter_gradients": 127,
+        "gradient_max_abs": 3.814697265625e-06
+      },
+      {
+        "preset": "chgnet",
+        "backend": "bound",
+        "device": "cpu",
+        "dtype": "float32",
+        "mode": "inference",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 2.086162567138672e-07,
+        "forces_max_abs": 8.195638656616211e-08,
+        "coordinate_gradients_max_abs": [
+          8.195638656616211e-08,
+          8.195638656616211e-08
+        ]
+      },
+      {
+        "preset": "chgnet",
+        "backend": "bound",
+        "device": "cpu",
+        "dtype": "float64",
+        "mode": "training",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 3.885780586188048e-16,
+        "forces_max_abs": 5.551115123125783e-16,
+        "parameter_gradients": 127,
+        "gradient_max_abs": 3.552713678800501e-15
+      },
+      {
+        "preset": "chgnet",
+        "backend": "bound",
+        "device": "cpu",
+        "dtype": "float64",
+        "mode": "inference",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 3.885780586188048e-16,
+        "forces_max_abs": 4.718447854656915e-16,
+        "coordinate_gradients_max_abs": [
+          4.718447854656915e-16,
+          4.718447854656915e-16
+        ]
+      },
+      {
+        "preset": "alignn",
+        "backend": "standalone",
+        "device": "cpu",
+        "dtype": "float32",
+        "mode": "training",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 1.9073486328125e-06,
+        "forces_max_abs": 3.129243850708008e-07,
+        "parameter_gradients": 103,
+        "gradient_max_abs": 0.00018310546875
+      },
+      {
+        "preset": "alignn",
+        "backend": "standalone",
+        "device": "cpu",
+        "dtype": "float32",
+        "mode": "inference",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 1.9073486328125e-06,
+        "forces_max_abs": 2.8312206268310547e-07,
+        "coordinate_gradients_max_abs": [
+          2.8312206268310547e-07,
+          2.8312206268310547e-07
+        ]
+      },
+      {
+        "preset": "alignn",
+        "backend": "standalone",
+        "device": "cpu",
+        "dtype": "float64",
+        "mode": "training",
+        "magnetic": false,
+        "attempts": 2,
+        "energy_max_abs": 8.881784197001252e-16,
+        "forces_max_abs": 5.551115123125783e-16,
+        "parameter_gradients": 103,
+        "gradient_max_abs": 1.1368683772161603e-13
+      },
+      {
+        "preset": "alignn",
+        "backend": "standalone",
+        "device": "cpu",
+        "dtype": "float64",
+        "mode": "inference",
+        "magnetic": false,
+        "attempts": 2,
+        "energy_max_abs": 8.881784197001252e-16,
+        "forces_max_abs": 6.661338147750939e-16,
+        "coordinate_gradients_max_abs": [
+          6.661338147750939e-16,
+          6.661338147750939e-16
+        ]
+      },
+      {
+        "preset": "chgnet",
+        "backend": "standalone",
+        "device": "cpu",
+        "dtype": "float32",
+        "mode": "training",
+        "magnetic": true,
+        "attempts": 1,
+        "energy_max_abs": 2.682209014892578e-07,
+        "forces_max_abs": 8.940696716308594e-08,
+        "moments_max_abs": 1.7881393432617188e-07,
+        "parameter_gradients": 129,
+        "gradient_max_abs": 2.86102294921875e-06
+      },
+      {
+        "preset": "chgnet",
+        "backend": "standalone",
+        "device": "cpu",
+        "dtype": "float32",
+        "mode": "inference",
+        "magnetic": true,
+        "attempts": 1,
+        "energy_max_abs": 2.682209014892578e-07,
+        "forces_max_abs": 5.960464477539063e-08,
+        "moments_max_abs": 1.7881393432617188e-07,
+        "coordinate_gradients_max_abs": [
+          5.960464477539063e-08,
+          5.960464477539063e-08
+        ]
+      },
+      {
+        "preset": "chgnet",
+        "backend": "standalone",
+        "device": "cpu",
+        "dtype": "float64",
+        "mode": "training",
+        "magnetic": true,
+        "attempts": 2,
+        "energy_max_abs": 5.551115123125783e-17,
+        "forces_max_abs": 2.220446049250313e-16,
+        "moments_max_abs": 2.220446049250313e-16,
+        "parameter_gradients": 129,
+        "gradient_max_abs": 1.7763568394002505e-15
+      },
+      {
+        "preset": "chgnet",
+        "backend": "standalone",
+        "device": "cpu",
+        "dtype": "float64",
+        "mode": "inference",
+        "magnetic": true,
+        "attempts": 2,
+        "energy_max_abs": 5.551115123125783e-17,
+        "forces_max_abs": 2.220446049250313e-16,
+        "moments_max_abs": 2.220446049250313e-16,
+        "coordinate_gradients_max_abs": [
+          2.220446049250313e-16,
+          2.220446049250313e-16
+        ]
+      },
+      {
+        "preset": "alignn",
+        "backend": "bound",
+        "device": "cuda",
+        "dtype": "float32",
+        "mode": "training",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 3.5762786865234375e-07,
+        "parameter_gradients": 103,
+        "gradient_max_abs": 6.103515625e-05
+      },
+      {
+        "preset": "alignn",
+        "backend": "bound",
+        "device": "cuda",
+        "dtype": "float32",
+        "mode": "inference",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 9.5367431640625e-07,
+        "forces_max_abs": 3.427267074584961e-07,
+        "coordinate_gradients_max_abs": [
+          2.5331974029541016e-07,
+          2.980232238769531e-07
+        ]
+      },
+      {
+        "preset": "alignn",
+        "backend": "bound",
+        "device": "cuda",
+        "dtype": "float64",
+        "mode": "training",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 1.7763568394002505e-15,
+        "forces_max_abs": 5.273559366969494e-16,
+        "parameter_gradients": 103,
+        "gradient_max_abs": 1.1368683772161603e-13
+      },
+      {
+        "preset": "alignn",
+        "backend": "bound",
+        "device": "cuda",
+        "dtype": "float64",
+        "mode": "inference",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 2.6645352591003757e-15,
+        "forces_max_abs": 5.551115123125783e-16,
+        "coordinate_gradients_max_abs": [
+          7.771561172376096e-16,
+          5.551115123125783e-16
+        ]
+      },
+      {
+        "preset": "chgnet",
+        "backend": "bound",
+        "device": "cuda",
+        "dtype": "float32",
+        "mode": "training",
+        "magnetic": true,
+        "attempts": 1,
+        "energy_max_abs": 2.980232238769531e-07,
+        "forces_max_abs": 8.195638656616211e-08,
+        "moments_max_abs": 1.1920928955078125e-07,
+        "parameter_gradients": 129,
+        "gradient_max_abs": 3.814697265625e-06
+      },
+      {
+        "preset": "chgnet",
+        "backend": "bound",
+        "device": "cuda",
+        "dtype": "float32",
+        "mode": "inference",
+        "magnetic": true,
+        "attempts": 1,
+        "energy_max_abs": 2.384185791015625e-07,
+        "forces_max_abs": 1.043081283569336e-07,
+        "moments_max_abs": 1.1920928955078125e-07,
+        "coordinate_gradients_max_abs": [
+          1.043081283569336e-07,
+          1.043081283569336e-07
+        ]
+      },
+      {
+        "preset": "chgnet",
+        "backend": "bound",
+        "device": "cuda",
+        "dtype": "float64",
+        "mode": "training",
+        "magnetic": true,
+        "attempts": 1,
+        "energy_max_abs": 7.771561172376096e-16,
+        "forces_max_abs": 2.498001805406602e-16,
+        "moments_max_abs": 3.3306690738754696e-16,
+        "parameter_gradients": 129,
+        "gradient_max_abs": 4.884981308350689e-15
+      },
+      {
+        "preset": "chgnet",
+        "backend": "bound",
+        "device": "cuda",
+        "dtype": "float64",
+        "mode": "inference",
+        "magnetic": true,
+        "attempts": 1,
+        "energy_max_abs": 3.3306690738754696e-16,
+        "forces_max_abs": 1.457167719820518e-16,
+        "moments_max_abs": 2.220446049250313e-16,
+        "coordinate_gradients_max_abs": [
+          1.6653345369377348e-16,
+          1.8735013540549517e-16
+        ]
+      },
+      {
+        "preset": "chgnet",
+        "backend": "bound",
+        "device": "cuda",
+        "dtype": "float32",
+        "mode": "training",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 4.172325134277344e-07,
+        "forces_max_abs": 7.82310962677002e-08,
+        "parameter_gradients": 127,
+        "gradient_max_abs": 5.7220458984375e-06
+      },
+      {
+        "preset": "chgnet",
+        "backend": "bound",
+        "device": "cuda",
+        "dtype": "float32",
+        "mode": "inference",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 8.940696716308594e-08,
+        "forces_max_abs": 1.341104507446289e-07,
+        "coordinate_gradients_max_abs": [
+          1.9371509552001953e-07,
+          1.9371509552001953e-07
+        ]
+      },
+      {
+        "preset": "chgnet",
+        "backend": "bound",
+        "device": "cuda",
+        "dtype": "float64",
+        "mode": "training",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 8.881784197001252e-16,
+        "forces_max_abs": 2.220446049250313e-16,
+        "parameter_gradients": 127,
+        "gradient_max_abs": 2.6645352591003757e-15
+      },
+      {
+        "preset": "chgnet",
+        "backend": "bound",
+        "device": "cuda",
+        "dtype": "float64",
+        "mode": "inference",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 3.3306690738754696e-16,
+        "forces_max_abs": 1.5265566588595902e-16,
+        "coordinate_gradients_max_abs": [
+          1.1102230246251565e-16,
+          1.1102230246251565e-16
+        ]
+      },
+      {
+        "preset": "alignn",
+        "backend": "standalone",
+        "device": "cuda",
+        "dtype": "float32",
+        "mode": "training",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.7881393432617188e-07,
+        "parameter_gradients": 103,
+        "gradient_max_abs": 3.814697265625e-05
+      },
+      {
+        "preset": "alignn",
+        "backend": "standalone",
+        "device": "cuda",
+        "dtype": "float32",
+        "mode": "inference",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 9.5367431640625e-07,
+        "forces_max_abs": 2.682209014892578e-07,
+        "coordinate_gradients_max_abs": [
+          2.384185791015625e-07,
+          4.172325134277344e-07
+        ]
+      },
+      {
+        "preset": "alignn",
+        "backend": "standalone",
+        "device": "cuda",
+        "dtype": "float64",
+        "mode": "training",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 1.7763568394002505e-15,
+        "forces_max_abs": 6.661338147750939e-16,
+        "parameter_gradients": 103,
+        "gradient_max_abs": 1.7053025658242404e-13
+      },
+      {
+        "preset": "alignn",
+        "backend": "standalone",
+        "device": "cuda",
+        "dtype": "float64",
+        "mode": "inference",
+        "magnetic": false,
+        "attempts": 1,
+        "energy_max_abs": 3.552713678800501e-15,
+        "forces_max_abs": 5.551115123125783e-16,
+        "coordinate_gradients_max_abs": [
+          5.134781488891349e-16,
+          5.551115123125783e-16
+        ]
+      },
+      {
+        "preset": "chgnet",
+        "backend": "standalone",
+        "device": "cuda",
+        "dtype": "float32",
+        "mode": "training",
+        "magnetic": true,
+        "attempts": 1,
+        "energy_max_abs": 2.384185791015625e-07,
+        "forces_max_abs": 2.9802322387695312e-08,
+        "moments_max_abs": 1.1920928955078125e-07,
+        "parameter_gradients": 129,
+        "gradient_max_abs": 4.76837158203125e-06
+      },
+      {
+        "preset": "chgnet",
+        "backend": "standalone",
+        "device": "cuda",
+        "dtype": "float32",
+        "mode": "inference",
+        "magnetic": true,
+        "attempts": 1,
+        "energy_max_abs": 3.5762786865234375e-07,
+        "forces_max_abs": 8.940696716308594e-08,
+        "moments_max_abs": 1.1920928955078125e-07,
+        "coordinate_gradients_max_abs": [
+          5.960464477539063e-08,
+          4.0978193283081055e-08
+        ]
+      },
+      {
+        "preset": "chgnet",
+        "backend": "standalone",
+        "device": "cuda",
+        "dtype": "float64",
+        "mode": "training",
+        "magnetic": true,
+        "attempts": 1,
+        "energy_max_abs": 4.440892098500626e-16,
+        "forces_max_abs": 1.8041124150158794e-16,
+        "moments_max_abs": 3.3306690738754696e-16,
+        "parameter_gradients": 129,
+        "gradient_max_abs": 7.105427357601002e-15
+      },
+      {
+        "preset": "chgnet",
+        "backend": "standalone",
+        "device": "cuda",
+        "dtype": "float64",
+        "mode": "inference",
+        "magnetic": true,
+        "attempts": 1,
+        "energy_max_abs": 3.3306690738754696e-16,
+        "forces_max_abs": 1.5265566588595902e-16,
+        "moments_max_abs": 2.3592239273284576e-16,
+        "coordinate_gradients_max_abs": [
+          1.1102230246251565e-16,
+          1.6653345369377348e-16
+        ]
+      }
+    ]
+  },
+  "timing": {
+    "method": "FP32 energies and forces with one host thread on two molecules of equal size. Training includes backward on energy and force losses. Outputs matched native eager at atol=rtol=5e-4. Three warmups, then 12 pairs with alternating order and CUDA synchronization. Median wall times exclude compilation. CUDA inference paths include one extra untimed call to measure peak allocated bytes above the resident allocation.",
+    "layers": {
+      "command": "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m scripts.bench_recipe_binding <preset> --device <device> --sizes <n> <n> --repeats 12 [--training]",
+      "reference": "Both paths use compile_layers. Speedup is native_ms / recipe_ms.",
+      "runs": [
+        {
+          "preset": "alignn",
+          "device": "cpu",
+          "atoms": 24,
+          "training": false,
+          "native_ms": 24.9418,
+          "recipe_ms": 22.6113,
+          "speedup": 1.1031
+        },
+        {
+          "preset": "alignn",
+          "device": "cpu",
+          "atoms": 24,
+          "training": true,
+          "native_ms": 82.868,
+          "recipe_ms": 80.5962,
+          "speedup": 1.0282
+        },
+        {
+          "preset": "alignn",
+          "device": "cpu",
+          "atoms": 64,
+          "training": false,
+          "native_ms": 401.6998,
+          "recipe_ms": 366.4227,
+          "speedup": 1.0963
+        },
+        {
+          "preset": "alignn",
+          "device": "cpu",
+          "atoms": 64,
+          "training": true,
+          "native_ms": 1273.1345,
+          "recipe_ms": 1228.6297,
+          "speedup": 1.0362
+        },
+        {
+          "preset": "chgnet",
+          "device": "cpu",
+          "atoms": 24,
+          "training": false,
+          "native_ms": 24.2405,
+          "recipe_ms": 23.412,
+          "speedup": 1.0354
+        },
+        {
+          "preset": "chgnet",
+          "device": "cpu",
+          "atoms": 24,
+          "training": true,
+          "native_ms": 77.2576,
+          "recipe_ms": 75.0094,
+          "speedup": 1.03
+        },
+        {
+          "preset": "chgnet",
+          "device": "cpu",
+          "atoms": 64,
+          "training": false,
+          "native_ms": 99.1134,
+          "recipe_ms": 97.0062,
+          "speedup": 1.0217
+        },
+        {
+          "preset": "chgnet",
+          "device": "cpu",
+          "atoms": 64,
+          "training": true,
+          "native_ms": 341.5046,
+          "recipe_ms": 333.2351,
+          "speedup": 1.0248
+        },
+        {
+          "preset": "alignn",
+          "device": "cuda",
+          "atoms": 24,
+          "training": false,
+          "native_ms": 9.7976,
+          "recipe_ms": 9.3649,
+          "speedup": 1.0462
+        },
+        {
+          "preset": "alignn",
+          "device": "cuda",
+          "atoms": 24,
+          "training": true,
+          "native_ms": 32.3518,
+          "recipe_ms": 30.6142,
+          "speedup": 1.0568
+        },
+        {
+          "preset": "alignn",
+          "device": "cuda",
+          "atoms": 64,
+          "training": false,
+          "native_ms": 10.9873,
+          "recipe_ms": 10.3857,
+          "speedup": 1.0579
+        },
+        {
+          "preset": "alignn",
+          "device": "cuda",
+          "atoms": 64,
+          "training": true,
+          "native_ms": 36.2501,
+          "recipe_ms": 34.7471,
+          "speedup": 1.0433
+        },
+        {
+          "preset": "chgnet",
+          "device": "cuda",
+          "atoms": 24,
+          "training": false,
+          "native_ms": 16.1053,
+          "recipe_ms": 13.9779,
+          "speedup": 1.1522
+        },
+        {
+          "preset": "chgnet",
+          "device": "cuda",
+          "atoms": 24,
+          "training": true,
+          "native_ms": 50.657,
+          "recipe_ms": 46.1632,
+          "speedup": 1.0973
+        },
+        {
+          "preset": "chgnet",
+          "device": "cuda",
+          "atoms": 64,
+          "training": false,
+          "native_ms": 16.2215,
+          "recipe_ms": 13.5563,
+          "speedup": 1.1966
+        },
+        {
+          "preset": "chgnet",
+          "device": "cuda",
+          "atoms": 64,
+          "training": true,
+          "native_ms": 53.0125,
+          "recipe_ms": 46.4192,
+          "speedup": 1.142
+        }
+      ]
+    },
+    "joint": {
+      "command": "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m scripts.bench_recipe_binding <preset> --device <device> --<device>-inference <backend> --sizes <n> <n> --repeats 12",
+      "reference": "Both paths use the same block backend in Inductor. Speedup is split_ms / joint_ms. The default CHGNet split native run reached the Dynamo recompilation limit of 8. The CUDA control set torch._dynamo.config.recompile_limit to 64 before compilation.",
+      "runs": [
+        {
+          "preset": "alignn",
+          "device": "cpu",
+          "atoms": 24,
+          "backend": "native",
+          "recompile_limit": 8,
+          "split_ms": 17.4583,
+          "split_graphs": 20,
+          "joint_ms": 11.3992,
+          "joint_graphs": 1,
+          "speedup": 1.5315
+        },
+        {
+          "preset": "alignn",
+          "device": "cpu",
+          "atoms": 64,
+          "backend": "native",
+          "recompile_limit": 8,
+          "split_ms": 253.6817,
+          "split_graphs": 20,
+          "joint_ms": 201.5845,
+          "joint_graphs": 1,
+          "speedup": 1.2584
+        },
+        {
+          "preset": "chgnet",
+          "device": "cpu",
+          "atoms": 24,
+          "backend": "native",
+          "recompile_limit": 8,
+          "split_ms": 21.2201,
+          "split_graphs": 29,
+          "joint_ms": 16.1617,
+          "joint_graphs": 1,
+          "speedup": 1.313
+        },
+        {
+          "preset": "chgnet",
+          "device": "cpu",
+          "atoms": 64,
+          "backend": "native",
+          "recompile_limit": 8,
+          "split_ms": 91.2785,
+          "split_graphs": 29,
+          "joint_ms": 69.7032,
+          "joint_graphs": 1,
+          "speedup": 1.3095
+        },
+        {
+          "preset": "alignn",
+          "device": "cuda",
+          "atoms": 24,
+          "backend": "native",
+          "recompile_limit": 8,
+          "split_ms": 10.2559,
+          "split_graphs": 20,
+          "split_peak_extra_bytes": 9896960,
+          "joint_ms": 5.8389,
+          "joint_graphs": 1,
+          "joint_peak_extra_bytes": 16821248,
+          "speedup": 1.7565
+        },
+        {
+          "preset": "alignn",
+          "device": "cuda",
+          "atoms": 64,
+          "backend": "native",
+          "recompile_limit": 8,
+          "split_ms": 10.1624,
+          "split_graphs": 20,
+          "split_peak_extra_bytes": 168061440,
+          "joint_ms": 7.5176,
+          "joint_graphs": 1,
+          "joint_peak_extra_bytes": 302944256,
+          "speedup": 1.3518
+        },
+        {
+          "preset": "chgnet",
+          "device": "cuda",
+          "atoms": 24,
+          "backend": "native",
+          "recompile_limit": 8,
+          "split_ms": 10.4784,
+          "split_graphs": 29,
+          "split_peak_extra_bytes": 15886848,
+          "joint_ms": 7.5055,
+          "joint_graphs": 1,
+          "joint_peak_extra_bytes": 15250944,
+          "speedup": 1.3961
+        },
+        {
+          "preset": "chgnet",
+          "device": "cuda",
+          "atoms": 64,
+          "backend": "native",
+          "recompile_limit": 8,
+          "split_ms": 10.7419,
+          "split_graphs": 29,
+          "split_peak_extra_bytes": 88338432,
+          "joint_ms": 7.5756,
+          "joint_graphs": 1,
+          "joint_peak_extra_bytes": 90465792,
+          "speedup": 1.418
+        },
+        {
+          "preset": "chgnet",
+          "device": "cuda",
+          "atoms": 24,
+          "backend": "native",
+          "recompile_limit": 64,
+          "split_ms": 10.3992,
+          "split_graphs": 31,
+          "split_peak_extra_bytes": 15886848,
+          "joint_ms": 7.4892,
+          "joint_graphs": 1,
+          "joint_peak_extra_bytes": 15250944,
+          "speedup": 1.3886
+        },
+        {
+          "preset": "chgnet",
+          "device": "cuda",
+          "atoms": 64,
+          "backend": "native",
+          "recompile_limit": 64,
+          "split_ms": 12.6007,
+          "split_graphs": 31,
+          "split_peak_extra_bytes": 88338432,
+          "joint_ms": 8.9418,
+          "joint_graphs": 1,
+          "joint_peak_extra_bytes": 90465792,
+          "speedup": 1.4092
+        },
+        {
+          "preset": "alignn",
+          "device": "cuda",
+          "atoms": 24,
+          "backend": "recipe",
+          "recompile_limit": 8,
+          "split_ms": 9.5205,
+          "split_graphs": 20,
+          "split_peak_extra_bytes": 9896960,
+          "joint_ms": 5.0815,
+          "joint_graphs": 1,
+          "joint_peak_extra_bytes": 16821248,
+          "speedup": 1.8736
+        },
+        {
+          "preset": "alignn",
+          "device": "cuda",
+          "atoms": 64,
+          "backend": "recipe",
+          "recompile_limit": 8,
+          "split_ms": 11.1765,
+          "split_graphs": 20,
+          "split_peak_extra_bytes": 168061440,
+          "joint_ms": 8.171,
+          "joint_graphs": 1,
+          "joint_peak_extra_bytes": 302944256,
+          "speedup": 1.3678
+        },
+        {
+          "preset": "chgnet",
+          "device": "cuda",
+          "atoms": 24,
+          "backend": "recipe",
+          "recompile_limit": 8,
+          "split_ms": 11.7758,
+          "split_graphs": 29,
+          "split_peak_extra_bytes": 15695360,
+          "joint_ms": 9.3514,
+          "joint_graphs": 1,
+          "joint_peak_extra_bytes": 15468032,
+          "speedup": 1.2593
+        },
+        {
+          "preset": "chgnet",
+          "device": "cuda",
+          "atoms": 64,
+          "backend": "recipe",
+          "recompile_limit": 8,
+          "split_ms": 12.4547,
+          "split_graphs": 29,
+          "split_peak_extra_bytes": 87105024,
+          "joint_ms": 9.6363,
+          "joint_graphs": 1,
+          "joint_peak_extra_bytes": 91894784,
+          "speedup": 1.2925
+        }
+      ]
+    }
+  },
+  "magnetic_only": {
+    "method": "compile_magnetic_moments with Inductor and a mean squared loss on Ma. Native eager is the reference. The two backends share initialization, and each probe checks moments, parameter gradients including absent gradients, and coordinate gradients. Tolerances match the force probes.",
+    "inputs": "test/test_recipe_line_binding.py _pair(\"chgnet\") with _batch(case). Use FP32 initialization before conversion to the target dtype.",
+    "runs": [
+      {
+        "backend": "native",
+        "device": "cpu",
+        "dtype": "float32",
+        "case": "mixed",
+        "gradients": 83,
+        "moments_max_abs": 1.1920928955078125e-07,
+        "coordinate_max_abs": 4.470348358154297e-08,
+        "gradient_max_abs": 1.1920928955078125e-07
+      },
+      {
+        "backend": "native",
+        "device": "cpu",
+        "dtype": "float32",
+        "case": "pairs",
+        "gradients": 45,
+        "moments_max_abs": 0.0,
+        "coordinate_max_abs": 5.960464477539063e-08,
+        "gradient_max_abs": 1.1920928955078125e-07
+      },
+      {
+        "backend": "native",
+        "device": "cpu",
+        "dtype": "float32",
+        "case": "empty",
+        "gradients": 6,
+        "moments_max_abs": 0.0,
+        "coordinate_max_abs": null,
+        "gradient_max_abs": 0.0
+      },
+      {
+        "backend": "native",
+        "device": "cpu",
+        "dtype": "float64",
+        "case": "mixed",
+        "gradients": 83,
+        "moments_max_abs": 2.220446049250313e-16,
+        "coordinate_max_abs": 6.938893903907228e-17,
+        "gradient_max_abs": 2.220446049250313e-16
+      },
+      {
+        "backend": "native",
+        "device": "cpu",
+        "dtype": "float64",
+        "case": "pairs",
+        "gradients": 45,
+        "moments_max_abs": 2.220446049250313e-16,
+        "coordinate_max_abs": 1.1102230246251565e-16,
+        "gradient_max_abs": 4.440892098500626e-16
+      },
+      {
+        "backend": "native",
+        "device": "cpu",
+        "dtype": "float64",
+        "case": "empty",
+        "gradients": 6,
+        "moments_max_abs": 0.0,
+        "coordinate_max_abs": null,
+        "gradient_max_abs": 0.0
+      },
+      {
+        "backend": "recipe",
+        "device": "cpu",
+        "dtype": "float32",
+        "case": "mixed",
+        "gradients": 83,
+        "moments_max_abs": 1.1920928955078125e-07,
+        "coordinate_max_abs": 2.2351741790771484e-08,
+        "gradient_max_abs": 1.1920928955078125e-07
+      },
+      {
+        "backend": "recipe",
+        "device": "cpu",
+        "dtype": "float32",
+        "case": "pairs",
+        "gradients": 45,
+        "moments_max_abs": 0.0,
+        "coordinate_max_abs": 5.960464477539063e-08,
+        "gradient_max_abs": 1.1920928955078125e-07
+      },
+      {
+        "backend": "recipe",
+        "device": "cpu",
+        "dtype": "float32",
+        "case": "empty",
+        "gradients": 6,
+        "moments_max_abs": 0.0,
+        "coordinate_max_abs": null,
+        "gradient_max_abs": 0.0
+      },
+      {
+        "backend": "recipe",
+        "device": "cpu",
+        "dtype": "float64",
+        "case": "mixed",
+        "gradients": 83,
+        "moments_max_abs": 2.220446049250313e-16,
+        "coordinate_max_abs": 4.163336342344337e-17,
+        "gradient_max_abs": 2.220446049250313e-16
+      },
+      {
+        "backend": "recipe",
+        "device": "cpu",
+        "dtype": "float64",
+        "case": "pairs",
+        "gradients": 45,
+        "moments_max_abs": 2.220446049250313e-16,
+        "coordinate_max_abs": 1.1102230246251565e-16,
+        "gradient_max_abs": 4.440892098500626e-16
+      },
+      {
+        "backend": "recipe",
+        "device": "cpu",
+        "dtype": "float64",
+        "case": "empty",
+        "gradients": 6,
+        "moments_max_abs": 0.0,
+        "coordinate_max_abs": null,
+        "gradient_max_abs": 0.0
+      },
+      {
+        "backend": "native",
+        "device": "cuda",
+        "dtype": "float32",
+        "case": "mixed",
+        "gradients": 83,
+        "moments_max_abs": 1.1920928955078125e-07,
+        "coordinate_max_abs": 7.450580596923828e-09,
+        "gradient_max_abs": 1.1920928955078125e-07
+      },
+      {
+        "backend": "native",
+        "device": "cuda",
+        "dtype": "float32",
+        "case": "pairs",
+        "gradients": 45,
+        "moments_max_abs": 1.1920928955078125e-07,
+        "coordinate_max_abs": 8.940696716308594e-08,
+        "gradient_max_abs": 2.980232238769531e-07
+      },
+      {
+        "backend": "native",
+        "device": "cuda",
+        "dtype": "float32",
+        "case": "empty",
+        "gradients": 6,
+        "moments_max_abs": 0.0,
+        "coordinate_max_abs": null,
+        "gradient_max_abs": 0.0
+      },
+      {
+        "backend": "native",
+        "device": "cuda",
+        "dtype": "float64",
+        "case": "mixed",
+        "gradients": 83,
+        "moments_max_abs": 3.3306690738754696e-16,
+        "coordinate_max_abs": 3.122502256758253e-17,
+        "gradient_max_abs": 4.440892098500626e-16
+      },
+      {
+        "backend": "native",
+        "device": "cuda",
+        "dtype": "float64",
+        "case": "pairs",
+        "gradients": 45,
+        "moments_max_abs": 1.942890293094024e-16,
+        "coordinate_max_abs": 5.551115123125783e-17,
+        "gradient_max_abs": 2.7755575615628914e-16
+      },
+      {
+        "backend": "native",
+        "device": "cuda",
+        "dtype": "float64",
+        "case": "empty",
+        "gradients": 6,
+        "moments_max_abs": 0.0,
+        "coordinate_max_abs": null,
+        "gradient_max_abs": 0.0
+      },
+      {
+        "backend": "recipe",
+        "device": "cuda",
+        "dtype": "float32",
+        "case": "mixed",
+        "gradients": 83,
+        "moments_max_abs": 1.1920928955078125e-07,
+        "coordinate_max_abs": 2.60770320892334e-08,
+        "gradient_max_abs": 1.1920928955078125e-07
+      },
+      {
+        "backend": "recipe",
+        "device": "cuda",
+        "dtype": "float32",
+        "case": "pairs",
+        "gradients": 45,
+        "moments_max_abs": 1.1920928955078125e-07,
+        "coordinate_max_abs": 8.940696716308594e-08,
+        "gradient_max_abs": 2.980232238769531e-07
+      },
+      {
+        "backend": "recipe",
+        "device": "cuda",
+        "dtype": "float32",
+        "case": "empty",
+        "gradients": 6,
+        "moments_max_abs": 0.0,
+        "coordinate_max_abs": null,
+        "gradient_max_abs": 0.0
+      },
+      {
+        "backend": "recipe",
+        "device": "cuda",
+        "dtype": "float64",
+        "case": "mixed",
+        "gradients": 83,
+        "moments_max_abs": 3.3306690738754696e-16,
+        "coordinate_max_abs": 4.597017211338539e-17,
+        "gradient_max_abs": 3.3306690738754696e-16
+      },
+      {
+        "backend": "recipe",
+        "device": "cuda",
+        "dtype": "float64",
+        "case": "pairs",
+        "gradients": 45,
+        "moments_max_abs": 1.942890293094024e-16,
+        "coordinate_max_abs": 5.551115123125783e-17,
+        "gradient_max_abs": 2.7755575615628914e-16
+      },
+      {
+        "backend": "recipe",
+        "device": "cuda",
+        "dtype": "float64",
+        "case": "empty",
+        "gradients": 6,
+        "moments_max_abs": 0.0,
+        "coordinate_max_abs": null,
+        "gradient_max_abs": 0.0
+      }
+    ]
+  }
+}

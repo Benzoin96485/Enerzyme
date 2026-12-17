@@ -1,0 +1,275 @@
+{
+  "setup": "Paired random weights, synthetic directed neighbor lists with cyclic offsets 1..degree, all edges inside 5 angstrom. No optimizer or neighbor rebuild. ABBA order with two warmups before every leg and 10 synchronized samples per leg. Each time is the median of 20, speedup is reference time divided by candidate time. Peak allocated MiB is incremental above both models and inputs. Force loss includes coordinate derivatives and parameter gradients. Numbers characterize numerical and performance behavior on this device, not physical accuracy.",
+  "comparisons": {
+    "equiformer_v3_native_vs_recipe": "Default EquiformerV3 on this branch, including the shared SO(2) improvements, compared with both attention sublayers replaced by the bundled recipe. Both versions retain the native embedding, residuals, FFNs and readout.",
+    "reference_vs_optimized": "Standalone recipe stack with compiler rewrites off vs on. All parameters and buffers are loaded strictly."
+  },
+  "base_revision": "e623e74be49ac693962971dc953a4c65c40e30ee",
+  "local_changes": true,
+  "results": [
+    {
+      "recipe": "equivariant_attention.yaml",
+      "comparison": "equiformer_v3_native_vs_recipe",
+      "width": 64,
+      "atoms": 128,
+      "degree": 24,
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float32",
+      "samples": 20,
+      "seed": 56,
+      "energy_forces": {
+        "max_abs_energy": 0.0,
+        "max_abs_force": 1.3113021850585938e-06,
+        "reference_ms": 31.789845961611718,
+        "optimized_ms": 31.487153959460557,
+        "speedup": 1.0096131902724799,
+        "reference_peak_MiB": 617.98388671875,
+        "optimized_peak_MiB": 298.23388671875
+      },
+      "force_loss": {
+        "max_abs_energy": 7.62939453125e-06,
+        "max_abs_force": 1.1920928955078125e-06,
+        "reference_ms": 94.62306194473058,
+        "optimized_ms": 94.68950744485483,
+        "speedup": 0.9992982802221995,
+        "max_abs_gradient": 9.5367431640625e-07,
+        "gradients": 95,
+        "reference_peak_MiB": 1270.50634765625,
+        "optimized_peak_MiB": 816.97509765625
+      },
+      "command": "python -m scripts.bench_recipe enerzyme/config/recipes/equivariant_attention.yaml --native-v3 --device cuda --dtype float32 --atoms 128 --degree 24 --reps 10"
+    },
+    {
+      "recipe": "equivariant_attention.yaml",
+      "comparison": "equiformer_v3_native_vs_recipe",
+      "width": 64,
+      "atoms": 512,
+      "degree": 48,
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float32",
+      "samples": 20,
+      "seed": 56,
+      "energy_forces": {
+        "max_abs_energy": 3.0517578125e-05,
+        "max_abs_force": 1.430511474609375e-06,
+        "reference_ms": 122.87242599995807,
+        "optimized_ms": 105.99988250760362,
+        "speedup": 1.1591751150398129,
+        "reference_peak_MiB": 4680.81689453125,
+        "optimized_peak_MiB": 2125.62939453125
+      },
+      "force_loss": {
+        "max_abs_energy": 0.0,
+        "max_abs_force": 1.430511474609375e-06,
+        "reference_ms": 265.7093509915285,
+        "optimized_ms": 212.5186694902368,
+        "speedup": 1.250287100088095,
+        "max_abs_gradient": 1.430511474609375e-06,
+        "gradients": 95,
+        "reference_peak_MiB": 9327.4248046875,
+        "optimized_peak_MiB": 5696.8310546875
+      },
+      "command": "python -m scripts.bench_recipe enerzyme/config/recipes/equivariant_attention.yaml --native-v3 --device cuda --dtype float32 --atoms 512 --degree 48 --reps 10"
+    },
+    {
+      "recipe": "equivariant_attention.yaml",
+      "comparison": "reference_vs_optimized",
+      "width": 64,
+      "atoms": 512,
+      "degree": 48,
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float32",
+      "samples": 20,
+      "seed": 56,
+      "energy_forces": {
+        "max_abs_energy": 8.344650268554688e-07,
+        "max_abs_force": 2.0954757928848267e-09,
+        "reference_ms": 62.506780959665775,
+        "optimized_ms": 49.37883501406759,
+        "speedup": 1.265861799733796,
+        "reference_peak_MiB": 2890.982421875,
+        "optimized_peak_MiB": 976.982421875
+      },
+      "force_loss": {
+        "max_abs_energy": 3.5762786865234375e-07,
+        "max_abs_force": 2.0372681319713593e-09,
+        "reference_ms": 131.01580500369892,
+        "optimized_ms": 93.8764865277335,
+        "speedup": 1.3956189654050752,
+        "max_abs_gradient": 3.4924596548080444e-10,
+        "gradients": 29,
+        "reference_peak_MiB": 5136.7099609375,
+        "optimized_peak_MiB": 2458.7099609375
+      },
+      "command": "python -m scripts.bench_recipe enerzyme/config/recipes/equivariant_attention.yaml --device cuda --dtype float32 --atoms 512 --degree 48 --reps 10"
+    },
+    {
+      "recipe": "so2_transport.yaml",
+      "comparison": "reference_vs_optimized",
+      "width": 32,
+      "atoms": 512,
+      "degree": 48,
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float32",
+      "samples": 20,
+      "seed": 56,
+      "energy_forces": {
+        "max_abs_energy": 3.0517578125e-05,
+        "max_abs_force": 3.725290298461914e-08,
+        "reference_ms": 31.033129547722638,
+        "optimized_ms": 27.63479796703905,
+        "speedup": 1.1229729120776237,
+        "reference_peak_MiB": 762.44775390625,
+        "optimized_peak_MiB": 766.66650390625
+      },
+      "force_loss": {
+        "max_abs_energy": 3.0517578125e-05,
+        "max_abs_force": 4.6566128730773926e-08,
+        "reference_ms": 83.47873552702367,
+        "optimized_ms": 68.75105598010123,
+        "speedup": 1.214217503090936,
+        "max_abs_gradient": 1.257285475730896e-08,
+        "gradients": 15,
+        "reference_peak_MiB": 1848.4345703125,
+        "optimized_peak_MiB": 1676.4658203125
+      },
+      "command": "python -m scripts.bench_recipe enerzyme/config/recipes/so2_transport.yaml --device cuda --dtype float32 --atoms 512 --degree 48 --reps 10"
+    },
+    {
+      "recipe": "focus_attention.yaml",
+      "comparison": "reference_vs_optimized",
+      "width": 32,
+      "atoms": 512,
+      "degree": 48,
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float32",
+      "samples": 20,
+      "seed": 56,
+      "energy_forces": {
+        "max_abs_energy": 0.0,
+        "max_abs_force": 6.51925802230835e-08,
+        "reference_ms": 20.303375436924398,
+        "optimized_ms": 18.798480450641364,
+        "speedup": 1.080054076191658,
+        "reference_peak_MiB": 377.77197265625,
+        "optimized_peak_MiB": 370.55322265625
+      },
+      "force_loss": {
+        "max_abs_energy": 7.62939453125e-06,
+        "max_abs_force": 6.705522537231445e-08,
+        "reference_ms": 52.60491499211639,
+        "optimized_ms": 49.610437999945134,
+        "speedup": 1.0603598176693092,
+        "max_abs_gradient": 2.561137080192566e-09,
+        "gradients": 16,
+        "reference_peak_MiB": 901.701171875,
+        "optimized_peak_MiB": 869.419921875
+      },
+      "command": "python -m scripts.bench_recipe enerzyme/config/recipes/focus_attention.yaml --device cuda --dtype float32 --atoms 512 --degree 48 --reps 10"
+    },
+    {
+      "recipe": "sparse_attention.yaml",
+      "comparison": "reference_vs_optimized",
+      "width": 64,
+      "atoms": 512,
+      "degree": 48,
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float32",
+      "samples": 20,
+      "seed": 56,
+      "energy_forces": {
+        "max_abs_energy": 4.57763671875e-05,
+        "max_abs_force": 1.0132789611816406e-06,
+        "reference_ms": 5.326691491063684,
+        "optimized_ms": 5.215245008002967,
+        "speedup": 1.0213693667104229,
+        "reference_peak_MiB": 79.85107421875,
+        "optimized_peak_MiB": 67.66357421875
+      },
+      "force_loss": {
+        "max_abs_energy": 1.52587890625e-05,
+        "max_abs_force": 1.0728836059570312e-06,
+        "reference_ms": 14.681343513075262,
+        "optimized_ms": 13.133864500559866,
+        "speedup": 1.1178235859254853,
+        "max_abs_gradient": 8.940696716308594e-08,
+        "gradients": 14,
+        "reference_peak_MiB": 272.4140625,
+        "optimized_peak_MiB": 207.8515625
+      },
+      "command": "python -m scripts.bench_recipe enerzyme/config/recipes/sparse_attention.yaml --device cuda --dtype float32 --atoms 512 --degree 48 --reps 10"
+    },
+    {
+      "recipe": "sparse_attention.yaml",
+      "comparison": "reference_vs_optimized",
+      "width": 64,
+      "atoms": 2048,
+      "degree": 48,
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float32",
+      "samples": 20,
+      "seed": 56,
+      "energy_forces": {
+        "max_abs_energy": 0.00042724609375,
+        "max_abs_force": 1.3709068298339844e-06,
+        "reference_ms": 9.2770965420641,
+        "optimized_ms": 5.816679506096989,
+        "speedup": 1.594912790422772,
+        "reference_peak_MiB": 314.74365234375,
+        "optimized_peak_MiB": 146.49365234375
+      },
+      "force_loss": {
+        "max_abs_energy": 0.0001220703125,
+        "max_abs_force": 1.6689300537109375e-06,
+        "reference_ms": 27.704509964678437,
+        "optimized_ms": 17.029552429448813,
+        "speedup": 1.6268489779431705,
+        "max_abs_gradient": 6.705522537231445e-08,
+        "gradients": 14,
+        "reference_peak_MiB": 1081.845703125,
+        "optimized_peak_MiB": 544.595703125
+      },
+      "command": "python -m scripts.bench_recipe enerzyme/config/recipes/sparse_attention.yaml --device cuda --dtype float32 --atoms 2048 --degree 48 --reps 10"
+    },
+    {
+      "recipe": "equivariant_attention.yaml",
+      "comparison": "equiformer_v3_native_vs_recipe",
+      "width": 64,
+      "atoms": 128,
+      "degree": 24,
+      "device": "Tesla V100-PCIE-32GB",
+      "torch": "2.13.0+cu126",
+      "dtype": "float64",
+      "samples": 20,
+      "seed": 56,
+      "energy_forces": {
+        "max_abs_energy": 1.4210854715202004e-14,
+        "max_abs_force": 2.55351295663786e-15,
+        "reference_ms": 65.07061753654853,
+        "optimized_ms": 65.02661196282133,
+        "speedup": 1.0006767317625644,
+        "reference_peak_MiB": 1232.01220703125,
+        "optimized_peak_MiB": 1233.26220703125
+      },
+      "force_loss": {
+        "max_abs_energy": 0.0,
+        "max_abs_force": 2.4424906541753444e-15,
+        "reference_ms": 102.57115348940715,
+        "optimized_ms": 102.61728498153389,
+        "speedup": 0.9995504510557356,
+        "max_abs_gradient": 2.220446049250313e-15,
+        "gradients": 95,
+        "reference_peak_MiB": 2529.75,
+        "optimized_peak_MiB": 2529.8984375
+      },
+      "command": "python -m scripts.bench_recipe enerzyme/config/recipes/equivariant_attention.yaml --native-v3 --device cuda --dtype float64 --atoms 128 --degree 24 --reps 10"
+    }
+  ]
+}

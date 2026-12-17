@@ -1,0 +1,1115 @@
+{
+  "torch": "2.13.0+cu126",
+  "devices": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+    "cuda": "Tesla V100-PCIE-32GB"
+  },
+  "protocol": {
+    "checkpoint": "python -m scripts.audit_recipe_migration physnet spookynet xpainn --probe-device cpu --probe-device cuda --deterministic",
+    "checkpoint_scope": "Strict loads both ways. Compare native with layer-fused bound execution on three molecules of 5, 4 and 1 atoms, including an isolated atom. PhysNet and SpookyNet use nonzero charge and spin inputs and randomized zero matrices.",
+    "forces": "python -m scripts.check_compiled_forces PRESET --block-backend recipe --device DEVICE --mode MODE --dtype DTYPE --atol TOL --rtol TOL --require-projection",
+    "force_options": {
+      "physnet": "--activate-zero-matrices 0.04 --probe-charge-spin",
+      "spookynet": "--activate-zero-matrices 0.04 --probe-charge-spin",
+      "xpainn": "",
+      "spookynet_efa": "--activate-zero-matrices 0.04 --probe-charge-spin --core-params '{\"use_efa\":true,\"efa_lebedev_num\":50,\"use_irreps\":false}'"
+    },
+    "force_scope": "Native eager vs bound Inductor. Weight seed 142, input seed 107, density 0.12, molecules of 5 and 4 atoms. FP32 uses 5e-4 absolute and relative tolerance. FP64 uses 1e-8. Inference uses joint coordinate derivatives.",
+    "derivatives": "Training compares gradients of sum(E**2) + sum(Fa**2) for every participating parameter. Inference differentiates the returned energy twice with retain_graph=True. All rows require unchanged gradient participation and no entries outside tolerance.",
+    "standalone": "Replace PRESET --block-backend recipe with recipe --recipe-config enerzyme/config/recipe_PRESET.yaml. The reference is the same standalone model in eager mode. Use the same probes as for the named preset.",
+    "calibration": "python -m scripts.calibrate_layers --only physnet spookynet xpainn --block-backend recipe --mode train --algebra --max-variants 12 --activate-zero-matrices 0.04 --reference float64 --dtype float32 --device DEVICE --repeats 8 --atoms 16 --expected-calls 1000 --replay",
+    "calibration_scope": "Each replay compares one selected policy to its plain bound execution on a synthetic 16-atom batch. The GPU search includes an extra exponential Gaussian candidate.",
+    "inference_timing": "python -m scripts.bench_recipe_binding PRESET --device DEVICE --DEVICE-inference recipe --sizes 16 16 --warmup 4 --repeats 12",
+    "mixed_sizes": "Repeat the CPU inference timing with --sizes 48 16.",
+    "timing_scope": "Compare split and joint Inductor inference for the same FP32 recipe binding. Alternate order across 12 paired calls after warmup. Peak CUDA bytes are relative to the resident models and compiler caches. The split PhysNet and SpookyNet runs reached the Dynamo recompilation limit. Ratios include fallback overhead and apply to the tested input sizes and hardware.",
+    "environment": "CUBLAS_WORKSPACE_CONFIG=:4096:8. One CPU math thread. The optional transformers package was hidden during validation."
+  },
+  "coverage": {
+    "grammar_ops": 249,
+    "missing_ops": [],
+    "rewrite_rules": 42,
+    "unobserved_rules": []
+  },
+  "checkpoint": {
+    "physnet": {
+      "cpu_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.6653345369377348e-16,
+        "gradient_max_abs": 1.4210854715202004e-14,
+        "parameter_gradients": 176,
+        "unused_parameters": []
+      },
+      "cpu_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 4.470348358154297e-08,
+        "gradient_max_abs": 7.62939453125e-06,
+        "parameter_gradients": 176,
+        "unused_parameters": []
+      },
+      "cuda_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.6653345369377348e-16,
+        "gradient_max_abs": 7.105427357601002e-15,
+        "parameter_gradients": 176,
+        "unused_parameters": []
+      },
+      "cuda_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 2.9802322387695312e-08,
+        "gradient_max_abs": 3.814697265625e-06,
+        "parameter_gradients": 176,
+        "unused_parameters": []
+      }
+    },
+    "spookynet": {
+      "cpu_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 3.469446951953614e-18,
+        "gradient_max_abs": 1.1102230246251565e-16,
+        "parameter_gradients": 435,
+        "unused_parameters": [
+          "post_sequence.5._s6"
+        ]
+      },
+      "cpu_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 9.313225746154785e-10,
+        "gradient_max_abs": 6.05359673500061e-09,
+        "parameter_gradients": 435,
+        "unused_parameters": [
+          "post_sequence.5._s6"
+        ]
+      },
+      "cuda_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "gradient_max_abs": 5.637851296924623e-18,
+        "parameter_gradients": 435,
+        "unused_parameters": [
+          "post_sequence.5._s6"
+        ]
+      },
+      "cuda_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.862645149230957e-09,
+        "gradient_max_abs": 4.773028194904327e-09,
+        "parameter_gradients": 435,
+        "unused_parameters": [
+          "post_sequence.5._s6"
+        ]
+      }
+    },
+    "xpainn": {
+      "cpu_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 2.42861286636753e-17,
+        "gradient_max_abs": 8.89316831981235e-16,
+        "parameter_gradients": 52,
+        "unused_parameters": []
+      },
+      "cpu_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "gradient_max_abs": 0.0,
+        "parameter_gradients": 52,
+        "unused_parameters": []
+      },
+      "cuda_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 4.163336342344337e-17,
+        "gradient_max_abs": 8.892626218726107e-16,
+        "parameter_gradients": 52,
+        "unused_parameters": []
+      },
+      "cuda_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 0.0,
+        "gradient_max_abs": 0.0,
+        "parameter_gradients": 52,
+        "unused_parameters": []
+      }
+    }
+  },
+  "force_comparisons": {
+    "physnet": {
+      "cpu_float32": {
+        "activated_matrices": 10,
+        "atol_rtol": 0.0005,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.1920928955078125e-06,
+          "forces_max_abs": 2.2351741790771484e-07,
+          "gradients": 176,
+          "gradient_max_abs": 2.288818359375e-05,
+          "nonzero_gradients": 176
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.1920928955078125e-06,
+          "forces_max_abs": 2.2351741790771484e-07,
+          "energy_coordinate_gradient_max_abs": 2.2351741790771484e-07,
+          "repeated_energy_coordinate_gradient_max_abs": 2.2351741790771484e-07
+        }
+      },
+      "cpu_float64": {
+        "activated_matrices": 10,
+        "atol_rtol": 1e-08,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.1102230246251565e-15,
+          "forces_max_abs": 1.6653345369377348e-16,
+          "gradients": 176,
+          "gradient_max_abs": 2.842170943040401e-14,
+          "nonzero_gradients": 176
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.1102230246251565e-15,
+          "forces_max_abs": 1.6653345369377348e-16,
+          "energy_coordinate_gradient_max_abs": 1.6653345369377348e-16,
+          "repeated_energy_coordinate_gradient_max_abs": 1.6653345369377348e-16
+        }
+      },
+      "cuda_float32": {
+        "activated_matrices": 10,
+        "atol_rtol": 0.0005,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 8.344650268554688e-07,
+          "forces_max_abs": 1.1920928955078125e-07,
+          "gradients": 176,
+          "gradient_max_abs": 1.52587890625e-05,
+          "nonzero_gradients": 176
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 4.76837158203125e-07,
+          "forces_max_abs": 1.1920928955078125e-07,
+          "energy_coordinate_gradient_max_abs": 1.1920928955078125e-07,
+          "repeated_energy_coordinate_gradient_max_abs": 1.1920928955078125e-07
+        }
+      },
+      "cuda_float64": {
+        "activated_matrices": 10,
+        "atol_rtol": 1e-08,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.7763568394002505e-15,
+          "forces_max_abs": 2.7755575615628914e-16,
+          "gradients": 176,
+          "gradient_max_abs": 5.684341886080802e-14,
+          "nonzero_gradients": 176
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 2.6645352591003757e-15,
+          "forces_max_abs": 2.7755575615628914e-16,
+          "energy_coordinate_gradient_max_abs": 3.3306690738754696e-16,
+          "repeated_energy_coordinate_gradient_max_abs": 1.6653345369377348e-16
+        }
+      }
+    },
+    "spookynet": {
+      "cpu_float32": {
+        "activated_matrices": 51,
+        "atol_rtol": 0.0005,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 3.725290298461914e-09,
+          "forces_max_abs": 1.4901161193847656e-08,
+          "gradients": 435,
+          "gradient_max_abs": 3.814697265625e-06,
+          "nonzero_gradients": 435
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 7.450580596923828e-09,
+          "forces_max_abs": 1.4901161193847656e-08,
+          "energy_coordinate_gradient_max_abs": 1.4901161193847656e-08,
+          "repeated_energy_coordinate_gradient_max_abs": 1.4901161193847656e-08
+        }
+      },
+      "cpu_float64": {
+        "activated_matrices": 51,
+        "atol_rtol": 1e-08,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 6.938893903907228e-18,
+          "forces_max_abs": 1.1102230246251565e-16,
+          "gradients": 435,
+          "gradient_max_abs": 7.105427357601002e-15,
+          "nonzero_gradients": 435
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.3877787807814457e-17,
+          "forces_max_abs": 1.1102230246251565e-16,
+          "energy_coordinate_gradient_max_abs": 1.1102230246251565e-16,
+          "repeated_energy_coordinate_gradient_max_abs": 1.1102230246251565e-16
+        }
+      },
+      "cuda_float32": {
+        "activated_matrices": 51,
+        "atol_rtol": 0.0005,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 5.960464477539063e-08,
+          "forces_max_abs": 2.384185791015625e-07,
+          "gradients": 435,
+          "gradient_max_abs": 5.7220458984375e-06,
+          "nonzero_gradients": 435
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.1920928955078125e-07,
+          "forces_max_abs": 2.384185791015625e-07,
+          "energy_coordinate_gradient_max_abs": 2.384185791015625e-07,
+          "repeated_energy_coordinate_gradient_max_abs": 2.384185791015625e-07
+        }
+      },
+      "cuda_float64": {
+        "activated_matrices": 51,
+        "atol_rtol": 1e-08,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 2.220446049250313e-16,
+          "forces_max_abs": 2.220446049250313e-16,
+          "gradients": 435,
+          "gradient_max_abs": 1.0658141036401503e-14,
+          "nonzero_gradients": 435
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 2.220446049250313e-16,
+          "forces_max_abs": 4.440892098500626e-16,
+          "energy_coordinate_gradient_max_abs": 2.220446049250313e-16,
+          "repeated_energy_coordinate_gradient_max_abs": 2.220446049250313e-16
+        }
+      }
+    },
+    "spookynet_efa": {
+      "cpu_float32": {
+        "activated_matrices": 36,
+        "atol_rtol": 0.0005,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 3.725290298461914e-09,
+          "forces_max_abs": 1.4901161193847656e-08,
+          "gradients": 354,
+          "gradient_max_abs": 3.814697265625e-06,
+          "nonzero_gradients": 354
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 3.725290298461914e-09,
+          "forces_max_abs": 1.4901161193847656e-08,
+          "energy_coordinate_gradient_max_abs": 1.4901161193847656e-08,
+          "repeated_energy_coordinate_gradient_max_abs": 1.4901161193847656e-08
+        }
+      },
+      "cpu_float64": {
+        "activated_matrices": 36,
+        "atol_rtol": 1e-08,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 1.1102230246251565e-16,
+          "gradients": 354,
+          "gradient_max_abs": 1.7763568394002505e-15,
+          "nonzero_gradients": 354
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.3877787807814457e-17,
+          "forces_max_abs": 1.1102230246251565e-16,
+          "energy_coordinate_gradient_max_abs": 1.1102230246251565e-16,
+          "repeated_energy_coordinate_gradient_max_abs": 1.1102230246251565e-16
+        }
+      },
+      "cuda_float32": {
+        "activated_matrices": 36,
+        "atol_rtol": 0.0005,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 5.960464477539063e-08,
+          "forces_max_abs": 2.384185791015625e-07,
+          "gradients": 354,
+          "gradient_max_abs": 3.814697265625e-06,
+          "nonzero_gradients": 354
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 5.960464477539063e-08,
+          "forces_max_abs": 2.384185791015625e-07,
+          "energy_coordinate_gradient_max_abs": 2.384185791015625e-07,
+          "repeated_energy_coordinate_gradient_max_abs": 2.384185791015625e-07
+        }
+      },
+      "cuda_float64": {
+        "activated_matrices": 36,
+        "atol_rtol": 1e-08,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 2.220446049250313e-16,
+          "forces_max_abs": 4.440892098500626e-16,
+          "gradients": 354,
+          "gradient_max_abs": 1.4210854715202004e-14,
+          "nonzero_gradients": 354
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 2.220446049250313e-16,
+          "forces_max_abs": 4.440892098500626e-16,
+          "energy_coordinate_gradient_max_abs": 4.440892098500626e-16,
+          "repeated_energy_coordinate_gradient_max_abs": 4.440892098500626e-16
+        }
+      }
+    },
+    "xpainn": {
+      "cpu_float32": {
+        "atol_rtol": 0.0005,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.4901161193847656e-08,
+          "forces_max_abs": 7.450580596923828e-09,
+          "gradients": 52,
+          "gradient_max_abs": 2.377200871706009e-07
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.4901161193847656e-08,
+          "forces_max_abs": 1.4901161193847656e-08,
+          "energy_coordinate_gradient_max_abs": 1.4901161193847656e-08,
+          "repeated_energy_coordinate_gradient_max_abs": 1.4901161193847656e-08
+        }
+      },
+      "cpu_float64": {
+        "atol_rtol": 1e-08,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 5.551115123125783e-17,
+          "forces_max_abs": 1.3877787807814457e-17,
+          "gradients": 52,
+          "gradient_max_abs": 4.495102207124901e-16
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 5.551115123125783e-17,
+          "forces_max_abs": 1.3877787807814457e-17,
+          "energy_coordinate_gradient_max_abs": 1.3877787807814457e-17,
+          "repeated_energy_coordinate_gradient_max_abs": 1.3877787807814457e-17
+        }
+      },
+      "cuda_float32": {
+        "atol_rtol": 0.0005,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 2.2351741790771484e-08,
+          "gradients": 52,
+          "gradient_max_abs": 7.830094546079636e-07
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 2.9802322387695312e-08,
+          "forces_max_abs": 1.1175870895385742e-08,
+          "energy_coordinate_gradient_max_abs": 1.4901161193847656e-08,
+          "repeated_energy_coordinate_gradient_max_abs": 1.4901161193847656e-08
+        }
+      },
+      "cuda_float64": {
+        "atol_rtol": 1e-08,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 5.551115123125783e-17,
+          "forces_max_abs": 1.9949319973733282e-17,
+          "gradients": 52,
+          "gradient_max_abs": 8.024180278565218e-16
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 1.8214596497756474e-17,
+          "energy_coordinate_gradient_max_abs": 2.0816681711721685e-17,
+          "repeated_energy_coordinate_gradient_max_abs": 1.6479873021779667e-17
+        }
+      }
+    }
+  },
+  "standalone": {
+    "physnet": {
+      "cpu_float32": {
+        "activated_matrices": 10,
+        "atol_rtol": 0.0005,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 4.76837158203125e-07,
+          "forces_max_abs": 1.1920928955078125e-07,
+          "gradients": 176,
+          "gradient_max_abs": 3.24249267578125e-05,
+          "nonzero_gradients": 176
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 4.76837158203125e-07,
+          "forces_max_abs": 1.1920928955078125e-07,
+          "energy_coordinate_gradient_max_abs": 1.1920928955078125e-07,
+          "repeated_energy_coordinate_gradient_max_abs": 1.1920928955078125e-07
+        }
+      },
+      "cpu_float64": {
+        "activated_matrices": 10,
+        "atol_rtol": 1e-08,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 8.881784197001252e-16,
+          "forces_max_abs": 4.163336342344337e-16,
+          "gradients": 176,
+          "gradient_max_abs": 5.684341886080802e-14,
+          "nonzero_gradients": 176
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 8.881784197001252e-16,
+          "forces_max_abs": 4.163336342344337e-16,
+          "energy_coordinate_gradient_max_abs": 4.163336342344337e-16,
+          "repeated_energy_coordinate_gradient_max_abs": 4.163336342344337e-16
+        }
+      },
+      "cuda_float32": {
+        "activated_matrices": 10,
+        "atol_rtol": 0.0005,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 9.5367431640625e-07,
+          "forces_max_abs": 1.7881393432617188e-07,
+          "gradients": 176,
+          "gradient_max_abs": 3.0517578125e-05,
+          "nonzero_gradients": 176
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 4.76837158203125e-07,
+          "forces_max_abs": 7.450580596923828e-08,
+          "energy_coordinate_gradient_max_abs": 8.195638656616211e-08,
+          "repeated_energy_coordinate_gradient_max_abs": 8.940696716308594e-08
+        }
+      },
+      "cuda_float64": {
+        "activated_matrices": 10,
+        "atol_rtol": 1e-08,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 8.881784197001252e-16,
+          "forces_max_abs": 2.498001805406602e-16,
+          "gradients": 176,
+          "gradient_max_abs": 7.105427357601002e-14,
+          "nonzero_gradients": 176
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 4.440892098500626e-16,
+          "forces_max_abs": 3.0531133177191805e-16,
+          "energy_coordinate_gradient_max_abs": 2.7755575615628914e-16,
+          "repeated_energy_coordinate_gradient_max_abs": 3.0531133177191805e-16
+        }
+      }
+    },
+    "spookynet": {
+      "cpu_float32": {
+        "activated_matrices": 51,
+        "atol_rtol": 0.0005,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 5.960464477539063e-08,
+          "forces_max_abs": 1.4901161193847656e-08,
+          "gradients": 435,
+          "gradient_max_abs": 3.814697265625e-06,
+          "nonzero_gradients": 435
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 5.960464477539063e-08,
+          "forces_max_abs": 1.4901161193847656e-08,
+          "energy_coordinate_gradient_max_abs": 1.4901161193847656e-08,
+          "repeated_energy_coordinate_gradient_max_abs": 1.4901161193847656e-08
+        }
+      },
+      "cpu_float64": {
+        "activated_matrices": 51,
+        "atol_rtol": 1e-08,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.1102230246251565e-16,
+          "forces_max_abs": 1.1102230246251565e-16,
+          "gradients": 435,
+          "gradient_max_abs": 1.0658141036401503e-14,
+          "nonzero_gradients": 435
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 1.1102230246251565e-16,
+          "energy_coordinate_gradient_max_abs": 1.1102230246251565e-16,
+          "repeated_energy_coordinate_gradient_max_abs": 1.1102230246251565e-16
+        }
+      },
+      "cuda_float32": {
+        "activated_matrices": 51,
+        "atol_rtol": 0.0005,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.1920928955078125e-07,
+          "forces_max_abs": 1.1920928955078125e-07,
+          "gradients": 435,
+          "gradient_max_abs": 5.7220458984375e-06,
+          "nonzero_gradients": 435
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.1920928955078125e-07,
+          "forces_max_abs": 1.1920928955078125e-07,
+          "energy_coordinate_gradient_max_abs": 1.1920928955078125e-07,
+          "repeated_energy_coordinate_gradient_max_abs": 1.1920928955078125e-07
+        }
+      },
+      "cuda_float64": {
+        "activated_matrices": 51,
+        "atol_rtol": 1e-08,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.1102230246251565e-16,
+          "forces_max_abs": 2.220446049250313e-16,
+          "gradients": 435,
+          "gradient_max_abs": 8.881784197001252e-15,
+          "nonzero_gradients": 435
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.1102230246251565e-16,
+          "forces_max_abs": 2.220446049250313e-16,
+          "energy_coordinate_gradient_max_abs": 2.220446049250313e-16,
+          "repeated_energy_coordinate_gradient_max_abs": 2.220446049250313e-16
+        }
+      }
+    },
+    "xpainn": {
+      "cpu_float32": {
+        "atol_rtol": 0.0005,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 2.9802322387695312e-08,
+          "forces_max_abs": 4.470348358154297e-08,
+          "gradients": 52,
+          "gradient_max_abs": 8.344650268554688e-07
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 2.9802322387695312e-08,
+          "forces_max_abs": 3.725290298461914e-08,
+          "energy_coordinate_gradient_max_abs": 3.725290298461914e-08,
+          "repeated_energy_coordinate_gradient_max_abs": 3.725290298461914e-08
+        }
+      },
+      "cpu_float64": {
+        "atol_rtol": 1e-08,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.3877787807814457e-16,
+          "forces_max_abs": 8.326672684688674e-17,
+          "gradients": 52,
+          "gradient_max_abs": 9.246076126956382e-16
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.3877787807814457e-16,
+          "forces_max_abs": 9.020562075079397e-17,
+          "energy_coordinate_gradient_max_abs": 9.020562075079397e-17,
+          "repeated_energy_coordinate_gradient_max_abs": 9.020562075079397e-17
+        }
+      },
+      "cuda_float32": {
+        "atol_rtol": 0.0005,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 2.9802322387695312e-08,
+          "forces_max_abs": 7.916241884231567e-08,
+          "gradients": 52,
+          "gradient_max_abs": 6.295740604400635e-07
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.341104507446289e-07,
+          "forces_max_abs": 9.685754776000977e-08,
+          "energy_coordinate_gradient_max_abs": 8.754432201385498e-08,
+          "repeated_energy_coordinate_gradient_max_abs": 9.12696123123169e-08
+        }
+      },
+      "cuda_float64": {
+        "atol_rtol": 1e-08,
+        "training": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.3877787807814457e-16,
+          "forces_max_abs": 1.3877787807814457e-16,
+          "gradients": 52,
+          "gradient_max_abs": 8.881784197001252e-16
+        },
+        "inference": {
+          "graphs": 1,
+          "compile_attempts": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 4.163336342344337e-17,
+          "forces_max_abs": 8.326672684688674e-17,
+          "energy_coordinate_gradient_max_abs": 6.938893903907228e-17,
+          "repeated_energy_coordinate_gradient_max_abs": 6.938893903907228e-17
+        }
+      }
+    }
+  },
+  "calibration": {
+    "physnet": {
+      "cpu": {
+        "candidates": 12,
+        "verified": 12,
+        "interaction_graphs": 12,
+        "truncated": true,
+        "activated_matrices": 10,
+        "tolerance": 0.0001,
+        "baseline_gradient_error_vs_fp64": 1.0142922478061024e-05,
+        "replay_reasons": {
+          "another variant saves more": 2,
+          "no consistent saving": 9,
+          "measured saving": 1
+        },
+        "replay_selected": [
+          [
+            "rbf:radial_projection"
+          ]
+        ],
+        "replay_abs_error": {
+          "E": 0.0,
+          "Fa": 1.9371509552001953e-07
+        },
+        "plain_ms": 65.99135248688981,
+        "replay_ms": 60.12899300549179
+      },
+      "cuda": {
+        "candidates": 13,
+        "verified": 13,
+        "interaction_graphs": 12,
+        "truncated": true,
+        "activated_matrices": 10,
+        "tolerance": 0.0001,
+        "baseline_gradient_error_vs_fp64": 1.3080128174449995e-05,
+        "replay_reasons": {
+          "no consistent saving": 13
+        },
+        "replay_selected": [],
+        "replay_abs_error": {
+          "E": 9.5367431640625e-07,
+          "Fa": 1.7881393432617188e-07
+        },
+        "plain_ms": 57.77786148246378,
+        "replay_ms": 58.30637947656214
+      }
+    },
+    "spookynet": {
+      "cpu": {
+        "candidates": 12,
+        "verified": 12,
+        "interaction_graphs": 12,
+        "truncated": true,
+        "activated_matrices": 51,
+        "tolerance": 0.0001,
+        "baseline_gradient_error_vs_fp64": 4.250172822753693e-07,
+        "replay_reasons": {
+          "no consistent saving": 12
+        },
+        "replay_selected": [],
+        "replay_abs_error": {
+          "E": 0.0,
+          "Fa": 0.0
+        },
+        "plain_ms": 73.316567519214,
+        "replay_ms": 73.29424645286053
+      },
+      "cuda": {
+        "candidates": 12,
+        "verified": 12,
+        "interaction_graphs": 12,
+        "truncated": true,
+        "activated_matrices": 51,
+        "tolerance": 0.0001,
+        "baseline_gradient_error_vs_fp64": 3.036958553755285e-07,
+        "replay_reasons": {
+          "no consistent saving": 12
+        },
+        "replay_selected": [],
+        "replay_abs_error": {
+          "E": 0.0,
+          "Fa": 7.450580596923828e-09
+        },
+        "plain_ms": 127.98547145212069,
+        "replay_ms": 127.97346850857139
+      }
+    },
+    "xpainn": {
+      "cpu": {
+        "candidates": 1,
+        "verified": 1,
+        "interaction_graphs": 1,
+        "truncated": false,
+        "activated_matrices": 0,
+        "tolerance": 0.0001,
+        "baseline_gradient_error_vs_fp64": 9.428489496324161e-07,
+        "replay_reasons": {
+          "no consistent saving": 1
+        },
+        "replay_selected": [],
+        "replay_abs_error": {
+          "E": 0.0,
+          "Fa": 0.0
+        },
+        "plain_ms": 110.26660702191293,
+        "replay_ms": 110.50741991493851
+      },
+      "cuda": {
+        "candidates": 1,
+        "verified": 1,
+        "interaction_graphs": 1,
+        "truncated": false,
+        "activated_matrices": 0,
+        "tolerance": 0.0001,
+        "baseline_gradient_error_vs_fp64": 3.841780473139225e-07,
+        "replay_reasons": {
+          "no consistent saving": 1
+        },
+        "replay_selected": [],
+        "replay_abs_error": {
+          "E": 0.0,
+          "Fa": 2.3748725652694702e-08
+        },
+        "plain_ms": 120.50158251076937,
+        "replay_ms": 120.72192050982267
+      }
+    }
+  },
+  "inference_timing": {
+    "physnet": {
+      "cpu": {
+        "paired_speedup": 2.3611970657981503,
+        "joint_wins": 12,
+        "split": {
+          "median_ms": 43.35015604738146,
+          "graphs": 10,
+          "max_abs": {
+            "E": 1.430511474609375e-06,
+            "Fa": 6.258487701416016e-07
+          }
+        },
+        "joint": {
+          "median_ms": 18.644072930328548,
+          "graphs": 1,
+          "max_abs": {
+            "E": 1.430511474609375e-06,
+            "Fa": 6.258487701416016e-07
+          }
+        }
+      },
+      "cuda": {
+        "paired_speedup": 1.690644018599468,
+        "joint_wins": 12,
+        "split": {
+          "median_ms": 12.71860342239961,
+          "graphs": 10,
+          "max_abs": {
+            "E": 1.430511474609375e-06,
+            "Fa": 3.427267074584961e-07
+          },
+          "peak_extra_bytes": 10895360
+        },
+        "joint": {
+          "median_ms": 7.514368509873748,
+          "graphs": 1,
+          "max_abs": {
+            "E": 1.6689300537109375e-06,
+            "Fa": 4.917383193969727e-07
+          },
+          "peak_extra_bytes": 6177792
+        }
+      }
+    },
+    "spookynet": {
+      "cpu": {
+        "paired_speedup": 1.6126811672507757,
+        "joint_wins": 12,
+        "split": {
+          "median_ms": 23.50352000212297,
+          "graphs": 10,
+          "max_abs": {
+            "E": 0.0,
+            "Fa": 2.384185791015625e-07
+          }
+        },
+        "joint": {
+          "median_ms": 14.74125700769946,
+          "graphs": 1,
+          "max_abs": {
+            "E": 0.0,
+            "Fa": 2.384185791015625e-07
+          }
+        }
+      },
+      "cuda": {
+        "paired_speedup": 1.9401188625970094,
+        "joint_wins": 12,
+        "split": {
+          "median_ms": 21.23804297298193,
+          "graphs": 10,
+          "max_abs": {
+            "E": 1.1920928955078125e-07,
+            "Fa": 4.76837158203125e-07
+          },
+          "peak_extra_bytes": 6308864
+        },
+        "joint": {
+          "median_ms": 11.129995458759367,
+          "graphs": 1,
+          "max_abs": {
+            "E": 2.384185791015625e-07,
+            "Fa": 5.364418029785156e-07
+          },
+          "peak_extra_bytes": 6155264
+        }
+      }
+    },
+    "xpainn": {
+      "cpu": {
+        "paired_speedup": 1.0626394401816264,
+        "joint_wins": 12,
+        "split": {
+          "median_ms": 40.15687800711021,
+          "graphs": 7,
+          "max_abs": {
+            "E": 5.960464477539063e-08,
+            "Fa": 8.940696716308594e-08
+          }
+        },
+        "joint": {
+          "median_ms": 37.803800019901246,
+          "graphs": 1,
+          "max_abs": {
+            "E": 5.960464477539063e-08,
+            "Fa": 8.940696716308594e-08
+          }
+        }
+      },
+      "cuda": {
+        "paired_speedup": 1.2580611222243825,
+        "joint_wins": 12,
+        "split": {
+          "median_ms": 5.557060474529862,
+          "graphs": 7,
+          "max_abs": {
+            "E": 1.1920928955078125e-07,
+            "Fa": 4.0978193283081055e-08
+          },
+          "peak_extra_bytes": 19068416
+        },
+        "joint": {
+          "median_ms": 4.455011454410851,
+          "graphs": 1,
+          "max_abs": {
+            "E": 5.960464477539063e-08,
+            "Fa": 3.958120942115784e-08
+          },
+          "peak_extra_bytes": 19908096
+        }
+      }
+    }
+  },
+  "cpu_mixed_sizes": {
+    "physnet": {
+      "paired_speedup": 2.7275319315446964,
+      "joint_wins": 12,
+      "split": {
+        "median_ms": 167.2302689985372,
+        "graphs": 10,
+        "max_abs": {
+          "E": 1.9073486328125e-06,
+          "Fa": 5.662441253662109e-07
+        }
+      },
+      "joint": {
+        "median_ms": 61.39730749418959,
+        "graphs": 1,
+        "max_abs": {
+          "E": 1.9073486328125e-06,
+          "Fa": 5.587935447692871e-07
+        }
+      }
+    },
+    "spookynet": {
+      "paired_speedup": 1.4930004274550979,
+      "joint_wins": 12,
+      "split": {
+        "median_ms": 35.430592484772205,
+        "graphs": 10,
+        "max_abs": {
+          "E": 1.1920928955078125e-07,
+          "Fa": 5.662441253662109e-07
+        }
+      },
+      "joint": {
+        "median_ms": 23.541044036392123,
+        "graphs": 1,
+        "max_abs": {
+          "E": 4.76837158203125e-07,
+          "Fa": 5.662441253662109e-07
+        }
+      }
+    },
+    "xpainn": {
+      "paired_speedup": 0.9828292023263716,
+      "joint_wins": 3,
+      "split": {
+        "median_ms": 169.59548101294786,
+        "graphs": 7,
+        "max_abs": {
+          "E": 2.384185791015625e-07,
+          "Fa": 1.2852251529693604e-07
+        }
+      },
+      "joint": {
+        "median_ms": 172.39528254140168,
+        "graphs": 1,
+        "max_abs": {
+          "E": 2.384185791015625e-07,
+          "Fa": 1.2852251529693604e-07
+        }
+      }
+    }
+  }
+}

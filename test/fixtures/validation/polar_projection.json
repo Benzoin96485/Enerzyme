@@ -1,0 +1,249 @@
+{
+  "torch": "2.13.0+cu126",
+  "device": "Tesla V100-PCIE-32GB",
+  "seed": 241,
+  "repeats": 4,
+  "protocol": "Initialized MACE Polar on HcgC 545, all directed candidate edges. Copy the FP32 model into FP64 for the unshared control. Same geometry and weights for all runs. Two warmups, synchronized medians and peak above the warmed allocation. Errors are maxima across repeats relative to one FP64 control, including scatter noise. Frozen E+F or backward of a mean square force loss. No optimizer.",
+  "variants": {
+    "fp32": "native",
+    "fp32_mixed": "shared field and double precision final Coulomb",
+    "fp32_field64": "shared double precision field and final Coulomb",
+    "fp64_reference": "unshared FP64",
+    "fp64_shared": "shared FP64"
+  },
+  "results": [
+    {
+      "frame": 0,
+      "energy_forces": {
+        "fp32": {
+          "median_ms": 140.93793800566345,
+          "incremental_peak_mib": 2698.2900390625,
+          "max_abs_energy": 0.006004986337380558,
+          "max_abs_force": 0.006646447818278833
+        },
+        "fp32_mixed": {
+          "median_ms": 86.82882698485628,
+          "incremental_peak_mib": 1665.98876953125,
+          "max_abs_energy": 3.117041941180787e-05,
+          "max_abs_force": 3.233955101472619e-05
+        },
+        "fp32_field64": {
+          "median_ms": 135.20128995878622,
+          "incremental_peak_mib": 2226.04931640625,
+          "max_abs_energy": 1.209693308368287e-05,
+          "max_abs_force": 9.527301871870009e-06
+        },
+        "fp64_reference": {
+          "median_ms": 207.37913605989888,
+          "incremental_peak_mib": 4709.22802734375,
+          "max_abs_energy": 1.3962164757685969e-11,
+          "max_abs_force": 1.3847367696939727e-11
+        },
+        "fp64_shared": {
+          "median_ms": 138.83116398938,
+          "incremental_peak_mib": 2356.70263671875,
+          "max_abs_energy": 8.640199666842818e-12,
+          "max_abs_force": 1.7603030144641707e-11
+        }
+      },
+      "force_loss": {
+        "fp32": {
+          "median_ms": 322.8791290312074,
+          "incremental_peak_mib": 5283.16748046875,
+          "max_abs_energy": 0.0076071591780291214,
+          "max_abs_force": 0.009290095117645503,
+          "max_abs_gradient": 0.0037066634734728154,
+          "gradients": 84
+        },
+        "fp32_mixed": {
+          "median_ms": 214.83435353729874,
+          "incremental_peak_mib": 2764.2216796875,
+          "max_abs_energy": 1.0791261424003551e-05,
+          "max_abs_force": 2.872166096823392e-05,
+          "max_abs_gradient": 0.0007489029327771846,
+          "gradients": 84
+        },
+        "fp32_field64": {
+          "median_ms": 307.14622454252094,
+          "incremental_peak_mib": 4048.12548828125,
+          "max_abs_energy": 1.2096922169746449e-05,
+          "max_abs_force": 8.016727347293084e-06,
+          "max_abs_gradient": 0.00020149387515999706,
+          "gradients": 84
+        },
+        "fp64_reference": {
+          "median_ms": 522.7103140205145,
+          "incremental_peak_mib": 10033.25341796875,
+          "max_abs_energy": 9.961809155356605e-12,
+          "max_abs_force": 1.5512924278482387e-11,
+          "max_abs_gradient": 1.0476952638782677e-11,
+          "gradients": 84
+        },
+        "fp64_shared": {
+          "median_ms": 333.0289419973269,
+          "incremental_peak_mib": 4401.6171875,
+          "max_abs_energy": 1.6335377495124703e-11,
+          "max_abs_force": 1.7186668754831658e-11,
+          "max_abs_gradient": 7.251088618431822e-12,
+          "gradients": 84
+        }
+      }
+    },
+    {
+      "frame": 3,
+      "energy_forces": {
+        "fp32": {
+          "median_ms": 140.62165247742087,
+          "incremental_peak_mib": 2699.9853515625,
+          "max_abs_energy": 0.0045107345638726315,
+          "max_abs_force": 0.0077459937140683666
+        },
+        "fp32_mixed": {
+          "median_ms": 86.81063103722408,
+          "incremental_peak_mib": 1667.68408203125,
+          "max_abs_energy": 2.0835882232006497e-05,
+          "max_abs_force": 2.598161301570201e-05
+        },
+        "fp32_field64": {
+          "median_ms": 135.22508298046887,
+          "incremental_peak_mib": 2227.74462890625,
+          "max_abs_energy": 1.3496393158618503e-05,
+          "max_abs_force": 1.0062388264397981e-05
+        },
+        "fp64_reference": {
+          "median_ms": 207.3185130720958,
+          "incremental_peak_mib": 4708.99658203125,
+          "max_abs_energy": 5.8903992794512305e-12,
+          "max_abs_force": 1.717001540946228e-11
+        },
+        "fp64_shared": {
+          "median_ms": 138.9911180594936,
+          "incremental_peak_mib": 2356.404296875,
+          "max_abs_energy": 7.482015007553855e-12,
+          "max_abs_force": 1.763367230012136e-11
+        }
+      },
+      "force_loss": {
+        "fp32": {
+          "median_ms": 323.29345657490194,
+          "incremental_peak_mib": 5286.8974609375,
+          "max_abs_energy": 0.004220817575351532,
+          "max_abs_force": 0.006593762324616392,
+          "max_abs_gradient": 0.0013306021796104517,
+          "gradients": 84
+        },
+        "fp32_mixed": {
+          "median_ms": 215.13792051700875,
+          "incremental_peak_mib": 2766.44482421875,
+          "max_abs_energy": 2.4940481289092986e-05,
+          "max_abs_force": 2.5477003094243056e-05,
+          "max_abs_gradient": 0.0005977272881629858,
+          "gradients": 84
+        },
+        "fp32_field64": {
+          "median_ms": 307.1458840277046,
+          "incremental_peak_mib": 4050.27685546875,
+          "max_abs_energy": 1.3496389492217986e-05,
+          "max_abs_force": 8.405219651730356e-06,
+          "max_abs_gradient": 0.00014568566218642331,
+          "gradients": 84
+        },
+        "fp64_reference": {
+          "median_ms": 522.7021675091237,
+          "incremental_peak_mib": 10027.96142578125,
+          "max_abs_energy": 8.853362487570848e-12,
+          "max_abs_force": 1.675848348980935e-11,
+          "max_abs_gradient": 6.192379942149273e-12,
+          "gradients": 84
+        },
+        "fp64_shared": {
+          "median_ms": 333.33215705351904,
+          "incremental_peak_mib": 4397.29833984375,
+          "max_abs_energy": 4.9666937229631e-12,
+          "max_abs_force": 1.5255130492164426e-11,
+          "max_abs_gradient": 5.080380560684716e-12,
+          "gradients": 84
+        }
+      }
+    },
+    {
+      "frame": 6,
+      "energy_forces": {
+        "fp32": {
+          "median_ms": 140.30470099532977,
+          "incremental_peak_mib": 2700.02294921875,
+          "max_abs_energy": 0.004562095424589074,
+          "max_abs_force": 0.006907026679212447
+        },
+        "fp32_mixed": {
+          "median_ms": 86.74417348811403,
+          "incremental_peak_mib": 1667.7216796875,
+          "max_abs_energy": 4.1679164823449355e-05,
+          "max_abs_force": 4.639933607952784e-05
+        },
+        "fp32_field64": {
+          "median_ms": 135.3222049656324,
+          "incremental_peak_mib": 2227.7822265625,
+          "max_abs_energy": 1.8790981229699355e-05,
+          "max_abs_force": 1.1590223530699717e-05
+        },
+        "fp64_reference": {
+          "median_ms": 207.3651744867675,
+          "incremental_peak_mib": 4709.01171875,
+          "max_abs_energy": 7.474909580196254e-12,
+          "max_abs_force": 1.3668677301126309e-11
+        },
+        "fp64_shared": {
+          "median_ms": 139.01105849072337,
+          "incremental_peak_mib": 2356.41943359375,
+          "max_abs_energy": 9.2228447101661e-12,
+          "max_abs_force": 1.503908109157237e-11
+        }
+      },
+      "force_loss": {
+        "fp32": {
+          "median_ms": 322.94674997683614,
+          "incremental_peak_mib": 5288.67431640625,
+          "max_abs_energy": 0.005756095662938776,
+          "max_abs_force": 0.005706237398838243,
+          "max_abs_gradient": 0.0007710052429814596,
+          "gradients": 84
+        },
+        "fp32_mixed": {
+          "median_ms": 214.91316403262317,
+          "incremental_peak_mib": 2765.435546875,
+          "max_abs_energy": 2.642036997002606e-05,
+          "max_abs_force": 2.7680276894592737e-05,
+          "max_abs_gradient": 0.0006487859537074314,
+          "gradients": 84
+        },
+        "fp32_field64": {
+          "median_ms": 308.2155940355733,
+          "incremental_peak_mib": 4050.2529296875,
+          "max_abs_energy": 3.404976450127606e-05,
+          "max_abs_force": 1.2067065211951444e-05,
+          "max_abs_gradient": 0.0003506647298863186,
+          "gradients": 84
+        },
+        "fp64_reference": {
+          "median_ms": 522.7295634686016,
+          "incremental_peak_mib": 10028.14697265625,
+          "max_abs_energy": 1.0096812275151024e-11,
+          "max_abs_force": 1.3596013204164592e-11,
+          "max_abs_gradient": 5.496048061104375e-12,
+          "gradients": 84
+        },
+        "fp64_shared": {
+          "median_ms": 333.43034447170794,
+          "incremental_peak_mib": 4397.3740234375,
+          "max_abs_energy": 5.115907697472721e-12,
+          "max_abs_force": 1.5491719018712047e-11,
+          "max_abs_gradient": 6.000533403494046e-12,
+          "gradients": 84
+        }
+      }
+    }
+  ],
+  "command": "python -m scripts.bench_polar_projection --frames 0 3 6 --repeats 4 --out polar.json",
+  "job": 6491319
+}

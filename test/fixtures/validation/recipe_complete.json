@@ -1,0 +1,1457 @@
+{
+  "torch": "2.13.0+cu126",
+  "gpu": "Tesla V100-PCIE-32GB",
+  "atol_and_rtol": {
+    "float32": 0.0005,
+    "float64": 1e-08
+  },
+  "errors": "E, Fa, max_gradient and max_retained_derivative report maximum absolute errors. Relative gradient errors give the largest relative L2 error over parameter tensors.",
+  "audit": {
+    "command": "python -m scripts.audit_coverage --probe-rbf --probe-forces --out coverage.json",
+    "method": "The FP64 force probe uses a recording backend. The native xPaiNN preset was re-probed in a fresh process with XequiNet available. Rewrite search includes algebra and caps exploration at 128 candidates per program.",
+    "registered": 67,
+    "named": 64,
+    "built": 64,
+    "basis_probes": 64,
+    "ungrouped_basis_reads": {},
+    "native_projection_presets": 30,
+    "standalone": 14,
+    "modelhub": 68,
+    "named_examples": 64,
+    "without_example": [],
+    "grammar_ops": 233,
+    "missing_ops": [],
+    "rewrite_rules": 37,
+    "unobserved_rules": [],
+    "modelhub_graphs": 65,
+    "native_force_controls": [
+      "recipe_dpa4",
+      "recipe_e2former_lsr",
+      "recipe_equiformer"
+    ],
+    "examples": {
+      "xpainn": {
+        "parameters": 861493,
+        "greedy": [],
+        "explored": [
+          "radial_projection"
+        ],
+        "variants": 1,
+        "truncated": false,
+        "force_guards": {},
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "einsum": 45,
+            "index_add_": 7,
+            "linear": 21
+          },
+          "gradients": 52,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "nequix": {
+        "parameters": 23615,
+        "greedy": [],
+        "explored": [
+          "scalar_tp_sum"
+        ],
+        "variants": 1,
+        "truncated": false,
+        "force_guards": {},
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "einsum": 22,
+            "index_add_": 3,
+            "linear": 1,
+            "matmul": 6
+          },
+          "gradients": 18,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "eqnorm": {
+        "parameters": 3854,
+        "greedy": [],
+        "explored": [
+          "scalar_tp_sum"
+        ],
+        "variants": 1,
+        "truncated": false,
+        "force_guards": {},
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "einsum": 34,
+            "index_add_": 5,
+            "linear": 2,
+            "matmul": 12
+          },
+          "gradients": 35,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "esen": {
+        "parameters": 55845,
+        "greedy": [
+          "rotated_sum",
+          "zonal_inverse"
+        ],
+        "explored": [
+          "rotate_before_weight",
+          "rotated_sum",
+          "so2_gauss",
+          "so2_packed",
+          "so2_separate",
+          "weighted_inverse_sum",
+          "zonal_inverse"
+        ],
+        "variants": 128,
+        "truncated": true,
+        "force_guards": {},
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "bmm": 5,
+            "einsum": 10,
+            "embedding": 3,
+            "index_add_": 4,
+            "linear": 27,
+            "matmul": 10
+          },
+          "gradients": 83,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "equflash": {
+        "parameters": 24860,
+        "greedy": [],
+        "explored": [
+          "scalar_tp_sum"
+        ],
+        "variants": 1,
+        "truncated": false,
+        "force_guards": {},
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "einsum": 53,
+            "embedding": 1,
+            "index_add_": 4,
+            "linear": 2,
+            "matmul": 9
+          },
+          "gradients": 24,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "mace_polar": {
+        "parameters": 529183,
+        "greedy": [],
+        "explored": [
+          "indexed_contraction",
+          "scalar_tp_sum"
+        ],
+        "variants": 3,
+        "truncated": false,
+        "force_guards": {
+          "native_cpu": true,
+          "native_cpu_dtype": "torch.float32"
+        },
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "einsum": 73,
+            "embedding": 1,
+            "index_add_": 18,
+            "linear": 12,
+            "matmul": 8
+          },
+          "gradients": 86,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "allscaip": {
+        "parameters": 1608690,
+        "greedy": [],
+        "explored": [],
+        "variants": 0,
+        "truncated": false,
+        "force_guards": {},
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "einsum": 4,
+            "index_add_": 7,
+            "linear": 86,
+            "mm": 2,
+            "scatter_add_": 1
+          },
+          "gradients": 244,
+          "changed": [],
+          "failed": []
+        }
+      },
+      "spinconv": {
+        "parameters": 6791459,
+        "greedy": [],
+        "explored": [],
+        "variants": 0,
+        "truncated": false,
+        "force_guards": {},
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "embedding": 3,
+            "index_add_": 14,
+            "linear": 57
+          },
+          "gradients": 113,
+          "changed": [],
+          "failed": []
+        }
+      }
+    }
+  },
+  "native_vs_recipe": {
+    "command": "CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m pytest -q test/test_recipe_directional.py",
+    "method": "Compare each native model to compile_layers(recipe) using a bijective weight map. SpinConv on CUDA uses deterministic reductions to evaluate the same longitude at each pole.",
+    "weights": "EquFlash uses 16 channels, three interactions, eight radial functions and degrees through 2. SpinConv uses nontrivial pair gains and offsets. AllScAIP activates zero matrices. Use the individual _models() fixtures for initializations.",
+    "batch": "5, 4 and 1 atoms. test_recipe_tensornet._batch() except test_recipe_mace_polar._batch(\"charged\") and test_recipe_allscaip._batch([5, 4, 1]). Seed 188 before each fixture and 268 before each step.",
+    "loss": "mean(E**2) + mean((Fa - cos(Ra))**2)",
+    "changed_gradient_participation": [],
+    "outside_tolerance": [],
+    "cpu": {
+      "xpainn": {
+        "float64": {
+          "E": 2.7755575615628914e-17,
+          "Fa": 3.469446951953614e-17,
+          "relative_l2_Fa": 4.741099125533819e-16,
+          "max_gradient": 1.77787472244173e-15,
+          "relative_l2_gradient": 1.4526658045690605e-13,
+          "gradients": 52
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 2.2351741790771484e-08,
+          "relative_l2_Fa": 2.3640335229412545e-07,
+          "max_gradient": 4.796311259269714e-07,
+          "relative_l2_gradient": 4.0430853194842275e-05,
+          "gradients": 52
+        }
+      },
+      "nequix": {
+        "float64": {
+          "E": 1.6653345369377348e-16,
+          "Fa": 2.7755575615628914e-17,
+          "relative_l2_Fa": 4.934371913035292e-16,
+          "max_gradient": 2.220446049250313e-16,
+          "relative_l2_gradient": 7.37000805879226e-16,
+          "gradients": 18
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 4.6566128730773926e-09,
+          "relative_l2_Fa": 6.04937765905778e-08,
+          "max_gradient": 2.9802322387695312e-08,
+          "relative_l2_gradient": 8.899586960791786e-08,
+          "gradients": 18
+        }
+      },
+      "eqnorm": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 5.551115123125783e-17,
+          "relative_l2_Fa": 1.7389869278203204e-16,
+          "max_gradient": 1.7763568394002505e-15,
+          "relative_l2_gradient": 2.3645520907466875e-16,
+          "gradients": 35
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 1.4901161193847656e-08,
+          "relative_l2_Fa": 7.09621600666559e-08,
+          "max_gradient": 2.384185791015625e-07,
+          "relative_l2_gradient": 9.052121203913588e-08,
+          "gradients": 35
+        }
+      },
+      "esen": {
+        "float64": {
+          "E": 8.881784197001252e-16,
+          "Fa": 3.0531133177191805e-16,
+          "relative_l2_Fa": 1.469070419980751e-15,
+          "max_gradient": 5.329070518200751e-15,
+          "relative_l2_gradient": 2.6476361921157597e-15,
+          "gradients": 83
+        },
+        "float32": {
+          "E": 5.960464477539062e-07,
+          "Fa": 2.086162567138672e-07,
+          "relative_l2_Fa": 8.239633974925085e-07,
+          "max_gradient": 1.430511474609375e-06,
+          "relative_l2_gradient": 8.513597510815386e-07,
+          "gradients": 83
+        }
+      },
+      "equflash": {
+        "float64": {
+          "E": 4.440892098500626e-16,
+          "Fa": 6.661338147750939e-16,
+          "relative_l2_Fa": 5.189822859869301e-16,
+          "max_gradient": 1.7763568394002505e-15,
+          "relative_l2_gradient": 9.796918047989014e-16,
+          "gradients": 24
+        },
+        "float32": {
+          "E": 2.384185791015625e-07,
+          "Fa": 2.384185791015625e-07,
+          "relative_l2_Fa": 1.5210553073522745e-07,
+          "max_gradient": 3.814697265625e-06,
+          "relative_l2_gradient": 3.9114652232589666e-07,
+          "gradients": 24
+        }
+      },
+      "mace_polar": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 2.6645352591003757e-15,
+          "relative_l2_Fa": 6.294521649089881e-16,
+          "max_gradient": 4.405364961712621e-13,
+          "relative_l2_gradient": 5.166214218907371e-13,
+          "gradients": 86
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 7.152557373046875e-07,
+          "relative_l2_Fa": 1.9817504727255815e-07,
+          "max_gradient": 0.000152587890625,
+          "relative_l2_gradient": 0.00029829509327003375,
+          "gradients": 86
+        }
+      },
+      "allscaip": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "relative_l2_Fa": 0.0,
+          "max_gradient": 0,
+          "relative_l2_gradient": 0,
+          "gradients": 244
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "relative_l2_Fa": 0.0,
+          "max_gradient": 0,
+          "relative_l2_gradient": 0,
+          "gradients": 244
+        }
+      },
+      "spinconv": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "relative_l2_Fa": 0.0,
+          "max_gradient": 0,
+          "relative_l2_gradient": 0,
+          "gradients": 113
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "relative_l2_Fa": 0.0,
+          "max_gradient": 0,
+          "relative_l2_gradient": 0,
+          "gradients": 113
+        }
+      }
+    },
+    "cuda": {
+      "xpainn": {
+        "float64": {
+          "E": 5.551115123125783e-17,
+          "Fa": 2.7755575615628914e-17,
+          "relative_l2_Fa": 3.795267758706158e-16,
+          "max_gradient": 2.3310346708438345e-16,
+          "relative_l2_gradient": 3.406350143526107e-14,
+          "gradients": 52
+        },
+        "float32": {
+          "E": 2.9802322387695312e-08,
+          "Fa": 1.4901161193847656e-08,
+          "relative_l2_Fa": 1.8170459026384708e-07,
+          "max_gradient": 1.2631062418222427e-07,
+          "relative_l2_gradient": 1.5244153360462006e-05,
+          "gradients": 52
+        }
+      },
+      "nequix": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 2.0816681711721685e-17,
+          "relative_l2_Fa": 2.2573134135433107e-16,
+          "max_gradient": 3.469446951953614e-18,
+          "relative_l2_gradient": 1.5493857856399986e-16,
+          "gradients": 18
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 3.725290298461914e-09,
+          "relative_l2_Fa": 5.094832578172725e-08,
+          "max_gradient": 1.4901161193847656e-08,
+          "relative_l2_gradient": 1.9332437933450714e-07,
+          "gradients": 18
+        }
+      },
+      "eqnorm": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 5.551115123125783e-17,
+          "relative_l2_Fa": 2.0989218221725107e-16,
+          "max_gradient": 8.881784197001252e-16,
+          "relative_l2_gradient": 2.607704783646915e-16,
+          "gradients": 35
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 2.2351741790771484e-08,
+          "relative_l2_Fa": 8.279931843941011e-08,
+          "max_gradient": 4.76837158203125e-07,
+          "relative_l2_gradient": 1.805239652078304e-07,
+          "gradients": 35
+        }
+      },
+      "esen": {
+        "float64": {
+          "E": 2.220446049250313e-16,
+          "Fa": 5.828670879282072e-16,
+          "relative_l2_Fa": 1.9619146059895336e-15,
+          "max_gradient": 1.7763568394002505e-15,
+          "relative_l2_gradient": 1.3964034466112925e-15,
+          "gradients": 83
+        },
+        "float32": {
+          "E": 5.960464477539062e-07,
+          "Fa": 2.8312206268310547e-07,
+          "relative_l2_Fa": 9.39712923916063e-07,
+          "max_gradient": 7.62939453125e-06,
+          "relative_l2_gradient": 1.6345122290659618e-06,
+          "gradients": 83
+        }
+      },
+      "equflash": {
+        "float64": {
+          "E": 4.440892098500626e-16,
+          "Fa": 6.661338147750939e-16,
+          "relative_l2_Fa": 4.961265864670298e-16,
+          "max_gradient": 7.105427357601002e-15,
+          "relative_l2_gradient": 1.0545912277279485e-15,
+          "gradients": 24
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 2.384185791015625e-07,
+          "relative_l2_Fa": 2.3317352565774522e-07,
+          "max_gradient": 9.5367431640625e-07,
+          "relative_l2_gradient": 3.101568762661496e-07,
+          "gradients": 24
+        }
+      },
+      "mace_polar": {
+        "float64": {
+          "E": 4.529709940470639e-14,
+          "Fa": 1.5365486660812167e-13,
+          "relative_l2_Fa": 3.989747948639305e-14,
+          "max_gradient": 6.679101716144942e-13,
+          "relative_l2_gradient": 5.220824225119923e-13,
+          "gradients": 86
+        },
+        "float32": {
+          "E": 4.76837158203125e-06,
+          "Fa": 8.797645568847656e-05,
+          "relative_l2_Fa": 2.2598103809824234e-05,
+          "max_gradient": 0.00122833251953125,
+          "relative_l2_gradient": 0.00027853396059412727,
+          "gradients": 86
+        }
+      },
+      "allscaip": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "relative_l2_Fa": 0.0,
+          "max_gradient": 6.938893903907228e-18,
+          "relative_l2_gradient": 4.4700850428982837e-17,
+          "gradients": 244
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "relative_l2_Fa": 0.0,
+          "max_gradient": 0,
+          "relative_l2_gradient": 0,
+          "gradients": 244
+        }
+      },
+      "spinconv": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "relative_l2_Fa": 0.0,
+          "max_gradient": 0,
+          "relative_l2_gradient": 0,
+          "gradients": 113
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "relative_l2_Fa": 0.0,
+          "max_gradient": 0,
+          "relative_l2_gradient": 0,
+          "gradients": 113
+        }
+      }
+    }
+  },
+  "cpu_inductor": {
+    "command": "python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_NAME.yaml --device cpu --dtype DTYPE --mode MODE --atol TOL --rtol TOL",
+    "method": "Compare torch.compile against the eager execution of the same model. Seed 142 and two molecules of 5 and 4 atoms at density 0.12 with seed 107. Training differentiates the sum of squared energies and forces. Inference differentiates energy twice on the retained graph.",
+    "variants": "For native models pass the preset name without --recipe-config. EquFlash native uses --e3nn-codegen fx at full width, with 256 channels and 10 layers. AllScAIP uses --activate-zero-matrices 0.03 --probe-charge-spin in both pipelines.",
+    "learned_projection_runs": 62,
+    "native_force_controls": 2,
+    "changed_gradient_participation": [],
+    "outside_tolerance": [],
+    "results": {
+      "xpainn": {
+        "float32-inference": {
+          "graphs": 9,
+          "projection_graphs": 3,
+          "e3nn_codegen": "default",
+          "E": 1.4901161193847656e-08,
+          "Fa": 5.960464477539063e-08,
+          "relative_l2_Fa": 2.730651867955083e-07,
+          "max_retained_derivative": 5.960464477539063e-08
+        },
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 1.4901161193847656e-08,
+          "Fa": 2.60770320892334e-08,
+          "relative_l2_Fa": 1.6472946356855107e-07,
+          "gradients": 52,
+          "max_gradient": 4.4517219066619873e-07,
+          "relative_l2_gradient": 6.058618162671387e-06
+        },
+        "float64-inference": {
+          "graphs": 9,
+          "projection_graphs": 3,
+          "e3nn_codegen": "default",
+          "E": 1.1102230246251565e-16,
+          "Fa": 8.326672684688674e-17,
+          "relative_l2_Fa": 5.654222276408591e-16,
+          "max_retained_derivative": 8.326672684688674e-17
+        },
+        "float64-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 1.1102230246251565e-16,
+          "Fa": 1.1102230246251565e-16,
+          "relative_l2_Fa": 6.2144884351814755e-16,
+          "gradients": 52,
+          "max_gradient": 8.98586760555986e-16,
+          "relative_l2_gradient": 1.1752258119404471e-14
+        }
+      },
+      "xpainn-native": {
+        "float32-inference": {
+          "graphs": 7,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 1.4901161193847656e-08,
+          "Fa": 1.4901161193847656e-08,
+          "relative_l2_Fa": 1.4138977721661053e-07,
+          "max_retained_derivative": 1.4901161193847656e-08
+        },
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 1.4901161193847656e-08,
+          "Fa": 7.450580596923828e-09,
+          "relative_l2_Fa": 1.0883387708857713e-07,
+          "gradients": 52,
+          "max_gradient": 2.35741026699543e-07,
+          "relative_l2_gradient": 8.937412047240838e-06
+        },
+        "float64-inference": {
+          "graphs": 7,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 5.551115123125783e-17,
+          "Fa": 1.3877787807814457e-17,
+          "relative_l2_Fa": 2.4037752247281327e-16,
+          "max_retained_derivative": 1.3877787807814457e-17
+        },
+        "float64-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 5.551115123125783e-17,
+          "Fa": 1.3877787807814457e-17,
+          "relative_l2_Fa": 2.424875629955177e-16,
+          "gradients": 52,
+          "max_gradient": 4.490765398434959e-16,
+          "relative_l2_gradient": 1.7493421268524083e-14
+        }
+      },
+      "nequix": {
+        "float32-inference": {
+          "graphs": 11,
+          "projection_graphs": 2,
+          "e3nn_codegen": "fx",
+          "E": 0.0,
+          "Fa": 3.3527612686157227e-08,
+          "relative_l2_Fa": 4.560000911819647e-07,
+          "max_retained_derivative": 3.3527612686157227e-08
+        },
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "fx",
+          "E": 0.0,
+          "Fa": 2.9802322387695312e-08,
+          "relative_l2_Fa": 3.8725545434613553e-07,
+          "gradients": 18,
+          "max_gradient": 1.430511474609375e-06,
+          "relative_l2_gradient": 3.8036367769137185e-07
+        },
+        "float64-inference": {
+          "graphs": 13,
+          "projection_graphs": 2,
+          "e3nn_codegen": "fx",
+          "E": 0.0,
+          "Fa": 6.938893903907228e-17,
+          "relative_l2_Fa": 8.49227615632061e-16,
+          "max_retained_derivative": 6.938893903907228e-17
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "fx",
+          "E": 0.0,
+          "Fa": 9.71445146547012e-17,
+          "relative_l2_Fa": 1.0208843982063744e-15,
+          "gradients": 18,
+          "max_gradient": 2.6645352591003757e-15,
+          "relative_l2_gradient": 9.77081668064397e-16
+        }
+      },
+      "nequix-native": {
+        "float32-inference": {
+          "graphs": 11,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 1.1920928955078125e-07,
+          "Fa": 5.960464477539063e-08,
+          "relative_l2_Fa": 5.534253846491683e-07,
+          "max_retained_derivative": 5.960464477539063e-08
+        },
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 1.1920928955078125e-07,
+          "Fa": 2.2351741790771484e-08,
+          "relative_l2_Fa": 3.797606567039217e-07,
+          "gradients": 18,
+          "max_gradient": 4.76837158203125e-07,
+          "relative_l2_gradient": 5.033615615049301e-07
+        },
+        "float64-inference": {
+          "graphs": 11,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 0.0,
+          "Fa": 2.0816681711721685e-17,
+          "relative_l2_Fa": 2.955223992640712e-16,
+          "max_retained_derivative": 2.0816681711721685e-17
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 0.0,
+          "Fa": 2.7755575615628914e-17,
+          "relative_l2_Fa": 3.609676906544885e-16,
+          "gradients": 18,
+          "max_gradient": 8.881784197001252e-16,
+          "relative_l2_gradient": 7.377277972607583e-16
+        }
+      },
+      "eqnorm": {
+        "float32-inference": {
+          "graphs": 11,
+          "projection_graphs": 2,
+          "e3nn_codegen": "fx",
+          "E": 3.5762786865234375e-07,
+          "Fa": 1.3969838619232178e-08,
+          "relative_l2_Fa": 2.770417486188011e-07,
+          "max_retained_derivative": 1.3969838619232178e-08
+        },
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "fx",
+          "E": 3.5762786865234375e-07,
+          "Fa": 1.30385160446167e-08,
+          "relative_l2_Fa": 2.5689859865256956e-07,
+          "gradients": 35,
+          "max_gradient": 1.9073486328125e-06,
+          "relative_l2_gradient": 4.952112917468147e-07
+        },
+        "float64-inference": {
+          "graphs": 13,
+          "projection_graphs": 2,
+          "e3nn_codegen": "fx",
+          "E": 0.0,
+          "Fa": 5.551115123125783e-17,
+          "relative_l2_Fa": 8.863081097612075e-16,
+          "max_retained_derivative": 5.551115123125783e-17
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "fx",
+          "E": 0.0,
+          "Fa": 6.938893903907228e-17,
+          "relative_l2_Fa": 9.8901860535373e-16,
+          "gradients": 35,
+          "max_gradient": 3.552713678800501e-15,
+          "relative_l2_gradient": 1.2835540071381087e-15
+        }
+      },
+      "eqnorm-native": {
+        "float32-inference": {
+          "graphs": 11,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 2.384185791015625e-07,
+          "Fa": 6.705522537231445e-08,
+          "relative_l2_Fa": 2.2883908314266638e-07,
+          "max_retained_derivative": 6.705522537231445e-08
+        },
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 2.384185791015625e-07,
+          "Fa": 8.940696716308594e-08,
+          "relative_l2_Fa": 2.982730623073926e-07,
+          "gradients": 35,
+          "max_gradient": 3.337860107421875e-06,
+          "relative_l2_gradient": 9.493921479559036e-07
+        },
+        "float64-inference": {
+          "graphs": 11,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 4.440892098500626e-16,
+          "Fa": 9.020562075079397e-17,
+          "relative_l2_Fa": 3.977081516577567e-16,
+          "max_retained_derivative": 9.020562075079397e-17
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 4.440892098500626e-16,
+          "Fa": 9.71445146547012e-17,
+          "relative_l2_Fa": 4.1137685942555106e-16,
+          "gradients": 35,
+          "max_gradient": 5.329070518200751e-15,
+          "relative_l2_gradient": 1.6351547749652486e-15
+        }
+      },
+      "esen": {
+        "float32-inference": {
+          "graphs": 10,
+          "projection_graphs": 3,
+          "e3nn_codegen": "default",
+          "E": 9.5367431640625e-07,
+          "Fa": 3.2782554626464844e-07,
+          "relative_l2_Fa": 3.610627286875018e-07,
+          "max_retained_derivative": 3.2782554626464844e-07
+        },
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 9.5367431640625e-07,
+          "Fa": 2.086162567138672e-07,
+          "relative_l2_Fa": 2.7765820047653967e-07,
+          "gradients": 83,
+          "max_gradient": 4.57763671875e-05,
+          "relative_l2_gradient": 4.326591688010749e-07
+        },
+        "float64-inference": {
+          "graphs": 11,
+          "projection_graphs": 3,
+          "e3nn_codegen": "default",
+          "E": 8.881784197001252e-16,
+          "Fa": 5.551115123125783e-16,
+          "relative_l2_Fa": 5.821561170236022e-16,
+          "max_retained_derivative": 5.551115123125783e-16
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 8.881784197001252e-16,
+          "Fa": 2.220446049250313e-16,
+          "relative_l2_Fa": 3.880620501256074e-16,
+          "gradients": 83,
+          "max_gradient": 8.526512829121202e-14,
+          "relative_l2_gradient": 1.0458742480436194e-15
+        }
+      },
+      "esen-native": {
+        "float32-inference": {
+          "graphs": 10,
+          "projection_graphs": 3,
+          "e3nn_codegen": "default",
+          "E": 0.0,
+          "Fa": 1.7881393432617188e-07,
+          "relative_l2_Fa": 3.2708368267436274e-07,
+          "max_retained_derivative": 1.7881393432617188e-07
+        },
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 0.0,
+          "Fa": 1.4901161193847656e-07,
+          "relative_l2_Fa": 2.648109479179253e-07,
+          "gradients": 83,
+          "max_gradient": 6.103515625e-05,
+          "relative_l2_gradient": 8.43677918267858e-07
+        },
+        "float64-inference": {
+          "graphs": 10,
+          "projection_graphs": 3,
+          "e3nn_codegen": "default",
+          "E": 8.881784197001252e-16,
+          "Fa": 4.440892098500626e-16,
+          "relative_l2_Fa": 7.380451581185619e-16,
+          "max_retained_derivative": 4.440892098500626e-16
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 1.7763568394002505e-15,
+          "Fa": 3.3306690738754696e-16,
+          "relative_l2_Fa": 6.104492485358968e-16,
+          "gradients": 83,
+          "max_gradient": 1.4210854715202004e-13,
+          "relative_l2_gradient": 2.793733477618708e-15
+        }
+      },
+      "equflash": {
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "fx",
+          "E": 2.980232238769531e-07,
+          "Fa": 8.195638656616211e-08,
+          "relative_l2_Fa": 3.6620413115960434e-07,
+          "max_retained_derivative": 8.195638656616211e-08
+        },
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "fx",
+          "E": 2.980232238769531e-07,
+          "Fa": 8.940696716308594e-08,
+          "relative_l2_Fa": 5.029896477366934e-07,
+          "gradients": 24,
+          "max_gradient": 5.7220458984375e-06,
+          "relative_l2_gradient": 1.1990796552231215e-06
+        },
+        "float64-inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "fx",
+          "E": 1.6653345369377348e-16,
+          "Fa": 1.942890293094024e-16,
+          "relative_l2_Fa": 9.153285628199542e-16,
+          "max_retained_derivative": 1.942890293094024e-16
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "fx",
+          "E": 1.6653345369377348e-16,
+          "Fa": 1.6653345369377348e-16,
+          "relative_l2_Fa": 7.799748534357579e-16,
+          "gradients": 24,
+          "max_gradient": 5.551115123125783e-16,
+          "relative_l2_gradient": 1.1138462976517753e-15
+        }
+      },
+      "equflash-native": {
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "fx",
+          "E": 6.556510925292969e-07,
+          "Fa": 2.288818359375e-05,
+          "relative_l2_Fa": 4.224004115229583e-06,
+          "max_retained_derivative": 2.288818359375e-05
+        },
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "fx",
+          "E": 6.556510925292969e-07,
+          "Fa": 2.0503997802734375e-05,
+          "relative_l2_Fa": 3.813472955999612e-06,
+          "gradients": 66,
+          "max_gradient": 0.001953125,
+          "relative_l2_gradient": 9.976595900832062e-06
+        },
+        "float64-inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "fx",
+          "E": 1.2101430968414206e-14,
+          "Fa": 2.042810365310288e-14,
+          "relative_l2_Fa": 5.0785317112208086e-15,
+          "max_retained_derivative": 2.042810365310288e-14
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "fx",
+          "E": 1.2101430968414206e-14,
+          "Fa": 1.9539925233402755e-14,
+          "relative_l2_Fa": 4.5863329583769234e-15,
+          "gradients": 66,
+          "max_gradient": 2.5579538487363607e-12,
+          "relative_l2_gradient": 1.3245782804627055e-14
+        }
+      },
+      "mace_polar": {
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "fx",
+          "E": 4.3004751205444336e-05,
+          "Fa": 0.00051116943359375,
+          "relative_l2_Fa": 2.6247990926743026e-05,
+          "max_retained_derivative": 0.0005340576171875
+        },
+        "float32-training": {
+          "graphs": 0,
+          "projection_graphs": 0,
+          "e3nn_codegen": "fx",
+          "E": 0.0,
+          "Fa": 0.0,
+          "relative_l2_Fa": 0.0,
+          "gradients": 86,
+          "max_gradient": 0.0,
+          "relative_l2_gradient": 0
+        },
+        "float64-inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "fx",
+          "E": 1.765254609153999e-14,
+          "Fa": 2.234656903965515e-12,
+          "relative_l2_Fa": 1.137413763206598e-13,
+          "max_retained_derivative": 2.234656903965515e-12
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "fx",
+          "E": 1.765254609153999e-14,
+          "Fa": 2.2311041902867146e-12,
+          "relative_l2_Fa": 1.1356498455352357e-13,
+          "gradients": 86,
+          "max_gradient": 5.672336556017399e-08,
+          "relative_l2_gradient": 2.768054921982763e-13
+        }
+      },
+      "mace_polar-native": {
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 4.079937934875488e-05,
+          "Fa": 0.00018310546875,
+          "relative_l2_Fa": 4.123706345440278e-06,
+          "max_retained_derivative": 0.00042759673669934273
+        },
+        "float32-training": {
+          "graphs": 0,
+          "projection_graphs": 0,
+          "e3nn_codegen": "default",
+          "E": 0.0,
+          "Fa": 0.0,
+          "relative_l2_Fa": 0.0,
+          "gradients": 86,
+          "max_gradient": 0.0,
+          "relative_l2_gradient": 0
+        },
+        "float64-inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 3.0780933357732465e-14,
+          "Fa": 3.623767952376511e-13,
+          "relative_l2_Fa": 9.33544891043217e-15,
+          "max_retained_derivative": 3.552713678800501e-13
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 3.0808688933348094e-14,
+          "Fa": 3.694822225952521e-13,
+          "relative_l2_Fa": 9.22816984679986e-15,
+          "gradients": 86,
+          "max_gradient": 9.42964106798172e-09,
+          "relative_l2_gradient": 1.2775315510397117e-13
+        }
+      },
+      "allscaip": {
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 2.9802322387695312e-08,
+          "Fa": 3.725290298461914e-08,
+          "relative_l2_Fa": 3.715602298263515e-07,
+          "max_retained_derivative": 3.725290298461914e-08
+        },
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 2.9802322387695312e-08,
+          "Fa": 3.3527612686157227e-08,
+          "relative_l2_Fa": 3.2025855937368314e-07,
+          "gradients": 244,
+          "max_gradient": 1.0728836059570312e-06,
+          "relative_l2_gradient": 1.5776428974350796,
+          "nonzero_gradients": 237
+        },
+        "float64-inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 3.3306690738754696e-16,
+          "Fa": 6.938893903907228e-17,
+          "relative_l2_Fa": 6.040841024089735e-16,
+          "max_retained_derivative": 3.523627917223493e-10
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 3.3306690738754696e-16,
+          "Fa": 7.632783294297951e-17,
+          "relative_l2_Fa": 7.22730760213995e-16,
+          "gradients": 244,
+          "max_gradient": 9.391410704662206e-10,
+          "relative_l2_gradient": 2.385984776715849,
+          "nonzero_gradients": 237
+        }
+      },
+      "allscaip-native": {
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 2.9802322387695312e-08,
+          "Fa": 3.725290298461914e-08,
+          "relative_l2_Fa": 3.715602298263515e-07,
+          "max_retained_derivative": 3.725290298461914e-08
+        },
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 2.9802322387695312e-08,
+          "Fa": 3.3527612686157227e-08,
+          "relative_l2_Fa": 3.2025855937368314e-07,
+          "gradients": 244,
+          "max_gradient": 1.0728836059570312e-06,
+          "relative_l2_gradient": 1.5776428974350796,
+          "nonzero_gradients": 237
+        },
+        "float64-inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 3.3306690738754696e-16,
+          "Fa": 6.938893903907228e-17,
+          "relative_l2_Fa": 6.040841024089735e-16,
+          "max_retained_derivative": 3.523627917223493e-10
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 3.3306690738754696e-16,
+          "Fa": 7.632783294297951e-17,
+          "relative_l2_Fa": 7.22730760213995e-16,
+          "gradients": 244,
+          "max_gradient": 9.391410704662206e-10,
+          "relative_l2_gradient": 2.385984776715849,
+          "nonzero_gradients": 237
+        }
+      },
+      "spinconv": {
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 1.862645149230957e-09,
+          "Fa": 6.480149750132114e-12,
+          "relative_l2_Fa": 5.148305898580611e-07,
+          "max_retained_derivative": 6.480149750132114e-12
+        },
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 1.862645149230957e-09,
+          "Fa": 1.0913936421275139e-11,
+          "relative_l2_Fa": 6.368968565285051e-07,
+          "gradients": 113,
+          "max_gradient": 1.4901161193847656e-08,
+          "relative_l2_gradient": 2.065287504600219e-06
+        },
+        "float64-inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 8.673617379884035e-19,
+          "Fa": 7.030373462210693e-20,
+          "relative_l2_Fa": 3.966539924613186e-15,
+          "max_retained_derivative": 6.860966872759833e-20
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 3.469446951953614e-18,
+          "Fa": 7.835054762102278e-20,
+          "relative_l2_Fa": 4.263904509725112e-15,
+          "gradients": 113,
+          "max_gradient": 4.163336342344337e-17,
+          "relative_l2_gradient": 6.67431252934789e-15
+        }
+      },
+      "spinconv-native": {
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 7.450580596923828e-09,
+          "Fa": 1.6370904631912708e-11,
+          "relative_l2_Fa": 5.250306125890132e-07,
+          "max_retained_derivative": 1.8189894035458565e-11
+        },
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "e3nn_codegen": "default",
+          "E": 7.450580596923828e-09,
+          "Fa": 9.094947017729282e-12,
+          "relative_l2_Fa": 3.1809497034272127e-07,
+          "gradients": 113,
+          "max_gradient": 5.587935447692871e-09,
+          "relative_l2_gradient": 1.6342188687167925e-06
+        },
+        "float64-inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 1.3877787807814457e-17,
+          "Fa": 7.453889935837843e-20,
+          "relative_l2_Fa": 2.1250403870001444e-15,
+          "max_retained_derivative": 7.453889935837843e-20
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "e3nn_codegen": "default",
+          "E": 0.0,
+          "Fa": 7.453889935837843e-20,
+          "relative_l2_Fa": 2.2448055751929486e-15,
+          "gradients": 113,
+          "max_gradient": 2.220446049250313e-16,
+          "relative_l2_gradient": 2.6984402102905596e-15
+        }
+      }
+    },
+    "polar_field": {
+      "scope": "FP32 CPU force training. The configured path keeps native derivatives. The raw diagnostics were measured before this safeguard. Mapped runs reuse test_recipe_mace_polar._models() with and without --probe-charge-spin.",
+      "before_guard": {
+        "mace_polar": {
+          "original": {
+            "graphs": 1,
+            "projection_graphs": 1,
+            "e3nn_codegen": "fx",
+            "E": 4.3019652366638184e-05,
+            "Fa": 0.0005130767822265625,
+            "relative_l2_Fa": 2.6329179944984835e-05,
+            "gradients": 86,
+            "max_gradient": 12.03125,
+            "relative_l2_gradient": 0.00011903580199199712,
+            "gradient_tensors_outside_tolerance": 11,
+            "outside_tolerance": [
+              "pre_sequence.3.embedding.weight",
+              "post_sequence.2.sources.linears.0.weight",
+              "blocks.0.fn.op_up.weight",
+              "blocks.0.fn.op_weights.net.layer0.weight",
+              "blocks.0.fn.op_weights.net.layer1.weight",
+              "blocks.0.fn.op_weights.net.layer2.weight",
+              "blocks.0.fn.op_weights.net.layer3.weight",
+              "blocks.0.fn.op_mixed.weight",
+              "blocks.0.fn.op_contracted.product.contractions.1.weights.0",
+              "blocks.0.fn.op_projected.weight",
+              "blocks.1.fn.op_up.weight"
+            ]
+          },
+          "mapped_neutral": {
+            "graphs": 1,
+            "projection_graphs": 1,
+            "e3nn_codegen": "fx",
+            "E": 4.3645501136779785e-05,
+            "Fa": 0.00010472536087036133,
+            "relative_l2_Fa": 0.00023435857144802176,
+            "gradients": 86,
+            "max_gradient": 0.0027408599853515625,
+            "relative_l2_gradient": 0.0014297359695570238,
+            "gradient_tensors_outside_tolerance": 0
+          },
+          "mapped_charged": {
+            "graphs": 1,
+            "projection_graphs": 1,
+            "e3nn_codegen": "fx",
+            "E": 7.152557373046875e-07,
+            "Fa": 6.937980651855469e-05,
+            "relative_l2_Fa": 2.036143031085211e-05,
+            "gradients": 86,
+            "max_gradient": 0.0355224609375,
+            "relative_l2_gradient": 0.0006619661447590625,
+            "nonzero_gradients": 86,
+            "gradient_tensors_outside_tolerance": 4,
+            "outside_tolerance": [
+              "post_sequence.2.sources.linears.0.weight",
+              "post_sequence.2.updates.0.mlp.net.6.bias",
+              "post_sequence.2.updates.1.mlp.net.6.bias",
+              "blocks.0.fn.op_mixed.weight"
+            ]
+          }
+        },
+        "mace_polar-native": {
+          "original": {
+            "graphs": 1,
+            "projection_graphs": 1,
+            "e3nn_codegen": "default",
+            "E": 4.079937934875488e-05,
+            "Fa": 0.00017547607421875,
+            "relative_l2_Fa": 3.974832882555664e-06,
+            "gradients": 86,
+            "max_gradient": 3.375,
+            "relative_l2_gradient": 9.340690084931789e-05,
+            "gradient_tensors_outside_tolerance": 10,
+            "outside_tolerance": [
+              "post_sequence.2.sources.linears.0.weight",
+              "post_sequence.2.fukui.linear_1.weight",
+              "post_sequence.2.updates.0.mlp.net.4.bias",
+              "post_sequence.2.updates.0.mlp.net.6.bias",
+              "post_sequence.2.updates.1.mlp.net.0.weight",
+              "post_sequence.2.updates.1.mlp.net.2.weight",
+              "post_sequence.2.updates.1.mlp.net.4.weight",
+              "post_sequence.2.updates.1.readout.linear_2.weight",
+              "blocks.0.interaction.conv_tp_weights.layer1.weight",
+              "blocks.0.interaction.conv_tp_weights.layer2.weight"
+            ]
+          },
+          "mapped_neutral": {
+            "graphs": 1,
+            "projection_graphs": 1,
+            "e3nn_codegen": "default",
+            "E": 4.3645501136779785e-05,
+            "Fa": 0.00010505318641662598,
+            "relative_l2_Fa": 0.0002348712899967911,
+            "gradients": 86,
+            "max_gradient": 0.0026035308837890625,
+            "relative_l2_gradient": 0.0015570741021765267,
+            "gradient_tensors_outside_tolerance": 0
+          },
+          "mapped_charged": {
+            "graphs": 1,
+            "projection_graphs": 1,
+            "e3nn_codegen": "default",
+            "E": 7.152557373046875e-07,
+            "Fa": 6.961822509765625e-05,
+            "relative_l2_Fa": 2.0441095026721927e-05,
+            "gradients": 86,
+            "max_gradient": 0.0323486328125,
+            "relative_l2_gradient": 0.0006955640761105159,
+            "nonzero_gradients": 86,
+            "gradient_tensors_outside_tolerance": 3,
+            "outside_tolerance": [
+              "post_sequence.2.sources.linears.0.weight",
+              "post_sequence.2.updates.0.mlp.net.6.bias",
+              "blocks.0.interaction.linear.weight"
+            ]
+          }
+        }
+      },
+      "before_guard_recipe_variants": [
+        {
+          "layer_overrides": {
+            "electrostatics_backend": "analytic"
+          },
+          "inductor_overrides": {},
+          "projection_graphs": 1,
+          "E": 3.6656856536865234e-06,
+          "Fa": 0.0005359649658203125,
+          "gradients": 86,
+          "gradient_tensors_outside_tolerance": 10
+        },
+        {
+          "layer_overrides": {
+            "displaced_precision": "float64"
+          },
+          "inductor_overrides": {},
+          "projection_graphs": 1,
+          "E": 3.5762786865234375e-06,
+          "Fa": 0.00052642822265625,
+          "gradients": 86,
+          "gradient_tensors_outside_tolerance": 9
+        },
+        {
+          "layer_overrides": {
+            "displaced_precision": "mixed"
+          },
+          "inductor_overrides": {},
+          "projection_graphs": 1,
+          "E": 3.5762786865234375e-06,
+          "Fa": 0.0005207061767578125,
+          "gradients": 86,
+          "gradient_tensors_outside_tolerance": 10
+        },
+        {
+          "layer_overrides": {},
+          "inductor_overrides": {
+            "cpp.simdlen": 1
+          },
+          "projection_graphs": 1,
+          "E": 3.0294060707092285e-05,
+          "Fa": 0.00012683868408203125,
+          "gradients": 86,
+          "gradient_tensors_outside_tolerance": 8
+        },
+        {
+          "layer_overrides": {},
+          "inductor_overrides": {
+            "cpp.max_horizontal_fusion_size": 1,
+            "max_fusion_size": 1
+          },
+          "projection_graphs": 1,
+          "E": 4.3019652366638184e-05,
+          "Fa": 0.0005130767822265625,
+          "gradients": 86,
+          "gradient_tensors_outside_tolerance": 11
+        },
+        {
+          "layer_overrides": {},
+          "inductor_overrides": {
+            "cpp.max_horizontal_fusion_size": 1,
+            "max_fusion_size": 1,
+            "cpp.simdlen": 1
+          },
+          "projection_graphs": 1,
+          "E": 3.0294060707092285e-05,
+          "Fa": 0.00012683868408203125,
+          "gradients": 86,
+          "gradient_tensors_outside_tolerance": 8
+        },
+        {
+          "layer_overrides": {
+            "displaced_precision": "float64"
+          },
+          "inductor_overrides": {
+            "cpp.simdlen": 1
+          },
+          "projection_graphs": 1,
+          "E": 1.341104507446289e-06,
+          "Fa": 0.0001125335693359375,
+          "gradients": 86,
+          "gradient_tensors_outside_tolerance": 4
+        },
+        {
+          "layer_overrides": {
+            "electrostatics_backend": "analytic"
+          },
+          "inductor_overrides": {
+            "cpp.simdlen": 1
+          },
+          "projection_graphs": 1,
+          "E": 1.3709068298339844e-06,
+          "Fa": 0.0001163482666015625,
+          "gradients": 86,
+          "gradient_tensors_outside_tolerance": 4
+        }
+      ],
+      "additional_charged_control": {
+        "mace_polar": {
+          "graphs": 0,
+          "projection_graphs": 0,
+          "e3nn_codegen": "fx",
+          "E": 0.0,
+          "Fa": 0.0,
+          "relative_l2_Fa": 0.0,
+          "gradients": 86,
+          "max_gradient": 0.0,
+          "relative_l2_gradient": 0,
+          "nonzero_gradients": 86
+        },
+        "mace_polar-native": {
+          "graphs": 0,
+          "projection_graphs": 0,
+          "e3nn_codegen": "default",
+          "E": 0.0,
+          "Fa": 0.0,
+          "relative_l2_Fa": 0.0,
+          "gradients": 86,
+          "max_gradient": 0.0,
+          "relative_l2_gradient": 0,
+          "nonzero_gradients": 86
+        }
+      }
+    }
+  },
+  "passed_cuda_tests": [
+    "test/test_xpainn_preset.py::test_ase_xpainn_uses_dense_messages_only_for_a_complete_molecule",
+    "test/test_spinconv_core.py::test_cuda_double_compiled_polar_tables_and_forces_with_fixed_frame_sums"
+  ]
+}

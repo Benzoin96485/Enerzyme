@@ -1,0 +1,464 @@
+{
+  "commands": {
+    "cpu": "python -m scripts.bench_periodic_mesh --device cpu --cycles 5 --sides 3 5 --out cpu5.json",
+    "cuda": "python -m scripts.bench_periodic_mesh --device cuda --cycles 5 --sides 3 6 --out cuda.json",
+    "cpu_short": "python -m scripts.bench_periodic_mesh --device cpu --cycles 2 --sides 3 5 --out cpu.json",
+    "tests": "python -m pytest -q --disable-warnings test/test_periodic_mesh_field.py test/test_drude.py test/test_drude_fused.py test/test_penne.py"
+  },
+  "scope": "PENNe with periodic Drude polarization and synthetic inputs. Off and on use the same spline mesh, SCF tolerance and local spring adjoint. Gradients keep image indices and mesh dimensions fixed. Each incremental peak is the maximum additional PyTorch allocation during a timed call.",
+  "environment": "Intel Xeon Gold 6130 and Tesla V100 PCIe, one CPU thread. Shared hosts. Timing is descriptive only. The shorter CPU run illustrates variation in full-model training times.",
+  "cpu": {
+    "torch": "2.13.0+cu126",
+    "cycles": 5,
+    "device": "CPU, one thread",
+    "protocol": "Initialized PENNe with seed 47, four sites per atom, default SCF tolerance. Jittered triclinic periodic systems and fixed directed lists through 9 angstroms. Same model with analytic_mesh_field off then on. Two warmups and synchronized ABBA medians. Field excludes static preparation. Full model includes preparation. Frozen energy and forces or backward of mean(force\u00b2)+sum(stress\u00b2) without optimizer. Stress is the affine energy derivative per volume. Gradient scaled error uses 1+max(abs(reference)) separately for each parameter. Pair arrays report reference then analytic.",
+    "results": [
+      {
+        "atoms": 27,
+        "directed_edges": 3078,
+        "dtype": "torch.float32",
+        "scf_iterations": [
+          4,
+          4
+        ],
+        "field": {
+          "reference_ms": 4.6097,
+          "analytic_ms": 1.8814,
+          "speedup": 2.45,
+          "errors": {
+            "field": 2.60770320892334e-08,
+            "gradient_tensors": 0
+          }
+        },
+        "energy_force": {
+          "reference_ms": 79.9851,
+          "analytic_ms": 69.7285,
+          "speedup": 1.147,
+          "errors": {
+            "E": 7.62939453125e-06,
+            "Fa": 6.67572021484375e-06,
+            "E_pol_a": 2.5033950805664062e-06,
+            "drude_offset": 1.862645149230957e-08,
+            "gradient_tensors": 0
+          }
+        },
+        "force_stress_training": {
+          "reference_ms": 299.4021,
+          "analytic_ms": 275.7723,
+          "speedup": 1.086,
+          "errors": {
+            "E": 7.62939453125e-06,
+            "Fa": 6.67572021484375e-06,
+            "E_pol_a": 2.5033950805664062e-06,
+            "drude_offset": 1.862645149230957e-08,
+            "stress": 3.259629011154175e-08,
+            "grad_abs": 3.769993782043457e-06,
+            "grad_scaled": 2.3587929573490703e-06,
+            "gradient_tensors": 65
+          }
+        }
+      },
+      {
+        "atoms": 27,
+        "directed_edges": 3078,
+        "dtype": "torch.float64",
+        "scf_iterations": [
+          4,
+          4
+        ],
+        "field": {
+          "reference_ms": 5.0152,
+          "analytic_ms": 2.0434,
+          "speedup": 2.454,
+          "errors": {
+            "field": 5.4643789493269423e-17,
+            "gradient_tensors": 0
+          }
+        },
+        "energy_force": {
+          "reference_ms": 124.4317,
+          "analytic_ms": 110.0777,
+          "speedup": 1.13,
+          "errors": {
+            "E": 1.4210854715202004e-14,
+            "Fa": 1.4210854715202004e-14,
+            "E_pol_a": 2.3037127760972e-15,
+            "drude_offset": 2.7755575615628914e-17,
+            "gradient_tensors": 0
+          }
+        },
+        "force_stress_training": {
+          "reference_ms": 469.596,
+          "analytic_ms": 442.2435,
+          "speedup": 1.062,
+          "errors": {
+            "E": 1.4210854715202004e-14,
+            "Fa": 1.4210854715202004e-14,
+            "E_pol_a": 2.3037127760972e-15,
+            "drude_offset": 2.7755575615628914e-17,
+            "stress": 5.0428953547732025e-17,
+            "grad_abs": 7.480127628411992e-15,
+            "grad_scaled": 4.680128000247484e-15,
+            "gradient_tensors": 65
+          }
+        }
+      },
+      {
+        "atoms": 125,
+        "directed_edges": 14208,
+        "dtype": "torch.float32",
+        "scf_iterations": [
+          5,
+          5
+        ],
+        "field": {
+          "reference_ms": 8.204,
+          "analytic_ms": 3.9369,
+          "speedup": 2.084,
+          "errors": {
+            "field": 7.078051567077637e-08,
+            "gradient_tensors": 0
+          }
+        },
+        "energy_force": {
+          "reference_ms": 221.9332,
+          "analytic_ms": 197.6134,
+          "speedup": 1.123,
+          "errors": {
+            "E": 0.0,
+            "Fa": 1.71661376953125e-05,
+            "E_pol_a": 2.473592758178711e-06,
+            "drude_offset": 5.4016709327697754e-08,
+            "gradient_tensors": 0
+          }
+        },
+        "force_stress_training": {
+          "reference_ms": 905.3375,
+          "analytic_ms": 876.6372,
+          "speedup": 1.033,
+          "errors": {
+            "E": 0.0,
+            "Fa": 1.71661376953125e-05,
+            "E_pol_a": 2.473592758178711e-06,
+            "drude_offset": 5.4016709327697754e-08,
+            "stress": 5.634501576423645e-08,
+            "grad_abs": 1.1920928955078125e-06,
+            "grad_scaled": 5.848693708881856e-07,
+            "gradient_tensors": 65
+          }
+        }
+      },
+      {
+        "atoms": 125,
+        "directed_edges": 14208,
+        "dtype": "torch.float64",
+        "scf_iterations": [
+          5,
+          5
+        ],
+        "field": {
+          "reference_ms": 9.1083,
+          "analytic_ms": 4.1243,
+          "speedup": 2.208,
+          "errors": {
+            "field": 1.457167719820518e-16,
+            "gradient_tensors": 0
+          }
+        },
+        "energy_force": {
+          "reference_ms": 393.3705,
+          "analytic_ms": 375.5351,
+          "speedup": 1.047,
+          "errors": {
+            "E": 1.1368683772161603e-13,
+            "Fa": 4.707345624410664e-14,
+            "E_pol_a": 4.551914400963142e-15,
+            "drude_offset": 1.3183898417423734e-16,
+            "gradient_tensors": 0
+          }
+        },
+        "force_stress_training": {
+          "reference_ms": 1722.8448,
+          "analytic_ms": 1659.7029,
+          "speedup": 1.038,
+          "errors": {
+            "E": 1.1368683772161603e-13,
+            "Fa": 4.707345624410664e-14,
+            "E_pol_a": 4.551914400963142e-15,
+            "drude_offset": 1.3183898417423734e-16,
+            "stress": 1.2858637765678083e-16,
+            "grad_abs": 1.5543122344752192e-15,
+            "grad_scaled": 9.1807371598702e-16,
+            "gradient_tensors": 65
+          }
+        }
+      }
+    ]
+  },
+  "cuda": {
+    "torch": "2.13.0+cu126",
+    "cycles": 5,
+    "device": "Tesla V100-PCIE-32GB",
+    "protocol": "Initialized PENNe with seed 47, four sites per atom, default SCF tolerance. Jittered triclinic periodic systems and fixed directed lists through 9 angstroms. Same model with analytic_mesh_field off then on. Two warmups and synchronized ABBA medians. Field excludes static preparation. Full model includes preparation. Frozen energy and forces or backward of mean(force\u00b2)+sum(stress\u00b2) without optimizer. Stress is the affine energy derivative per volume. Gradient scaled error uses 1+max(abs(reference)) separately for each parameter. Pair arrays report reference then analytic.",
+    "results": [
+      {
+        "atoms": 27,
+        "directed_edges": 3078,
+        "dtype": "torch.float32",
+        "scf_iterations": [
+          4,
+          4
+        ],
+        "field": {
+          "reference_ms": 3.8153,
+          "analytic_ms": 1.4152,
+          "speedup": 2.696,
+          "errors": {
+            "field": 1.862645149230957e-08,
+            "gradient_tensors": 0
+          },
+          "incremental_peak_mib": [
+            0.97,
+            0.5
+          ]
+        },
+        "energy_force": {
+          "reference_ms": 48.7099,
+          "analytic_ms": 38.911,
+          "speedup": 1.252,
+          "errors": {
+            "E": 0.0,
+            "Fa": 6.67572021484375e-06,
+            "E_pol_a": 1.4901161193847656e-06,
+            "drude_offset": 2.1420419216156006e-08,
+            "gradient_tensors": 0
+          },
+          "incremental_peak_mib": [
+            17.32,
+            17.32
+          ]
+        },
+        "force_stress_training": {
+          "reference_ms": 185.9545,
+          "analytic_ms": 166.3335,
+          "speedup": 1.118,
+          "errors": {
+            "E": 7.62939453125e-06,
+            "Fa": 1.049041748046875e-05,
+            "E_pol_a": 1.8477439880371094e-06,
+            "drude_offset": 1.862645149230957e-08,
+            "stress": 1.909211277961731e-07,
+            "grad_abs": 6.143003702163696e-06,
+            "grad_scaled": 3.843522816102411e-06,
+            "gradient_tensors": 65
+          },
+          "incremental_peak_mib": [
+            74.84,
+            73.86
+          ]
+        }
+      },
+      {
+        "atoms": 27,
+        "directed_edges": 3078,
+        "dtype": "torch.float64",
+        "scf_iterations": [
+          4,
+          4
+        ],
+        "field": {
+          "reference_ms": 3.8194,
+          "analytic_ms": 1.4251,
+          "speedup": 2.68,
+          "errors": {
+            "field": 4.5102810375396984e-17,
+            "gradient_tensors": 0
+          },
+          "incremental_peak_mib": [
+            1.72,
+            0.81
+          ]
+        },
+        "energy_force": {
+          "reference_ms": 49.1662,
+          "analytic_ms": 39.7648,
+          "speedup": 1.236,
+          "errors": {
+            "E": 0.0,
+            "Fa": 1.4210854715202004e-14,
+            "E_pol_a": 2.886579864025407e-15,
+            "drude_offset": 3.469446951953614e-17,
+            "gradient_tensors": 0
+          },
+          "incremental_peak_mib": [
+            34.1,
+            34.1
+          ]
+        },
+        "force_stress_training": {
+          "reference_ms": 187.6827,
+          "analytic_ms": 167.2099,
+          "speedup": 1.122,
+          "errors": {
+            "E": 0.0,
+            "Fa": 9.325873406851315e-15,
+            "E_pol_a": 4.038436252074007e-15,
+            "drude_offset": 3.122502256758253e-17,
+            "stress": 3.400058012914542e-16,
+            "grad_abs": 3.95516952522712e-15,
+            "grad_scaled": 2.474650241318245e-15,
+            "gradient_tensors": 65
+          },
+          "incremental_peak_mib": [
+            149.03,
+            147.09
+          ]
+        }
+      },
+      {
+        "atoms": 216,
+        "directed_edges": 24610,
+        "dtype": "torch.float32",
+        "scf_iterations": [
+          5,
+          5
+        ],
+        "field": {
+          "reference_ms": 3.8435,
+          "analytic_ms": 1.4317,
+          "speedup": 2.684,
+          "errors": {
+            "field": 7.35744833946228e-08,
+            "gradient_tensors": 0
+          },
+          "incremental_peak_mib": [
+            7.75,
+            4.21
+          ]
+        },
+        "energy_force": {
+          "reference_ms": 53.7246,
+          "analytic_ms": 41.6359,
+          "speedup": 1.29,
+          "errors": {
+            "E": 6.103515625e-05,
+            "Fa": 2.0265579223632812e-05,
+            "E_pol_a": 2.1219253540039062e-05,
+            "drude_offset": 5.3085386753082275e-08,
+            "gradient_tensors": 0
+          },
+          "incremental_peak_mib": [
+            143.75,
+            143.75
+          ]
+        },
+        "force_stress_training": {
+          "reference_ms": 193.3616,
+          "analytic_ms": 170.94,
+          "speedup": 1.131,
+          "errors": {
+            "E": 0.0001220703125,
+            "Fa": 3.0040740966796875e-05,
+            "E_pol_a": 2.0205974578857422e-05,
+            "drude_offset": 6.332993507385254e-08,
+            "stress": 2.1420419216156006e-07,
+            "grad_abs": 2.6971101760864258e-06,
+            "grad_scaled": 2.153357403030985e-06,
+            "gradient_tensors": 65
+          },
+          "incremental_peak_mib": [
+            615.03,
+            607.29
+          ]
+        }
+      },
+      {
+        "atoms": 216,
+        "directed_edges": 24610,
+        "dtype": "torch.float64",
+        "scf_iterations": [
+          5,
+          5
+        ],
+        "field": {
+          "reference_ms": 4.1359,
+          "analytic_ms": 1.9149,
+          "speedup": 2.16,
+          "errors": {
+            "field": 1.3530843112619095e-16,
+            "gradient_tensors": 0
+          },
+          "incremental_peak_mib": [
+            14.11,
+            7.93
+          ]
+        },
+        "energy_force": {
+          "reference_ms": 59.135,
+          "analytic_ms": 48.9222,
+          "speedup": 1.209,
+          "errors": {
+            "E": 0.0,
+            "Fa": 4.618527782440651e-14,
+            "E_pol_a": 1.7319479184152442e-14,
+            "drude_offset": 1.1449174941446927e-16,
+            "gradient_tensors": 0
+          },
+          "incremental_peak_mib": [
+            277.5,
+            277.5
+          ]
+        },
+        "force_stress_training": {
+          "reference_ms": 200.1336,
+          "analytic_ms": 179.0795,
+          "speedup": 1.118,
+          "errors": {
+            "E": 0.0,
+            "Fa": 5.179190409876355e-14,
+            "E_pol_a": 4.374278717023117e-14,
+            "drude_offset": 1.6306400674181987e-16,
+            "stress": 2.636779683484747e-16,
+            "grad_abs": 1.2212453270876722e-15,
+            "grad_scaled": 6.683012624903941e-16,
+            "gradient_tensors": 65
+          },
+          "incremental_peak_mib": [
+            1214.7,
+            1196.06
+          ]
+        }
+      }
+    ]
+  },
+  "cpu_short_training": [
+    {
+      "atoms": 27,
+      "dtype": "torch.float32",
+      "reference_ms": 249.0874,
+      "analytic_ms": 229.8018,
+      "speedup": 1.084
+    },
+    {
+      "atoms": 27,
+      "dtype": "torch.float64",
+      "reference_ms": 402.5874,
+      "analytic_ms": 378.338,
+      "speedup": 1.064
+    },
+    {
+      "atoms": 125,
+      "dtype": "torch.float32",
+      "reference_ms": 824.6686,
+      "analytic_ms": 839.0775,
+      "speedup": 0.983
+    },
+    {
+      "atoms": 125,
+      "dtype": "torch.float64",
+      "reference_ms": 1687.4438,
+      "analytic_ms": 1738.8909,
+      "speedup": 0.97
+    }
+  ]
+}

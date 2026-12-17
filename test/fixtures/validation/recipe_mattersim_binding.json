@@ -1,0 +1,397 @@
+{
+  "preset": "mattersim",
+  "torch": "2.13.0+cu126",
+  "hardware": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+    "cuda": "Tesla V100-PCIE-32GB"
+  },
+  "force_training": {
+    "command": "python -m scripts.audit_recipe_migration mattersim --probe-device cpu --probe-device cuda",
+    "reference": "Native eager and compile_layers on the bound recipe, with identical weights and strict loading in both directions.",
+    "runs": {
+      "cpu_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 6.938893903907228e-18,
+        "gradient_max_abs": 2.7755575615628914e-17,
+        "parameter_gradients": 131,
+        "unused_parameters": []
+      },
+      "cpu_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 3.725290298461914e-09,
+        "gradient_max_abs": 1.4901161193847656e-08,
+        "parameter_gradients": 131,
+        "unused_parameters": []
+      },
+      "cuda_torch.float64": {
+        "atol_rtol": 1e-08,
+        "energy_max_abs": 2.7755575615628914e-17,
+        "forces_max_abs": 2.0816681711721685e-17,
+        "gradient_max_abs": 1.1102230246251565e-16,
+        "parameter_gradients": 131,
+        "unused_parameters": []
+      },
+      "cuda_torch.float32": {
+        "atol_rtol": 0.0005,
+        "energy_max_abs": 1.4901161193847656e-08,
+        "forces_max_abs": 1.30385160446167e-08,
+        "gradient_max_abs": 1.1920928955078125e-07,
+        "parameter_gradients": 131,
+        "unused_parameters": []
+      }
+    }
+  },
+  "inductor": {
+    "bound": "python -m scripts.check_compiled_forces mattersim --block-backend recipe --device <device> --mode <mode> --dtype <dtype> --atol <tol> --rtol <tol> --require-projection",
+    "standalone": "python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_mattersim.yaml --device <device> --mode <mode> --dtype <dtype> --atol <tol> --rtol <tol> --require-projection",
+    "tol": {
+      "float32": 0.0005,
+      "float64": 1e-08
+    },
+    "reference": "The bound preset uses the native eager reference. The independent YAML uses its own eager model. All runs passed with unchanged gradient participation. Inference includes two additional gradients of the returned energy with respect to coordinates.",
+    "graphs": "Successful backend returns. The attempt count includes retries.",
+    "runs": {
+      "bound-cpu-float32-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 6.51925802230835e-09,
+        "coordinate_gradients_max_abs": [
+          6.51925802230835e-09,
+          6.51925802230835e-09
+        ]
+      },
+      "bound-cpu-float32-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 4.831235855817795e-09,
+        "parameter_gradients": 131,
+        "gradient_max_abs": 9.872019290924072e-08
+      },
+      "bound-cpu-float64-inference": {
+        "compile_attempts": 2,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 5.551115123125783e-17,
+        "forces_max_abs": 1.0842021724855044e-17,
+        "coordinate_gradients_max_abs": [
+          1.0842021724855044e-17,
+          1.0842021724855044e-17
+        ]
+      },
+      "bound-cpu-float64-training": {
+        "compile_attempts": 2,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 5.551115123125783e-17,
+        "forces_max_abs": 1.734723475976807e-17,
+        "parameter_gradients": 131,
+        "gradient_max_abs": 8.881784197001252e-16
+      },
+      "bound-cuda-float32-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 2.9802322387695312e-08,
+        "forces_max_abs": 4.6566128730773926e-09,
+        "coordinate_gradients_max_abs": [
+          4.190951585769653e-09,
+          3.725290298461914e-09
+        ]
+      },
+      "bound-cuda-float32-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 5.587935447692871e-09,
+        "parameter_gradients": 131,
+        "gradient_max_abs": 1.1920928955078125e-07
+      },
+      "bound-cuda-float64-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 2.42861286636753e-17,
+        "coordinate_gradients_max_abs": [
+          2.7755575615628914e-17,
+          2.7755575615628914e-17
+        ]
+      },
+      "bound-cuda-float64-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 2.179246366695864e-17,
+        "parameter_gradients": 131,
+        "gradient_max_abs": 4.440892098500626e-16
+      },
+      "standalone-cpu-float32-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 2.9802322387695312e-08,
+        "forces_max_abs": 2.60770320892334e-08,
+        "coordinate_gradients_max_abs": [
+          2.60770320892334e-08,
+          2.60770320892334e-08
+        ]
+      },
+      "standalone-cpu-float32-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 2.9802322387695312e-08,
+        "forces_max_abs": 3.119930624961853e-08,
+        "parameter_gradients": 131,
+        "gradient_max_abs": 7.450580596923828e-08
+      },
+      "standalone-cpu-float64-inference": {
+        "compile_attempts": 2,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 5.551115123125783e-17,
+        "forces_max_abs": 5.204170427930421e-17,
+        "coordinate_gradients_max_abs": [
+          5.204170427930421e-17,
+          5.204170427930421e-17
+        ]
+      },
+      "standalone-cpu-float64-training": {
+        "compile_attempts": 2,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 5.551115123125783e-17,
+        "forces_max_abs": 4.85722573273506e-17,
+        "parameter_gradients": 131,
+        "gradient_max_abs": 2.220446049250313e-16
+      },
+      "standalone-cuda-float32-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 2.9802322387695312e-08,
+        "forces_max_abs": 3.5390257835388184e-08,
+        "coordinate_gradients_max_abs": [
+          3.91155481338501e-08,
+          2.9802322387695312e-08
+        ]
+      },
+      "standalone-cuda-float32-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 4.470348358154297e-08,
+        "forces_max_abs": 2.2351741790771484e-08,
+        "parameter_gradients": 131,
+        "gradient_max_abs": 3.5762786865234375e-07
+      },
+      "standalone-cuda-float64-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 5.551115123125783e-17,
+        "forces_max_abs": 5.204170427930421e-17,
+        "coordinate_gradients_max_abs": [
+          5.377642775528102e-17,
+          5.898059818321144e-17
+        ]
+      },
+      "standalone-cuda-float64-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 8.326672684688674e-17,
+        "forces_max_abs": 6.245004513516506e-17,
+        "parameter_gradients": 131,
+        "gradient_max_abs": 8.881784197001252e-16
+      }
+    },
+    "nondefault": {
+      "setup": "FP32 training as in test_mattersim_compiled_dropout_preserves_last_bond_draw. Use the compiled force probe's 5+4 atom batch, seed 22 for each training step and the default compiler options. Compare native eager with the bound recipe and check the device RNG state after backward. For CUDA move both models and batch tensors to the GPU and compare torch.cuda.get_rng_state().",
+      "options": {
+        "attention_cutoff": 2.2,
+        "dim_embedding": 12,
+        "num_heads": 3,
+        "num_blocks": 1,
+        "num_attn_layers": 2,
+        "ffn_dim": 9,
+        "dropout": 0.15
+      },
+      "runs": {
+        "cpu": {
+          "compile_attempts": 1,
+          "graphs": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 1.4901161193847656e-08,
+          "forces_max_abs": 1.30385160446167e-08,
+          "parameter_gradients": 71,
+          "gradient_max_abs": 2.384185791015625e-07,
+          "same_rng": true
+        },
+        "cuda": {
+          "compile_attempts": 1,
+          "graphs": 1,
+          "projection_graphs": 1,
+          "energy_max_abs": 2.2351741790771484e-08,
+          "forces_max_abs": 5.587935447692871e-09,
+          "parameter_gradients": 71,
+          "gradient_max_abs": 5.960464477539063e-08,
+          "same_rng": true
+        }
+      }
+    }
+  },
+  "timing": {
+    "method": "Full FP32 energies and forces with one host thread. Training includes backward on energy and force losses. Both paths matched native eager outputs at atol=rtol=5e-4. Three warmups, then 12 pairs with alternating order and CUDA synchronization. Median wall times exclude compilation.",
+    "sizes": {
+      "32": [
+        16,
+        16
+      ],
+      "96": [
+        48,
+        48
+      ],
+      "512": [
+        256,
+        256
+      ]
+    },
+    "layers": {
+      "command": "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m scripts.bench_recipe_binding mattersim --device <device> --sizes <sizes> --repeats 12 [--training]",
+      "reference": "Both paths use compile_layers. Speedup is native_ms / recipe_ms.",
+      "runs": [
+        {
+          "device": "cpu",
+          "atoms": 32,
+          "training": false,
+          "native_ms": 24.2144,
+          "recipe_ms": 23.6332,
+          "speedup": 1.0246
+        },
+        {
+          "device": "cpu",
+          "atoms": 32,
+          "training": true,
+          "native_ms": 75.8894,
+          "recipe_ms": 74.8338,
+          "speedup": 1.0141
+        },
+        {
+          "device": "cpu",
+          "atoms": 96,
+          "training": false,
+          "native_ms": 95.4735,
+          "recipe_ms": 92.3201,
+          "speedup": 1.0342
+        },
+        {
+          "device": "cpu",
+          "atoms": 96,
+          "training": true,
+          "native_ms": 282.0064,
+          "recipe_ms": 280.6489,
+          "speedup": 1.0048
+        },
+        {
+          "device": "cuda",
+          "atoms": 32,
+          "training": false,
+          "native_ms": 20.9913,
+          "recipe_ms": 19.2802,
+          "speedup": 1.0887
+        },
+        {
+          "device": "cuda",
+          "atoms": 32,
+          "training": true,
+          "native_ms": 58.2414,
+          "recipe_ms": 55.2223,
+          "speedup": 1.0547
+        },
+        {
+          "device": "cuda",
+          "atoms": 96,
+          "training": false,
+          "native_ms": 21.8776,
+          "recipe_ms": 20.2395,
+          "speedup": 1.0809
+        },
+        {
+          "device": "cuda",
+          "atoms": 96,
+          "training": true,
+          "native_ms": 61.145,
+          "recipe_ms": 58.2344,
+          "speedup": 1.05
+        },
+        {
+          "device": "cuda",
+          "atoms": 512,
+          "training": false,
+          "native_ms": 23.8328,
+          "recipe_ms": 20.6277,
+          "speedup": 1.1554
+        },
+        {
+          "device": "cuda",
+          "atoms": 512,
+          "training": true,
+          "native_ms": 65.5416,
+          "recipe_ms": 59.8386,
+          "speedup": 1.0953
+        }
+      ]
+    },
+    "joint": {
+      "command": "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m scripts.bench_recipe_binding mattersim --device <device> --<device>-inference recipe --sizes <sizes> --repeats 12",
+      "reference": "Both paths use bound blocks with Inductor. Speedup is split_ms / joint_ms.",
+      "runs": [
+        {
+          "device": "cpu",
+          "atoms": 32,
+          "split_ms": 20.8454,
+          "split_graphs": 19,
+          "joint_ms": 15.957,
+          "joint_graphs": 1,
+          "speedup": 1.3063
+        },
+        {
+          "device": "cpu",
+          "atoms": 96,
+          "split_ms": 114.6622,
+          "split_graphs": 19,
+          "joint_ms": 96.8202,
+          "joint_graphs": 1,
+          "speedup": 1.1843
+        },
+        {
+          "device": "cuda",
+          "atoms": 32,
+          "split_ms": 12.4522,
+          "split_graphs": 19,
+          "joint_ms": 7.7406,
+          "joint_graphs": 1,
+          "speedup": 1.6087
+        },
+        {
+          "device": "cuda",
+          "atoms": 96,
+          "split_ms": 12.3739,
+          "split_graphs": 19,
+          "joint_ms": 9.4067,
+          "joint_graphs": 1,
+          "speedup": 1.3154
+        }
+      ]
+    }
+  }
+}
