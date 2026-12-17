@@ -3,8 +3,16 @@ Modelhub Reference
 
 :code:`Modelhub` defines one or more force fields (:code:`FF` IDs), their architectures, layer stacks, losses, and per-model metrics.
 
+Use :doc:`named_models` for a runnable PaiNN configuration and commands
+to inspect the exact layers of any internal force field before training.
+
 Structure
 ---------
+
+This example keeps SpookyNet's default embedding, interaction parameters
+and physical layers. It enables the generated blocks for the active model.
+Provide the fields expected by the preset, including charge and spin, or
+use the complete PaiNN training example above.
 
 .. code-block:: yaml
 
@@ -14,19 +22,8 @@ Structure
                 suffix: '19'
                 architecture: SpookyNet
                 active: true
-                pretrain_path: /path/to/previous/model
                 build_params:
-                    dim_embedding: 128
-                    num_rbf: 16
-                    max_Za: 86
-                    cutoff_sr: 5.291772108
-                    Hartree_in_E: 1
-                    Bohr_in_R: 0.5291772108
-                layers:
-                    - name: RangeSeparation
-                    - name: Core
-                      params: {num_modules: 6}
-                    - name: Force
+                    block_backend: recipe
                 loss:
                     rmse:
                         E: 1
@@ -56,6 +53,22 @@ Key fields
 
 :code:`build_params`
     Shared hyperparameters passed to all layers unless overridden in :code:`params`.
+    Omitting this mapping selects preset defaults. Named models also keep
+    defaults if the mapping contains only execution settings. When supplying
+    model hyperparameters, include all required shared settings.
+
+:code:`layers`
+    Complete ordered stack. Omit it for the preset stack. The entry named
+    :code:`Core` uses the factory selected by :code:`architecture`.
+
+:code:`build_params.block_backend`
+    Select :code:`native` (default) or :code:`recipe` on a named architecture.
+    The latter uses the original weights in generated interaction blocks.
+    An explicit :code:`Core.params.block_backend` takes precedence.
+
+:code:`build_params.fuse_layers`
+    Use :code:`false` (default), :code:`true` for static eager fusion or
+    a mapping with a measured profile. See :doc:`../operations/performance`.
 
 :code:`loss`
     Weighted sum of registered loss types (:code:`rmse`, :code:`mae`, :code:`crps`, etc.).

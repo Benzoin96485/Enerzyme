@@ -3,6 +3,13 @@ Developer Guide
 
 This guide is for contributors who modify Enerzyme core: adding models, extending tasks, changing data pipelines, or maintaining docs and tests. It does **not** repeat end-user tutorials in :doc:`/getting_started` or configuration reference in :doc:`/user_guide`. For class-level API details, see :doc:`/api`.
 
+For compiler development, start with
+:doc:`/user_guide/models/recipe_tutorial`. It follows an interaction from
+YAML through type checking, graph rewrites and gradient verification.
+The :doc:`/user_guide/models/recipe` reference covers the full vocabulary.
+Use :doc:`/user_guide/models/named_models` to test a binding on the
+original model configuration.
+
 Development setup
 -----------------
 
@@ -220,6 +227,15 @@ the analytic electrostatics backend for MACE-Polar. The default EquFlashV2
 and MACE-Polar configurations reproduce rotation residuals present in the
 pre-refactor models.
 
+The EquFlashV2 recipe selects the copy-major order explicitly. In a
+seeded FP64 check, rotating the same ten atoms changed the historical
+model's energy by up to 0.00937. With both gates in copy-major order the
+maximum difference was below 9 × 10⁻¹². Both recipe layouts reproduce
+their corresponding native outputs and derivatives. Keep the layout
+with the weights when comparing checkpoints. See
+:file:`test/fixtures/validation/recipe_so2_flash.json` for the rotation,
+reflection and force checks.
+
 The paired GPU measurements in :code:`test/fixtures/bench_gpu/` cover the
 three acceptance systems in both precisions. Run
 :code:`python scripts/report_eager_gates.py` to summarize the archived ratios
@@ -271,7 +287,8 @@ gradient for identical initial weights and coordinates. It records captured
 operations, numerical errors, and changes between an absent and a zero gradient.
 The command exits with a nonzero status on a mismatch. For dropout comparisons,
 add :code:`--match-rng` to use matching random draws. For presets using the
-optional e3nn FX kernels, pass :code:`--e3nn-codegen fx`.
+optional e3nn FX kernels, pass :code:`--e3nn-codegen fx`. Use
+:code:`--e3nn-codegen dual` to retain scripted eager kernels while tracing FX.
 Use :code:`--mode inference` to compare the reported energy and forces and
 differentiate the returned energy twice with respect to the coordinates.
 On PyTorch versions with :code:`donated_buffer`, the two additional gradient
@@ -290,15 +307,39 @@ On CPU, ordinary Inductor compiles the CACE and GRACE force calculations with
 scalar C++ kernels. This preserves their coordinate and parameter derivatives
 on PyTorch 2.13, where the vectorized kernels can terminate the process. The
 default EquiformerV3 and CAMP training graphs and the Nequix and EquFlashV2 FX
-training graphs use the same setting. The model restores the compiler settings
+training graphs use the same setting. EquFlash with dual code generation
+uses it for FP32 training. The model restores the compiler settings
 before returning. An explicit conflicting backend override uses native
 derivatives for that call.
+
+One exception concerns mixed derivatives in FP32 CPU force training.
+When a sparse Clebsch–Gordan product feeds a Finnis–Sinclair readout
+with a power between zero and one, small density differences can change
+the gradient of the force loss substantially. Both the native and recipe
+FS checks exceeded the elementwise tolerance on 20 parameter tensors.
+Ordinary CPU Inductor uses native derivatives for this case. FP64 training
+and retained force inference in both precisions still compile. The
+restriction leaves CUDA and the linear-plus-MLP head unchanged.
+
+CPU Inductor can also combine a biased edge map and a sum incorrectly
+during force training. The native MatterSim centrality layer and the
+recipe lowering share ``mp.ops.scatter.affine_scatter_sum``. For each
+destination, reduce the inputs and their count together, then multiply
+by the weight matrix with the bias as its last column. Isolated destinations
+therefore get zero. Recipe blocks identify single-use linear values
+consumed by ``sum_receiver`` or ``sum_sender``. The plan lists these under
+``affine_sums``. Eager execution and instrumented modules retain the
+per-edge call. While the linear module has hooks, ordinary CPU force
+training uses native derivatives. Removing the hooks restores the
+compiled path.
 
 DPA4 uses native derivatives for CPU and CUDA float64 force training under ordinary
 Inductor. Its published degree normalization accumulates in float32. Compiling
 the full coordinate derivative changes rounding enough to alter forces and
 force-loss parameter gradients. Float64 force inference on these devices uses native
-normalization within otherwise compiled layers. For both modes, use
+degree normalization and envelope attention weights within otherwise compiled layers.
+The attention softmax also runs in float32. Initialize the zero post-mix
+matrices to exercise this path when checking a compiler change. For both modes, use
 :code:`torch.compile(model)` on Inductor. The float64 force path reports
 the restriction when :code:`fullgraph=True`. The checks and measured errors
 are in :code:`test/fixtures/validation/dpa4_degree_norm_inference.json`.
@@ -307,6 +348,7 @@ are in :code:`test/fixtures/validation/dpa4_degree_norm_inference.json`.
 
    PYTHONPATH=. python scripts/check_compiled_forces.py mattersim --dtype float64
    PYTHONPATH=. python scripts/check_compiled_forces.py chgnet --dtype float64 --prepared-energy-forces
+   python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_m3gnet.yaml --dtype float64
 
 The per-preset CPU results are in
 :code:`test/fixtures/validation/compiled_forces_cpu.json`. Each entry identifies
@@ -349,9 +391,11 @@ both through the same atom features. Readout hooks use native derivatives
 so changes to their inputs and outputs take effect on the next call. Batches
 with an empty bond-angle table also use native derivatives, preserving
 absent gradients for radial basis weights that do not contribute to the loss.
-On PyTorch 2.13, a loss on magnetic moments alone can still give explicit
-zero gradients to unused parameters in the shared feature graph. Use eager
-training if the optimizer must skip those parameters for a magnetic-only step.
+On PyTorch 2.13, selecting ``Ma`` from the completed force trace can give
+unused weights explicit zero gradients. For magnetic-only training, use
+``enerzyme.models.chgnet.compile.compile_magnetic_moments``. This selects
+the output before AOTAutograd builds the backward graph. It also skips
+the energy readout, reduction and coordinate derivative.
 
 :code:`GraphContext` caches geometry for the duration of one forward pass.
 The context crosses compiler graph breaks and Dynamo guards on its cache keys,
@@ -483,6 +527,254 @@ Raising the precision of the complex contraction changed native gradients
 on these inputs. The measured alternatives and per-case errors are in
 :file:`test/fixtures/validation/alphanet_fp32_force_gradients.json`.
 
+The same sensitivity occurs in the temporal recipe with matrix-product
+phases, rotary updates and complex state contraction. Five seeded batches
+of two molecules exposed FP32 CPU Inductor force-loss gradient differences
+in all five native-preset cases and three recipe cases. Ordinary
+``torch.compile`` uses the native force-training path for FP32 on CPU in
+both implementations. Their FP64 paths remain eligible for Inductor.
+The capture count in the guarded FP32 check is zero. See
+:file:`test/fixtures/validation/recipe_frame_irreps.json` for the individual
+comparisons, including the unguarded control.
+
+The Equiformer recipe uses an FX atom embedding and traceable kernels
+for the depthwise tensor products. On CPU with PyTorch 2.13.0, Inductor
+captured a 2,020-operation force-training graph and produced incorrect
+energies, forces and parameter gradients in both FP32 and FP64. Recipes
+combining ``irreps_depthwise``, ``irreps_layer_norm`` and ``irreps_head_mul``
+therefore use native CPU derivatives during training. This check runs
+before rewrites. The guarded runs captured zero graphs and reproduced
+all 90 participating gradients, including the force-loss contribution.
+The two NewtonNet recipes captured learned operations and passed the
+same checks through Inductor. Ordinary Equiformer recipe inference
+also captured learned operations in both precisions and reproduced the
+coordinate gradients on two successive evaluations. See
+:file:`test/fixtures/validation/recipe_force_attention.json`.
+
+The two-layer eSCN and EquFlashV2 recipes passed the same CPU Inductor
+checks in FP32 and FP64. Their training graphs captured 581 and 692
+operations respectively. The checks compared 87 and 34 parameter
+gradients, including the force-loss contributions. Inference checked
+the energy, forces and two successive coordinate derivatives. The
+validation record uses initialized weights and synthetic structures.
+
+The TECE and ViSNet-LSRM recipes map all 105 and 192 parameter tensors
+respectively from the default native presets. The tests compare the
+presence of each gradient as well as its value. For TECE the phase and
+bias maps start at zero. The training check also fills zero matrices
+with nonzero values to exercise the rotary path. For ViSNet-LSRM the
+coordinate VJP can reuse discrete memberships and atom–fragment edges
+across the force and feature paths. The centers, distances and unit
+directions remain differentiable. A regression test alternates empty
+and nonempty contact sets on one compiled model. The empty branch leaves
+the corresponding gradients absent, which matters for optimizers with
+weight decay.
+
+For a named vector output, the recipe compiler walks backward from the
+final scalar and vector states. It keeps shared computations in the
+energy graph and moves supported operations used only by the vector
+into a second graph. The second graph reads the live modules of the
+original block and the boundary tensors, including any fragment indices.
+This preserves checkpoint keys. The ViSNet-LSRM FP64 training check
+captured 1126 and 103 operations. It matched all 182 participating
+gradients and kept ten absent. With the same split, CPU Inductor in
+FP32 exceeded the tolerance for eight biases even with individual
+projections. For recipes combining ``fragment_residual`` and ``max_min``
+normalization, ordinary CPU Inductor FP32 force training therefore uses
+native differentiation. The FP32 and FP64 inference checks both passed
+with reusable coordinate gradients. The measured errors and controls
+are in :file:`test/fixtures/validation/recipe_tece_lsrm.json`.
+
+The spherical TACE recipe covers all 43 parameter tensors. An equivariant
+affine map commutes with receiver and sender gathers, even when its output
+has different multiplicities. The rewrite preserves the output layout and
+changes only the row domain before the gather. Repeated sites form one
+calibration decision. After projecting both endpoints, the compiler
+can also pack the concatenated edge features. With algebra enabled
+the search now finds 5 alternatives for TACE and 107 for TECE, in
+addition to the explicit reference.
+
+The first-order E2Former and E2Former-LSR recipes map 147 and 365 tensors
+respectively. The native ``alpha_dot`` parameters belong to another
+attention mode. The long-range head also bypasses its inherited
+single-branch normalization. These parameters are absent in the recipes.
+The tests verify that the corresponding native gradients stay absent.
+The Wigner recoupling, degree-wise bilinear maps and padded neighborhoods
+are shared with the native implementations. A separate direct contraction
+on relative positions checks the Wigner result independently of that reuse.
+
+The padded query–key rewrite passes two source arrays, a row of source
+indices per atom and a gate to ``mp.equivariant.kernels.sparse_qk``.
+The query rows stay on atoms. Keys may come from a smaller fragment
+array. Additional consumers of a gathered operand or the dot product
+prevent the rewrite. The candidate is available with algebra enabled.
+On a synthetic 16-atom force-training workload all three alternatives
+for each example passed calibration on CPU and V100. Neither target
+selected a faster alternative consistently.
+
+With PyTorch 2.13, default CPU Inductor lowering changed the joint Wigner
+attention force-training graph's energy, forces and weight gradients in
+both precisions. Turning off the recipe rewrites or using scalar C++
+kernels still produced incorrect energies. For the short-range recipe,
+lowering with ``pattern_matcher=False`` matched all 145 participating
+gradients. The option is scoped to lowering. A conflicting explicit
+option in ordinary compilation selects native differentiation.
+
+With padded fragment neighbors, the same setting restored energies
+and forces but failed the tolerance for 195 gradients in FP32 and 295
+in FP64. With three, two and one precomputed fragments across a batch,
+``aot_eager`` matched all 359 nonzero gradients. Ordinary compilation now
+uses this backend for the CPU force-training graph. Both recipes
+retained compiled CPU inference with reusable coordinate gradients. See
+:file:`test/fixtures/validation/recipe_tace_e2.json` for the unguarded
+controls, inference results, cross-device comparisons and calibration.
+
+The E2Former-V2 recipe expands first-order paths on centered atoms.
+The native implementation and recipe share the Wigner frame and sparse
+Clebsch–Gordan tables in ``mp/equivariant/rotation/axial.py`` and
+``mp/equivariant/so2/paths.py``. Build each Wigner degree once per
+forward and reuse it for every inverse path. The recipe keeps one copy
+of the index and coefficient tables and one trainable path mixer per
+block. The native model retains its original checkpoint names.
+The ``paired_neighbor_sum`` alternative requires identical head weights
+and indices, equal channel widths and a legal move of the second
+reduction to the first site. Replay budgets include the combined bank.
+
+The default BOTNet, Equiformer-V2, Equiformer-V3 and E2Former-V2 recipes
+all captured learned operations under CPU Inductor in both precisions
+with PyTorch 2.13. Training matched 20, 89, 97 and 153 participating
+parameter gradients respectively. The native-weight FP64 comparisons
+also cover isolated atoms, sparse batches and directed edges. See
+:file:`test/fixtures/validation/recipe_so2_family.json` for the tolerances,
+search limits and CPU and V100 results.
+
+The MACE, Allegro, CACE water and CACE ethanol recipes compare 33, 17,
+14 and 17 participating parameter gradients respectively in compiled
+CPU force training. The two CACE graphs inherit the native CPU
+``cpp.simdlen=1`` setting for training and inference. Keep the setting
+on density derivatives when combining these operations with other
+blocks. The periodic tests also differentiate through the Cartesian
+image shifts and compare the stress with an independent deformation
+of the complete cell. The stress tests run the eager and replay graphs.
+See :file:`test/fixtures/validation/recipe_body_order.json`.
+
+The GRACE 1L and Finnis–Sinclair examples, REANN and EquiREANN all
+start from a precomputed ``rbf`` field. Their native Core requirements
+omit distances. The GRACE input concatenates one channel-major projection
+per block. REANN and EquiREANN receive a separate ``edge_envelope_weight``
+so that a transmitted orbital can reuse the same cutoff independently
+of the radial features. Their ``bond_vector`` is the signed displacement
+including periodic offsets.
+
+The native preset builders bind existing providers or insert them for
+older layer lists. For direct :code:`get_output` calls with distances,
+only missing inputs run their providers. The default REANN widths are 8
+and 20 for REANN and EquiREANN, respectively. A legacy ``nwave`` must
+agree with any explicit radial width. The old ``embed.rs`` and
+``embed.inta`` attributes still refer to the provider's parameters.
+The state dict holds each parameter once. Both raw loaders and
+:func:`enerzyme.models.compat.upgrade_checkpoint` translate the old
+parameter names. The trainer also permutes EMA tensors and single-group
+optimizer slots. Group layouts that cannot be matched issue a warning
+and restart optimizer history. See :file:`test/test_radial_stack.py`.
+
+The recursive product tests check unused gradients as well as their
+values. Adjacent degree mixes and products can exchange lists of tensors
+directly. Concatenating and slicing would connect unused degrees to the
+loss and produce a zero gradient where the native model has no gradient.
+The orbital tests perturb the initially zero mappings and cover a change
+of distance basis and cutoff. See :file:`test/test_recipe_grace.py`,
+:file:`test/test_recipe_reann.py` and
+:file:`test/fixtures/validation/recipe_recursion.json`.
+
+The CAMP and DPA4C recipes expose the contraction, gating and reduction
+steps separately. In algebra search, ``dyad_sum`` projects a tensor onto
+the incoming directions before expanding the outgoing directions.
+``packed_moment_sum`` concatenates harmonics with the same gate, reduces
+them together and splits the result by degree. Both rules check that
+the products they remove have no other consumers. The calibration
+estimates include the temporary edge channels. In a 15-repeat trial,
+only the 64-atom DPA4C CPU case selected a rewrite. Its median training
+step went from 28.44 to 26.88 ms. Neither rewrite was selected on the
+V100 at 16 or 64 atoms. Keep the selection local to the measured workload.
+
+:file:`test/fixtures/validation/recipe_frontier.json` records the two
+recipes and eight native pipelines on CPU Inductor. It covers both
+precisions, training with a force loss and inference with two subsequent
+energy derivatives. The only native control in these 40 checks is DPA4
+FP64 force training, which retains its mixed-precision normalization.
+The DPA4C checks excite initially zero matrices. Use ordinary
+``torch.compile`` when all edges might disappear at the radius filter.
+It prepares the discrete selection before tracing the coordinate VJP.
+With ``fullgraph=True`` and a symbolic edge count, an empty reduction can
+materialize zero gradients for otherwise unused weights, affecting optimizers
+that apply weight decay.
+
+DPA3 CPU force training and PENNe CPU force training and inference use
+``cpp.max_horizontal_fusion_size=1`` and ``max_fusion_size=1`` during
+lowering. On PyTorch 2.13, horizontal fusion limits alone left incorrect
+force derivatives on sparse DPA3 graphs and isolated PENNe systems.
+The isolated Drude solve runs the detached Anderson iterations in
+``enerzyme::drude_equilibrium``. The energy, forces and spring adjoint
+remain differentiable in the graph. The periodic mesh uses its own
+field evaluation. Its mixed derivatives have a separate functional
+VJP test in :file:`test/test_drude.py`.
+
+The Drude layer supplies its CPU compiler options to any enclosing
+``ComposableCore``. The builder merges compatible settings with the
+Core's own restrictions. ``mp.ops.response.solve_scf`` takes a fixed-point
+map and a vector field. In CUDA graph replay it retains the first converged
+iterate and updates a device flag for the caller to check. The detached
+solution enters the energy evaluation. ``local_spring_correction`` adds
+a quadratic in the displacement gradient minus its detached value.
+Its value and first derivative vanish. The second derivative carries the
+local spring contribution to the force-loss gradient.
+
+For a recipe with isolated references, ``mp.recipe.isolated`` checks each
+block for an update of the form ``x + shift`` with a node-independent
+shift and zero auxiliary state. An empty neighbor sum cuts the backward
+path to its inputs. Multiplication by that zero still has a zero derivative
+to the other factor. The compiler retains those node maps in a one-row FX
+program and reads weights from the original block. This preserves the
+distinction between absent gradients and explicit zeros. If a block fails
+the proof, a disconnected copy of each node follows the original schedule.
+Inspect ``core.recipe_plan["blocks"][name].get("isolated_shift")`` to see
+which blocks use the shared increment.
+
+The shared ZBL screening layer also accepts a symbolic edge count after
+radius filtering. On CPU it unrolls the four exponentials when the lower
+bound is at least 2,048 pairs. For an unknown count it evaluates the
+batched expression, avoiding a graph break on the selected indices.
+
+To reproduce a recipe force check, choose ``dpa3``, ``facto``, ``hyff``
+or ``penne`` in the filename. For inference change the mode to
+``inference`` to test two additional derivatives of the returned energy.
+
+.. code-block:: shell
+
+   python -m scripts.check_compiled_forces recipe \
+       --recipe-config enerzyme/config/recipe_penne.yaml \
+       --device cpu --mode training --dtype float64 --atol 1e-8 --rtol 1e-8
+
+On the recorded CPU setup, each of these four configurations captured
+one differentiable graph for both modes and precisions. This count
+excludes discrete topology preparation and the iterations inside the
+Drude custom operator. The mapped comparisons against native weights
+run separately on CPU and CUDA. See the results and tolerance settings
+in :file:`test/fixtures/validation/recipe_response.json`.
+
+When Dynamo reaches its recompilation limit, the coordinate VJP can run
+eagerly. The dual e3nn dispatcher uses the generated FX graph and the
+plain spherical harmonics function while ``torch.func`` is active. The
+scripted contractions can reproduce the forces while losing part of
+their derivatives with respect to the weights. Scripted harmonics can
+also try to access storage that transformed CUDA tensors do not expose.
+The test in :file:`test/test_e3nn_codegen.py` exercises this path
+independently of Dynamo's cache state. All eight presets using dual
+dispatch matched ordinary autograd on CPU and a Tesla V100. The largest
+absolute difference in an FP64 force-loss gradient was 4.1e-14.
+See :file:`test/fixtures/validation/recipe_so2_flash.json`.
+
 The following CPU example uses the same model, weights, two structures and
 squared loss as the recorded checks. Run it from the repository checkout.
 Keep the dynamic-shape and scalar capture settings active when executing the
@@ -548,6 +840,1865 @@ The optional xPaiNN preset in :code:`enerzyme/models/presets/xpainn.py` composes
 - Lazy or guarded imports so core install still works
 - Add package names to :code:`autosummary_mock_imports` in :code:`docs/conf.py` if autodoc cannot import them on RTD
 - Clearly state optional dependencies in User Guide and Getting Started
+
+Work outside the Core
+^^^^^^^^^^^^^^^^^^^^^
+
+Use ``python -m scripts.profile_layers --inventory --out inventory.json``
+to check registered default stacks. In ``test/fixtures/validation/layer_inventory.json``
+there are 67 preset names and 65 nonempty stacks. ``RangeSeparation`` appears
+in all 65. ``RandomAtomEmbedding`` appears in 54, ``BesselRBF`` in 23
+(24 instances), ``GaussianRBF`` in 14 and ``ExpNormalSmearing`` in 10.
+Layers created inside a Core, user overrides and alternative deployment
+adapters are outside this count.
+
+To locate the work in an actual model, the profiler labels the pre-sequence,
+the Core call and the post-sequence individually. A coordinate backward
+inside ``Force`` inherits the owner of each forward operation. The second
+backward follows the nodes created by the first. Unlinked launches stay in
+``unassigned``. The sum of activity durations can differ from elapsed time
+when streams overlap or the host stalls. Compare paired, uninstrumented
+runs before changing dispatch.
+
+**Reusable computations**
+
+* Charge and spin attention use a differentiable two-row table of dot
+  products with the one-hot query weights. Each atom still contributes to
+  its graph's normalization. Single-graph electronic states broadcast their
+  keys and values. A large CPU pair embedding interleaves its two element
+  tables before lookup. ``mp.nn.guards.can_inline`` protects module hooks
+  for embeddings, SO(2) and MD. A trial that projected graph scalars before
+  broadcasting slowed backward and was dropped. See ``embedding_projection.json``.
+* Gaussian, GemNet-OC and ExpNormal expansions share a coordinate, a
+  center, a coefficient and an optional scalar envelope. The backward
+  differentiates the transformed coordinate and the envelope independently.
+  Preserve cutoff conventions when an architecture applies a second window
+  after radial projection. ``radial_basis.json`` covers large tensors and
+  a small ET model. Bessel and exponential Gaussian bases have different
+  frequency, scaling and parameter conventions.
+* ``layers._zbl`` shares the screened sum, with separate screening length,
+  unit and envelope rules for each consumer. The eager CUDA path uses FP32
+  from 1,024 edges on supported layouts. It retains repeated images and
+  differentiates the external cutoff. CPU compaction is useful when most
+  edges are inactive. See ``zbl_cpu.json`` and ``zbl_cuda.json``.
+* ``layers.molecular_blocks.intramolecular_pairs`` constructs only in-graph
+  upper pairs in the original order. Weighted Coulomb moves channel weights
+  to the source rows, leaving a scalar radial kernel times a sparse dot
+  product. A directed image list keeps its original multiplicities. The
+  molecular all-pairs path adds each pair to both atoms.
+* D4 first projects the reference matrix against the receiver's environment
+  once per neighboring species. A second dot with the sender completes
+  each edge. Frozen D3 can use this rule only after checking its reference
+  grid, mask and logit range. A trained D3 table can have independent
+  centers. On large CUDA lists it retains the full pair softmax and gathers
+  through atom rows so backward accumulates into many more destinations
+  before reducing to the elements. ``physical_layers.json`` compares these
+  rewrites on layers and complete models. The indexed dot is the same
+  ``mp.ops.attention.sparse_head_dot`` used in attention.
+* The displaced Gaussian projection in MACE Polar separates geometry from
+  the two changing spin densities. Retain the projection in the current
+  autograd graph only. The final energy uses a different displacement and
+  must build its own sites. Native FP32 retains the independent calls
+  because the small energy offset makes its sums sensitive to cancellation.
+  ``polar_projection.json`` compares two optional precision policies to
+  frozen and trainable FP64 controls. See :doc:`/user_guide/operations/performance`.
+
+**Compiling a built pipeline**
+
+Run ``python -m scripts.audit_coverage --probe-rbf --out coverage.json``
+to inventory canonical presets, their resolved blocks and layer plans.
+Append preset names or aliases to restrict the scan. The summary counts
+named architectures separately from the generic recipe and the two UMA
+wrappers. Missing optional dependencies produce a partial report and a
+nonzero exit status. The recipe scan covers standalone YAML under
+``enerzyme/config/recipes`` and builds complete ``enerzyme/config/recipe_*.yaml``
+pipelines under ``recipes.modelhub``. Both sets contribute to vocabulary
+and rewrite coverage, with up to 128 alternatives per example and algebra
+enabled. The separate ``recipe_cores`` list covers only the default
+construction of named presets. Use ``recipes.by_architecture`` to look up
+the YAML examples by canonical preset name. This groups both NewtonNet
+variants, the two CACE and two GRACE pipelines, and file names such as
+``dimenetpp``.
+``recipes.without_example`` lists the remaining named architectures across
+the registry, even when the preset probe was restricted to a subset.
+The generic layer template appears in ``recipes.unassigned``. This index
+tracks which examples ship with the project. Equivalence tests cover
+specific options and depths.
+
+The 68 Modelhub files cover all 64 named presets. They include one
+generic template and two pipelines each for NewtonNet, CACE and GRACE.
+Together with 25 standalone programs the scan exercises all 263 operation
+names and finds all 46 rewrite rules. A matching rule establishes eligibility.
+Use the calibration reports to determine which candidates actually ran
+and whether their speed justified replay.
+
+The eight additions in :file:`test/fixtures/validation/recipe_complete.json`
+cover Nequix, EQNorm, EquFlash, eSEN, AllScAIP, MACE-Polar, SpinConv and
+xPaiNN. The audit counts a preset when its own YAML exists. EquFlash
+uses a smaller configuration in the recipe. The UMA wrappers and the
+generic recipe have no preset-specific coverage requirement.
+Without XequiNet the audit still lowers the xPaiNN Core. It records a
+``provider_error`` and leaves the pipeline parameter count unavailable.
+
+The original FP64 force probe captured graphs for 65 of the 68 Modelhub files.
+DPA4, E2Former-LSR and Equiformer used native derivatives in that run.
+The later E2Former binding checks below also capture LSR with AOTAutograd. All eight additions produced graphs. The search found
+``scalar_tp_sum`` for Nequix, EQNorm, EquFlash and MACE-Polar. MACE-Polar
+also exposed ``indexed_contraction``. In eSEN, the greedy pass found
+``zonal_inverse`` and ``rotated_sum``, and exploration reached its limit
+of 128 candidates. The subsequent algebra pass adds two SpinConv
+rules and a gathered projection shared by AllScAIP, TensorNet,
+TensorNet2 and DPA4C.
+
+**Checking whether a recipe can replace native blocks**
+
+Run ``python -m scripts.audit_recipe_migration --probe-device cpu --out migration.json``
+to compare the named default stacks with each corresponding example.
+Specify preset names to restrict the scan. Optional force probes apply
+only to bound presets. Use ``--probe-device cuda`` for a CUDA probe.
+Pass ``--core-params`` with a JSON object to exercise a particular Core
+configuration on both sides of a comparison. For example, run
+
+.. code-block:: shell
+
+   python -m scripts.audit_recipe_migration tace --core-params '{"tensor_basis":"cartesian"}' --probe-device cpu
+   python -m scripts.check_compiled_forces tensornet2 --block-backend recipe --core-params '{"equivariance_group":"SO(3)"}' --probe-charge-spin
+
+The migration command accepts one preset when overriding Core options.
+The results in :file:`test/fixtures/validation/recipe_migration.json`
+cover 67 named examples. The ``unbound`` and ``missing`` lists are both empty.
+The former checks for a live preset binding and the latter for a shipped
+example. For each comparison below at least one example must satisfy
+every condition in that comparison.
+
+* 43 of 64 presets have equal total parameter counts. 37 have the same
+  multiset of tensor shapes and trainability flags across the whole stack.
+  Restricting the comparison to the registered block lists gives 15 matches.
+* Seven with matching parameter shapes also match pre- and post-layer
+  types and field mappings, Core
+  input and output fields, feature specification and graph requirements.
+  These are CACE, EFA, M3GNet, NewtonNet, So3krates, SO3LR and SO3LR-EFA.
+  This screen does not compare activation functions or prove equality of
+  the computations. In particular, the comparison ignores initialization.
+* None of the independent recipe examples match all native checkpoint
+  keys and shapes. A different grouping can represent the same model.
+  PaiNN stores all untied filters in a single projection in its embedding.
+
+The opt-in ``block_backend: recipe`` path in ``mp.recipe.bind`` lowers
+a checked interaction template against the preset's existing modules.
+The native schedule determines depth and sharing. Each FX graph takes
+its owner as an argument and reads the current submodules by path.
+Missing and unused bindings fail at construction. This leaves the
+original initialization, optimizer ordering and checkpoint names intact.
+The generated function has no parameters of its own. PaiNN consumes
+the views produced by its embedding. NewtonNet keeps normalization steps
+as independent entries in the schedule. The SchNet and NewtonNet blocks
+read the same optional grouped projection cache as their native versions.
+The original code remains available for hooks on a parent module.
+
+Use ``python -m scripts.check_compiled_forces painn --block-backend recipe``
+to compare a compiled bound model directly with native eager execution.
+``test/test_recipe_binding.py`` also checks parameter replacement, Adam
+continuation, layer fusion, isolated atoms and strict loads in both
+directions. The two NewtonNet variants use different templates and share
+their native embedding and head conventions.
+
+All 64 named defaults pass strict checkpoint loading in both directions
+with ``block_backend: recipe``. The CPU migration probe checks energy,
+forces, parameter gradients and gradient participation in FP32 and FP64.
+
+The migration report also distinguishes the bound rewrite search from
+the independent YAML examples. ``without_rewrite_search`` lists adapters
+with a fixed lowering. ``without_rewrite_candidate`` lists searchable
+programs for which the search found no alternate execution. Each
+``bound.rewrite_search`` records the operations encountered and whether
+the algebra search reached its limit of 128 variants. These counts
+describe the actual program after cutting the native embedding and head
+boundaries. All 64 defaults have at least one candidate. Twelve hit the
+limit. Use calibration on the target device before enabling an alternative.
+
+**Multiple calls per interaction**
+
+``register_stage`` in ``mp/recipe/bind.py`` records a checked source block,
+its input and output boundary, native parameter paths and the module and
+attribute that own the call. Use ``install_stages`` to lower a repeated
+fragment once and install the static graph at each owner. At search time
+``stage_programs`` rebuilds the unoptimized slices. The ordered descriptors
+enter the profile signature. Every call looks up its alternate graph only
+in the current graph context. No profile can replace a module or its weights.
+
+* SO3krates and SO3LR share the local stage. EFA and SO3LR-EFA also
+  register each active nonlocal call on the same block. An atom-only
+  call has zero edge and triplet rows in the workspace calculation.
+* ALIGNN resolves the inner convolution on each wrapper. CHGNet, M3GNet
+  and MatterSim keep a separate call for graphs with no angles. Their
+  workload keys use the same cached geometry as the live embedding.
+  The selector merges candidates with identical code on the active path.
+* DimeNet and DimeNet++ register the initializer, each path update and
+  only the taps consumed by the head. CACE registers the initial density
+  even with zero message steps. PaiNN consumes the native filter views.
+  NewtonNet keeps normalization outside the interaction schedule used
+  for lowering. SchNet preserves its specialized MD path.
+* The optional ``partial_group`` flag lets a rule offer one additional
+  prefix covering half the eligible blocks, rounded down. Repeated calls
+  to the same block always use one graph. This keeps the number of
+  bilinear schedules bounded while giving a smaller workspace option.
+
+See :ref:`recipe-bound-search` for a runnable example and
+:file:`test/fixtures/validation/recipe_stage_search.json` for the CPU and
+V100 probes. The earlier :file:`test/fixtures/validation/recipe_extended_binding.json`
+records coverage before these 14 bindings acquired search.
+
+Use ``--build-params`` with ``check_compiled_forces`` to change settings
+shared by the embedding, Core and readout. Both stacks receive the same
+values. Keep the backend selection separate. For example, run
+
+.. code-block:: shell
+
+   python -m scripts.check_compiled_forces hyff --block-backend recipe \
+       --build-params '{"preset":"largo","dim_embedding":11,"max_Za":12,"num_rbf":7,"cutoff_sr":8.0,"tensor_channels":4,"edge_channels":3,"mlp_hidden":9,"radial_hidden":15,"ffn_channels":6}' \
+       --probe-charge-spin --mode training --dtype float64 --atol 1e-8 --rtol 1e-8
+
+**Borrowed geometry and attention**
+
+* CAMP preserves the ordered Cartesian powers through rewrite matching.
+  For a rank-a input and rank-b output, ``dyad_sum`` can reuse both
+  powers when they are defined earlier on the same displacement.
+  Binding then substitutes the powers from the native embedding.
+  Hyper moments reuse identical partial contractions across output ranks.
+* FACTO keeps its isolated scalar update and reuses the radial filters
+  and normalized harmonics. Geodite specializes the angular degrees,
+  rejection terms, attention dropout and edge updates. Its CPU attention
+  score uses one batched dot product per head during compilation.
+* AlphaNet binds rotary phases and indexed slices of the live temporal
+  kernels. PENNe evaluates the exported pointwise expert paths on their
+  assigned rows and restores the original edge order. The algebra rule
+  ``incidence_sum`` recognizes subtraction of two private sums of the
+  same scalar edge field at opposite endpoints. It adds and subtracts
+  into one node buffer in the order specified by the subtraction.
+  No reverse edge is required. In a 12-atom FP64 CPU training trial,
+  calibration retained both original sums in all four PENNe blocks.
+  It selected ``dyad_sum`` for two CAMP blocks on that workload. With
+  32 atoms and 12 repeats, CAMP again selected the CPU rewrite, while
+  the V100 retained the reference. PENNe retained both endpoint sums
+  on both devices. Its V100 replay used a separate Drude pair rule.
+* Equiformer can include its degree embedding in the search. The original
+  Equiformer and both SO(2) variants use ``graph_drop_path`` for stochastic
+  depth. Attention and feed-forward branches each draw one mask per
+  structure. Passing the structure counts in ``N`` avoids a device read in
+  the force graph and includes empty structures in the random draw.
+  The fixture's ``stochastic_depth`` probes set ``drop_path_rate`` to
+  0.35 and match random draws on CPU and CUDA in FP64.
+  EquFlashV2 can factor a scalar channelwise tensor product into ``scalar_tp_sum``
+  when each output degree occurs once in order. GemNet-Q uses
+  ``head_mul`` on the bridge to apply one weight per angular order.
+  GemNet-OC retains gradient absence for empty auxiliary graphs.
+
+The force probes in :file:`test/fixtures/validation/recipe_extended_binding.json`
+cover the ten presets above on CPU and CUDA in both precisions. Each
+training probe checks the gradients of an energy and force loss, including
+which weights have no gradient. Inference checks two more derivatives of
+the returned energy. Of 80 cases, 73 captured projections with Inductor
+and two with AOTAutograd and eager kernels. Five used native derivatives,
+including CPU FP32 AlphaNet training and all four default Equiformer
+training cases. The fixture records these paths separately.
+
+* In CUDA FP32 training, AlphaNet and PENNe use ``aot_eager``. Under
+  unrestricted Inductor, the force loss changed readout gradients in
+  PENNe and mixed derivatives in AlphaNet. For AlphaNet, use
+  ``--match-rng --deterministic`` to separate the compiler error from
+  variation already present in repeated native CUDA reductions.
+* With ``--e3nn-codegen fx``, Equiformer can trace the force loss. The
+  training wrapper recognizes an independent charge affine followed by
+  charge conservation, dipole, energy reduction and force layers. It
+  leaves the energy affine in the coordinate VJP and evaluates the
+  charge branch on the same readout afterward. This keeps the two
+  charge-only gradients absent unless the loss uses those outputs.
+  Hooks, field remapping or extra energy terms prevent the split.
+  Use ``--backend aot_eager`` for the CPU FX check.
+* The separate HyFF checks use reduced widths, net charges of +1 and
+  -1 and nonzero spins. The fixture includes each variant's pipeline
+  parameters. Bound Flash models limit ``cpp.max_horizontal_fusion_size``
+  and ``max_fusion_size`` to one during CPU force training and inference.
+  Largo applies these limits only in CPU force training. Unrestricted
+  fusion changed mol-Flash energies and Largo force derivatives in both
+  precisions.
+
+Run the CUDA FX probe or recalibrate the two reductions with
+
+.. code-block:: shell
+
+   python -m scripts.check_compiled_forces equiformer --block-backend recipe \
+       --e3nn-codegen fx --device cuda --mode training --require-projection
+   python -m scripts.calibrate_layers --only penne camp --block-backend recipe \
+       --algebra --mode train --dtype float64 --device cpu --atoms 12 \
+       --repeats 6 --expected-calls 1000 --replay --max-variants 8 --out calibration.json
+
+**Neighborhood embeddings, triplets and Cartesian shells**
+
+AllScAIP and SpinConv register an optional ``embedding_program`` alongside
+their interaction programs. Its ``embedding_ports`` describe inputs and
+outputs on the live embedding. The execution plan can select a rewrite
+there and in an interaction in one search. It resolves every learned
+map on the owning module. This keeps the parameter order, optimizer
+state and embedding, interaction and readout boundaries intact.
+
+* AllScAIP prepares neighbor indices once. The geometry layer supplies
+  both slot orderings, the radial features and the angular basis. The
+  invariant path uses a traceable tensor product. Check the captured
+  projections as well as the numerical errors. A scripted product can
+  cause the coordinate derivative to fall back to native execution.
+* SpinConv counts the edges retained by the symmetric neighbor cap.
+  The three-layer example has seven places to factor species gates,
+  including the initial edge embedding. A separate rewrite uses FFTs
+  on the periodic longitude axis.
+* DPA3 reads switches and the initial bond from ``DPA3Radial``.
+  ``endpoint_concat`` can pack a shared concatenation for several
+  projections. ``triplet_projection`` partitions the columns of a
+  linear map, sums terms that use the same triplet leg before gathering,
+  and adds the bias once. The selector accounts for the number of
+  triplets inside the angular cutoff. Sequential updates must read the
+  new angle when projecting back to edges.
+* HyFF prepares a compact element index once for its Cartesian shells.
+  Preserve the order of ``atomic_numbers`` when binding expert weights.
+  Presto, Vivace and Moderato use these shells directly. Andante and Largo
+  add the field update. The two Flash variants use coordination and
+  graph-level attention. The two Pro variants share polar rotations and
+  Lebedev quadrature, with ``zonal_inverse`` and ``rotated_sum`` candidates.
+
+:file:`test/fixtures/validation/recipe_neighborhood_binding.json` records
+the native checkpoint checks and Inductor comparisons. The four named
+presets, sequential DPA3 and invariant AllScAIP use native eager
+references. The four standalone examples and the independent
+``pair_response`` and ``slot_invariants`` examples use their own eager
+references. Training compares energy, forces and parameter gradients
+of a joint loss. Inference differentiates the returned energy twice.
+Each of the 96 FP32 and FP64 probes captured one Inductor graph
+containing learned operations on its target device.
+
+Check the returned force separately from a subsequent backward through
+the returned energy. For one-layer AllScAIP with invariant input on
+CUDA, the unguarded FP32 joint graph gave a force error of 0.09045
+even though a fresh coordinate gradient agreed within 5e-8. The native,
+bound and exported graphs all exhibited the problem. The shared BiKNN
+setup requests ``force_pointwise_cat=True`` during CUDA FP32 inference
+with invariant input. This leaves training, CPU, FP64 and the default
+directional embedding unchanged.
+
+The following ratios compare split with joint FP32 force inference
+using the same binding and two 16-atom molecules. Each cell gives the
+median of 12 alternating pairs after four warmups. Joint inference
+captured one graph in each case. Split AllScAIP reached the Dynamo
+recompilation limit on both devices, so its timings include fallback
+costs. The measurements apply to these shapes and devices.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Model
+     - Split graphs
+     - Xeon
+     - V100
+   * - DPA3
+     - 20
+     - 1.27
+     - 1.39
+   * - AllScAIP
+     - 24
+     - 1.18
+     - 1.82
+   * - SpinConv
+     - 23
+     - 1.38
+     - 1.41
+   * - HyFF
+     - 20
+     - 1.87
+     - 1.87
+
+The separate FP32 training search verified eight candidates per device
+against FP64 on a 16-atom batch with a 128 MiB workspace budget.
+CPU replay selected FFTs in the three SpinConv layers and took
+532.58 ms versus 987.96 ms. That candidate needs an estimated 69.1 MiB,
+above the default 32 MiB budget. On eight atoms the combined FFT and
+gate rewrite fit in 28.8 MiB and took 184.99 ms versus 292.99 ms on
+CPU. The V100 replays kept the original programs at both sizes. Run
+calibration on the intended device and batch before selecting a policy.
+
+**Local environments, product ladders and orbital updates**
+
+The layers of a preset can have different inputs and output widths. A
+binding can name a single checked ``interaction_program`` and list each
+layer's input and output fields in ``interaction_ports``. Export keeps
+the complete dataflow in one program. Lowering extracts the part between
+each pair of ports and resolves the weights against the owning layer.
+The search uses the actual schedule and can compare combinations of
+rewrites across these boundaries. Keep any live sibling of a supplied
+multi-output value available when cutting the graph.
+
+* Allegro carries a growing list of scalar features across products.
+  Pair embedding stays before the interactions. The last tensor product
+  can drop every channel except even scalars. GRACE consumes separate
+  radial slices for its layers and sends a degree-dependent indicator
+  to the next layer. The CG ladder can pass its outputs by degree,
+  avoiding a concatenation and immediate split. Both bindings read the
+  current neighbor normalization from the embedding.
+* LEFTNet uses the batch lengths in ``N`` to size the centering reduction
+  without reading a scalar from the device. Its local frame and radial
+  cache are shared across updates.
+* REANN reuses one filter bank. EquiREANN indexes a bank at each step
+  and updates both the coefficients and the orbital messages. Set
+  ``elemental: true`` to bind a pointwise ``species_mlp`` to the original
+  networks. The executor prepares the element groups once per batch,
+  keeps atom order within each group and skips absent elements. This
+  preserves dropout order and leaves unused parameter gradients unset.
+
+:file:`test/fixtures/validation/recipe_local_binding.json` records 114
+Inductor comparisons. Each of the five named bindings uses native eager
+execution as its reference. The matching independent YAML examples use
+their own eager models. The independent ``species_feedback`` example
+checks a second neighbor exchange with element-specific scalars and
+vectors. Additional runs cover a two-layer GRACE model,
+both orbital models with element-specific networks and an explicit joint
+CPU inference pass for GRACE. FP32 and FP64 training compare the gradients
+of a combined energy and force loss. Inference differentiates the returned
+energy twice. The probes activate initially zero orbital matrices to
+exercise the update paths. All 56 training probes and 54 joint inference
+probes recorded a single graph. The four split CPU inference probes
+for GRACE each recorded ten graphs.
+
+The 16-atom training search verified 35 candidates on each device against
+FP64, including all 31 nonempty combinations for LEFTNet. CPU replay
+selected the radial projection and vector reductions in layers 1 and 3
+of LEFTNet (zero-based), taking 182.47 ms versus 191.86 ms. On a V100,
+EquiREANN selected the two power density contractions and took 18.46 ms
+versus 20.04 ms. The other replays kept the reference programs.
+
+The table gives the median ratio of split to joint energy and force
+inference times for the same bound model. Values above one favor the
+joint path. Each cell uses 12 alternating FP32 pairs after four warmups.
+Column sizes give the atom counts of two molecules.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Model
+     - Xeon, 16 + 16
+     - Xeon, 48 + 16
+     - V100, 16 + 16
+   * - Allegro
+     - 1.45
+     - 1.30
+     - 1.55
+   * - GRACE
+     - 0.98
+     - 0.93
+     - 1.32
+   * - LEFTNet
+     - 2.21
+     - 2.27
+     - 1.32
+   * - REANN
+     - 1.38
+     - 1.36
+     - 1.54
+   * - EquiREANN
+     - 1.27
+     - 1.30
+     - 1.49
+
+The joint path recorded one graph per model, down from ten or eleven.
+The split Allegro runs reached Dynamo's recompilation limit, so their
+timings include fallback overhead. For LEFTNet the extra peak allocation
+above the resident CUDA models and caches rose from 46.80 to 73.05 MiB.
+GRACE keeps split CPU inference by default. Repeat the benchmark on the
+target device with representative sizes before selecting a policy.
+
+**Residual stacks and packed moments**
+
+PhysNet, SpookyNet and xPaiNN borrow the original parameters in their
+interaction graphs. The layer plan can project their radial filters
+together. The search uses the number of rows in each projection weight
+to account for the workspace of both ``DenseLayer`` and ``nn.Linear``.
+The embedding and physical corrections remain in the preset layer stack.
+
+* PhysNet and DimeNet share the code that binds an affine map and its
+  activation to a native dense layer. The PhysNet export also reuses
+  the pre-activation parameters at the update. Check every tap, charge,
+  energy, dipole, regularizer and parameter gradient against a model with
+  active filter and readout matrices. Their default zero initialization
+  can hide a disconnected radial path.
+* SpookyNet shares the geometry of its p and d orbitals across the local
+  branches. Its nonlocal branch can use Performer or the EFA projection
+  and frequency options from the spherical bindings. The migration probe
+  checks all three projection gradients per EFA layer. Loading weights
+  into a model already in evaluation mode refreshes the nuclear table
+  after the electronic configuration projection has loaded.
+* xPaiNN passes the current features as the initial value of each
+  ``index_add_receiver`` reduction. This preserves the native order of
+  floating-point additions. A rotation and reduction rewrite must retain
+  that initial value or skip the match. The default and layer-normalized
+  interactions support coordinate VJPs. Batch normalization updates running
+  statistics, so force training uses native derivatives for those blocks.
+
+The probes in :file:`test/fixtures/validation/recipe_physnet_spookynet_xpainn_binding.json`
+compare the native eager model with the bound Inductor model and test
+standalone compilation separately. FP32 and FP64 training compare all
+participating gradients of a joint energy and force loss. Inference
+differentiates the returned energy twice to check that the graph survives
+force evaluation. The calibration experiment covers 16 atoms and up to
+12 interaction variants per architecture. All 25 CPU and 26 GPU candidates
+passed verification against the FP64 reference. Only the CPU PhysNet run
+selected grouped radial projections for replay. The search hit the cap
+for PhysNet and SpookyNet.
+
+The inference benchmark alternates split and joint coordinate derivatives
+with the same bound weights. It reports the median of 12 paired FP32
+latency ratios after four warmups. PhysNet and SpookyNet each went from
+ten recorded graphs to one. Their split paths reached the Dynamo
+recompilation limit. The ratios include the effect of that fallback.
+On a single Xeon thread the ratios were 2.36 and 1.61 for two 16-atom
+molecules, and 2.73 and 1.49 for a batch of 48 and 16 atoms. On a V100
+the two 16-atom molecules gave 1.69 and 1.94. xPaiNN went from seven
+graphs to one on CPU, but the ratio changed from 1.06 to 0.98 as the
+batch grew. On the V100 the 32-atom xPaiNN batch gave a ratio of 1.26.
+Its peak allocation above the resident model and compiler cache increased
+from 18.2 to 19.0 MiB. The joint path keeps the graph intact without using
+a device-specific size threshold. Benchmark the intended workload before
+assuming a latency gain.
+
+.. code-block:: shell
+
+   python -m scripts.audit_recipe_migration physnet spookynet xpainn \
+       --probe-device cpu --probe-device cuda --deterministic --out three.json
+   python -m scripts.check_compiled_forces spookynet --block-backend recipe \
+       --core-params '{"use_efa":true,"efa_lebedev_num":50,"use_irreps":false}' \
+       --activate-zero-matrices 0.04 --probe-charge-spin --require-projection \
+       --device cpu --dtype float64 --atol 1e-8 --rtol 1e-8
+   python -m scripts.bench_recipe_binding physnet --cpu-inference recipe \
+       --sizes 16 16 --warmup 4 --repeats 12
+
+**E2Former bindings**
+
+Five of the checkpoint-compatible presets belong to the E2Former family.
+``bind_e2former`` builds bounded atom and fragment programs. The QK path
+exposes the bilinear features, head dot product, radial modulation and
+normalization. In the directional path, a two-output ``so3_linear`` owns
+one projection for both endpoint domains. A broadcast ``degree_dot``
+then contracts each degree with the bond harmonics. ``bind_e2roles``
+specializes the high and low routes of V3 from the live module widths.
+
+The bound modules keep the original state dictionary. Each FX interaction
+accepts the weight owner as an argument and stores no parameters or buffers.
+The embedding and head bindings describe their standalone equivalents.
+``TopKRequest`` and ``BankTopology`` prepare the discrete rows outside
+the coordinate VJP. The LSR graph can add fragment membership to the
+same cache. Distances, centers, frames, radial features and cutoffs are
+computed from the live coordinates.
+
+The force tests check all participating parameters. On the named LSR
+probe, the unguarded CPU Inductor graph passed energy and force tolerances
+but missed 190 FP32 and 295 FP64 gradients. Use ``aot_eager`` for these
+two training graphs. In V2, pointwise concatenation restored 87 gradients
+in CUDA FP32 training. Equal-width V3 needs no concatenation override.
+The device and precision controls apply only to force graphs.
+
+See :file:`test/fixtures/validation/recipe_e2former_binding.json` for
+the force comparisons and calibration results. Run, for example,
+
+.. code-block:: bash
+
+   python -m scripts.audit_recipe_migration e2former e2former_lsr e2former_v2 \
+       e2former_v3 e2former_v3_flash --probe-device cpu --probe-device cuda \
+       --deterministic --out e2former.json
+   python -m scripts.check_compiled_forces e2former_lsr --block-backend recipe \
+       --e3nn-codegen fx --mode training --dtype float64 --device cpu --require-projection
+   python -m scripts.check_compiled_forces e2former_v2 --block-backend recipe \
+       --e3nn-codegen fx --mode training --dtype float32 --device cuda \
+       --atol 5e-4 --rtol 5e-4 --require-projection
+
+Four presets use ``mp.recipe.bind_spherical``.
+So3krates, SO3LR, EFA and SO3LR-EFA share a Core factory. The builder
+passes the registry name through to the trainer so the plan identifies
+the requested preset. The adapter specializes the local and nonlocal
+templates in :file:`enerzyme/config/recipe_efa.yaml` and checks the
+expanded schedule. Each local program reads the preset's head matrices,
+degree buffers and radial projections. An optional EFA program reads
+the live grid and frequencies, including changes made by a checkpoint.
+It uses the input feature precision for the grid under autocast.
+
+The EFA output projection starts at zero, which can hide errors in all
+three attention projections. The migration probe perturbs the zero
+matrices and verifies nonzero gradients in every EFA projection.
+SO3LR probes include two systems with opposite charges and nonzero spin.
+Run the following checks to reproduce the device and compiler comparisons
+in :file:`test/fixtures/validation/recipe_spherical_binding.json`.
+
+.. code-block:: bash
+
+   python -m scripts.audit_recipe_migration so3krates so3lr efa so3lr_efa \
+       --probe-device cpu --probe-device cuda --out pair.json
+   python -m scripts.check_compiled_forces so3lr_efa --block-backend recipe \
+       --activate-zero-matrices 0.04 --probe-charge-spin --require-projection \
+       --mode training --dtype float32 --atol 5e-4 --rtol 5e-4
+
+For CPU Inductor force inference, the spherical presets and independent
+recipes with ``sphc`` and ``head_linear`` use the joint coordinate VJP.
+The discrete radius selection stays outside the differentiable graph.
+The two feature streams, optional EFA updates, energy terms and force
+calculation can then share one trace. The caller can still differentiate
+the returned energy more than once. CUDA uses its existing inference path.
+
+To measure the cost of changing the block backend, run the first command
+below. It applies ``compile_layers`` to both models. The second command
+keeps the block backend fixed and compares split and joint CPU Inductor
+inference. Use ``--cpu-inference native`` to check the same optimization
+with native blocks. Each command checks energies and forces against
+native eager results, warms up both models and alternates execution order.
+Times exclude compilation. Use a fresh process per input shape.
+
+.. code-block:: bash
+
+   OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding so3lr_efa --sizes 16 16
+   OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding so3lr_efa \
+       --cpu-inference recipe --sizes 64 64 64 64 --out timing.json
+
+CACE, M3GNet and MatterSim use ``mp.recipe.optimize.subprogram`` to follow data
+dependencies backwards from specific outputs of a checked program.
+A supplied input stops the traversal at an existing feature or a cached
+tensor. Each extracted graph resolves its module paths against the
+original embedding or message block at execution time. The trainer
+records the two sets of paths in ``embedding_bindings`` and ``bindings``.
+
+* CACE splits the initial density from the updates and preserves the
+  shared mixer and symmetrizer. Each update returns the new density
+  and its invariants. The native head concatenates all invariant taps.
+  Direct Core calls can supply distances and cutoff weights separately
+  from edge vectors. Empty graphs keep the original zero-density path.
+* M3GNet binds the initializer, the triplet and pair updates, and the
+  grouped radial projections. A second graph, ``pair_fn``, takes a zero
+  three-body aggregate when there are edges but no triplets. The
+  projection into the angular basis then has no gradient, as in the
+  original block. The triplet window product is reused across blocks.
+  Dropout still runs on edges first and then on nodes.
+* MatterSim reuses the material programs and binds a separate Graphormer
+  program to each attention layer. The schedule interleaves the two
+  families while parameter registration keeps the original order.
+  ``attention_blocks`` gives the indices in the native module list.
+  ``attention_bindings`` identifies the original projections, norms and
+  feed-forward layers. The Gaussian projection reads the
+  ``graphormer_rbf`` cache entry through the ``radial_sources`` mapping.
+  The initial graph reuses the attention window for centrality. Empty
+  graphs keep the native normalization and feed-forward path.
+  In the exported program, only the material dropout operations use
+  ``skip_empty``. The attention operations still draw both masks.
+  ``mp.nn.drop.NativeDropout`` preserves the final bond draw during
+  compiled training even when the head consumes only node features.
+  Omitting this draw shifts the masks for the node update and all
+  subsequent attention layers.
+
+All three presets use joint force inference under CPU and CUDA Inductor.
+Independent recipes using density invariants with shell mixing or a
+zonal triplet basis also use this route. The CACE CPU vectorization
+guard stays in effect. The switch is independent of the block backend.
+To compare the two derivative paths on the same device, run
+``check_compiled_forces`` with ``--inference-path split`` and then
+``--inference-path joint``. Omit the flag to test the preset default.
+
+The compiler probes record ``compile_attempts`` separately from
+``graphs``. A backend request to restart tracing increments the former.
+Only a successful backend return contributes to the graph count.
+See :file:`test/fixtures/validation/recipe_multibody_binding.json` for
+the paired measurements and :file:`test/test_recipe_multibody_binding.py`
+for checkpoint, gradient and topology checks.
+
+.. code-block:: bash
+
+   python -m scripts.audit_recipe_migration cace m3gnet --probe-device cpu --probe-device cuda
+   python -m scripts.check_compiled_forces cace --block-backend recipe \
+       --mode inference --dtype float64 --atol 1e-8 --rtol 1e-8 --require-projection
+   OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding m3gnet \
+       --cpu-inference recipe --sizes 48 48 --repeats 12
+   OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding cace \
+       --device cuda --cuda-inference native --sizes 256 256 --repeats 16
+
+In the FP32 measurements, joint inference reduced CACE from ten
+compiled graphs to one and M3GNet from eighteen to one. The CPU
+confirmation used 32 and 96 atoms and yielded 1.16–1.44× speedups.
+Tests on a V100 also included 512 atoms and yielded 1.10–1.54×
+speedups across all three sizes. These ratios compare derivative
+paths at fixed weights and block backend. Changing only the block
+backend had a much smaller effect in the separate ``compile_layers``
+measurements. Repeat the paired benchmark for other hardware and
+input sizes.
+
+The corresponding MatterSim measurements are in
+:file:`test/fixtures/validation/recipe_mattersim_binding.json`.
+At 32 and 96 atoms the bound preset used 19 graphs for split inference
+and one graph for joint inference. The measured speedups were
+1.18–1.31× on one Xeon 8260 thread and 1.32–1.61× on a V100.
+The joint path is also available to the native preset. With
+``compile_layers`` on both models, switching to the bound program
+yielded 1.00–1.03× on CPU and 1.05–1.16× on the V100 across the
+training and inference samples. Only the GPU layer benchmark included
+512 atoms. These are workload-specific observations.
+
+.. code-block:: bash
+
+   python -m scripts.audit_recipe_migration mattersim --probe-device cpu --probe-device cuda
+   python -m scripts.check_compiled_forces mattersim --block-backend recipe \
+       --mode training --device cpu --dtype float32 --atol 5e-4 --rtol 5e-4 --require-projection
+   OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding mattersim \
+       --device cuda --cuda-inference recipe --sizes 48 48 --repeats 12
+
+MACE, MACE-Polar, BOTNet, NequIP, EquFlash, EQNorm and Nequix use
+``mp.recipe.bind_irreps`` to specialize a sender gather, weighted tensor
+product, receiver sum and linear projection. The generator reads each layer's e3nn layouts
+and radial widths. The exported schema 2 program names one state slot
+per distinct layout. For nonuniform BOTNet layers, ``irreps_embed`` fills
+missing terms with zeros only for the stacked feature tap. The next
+interaction still sees the unpadded features. The binding extracts the
+live subprogram for each native block, so the preset allocates no extra
+state tensors for these slots.
+
+The original modules own the parameters and their hooks. MACE uses the
+same contraction with species indices in eager execution and the dense
+form in compiled force graphs. NequIP can reuse its grouped radial
+projections. Its empty-graph path leaves the radial parameters unused.
+When the input has a single even scalar term, ``scalar_tp_sum`` can
+contract each degree directly into a receiver sum. Use
+``explain_rewrites(model, algebra=True)`` to inspect candidates and
+``compile_layers`` with a measured ``FusionPolicy`` to select a graph. The
+candidate and reference borrow the same parameters. Instrumented
+containers restore the original calls.
+
+The binding records the live inputs and outputs of every block. EQNorm
+cuts the graph after its species projection. The two inputs initially
+share the projected tensor. Subsequent blocks take an equivariant state
+and the previous scalar sum. Each block evaluates the tensor branch
+before the scalar branch and returns both states. A degree normalizer
+is computed once for the two branches. The sum uses a floor of one for
+isolated atoms. Nequix preserves the unmerged path layout and blockwise
+normalization. EquFlash reads the denominator directly from the preset
+and keeps the streamed CUDA path for large frozen MD batches.
+
+For a scalar input the angular product can use natural parity or the
+SO(3) convention. The rewrite can commute a private ``irreps_scale``
+through the product if there is one scalar per edge. This avoids
+materializing a second copy of the expanded edge features. Separate
+gates per multiplicity or an additional reader of the message prevent
+this transformation.
+
+MACE, BOTNet and NequIP default to joint compiled force inference with
+traceable kernels. Preparing the discrete radius graph outside the
+coordinate derivative reduced eleven Inductor graphs to one on the
+default probe. Both FP32 and FP64 checks include two further coordinate
+derivatives of the returned energy. Training checks every parameter
+gradient, including whether it is absent. See
+``test/fixtures/validation/recipe_irreps_binding.json`` for the device,
+sizes, tolerances and timings.
+
+For a synthetic 48-atom FP32 system, the median of 16 alternating
+split-to-joint time ratios for MACE, BOTNet and NequIP was 1.10, 1.11
+and 1.19 on a single Xeon thread and 1.44, 1.63 and 1.35 on a V100.
+These measure the native preset's force inference path after warmup.
+The NequIP CUDA run used 0.92 MiB more peak memory above the warmed
+model. A separate force-training calibration on 48 atoms selected
+none of the optional scalar product or radial projection rewrites.
+Repeat both experiments on the target hardware and graph distribution.
+
+Reproduce one comparison with
+
+.. code-block:: bash
+
+   OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding mace \
+       --device cpu --cpu-inference native --sizes 48 --density 0.08 --seed 82 --repeats 16
+   python -m scripts.check_compiled_forces nequip --block-backend recipe \
+       --device cuda --mode inference --dtype float32 --atol 5e-4 --rtol 5e-4 --require-projection
+
+**Checking the SO(2) bindings**
+
+For eSCN, eSEN, EquiformerV2 and EquiformerV3, ``mp.recipe.so2_templates`` exports one
+schema 2 program with the preset's actual widths, order cutoff and grid
+resolutions. The embedding and final normalization remain in the template
+for standalone execution. The named preset calls them once in their native
+positions. ``mp.recipe.bind.interactions`` uses ``interaction_ports`` to extract the
+interactions for both execution and rewrite search. The resulting FX
+modules read the current weights, including parameters replaced during a
+strict load. See :ref:`recipe-so2-bindings` for supported options.
+
+The rotation for each degree and order cutoff is shared across layers.
+In eSEN the embedding also computes one polynomial window for the seed and
+all matching interactions. A grid can return coefficients stored as
+``[coefficients, edges, channels]``. The SO(2) contractions accept this
+layout and reshape each order separately. The packed variant budgets
+for a copy of the two signs when only one degree remains.
+
+.. code-block:: bash
+
+   python -m scripts.audit_recipe_migration escn esen equiformer_v3 \
+       --probe-device cpu --probe-device cuda --deterministic
+   python -m scripts.check_compiled_forces equiformer_v3 --block-backend recipe \
+       --device cuda --mode training --dtype float32 --atol 5e-4 --rtol 5e-4 --require-projection
+   python -m scripts.calibrate_layers --only escn esen equiformer_v3 --block-backend recipe \
+       --mode train --algebra --max-variants 12 --reference float64 --dtype float32 \
+       --device cuda --repeats 8 --atoms 24 --expected-calls 1000 --replay --out policy.json
+
+:file:`test/fixtures/validation/recipe_so2_binding.json` records the strict
+load checks and 24 Inductor comparisons on a Xeon and a V100. Each compiled
+run produced a single graph with learned operations. The CPU FP64 cases
+needed two compiler attempts per graph. Force training checks
+all parameter gradients. Inference checks two further energy gradients
+with respect to positions.
+
+On a separate 24-atom force-training batch the search covered all seven
+eSCN candidates and the first twelve each for eSEN and EquiformerV3.
+Only the CPU EquiformerV3 run selected a rewrite. It combined degree
+modulation and rotation, head scoring, inverse rotation and reduction,
+and endpoint projections in both layers. Replay took 363.60 ms compared
+with 363.67 ms for the reference, too close to recommend changing defaults.
+Seven EquiformerV3 candidates on the V100 exceeded the gradient limit of
+``1e-4`` against FP64. The FP32 reference itself measured ``1.03e-4`` in
+that run. Reduction order can change which candidates clear this limit.
+
+The timing section compares the two preset backends with ``compile_layers``
+on a 24-atom FP32 force inference workload. It excludes Inductor compilation
+and the optional training rewrites. Across 16 alternating pairs, the median
+native-to-bound ratios on CPU and CUDA were 1.10 and 1.09 for eSCN, 1.05
+and 1.05 for eSEN, and 1.01 and 1.01 for EquiformerV3. Remeasure these
+short runs with the intended model and batch distribution.
+
+**Binding attention, descriptors and cluster products**
+
+``mp.recipe.bind.bind_interactions`` checks each embedding, block and
+head path and lowers the interaction between its declared ports. The
+same adapter lowers every candidate in ``mp.recipe.execution``. This
+keeps the parameter tree and the native schedule intact when a policy
+changes the arithmetic. The full template remains available for training
+as an independent program. See :ref:`recipe-so2-bindings` for the
+supported preset options.
+
+EquiformerV2 and V3 share the score and aggregation program. In V2 a
+truncated inverse needs a scale per degree. The embedding prepares it at
+the model precision before coordinate differentiation. The radial
+projection can move ahead of species indexing when the projected tables
+are smaller than the per-edge embeddings. DPA4 computes the radial
+features before the focus stack. Its boundary projection has a separate
+calibration record and can run alongside a local rotation rewrite.
+DPA4C keeps the native normalization statistics after the raw descriptor.
+
+TACE and TECE use the same correlation expansion on the atom features.
+``irreps_square`` drops paths that vanish for identical operands.
+``irreps_uuu`` couples the result to another copy of the original features.
+The latter retains antisymmetric paths between independent operands.
+The schema example :file:`enerzyme/config/recipes/cluster_correlation.yaml`
+illustrates a third-order invariant. For learned density normalization the message
+and density MLPs consume the same endpoint features. The ``density_normalize``
+instruction reads the current slope and intercept of the interaction.
+TACE and TECE keep their own edge updates and can use dual e3nn dispatch
+for joint coordinate derivatives.
+
+.. code-block:: bash
+
+   python -m scripts.audit_recipe_migration equiformer_v2 dpa4 dpa4c tace tece \
+       --probe-device cpu --probe-device cuda --deterministic
+   python -m scripts.check_compiled_forces dpa4 --block-backend recipe \
+       --device cpu --mode training --dtype float32 --atol 5e-4 --rtol 5e-4 \
+       --activate-zero-matrices 0.04 --match-rng --require-projection
+   python -m scripts.check_compiled_forces tece --block-backend recipe \
+       --device cuda --mode inference --dtype float64 --atol 1e-8 --rtol 1e-8 \
+       --activate-zero-matrices 0.04 --e3nn-codegen dual --require-projection
+   python -m scripts.calibrate_layers --only equiformer_v2 dpa4 dpa4c tace tece \
+       --block-backend recipe --mode train --algebra --max-variants 12 \
+       --activate-zero-matrices 0.04 --reference float64 --dtype float32 \
+       --device cuda --repeats 8 --atoms 16 --expected-calls 1000 --replay --out policy.json
+
+:file:`test/fixtures/validation/recipe_interaction_binding.json` covers
+20 deterministic force-training comparisons after strict checkpoint
+loading. It also records 40 comparisons against the native eager model
+with Inductor requested. Of these, 36 used a single graph with learned
+operations. DPA4 keeps FP32 normalization inside the FP64 stack. On
+both devices its FP64 inference used 25 graphs, ten with learned
+projections. FP64 force training used the preset's native derivatives.
+
+Multi-model calibration stores the search and reference checks under
+``searches[preset]``. Replay uses each preset's candidate count to
+adjust the win test. The FP64 comparison and the replay baseline both
+use the unmodified graph. The calibration flag that perturbs zero
+matrices is intended for checking initialized models. Omit it when
+measuring a trained checkpoint.
+
+On the 16-atom training example all 36 candidates passed the numerical
+checks on each device. One of the 36 was the independent DPA4 boundary
+projection. Only DPA4C's packed moment reduction was selected on CPU,
+with replay at 16.23 ms versus 16.28 ms for the reference. The CUDA
+policy kept the reference on all five models.
+
+On 24-atom FP32 force inference with ``compile_layers``, EquiformerV2
+took less time with the binding in all 16 alternating pairs on both
+devices. The median native-to-bound time ratios were 1.076 on CPU
+and 1.057 on a V100. For the other four presets they ranged from
+0.989 to 1.038. These synthetic measurements concern the layer plan
+alone. They do not measure Inductor throughput.
+
+**Vector attention, matrix updates and Cartesian products**
+
+``mp.recipe.vector_templates`` builds six local stacks from one set of
+attention and transport instructions. ``mp.recipe.vector_long`` adds the
+fragment or polarization program. For ViSNet-LSRM, prepare discrete
+membership and contacts before the coordinate pullback. Compute centers,
+distances and directions inside the pullback. A singleton's center is
+exactly its atom. A multiply followed by a divide can make that self
+edge appear to have a nonzero direction in FP32.
+
+``mp.recipe.tensor_templates`` keeps the total molecular charge and the
+TensorNet2 charge history separate. The SO(3) update orders the factors
+of a matrix product. The default O(3) program adds both orders.
+``mp.equivariant.cartesian_rank`` supplies rank-preserving channel maps
+and contractions for both TACE and the recipe instructions. A serialized
+Cartesian TACE template can omit terminal projections that have no path
+to the output. The bound model retains the complete parameter tree.
+
+The CPU Inductor scheduler can split the backward broadcast over heads
+and the transposed endpoint gradient along incompatible axes. The six
+vector bindings scope ``max_fusion_size=1`` to CPU force training, with
+the same restriction for ET and ViSNet-PiMA force inference. This leaves
+the layer rewrite plan and CUDA scheduling unchanged. The migration
+audit records differences in CPU kernel settings separately. An
+additional native derivative restriction must be declared by the adapter.
+Both long-range bindings declare it for FP32 force training with
+``max_min`` normalization. The strict checks on parameter order, readout
+restrictions and graph requirements remain in place.
+
+Use ``--core-params`` with the migration, force, calibration and timing
+commands to exercise the same option on each side of a comparison.
+
+.. code-block:: bash
+
+   python -m scripts.bench_recipe_binding tace --core-params '{"tensor_basis":"cartesian"}' --training
+   python -m scripts.calibrate_layers --only tace --core-params '{"tensor_basis":"cartesian"}' \
+       --block-backend recipe --mode train --algebra --reference float64 --replay --out policy.json
+
+:file:`test/fixtures/validation/recipe_vector_tensor_binding.json`
+records 44 deterministic force-training comparisons. These cover eight
+default presets, Cartesian TACE and both SO(3) TensorNet variants.
+The separate compiler matrix uses the eight defaults and Cartesian
+TACE. Of 72 probes, 54 captured one graph with learned operations and
+14 captured two. The other four used the FP32 derivative guard.
+
+On the V100, repeated native FP32 force-training steps with the same
+weights and inputs also exceeded the tolerance in ViSNet-LSRM and
+ViSNet-PiMA. Use ``--deterministic`` with
+``scripts.check_compiled_forces`` for those two comparisons. The report
+includes the default and deterministic results. Model construction
+leaves the process-wide reduction setting unchanged.
+
+For a 16-atom training batch, 148 of 196 layer candidates passed the
+numerical checks against FP32 and FP64 on CPU and CUDA combined. The
+48 rejected candidates were all from the two long-range stacks. On
+CUDA even repeated reference steps exceeded the calibration threshold
+for those stacks. Four plans qualified for replay. ET selected vector
+transport, weighted sums and grouped radial projections on both
+devices. On this input the CPU step went from 149.29 to 125.17 ms
+and the V100 step from 57.58 to 56.14 ms. The two CPU TensorNet
+selections had mixed results on replay. These timings compare two
+layer plans on the bound model and exclude Inductor compilation.
+
+**Checking the four additional tensor-product bindings**
+
+The device and derivative comparisons for EQNorm, EquFlash, Nequix
+and MACE-Polar are in :file:`test/fixtures/validation/recipe_normalized_binding.json`.
+The migration audit compares the native model and the bound layer plan
+with identical weights. It uses deterministic reductions on a batch
+of five, four and one atoms. The compiler probe separately compares
+the bound model with native eager execution. It counts a compiled
+projection only after the backend successfully lowers the graph.
+
+.. code-block:: bash
+
+   python -m scripts.audit_recipe_migration eqnorm equflash nequix mace_polar \
+       --probe-device cpu --probe-device cuda --deterministic
+   python -m scripts.check_compiled_forces equflash --e3nn-codegen dual \
+       --block-backend recipe --device cpu --mode training --dtype float32 \
+       --atol 5e-4 --rtol 5e-4 --require-projection
+   python -m scripts.check_compiled_forces mace_polar --probe-charge-spin \
+       --block-backend recipe --device cpu --mode inference --dtype float32 \
+       --atol 5e-4 --rtol 5e-4 --require-projection
+
+For a 24-atom FP32 force-training batch, the CPU and CUDA calibration
+runs kept the original graph on all four presets. The first convolution
+of EQNorm, Nequix and EquFlash passed numerical validation, with no
+consistent saving. MACE-Polar exceeded the entrywise validation threshold.
+Retain the measured policy for its own target and workload.
+
+DimeNet and DimeNet++ use ``mp.recipe.bind_path`` for the bond initializer,
+the two stacks of residual layers around the long skip and each readout.
+The native DenseLayer owns its activation. The binding consumes the
+corresponding activation instruction once and reads the live module.
+``endpoint_concat`` packs both endpoints and the edge features into one
+concatenation before the affine map. It preserves column order and stops
+at values that have other users or appear in a program's returns.
+Across the bundled DimeNet, DimeNet++, DPA4, GemNet, TACE, TECE and
+TensorNet2 schedules this rule removes 12 intermediate concatenations.
+TensorNet2 reaches the 128-candidate audit limit with or without this rule.
+The programmable and native bilinear contractions share ``mp.nn.pair.bilinear``.
+A graph with no directed path keeps the unused parameters disconnected
+so AdamW skips those weights. Without any short-range edges, the
+coordinate VJP can materialize zeros for disconnected inputs. The
+ordinary training entry point uses native autograd for this batch,
+as it does for empty MACE graphs. The grouped MD path stays available.
+
+A single incoming gather uses row-wise ``index_select``. For two endpoints,
+the CPU compiler still needs the column-wise gather that separates the
+two gradient reductions. On the six-block DimeNet check, applying this
+workaround to the incoming path alone changed 48 FP32 gradient tensors
+beyond tolerance. Grouped FP32 radial projections require calibration
+for both presets. See :file:`test/fixtures/validation/recipe_path_binding.json`
+for the mixed derivatives, inference checks and binding timings.
+
+To compare the selected training path with raw Inductor, repeat the
+first command with ``--backend inductor``. Use ``--deterministic`` and set
+``CUBLAS_WORKSPACE_CONFIG=:4096:8`` for repeatable CUDA comparisons.
+
+.. code-block:: bash
+
+   python -m scripts.check_compiled_forces dimenet --block-backend recipe --atol 5e-4 --rtol 5e-4 --require-projection
+   python -m scripts.audit_recipe_migration dimenet dimenet++ --probe-device cpu --probe-device cuda --deterministic
+
+ALIGNN and CHGNet share the binding code in ``mp.recipe.bind_line``.
+It lowers a separate program for the embedding and each kind of update,
+using the original module paths. ALIGNN keeps its directed line graph
+and supports both update orders. Large tiled MD calls use the existing
+streaming convolutions. CHGNet caches expanded edge and angle filters
+once per forward. Its atom-only program handles the last update and
+batches without angles, preserving the charge feature before the last
+update. The two Bessel bases retain independent cutoffs and weights.
+
+The ``gated_concat`` rule flattens single-use concatenations feeding a
+gated MLP. A shared or exported subtree remains an input to the combined
+concatenation. The default CHGNet schedule goes from 23 concatenations
+to 13. The rule preserves the gated module and both normalization paths.
+The ``feature_norm`` instruction can use a second tensor as a row guard,
+so an empty angle set also skips normalization of nonempty bonds.
+
+:file:`test/fixtures/validation/recipe_line_binding.json` separates
+``compile_layers`` timings from Inductor measurements of the coordinate
+derivative. For native ALIGNN, joint inference on a V100 was 1.35–1.76×
+as fast as split inference on 24 and 64 atoms. At 64 atoms its peak
+extra allocation rose from 160 to 289 MiB. Split CUDA inference keeps
+the original gate checkpointing and remains the default. Native CHGNet
+used one joint graph and ran 1.40–1.42× as fast. At 64 atoms its extra
+allocation rose from 84 to 86 MiB. The split path reached Dynamo's
+default recompilation limit of eight. Repeating the comparison with
+a limit of 64 gave 1.39–1.41×. CHGNet uses joint inference by default
+on CPU and CUDA. On one Xeon 8260 thread the same comparison gave
+1.26–1.53× for ALIGNN and 1.31× for CHGNet.
+
+With ``compile_layers`` on both models, changing only the block backend
+from native to recipe gave 1.03–1.10× on CPU and 1.04–1.06× on the V100
+for ALIGNN. CHGNet measured 1.02–1.04× on CPU and 1.10–1.20× on the V100.
+These timings exclude compilation and cover two small batches. Use the
+following commands to check a different workload.
+
+.. code-block:: bash
+
+   python -m scripts.audit_recipe_migration alignn chgnet --probe-device cpu --probe-device cuda
+   python -m scripts.check_compiled_forces chgnet --block-backend recipe --probe-magnetic \
+       --mode training --device cuda --dtype float32 --atol 5e-4 --rtol 5e-4 --require-projection
+   OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding alignn \
+       --device cuda --cuda-inference native --sizes 32 32 --repeats 12
+
+The radial probe now observes a pre-Core ``rbf`` producer in each of
+the 64 named default stacks with optional dependencies installed.
+This counts providers, including the original-edge XequiNet embedding.
+It does not imply that every interaction has static geometry.
+PENNe still expands distances to moving sites in each interaction and
+can defer the nuclear expansion on graphs that exceed its tile budget.
+HyFF keeps the layer-specific switches and pair chemistry in the network.
+All repeated linear reads observed by this probe have a matching projection
+group. There are 30 native presets with groups. ET can group its
+neighborhood map with all compatible radial key and value maps. ViSNet,
+QuinNet, FreeCG and ViSNet-PiMA share the neighbor and edge input
+projections. For the built-in stacks, ``RangeSeparation`` adds missing
+self pairs before the radial expansion. Direct callers can still supply
+an incomplete list with its matching basis. The embedding fills only
+missing on-site rows in this case.
+
+Geodite combines three
+initialization maps and xPaiNN combines filters across message blocks.
+DPA4 opts into a boundary protocol on the last pre-Core layer and the
+Core embedding. Each ``boundary_radial_projection()`` returns a compatible
+linear prefix only when its enclosing modules can be inlined. The plan
+checks the input field mapping, runs the joint projection once and passes
+the two outputs as private arguments to the respective tails. It retains
+no parameter copies or intermediate tensor between calls.
+
+TensorNet groups three input maps with two radial gate projections.
+TensorNet2 groups the three input maps. Its gates depend on the latest
+equilibrated charges, so they stay in the interaction loop.
+
+Calibrate groups separately for each workload. A 32-atom FP32 force-training
+comparison of Geodite, xPaiNN and DPA4
+selected only Geodite on the V100 (89.77 to 88.36 ms on replay).
+All three CPU workloads kept separate reads. The probe checks identity of
+the basis tensor in the default configuration. Nonlinear consumers, views
+and other graph sizes require separate measurements. See
+:file:`test/fixtures/validation/recipe_response.json` for the measured
+choices, mapped native comparisons and CPU Inductor checks.
+
+Use ``mp.radial_stack.register_radial_inputs`` to bind providers for
+both a native preset and a configured pipeline. A provider can also
+emit a window and auxiliary geometry. A direct call fills only missing
+fields. The checkpoint mapping accepts a path relative to the radial
+provider or a pair of field name and relative path for another provider.
+The trainer uses this mapping for EMA and optimizer state as well as
+model weights. Test the old names on the assembled stack because the
+provider's position can differ between configurations.
+
+See :file:`test/fixtures/validation/recipe_vector_graph.json` for ET,
+ViSNet, QuinNet, FreeCG, ViSNet-PiMA, DimeNet, ALIGNN and CHGNet.
+``test_recipe_directional.py`` compares native weights against their
+explicit YAML equivalents, including the force loss and unused parameters.
+DimeNet uses deterministic CUDA reductions for this comparison. For
+reproducible cuBLAS execution set ``CUBLAS_WORKSPACE_CONFIG=:4096:8``
+before the test process starts.
+
+The separate CPU Inductor checks compare a compiled model with its own
+eager evaluation. Raw Inductor exceeds the elementwise force-training
+tolerance for DimeNet in both precisions and for DimeNet++ in FP32 on
+the recorded CPU batch. Ordinary compilation uses ``path_force_options``
+for the two presets and spherical Bessel recipes. It retains ATen kernels
+for these derivatives and uses the native backward for CUDA FP32 DimeNet.
+The full native ViSNet-PiMA still needs eager FP32 training for reference
+gradients. For CHGNet, a joint compiled training
+step used only for magnetic moments can materialize zero gradients for
+unused energy weights. The dedicated moment graph in
+:file:`test/test_recipe_chgnet.py` avoids this. The AdamW regression in
+:file:`test/test_recipe_line_binding.py` checks that weight decay leaves
+the energy head and final atom update unchanged.
+
+The recipe inspection, calibration and compiled-force commands accept
+both standalone programs and Modelhub files with a recipe in ``FF01``.
+The force check honors the file's ``e3nn_codegen`` setting unless
+``--e3nn-codegen`` explicitly overrides it. Inspect the graph count as
+well as the error report to distinguish native fallback from compilation.
+Use ``--require-projection`` to fail the check when no graph contains a
+learned projection or embedding. A graph containing only an index
+calculation can otherwise make a fallback look like a compiled model.
+
+.. code-block:: console
+
+   python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_e2former_v3_flash.yaml --dtype float64 --probe-charge-spin --require-projection
+
+For the eight additions, :file:`test/test_recipe_directional.py` checks
+32 native-to-recipe comparisons on CPU and a V100 in FP32 and FP64.
+It resolves parameter names before moving the modules, then compares
+energies, forces, gradient values and which parameters received a
+gradient. SpinConv uses deterministic CUDA reductions for this comparison
+because the interpolation longitude can change at a pole.
+
+The separate CPU Inductor run checks each implementation against its
+own eager execution. Of 64 combinations of precision, mode and model,
+62 captured a learned projection and passed. Select ``--e3nn-codegen fx``
+for the full-width native EquFlash comparison. Its default still uses
+scripted kernels. The activation probe for AllScAIP uses
+``--activate-zero-matrices 0.03 --probe-charge-spin`` to exercise the
+initially dormant branches.
+
+The other two combinations use native FP32 derivatives during force
+training through ``PolarField``. Small spin-resolved Fukui sums amplify
+rounding in the response. Before the guard, 10 native and 11 recipe
+gradient tensors exceeded the elementwise tolerances on the first batch.
+On a second initialization with matched weights, both neutral runs
+passed but the charged inputs still produced three and four failures,
+respectively. Using FP64 field arithmetic alone did not resolve this.
+See :file:`test/fixtures/validation/recipe_complete.json` for the
+per-run graph counts and errors, including the unguarded measurements.
+
+The charged binding probe found that even eager execution of the
+functional coordinate VJP can change FP32 force-loss gradients through
+``PolarField``. This readout requests native FP32 training derivatives on
+CPU and CUDA. The restriction follows the readout into a custom recipe.
+Ordinary MACE is unaffected. On CPU, FP32 Inductor inference passed
+the energy and force checks but missed the tolerance on two subsequent
+energy derivatives. The joint VJP uses ``aot_eager`` for that combination.
+CUDA inference and both FP64 modes retain Inductor. Full-graph callers
+must choose a compatible backend and precision. The checker preserves
+the requested eager backend when recording graphs so the force guards
+see the same backend as in ordinary execution.
+
+The directional examples in :file:`test/fixtures/validation/recipe_directional.json`
+compare native and optimized recipe outputs, forces and parameter
+gradients on CPU and V100. The CPU Inductor checks compare each model to
+its own eager execution. Inference repeats the energy gradient query on
+the same graph. The DPA4 FP64 force-training guard keeps native derivatives
+because the degree normalization uses FP32 statistics. Count this case
+separately from runs with compiled projections. These tests use small
+batches and measure numerical agreement only.
+
+Run the mapped checks with ``python -m pytest -q test/test_recipe_directional.py``.
+The V3 Flash comparison includes both atom groups. The GemNet-OC checks
+include a separate CPU compiler probe with 64 and 128 Gaussian channels.
+The following safeguards apply to ordinary CPU Inductor force training.
+
+* When several views select rows from one GemNet-OC Gaussian expansion,
+  ``guard_shared_radial_views`` requests ``max_fusion_size=1``. The unguarded
+  coordinate gradients failed at different widths for the native preset
+  and the recipe. Inspect the providers after binding the pre-Core stack
+  so custom recipes with the same dependency receive the same protection.
+* A ``bank_join`` between different role widths requests
+  ``force_pointwise_cat=True`` for CPU and CUDA training and inference.
+  The bound Flash program also needs this option. Without it the CPU
+  FP32 inference energy error reached 0.079 on the probe batch. Training
+  checks include gradients of the high-width readout and lift.
+
+Zero-initialized output projections and neutral inputs can hide entire
+branches in a force check. For an additional training comparison on the
+same geometry, seed the trainable all-zero matrices with Gaussian noise
+and give the two molecules different charges and nonzero spins.
+
+.. code-block:: console
+
+   python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_spookynet.yaml --dtype float64 --activate-zero-matrices 0.08 --probe-charge-spin
+
+The diagnostic changes only the test instance. The report lists the
+modified tensors and counts nonzero reference gradients separately
+from gradient participation. See ``test/fixtures/validation/recipe_residual.json``
+for the default, activated and charged checks of PhysNet and SpookyNet.
+
+Read the three kinds of evidence separately.
+
+* ``force_guards`` lists static reasons for native coordinate derivatives
+  during ordinary Inductor training. A ``native_cpu_dtype`` entry limits
+  that CPU guard to the indicated dtype. For scripted e3nn kernels, the audit
+  rebuilds with ``e3nn_codegen: fx`` to check which guards remain. Runtime
+  conditions such as hooks and empty graphs can change this dispatch.
+  The separate ``cpu_training_options`` mapping lists compiler settings
+  applied just while lowering that model's CPU force-training graph.
+  Add ``--probe-forces`` to check guarded presets and Modelhub recipes on two small
+  molecules in CPU FP64. A recording Dynamo backend executes the captured
+  graphs directly. The probe checks energy, force and active parameter
+  gradients against the same default eager weights with absolute and
+  relative tolerances of 1e-8. It also reports changes between absent
+  and present gradients. This check does not run Inductor code generation.
+* ``layer_matches`` records eligible windows, projections and energy pairs.
+  Calibration candidates may overlap them. These are planning results
+  before execution and timing.
+* The optional FP64 CPU probe uses one six-atom graph. It counts distinct
+  named weights passed to ``F.linear`` on the same pipeline basis tensor,
+  separated by bias convention. Views, transformed weights and bases
+  computed inside the Core are outside this probe. A repeated read
+  outside a planned group calls for a dependency and lifetime check
+  before considering a rewrite.
+  The summary lists presets with planned groups in ``projection_groups``
+  and any dtype restrictions in ``projection_requires_calibration``.
+
+``mp.fusion.plan_layers(model)`` inspects resolved field names, the actual
+block schedule and compatible energy layers. ``compile_layers(model)`` installs
+the plan in place. The plan stores paths and sequence positions. Activations
+and packed weights live only for the current call. The execution checks are
+repeated to respect late hooks, field remapping and changes of mode. The
+outer fullgraph compiler can still trace the original tensor operations.
+
+* A ``radial_window()`` consumer declares the transition function, cutoff
+  and lower endpoint. The compiler traces the last definitions of both
+  ``Dij_sr`` and ``cutoff_values_sr``. A consumer accepts the result only on
+  the identical distance tensor. A dtype cast or a narrower neighborhood
+  therefore computes its own window.
+* A ``radial_projection()`` or ``radial_projections()`` consumer exposes the
+  direct affine map on the common edge basis. Group by bias convention,
+  concatenate along the output channels, then split once. Only live
+  branches contribute to the backward, preserving ``grad=None`` on unused
+  parameters. SchNet keeps the nonlinear tail of each filter. Recipe
+  blocks use the same rule for direct linear reads of ``rbf``, including
+  reads in a shared radial subgraph. Explicit subgraphs stay separate.
+  DimeNet and DimeNet++ group the live head projections with those in
+  the interaction blocks. M3GNet and MatterSim group the node and edge
+  projections across blocks. A ``named_radial_projections()`` consumer
+  supplies pairs of input field and affine map. MatterSim's two attention
+  projections read a second Gaussian expansion and form a separate group.
+  Plans record the input of each group under ``projection_fields``.
+  SO3krates, SO3LR, EFA and SO3LR-EFA expose the first biased radial
+  linear layer in each scalar and geometric filter. Three local blocks
+  yield a group of six. The subsequent nonlinearities and the filters on
+  coordinate differences remain independent. The native blocks preserve
+  their checkpoint aliases and use the live attention modules for lookup.
+  A binding MD edge limit prevents materializing the full grouped tensor.
+  See ``test/fixtures/validation/recipe_spherical.json`` for whole-model
+  checks with mapped weights and a separate Inductor comparison.
+  SpookyNet groups nine bias-free projections on the main basis in
+  ordinary execution. The CUDA MD path keeps its receiver-sorted,
+  per-module projection and local kernel. PhysNet's five zero-initialized
+  projections can use the same grouping rule in its recipe.
+  LEFTNet and AlphaNet group the initial radial filter with the direction
+  gates at every step. NequIP groups the first affine in each radial MLP.
+  The scheduler checks the whole sequence for hooks and in-place operations
+  before consuming an affine prefix. Nonlinear tails run independently.
+  In FP32 the temporal phase stack needs a measured policy for grouped
+  projections on any device. ``explain_layers`` reports this constraint
+  under ``projection_requires_calibration``. Uncalibrated ``fuse_layers``
+  keeps individual projections for that dtype. The V100 control with
+  deterministic reductions isolates the change in projection arithmetic.
+  NewtonNet uses the per-block projection before applying its envelope.
+  Sharing one interaction across steps contributes just one weight.
+  Equiformer groups the degree embedding and the two attention filters.
+  Its nonlinear profile tails and learned offsets remain separate. A
+  direct attention readout can contribute a fourth filter.
+  In a separate algebraic search, ``prune_irreps_sum`` identifies zero
+  terms from the input irreps of a projection. It retains even-scalar
+  bias paths and restores the node layout after reduction. Hooks on the
+  contributing modules disable this substitution. The validation record
+  covers all 17 Equiformer execution alternatives on CPU and a Tesla V100.
+  Neither device selected a consistently faster force-training alternative
+  for the 32-atom example.
+  eSCN groups just the distance maps of the two edge blocks. Each
+  retains its own element embeddings and order-specific gates. For
+  EquFlashV2 the grouping ends before the first SiLU in each radial MLP.
+  Both the native presets and the recipes expose these projection pairs.
+  On 16 atoms and 240 directed edges, grouping alone produced no consistent
+  end-to-end improvement on the tested Xeon or Tesla V100.
+* In TECE each interaction can read the same radial basis for its phase
+  and bias projection. In ViSNet-LSRM the neighborhood filter and the
+  edge embedding can share a projection group if both read the same
+  short-range basis. Adding self pairs to only one input disqualifies
+  the group. Both presets and both recipes expose their projection pairs.
+  A six-atom probe of 56 presets found no remaining ungrouped direct
+  reads by compatible linear layers. This probe cannot detect reuse
+  through intervening nonlinearities or graph-dependent index changes.
+* For ViSNet-LSRM, test the force-loss gradients near the short cutoff
+  before enabling FP32 grouping. On a five-atom sweep, an unguarded
+  group exceeded the elementwise tolerance in 9 of 18 CPU checks and
+  7 of 18 deterministic V100 checks. The maximum scaled energy or force
+  difference was below 5e-7. The default FP32 guard kept all 36 results
+  identical to the individual projections. Calibration on a separate
+  32-atom batch kept the reference for both recipes on both devices.
+  See :file:`test/fixtures/validation/recipe_tece_lsrm.json` for the
+  structures, tolerances, searches and timings.
+* The optional ``grid_after_concat`` rule moves a channel concatenation
+  before two otherwise private, identical S² projections. It reuses
+  the first projector's buffer and leaves the learned weights untouched.
+  Each of the two eSCN layers can apply this rule independently. The
+  two choices and one RBF projection group yield seven alternatives
+  to the reference graph. On a 710-edge force-training example, every
+  alternative passed the FP32 checks on CPU and GPU. Calibration kept
+  the reference on both devices. The comparisons and commands are in
+  :file:`test/fixtures/validation/recipe_so2_flash.json`.
+* The pair rule admits either order of the SO3LR electrostatic and TS-QDO
+  layers when both use identical directed indices and distance fields and
+  neither writes into the other's inputs or outputs. Each retains its
+  own switch, counting factor, cutoff and atomic output. CPU pruning uses
+  the larger of the two finite cutoffs. CUDA uses ``mp.pair_program`` to
+  compile three pure tensor functions, the energies, their VJP and the
+  VJP of that VJP. The last one differentiates the two upstream weights
+  as well. This avoids asking the compiler to differentiate an already
+  compiled backward. Atomic TS-QDO table checks and the chain rule through
+  the Hirshfeld ratios remain outside this region.
+
+``test/test_layer_fusion.py`` covers each rule and the rejected cases.
+``scripts/bench_layer_fusion.py`` checks the joint dispatch, separate
+atomic outputs, full-model forces, gradient participation and an
+independent pure force loss. It records the first call separately.
+
+**Tracking dependencies through multiple layers**
+
+``mp.dataflow.Dataflow`` records the defining operation seen at each
+input. Assignments that reuse a field name have distinct versions.
+The recipe optimizer requires a private result for any intermediate
+it removes. Returning a value counts as a use. A layer plan checks that
+the current short-range distance and cutoff still have the same definition.
+The plan's ``pair_spans`` describe the inclusive positions of two
+compatible energy laws. The second calculation may move earlier only
+if no intervening operation writes an input, reads its output or writes
+the same output. Field aliases are resolved before this check. Unknown
+effects, dynamic energy collectors and instrumented layers act as barriers.
+Execution repeats the checks and publishes the two outputs at the
+original positions, preserving field insertion order.
+
+``scripts/bench_layer_fusion.py --interleave-dipole`` places the dipole
+between electrostatics and dispersion in both models. The benchmark
+checks the dipole and both atomic energies in addition to total energy,
+forces and gradients. See ``recipe_contractions.json`` for the three
+HcgC frames, cold calls and separate window-only control.
+
+**Deciding which rewrites to run**
+
+``mp.calibration.calibrate_layers`` discovers candidates on a real batch,
+then tries each candidate with an identical PyTorch RNG state.
+The default timing control leaves exact cutoff reuse enabled on both sides.
+Training differentiates a loss on energy and forces, including the mixed
+derivatives. Compare outputs, the set of participating weights and the
+gradients of each parameter separately. A backend that falls back during
+validation cannot provide evidence of a speedup. The exponential Gaussian
+and Drude implementations acknowledge dispatch on the current layer through
+a context variable scoped to its invocation. This keeps the module's own
+forward routine, aliases and hooks in place.
+
+``mp.fusion_cost.FusionPolicy`` takes a versioned JSON profile. Targets
+include CPU model, thread count, PyTorch version, precision and determinism.
+CUDA adds device name, compute capability, multiprocessor count, device
+memory and runtime version. Equivalent devices can share a record across
+ordinals. The workload includes a digest of module types, parameter shapes,
+block schedule and recipe plan at installation, plus mode, autograd,
+input dtype, shape, strides and rule-specific features at execution.
+Reinstall the plan after editing the model structure. The digest excludes
+learned values. A profile is local evidence for the sampled geometry,
+weights and software build. Recheck it after code or weight changes.
+
+For each paired observation let :math:`d_i=t_{plain,i}-t_{candidate,i}`.
+Require a strict majority of positive differences. Discount the median
+difference by one median absolute deviation to obtain :math:`s`. Reject
+nonpositive savings. The startup charge :math:`c` is the positive part
+of the first candidate time minus its warm median. A run of :math:`n`
+matching calls must satisfy :math:`ns>c`. The decision also checks the
+estimated workspace and measured additional CUDA peak separately. These
+tests apply per candidate. Combined effects, total peak memory and the
+cost of compiling again for another specialization require a full replay.
+No forward invokes a timer or fits a device-specific curve.
+
+The recipe contraction pass lowers a private concatenation tree to
+an ordered set of column slices of the original affine map. Preserve
+the declaration order of embedding modules separately from the column
+order. This keeps state keys and optimizer ordering unchanged. Lower
+the product of an edge gate and a row selection according to the two
+index maps. Equal maps permit factoring out a common row. Different
+maps reuse the sparse attention weighted sum. An empty reduction
+preserves the independent zero and thus ``grad=None``.
+
+``mp.recipe.rules`` defines ordered rules on typed programs. A matcher
+checks the root and current def-use graph and returns an edit or declines.
+An edit can replace additional named producers and introduce a typed
+temporary. Recompute liveness before matching again. For example, moving
+an SO(3) projection before endpoint selection exposes the gather, degree
+gate and rotation in ``so2_transport.yaml``. Preserve parameter names and
+the radial and dynamic module boundaries when adding a rule. New edits
+must terminate under repeated application.
+
+``mp.recipe.optimize`` takes the first legal edit until the graph stops
+changing. ``mp.recipe.search`` includes that result first. The
+``breadth_first`` order then explores one edit at a time across distinct
+scheduled blocks. Two paths reaching the same operations and returns count once.
+The optional grouped projection of the shared RBF is part of the graph
+identity. A search limit applies to distinct candidates and excludes the
+reference. The ``truncated`` flag requires finding at least one further
+distinct graph.
+
+The ``coverage`` order, the default with ``algebra=True``, first tries
+each matching rule across compatible sites. Rules absent from the static
+plan take priority. Discover matches on the input and the static plan so
+that a rule such as ``addcmul_transport_sum`` can act on the newly exposed
+transport reduction. Each edit uses a fresh def-use check. A shared
+block counts once regardless of how often it runs. Resume breadth-first
+search for local alternatives. Keep the set of graphs emitted early
+separate from the traversal's visited set so their descendants remain
+reachable. Replaying an older profile without ``search_strategy`` uses
+``breadth_first`` at the recorded budget.
+
+Run ``python -m scripts.audit_recipe_search --out search.json`` to
+compare both orders on each bound preset. The audit counts distinct
+output and rule pairs (``site_rules``). For each rule it also counts
+the largest number of sites rewritten together in a single candidate
+and sums these maxima (``joint_sites``). Both metrics count a site
+separately for each preset. The audit compares complete graph ID sets
+only for searches that finish within the largest requested budget.
+
+At eight candidates per preset the two orders proposed 307 graphs each
+across 64 defaults. Coverage increased ``site_rules`` from 339 to 393
+and ``joint_sites`` from 319 to 393. Twelve presets still reached the
+128-graph limit. The number of different rule combinations can decrease
+for an individual model, and a large coordinated rewrite can exceed the
+workspace budget. Check the measured replay on fresh inputs. See
+``test/fixtures/validation/recipe_search_quality.json`` for the sample,
+timings and limitations.
+
+``mp.recipe.execution`` lowers alternatives to FX functions at plan
+installation. They receive the block's original module as an argument
+and carry no parameters or buffers. Reuse unchanged block code across
+graphs. The workload includes each block's local edge and triplet counts,
+the trainability of its parameters, the graph ID and the rewrite sites.
+The reference keeps shared radial caching and SO(2) backend settings.
+Graph construction precedes the first timed model call.
+
+For ordinary replay, index verified graphs by program signature. Skip
+workspace estimation for graphs with no potentially profitable record
+at the current horizon and memory budget. First resolve duplicate paths
+on dormant stages, then filter candidates in their original order.
+Every remaining record still needs a full target and workload match.
+``trace_fusions()`` reports the full set of active choices and rejection
+reasons. A timed calibration trial only needs its requested graph.
+
+Calibration checks that the reference reproduces its own outputs and
+gradients within tolerance. If this fails, the recipe stays on the
+reference path. Test the first-round winners again after the screen,
+reversing the first pair's order. Use the smaller of the two conservative
+savings, the larger startup charge and the larger extra peak. Rank
+verified alternatives by :math:`s-c/n` and select one graph for all
+scheduled calls. The selected combination must have been measured as
+a unit. See ``rewrite_search.json`` for the individual graph decisions
+and ``test_recipe_search.py`` for extension tests.
+
+**Expanding the algebraic search**
+
+Set ``algebra=True`` to add a second search root at the static plan.
+The ``ALGEBRA`` rules in ``mp.recipe.rules`` are excluded from greedy
+planning. When swapping a projection and a rotation, retype the
+private intermediate to the new channel width and retained coefficient
+layout. For a given degree the Wigner block acts on magnetic components
+and a shared linear map acts on channels. The two commute even under
+order truncation, including the degree-dependent inverse rescaling.
+Only the invariant row carries a bias. A radial gate can cross rotation
+when shared across magnetic components of the same degree. In general
+it cannot cross the channel projection.
+
+**Gathered projections and periodic spin kernels**
+
+``gather_concat_projection`` splits a linear map after a private
+concatenation. If one endpoint is gathered from nodes, project its
+rows first, add the bias once, then accumulate the edge-local term
+with ``addmm``. If both sides come from nodes, gather two projected
+tables. ``factor_species_gates`` uses this same operation for the two
+logit contributions after endpoint projection. The softmax stays on
+edges. In AllScAIP the slot dimensions are part of the workload and the
+workspace bound uses the padded grid size.
+
+``spin_fft`` shares the full-length periodic cross-correlation and
+longitude pool with the molecular dynamics kernel. It retains the
+activated samples used by the native pool, including for even lengths.
+The planner uses the selected edges after the symmetric cap and accounts
+for the filter spectrum as well as the edge-dependent buffers. Test
+odd and even lengths through the coordinate derivatives and verify
+nonzero periodic offsets. A hook on a bypassed module prevents replay.
+
+:file:`test/fixtures/validation/recipe_block_fusion.json` records timings
+for the complete energy and force pipelines. On the 32-atom, 740-edge
+SpinConv batch in FP32, the FFT alone reduced single-thread CPU training
+from 3752 to 1942 ms and V100 training from 116.81 to 40.03 ms.
+The estimated workspace was 197 MiB. The run allowed 512 MiB and the
+V100 training peak increased by about 20 MiB. The default 32 MiB limit
+rejects this candidate. The smaller graph did not consistently benefit.
+
+On AllScAIP with 960 atoms and 32 slots, an isolated FP64 projection
+on V100 fell from 0.877 to 0.420 ms. The full energy and force step
+fell only from 252.87 to 252.66 ms. Calibration rejected DPA4C FP32
+training on the 64- and 256-atom probes because the elementwise gradient
+error exceeded the configured limit. Keep these rewrites in the
+measured search and validate them on the intended workload.
+
+**Spherical and Cartesian receiver moments**
+
+``mp.ops.moments.outer_sum`` multiplies two row vectors on each edge
+and sums the flattened outer products by receiver. Three rules choose
+the factors from different typed programs.
+
+* A single even scalar irrep times one copy of each harmonic has one
+  path per requested degree. The component normalization cancels the
+  scalar Clebsch–Gordan coefficient. ``scalar_tp_sum`` reads the path
+  weights in sorted output order, including for nonconsecutive degrees.
+  Higher-degree inputs keep the general tensor product.
+* ``weighted_channels_sum`` instead reads the channel-major layout of
+  ``WeightedSphericalChannels``. Each component slice is reduced before
+  assembling the direct sum. Both rules require a private edge product.
+* ``density_sum`` builds the radial and Cartesian factors separately by
+  degree. The gate multiplies chemical channels before the outer product.
+  Combine the reduced shells along the angular axis to preserve the
+  radial-major layout. A shared raw product remains live if a consumer
+  still reads it. A second candidate, ``gate_before_density``, retains a
+  single scatter over the entire gated density.
+
+The workspace estimates include the extra reduced terms and the new
+edge factors. CUDA measurements also record peak allocations during
+training. For CACE water with 64 atoms and 1,610 directed edges, splitting
+both scatters reduced the measured peak from 58.1 to 39.9 MiB on a
+V100 and increased median step time by 25%. Moving the gate alone used
+53.4 MiB and increased step time by 2%. The time-based policy kept the
+original graph. The smaller MACE timing gains also varied on repeat.
+All these choices remain opt-in through algebraic search.
+
+``indexed_contraction`` is independent of the receiver moments. The
+second input must be the fixed one-hot ``attributes`` port. A learned
+mixture of the same width still needs dense contraction. Replay shares
+the original modules, and a hook on any block disables graph substitution.
+See :file:`test/test_recipe_body_order.py` for forced replay checks and
+:file:`test/test_recipe_periodic_moments.py` for the stress checks.
+
+``degree_modulate_sum`` reuses the same receiver reduction as
+``scalar_tp_sum`` with a view of the channel-major radial weights.
+``dyad_sum`` factors a direction tensor of rank ``a+b`` into two
+powers of the same unit vector. Contracting the rank-``a`` source first
+leaves a scalar per channel for the radial gate. The rank-``b`` power
+expands the result for reduction. This requires a dyad producer and
+private contraction and product results. ``packed_moment_sum`` packs
+the coefficient axes of sibling harmonics, applies one common gate and
+splits the reduced tensor into the original typed outputs. Both rewrites
+are available for calibration with ``--algebra``.
+
+``power_density`` reduces each projected shell immediately if its
+only consumer takes the invariant norm. The separate
+``symmetric_powers`` rule follows all users of the ordered powers.
+It replaces a shell of size :math:`3^l` by
+:math:`(l+1)(l+2)/2` monomials, multiplying each by the square root of
+its permutation count. Component-wise linear operations preserve that
+factor. The final square restores the original multiplicity. Returning
+a packed intermediate, using an unsupported operation or combining
+compressed and uncompressed tensors prevents the rewrite.
+
+For the initialized EquiREANN recipe on 64 atoms and 1,958 directed
+edges, replaying both rules on one Xeon thread reduced the median FP32
+training step from 85.8 to 66.9 ms. A second run with 15 pairs measured
+87.8 and 65.1 ms. On a V100 the same candidate used 44.1 MiB of peak
+additional allocation, down from 62.3 MiB. The time-based policy
+retained the original graph on that device. Recalibrate using the
+actual weights, neighbor list and training objective before selecting
+a variant.
+
+``OrderLinear`` accepts a contraction per invocation. For real blocks
+:math:`A,B` and inputs :math:`x,y`, the Gauss candidate forms
+:math:`p=(A+B)x`, :math:`p-B(x+y)` and :math:`p+A(y-x)`. This saves
+one real matrix product per nonzero order at the cost of extra sums.
+Packed and separate products offer two further choices. The search
+charges the workspace for all retained orders. Test both numerical
+agreement and the measured cost of backpropagation through forces.
+
+For expanded search, let :math:`G` count the enumerated graphs,
+:math:`n` the combined timing pairs across the two rounds and :math:`w`
+the strictly faster pairs. Reject a candidate when the one-sided
+binomial tail for at least :math:`w` wins out of :math:`n` fair trials,
+multiplied by :math:`G`, exceeds 0.05. Extend short confirmations enough
+that winning all pairs could pass. This is a conservative screen for
+timing noise. Shared host load can correlate trials, so an independent
+replay is still important. The profile indexes records by graph ID and
+then checks the full workload and target. Duplicate matches still fail.
+
+For a single periodic system, ``mp.calibration`` treats positions, cell
+and Cartesian image offsets as independent variables. Their three
+virial contributions give the affine derivative, divided by the absolute
+cell volume. A cell derivative that already includes motion of the
+image vectors would count that contribution twice. A delayed kernel
+selection in the Drude layer can inspect the actual periodic mesh before
+making a decision. See ``test_periodic_mesh_policy.py`` for the SCF
+failure, instrumentation and replay contracts.
+
+``scripts/calibrate_layers.py`` can reserve geometries for the final
+replay. ``fusion_cost.json`` records timings and rejected trials. On the
+same 1,306 by 128 SchNet basis, grouping affine projections reduced a
+one-thread CPU training step from 215.86 to 167.92 ms. The V100 step went
+from 20.59 to 20.79 ms and the rule was rejected. For PENNe, small
+polarization energies differed enough from native FP32 to fail the
+default gate on the 545-atom frame. Using an explicit FP64 reference on
+the same weights gave a maximum atomic polarization error of 2.89e-4 for
+native FP32 and 1.66e-7 for the candidate. Check the seven-frame SCF
+trace and force errors alongside the timings. The double-reference run
+reused the earlier compiler cache.
+
+**Profiling results and remaining work**
+
+``layer_profile.json`` records eleven default models on both geometries.
+On the 545-atom frame, the explicit D3 layer accounts for 90% of SchNet
+and 76% of PhysNet force-training device work. The optimized shares fall
+to 46% and 24%. The following measurements target the remaining work.
+
+* PENNe spent about 73% of force-training device activity in Drude energy.
+  The isolated CUDA implementation assigns one receiving site to a program
+  for pair energy, field and mixed derivatives. Moving virtual sites
+  triggers a fresh evaluation. The original SCF convergence check and
+  retry strategy still apply. See ``drude.json`` for seven frames against
+  a double-precision reference.
+* Periodic Drude systems optionally differentiate the mesh interpolation
+  analytically. With density :math:`\rho` and self-adjoint mesh operator
+  :math:`G`, the derivative of :math:`\rho^T G\rho/2` with respect
+  to the density is :math:`G\rho`. Interpolate that same potential
+  with one spline derivative per grid axis, transform from
+  fractional grid coordinates and subtract home interactions. Reuse the
+  core deposition only during the detached SCF solve. Rebuild all sources
+  for the mixed derivative, retaining the cell and core charge dependence.
+  See ``periodic_mesh.json`` and ``test/test_periodic_mesh_field.py``.
+* For periodic point charges, ``use_fused_ewald`` keeps the lexicographic
+  half of the symmetric integer box before applying the same spherical
+  cutoff. The two nonzero opposite modes have conjugate structure
+  factors, so double the retained contribution. Differentiate the
+  reciprocal basis and volume at fixed integer membership. Reuse the
+  sine and cosine in the phase JVP and VJP, and apply the receiver charge
+  once after the real-space reduction. ``ewald_program.json`` measures the
+  complete layer including membership selection. On a 512-atom V100
+  case with two charge channels, the FP64 force and stress loss with
+  mixed derivatives took 10.60 ms versus 17.03 ms and 332 versus 830
+  MiB incremental peak. ``test/test_ewald_program.py`` covers skewed
+  lattices, charged cells, multiple channels and a PhysNet pipeline.
+* In SO3LR, TS-QDO accounted for 14% of force training. The joint program
+  improves warm throughput but has a substantial compilation cost.
+  ``layer_fusion.json`` includes a control that shares just the window.
+* ``radial_projection.json`` separates trainable exponential Gaussians
+  from grouped affine maps. The former saves memory even when PhysNet
+  latency is unchanged. The latter is sensitive to graph size and device.
+  For short graphs measure range separation, species lookup and readout
+  together. Bessel limits at contact need checks through second order.
+* ``head_score.json`` isolates two scalar branches in equivariant attention
+  and the layout of frozen SO(2) projections. On 4,032 edges, retaining
+  strided sign pairs lost time in FP64 inference. A contiguous pair folds
+  both signs into the row dimension for one matrix multiplication. With
+  the existing edge and grid options enabled, the V100 EquiformerV3
+  energy and force median went from 78.94 to 33.47 ms in FP64. The FP32
+  force-loss median went from 66.42 to 63.82 ms.
+* ``focus_order.json`` compares a real block matrix acting on both signs
+  with that contiguous implementation for frozen projections. DPA4
+  batches the same operation across focus streams. With :math:`I` inputs,
+  :math:`O` outputs per sign and :math:`E` edges, require a view of sign
+  pairs and :math:`6IO \leq 2EO` for the additional packed storage.
+  This bounds storage only. Against the prior FP64 EquiformerV3 path,
+  frozen energy and forces ran at 1.016 times the speed on V100 and
+  0.970 times on CPU. On a 64-atom V100 DPA4 run, the FP32 force-loss
+  step went from 77.48 to 72.28 ms. The benchmark resamples the initial
+  zero output mixing matrices to exercise the order maps.
+* For DPA4, ``focus_transport.json`` compares the packed order baseline
+  with radial and reduction changes individually and together. The
+  radial mixer and attention bias read only the zero order. For the
+  rank-one degree-channel mixer, apply the channel factor to source
+  nodes before rotation. Combine each focus weight with its outer
+  cutoff, reuse ``rotated_sum`` and apply the per-degree restoration
+  factor once per receiver. Short CPU measurements and reduction-only
+  CUDA measurements include small regressions.
+
+Execution plans and shared kernels
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For :doc:`/user_guide/models/recipe`, the typed operations in
+``mp/recipe/ir.py`` and ``v2.py`` represent channel widths, graph domains,
+O(3) irreps and packed SO(3) and SO(2) coefficients. Add an operation
+to the grammar, type inference, JSON Schema
+and FX lowering together. Keep derived graph inputs in ``GraphRequires``.
+Compare the explicit and optimized programs using the same state dict,
+including parameter order and gradient participation. Run
+``python -m pytest test/test_recipe.py test/test_recipe_attention.py`` for native parity, mixed
+derivatives, symmetry, checkpoint and training tests.
+
+The following components are also used by native presets.
+
+* ``mp.equivariant.so2.program`` groups the retained orders once for
+  cross-degree mixing. A single split makes the backward concatenate
+  disjoint gradients. The shared Jd rotation changes coordinates near
+  the two Euler poles before computing angles, then restores each degree.
+  For a complex weight ``A + iB``, the real block matrix with rows
+  ``[A, -B]`` and ``[B, A]`` computes both signs of an order in one
+  matrix multiplication. It removes the four intermediate edge projections
+  with the same arithmetic count. Weights are packed in the autograd
+  graph on every call. Observed linear modules keep their regular calls.
+* ``mp.equivariant.so2.radial`` fuses endpoint selection, compact degree
+  gates and edge rotation. The compiler preserves the original gate's
+  buffer name. For gathered node rows X, broadcast gates G and rotation
+  A, the output is ``A @ (X * G)``. The pullback reduces gate gradients
+  by degree and adds node gradients across repeated indices. The matrix
+  gradient includes off-block entries even for block-diagonal inputs.
+  The CUDA path needs at least 512 edges, 65,536 expanded scalars and
+  at most 16 global coefficients.
+* ``mp.ops.attention`` handles multi-head dot products and weighted
+  reductions, including the padded E2Former kernels. On unpadded CUDA
+  graphs the two contractions implement each other's derivatives.
+  ``mp.ops.rotated_sum`` combines per-head weights, the inverse matrix
+  and receiver accumulation when both intermediate results are private.
+  Rotation acts on coefficients and attention acts on channels. This
+  permits either multiplication order. The fused reduction handles
+  at least 768 edges, four heads of width 16, nine global coefficients
+  and 3, 7 or 9 local coefficients. The fallback can commute weights
+  through a full inverse and keeps weights local for truncated frames.
+  Both new edge kernels compute the second adjoint by differentiating
+  the first adjoint in the supplied direction. Hessian symmetry gives
+  the required transpose. Keeping a graph for third derivatives selects
+  differentiable PyTorch expressions for the second adjoint.
+* ``mp.equivariant.rotation.wigner_cartesian`` contracts the two
+  Clebsch–Gordan factors into fixed, nonpersistent buffers. It applies
+  each degree's map to the outer product of the frame and the previous
+  degree. The edge-frame projection preserves the JD choice of chart and
+  azimuth near the poles. Use the raw polynomial on orthogonal matrices
+  only. Its ambient derivatives differ from those of the Euler projection.
+* ``mp.equivariant.s2.product`` evaluates a bilinear grid product in one
+  CUDA tile. The adjoints reuse this operation with transposed grid
+  matrices, keeping intermediate features in coefficient space. The
+  fast path targets eager FP32 tensors with at most 16 coefficients
+  and 64 grid points, at least 65,536 input elements, fixed transforms
+  and no grid dropout. Other layouts, deterministic execution and
+  unavailable Triton installations use PyTorch.
+* ``mp.ops.gated_vector`` transports node features and edge directions in
+  the same angular basis. Its CUDA implementation accepts three or eight
+  components and interleaved attention heads. The first derivative has a
+  CUDA path. Higher derivatives use differentiable PyTorch operations.
+  Small, incompatible or deterministic workloads keep the PyTorch path.
+* ``mp.message.angular_tiles`` splits edge lists in frozen CUDA MD and
+  recomputes each slice for coordinate gradients. QuinNet contributes
+  partial sums at both endpoints. Geodite completes the full density
+  normalization and node residuals before its second edge pass.
+* ``mp.replay.EnergyForceReplay`` provides CUDA Graph recording and
+  output ownership for E2Former-V3, HyFF and PENNe. Neighbor validity,
+  SCF convergence and eager retries belong to each adapter.
+  ``mp.basis.hermite`` shares uniform radial table construction between
+  UMA and Tauri while preserving their specialized evaluators.
+
+Measured results and reproduction commands live in
+``test/fixtures/validation/``. The V100 runs used initialized weights
+and PyTorch 2.13. These measurements check implementation behavior.
+Physical accuracy requires trained weights and a separate validation set.
+
+* ``recipe.json`` compares both execution plans on fixed synthetic graphs.
+  With 512 atoms and 32 directed edges per atom, the FP32 hybrid recipe
+  took 6.27 and 4.38 ms for energy and forces, respectively. The force-loss
+  runs including parameter gradients took 16.48 and 13.66 ms.
+* ``recipe_attention.json`` records the earlier plans before edge fusion and a
+  comparison replacing the two attention sublayers of default EquiformerV3.
+  On the 512-atom FP32 graph with 48 neighbors per atom, the full model
+  energy and force time went from 122.87 to 106.00 ms. Force-loss time
+  went from 265.71 to 212.52 ms with incremental peak memory decreasing
+  from 9,327 to 5,697 MiB. The 128-atom model saw little timing change.
+  ``attention_program.json`` records forced and automatic dispatch,
+  including cases where the padded or ordinary PyTorch path was faster.
+* ``edge_fusion.json`` isolates the newer rewrites with the earlier
+  optimizations enabled in both models. The two compiled attention
+  layers inside V3 reduced energy and force time from 107.00 to
+  59.81 ms and force-loss time from 213.46 to 184.74 ms on the same
+  512-atom graph shape. On 16 atoms, the edge rewrites alone gave
+  essentially unchanged timings. Separate runs cover native V2 and
+  V3 and three 545-atom HcgC frames with heterogeneous neighborhoods.
+* ``radial_rotation.json`` and ``rotated_sum.json`` isolate setup and
+  reduction with synthetic dense matrices. Use
+  ``python -m scripts.bench_radial_rotation --cycles 10`` and
+  ``python -m scripts.bench_rotated_sum``. For the optional low-degree
+  rotation see ``cartesian_wigner.json``. The kernel speedups cover
+  different portions of the forward and backward passes.
+* ``equivariant_profile.json`` compares eleven initialized presets on a
+  fixed 16-atom geometry. Reproduce with
+  ``python -m scripts.profile_equivariant --out profile.json``.
+  Percentages partition summed device activity by launch scope, including
+  backward operations traced to their forward callers. Timings come
+  from separate runs without the profiler. The decomposition covers
+  that workload and revision. Reprofile for different graph sizes.
+* ``so2_program.json`` isolates the order-wise linear, reordering and
+  Wigner operations. The FP32 order-wise linear with mixed input and
+  parameter gradients ran 1.32 to 1.33 times faster on V100.
+* ``e2former_projection.json`` tests a change motivated by the large
+  share of time in attention scoring. The invariant Q/K feature maps
+  now perform their two channel projections in one matrix multiplication
+  and preserve both parameter names. On the 16-atom example the default
+  E2Former-V3 energy and force time decreased from 53.10 to 49.15 ms,
+  with an additional 1.16 MiB of peak allocated memory.
+  ``e2former_degree.json`` takes the packed projection as the baseline.
+  For wide degree-two inputs the CPU path uses three matrix products
+  without expanding weights. On CUDA the implementation keeps the batched
+  product and fuses the three invariant contractions and their adjoints.
+  On the 16-atom example the latter reduced force-loss time from
+  164.59 to 158.87 ms.
+* ``gated_vector.json`` isolates the shared reduction in three default
+  presets. The 256-atom FP32 ASE step improved by factors of 1.03 for ET,
+  1.31 for ViSNet and 1.13 for FreeCG. The small-system ET sweep motivates
+  the separate 3 MiB threshold for multi-head FP32 gates.
+* ``md_angular_tiles.json`` compares with revision ``e623e74``. The
+  545-atom FP32 ASE energy and force speedups were 2.04 for QuinNet and
+  1.32 for Geodite. At 5,999 atoms both previously exhausted 32 GiB.
+  Peak allocated memory was 12.40 and 5.48 GiB respectively in FP32
+  and 23.04 and 10.05 GiB in FP64. Both benchmarks use the seven-frame
+  geometries in ``hcg_md_frames.npz``.
+* ``gemnet_quad_counts.json`` counts 4,923,449,686 valid quadruplets on the
+  5,999-atom nonperiodic graph with 5 Å and 10 Å cutoffs. Seven explicit
+  int64 arrays would take 256.78 GiB. The tiled path avoids this allocation.
+  The unsigned dihedral sine can still have full matrix rank, as shown by
+  ``test/test_gemnet_quad_counts.py``. A rank-two factorization of the
+  cosine term alone cannot remove the full pair dependence.
 
 Checkpoint resolution
 ^^^^^^^^^^^^^^^^^^^^^
@@ -805,7 +2956,16 @@ adapted from `gasteigerjo/dimenet <https://github.com/gasteigerjo/dimenet>`_ (MI
 This is **original DimeNet** (bilinear SBF), not DimeNet++. Shared
 :code:`DimeNetEnvelope` lives in :code:`enerzyme/models/mp/basis/envelope.py` with the
 other radial envelopes. YAML :code:`BesselRBF` uses :code:`flavor: dimenet`.
-The Core emits hierarchical :code:`atom_feature`; compose
+Both DimeNet presets register the spherical Bessel tables under the
+pre-Core ``PathRadialLayer``. The Core combines ``triplet_rbf`` with
+the angular factors. Previous checkpoint keys are remapped on load.
+The optional ``Head.project_tap`` protocol lets the readout store a
+node tensor for each step and release the full edge state when no other
+consumer needs it. Head hooks still see the original taps. Deep bilinear
+paths amplify rounding in the shared basis gradient, so the FP32
+projection group requires calibrated replay.
+
+The Core emits hierarchical :code:`atom_feature`. Compose
 :code:`HierachicalReadout` (:code:`head_type: mlp`) + :code:`EnergyReduce` /
 :code:`Force` outside the Core. SBF zeros / normalizers use :code:`scipy`
 (:code:`scipy.special.spherical_jn` + Brent). PyG parity
@@ -830,6 +2990,11 @@ DimeNet spherical-Bessel zeros and :code:`real_sph_harm_l0`,
 :code:`RandomAtomEmbedding`, :code:`segment_sum_coo`, and
 :meth:`BaseFFCore.adopt_radius_stack`. The triplet index is local: two
 incoming edges share the receiver, which is not the DimeNet path triplet.
+Use ``SubgraphRadialLayer`` for the degree-dependent Bessel inputs. It
+selects the strict subgraph before evaluating each basis. The Q variant
+also needs the wider central-bond graph. Prepare these row indices in
+the topology pass and keep the distances in the differentiable graph.
+The embedding retains aliases for direct calls and legacy checkpoints.
 The Core emits hierarchical :code:`atom_feature`. Compose bias-free
 :code:`HierachicalReadout` (:code:`head_type: dense`) + :code:`EnergyReduce` /
 :code:`Force`. ``basis_cutoff`` must equal ``emb_cutoff``. GemNet-Q sets
@@ -851,8 +3016,11 @@ Register :code:`gemnet-oc` / :code:`gemnetoc` / :code:`gemnet_oc`. Reuse
 :class:`~enerzyme.models.gemnet.layers.QuadrupletInteraction`,
 :class:`~enerzyme.models.gemnet.layers.BilinearAggregate`, and
 :func:`enerzyme.models.cutoff.polynomial_envelope`. The radial basis is
-:code:`GaussianRBF(flavor="gemnet-oc")` at ``cutoff_sr``; the Core evaluates
-it again at each interaction cutoff. Bind that layer with
+:code:`GaussianRBF(flavor="gemnet-oc")` at ``cutoff_sr``. Each capped
+graph with the same cutoff selects the corresponding rows. Mirror the
+canonical rows along with the main bonds. A different cutoff changes
+the scaled distances and envelope and requires a separate expansion.
+Tiled execution can also recompute rows to bound memory. Bind the layer with
 ``object.__setattr__`` so it stays parented only by ``pre_sequence``.
 Quadruplet images use :func:`enerzyme.models.gemnet.geometry.quadruplet_graph`
 with ``images=True``. GemNet-Q keeps the default ``images=False``. The Core
@@ -984,8 +3152,15 @@ checkpoints. Register :code:`spinconv` in :code:`get_ff_core`. Reuse
 :func:`enerzyme.models.activation.get_activation_fn` with fixed Swish
 (``beta = 1``), :code:`RandomAtomEmbedding`, :code:`segment_sum_coo`, and
 :meth:`BaseFFCore.adopt_radius_stack`. The latitude–longitude projection and
-the species mixture stay in the Core. One species table is shared; each
-block owns the maps of that vector. ``residual_first`` defaults to false,
+the species mixture stay in the Core. Each block maps a shared species
+table. With ``scale_distances`` enabled, ``PairGaussianRBF`` owns the
+ordered-pair gains, offsets and Gaussian buffers. The native stack keeps
+the existing unscaled ``rbf`` output. Direct callers can override
+``scaled_rbf`` in short-range edge order. The radial checkpoint map
+translates the old ``embed.pair_scale.*``, ``embed.gaussian_center`` and
+``embed.gaussian_coeff`` keys. Both implementations select neighbors on
+physical distances. Their shared projection request records one frame
+sample per convolution step when CUDA reductions are nondeterministic. ``residual_first`` defaults to false,
 matching the released loop. The Core emits flat :code:`atom_feature` of
 width ``mid_hidden_channels``. Compose :code:`SimpleReadout`
 (:code:`head_type: dense`) + :code:`EnergyReduce` / :code:`Force`. Detach
@@ -1131,7 +3306,7 @@ DPA4 (Li et al., 2026, arXiv:2606.02419) lives under :code:`enerzyme/models/dpa4
 DPA4C (:code:`dpa4c`)
 ^^^^^^^^^^^^^^^^^^^^^
 
-Li et al. (arXiv:2608.19041) live under :code:`enerzyme/models/dpa4c/` (:code:`geometry.py`, :code:`radial.py`, :code:`readout.py`). Register via :code:`get_ff_core("dpa4c")`. DeePMD-kit is not imported. The Core is one destination aggregation: a shared SwiGLU radial map, ordered-pair FiLM from the atom embedding, real Cartesian harmonics through degree 4, and fixed polynomial invariants (Grams, bispectrum, projected quartic). Reuse :class:`~enerzyme.models.cutoff.C3CutoffEnvelope`, :class:`~enerzyme.models.mp.basis.radial.BesselC3RadialBasis` with ``apply_envelope=False``, :func:`~enerzyme.models.functional.reduce_edge`, and :func:`~enerzyme.models.mp.equivariant.s2.lebedev.load_lebedev_rule` for the Gaunt tables. :code:`RandomAtomEmbedding` is the initial scalar feature and is concatenated again at the end of the descriptor. :code:`SimpleReadout` with ``head_type: mlp`` and ``identity_residual: true`` is the energy MLP. :code:`AtomicAffine`, :code:`EnergyReduce`, and :code:`Force` stay outside. Published grades are :code:`PUBLISHED_GRADES`. :meth:`DPA4CCore.fit_output_calibration` freezes the diagonal preconditioner; a geometric column with RMS at most ``1e-12`` keeps scale 1, and the default preconditioner is the identity. ``build`` rejects ``cutoff_fn`` and the forward rejects self-loops. Duo blocks, native spin, charge conditioning, and compressed CUDA inference are outside this port. Example: :code:`dpa4c_layers_example.yaml`. Tests: :code:`test/test_dpa4c_ops.py`, :code:`test/test_dpa4c_core.py`. Enerzymette: :code:`architecture: dpa4c` plus a resolved :code:`config.yaml`.
+Li et al. (arXiv:2608.19041) live under :code:`enerzyme/models/dpa4c/` (:code:`geometry.py`, :code:`radial.py`, :code:`readout.py`). Register via :code:`get_ff_core("dpa4c")`. DeePMD-kit is not imported. The :code:`DPA4CRadial` layer computes the shared SwiGLU radial map. The Core applies ordered-pair FiLM from the atom embedding, real Cartesian harmonics through degree 4 and fixed polynomial invariants (Grams, bispectrum, projected quartic). Reuse :class:`~enerzyme.models.cutoff.C3CutoffEnvelope`, :class:`~enerzyme.models.mp.basis.radial.BesselC3RadialBasis` with ``apply_envelope=False``, :func:`~enerzyme.models.functional.reduce_edge`, and :func:`~enerzyme.models.mp.equivariant.s2.lebedev.load_lebedev_rule` for the Gaunt tables. :code:`RandomAtomEmbedding` is the initial scalar feature and is concatenated again at the end of the descriptor. :code:`SimpleReadout` with ``head_type: mlp`` and ``identity_residual: true`` is the energy MLP. :code:`AtomicAffine`, :code:`EnergyReduce`, and :code:`Force` stay outside. Published grades are :code:`PUBLISHED_GRADES`. :meth:`DPA4CCore.fit_output_calibration` freezes the diagonal preconditioner; a geometric column with RMS at most ``1e-12`` keeps scale 1, and the default preconditioner is the identity. ``build`` rejects ``cutoff_fn`` and the forward rejects self-loops. Duo blocks, native spin, charge conditioning, and compressed CUDA inference are outside this port. Example: :code:`dpa4c_layers_example.yaml`. Tests: :code:`test/test_dpa4c_ops.py`, :code:`test/test_dpa4c_core.py`. Enerzymette: :code:`architecture: dpa4c` plus a resolved :code:`config.yaml`.
 
 TACE (:code:`tace`)
 ^^^^^^^^^^^^^^^^^^^
@@ -1203,12 +3378,12 @@ Cheng (npj Comput. Mater. 2024) lives under :code:`enerzyme/models/cace/` (:code
 CAMP (:code:`camp`)
 ^^^^^^^^^^^^^^^^^^^
 
-Wen, Huang, Dai, and Adhikari (npj Comput. Mater. 2025) live under :code:`enerzyme/models/camp/` (:code:`moment.py`, :code:`radial.py`, :code:`rules.py`, :code:`readout.py`, :code:`presets.py`). Register via :code:`get_ff_core("camp")`. This is an original implementation of the published Cartesian moments. `wengroup/camp <https://github.com/wengroup/camp>`_ is not imported; do not vendor it, and do not expect its checkpoints to load. Reuse :code:`RandomAtomEmbedding`, :code:`RangeSeparation`, :func:`enerzyme.models.cutoff.polynomial_envelope`, and :code:`EnergyReduce` / :code:`Force`. The species-pair Chebyshev basis stays inside each moment layer because the reference constructs a new radial map per layer. It is not the GRACE Chebyshev argument. The moment rules are the supplement's full contraction onto the highest rank, not a spherical Clebsch–Gordan product. The Core emits :code:`atom_feature` ``[N, C, T]``. :code:`CAMPEnergyReadout` is the per-layer head; :code:`SimpleReadout` reads the last layer. Presets follow Table S5. ``dim_embedding`` is ``max_u + 1``. Leave ``cutoff_fn`` unset. Tests: :code:`test/test_camp_ops.py`, :code:`test/test_camp_core.py`. Enerzymette: :code:`architecture: camp` + resolved :code:`config.yaml`. Set ``atomic_numbers`` and ``avg_num_neighbors`` in that YAML.
+Wen, Huang, Dai, and Adhikari (npj Comput. Mater. 2025) live under :code:`enerzyme/models/camp/` (:code:`moment.py`, :code:`radial.py`, :code:`rules.py`, :code:`readout.py`, :code:`presets.py`). Register via :code:`get_ff_core("camp")`. This is an original implementation of the published Cartesian moments. `wengroup/camp <https://github.com/wengroup/camp>`_ is not imported; do not vendor it, and do not expect its checkpoints to load. Reuse :code:`RandomAtomEmbedding`, :code:`RangeSeparation`, :func:`enerzyme.models.cutoff.polynomial_envelope`, and :code:`EnergyReduce` / :code:`Force`. The :code:`CAMPRadial` layer shares the Chebyshev expansion of ``r / cutoff`` while keeping a distinct species-pair table per step and an MLP per path. The moment rules are the supplement's full contraction onto the highest rank, not a spherical Clebsch–Gordan product. The Core emits :code:`atom_feature` ``[N, C, T]``. :code:`CAMPEnergyReadout` is the per-layer head; :code:`SimpleReadout` reads the last layer. Presets follow Table S5. ``dim_embedding`` is ``max_u + 1``. Leave ``cutoff_fn`` unset. Tests: :code:`test/test_camp_ops.py`, :code:`test/test_camp_core.py`. Enerzymette: :code:`architecture: camp` + resolved :code:`config.yaml`. Set ``atomic_numbers`` and ``avg_num_neighbors`` in that YAML.
 
 GRACE (:code:`grace`)
 ^^^^^^^^^^^^^^^^^^^^^
 
-Lysogorskiy, Bochkarev, and Drautz (arXiv:2508.17936; method in Phys. Rev. X 14, 021036) live under :code:`enerzyme/models/grace/` (:code:`basis.py`, :code:`coupling.py`, :code:`radial.py`, :code:`readout.py`, :code:`presets.py`). Register via :code:`get_ff_core("grace")`. This is an original implementation of the published recursion. `grace-tensorpotential <https://github.com/ICAMS/grace-tensorpotential>`_ is Academic Software License and is not imported; do not vendor it, and do not expect its checkpoints to load. Reuse :code:`RandomAtomEmbedding`, :code:`RangeSeparation`, real spherical harmonics (:code:`layout="e3nn"`), :func:`enerzyme.models.cutoff.powered_cosine_window`, :func:`enerzyme.models.functional.reduce_edge`, and :code:`EnergyReduce` / :code:`Force`. The channel-aligned Clebsch–Gordan product stays in the package: it is the ACE recursion, and e3nn's generated tensor product is not used. The Core emits :code:`atom_feature` ``[N, n_densities]``. :code:`GRACEEnergyReadout` implements the foundation linear+MLP head and the Finnis–Sinclair powers; :code:`SimpleReadout` also fits. Presets follow Table S1 and the public preset defaults. Tests: :code:`test/test_grace_ops.py`, :code:`test/test_grace_core.py`. Enerzymette: :code:`architecture: grace` + resolved :code:`config.yaml`.
+Lysogorskiy, Bochkarev, and Drautz (arXiv:2508.17936; method in Phys. Rev. X 14, 021036) live under :code:`enerzyme/models/grace/` (:code:`basis.py`, :code:`coupling.py`, :code:`radial.py`, :code:`readout.py`, :code:`presets.py`). Register via :code:`get_ff_core("grace")`. This is an original implementation of the published recursion. `grace-tensorpotential <https://github.com/ICAMS/grace-tensorpotential>`_ is Academic Software License and is not imported; do not vendor it, and do not expect its checkpoints to load. Reuse :code:`RandomAtomEmbedding`, :code:`RangeSeparation`, real spherical harmonics (:code:`layout="e3nn"`), :func:`enerzyme.models.cutoff.powered_cosine_window`, :func:`enerzyme.models.functional.reduce_edge`, and :code:`EnergyReduce` / :code:`Force`. The :code:`GRACERadial` layer evaluates the basis and powered cosine once, then applies each block's independent projection. :code:`mp.equivariant.product_ladder` supplies the channel-aligned products to native blocks and recipes. The Core emits :code:`atom_feature` ``[N, n_densities]``. :code:`GRACEEnergyReadout` implements the foundation linear+MLP head and the Finnis–Sinclair powers; :code:`SimpleReadout` also fits. Presets follow Table S1 and the public preset defaults. Tests: :code:`test/test_grace_ops.py`, :code:`test/test_grace_core.py`. Enerzymette: :code:`architecture: grace` + resolved :code:`config.yaml`.
 
 Geodite (:code:`geodite`)
 ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1223,17 +3398,17 @@ Schütt, Unke, and Gastegger (ICML 2021, arXiv:2102.03150) live under :code:`ene
 REANN (:code:`reann`)
 ^^^^^^^^^^^^^^^^^^^^^
 
-Zhang, Xia, and Jiang (J. Chem. Phys. 2022) live under :code:`enerzyme/models/reann/` (:code:`density.py`, :code:`network.py`). Register via :code:`get_ff_core("reann")`. Do not import `zhangylch/REANN <https://github.com/zhangylch/REANN>`_; its checkpoints do not load. Reuse :code:`RandomAtomEmbedding`, :func:`enerzyme.models.cutoff.cosine_transition` (squared inside the Core), :class:`~enerzyme.models.activation.ReluLike`, :class:`~enerzyme.models.activation.TanhLike`, :class:`~enerzyme.models.activation.Swish`, and :code:`SimpleReadout`. The new shared head is :class:`~enerzyme.models.layers.response.DerivativePolarizabilityLayer` for any scalar Core. ``num_iterations = 0`` is EANN. ``RangeSeparation`` ``cutoff_sr`` must equal the Core cutoff, because the neighbor list and the squared cosine window share that radius. Per-element coefficient networks need ``atomic_numbers``. The energy head stays a shared readout. :func:`enerzyme.models.reann.density.pair_gaussian_orbitals`, :func:`enerzyme.models.reann.density.aggregate_weighted_orbitals`, and :func:`enerzyme.models.reann.density.invariant_orbital_density` are the pieces EquiREANN reuses. Example: :code:`reann_layers_example.yaml`. Tests: :code:`test/test_reann_ops.py`, :code:`test/test_reann_core.py`. Enerzymette: :code:`architecture: reann` + resolved :code:`config.yaml`.
+Zhang, Xia, and Jiang (J. Chem. Phys. 2022) live under :code:`enerzyme/models/reann/` (:code:`density.py`, :code:`network.py`). Register via :code:`get_ff_core("reann")`. Do not import `zhangylch/REANN <https://github.com/zhangylch/REANN>`_; its checkpoints do not load. Reuse :code:`RandomAtomEmbedding`, :code:`SpeciesGaussianRBF`, :code:`EdgeEnvelope` with :code:`kind: squared_cosine`, :class:`~enerzyme.models.activation.ReluLike`, :class:`~enerzyme.models.activation.TanhLike`, :class:`~enerzyme.models.activation.Swish`, and :code:`SimpleReadout`. The new shared head is :class:`~enerzyme.models.layers.response.DerivativePolarizabilityLayer` for any scalar Core. ``num_iterations = 0`` is EANN. ``RangeSeparation`` ``cutoff_sr`` must equal the Core cutoff, because the neighbor list and the squared cosine window share that radius. Per-element coefficient networks need ``atomic_numbers``. The energy head stays a shared readout. :func:`enerzyme.models.reann.density.lift_orbitals`, :func:`enerzyme.models.reann.density.aggregate_weighted_orbitals`, and :func:`enerzyme.models.reann.density.invariant_orbital_density` are the pieces EquiREANN reuses. Example: :code:`reann_layers_example.yaml`. Tests: :code:`test/test_reann_ops.py`, :code:`test/test_reann_core.py`. Enerzymette: :code:`architecture: reann` + resolved :code:`config.yaml`.
 
 EquiREANN (:code:`equireann`)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Wu, Xia, Zhang, and Jiang (J. Phys. Chem. A 2024) live under :code:`enerzyme/models/equireann/` (:code:`message.py`). Register via :code:`get_ff_core("equireann")`. Aliases are :code:`equi-reann` and :code:`equi_reann`. Do not import `bjiangch/EquiREANN <https://github.com/bjiangch/EquiREANN>`_; its checkpoints do not load. The :func:`~enerzyme.models.presets.cartesian_tensor.equireann` and :func:`~enerzyme.models.presets.cartesian_tensor.reann` presets share their orbital-density construction and use their respective contraction tensors. The geometric orbitals, the aggregate, the invariant square, and the coefficient MLP stay in the REANN package. :func:`enerzyme.models.equireann.message.add_neighbor_orbital` is the only new tensor step: ``pair + fc * ψ_neighbor``. The Core still emits invariant :code:`atom_feature`, so :code:`SimpleReadout`, :code:`AtomicCharge2Dipole`, and :code:`DerivativePolarizability` apply unchanged. ``num_iterations = 0`` matches REANN. The contraction has one slice per iteration. Example: :code:`equireann_layers_example.yaml`. Tests: :code:`test/test_equireann_ops.py`, :code:`test/test_equireann_core.py`. Enerzymette: :code:`architecture: equireann` + resolved :code:`config.yaml`.
+Wu, Xia, Zhang, and Jiang (J. Phys. Chem. A 2024) live under :code:`enerzyme/models/equireann/` (:code:`message.py`). Register via :code:`get_ff_core("equireann")`. Aliases are :code:`equi-reann` and :code:`equi_reann`. Do not import `bjiangch/EquiREANN <https://github.com/bjiangch/EquiREANN>`_; its checkpoints do not load. The :func:`~enerzyme.models.presets.cartesian_tensor.equireann` and :func:`~enerzyme.models.presets.cartesian_tensor.reann` presets share their orbital-density construction and use their respective contraction tensors. Both presets consume the same precomputed neighbor basis and cutoff window. The window multiplies each new pair orbital and each transmitted neighbor orbital exactly once. :func:`enerzyme.models.equireann.message.add_neighbor_orbital` is the only new tensor step: ``pair + fc * ψ_neighbor``. The Core still emits invariant :code:`atom_feature`, so :code:`SimpleReadout`, :code:`AtomicCharge2Dipole`, and :code:`DerivativePolarizability` apply unchanged. ``num_iterations = 0`` matches REANN. The contraction has one slice per iteration. Example: :code:`equireann_layers_example.yaml`. Tests: :code:`test/test_equireann_ops.py`, :code:`test/test_equireann_core.py`. Enerzymette: :code:`architecture: equireann` + resolved :code:`config.yaml`.
 
 NewtonNet (:code:`newtonnet`)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Haghighatlari et al. (Digital Discovery 2022, arXiv:2108.02913) live under :code:`enerzyme/models/newtonnet/` (:code:`interaction.py`, :code:`loss.py`). Register via :code:`get_ff_core("newtonnet")`. Do not import `THGLab/NewtonNet <https://github.com/THGLab/NewtonNet>`_; its checkpoints do not load. Reuse :code:`BesselRBF` (default flavor, ``apply_cutoff_fn: false``), :code:`RandomAtomEmbedding`, :func:`enerzyme.models.cutoff.polynomial_envelope`, :func:`enerzyme.models.functional.segment_sum_coo`, and :code:`SimpleReadout` (``head_type: mlp``, ``hidden_dims: [128, 64]``). The envelope is applied inside the Core after each layer's radial linear. The default order is 9. ``variant: paper`` is Eqs. 7–17, including a separate displacement. ``variant: repo`` is ``InteractionNet`` on the repository ``main`` branch; its energy head is two hidden layers of width ``F``. Both emit :code:`atom_feature`, Cartesian :code:`atom_vector_feature` ``[N, 3, F]``, and :code:`latent_force` ``[N, 3]``, so :code:`EquivariantDipole` / :code:`EquivariantPolarizability` apply unchanged. Conservative forces stay on :code:`Force`. ``layer_norm`` applies to the invariant features only. ``latent_force_cosine`` is installed for this architecture and removed when another architecture is loaded. Example: :code:`newtonnet_layers_example.yaml`. Tests: :code:`test/test_newtonnet_ops.py`, :code:`test/test_newtonnet_core.py`. Enerzymette: :code:`architecture: newtonnet` + resolved :code:`config.yaml`.
+Haghighatlari et al. (Digital Discovery 2022, arXiv:2108.02913) live under :code:`enerzyme/models/newtonnet/` (:code:`interaction.py`, :code:`loss.py`). Register via :code:`get_ff_core("newtonnet")`. Do not import `THGLab/NewtonNet <https://github.com/THGLab/NewtonNet>`_; its checkpoints do not load. Reuse :code:`BesselRBF` (default flavor, ``apply_cutoff_fn: false``), :code:`RandomAtomEmbedding`, :func:`enerzyme.models.cutoff.polynomial_envelope`, :func:`enerzyme.models.functional.segment_sum_coo`, and :code:`SimpleReadout` (``head_type: mlp``, ``hidden_dims: [128, 64]``). The envelope is applied inside the Core after each layer's radial linear. The default order is 9. ``variant: paper`` is Eqs. 7–17, including a separate displacement. ``variant: repo`` is ``InteractionNet`` on the repository ``main`` branch; its energy head is two hidden layers of width ``F``. Both emit :code:`atom_feature`, Cartesian :code:`atom_vector_feature` ``[N, 3, F]``, and :code:`latent_force` ``[N, 3]``, so :code:`EquivariantDipole` / :code:`EquivariantPolarizability` apply unchanged. Conservative forces stay on :code:`Force`. ``layer_norm`` applies to the invariant features only. ``latent_force_cosine`` is available to both the NewtonNet and recipe presets. Example: :code:`newtonnet_layers_example.yaml`. Tests: :code:`test/test_newtonnet_ops.py`, :code:`test/test_newtonnet_core.py`. Enerzymette: :code:`architecture: newtonnet` + resolved :code:`config.yaml`.
 
 LEFTNet (:code:`leftnet`) and AlphaNet (:code:`alphanet`)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1243,17 +3418,17 @@ Du et al. (NeurIPS 2023, arXiv:2304.04757) live under :code:`enerzyme/models/lef
 Equivariant Transformer (:code:`et`)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Thölke and De Fabritiis (ICLR 2022, arXiv:2202.02541) live under :code:`enerzyme/models/et/` (:code:`interaction.py`). Register via :code:`get_ff_core("et")`. Aliases are :code:`torchmd-et`, :code:`torchmd_et`, and :code:`equivariant-transformer`. The pure PyTorch rules follow ``torchmdnet.models.torchmd_et`` (MIT). Do not import that package, do not port the Warp neighbor kernels, and do not expect its checkpoints to load. Reuse :code:`ExpNormalSmearing`, :code:`cosine` windows from :code:`RangeSeparation`, :code:`RandomAtomEmbedding` (the atom state and, inside the neighbor block, the second species table), :func:`enerzyme.models.mp.ops.self_pairs.insert_missing_self_pairs`, :func:`enerzyme.models.layers.self_pairs.unit_direction`, :func:`enerzyme.models.functional.reduce_edge`, and :code:`SimpleReadout` (``two_layer`` + ``pyramidal: true``, exact SiLU). TensorNet calls the same self-pair helper. The Core emits invariant :code:`atom_feature` and Cartesian :code:`atom_vector_feature` ``[N, 3, F]``, so :code:`EquivariantDipole` and :code:`EquivariantPolarizability` apply. ``vector_cutoff: true`` is the current MD17/QM9 example; ``false`` is the 2022 paper. QM9 widths are :code:`PUBLISHED_QM9_CORE_PARAMS`. Example: :code:`et_layers_example.yaml`. Tests: :code:`test/test_et_ops.py`, :code:`test/test_et_core.py`. Enerzymette: :code:`architecture: et` + resolved :code:`config.yaml`.
+Thölke and De Fabritiis (ICLR 2022, arXiv:2202.02541) live under :code:`enerzyme/models/et/` (:code:`interaction.py`). Register via :code:`get_ff_core("et")`. Aliases are :code:`torchmd-et`, :code:`torchmd_et`, and :code:`equivariant-transformer`. The pure PyTorch rules follow ``torchmdnet.models.torchmd_et`` (MIT). Do not import that package, do not port the Warp neighbor kernels, and do not expect its checkpoints to load. Reuse :code:`ExpNormalSmearing`, :code:`cosine` windows from :code:`RangeSeparation`, :code:`RandomAtomEmbedding` (the atom state and, inside the neighbor block, the second species table), :func:`enerzyme.models.mp.ops.self_pairs.unit_direction`, :func:`enerzyme.models.functional.reduce_edge`, and :code:`SimpleReadout` (``two_layer`` + ``pyramidal: true``, exact SiLU). ET and TensorNet share the pre-Core self-pair construction. The Core emits invariant :code:`atom_feature` and Cartesian :code:`atom_vector_feature` ``[N, 3, F]``, so :code:`EquivariantDipole` and :code:`EquivariantPolarizability` apply. ``vector_cutoff: true`` is the current MD17/QM9 example; ``false`` is the 2022 paper. QM9 widths are :code:`PUBLISHED_QM9_CORE_PARAMS`. Example: :code:`et_layers_example.yaml`. Tests: :code:`test/test_et_ops.py`, :code:`test/test_et_core.py`. Enerzymette: :code:`architecture: et` + resolved :code:`config.yaml`.
 
 QuinNet (:code:`quinnet`)
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Wang et al. (NeurIPS 2023) live under :code:`enerzyme/models/quinnet/` (:code:`interaction.py`). Register via :code:`get_ff_core("quinnet")`. Aliases are :code:`quin-net` and :code:`quin_net`. The pure PyTorch rules follow ``src/models/quinnet.py`` in `Zun-Wang/QuinNet <https://github.com/Zun-Wang/QuinNet>`_ (MIT). Do not import that package and do not expect its checkpoints to load. Reuse :code:`ExpNormalSmearing`, :code:`cosine` windows from :code:`RangeSeparation`, :code:`RandomAtomEmbedding`, :class:`~enerzyme.models.et.interaction.ETNeighborEmbedding`, :class:`~enerzyme.models.visnet.interaction.EdgeEmbedding`, :func:`enerzyme.models.mp.ops.self_pairs.insert_missing_self_pairs`, :func:`enerzyme.models.mp.basis.angular.polynomial_spherical_harmonics`, :func:`enerzyme.models.mp.ops.rejection.vector_rejection`, and :code:`SimpleReadout` (``two_layer`` + ``pyramidal: true``, exact SiLU). The angular state is the 8-channel ``lmax`` 2 prefix and starts at zero, so the six geometric channels enter on the second block. The public vector is the ``l = 1`` slice, so the Cartesian tensor heads apply. ``atom_l2_feature`` is the other five channels. The three edge invariants scatter onto the sender. The reference neighbor cap of 32 is not applied. Aspirin widths are :code:`PUBLISHED_MD17_CORE_PARAMS`. Example: :code:`quinnet_layers_example.yaml`. Tests: :code:`test/test_quinnet_ops.py`, :code:`test/test_quinnet_core.py`. Enerzymette: :code:`architecture: quinnet` + resolved :code:`config.yaml`.
+Wang et al. (NeurIPS 2023) live under :code:`enerzyme/models/quinnet/` (:code:`interaction.py`). Register via :code:`get_ff_core("quinnet")`. Aliases are :code:`quin-net` and :code:`quin_net`. The pure PyTorch rules follow ``src/models/quinnet.py`` in `Zun-Wang/QuinNet <https://github.com/Zun-Wang/QuinNet>`_ (MIT). Do not import that package and do not expect its checkpoints to load. Reuse :code:`ExpNormalSmearing`, :code:`cosine` windows from :code:`RangeSeparation`, :code:`RandomAtomEmbedding`, :class:`~enerzyme.models.et.interaction.ETNeighborEmbedding`, :class:`~enerzyme.models.visnet.interaction.EdgeEmbedding`, :func:`enerzyme.models.mp.basis.angular.polynomial_spherical_harmonics`, :func:`enerzyme.models.mp.ops.rejection.vector_rejection`, and :code:`SimpleReadout` (``two_layer`` + ``pyramidal: true``, exact SiLU). The angular state is the 8-channel ``lmax`` 2 prefix and starts at zero, so the six geometric channels enter on the second block. The public vector is the ``l = 1`` slice, so the Cartesian tensor heads apply. ``atom_l2_feature`` is the other five channels. The three edge invariants scatter onto the sender. The reference neighbor cap of 32 is not applied. Aspirin widths are :code:`PUBLISHED_MD17_CORE_PARAMS`. Example: :code:`quinnet_layers_example.yaml`. Tests: :code:`test/test_quinnet_ops.py`, :code:`test/test_quinnet_core.py`. Enerzymette: :code:`architecture: quinnet` + resolved :code:`config.yaml`.
 
 ViSNet (:code:`visnet`)
 ^^^^^^^^^^^^^^^^^^^^^^^
 
-Wang et al. (Nat. Commun. 2024, doi:10.1038/s41467-023-43720-2) live under :code:`enerzyme/models/visnet/` (:code:`interaction.py`). Register via :code:`get_ff_core("visnet")`. Aliases are :code:`vis-net` and :code:`vis_net`. The pure PyTorch rules follow ``visnet.models.visnet_block`` on `microsoft/AI2BMD <https://github.com/microsoft/AI2BMD/tree/ViSNet>`_ branch ``ViSNet`` (MIT). Do not import that package and do not expect its checkpoints to load. Reuse :code:`ExpNormalSmearing`, :code:`cosine` windows from :code:`RangeSeparation`, :code:`RandomAtomEmbedding`, :class:`~enerzyme.models.et.interaction.ETNeighborEmbedding`, :func:`enerzyme.models.mp.ops.self_pairs.insert_missing_self_pairs`, :func:`enerzyme.models.mp.basis.angular.polynomial_spherical_harmonics`, :func:`enerzyme.models.mp.ops.rejection.vector_rejection`, and :code:`SimpleReadout` (``two_layer`` + ``pyramidal: true``, exact SiLU). ``lmax`` 1 or 2 only; VecLayerNorm accepts 3 or 8 angular channels. The public vector is the ``l = 1`` slice, so the Cartesian tensor heads apply at ``lmax: 2``. ``atom_l2_feature`` is the other five channels. ``vertex_type: none`` is the published YAML null. The reference neighbor cap of 32 is not applied. MD17 widths are :code:`PUBLISHED_MD17_CORE_PARAMS`. QM9 is :code:`PUBLISHED_QM9_CORE_PARAMS` (``vecnorm_type: max_min``). :meth:`ViSNetCore.encode_state` is the pre-norm stack ViSNet-LSRM calls. Example: :code:`visnet_layers_example.yaml`. Tests: :code:`test/test_visnet_ops.py`, :code:`test/test_visnet_core.py`. Enerzymette: :code:`architecture: visnet` + resolved :code:`config.yaml`.
+Wang et al. (Nat. Commun. 2024, doi:10.1038/s41467-023-43720-2) live under :code:`enerzyme/models/visnet/` (:code:`interaction.py`). Register via :code:`get_ff_core("visnet")`. Aliases are :code:`vis-net` and :code:`vis_net`. The pure PyTorch rules follow ``visnet.models.visnet_block`` on `microsoft/AI2BMD <https://github.com/microsoft/AI2BMD/tree/ViSNet>`_ branch ``ViSNet`` (MIT). Do not import that package and do not expect its checkpoints to load. Reuse :code:`ExpNormalSmearing`, :code:`cosine` windows from :code:`RangeSeparation`, :code:`RandomAtomEmbedding`, :class:`~enerzyme.models.et.interaction.ETNeighborEmbedding`, :func:`enerzyme.models.mp.basis.angular.polynomial_spherical_harmonics`, :func:`enerzyme.models.mp.ops.rejection.vector_rejection`, and :code:`SimpleReadout` (``two_layer`` + ``pyramidal: true``, exact SiLU). ``lmax`` 1 or 2 only; VecLayerNorm accepts 3 or 8 angular channels. The public vector is the ``l = 1`` slice, so the Cartesian tensor heads apply at ``lmax: 2``. ``atom_l2_feature`` is the other five channels. ``vertex_type: none`` is the published YAML null. The reference neighbor cap of 32 is not applied. MD17 widths are :code:`PUBLISHED_MD17_CORE_PARAMS`. QM9 is :code:`PUBLISHED_QM9_CORE_PARAMS` (``vecnorm_type: max_min``). :meth:`ViSNetCore.encode_state` is the pre-norm stack ViSNet-LSRM calls. Example: :code:`visnet_layers_example.yaml`. Tests: :code:`test/test_visnet_ops.py`, :code:`test/test_visnet_core.py`. Enerzymette: :code:`architecture: visnet` + resolved :code:`config.yaml`.
 
 PENNe (:code:`penne`)
 ^^^^^^^^^^^^^^^^^^^^^^
@@ -1324,7 +3499,7 @@ Li et al. (ICLR 2024) live under :code:`enerzyme/models/visnet/lsr.py` and :code
 TensorNet (:code:`tensornet`) and TensorNet2 (:code:`tensornet2`)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Simeon and De Fabritiis (NeurIPS 2023, arXiv:2306.06482) live under :code:`enerzyme/models/tensornet/` (:code:`interaction.py`, :code:`ops.py`). Register via :code:`get_ff_core("tensornet")`. TensorNet2 (Farr et al., arXiv:2601.00581) is :code:`tensornet2` in :code:`enerzyme.models.presets.cartesian_tensor` with the charge update in :code:`charge.py`. Register via :code:`get_ff_core("tensornet2")`. It reuses :meth:`TensorNetCore._prepare_graph`, the embedding, and :func:`tensor_message_update`. The charge head and neutral charge equilibration stay inside the Core because the next message reads them. :code:`WeightedCoulombEnergy` and :code:`StandardZBLRepulsionEnergy` are shared layers. The pure PyTorch rules follow `torchmd/torchmd-net <https://github.com/torchmd/torchmd-net>`_ (MIT). Do not import that package, do not port the Warp kernels, and do not expect its checkpoints to load. Reuse :code:`ExpNormalSmearing`, :code:`cosine` windows from :code:`RangeSeparation`, :code:`RandomAtomEmbedding`, :func:`enerzyme.models.functional.reduce_edge`, and :code:`SimpleReadout` (``two_layer`` + ``pyramidal: true``, exact SiLU). The basis already contains a cosine window; the Core multiplies :code:`cutoff_values_sr` again, which is the repository product when both windows are the Behler cosine at the same cutoff. Self pairs are inserted inside the Core by :func:`enerzyme.models.mp.ops.self_pairs.insert_missing_self_pairs` because the shared neighbor list omits them. The same helper serves the Equivariant Transformer. The Core emits invariant :code:`atom_feature` ``[N, F]``, skew :code:`atom_vector_feature` ``[N, 3, F]``, and :code:`atom_tensor_feature` ``[N, 3, 3, F]``. TensorNet2 also emits :code:`charge_channels`. ``Q`` is the optional molecular total charge; a length-``N`` value must be constant inside each molecule. ``WeightedCoulombEnergy`` weights are checked against ``(L+1) q`` in :meth:`TensorNet2Core.build`. A charge channel with all-zero weights is shifted uniformly. Examples: :code:`tensornet_layers_example.yaml`, :code:`tensornet2_layers_example.yaml`. Tests: :code:`test/test_tensornet_ops.py`, :code:`test/test_tensornet_core.py`, :code:`test/test_tensornet2_ops.py`, :code:`test/test_tensornet2_core.py`. Enerzymette: :code:`architecture: tensornet` or :code:`architecture: tensornet2` + resolved :code:`config.yaml`.
+Simeon and De Fabritiis (NeurIPS 2023, arXiv:2306.06482) live under :code:`enerzyme/models/tensornet/` (:code:`interaction.py`, :code:`ops.py`). Register via :code:`get_ff_core("tensornet")`. TensorNet2 (Farr et al., arXiv:2601.00581) is :code:`tensornet2` in :code:`enerzyme.models.presets.cartesian_tensor` with the charge update in :code:`charge.py`. Register via :code:`get_ff_core("tensornet2")`. It reuses :meth:`TensorNetCore._prepare_graph`, the embedding, and :func:`tensor_message_update`. The charge head and neutral charge equilibration stay inside the Core because the next message reads them. :code:`WeightedCoulombEnergy` and :code:`StandardZBLRepulsionEnergy` are shared layers. The pure PyTorch rules follow `torchmd/torchmd-net <https://github.com/torchmd/torchmd-net>`_ (MIT). Do not import that package, do not port the Warp kernels, and do not expect its checkpoints to load. Reuse :code:`ExpNormalSmearing`, :code:`cosine` windows from :code:`RangeSeparation`, :code:`RandomAtomEmbedding`, :func:`enerzyme.models.functional.reduce_edge`, and :code:`SimpleReadout` (``two_layer`` + ``pyramidal: true``, exact SiLU). The basis already contains a cosine window; the Core multiplies :code:`cutoff_values_sr` again, which is the repository product when both windows are the Behler cosine at the same cutoff. With ``include_self`` enabled, :code:`RangeSeparation` inserts missing zero-distance self pairs before the radial basis. Nonzero periodic images remain neighbors. Only direct callers supplying a basis without the prepared topology need the Core fallback. The Core emits invariant :code:`atom_feature` ``[N, F]``, skew :code:`atom_vector_feature` ``[N, 3, F]``, and :code:`atom_tensor_feature` ``[N, 3, 3, F]``. TensorNet2 also emits :code:`charge_channels`. ``Q`` is the optional molecular total charge; a length-``N`` value must be constant inside each molecule. ``WeightedCoulombEnergy`` weights are checked against ``(L+1) q`` in :meth:`TensorNet2Core.build`. A charge channel with all-zero weights is shifted uniformly. Examples: :code:`tensornet_layers_example.yaml`, :code:`tensornet2_layers_example.yaml`. Tests: :code:`test/test_tensornet_ops.py`, :code:`test/test_tensornet_core.py`, :code:`test/test_tensornet2_ops.py`, :code:`test/test_tensornet2_core.py`. Enerzymette: :code:`architecture: tensornet` or :code:`architecture: tensornet2` + resolved :code:`config.yaml`.
 
 EquFlash (:code:`equflash`)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^

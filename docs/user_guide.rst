@@ -27,6 +27,9 @@ This guide is the in-depth reference for Enerzyme. It explains configuration sch
    user_guide/models/architecture_catalog
    user_guide/models/modelhub_reference
    user_guide/models/layer_stack
+   user_guide/models/named_models
+   user_guide/models/recipe_tutorial
+   user_guide/models/recipe
    user_guide/models/loss_metrics_uncertainty
    user_guide/models/checkpoints_resume
 

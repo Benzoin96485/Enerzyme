@@ -75,6 +75,10 @@ Final Datahub Configuration
 Modelhub
 --------
 
+For an existing architecture you only need its name, shared settings and
+layer arguments. The :doc:`/user_guide/models/named_models` guide includes
+a complete one-epoch example and optional compiler settings.
+
 Models live under :code:`internal_FFs` (built into Enerzyme, including NequIP) or :code:`external_FFs` (XPaiNN and other wrappers). Each model has a unique ID (e.g. :code:`FF01`).
 
 Choosing an architecture
