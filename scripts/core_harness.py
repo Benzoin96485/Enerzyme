@@ -4,6 +4,7 @@ Every architecture is built from its own default layer stack, so the numbers
 track what a user gets from ``build_model(name)``.
 """
 import copy
+from inspect import signature
 import os
 import sys
 from typing import Dict, Iterable, List, Optional
@@ -54,6 +55,14 @@ def make_batch(mols, dtype=torch.float64) -> Dict:
     return features
 
 
+def role_probe_inputs(model, batch):
+    """Exercise the low-width oxygen route on synthetic data without changing other presets."""
+    if "hoh_o_mask" not in model._input_fields or "hoh_o_mask" in batch:
+        return batch
+    oxygen = batch["Za"] == 8
+    return dict(batch, hoh_o_mask=oxygen & (oxygen.long().cumsum(dim=0) == 1))
+
+
 def clone_batch(batch: Dict, dtype: torch.dtype) -> Dict:
     out = {}
     for k, v in batch.items():
@@ -67,11 +76,48 @@ def clone_batch(batch: Dict, dtype: torch.dtype) -> Dict:
     return out
 
 
+def recipe_pipeline(path):
+    """Resolve the layer list and build parameters for either recipe file format."""
+    from enerzyme.models.mp.recipe.ir import check_recipe, load_recipe, modelhub_entry
+
+    spec = load_recipe(path)
+    ff = modelhub_entry(spec)
+    if ff is not None:
+        return ff.get("layers"), ff["build_params"]
+    check_recipe(spec)
+    return None, dict(recipe=spec, dim_embedding=spec["channels"], num_rbf=spec["num_rbf"],
+                      cutoff_sr=spec["cutoff"], max_Za=94)
+
+
+def with_core_params(architecture, layers, overrides):
+    """Override only the selected Core's arguments for a paired preset comparison."""
+    if overrides is None:
+        return layers
+    if not isinstance(overrides, dict) or {"block_backend", "cuda_force_inference"} & overrides.keys():
+        raise ValueError("core_params must be a mapping of architecture options, excluding execution settings")
+    # The general layer builder ignores unrelated keywords in a shared
+    # build configuration. A misspelled probe option must not test defaults.
+    from enerzyme.models.ff import get_ff_core
+
+    factory, _, _ = get_ff_core(architecture)
+    try:
+        signature(factory).bind_partial(**overrides)
+    except TypeError as exc:
+        raise ValueError(f"invalid core_params for {architecture}: {exc}") from exc
+    result = copy.deepcopy(layers)
+    cores = [layer for layer in result if layer["name"] == "Core"]
+    if len(cores) != 1:
+        raise ValueError("core_params requires one Core in a preset stack")
+    cores[0].setdefault("params", {}).update(overrides)
+    return result
+
+
 def build(arch: str, layer_params: Optional[List] = None, build_params: Optional[Dict] = None):
     from enerzyme.models.ff import build_model, get_ff_core
 
     _, default_build, default_layers = get_ff_core(arch)
-    layers = copy.deepcopy(default_layers if layer_params is None else layer_params)
+    # An implicit recipe stack depends on the chosen inputs and readout.
+    layers = copy.deepcopy(layer_params if layer_params is not None or arch == "recipe" else default_layers)
     params = copy.deepcopy(default_build if build_params is None else build_params)
     return build_model(arch, layers, params, verbose=0)
 

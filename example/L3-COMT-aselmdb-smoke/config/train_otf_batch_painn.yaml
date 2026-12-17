@@ -1,0 +1,87 @@
+# One CPU epoch with an ordinary two-interaction PaiNN and optional optimizations.
+Datahub:
+  data_format: pickle
+  data_path: fixtures/molecules_otf_tiny.pkl
+  preload: false
+  neighbor_list: ""
+  features:
+    N: null
+    Q: total_chrg
+    Ra: coord
+    Za: atom_type
+  targets:
+    E: energy
+    Fa: grad
+  transforms:
+    negative_gradient: true
+Metric:
+  E:
+    rmse: 1
+  Fa:
+    rmse: 1
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: painn
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 32
+        num_rbf: 16
+        max_Za: 94
+        cutoff_sr: 5.0
+        cutoff_fn: cosine
+        block_backend: recipe
+        fuse_layers: true
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params:
+            flavor: painn
+            trainable: false
+            apply_cutoff_fn: false
+        - name: RandomAtomEmbedding
+        - name: Core
+          params:
+            num_interactions: 2
+            shared_interactions: false
+            shared_filters: false
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: two_layer
+            pyramidal: true
+            activation_fn: swish
+            activation_params:
+              dim_feature: 1
+              initial_alpha: 1
+              initial_beta: 1
+              learnable: false
+            keep_feature: false
+        - name: EnergyReduce
+        - name: Force
+Trainer:
+  Splitter:
+    method: random
+    parts:
+    - training
+    - validation
+    ratios:
+    - 2
+    - 1
+    preload: false
+    save: false
+    seed: 114514
+  batch_size: 2
+  max_epochs: 1
+  patience: 1
+  num_workers: 0
+  cuda: false
+  dtype: float64
+  learning_rate: 0.001
+  resume: 0
+  use_ema: false
+  otf_graph: true
+  seed: 114514

@@ -1,0 +1,85 @@
+# One CPU epoch with a shared local block and a second interaction radius.
+Datahub:
+  data_format: pickle
+  data_path: fixtures/molecules_otf_tiny.pkl
+  preload: false
+  neighbor_list: ""
+  features:
+    N: null
+    Q: total_chrg
+    Ra: coord
+    Za: atom_type
+  targets:
+    E: energy
+    Fa: grad
+  transforms:
+    negative_gradient: true
+Metric:
+  E:
+    rmse: 1
+  Fa:
+    rmse: 1
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 32
+        num_rbf: 16
+        max_Za: 94
+        cutoff_sr: 5.0
+        recipe:
+          schema: 1
+          vectors: true
+          edge_convention: receiver_i
+          output_mode: concat
+          blocks:
+            near:
+              cutoff: 3.0
+              ops:
+                - [r, linear, rbf, C]
+                - [w, mul, window, r]
+                - [x_j, sender, x]
+                - [m, mul, w, x_j]
+                - [dv, transport_sum, v, m, w]
+                - [u, add, v, dv]
+                - [p, dot, u, u]
+                - [z, add, x, p]
+              returns: [z, u]
+            far:
+              ops:
+                - [v_j, sender, v]
+                - [aligned, dot, v_j, direction]
+                - [weighted, mul, window, aligned]
+                - [context, sum_receiver, weighted]
+                - [delta, linear, context, C]
+                - [y, add, x, delta]
+              returns: [y, v]
+          schedule: [near, near, far]
+Trainer:
+  Splitter:
+    method: random
+    parts:
+    - training
+    - validation
+    ratios:
+    - 2
+    - 1
+    preload: false
+    save: false
+    seed: 114514
+  batch_size: 2
+  max_epochs: 1
+  patience: 1
+  num_workers: 0
+  cuda: false
+  dtype: float64
+  learning_rate: 0.001
+  resume: 0
+  use_ema: false
+  otf_graph: true
+  seed: 114514

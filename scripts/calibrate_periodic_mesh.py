@@ -1,0 +1,133 @@
+"""Calibrate periodic PENNe, then replay a serialized policy on a displaced atom.
+
+python -m scripts.calibrate_periodic_mesh --device cpu --out cpu.json
+python -m scripts.calibrate_periodic_mesh --device cuda --out cuda.json
+"""
+
+import argparse
+import json
+from pathlib import Path
+import random
+from statistics import median
+from time import perf_counter
+
+import numpy as np
+import torch
+
+from enerzyme.models.mp.calibration import _compare, _snapshot, _stress, calibrate_layers
+from enerzyme.models.mp.fusion import compile_layers
+from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
+from scripts.bench_periodic_mesh import structure
+from scripts.core_harness import build
+
+
+def replay(model, batch, profile, calls, repeats):
+    policy = FusionPolicy(json.loads(json.dumps(profile, allow_nan=False)), expected_calls=calls)
+    training = model.training
+    xyz = batch["Ra"].clone()
+    xyz[0] += xyz.new_tensor([0.002, -0.003, 0.001])
+
+    def run(enabled, check=False):
+        compile_layers(model, enabled=enabled, policy=policy if enabled else None)
+        model.zero_grad(set_to_none=True)
+        fields = {**batch, "Ra": xyz.detach().requires_grad_()}
+        for key in ("cell", "offsets"):
+            fields[key] = fields[key].detach().requires_grad_(training)
+        if xyz.is_cuda:
+            torch.cuda.synchronize()
+        start = perf_counter()
+        out = model(fields)
+        if training:
+            out["stress"] = _stress(fields, out, True)
+            (out["E"].square().mean() + out["Fa"].square().mean() + out["stress"].square().sum()).backward()
+        if xyz.is_cuda:
+            torch.cuda.synchronize()
+        elapsed = 1000 * (perf_counter() - start)
+        return _snapshot(model, out) if check else elapsed
+
+    reference = run(False, True)
+    with trace_fusions() as events:
+        candidate = run(True, True)
+    ok, errors = _compare(reference, candidate, profile["tolerance"], elementwise=True)
+    if not ok:
+        # Keep the failed evidence, but do not ship an enabled record when
+        # the policy disagreed with the reference on the second geometry.
+        for row in profile["records"]:
+            if any(
+                e["selected"] and e["target"] == row["target"] and e["workload"] == row["workload"] for e in events
+            ):
+                row.update(verified=False, break_even_calls=None)
+    choices = [dict(rule=e["workload"]["rule"], selected=e["selected"], reason=e["reason"]) for e in events]
+    times = [[], []]
+    for n in range(repeats):
+        for k in (1, 0) if n % 2 else (0, 1):
+            times[k].append(run(bool(k)))
+    base, replayed = map(median, times)
+    return dict(
+        verified=ok,
+        errors=errors,
+        choices=choices,
+        plain_ms=base,
+        replay_ms=replayed,
+        speedup=base / replayed,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--dtype", nargs="+", choices=("float32", "float64"), default=["float32", "float64"])
+    parser.add_argument("--side", type=int, default=3)
+    parser.add_argument("--repeats", type=int, default=6)
+    parser.add_argument("--expected-calls", type=int, default=100)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    if args.side < 2 or args.expected_calls < 1 or args.repeats < 3:
+        parser.error("Use --side >= 2, --expected-calls >= 1 and --repeats >= 3")
+    torch.set_num_threads(1)
+    torch.set_float32_matmul_precision("highest")
+    result = dict(
+        format=FORMAT,
+        records=[],
+        skipped=[],
+        replay={},
+        device=args.device,
+        repeats=args.repeats,
+        atoms=args.side**3,
+        expected_calls=args.expected_calls,
+        protocol=(
+            "Initialized PENNe, seed 47, four sites. One triclinic periodic system. "
+            "Frozen E+F or training with mean(E²)+mean(F²)+sum(stress²). "
+            "Replay uses a JSON round trip and moves atom zero by (0.002, -0.003, 0.001) "
+            "angstrom at fixed image indices. Alternating whole-step median against the unplanned model. "
+            "Timings exclude layer planning and neighbor-list generation."
+        ),
+    )
+    for dtype in dict.fromkeys(args.dtype):
+        for training in (False, True):
+            torch.manual_seed(47)
+            np.random.seed(47)
+            random.seed(47)
+            dt = getattr(torch, dtype)
+            model = build("penne").to(device=args.device, dtype=dt).train(training)
+            if not training:
+                model.requires_grad_(False)
+            fields, pos, cell, images = structure(args.side, args.device, dt)
+            fields.update(Ra=pos, cell=cell, offsets=images @ cell)
+            report = calibrate_layers(model, fields, stress=training, repeats=args.repeats)
+            key = f"{dtype}_{'train_stress' if training else 'frozen'}"
+            holdout = replay(model, fields, report, args.expected_calls, args.repeats)
+            for name in ("tolerance", "reference_repeat_verified", "reference_repeat_errors"):
+                if name in report:
+                    holdout[name] = report[name]
+            result["records"].extend(report["records"])
+            result["skipped"].extend(report["skipped"])
+            result["replay"][key] = holdout
+            print(
+                key, holdout["choices"], round(holdout["speedup"], 3), "verified", holdout["verified"], flush=True
+            )
+    args.out.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
+
+
+if __name__ == "__main__":
+    main()
