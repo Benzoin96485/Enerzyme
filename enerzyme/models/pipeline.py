@@ -33,7 +33,7 @@ def build_layer(layer: Callable, layer_params: Dict[str, Any], build_params: Dic
 
 
 # Adding only execution settings to a preset must keep its physical defaults.
-_EXECUTION_SETTINGS = frozenset({"block_backend", "fuse_layers", "e3nn_codegen", "cuda_force_inference"})
+_EXECUTION_SETTINGS = frozenset({"block_backend", "fuse_layers", "e3nn_codegen", "cuda_force_inference", "ral"})
 
 
 def build_model(
@@ -110,6 +110,16 @@ def _build_layers(Core, layer_params, build_params, verbose, preset=None):
             block_backend = params.pop("block_backend", build_params.get("block_backend", "native"))
             if block_backend not in ("native", "recipe"):
                 raise ValueError("block_backend must be native or recipe")
+            if "ral" in params and "ral" in build_params:
+                raise ValueError("specify ral once in Core or build_params")
+            ral = params.get("ral", build_params.get("ral", False))
+            if preset != "recipe":
+                params.pop("ral", None)
+            if ral is not False and preset != "recipe":
+                from .mp.recipe.ral import enabled
+
+                if enabled(ral) and block_backend != "recipe":
+                    raise ValueError("ral requires block_backend: recipe")
             cuda_inference = params.pop("cuda_force_inference", build_params.get("cuda_force_inference"))
             Layer = Core
         elif hasattr(Layers, layer_name + "Layer"):
@@ -126,10 +136,10 @@ def _build_layers(Core, layer_params, build_params, verbose, preset=None):
         if layer_name == "Core":
             core = layer
             joint_if_fx = preset in IRREPS_PRESETS
-            if block_backend == "recipe":
+            if block_backend == "recipe" and preset != "recipe":
                 from .mp.recipe.bind import CLUSTER_PRESETS, bind_recipe_blocks
 
-                bind_recipe_blocks(core, preset, cutoff=build_params.get("cutoff_sr"))
+                bind_recipe_blocks(core, preset, cutoff=build_params.get("cutoff_sr"), ral=ral)
                 joint_if_fx = joint_if_fx or preset in CLUSTER_PRESETS or preset in ("freecg", "allegro")
             if joint_if_fx:
                 # Prepare discrete radii before capturing the continuous

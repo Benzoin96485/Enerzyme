@@ -134,7 +134,7 @@ def _interaction(block, source):
     return ops, paths, result
 
 
-def bind(core, cutoff, name):
+def bind(core, cutoff, name, *, ral=False):
     blocks, slots, state, bindings, ports = {}, {}, {}, {}, {}
     source = "x"
     for i, block in enumerate(core.blocks):
@@ -158,6 +158,8 @@ def bind(core, cutoff, name):
         state=state,
         output_state=source,
     )
+    if ral:
+        spec["ral"] = ral
     bind_interactions(core, name, spec, ports, bindings, seed={})
 
 
@@ -172,13 +174,14 @@ def lower_block(program, inputs, paths):
 
 
 def step(block, state, ctx):
-    if (
-        not ctx.num_edges
-        or torch.is_autocast_enabled(ctx.rbf.device.type)
+    if not ctx.num_edges or (not hasattr(block, "ral") and (
+        torch.is_autocast_enabled(ctx.rbf.device.type)
         or _instrumented(*block.interaction.modules(), *block.feedforward.modules())
-    ):
+    )):
         return None
     options = {"sh": state.edge} if block.recipe_angular else {}
+    if hasattr(block, "ral"):
+        options["ral_distance"] = ctx.edge_length()
     (value,) = _fn(block, ctx)(
         block,
         extra=(state.equi,),

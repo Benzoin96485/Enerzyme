@@ -6,6 +6,7 @@
   "required": ["schema", "channels", "num_rbf", "cutoff", "edge_convention", "vectors", "blocks", "schedule"],
   "dependentRequired": {"sphere_backend": ["sphere"], "sphere_channels": ["sphere"]},
   "dependentSchemas": {
+    "ral": {"properties": {"schema": {"const": 2}, "clouds": false}},
     "site_bounds": {"properties": {"schema": {"const": 2}, "clouds": false}},
     "clouds": {"properties": {
       "schema": {"const": 2}, "vectors": {"const": true}, "edge_convention": {"const": "receiver_i"},
@@ -33,6 +34,30 @@
   },
   "properties": {
     "schema": {"enum": [1, 2]},
+    "ral": {"oneOf": [
+      {"const": false},
+      {
+        "type": "object", "additionalProperties": false, "required": ["enabled"],
+        "properties": {
+          "enabled": {"type": "boolean"},
+          "mode": {"enum": ["gated", "bands"]},
+          "radii": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/positive"}},
+          "widths": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/positive"}},
+          "learnable": {"type": "boolean"},
+          "reflection_symmetric": {"type": "boolean"},
+          "experts": {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"$ref": "#/$defs/count"}},
+          "transition_width": {"$ref": "#/$defs/positive"},
+          "sparse": {"type": "boolean"}
+        },
+        "if": {"properties": {"enabled": {"const": true}}},
+        "then": {
+          "required": ["radii"],
+          "if": {"required": ["mode"], "properties": {"mode": {"const": "bands"}}},
+          "then": {"properties": {"widths": false, "learnable": false}},
+          "else": {"properties": {"experts": false, "transition_width": false, "sparse": false}}
+        }
+      }
+    ]},
     "site_bounds": {"type": "object", "propertyNames": {"$ref": "#/$defs/name"},
                     "additionalProperties": {"$ref": "#/$defs/positive"}},
     "clouds": {

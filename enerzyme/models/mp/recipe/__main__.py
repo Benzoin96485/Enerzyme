@@ -40,6 +40,7 @@ def _named_plan(core, entry, ff_id):
 
     binding = getattr(core, "block_recipe", None)
     plan = getattr(core, "layer_plan", None)
+    options = binding.get("template", {}).get("ral") if binding else None
     return dict(
         ff=ff_id,
         architecture=entry["architecture"],
@@ -48,6 +49,7 @@ def _named_plan(core, entry, ff_id):
         rewrites=binding.get("rewrites", []) if binding is not None else [],
         layer_fusion="off" if plan is None else ("static" if plan.policy is None else "policy"),
         layer_candidates=explain_layers(core),
+        **({"ral": options} if options else {}),
     )
 
 

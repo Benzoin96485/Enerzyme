@@ -99,6 +99,7 @@ def recipe(
     fuse_edges=True,
     use_cartesian=False,
     shallow_ensemble_size=None,
+    ral=None,
 ):
     """Inline recipes inherit dimensions from the surrounding layer stack."""
     sizes = {"channels": dim_embedding, "num_rbf": num_rbf, "cutoff": cutoff_sr}
@@ -115,4 +116,5 @@ def recipe(
         if head.get("ensemble_size", shallow_ensemble_size) != shallow_ensemble_size:
             raise ValueError("recipe readout ensemble_size disagrees with shallow_ensemble_size")
         recipe = {**recipe, "readout": {**head, "ensemble_size": shallow_ensemble_size}}
-    return build_recipe({**sizes, **recipe}, optimize=optimize, fuse_edges=fuse_edges, use_cartesian=use_cartesian)
+    return build_recipe({**sizes, **recipe}, optimize=optimize, fuse_edges=fuse_edges,
+                        use_cartesian=use_cartesian, ral=ral)

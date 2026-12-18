@@ -242,7 +242,7 @@ class ComposableCore(BaseFFCore):
             plan.prepare(self, ctx)
         if getattr(self, "_precision_steps", None) is not None:
             from .precision_core import execute_span
-            return execute_span(self, inputs, ctx)
+            return self._with_ral_gates(execute_span(self, inputs, ctx), ctx)
         state = self.embed(inputs, ctx)
         # A head may summarize a tap immediately, so that the list need not
         # keep every intermediate edge tensor alive through the full stack.
@@ -257,7 +257,14 @@ class ComposableCore(BaseFFCore):
             state = self.blocks[index](state, ctx)
             if taps is not None:
                 taps.append(project(state, ctx, len(taps)) if project is not None else state)
-        return self.head(state, ctx, taps, inputs)
+        return self._with_ral_gates(self.head(state, ctx, taps, inputs), ctx)
+
+    def _with_ral_gates(self, output, ctx):
+        if hasattr(self, "_ral_steps"):
+            from .recipe.ral import mean_gates
+
+            output["ral_gates"] = mean_gates(self, ctx.edge_length())
+        return output
 
 
 class DelegatingCore(ComposableCore):

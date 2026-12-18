@@ -42,6 +42,7 @@ Choose by the information your model needs to exchange. For example, use triplet
    recipe_density
    recipe_attention
    recipe_routing
+   recipe_ral
    recipe_spherical
 
 Reuse a model or optimize execution

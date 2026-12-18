@@ -927,7 +927,7 @@ class Trainer:
                     
                     with torch.set_grad_enabled(True):
                         output = model(net_input)
-                        loss = training_loss(loss_terms, output, net_target)
+                        loss = training_loss(loss_terms, output, net_target, global_step=global_step)
                     accumulated_loss += loss.detach().item()
 
                     batch_bar.set_postfix(
