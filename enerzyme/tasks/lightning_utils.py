@@ -276,7 +276,7 @@ class LightningModel(L.LightningModule):
         net_input, net_target = batch
         with torch.set_grad_enabled(True):
             output = self.model(net_input)
-            loss = training_loss(self.loss_terms, output, net_target)
+            loss = training_loss(self.loss_terms, output, net_target, global_step=self.global_step)
         result = {"loss": loss}
         return result
     

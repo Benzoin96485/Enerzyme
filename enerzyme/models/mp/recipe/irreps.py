@@ -531,6 +531,15 @@ def _flatten(graph, x, port):
     return graph.call_method("flatten", (transposed, -2))
 
 
+def edge_product(kind, left, right, target, options):
+    """Build the same external-weight product for full and routed programs."""
+    if kind == "irreps_channelwise":
+        mid, paths = target, _channelwise_paths(left, right, target, options)
+    else:
+        mid, paths = _tp_paths(left, right, target, options if isinstance(options, dict) else {})
+    return external_tensor_product(left, right, mid, paths)
+
+
 def emit(graph, module, op, inputs, args, receiver, size):
     """Emit one generated kernel per learned map, keeping gather and sum explicit."""
 
@@ -647,12 +656,7 @@ def emit(graph, module, op, inputs, args, receiver, size):
             return module(lambda: factory(left, right, target, instructions), *values)
         if kind in ("irreps_tp", "irreps_channelwise"):
             right = _layout(args[1])
-            if kind == "irreps_channelwise":
-                mid, paths = target, _channelwise_paths(left, right, target, op.literal)
-            else:
-                options = op.literal if isinstance(op.literal, dict) else {}
-                mid, paths = _tp_paths(left, right, target, options)
-            return module(lambda: external_tensor_product(left, right, mid, paths), *values)
+            return module(lambda: edge_product(kind, left, right, target, op.literal), *values)
         if kind != "irreps_gate":
             raise AssertionError(kind)
         if isinstance(op.literal, dict):

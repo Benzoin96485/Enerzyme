@@ -1,0 +1,25 @@
+# Degree-two EquFlashV2 with its standard radial basis, envelope and layer stack.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: equflashv2
+      active: true
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 32
+        num_rbf: 8
+        max_Za: 94
+        cutoff_sr: 6.0
+        cuton: 5.5
+        cutoff_fn: xplor
+        # Keep complete irrep copies together in both bilinear gates.
+        nonlinear_kwargs: {copy_major: true}
+        ff_nonlinear_kwargs: {copy_major: true}
+        block_backend: recipe
+        ral:
+          enabled: true
+          mode: bands
+          radii: [3.75]
+          experts: [1, 2]
+          transition_width: 0.15

@@ -489,6 +489,10 @@ def bind_interactions(core, name, spec, ports, bindings, *, seed, head=None, pre
         block, paths = core.blocks[index], bindings[key]
         if prepare is not None:
             block = core.blocks[index] = prepare(block, program, paths)
+        if "ral" in spec:
+            from .ral import bind as bind_ral
+
+            bind_ral(block, program, paths)
         _check_paths(block, paths, key)
         optimized, edits = plan(program, True)
         block.fn = lower_block(optimized, ports[key][0], paths)
@@ -497,12 +501,27 @@ def bind_interactions(core, name, spec, ports, bindings, *, seed, head=None, pre
     core._native_empty_short_range_forces = True
 
 
-def bind_recipe_blocks(core, preset=None, *, cutoff=None):
+def bind_recipe_blocks(core, preset=None, *, cutoff=None, ral=False):
     """Select a preset adapter once, before any hooks or execution plans are installed."""
     name = preset or getattr(core, "architecture", None)
     allow_empty = name in TENSOR_PRESETS or name in ("cace", "alignn", "reann", "equireann", "allscaip")
     if name not in BINDINGS or (not core.blocks and not allow_empty):
         raise ValueError(f"block_backend recipe requires a supported nonempty preset, got {name!r}")
+    if ral is not False:
+        from .ral import PRESETS, enabled, finalize
+
+        if enabled(ral):
+            if name not in PRESETS:
+                raise ValueError("ral supports esen, nequip and equflashv2")
+            ral = deepcopy(ral)
+            if name == "nequip":
+                from .bind_irreps import bind_irreps
+
+                bind_irreps(core, cutoff, name, ral=ral)
+            else:
+                interaction_adapter(name).bind(core, cutoff, name, ral=ral)
+            finalize(core)
+            return
     if name == "tucip":
         from .clouds import bind
 

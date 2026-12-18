@@ -25,7 +25,7 @@ from .lower import affine_sums, lower, radial_names
 from .optimize import plan, split_radial
 
 
-_FRAME_OPS = {"rotate", "rotate_inv", "rotate_transpose", "gather_degree_rotate", "rotated_sum", "zonal_inverse"}
+_FRAME_OPS = {"rotate", "rotate_inv", "rotate_transpose", "gather_degree_rotate", "rotated_sum", "zonal_inverse", "ral_so2"}
 
 
 def _window(spec, cutoff=None):
@@ -344,6 +344,7 @@ class RecipeBlock(Block):
             op.kind in ("species", "species_table", "species_select") and op.literal["endpoint"] != "node" for op in ops
         )
         self.frame = frame if any(op.kind in _FRAME_OPS for op in ops) else None
+        self.uses_ral = any(op.kind in ("ral_product", "ral_so2") for op in ops)
         self.radial = None
         self.radial_inputs = {}
         self.cache_key = None
@@ -464,6 +465,7 @@ class RecipeBlock(Block):
             wigner,
             inverse,
             *molecules,
+            **({"ral_distance": ctx.edge_length()} if self.uses_ral else {}),
             **({"radial_cache": cache} if cache is not None and self.fn_inputs else {}),
         )
         if prefix is not None:
@@ -599,12 +601,20 @@ def _requires(blocks, spec):
     )
 
 
-def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -> ComposableCore:
+def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False, ral=None) -> ComposableCore:
     """Build an unwrapped Core. Set optimize=False for the explicit PyTorch graph.
 
     Disable fuse_edges to isolate spherical message fusion from earlier rewrites.
     Cartesian rotation is an independent opt-in for low degrees.
+    Distance-dependent angular resolution requires an explicit enabled mapping.
     """
+    if ral is not None:
+        from .ral import enabled
+
+        if "ral" in spec:
+            raise ValueError("specify ral once in the recipe or compiler options")
+        if enabled(ral):
+            spec = {**spec, "ral": ral}
     for name, flag in (("optimize", optimize), ("fuse_edges", fuse_edges), ("use_cartesian", use_cartesian)):
         if type(flag) is not bool:
             raise ValueError(f"{name} must be boolean")
@@ -709,6 +719,7 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
     )
     operations = [op for program in programs.values() for op in program.ops]
     kinds = {op.kind for op in operations}
+    kinds.update(op.literal["product"] for op in operations if op.kind == "ral_product")
     legacy_split = any(
         op.kind == "irreps_bilinear_split" and not op.literal.get("copy_major", True) for op in operations
     )
@@ -985,4 +996,10 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
 
         core.cutoff_sr = spec["cutoff"]
         register_path_radial(core, embedding.geometry.spherical, "embed.geometry.spherical")
+    if "ral" in spec:
+        from .ral import enabled, finalize
+
+        if enabled(spec["ral"]):
+            core.recipe_plan["ral"] = deepcopy(spec["ral"])
+            finalize(core)
     return core

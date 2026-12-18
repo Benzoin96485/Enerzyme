@@ -148,6 +148,36 @@ class L2Penalty:
         yield LossComponent(value, 1, self.weight)
 
 
+class RALPenalty:
+    """Weighted mean occupancy per angular degree during radius learning."""
+
+    def __init__(self, weights, weight=1.0, warmup_steps=0):
+        if (not isinstance(weights, (list, tuple)) or not weights
+                or not all(type(w) in (int, float) and math.isfinite(w) and w >= 0 for w in (*weights, weight))):
+            raise ValueError("ral_penalty needs nonnegative weights for degrees 2..lmax")
+        if type(warmup_steps) is not int or warmup_steps < 0:
+            raise ValueError("ral_penalty.warmup_steps must be a nonnegative integer")
+        self.weights = tuple(weights)
+        self.weight = weight
+        self.warmup_steps = warmup_steps
+        self.set_training_step(0)
+
+    def set_training_step(self, step):
+        self.factor = min(step / self.warmup_steps, 1.) if self.warmup_steps else 1.
+
+    def components(self, output, target):
+        gates = output.get("ral_gates")
+        if gates is None or gates.shape[1] != len(self.weights):
+            raise ValueError("ral_penalty requires learnable ral and one weight per gated degree")
+        count = gates.shape[0]
+        value = (gates * gates.new_tensor(self.weights)).sum() / max(count, 1)
+        yield LossComponent(value, count, self.weight * self.factor)
+
+    def __call__(self, output, target):
+        part = next(self.components(output, target))
+        return part.weighted(part.mean)
+
+
 class CFMLoss:
     """Conditional flow matching loss: match per-atom velocities to label minus init.
 
@@ -219,8 +249,12 @@ def _statistics(parts):
     return means, counts, torch.stack((totals, counts))
 
 
-def training_loss(loss_terms, output, target):
+def training_loss(loss_terms, output, target, *, global_step=None):
     """Full-batch objective, with rank gradients scaled for DDP's averaging."""
+    if global_step is not None:
+        for term in loss_terms.values():
+            if hasattr(term, "set_training_step"):
+                term.set_training_step(global_step)
     if not dist.is_initialized() or dist.get_world_size() == 1:
         return sum(term(output, target) for term in loss_terms.values())
     parts = list(_loss_components(loss_terms, output, target))
@@ -282,6 +316,7 @@ LOSS_REGISTER = {
     "nll": NLLLoss,
     "nll_var_only": NLLLossVarOnly,
     "l2_penalty": L2Penalty,
+    "ral_penalty": RALPenalty,
     "crps": CRPSLoss,
     "cfm": CFMLoss,
 }

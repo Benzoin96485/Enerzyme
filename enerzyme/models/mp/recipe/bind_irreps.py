@@ -398,8 +398,10 @@ def _extract(program, inputs, outputs):
     return program
 
 
-def bind_irreps(core, cutoff, preset):
+def bind_irreps(core, cutoff, preset, *, ral=False):
     spec, layers = _template(core, cutoff)
+    if ral:
+        spec["ral"] = ral
     _, programs = check_recipe(spec)
     bindings, ports, rewrites = {}, {}, []
     metadata = {}
@@ -418,6 +420,10 @@ def bind_irreps(core, cutoff, preset):
             block.architecture = core.architecture
         program, edits = plan(_extract(programs[name], inputs, outputs), True)
         edits += [f"indexed_contraction {op.name}" for op in program.ops if op.kind == "irreps_symmetric_indexed"]
+        if ral:
+            from .ral import bind as bind_ral
+
+            bind_ral(block, program, paths)
         _check_paths(block, paths, name)
         block.recipe_angular = any(op.kind in ("irreps_harmonics", "irreps_so3_harmonics") for op in program.ops)
         block.fn = _lower(program, inputs, paths)
@@ -437,6 +443,8 @@ def bind_irreps(core, cutoff, preset):
 
 
 def _run(block, ctx, extra, angular, **options):
+    if hasattr(block, "ral"):
+        options["ral_distance"] = ctx.edge_length()
     if block.recipe_angular:
         options["sh"] = angular
     code = None if torch.compiler.is_compiling() else ctx.cache.get(("recipe_execution", block))
@@ -493,7 +501,8 @@ def mace_step(block, state, ctx, attrs, angular):
 def nequip_step(block, state, ctx):
     layer = block.module.interaction
     # The native empty-edge path leaves the radial weights disconnected.
-    if not ctx.num_edges or _instrumented(block.module, layer, layer.tp, layer.radial_mlp, layer.radial_mlp.net):
+    if not ctx.num_edges or (not hasattr(block, "ral") and
+                             _instrumented(block.module, layer, layer.tp, layer.radial_mlp, layer.radial_mlp.net)):
         return None
     extra = (ctx.inputs["atom_embedding"], None, state.equi)
     (out,) = _run(block, ctx, extra, state.edge, radial_cache=_radial_cache(ctx))

@@ -1,0 +1,49 @@
+# Small eSEN with trainable per-block radii. The loss scale is illustrative.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: esen
+      active: true
+      loss:
+        mae: {E: 1, Fa: 52.917721}
+        ral_penalty: {weights: [0.01, 0.02, 0.04], warmup_steps: 3000}
+      build_params:
+        dim_embedding: 32
+        num_rbf: 10
+        max_Za: 94
+        cutoff_sr: 6.0
+        cutoff_fn: null
+        block_backend: recipe
+        ral:
+          enabled: true
+          mode: gated
+          radii: [4.25, 3.25, 2.75]
+          widths: [2.0, 2.0, 2.0]
+          learnable: true
+          reflection_symmetric: true
+      layers:
+        - name: RangeSeparation
+        - name: GaussianRBF
+          params: {flavor: esen, apply_cutoff_fn: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+          params:
+            sphere_channels: 32
+            hidden_channels: 32
+            edge_channels: 32
+            num_layers: 2
+            lmax: 4
+            mmax: 4
+            act_type: gate
+            mlp_type: spectral
+            use_envelope: true
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: mlp
+            num_hidden_layers: 2
+            use_bias_out: true
+            activation_fn: swish
+            keep_feature: false
+        - name: EnergyReduce
+        - name: Force

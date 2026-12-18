@@ -85,8 +85,10 @@ def lower_block(program, inputs, paths):
     return lower(program, inputs, True, bindings=paths, functional_activations=True, emit_bound_module=emit_module)
 
 
-def bind(core, cutoff, name):
+def bind(core, cutoff, name, *, ral=False):
     spec, seed, paths, ports = make_template(core, cutoff)
+    if ral:
+        spec["ral"] = ral
 
     def prepare(current, program, local):
         layer = current.module
@@ -175,10 +177,12 @@ def _inverse(block, state, ctx, wigner):
 class _SphereStep(FnBlock):
     def forward(self, state, ctx):
         layer, aux = self.module, state.aux
-        if _native(layer, ctx):
+        if not ctx.num_edges or (not hasattr(self, "ral") and _native(layer, ctx)):
             return super().forward(state, ctx)
         args = {}
         if self.architecture == "esen":
+            if hasattr(self, "ral"):
+                args["ral_distance"] = aux["distance"]
             wigner = _orders(self, state, ctx)
             extra = state.equi, aux["radial"]
             if self.envelope:

@@ -1,0 +1,35 @@
+# Small degree-three NequIP. All experts share the radial network.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: nequip
+      active: true
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 32
+        num_rbf: 8
+        max_Za: 94
+        cutoff_sr: 5.0
+        block_backend: recipe
+        ral:
+          enabled: true
+          mode: bands
+          radii: [3.75, 2.75]
+          experts: [1, 2, 3]
+          transition_width: 0.15
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: nequip, trainable: false, polynomial_p: 6}
+        - name: RandomAtomEmbedding
+        - name: Core
+          params: {num_layers: 3, l_max: 3, num_features: 16, parity: true, avg_num_neighbors: 1.0}
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: dense, use_bias: false}
+        - name: AtomicAffine
+          params:
+            shifts: {Ea: {values: 0, learnable: true}}
+            scales: {Ea: {values: 1, learnable: true}}
+        - name: EnergyReduce
+        - name: Force

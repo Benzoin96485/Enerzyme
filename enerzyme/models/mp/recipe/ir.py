@@ -507,6 +507,7 @@ def check_recipe(spec):
         from .v2 import check_options
 
         extra -= {
+            "ral",
             "equivariance_group",
             "site_bounds",
             "bond_graph",
@@ -787,4 +788,9 @@ def check_recipe(spec):
             ),
             "isolated_references requires local message passing and scalar layer outputs",
         )
+    if "ral" in spec:
+        from .ral import enabled, transform
+
+        if enabled(spec["ral"]):
+            programs = transform(programs, spec["ral"], spec["cutoff"])
     return state, programs

@@ -236,6 +236,8 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
     if radial_sources:
         # The projection cache is keyed by the actual pre-Core field.
         projections = {k: radial_sources.get(source, source) for k, source in projections.items()}
+    uses_ral = any(op.kind in ("ral_product", "ral_so2") for op in program.ops)
+    distance = graph.placeholder("ral_distance") if uses_ral else None
     cache = graph.placeholder("radial_cache", default_value=None) if projections else None
     values = {"x": x, "v": v, "rbf": rbf, "window": window}
     reads = {key for op in program.ops for key in op.inputs}.union(program.returns)
@@ -301,6 +303,12 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
                 modules.add_module(key, factory())
             return graph.get_attr(key) if attribute else graph.call_module(key, nodes)
 
+        if kind in ("ral_product", "ral_so2"):
+            from .ral import emit
+
+            values[op.name] = emit(graph, module, modules, op, inputs, args, program.sphere,
+                                   distance, auxiliary[2], auxiliary[3])
+            continue
         if bindings is not None and emit_bound_op is not None:
             # A live state can have a different physical representation
             # from the real-valued ports of the exported program.
