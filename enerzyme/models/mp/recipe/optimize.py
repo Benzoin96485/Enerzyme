@@ -79,7 +79,11 @@ def split_radial(program: Program):
         # An optimizer temporary (e.g. a projection hoisted across incoming)
         # belongs to the original dynamic module in both execution modes.
         node_table = op.kind == "species" and op.literal["endpoint"] == "node"
-        if op.kind in pointwise and not node_table and not op.name.startswith("_") and fixed.issuperset(op.inputs):
+        # An explicit channel product can lower to mul. Both spellings
+        # must retain the same parameter owner in a repeated block.
+        channel_product = op.kind == "contract" and op.literal["equation"] == "c,c->c"
+        if ((op.kind in pointwise or channel_product) and not node_table
+                and not op.name.startswith("_") and fixed.issuperset(op.inputs)):
             radial.append(op)
             fixed.update(op.outputs)
         else:

@@ -26,6 +26,13 @@ except ImportError:  # pragma: no cover - optional dependency
 TORCH_SCATTER_MAX_NUMEL = 4 * 2**20
 
 
+def validate_accumulation_precision(precision: str) -> str:
+    """Local reduction precision, independent of the model parameter dtype."""
+    if precision not in ("native", "float64"):
+        raise ValueError("accumulation_precision must be 'native' or 'float64'")
+    return precision
+
+
 def batch_size_from_counts(counts) -> Optional[int]:
     """Number of structures described by the batch's per-structure atom counts."""
     if isinstance(counts, (tuple, list)) or getattr(counts, "ndim", 0) > 0:
@@ -106,6 +113,16 @@ def scatter_sum(src: Tensor, index: Tensor, dim_size: Optional[int] = None, dim:
         else:
             out.index_add_(dim, index, src)
     return out.narrow(dim, 0, size).contiguous() if pad else out
+
+
+def component_sum(message: Tensor, index: Tensor, n: int) -> Tensor:
+    """Sum per-row component arrays without losing their original layout."""
+    # CPU Inductor can give wrong coordinate VJPs for three-axis index_add_
+    # and corrupt the residual when its output also feeds a concatenation.
+    # Keep the components of each edge in one row until after the reduction.
+    if torch.compiler.is_compiling() and message.device.type == "cpu":
+        return scatter_sum(message.flatten(1), index, n).unflatten(1, message.shape[1:])
+    return scatter_sum(message, index, n)
 
 
 def scatter_count(index: Tensor, dim_size: Optional[int] = None, dtype: torch.dtype = torch.float32) -> Tensor:

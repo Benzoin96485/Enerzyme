@@ -106,6 +106,7 @@ def _build_layers(Core, layer_params, build_params, verbose, preset=None):
         params = layer_param.get("params", dict())
         if layer_name == "Core":
             params = dict(params)
+            precision_spans = params.pop("precision_spans", None)
             block_backend = params.pop("block_backend", build_params.get("block_backend", "native"))
             if block_backend not in ("native", "recipe"):
                 raise ValueError("block_backend must be native or recipe")
@@ -148,6 +149,9 @@ def _build_layers(Core, layer_params, build_params, verbose, preset=None):
 
     if hasattr(core, "build"):
         core.build(built_layers)
+        if precision_spans is not None:
+            from .mp.precision_core import bind_precision_spans
+            bind_precision_spans(core, precision_spans)
         if joint_if_fx and cuda_inference is None and core._scripted_force_kernels:
             # A scripted e3nn kernel cannot enter a joint VJP. Keep separate
             # CUDA inference so the surrounding layers can still compile.

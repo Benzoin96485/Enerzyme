@@ -34,6 +34,10 @@ def default_layers(spec):
     from ..mp.recipe.ir import _width
 
     state, _ = check_recipe(spec)
+    if "clouds" in spec:
+        from ..tucip import DEFAULT_LAYER_PARAMS as cloud_layers
+
+        return deepcopy(cloud_layers)
     channels = spec["channels"]
     if "readout" in spec and "Ea" not in spec["readout"]["fields"]:
         raise ValueError("the default Modelhub energy template requires an Ea readout")

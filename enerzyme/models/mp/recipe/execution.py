@@ -53,6 +53,7 @@ class Execution:
     per_edge: tuple[int, ...]
     per_triplet: tuple[int, ...]
     per_slot: int = 0
+    node_local: bool = False
 
     def workspace(self, ctx, layout, *, nodes=None):
         # Additional table, projected and packed values. CUDA calibration
@@ -69,7 +70,44 @@ class Execution:
         return elements * _edge_input(ctx).element_size()
 
 
-def _compile(alt, code, packed, columns, *, packed_shells=0):
+# Only row-preserving operators whose entire computation is accounted for by
+# their typed inputs and outputs. A reduction also returns nodes, but depends
+# on a second domain. New operators default to exact workload matching.
+_ROW_LOCAL = frozenset((
+    "sparse_cg", "exchange_cg", "shared_cg", "irreps_symmetric", "irreps_symmetric_indexed",
+    "linear", "linear_no_bias", "parallel_linear", "contract", "mul", "dot", "shared_outer",
+    "cartesian_contract", "component_head_dot", "irreps_fc", "irreps_fc_rs", "project_uvw",
+))
+
+
+def _node_local(reference, alt):
+    """Check both sides of every edit, including absorbed and inserted ops."""
+    if alt.grouped or not alt.sites:
+        return False
+    changed = False
+    for name, program in alt.blocks.items():
+        original = reference.blocks[name]
+        if original is program:
+            continue
+        if original.returns != program.returns or any(
+            original.ports[k] != program.ports[k] for k in original.ports.keys() & program.ports.keys()
+        ):
+            return False
+        before = {op.name: op for op in original.ops}
+        after = {op.name: op for op in program.ops}
+        for ops, other, ports in ((before, after, original.ports), (after, before, program.ports)):
+            for key, op in ops.items():
+                if op == other.get(key):
+                    continue
+                changed = True
+                if op.kind not in _ROW_LOCAL or any(
+                    k not in ports or ports[k].domain != "node" for k in (*op.inputs, *op.outputs)
+                ):
+                    return False
+    return changed
+
+
+def _compile(alt, code, packed, columns, *, reference, packed_shells=0):
     fixed = packed if alt.grouped else 0
     per_node = 0
     per_edge = [0] * len(code)
@@ -77,7 +115,57 @@ def _compile(alt, code, packed, columns, *, packed_shells=0):
     per_slot = 0
     for i, program in enumerate(alt.blocks.values()):
         for op in program.ops:
-            if op.kind == "species_projection":
+            if op.kind == "parallel_linear":
+                outputs = sum(program.ports[k].width for k in op.outputs)
+                fixed += (program.ports[op.inputs[0]].width + 1) * outputs
+            elif op.kind == "gaussian_overlap" and op.literal:
+                per_edge[i] += 9
+            elif op.kind == "shared_outer":
+                port = program.ports[op.name]
+                width = math.prod(port.shape)
+                if port.domain == "triplet":
+                    per_triplet[i] += width
+                elif port.domain == "edge":
+                    per_edge[i] += width
+                else:
+                    per_node += width
+            elif op.kind in ("project_uvu", "factor_uvu", "project_uvw", "reduce_product"):
+                fixed += op.literal["fixed"]
+                width = op.literal["per_row"]
+                # A fused sum retains intermediates on its input rows.
+                domain = program.ports[op.inputs[0]].domain
+                if op.kind == "reduce_product":
+                    pooled = op.literal["pooled"]
+                    if op.literal["reduce"] == "sum_triplets":
+                        per_edge[i] += pooled
+                    else:
+                        per_node += pooled
+                if domain == "edge":
+                    per_edge[i] += width
+                elif domain == "triplet":
+                    per_triplet[i] += width
+                else:
+                    per_node += width
+            elif op.kind in ("exchange_cg", "shared_cg"):
+                from .products import sparse_workspace
+
+                banks, rows = sparse_workspace(op, program.ports)
+                fixed += banks
+                if program.ports[op.name].domain == "node":
+                    per_node += rows
+                else:
+                    per_edge[i] += rows
+            elif op.kind == "factored_contraction":
+                # Pool one complete argument before contracting at the destination.
+                width = math.prod(program.ports[op.inputs[1]].shape)
+                if op.literal["reduce"] == "sum_triplets":
+                    per_edge[i] += width
+                else:
+                    per_node += width
+            elif op.kind == "compact_cloud_pairs":
+                # Upper bound at full occupancy, including three int64 indices.
+                per_edge[i] += 6 + 3 + 2 + sum(math.prod(program.ports[k].shape) for k in op.inputs[-2:])
+            elif op.kind == "species_projection":
                 fixed += op.literal["elements"] * op.literal["widths"][0]
             elif op.kind == "gather_concat_projection":
                 # Each selected side has one projected node table and one
@@ -187,7 +275,8 @@ def _compile(alt, code, packed, columns, *, packed_shells=0):
                     per_edge[i] += math.prod(port.shape)
     return Execution(
         alt.describe(), code, alt.grouped, fixed, columns if alt.grouped else 0,
-        per_node, tuple(per_edge), tuple(per_triplet), per_slot
+        per_node, tuple(per_edge), tuple(per_triplet), per_slot,
+        node_local=not (any(per_edge) or any(per_triplet) or per_slot) and _node_local(reference, alt),
     )
 
 
@@ -366,6 +455,11 @@ class RecipeSearch:
             layout.append([ctx.num_edges, 0])
             trainable.extend(p.requires_grad for p in model.embed.parameters())
         variants = []
+        node_graphs = set()
+        plain_rows = (
+            model.node_field != "edge_embedding" and "stages" not in binding
+            and "biknn_graph" not in ctx.inputs
+        )
         for c in candidates:
             key = c.key
             # Canonicalize dormant stages first. An unmeasured equivalent
@@ -374,6 +468,8 @@ class RecipeSearch:
                 continue
             if c.per_slot:
                 key = dict(key, slot_shape=list(ctx.inputs["biknn_graph"].neighbor_index.shape[1:]))
+            if c.node_local and plain_rows:
+                node_graphs.add(key["graph_id"])
             variants.append((c, key, c.workspace(ctx, layout, nodes=nodes)))
         if not variants:
             return self.reference
@@ -382,6 +478,7 @@ class RecipeSearch:
             "recipe_contractions",
             x,
             variants,
+            node_graphs=node_graphs,
             nodes=nodes,
             layout=layout,
             trainable=trainable,
@@ -444,6 +541,9 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
                 else:
                     cache[key] = _lower_block(program, model.blocks[index], calls[name] > 1, fuse_edges)
             code.append(cache[key])
-        return _compile(alt, tuple(code), packed, columns, packed_shells=0 if shells is None else shells.numel())
+        return _compile(
+            alt, tuple(code), packed, columns, reference=reference,
+            packed_shells=0 if shells is None else shells.numel(),
+        )
 
     return RecipeSearch(compile_one(reference), tuple(map(compile_one, candidates)), truncated, strategy)

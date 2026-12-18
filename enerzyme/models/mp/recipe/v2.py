@@ -7,7 +7,7 @@ from .ir import Op, Port, Sphere, _name, _positive, _require, _width
 from . import focus as focus_ops
 from . import conditioning, moments, polar, roles
 from . import biknn, directional
-from . import line, spin
+from . import line, sites, spin
 from . import axial, density, fragments, ladder, neighbors, pair, powers, recouple, rotary, sphere_nn, stf, vector
 from . import cartesian_moments, descriptor, matrix, polynomial
 
@@ -229,6 +229,7 @@ def check_options(spec):
 
 
 _PLAIN = {
+    **sites.PLAIN,
     **directional.PLAIN,
     **spin.PLAIN,
     **polynomial.PLAIN,
@@ -293,6 +294,7 @@ _PLAIN = {
 }
 _LITERAL = {
     **biknn.LITERAL,
+    **sites.LITERAL,
     **directional.LITERAL,
     **line.LITERAL,
     **polynomial.LITERAL,
@@ -373,6 +375,7 @@ _LITERAL = {
     "head_norm": 1,
     "head_score": 1,
     "head_dot": 2,
+    "contract": None,  # arity comes from the indexed equation
     "attention": 2,
 }
 
@@ -413,6 +416,8 @@ def instruction(names, kind, inputs, ports, channels, sphere, sphc, slot_options
     arity = _PLAIN.get(kind, _LITERAL.get(kind))
     if kind in ("vector_norm", "multipole_field") and len(inputs) == arity + 1:
         arity += 1  # optional scalar charge alongside the dipoles
+    if kind == "irreps_fc" and len(inputs) == 3:
+        arity = 3  # An explicit row of channel weights replaces the shared bank.
     if kind == "so3_linear" and len(inputs) == 2:
         arity = 2  # Apply one projection to two independently indexed banks.
     if kind == "species_mlp" and len(inputs) == 2:
@@ -461,6 +466,12 @@ def instruction(names, kind, inputs, ports, channels, sphere, sphc, slot_options
 
 
 def _infer(kind, args, opt, channels, sphere, sphc):
+    if kind == "contract":
+        from .contractions import infer
+
+        return infer(args, opt)
+    if kind in sites.PLAIN or kind in sites.LITERAL:
+        return sites.infer(kind, args, opt)
     if kind in spin.PLAIN or kind in spin.LITERAL:
         return spin.infer(kind, args, opt, channels)
     if kind in biknn.PLAIN or kind in biknn.LITERAL:

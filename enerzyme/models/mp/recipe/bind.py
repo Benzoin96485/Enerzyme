@@ -306,7 +306,7 @@ INTERACTION_PRESETS = (SO2_PRESETS | FOCUS_PRESETS | CLUSTER_PRESETS | VECTOR_PR
                        | {"physnet", "spookynet", "xpainn", "allegro", "grace", "leftnet", "reann", "equireann"})
 PATH_PRESETS = {"dimenet", "dimenet++"}
 BINDINGS = (_HOMOGENEOUS.keys() | SPHERICAL_PRESETS | MATERIAL_PRESETS | LINE_PRESETS
-            | INTERACTION_PRESETS | PATH_PRESETS | IRREPS_PRESETS | {"cace"})
+            | INTERACTION_PRESETS | PATH_PRESETS | IRREPS_PRESETS | {"cace", "tucip"})
 
 
 def interactions(binding, *, include_embedding=False):
@@ -378,6 +378,10 @@ def stage_programs(binding):
 
 
 def lower_stage(program, stage):
+    if "x" in program.ports and program.ports["x"].domain == "cloud":
+        from .clouds import lower_clouds
+
+        return lower_clouds(program)
     return lower(program, stage["extra"], True, bindings=stage["paths"],
                  functional_activations=stage["functional_activations"], radial_sources=stage["radial_sources"])
 
@@ -499,6 +503,11 @@ def bind_recipe_blocks(core, preset=None, *, cutoff=None):
     allow_empty = name in TENSOR_PRESETS or name in ("cace", "alignn", "reann", "equireann", "allscaip")
     if name not in BINDINGS or (not core.blocks and not allow_empty):
         raise ValueError(f"block_backend recipe requires a supported nonempty preset, got {name!r}")
+    if name == "tucip":
+        from .clouds import bind
+
+        bind(core)
+        return
     if name in INTERACTION_PRESETS:
         interaction_adapter(name).bind(core, cutoff, name)
         return

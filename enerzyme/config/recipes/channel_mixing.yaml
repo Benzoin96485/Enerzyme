@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# Three full channel maps. The edge weights need not preserve the input multiplicity.
+schema: 2
+channels: 4
+num_rbf: 8
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+blocks:
+  update:
+    ops:
+      - [atoms, sender, x]
+      - [basis, irreps_harmonics, 1]
+      - [seed, degree_modulate, rbf, atoms, basis]
+      - [environment, sum_receiver, seed]
+      - [source, sender, environment]
+      - [filter, irreps_linear, basis, "2x0e + 2x1o"]
+      # source has four channels per type. Each path needs 4 * 2 * w weights.
+      - [radial, radial_mlp, rbf, [4C, 64]]
+      - [weights, mul, radial, window]
+      - [message, irreps_fc, source, filter, weights, {
+          out: "3x0e + 2x2e",
+          paths: [[1, 1, 1], [0, 0, 0], [1, 1, 0]]
+        }]
+      - [pooled, sum_receiver, message]
+      - [[scalar, quad], irreps_unpack, pooled]
+      - [power, norm, quad, 1.0e-8]
+      - [features, concat, scalar, power]
+      - [change, linear_no_bias, features, C]
+      - [updated, add, x, change]
+    returns: {x: updated}
+schedule: [update]

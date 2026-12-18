@@ -37,28 +37,22 @@ def _screened_pair(Z, P, D, E, RECEIVER, SENDER, S, C, B, G, Y, DP, DD, DE, PART
     p = tl.load(P + i, valid, 1.) + tl.load(P + j, valid, 1.)
     d = tl.load(D + edge, valid, 1.)
     if COVALENT:
-        # E stores a node radius here. Keep powers and additions in the same
-        # order as polynomial_envelope, including the strict upper cutoff.
+        # Covalent radii use the same two polynomial forms as polynomial_envelope.
+        # This kernel is restricted to p=5 or p=6 by fused().
         radius = tl.maximum(tl.load(E + i, valid, 1.) + tl.load(E + j, valid, 1.), 1e-6)
-        x = tl.div_rn(d, radius)
-        inside = x < 1.
-        x = tl.where(inside, x, 0.)
-        a0 = -(exponent + 1.) * (exponent + 2.) * 0.5
-        a1 = exponent * (exponent + 2.)
-        a2 = -exponent * (exponent + 1.) * 0.5
-        xp = libdevice.pow(x, exponent)
-        xp1 = libdevice.pow(x, exponent + 1.)
-        xp2 = libdevice.pow(x, exponent + 2.)
-        env = tl.where(inside, 1. + a0 * xp + a1 * xp1 + a2 * xp2, 0.)
+        x = tl.minimum(tl.div_rn(d, radius), 1.)
+        t = 1. - x
+        xm2 = libdevice.pow(x, exponent - 2.)
+        low = 1. - (xm2 * x * x) * (1. + t * (exponent + t * (exponent * (exponent + 1.) * 0.5)))
+        tail = 15. + x * tl.where(exponent == 6., 21., 0.)
+        high = t * t * t * (1. + x * (3. + x * (6. + x * (10. + x * tail))))
+        env = tl.where(x < 0.5, low, high)
         if ORDER > 0:
-            xm = libdevice.pow(x, exponent - 1.)
-            de = (a2 * (exponent + 2.) * xp1 + a1 * (exponent + 1.) * xp + a0 * exponent * xm) / radius
-            de = tl.where(inside, de, 0.)
+            coefficient = -0.5 * exponent * (exponent + 1.) * (exponent + 2.)
+            partial = coefficient * xm2 * t / radius
+            de = partial * x * t
         if ORDER == 2:
-            xm2 = libdevice.pow(x, exponent - 2.)
-            dde = (a2 * (exponent + 2.) * (exponent + 1.) * xp
-                   + a1 * (exponent + 1.) * exponent * xm + a0 * exponent * (exponent - 1.) * xm2)
-            dde = tl.where(inside, dde / (radius * radius), 0.)
+            dde = partial * ((exponent - 1.) * t - 2. * x) / radius
     else:
         env = tl.load(E + edge, valid, 0.)
     if S is None:

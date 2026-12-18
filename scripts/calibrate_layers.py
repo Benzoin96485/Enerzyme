@@ -26,6 +26,15 @@ def _transfer(data, device, dtype):
     }
 
 
+def _validation_inputs(args, model, dtype):
+    """Stream ordinary replays. Only a precision search needs them before timing."""
+    for frame in dict.fromkeys(args.holdout or ()):
+        yield "holdout", frame, _transfer(hcg_batch(frame, "cpu"), args.device, dtype)
+    for seed in dict.fromkeys(args.holdout_seeds or ()):
+        sample = make_batch(random_molecules(seed, [args.atoms]), dtype)
+        yield "holdout_seeds", seed, role_probe_inputs(model, _transfer(sample, args.device, dtype))
+
+
 def _replay(model, batch, policy, repeats, *, tolerance=None):
     """Use the installed policy on a new geometry, without adding evidence to it."""
 
@@ -64,12 +73,34 @@ def _replay(model, batch, policy, repeats, *, tolerance=None):
                 operations=e["workload"].get("operations"),
                 sites=e["workload"].get("sites"),
                 graph_id=e["workload"].get("graph_id"),
+                node_local=e.get("node_local"),
+                layout=e["workload"].get("layout"),
+                source_edges=e.get("source_edges"),
                 selected=e["selected"],
                 reason=e["reason"],
             )
             for e in events
         ],
     )
+
+
+def _guard_recipe_replay(records, trials):
+    """Disable this model's graph search if its selected graph failed replay.
+
+    A runner-up also lacks evidence on the failing geometry. Keep timings
+    for inspection but do not silently dispatch another graph instead.
+    """
+    failed = [
+        label for label, replay in trials.items()
+        if not replay["verified"] and any(
+            item["selected"] and item["rule"] == "recipe_contractions" for item in replay["choices"]
+        )
+    ]
+    if failed:
+        for row in records:
+            if row["workload"]["rule"] == "recipe_contractions":
+                row.update(verified=False, failed_replays=failed)
+    return failed
 
 
 def main():
@@ -84,7 +115,11 @@ def main():
     parser.add_argument("--mode", choices=("train", "eval", "frozen"), default="frozen")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
-    parser.add_argument("--reference", choices=("native", "float64"), default="native")
+    parser.add_argument("--reference", choices=("native", "float64"))
+    parser.add_argument("--auto-precision", action="store_true",
+                        help="infer local FP64 regions on FP32 first, then calibrate fusions against FP64")
+    parser.add_argument("--calibration-seeds", type=int, nargs="+",
+                        help="additional molecules for --auto-precision selection before fusion timing")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--atoms", type=int, default=64)
     source.add_argument("--hcg-frame", type=int, choices=range(7))
@@ -111,6 +146,10 @@ def main():
     parser.add_argument("--workspace-mib", type=int, default=32)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.auto_precision and (args.dtype != "float32" or args.reference == "native"):
+        parser.error("--auto-precision requires --dtype float32 and --reference float64")
+    if args.reference is None:
+        args.reference = "float64" if args.auto_precision else "native"
     if (args.config or args.recipe) and args.out.resolve() == (args.config or args.recipe).resolve():
         parser.error("--out must differ from the model configuration")
     if args.ff and not args.config:
@@ -123,6 +162,10 @@ def main():
         parser.error("--holdout needs --hcg-frame and separate test frames")
     if args.holdout_seeds and (args.hcg_frame is not None or any(s < 0 or s == 25 for s in args.holdout_seeds)):
         parser.error("--holdout-seeds needs synthetic inputs and nonnegative seeds other than calibration seed 25")
+    seeds = tuple(dict.fromkeys(args.calibration_seeds or ()))
+    if seeds and (not args.auto_precision or args.hcg_frame is not None
+                  or any(s < 0 or s == 25 or s in (args.holdout_seeds or ()) for s in seeds)):
+        parser.error("--calibration-seeds needs synthetic --auto-precision inputs distinct from 25 and holdouts")
     if args.atoms < 2 or args.repeats < 3 or args.workspace_mib < 1 or args.expected_calls < 1:
         parser.error("need >=2 atoms, >=3 repeats and positive budget and calls")
     if args.activate_zero_matrices is not None and not 0 < args.activate_zero_matrices < float("inf"):
@@ -197,6 +240,23 @@ def main():
         model.to(device=args.device, dtype=dtype).train(args.mode == "train")
         if args.mode == "frozen":
             model.requires_grad_(False)
+        validation = _validation_inputs(args, model, dtype)
+        if args.auto_precision:
+            from enerzyme.models.mp.precision import compile_precision
+
+            validation = list(validation)
+            extra = [role_probe_inputs(model, _transfer(make_batch(random_molecules(seed, [args.atoms]), dtype),
+                                                        args.device, dtype)) for seed in seeds]
+            model, precision = compile_precision(
+                model, batch, calibration_batches=extra, holdouts=[data for _, _, data in validation],
+                tolerance=1e-4 if args.tolerance is None else args.tolerance, max_variants=args.max_variants,
+            )
+            precision["calibration_seeds"] = list(seeds)
+            precision["validation_inputs"] = [f"{kind}.{key}" for kind, key, _ in validation]
+            report.setdefault("precision", {})[name] = precision
+            print(name, "precision", precision["status"], precision.get("reason", precision["selected"]), flush=True)
+            if not precision["verified"]:
+                continue
         result = calibrate_layers(
             model,
             batch,
@@ -211,14 +271,19 @@ def main():
         if "search" in result:
             search = result["search"]
             print(name, len(search["candidates"]), "graphs", "truncated" if search["truncated"] else "complete")
-            if not result["reference_repeat_verified"]:
-                print(name, "reference repeat exceeded tolerance", result["reference_repeat_errors"])
             report.update(max_variants=result["max_variants"], algebra=result["algebra"],
                           search_strategy=result["search_strategy"])
             # A combined profile must not replace the first model's search
             # size or reference checks with those of the last model.
             details = report if len(names) == 1 else report.setdefault("searches", {}).setdefault(name, {})
-            for key in ("search", "reference_repeat_errors", "reference_repeat_verified"):
+            details["search"] = result["search"]
+        else:
+            details = report if len(names) == 1 else report.setdefault("controls", {}).setdefault(name, {})
+        if not result["reference_repeat_verified"]:
+            print(name, "reference repeat exceeded tolerance", result["reference_repeat_errors"])
+        for key in ("reference_repeat_errors", "reference_repeat_verified", "reference_controls",
+                    "float64_controls", "native_vs_float64", "native_verified"):
+            if key in result:
                 details[key] = result[key]
         if "native_errors" in result:
             report.setdefault("native_errors", {})[name] = result["native_errors"]
@@ -250,17 +315,18 @@ def main():
             selected = [item["sites"] or item["rule"] for item in replay["choices"] if item["selected"]]
             print(name, "replay", selected or "reference", "verified", replay["verified"],
                   "ms", replay["plain_ms"], "->", replay["auto_ms"])
-        if args.holdout:
-            report.setdefault("holdout", {})[name] = {
-                frame: _replay(model, _transfer(hcg_batch(frame, "cpu"), args.device, dtype), policy, **replay_options)
-                for frame in args.holdout
-            }
-        if args.holdout_seeds:
-            trials = report.setdefault("holdout_seeds", {})[name] = {}
-            for seed in dict.fromkeys(args.holdout_seeds):
-                sample = make_batch(random_molecules(seed, [args.atoms]), dtype)
-                data = role_probe_inputs(model, _transfer(sample, args.device, dtype))
-                trials[seed] = _replay(model, data, policy, **replay_options)
+        for kind, key, data in validation:
+            trials = report.setdefault(kind, {}).setdefault(name, {})
+            trials[key] = _replay(model, data, policy, **replay_options)
+        checks = {}
+        if args.replay:
+            checks["replay"] = report["replay"][name]
+        for group in ("holdout", "holdout_seeds"):
+            for key, trial in report.get(group, {}).get(name, {}).items():
+                checks[f"{group}.{key}"] = trial
+        failed = _guard_recipe_replay(result["records"], checks)
+        if failed:
+            print(name, "disabled recipe candidates after failed verification on", ", ".join(failed))
         del model
     args.out.write_text(json.dumps(report, allow_nan=False, indent=2) + "\n")
 

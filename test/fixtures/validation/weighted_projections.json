@@ -1,0 +1,592 @@
+{
+  "description": "End-to-end FP32 energy and force replay on initialized named models with the recipe backend. Timing and peak pairs are [plain, installed policy]. These measurements are not a dispatch profile.",
+  "targets": {
+    "cpu": {
+      "device": "cpu",
+      "torch": "2.13.0+cu126",
+      "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+      "threads": 1,
+      "precision": "highest",
+      "deterministic": false
+    },
+    "cuda": {
+      "device": "cuda",
+      "torch": "2.13.0+cu126",
+      "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+      "threads": 1,
+      "precision": "highest",
+      "deterministic": false,
+      "accelerator": "Tesla V100-PCIE-32GB",
+      "capability": [
+        7,
+        0
+      ],
+      "multiprocessors": 80,
+      "memory": 34072559616,
+      "cuda": "12.6",
+      "hip": null
+    }
+  },
+  "weighted_projection_groups": {
+    "botnet": {
+      "row": 2
+    },
+    "equflash": {
+      "row": 56
+    },
+    "equiformer": {
+      "row": 12,
+      "shared": 4
+    },
+    "mace": {
+      "row": 1
+    },
+    "mace_polar": {
+      "row": 1
+    },
+    "nequip": {
+      "row": 3
+    },
+    "tace": {
+      "row": 5
+    }
+  },
+  "method": {
+    "command": "python -m scripts.calibrate_layers --only {preset} --block-backend recipe --device {device} --dtype float32 --atoms {atoms} --mode {mode} --max-variants {max_variants} --workspace-mib {workspace_mib} --algebra --expected-calls 500 --repeats 8 --replay --holdout-seeds {same_edges_seed} 81 --out local.json",
+    "model_seed": 241,
+    "calibration_seed": 25,
+    "expected_calls": 500,
+    "warmup": 3,
+    "repeats": 8,
+    "holdout": "Reloaded the policy on the first seed >= 201 with the same count of directed edges. Seed 81 tests a changed edge count (3 repeats in the recheck).",
+    "training": "Squared energy and force loss with backward. Gradients count parameter tensors.",
+    "criterion": "max(abs(candidate - reference) / (1 + abs(reference))) <= 0.0001 for every output and gradient",
+    "search": "Bounded coverage search. Real profiles use paired measurements. No policy is shipped."
+  },
+  "cases": [
+    {
+      "preset": "equflash",
+      "device": "cpu",
+      "mode": "frozen",
+      "atoms": 8,
+      "workspace_mib": 512,
+      "max_variants": 5,
+      "truncated": true,
+      "same_edges_seed": 201,
+      "disposition": "verified",
+      "selected_workspace_mib": 43.9978,
+      "calibration_geometry": {
+        "edges": 56,
+        "selected": [
+          "factor_uvu"
+        ],
+        "sites": 8,
+        "verified": true,
+        "median_ms": [
+          505.3351,
+          318.8371
+        ],
+        "peak_mib": null,
+        "max_abs": {
+          "E": 0.0,
+          "Fa": 1.0132789611816406e-06
+        },
+        "outputs_elementwise": 6.36545735233085e-07,
+        "gradients": 0,
+        "gradients_elementwise": 0.0
+      },
+      "same_edges": {
+        "edges": 56,
+        "selected": [
+          "factor_uvu"
+        ],
+        "sites": 8,
+        "verified": true,
+        "median_ms": [
+          503.8892,
+          317.9385
+        ],
+        "peak_mib": null,
+        "max_abs": {
+          "E": 7.152557373046875e-07,
+          "Fa": 3.0919909477233887e-07
+        },
+        "outputs_elementwise": 3.0469968237412104e-07,
+        "gradients": 0,
+        "gradients_elementwise": 0.0
+      },
+      "changed_edges": {
+        "seed": 81,
+        "edges": 54,
+        "selected": false,
+        "verified": true
+      },
+      "holdout_speedup": 1.5849
+    },
+    {
+      "preset": "equflash",
+      "device": "cuda",
+      "mode": "frozen",
+      "atoms": 12,
+      "workspace_mib": 512,
+      "max_variants": 9,
+      "truncated": true,
+      "same_edges_seed": 206,
+      "disposition": "verified",
+      "selected_workspace_mib": 324.1042,
+      "calibration_geometry": {
+        "edges": 128,
+        "selected": [
+          "project_uvu"
+        ],
+        "sites": 8,
+        "verified": true,
+        "median_ms": [
+          147.0739,
+          135.5165
+        ],
+        "peak_mib": [
+          350.3247,
+          377.4707
+        ],
+        "max_abs": {
+          "E": 7.152557373046875e-07,
+          "Fa": 2.6226043701171875e-06
+        },
+        "outputs_elementwise": 1.0720315231083077e-06,
+        "gradients": 0,
+        "gradients_elementwise": 0.0
+      },
+      "same_edges": {
+        "edges": 128,
+        "selected": [
+          "project_uvu"
+        ],
+        "sites": 8,
+        "verified": true,
+        "median_ms": [
+          143.1513,
+          134.3887
+        ],
+        "peak_mib": [
+          349.3247,
+          377.4707
+        ],
+        "max_abs": {
+          "E": 7.152557373046875e-07,
+          "Fa": 2.1457672119140625e-06
+        },
+        "outputs_elementwise": 6.85060228988732e-07,
+        "gradients": 0,
+        "gradients_elementwise": 0.0
+      },
+      "changed_edges": {
+        "seed": 81,
+        "edges": 120,
+        "selected": false,
+        "verified": true
+      },
+      "holdout_speedup": 1.0652
+    },
+    {
+      "preset": "equflash",
+      "device": "cuda",
+      "mode": "frozen",
+      "atoms": 32,
+      "workspace_mib": 2048,
+      "max_variants": 5,
+      "truncated": true,
+      "same_edges_seed": 207,
+      "disposition": "rejected",
+      "selected_workspace_mib": 1797.2917,
+      "calibration_geometry": {
+        "edges": 710,
+        "selected": [
+          "project_uvu"
+        ],
+        "sites": 8,
+        "verified": true,
+        "median_ms": [
+          150.0903,
+          131.6415
+        ],
+        "peak_mib": [
+          1092.7065,
+          1206.5972
+        ],
+        "max_abs": {
+          "E": 0.0,
+          "Fa": 5.7220458984375e-06
+        },
+        "outputs_elementwise": 2.4501043753843987e-06,
+        "gradients": 0,
+        "gradients_elementwise": 0.0
+      },
+      "same_edges": {
+        "edges": 710,
+        "selected": [
+          "project_uvu"
+        ],
+        "sites": 8,
+        "verified": false,
+        "median_ms": [
+          143.9011,
+          130.3266
+        ],
+        "peak_mib": [
+          1086.6519,
+          1206.5972
+        ],
+        "max_abs": {
+          "E": 0.0,
+          "Fa": 0.0078125
+        },
+        "outputs_elementwise": 0.00023658615828026086,
+        "gradients": 0,
+        "gradients_elementwise": 0.0
+      },
+      "changed_edges": {
+        "seed": 81,
+        "edges": 656,
+        "selected": false,
+        "verified": true
+      }
+    },
+    {
+      "preset": "equflash",
+      "device": "cuda",
+      "mode": "train",
+      "atoms": 8,
+      "workspace_mib": 256,
+      "max_variants": 5,
+      "truncated": true,
+      "same_edges_seed": 201,
+      "disposition": "verified",
+      "selected_workspace_mib": 141.8542,
+      "calibration_geometry": {
+        "edges": 56,
+        "selected": [
+          "project_uvu"
+        ],
+        "sites": 8,
+        "verified": true,
+        "median_ms": [
+          427.6662,
+          373.8371
+        ],
+        "peak_mib": [
+          458.978,
+          473.2246
+        ],
+        "max_abs": {
+          "E": 1.1920928955078125e-06,
+          "Fa": 9.5367431640625e-07
+        },
+        "outputs_elementwise": 5.265854952085647e-07,
+        "gradients": 66,
+        "gradients_elementwise": 1.8308397784494446e-06
+      },
+      "same_edges": {
+        "edges": 56,
+        "selected": [
+          "project_uvu"
+        ],
+        "sites": 8,
+        "verified": true,
+        "median_ms": [
+          413.483,
+          366.8713
+        ],
+        "peak_mib": [
+          458.978,
+          473.2246
+        ],
+        "max_abs": {
+          "E": 2.384185791015625e-07,
+          "Fa": 3.8743019104003906e-07
+        },
+        "outputs_elementwise": 2.789158770610811e-07,
+        "gradients": 66,
+        "gradients_elementwise": 2.3367156245512888e-06
+      },
+      "changed_edges": {
+        "seed": 81,
+        "edges": 54,
+        "selected": false,
+        "verified": true
+      },
+      "holdout_speedup": 1.1271
+    },
+    {
+      "preset": "equiformer",
+      "device": "cpu",
+      "mode": "frozen",
+      "atoms": 36,
+      "workspace_mib": 64,
+      "max_variants": 12,
+      "truncated": true,
+      "same_edges_seed": 245,
+      "disposition": "reference",
+      "selected_workspace_mib": null,
+      "calibration_geometry": {
+        "edges": 608,
+        "selected": [],
+        "sites": 0,
+        "verified": true,
+        "median_ms": [
+          87.7478,
+          88.8957
+        ],
+        "peak_mib": null,
+        "max_abs": {
+          "E": 0.0,
+          "Fa": 0.0
+        },
+        "outputs_elementwise": 0.0,
+        "gradients": 0,
+        "gradients_elementwise": 0.0
+      },
+      "same_edges": {
+        "edges": 608,
+        "selected": [],
+        "sites": 0,
+        "verified": true,
+        "median_ms": [
+          84.914,
+          86.4742
+        ],
+        "peak_mib": null,
+        "max_abs": {
+          "E": 0.0,
+          "Fa": 0.0
+        },
+        "outputs_elementwise": 0.0,
+        "gradients": 0,
+        "gradients_elementwise": 0.0
+      },
+      "changed_edges": {
+        "seed": 81,
+        "edges": 590,
+        "selected": false,
+        "verified": true
+      }
+    },
+    {
+      "preset": "equiformer",
+      "device": "cuda",
+      "mode": "frozen",
+      "atoms": 36,
+      "workspace_mib": 64,
+      "max_variants": 12,
+      "truncated": true,
+      "same_edges_seed": 245,
+      "disposition": "verified",
+      "selected_workspace_mib": 15.9378,
+      "calibration_geometry": {
+        "edges": 608,
+        "selected": [
+          "project_uvu"
+        ],
+        "sites": 5,
+        "verified": true,
+        "median_ms": [
+          53.4291,
+          47.9737
+        ],
+        "peak_mib": [
+          83.083,
+          83.0098
+        ],
+        "max_abs": {
+          "E": 1.430511474609375e-06,
+          "Fa": 2.384185791015625e-07
+        },
+        "outputs_elementwise": 2.8558872600115137e-07,
+        "gradients": 0,
+        "gradients_elementwise": 0.0
+      },
+      "same_edges": {
+        "edges": 608,
+        "selected": [
+          "project_uvu"
+        ],
+        "sites": 5,
+        "verified": true,
+        "median_ms": [
+          51.8952,
+          47.5929
+        ],
+        "peak_mib": [
+          83.083,
+          83.0098
+        ],
+        "max_abs": {
+          "E": 4.76837158203125e-07,
+          "Fa": 2.980232238769531e-07
+        },
+        "outputs_elementwise": 2.3723619335669355e-07,
+        "gradients": 0,
+        "gradients_elementwise": 0.0
+      },
+      "changed_edges": {
+        "seed": 81,
+        "edges": 590,
+        "selected": false,
+        "verified": true
+      },
+      "holdout_speedup": 1.0904
+    },
+    {
+      "preset": "equiformer",
+      "device": "cuda",
+      "mode": "train",
+      "atoms": 8,
+      "workspace_mib": 256,
+      "max_variants": 5,
+      "truncated": true,
+      "same_edges_seed": 201,
+      "disposition": "verified",
+      "selected_workspace_mib": 1.3795,
+      "calibration_geometry": {
+        "edges": 52,
+        "selected": [
+          "project_uvu"
+        ],
+        "sites": 5,
+        "verified": true,
+        "median_ms": [
+          138.0415,
+          120.3576
+        ],
+        "peak_mib": [
+          69.4282,
+          69.9883
+        ],
+        "max_abs": {
+          "E": 1.1920928955078125e-07,
+          "Fa": 3.5762786865234375e-07
+        },
+        "outputs_elementwise": 2.1022675866788632e-07,
+        "gradients": 90,
+        "gradients_elementwise": 1.7607346762815723e-06
+      },
+      "same_edges": {
+        "edges": 52,
+        "selected": [
+          "project_uvu"
+        ],
+        "sites": 5,
+        "verified": true,
+        "median_ms": [
+          138.8087,
+          131.3936
+        ],
+        "peak_mib": [
+          69.4282,
+          69.9883
+        ],
+        "max_abs": {
+          "E": 2.980232238769531e-07,
+          "Fa": 1.4901161193847656e-07
+        },
+        "outputs_elementwise": 1.493162926635705e-07,
+        "gradients": 90,
+        "gradients_elementwise": 1.6843848698044894e-06
+      },
+      "changed_edges": {
+        "seed": 81,
+        "edges": 48,
+        "selected": false,
+        "verified": true
+      },
+      "holdout_speedup": 1.0564
+    }
+  ],
+  "unstable_reference": {
+    "preset": "equflash",
+    "atoms": 32,
+    "device": "cuda",
+    "procedure": "For each geometry run the same model and FP32 coordinates eight times per schedule, then promote the same weights and input to FP64 for the reference. Report the maximum elementwise force discrepancy against the first FP32 step of the same schedule and against FP64. Suffixes give the number of changed blocks.",
+    "cases": {
+      "207": {
+        "max_abs_force_fp64": 8732.447139593423,
+        "max_elementwise": {
+          "reference": {
+            "repeats": 0.0002699630448581069,
+            "fp64": 0.0003255953330986819
+          },
+          "project_uvu8": {
+            "repeats": 0.0002564005337464632,
+            "fp64": 0.00023711738604256474
+          },
+          "project_uvu4": {
+            "repeats": 0.0003114674177996858,
+            "fp64": 0.0002759393424039223
+          },
+          "factor_uvu8": {
+            "repeats": 0.00018457141483124007,
+            "fp64": 0.0002228676523326821
+          },
+          "factor_uvu4": {
+            "repeats": 0.00015890170033847867,
+            "fp64": 0.00017482168862550262
+          }
+        }
+      },
+      "25": {
+        "max_abs_force_fp64": 8.930620245981522,
+        "max_elementwise": {
+          "reference": {
+            "repeats": 5.732008358435182e-06,
+            "fp64": 7.709650302402978e-06
+          },
+          "project_uvu8": {
+            "repeats": 7.654099504803789e-06,
+            "fp64": 7.091830264048602e-06
+          },
+          "project_uvu4": {
+            "repeats": 5.1518813991107425e-06,
+            "fp64": 6.542656896622489e-06
+          },
+          "factor_uvu8": {
+            "repeats": 5.308541265945531e-06,
+            "fp64": 6.439686890230093e-06
+          },
+          "factor_uvu4": {
+            "repeats": 4.5306988829561906e-06,
+            "fp64": 5.272693484449603e-06
+          }
+        }
+      }
+    },
+    "separate_cli_calibration": {
+      "holdout_207": {
+        "edges": 710,
+        "selected": [
+          "project_uvu"
+        ],
+        "sites": 8,
+        "verified": false,
+        "median_ms": [
+          151.3774,
+          133.8347
+        ],
+        "peak_mib": [
+          1088.5859,
+          1207.8965
+        ],
+        "max_abs": {
+          "E": 3.0517578125e-05,
+          "Fa": 0.0126953125
+        },
+        "outputs_elementwise": 0.00020853795285802335,
+        "gradients": 0,
+        "gradients_elementwise": 0.0
+      },
+      "failed_replays": [
+        "holdout_seeds.207"
+      ],
+      "records_disabled_after_reload": 5
+    }
+  }
+}

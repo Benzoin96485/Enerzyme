@@ -71,6 +71,18 @@ class InteractionBlock(Block):
         self.body_order = body_order
         self.update = update
 
+    @property
+    def precision_fields(self):
+        from .update import ResidualUpdate
+
+        if self.body_order is None and type(self.aggregate) is Aggregate and type(self.update) is ResidualUpdate:
+            return getattr(self.message, "precision_fields", None)
+        return None
+
+    @property
+    def precision_projections(self):
+        return tuple("message." + name for name in getattr(self.message, "precision_projections", ()))
+
     def forward(self, state: BlockState, ctx: GraphContext) -> BlockState:
         messages = self.message(state, ctx)
         aggregated = self.aggregate(messages, ctx)

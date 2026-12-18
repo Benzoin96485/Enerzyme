@@ -11,6 +11,7 @@ import torch
 from torch import nn
 
 from ..basis.cartesian import cartesian_dyads
+from ..ops.contraction import project_first
 from ..equivariant.body_order import PathMix
 from ..equivariant.cartesian_rank import ElementRankLinear, InterEinsum, RankLinear, project_rank as project_channels
 from .ir import Port, _require, _width
@@ -130,6 +131,8 @@ def contract(feature, sink, feature_rank, sink_rank):
     """Contract all feature indices into the leading spatial indices of sink."""
     if feature_rank == 0:
         return (feature.unsqueeze(1) if sink_rank else feature) * sink
+    if feature_rank == 1 and sink_rank == 2:
+        return project_first(feature, sink.unflatten(1, (3, 3)))
     out_rank = sink_rank - feature_rank
     spatial = sink.unflatten(1, (3**feature_rank, 3**out_rank))
     product = torch.einsum("eac,eabc->ebc", feature, spatial)

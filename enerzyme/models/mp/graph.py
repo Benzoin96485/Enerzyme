@@ -555,9 +555,11 @@ class GraphContext:
         return self.cache[key]
 
     def unit(self, eps: float = 1e-12) -> Tensor:
-        """``vec / max(|vec|, eps)``."""
-        return self.cached(("unit", eps), lambda: self.vec / torch.linalg.vector_norm(
-            self.vec, dim=-1, keepdim=True).clamp_min(eps))
+        """Normalize displacements, keeping a zero direction and derivative on site."""
+        from .ops.self_pairs import unit_direction
+
+        return self.cached(("unit", eps), lambda: unit_direction(
+            self.vec, torch.linalg.vector_norm(self.vec, dim=-1), eps=eps))
 
     def edge_length(self) -> Tensor:
         if self.dist is not None:

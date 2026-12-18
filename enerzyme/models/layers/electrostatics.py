@@ -8,11 +8,18 @@ from ..mp.nn.md_kernels import md_edge_limit
 from .molecular_coulomb import MolecularChargePotential, MolecularCoulombTail
 from ..mp.ops import batch_size_from_counts, scatter_sum
 from ..mp.ops.attention import sparse_head_dot
+from ..mp.ops.scatter import validate_accumulation_precision
+from ..mp.precision_regions import affine_sources, bind_affines
+from ..mp.ops.gaussian import gaussian_coulomb
 from ..mp.basis.envelope import CUTOFF_KEY_TYPE, CUTOFF_REGISTER
 
 
 class ChargeConservationLayer(BaseFFLayer):
-    def __init__(self) -> None:
+    accumulation_precision = "native"
+    include_affines = 0
+
+    def __init__(self, accumulation_precision: str = "native", include_readout: bool = False,
+                 built_layers=None, include_affines: int = 0) -> None:
         r"""
         Correct the atomic charges to make their summation equal to the total charge by [1]
 
@@ -26,6 +33,49 @@ class ChargeConservationLayer(BaseFFLayer):
         [1] J. Chem. Theory Comput. 2019, 15, 3678−3693.
         """
         super().__init__()
+        self.accumulation_precision = validate_accumulation_precision(accumulation_precision)
+        if type(include_readout) is not bool:
+            raise ValueError("include_readout must be a boolean")
+        if include_readout and include_affines:
+            raise ValueError("include_readout already includes AtomicAffine")
+        bind_affines(built_layers, self, "Qa", include_affines)
+        self.include_readout = include_readout
+        if include_readout:
+            self._bind_readout(built_layers)
+
+    @staticmethod
+    def _readout_projection(layers):
+        from .denormalize import AtomicAffineLayer
+        from ..mp.head import ReadoutHead
+        from ..mp.nn.mlp import DenseLayer
+
+        head = getattr(layers[-2], "head", None) if layers and len(layers) >= 2 else None
+        if (type(head) is not ReadoutHead or head.mode != "final"
+                or type(head.readout) is not torch.nn.Sequential or not len(head.readout)
+                or type(head.readout[-1]) is not DenseLayer or head.readout[-1].activation_fn is not None
+                or head.readout[-1].bias is None or "Qa" not in head.fields
+                or type(layers[-1]) is not AtomicAffineLayer
+                or layers[-1].train_only or layers[-1].eval_only or layers[-1].test_only or layers[-1].test_exclude
+                or not set(head.fields).issubset(layers[-1]._output_fields)
+                or any(k != v for layer in layers[-2:] for k, v in layer._name_mapping.items())):
+            return None
+        return head.readout[-1]
+
+    def _bind_readout(self, layers):
+        """Keep the final bias, affine adjustment and centering on one FP64 path."""
+        if self.accumulation_precision != "float64":
+            raise ValueError("include_readout requires accumulation_precision=float64")
+        sources = list(affine_sources(layers or [], self, "Qa"))
+        projection = self._readout_projection(layers[:sources[-1] + 1]) if sources else None
+        if projection is None:
+            raise ValueError("include_readout needs a final biased dense readout followed by private AtomicAffine producers")
+        projection._wide_bias = True
+        # Restore sibling channels immediately. Subsequent private affines
+        # inherit the double Qa input until the correction rounds it back.
+        layers[sources[-1]]._wide_charge = True
+        # Track model.to(dtype) without adding a checkpoint key. The internal
+        # Qa now arrives in FP64 even when the public fields are in FP32.
+        self.register_buffer("_public_dtype", projection.weight.new_empty(0), persistent=False)
 
     def get_output(
         self, Za: Tensor, Qa: Tensor, 
@@ -56,6 +106,10 @@ class ChargeConservationLayer(BaseFFLayer):
         size = batch_size_from_counts(N)
         N_per_batch = scatter_sum(torch.ones_like(batch_seg), batch_seg, size)
         view_shape = (-1, ) if Qa.dim() == 1 else (-1, 1)
+        promote = self.accumulation_precision == "float64"
+        dtype = self._public_dtype.dtype if hasattr(self, "_public_dtype") else Qa.dtype
+        if promote:
+            Qa = Qa.double()
         raw_Q = scatter_sum(Qa, batch_seg, size)
         if Q is None: #assume desired total charge zero if not given
             Q = torch.zeros_like(N_per_batch)
@@ -64,7 +118,11 @@ class ChargeConservationLayer(BaseFFLayer):
         # its backward is a sum rather than an indexed atomic add to a scalar.
         if size != 1:
             correction = correction[batch_seg]
-        return {"Qa": Qa + correction, "Q": raw_Q}
+        corrected = Qa + correction
+        if promote:
+            # Keep the mean and subtraction in FP64, including their pullbacks.
+            return {"Qa": corrected.to(torch.promote_types(dtype, Q.dtype)), "Q": raw_Q.to(dtype)}
+        return {"Qa": corrected, "Q": raw_Q}
 
 
 class VelocityConservationLayer(BaseFFLayer):
@@ -198,16 +256,12 @@ class ElectrostaticEnergyLayer(BaseFFLayer):
 
     @staticmethod
     def _erf_potential(r: Tensor, sigma: float) -> Tensor:
-        r = r.clamp_min(1e-12)
-        return torch.erf(r / sigma) / r
+        return gaussian_coulomb(r.square(), 1.0 / sigma)
 
     @staticmethod
     def _erf_shifts(r: Tensor, sigma: float) -> Tuple[Tensor, Tensor]:
-        r = r.clamp_min(1e-12)
-        scaled = r / sigma
-        value = torch.erf(scaled)
-        slope = (2.0 * r * torch.exp(-(scaled ** 2)) / (math.sqrt(math.pi) * sigma) - value) / (r ** 2)
-        return value / r, slope
+        value, derivative = gaussian_coulomb(r.square(), 1.0 / sigma, with_derivative=True)
+        return value, (2 * r) * derivative
 
     def _get_E_ele_a_so3lr(
         self, Dij_lr: Tensor, Qa: Tensor, idx_i: Tensor, idx_j: Tensor

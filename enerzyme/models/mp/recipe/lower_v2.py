@@ -23,7 +23,7 @@ from ..ops.moments import density_sum, scalar_tp_sum
 from ..ops.rotated_sum import rotated_sum
 from .lower import make_linear
 from . import biknn, directional
-from . import line, spin
+from . import line, sites, spin
 from . import focus
 from . import axial, density, ladder, neighbors, pair, powers, recouple, rotary, sphere_nn, stf, vector
 from . import conditioning, moments, polar, roles
@@ -264,6 +264,8 @@ def emit(
 ):
     kind, opt = op.kind, op.literal
     call = graph.call_function
+    if kind in sites.PLAIN or kind in sites.LITERAL:
+        return sites.emit(graph, op, inputs, i, j)
     if kind in directional.PLAIN or kind in directional.LITERAL:
         return directional.emit(graph, module, op, inputs, n)
     if kind in spin.PLAIN or kind in spin.LITERAL or kind in spin.REWRITES:
@@ -292,6 +294,8 @@ def emit(
         return tuple(call(operator.getitem, (result, k)) for k in range(len(sizes)))
     if kind == "scalar_tp_sum":
         window = inputs[3] if len(inputs) == 4 else None
+        if isinstance(opt, dict):
+            return call(scalar_tp_sum, (*inputs[:3], i, n, opt["degrees"]), {"window": window, "order": opt["order"]})
         return call(scalar_tp_sum, (*inputs[:3], i, n, opt), {"window": window})
     if kind == "degree_modulate_sum":
         radial, features, harmonics = inputs
@@ -321,7 +325,7 @@ def emit(
         return descriptor.emit(graph, module, op, inputs, args, sphere, n, i)
     if kind in density.PLAIN or kind in density.LITERAL or kind == "gated_density_product":
         return density.emit(graph, module, op, inputs, args, sphere, n, i)
-    if kind in ladder.PLAIN or kind in ladder.LITERAL:
+    if kind in ladder.PLAIN or kind in ladder.LITERAL or kind in ("exchange_cg", "shared_cg"):
         return ladder.emit(graph, module, op, inputs, args, sphere, n, i)
     if kind in powers.PLAIN or kind in powers.LITERAL or kind in ("symmetric_powers", "power_density"):
         return powers.emit(graph, module, op, inputs, args, i)

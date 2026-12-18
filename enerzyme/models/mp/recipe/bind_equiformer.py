@@ -244,12 +244,19 @@ def _score(flat, weight):
 
 
 def _emit(graph, op, inputs, values, native, owner):
-    if op.kind == "irreps_depthwise":
+    projected = op.kind in ("project_uvu", "factor_uvu")
+    if op.kind == "irreps_depthwise" or (projected and op.literal["source"] == "irreps_depthwise"):
+        # This binding stores the last radial bias separately. Preserve it
+        # at the same site for both the original and grouped projections.
         weight = graph.call_function(operator.add, (inputs[2], native("offset")))
+        if projected:
+            from ..equivariant.weighted_product import weighted_product
+
+            return graph.call_function(weighted_product, (native(op.name), *inputs[:2], weight, op.literal))
         return graph.call_method("__call__", (native(op.name), *inputs[:2], weight))
     if op.kind == "head_score":
         return graph.call_function(_score, (*inputs, native(op.name)))
-    if op.name == "fctp_1":
+    if op.name == "fctp_1" and op.kind == "irreps_fc_rs":
         # The preset nests a separate gate in this tensor product.
         return graph.call_method("forward_tp_rescale_bias", (native(op.name), *inputs))
 

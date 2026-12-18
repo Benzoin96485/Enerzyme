@@ -63,6 +63,19 @@ class ElementRankLinear(nn.Module):
         return out
 
 
+def cartesian_indices(left, right, output, contracted):
+    """Free left axes, free right axes, and a common suffix of paired axes."""
+    if not 0 <= contracted <= min(left, right) or output != left + right - 2 * contracted:
+        raise ValueError("inconsistent Cartesian product ranks")
+    letters = "".join(c for c in string.ascii_lowercase if c not in "bcdhz")
+    if output + contracted > len(letters):
+        raise ValueError("too many Cartesian axes")
+    a = letters[:left]
+    b = letters[left : left + right - contracted]
+    free = a[: left - contracted] + b
+    return a, b + a[left - contracted :], free, 1.0 / math.sqrt(3**contracted)
+
+
 class InterEinsum(nn.Module):
     """Contract the last k spatial axes of both tensors, scaled by 3**(-k/2).
 
@@ -72,17 +85,9 @@ class InterEinsum(nn.Module):
 
     def __init__(self, comb: Tuple[int, int, int, int]):
         super().__init__()
-        l1, l2, l3, k = comb
         self.comb = comb
-        free = [c for c in string.ascii_lowercase if c not in ("b", "c")]
-        in1_idx = free[:l1]
-        in2_idx = free[l1 : l1 + l2]
-        for i in range(k):
-            in2_idx[l2 - 1 - i] = in1_idx[l1 - 1 - i]
-        out_idx = in1_idx[: l1 - k] + [in2_idx[i] for i in range(l2 - k)]
-        assert len(out_idx) == l3
-        self.expr = f"bc{''.join(in1_idx)},bc{''.join(in2_idx)}->bc{''.join(out_idx)}"
-        self.normalizer = 1.0 / math.sqrt(3**k) if k > 0 else 1.0
+        a, b, free, self.normalizer = cartesian_indices(*comb)
+        self.expr = f"bc{a},bc{b}->bc{free}"
 
     def forward(self, t1: Tensor, t2: Tensor) -> Tensor:
         return torch.einsum(self.expr, t1, t2) * self.normalizer

@@ -21,10 +21,10 @@ def _copy_model(model):
     return copy.deepcopy(model, functions)
 
 
-def _snapshot(model, out):
+def _snapshot(model, out, *, extra_outputs=()):
     outputs = {
         k: out[k].detach().cpu()
-        for k in ("E", "Fa", "M2", "E_ele_a", "E_disp_a", "E_pol_a", "drude_offset", "stress")
+        for k in ("E", "Fa", "M2", "E_ele_a", "E_disp_a", "E_pol_a", "drude_offset", "stress", *extra_outputs)
         if torch.is_tensor(out.get(k))
     }
     gradients = {k: p.grad.detach().cpu() for k, p in model.named_parameters() if p.grad is not None}
@@ -75,6 +75,35 @@ def _stress(fields, out, training):
     return virial / torch.linalg.det(inputs[0].reshape(3, 3)).abs()
 
 
+def _step_fields(batch, stress, *, promote=False):
+    fields = {k: (v.detach().clone() if torch.is_tensor(v) else copy.deepcopy(v)) for k, v in batch.items()}
+    if promote:
+        fields = {
+            k: v.double() if torch.is_tensor(v) and v.is_floating_point() else v for k, v in fields.items()
+        }
+    fields["Ra"].requires_grad_()
+    if stress:
+        fields["cell"].requires_grad_()
+        if fields.get("offsets") is not None:
+            fields["offsets"].requires_grad_()
+    return fields
+
+
+def _force_step(net, fields, stress, reduction="mean", *, before_backward=None):
+    out = net(fields)
+    if stress:
+        out = {**out, "stress": _stress(fields, out, net.training)}
+    if net.training:
+        reduce = torch.mean if reduction == "mean" else torch.sum
+        loss = reduce(out["E"].square()) + reduce(out["Fa"].square())
+        if stress:
+            loss = loss + out["stress"].square().sum()
+        if before_backward is not None:
+            before_backward()
+        loss.backward()
+    return out
+
+
 def _compare(reference, candidate, tolerance, *, elementwise=False):
     """Scale each output or parameter separately. A missing gradient is a failure."""
     errors = {}
@@ -104,6 +133,59 @@ def _compare(reference, candidate, tolerance, *, elementwise=False):
     return max(errors["outputs" + metric], errors["gradients" + metric]) <= tolerance, errors
 
 
+def _details(before, after, tolerance):
+    """Locate a failure even if it is hidden by the scale of another entry."""
+    count = outside = changed_sign = 0
+    difference = magnitude = 0.0
+    worst = None
+    for key, original in before.items():
+        if not original.numel():
+            continue
+        a = original.flatten()
+        b = after[key].flatten()
+        delta = (b - a).abs()
+        relative = delta / (1 + a.abs())
+        bad = relative > tolerance
+        count += a.numel()
+        outside += int(bad.sum())
+        changed_sign += int((bad & ((a < 0) & (b > 0) | (a > 0) & (b < 0))).sum())
+        difference = math.hypot(difference, float((a.double() - b.double()).norm()))
+        magnitude = math.hypot(magnitude, float(a.double().norm()))
+        error, index = relative.max(0)
+        if worst is None or float(error) > worst["error"]:
+            worst = dict(
+                name=key,
+                index=int(index),
+                reference=float(a[index]),
+                candidate=float(b[index]),
+                error=float(error),
+                peak=float(a.abs().max()),
+            )
+    return dict(
+        elements=count,
+        outside=outside,
+        sign_changes_outside=changed_sign,
+        relative_l2=difference / magnitude if magnitude else None,
+        worst=worst,
+    )
+
+
+def compare_snapshots(reference, candidate, tolerance, *, elementwise=True, details=True):
+    """Compare model outputs and parameter gradients, locating any failing entries."""
+    ok, errors = _compare(reference, candidate, tolerance, elementwise=elementwise)
+    if any(isinstance(x, float) and not math.isfinite(x) for x in errors.values()):
+        return dict(verified=False, errors={"reason": "comparison overflow"})
+    result = dict(verified=ok, errors=errors)
+    if (details or not ok) and "reason" not in errors:
+        for label, a, b in zip(("outputs", "gradients"), reference, candidate):
+            summary = _details(a, b, tolerance)
+            if details:
+                result[label] = summary
+            else:
+                errors[label + "_details"] = summary
+    return result
+
+
 def calibrate_layers(
     model,
     batch,
@@ -123,6 +205,8 @@ def calibrate_layers(
     measures E+F. Training includes backward of mean(E²)+mean(F²) without updates.
     For a periodic system stress=True also checks the affine stress tensor and
     adds its squared Frobenius norm to the training objective.
+    Calibration compares startup and repeated snapshots of both graphs
+    before timing. An optional FP64 control also checks the original path.
     Calibration deliberately runs candidates, including their first compilations.
     """
     if type(repeats) is not int or repeats < 3:
@@ -170,16 +254,7 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
 
     def step(trial, check=False, net=model):
         policy._trial = trial
-        fields = {k: (v.detach().clone() if torch.is_tensor(v) else copy.deepcopy(v)) for k, v in batch.items()}
-        if net is not model:
-            fields = {
-                k: v.double() if torch.is_tensor(v) and v.is_floating_point() else v for k, v in fields.items()
-            }
-        fields["Ra"].requires_grad_()
-        if stress:
-            fields["cell"].requires_grad_()
-            if fields.get("offsets") is not None:
-                fields["offsets"].requires_grad_()
+        fields = _step_fields(batch, stress, promote=net is not model)
         net.zero_grad(set_to_none=True)
         torch.random.set_rng_state(cpu_rng)
         if cuda:
@@ -188,14 +263,7 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
             baseline = torch.cuda.memory_allocated(device)
             torch.cuda.reset_peak_memory_stats(device)
         start = perf_counter()
-        out = net(fields)
-        if stress:
-            out = {**out, "stress": _stress(fields, out, net.training)}
-        if net.training:
-            loss = out["E"].square().mean() + out["Fa"].square().mean()
-            if stress:
-                loss = loss + out["stress"].square().sum()
-            loss.backward()
+        out = _force_step(net, fields, stress)
         if cuda:
             torch.cuda.synchronize(device)
         elapsed = (perf_counter() - start) * 1000
@@ -210,12 +278,35 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
             search_strategy=policy.search_strategy,
             search=model.layer_plan.recipe_search.describe(),
         )
+    # Keep the initial comparison and check the warmed graphs independently.
+    # All three snapshots are outside the timing pairs, with the same RNG.
+    def check(a, b, pointwise):
+        return compare_snapshots(a, b, tolerance, elementwise=pointwise, details=False)
+
+    def trial_step(key, net=model):
+        with trace_fusions() as attempted:
+            ms, _, values = step(key, True, net)
+        if key is not None and not any(row["selected"] and row["workload"] == key for row in attempted):
+            return ms, None
+        return ms, values
+
+    def controls(key, first, pointwise, net=model):
+        _, warm = trial_step(key, net)
+        _, repeat = trial_step(key, net)
+        if warm is None or repeat is None:
+            return None, None
+        startup = check(first, warm, pointwise)
+        again = check(warm, repeat, pointwise)
+        return warm, dict(
+            verified=startup["verified"] and again["verified"],
+            first_to_warm=startup,
+            warm_repeat=again,
+        )
+
+    strict = stress or "search" in report or reference == "float64"
     if reference == "float64":
-        # Preserve the exact initialization. No candidate is enabled in this
-        # independent pass and no double-precision step enters the timers.
+        # Promote identical weights and coordinates, leaving all trials off.
         high = _copy_model(model).double()
-        # Both standalone and bound recipes can already have static
-        # contractions. Use the same untouched graph as the FP32 reference.
         if model.layer_plan.recipe_search is not None:
             compile_layers(high, policy=FusionPolicy(
                 max_variants=policy.max_variants, algebra=policy.algebra, search_strategy=policy.search_strategy,
@@ -223,37 +314,37 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         else:
             compile_layers(high, enabled=False)
         _, _, gold = step(None, True, high)
+        warm_gold, report["float64_controls"] = controls(None, gold, strict, high)
         del high
     with trace_fusions() as candidates:
         _, _, ref = step(None, True)
     if not {"E", "Fa"}.issubset(ref[0]):
         raise ValueError("Calibration requires a model with energy and force outputs")
+    warm_ref, original = controls(None, ref, strict)
+    report["reference_controls"] = original
+    report["reference_repeat_verified"] = original["verified"]
+    # Keep the legacy summary field, pointing to the first failed check.
+    repeat = original["warm_repeat"] if original["first_to_warm"]["verified"] else original["first_to_warm"]
+    report["reference_repeat_errors"] = repeat["errors"]
+
+    def promote(snapshot):
+        return tuple({key: x.double() for key, x in section.items()} for section in snapshot)
+
     if reference == "float64":
+        native = check(gold, promote(ref), strict)
+        warm_native = check(warm_gold, promote(warm_ref), strict)
+        report["native_errors"] = native["errors"]
+        report["native_vs_float64"] = dict(first=native, warm=warm_native)
+        report["native_verified"] = native["verified"] and warm_native["verified"]
 
-        def promote(snapshot):
-            return tuple({key: x.double() for key, x in section.items()} for section in snapshot)
-
-        report["native_errors"] = _compare(gold, promote(ref), tolerance, elementwise=stress or "search" in report)[
-            1
-        ]
-    stable = True
-    if "search" in report or stress:
-        # Record reproducibility separately. Never expand a requested
-        # tolerance to accommodate native reduction noise.
-        _, _, repeat = step(None, True)
-        stable, report["reference_repeat_errors"] = _compare(ref, repeat, tolerance, elementwise=True)
-        report["reference_repeat_verified"] = stable
-
-    def validate(values, elementwise):
-        ok, errors = _compare(ref, values, tolerance, elementwise=elementwise)
-        if reference == "float64" and "reason" not in errors:
-            valid, promoted = _compare(gold, promote(values), tolerance, elementwise=elementwise)
-            if elementwise:
-                promoted["vs_native"] = errors
-                valid = valid and ok
-            return valid, promoted
-        return ok, errors
-
+    def validate(values, elementwise, *, warm=False):
+        same = check(warm_ref if warm else ref, values, elementwise)
+        if reference == "float64" and "reason" not in same["errors"]:
+            anchor = check(warm_gold if warm else gold, promote(values), elementwise)
+            anchor["errors"]["vs_native"] = same["errors"]
+            anchor["verified"] = same["verified"] and anchor["verified"]
+            return anchor
+        return same
     def paired(key, *, reverse=False, count=repeats):
         times = [[], []]
         peaks = [0, 0]
@@ -280,23 +371,38 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         if info["workspace_bytes"] > budget:
             report["skipped"].append(info)
             continue
-        with trace_fusions() as attempted:
-            first, _, values = step(key, True)
-        if not any(row["selected"] and row["workload"] == key for row in attempted):
+        first, values = trial_step(key)
+        if values is None:
             report["skipped"].append(dict(info, reason="backend declined"))
             continue
-        # Reassociation can affect an individual species even when the whole
-        # embedding table has a large norm. Test each entry in this case.
-        elementwise = stress or key["rule"] in ("recipe_contractions", "drude_mesh_field")
-        verified, errors = validate(values, elementwise)
-        if not verified:
-            report["skipped"].append(dict(info, reason="validation failed", errors=errors))
+        elementwise = strict or key["rule"] == "drude_mesh_field"
+        warm, candidate = controls(key, values, elementwise)
+        if warm is None:
+            report["skipped"].append(dict(info, reason="backend declined"))
             continue
-        if elementwise and not stable:
-            report["skipped"].append(dict(info, reason="unstable reference", errors=errors))
+        cold_pair = validate(values, elementwise)
+        warm_pair = validate(warm, elementwise, warm=True)
+        del values, warm
+        evidence = dict(
+            errors=cold_pair["errors"], candidate_controls=candidate, warm_comparison=warm_pair,
+        )
+        if not original["verified"]:
+            reason = "unstable reference"
+        elif reference == "float64" and not report["float64_controls"]["verified"]:
+            reason = "unstable float64 reference"
+        elif not candidate["verified"]:
+            reason = "unstable candidate"
+        elif not cold_pair["verified"] or not warm_pair["verified"]:
+            reason = "validation failed"
+        elif reference == "float64" and not report["native_verified"]:
+            reason = "native precision failed"
+        else:
+            reason = None
+        if reason:
+            report["skipped"].append(dict(info, reason=reason, **evidence))
             continue
         record = {k: v for k, v in info.items() if k not in ("selected", "reason", "break_even_calls")}
-        record.update(first_ms=first, verified=verified, errors=errors, **paired(key))
+        record.update(first_ms=first, verified=True, **evidence, **paired(key))
         record["break_even_calls"] = estimate(record).break_even_calls
         report["records"].append(record)
 
@@ -308,9 +414,13 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
             "break_even_calls"
         ] is None:
             continue
-        _, _, values = step(key, True)
-        verified, errors = validate(values, True)
-        record["confirmation_errors"] = errors
+        _, values = trial_step(key)
+        if values is None:
+            record.update(verified=False, break_even_calls=None, confirmation_errors={"reason": "backend declined"})
+            continue
+        confirmation = validate(values, True, warm=True)
+        verified = confirmation["verified"]
+        record["confirmation_errors"] = confirmation["errors"]
         record["verified"] = verified
         if verified:
             count = repeats

@@ -142,3 +142,18 @@ def project_radial_group(
         return _Project.apply(rbf, len(weights), *weights, *(biases or ()))
     bias = torch.cat(tuple(biases)) if biases is not None else None
     return F.linear(rbf, torch.cat(tuple(weights)), bias).split(widths, dim=-1)
+
+
+def parallel_linear(x: Tensor, *layers: nn.Linear) -> tuple[Tensor, ...]:
+    """Project a shared matrix, keeping gradients of unused branches absent."""
+    if len(layers) > 1 and all(type(m) is nn.Linear and can_inline(m) for m in layers):
+        biases = tuple(m.bias for m in layers)
+        if all(b is not None for b in biases) or all(b is None for b in biases):
+            result = project_radial_group(
+                x, tuple(m.weight for m in layers),
+                biases=biases if biases[0] is not None else None,
+                max_output_bytes=x.size(0) * sum(m.out_features for m in layers) * x.element_size(),
+            )
+            if result is not None:
+                return result
+    return tuple(m(x) for m in layers)

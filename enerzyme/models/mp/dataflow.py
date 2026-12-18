@@ -39,6 +39,13 @@ class Dataflow:
                 self.last[key] = index
         self.uses.update((self.last.get(key), key) for key in returns)
 
+    def private_input(self, index, name):
+        """Position defining this particular read, provided it has no other uses."""
+        for key, src in zip(self.ops[index].inputs, self.reads[index]):
+            if key == name and self.uses[src, key] == 1:
+                return src
+        return None
+
     def producer(self, name, *kinds, private=False):
         """Find the final definition, optionally requiring a single consumer."""
         index = self.last.get(name)
@@ -65,3 +72,14 @@ class Dataflow:
                 if key in writes:
                     return key
         return None
+
+
+def layer_flow(layers):
+    """Track versions of public tensor fields, including aliases and rebindings."""
+    def fields(layer, names):
+        return tuple(layer._name_mapping[name] for name in sorted(names))
+
+    return Dataflow(
+        Op(fields(m, m._output_fields), type(m).__name__, fields(m, m._input_fields))
+        for m in layers
+    )

@@ -33,6 +33,10 @@ class NeuronLayer(Module):
 
 
 class DenseLayer(NeuronLayer):
+    # A downstream affine transform can carry the bias and its reduction
+    # through charge centering without widening the matrix product.
+    _wide_bias = False
+
     def __str__(self) -> str:
          return "Dense layer: " + super().__str__()
 
@@ -74,7 +78,10 @@ class DenseLayer(NeuronLayer):
             self.bias = None 
 
     def forward(self, x: Tensor) -> Tensor:
-        y = F.linear(x, self.weight, self.bias)
+        if self._wide_bias and self.bias is not None and self.weight.dtype != torch.float64:
+            y = F.linear(x, self.weight).double() + self.bias.double()
+        else:
+            y = F.linear(x, self.weight, self.bias)
         if self.activation_fn is not None:
             y = self.activation_fn(y)
         if self.shallow_ensemble_size > 1:

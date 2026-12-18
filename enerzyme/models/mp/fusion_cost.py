@@ -15,7 +15,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -142,6 +142,17 @@ def program_signature(model):
         schedule=getattr(model, "schedule", ()),
         recipe=getattr(model, "recipe_plan", None),
     )
+    if getattr(model, "precision_spans", None):
+        signature["precision_spans"] = model.precision_spans
+    precision = [(path, m.accumulation_precision, getattr(m, "include_readout", False))
+                 for path, m in model.named_modules()
+                 if getattr(m, "accumulation_precision", "native") != "native"]
+    if precision:
+        signature["accumulation_precision"] = precision
+        spans = [(path, layer.include_affines) for path, layer in model.named_modules()
+                 if getattr(layer, "include_affines", 0)]
+        if spans:
+            signature["include_affines"] = spans
     stages = getattr(model, "block_recipe", {}).get("stages")
     if stages:
         # A graph can run on different native owners or use different slices
@@ -189,6 +200,7 @@ class Estimate:
     break_even_calls: int | None
     peak_extra_bytes: int
     adjusted_tail: float | None = None
+    source_edges: tuple[int, ...] = ()
 
 
 def _paired_cost(row, first):
@@ -251,6 +263,29 @@ def estimate(row, *, comparisons=None):
     if adjusted_tail is not None and adjusted_tail > MAX_ADJUSTED_TAIL:
         calls = None
     return Estimate(saving, startup, calls, peak, adjusted_tail)
+
+
+def _node_workload(key):
+    """Remove only the common positive row count of a plain edge layout.
+
+    The caller must independently establish that *all* changes are local
+    to nodes. Keep the node count, strides, feature sizes, stage count,
+    model, graph, gradient modes and every other workload field intact.
+    """
+    shape, layout = key.get("shape"), key.get("layout")
+    if (
+        key.get("rule") != "recipe_contractions"
+        or not isinstance(key.get("program"), str)
+        or not isinstance(key.get("graph_id"), str)
+        or type(key.get("nodes")) is not int or key["nodes"] <= 0
+        or "slot_shape" in key
+        or not isinstance(shape, list) or len(shape) < 2
+        or type(shape[0]) is not int or shape[0] <= 0
+        or not isinstance(layout, list) or not layout
+        or any(row != [shape[0], 0] for row in layout)
+    ):
+        return None
+    return dict(key, shape=shape[1:], layout=len(layout))
 
 
 class FusionPolicy:
@@ -318,8 +353,8 @@ class FusionPolicy:
                     count = variant_limit(len(search["candidates"]))
             cost = estimate(row, comparisons=count)
             self.records.append((deepcopy(row["target"]), deepcopy(row["workload"]), row["verified"], cost))
-        # The graph ID only narrows the lookup. The full target and workload
-        # must still match, and duplicate measurements remain ambiguous.
+        # The graph ID only narrows the lookup. Target, workload and
+        # duplicate checks still happen in decide().
         self._graph_records = {}
         self._graph_rejections = {}
         self._recipe_options = {}
@@ -375,7 +410,7 @@ class FusionPolicy:
             for _, w, verified, cost in self.records
         )
 
-    def decide(self, device, workload, workspace):
+    def decide(self, device, workload, workspace, *, node_local=False):
         if workspace > self.workspace_bytes:
             return False, "workspace budget", None
         if self._trial is not None:
@@ -394,10 +429,40 @@ class FusionPolicy:
             here = device in self._targets if indexed else any(r[0] == device for r in self.records)
             if not here:
                 return False, "target mismatch", None
+            if node_local:
+                key = _node_workload(workload)
+                if key is not None:
+                    return self._transfer_nodes(device, key, records, rejected)
             return False, "unmeasured workload", None
         if len(matches) > 1:
             return False, "ambiguous measurements", None
-        _, _, verified, cost = matches[0]
+        return self._admit(*matches[0][2:])
+
+    def _transfer_nodes(self, device, key, records, rejected):
+        # Never cherry-pick a geometry. Every matching measurement must
+        # survive independent confirmation, budgets and the search screen.
+        for hardware, source, reason in rejected:
+            if hardware == device and _node_workload(source) == key:
+                return False, reason, None
+        costs = {}
+        for hardware, source, verified, cost in records:
+            if hardware != device or _node_workload(source) != key:
+                continue
+            edges = source["shape"][0]
+            if edges in costs:
+                return False, "ambiguous measurements", None
+            apply, reason, _ = self._admit(verified, cost)
+            if not apply:
+                return False, reason, cost
+            if cost.adjusted_tail is None:
+                return False, "unconfirmed node saving", cost
+            costs[edges] = cost
+        if not costs:
+            return False, "unmeasured workload", None
+        worst = min(costs.values(), key=lambda c: c.saving_ms - c.startup_ms / self.expected_calls)
+        return True, "measured node saving", replace(worst, source_edges=tuple(sorted(costs)))
+
+    def _admit(self, verified, cost):
         if not verified:
             return False, "validation failed", cost
         if cost.peak_extra_bytes > self.workspace_bytes:
@@ -416,7 +481,7 @@ class FusionPolicy:
             self.select(model, rule, x, [(True, {}, workspace)], traffic=traffic, flops=flops, **features) is True
         )
 
-    def select(self, model, rule, x, variants, *, traffic=0, flops=0, **features):
+    def select(self, model, rule, x, variants, *, traffic=0, flops=0, node_graphs=(), **features):
         """Select one measured variant by net savings over the requested horizon.
 
         Each entry supplies a return value, workload fields and workspace.
@@ -447,11 +512,13 @@ class FusionPolicy:
             **features,
         )
         rows = _AUDIT.get()
-        winner, best = None, -math.inf
+        winner, best = None, (False, -math.inf)
         selected = None
         for value, extra, workspace in variants:
             key = {**base, **extra}
-            apply, reason, cost = self.decide(hardware, key, workspace)
+            # This proof comes from the live compiler, never from the profile.
+            node_local = key.get("graph_id") in node_graphs
+            apply, reason, cost = self.decide(hardware, key, workspace, node_local=node_local)
             entry = None
             if rows is not None:
                 entry = dict(
@@ -464,12 +531,19 @@ class FusionPolicy:
                     reason=reason,
                     break_even_calls=cost.break_even_calls if cost else None,
                 )
+                if rule == "recipe_contractions":
+                    entry["node_local"] = node_local
+                if cost and cost.source_edges:
+                    entry["source_edges"] = list(cost.source_edges)
                 rows.append(entry)
             if apply:
-                score = cost.saving_ms - cost.startup_ms / self.expected_calls if cost else 0.0
+                # An exact measurement outranks extrapolated savings.
+                net = cost.saving_ms - cost.startup_ms / self.expected_calls if cost else 0.0
+                score = (not (cost and cost.source_edges), net)
                 if score > best:
                     winner, best = value, score
                     selected, entry = entry, selected
                 if entry is not None:
-                    entry.update(selected=False, reason="another variant saves more")
+                    exact = best[0] and entry.get("source_edges")
+                    entry.update(selected=False, reason="exact workload preferred" if exact else "another variant saves more")
         return winner

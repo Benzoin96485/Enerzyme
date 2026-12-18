@@ -78,4 +78,5 @@ _add('so3lr', '.presets.hybrid:so3krates', '.so3krates.so3lr:DEFAULT_BUILD_PARAM
 _add('efa', '.presets.hybrid:so3krates', '.so3krates.efa:DEFAULT_BUILD_PARAMS', '.so3krates.efa:DEFAULT_LAYER_PARAMS', family='hybrid')
 _add('so3lr_efa', '.presets.hybrid:so3krates', '.so3krates.so3lr_efa:DEFAULT_BUILD_PARAMS', '.so3krates.so3lr_efa:DEFAULT_LAYER_PARAMS', family='hybrid')
 _add('hyff', '.presets.hyff:hyff', '.hyff:DEFAULT_BUILD_PARAMS', '.hyff:DEFAULT_LAYER_PARAMS', family='hybrid')
+_add('tucip', '.tucip:tucip', '.tucip:DEFAULT_BUILD_PARAMS', '.tucip:DEFAULT_LAYER_PARAMS', family='carttensor')
 _add('recipe', '.presets.recipe:recipe', '.presets.recipe:DEFAULT_BUILD_PARAMS', '.presets.recipe:DEFAULT_LAYER_PARAMS', aliases=('recipe_v1', 'recipe_v2'), losses='.presets.recipe:LOSS_REGISTER', family='recipe')

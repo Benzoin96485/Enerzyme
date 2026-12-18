@@ -69,6 +69,9 @@ class Program:
     cutoff: float | None
     sphere: Sphere | None = None
     fixed_inputs: tuple[str, ...] = ()
+    # Output -> (original operator, parameter path). A rewrite that changes
+    # the operator must prove that it still represents a plain affine map.
+    affine_paths: dict[str, tuple[str, str]] | None = None
 
 
 def _require(valid, message):
@@ -294,6 +297,8 @@ def _instruction(line, ports, spec, sphere):
         _require(len(names) == 2, "tied so3_linear needs two output names")
     elif kind not in (
         "multipole_field",
+        "site_vectors",
+        "site_neighbors",
         "slot_split",
         "vector_norm",
         "coupled_rms",
@@ -444,6 +449,10 @@ def _program(body, state, spec, sphere, fixed):
     for key, value in zip(state, result):
         _require(isinstance(value, str) and value in ports, f"undefined output {value!r}")
         _require(ports[value] == state[key], f"return {key} requires {state[key]}, got {ports[value]}")
+    if "site_bounds" in spec or any(op.kind.startswith("site_") for op in ops):
+        from .sites import check_bounds
+
+        check_bounds(spec, state, ops, fixed, result, cutoff or spec["cutoff"])
     used = set(result).union(*(op.inputs for op in ops))
     if cutoff is not None:
         full_graph = {k for k, p in fixed.items() if p.domain != "node" and k != "rbf" and k not in geometry}
@@ -462,7 +471,10 @@ def _program(body, state, spec, sphere, fixed):
     if any(
         op.kind == "species_linear"
         or (op.kind == "species" and op.literal["endpoint"] == "node")
-        or (op.kind == "irreps_symmetric" and op.inputs[1] == "attributes" and "element_types" in spec)
+        or (
+            op.kind in ("irreps_symmetric", "irreps_fc") and len(op.inputs) == 2
+            and op.inputs[1] == "attributes" and "element_types" in spec
+        )
         for op in ops
     ):
         fixed_inputs += ("_atomic_numbers",)
@@ -485,6 +497,10 @@ def check_recipe(spec):
     _require(isinstance(spec, dict), "recipe must be a mapping")
     _require(required <= spec.keys(), f"missing recipe fields {required - spec.keys()}")
     _require(type(spec["schema"]) is int and spec["schema"] in (1, 2), "expected schema 1 or 2")
+    if "clouds" in spec:
+        from .clouds import check_clouds
+
+        return check_clouds(spec, required)
     extra = set(spec) - required - {"state", "output_mode"}
     sphere = None
     if spec["schema"] == 2:
@@ -492,6 +508,7 @@ def check_recipe(spec):
 
         extra -= {
             "equivariance_group",
+            "site_bounds",
             "bond_graph",
             "edge_views",
             "angle_views",

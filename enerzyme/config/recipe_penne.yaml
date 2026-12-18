@@ -41,8 +41,8 @@ Modelhub:
                     - [node_input, concat, central, virtual]
                     - [nodes, linear_no_bias, node_input, {width: 24, init: torch}]
                     - [[left, right], split, nodes]
-                    - [vi, receiver, v]
-                    - [rv, sub, vi, bond_vector]
+                - [vi, receiver, v]
+                - [rv, sub, vi, bond_vector]
                 # All virtual channels coincide with the nucleus at initialization.
                 - [[nuclear, short], split, rbf]
                 - [geometry, linear_no_bias, nuclear, {width: C, init: torch}]
@@ -85,7 +85,7 @@ Modelhub:
               ops:
                 - sequence: *nodes
                 - [[long, nuclear], split, rbf]
-                - [nv, pair_distance, vi, bond_vector]
+                - [[rv, nv], site_vectors, v, bond_vector]
                 - [modes, windowed_sine, nv, {cutoff: 4.0, modes: 5}]
                 - [vj, sender, v]
                 - [vv, pair_distance, rv, vj]

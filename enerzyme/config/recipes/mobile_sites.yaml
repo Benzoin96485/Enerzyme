@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# Two mobile points per atom. Each atom edge carries four site pairs.
+# The nuclear graph covers the site cutoff plus the motion of both endpoints.
+schema: 2
+channels: 12
+num_rbf: 8
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+state:
+  offset: {domain: node, irrep: 1o, width: 2}
+site_bounds: {offset: 0.5}
+blocks:
+  interact:
+    ops:
+      - [[delta, r, support], site_neighbors, offset, offset, bond_vector, 4.0]
+      - [modes, windowed_sine, r, {modes: 4, cutoff: 4.0}]
+      - [source, sender, x]
+      - [features, concat, source, modes]
+      - [response, linear, features, 4]
+      - [gate, mul, response, support]
+      - [contribution, linear_no_bias, gate, C]
+      - [dx, sum_receiver, contribution]
+      - [next_x, add, x, dx]
+      - [vector, mul, gate, delta]
+      - [drive, linear_no_bias, vector, 2]
+      - [update, sum_receiver, drive]
+      - [next_offset, site_step, offset, update, {radius: 0.5, memory: 0.5}]
+    returns: {x: next_x, offset: next_offset}
+schedule: [interact, interact, interact]

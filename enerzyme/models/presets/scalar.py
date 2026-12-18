@@ -48,6 +48,8 @@ def _xavier(*layers: Linear) -> None:
 
 
 class _SchNetEmbed(FieldEmbed):
+    precision_fields = ("dist",)
+
     def __init__(self, cutoff: float):
         super().__init__("atom_embedding")
         self.envelope = Envelope("cosine", cutoff)

@@ -610,6 +610,12 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
             raise ValueError(f"{name} must be boolean")
     fuse_edges = optimize and fuse_edges
     state, programs = check_recipe(spec)
+    if "clouds" in spec:
+        from .clouds import build
+
+        if use_cartesian:
+            raise ValueError("clouds already use Cartesian moments")
+        return build(spec, programs, optimize, fuse_edges)
     planned = {name: plan(program, optimize, fuse_edges=fuse_edges) for name, program in programs.items()}
     sphere = next(iter(programs.values())).sphere
     frame = rotation = None

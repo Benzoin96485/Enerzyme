@@ -478,7 +478,7 @@ class _BodyBlock(FnBlock):
     def forward(self, state, ctx):
         if _instrumented(self.module, self.module.conv_tp):
             return super().forward(state, ctx)
-        (out,) = _run(self, ctx, (state.scalar, None, state.equi), state.edge)
+        (out,) = _run(self, ctx, (state.scalar, ctx.inputs["Za"], state.equi), state.edge)
         return BlockState(scalar=state.scalar, equi=out, edge=state.edge)
 
 

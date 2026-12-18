@@ -78,6 +78,7 @@ def main():
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--dtype", nargs="+", choices=("float32", "float64"), default=["float32", "float64"])
     parser.add_argument("--side", type=int, default=3)
+    parser.add_argument("--reference", choices=("native", "float64"), default="native")
     parser.add_argument("--repeats", type=int, default=6)
     parser.add_argument("--expected-calls", type=int, default=100)
     parser.add_argument("--out", type=Path, required=True)
@@ -114,10 +115,11 @@ def main():
                 model.requires_grad_(False)
             fields, pos, cell, images = structure(args.side, args.device, dt)
             fields.update(Ra=pos, cell=cell, offsets=images @ cell)
-            report = calibrate_layers(model, fields, stress=training, repeats=args.repeats)
+            report = calibrate_layers(model, fields, stress=training, repeats=args.repeats, reference=args.reference)
             key = f"{dtype}_{'train_stress' if training else 'frozen'}"
             holdout = replay(model, fields, report, args.expected_calls, args.repeats)
-            for name in ("tolerance", "reference_repeat_verified", "reference_repeat_errors"):
+            for name in ("tolerance", "reference", "reference_repeat_verified", "reference_repeat_errors",
+                         "reference_controls", "float64_controls", "native_verified", "native_vs_float64"):
                 if name in report:
                     holdout[name] = report[name]
             result["records"].extend(report["records"])

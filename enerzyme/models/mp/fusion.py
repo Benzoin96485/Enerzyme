@@ -24,7 +24,7 @@ from ..layers.rbf import ExponentialGaussianRBFLayer
 from ..layers.zbl import ZBLRepulsionEnergyLayer
 from .basis.envelope import CUTOFF_REGISTER
 from .block import InteractionBlock
-from .dataflow import Dataflow, Op
+from .dataflow import layer_flow as _layer_flow
 from .fusion_cost import FusionPolicy, declined, program_signature, run_kernel
 from .nn.guards import can_inline
 from .nn.md_kernels import allow_eager_kernels, md_edge_limit
@@ -50,13 +50,6 @@ def _plain(layer, *methods):
 
 def _fields(layer, names):
     return tuple(layer._name_mapping[name] for name in names)
-
-
-def _layer_flow(layers):
-    return Dataflow(
-        Op(_fields(m, sorted(m._output_fields)), type(m).__name__, _fields(m, sorted(m._input_fields)))
-        for m in layers
-    )
 
 
 def _window_source(model):
@@ -615,7 +608,11 @@ def plan_layers(model, *, policy=None):
     skipped = []
     from .core import ComposableCore
 
-    if isinstance(model, ComposableCore):
+    if getattr(model, "_precision_steps", None) is not None:
+        # A projection or a window evaluated before a dtype boundary has
+        # already rounded. Never lend it to an FP64 consumer.
+        skipped.append("cross-layer projections and windows cross a precision span")
+    elif isinstance(model, ComposableCore):
         window = _window_source(model)
         for path, key in _windows(model):
             if window is not None:
@@ -729,7 +726,12 @@ def explain_layers(model):
                     candidates[f"{sequence}.{i}"] = "drude_pairs"
                 if layer.polarization and not getattr(layer, "analytic_mesh_field", False):
                     candidates[f"{sequence}.{i}.periodic"] = "drude_mesh_field"
+    from .precision import precision_regions
+    from .precision_core import core_regions
+
     report["calibration_candidates"] = candidates
+    report["precision_regions"] = precision_regions(model)
+    report["core_precision_regions"] = [r.describe(model) for r in core_regions(model)]
     return report
 
 

@@ -4,6 +4,7 @@ from .geometry import DistanceLayer, RangeSeparationLayer, EdgeEnvelopeLayer
 from .rbf import (
     BaseRBF, 
     ExponentialGaussianRBFLayer, ExponentialBernsteinRBFLayer,
+    HybridExpSincRBFLayer as HybridExpSincRBFLayer,
     GaussianRBFLayer, PairGaussianRBFLayer, SpeciesGaussianRBFLayer, BernsteinRBFLayer, SincRBFLayer, BesselRBFLayer,
     ExpNormalSmearing, SphericalBesselRBFLayer, SphericalBesselRadialLayer,
 )

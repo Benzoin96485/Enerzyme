@@ -1,0 +1,1949 @@
+{
+  "model": "TUCIP",
+  "source": "https://github.com/KurbanIntelligenceLab/TUCIP/tree/2a088b80ee6b1692becbdaee377770d931b6c274",
+  "paper_sha256": "92bef55e1eee1fa74c0d758a4914226ef386c833ef584e094631b0883d6e9081",
+  "scope": "Random weights. No training accuracy or throughput extrapolation.",
+  "targets": [
+    {
+      "device": "cpu",
+      "torch": "2.13.0+cu126",
+      "cpu": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+      "threads": 1,
+      "precision": "highest",
+      "deterministic": false
+    },
+    {
+      "device": "cuda",
+      "torch": "2.13.0+cu126",
+      "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+      "threads": 1,
+      "precision": "highest",
+      "deterministic": false,
+      "accelerator": "Tesla V100-PCIE-32GB",
+      "capability": [
+        7,
+        0
+      ],
+      "multiprocessors": 80,
+      "memory": 34072559616,
+      "cuda": "12.6",
+      "hip": null
+    }
+  ],
+  "checkpoint": {
+    "total_parameters": 5053668,
+    "strict_both_directions": true,
+    "yaml_differences": []
+  },
+  "upstream_fp64_cpu": {
+    "seed": 135,
+    "input": "2 x 5 atoms. Z = [6, 1, 8, 7, 1]. energy_mean = 1.4, energy_std = 1.8, reference for C = 3.4. Loss = sum(E) + mean(Fa^2).",
+    "cases": [
+      {
+        "backend": "native",
+        "k": 1,
+        "d_ffn": 201,
+        "layers": 6,
+        "anisotropic": true,
+        "parameters": 5053668,
+        "max_abs_E": 8.881784197001252e-16,
+        "max_abs_Fa": 6.536438057480609e-15,
+        "max_abs_parameter_gradient": 1.8474111129762605e-13
+      },
+      {
+        "backend": "native",
+        "k": 0,
+        "d_ffn": 204,
+        "layers": 6,
+        "anisotropic": true,
+        "parameters": 5052767,
+        "max_abs_E": 3.552713678800501e-15,
+        "max_abs_Fa": 7.771561172376096e-15,
+        "max_abs_parameter_gradient": 6.217248937900877e-13
+      },
+      {
+        "backend": "native",
+        "k": 2,
+        "d_ffn": 201,
+        "layers": 2,
+        "anisotropic": false,
+        "parameters": 2082181,
+        "max_abs_E": 8.881784197001252e-16,
+        "max_abs_Fa": 1.9359513991901167e-15,
+        "max_abs_parameter_gradient": 1.5853984791647235e-13
+      },
+      {
+        "backend": "recipe",
+        "k": 1,
+        "d_ffn": 201,
+        "layers": 6,
+        "anisotropic": true,
+        "parameters": 5053668,
+        "max_abs_E": 8.881784197001252e-16,
+        "max_abs_Fa": 6.536438057480609e-15,
+        "max_abs_parameter_gradient": 1.8474111129762605e-13
+      },
+      {
+        "backend": "recipe",
+        "k": 0,
+        "d_ffn": 204,
+        "layers": 6,
+        "anisotropic": true,
+        "parameters": 5052767,
+        "max_abs_E": 3.552713678800501e-15,
+        "max_abs_Fa": 7.771561172376096e-15,
+        "max_abs_parameter_gradient": 6.217248937900877e-13
+      },
+      {
+        "backend": "recipe",
+        "k": 2,
+        "d_ffn": 201,
+        "layers": 2,
+        "anisotropic": false,
+        "parameters": 2082181,
+        "max_abs_E": 8.881784197001252e-16,
+        "max_abs_Fa": 1.9359513991901167e-15,
+        "max_abs_parameter_gradient": 1.5853984791647235e-13
+      }
+    ]
+  },
+  "compiled_cpu": {
+    "command": "python -m scripts.check_compiled_forces tucip --block-backend recipe --require-projection",
+    "note": "Forcing Inductor through a custom recorder bypasses the ordinary torch.compile derivative dispatch. The single-layer Inductor probes record both training and inference before the CPU guard. The ordinary torch.compile runs below use aot_eager for forces.",
+    "runs": [
+      {
+        "backend": "eager",
+        "layers": 6,
+        "mode": "training",
+        "dtype": "torch.float64",
+        "graphs": 1,
+        "projection_graphs": 1,
+        "n_gradients": 354,
+        "outside_tolerance": 0,
+        "max_abs_E": 0.0,
+        "max_abs_Fa": 0.0,
+        "max_abs_all": 0.0
+      },
+      {
+        "backend": "aot_eager",
+        "layers": 6,
+        "mode": "training",
+        "dtype": "torch.float32",
+        "graphs": 1,
+        "projection_graphs": 1,
+        "n_gradients": 354,
+        "outside_tolerance": 0,
+        "max_abs_E": 0.0,
+        "max_abs_Fa": 0.0,
+        "max_abs_all": 0.0
+      },
+      {
+        "backend": "inductor",
+        "layers": 1,
+        "mode": "training",
+        "dtype": "torch.float32",
+        "graphs": 1,
+        "projection_graphs": 1,
+        "n_gradients": 94,
+        "outside_tolerance": 51,
+        "max_abs_E": 5.960464477539063e-08,
+        "max_abs_Fa": 0.00604218989610672,
+        "max_abs_all": 0.23759132809937
+      },
+      {
+        "backend": "inductor",
+        "layers": 1,
+        "mode": "training",
+        "dtype": "torch.float64",
+        "graphs": 1,
+        "projection_graphs": 1,
+        "n_gradients": 94,
+        "outside_tolerance": 93,
+        "max_abs_E": 1.6653345369377348e-16,
+        "max_abs_Fa": 0.006042232074427639,
+        "max_abs_all": 0.23759145003025509
+      },
+      {
+        "backend": "inductor",
+        "layers": 1,
+        "mode": "inference",
+        "dtype": "torch.float32",
+        "graphs": 25,
+        "projection_graphs": 3,
+        "n_gradients": 0,
+        "outside_tolerance": 0,
+        "max_abs_E": 7.450580596923828e-08,
+        "max_abs_Fa": 6.263516843318939e-05,
+        "max_abs_all": 6.263516843318939e-05
+      },
+      {
+        "backend": "inductor",
+        "layers": 1,
+        "mode": "inference",
+        "dtype": "torch.float64",
+        "graphs": 25,
+        "projection_graphs": 3,
+        "n_gradients": 0,
+        "outside_tolerance": 3,
+        "max_abs_E": 2.220446049250313e-16,
+        "max_abs_Fa": 6.262743009774127e-05,
+        "max_abs_all": 6.262743009774127e-05
+      }
+    ],
+    "ordinary_compile": {
+      "seed": 983,
+      "inputs": "make_batch(random_molecules(107, [5,4], density=.12), dtype)",
+      "backend": "torch.compile(model) with CPU force dispatch",
+      "runs": [
+        {
+          "layers": 6,
+          "mode": "training",
+          "dtype": "float32",
+          "tensors": 356,
+          "max_abs_E": 0.0,
+          "max_abs_Fa": 0.0,
+          "max_abs_all": 0.0,
+          "outside_tolerance": 0
+        },
+        {
+          "layers": 6,
+          "mode": "training",
+          "dtype": "float64",
+          "tensors": 356,
+          "max_abs_E": 0.0,
+          "max_abs_Fa": 0.0,
+          "max_abs_all": 0.0,
+          "outside_tolerance": 0
+        },
+        {
+          "layers": 6,
+          "mode": "inference",
+          "dtype": "float32",
+          "tensors": 4,
+          "max_abs_E": 0.0,
+          "max_abs_Fa": 3.427267074584961e-07,
+          "max_abs_all": 3.427267074584961e-07,
+          "outside_tolerance": 0
+        },
+        {
+          "layers": 6,
+          "mode": "inference",
+          "dtype": "float64",
+          "tensors": 4,
+          "max_abs_E": 0.0,
+          "max_abs_Fa": 4.996003610813204e-16,
+          "max_abs_all": 4.996003610813204e-16,
+          "outside_tolerance": 0
+        }
+      ]
+    }
+  },
+  "rewrite_calibration": {
+    "command": "python -m scripts.bench_tucip",
+    "precision": "float32",
+    "mode": "Frozen E+Fa or training E+Fa with mean(E^2)+mean(Fa^2) backward. Paired medians include any confirmation rounds.",
+    "seed": 123,
+    "spacing": 2.4,
+    "results": [
+      {
+        "device": "cpu",
+        "threads": 1,
+        "training": false,
+        "atoms": 64,
+        "clouds": 128,
+        "candidates": 8000,
+        "initial_active": 6408,
+        "workspace_mib": 32,
+        "repeats": 6,
+        "variants": [
+          {
+            "rewrites": [
+              "compact_cloud_pairs"
+            ],
+            "pairs": 12,
+            "baseline_ms": 2554.947,
+            "candidate_ms": 2028.912,
+            "speedup": 1.259,
+            "verified": true,
+            "break_even_calls": 1,
+            "peak_bytes": null
+          },
+          {
+            "rewrites": [
+              "packed_cloud_projection"
+            ],
+            "pairs": 6,
+            "baseline_ms": 2497.316,
+            "candidate_ms": 2529.987,
+            "speedup": 0.987,
+            "verified": true,
+            "break_even_calls": null,
+            "peak_bytes": null
+          },
+          {
+            "rewrites": [
+              "compact_cloud_pairs",
+              "packed_cloud_projection"
+            ],
+            "pairs": 12,
+            "baseline_ms": 2503.328,
+            "candidate_ms": 1968.416,
+            "speedup": 1.272,
+            "verified": true,
+            "break_even_calls": 1,
+            "peak_bytes": null
+          }
+        ]
+      },
+      {
+        "device": "cpu",
+        "threads": 1,
+        "training": true,
+        "atoms": 24,
+        "clouds": 48,
+        "candidates": 1926,
+        "initial_active": 1666,
+        "workspace_mib": 256,
+        "repeats": 5,
+        "variants": [
+          {
+            "rewrites": [
+              "compact_cloud_pairs"
+            ],
+            "pairs": 10,
+            "baseline_ms": 2708.553,
+            "candidate_ms": 2470.455,
+            "speedup": 1.096,
+            "verified": true,
+            "break_even_calls": 1,
+            "peak_bytes": null
+          },
+          {
+            "rewrites": [
+              "packed_cloud_projection"
+            ],
+            "pairs": 5,
+            "baseline_ms": 2685.637,
+            "candidate_ms": 2681.243,
+            "speedup": 1.002,
+            "verified": true,
+            "break_even_calls": null,
+            "peak_bytes": null
+          },
+          {
+            "rewrites": [
+              "compact_cloud_pairs",
+              "packed_cloud_projection"
+            ],
+            "pairs": 10,
+            "baseline_ms": 2702.102,
+            "candidate_ms": 2454.311,
+            "speedup": 1.101,
+            "verified": true,
+            "break_even_calls": 1,
+            "peak_bytes": null
+          }
+        ]
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 64,
+        "clouds": 128,
+        "candidates": 8000,
+        "initial_active": 6408,
+        "workspace_mib": 32,
+        "repeats": 6,
+        "variants": [
+          {
+            "rewrites": [
+              "packed_cloud_projection"
+            ],
+            "pairs": 6,
+            "baseline_ms": 192.165,
+            "candidate_ms": 193.196,
+            "speedup": 0.995,
+            "verified": true,
+            "break_even_calls": null,
+            "peak_bytes": [
+              1165611520,
+              1248243200
+            ]
+          },
+          {
+            "rewrites": [
+              "compact_cloud_pairs"
+            ],
+            "pairs": 6,
+            "baseline_ms": 192.881,
+            "candidate_ms": 197.865,
+            "speedup": 0.975,
+            "verified": true,
+            "break_even_calls": null,
+            "peak_bytes": [
+              1165611520,
+              953538048
+            ]
+          },
+          {
+            "rewrites": [
+              "compact_cloud_pairs",
+              "packed_cloud_projection"
+            ],
+            "pairs": 6,
+            "baseline_ms": 193.717,
+            "candidate_ms": 197.203,
+            "speedup": 0.982,
+            "verified": true,
+            "break_even_calls": null,
+            "peak_bytes": [
+              1165611520,
+              1019932160
+            ]
+          }
+        ]
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 216,
+        "clouds": 432,
+        "candidates": 36616,
+        "initial_active": 28196,
+        "workspace_mib": 512,
+        "repeats": 7,
+        "variants": [
+          {
+            "rewrites": [
+              "packed_cloud_projection"
+            ],
+            "pairs": 7,
+            "baseline_ms": 199.607,
+            "candidate_ms": 200.121,
+            "speedup": 0.997,
+            "verified": true,
+            "break_even_calls": null,
+            "peak_bytes": [
+              5273948672,
+              5627620352
+            ]
+          },
+          {
+            "rewrites": [
+              "compact_cloud_pairs"
+            ],
+            "pairs": 7,
+            "baseline_ms": 199.571,
+            "candidate_ms": 204.867,
+            "speedup": 0.974,
+            "verified": true,
+            "break_even_calls": null,
+            "peak_bytes": [
+              5273948672,
+              4160913408
+            ]
+          },
+          {
+            "rewrites": [
+              "compact_cloud_pairs",
+              "packed_cloud_projection"
+            ],
+            "pairs": 7,
+            "baseline_ms": 199.694,
+            "candidate_ms": 204.676,
+            "speedup": 0.976,
+            "verified": true,
+            "break_even_calls": null,
+            "peak_bytes": [
+              5273948672,
+              4437657088
+            ]
+          }
+        ]
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": true,
+        "atoms": 64,
+        "clouds": 128,
+        "candidates": 8000,
+        "initial_active": 6408,
+        "workspace_mib": 512,
+        "repeats": 6,
+        "variants": [
+          {
+            "rewrites": [
+              "compact_cloud_pairs"
+            ],
+            "pairs": 6,
+            "baseline_ms": 593.137,
+            "candidate_ms": 602.806,
+            "speedup": 0.984,
+            "verified": true,
+            "break_even_calls": null,
+            "peak_bytes": [
+              3261072384,
+              2656147968
+            ]
+          },
+          {
+            "rewrites": [
+              "packed_cloud_projection"
+            ],
+            "pairs": 12,
+            "baseline_ms": 590.571,
+            "candidate_ms": 589.051,
+            "speedup": 1.003,
+            "verified": true,
+            "break_even_calls": null,
+            "peak_bytes": [
+              3261072384,
+              3347201536
+            ]
+          },
+          {
+            "rewrites": [
+              "compact_cloud_pairs",
+              "packed_cloud_projection"
+            ],
+            "pairs": 6,
+            "baseline_ms": 590.679,
+            "candidate_ms": 596.739,
+            "speedup": 0.99,
+            "verified": true,
+            "break_even_calls": null,
+            "peak_bytes": [
+              3261072384,
+              2720415232
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "inference_cuda": {
+    "command": "python -m scripts.bench_tucip --device cuda --upstream --replay --repeats 12 --atoms N",
+    "notes": "Earlier baseline before the tiled readout and per-block support optimization. One frozen molecule, 2 warmup rounds, 12 alternating synchronized rounds with changing coordinates. Errors against eager Enerzyme include an expired skin. Replay timing excludes capture.",
+    "runs": [
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 64,
+        "clouds": 128,
+        "candidates": 8000,
+        "initial_active": 6408,
+        "capture_ms": 2899.45,
+        "max_abs_E_Fa": {
+          "upstream": [
+            1.430511474609375e-06,
+            9.689480066299438e-06
+          ],
+          "replay": [
+            1.430511474609375e-06,
+            5.900859832763672e-06
+          ]
+        },
+        "median_ms": {
+          "enerzyme": 207.184,
+          "upstream": 75.608,
+          "replay": 63.272
+        }
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 216,
+        "clouds": 432,
+        "candidates": 36616,
+        "initial_active": 28196,
+        "capture_ms": 2779.23,
+        "max_abs_E_Fa": {
+          "upstream": [
+            7.62939453125e-06,
+            8.918344974517822e-06
+          ],
+          "replay": [
+            3.814697265625e-06,
+            1.049041748046875e-05
+          ]
+        },
+        "median_ms": {
+          "enerzyme": 182.704,
+          "upstream": 76.927,
+          "replay": 180.218
+        }
+      }
+    ]
+  },
+  "site_compilation": [
+    {
+      "architecture": "recipe",
+      "device": "cpu",
+      "recipe_config": "enerzyme/config/recipes/mobile_sites.yaml",
+      "dtype": "torch.float64",
+      "atol": 1e-10,
+      "rtol": 1e-08,
+      "projection_graphs": 3,
+      "mode": "inference",
+      "backend": "inductor",
+      "parameter_gradients_compared": 0,
+      "outside_tolerance": [],
+      "max_abs": {
+        "E": 7.105427357601002e-15,
+        "Fa": 3.552713678800501e-15
+      }
+    },
+    {
+      "architecture": "recipe",
+      "device": "cpu",
+      "recipe_config": "enerzyme/config/recipes/mobile_sites.yaml",
+      "dtype": "torch.float64",
+      "atol": 1e-10,
+      "rtol": 1e-08,
+      "projection_graphs": 1,
+      "mode": "training",
+      "backend": "inductor",
+      "parameter_gradients_compared": 9,
+      "outside_tolerance": [],
+      "max_abs": {
+        "E": 7.105427357601002e-15,
+        "Fa": 3.552713678800501e-15
+      },
+      "max_abs_other_checks": 2.7284841053187847e-12,
+      "max_relative_l2_other_checks": 5.181353336712402e-16
+    },
+    {
+      "architecture": "recipe",
+      "device": "cpu",
+      "recipe_config": "enerzyme/config/recipes/mobile_sites.yaml",
+      "dtype": "torch.float32",
+      "atol": 0.0007,
+      "rtol": 0.001,
+      "projection_graphs": 3,
+      "mode": "inference",
+      "backend": "inductor",
+      "parameter_gradients_compared": 0,
+      "outside_tolerance": [],
+      "max_abs": {
+        "E": 4.76837158203125e-07,
+        "Fa": 5.7220458984375e-06
+      }
+    },
+    {
+      "architecture": "recipe",
+      "device": "cpu",
+      "recipe_config": "enerzyme/config/recipes/mobile_sites.yaml",
+      "dtype": "torch.float32",
+      "atol": 0.0007,
+      "rtol": 0.001,
+      "projection_graphs": 1,
+      "mode": "training",
+      "backend": "inductor",
+      "parameter_gradients_compared": 9,
+      "outside_tolerance": [],
+      "max_abs": {
+        "E": 4.76837158203125e-07,
+        "Fa": 7.62939453125e-06
+      },
+      "max_abs_other_checks": 0.00146484375,
+      "max_relative_l2_other_checks": 2.182605822996944e-07
+    },
+    {
+      "architecture": "tucip",
+      "device": "cpu",
+      "block_backend": "recipe",
+      "dtype": "torch.float32",
+      "atol": 0.0007,
+      "rtol": 0.001,
+      "projection_graphs": 1,
+      "mode": "training",
+      "backend": "aot_eager",
+      "parameter_gradients_compared": 354,
+      "outside_tolerance": [],
+      "max_abs": {
+        "E": 0.0,
+        "Fa": 0.0
+      },
+      "max_abs_other_checks": 0.0,
+      "max_relative_l2_other_checks": 0.0
+    }
+  ],
+  "site_replay": {
+    "scope": "Historical results for the earlier external kernel adapter, since removed. Tesla V100-PCIE-32GB. One nonperiodic molecule, default six layers, k=1. FP32 random upstream weights and matching coordinates. Energy and conservative forces. Timings include validity checks and fallbacks, exclude initial capture.",
+    "command": "OMP_NUM_THREADS=1 python -m scripts.bench_tucip --device cuda --atoms N --repeats 20 --upstream --replay --kernels --pair-skin 0.05 --compare-portable",
+    "methods": {
+      "enerzyme": "TUCIP with block_backend=recipe, eager",
+      "upstream": "TUCIP 0.2.0 prepare_for_inference() at source revision above",
+      "portable": "Enerzyme CUDA Graph, guarded per-block pairs and tiled readout",
+      "replay": "Same as portable with matched message region lowered to optional upstream Triton kernels"
+    },
+    "protocol": "Lattice spacing 2.4 angstrom, seed 2026, weights seed 123. Two warmups, 20 synchronized paired rounds with alternating order. Initial probes move atom 0 along x by 0, 0.04, 0.35 angstrom (last probe deliberately expires the graph). max_abs_E_Fa compares with Enerzyme eager. Timed fallbacks exclude initial probes.",
+    "profile_before": {
+      "description": "One eager Enerzyme forward with force gradient before per-block replay changes. 216 atoms. Selected PyTorch profiler self CUDA times, ms.",
+      "aten::mul": 42.48,
+      "aten::sum": 13.671,
+      "aten::mm": 14.227,
+      "aten::addmm": 17.777,
+      "aten::cat": 9.074,
+      "aten::index_add_": 8.89
+    },
+    "small_motion": "One atom cycles through 0 to 0.04 angstrom in steps of 0.01. Errors cover the three initial probes. Independent cold caches in run 1. Run 2 shared a kernel cache across sizes.",
+    "run_1": [
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 64,
+        "clouds": 128,
+        "candidates": 8000,
+        "initial_active": 6408,
+        "replay_capture_ms": 11915.18,
+        "portable_capture_ms": 1100.9,
+        "replay_candidates": 8680,
+        "replay_edges": [
+          6632,
+          6284,
+          6488,
+          6366,
+          6522,
+          6602
+        ],
+        "kernels": true,
+        "pair_skin": 0.05,
+        "max_abs_E_Fa": {
+          "upstream": [
+            9.5367431640625e-07,
+            1.0717660188674927e-05
+          ],
+          "replay": [
+            1.430511474609375e-06,
+            2.7418136596679688e-06
+          ],
+          "portable": [
+            1.430511474609375e-06,
+            4.857778549194336e-06
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "median_ms": {
+          "enerzyme": 208.852,
+          "upstream": 78.104,
+          "replay": 30.563,
+          "portable": 55.185
+        }
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 216,
+        "clouds": 432,
+        "candidates": 36616,
+        "initial_active": 28196,
+        "replay_capture_ms": 15159.92,
+        "portable_capture_ms": 1210.77,
+        "replay_candidates": 40610,
+        "replay_edges": [
+          29224,
+          28708,
+          29142,
+          29232,
+          28788,
+          29160
+        ],
+        "kernels": true,
+        "pair_skin": 0.05,
+        "max_abs_E_Fa": {
+          "upstream": [
+            7.62939453125e-06,
+            9.134411811828613e-06
+          ],
+          "replay": [
+            4.76837158203125e-06,
+            1.068413257598877e-05
+          ],
+          "portable": [
+            8.58306884765625e-06,
+            1.0401010513305664e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "median_ms": {
+          "enerzyme": 206.13,
+          "upstream": 83.739,
+          "replay": 72.997,
+          "portable": 139.577
+        }
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 384,
+        "clouds": 768,
+        "candidates": 71982,
+        "initial_active": 55192,
+        "replay_capture_ms": 14637.55,
+        "portable_capture_ms": 1278.17,
+        "replay_candidates": 80006,
+        "replay_edges": [
+          57126,
+          56342,
+          57094,
+          57130,
+          55780,
+          57072
+        ],
+        "kernels": true,
+        "pair_skin": 0.05,
+        "max_abs_E_Fa": {
+          "upstream": [
+            2.288818359375e-05,
+            2.1457672119140625e-05
+          ],
+          "replay": [
+            9.5367431640625e-06,
+            9.074807167053223e-06
+          ],
+          "portable": [
+            1.1444091796875e-05,
+            2.22623348236084e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "median_ms": {
+          "enerzyme": 306.4,
+          "upstream": 123.551,
+          "replay": 124.541,
+          "portable": 241.309
+        }
+      }
+    ],
+    "run_2": [
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 64,
+        "clouds": 128,
+        "candidates": 8000,
+        "initial_active": 6408,
+        "replay_capture_ms": 11723.77,
+        "portable_capture_ms": 1058.32,
+        "replay_candidates": 8680,
+        "replay_edges": [
+          6632,
+          6284,
+          6488,
+          6366,
+          6522,
+          6602
+        ],
+        "kernels": true,
+        "pair_skin": 0.05,
+        "max_abs_E_Fa": {
+          "upstream": [
+            2.86102294921875e-06,
+            1.3163313269615173e-05
+          ],
+          "replay": [
+            1.9073486328125e-06,
+            7.957220077514648e-06
+          ],
+          "portable": [
+            3.337860107421875e-06,
+            5.908310413360596e-06
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "median_ms": {
+          "enerzyme": 200.891,
+          "upstream": 73.977,
+          "replay": 30.518,
+          "portable": 55.125
+        }
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 216,
+        "clouds": 432,
+        "candidates": 36616,
+        "initial_active": 28196,
+        "replay_capture_ms": 3298.46,
+        "portable_capture_ms": 1059.82,
+        "replay_candidates": 40610,
+        "replay_edges": [
+          29224,
+          28708,
+          29142,
+          29232,
+          28788,
+          29160
+        ],
+        "kernels": true,
+        "pair_skin": 0.05,
+        "max_abs_E_Fa": {
+          "upstream": [
+            6.67572021484375e-06,
+            1.0184943675994873e-05
+          ],
+          "replay": [
+            6.67572021484375e-06,
+            9.216368198394775e-06
+          ],
+          "portable": [
+            3.814697265625e-06,
+            5.125999450683594e-06
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "median_ms": {
+          "enerzyme": 205.23,
+          "upstream": 85.106,
+          "replay": 73.05,
+          "portable": 139.653
+        }
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 384,
+        "clouds": 768,
+        "candidates": 71982,
+        "initial_active": 55192,
+        "replay_capture_ms": 2439.4,
+        "portable_capture_ms": 1278.53,
+        "replay_candidates": 80006,
+        "replay_edges": [
+          57126,
+          56342,
+          57094,
+          57130,
+          55780,
+          57072
+        ],
+        "kernels": true,
+        "pair_skin": 0.05,
+        "max_abs_E_Fa": {
+          "upstream": [
+            2.09808349609375e-05,
+            3.3020973205566406e-05
+          ],
+          "replay": [
+            1.52587890625e-05,
+            1.9609928131103516e-05
+          ],
+          "portable": [
+            1.71661376953125e-05,
+            2.4259090423583984e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "median_ms": {
+          "enerzyme": 314.182,
+          "upstream": 125.871,
+          "replay": 124.669,
+          "portable": 241.318
+        }
+      }
+    ],
+    "walk": "Add --walk-std 0.005 and use the pair_skin in each row. Independent normal increments in angstrom for every Cartesian component, seed 724. Synthetic stress test, not a dynamics simulation. Errors include all 20 timed frames, checked after the timer. Mean includes any full eager retries.",
+    "walk_results": [
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 216,
+        "clouds": 432,
+        "candidates": 36616,
+        "initial_active": 28196,
+        "replay_capture_ms": 14558.1,
+        "portable_capture_ms": 984.05,
+        "replay_candidates": 40610,
+        "replay_edges": [
+          29224,
+          28708,
+          29142,
+          29232,
+          28788,
+          29160
+        ],
+        "kernels": true,
+        "pair_skin": 0.05,
+        "walk_std": 0.005,
+        "max_drift": 0.07159136980772018,
+        "max_abs_E_Fa": {
+          "upstream": [
+            1.1444091796875e-05,
+            3.355741500854492e-05
+          ],
+          "replay": [
+            9.5367431640625e-06,
+            2.1576881408691406e-05
+          ],
+          "portable": [
+            7.62939453125e-06,
+            2.3245811462402344e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 17,
+          "portable": 17
+        },
+        "mean_ms": {
+          "enerzyme": 180.437,
+          "upstream": 99.237,
+          "replay": 226.072,
+          "portable": 293.358
+        },
+        "median_ms": {
+          "enerzyme": 179.996,
+          "upstream": 76.497,
+          "replay": 252.525,
+          "portable": 320.175
+        }
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 216,
+        "clouds": 432,
+        "candidates": 36616,
+        "initial_active": 28196,
+        "replay_capture_ms": 15174.7,
+        "portable_capture_ms": 1207.09,
+        "replay_candidates": 40610,
+        "replay_edges": [
+          30296,
+          29706,
+          30190,
+          30306,
+          29806,
+          30256
+        ],
+        "kernels": true,
+        "pair_skin": 0.1,
+        "walk_std": 0.005,
+        "max_drift": 0.07159136980772018,
+        "max_abs_E_Fa": {
+          "upstream": [
+            1.33514404296875e-05,
+            2.3603439331054688e-05
+          ],
+          "replay": [
+            1.1444091796875e-05,
+            2.8580427169799805e-05
+          ],
+          "portable": [
+            6.67572021484375e-06,
+            1.9043684005737305e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 3,
+          "portable": 3
+        },
+        "mean_ms": {
+          "enerzyme": 206.154,
+          "upstream": 109.205,
+          "replay": 105.476,
+          "portable": 174.044
+        },
+        "median_ms": {
+          "enerzyme": 205.681,
+          "upstream": 85.501,
+          "replay": 74.667,
+          "portable": 143.256
+        }
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 216,
+        "clouds": 432,
+        "candidates": 36616,
+        "initial_active": 28196,
+        "replay_capture_ms": 15180.31,
+        "portable_capture_ms": 1198.03,
+        "replay_candidates": 40610,
+        "replay_edges": [
+          31950,
+          31684,
+          32164,
+          32196,
+          31620,
+          32256
+        ],
+        "kernels": true,
+        "pair_skin": 0.2,
+        "walk_std": 0.005,
+        "max_drift": 0.07159136980772018,
+        "max_abs_E_Fa": {
+          "upstream": [
+            1.049041748046875e-05,
+            3.603100776672363e-05
+          ],
+          "replay": [
+            1.049041748046875e-05,
+            1.659989356994629e-05
+          ],
+          "portable": [
+            7.62939453125e-06,
+            2.5898218154907227e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "mean_ms": {
+          "enerzyme": 210.218,
+          "upstream": 110.37,
+          "replay": 78.037,
+          "portable": 149.828
+        },
+        "median_ms": {
+          "enerzyme": 208.391,
+          "upstream": 87.416,
+          "replay": 78.015,
+          "portable": 149.854
+        }
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 384,
+        "clouds": 768,
+        "candidates": 71982,
+        "initial_active": 55192,
+        "replay_capture_ms": 11664.87,
+        "portable_capture_ms": 1288.98,
+        "replay_candidates": 80006,
+        "replay_edges": [
+          62214,
+          62124,
+          63096,
+          62886,
+          61502,
+          62760
+        ],
+        "kernels": true,
+        "pair_skin": 0.2,
+        "walk_std": 0.005,
+        "max_drift": 0.10257002711296082,
+        "max_abs_E_Fa": {
+          "upstream": [
+            2.09808349609375e-05,
+            3.1888484954833984e-05
+          ],
+          "replay": [
+            2.09808349609375e-05,
+            1.5944242477416992e-05
+          ],
+          "portable": [
+            2.09808349609375e-05,
+            1.7523765563964844e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "mean_ms": {
+          "enerzyme": 307.864,
+          "upstream": 123.538,
+          "replay": 133.725,
+          "portable": 260.695
+        },
+        "median_ms": {
+          "enerzyme": 307.589,
+          "upstream": 123.369,
+          "replay": 133.705,
+          "portable": 260.695
+        }
+      }
+    ]
+  },
+  "local_replay": {
+    "revision_note": "Historical whole-region lowering. For the local per-operation comparison see fixed_recipe.json.",
+    "scope": "Tesla V100-PCIE-32GB. One nonperiodic molecule, default six layers, k=1. FP32 random upstream weights and matching coordinates. Energy and conservative forces. Timings include validity checks and fallbacks, exclude initial capture.",
+    "command": "OMP_NUM_THREADS=1 python -m scripts.bench_tucip --device cuda --atoms N --repeats 20 --upstream --replay --kernels --pair-skin 0.05 --compare-portable",
+    "methods": {
+      "enerzyme": "TUCIP with block_backend=recipe, eager",
+      "upstream": "TUCIP 0.2.0 prepare_for_inference() at source revision above",
+      "portable": "Enerzyme CUDA Graph, guarded per-block pairs and tiled readout",
+      "replay": "Enerzyme CUDA Graph with the matched messages lowered to local shared Triton operators. Only the upstream comparison requires TUCIP."
+    },
+    "protocol": "Lattice spacing 2.4 angstrom, seed 2026, weights seed 123. Two warmups, 20 synchronized paired rounds with alternating order. Initial probes move atom 0 along x by 0, 0.04, 0.35 angstrom (last probe deliberately expires the graph). max_abs_E_Fa compares with Enerzyme eager. Timed fallbacks exclude initial probes. Each implementation is checked against eager at the three probes and every timed frame, outside the timer (atol=rtol=1e-4).",
+    "small_motion": "One atom cycles through 0 to 0.04 angstrom in steps of 0.01. Independent cold caches in run 1. Runs 2 and 3 each shared a kernel cache across sizes. Run 3 and walk_run_2 use the shared Cartesian normalization and traceless projection.",
+    "run_1": [
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 64,
+        "clouds": 128,
+        "candidates": 8000,
+        "initial_active": 6408,
+        "replay_capture_ms": 10958.46,
+        "portable_capture_ms": 1091.42,
+        "replay_candidates": 8680,
+        "replay_edges": [
+          6632,
+          6284,
+          6488,
+          6366,
+          6522,
+          6602
+        ],
+        "kernels": true,
+        "pair_skin": 0.05,
+        "max_abs_E_Fa": {
+          "upstream": [
+            2.384185791015625e-06,
+            1.1924654245376587e-05
+          ],
+          "replay": [
+            2.384185791015625e-06,
+            8.791685104370117e-06
+          ],
+          "portable": [
+            1.9073486328125e-06,
+            8.434057235717773e-06
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "median_ms": {
+          "enerzyme": 207.431,
+          "upstream": 76.516,
+          "replay": 32.489,
+          "portable": 55.185
+        }
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 216,
+        "clouds": 432,
+        "candidates": 36616,
+        "initial_active": 28196,
+        "replay_capture_ms": 14150.14,
+        "portable_capture_ms": 1211.96,
+        "replay_candidates": 40610,
+        "replay_edges": [
+          29224,
+          28708,
+          29142,
+          29232,
+          28788,
+          29160
+        ],
+        "kernels": true,
+        "pair_skin": 0.05,
+        "max_abs_E_Fa": {
+          "upstream": [
+            1.1444091796875e-05,
+            9.916722774505615e-06
+          ],
+          "replay": [
+            8.58306884765625e-06,
+            1.1123716831207275e-05
+          ],
+          "portable": [
+            9.5367431640625e-06,
+            1.1116266250610352e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "median_ms": {
+          "enerzyme": 204.837,
+          "upstream": 83.332,
+          "replay": 76.092,
+          "portable": 139.526
+        }
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 384,
+        "clouds": 768,
+        "candidates": 71982,
+        "initial_active": 55192,
+        "replay_capture_ms": 13710.39,
+        "portable_capture_ms": 1265.41,
+        "replay_candidates": 80006,
+        "replay_edges": [
+          57126,
+          56342,
+          57094,
+          57130,
+          55780,
+          57072
+        ],
+        "kernels": true,
+        "pair_skin": 0.05,
+        "max_abs_E_Fa": {
+          "upstream": [
+            2.6702880859375e-05,
+            2.79843807220459e-05
+          ],
+          "replay": [
+            2.47955322265625e-05,
+            1.4066696166992188e-05
+          ],
+          "portable": [
+            2.47955322265625e-05,
+            1.7315149307250977e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "median_ms": {
+          "enerzyme": 307.164,
+          "upstream": 123.568,
+          "replay": 129.337,
+          "portable": 241.424
+        }
+      }
+    ],
+    "run_2": [
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 64,
+        "clouds": 128,
+        "candidates": 8000,
+        "initial_active": 6408,
+        "replay_capture_ms": 10958.16,
+        "portable_capture_ms": 1077.17,
+        "replay_candidates": 8680,
+        "replay_edges": [
+          6632,
+          6284,
+          6488,
+          6366,
+          6522,
+          6602
+        ],
+        "kernels": true,
+        "pair_skin": 0.05,
+        "max_abs_E_Fa": {
+          "upstream": [
+            1.9073486328125e-06,
+            1.3083219528198242e-05
+          ],
+          "replay": [
+            2.86102294921875e-06,
+            8.106231689453125e-06
+          ],
+          "portable": [
+            2.384185791015625e-06,
+            7.808208465576172e-06
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "median_ms": {
+          "enerzyme": 203.201,
+          "upstream": 75.214,
+          "replay": 32.45,
+          "portable": 55.187
+        }
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 216,
+        "clouds": 432,
+        "candidates": 36616,
+        "initial_active": 28196,
+        "replay_capture_ms": 5402.26,
+        "portable_capture_ms": 1063.54,
+        "replay_candidates": 40610,
+        "replay_edges": [
+          29224,
+          28708,
+          29142,
+          29232,
+          28788,
+          29160
+        ],
+        "kernels": true,
+        "pair_skin": 0.05,
+        "max_abs_E_Fa": {
+          "upstream": [
+            9.5367431640625e-06,
+            1.109391450881958e-05
+          ],
+          "replay": [
+            9.5367431640625e-06,
+            1.0751187801361084e-05
+          ],
+          "portable": [
+            5.7220458984375e-06,
+            1.1406838893890381e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "median_ms": {
+          "enerzyme": 205.309,
+          "upstream": 84.177,
+          "replay": 76.05,
+          "portable": 139.608
+        }
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 384,
+        "clouds": 768,
+        "candidates": 71982,
+        "initial_active": 55192,
+        "replay_capture_ms": 2423.74,
+        "portable_capture_ms": 1265.17,
+        "replay_candidates": 80006,
+        "replay_edges": [
+          57126,
+          56342,
+          57094,
+          57130,
+          55780,
+          57072
+        ],
+        "kernels": true,
+        "pair_skin": 0.05,
+        "max_abs_E_Fa": {
+          "upstream": [
+            2.47955322265625e-05,
+            2.8461217880249023e-05
+          ],
+          "replay": [
+            1.71661376953125e-05,
+            1.6629695892333984e-05
+          ],
+          "portable": [
+            1.1444091796875e-05,
+            1.7583370208740234e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "median_ms": {
+          "enerzyme": 313.442,
+          "upstream": 125.02,
+          "replay": 129.424,
+          "portable": 241.374
+        }
+      }
+    ],
+    "walk": "Replace --pair-skin 0.05 with --pair-skin 0.2 --walk-std 0.005. Every atom moves on every step, seed 724.",
+    "walk_results": [
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 216,
+        "clouds": 432,
+        "candidates": 36616,
+        "initial_active": 28196,
+        "replay_capture_ms": 13522.53,
+        "portable_capture_ms": 984.62,
+        "replay_candidates": 40610,
+        "replay_edges": [
+          31950,
+          31684,
+          32164,
+          32196,
+          31620,
+          32256
+        ],
+        "kernels": true,
+        "pair_skin": 0.2,
+        "walk_std": 0.005,
+        "max_drift": 0.07159136980772018,
+        "max_abs_E_Fa": {
+          "upstream": [
+            1.33514404296875e-05,
+            2.6404857635498047e-05
+          ],
+          "replay": [
+            1.049041748046875e-05,
+            1.6748905181884766e-05
+          ],
+          "portable": [
+            7.62939453125e-06,
+            1.749396324157715e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "mean_ms": {
+          "enerzyme": 181.104,
+          "upstream": 100.043,
+          "replay": 81.15,
+          "portable": 149.718
+        },
+        "median_ms": {
+          "enerzyme": 180.862,
+          "upstream": 77.408,
+          "replay": 81.154,
+          "portable": 149.702
+        }
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 384,
+        "clouds": 768,
+        "candidates": 71982,
+        "initial_active": 55192,
+        "replay_capture_ms": 11027.05,
+        "portable_capture_ms": 1374.21,
+        "replay_candidates": 80006,
+        "replay_edges": [
+          62214,
+          62124,
+          63096,
+          62886,
+          61502,
+          62760
+        ],
+        "kernels": true,
+        "pair_skin": 0.2,
+        "walk_std": 0.005,
+        "max_drift": 0.10257002711296082,
+        "max_abs_E_Fa": {
+          "upstream": [
+            1.9073486328125e-05,
+            2.9772520065307617e-05
+          ],
+          "replay": [
+            2.09808349609375e-05,
+            1.0907649993896484e-05
+          ],
+          "portable": [
+            1.9073486328125e-05,
+            1.7061829566955566e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "mean_ms": {
+          "enerzyme": 317.439,
+          "upstream": 127.727,
+          "replay": 139.005,
+          "portable": 261.081
+        },
+        "median_ms": {
+          "enerzyme": 317.42,
+          "upstream": 127.777,
+          "replay": 139.002,
+          "portable": 261.076
+        }
+      }
+    ],
+    "standalone": {
+      "command": "python -m scripts.bench_tucip --device cuda --atoms 64 --repeats 6 --replay --kernels --pair-skin 0.2 --compare-portable",
+      "scope": "Verified that tucip could not be imported before evaluation. Random Enerzyme weights. Two warmups and six rounds.",
+      "result": {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 64,
+        "clouds": 128,
+        "candidates": 8000,
+        "initial_active": 6408,
+        "replay_capture_ms": 10383.09,
+        "portable_capture_ms": 815.52,
+        "replay_candidates": 8680,
+        "replay_edges": [
+          7102,
+          6868,
+          7078,
+          6966,
+          7114,
+          7214
+        ],
+        "kernels": true,
+        "pair_skin": 0.2,
+        "max_abs_E_Fa": {
+          "replay": [
+            1.9073486328125e-06,
+            8.404254913330078e-06
+          ],
+          "portable": [
+            2.86102294921875e-06,
+            1.2129545211791992e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "median_ms": {
+          "enerzyme": 145.703,
+          "replay": 33.343,
+          "portable": 57.072
+        }
+      }
+    },
+    "training_check": {
+      "command": "python -m scripts.check_compiled_forces tucip --block-backend recipe --require-projection --dtype float32",
+      "architecture": "tucip",
+      "torch": "2.13.0+cu126",
+      "device": "cpu",
+      "deterministic": false,
+      "block_backend": "recipe",
+      "dtype": "torch.float32",
+      "atol": 0.0007,
+      "rtol": 0.001,
+      "graphs": [
+        {
+          "operations": 4889,
+          "learned_operators": [
+            "bmm",
+            "embedding",
+            "index_add_",
+            "linear"
+          ]
+        }
+      ],
+      "compile_attempts": 1,
+      "projection_graphs": 1,
+      "e3nn_codegen": "default",
+      "matched_rng": false,
+      "mode": "training",
+      "backend": "aot_eager",
+      "prepared_energy_forces": false,
+      "parameter_gradients_compared": 354,
+      "changed_gradient_participation": {},
+      "outside_tolerance": [],
+      "max_abs": 0.0
+    },
+    "run_3": [
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 64,
+        "clouds": 128,
+        "candidates": 8000,
+        "initial_active": 6408,
+        "replay_capture_ms": 10528.88,
+        "portable_capture_ms": 832.98,
+        "replay_candidates": 8680,
+        "replay_edges": [
+          6632,
+          6284,
+          6488,
+          6366,
+          6522,
+          6602
+        ],
+        "kernels": true,
+        "pair_skin": 0.05,
+        "max_abs_E_Fa": {
+          "upstream": [
+            2.86102294921875e-06,
+            1.8298625946044922e-05
+          ],
+          "replay": [
+            3.337860107421875e-06,
+            9.179115295410156e-06
+          ],
+          "portable": [
+            2.86102294921875e-06,
+            9.59634780883789e-06
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "median_ms": {
+          "enerzyme": 152.422,
+          "upstream": 63.173,
+          "replay": 32.374,
+          "portable": 55.045
+        }
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 216,
+        "clouds": 432,
+        "candidates": 36616,
+        "initial_active": 28196,
+        "replay_capture_ms": 5176.57,
+        "portable_capture_ms": 880.27,
+        "replay_candidates": 40610,
+        "replay_edges": [
+          29224,
+          28708,
+          29142,
+          29232,
+          28788,
+          29160
+        ],
+        "kernels": true,
+        "pair_skin": 0.05,
+        "max_abs_E_Fa": {
+          "upstream": [
+            1.239776611328125e-05,
+            1.0535120964050293e-05
+          ],
+          "replay": [
+            9.5367431640625e-06,
+            1.115351915359497e-05
+          ],
+          "portable": [
+            1.1444091796875e-05,
+            1.1183321475982666e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "median_ms": {
+          "enerzyme": 181.903,
+          "upstream": 78.019,
+          "replay": 76.098,
+          "portable": 139.755
+        }
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 384,
+        "clouds": 768,
+        "candidates": 71982,
+        "initial_active": 55192,
+        "replay_capture_ms": 2351.94,
+        "portable_capture_ms": 1181.9,
+        "replay_candidates": 80006,
+        "replay_edges": [
+          57126,
+          56342,
+          57094,
+          57130,
+          55780,
+          57072
+        ],
+        "kernels": true,
+        "pair_skin": 0.05,
+        "max_abs_E_Fa": {
+          "upstream": [
+            2.6702880859375e-05,
+            2.8908252716064453e-05
+          ],
+          "replay": [
+            2.47955322265625e-05,
+            1.8715858459472656e-05
+          ],
+          "portable": [
+            1.52587890625e-05,
+            1.6808509826660156e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "median_ms": {
+          "enerzyme": 305.12,
+          "upstream": 122.558,
+          "replay": 129.407,
+          "portable": 241.394
+        }
+      }
+    ],
+    "walk_run_2": [
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 216,
+        "clouds": 432,
+        "candidates": 36616,
+        "initial_active": 28196,
+        "replay_capture_ms": 13963.98,
+        "portable_capture_ms": 1196.27,
+        "replay_candidates": 40610,
+        "replay_edges": [
+          31950,
+          31684,
+          32164,
+          32196,
+          31620,
+          32256
+        ],
+        "kernels": true,
+        "pair_skin": 0.2,
+        "walk_std": 0.005,
+        "max_drift": 0.07159136980772018,
+        "max_abs_E_Fa": {
+          "upstream": [
+            1.52587890625e-05,
+            3.4302473068237305e-05
+          ],
+          "replay": [
+            7.62939453125e-06,
+            3.3348798751831055e-05
+          ],
+          "portable": [
+            8.58306884765625e-06,
+            1.7434358596801758e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "mean_ms": {
+          "enerzyme": 208.407,
+          "upstream": 109.644,
+          "replay": 81.228,
+          "portable": 149.706
+        },
+        "median_ms": {
+          "enerzyme": 207.886,
+          "upstream": 85.537,
+          "replay": 81.224,
+          "portable": 149.706
+        }
+      },
+      {
+        "device": "cuda",
+        "threads": 1,
+        "training": false,
+        "atoms": 384,
+        "clouds": 768,
+        "candidates": 71982,
+        "initial_active": 55192,
+        "replay_capture_ms": 2426.72,
+        "portable_capture_ms": 1319.79,
+        "replay_candidates": 80006,
+        "replay_edges": [
+          62214,
+          62124,
+          63096,
+          62886,
+          61502,
+          62760
+        ],
+        "kernels": true,
+        "pair_skin": 0.2,
+        "walk_std": 0.005,
+        "max_drift": 0.10257002711296082,
+        "max_abs_E_Fa": {
+          "upstream": [
+            1.52587890625e-05,
+            2.9593706130981445e-05
+          ],
+          "replay": [
+            1.33514404296875e-05,
+            1.2278556823730469e-05
+          ],
+          "portable": [
+            1.71661376953125e-05,
+            1.2814998626708984e-05
+          ]
+        },
+        "fallbacks": {
+          "replay": 0,
+          "portable": 0
+        },
+        "mean_ms": {
+          "enerzyme": 313.521,
+          "upstream": 125.5,
+          "replay": 139.065,
+          "portable": 261.091
+        },
+        "median_ms": {
+          "enerzyme": 313.555,
+          "upstream": 125.293,
+          "replay": 139.028,
+          "portable": 261.031
+        }
+      }
+    ],
+    "test_files": [
+      "test/test_recipe_tucip.py",
+      "test/test_penne.py",
+      "test/test_mobile_sites.py",
+      "test/test_graph_primitives.py",
+      "test/test_radial_basis.py",
+      "test/test_mp_radial.py",
+      "test/test_mp_equivariant_norm.py"
+    ],
+    "test_results": {
+      "cuda_without_tucip": {
+        "passed": 156,
+        "skipped_upstream_only": 5
+      },
+      "cpu_with_upstream_source": {
+        "passed": 124,
+        "skipped_cuda_only": 37
+      },
+      "independent_cases_covered": 161
+    },
+    "guide_check": "Without upstream import path, checked default native and bound 6-layer CUDA FP32 snapshots against the documentation water example. Both match the CPU calculation at atol=rtol=1e-4."
+  }
+}

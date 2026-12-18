@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# Combine attention with a quadratic form of two local geometric moments.
+schema: 2
+channels: 16
+num_rbf: 8
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+blocks:
+  update:
+    ops:
+      - [query, linear_no_bias, x, C]
+      - [key, linear_no_bias, x, C]
+      - [value, linear_no_bias, x, C]
+      - [q, receiver, query]
+      - [k, sender, key]
+      - [score, contract, k, q, {equation: 'hd,hd->h', heads: 4}]
+      - [prob, attention, score, window, {normalization: softmax, eps: 1.0e-12}]
+      - [weight, mul, window, prob]
+      - [v_src, sender, value]
+      - [weighted, contract, v_src, weight, {equation: 'hd,h->hd'}]
+      - [message, sum_receiver, weighted]
+      - [radial, linear_no_bias, rbf, C]
+      - [gate, mul, window, radial]
+      - [ray, contract, direction, gate, {equation: 'ic,c->ic'}]
+      - [moment, sum_receiver, ray]
+      - [outer, contract, direction, direction, {equation: 'ic,jc->ijc'}]
+      - [metric_edge, mul, window, outer]
+      - [metric, sum_receiver, metric_edge]
+      - [response, contract, moment, metric, moment, {equation: 'ic,ijc,jc->c'}]
+      - [at_center, receiver, message]
+      - [pair, contract, at_center, gate, {equation: 'hd,hd->h', heads: 4}]
+      - [heads, sum_receiver, pair]
+      - [context, linear, heads, C]
+      - [update, add, context, response]
+      # Control growth across repeated blocks with a smooth neighbor count.
+      - [density, sum_receiver, window]
+      - [scaled, density_normalize, update, density, {alpha: 1, beta: 1}]
+      - [out, add, x, scaled]
+    returns: [out]
+schedule: [update, update]

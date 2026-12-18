@@ -94,8 +94,11 @@ def test_inactive_radial_provider_does_not_count_as_a_probe():
 
 def test_preset_coverage_counts_and_probe():
     with torch.random.fork_rng(devices=[]):
-        rows = audit_presets(["dimenet", "schnet", "penne", "recipe", "uma_qs"], probe=True)
+        rows = audit_presets(["dimenet", "schnet", "penne", "recipe", "uma_qs"], probe=True, contractions=True)
     summary = summarize(rows)
+    assert summary["contraction_probes"] == 3
+    assert "schnet" in summary["with_contractions"]
+    assert summary["contraction_sites"] >= rows["schnet"]["contractions"]["c,c->c"] > 0
     assert summary["registered"] == 5
     assert summary["named"] == summary["built"] == summary["composable"] == 3
     assert rows["recipe"]["recipe"] and not summary["recipe_cores"]
@@ -118,6 +121,8 @@ def test_preset_coverage_counts_and_probe():
 def test_pipeline_recipes_contribute_to_coverage():
     with torch.random.fork_rng(devices=[]):
         report = audit_examples()
+    assert report["examples"]["order_attention"]["contractions"]["ihd,ihd->h"] == 2
+    assert report["examples"]["indexed_attention"]["contractions"]["ic,ijc,jc->c"] == 1
     coordination = report["examples"]["coordination_attention"]
     assert {"asinh", "graph_softmax", "graph_drop_path", "coordination", "coordination_scale"} <= set(coordination["ops"])
     polar = report["examples"]["polar_quadrature"]
@@ -130,6 +135,26 @@ def test_pipeline_recipes_contribute_to_coverage():
     assert index["e2former_lsr"] == ["recipe_e2former_lsr"]
     assert index["cace"] == ["recipe_cace", "recipe_cace_ethanol"]
     assert index["grace"] == ["recipe_grace", "recipe_grace_fs"]
+    assert {"exchange_cg", "shared_cg"} <= set(examples["recipe_grace"]["explored"])
+    for row in (examples["recipe_equflash"], examples["recipe_equiformer"], report["examples"]["weighted_paths"]):
+        assert {"project_uvu", "factor_uvu"} <= set(row["explored"])
+        assert row["weighted_projection_groups"]["row"] > 0
+    assert examples["recipe_equiformer"]["weighted_projection_groups"]["shared"] > 0
+    assert report["examples"]["weighted_paths"]["weighted_projection_groups"] == {"row": 1}
+    assert "reduce_product" in examples["recipe_equflash"]["explored"]
+    mixing = report["examples"]["channel_mixing"]
+    assert mixing["full_channel_products"] == {"row": 1}
+    assert {"reduce_product", "project_uvw"} <= set(mixing["explored"])
+    for name, kind in (("mace", "species"), ("botnet", "species"), ("nequip", "dense"), ("equiformer", "unit")):
+        row = examples[f"recipe_{name}"]
+        assert row["full_channel_products"][kind] > 0
+        assert "project_uvw" in row["explored"]
+    assert examples["recipe_grace"]["contraction_families"]["cg"] == 3
+    assert examples["recipe_grace"]["coupling_paths"] > 3
+    assert examples["recipe_grace"]["repeated_cg_inputs"] == {"sparse_cg": 17}
+    assert examples["recipe_mace"]["contraction_families"]["symmetric"] > 1
+    assert examples["recipe_tucip"]["contraction_families"]["gaussian"] >= 5
+    assert report["examples"]["cartesian_correlation"]["contraction_families"]["cartesian"] == 1
     assert examples["recipe_grace_fs"]["force_guards"]["native_cpu_dtype"] == "torch.float32"
     assert not examples["recipe_grace"]["force_guards"]
     for name in ("reann", "equireann", "camp", "dpa4c", "dpa3", "facto", "hyff", "penne"):
@@ -154,7 +179,8 @@ def test_pipeline_recipes_contribute_to_coverage():
     assert {"cross_gram", "clamp"} <= set(examples["recipe_dpa3"]["ops"])
     assert {"repeat_channels", "coupled_rms"} <= set(examples["recipe_facto"]["ops"])
     assert {"stf_apply", "stf_outer", "species_mlp"} <= set(examples["recipe_hyff"]["ops"])
-    assert {"windowed_sine", "pair_distance", "species_select"} <= set(examples["recipe_penne"]["ops"])
+    assert {"site_step", "site_neighbors"} <= set(report["examples"]["mobile_sites"]["ops"])
+    assert {"site_vectors", "windowed_sine", "pair_distance", "species_select"} <= set(examples["recipe_penne"]["ops"])
     assert examples["recipe_penne"]["cpu_training_options"] == {
         "cpp.max_horizontal_fusion_size": 1, "max_fusion_size": 1,
     }
@@ -188,7 +214,10 @@ def test_pipeline_recipes_contribute_to_coverage():
         assert "gather_concat_projection" not in row["greedy"]
     assert report["unassigned"] == ["recipe_layers_example"]
     assert not report["without_example"]
-    assert len(index) == 64
+    assert len(index) == 65
+    assert index["tucip"] == ["recipe_tucip"]
+    assert {"cloud_pairs", "gaussian_overlap", "move_cloud"} <= set(examples["recipe_tucip"]["ops"])
+    assert set(examples["recipe_tucip"]["explored"]) == {"compact_cloud_pairs", "parallel_linear", "share_outer"}
     for name in ("xpainn", "nequix", "eqnorm", "equflash", "esen", "mace_polar", "allscaip", "spinconv"):
         assert index[name] == [f"recipe_{name}"]
     assert {"irreps_scale", "irreps_norm", "irreps_dot"} <= set(examples["recipe_xpainn"]["ops"])

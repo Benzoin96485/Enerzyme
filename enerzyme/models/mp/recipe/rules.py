@@ -14,6 +14,8 @@ from math import comb
 from ..dataflow import Dataflow, Op
 from ..equivariant.so2.program import ORDER_CONTRACTIONS
 from .ir import Port, Program
+from . import contractions
+from .contractions import REDUCTIONS as _REDUCTIONS
 
 
 @dataclass(frozen=True)
@@ -53,11 +55,14 @@ class Edit:
 @dataclass(frozen=True)
 class Rule:
     name: str
-    roots: tuple[str, ...]
+    roots: tuple[str, ...]  # Empty for rules selected by operand metadata.
     match: Callable[[Op, Dataflow, Program], Edit | None]
     edge_fusion: bool = False
-    # Also offer a smaller group when each site retains large intermediates.
-    partial_group: bool = False
+    # Offer one prefix per family of schedules with large intermediates.
+    # Further splits of the remainder grow the search exponentially.
+    split_family: tuple[str, ...] = ()
+    # Offer a separately measurable node subset of a mixed-domain group.
+    node_subset: bool = False
 
 
 def _transport_inputs(key, flow, program, *, explicit_axis=False):
@@ -153,9 +158,11 @@ def _activation_score(op, flow, program):
 
 
 def _head_dot(op, flow, program):
-    query, key = flow.private(op.inputs[0], "receiver"), flow.private(op.inputs[1], "sender")
-    if query and key:
-        return Edit(replace(op, kind="sparse_head_dot", inputs=query.inputs + key.inputs))
+    # A dot product is symmetric. Either order of the endpoint reads is legal.
+    for left, right in (op.inputs, op.inputs[::-1]):
+        query, key = flow.private(left, "receiver"), flow.private(right, "sender")
+        if query and key:
+            return Edit(replace(op, kind="sparse_head_dot", inputs=query.inputs + key.inputs))
 
 
 def _neighbor_qk(op, flow, program):
@@ -230,31 +237,28 @@ def _degree_modulate_sum(op, flow, program):
         return Edit(Op(op.outputs, "degree_modulate_sum", product.inputs, product.literal), group_by_rule=True)
 
 
-def _scalar_tp_sum(op, flow, program):
-    # A single invariant per edge commutes with every angular component.
-    # A per-multiplicity gate would instead need a distinct slice for each path.
+def _private_product(op, flow, program, *kinds):
+    # A single invariant per row commutes with every angular component.
+    # A per-multiplicity gate would need a distinct slice for each path.
     scale = flow.private(op.inputs[0], "irreps_scale")
-    if scale and program.ports[scale.inputs[1]] != Port("edge", "0e", 1):
-        return
-    product = flow.private((scale or op).inputs[0], "irreps_tp", "irreps_channelwise")
+    if scale and program.ports[scale.inputs[1]] != Port(program.ports[scale.name].domain, "0e", 1):
+        return None, None
+    return flow.private((scale or op).inputs[0], *kinds), scale
+
+
+def _scalar_tp_sum(op, flow, program):
+    product, scale = _private_product(op, flow, program, "irreps_tp", "irreps_channelwise")
     if product is None or not flow.producer(product.inputs[1], "irreps_harmonics", "irreps_so3_harmonics"):
         return
-    from .irreps import _layout
+    from .products import coupling
 
-    left = _layout(program.ports[product.inputs[0]])
-    if len(left) != 1 or str(left[0].ir) != "0e":
-        return
-    # Channelwise uvu paths follow the input harmonics, but the output
-    # layout can be reordered. A contiguous weight split needs both orders
-    # to agree. A uuu diagonal is a different contraction.
-    layout = _layout(program.ports[op.name])
-    degrees = tuple(ir.l for _, ir in layout)
-    if product.kind == "irreps_channelwise":
-        if product.literal["mode"] != "uvu" or tuple(sorted(degrees)) != degrees:
-            return
-    if len(set(degrees)) == len(layout) and all(mul == left[0].mul for mul, _ in layout):
+    slots = coupling(product, program.ports).scalar_harmonics()
+    if slots:
         inputs = product.inputs + (scale.inputs[1],) if scale else product.inputs
-        return Edit(Op(op.outputs, "scalar_tp_sum", inputs, degrees), group_by_rule=True)
+        degrees, order = zip(*slots)
+        # Retain existing graph identities for consecutive weight slots.
+        options = degrees if order == tuple(range(len(order))) else dict(degrees=degrees, order=order)
+        return Edit(Op(op.outputs, "scalar_tp_sum", inputs, options), group_by_rule=True)
 
 
 def _gate_before_density(op, flow, program):
@@ -286,14 +290,11 @@ def _weighted_channels_sum(op, flow, program):
 
 
 def _indexed_contraction(op, flow, program):
+    from .products import fixed_species
+
     # Only the graph's one-hot element table has a known integer index.
     # A learned mixture, even one of identical width, needs the dense path.
-    if (
-        op.inputs[1] == "attributes"
-        and "attributes" in program.fixed_inputs
-        and program.ports["attributes"].domain == "node"
-        and "_atomic_numbers" in program.fixed_inputs
-    ):
+    if fixed_species(op, program):
         return Edit(replace(op, kind="irreps_symmetric_indexed"), group_by_rule=True)
 
 
@@ -553,9 +554,6 @@ def _species_projection(op, flow, program):
     return Edit(Op(op.outputs, "species_projection", inputs, options), producers)
 
 
-_REDUCTIONS = {"sum_receiver": "receiver", "sum_sender": "sender", "sum_triplets": "outgoing"}
-
-
 def _bilinear_sum(op, flow, program):
     """Distribute a private, bias-free channel map over its reduction."""
     product = flow.private(op.inputs[0], "bilinear")
@@ -566,19 +564,9 @@ def _bilinear_sum(op, flow, program):
 
 def _gated_reduction(kind):
     def match(op, flow, program):
-        product = flow.private(op.inputs[0], "mul")
-        if product is None:
-            return None
-        ports = program.ports
-        for index in (1, 0):
-            source, gate = product.inputs[index], product.inputs[1 - index]
-            gather = flow.private(source, "sender", "receiver", "incoming", "outgoing")
-            if not gather or ports[gate].irrep != "0e" or ports[gate].width > ports[source].width:
-                continue
-            same = gather.kind == _REDUCTIONS[op.kind]
-            if same == (kind == "factor_sum"):
-                options = dict(gather=gather.kind, reduce=op.kind)
-                return Edit(Op(op.outputs, kind, (gate, *gather.inputs), options))
+        replacement = contractions.gated_reduction(op, flow, program, kind)
+        if replacement is not None:
+            return Edit(replacement)
         return None
 
     return match
@@ -688,12 +676,168 @@ def _order_contraction(method):
     return match
 
 
+def _contract_kernel(op, flow, program):
+    replacement = contractions.from_op(op, program).specialize(op)
+    if replacement is not None:
+        # Try local kernel selection as a single pass. Enumerating every
+        # subset of equivalent spellings crowds out graph-level alternatives.
+        return Edit(replacement, group_by_rule=True)
+
+
+def _share_outer(op, flow, program):
+    """Reuse x ⊗ y for several xᵀ A y forms on exactly the same rows."""
+    from .products import quadratic_forms
+
+    forms = tuple(quadratic_forms(op, program))
+    if not forms:
+        return
+    _, (x, _, y) = forms[0]
+    if len(forms) > 1:
+        # A composite keeps its private row domain. Let its lowering
+        # materialize the dyad only for the lifetime of those terms.
+        if not op.literal and all((a, b) == (x, y) for _, (a, _, b) in forms):
+            return Edit(replace(op, literal=dict(shared_outer=True)), group_by_rule=True)
+        return
+    key = "_outer_" + op.name
+    if key in program.ports:
+        return
+    terms = [
+        Op((name,), "contract", (key, matrix), dict(equation="ijc,ijc->c"))
+        for other in flow.ops if other.kind == "contract"
+        for name, (a, matrix, b) in quadratic_forms(other, program)
+        if (a, b) == (x, y)
+    ]
+    if len(terms) < 2 or terms[0].name != op.name:
+        return
+    # Insert immediately before the first form. The matrices themselves
+    # may be produced later and are left at their original uses.
+    result = program.ports[op.name]
+    outer = Op((key,), "shared_outer", (x, y))
+    port = Port(result.domain, "cartesian:2", result.width, 9)
+    return Edit(terms[0], producers=tuple(terms[1:]), temporary=(outer, port), group_by_rule=True)
+
+
+def _exchange_cg(op, flow, program):
+    from .products import coupling, exchange
+
+    if exchange(op, coupling(op, program.ports)):
+        return Edit(replace(op, kind="exchange_cg"), group_by_rule=True)
+
+
+def _shared_cg(op, flow, program):
+    from .products import coupling, shared_pairs
+
+    folded = op.kind == "exchange_cg"
+    if shared_pairs(coupling(op, program.ports), folded=folded):
+        options = dict(lmax=op.literal, exchange=folded)
+        return Edit(replace(op, kind="shared_cg", literal=options), group_by_rule=True)
+
+
+def _weighted_projection(method):
+    def match(op, flow, program):
+        from .products import coupling
+
+        if program.ports[op.name].domain not in ("node", "edge", "triplet"):
+            return
+        product = coupling(op, program.ports)
+        plan = product.projection(method, conditioning=product.conditioning(op, program))
+        if plan is not None:
+            return Edit(replace(op, kind=method, literal=dict(source=op.kind, **plan)), group_by_rule=True)
+
+    return match
+
+
+def _reduce_product(op, flow, program):
+    """Fuse a private channel coupling and optional scalar envelope into a sum."""
+    from .products import coupling
+
+    product, scale = _private_product(op, flow, program, "irreps_tp", "irreps_channelwise", "irreps_fc")
+    if product is None:
+        return
+    group = coupling(product, program.ports)
+    if group.mode not in ("uvu", "uvw"):
+        return
+    plan = group.projection("reduce_" + group.mode)
+    if plan is None:
+        return
+    inputs = product.inputs
+    if scale:
+        inputs += (scale.inputs[1],)
+        # Scale the narrower angular operand. This avoids expanding a
+        # shared u-by-v-by-w bank into one matrix per edge.
+        plan["per_row"] += min(sum(plan["left"]), sum(plan["right"]))
+    # Bound the temporary edge pack by the largest left term. For
+    # shared full products we pool angular columns before mixing.
+    pool_first = group.mode == "uvw" and group.weight == "shared"
+    packed = [0] * len(group.left)
+    pooled = 0
+    for i, j, k in group.paths:
+        target = group.output[k]
+        packed[i] += target.dim
+        pooled += group.left[i].mul * group.right[j].mul * target.ir.dim if pool_first else target.dim
+    if not pool_first:
+        plan["per_row"] += max(packed)
+    opts = dict(owner=product.name, reduce=op.kind, window=scale is not None, pooled=pooled, **plan)
+    return Edit(Op(op.outputs, "reduce_product", inputs, opts), group_by_rule=True)
+
+
+def _factor_contraction(op, flow, program):
+    replacement = contractions.factor(op, flow, program)
+    if replacement is not None:
+        return Edit(replacement, group_by_rule=True)
+
+
+def _parallel_linear(op, flow, program):
+    """Combine pure projections of one SSA value at the first use of that value.
+
+    The frontend supplies the module binding. Consumers and projection widths
+    stay independent, including when a projection is read more than once.
+    """
+    bindings = program.affine_paths
+    if not bindings or op.name not in bindings or bindings[op.name][0] != op.kind:
+        return None
+    group = [
+        other for other in flow.ops
+        if other.inputs == op.inputs and other.name in bindings and bindings[other.name][0] == other.kind
+        and (op.kind == "linear_no_bias") == (other.kind == "linear_no_bias")
+    ]
+    if len(group) < 2 or group[0] is not op:
+        return None
+    outputs = tuple(other.name for other in group)
+    paths = tuple(bindings[other.name][1] for other in group)
+    joint = Op(outputs, "parallel_linear", op.inputs, paths)
+    return Edit(joint, group_by_rule=True, absorbed=outputs[1:])
+
+
+def _compact_cloud_pairs(op, flow, program):
+    # Only typed cloud programs with C3-masked updates, no dropout and
+    # unchanged off-support memory can opt into dynamic compaction.
+    if op.literal:
+        return Edit(replace(op, kind="compact_cloud_pairs"), group_by_rule=True)
+
+
 # Opt-in, measured alternatives. Keep static planning independent of the
 # user's search budget and of data-dependent backend choices.
+_UVU_SCHEDULES = ("project_uvu", "factor_uvu")
+_PRODUCT_SCHEDULES = (*_UVU_SCHEDULES, "reduce_product")
+
 ALGEBRA = (
+    Rule("parallel_linear", (), _parallel_linear, True),
+    Rule("compact_cloud_pairs", ("cloud_pairs",), _compact_cloud_pairs, True),
     Rule("gather_concat_projection", ("linear", "linear_no_bias"), _gather_concat_projection, True),
     Rule("triplet_projection", ("linear", "linear_no_bias"), _triplet_projection, True),
-    Rule("bilinear_sum", tuple(_REDUCTIONS), _bilinear_sum, True, partial_group=True),
+    Rule("bilinear_sum", tuple(_REDUCTIONS), _bilinear_sum, True, split_family=("bilinear_sum",)),
+    Rule("factor_contraction", tuple(_REDUCTIONS), _factor_contraction, True),
+    Rule("exchange_cg", ("sparse_cg",), _exchange_cg, node_subset=True),
+    Rule("shared_cg", ("sparse_cg", "exchange_cg"), _shared_cg, node_subset=True),
+    *(
+        Rule(method, ("irreps_tp", "irreps_channelwise", "irreps_depthwise", "irreps_depthwise_shared"),
+             _weighted_projection(method), split_family=_PRODUCT_SCHEDULES)
+        for method in _UVU_SCHEDULES
+    ),
+    Rule("project_uvw", ("irreps_fc", "irreps_fc_rs"), _weighted_projection("project_uvw")),
+    Rule("reduce_product", tuple(_REDUCTIONS), _reduce_product, True, split_family=_PRODUCT_SCHEDULES),
+    Rule("share_outer", ("contract", "gaussian_overlap"), _share_outer, node_subset=True),
     Rule("windowed_triplet_sum", ("sum_triplets",), _windowed_triplet_sum, True),
     Rule("incidence_sum", ("sub",), _incidence_sum, True),
     Rule("dyad_sum", ("sum_receiver",), _dyad_sum, True),
@@ -729,6 +873,7 @@ ALGEBRA = (
 # considers every applicable rule, including alternatives at the same root.
 PHASES = (
     (
+        Rule("contract_kernel", ("contract",), _contract_kernel),
         Rule("transport_sum", ("sum_receiver",), _transport),
         Rule("project_before_gather", ("linear", "linear_no_bias", "so3_linear", "irreps_affine"), _project),
     ),
@@ -760,7 +905,7 @@ def matches(program: Program, fuse_edges: bool, *, algebra=False) -> Iterator[tu
     for rules in (*PHASES, ALGEBRA) if algebra else PHASES:
         for op in program.ops:
             for rule in rules:
-                if op.kind not in rule.roots or (rule.edge_fusion and not fuse_edges):
+                if (rule.roots and op.kind not in rule.roots) or (rule.edge_fusion and not fuse_edges):
                     continue
                 edit = rule.match(op, flow, program)
                 if edit is not None:

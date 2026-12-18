@@ -1,0 +1,2279 @@
+{
+  "scope": "Error attribution only. Initialized synthetic training cases on one host. No timing or dispatch approval. The control for each rule is the baseline used in algebraic calibration.",
+  "environment": {
+    "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+    "gpu": "Tesla V100-PCIE-32GB",
+    "torch": "2.13.0+cu126",
+    "threads": 1,
+    "matmul_precision": "highest",
+    "CUBLAS_WORKSPACE_CONFIG": ":4096:8"
+  },
+  "command": "python -m scripts.diagnose_numerics {args} --out report.json",
+  "protocol": [
+    "Model seed 241 except TUCIP 42 and PENNe 47. Fixed Torch RNG per evaluation. Two warmup pairs. Joint loss unless specified. Training without updates.",
+    "Peak is maximum abs(delta)/(1+abs(reference)) per entry. FP32 limit 1e-4 and FP64 limit 1e-8. The anchor promotes identical FP32 weights and inputs and uses the FP32 limit. It is not an exact physical reference.",
+    "A pair is the first post-warmup comparison. For controls, arrays list peak gradient errors. First to warm is [reference, candidate]. Within each arm subsequent steps are compared with that arm's first warm step.",
+    "L2 is norm(delta)/norm(reference) over all participating parameter gradients. Sign flips count only strict changes of sign outside tolerance. The worst index is flattened within its named tensor.",
+    "Run cases can differ slightly across process starts and hardware. CUDA without deterministic reductions can cross a threshold on a repeat. A single passing pair does not qualify a plan."
+  ],
+  "runs": [
+    {
+      "args": "--only equflash --atoms 64 --seed 1016 --operation reduce_product --device cuda --deterministic --max-variants 7 --workspace-mib 11500",
+      "sites": 8,
+      "pair": {
+        "output_peak": 3.72673129e-11,
+        "gradient_peak": 8.10804651e-05,
+        "gradient_l2": 1.06059314e-11,
+        "outside": 9908,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 2.32830644e-10,
+          "Fa": 9.71369445e-07
+        },
+        "tensor_scaled_grad": 6.70971784e-11,
+        "grad_elements": 28775689,
+        "worst_gradient": {
+          "name": "blocks.3.module.post_linear.weight",
+          "index": 341880,
+          "reference": -246.044588,
+          "candidate": -246.024558,
+          "peak": 508257479000.0
+        }
+      },
+      "first_to_warm": [
+        0.000109354152,
+        6.62842719e-05
+      ],
+      "reference_repeats": [
+        8.8667018e-09
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        8.10893311e-05
+      ]
+    },
+    {
+      "args": "--only equflash --atoms 64 --seed 1016 --operation reduce_product --device cuda --deterministic --max-variants 7 --workspace-mib 11500 --loss energy",
+      "sites": 8,
+      "pair": {
+        "output_peak": 3.72673129e-11,
+        "gradient_peak": 1.09932102e-05,
+        "gradient_l2": 2.09955893e-13,
+        "outside": 1952,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 2.32830644e-10,
+          "Fa": 9.71369445e-07
+        },
+        "tensor_scaled_grad": 6.81143172e-12,
+        "grad_elements": 28775689,
+        "worst_gradient": {
+          "name": "blocks.8.module.post_linear.weight",
+          "index": 996734,
+          "reference": 1.12228364,
+          "candidate": 1.1222603,
+          "peak": 3497810280.0
+        }
+      },
+      "first_to_warm": [
+        9.04677023e-06,
+        5.04435397e-06
+      ],
+      "reference_repeats": [
+        0.0
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        1.09932102e-05
+      ]
+    },
+    {
+      "args": "--only equflash --atoms 64 --seed 1016 --operation reduce_product --device cuda --deterministic --max-variants 7 --workspace-mib 11500 --loss forces",
+      "sites": 8,
+      "pair": {
+        "output_peak": 3.72673129e-11,
+        "gradient_peak": 0.000258944444,
+        "gradient_l2": 1.06862248e-11,
+        "outside": 9716,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 2.32830644e-10,
+          "Fa": 9.71369445e-07
+        },
+        "tensor_scaled_grad": 6.63552171e-11,
+        "grad_elements": 28775688,
+        "worst_gradient": {
+          "name": "blocks.4.module.post_linear.weight",
+          "index": 1980257,
+          "reference": 93.6045218,
+          "candidate": 93.5800245,
+          "peak": 380630261000.0
+        }
+      },
+      "first_to_warm": [
+        0.000179747784,
+        0.000248453497
+      ],
+      "reference_repeats": [
+        0.0
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        0.000258944444
+      ]
+    },
+    {
+      "args": "--only equflash --atoms 64 --seed 1016 --operation reduce_product --device cuda --deterministic --max-variants 7 --workspace-mib 11500 --e3nn-codegen fx --repeats 4",
+      "sites": 8,
+      "pair": {
+        "output_peak": 1.24279411e-11,
+        "gradient_peak": 8.88975265e-05,
+        "gradient_l2": 5.42708693e-12,
+        "outside": 9917,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 6.98491931e-10,
+          "Fa": 3.04076821e-07
+        },
+        "tensor_scaled_grad": 7.47992533e-11,
+        "grad_elements": 28775689,
+        "worst_gradient": {
+          "name": "blocks.3.module.post_linear.weight",
+          "index": 341880,
+          "reference": -246.017578,
+          "candidate": -246.039538,
+          "peak": 508257479000.0
+        }
+      },
+      "first_to_warm": [
+        0.0,
+        0.0
+      ],
+      "reference_repeats": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "candidate_repeats": [
+        0.0,
+        1.52605882e-08,
+        1.52605882e-08
+      ],
+      "paired_repeats": [
+        8.88975265e-05,
+        8.88880933e-05,
+        8.88880933e-05
+      ]
+    },
+    {
+      "args": "--only equflash --atoms 64 --seed 1016 --operation reduce_product --device cuda --deterministic --max-variants 7 --workspace-mib 11500 --core-params '{\"conv_denominator\":5.531161722459396}'",
+      "sites": 8,
+      "pair": {
+        "output_peak": 3.13192451e-16,
+        "gradient_peak": 6.47004451e-15,
+        "gradient_l2": 4.46288686e-16,
+        "outside": 0,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 1.77635684e-15,
+          "Fa": 3.33066907e-16
+        },
+        "tensor_scaled_grad": 6.91643081e-16,
+        "grad_elements": 28775689,
+        "worst_gradient": {
+          "name": "post_sequence.0.head.1.weight",
+          "index": 15,
+          "reference": 2.84371324,
+          "candidate": 2.84371324,
+          "peak": 304.467221
+        }
+      },
+      "first_to_warm": [
+        4.88277429e-15,
+        8.61597934e-15
+      ],
+      "reference_repeats": [
+        1.73832675e-15
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        6.47004451e-15
+      ]
+    },
+    {
+      "args": "--only equflash --atoms 64 --seed 1016 --operation reduce_product --device cuda --deterministic --max-variants 7 --workspace-mib 11500 --dtype float32 --fp64-anchor",
+      "sites": 8,
+      "pair": {
+        "output_peak": 0.00312839355,
+        "gradient_peak": 20100.8613,
+        "gradient_l2": 0.001103518,
+        "outside": 27226058,
+        "sign_flips": 11283,
+        "max_abs": {
+          "E": 0.125,
+          "Fa": 85.125
+        },
+        "tensor_scaled_grad": 0.00668717315,
+        "grad_elements": 28775689,
+        "worst_gradient": {
+          "name": "blocks.5.module.post_linear.weight",
+          "index": 620657,
+          "reference": -438.0,
+          "candidate": 8823840.0,
+          "peak": 383388189000.0
+        }
+      },
+      "first_to_warm": [
+        16876.8066,
+        108267.773
+      ],
+      "reference_repeats": [
+        2.66853547
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        27688.5859
+      ],
+      "against_fp64": {
+        "reference": {
+          "output_peak": 0.0102995796,
+          "gradient_peak": 136737.975,
+          "gradient_l2": 0.0105261429,
+          "outside": 28491086,
+          "sign_flips": 87365
+        },
+        "candidate": {
+          "output_peak": 0.0134601943,
+          "gradient_peak": 129652.747,
+          "gradient_l2": 0.0103297007,
+          "outside": 28499405,
+          "sign_flips": 85452
+        }
+      }
+    },
+    {
+      "args": "--only equflash --atoms 64 --seed 1016 --operation reduce_product --device cuda --deterministic --max-variants 7 --workspace-mib 11500 --dtype float32 --e3nn-codegen fx --repeats 5",
+      "sites": 8,
+      "pair": {
+        "output_peak": 0.0138206938,
+        "gradient_peak": 69212.75,
+        "gradient_l2": 0.00660555668,
+        "outside": 28628934,
+        "sign_flips": 11604,
+        "max_abs": {
+          "E": 0.0625,
+          "Fa": 349.1875
+        },
+        "tensor_scaled_grad": 0.00830708716,
+        "grad_elements": 28775689,
+        "worst_gradient": {
+          "name": "blocks.4.module.post_linear.weight",
+          "index": 2179738,
+          "reference": -28.75,
+          "candidate": -2059108.0,
+          "peak": 380377268000.0
+        }
+      },
+      "first_to_warm": [
+        0.0,
+        0.0
+      ],
+      "reference_repeats": [
+        0.0,
+        0.0,
+        0.0,
+        6.25116301
+      ],
+      "candidate_repeats": [
+        0.0,
+        10.3724337,
+        10.3724337,
+        10.3724337
+      ],
+      "paired_repeats": [
+        69212.75,
+        69210.5938,
+        69210.5938,
+        69210.5938
+      ]
+    },
+    {
+      "args": "--only equflash --atoms 64 --seed 1016 --operation reduce_product --device cuda --deterministic --max-variants 7 --workspace-mib 11500 --dtype float32 --fp64-anchor --core-params '{\"conv_denominator\":5.531161722459396}'",
+      "sites": 8,
+      "pair": {
+        "output_peak": 8.66731682e-08,
+        "gradient_peak": 9.61818751e-06,
+        "gradient_l2": 1.06805495e-07,
+        "outside": 0,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 0.0,
+          "Fa": 8.94069672e-08
+        },
+        "tensor_scaled_grad": 2.45910055e-07,
+        "grad_elements": 28775689,
+        "worst_gradient": {
+          "name": "post_sequence.0.head.1.weight",
+          "index": 60,
+          "reference": -0.220824093,
+          "candidate": -0.220812351,
+          "peak": 304.467316
+        }
+      },
+      "first_to_warm": [
+        5.761181e-06,
+        3.231959e-06
+      ],
+      "reference_repeats": [
+        7.01632302e-07
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        9.61818751e-06
+      ],
+      "against_fp64": {
+        "reference": {
+          "output_peak": 1.86806978e-07,
+          "gradient_peak": 1.17304823e-05,
+          "gradient_l2": 2.74145655e-07,
+          "outside": 0,
+          "sign_flips": 0
+        },
+        "candidate": {
+          "output_peak": 2.18306719e-07,
+          "gradient_peak": 8.90890487e-06,
+          "gradient_l2": 2.50539372e-07,
+          "outside": 0,
+          "sign_flips": 0
+        }
+      }
+    },
+    {
+      "args": "--only equflash --atoms 64 --seed 941 --operation reduce_product --device cuda --deterministic --max-variants 7 --workspace-mib 11500 --dtype float32 --fp64-anchor",
+      "sites": 8,
+      "pair": {
+        "output_peak": 1.84605979e-05,
+        "gradient_peak": 0.000284936366,
+        "gradient_l2": 3.55816979e-07,
+        "outside": 1,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 0.0,
+          "Fa": 5.53131104e-05
+        },
+        "tensor_scaled_grad": 1.22204135e-06,
+        "grad_elements": 28775689,
+        "worst_gradient": {
+          "name": "blocks.0.module.conv.weight_nn.layer0.weight",
+          "index": 19,
+          "reference": -0.169505581,
+          "candidate": -0.169838816,
+          "peak": 893.536438
+        }
+      },
+      "first_to_warm": [
+        0.00012578578,
+        0.000217978348
+      ],
+      "reference_repeats": [
+        6.28360576e-05
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        0.000253788428
+      ],
+      "against_fp64": {
+        "reference": {
+          "output_peak": 2.74656946e-05,
+          "gradient_peak": 0.000233692488,
+          "gradient_l2": 6.21194541e-07,
+          "outside": 19,
+          "sign_flips": 0
+        },
+        "candidate": {
+          "output_peak": 4.59257859e-05,
+          "gradient_peak": 0.000190265438,
+          "gradient_l2": 5.70087763e-07,
+          "outside": 17,
+          "sign_flips": 0
+        }
+      }
+    },
+    {
+      "args": "--only equflash --atoms 64 --seed 25 --operation reduce_product --device cuda --deterministic --max-variants 7 --workspace-mib 11500 --dtype float32 --fp64-anchor",
+      "sites": 8,
+      "pair": {
+        "output_peak": 0.000105960979,
+        "gradient_peak": 0.088700138,
+        "gradient_l2": 3.94392217e-06,
+        "outside": 2293680,
+        "sign_flips": 128,
+        "max_abs": {
+          "E": 6.10351562e-05,
+          "Fa": 0.00262451172
+        },
+        "tensor_scaled_grad": 5.24903256e-05,
+        "grad_elements": 28775689,
+        "worst_gradient": {
+          "name": "blocks.1.module.conv.weight_nn.layer1.weight",
+          "index": 3030,
+          "reference": -0.135375977,
+          "candidate": -0.236083984,
+          "peak": 40179.9141
+        }
+      },
+      "first_to_warm": [
+        0.0793696418,
+        0.11023093
+      ],
+      "reference_repeats": [
+        0.00537670404
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        0.0899892375
+      ],
+      "against_fp64": {
+        "reference": {
+          "output_peak": 0.000129042506,
+          "gradient_peak": 0.10773964,
+          "gradient_l2": 7.26575694e-06,
+          "outside": 3151945,
+          "sign_flips": 191
+        },
+        "candidate": {
+          "output_peak": 0.000235017156,
+          "gradient_peak": 0.116086804,
+          "gradient_l2": 8.590809e-06,
+          "outside": 3068529,
+          "sign_flips": 183
+        }
+      }
+    },
+    {
+      "args": "--only equiformer --atoms 8 --device cuda --dtype float32 --operation project_uvu --max-variants 5 --workspace-mib 256 --fp64-anchor --deterministic --seed 25",
+      "sites": 5,
+      "pair": {
+        "output_peak": 8.3974885e-07,
+        "gradient_peak": 1.92846437e-06,
+        "gradient_l2": 5.06918673e-07,
+        "outside": 0,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 4.76837158e-07,
+          "Fa": 3.42726707e-07
+        },
+        "tensor_scaled_grad": 6.72383516e-07,
+        "grad_elements": 112738,
+        "worst_gradient": {
+          "name": "embed.degree.rad.net.3.weight",
+          "index": 2679,
+          "reference": -0.375398368,
+          "candidate": -0.37540102,
+          "peak": 15.9101124
+        }
+      },
+      "first_to_warm": [
+        1.62791548e-06,
+        1.68402892e-06
+      ],
+      "reference_repeats": [
+        0.0
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        1.92846437e-06
+      ],
+      "against_fp64": {
+        "reference": {
+          "output_peak": 3.06438614e-07,
+          "gradient_peak": 1.7362221e-06,
+          "gradient_l2": 4.46352519e-07,
+          "outside": 0,
+          "sign_flips": 0
+        },
+        "candidate": {
+          "output_peak": 7.60662656e-07,
+          "gradient_peak": 2.3829951e-06,
+          "gradient_l2": 8.68264725e-07,
+          "outside": 0,
+          "sign_flips": 0
+        }
+      }
+    },
+    {
+      "args": "--only equiformer --atoms 8 --device cuda --dtype float32 --operation project_uvu --max-variants 5 --workspace-mib 256 --fp64-anchor --deterministic --seed 201",
+      "sites": 5,
+      "pair": {
+        "output_peak": 1.03753302e-06,
+        "gradient_peak": 1.47665321e-06,
+        "gradient_l2": 2.3266652e-07,
+        "outside": 0,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 1.1920929e-07,
+          "Fa": 1.78813934e-07
+        },
+        "tensor_scaled_grad": 4.97308968e-07,
+        "grad_elements": 112738,
+        "worst_gradient": {
+          "name": "blocks.0.module.ga.sep_act.dtp_rad.net.3.weight",
+          "index": 2426,
+          "reference": 0.0097478833,
+          "candidate": 0.00974937435,
+          "peak": 6.91054821
+        }
+      },
+      "first_to_warm": [
+        1.05301433e-06,
+        1.02807064e-06
+      ],
+      "reference_repeats": [
+        0.0
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        1.47665321e-06
+      ],
+      "against_fp64": {
+        "reference": {
+          "output_peak": 7.33448791e-07,
+          "gradient_peak": 1.45804813e-06,
+          "gradient_l2": 2.17430742e-07,
+          "outside": 0,
+          "sign_flips": 0
+        },
+        "candidate": {
+          "output_peak": 3.62407036e-07,
+          "gradient_peak": 1.19672638e-06,
+          "gradient_l2": 3.20528014e-07,
+          "outside": 0,
+          "sign_flips": 0
+        }
+      }
+    },
+    {
+      "args": "--mesh-side 3 --operation drude_mesh_field --dtype float32 --loss forces",
+      "sites": 4,
+      "pair": {
+        "output_peak": 3.48929143e-06,
+        "gradient_peak": 2.38683106e-06,
+        "gradient_l2": 3.50075648e-06,
+        "outside": 0,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 7.62939453e-06,
+          "Fa": 6.67572021e-06,
+          "stress": 3.25962901e-08
+        },
+        "tensor_scaled_grad": 1.59629663e-06,
+        "grad_elements": 611225,
+        "worst_gradient": {
+          "name": "post_sequence.0.network.4.bias",
+          "index": 2,
+          "reference": 0.0441540219,
+          "candidate": 0.0441515297,
+          "peak": 0.561250687
+        }
+      },
+      "first_to_warm": [
+        0.0,
+        0.0
+      ],
+      "reference_repeats": [
+        0.0
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        2.38683106e-06
+      ]
+    },
+    {
+      "args": "--mesh-side 3 --operation drude_mesh_field --dtype float32 --loss stress",
+      "sites": 4,
+      "pair": {
+        "output_peak": 3.48929143e-06,
+        "gradient_peak": 7.18459425e-09,
+        "gradient_l2": 3.86701606e-07,
+        "outside": 0,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 7.62939453e-06,
+          "Fa": 6.67572021e-06,
+          "stress": 3.25962901e-08
+        },
+        "tensor_scaled_grad": 7.1845942e-09,
+        "grad_elements": 611225,
+        "worst_gradient": {
+          "name": "post_sequence.0.network.4.bias",
+          "index": 3,
+          "reference": 0.0370217711,
+          "candidate": 0.0370217636,
+          "peak": 0.0370217711
+        }
+      },
+      "first_to_warm": [
+        0.0,
+        0.0
+      ],
+      "reference_repeats": [
+        0.0
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        7.18459425e-09
+      ]
+    },
+    {
+      "args": "--mesh-side 3 --operation drude_mesh_field",
+      "sites": 4,
+      "pair": {
+        "output_peak": 4.80517749e-15,
+        "gradient_peak": 6.03267575e-13,
+        "gradient_l2": 4.04611067e-16,
+        "outside": 0,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 1.42108547e-14,
+          "Fa": 1.42108547e-14,
+          "stress": 5.03069808e-17
+        },
+        "tensor_scaled_grad": 6.21465019e-15,
+        "grad_elements": 611225,
+        "worst_gradient": {
+          "name": "post_sequence.0.network.4.weight",
+          "index": 368,
+          "reference": 0.0435930425,
+          "candidate": 0.0435930425,
+          "peak": 1162.93989
+        }
+      },
+      "first_to_warm": [
+        0.0,
+        0.0
+      ],
+      "reference_repeats": [
+        0.0
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        6.03267575e-13
+      ]
+    },
+    {
+      "args": "--mesh-side 3 --operation drude_mesh_field --device cuda --dtype float32",
+      "sites": 4,
+      "pair": {
+        "output_peak": 3.54379586e-06,
+        "gradient_peak": 0.00021475488,
+        "gradient_l2": 1.37772611e-07,
+        "outside": 36,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 0.0,
+          "Fa": 1.09672546e-05,
+          "stress": 2.44006515e-07
+        },
+        "tensor_scaled_grad": 3.03983819e-06,
+        "grad_elements": 611225,
+        "worst_gradient": {
+          "name": "post_sequence.0.network.4.weight",
+          "index": 340,
+          "reference": 0.085452877,
+          "candidate": 0.0852197707,
+          "peak": 1162.94226
+        }
+      },
+      "first_to_warm": [
+        0.00138026779,
+        0.00196372415
+      ],
+      "reference_repeats": [
+        0.00180113898
+      ],
+      "candidate_repeats": [
+        0.000148416962
+      ],
+      "paired_repeats": [
+        0.00182990485
+      ]
+    },
+    {
+      "args": "--mesh-side 3 --operation drude_mesh_field --device cuda",
+      "sites": 4,
+      "pair": {
+        "output_peak": 1.089075e-14,
+        "gradient_peak": 2.6660699e-12,
+        "gradient_l2": 5.51674042e-16,
+        "outside": 0,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 1.42108547e-14,
+          "Fa": 1.37667655e-14,
+          "stress": 2.67147415e-16
+        },
+        "tensor_scaled_grad": 9.94344031e-15,
+        "grad_elements": 611225,
+        "worst_gradient": {
+          "name": "post_sequence.0.network.4.bias",
+          "index": 2,
+          "reference": 0.706017415,
+          "candidate": 0.706017415,
+          "peak": 10296.0223
+        }
+      },
+      "first_to_warm": [
+        3.17737901e-12,
+        2.7564617e-12
+      ],
+      "reference_repeats": [
+        3.70905717e-12
+      ],
+      "candidate_repeats": [
+        9.06926834e-14
+      ],
+      "paired_repeats": [
+        9.90144835e-13
+      ]
+    },
+    {
+      "args": "--only tucip --model-seed 42 --seed 107 --atoms 12 --device cuda --operation share_outer --dtype float32 --repeats 4",
+      "sites": 6,
+      "pair": {
+        "output_peak": 1.09087648e-06,
+        "gradient_peak": 6.00663116e-05,
+        "gradient_l2": 4.38057833e-06,
+        "outside": 0,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 1.1920929e-07,
+          "Fa": 1.25169754e-06
+        },
+        "tensor_scaled_grad": 6.00663117e-05,
+        "grad_elements": 4994168,
+        "worst_gradient": {
+          "name": "blocks.1.cov_mlp.2.weight",
+          "index": 31,
+          "reference": -2.07617354,
+          "candidate": -2.07598877,
+          "peak": 2.07617354
+        }
+      },
+      "first_to_warm": [
+        3.83664083e-05,
+        9.61469686e-06
+      ],
+      "reference_repeats": [
+        3.25520668e-05,
+        6.33215168e-05,
+        6.9909438e-05
+      ],
+      "candidate_repeats": [
+        3.7007565e-05,
+        2.1168782e-05,
+        2.35880707e-05
+      ],
+      "paired_repeats": [
+        5.07605182e-05,
+        4.37730268e-05,
+        1.81054802e-05
+      ]
+    },
+    {
+      "args": "--only tucip --model-seed 42 --seed 107 --atoms 12 --device cuda --operation share_outer --deterministic",
+      "sites": 6,
+      "pair": {
+        "output_peak": 2.2931795e-15,
+        "gradient_peak": 3.36002311e-14,
+        "gradient_l2": 3.1269904e-15,
+        "outside": 0,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 9.99200722e-16,
+          "Fa": 2.33146835e-15
+        },
+        "tensor_scaled_grad": 3.18243387e-14,
+        "grad_elements": 4994168,
+        "worst_gradient": {
+          "name": "blocks.0.msg_head.weight",
+          "index": 63857,
+          "reference": 0.125084345,
+          "candidate": 0.125084345,
+          "peak": 6.48636667
+        }
+      },
+      "first_to_warm": [
+        0.0,
+        0.0
+      ],
+      "reference_repeats": [
+        0.0
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        3.36002311e-14
+      ]
+    },
+    {
+      "args": "--mesh-side 3 --operation drude_mesh_field --dtype float32 --loss joint --fp64-anchor",
+      "sites": 4,
+      "pair": {
+        "output_peak": 3.48929143e-06,
+        "gradient_peak": 0.00256627426,
+        "gradient_l2": 5.87312104e-07,
+        "outside": 97,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 7.62939453e-06,
+          "Fa": 6.67572021e-06,
+          "stress": 3.25962901e-08
+        },
+        "tensor_scaled_grad": 1.06023059e-05,
+        "grad_elements": 611225,
+        "worst_gradient": {
+          "name": "post_sequence.0.network.4.bias",
+          "index": 2,
+          "reference": 0.717921376,
+          "candidate": 0.713512719,
+          "peak": 10296.0703
+        }
+      },
+      "first_to_warm": [
+        0.0,
+        0.0
+      ],
+      "reference_repeats": [
+        0.0
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        0.00256627426
+      ],
+      "against_fp64": {
+        "reference": {
+          "output_peak": 3.56658777e-05,
+          "gradient_peak": 0.00697711827,
+          "gradient_l2": 4.68663031e-06,
+          "outside": 209,
+          "sign_flips": 0
+        },
+        "candidate": {
+          "output_peak": 3.63621037e-05,
+          "gradient_peak": 0.00439293873,
+          "gradient_l2": 4.58554494e-06,
+          "outside": 173,
+          "sign_flips": 0
+        }
+      }
+    },
+    {
+      "args": "--mesh-side 3 --operation drude_mesh_field --dtype float32 --loss energy --fp64-anchor",
+      "sites": 4,
+      "pair": {
+        "output_peak": 3.48929143e-06,
+        "gradient_peak": 0.00189192372,
+        "gradient_l2": 4.11071555e-07,
+        "outside": 85,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 7.62939453e-06,
+          "Fa": 6.67572021e-06,
+          "stress": 3.25962901e-08
+        },
+        "tensor_scaled_grad": 7.91933118e-06,
+        "grad_elements": 611225,
+        "worst_gradient": {
+          "name": "post_sequence.0.network.4.bias",
+          "index": 2,
+          "reference": 0.675014794,
+          "candidate": 0.671845794,
+          "peak": 10295.4727
+        }
+      },
+      "first_to_warm": [
+        0.0,
+        0.0
+      ],
+      "reference_repeats": [
+        0.0
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        0.00189192372
+      ],
+      "against_fp64": {
+        "reference": {
+          "output_peak": 3.56658777e-05,
+          "gradient_peak": 0.0078908752,
+          "gradient_l2": 4.72349294e-06,
+          "outside": 193,
+          "sign_flips": 1
+        },
+        "candidate": {
+          "output_peak": 3.63621037e-05,
+          "gradient_peak": 0.00598402259,
+          "gradient_l2": 4.65107156e-06,
+          "outside": 208,
+          "sign_flips": 1
+        }
+      }
+    },
+    {
+      "args": "--mesh-side 3 --operation drude_mesh_field --device cuda --dtype float32 --fp64-anchor",
+      "sites": 4,
+      "pair": {
+        "output_peak": 6.984013e-06,
+        "gradient_peak": 5.14809981e-05,
+        "gradient_l2": 7.22413867e-08,
+        "outside": 0,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 0.0,
+          "Fa": 7.62939453e-06,
+          "stress": 1.71363354e-07
+        },
+        "tensor_scaled_grad": 2.15012786e-06,
+        "grad_elements": 611225,
+        "worst_gradient": {
+          "name": "post_sequence.0.network.4.weight",
+          "index": 263,
+          "reference": -0.0365194902,
+          "candidate": -0.0365728512,
+          "peak": 1162.94214
+        }
+      },
+      "first_to_warm": [
+        0.00170507364,
+        0.00152087817
+      ],
+      "reference_repeats": [
+        0.00180288637
+      ],
+      "candidate_repeats": [
+        0.00199071225
+      ],
+      "paired_repeats": [
+        0.000152408422
+      ],
+      "against_fp64": {
+        "reference": {
+          "output_peak": 3.82642692e-05,
+          "gradient_peak": 0.00427027188,
+          "gradient_l2": 2.03656152e-06,
+          "outside": 171,
+          "sign_flips": 0
+        },
+        "candidate": {
+          "output_peak": 3.77744085e-05,
+          "gradient_peak": 0.00430618801,
+          "gradient_l2": 2.04386886e-06,
+          "outside": 182,
+          "sign_flips": 0
+        }
+      }
+    },
+    {
+      "args": "--only tucip --model-seed 42 --seed 107 --atoms 12 --device cuda --operation share_outer --dtype float32 --deterministic --fp64-anchor",
+      "sites": 6,
+      "pair": {
+        "output_peak": 7.73201577e-07,
+        "gradient_peak": 1.42485578e-05,
+        "gradient_l2": 1.13734424e-06,
+        "outside": 0,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 1.1920929e-07,
+          "Fa": 9.53674316e-07
+        },
+        "tensor_scaled_grad": 1.06598835e-05,
+        "grad_elements": 4994168,
+        "worst_gradient": {
+          "name": "head.inter_readouts.5.weight",
+          "index": 224,
+          "reference": 0.823877573,
+          "candidate": 0.823851585,
+          "peak": 14.8949471
+        }
+      },
+      "first_to_warm": [
+        0.0,
+        0.0
+      ],
+      "reference_repeats": [
+        0.0
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        1.42485578e-05
+      ],
+      "against_fp64": {
+        "reference": {
+          "output_peak": 8.45056035e-06,
+          "gradient_peak": 0.000161940662,
+          "gradient_l2": 1.1422142e-05,
+          "outside": 32,
+          "sign_flips": 0
+        },
+        "candidate": {
+          "output_peak": 8.78153024e-06,
+          "gradient_peak": 0.000158453285,
+          "gradient_l2": 1.12388114e-05,
+          "outside": 29,
+          "sign_flips": 0
+        }
+      }
+    },
+    {
+      "args": "--only tucip --model-seed 42 --seed 107 --atoms 12 --device cuda --operation compact_cloud_pairs --dtype float32 --deterministic --fp64-anchor",
+      "sites": 6,
+      "pair": {
+        "output_peak": 4.98277529e-07,
+        "gradient_peak": 1.84677606e-06,
+        "gradient_l2": 1.80494392e-07,
+        "outside": 0,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 0.0,
+          "Fa": 5.10364771e-07
+        },
+        "tensor_scaled_grad": 5.73058719e-07,
+        "grad_elements": 4994168,
+        "worst_gradient": {
+          "name": "blocks.0.msg_head.weight",
+          "index": 64821,
+          "reference": -0.484648645,
+          "candidate": -0.484651387,
+          "peak": 6.48634434
+        }
+      },
+      "first_to_warm": [
+        0.0,
+        0.0
+      ],
+      "reference_repeats": [
+        0.0
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        1.84677606e-06
+      ],
+      "against_fp64": {
+        "reference": {
+          "output_peak": 8.45056035e-06,
+          "gradient_peak": 0.000161940662,
+          "gradient_l2": 1.1422142e-05,
+          "outside": 32,
+          "sign_flips": 0
+        },
+        "candidate": {
+          "output_peak": 8.94883371e-06,
+          "gradient_peak": 0.000162018159,
+          "gradient_l2": 1.14319337e-05,
+          "outside": 32,
+          "sign_flips": 0
+        }
+      }
+    },
+    {
+      "args": "--recipe enerzyme/config/recipes/channel_mixing.yaml --operation project_uvw --device cpu --dtype float32 --fp64-anchor",
+      "sites": 1,
+      "pair": {
+        "output_peak": 2.44501052e-07,
+        "gradient_peak": 1.32066498e-06,
+        "gradient_l2": 6.84137554e-08,
+        "outside": 0,
+        "sign_flips": 0,
+        "max_abs": {
+          "E": 0.0,
+          "Fa": 4.76837158e-07
+        },
+        "tensor_scaled_grad": 1.4112844e-07,
+        "grad_elements": 1693,
+        "worst_gradient": {
+          "name": "blocks.0.fn.op_radial.net.0.weight",
+          "index": 27,
+          "reference": -0.534498096,
+          "candidate": -0.534500122,
+          "peak": 139.019821
+        }
+      },
+      "first_to_warm": [
+        0.0,
+        0.0
+      ],
+      "reference_repeats": [
+        0.0
+      ],
+      "candidate_repeats": [
+        0.0
+      ],
+      "paired_repeats": [
+        1.32066498e-06
+      ],
+      "against_fp64": {
+        "reference": {
+          "output_peak": 8.62807667e-07,
+          "gradient_peak": 1.67089654e-06,
+          "gradient_l2": 1.72034832e-07,
+          "outside": 0,
+          "sign_flips": 0
+        },
+        "candidate": {
+          "output_peak": 6.18306407e-07,
+          "gradient_peak": 2.99156374e-06,
+          "gradient_l2": 1.73546962e-07,
+          "outside": 0,
+          "sign_flips": 0
+        }
+      }
+    }
+  ],
+  "local_reduction": {
+    "setup": "EquFlash, model seed 241, recipe, 64 atoms and 1958 edges, deterministic CUDA. In the reduce_product trial recompute scatter_sum(layer(left,right,weights), index, size) without autograd on the same inputs at each of eight sites. Results are one instrumented pair per seed, not the warmed comparisons above. Changing conv_denominator changes the model.",
+    "trials": [
+      {
+        "dtype": "float64",
+        "seed": 1016,
+        "conv_denominator": 1.0,
+        "peak_force": 3637740.25,
+        "max_local_l2": 1.64100025e-16,
+        "joint_gradient_peak": 8.89150101e-05,
+        "outside": 9915,
+        "peak_left": [
+          4.06253511,
+          4.02275536,
+          6.86173938,
+          12.863628,
+          28.5447227,
+          80.1419659,
+          304.148993,
+          4968.05374
+        ],
+        "local_l2": [
+          1.56532526e-16,
+          1.62904204e-16,
+          1.64100025e-16,
+          1.62923464e-16,
+          1.5621658e-16,
+          1.54298398e-16,
+          1.50968081e-16,
+          1.48600759e-16
+        ]
+      },
+      {
+        "dtype": "float64",
+        "seed": 941,
+        "conv_denominator": 1.0,
+        "peak_force": 20.1535969,
+        "max_local_l2": 1.65519431e-16,
+        "joint_gradient_peak": 5.00373885e-13,
+        "outside": 0
+      },
+      {
+        "dtype": "float64",
+        "seed": 25,
+        "conv_denominator": 1.0,
+        "peak_force": 1488.75473,
+        "max_local_l2": 1.63276602e-16,
+        "joint_gradient_peak": 1.67721909e-10,
+        "outside": 0
+      },
+      {
+        "dtype": "float64",
+        "seed": 1016,
+        "conv_denominator": 5.53116172,
+        "peak_force": 0.185035696,
+        "max_local_l2": 1.52912741e-16,
+        "joint_gradient_peak": 6.47004451e-15,
+        "outside": 0,
+        "peak_left": [
+          3.2888357,
+          2.77331348,
+          2.53511648,
+          2.25213874,
+          2.24143821,
+          1.90740867,
+          2.00772812,
+          1.59534461
+        ],
+        "local_l2": [
+          1.43629059e-16,
+          1.49964015e-16,
+          1.46037418e-16,
+          1.45947096e-16,
+          1.44978177e-16,
+          1.52912741e-16,
+          1.47480584e-16,
+          1.44441573e-16
+        ]
+      },
+      {
+        "dtype": "float64",
+        "seed": 941,
+        "conv_denominator": 5.53116172,
+        "peak_force": 0.142011749,
+        "max_local_l2": 1.53546753e-16,
+        "joint_gradient_peak": 6.82541471e-15,
+        "outside": 0
+      },
+      {
+        "dtype": "float64",
+        "seed": 25,
+        "conv_denominator": 5.53116172,
+        "peak_force": 0.250981613,
+        "max_local_l2": 1.50162662e-16,
+        "joint_gradient_peak": 1.51163534e-14,
+        "outside": 0
+      },
+      {
+        "dtype": "float64",
+        "seed": 1016,
+        "conv_denominator": 30.59375,
+        "peak_force": 0.032870528,
+        "max_local_l2": 1.53102302e-16,
+        "joint_gradient_peak": 7.15136368e-15,
+        "outside": 0,
+        "peak_left": [
+          3.13783023,
+          2.69018954,
+          2.3398341,
+          2.14540519,
+          2.10023716,
+          1.68047337,
+          1.80112783,
+          1.46602127
+        ],
+        "local_l2": [
+          1.4259621e-16,
+          1.49031979e-16,
+          1.46318764e-16,
+          1.45755295e-16,
+          1.45461778e-16,
+          1.53102302e-16,
+          1.47703267e-16,
+          1.43346432e-16
+        ]
+      },
+      {
+        "dtype": "float64",
+        "seed": 941,
+        "conv_denominator": 30.59375,
+        "peak_force": 0.0250303872,
+        "max_local_l2": 1.53889727e-16,
+        "joint_gradient_peak": 1.78514129e-14,
+        "outside": 0
+      },
+      {
+        "dtype": "float64",
+        "seed": 25,
+        "conv_denominator": 30.59375,
+        "peak_force": 0.0390391432,
+        "max_local_l2": 1.49893171e-16,
+        "joint_gradient_peak": 9.01402652e-15,
+        "outside": 0
+      },
+      {
+        "dtype": "float32",
+        "seed": 1016,
+        "conv_denominator": 1.0,
+        "peak_force": 3638003.5,
+        "max_local_l2": 8.81783251e-08,
+        "joint_gradient_peak": 5797.04199,
+        "outside": 28628923,
+        "peak_left": [
+          4.06253529,
+          4.02275658,
+          6.86174011,
+          12.8636322,
+          28.5447426,
+          80.1420593,
+          304.149719,
+          4968.07422
+        ],
+        "local_l2": [
+          8.38747809e-08,
+          8.72383339e-08,
+          8.81783251e-08,
+          8.73340156e-08,
+          8.43790033e-08,
+          8.32117237e-08,
+          8.06558731e-08,
+          7.94717039e-08
+        ]
+      },
+      {
+        "dtype": "float32",
+        "seed": 941,
+        "conv_denominator": 1.0,
+        "peak_force": 20.153677,
+        "max_local_l2": 8.86104701e-08,
+        "joint_gradient_peak": 0.000229581812,
+        "outside": 1
+      },
+      {
+        "dtype": "float32",
+        "seed": 25,
+        "conv_denominator": 1.0,
+        "peak_force": 1488.75562,
+        "max_local_l2": 8.79845388e-08,
+        "joint_gradient_peak": 0.088700138,
+        "outside": 2293680
+      },
+      {
+        "dtype": "float32",
+        "seed": 1016,
+        "conv_denominator": 5.53116172,
+        "peak_force": 0.185035646,
+        "max_local_l2": 8.18732317e-08,
+        "joint_gradient_peak": 9.61818751e-06,
+        "outside": 0,
+        "peak_left": [
+          3.28883553,
+          2.773314,
+          2.5351162,
+          2.25213909,
+          2.24143839,
+          1.90740824,
+          2.00772858,
+          1.5953449
+        ],
+        "local_l2": [
+          7.69682558e-08,
+          7.97237121e-08,
+          7.95164397e-08,
+          7.80831044e-08,
+          7.81759439e-08,
+          8.18732317e-08,
+          7.88769157e-08,
+          7.6659127e-08
+        ]
+      },
+      {
+        "dtype": "float32",
+        "seed": 941,
+        "conv_denominator": 5.53116172,
+        "peak_force": 0.142011702,
+        "max_local_l2": 8.22481994e-08,
+        "joint_gradient_peak": 7.12443716e-06,
+        "outside": 0
+      },
+      {
+        "dtype": "float32",
+        "seed": 25,
+        "conv_denominator": 5.53116172,
+        "peak_force": 0.25098142,
+        "max_local_l2": 8.12001915e-08,
+        "joint_gradient_peak": 1.16442388e-05,
+        "outside": 0
+      },
+      {
+        "dtype": "float32",
+        "seed": 1016,
+        "conv_denominator": 30.59375,
+        "peak_force": 0.0328705236,
+        "max_local_l2": 8.2667043e-08,
+        "joint_gradient_peak": 4.47199272e-06,
+        "outside": 0,
+        "peak_left": [
+          3.13783026,
+          2.6901896,
+          2.33983397,
+          2.14540505,
+          2.10023737,
+          1.68047345,
+          1.80112755,
+          1.46602094
+        ],
+        "local_l2": [
+          7.69079307e-08,
+          7.9801076e-08,
+          7.8886643e-08,
+          7.78983846e-08,
+          7.73345548e-08,
+          8.2667043e-08,
+          7.89334393e-08,
+          7.70588429e-08
+        ]
+      },
+      {
+        "dtype": "float32",
+        "seed": 941,
+        "conv_denominator": 30.59375,
+        "peak_force": 0.0250303838,
+        "max_local_l2": 8.23699509e-08,
+        "joint_gradient_peak": 4.63735068e-06,
+        "outside": 0
+      },
+      {
+        "dtype": "float32",
+        "seed": 25,
+        "conv_denominator": 30.59375,
+        "peak_force": 0.0390391015,
+        "max_local_l2": 8.06167435e-08,
+        "joint_gradient_peak": 6.99022803e-06,
+        "outside": 0
+      }
+    ]
+  },
+  "operator_probes": {
+    "cutoff": "Nearest 4096 FP32 numbers below 1, x=1-k*2^-24, cutoff 1. Compare value, slope and second derivative against (1-x)^q times sum_{i=0}^{p-1} binom(q+i-1,i) x^i in FP64. (p,q) for quintic polynomial_transition, polynomial_envelope, facto_polynomial_cutoff, c3_cutoff_envelope are (3,3), (6,3), (6,4), (4,4). Factored uses Horner in FP32. Counts are for this stress band only.",
+    "exponential": "FP32 DPA3 exponential gate, cutoff 6, decay 20, cuton 1 or 5. Each group lists finite flags for value, gradient and second derivative at distances [5.5,12]. Before uses exp(-exp(z)), after bounds z from above at 8. Radial masks excluded edges first.",
+    "SO2": "Compare _separate, _packed, _gauss in so2.program with FP64 _separate on the same operands. Normal FP32 randn pair [32,2,64] then weight [128,64] from CPU generator seed 42. Skew uses (x,y,A,B)=(1000,0,.01,128), extreme uses (1,0,1,2^24). Point is the maximum normalized entry error.",
+    "cpu": {
+      "quintic": {
+        "current": {
+          "negative": 537,
+          "slope_positive": 1287,
+          "max_abs_errors": [
+            9.53818826e-07,
+            4.11036878e-06,
+            1.18671757e-05
+          ]
+        },
+        "factored": {
+          "negative": 0,
+          "slope_positive": 0,
+          "max_abs_errors": [
+            2.12776688e-17,
+            2.35589931e-13,
+            2.88558752e-09
+          ]
+        },
+        "peak_reference": [
+          1.45465867e-10,
+          1.78726633e-06,
+          0.0146377104
+        ]
+      },
+      "polynomial6": {
+        "current": {
+          "negative": 1083,
+          "slope_positive": 985,
+          "max_abs_errors": [
+            5.72246443e-06,
+            4.69540824e-05,
+            0.000326201331
+          ]
+        },
+        "factored": {
+          "negative": 0,
+          "slope_positive": 0,
+          "max_abs_errors": [
+            1.25508916e-16,
+            2.48255694e-12,
+            2.46712163e-08
+          ]
+        },
+        "peak_reference": [
+          8.14161474e-10,
+          1.00013627e-05,
+          0.0818811441
+        ]
+      },
+      "FACTO": {
+        "current": {
+          "negative": 1612,
+          "slope_positive": 1599,
+          "max_abs_errors": [
+            3.81469726e-05,
+            0.000183106736,
+            0.00115257855
+          ]
+        },
+        "factored": {
+          "negative": 0,
+          "slope_positive": 0,
+          "max_abs_errors": [
+            5.36308563e-20,
+            1.3759644e-15,
+            1.87738515e-11
+          ]
+        },
+        "peak_reference": [
+          4.47204951e-13,
+          7.32521681e-09,
+          8.99756291e-05
+        ]
+      },
+      "TUCIP": {
+        "current": {
+          "negative": 0,
+          "slope_positive": 0,
+          "max_abs_errors": [
+            2.1011281e-20,
+            4.18077908e-16,
+            4.41272975e-12
+          ]
+        },
+        "factored": {
+          "negative": 0,
+          "slope_positive": 0,
+          "max_abs_errors": [
+            2.1011281e-20,
+            4.04607357e-16,
+            5.6210826e-12
+          ]
+        },
+        "peak_reference": [
+          1.24272135e-13,
+          2.03577636e-09,
+          2.5009511e-05
+        ]
+      },
+      "exponential": {
+        "before": {
+          "1.0": {
+            "function": [
+              [
+                true,
+                true
+              ],
+              [
+                false,
+                false
+              ],
+              [
+                false,
+                false
+              ]
+            ],
+            "radial": [
+              [
+                true,
+                true
+              ],
+              [
+                false,
+                true
+              ],
+              [
+                false,
+                true
+              ]
+            ]
+          },
+          "5.0": {
+            "function": [
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ]
+            ],
+            "radial": [
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ]
+            ]
+          }
+        },
+        "after": {
+          "1.0": {
+            "function": [
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ]
+            ],
+            "radial": [
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ]
+            ]
+          },
+          "5.0": {
+            "function": [
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ]
+            ],
+            "radial": [
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ]
+            ]
+          }
+        }
+      },
+      "SO2": {
+        "normal": {
+          "_separate": {
+            "max_abs": 1.20861224e-05,
+            "point": 3.1900035e-06,
+            "relative_l2": 1.48307237e-07
+          },
+          "_packed": {
+            "max_abs": 1.50507202e-05,
+            "point": 3.22984153e-06,
+            "relative_l2": 2.02876239e-07
+          },
+          "_gauss": {
+            "max_abs": 1.3698166e-05,
+            "point": 8.10739566e-06,
+            "relative_l2": 2.20043807e-07
+          }
+        },
+        "skew": {
+          "_separate": {
+            "max_abs": 2.23517418e-07,
+            "point": 2.03197657e-08,
+            "relative_l2": 1.74622982e-12,
+            "real": 10.0
+          },
+          "_packed": {
+            "max_abs": 2.23517418e-07,
+            "point": 2.03197657e-08,
+            "relative_l2": 1.74622982e-12,
+            "real": 10.0
+          },
+          "_gauss": {
+            "max_abs": 0.0078125,
+            "point": 0.000710206967,
+            "relative_l2": 8.63155107e-08,
+            "real": 9.9921875
+          }
+        },
+        "extreme": {
+          "_separate": {
+            "max_abs": 0.0,
+            "point": 0.0,
+            "relative_l2": 0.0,
+            "real": 1.0
+          },
+          "_packed": {
+            "max_abs": 0.0,
+            "point": 0.0,
+            "relative_l2": 0.0,
+            "real": 1.0
+          },
+          "_gauss": {
+            "max_abs": 1.0,
+            "point": 0.5,
+            "relative_l2": 8.4293697e-08,
+            "real": 0.0
+          }
+        }
+      }
+    },
+    "cuda": {
+      "quintic": {
+        "current": {
+          "negative": 537,
+          "slope_positive": 1287,
+          "max_abs_errors": [
+            9.53818826e-07,
+            4.11036878e-06,
+            1.18671757e-05
+          ]
+        },
+        "factored": {
+          "negative": 0,
+          "slope_positive": 0,
+          "max_abs_errors": [
+            2.12776688e-17,
+            2.35589931e-13,
+            2.83055476e-09
+          ]
+        },
+        "peak_reference": [
+          1.45465867e-10,
+          1.78726633e-06,
+          0.0146377104
+        ]
+      },
+      "polynomial6": {
+        "current": {
+          "negative": 1082,
+          "slope_positive": 985,
+          "max_abs_errors": [
+            5.72246443e-06,
+            4.69540824e-05,
+            0.000326201331
+          ]
+        },
+        "factored": {
+          "negative": 0,
+          "slope_positive": 0,
+          "max_abs_errors": [
+            1.25508916e-16,
+            2.48255694e-12,
+            1.83576801e-08
+          ]
+        },
+        "peak_reference": [
+          8.14161474e-10,
+          1.00013627e-05,
+          0.0818811441
+        ]
+      },
+      "FACTO": {
+        "current": {
+          "negative": 1612,
+          "slope_positive": 1599,
+          "max_abs_errors": [
+            3.81469726e-05,
+            0.000183106736,
+            0.00115257855
+          ]
+        },
+        "factored": {
+          "negative": 0,
+          "slope_positive": 0,
+          "max_abs_errors": [
+            5.36308563e-20,
+            1.3759644e-15,
+            1.67957644e-11
+          ]
+        },
+        "peak_reference": [
+          4.47204951e-13,
+          7.32521681e-09,
+          8.99756291e-05
+        ]
+      },
+      "TUCIP": {
+        "current": {
+          "negative": 0,
+          "slope_positive": 0,
+          "max_abs_errors": [
+            2.1011281e-20,
+            4.18077908e-16,
+            4.41272975e-12
+          ]
+        },
+        "factored": {
+          "negative": 0,
+          "slope_positive": 0,
+          "max_abs_errors": [
+            2.1011281e-20,
+            4.04607357e-16,
+            4.41272975e-12
+          ]
+        },
+        "peak_reference": [
+          1.24272135e-13,
+          2.03577636e-09,
+          2.5009511e-05
+        ]
+      },
+      "exponential": {
+        "before": {
+          "1.0": {
+            "function": [
+              [
+                true,
+                true
+              ],
+              [
+                false,
+                false
+              ],
+              [
+                false,
+                false
+              ]
+            ],
+            "radial": [
+              [
+                true,
+                true
+              ],
+              [
+                false,
+                true
+              ],
+              [
+                false,
+                true
+              ]
+            ]
+          },
+          "5.0": {
+            "function": [
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ]
+            ],
+            "radial": [
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ]
+            ]
+          }
+        },
+        "after": {
+          "1.0": {
+            "function": [
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ]
+            ],
+            "radial": [
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ]
+            ]
+          },
+          "5.0": {
+            "function": [
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ]
+            ],
+            "radial": [
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                true
+              ]
+            ]
+          }
+        }
+      },
+      "SO2": {
+        "normal": {
+          "_separate": {
+            "max_abs": 5.66237555e-06,
+            "point": 1.99473761e-06,
+            "relative_l2": 8.89596642e-08
+          },
+          "_packed": {
+            "max_abs": 7.44324599e-06,
+            "point": 2.90067081e-06,
+            "relative_l2": 1.11328177e-07
+          },
+          "_gauss": {
+            "max_abs": 5.93769537e-06,
+            "point": 2.44872678e-06,
+            "relative_l2": 1.28041429e-07
+          }
+        },
+        "skew": {
+          "_separate": {
+            "max_abs": 2.23517418e-07,
+            "point": 2.03197657e-08,
+            "relative_l2": 1.74622982e-12,
+            "real": 10.0
+          },
+          "_packed": {
+            "max_abs": 2.23517418e-07,
+            "point": 2.03197657e-08,
+            "relative_l2": 1.74622982e-12,
+            "real": 10.0
+          },
+          "_gauss": {
+            "max_abs": 0.0078125,
+            "point": 0.000710206967,
+            "relative_l2": 8.63155107e-08,
+            "real": 9.9921875
+          }
+        },
+        "extreme": {
+          "_separate": {
+            "max_abs": 0.0,
+            "point": 0.0,
+            "relative_l2": 0.0,
+            "real": 1.0
+          },
+          "_packed": {
+            "max_abs": 0.0,
+            "point": 0.0,
+            "relative_l2": 0.0,
+            "real": 1.0
+          },
+          "_gauss": {
+            "max_abs": 1.0,
+            "point": 0.5,
+            "relative_l2": 8.4293697e-08,
+            "real": 0.0
+          }
+        }
+      }
+    }
+  },
+  "gaussian": {
+    "method": "TUCIP erf_kernel(d2,a) at a=1 on linspace(0,.02,20001) for u=d2. Control is the degree 10 Taylor series in u in FP64. Max absolute errors for [value,d/du,d2/du2,d2/dr2], where u=r^2. The current series applies at u<=4e-4. Extending it to .02 is only a sensitivity test.",
+    "errors": {
+      "cpu": {
+        "torch.float32": {
+          "series": [
+            1.38607389e-07,
+            3.44372053e-08,
+            3.19321311e-08,
+            9.65946859e-08
+          ],
+          "direct": [
+            1.23733499e-07,
+            0.000254021381,
+            0.800859752,
+            0.000910043444
+          ],
+          "worst_direct_u": 0.000414999988
+        },
+        "torch.float64": {
+          "series": [
+            2.22044605e-16,
+            1.66533454e-16,
+            1.09409704e-12,
+            1.99840144e-15
+          ],
+          "direct": [
+            2.22044605e-16,
+            4.61242156e-13,
+            1.59548752e-09,
+            1.74515957e-12
+          ],
+          "worst_direct_u": 0.000418
+        },
+        "fp32_series_entire_band": [
+          2.07113512e-07,
+          3.44513091e-08,
+          1.66413422e-07,
+          9.69150528e-08
+        ]
+      },
+      "cuda": {
+        "torch.float32": {
+          "series": [
+            1.38607389e-07,
+            3.44372053e-08,
+            3.19321311e-08,
+            9.65946859e-08
+          ],
+          "direct": [
+            1.39448401e-07,
+            0.000311744301,
+            1.02050733,
+            0.00140268621
+          ],
+          "worst_direct_u": 0.000488999998
+        },
+        "torch.float64": {
+          "series": [
+            2.22044605e-16,
+            2.22044605e-16,
+            1.09409704e-12,
+            2.10942375e-15
+          ],
+          "direct": [
+            4.4408921e-16,
+            4.61242156e-13,
+            1.59548755e-09,
+            1.74515957e-12
+          ],
+          "worst_direct_u": 0.000418
+        },
+        "fp32_series_entire_band": [
+          2.07113512e-07,
+          3.44513091e-08,
+          1.66413422e-07,
+          9.69150528e-08
+        ]
+      }
+    },
+    "initialized": "TUCIP, 12 atoms, seed 42 for model, deterministic V100. Input seed keys. Count determinants of covariance and pair matrices passed to adjugate, evaluated independently in FP64, below the 1e-8 floor. Count u=a^2*d2 at the Coulomb readout in [0,4e-4] and (4e-4,.02]. Compare complete FP32 original and extended-series gradients against the promoted original. Three warmups per precision. Repeat compares FP32 original to itself. Diff compares extended to FP32 original.",
+    "determinant": {
+      "107": {
+        "n": 3444,
+        "minimum": 0.0929157741,
+        "peak": 31.8043536,
+        "below": 0,
+        "calls": 14
+      },
+      "25": {
+        "n": 3384,
+        "minimum": 0.0795572875,
+        "peak": 30.6188985,
+        "below": 0,
+        "calls": 14
+      },
+      "201": {
+        "n": 3480,
+        "minimum": 0.0961213015,
+        "peak": 23.5965544,
+        "below": 0,
+        "calls": 14
+      }
+    },
+    "readout": {
+      "107": {
+        "n": 264,
+        "small": 0,
+        "band": 0,
+        "repeat": {
+          "peak_grad": 0.0,
+          "max_Fa": 0.0,
+          "outside": 0,
+          "n": 4994168,
+          "l2": 0.0
+        },
+        "native": {
+          "peak_grad": 0.000161940662,
+          "max_Fa": 8.65562699e-06,
+          "outside": 32,
+          "n": 4994168,
+          "l2": 1.14182278e-05
+        },
+        "extended": {
+          "peak_grad": 0.000161940662,
+          "max_Fa": 8.65562699e-06,
+          "outside": 32,
+          "n": 4994168,
+          "l2": 1.14182278e-05
+        },
+        "diff": {
+          "peak_grad": 0.0,
+          "max_Fa": 0.0,
+          "outside": 0,
+          "n": 4994168,
+          "l2": 0.0
+        }
+      },
+      "25": {
+        "n": 264,
+        "small": 0,
+        "band": 0,
+        "repeat": {
+          "peak_grad": 0.0,
+          "max_Fa": 0.0,
+          "outside": 0,
+          "n": 4994168,
+          "l2": 0.0
+        },
+        "native": {
+          "peak_grad": 1.35179806e-05,
+          "max_Fa": 2.26228743e-06,
+          "outside": 0,
+          "n": 4994168,
+          "l2": 3.59489312e-06
+        },
+        "extended": {
+          "peak_grad": 1.35179806e-05,
+          "max_Fa": 2.26228743e-06,
+          "outside": 0,
+          "n": 4994168,
+          "l2": 3.59489312e-06
+        },
+        "diff": {
+          "peak_grad": 0.0,
+          "max_Fa": 0.0,
+          "outside": 0,
+          "n": 4994168,
+          "l2": 0.0
+        }
+      },
+      "201": {
+        "n": 264,
+        "small": 0,
+        "band": 0,
+        "repeat": {
+          "peak_grad": 0.0,
+          "max_Fa": 0.0,
+          "outside": 0,
+          "n": 4994168,
+          "l2": 0.0
+        },
+        "native": {
+          "peak_grad": 9.51370855e-06,
+          "max_Fa": 2.2229488e-06,
+          "outside": 0,
+          "n": 4994168,
+          "l2": 8.41000232e-07
+        },
+        "extended": {
+          "peak_grad": 9.51370855e-06,
+          "max_Fa": 2.2229488e-06,
+          "outside": 0,
+          "n": 4994168,
+          "l2": 8.41000232e-07
+        },
+        "diff": {
+          "peak_grad": 0.0,
+          "max_Fa": 0.0,
+          "outside": 0,
+          "n": 4994168,
+          "l2": 0.0
+        }
+      }
+    }
+  },
+  "earlier_controls": [
+    {
+      "file": "weighted_projections.json",
+      "section": "unstable_reference",
+      "finding": "EquFlash at 32 atoms. Seed 207 has a same-graph FP32 force peak error of 2.70e-4 across eight repeats. This already exceeds the 1e-4 limit."
+    },
+    {
+      "file": "equflash_fp32_eager.json",
+      "section": "force_cancellation",
+      "finding": "In bulk_256, contributions around +822.52 and -829.93 leave about -7.41 on one coordinate. A change in the summation order can matter well before changing the mathematical model."
+    },
+    {
+      "file": "indexed_contractions.json",
+      "section": "numerical_check",
+      "finding": "Indexed attention before example normalization. FP32 same-graph maximum absolute force variation 0.06934 exceeded the initial cross-graph difference 0.02231. The residual normalization was a model change."
+    },
+    {
+      "file": "composite_products.json",
+      "section": "fp32_sensitivity",
+      "finding": "TUCIP nondeterministic CUDA training exceeded the pointwise tolerance between repeats of the original graph. The new 12-atom runs are a separate sample."
+    },
+    {
+      "file": "../bench_gpu/schnet_charge_bias_sensitivity.json",
+      "finding": "Trained SchNet, 2000 atoms. Molecular charge centering nearly cancels contributions to the bias gradient. Native FP32 produced -1.760254 and -1.741699. The independent FP64 result was -1.753249819."
+    },
+    {
+      "file": "recipe_tece_lsrm.json",
+      "section": "visnet_lsrm_cutoff",
+      "finding": "Unguarded ViSNet-LSRM short projection grouping failed the FP32 gradient check in 9/18 CPU and 7/18 deterministic CUDA probes. Default guard passed all 36. This study used its own 5e-4 threshold."
+    },
+    {
+      "file": "polar_projection.json",
+      "finding": "MACE Polar, three 545-atom frames. FP64 evaluation of the final Coulomb term reduced the maximum force error versus double from about 0.0093 to 0.000047."
+    },
+    {
+      "file": "recipe_tace_e2.json",
+      "section": "cpu_compiler",
+      "finding": "CPU Wigner attention training failed under default Inductor even in double and with recipe rewrites disabled. The short-range pattern matcher guard and the long-range aot_eager fallback restored the separate checks."
+    }
+  ]
+}

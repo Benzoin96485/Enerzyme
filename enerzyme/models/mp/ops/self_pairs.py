@@ -42,16 +42,20 @@ class SelfPairInput:
             self._self_pair_layer = [pre[1]]
 
 
-def unit_direction(vij: Tensor, dist: Tensor) -> Tensor:
+def unit_direction(vij: Tensor, dist: Tensor, *, eps: float = 1e-12) -> Tensor:
     """``vij / ||vij||``. A zero distance stays the zero vector.
 
     Self pairs and any exact contact keep a zero direction, so the quotient
     does not send a gradient through a zero-length edge.
     """
     length = dist.reshape(-1)
-    positive = length > 0
-    hat = vij / length.clamp_min(1e-12).unsqueeze(-1)
-    return torch.where(positive.unsqueeze(-1), hat, torch.zeros_like(vij))
+    # DistanceLayer adds an epsilon before taking the norm, so an explicit
+    # on-site pair can have positive length. Its spurious direction Jacobian
+    # otherwise swamps ordinary forces before the two gathers cancel.
+    positive = (length > 0) & (vij != 0).any(dim=-1)
+    # Use a finite denominator even when eps underflows in half precision.
+    denom = torch.where(positive, length.clamp_min(eps), 1.0)
+    return torch.where(positive.unsqueeze(-1), vij / denom.unsqueeze(-1), torch.zeros_like(vij))
 
 
 def self_pair_mask(n_atoms: int, idx_i: Tensor, idx_j: Tensor, vij: Tensor) -> Tensor:

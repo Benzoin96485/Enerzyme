@@ -39,6 +39,19 @@ class GaussianRBFLayer(radial.GaussianBasis, BaseRBF):
     pass
 
 
+class HybridExpSincRBFLayer(BaseRBF):
+    """Learned exponential and sinc channels with their own smooth C3 window."""
+
+    def __init__(self, num_rbf: int, cutoff_sr: float, r0: float = 0.06):
+        from ..mp.basis.hybrid import HybridExpSincRBF
+
+        super().__init__(num_rbf, cutoff_sr, apply_cutoff_fn=False)
+        self.basis = HybridExpSincRBF(num_rbf, cutoff_sr, r0)
+
+    def _get_rbf(self, Dij: torch.Tensor) -> torch.Tensor:
+        return self.basis(Dij.reshape(-1).square())[0]
+
+
 class PairGaussianRBFLayer(BaseFFLayer):
     """Gaussian expansion of distances transformed by ordered species pairs."""
 

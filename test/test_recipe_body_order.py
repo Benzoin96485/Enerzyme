@@ -75,6 +75,9 @@ def test_moment_replay(name, device, dtype):
         batch = {k: v.to(device) if torch.is_tensor(v) else v for k, v in raw.items()}
         expected, events = _step(model, batch, dtype, FusionPolicy(algebra=True))
         variants = [operations]
+        if name.startswith("grace"):
+            for cg in (["exchange_cg"], ["shared_cg"], ["exchange_cg", "shared_cg"]):
+                variants.extend([cg, [*cg, *operations]])
         if name.startswith("cace"):
             variants.extend([["gate_before_density"], ["gate_before_density", "density_sum"]])
         if name.endswith("reann"):
@@ -250,7 +253,9 @@ def test_degree_modulation_with_shared_edge_message():
     first = next(i for i, op in enumerate(product) if op[0] == "atomic")
     product[first][2] = "total"
     product[first:first] = [["other", "sum_sender", "message"], ["total", "add", "pooled", "other"]]
-    assert not explain_rewrites(build("recipe", layers, params), algebra=True)["candidates"]
+    candidates = explain_rewrites(build("recipe", layers, params), algebra=True)["candidates"]
+    assert all("degree_modulate_sum" not in row["operations"] for row in candidates)
+    assert any("exchange_cg" in row["operations"] for row in candidates)
 
 
 def test_unpack_fifth_degree_harmonics():

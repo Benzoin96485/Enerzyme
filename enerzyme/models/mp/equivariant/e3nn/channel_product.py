@@ -80,6 +80,17 @@ class WeightedSphericalChannels(nn.Module):
         return torch.cat(pieces, dim=-1)
 
 
+def channel_paths(left, right, output):
+    """Output-major paths, in the storage order of the channel weights."""
+    return [
+        (i, j, k, "uuu", True)
+        for k, (_, result) in enumerate(output)
+        for i, (_, a) in enumerate(left)
+        for j, (_, b) in enumerate(right)
+        if result in a * b
+    ]
+
+
 class ChannelTensorProduct(nn.Module):
     """Channel-diagonal Clebsch–Gordan product.
 
@@ -112,12 +123,7 @@ class ChannelTensorProduct(nn.Module):
         self.pair_width = self.irreps_in1.dim
         self.environment_width = self.irreps_in2.dim
         self.output_width = self.irreps_out.dim
-        instructions = []
-        for i_out, (_, ir_out) in enumerate(self.base_out):
-            for i_1, (_, ir_1) in enumerate(self.base_in1):
-                for i_2, (_, ir_2) in enumerate(self.base_in2):
-                    if ir_out in ir_1 * ir_2:
-                        instructions.append((i_1, i_2, i_out, "uuu", True))
+        instructions = channel_paths(self.base_in1, self.base_in2, self.base_out)
         if not instructions:
             raise ValueError(
                 "channel tensor product has no paths from "

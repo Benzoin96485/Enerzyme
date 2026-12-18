@@ -94,6 +94,29 @@ def test_holdout_rejects_gradient_drift_with_identical_predictions(monkeypatch):
     assert replay["errors"]["gradients_elementwise"] == pytest.approx(0.01)
 
 
+def test_failed_recipe_replay_disables_the_runner_up_too():
+    from scripts.calibrate_layers import _guard_recipe_replay
+
+    key = dict(rule="recipe_contractions", program="encoder")
+    graphs = [record(workload=dict(key, graph_id=name)) for name in ("winner", "runner_up")]
+    data = profile(*graphs, record())
+    choice = dict(rule="recipe_contractions", selected=True, graph_id="winner")
+    checks = {
+        "replay": dict(verified=True, choices=[choice]),
+        "holdout_seeds.81": dict(verified=False, choices=[dict(choice, selected=False)]),
+    }
+    assert not _guard_recipe_replay(data["records"], checks)
+    assert FusionPolicy(data, expected_calls=11).recipe_graph_ids("encoder") == {"winner", "runner_up"}
+    checks["holdout_seeds.207"] = dict(verified=False, choices=[choice])
+    assert _guard_recipe_replay(data["records"], checks) == ["holdout_seeds.207"]
+    policy = FusionPolicy(json.loads(json.dumps(data)), expected_calls=11)
+    assert not policy.recipe_graph_ids("encoder")
+    for row in graphs:
+        assert row["failed_replays"] == ["holdout_seeds.207"]
+        assert decision(row) == (False, "validation failed")
+    assert decision(data["records"][-1]) == (True, "measured saving")
+
+
 def test_independent_confirmation_constrains_time_and_memory():
     row = record(confirmation={"plain_ms": [10] * 4, "candidate_ms": [9] * 4, "peak_extra_bytes": 30})
     assert estimate(row).saving_ms == 1

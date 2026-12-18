@@ -4,11 +4,21 @@ import torch
 from torch import Tensor
 from . import BaseFFLayer
 from ..mp.ops import batch_size_from_counts, scatter_sum
+from ..mp.ops.scatter import validate_accumulation_precision
+from ..mp.precision_regions import bind_affines
 
 
 class EnergyReduceLayer(BaseFFLayer):
-    def __init__(self) -> None:
+    """Sum atomic terms and structures, optionally accumulating both in FP64."""
+
+    accumulation_precision = "native"
+    include_affines = 0
+
+    def __init__(self, accumulation_precision: str = "native", include_affines: int = 0,
+                 built_layers=None) -> None:
         super().__init__(input_fields={"Ea", "batch_seg", "Za", "N"}, output_fields={"E", "Ea"})
+        self.accumulation_precision = validate_accumulation_precision(accumulation_precision)
+        bind_affines(built_layers, self, "Ea", include_affines)
 
     def get_relevant_input_fields(self, net_input_fields: Set[str]) -> Set[str]:
         relevant_input_fields = set()
@@ -19,6 +29,10 @@ class EnergyReduceLayer(BaseFFLayer):
 
     def get_output(self, **relevant_input: Dict[str, Tensor]) -> Dict[str, Tensor]:
         Ea = relevant_input["Ea"]
+        promote = self.accumulation_precision == "float64"
+        dtype = self._public_dtype.dtype if hasattr(self, "_public_dtype") else Ea.dtype
+        if promote:
+            Ea = Ea.double()
         for k, v in relevant_input.items():
             if k[0] == "E" and k[-1] == "a" and len(k) > 2:
                 # Atom is the leading axis; a shared atomic term applies to every head.
@@ -26,13 +40,19 @@ class EnergyReduceLayer(BaseFFLayer):
                     v = v.unsqueeze(-1)
                 elif Ea.ndim == 1 and v.ndim == 2:
                     Ea = Ea.unsqueeze(-1)
+                if promote:
+                    dtype = torch.promote_types(dtype, v.dtype)
                 Ea = Ea + v
         if relevant_input["batch_seg"] is not None:
             batch_seg = relevant_input["batch_seg"]
         else:
             batch_seg = torch.zeros_like(relevant_input["Za"])
         size = batch_size_from_counts(relevant_input.get("N"))
-        return {"E": scatter_sum(Ea, batch_seg, size), "Ea": Ea}
+        total = scatter_sum(Ea, batch_seg, size)
+        if promote:
+            # Round only after summing all atoms, including physical terms.
+            return {"E": total.to(dtype), "Ea": Ea.to(dtype)}
+        return {"E": total, "Ea": Ea}
 
 
 class EdgeEnergyReduceLayer(BaseFFLayer):
@@ -46,10 +66,13 @@ class EdgeEnergyReduceLayer(BaseFFLayer):
     energy can sit in ``AtomicAffine``.
     """
 
+    accumulation_precision = "native"
+
     def __init__(
         self,
         avg_num_neighbors: float = 1.0,
         pair_symmetry: bool = True,
+        accumulation_precision: str = "native",
     ) -> None:
         super().__init__(
             input_fields={"Eij", "idx_i_sr", "Za"},
@@ -61,6 +84,7 @@ class EdgeEnergyReduceLayer(BaseFFLayer):
             )
         self.avg_num_neighbors = float(avg_num_neighbors)
         self.pair_symmetry = bool(pair_symmetry)
+        self.accumulation_precision = validate_accumulation_precision(accumulation_precision)
 
     def get_output(self, Eij: Tensor, idx_i_sr: Tensor, Za: Tensor) -> Dict[str, Tensor]:
         n_atoms = Za.shape[0]
@@ -68,6 +92,10 @@ class EdgeEnergyReduceLayer(BaseFFLayer):
             raise ValueError(
                 f"Eij has {Eij.shape[0]} edges but idx_i_sr has {idx_i_sr.shape[0]}"
             )
+        dtype = Eij.dtype
+        promote = self.accumulation_precision == "float64"
+        if promote:
+            Eij = Eij.double()
         out = Eij.new_zeros((n_atoms,) + tuple(Eij.shape[1:]))
         if idx_i_sr.numel():
             centers = idx_i_sr.long()
@@ -82,7 +110,8 @@ class EdgeEnergyReduceLayer(BaseFFLayer):
         scale = 1.0 / math.sqrt(self.avg_num_neighbors)
         if self.pair_symmetry:
             scale /= math.sqrt(2.0)
-        return {"Ea": out * scale}
+        energy = out * scale
+        return {"Ea": energy.to(dtype) if promote else energy}
 
 
 class ShallowEnsembleReduceLayer(BaseFFLayer):

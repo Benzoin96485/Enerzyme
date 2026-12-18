@@ -16,6 +16,7 @@ from torch.nn import functional as F
 
 from ..nn.md_kernels import allow_eager_kernels
 from .scatter import gather_sender, scatter_sum
+from .contraction import component_head_dot
 from .softmax import segment_envelope_gated_softmax, segment_softmax
 
 
@@ -195,8 +196,7 @@ def _coo(first: Tensor, second: Tensor, receiver: Tensor | None, sender: Tensor 
         left = first if receiver is None else first.index_select(0, receiver)
         if right.ndim == 2:
             return head_dot(left, right, size)
-        product = (left * right).unflatten(-1, (size, _channels(second, size)))
-        return product.flatten(1, -3).sum((1, -1))
+        return component_head_dot(left, right, size)
     messages = head_mul(first, right)
     return messages if receiver is None else scatter_sum(messages, receiver, size)
 

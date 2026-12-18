@@ -3,5 +3,15 @@
 from .core import build_recipe
 from .ir import check_recipe, load_recipe
 from .search import explain_rewrites
+from .fixed import freeze_block, freeze_recipe
+from .contractions import explain_contractions
 
-__all__ = ["build_recipe", "check_recipe", "explain_rewrites", "load_recipe"]
+__all__ = [
+    "build_recipe",
+    "check_recipe",
+    "explain_rewrites",
+    "explain_contractions",
+    "load_recipe",
+    "freeze_block",
+    "freeze_recipe",
+]

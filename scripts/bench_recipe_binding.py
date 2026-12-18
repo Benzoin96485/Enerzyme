@@ -55,13 +55,27 @@ def benchmark(args):
     reference = run(native.to(device).train(args.training))
     models, rows, recorders = [], {}, {}
     inference = args.cpu_inference or getattr(args, "cuda_inference", None)
+    fixed = getattr(args, "fixed", None)
     names = ("split", "joint") if inference else ("native", "recipe")
+    if fixed:
+        names = ("recipe", "fixed")
     for name in names:
-        backend = inference or name
+        backend = "recipe" if fixed else inference or name
         model = build(args.preset, layers, dict(params, block_backend=backend)).to(device).float().train(args.training)
         model.load_state_dict(native.state_dict(), strict=True)
         row = rows[name] = {"ms": []}
-        if inference:
+        if fixed:
+            from collections import Counter
+            from enerzyme.models.mp.recipe import freeze_recipe
+
+            model.requires_grad_(False)
+            if name == "fixed":
+                model = freeze_recipe(model, batch, triton=fixed == "triton")
+                row["operations"] = dict(Counter(
+                    op for block in model.blocks
+                    for op, _ in getattr(getattr(block, "fn", None), "fixed_ops", ())
+                ))
+        elif inference:
             setattr(model, f"_joint_{device.type}_force_inference", name == "joint")
             recorders[name] = GraphRecorder(torch._inductor.compile)
             model = torch.compile(model, backend=recorders[name].lower)
@@ -72,7 +86,7 @@ def benchmark(args):
             outputs = run(model)
         torch.testing.assert_close(outputs, reference, rtol=5e-4, atol=5e-4)
         row["max_abs"] = {k: (v - reference[k]).abs().max().item() for k, v in outputs.items()}
-        if inference and device.type == "cuda":
+        if (inference or fixed) and device.type == "cuda":
             # Measure a steady-state call above the resident models and compiler caches.
             torch.cuda.synchronize(device)
             baseline = torch.cuda.memory_allocated(device)
@@ -107,6 +121,7 @@ def benchmark(args):
                 seed=seed, density=density, paired_speedup=median(ratios), wins=sum(r > 1 for r in ratios),
                 threads=torch.get_num_threads(), cpu_inference=args.cpu_inference, training=args.training,
                 **({"cuda_inference": inference} if device.type == "cuda" and inference else {}),
+                **({"fixed_backend": fixed} if fixed else {}),
                 activated_matrices=activated, warmup=args.warmup, runs=rows,
                 speedup=rows[names[0]]["median_ms"] / rows[names[1]]["median_ms"])
 
@@ -122,6 +137,8 @@ def main():
     parser.add_argument("--e3nn-codegen", choices=("default", "fx", "dual"),
                         help="Use dual for joint EquFlash force inference.")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--fixed", choices=("torch", "triton"),
+                       help="Compare the frozen recipe with and without local fixed-graph optimizations.")
     modes.add_argument("--training", action="store_true", help="Include backward on energy and force loss.")
     modes.add_argument("--cpu-inference", choices=("native", "recipe"),
                        help="Compare separate and joint coordinate derivatives in CPU Inductor for this block backend.")
@@ -131,6 +148,8 @@ def main():
     parser.add_argument("--repeats", type=int, default=10)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if args.fixed == "triton" and args.device != "cuda":
+        parser.error("--fixed triton requires --device cuda")
     if args.cpu_inference and args.device != "cpu":
         parser.error("--cpu-inference requires --device cpu")
     if args.cuda_inference and args.device != "cuda":

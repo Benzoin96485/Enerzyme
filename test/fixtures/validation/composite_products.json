@@ -1,0 +1,959 @@
+{
+  "torch": "2.13.0+cu126",
+  "coverage": {
+    "command": "python -m scripts.audit_coverage --contractions --out coverage.json",
+    "unit": "Per checked block definition before fusion. A CG product counts once. Symmetric terms count per order and output irrep. Five scalar contractions are exposed for each Gaussian overlap.",
+    "named": 65,
+    "with_equations": 55,
+    "rows": 1052,
+    "families": {
+      "local": 946,
+      "cg": 60,
+      "symmetric": 16,
+      "gaussian": 30
+    },
+    "angular_paths": 502,
+    "by_model": {
+      "allegro": {
+        "paths": 6,
+        "families": {
+          "cg": 2
+        },
+        "matches": {}
+      },
+      "botnet": {
+        "paths": 20,
+        "families": {
+          "cg": 4
+        },
+        "matches": {
+          "scalar_tp_sum": 1
+        }
+      },
+      "eqnorm": {
+        "paths": 10,
+        "families": {
+          "cg": 4
+        },
+        "matches": {
+          "scalar_tp_sum": 1
+        }
+      },
+      "equflash": {
+        "paths": 192,
+        "families": {
+          "cg": 10
+        },
+        "matches": {
+          "scalar_tp_sum": 1
+        }
+      },
+      "equflashv2": {
+        "paths": 16,
+        "families": {
+          "cg": 4
+        },
+        "matches": {
+          "scalar_tp_sum": 1
+        }
+      },
+      "equiformer": {
+        "paths": 74,
+        "families": {
+          "cg": 10
+        },
+        "matches": {}
+      },
+      "grace": {
+        "paths": 52,
+        "families": {
+          "cg": 3
+        },
+        "matches": {
+          "exchange_cg": 1
+        }
+      },
+      "mace": {
+        "paths": 13,
+        "families": {
+          "cg": 4,
+          "symmetric": 8
+        },
+        "matches": {
+          "scalar_tp_sum": 1
+        }
+      },
+      "mace_polar": {
+        "paths": 13,
+        "families": {
+          "cg": 4,
+          "symmetric": 8
+        },
+        "matches": {
+          "scalar_tp_sum": 1
+        }
+      },
+      "nequip": {
+        "paths": 23,
+        "families": {
+          "cg": 7
+        },
+        "matches": {
+          "scalar_tp_sum": 1
+        }
+      },
+      "nequix": {
+        "paths": 6,
+        "families": {
+          "cg": 2
+        },
+        "matches": {
+          "scalar_tp_sum": 1
+        }
+      },
+      "tace": {
+        "paths": 55,
+        "families": {
+          "cg": 4
+        },
+        "matches": {
+          "scalar_tp_sum": 1
+        }
+      },
+      "tece": {
+        "paths": 22,
+        "families": {
+          "cg": 2
+        },
+        "matches": {}
+      },
+      "tucip": {
+        "paths": 0,
+        "families": {
+          "gaussian": 30
+        },
+        "matches": {
+          "share_outer": 6
+        }
+      }
+    },
+    "without_equations": [
+      "allscaip",
+      "e2former",
+      "e2former_lsr",
+      "e2former_v2",
+      "equireann",
+      "gemnet",
+      "gemnet-oc",
+      "gemnet-q",
+      "reann",
+      "spinconv"
+    ],
+    "observed_rewrites": 52
+  },
+  "cg_fullgraph": {
+    "backend": "aot_eager",
+    "scope": "SparseCGProduct(7, 3, 3, 3), shared input. The compiled exchanged path is compared with the original value and gradients of a squared loss over all outputs. Six rows, seed 101.",
+    "results": [
+      {
+        "device": "cpu",
+        "dtype": "torch.float32",
+        "max_abs": 5.960464477539063e-08
+      },
+      {
+        "device": "cpu",
+        "dtype": "torch.float64",
+        "max_abs": 8.881784197001252e-16
+      },
+      {
+        "device": "cuda",
+        "dtype": "torch.float32",
+        "max_abs": 1.1920928955078125e-07
+      },
+      {
+        "device": "cuda",
+        "dtype": "torch.float64",
+        "max_abs": 2.7755575615628914e-17
+      }
+    ]
+  },
+  "calibration": {
+    "command": "python -m scripts.calibrate_layers --only grace --block-backend recipe --device {device} --dtype {dtype} --atoms 64 --holdout-seeds 81 102 941 1016 --replay --algebra --expected-calls 500 --repeats 10 --out grace.json",
+    "description": "Initialized GRACE, seed 241, frozen energy and force inference. Seeds 81 and 102 changed the number of edges. For the same-shape check the original profile was replayed on the first two independent seeds after 25 with 1958 directed edges. No retuning.",
+    "results": {
+      "cpu": {
+        "target": {
+          "device": "cpu",
+          "torch": "2.13.0+cu126",
+          "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+          "threads": 1,
+          "precision": "highest",
+          "deterministic": false
+        },
+        "dtype": "torch.float64",
+        "tolerance": 1e-08,
+        "profile_seed": 25,
+        "calibration": {
+          "verified": true,
+          "selected": [
+            [
+              "degree_modulate_sum",
+              "exchange_cg"
+            ]
+          ],
+          "reasons": [
+            "another variant saves more",
+            "measured saving"
+          ],
+          "baseline_ms": 76.48724998580292,
+          "policy_ms": 61.13109743455425,
+          "ratio": 1.2512003414904938,
+          "max_abs": {
+            "E": 8.881784197001252e-16,
+            "Fa": 9.71445146547012e-17
+          }
+        },
+        "holdouts": {
+          "81": {
+            "verified": true,
+            "selected": [],
+            "reasons": [
+              "unmeasured workload"
+            ],
+            "baseline_ms": 70.75725600589067,
+            "policy_ms": 70.70541800931096,
+            "ratio": 1.0007331545168558,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 0.0
+            }
+          },
+          "102": {
+            "verified": true,
+            "selected": [],
+            "reasons": [
+              "unmeasured workload"
+            ],
+            "baseline_ms": 76.64548797765747,
+            "policy_ms": 78.52219900814816,
+            "ratio": 0.9760996119034319,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 0.0
+            }
+          },
+          "941": {
+            "verified": true,
+            "selected": [
+              [
+                "degree_modulate_sum",
+                "exchange_cg"
+              ]
+            ],
+            "reasons": [
+              "another variant saves more",
+              "measured saving"
+            ],
+            "baseline_ms": 77.36157497856766,
+            "policy_ms": 57.918026053812355,
+            "ratio": 1.3357080731081903,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 5.551115123125783e-17
+            }
+          },
+          "1016": {
+            "verified": true,
+            "selected": [
+              [
+                "degree_modulate_sum",
+                "exchange_cg"
+              ]
+            ],
+            "reasons": [
+              "another variant saves more",
+              "measured saving"
+            ],
+            "baseline_ms": 77.99835543846712,
+            "policy_ms": 57.9747284646146,
+            "ratio": 1.3453854378304526,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 7.632783294297951e-17
+            }
+          }
+        }
+      },
+      "cuda": {
+        "target": {
+          "device": "cuda",
+          "torch": "2.13.0+cu126",
+          "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+          "threads": 1,
+          "precision": "highest",
+          "deterministic": false,
+          "accelerator": "Tesla V100-PCIE-32GB",
+          "capability": [
+            7,
+            0
+          ],
+          "multiprocessors": 80,
+          "memory": 34072559616,
+          "cuda": "12.6",
+          "hip": null
+        },
+        "dtype": "torch.float32",
+        "tolerance": 0.0001,
+        "profile_seed": 25,
+        "calibration": {
+          "verified": true,
+          "selected": [
+            [
+              "degree_modulate_sum",
+              "exchange_cg"
+            ]
+          ],
+          "reasons": [
+            "another variant saves more",
+            "measured saving",
+            "no consistent saving"
+          ],
+          "baseline_ms": 40.433154499623924,
+          "policy_ms": 33.459934464190155,
+          "ratio": 1.2084050715310493,
+          "max_abs": {
+            "E": 0.0,
+            "Fa": 4.0978193283081055e-08
+          }
+        },
+        "holdouts": {
+          "81": {
+            "verified": true,
+            "selected": [],
+            "reasons": [
+              "unmeasured workload"
+            ],
+            "baseline_ms": 40.43770499993116,
+            "policy_ms": 40.27969652088359,
+            "ratio": 1.0039227822624146,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 3.725290298461914e-08
+            }
+          },
+          "102": {
+            "verified": true,
+            "selected": [],
+            "reasons": [
+              "unmeasured workload"
+            ],
+            "baseline_ms": 40.4231715365313,
+            "policy_ms": 40.845646522939205,
+            "ratio": 0.9896567927705431,
+            "max_abs": {
+              "E": 4.76837158203125e-07,
+              "Fa": 5.960464477539063e-08
+            }
+          },
+          "941": {
+            "verified": true,
+            "selected": [
+              [
+                "degree_modulate_sum",
+                "exchange_cg"
+              ]
+            ],
+            "reasons": [
+              "another variant saves more",
+              "measured saving",
+              "no consistent saving"
+            ],
+            "baseline_ms": 39.4010660238564,
+            "policy_ms": 32.87787799490616,
+            "ratio": 1.1984066012399248,
+            "max_abs": {
+              "E": 4.76837158203125e-07,
+              "Fa": 4.842877388000488e-08
+            }
+          },
+          "1016": {
+            "verified": true,
+            "selected": [
+              [
+                "degree_modulate_sum",
+                "exchange_cg"
+              ]
+            ],
+            "reasons": [
+              "another variant saves more",
+              "measured saving",
+              "no consistent saving"
+            ],
+            "baseline_ms": 39.343798998743296,
+            "policy_ms": 32.69575402373448,
+            "ratio": 1.203330529407056,
+            "max_abs": {
+              "E": 4.76837158203125e-07,
+              "Fa": 5.587935447692871e-08
+            }
+          }
+        }
+      }
+    }
+  },
+  "rule_trials": {
+    "method": "Isolated comparisons using an in-memory policy to force exactly one rewrite family in the named recipe backend. No fabricated timings are stored as measurements. Reference and trial share model weights. Three warmups per arm, alternating execution order, synchronized CUDA times. Median reference/candidate ratio per pair, plus wins. Times and extra peak bytes are ordered reference then candidate.",
+    "inputs": "Initialized defaults, torch seed 42, one random_molecules(107, [n], density) sample. Train includes backward of mean(E^2) + mean((F - cos(R))^2) without parameter updates. Inference uses frozen weights. CPU single thread and Tesla V100-PCIE-32GB. Matched E, F and all participating parameter gradients. FP32 atol and rtol 2e-4, FP64 1e-8.",
+    "exchange_cg": {
+      "pairs": 16,
+      "density": 0.08,
+      "path_weights": "uniform(-1.5,1.5) per path",
+      "deterministic": false,
+      "results": [
+        {
+          "model": "grace",
+          "device": "cpu",
+          "dtype": "torch.float64",
+          "n": 32,
+          "train": false,
+          "params": 0,
+          "max_abs_E_F": [
+            8.881784197001252e-16,
+            4.85722573273506e-17
+          ],
+          "max_abs_grad": null,
+          "paired_speedup": 1.196545774032579,
+          "wins": 16,
+          "median_ms": [
+            42.79562598094344,
+            35.76737898401916
+          ],
+          "peak_bytes": []
+        },
+        {
+          "model": "grace",
+          "device": "cpu",
+          "dtype": "torch.float64",
+          "n": 32,
+          "train": true,
+          "params": 38,
+          "max_abs_E_F": [
+            0.0,
+            4.163336342344337e-17
+          ],
+          "max_abs_grad": 1.1368683772161603e-13,
+          "paired_speedup": 1.187015272910458,
+          "wins": 16,
+          "median_ms": [
+            129.6113304561004,
+            109.4070189865306
+          ],
+          "peak_bytes": []
+        },
+        {
+          "model": "grace",
+          "device": "cpu",
+          "dtype": "torch.float64",
+          "n": 128,
+          "train": false,
+          "params": 0,
+          "max_abs_E_F": [
+            0.0,
+            4.5102810375396984e-17
+          ],
+          "max_abs_grad": null,
+          "paired_speedup": 1.1425302275540572,
+          "wins": 16,
+          "median_ms": [
+            166.08530399389565,
+            145.44324000598863
+          ],
+          "peak_bytes": []
+        },
+        {
+          "model": "grace",
+          "device": "cpu",
+          "dtype": "torch.float64",
+          "n": 128,
+          "train": true,
+          "params": 38,
+          "max_abs_E_F": [
+            0.0,
+            5.898059818321144e-17
+          ],
+          "max_abs_grad": 1.8189894035458565e-12,
+          "paired_speedup": 1.1394836014087155,
+          "wins": 16,
+          "median_ms": [
+            479.89653691183776,
+            419.5533995516598
+          ],
+          "peak_bytes": []
+        },
+        {
+          "model": "grace",
+          "device": "cuda",
+          "dtype": "torch.float32",
+          "n": 32,
+          "train": false,
+          "params": 0,
+          "max_abs_E_F": [
+            0.0,
+            2.7008354663848877e-08
+          ],
+          "max_abs_grad": null,
+          "paired_speedup": 1.189997677673691,
+          "wins": 16,
+          "median_ms": [
+            36.9894519681111,
+            31.069663993548602
+          ],
+          "peak_bytes": [
+            9280000,
+            8418304
+          ]
+        },
+        {
+          "model": "grace",
+          "device": "cuda",
+          "dtype": "torch.float32",
+          "n": 32,
+          "train": true,
+          "params": 38,
+          "max_abs_E_F": [
+            0.0,
+            2.9802322387695312e-08
+          ],
+          "max_abs_grad": 9.1552734375e-05,
+          "paired_speedup": 1.185299182958885,
+          "wins": 16,
+          "median_ms": [
+            93.71701948111877,
+            79.0305599803105
+          ],
+          "peak_bytes": [
+            19343360,
+            18608640
+          ]
+        },
+        {
+          "model": "grace",
+          "device": "cuda",
+          "dtype": "torch.float32",
+          "n": 128,
+          "train": false,
+          "params": 0,
+          "max_abs_E_F": [
+            9.5367431640625e-07,
+            3.3527612686157227e-08
+          ],
+          "max_abs_grad": null,
+          "paired_speedup": 1.1883815986064294,
+          "wins": 16,
+          "median_ms": [
+            37.15775546152145,
+            31.262811040505767
+          ],
+          "peak_bytes": [
+            52465664,
+            48998912
+          ]
+        },
+        {
+          "model": "grace",
+          "device": "cuda",
+          "dtype": "torch.float32",
+          "n": 128,
+          "train": true,
+          "params": 38,
+          "max_abs_E_F": [
+            0.0,
+            3.725290298461914e-08
+          ],
+          "max_abs_grad": 0.0009765625,
+          "paired_speedup": 1.1822929454993054,
+          "wins": 16,
+          "median_ms": [
+            93.74437294900417,
+            79.27260303404182
+          ],
+          "peak_bytes": [
+            103093248,
+            100134400
+          ]
+        }
+      ]
+    },
+    "share_outer": {
+      "pairs": 12,
+      "density": 0.018,
+      "deterministic": true,
+      "results": [
+        {
+          "model": "tucip",
+          "device": "cpu",
+          "dtype": "torch.float64",
+          "n": 10,
+          "train": false,
+          "params": 0,
+          "max_abs_E_F": [
+            3.885780586188048e-16,
+            4.884981308350689e-15
+          ],
+          "max_abs_grad": null,
+          "paired_speedup": 0.9898979303623402,
+          "wins": 1,
+          "median_ms": [
+            141.87106845201924,
+            142.74999650660902
+          ],
+          "peak_bytes": []
+        },
+        {
+          "model": "tucip",
+          "device": "cuda",
+          "dtype": "torch.float32",
+          "n": 12,
+          "train": false,
+          "params": 0,
+          "max_abs_E_F": [
+            4.76837158203125e-07,
+            3.904104232788086e-06
+          ],
+          "max_abs_grad": null,
+          "paired_speedup": 1.004833235110004,
+          "wins": 11,
+          "median_ms": [
+            210.89897101046517,
+            209.70409200526774
+          ],
+          "peak_bytes": [
+            38291456,
+            38309888
+          ]
+        },
+        {
+          "model": "tucip",
+          "device": "cuda",
+          "dtype": "torch.float32",
+          "n": 12,
+          "train": true,
+          "params": 354,
+          "max_abs_E_F": [
+            4.76837158203125e-07,
+            2.950429916381836e-06
+          ],
+          "max_abs_grad": 0.0003548860549926758,
+          "paired_speedup": 1.0107785477168219,
+          "wins": 9,
+          "median_ms": [
+            653.7998644053005,
+            652.8913585352711
+          ],
+          "peak_bytes": [
+            113744896,
+            113781760
+          ]
+        },
+        {
+          "model": "tucip",
+          "device": "cuda",
+          "dtype": "torch.float32",
+          "n": 24,
+          "train": false,
+          "params": 0,
+          "max_abs_E_F": [
+            8.940696716308594e-08,
+            1.8402934074401855e-06
+          ],
+          "max_abs_grad": null,
+          "paired_speedup": 1.00469024823254,
+          "wins": 9,
+          "median_ms": [
+            222.27239899802953,
+            221.38432605424896
+          ],
+          "peak_bytes": [
+            116429312,
+            116481536
+          ]
+        },
+        {
+          "model": "tucip",
+          "device": "cuda",
+          "dtype": "torch.float32",
+          "n": 24,
+          "train": true,
+          "params": 354,
+          "max_abs_E_F": [
+            8.940696716308594e-08,
+            1.55717134475708e-06
+          ],
+          "max_abs_grad": 0.00010967254638671875,
+          "paired_speedup": 1.0093654939078702,
+          "wins": 9,
+          "median_ms": [
+            668.9897054457106,
+            666.1779115092941
+          ],
+          "peak_bytes": [
+            337744896,
+            337849344
+          ]
+        }
+      ]
+    }
+  },
+  "fp32_sensitivity": {
+    "description": "The first nondeterministic CUDA FP32 training check of share_outer at 12 atoms exceeded the tolerance in blocks.0.edge_gv.weight. Repeats included base vs base and shared vs shared controls. Each entry counts all failing gradient elements over 354 parameters. Relative L2 uses the complete gradient vector.",
+    "first_mismatch_abs": 0.0002682209014892578,
+    "results": [
+      {
+        "model": "tucip",
+        "device": "cuda",
+        "dtype": "torch.float32",
+        "n": 12,
+        "train": true,
+        "params": 354,
+        "max_abs_E_F": [
+          5.662441253662109e-07,
+          1.6391277313232422e-06
+        ],
+        "max_abs_grad": 0.0004165172576904297,
+        "deterministic": false,
+        "comparisons": {
+          "base_vs_shared": {
+            "failing_gradient_elements": [
+              0,
+              92,
+              362
+            ],
+            "max_absolute": 0.0013301372528076172,
+            "max_relative_L2": 0.00012106805501529805
+          },
+          "base_vs_base": {
+            "failing_gradient_elements": [
+              63,
+              44
+            ],
+            "max_absolute": 0.0012274980545043945,
+            "max_relative_L2": 7.835716221082689e-05
+          },
+          "shared_vs_shared": {
+            "failing_gradient_elements": [
+              3,
+              36
+            ],
+            "max_absolute": 0.0008604526519775391,
+            "max_relative_L2": 7.64772665241404e-05
+          }
+        }
+      },
+      {
+        "model": "tucip",
+        "device": "cuda",
+        "dtype": "torch.float32",
+        "n": 24,
+        "train": true,
+        "params": 354,
+        "max_abs_E_F": [
+          4.76837158203125e-07,
+          1.944601535797119e-06
+        ],
+        "max_abs_grad": 0.00010514259338378906,
+        "deterministic": false,
+        "comparisons": {
+          "base_vs_shared": {
+            "failing_gradient_elements": [
+              0,
+              0,
+              0
+            ],
+            "max_absolute": 0.00010514259338378906,
+            "max_relative_L2": 2.3696601820805153e-06
+          },
+          "base_vs_base": {
+            "failing_gradient_elements": [
+              0,
+              0
+            ],
+            "max_absolute": 5.6743621826171875e-05,
+            "max_relative_L2": 1.1641849628768274e-06
+          },
+          "shared_vs_shared": {
+            "failing_gradient_elements": [
+              0,
+              0
+            ],
+            "max_absolute": 0.0001819133758544922,
+            "max_relative_L2": 3.1935117205663145e-06
+          }
+        }
+      },
+      {
+        "model": "tucip",
+        "device": "cuda",
+        "dtype": "torch.float32",
+        "n": 12,
+        "train": true,
+        "params": 354,
+        "max_abs_E_F": [
+          4.76837158203125e-07,
+          2.950429916381836e-06
+        ],
+        "max_abs_grad": 0.0003535747528076172,
+        "deterministic": true,
+        "comparisons": {
+          "base_vs_shared": {
+            "failing_gradient_elements": [
+              0,
+              0,
+              0
+            ],
+            "max_absolute": 0.0003535747528076172,
+            "max_relative_L2": 2.344431019844727e-05
+          },
+          "base_vs_base": {
+            "failing_gradient_elements": [
+              0,
+              0
+            ],
+            "max_absolute": 0.0,
+            "max_relative_L2": 0.0
+          },
+          "shared_vs_shared": {
+            "failing_gradient_elements": [
+              0,
+              0
+            ],
+            "max_absolute": 0.0,
+            "max_relative_L2": 0.0
+          }
+        }
+      },
+      {
+        "model": "tucip",
+        "device": "cuda",
+        "dtype": "torch.float32",
+        "n": 24,
+        "train": true,
+        "params": 354,
+        "max_abs_E_F": [
+          8.940696716308594e-08,
+          1.55717134475708e-06
+        ],
+        "max_abs_grad": 0.00010943412780761719,
+        "deterministic": true,
+        "comparisons": {
+          "base_vs_shared": {
+            "failing_gradient_elements": [
+              0,
+              0,
+              0
+            ],
+            "max_absolute": 0.00010943412780761719,
+            "max_relative_L2": 2.3169533416937806e-06
+          },
+          "base_vs_base": {
+            "failing_gradient_elements": [
+              0,
+              0
+            ],
+            "max_absolute": 0.0,
+            "max_relative_L2": 0.0
+          },
+          "shared_vs_shared": {
+            "failing_gradient_elements": [
+              0,
+              0
+            ],
+            "max_absolute": 0.0,
+            "max_relative_L2": 0.0
+          }
+        }
+      },
+      {
+        "model": "tucip",
+        "device": "cuda",
+        "dtype": "torch.float64",
+        "n": 12,
+        "train": true,
+        "params": 354,
+        "max_abs_E_F": [
+          6.661338147750939e-16,
+          2.5118795932144167e-15
+        ],
+        "max_abs_grad": 5.753175713607561e-13,
+        "deterministic": true,
+        "comparisons": {
+          "base_vs_shared": {
+            "failing_gradient_elements": [
+              0,
+              0,
+              0
+            ],
+            "max_absolute": 5.753175713607561e-13,
+            "max_relative_L2": 6.929786933161763e-14
+          },
+          "base_vs_base": {
+            "failing_gradient_elements": [
+              0,
+              0
+            ],
+            "max_absolute": 0.0,
+            "max_relative_L2": 0.0
+          },
+          "shared_vs_shared": {
+            "failing_gradient_elements": [
+              0,
+              0
+            ],
+            "max_absolute": 0.0,
+            "max_relative_L2": 0.0
+          }
+        }
+      },
+      {
+        "model": "tucip",
+        "device": "cuda",
+        "dtype": "torch.float64",
+        "n": 24,
+        "train": true,
+        "params": 354,
+        "max_abs_E_F": [
+          1.1102230246251565e-15,
+          4.829470157119431e-15
+        ],
+        "max_abs_grad": 3.019806626980426e-13,
+        "deterministic": true,
+        "comparisons": {
+          "base_vs_shared": {
+            "failing_gradient_elements": [
+              0,
+              0,
+              0
+            ],
+            "max_absolute": 3.019806626980426e-13,
+            "max_relative_L2": 5.2156434522762714e-15
+          },
+          "base_vs_base": {
+            "failing_gradient_elements": [
+              0,
+              0
+            ],
+            "max_absolute": 0.0,
+            "max_relative_L2": 0.0
+          },
+          "shared_vs_shared": {
+            "failing_gradient_elements": [
+              0,
+              0
+            ],
+            "max_absolute": 0.0,
+            "max_relative_L2": 0.0
+          }
+        }
+      }
+    ]
+  }
+}

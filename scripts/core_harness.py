@@ -101,7 +101,8 @@ def with_core_params(architecture, layers, overrides):
 
     factory, _, _ = get_ff_core(architecture)
     try:
-        signature(factory).bind_partial(**overrides)
+        # The pipeline validates precision spans after constructing the schedule.
+        signature(factory).bind_partial(**{k: v for k, v in overrides.items() if k != "precision_spans"})
     except TypeError as exc:
         raise ValueError(f"invalid core_params for {architecture}: {exc}") from exc
     result = copy.deepcopy(layers)

@@ -47,6 +47,28 @@ def smoothstep_window(r: Tensor, cutoff: float, width: float, c3: bool) -> Tenso
     return x**3 * (10 + x * (-15 + 6 * x))
 
 
+def _window_series(x: Tensor, terms: int, order: int) -> Tensor | float:
+    """First terms of (1-x)^(-order), evaluated by Horner's rule."""
+    result = float(math.comb(terms + order - 2, order - 1))
+    for k in range(terms - 2, -1, -1):
+        result = float(math.comb(k + order - 1, order - 1)) + x * result
+    return result
+
+
+def _polynomial_window(x: Tensor, p: int, q: int, *, complement: bool = False) -> Tensor:
+    """Complementary beta polynomials with zeros of order p and q at the ends.
+
+    Near zero factor 1-f, near one factor f. This also protects forces
+    and mixed derivatives from cancellation in the expanded powers.
+    """
+    u = 1 - x
+    left = x.pow(p) * _window_series(u, q, p)
+    right = u.pow(q) * _window_series(x, p, q)
+    if complement:
+        return torch.where(x < 0.5, left, 1 - right)
+    return torch.where(x < 0.5, 1 - left, right)
+
+
 @scale
 def polynomial_transition(x_: Tensor, zeros: Tensor, ones: Tensor) -> Tensor:
     """
@@ -64,16 +86,13 @@ def polynomial_transition(x_: Tensor, zeros: Tensor, ones: Tensor) -> Tensor:
     -----
     [1] Texturing & Modeling: A Procedural Approach; Morgan Kaufmann: 2003.
     """
-    x3 = x_ ** 3
-    x4 = x3 * x_
-    x5 = x4 * x_
-    return 1 - 6 * x5 + 15 * x4 - 10 * x3
+    return _polynomial_window(x_.clamp(0, 1), 3, 3)
 
 
 @scale
 def polynomial_p5_transition(x: Tensor, zeros: Tensor, ones: Tensor) -> Tensor:
     """p=5 envelope in factored form to avoid cancellation near the cutoff."""
-    return (1 - x).pow(3) * (1 + x * (3 + x * (6 + x * (10 + 15 * x))))
+    return _polynomial_window(x.clamp(0, 1), 5, 3)
 
 
 @scale
@@ -143,7 +162,11 @@ def exponential_switch(
     if float(decay) <= 0.0:
         raise ValueError(f"exponential switch decay must be positive, got {decay}")
     width = distance.new_tensor(float(cuton))
-    gate = torch.exp(-torch.exp(float(decay) * (distance - width) / width))
+    # exp(-exp(8)) and its first two derivatives already round to zero
+    # even in FP64. Avoid 0 * inf in backward on the tail, which can
+    # start inside the cutoff for a small positive smoothing distance.
+    exponent = float(decay) * (distance - width) / width
+    gate = torch.exp(-torch.exp(exponent.clamp_max(8.0)))
     return torch.where(distance < float(cutoff), gate, torch.zeros_like(distance))
 
 
@@ -187,10 +210,7 @@ def facto_polynomial_cutoff(x_: Tensor, zeros: Tensor, ones: Tensor) -> Tensor:
     Distinct from :class:`C3CutoffEnvelope` (DeePMD / DPA4) and from
     :class:`PolynomialEnvelope`.
     """
-    x2 = x_ * x_
-    x3 = x2 * x_
-    x6 = x3 * x3
-    return 1.0 - 84.0 * x6 + 216.0 * x6 * x_ - 189.0 * x6 * x2 + 56.0 * x6 * x3
+    return _polynomial_window(x_.clamp(0, 1), 6, 4)
 
 
 def power_window(distance: Tensor, cutoff: float, power: int) -> Tensor:
@@ -231,8 +251,10 @@ def facto_pair_window(distance: Tensor, cutoff: float, r_short: float) -> Tensor
             f"short-range radius must lie in (0, cutoff), got Rs={r_short}, Rc={cutoff}"
         )
     outer = facto_polynomial_cutoff(distance, cutoff)
-    inner = facto_polynomial_cutoff(distance, r_short)
-    return outer * (1.0 - inner)
+    # Form 1-f directly so the short-range suppression survives near r=0.
+    x = (distance / r_short).clamp(0, 1)
+    inner_complement = _polynomial_window(x, 6, 4, complement=True)
+    return outer * inner_complement
 
 
 def squared_cosine_window(distance: Tensor, cutoff: float, cuton: float = 0.0) -> Tensor:
@@ -318,14 +340,8 @@ def polynomial_envelope(distance: Tensor, cutoff, exponent: int) -> Tensor:
     """
     if int(exponent) <= 0:
         raise ValueError(f"exponent must be positive, got {exponent}")
-    p = float(exponent)
-    a = -(p + 1) * (p + 2) / 2
-    b = p * (p + 2)
-    c = -p * (p + 1) / 2
     cutoff_t = torch.as_tensor(cutoff, dtype=distance.dtype, device=distance.device)
-    scaled = distance / cutoff_t
-    env = 1 + a * scaled**p + b * scaled ** (p + 1) + c * scaled ** (p + 2)
-    return torch.where(scaled < 1, env, torch.zeros_like(scaled))
+    return _polynomial_window((distance / cutoff_t).clamp(max=1), int(exponent), 3)
 
 
 class PolynomialEnvelope(torch.nn.Module):
@@ -403,6 +419,11 @@ class DimeNetEnvelope(torch.nn.Module):
 
     def extra_repr(self) -> str:
         return f"exponent={self.exponent}, p={int(self.p)}"
+
+
+def c3_cutoff_envelope(x: Tensor) -> Tensor:
+    """Stable p=4 C3 envelope on nonnegative scaled distances (TUCIP, see mp/NOTICE)."""
+    return _polynomial_window(x.clamp(max=1), 4, 4)
 
 
 class C3CutoffEnvelope(torch.nn.Module):

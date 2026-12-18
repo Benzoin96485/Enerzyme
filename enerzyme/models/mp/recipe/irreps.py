@@ -13,6 +13,7 @@ from e3nn import o3
 from e3nn.nn import Gate, NormActivation
 
 from ..._e3nn_codegen import traceable_e3nn_kernels
+from ..equivariant.cg import coupling_paths
 from ..equivariant.e3nn import (
     ElementIrrepsLinear,
     EquivariantLayerNormV2,
@@ -60,8 +61,43 @@ def _uuu_layout(layout, width):
     return o3.Irreps([(width, ir) for mul, ir in layout for _ in range(mul // width)])
 
 
+def _explicit_paths(kind, left, right, target, triples):
+    """Validate the slot graph independently of its channel connection mode."""
+    _require(isinstance(triples, list) and triples, f"{kind} needs a nonempty paths list")
+    paths = []
+    for path in triples:
+        _require(
+            isinstance(path, list) and len(path) == 3
+            and all(type(idx) is int and 0 <= idx < len(layout)
+                    for idx, layout in zip(path, (left, right, target))),
+            f"{kind} path needs three in-range slot indices",
+        )
+        i, j, k = path
+        _require(target[k].ir in left[i].ir * right[j].ir, f"{kind} path violates angular momentum or parity")
+        paths.append((i, j, k))
+    _require(len({k for _, _, k in paths}) == len(target), f"{kind} paths must populate every output slot")
+    _require(len(set(paths)) == len(paths), f"duplicate {kind} path")
+    return tuple(paths)
+
+
+def _fc_paths(left, right, target, options):
+    if "paths" in options:
+        return _explicit_paths("irreps_fc", left, right, target, options["paths"])
+    return coupling_paths(*(tuple(term.ir for term in layout) for layout in (left, right, target)))
+
+
 def _tp_paths(left, right, target, options):
     """Keep uvu radial weight ordering identical in inference and lowering."""
+    if "paths" in options:
+        # One radial matrix per instruction, in the order written. Output
+        # slots may receive several compatible contributions.
+        widths = [None] * len(target)
+        instructions = []
+        for i, j, k in _explicit_paths("irreps_tp", left, right, target, options["paths"]):
+            _require(widths[k] in (None, left[i].mul), "irreps_tp paths to one output need equal left widths")
+            widths[k] = left[i].mul
+            instructions.append((i, j, k, "uvu", True))
+        return o3.Irreps([(width, term.ir) for width, term in zip(widths, target)]), instructions
     by_input = options.get("order") == "input"
     if "l1l2" not in options:
         return tp_out_irreps_with_instructions(left, right, target, sort_by_output=not by_input)
@@ -271,9 +307,10 @@ def infer(kind, args, opt, channels):
         options = {}
         if kind == "irreps_tp" and isinstance(opt, dict):
             _require(
-                "out" in opt and set(opt) <= {"out", "merge", "order", "l1l2"}
-                and type(opt.get("merge", True)) is bool and opt.get("order", "output") in ("input", "output"),
-                "irreps_tp needs out types, optional boolean merge and input or output order",
+                "out" in opt and set(opt) <= {"out", "merge", "order", "l1l2", "paths"}
+                and type(opt.get("merge", True)) is bool and opt.get("order", "output") in ("input", "output")
+                and ("paths" not in opt or not {"order", "l1l2"}.intersection(opt)),
+                "irreps_tp needs out types, optional boolean merge and either explicit paths or order/l1l2",
             )
             options, opt = opt, opt["out"]
         elif kind in ("irreps_uuu", "irreps_square") and isinstance(opt, dict):
@@ -290,8 +327,8 @@ def infer(kind, args, opt, channels):
             isinstance(opt, list)
             and opt
             and all(isinstance(t, str) and re.fullmatch("[0-4][eo]", t) for t in opt)
-            and len(set(opt)) == len(opt),
-            f"{kind} needs a list of distinct output types",
+            and ("paths" in options or len(set(opt)) == len(opt)),
+            f"{kind} needs a list of distinct output types unless paths are explicit",
         )
         target = o3.Irreps([(1, ir) for ir in opt])
         if kind in ("irreps_square", "irreps_uuu"):
@@ -377,6 +414,19 @@ def infer(kind, args, opt, channels):
             expected = (scalars + gates + tensors).sort().irreps.simplify()
         _require(left == expected, f"irreps_gate needs input {expected}, got {left}")
         return [_packed(domain, target)], {**opt, "out": str(target)}
+    if kind == "irreps_fc":
+        # The implicit full product also permits structurally zero skip
+        # terms. An explicit list declares every receiving slot.
+        options = opt if isinstance(opt, dict) else {"out": opt}
+        _require("out" in options and set(options) <= {"out", "paths"}, "irreps_fc needs out and optional paths")
+        right, target = _layout(args[1]), _target(options["out"], channels)
+        paths = _fc_paths(left, right, target, options)
+        _require(paths, "irreps_fc has no tensor-product paths")
+        if len(args) == 3:
+            count = sum(left[i].mul * right[j].mul * target[k].mul for i, j, k in paths)
+            _require(args[2] == Port(domain, "0e", count), f"irreps_fc needs {count} scalar weights")
+        literal = {**options, "out": str(target)} if "paths" in options else str(target)
+        return [_packed(domain, target)], literal
     if kind == "irreps_sigmoid_gate" and isinstance(opt, dict):
         _require(
             set(opt) == {"out", "scalar"} and opt["scalar"] in ("silu", "sigmoid"),
@@ -394,22 +444,12 @@ def infer(kind, args, opt, channels):
         expected = (scalars + gates + tensors).simplify()
         _require(left == expected, f"irreps_sigmoid_gate needs input {expected}, got {left}")
         return [_packed(domain, target)], {**opt, "out": str(target)} if isinstance(opt, dict) else str(target)
-    if kind == "irreps_fc":
-        # The self-connection can cover only part of the message. Absent
-        # output types are exactly zero before adding the two direct sums.
-        right = _layout(args[1])
-        _require(
-            any(ir in target for _, a in left for _, b in right for ir in a * b),
-            "irreps_fc has no tensor-product paths",
-        )
-    elif kind == "irreps_gate":
+    if kind == "irreps_gate":
         scalars, gates, tensors = _gate_parts(target)
         expected = (scalars + gates + tensors).sort().irreps.simplify()
         _require(left == expected, f"irreps_gate needs input {expected}, got {left}")
         return [Port(domain, str(ir), mul) for mul, ir in target], str(target)
-    else:
-        raise AssertionError(kind)
-    return [_packed(domain, target)], str(target)
+    raise AssertionError(kind)
 
 
 class _SymmetricProduct(torch.nn.Module):
@@ -598,7 +638,13 @@ def emit(graph, module, op, inputs, args, receiver, size):
             bias = isinstance(op.literal, dict) and op.literal.get("bias", False)
             return module(lambda: o3.Linear(left, target, biases=bias), *values)
         if kind == "irreps_fc":
-            return module(lambda: o3.FullyConnectedTensorProduct(left, _layout(args[1]), target), *values)
+            right = _layout(args[1])
+            options = op.literal if isinstance(op.literal, dict) else {}
+            if len(args) == 2 and not options:
+                return module(lambda: o3.FullyConnectedTensorProduct(left, right, target), *values)
+            instructions = [(*path, "uvw", True) for path in _fc_paths(left, right, target, options)]
+            factory = external_tensor_product if len(args) == 3 else o3.TensorProduct
+            return module(lambda: factory(left, right, target, instructions), *values)
         if kind in ("irreps_tp", "irreps_channelwise"):
             right = _layout(args[1])
             if kind == "irreps_channelwise":

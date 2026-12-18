@@ -338,10 +338,19 @@ def test_modelhub_search_and_cli_options(monkeypatch, capsys):
 
     from enerzyme.models.mp.recipe.__main__ import main
 
-    monkeypatch.setattr("sys.argv", ["recipe", str(CONFIG), "--variants", "--algebra", "--max-variants", "64"])
+    monkeypatch.setattr("sys.argv", ["recipe", str(CONFIG), "--variants", "--algebra", "--max-variants", "128"])
     main()
     variants = json.loads(capsys.readouterr().out)
-    assert len(variants["candidates"]) == 17 and not variants["truncated"]
+    assert not variants["truncated"]
+    # The 17 original alternatives plus the reference have three uvu
+    # choices and two uvw choices. Prefixes and hybrids are offered on
+    # the reference and greedy roots without multiplying all descendants.
+    schedules = {"project_uvu", "factor_uvu", "project_uvw"}
+    candidates = variants["candidates"]
+    assert len([c for c in candidates if schedules.isdisjoint(c["operations"])]) == 17
+    assert len(candidates) == 18 * 3 * 2 - 1 + 2 * 4
+    assert any({"project_uvu", "factor_uvu"} <= set(c["operations"]) for c in candidates)
+    assert any({"project_uvu", "project_uvw"} <= set(c["operations"]) for c in candidates)
     assert any(c["operations"].count("prune_irreps_sum") == 2 for c in variants["candidates"])
 
     monkeypatch.setattr("sys.argv", ["recipe", str(CONFIG), "--modelhub", "--reference"])

@@ -5,7 +5,7 @@ import json
 
 import yaml
 
-from . import build_recipe, explain_rewrites
+from . import build_recipe, explain_contractions, explain_rewrites
 from .ir import load_model_document
 from ..fusion_cost import DEFAULT_MAX_VARIANTS, SEARCH_STRATEGIES
 
@@ -72,7 +72,10 @@ def main():
     parser.add_argument(
         "--max-variants", type=int, default=DEFAULT_MAX_VARIANTS, help="maximum candidates excluding the reference"
     )
+    parser.add_argument("--contractions", action="store_true", help="show typed index equations and row maps")
     args = parser.parse_args()
+    if args.contractions and (args.modelhub or args.variants or args.reference):
+        parser.error("--contractions requires an optimized plan and separate JSON output")
     if args.variants and (args.modelhub or args.reference):
         parser.error("--variants requires an optimized plan and JSON output")
     if args.algebra and not args.variants:
@@ -90,11 +93,14 @@ def main():
         else:
             core = _build_pipeline(entry, args)
             if entry["architecture"] != "recipe":
-                if not args.variants:
+                if not (args.variants or args.contractions):
                     print(json.dumps(_named_plan(core, entry, args.ff or "FF01"), indent=2))
                     return
                 if not hasattr(core, "block_recipe"):
-                    parser.error("--variants needs block_backend: recipe in build_params or Core.params")
+                    parser.error("inspection needs block_backend: recipe in build_params or Core.params")
+        if args.contractions:
+            print(json.dumps(explain_contractions(core), indent=2))
+            return
         if args.variants:
             search = explain_rewrites(
                 core, max_variants=args.max_variants, algebra=args.algebra, search_strategy=args.search_strategy,

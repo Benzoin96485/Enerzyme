@@ -46,6 +46,28 @@ def test_dpa3_radial_fullgraph_and_outer_edges(switch, raw):
     torch.testing.assert_close(run(torch.compile(layer, backend="eager", fullgraph=True)), run(layer))
 
 
+@pytest.mark.parametrize("dtype,cuton", [(torch.float32, 1.0), (torch.float64, 0.1)])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_exponential_switch_tail_derivatives(device, dtype, cuton):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    # The nested exponential can overflow even on the included edge at 5.5.
+    d = torch.tensor([cuton, 1.05 * cuton, 5.5, 12.0], device=device, dtype=dtype, requires_grad=True)
+    radial = DPA3RadialLayer(e_dim=8, switch="exponential", e_rcut_smth=cuton).to(device=device, dtype=dtype)
+
+    def derivatives(gate):
+        grad, = torch.autograd.grad(gate.sum(), d, create_graph=True)
+        curvature, = torch.autograd.grad(grad.sum(), d)
+        return gate, grad, curvature
+
+    width = d.new_tensor(cuton)
+    ref = derivatives(torch.exp(-torch.exp(20 * (d[:2] - width) / width)))
+    for gate in (exponential_switch(d, 6.0, cuton), radial(dict(Dij_sr=d))["rbf"][:, 1]):
+        for got, expected in zip(derivatives(gate), ref):
+            torch.testing.assert_close(got[:2], expected[:2], atol=0, rtol=0)
+            torch.testing.assert_close(got[2:], torch.zeros_like(got[2:]), atol=0, rtol=0)
+
+
 def test_dpa3_supplied_edges_follow_topology_and_receive_gradients():
     torch.manual_seed(132)
     core = dpa3(dim_embedding=8, **CORE, **OPTIONS).double()

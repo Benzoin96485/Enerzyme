@@ -274,6 +274,9 @@ def compiled_forces_with_options(core, inputs, device, options):
 @torch.compiler.disable
 def _prepare_radius_graph(core, inputs):
     """Choose discrete neighbors once, before tracing the differentiable geometry."""
+    if hasattr(core, "prepare_internal_topology"):
+        with torch.no_grad():
+            return None, core.prepare_internal_topology(_input_fields(inputs))
     if len(core.pre_sequence) < 2:
         return None, None
     distance, ranges = core.pre_sequence[0], core.pre_sequence[1]

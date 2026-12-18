@@ -36,6 +36,14 @@ class FilterMessage(nn.Module):
     features so the association order matches PyG's CFConv.
     """
 
+    @property
+    def precision_projections(self):
+        return ("pre",) if self.pre is not None else ()
+
+    @property
+    def precision_fields(self):
+        return ("rbf", "dist") if self.envelope is not None else ("rbf",)
+
     def __init__(
         self,
         filter: nn.Module,

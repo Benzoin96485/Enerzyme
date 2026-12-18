@@ -179,7 +179,7 @@ def test_default_recipe_parity(name):
 
 @pytest.mark.parametrize("file", [
     "hybrid.yaml", "angular.yaml", "vector.yaml", "scalar.yaml", "moment_normalization.yaml", "species_feedback.yaml",
-    "pair_response.yaml",
+    "pair_response.yaml", "mobile_sites.yaml",
 ])
 def test_full_model(file):
     spec = load_recipe(HERE / file)

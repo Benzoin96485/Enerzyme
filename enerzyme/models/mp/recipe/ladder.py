@@ -151,5 +151,9 @@ def emit(graph, module, op, inputs, args, sphere, n, i):
         return call(pack_features, (mixed,))
     right = _dimensions(args[1])[1]
     b = a if inputs[1] is inputs[0] else _unpack(graph, inputs[1], width, right)
-    product = module(lambda: SparseCGProduct(width, left, right, opt), a, b)
+    options = (True,) if kind == "exchange_cg" else ()
+    if kind == "shared_cg":
+        options = (opt["exchange"], True)
+        opt = opt["lmax"]
+    product = module(lambda: SparseCGProduct(width, left, right, opt), a, b, *options)
     return call(pack_features, (product,))

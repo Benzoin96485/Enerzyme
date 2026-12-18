@@ -86,6 +86,22 @@ def test_expansion_is_optional_and_bounded():
     assert any({"rotated_sum", "so2_gauss"} <= set(c["operations"]) for c in report["candidates"])
 
 
+@pytest.mark.parametrize("preset", [None, "et", "visnet"])
+def test_parallel_linear_replays_with_live_weights_and_force_loss(preset):
+    if preset is None:
+        net = model_for(spec_for("sparse_attention"))
+    else:
+        net = build_model(preset, build_params={"block_backend": "recipe"}, verbose=0).double()
+    data = batch()
+    compile_layers(net, policy=FusionPolicy(algebra=True))
+    reference, events = step(net, data)
+    selected = next(e for e in events if "parallel_linear" in e["workload"]["operations"])
+    compile_layers(net, policy=FusionPolicy(profile(selected)))
+    actual, trace = step(net, data)
+    assert any(e["selected"] for e in trace)
+    torch.testing.assert_close(actual, reference, rtol=1e-8, atol=1e-9)
+
+
 def test_scaled_transport_replays_with_the_supplied_frame_direction():
     params = load_recipe(Path(__file__).parents[1] / "enerzyme/config/recipe_leftnet.yaml")["Modelhub"][
         "internal_FFs"
@@ -314,7 +330,8 @@ def test_irreps_sum_omits_only_structural_zeros(device, monkeypatch):
         if e["workload"]["operations"].count("prune_irreps_sum") == 2
         and "radial_projection" not in e["workload"]["operations"]
     )
-    compile_layers(model, policy=FusionPolicy(profile(selected)))
+    # Replay the same traversal that produced this multi-site graph.
+    compile_layers(model, policy=FusionPolicy(profile(selected), search_strategy="coverage"))
     observed = []
     weighted_sum = attention.weighted_sum
 

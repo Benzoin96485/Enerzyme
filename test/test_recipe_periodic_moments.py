@@ -14,14 +14,14 @@ from scripts.core_harness import build, make_batch, random_molecules, recipe_pip
 @pytest.mark.parametrize(
     "name,count",
     [
-        ("mace", 3),
-        ("allegro", 1),
+        ("mace", 16),
+        ("allegro", 3),
         ("cace", 3),
         ("cace_ethanol", 3),
         ("reann", 3),
         ("equireann", 3),
-        ("grace", 1),
-        ("grace_fs", 1),
+        ("grace", 7),
+        ("grace_fs", 7),
         ("camp", 1),
         ("dpa4c", 3),
         ("spinconv", 3),
@@ -62,7 +62,15 @@ def test_periodic_moment_rewrites(name, count, device):
     budget = 512 if name == "spinconv" else 32
     report = calibrate_layers(model, fields, repeats=3, stress=True, algebra=True, workspace_bytes=budget << 20)
     assert report["reference_repeat_verified"] and not report["skipped"]
-    assert len(report["records"]) == count
+    assert len(report["records"]) == len(report["search"]["candidates"]) == count
+    families = {
+        "mace": {"indexed_contraction", "scalar_tp_sum", "project_uvw", "project_uvu", "factor_uvu", "reduce_product"},
+        "allegro": {"weighted_channels_sum", "parallel_linear"},
+        "grace": {"degree_modulate_sum", "exchange_cg", "shared_cg"},
+    }
+    family = "grace" if name == "grace_fs" else name
+    if family in families:
+        assert {op for r in report["records"] for op in r["workload"]["operations"]} == families[family]
     if name in ("dpa4c", "spinconv"):
         pair = ({"gather_concat_projection", "packed_moment_sum"} if name == "dpa4c"
                 else {"factor_species_gates", "spin_fft"})
@@ -71,4 +79,5 @@ def test_periodic_moment_rewrites(name, count, device):
         }
     for row in report["records"]:
         assert row["verified"], row["errors"]
+        assert row["candidate_controls"]["verified"] and row["warm_comparison"]["verified"]
         assert "stress" in row["errors"] and row["workload"]["offsets_grad"]

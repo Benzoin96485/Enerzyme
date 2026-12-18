@@ -261,7 +261,9 @@ class Geometry(nn.Module):
             total = resolve_total_charge(ctx.num_nodes, ctx.inputs.get("Q"), ctx.batch, ctx.rbf)
             ctx.cache["recipe_input", "total_charge"] = total.unsqueeze(-1)
         if self.bond_direction:
-            direction = ctx.vec / ctx.dist.clamp_min(1e-12).unsqueeze(-1)
+            from ..ops.self_pairs import unit_direction
+
+            direction = unit_direction(ctx.vec, ctx.dist)
             ctx.cache["recipe_input", "bond_direction"] = direction.unsqueeze(-1)
         if self.bond_length:
             ctx.cache["recipe_input", "bond_length"] = ctx.dist.unsqueeze(-1)

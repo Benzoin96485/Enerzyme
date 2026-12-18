@@ -7,7 +7,8 @@ from torch.utils.checkpoint import checkpoint
 from ..mp.nn.mlp import gelu_mlp
 from ..mp.block import Block, BlockState
 from ..mp.head import FeatureHead
-from ..mp.ops import safe_norm, scatter_sum
+from ..mp.ops import scatter_sum
+from ..mp.ops.sites import site_vectors
 from ..mp.ops.geometry import pair_distance
 from ..mp.basis.envelope import power_window
 from .radial import fourier, tile_size
@@ -47,13 +48,14 @@ class SiteInteraction(Block):
 
     def _messages(self, i, j, vec, distance, radial, v, left, right, routes):
         # Enerzyme stores r_j + image - r_i. S1 uses its negative.
-        rv = v.index_select(0, i) - vec.unsqueeze(-1)
         if radial is None:
             # Deferred on large graphs so checkpointing also covers this expansion.
             radial = fourier(distance, self.cutoff, self.modes)
-        if not self.first:
-            # The virtual displacement depends on the current message state.
-            nv = fourier(safe_norm(rv, dim=1), self.cutoff, self.modes).flatten(1)
+        if self.first:
+            rv = v.index_select(0, i) - vec.unsqueeze(-1)
+        else:
+            rv, nv = site_vectors(v, vec.unsqueeze(-1), i)
+            nv = fourier(nv, self.cutoff, self.modes).flatten(1)
             other = v.index_select(0, j)
             vv = pair_distance(rv, other)
             radial = torch.cat((radial, nv, vv - distance[:, None]), dim=1)

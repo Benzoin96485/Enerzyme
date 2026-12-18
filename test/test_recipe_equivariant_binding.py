@@ -190,15 +190,18 @@ def test_embedding_layout_can_differ_from_head(layout):
 def test_equivariant_replay_and_hooks(name):
     native, bound = _pair(name)
     batch = _batch("batch", "cpu")
-    compile_layers(bound, policy=FusionPolicy(algebra=True))
-    assert bound.layer_plan.recipe_search.describe() == explain_rewrites(bound, algebra=True)
+    # Keep individual reduction sites reachable alongside the grouped
+    # attention, radial and multi-output projection schedules.
+    search = dict(algebra=True, max_variants=32, search_strategy="coverage")
+    compile_layers(bound, policy=FusionPolicy(**search))
+    assert bound.layer_plan.recipe_search.describe() == explain_rewrites(bound, **search)
     with trace_fusions() as events:
         evaluate(bound, batch)
     operation = "irreps_weighted_sum" if name == "equiformer" else "scalar_tp_sum"
     for expected in ([operation], [operation, "radial_projection"]):
         row = next(r for r in events if sorted(r["workload"].get("operations", [])) == sorted(expected))
         record = dict(row, verified=True, plain_ms=[2.0] * 3, candidate_ms=[1.0] * 3, first_ms=1.0)
-        compile_layers(bound, policy=FusionPolicy(dict(format=FORMAT, records=[record], algebra=True)))
+        compile_layers(bound, policy=FusionPolicy(dict(format=FORMAT, records=[record], **search)))
         with trace_fusions() as replay:
             _check(native, bound, batch)
         assert any(r["selected"] and r["workload"] == row["workload"] for r in replay)
@@ -264,9 +267,14 @@ def test_invalid_graph_drop_path_is_explicit():
 
 
 @pytest.mark.parametrize(
-    "mode,layout,eligible", [("uvu", "1x0e+1x2e", True), ("uvu", "1x2e+1x0e", False), ("uuu", "1x0e+1x2e", False)]
+    "mode,layout,expected",
+    [
+        ("uvu", "1x0e+1x2e", (0, 2)),
+        ("uvu", "1x2e+1x0e", {"degrees": (2, 0), "order": (1, 0)}),
+        ("uuu", "1x0e+1x2e", None),
+    ],
 )
-def test_scalar_moments_require_matching_channelwise_weight_order(mode, layout, eligible):
+def test_scalar_moments_preserve_channelwise_weight_order(mode, layout, expected):
     from enerzyme.models.mp.recipe.rules import matches
 
     # One scalar channel makes both path modes legal. Radial weights
@@ -292,9 +300,7 @@ def test_scalar_moments_require_matching_channelwise_weight_order(mode, layout, 
     program = check_recipe(spec)[1]["step"]
     assert not any(rule.name == "scalar_tp_sum" for rule, _ in matches(program, True))
     found = [edit for rule, edit in matches(program, True, algebra=True) if rule.name == "scalar_tp_sum"]
-    assert bool(found) == eligible
-    if eligible:
-        assert found[0].replacement.literal == (0, 2)
+    assert [e.replacement.literal for e in found] == ([] if expected is None else [expected])
 
 
 def test_fx_charges_only_get_gradients_with_supervision():

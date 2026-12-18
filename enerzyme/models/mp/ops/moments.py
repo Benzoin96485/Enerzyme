@@ -11,7 +11,7 @@ def outer_sum(left, right, receiver, num_nodes):
     return scatter_sum(values, receiver, num_nodes)
 
 
-def scalar_tp_sum(features, harmonics, weights, receiver, num_nodes, degrees, channel_major=False, *, window=None):
+def scalar_tp_sum(features, harmonics, weights, receiver, num_nodes, degrees, channel_major=False, *, window=None, order=None):
     """Reduce a component-normalized 0e × Y_l product one irrep at a time.
 
     There is one uvu path per output degree. The component normalization
@@ -26,6 +26,10 @@ def scalar_tp_sum(features, harmonics, weights, receiver, num_nodes, degrees, ch
         chunks = weights.unflatten(-1, (features.shape[-1], len(degrees))).unbind(-1)
     else:
         chunks = weights.split(features.shape[-1], -1)
+    if order is not None:
+        # The harmonic outputs and the radial bank can have different
+        # permutations. Reorder views, never the edge-sized tensors.
+        chunks = tuple(chunks[slot] for slot in order)
     terms = [
         outer_sum(w * features, harmonics[:, degree**2 : (degree + 1) ** 2], receiver, num_nodes)
         for degree, w in zip(degrees, chunks)

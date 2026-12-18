@@ -22,7 +22,9 @@ from enerzyme.models import layers
 from enerzyme.models.mp.block import FnBlock, InteractionBlock
 from enerzyme.models.mp.core import ComposableCore
 from enerzyme.models.mp.fusion import explain_layers
-from enerzyme.models.mp.recipe import build_recipe, check_recipe, explain_rewrites, ir, load_recipe, rules, v2
+from enerzyme.models.mp.recipe import (
+    build_recipe, check_recipe, explain_contractions, explain_rewrites, ir, load_recipe, rules, v2,
+)
 from enerzyme.models.mp.recipe.optimize import greedy
 from enerzyme.models.presets import available_architectures, default_params, get_architecture
 from scripts.check_compiled_forces import compare_fields, step
@@ -200,7 +202,32 @@ def probe_forces(native, fx):
         torch.compiler.reset()
 
 
-def audit_presets(names, probe, forces=False):
+def contraction_counts(model):
+    """Count reported equations separately from the paths in each angular product."""
+    rows = [item for block in explain_contractions(model).values() for item in block]
+    return dict(
+        contractions=dict(sorted(Counter(r["equation"] for r in rows).items())),
+        contraction_families=dict(sorted(Counter(r["family"] for r in rows).items())),
+        coupling_paths=sum(len(r["paths"]) for r in rows if r["family"] == "cg"),
+        # Count input pairs, not paths. Keep shared and dynamic banks
+        # separate even when an architecture uses both.
+        weighted_projection_groups=dict(Counter(
+            r["weight"] for r in rows if r.get("mode") == "uvu"
+            for group in r.get("projection_groups", ()) if len(group["terms"]) > 1
+        )),
+        full_channel_products=dict(Counter(
+            r["channel_mix"] for r in rows if "channel_mix" in r
+        )),
+        # Additional paths with the same ordered input slots. Such
+        # opportunities may still require a different weight lowering.
+        repeated_cg_inputs=dict(Counter(
+            r["operation"] for r in rows if r["family"] == "cg" for group in r["shared_pairs"]
+            for _ in group[1:]
+        )),
+    )
+
+
+def audit_presets(names, probe, forces=False, *, contractions=False):
     presets = {}
     for name in names:
         spec = get_architecture(name)
@@ -227,6 +254,15 @@ def audit_presets(names, probe, forces=False):
         if probe and spec.family != "recipe":
             row["basis_reads"] = probe_basis(model, name)
         del model, fx
+        if contractions and spec.family != "recipe":
+            params, layer_params = default_params(name)
+            try:
+                bound = build(name, layer_params, dict(params, block_backend="recipe"))
+            except ImportError as error:
+                row["unavailable"] = str(error)
+            else:
+                row.update(contraction_counts(bound))
+                del bound
         gc.collect()
     return presets
 
@@ -283,6 +319,7 @@ def audit_examples(forces=False):
         search = explain_rewrites(model, max_variants=128, algebra=True)
         row = dict(
             ops=sorted({op.kind for p in programs.values() for op in p.ops}),
+            **contraction_counts(model),
             greedy=sorted({rule.name for p in programs.values() for rule, _ in greedy(p, True)[1]}),
             explored=sorted({r for alt in search["candidates"] for r in alt["operations"]}),
             variants=len(search["candidates"]),
@@ -310,7 +347,9 @@ def audit_examples(forces=False):
         else:
             examples[path.stem] = row
 
-    ops = set(ir._ARITY) | set(ir._WITH_LITERAL) | set(v2._PLAIN) | set(v2._LITERAL)
+    from enerzyme.models.mp.recipe.clouds import operation_names
+
+    ops = set(ir._ARITY) | set(ir._WITH_LITERAL) | set(v2._PLAIN) | set(v2._LITERAL) | operation_names()
     rewrites = {rule.name for phase in (*rules.PHASES, rules.ALGEBRA) for rule in phase}
     rows = [*examples.values(), *modelhub.values()]
     return dict(
@@ -363,6 +402,18 @@ def summarize(presets):
         },
         calibration_candidates=calibration,
         no_layer_candidate=sorted(built.keys() - set(matched) - set(calibration)),
+        contraction_probes=sum("contractions" in r for r in built.values()),
+        with_contractions=[n for n, r in built.items() if r.get("contractions")],
+        contraction_sites=sum(sum(r.get("contractions", {}).values()) for r in built.values()),
+        contraction_families=dict(sum((Counter(r.get("contraction_families", {})) for r in built.values()), Counter())),
+        coupling_paths=sum(r.get("coupling_paths", 0) for r in built.values()),
+        full_channel_products=dict(sum(
+            (Counter(r.get("full_channel_products", {})) for r in built.values()), Counter()
+        )),
+        weighted_projection_groups=dict(sum(
+            (Counter(r.get("weighted_projection_groups", {})) for r in built.values()), Counter()
+        )),
+        repeated_cg_inputs=dict(sum((Counter(r.get("repeated_cg_inputs", {})) for r in built.values()), Counter())),
         basis_probes=sum(row.get("basis_reads") is not None for row in built.values()),
         ungrouped_basis_reads=repeated,
         presets_per_layer=uses,
@@ -380,10 +431,13 @@ def main():
         action="store_true",
         help="Record training graphs for guarded presets and Modelhub recipes",
     )
+    parser.add_argument(
+        "--contractions", action="store_true", help="Also count typed equations in the recipe backend of each preset"
+    )
     parser.add_argument("architectures", nargs="*", help="Limit the preset scan to these names or aliases")
     args = parser.parse_args()
     names = sorted({get_architecture(n).name for n in args.architectures}) or available_architectures()
-    presets = audit_presets(names, args.probe_rbf, args.probe_forces)
+    presets = audit_presets(names, args.probe_rbf, args.probe_forces, contractions=args.contractions)
     report = dict(
         torch=str(torch.__version__),
         summary=summarize(presets),

@@ -14,8 +14,9 @@ from ..nn.activation import ShiftedSoftplus, shifted_softplus
 from ..nn.radial_projection import projection_key
 from ..ops import gather_sender, scatter_mean, scatter_sum, segment_softmax
 from ..ops.attention import sparse_weighted_sum
+from ..ops.contraction import dot, packed_outer
 from ..ops.gated_vector import gated_vector_message, gated_vector_sum
-from ..ops.scatter import affine_scatter_sum
+from ..ops.scatter import affine_scatter_sum, component_sum
 from .ir import Program
 from . import fragments
 
@@ -31,25 +32,16 @@ def _incidence_sum(transfer, incoming, outgoing, n):
     return delta.index_add_(0, outgoing.long(), transfer, alpha=-1)
 
 
-def _component_sum(message, index, n):
-    # CPU Inductor can give wrong coordinate VJPs for three-axis index_add_
-    # and corrupt the residual when its output also feeds a concatenation.
-    # Keep the components of each edge in one row until after the reduction.
-    if torch.compiler.is_compiling() and message.device.type == "cpu":
-        return scatter_sum(message.flatten(1), index, n).unflatten(1, message.shape[1:])
-    return scatter_sum(message, index, n)
-
-
 def _transport_sum(vector, unit, a, b, i, j, n, *, training):
     if torch.compiler.is_compiling() and vector.device.type == "cpu" and vector.shape[1] > 3:
-        return _component_sum(gated_vector_message(vector, unit, a, b, j), i, n)
+        return component_sum(gated_vector_message(vector, unit, a, b, j), i, n)
     return gated_vector_sum(vector, unit, a, b, i, j, n, training=training)
 
 
 def _addcmul_transport_sum(vector, unit, a, b, i, j, n):
     directed = a.unsqueeze(1) * unit.unsqueeze(-1)
     message = torch.addcmul(directed, b.unsqueeze(1), gather_sender(vector, j))
-    return _component_sum(message, i, n)
+    return component_sum(message, i, n)
 
 
 class _Transport(nn.Module):
@@ -81,14 +73,10 @@ def _gated_sum(weights, values, index, source, size, factor, enabled=True, *, ro
     return (total.unsqueeze(1) if values.ndim == 3 else total) * values
 
 
-def _dot(x, y):
-    return (x * y).sum(1)
-
-
 def _norm(x, eps):
     if eps == "l1":
         return x.abs().sum(dim=-2)
-    return (_dot(x, x) + eps).sqrt()
+    return (dot(x, x, 1) + eps).sqrt()
 
 
 class _Couple(nn.Module):
@@ -323,6 +311,24 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
                 else:
                     values.update(zip(op.outputs, bound, strict=True))
                 continue
+        if kind in ("project_uvu", "factor_uvu", "project_uvw", "reduce_product"):
+            from ..equivariant.weighted_product import weighted_product
+            from .irreps import _flatten
+
+            if not borrowed:
+                raise ValueError("weighted projection requires a live parameter owner")
+            layer = module(None, name=literal.get("owner"), attribute=True)
+            left, right = (_flatten(graph, value, port) for value, port in zip(inputs[:2], args))
+            weights = None if literal["shared"] else inputs[2]
+            options = {}
+            if literal.get("conditioning") == "species":
+                options["species"] = values["_atomic_numbers"]
+            if kind == "reduce_product":
+                options["index"], options["size"] = sums[literal["reduce"]]
+                if literal["window"]:
+                    options["window"] = inputs[-1]
+            values[op.name] = call(weighted_product, (layer, left, right, weights, literal), options)
+            continue
         if bindings is not None and "_stf" in extra_names and kind in ("stf_apply", "stf_outer", "stf_trace_cube"):
             from .stf import product
 
@@ -379,6 +385,19 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
         if functional_activations and kind in _FUNCTIONAL and not (bindings and op.name in bindings):
             # Some native modules apply activations without registering a submodule.
             values[op.name] = call(_FUNCTIONAL[kind], inputs)
+            continue
+        if kind == "parallel_linear":
+            from ..nn.radial_projection import parallel_linear
+
+            # Search variants borrow the original graph's modules. Resolve
+            # every path at call time to keep checkpoint loading live.
+            if not borrowed:
+                raise ValueError("parallel_linear requires a live parameter owner")
+            if bindings is not None:
+                used.update(op.outputs)
+            projected = call(parallel_linear, (*inputs, *(resolve(path) for path in literal)))
+            for index, name in enumerate(op.outputs):
+                values[name] = call(operator.getitem, (projected, index))
             continue
         if kind == "head_split":
             # Interleaved values are packed [head, part, channel]. A
@@ -460,13 +479,26 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
             out = call(_incidence_sum, (*inputs, *ends, n))
         elif kind in sums:
             components = args[0].irrep == "sphere" or args[0].irrep.startswith("polynomial:")
-            reducer = _component_sum if components else scatter_sum
+            reducer = component_sum if components else scatter_sum
             out = inputs[0] if op.inputs[0] in reductions else call(reducer, (*inputs, *sums[kind]))
         elif kind in ("factor_sum", "gather_weighted_sum"):
             target, count = sums[literal["reduce"]]
             gather = literal["gather"]
             out = call(_gated_sum, (*inputs, target, gathers[gather], count, kind == "factor_sum"),
                        {"rowwise": True} if gather == "incoming" and rowwise_paths else {})
+        elif kind == "shared_outer":
+            out = call(packed_outer, inputs)
+        elif kind == "component_head_dot":
+            from ..ops.contraction import component_head_dot
+
+            out = call(component_head_dot, (*inputs, literal))
+        elif kind in ("contract", "factored_contraction"):
+            from . import contractions
+
+            if kind == "contract":
+                out = contractions.emit(graph, op, inputs, args)
+            else:
+                out = contractions.emit_factored(graph, op, inputs, args, sums)
         elif kind == "bilinear_sum":
             from .line import _Bilinear, bilinear_sum
 
@@ -484,7 +516,7 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
         elif kind == "add":
             out = call(operator.add, inputs)
         elif kind == "dot":
-            out = call(_dot, inputs)
+            out = call(dot, (*inputs, 1))
         elif kind == "norm":
             out = call(_norm, (*inputs, literal))
         elif kind in ("concat", "concat_many"):
@@ -531,7 +563,7 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
         graph.output(tuple(_unpack(graph, values[k], *_dimensions(ports[k])) for k in program.returns))
     else:
         graph.output(tuple(values[key] for key in program.returns))
-    if any(op.kind in ("degree_mix", "sparse_cg") for op in program.ops):
+    if any(op.kind in ("degree_mix", "sparse_cg", "exchange_cg", "shared_cg") for op in program.ops):
         from .ladder import trim_unused_packs
 
         trim_unused_packs(graph)

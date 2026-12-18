@@ -80,7 +80,8 @@ def test_live_scale_taps_hooks_and_empty_graph():
     assert model.blocks[0].atomic.embed.weight.grad is None
 
 
-def test_joint_replay_keeps_both_radial_slices_and_live_indicator():
+@pytest.mark.parametrize("exchange", [False, True])
+def test_joint_replay_keeps_both_radial_slices_and_live_indicator(exchange):
     native, model = _pair("custom-2L")
     batch = make_batch(random_molecules(42, [5, 4, 1]))
     expected = evaluate(native, batch)
@@ -89,7 +90,11 @@ def test_joint_replay_keeps_both_radial_slices_and_live_indicator():
     assert model.layer_plan.recipe_search.describe() == report
     with trace_fusions() as events:
         evaluate(model, batch)
-    row = next(r for r in events if r["workload"]["operations"] == ["degree_modulate_sum"] * 2)
+    row = next(r for r in events if
+               r["workload"]["operations"].count("degree_modulate_sum") == 2
+               and ("exchange_cg" in r["workload"]["operations"]) == exchange)
+    if exchange:
+        assert row["workspace_bytes"] > 0
     record = dict(row, verified=True, plain_ms=[2.] * 3, candidate_ms=[1.] * 3, first_ms=1.)
     compile_layers(model, policy=FusionPolicy(dict(format=FORMAT, records=[record], algebra=True)))
     with trace_fusions() as events:
@@ -107,3 +112,36 @@ def test_species_bias_is_invariant_only():
     next(op for op in ops if op[0] == "layer0_l1_hidden")[-1]["bias"] = True
     with pytest.raises(ValueError, match="bias requires 0e"):
         check_recipe(spec)
+
+
+def test_two_layer_shared_products_have_an_independent_node_candidate():
+    native, model = _pair("2L")
+    batch = make_batch(random_molecules(63, [5, 3]))
+    expected = evaluate(native, batch)
+    compile_layers(model, policy=FusionPolicy(algebra=True))
+    search = model.layer_plan.recipe_search
+    assert not search.truncated
+    # The second layer also projects the previous indicator on each edge.
+    products = [c for c in search.candidates
+                if set(c.key["operations"]) == {"shared_cg", "exchange_cg"}]
+    local, = [c for c in products if c.node_local]
+    mixed, = [c for c in products if not c.node_local]
+    assert local.key["operations"].count("shared_cg") == 2
+    assert mixed.key["operations"].count("shared_cg") == 3
+    assert mixed.per_node == local.per_node > 0
+    assert not any(local.per_edge) and mixed.per_edge[1] > 0
+    with trace_fusions() as rows:
+        evaluate(model, batch)
+    for choice in (mixed, local):
+        row = next(r for r in rows if r["workload"]["graph_id"] == choice.key["graph_id"])
+        layout = row["workload"]["layout"]
+        elements = choice.fixed + choice.per_node * 8 + choice.per_edge[1] * layout[1][0]
+        assert row["workspace_bytes"] == elements * 8
+        record = dict(row, verified=True, plain_ms=[2.] * 3, candidate_ms=[1.] * 3, first_ms=1.)
+        compile_layers(model, policy=FusionPolicy(dict(format=FORMAT, records=[record], algebra=True)))
+        with trace_fusions() as events:
+            actual = evaluate(model, batch)
+        assert [r["workload"] for r in events if r["selected"]] == [row["workload"]]
+        torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-10)
+        torch.testing.assert_close([p.grad for p in model.parameters()], [p.grad for p in native.parameters()],
+                                   atol=1e-9, rtol=1e-9)

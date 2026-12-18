@@ -35,6 +35,14 @@ def test_unit_direction_matches_tensornet_and_zeros_contact():
     assert torch.allclose(got[0], torch.tensor([1.0, 0.0, 0.0]))
 
 
+def test_unit_direction_ignores_only_zero_displacements_with_epsilon():
+    # A periodic self-image has nonzero displacement and a live derivative.
+    vij = torch.tensor([[0., 0., 0.], [0., 2., 0.]], requires_grad=True)
+    dist = torch.linalg.vector_norm(vij - 1e-15, dim=-1)
+    grad, = torch.autograd.grad(unit_direction(vij, dist).sum(), vij)
+    torch.testing.assert_close(grad, torch.tensor([[0., 0., 0.], [0.5, 0., 0.5]]))
+
+
 def test_neighbor_embedding_drops_self_and_matches_formula():
     torch.manual_seed(0)
     n, features, num_rbf = 4, 6, 3

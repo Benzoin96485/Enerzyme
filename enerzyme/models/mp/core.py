@@ -240,6 +240,9 @@ class ComposableCore(BaseFFCore):
         ctx = self.context(inputs)
         if not torch.compiler.is_compiling() and (plan := getattr(self, "layer_plan", None)) is not None:
             plan.prepare(self, ctx)
+        if getattr(self, "_precision_steps", None) is not None:
+            from .precision_core import execute_span
+            return execute_span(self, inputs, ctx)
         state = self.embed(inputs, ctx)
         # A head may summarize a tap immediately, so that the list need not
         # keep every intermediate edge tensor alive through the full stack.

@@ -50,6 +50,49 @@ def coupling_paths(left, right, outputs):
     return _paths(tuple(left), tuple(right), tuple(outputs))
 
 
+def tower_paths(left, right, output):
+    """Natural-parity towers in the order of the stored coefficient banks."""
+    from .degree_blocks import natural_parity
+
+    def degrees(limit):
+        return tuple((degree, natural_parity(degree)) for degree in range(limit + 1))
+
+    return coupling_paths(degrees(left), degrees(right), degrees(output))
+
+
+def exchange_groups(paths):
+    """Group reversed bilinear terms only within the same output accumulator.
+
+    Requires a square of one operand with identical input layouts. Path
+    coefficients may be different. The exchanged tensor must be transposed
+    before combining coefficients, including for antisymmetric couplings.
+    """
+    lookup = {path: k for k, path in enumerate(paths)}
+    if len(lookup) != len(paths):
+        raise ValueError("expected unique coupling paths")
+    groups = []
+    for index, (i, j, out) in enumerate(paths):
+        other = lookup.get((j, i, out), index)
+        if index <= other:
+            groups.append((index, other if index != other else None))
+    return tuple(groups)
+
+
+def pair_groups(paths, entries=None):
+    """Group paths by ordered input slots, independently of the output.
+
+    Each entry is (path, optional exchanged path). Exchange, when legal,
+    happens first. Keep the order of contributions to each accumulator.
+    """
+    if entries is None:
+        entries = ((i, None) for i in range(len(paths)))
+    groups = {}
+    for index, partner in entries:
+        left, right, _ = paths[index]
+        groups.setdefault((left, right), []).append((index, partner))
+    return tuple(tuple(group) for group in groups.values())
+
+
 @lru_cache(maxsize=None)
 def _gaunt(l1, l2, l3, convention):
     if convention == "dpa4c":
