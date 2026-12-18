@@ -115,14 +115,18 @@ def soft_kernel(r2, split, field=False):
     return _torch_kernel(r2, split, field)
 
 
-def _spline(u):
+def _spline(u, derivative=False):
     """Cardinal B-spline weights, order six, for consecutive mesh points."""
     w = torch.stack((1 - u, u), -1)
     for degree in range(2, 6):
+        if degree == 5 and derivative:
+            # A cardinal B-spline derivative is the difference of two
+            # neighboring splines of one order lower, on the same support.
+            slope = torch.nn.functional.pad(w, (1, 0)) - torch.nn.functional.pad(w, (0, 1))
         k = torch.arange(degree, device=u.device)
         a = w * (1 - u[..., None] + k) / degree
         w = torch.nn.functional.pad(a, (0, 1)) + torch.nn.functional.pad(w - a, (1, 0))
-    return w
+    return (w, slope) if derivative else w
 
 
 class USeriesMesh:
@@ -145,30 +149,88 @@ class USeriesMesh:
         k2 = torch.where(k2 == 0, torch.inf, k2)
         green = torch.zeros_like(k2)
         # k_min >= 2 pi / ||cell||_F, so omitted terms are exponentially small.
-        terms = max(1, math.ceil(math.log(10 * cell.norm().item() * _R / (2 * math.pi * split), _B)))
-        for j in range(terms):
+        self.terms = max(1, math.ceil(math.log(10 * cell.norm().item() * _R / (2 * math.pi * split), _B)))
+        for j in range(self.terms):
             sigma = split * _B**j / _R
             weight = _SCALE * _B**-j * (_W if j == 0 else 1) / split
             green = green + weight * (math.sqrt(2 * math.pi) * sigma)**3 * (-0.5 * sigma**2 * k2).exp()
         window = torch.sinc(freq).prod(-1).pow(12)
         self.green = green / window * (math.prod(self.shape) / volume)
 
-    def energy(self, positions, charges):
-        """Per-host soft energy, subtracting all same-host terms in the home cell."""
-        scaled = positions.flatten(0, 1) @ self.scale
+    def _stencil(self, positions, charges, derivative=False):
+        scaled = positions.reshape(-1, 3) @ self.scale
         base = scaled.floor()
-        w = _spline(scaled - base)
+        if derivative:
+            w, slope = _spline(scaled - base, True)
+        else:
+            w, slope = _spline(scaled - base), None
         grid = base.long().unsqueeze(-1) + torch.arange(-2, 4, device=base.device)
         nx, ny, nz = self.shape
         x, y, z = grid.unbind(1)
         indices = (((x % nx)[:, :, None, None] * ny + (y % ny)[:, None, :, None]) * nz
                    + (z % nz)[:, None, None, :]).flatten()
         a, b, c = w.unbind(1)
-        values = (a[:, :, None, None] * b[:, None, :, None] * c[:, None, None, :]).flatten(1)
+        ab = a[:, :, None] * b[:, None, :]
+        values = (ab[..., None] * c[:, None, None, :]).flatten(1)
         source = (charges.reshape(-1, 1) * values).flatten()
-        rho = source.new_zeros(nx * ny * nz).index_add_(0, indices, source)
+        return indices, source, (a, b, c, ab, slope) if derivative else None
+
+    def core_density(self, positions, charges):
+        """Fixed sites of one cell for the duration of one SCF solve."""
+        indices, source, _ = self._stencil(positions, charges)
+        return source.new_zeros(math.prod(self.shape)).index_add_(0, indices, source)
+
+    def _sample(self, indices, source, fixed=None):
+        if fixed is None:
+            rho = source.new_zeros(math.prod(self.shape)).index_add_(0, indices, source)
+        else:
+            rho = fixed.index_add(0, indices, source)
         phi = torch.fft.irfftn(torch.fft.rfftn(rho.view(self.shape)) * self.green, s=self.shape)
-        interaction = (source * phi.flatten().index_select(0, indices)).view(len(charges), -1).sum(1)
-        r2 = (positions[:, :, None] - positions[:, None, :]).square().sum(-1)
+        return phi.flatten().index_select(0, indices)
+
+    def _gradient(self, potential, basis):
+        """Cartesian gradient of the mesh potential at the sampled sites.
+
+        The real Fourier multiplier gives a self-adjoint mesh operator G.
+        Differentiating rho · G rho / 2 therefore needs just phi = G rho.
+        Interpolate this same phi with a spline derivative on one axis at
+        a time and transform the gradient out of fractional mesh coordinates.
+        """
+        samples = potential.view(-1, 6, 6, 6)
+        a, b, c, ab, slope = basis
+        da, db, dc = slope.unbind(1)
+        xy = (samples * c[:, None, None, :]).sum(3)
+        z = (samples * ab[..., None]).sum((1, 2))
+        dx = (xy * da[:, :, None] * b[:, None, :]).sum((1, 2))
+        dy = (xy * a[:, :, None] * db[:, None, :]).sum((1, 2))
+        dz = (z * dc).sum(1)
+        return torch.stack((dx, dy, dz), -1) @ self.scale.T
+
+    def _exclude_home_field(self, gradient, diff, r2, charges):
+        factor = soft_kernel(r2, self.split, field=True)
+        own = (diff * (factor * charges[:, None])[..., None]).sum(2)
+        return -gradient - own
+
+    def virtual_field(self, hosts, sites, charges, core_density):
+        """Only moving sites need new interpolation weights inside an SCF step."""
+        indices, source, basis = self._stencil(sites, charges[:, 1:], derivative=True)
+        potential = self._sample(indices, source, core_density)
+        gradient = self._gradient(potential, basis).view_as(sites)
+        diff = sites[:, :, None] - torch.cat((hosts[:, None], sites), 1)[:, None]
+        return self._exclude_home_field(gradient, diff, diff.square().sum(-1), charges)
+
+    def energy(self, positions, charges, *, with_field=False):
+        """Per-host soft energy excluding home terms, optionally with the virtual-site field."""
+        indices, source, basis = self._stencil(positions, charges, derivative=with_field)
+        potential = self._sample(indices, source)
+        interaction = (source * potential).view(len(charges), -1).sum(1)
+        diff = positions[:, :, None] - positions[:, None, :]
+        r2 = diff.square().sum(-1)
         own = (soft_kernel(r2, self.split) * charges[:, :, None] * charges[:, None, :]).sum((1, 2))
-        return 0.5 * (interaction - own)
+        energy = 0.5 * (interaction - own)
+        if with_field:
+            # Rebuild the full differentiable source outside the SCF loop.
+            # The local spring adjoint also needs gradients through core charges.
+            gradient = self._gradient(potential, basis).view_as(positions)[:, 1:]
+            return energy, self._exclude_home_field(gradient, diff[:, 1:], r2[:, 1:], charges)
+        return energy

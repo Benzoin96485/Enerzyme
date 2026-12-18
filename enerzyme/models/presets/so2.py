@@ -133,7 +133,6 @@ def esen(
     use_envelope = bool(use_envelope)
     rescale_factor = float(rescale_factor)
     cutoff_sr = float(cutoff_sr)
-    num_resolutions = 1
     dim_feature_out = sphere_channels
     feature_irreps = f"{dim_feature_out}x0e"
 
@@ -165,11 +164,14 @@ def esen(
 
     SO3_grid = None
     if act_type == "s2" or mlp_type == "grid":
+        # Move the shared table with the model. Its fixed matrices have
+        # never appeared in eSEN checkpoints.
         SO3_grid = build_so3_grid_table(
             lmax,
             normalization="component",
             resolution=grid_resolution,
             rescale_by_mmax=True,
+            persistent=False,
         )
 
     blocks = nn.ModuleList(
@@ -201,9 +203,9 @@ def esen(
                       distances=False, optional_cutoff_values=False, fields=("Za",),
                       optional_fields=("edge_rot_mat",),
                       edge_convention="receiver_i"),
-        positional_fields=_CHANNEL_INPUTS, architecture="esen",
+        positional_fields=_CHANNEL_INPUTS, architecture="esen", SO3_grid=SO3_grid,
         dim_embedding=dim_embedding, num_rbf=num_rbf, lmax_list=lmax_list,
-        mmax_list=mmax_list, sphere_channels=sphere_channels, num_layers=num_layers,
+        mmax_list=mmax_list, sphere_channels=sphere_channels, num_layers=num_layers, norm_type=norm_type,
         dim_feature_out=dim_feature_out, feature_irreps=feature_irreps, cutoff_sr=cutoff_sr,
     )
 
@@ -237,6 +239,7 @@ def equiformer_v2(
     drop_path_rate: float = 0.0,
     proj_drop: float = 0.0,
     avg_degree: float = _AVG_DEGREE,
+    use_fused_edges: bool = False,
 ) -> ComposableCore:
     """Use inverse-rescaled Wigner rotations for spherical attention."""
     from ..equiformer_v2.input_block import EdgeDegreeEmbedding
@@ -322,6 +325,13 @@ def equiformer_v2(
         norm_type, lmax=max(lmax_list), num_channels=sphere_channels
     )
 
+    if use_fused_edges:
+        for block in blocks:
+            block.ga.fuse_edges = True
+            for conv in (block.ga.so2_conv_1, block.ga.so2_conv_2):
+                for order in conv.so2_m_conv:
+                    order.pack = True
+
     # Expose FFN hyperparameters for optional EquiformerV2FeedForwardReadout.
     use_sep_s2_act = use_sep_s2_act
     return ComposableCore(
@@ -329,7 +339,7 @@ def equiformer_v2(
         [FnBlock(block, channel_attention) for block in blocks], SphereHead(norm, wrapped=True),
         GraphRequires(rotations=(RotationRequest(lmax, "jd", edge_sign=-1, frame_field="edge_rot_mat"),),
                       distances=False, optional_cutoff_values=False, fields=("Za",),
-                      optional_fields=("edge_rot_mat", "batch_seg",),
+                      optional_fields=("edge_rot_mat", "batch_seg") + (("N",) if drop_path_rate > 0 else ()),
                       edge_convention="swap"),
         positional_fields=_CHANNEL_INPUTS + ("batch_seg",), architecture="equiformer_v2",
         dim_feature_out=dim_feature_out, feature_irreps=feature_irreps, lmax_list=lmax_list,
@@ -378,8 +388,11 @@ def equiformer_v3(
     ffn_drop: float = 0.0,
     avg_degree: float = _AVG_DEGREE,
     cutoff_sr: float = 5.0,
+    use_fused_grid: bool = False,
+    use_cartesian: bool = False,
+    use_fused_edges: bool = False,
 ) -> ComposableCore:
-    """Use fused Wigner rotations and envelope-weighted graph attention."""
+    """Optionally fuse attention grid products and local-frame edge operations."""
     from ..equiformer_v3.defaults import _as_resolution_list
     from ..equiformer_v3.input_block import EdgeDegreeEmbedding
     from ..equiformer_v3.interaction import TransBlockV3
@@ -389,7 +402,6 @@ def equiformer_v3(
         raise ValueError(f"mmax ({mmax}) cannot exceed lmax ({lmax})")
 
     max_num_elements = max_Za + 1
-    num_channels = sphere_channels
 
     attn_grid_resolution_list = _as_resolution_list(
         attn_grid_resolution, [2 * (lmax + 1), 2 * (mmax + 1) + 1]
@@ -404,7 +416,7 @@ def equiformer_v3(
     sphere_proj = torch.nn.Linear(dim_embedding, sphere_channels)
 
     so3_rotation = SO3RotationFused(
-        lmax, mmax, use_rotation_mask=False
+        lmax, mmax, use_rotation_mask=False, use_cartesian=use_cartesian
     )
 
     edge_channels_list = [num_rbf] + [edge_channels] * 2
@@ -464,6 +476,17 @@ def equiformer_v3(
             )
         )
 
+    if use_fused_grid and attn_activation == "sep-merge_gates2_swiglu":
+        for block in blocks:
+            block.ga.act.optimize_grid = True
+            block.ga.act.packed_orders = bool(use_fused_edges)
+    if use_fused_edges:
+        for block in blocks:
+            block.ga.fuse_edges = True
+            for linear in (block.ga.so2_linear_1, block.ga.so2_linear_2):
+                for order in linear.so2_m_linear:
+                    order.pack = True
+
     norm = get_normalization_layer(
         norm_type, lmax=lmax, num_channels=sphere_channels
     )
@@ -472,7 +495,8 @@ def equiformer_v3(
         [FnBlock(block, fused_attention) for block in blocks], SphereHead(norm),
         GraphRequires(rotations=(RotationRequest(lmax, so3_rotation, mmax, -1, "edge_rot_mat"),),
                       distances=False, optional_cutoff_values=False, fields=("Za",),
-                      optional_fields=("edge_rot_mat", "batch_seg", "edge_envelope_weight",),
+                      optional_fields=("edge_rot_mat", "batch_seg", "edge_envelope_weight")
+                      + (("N",) if drop_path_rate > 0 else ()),
                       edge_convention="swap"),
         positional_fields=_CHANNEL_INPUTS + ("batch_seg",), architecture="equiformer_v3",
         _cpu_force_training_option="cpp.simdlen",
@@ -499,25 +523,26 @@ def dpa4(
     ffn_so3_grid: bool = True,
     message_node_so3: bool = False,
     use_env_seed: bool = True,
-    n_radial: int = 16,
-    basis_type: str = "bessel",
+    n_radial: Optional[int] = None,
+    basis_type: Optional[str] = None,
     cutoff_sr: float = 6.0,
     sandwich_norm: Optional[list] = None,
     ffn_blocks: int = 1,
     ffn_neurons: int = 96,
     glu_activation: bool = True,
     lebedev_quadrature: bool = True,
-    envelope_exponent: int = 5,
+    envelope_exponent: Optional[int] = None,
+    use_fused_edges: bool = False,
+    built_layers=None,
 ) -> ComposableCore:
     """Combine radial focus channels with geometric and environment node embeddings."""
     from ..dpa4.embedding import (EnvironmentInitialEmbedding, FocusEmbed, GeometricInitialEmbedding,
-                                  focus_update, internal_radial_stack)
+                                  focus_radial_stack, focus_update)
     from ..dpa4.interaction import SeZMInteractionBlock
-    from ..mp.basis.radial import BesselC3RadialBasis
-    from ..mp.equivariant import C3CutoffEnvelope
+    from ..layers.dpa4_radial import DPA4ProjectionLayer, DPA4RadialLayer
     from ..mp.equivariant.rotation.wigner_quaternion import WignerDCalculator
     from ..mp.equivariant.sph.layer_norm import EquivariantDegreeRMSNorm
-    from ..mp.nn.radial_mlp import radial_mlp
+    from ..mp.radial_stack import register_radial_inputs
 
     if mmax > lmax:
         raise ValueError(f"mmax ({mmax}) cannot exceed lmax ({lmax})")
@@ -526,12 +551,15 @@ def dpa4(
     dim_feature_out = channels
     feature_irreps = f"{channels}x0e"
 
-    # Internal radial basis and envelope (no external RBF needed)
-    radial_basis = BesselC3RadialBasis(
-        rcut=cutoff_sr, n_radial=n_radial,
-        basis_type=basis_type, exponent=envelope_exponent + 2,
-    )
-    envelope = C3CutoffEnvelope(rcut=cutoff_sr, exponent=envelope_exponent)
+    radial = [m for m in built_layers or () if isinstance(m, DPA4RadialLayer)]
+    projections = [m for m in built_layers or () if isinstance(m, DPA4ProjectionLayer)]
+    if len(radial) > 1 or len(projections) > 1:
+        raise ValueError("DPA4 accepts one DPA4Radial and one DPA4Projection layer")
+    basis = radial[0] if radial else DPA4RadialLayer(cutoff_sr)
+    if abs(basis.cutoff_sr - cutoff_sr) > 1e-4:
+        raise ValueError("DPA4Radial cutoff_sr must match Core cutoff_sr")
+    basis.bind(n_radial, basis_type, envelope_exponent)
+    n_radial = basis.num_rbf
 
     # Wigner-D calculator
     wigner_calc = WignerDCalculator(lmax=lmax)
@@ -539,12 +567,8 @@ def dpa4(
     # Project atom embedding to sphere channels
     sphere_proj = nn.Linear(dim_embedding, channels)
 
-    # Radial feature MLP: n_radial -> (lmax+1) * channels
-    radial_feat_mlp = radial_mlp(
-        n_radial,
-        (lmax + 1) * channels,
-        hidden=[64],
-    )
+    projection = projections[0] if projections else DPA4ProjectionLayer()
+    projection.bind(n_radial, lmax, channels)
 
     # Geometric initial embedding
     gie = GeometricInitialEmbedding(lmax=lmax, channels=channels)
@@ -583,21 +607,31 @@ def dpa4(
             sandwich_norm=sandwich_norm,
             message_node_so3=message_node_so3,
         ))
+        if use_fused_edges:
+            blocks[-1].so2_conv.fuse_edges = True
+            for layer in blocks[-1].so2_conv.so2_layers:
+                layer.pack = True
 
     # Final norm
     norm = EquivariantDegreeRMSNorm(lmax, channels)
-    return ComposableCore(
-        FocusEmbed(radial_basis, envelope, wigner_calc, sphere_proj, radial_feat_mlp, gie, env_embed, lmax, channels),
+    core = ComposableCore(
+        FocusEmbed(wigner_calc, sphere_proj, gie, env_embed, lmax, channels, n_radial),
         [FnBlock(block, focus_update) for block in blocks], SphereHead(norm, focus=True),
-        GraphRequires(distances=False, rbf=False, optional_cutoff_values=False, fields=("Za",),
-                      optional_fields=("batch_seg",), edge_convention="swap"),
-        positional_fields=("atom_embedding", "Za", "idx_i_sr", "idx_j_sr", "vij_sr", "batch_seg"), architecture="dpa4", builder=internal_radial_stack,
+        GraphRequires(distances=False, optional_cutoff_values=False,
+                      fields=("Za", "edge_envelope_weight", "edge_radial_features"),
+                      optional_fields=("batch_seg", "smooth_edge_length", "edge_frame_vector"), edge_convention="swap"),
+        positional_fields=("atom_embedding", "Za", "idx_i_sr", "idx_j_sr", "vij_sr", "batch_seg"),
+        architecture="dpa4", builder=focus_radial_stack,
+        _calibrate_fp32_projections=True,
         _partitioned_norm_force_dtype=torch.float64,
         lmax=lmax, mmax=mmax, channels=channels,
         dim_embedding=dim_embedding, max_Za=max_Za, n_blocks=n_blocks,
-        cutoff_sr=cutoff_sr, n_radial=n_radial, dim_feature_out=dim_feature_out,
+        cutoff_sr=cutoff_sr, n_radial=n_radial, num_rbf=n_radial, dim_feature_out=dim_feature_out,
         feature_irreps=feature_irreps,
     )
+    legacy = {f"embed.{k}": k for k in basis.state_dict()}
+    legacy.update({f"embed.{k}": ("edge_radial_features", k) for k in projection.state_dict()})
+    return register_radial_inputs(core, basis, legacy, window=basis, edge_radial_features=projection)
 
 
 def tece(
@@ -666,7 +700,7 @@ def tece(
 
     num_elements = max_Za + 1
 
-    target = Irreps([(1, (l, (-1) ** l)) for l in range(Lmax + 1)])
+    target = Irreps([(1, (degree, (-1) ** degree)) for degree in range(Lmax + 1)])
     target_irreps = target
 
     if dim_embedding != num_channel:
@@ -818,6 +852,7 @@ def e2former(
     from ..e2former.embedding import EdgeDegreeEmbeddingHigherOrder
     from ..e2former.interaction import TransBlock
     from ..e2former.stages import NeighborhoodEmbed, neighborhood_attention
+    from ..mp.nonlocal_.neighbors import TopKRequest
     from ..mp.equivariant import build_so3_grid_table, get_normalization_layer
 
     irreps_node_embedding = o3.Irreps(irreps_node_embedding)
@@ -883,12 +918,13 @@ def e2former(
     return ComposableCore(
         NeighborhoodEmbed(sphere_proj, edge_deg_embed, lmax, max_neighbors, use_frames, paths),
         [FnBlock(block, neighborhood_attention) for block in blocks], SphereHead(norm),
-        GraphRequires(distances=False, optional_cutoff_values=False, fields=("Za", "Ra"), optional_fields=("batch_seg",)),
+        GraphRequires(distances=False, optional_cutoff_values=False, fields=("Za", "Ra"), optional_fields=("batch_seg",),
+                      topology=(TopKRequest(max_neighbors),) if max_neighbors else ()),
         positional_fields=("atom_embedding", "Za", "Ra", "rbf", "idx_i_sr", "idx_j_sr", "vij_sr", "batch_seg"), architecture="e2former",
         irreps_node_embedding=irreps_node_embedding, irreps_head=irreps_head, lmax=lmax,
         dim_embedding=dim_embedding, num_rbf=num_rbf, num_layers=num_layers,
         scalar_dim=scalar_dim, dim_feature_out=dim_feature_out, feature_irreps=feature_irreps,
-        max_neighbors=max_neighbors, attn_type=attn_type, tp_type=tp_type,
+        max_neighbors=max_neighbors, attn_type=attn_type, tp_type=tp_type, norm_type=norm_layer,
         max_Za=max_Za, SO3_grid=SO3_grid,
     )
 
@@ -1003,12 +1039,13 @@ def e2former_lsr(
     return ComposableCore(
         short.embed, blocks, FragmentHead(short.head.norm, norm_fuse_short, norm_fuse_long, final_linear, bool(cluster_blocks)),
         GraphRequires(distances=False, optional_cutoff_values=False, fields=("Za", "Ra"),
-                      optional_fields=("batch_seg", "cluster_ids", "cluster_centers")),
+                      optional_fields=("batch_seg", "cluster_ids", "cluster_centers"), topology=short.requires.topology),
         positional_fields=(*short.positional_fields, "cluster_ids", "cluster_centers"),
         architecture="e2former_lsr", _force_topology_block=len(short.blocks),
         dim_feature_out=short.dim_feature_out, feature_irreps=short.feature_irreps,
         dim_embedding=dim_embedding, scalar_dim=short.scalar_dim, num_layers=num_layers, num_rbf=num_rbf,
         min_nodes_per_group=min_nodes_per_group, attn_type=attn_type, long_layers=long_layers, lmax=short.lmax,
+        norm_type=norm_layer,
     )
 
 
@@ -1051,11 +1088,12 @@ def e2former_v3(
                   dim_embedding, num_rbf, radial_hidden, grid_resolution)
         for role in schedule
     ]
-    fields = ("Za", "hoh_o_mask") if flash else ("Za",)
+    embed = RoleEmbed(dim_embedding, num_rbf, radial_hidden, widths, flash, ratio, use_triton)
+    banks = embed.topology_request()
+    fields = banks.force_input_fields
     return ComposableCore(
-        RoleEmbed(dim_embedding, num_rbf, radial_hidden, widths, flash, ratio, use_triton),
-        blocks, RoleFeatures(),
-        GraphRequires(distances=False, cutoff_values=True, fields=fields),
+        embed, blocks, RoleFeatures(),
+        GraphRequires(distances=False, cutoff_values=True, fields=fields, topology=(banks,)),
         positional_fields=(*_CHANNEL_INPUTS, "cutoff_values_sr", *fields[1:]),
         architecture="e2former_v3_flash" if flash else "e2former_v3",
         role_widths=widths, num_layers=len(blocks), dim_embedding=dim_embedding,

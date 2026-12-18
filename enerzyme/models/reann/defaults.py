@@ -1,6 +1,7 @@
 """REANN model and pipeline defaults."""
 
 DEFAULT_BUILD_PARAMS = {
+    "num_rbf": 8,
     "dim_embedding": 32,
     "max_Za": 94,
     "cutoff_sr": 5.0,
@@ -23,11 +24,12 @@ _READOUT = {
 DEFAULT_LAYER_PARAMS = [
     {"name": "RangeSeparation"},
     {"name": "RandomAtomEmbedding"},
+    {"name": "SpeciesGaussianRBF"},
+    {"name": "EdgeEnvelope", "params": {"kind": "squared_cosine"}},
     {
         "name": "Core",
         "params": {
             "lmax": 2,
-            "nwave": 8,
             "num_iterations": 1,
             "nblock": 1,
             "hidden_dims": [128, 128],

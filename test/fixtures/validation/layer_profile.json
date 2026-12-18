@@ -1,0 +1,1740 @@
+{
+  "commands": [
+    "python -m scripts.profile_layers --inventory --out inventory.json",
+    "python -m scripts.profile_layers --repeats 6 --out small.json",
+    "python -m scripts.profile_layers --hcg-frame 0 --repeats 6 --out large.json",
+    "python -m scripts.profile_layers --only schnet physnet --hcg-frame 0 --repeats 6 --explicit-physics --out d3before.json"
+  ],
+  "notes": "Runs 6491247 and 6491255 measured nine presets and the two polar models separately. Native FP32 polar precision. The explicit control 6491309 switches off the D3/D4 and weighted Coulomb rewrites. These are individual profiles, not interleaved timing comparisons. Use physical_layers.json for paired timing.",
+  "small": {
+    "torch": "2.13.0+cu126",
+    "device": "Tesla V100-PCIE-32GB",
+    "seed": 41,
+    "repeats": 6,
+    "source": "test/pretrained_doublet.json",
+    "atoms": 16,
+    "pairs": 240,
+    "rotation_vector_rad": [
+      0.411,
+      -0.237,
+      0.163
+    ],
+    "precision": "FP32, highest, eager",
+    "protocol": "Initialized default model and cutoffs. Frozen force inference and backward of mean(E²) + mean(F²) without optimizer. Three warmups, synchronized medians. Peak allocation includes inputs and model. Percentages are a separate single-step sum of CUDA kernels, copies and memsets. Derivatives inherit the layer that created the forward operation. Unlinked work remains unassigned.",
+    "models": {
+      "physnet": {
+        "energy_forces": {
+          "activity_us": 2857.934,
+          "activities": {
+            "kernel": 953,
+            "gpu_memcpy": 5
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 2.067,
+            "pre/1.RangeSeparationLayer": 3.899,
+            "pre/2.ExponentialGaussianRBFLayer": 2.299,
+            "pre/3.RandomAtomEmbedding": 0.342,
+            "post/0.AtomicAffineLayer": 0.712,
+            "post/1.ChargeConservationLayer": 1.204,
+            "post/2.AtomicCharge2DipoleLayer": 0.211,
+            "post/3.ElectrostaticEnergyLayer": 6.238,
+            "post/4.GrimmeD3EnergyLayer": 11.03,
+            "post/5.EnergyReduceLayer": 0.321,
+            "post/6.ForceLayer": 0.204,
+            "core": 71.475,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 8.607,
+            "post": 19.92,
+            "core": 71.475,
+            "unassigned": 0.0
+          },
+          "median_ms": 18.152,
+          "peak_allocated_mib": 26.33
+        },
+        "force_training": {
+          "activity_us": 9281.323,
+          "activities": {
+            "kernel": 3165,
+            "gpu_memcpy": 16
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 1.402,
+            "pre/1.RangeSeparationLayer": 2.363,
+            "pre/2.ExponentialGaussianRBFLayer": 2.194,
+            "pre/3.RandomAtomEmbedding": 0.163,
+            "post/0.AtomicAffineLayer": 0.563,
+            "post/1.ChargeConservationLayer": 0.66,
+            "post/2.AtomicCharge2DipoleLayer": 0.062,
+            "post/3.ElectrostaticEnergyLayer": 4.943,
+            "post/4.GrimmeD3EnergyLayer": 11.03,
+            "post/5.EnergyReduceLayer": 0.129,
+            "post/6.ForceLayer": 0.08,
+            "core": 76.082,
+            "unassigned": 0.331
+          },
+          "unassigned_top_us": {
+            "aten::mean": 8.928,
+            "aten::mul": 6.274,
+            "aten::copy_": 4.768,
+            "aten::div": 4.096,
+            "aten::pow": 3.231
+          },
+          "phases": {
+            "pre": 6.122,
+            "post": 17.467,
+            "core": 76.082,
+            "unassigned": 0.331
+          },
+          "median_ms": 71.39,
+          "peak_allocated_mib": 33.45
+        }
+      },
+      "spookynet": {
+        "energy_forces": {
+          "activity_us": 4779.296,
+          "activities": {
+            "kernel": 2006,
+            "gpu_memcpy": 8
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.998,
+            "pre/1.RangeSeparationLayer": 2.245,
+            "pre/2.ExponentialBernsteinRBFLayer": 1.911,
+            "pre/3.NuclearEmbedding": 0.039,
+            "pre/4.ElectronicEmbedding": 1.753,
+            "pre/5.ElectronicEmbedding": 1.484,
+            "pre/6.GatherAtomEmbedding": 0.072,
+            "post/0.AtomicAffineLayer": 0.403,
+            "post/1.ChargeConservationLayer": 0.632,
+            "post/2.AtomicCharge2DipoleLayer": 0.118,
+            "post/3.ZBLRepulsionEnergyLayer": 2.193,
+            "post/4.ElectrostaticEnergyLayer": 4.074,
+            "post/5.GrimmeD4EnergyLayer": 8.775,
+            "post/6.EnergyReduceLayer": 0.226,
+            "post/7.ForceLayer": 0.121,
+            "core": 74.954,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 8.502,
+            "post": 16.542,
+            "core": 74.954,
+            "unassigned": 0.0
+          },
+          "median_ms": 41.769,
+          "peak_allocated_mib": 22.65
+        },
+        "force_training": {
+          "activity_us": 16610.903,
+          "activities": {
+            "kernel": 6690,
+            "gpu_memcpy": 25
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.805,
+            "pre/1.RangeSeparationLayer": 1.517,
+            "pre/2.ExponentialBernsteinRBFLayer": 1.392,
+            "pre/3.NuclearEmbedding": 0.162,
+            "pre/4.ElectronicEmbedding": 1.535,
+            "pre/5.ElectronicEmbedding": 1.431,
+            "pre/6.GatherAtomEmbedding": 0.021,
+            "post/0.AtomicAffineLayer": 0.311,
+            "post/1.ChargeConservationLayer": 0.344,
+            "post/2.AtomicCharge2DipoleLayer": 0.034,
+            "post/3.ZBLRepulsionEnergyLayer": 2.512,
+            "post/4.ElectrostaticEnergyLayer": 3.208,
+            "post/5.GrimmeD4EnergyLayer": 5.753,
+            "post/6.EnergyReduceLayer": 0.084,
+            "post/7.ForceLayer": 0.045,
+            "core": 80.644,
+            "unassigned": 0.202
+          },
+          "unassigned_top_us": {
+            "aten::mean": 8.704,
+            "aten::copy_": 7.07,
+            "aten::mul": 6.272,
+            "aten::pow": 4.225,
+            "aten::div": 4.032
+          },
+          "phases": {
+            "pre": 6.863,
+            "post": 12.291,
+            "core": 80.644,
+            "unassigned": 0.202
+          },
+          "median_ms": 144.127,
+          "peak_allocated_mib": 27.49
+        }
+      },
+      "so3lr": {
+        "energy_forces": {
+          "activity_us": 4057.851,
+          "activities": {
+            "kernel": 1639,
+            "gpu_memcpy": 9
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 1.324,
+            "pre/1.RangeSeparationLayer": 2.756,
+            "pre/2.BernsteinRBFLayer": 2.067,
+            "pre/3.RandomAtomEmbedding": 0.248,
+            "pre/4.ChargeSpinEmbeddingLayer": 1.74,
+            "pre/5.ChargeSpinEmbeddingLayer": 1.27,
+            "pre/6.GatherAtomEmbedding": 0.136,
+            "post/0.SimpleReadout": 0.468,
+            "post/1.AtomicAffineLayer": 0.245,
+            "post/2.ChargeConservationLayer": 0.794,
+            "post/3.HirshfeldReadout": 1.097,
+            "post/4.ZBLRepulsionEnergyLayer": 5.248,
+            "post/5.ElectrostaticEnergyLayer": 6.741,
+            "post/6.TSQDODispersionEnergyLayer": 14.269,
+            "post/7.AtomicCharge2DipoleLayer": 0.139,
+            "post/8.EnergyReduceLayer": 0.27,
+            "post/9.ForceLayer": 0.162,
+            "core": 61.026,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 9.541,
+            "post": 29.433,
+            "core": 61.026,
+            "unassigned": 0.0
+          },
+          "median_ms": 34.903,
+          "peak_allocated_mib": 22.04
+        },
+        "force_training": {
+          "activity_us": 12776.479,
+          "activities": {
+            "kernel": 5247,
+            "gpu_memcpy": 29
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 1.028,
+            "pre/1.RangeSeparationLayer": 1.797,
+            "pre/2.BernsteinRBFLayer": 1.556,
+            "pre/3.RandomAtomEmbedding": 0.118,
+            "pre/4.ChargeSpinEmbeddingLayer": 1.494,
+            "pre/5.ChargeSpinEmbeddingLayer": 1.409,
+            "pre/6.GatherAtomEmbedding": 0.058,
+            "post/0.SimpleReadout": 0.462,
+            "post/1.AtomicAffineLayer": 0.139,
+            "post/2.ChargeConservationLayer": 0.458,
+            "post/3.HirshfeldReadout": 0.907,
+            "post/4.ZBLRepulsionEnergyLayer": 5.455,
+            "post/5.ElectrostaticEnergyLayer": 5.255,
+            "post/6.TSQDODispersionEnergyLayer": 12.673,
+            "post/7.AtomicCharge2DipoleLayer": 0.046,
+            "post/8.EnergyReduceLayer": 0.112,
+            "post/9.ForceLayer": 0.065,
+            "core": 66.531,
+            "unassigned": 0.437
+          },
+          "unassigned_top_us": {
+            "aten::copy_": 30.432,
+            "aten::mean": 8.704,
+            "aten::mul": 6.272,
+            "aten::div": 4.032,
+            "aten::pow": 3.36
+          },
+          "phases": {
+            "pre": 7.46,
+            "post": 25.572,
+            "core": 66.531,
+            "unassigned": 0.437
+          },
+          "median_ms": 111.104,
+          "peak_allocated_mib": 28.08
+        }
+      },
+      "tensornet2": {
+        "energy_forces": {
+          "activity_us": 4522.789,
+          "activities": {
+            "kernel": 1426,
+            "gpu_memcpy": 56
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 1.299,
+            "pre/1.RangeSeparationLayer": 2.251,
+            "pre/2.ExpNormalSmearing": 2.023,
+            "pre/3.RandomAtomEmbedding": 0.216,
+            "post/0.SimpleReadout": 0.75,
+            "post/1.WeightedCoulombEnergyLayer": 6.614,
+            "post/2.EnergyReduceLayer": 0.195,
+            "post/3.ForceLayer": 0.129,
+            "core": 86.524,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 5.789,
+            "post": 7.688,
+            "core": 86.524,
+            "unassigned": 0.0
+          },
+          "median_ms": 34.305,
+          "peak_allocated_mib": 30.76
+        },
+        "force_training": {
+          "activity_us": 12838.257,
+          "activities": {
+            "kernel": 4179,
+            "gpu_memcpy": 82
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 1.092,
+            "pre/1.RangeSeparationLayer": 1.446,
+            "pre/2.ExpNormalSmearing": 1.617,
+            "pre/3.RandomAtomEmbedding": 0.123,
+            "post/0.SimpleReadout": 0.902,
+            "post/1.WeightedCoulombEnergyLayer": 4.907,
+            "post/2.EnergyReduceLayer": 0.097,
+            "post/3.ForceLayer": 0.057,
+            "core": 89.514,
+            "unassigned": 0.245
+          },
+          "unassigned_top_us": {
+            "aten::mean": 9.247,
+            "aten::mul": 6.24,
+            "aten::copy_": 4.768,
+            "aten::div": 4.064,
+            "aten::pow": 4.032
+          },
+          "phases": {
+            "pre": 4.278,
+            "post": 5.963,
+            "core": 89.514,
+            "unassigned": 0.245
+          },
+          "median_ms": 97.199,
+          "peak_allocated_mib": 47.93
+        }
+      },
+      "schnet": {
+        "energy_forces": {
+          "activity_us": 1264.118,
+          "activities": {
+            "kernel": 475,
+            "gpu_memcpy": 5
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 4.207,
+            "pre/1.RangeSeparationLayer": 2.428,
+            "pre/2.GaussianRBFLayer": 2.228,
+            "pre/3.RandomAtomEmbedding": 0.777,
+            "post/0.AtomicAffineLayer": 1.62,
+            "post/1.ChargeConservationLayer": 2.762,
+            "post/2.AtomicCharge2DipoleLayer": 0.443,
+            "post/3.ElectrostaticEnergyLayer": 15.859,
+            "post/4.GrimmeD3EnergyLayer": 24.595,
+            "post/5.EnergyReduceLayer": 0.726,
+            "post/6.ForceLayer": 0.458,
+            "core": 43.897,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 9.64,
+            "post": 46.463,
+            "core": 43.897,
+            "unassigned": 0.0
+          },
+          "median_ms": 12.767,
+          "peak_allocated_mib": 22.27
+        },
+        "force_training": {
+          "activity_us": 3840.33,
+          "activities": {
+            "kernel": 1402,
+            "gpu_memcpy": 14
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 3.284,
+            "pre/1.RangeSeparationLayer": 1.072,
+            "pre/2.GaussianRBFLayer": 1.711,
+            "pre/3.RandomAtomEmbedding": 0.398,
+            "post/0.AtomicAffineLayer": 1.334,
+            "post/1.ChargeConservationLayer": 1.567,
+            "post/2.AtomicCharge2DipoleLayer": 0.147,
+            "post/3.ElectrostaticEnergyLayer": 14.003,
+            "post/4.GrimmeD3EnergyLayer": 26.64,
+            "post/5.EnergyReduceLayer": 0.311,
+            "post/6.ForceLayer": 0.193,
+            "core": 48.521,
+            "unassigned": 0.818
+          },
+          "unassigned_top_us": {
+            "aten::mean": 8.96,
+            "aten::mul": 6.27,
+            "aten::copy_": 4.832,
+            "aten::div": 4.064,
+            "aten::pow": 3.904
+          },
+          "phases": {
+            "pre": 6.465,
+            "post": 44.195,
+            "core": 48.521,
+            "unassigned": 0.818
+          },
+          "median_ms": 31.152,
+          "peak_allocated_mib": 26.01
+        }
+      },
+      "painn": {
+        "energy_forces": {
+          "activity_us": 1116.281,
+          "activities": {
+            "kernel": 349,
+            "gpu_memcpy": 3
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 4.905,
+            "pre/1.RangeSeparationLayer": 9.297,
+            "pre/2.BesselRBFLayer": 4.739,
+            "pre/3.RandomAtomEmbedding": 0.906,
+            "post/0.SimpleReadout": 2.867,
+            "post/1.EnergyReduceLayer": 0.654,
+            "post/2.ForceLayer": 0.803,
+            "core": 75.831,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 19.847,
+            "post": 4.324,
+            "core": 75.831,
+            "unassigned": 0.0
+          },
+          "median_ms": 10.733,
+          "peak_allocated_mib": 25.24
+        },
+        "force_training": {
+          "activity_us": 3349.353,
+          "activities": {
+            "kernel": 1097,
+            "gpu_memcpy": 9
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 3.93,
+            "pre/1.RangeSeparationLayer": 5.705,
+            "pre/2.BesselRBFLayer": 5.164,
+            "pre/3.RandomAtomEmbedding": 0.466,
+            "post/0.SimpleReadout": 3.556,
+            "post/1.EnergyReduceLayer": 0.32,
+            "post/2.ForceLayer": 0.307,
+            "core": 79.59,
+            "unassigned": 0.962
+          },
+          "unassigned_top_us": {
+            "aten::mean": 8.863,
+            "aten::mul": 6.272,
+            "aten::copy_": 5.631,
+            "aten::pow": 4.353,
+            "aten::div": 4.0
+          },
+          "phases": {
+            "pre": 15.265,
+            "post": 4.183,
+            "core": 79.59,
+            "unassigned": 0.962
+          },
+          "median_ms": 26.914,
+          "peak_allocated_mib": 29.4
+        }
+      },
+      "et": {
+        "energy_forces": {
+          "activity_us": 2458.044,
+          "activities": {
+            "kernel": 785,
+            "gpu_memcpy": 13
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 2.346,
+            "pre/1.RangeSeparationLayer": 3.96,
+            "pre/2.ExpNormalSmearing": 3.713,
+            "pre/3.RandomAtomEmbedding": 0.397,
+            "post/0.SimpleReadout": 1.32,
+            "post/1.EnergyReduceLayer": 0.308,
+            "post/2.ForceLayer": 0.253,
+            "core": 87.703,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 10.416,
+            "post": 1.881,
+            "core": 87.703,
+            "unassigned": 0.0
+          },
+          "median_ms": 23.926,
+          "peak_allocated_mib": 36.57
+        },
+        "force_training": {
+          "activity_us": 8509.601,
+          "activities": {
+            "kernel": 2871,
+            "gpu_memcpy": 27
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 1.591,
+            "pre/1.RangeSeparationLayer": 2.153,
+            "pre/2.ExpNormalSmearing": 2.46,
+            "pre/3.RandomAtomEmbedding": 0.21,
+            "post/0.SimpleReadout": 1.396,
+            "post/1.EnergyReduceLayer": 0.129,
+            "post/2.ForceLayer": 0.091,
+            "core": 91.599,
+            "unassigned": 0.369
+          },
+          "unassigned_top_us": {
+            "aten::mean": 9.024,
+            "aten::mul": 6.239,
+            "aten::copy_": 4.799,
+            "aten::pow": 4.192,
+            "aten::div": 4.064
+          },
+          "phases": {
+            "pre": 6.414,
+            "post": 1.616,
+            "core": 91.599,
+            "unassigned": 0.369
+          },
+          "median_ms": 66.341,
+          "peak_allocated_mib": 61.83
+        }
+      },
+      "equiformer_v3": {
+        "energy_forces": {
+          "activity_us": 5333.226,
+          "activities": {
+            "kernel": 1252,
+            "gpu_memcpy": 68
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 1.021,
+            "pre/1.RangeSeparationLayer": 1.344,
+            "pre/2.GaussianRBFLayer": 0.499,
+            "pre/3.RandomAtomEmbedding": 0.188,
+            "post/0.SimpleReadout": 0.269,
+            "post/1.EnergyReduceLayer": 0.152,
+            "post/2.ForceLayer": 0.164,
+            "core": 94.597,
+            "unassigned": 1.765
+          },
+          "unassigned_top_us": {
+            "aten::copy_": 91.103,
+            "aten::fill_": 3.007
+          },
+          "phases": {
+            "pre": 3.052,
+            "post": 0.585,
+            "core": 94.597,
+            "unassigned": 1.765
+          },
+          "median_ms": 39.619,
+          "peak_allocated_mib": 65.49
+        },
+        "force_training": {
+          "activity_us": 15768.819,
+          "activities": {
+            "kernel": 4377,
+            "gpu_memcpy": 180
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.828,
+            "pre/1.RangeSeparationLayer": 0.593,
+            "pre/2.GaussianRBFLayer": 0.394,
+            "pre/3.RandomAtomEmbedding": 0.098,
+            "post/0.SimpleReadout": 0.226,
+            "post/1.EnergyReduceLayer": 0.072,
+            "post/2.ForceLayer": 0.067,
+            "core": 94.936,
+            "unassigned": 2.786
+          },
+          "unassigned_top_us": {
+            "aten::copy_": 312.218,
+            "aten::fill_": 57.595,
+            "aten::add_": 43.682,
+            "aten::mean": 8.96,
+            "aten::mul": 6.336
+          },
+          "phases": {
+            "pre": 1.913,
+            "post": 0.365,
+            "core": 94.936,
+            "unassigned": 2.786
+          },
+          "median_ms": 118.852,
+          "peak_allocated_mib": 115.18
+        }
+      },
+      "geodite": {
+        "energy_forces": {
+          "activity_us": 6037.405,
+          "activities": {
+            "kernel": 1656,
+            "gpu_memcpy": 17
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.881,
+            "pre/1.RangeSeparationLayer": 0.615,
+            "pre/2.BesselRBFLayer": 0.832,
+            "pre/3.RadialWindowLayer": 3.925,
+            "pre/4.RandomAtomEmbedding": 0.162,
+            "post/0.IsolatedAtomResidualLayer": 0.034,
+            "post/1.HierachicalReadout": 1.366,
+            "post/2.ScreenedZBLRepulsionEnergyLayer": 3.174,
+            "post/3.EnergyReduceLayer": 0.14,
+            "post/4.ForceLayer": 0.095,
+            "core": 88.775,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 6.415,
+            "post": 4.809,
+            "core": 88.775,
+            "unassigned": 0.0
+          },
+          "median_ms": 40.09,
+          "peak_allocated_mib": 69.1
+        },
+        "force_training": {
+          "activity_us": 18754.682,
+          "activities": {
+            "kernel": 5624,
+            "gpu_memcpy": 45
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.734,
+            "pre/1.RangeSeparationLayer": 0.308,
+            "pre/2.BesselRBFLayer": 0.911,
+            "pre/3.RadialWindowLayer": 3.98,
+            "pre/4.RandomAtomEmbedding": 0.076,
+            "post/0.IsolatedAtomResidualLayer": 0.021,
+            "post/1.HierachicalReadout": 0.919,
+            "post/2.ScreenedZBLRepulsionEnergyLayer": 3.03,
+            "post/3.EnergyReduceLayer": 0.06,
+            "post/4.ForceLayer": 0.04,
+            "core": 89.753,
+            "unassigned": 0.167
+          },
+          "unassigned_top_us": {
+            "aten::mean": 9.089,
+            "aten::mul": 6.176,
+            "aten::copy_": 4.832,
+            "aten::div": 4.16,
+            "aten::pow": 4.064
+          },
+          "phases": {
+            "pre": 6.009,
+            "post": 4.07,
+            "core": 89.753,
+            "unassigned": 0.167
+          },
+          "median_ms": 129.099,
+          "peak_allocated_mib": 124.52
+        }
+      },
+      "penne": {
+        "energy_forces": {
+          "activity_us": 4825.293,
+          "activities": {
+            "kernel": 1622,
+            "gpu_memcpy": 50,
+            "gpu_memset": 2
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 1.346,
+            "pre/1.RangeSeparationLayer": 0.842,
+            "pre/2.RandomAtomEmbedding": 0.209,
+            "pre/3.VirtualSiteEmbeddingLayer": 0.733,
+            "post/0.VirtualSiteReadoutLayer": 5.561,
+            "post/1.DrudeEnergyLayer": 31.825,
+            "post/2.SoftenedDispersionEnergyLayer": 6.125,
+            "post/3.EnergyReduceLayer": 0.293,
+            "post/4.ForceLayer": 0.133,
+            "core": 52.488,
+            "unassigned": 0.444
+          },
+          "unassigned_top_us": {
+            "unlinked": 21.439
+          },
+          "phases": {
+            "pre": 3.13,
+            "post": 43.937,
+            "core": 52.488,
+            "unassigned": 0.444
+          },
+          "median_ms": 28.135,
+          "peak_allocated_mib": 22.63
+        },
+        "force_training": {
+          "activity_us": 13194.716,
+          "activities": {
+            "kernel": 4723,
+            "gpu_memcpy": 101,
+            "gpu_memset": 2
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 1.068,
+            "pre/1.RangeSeparationLayer": 0.437,
+            "pre/2.RandomAtomEmbedding": 0.111,
+            "pre/3.VirtualSiteEmbeddingLayer": 0.359,
+            "post/0.VirtualSiteReadoutLayer": 5.756,
+            "post/1.DrudeEnergyLayer": 33.448,
+            "post/2.SoftenedDispersionEnergyLayer": 5.222,
+            "post/3.EnergyReduceLayer": 0.122,
+            "post/4.ForceLayer": 0.061,
+            "core": 53.002,
+            "unassigned": 0.414
+          },
+          "unassigned_top_us": {
+            "unlinked": 21.312,
+            "aten::mean": 9.216,
+            "aten::mul": 6.815,
+            "aten::copy_": 5.472,
+            "aten::div": 4.384
+          },
+          "phases": {
+            "pre": 1.975,
+            "post": 44.609,
+            "core": 53.002,
+            "unassigned": 0.414
+          },
+          "median_ms": 103.89,
+          "peak_allocated_mib": 31.11
+        }
+      },
+      "mace_polar": {
+        "energy_forces": {
+          "activity_us": 8582.492,
+          "activities": {
+            "kernel": 3238,
+            "gpu_memcpy": 150,
+            "gpu_memset": 66
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.641,
+            "pre/1.RangeSeparationLayer": 0.425,
+            "pre/2.BesselRBFLayer": 1.744,
+            "pre/3.RandomAtomEmbedding": 0.111,
+            "post/0.MACEEnergyReadout": 1.198,
+            "post/1.AtomicAffineLayer": 0.127,
+            "post/2.PolarFieldLayer": 72.619,
+            "post/3.EnergyReduceLayer": 0.112,
+            "post/4.ForceLayer": 0.073,
+            "core": 18.449,
+            "unassigned": 4.501
+          },
+          "unassigned_top_us": {
+            "aten::copy_": 331.361,
+            "aten::mul": 54.944
+          },
+          "phases": {
+            "pre": 2.921,
+            "post": 74.129,
+            "core": 18.449,
+            "unassigned": 4.501
+          },
+          "median_ms": 85.279,
+          "peak_allocated_mib": 22.69
+        },
+        "force_training": {
+          "activity_us": 22451.037,
+          "activities": {
+            "kernel": 8620,
+            "gpu_memcpy": 407,
+            "gpu_memset": 132
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.623,
+            "pre/1.RangeSeparationLayer": 0.265,
+            "pre/2.BesselRBFLayer": 1.831,
+            "pre/3.RandomAtomEmbedding": 0.068,
+            "post/0.MACEEnergyReadout": 1.709,
+            "post/1.AtomicAffineLayer": 0.119,
+            "post/2.PolarFieldLayer": 66.556,
+            "post/3.EnergyReduceLayer": 0.056,
+            "post/4.ForceLayer": 0.035,
+            "core": 22.164,
+            "unassigned": 6.574
+          },
+          "unassigned_top_us": {
+            "aten::copy_": 1051.153,
+            "aten::fill_": 166.174,
+            "aten::mul": 165.401,
+            "aten::add_": 74.11,
+            "aten::mean": 9.279
+          },
+          "phases": {
+            "pre": 2.787,
+            "post": 68.475,
+            "core": 22.164,
+            "unassigned": 6.574
+          },
+          "median_ms": 242.916,
+          "peak_allocated_mib": 28.6
+        }
+      }
+    },
+    "explicit_physics": false
+  },
+  "large": {
+    "torch": "2.13.0+cu126",
+    "device": "Tesla V100-PCIE-32GB",
+    "seed": 41,
+    "repeats": 6,
+    "source": "HcgC 545 frame 0",
+    "atoms": 545,
+    "pairs": 296480,
+    "rotation_vector_rad": null,
+    "precision": "FP32, highest, eager",
+    "protocol": "Initialized default model and cutoffs. Frozen force inference and backward of mean(E²) + mean(F²) without optimizer. Three warmups, synchronized medians. Peak allocation includes inputs and model. Percentages are a separate single-step sum of CUDA kernels, copies and memsets. Derivatives inherit the layer that created the forward operation. Unlinked work remains unassigned.",
+    "models": {
+      "physnet": {
+        "energy_forces": {
+          "activity_us": 15712.236,
+          "activities": {
+            "kernel": 990,
+            "gpu_memcpy": 8,
+            "gpu_memset": 16
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 1.209,
+            "pre/1.RangeSeparationLayer": 0.979,
+            "pre/2.ExponentialGaussianRBFLayer": 7.308,
+            "pre/3.RandomAtomEmbedding": 0.026,
+            "post/0.AtomicAffineLayer": 0.181,
+            "post/1.ChargeConservationLayer": 0.29,
+            "post/2.AtomicCharge2DipoleLayer": 0.068,
+            "post/3.ElectrostaticEnergyLayer": 3.087,
+            "post/4.GrimmeD3EnergyLayer": 5.804,
+            "post/5.EnergyReduceLayer": 0.088,
+            "post/6.ForceLayer": 0.039,
+            "core": 80.92,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 9.522,
+            "post": 9.557,
+            "core": 80.92,
+            "unassigned": 0.0
+          },
+          "median_ms": 20.661,
+          "peak_allocated_mib": 831.15
+        },
+        "force_training": {
+          "activity_us": 56423.53,
+          "activities": {
+            "kernel": 3408,
+            "gpu_memcpy": 17,
+            "gpu_memset": 79
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.919,
+            "pre/1.RangeSeparationLayer": 0.532,
+            "pre/2.ExponentialGaussianRBFLayer": 6.871,
+            "pre/3.RandomAtomEmbedding": 0.069,
+            "post/0.AtomicAffineLayer": 0.13,
+            "post/1.ChargeConservationLayer": 0.136,
+            "post/2.AtomicCharge2DipoleLayer": 0.018,
+            "post/3.ElectrostaticEnergyLayer": 2.129,
+            "post/4.GrimmeD3EnergyLayer": 23.816,
+            "post/5.EnergyReduceLayer": 0.041,
+            "post/6.ForceLayer": 0.014,
+            "core": 65.272,
+            "unassigned": 0.052
+          },
+          "unassigned_top_us": {
+            "aten::mean": 8.768,
+            "aten::mul": 7.36,
+            "aten::div": 4.16,
+            "aten::pow": 3.649,
+            "aten::copy_": 2.848
+          },
+          "phases": {
+            "pre": 8.391,
+            "post": 26.284,
+            "core": 65.272,
+            "unassigned": 0.052
+          },
+          "median_ms": 78.301,
+          "peak_allocated_mib": 1872.72
+        }
+      },
+      "spookynet": {
+        "energy_forces": {
+          "activity_us": 11334.247,
+          "activities": {
+            "kernel": 1991,
+            "gpu_memcpy": 9
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 1.787,
+            "pre/1.RangeSeparationLayer": 1.381,
+            "pre/2.ExponentialBernsteinRBFLayer": 1.223,
+            "pre/3.NuclearEmbedding": 0.027,
+            "pre/4.ElectronicEmbedding": 1.014,
+            "pre/5.ElectronicEmbedding": 0.769,
+            "pre/6.GatherAtomEmbedding": 0.03,
+            "post/0.AtomicAffineLayer": 0.249,
+            "post/1.ChargeConservationLayer": 0.402,
+            "post/2.AtomicCharge2DipoleLayer": 0.09,
+            "post/3.ZBLRepulsionEnergyLayer": 0.514,
+            "post/4.ElectrostaticEnergyLayer": 4.605,
+            "post/5.GrimmeD4EnergyLayer": 9.468,
+            "post/6.EnergyReduceLayer": 0.136,
+            "post/7.ForceLayer": 0.055,
+            "core": 78.251,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 6.231,
+            "post": 15.519,
+            "core": 78.251,
+            "unassigned": 0.0
+          },
+          "median_ms": 41.532,
+          "peak_allocated_mib": 329.72
+        },
+        "force_training": {
+          "activity_us": 35818.06,
+          "activities": {
+            "kernel": 6794,
+            "gpu_memcpy": 26,
+            "gpu_memset": 3
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 1.527,
+            "pre/1.RangeSeparationLayer": 0.915,
+            "pre/2.ExponentialBernsteinRBFLayer": 0.982,
+            "pre/3.NuclearEmbedding": 0.107,
+            "pre/4.ElectronicEmbedding": 0.953,
+            "pre/5.ElectronicEmbedding": 0.901,
+            "pre/6.GatherAtomEmbedding": 0.01,
+            "post/0.AtomicAffineLayer": 0.205,
+            "post/1.ChargeConservationLayer": 0.213,
+            "post/2.AtomicCharge2DipoleLayer": 0.028,
+            "post/3.ZBLRepulsionEnergyLayer": 0.523,
+            "post/4.ElectrostaticEnergyLayer": 3.793,
+            "post/5.GrimmeD4EnergyLayer": 6.433,
+            "post/6.EnergyReduceLayer": 0.062,
+            "post/7.ForceLayer": 0.023,
+            "core": 83.233,
+            "unassigned": 0.094
+          },
+          "unassigned_top_us": {
+            "aten::mean": 8.736,
+            "aten::mul": 7.872,
+            "aten::div": 4.672,
+            "aten::pow": 4.48,
+            "aten::copy_": 4.255
+          },
+          "phases": {
+            "pre": 5.395,
+            "post": 11.28,
+            "core": 83.233,
+            "unassigned": 0.094
+          },
+          "median_ms": 143.927,
+          "peak_allocated_mib": 718.86
+        }
+      },
+      "so3lr": {
+        "energy_forces": {
+          "activity_us": 13040.81,
+          "activities": {
+            "kernel": 1660,
+            "gpu_memcpy": 9,
+            "gpu_memset": 80
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 1.557,
+            "pre/1.RangeSeparationLayer": 1.13,
+            "pre/2.BernsteinRBFLayer": 1.07,
+            "pre/3.RandomAtomEmbedding": 0.026,
+            "pre/4.ChargeSpinEmbeddingLayer": 0.748,
+            "pre/5.ChargeSpinEmbeddingLayer": 0.49,
+            "pre/6.GatherAtomEmbedding": 0.04,
+            "post/0.SimpleReadout": 0.221,
+            "post/1.AtomicAffineLayer": 0.104,
+            "post/2.ChargeConservationLayer": 0.358,
+            "post/3.HirshfeldReadout": 0.402,
+            "post/4.ZBLRepulsionEnergyLayer": 1.299,
+            "post/5.ElectrostaticEnergyLayer": 7.966,
+            "post/6.TSQDODispersionEnergyLayer": 16.175,
+            "post/7.AtomicCharge2DipoleLayer": 0.08,
+            "post/8.EnergyReduceLayer": 0.143,
+            "post/9.ForceLayer": 0.068,
+            "core": 68.122,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 5.061,
+            "post": 26.816,
+            "core": 68.122,
+            "unassigned": 0.0
+          },
+          "median_ms": 29.906,
+          "peak_allocated_mib": 413.68
+        },
+        "force_training": {
+          "activity_us": 38267.631,
+          "activities": {
+            "kernel": 5295,
+            "gpu_memcpy": 29,
+            "gpu_memset": 204
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 1.429,
+            "pre/1.RangeSeparationLayer": 0.756,
+            "pre/2.BernsteinRBFLayer": 0.942,
+            "pre/3.RandomAtomEmbedding": 0.099,
+            "pre/4.ChargeSpinEmbeddingLayer": 0.728,
+            "pre/5.ChargeSpinEmbeddingLayer": 0.707,
+            "pre/6.GatherAtomEmbedding": 0.02,
+            "post/0.SimpleReadout": 0.285,
+            "post/1.AtomicAffineLayer": 0.067,
+            "post/2.ChargeConservationLayer": 0.214,
+            "post/3.HirshfeldReadout": 0.553,
+            "post/4.ZBLRepulsionEnergyLayer": 1.214,
+            "post/5.ElectrostaticEnergyLayer": 6.235,
+            "post/6.TSQDODispersionEnergyLayer": 13.996,
+            "post/7.AtomicCharge2DipoleLayer": 0.027,
+            "post/8.EnergyReduceLayer": 0.066,
+            "post/9.ForceLayer": 0.03,
+            "core": 72.478,
+            "unassigned": 0.156
+          },
+          "unassigned_top_us": {
+            "aten::copy_": 30.656,
+            "aten::mean": 9.055,
+            "aten::mul": 7.648,
+            "aten::div": 5.056,
+            "aten::pow": 3.839
+          },
+          "phases": {
+            "pre": 4.681,
+            "post": 22.687,
+            "core": 72.478,
+            "unassigned": 0.156
+          },
+          "median_ms": 86.76,
+          "peak_allocated_mib": 1028.93
+        }
+      },
+      "tensornet2": {
+        "energy_forces": {
+          "activity_us": 30772.734,
+          "activities": {
+            "kernel": 1444,
+            "gpu_memcpy": 56,
+            "gpu_memset": 52
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.672,
+            "pre/1.RangeSeparationLayer": 0.439,
+            "pre/2.ExpNormalSmearing": 0.465,
+            "pre/3.RandomAtomEmbedding": 0.011,
+            "post/0.SimpleReadout": 0.139,
+            "post/1.WeightedCoulombEnergyLayer": 5.271,
+            "post/2.EnergyReduceLayer": 0.056,
+            "post/3.ForceLayer": 0.03,
+            "core": 92.916,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 1.587,
+            "post": 5.496,
+            "core": 92.916,
+            "unassigned": 0.0
+          },
+          "median_ms": 37.63,
+          "peak_allocated_mib": 809.04
+        },
+        "force_training": {
+          "activity_us": 90053.812,
+          "activities": {
+            "kernel": 4294,
+            "gpu_memcpy": 82,
+            "gpu_memset": 117
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.612,
+            "pre/1.RangeSeparationLayer": 0.271,
+            "pre/2.ExpNormalSmearing": 0.427,
+            "pre/3.RandomAtomEmbedding": 0.046,
+            "post/0.SimpleReadout": 0.175,
+            "post/1.WeightedCoulombEnergyLayer": 4.343,
+            "post/2.EnergyReduceLayer": 0.027,
+            "post/3.ForceLayer": 0.012,
+            "core": 94.051,
+            "unassigned": 0.035
+          },
+          "unassigned_top_us": {
+            "aten::mean": 9.12,
+            "aten::mul": 7.84,
+            "aten::div": 4.735,
+            "aten::pow": 4.288,
+            "aten::copy_": 2.912
+          },
+          "phases": {
+            "pre": 1.356,
+            "post": 4.557,
+            "core": 94.051,
+            "unassigned": 0.035
+          },
+          "median_ms": 98.494,
+          "peak_allocated_mib": 1980.56
+        }
+      },
+      "schnet": {
+        "energy_forces": {
+          "activity_us": 6255.752,
+          "activities": {
+            "kernel": 492,
+            "gpu_memcpy": 8
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 3.11,
+            "pre/1.RangeSeparationLayer": 0.889,
+            "pre/2.GaussianRBFLayer": 4.681,
+            "pre/3.RandomAtomEmbedding": 0.061,
+            "post/0.AtomicAffineLayer": 0.436,
+            "post/1.ChargeConservationLayer": 0.707,
+            "post/2.AtomicCharge2DipoleLayer": 0.162,
+            "post/3.ElectrostaticEnergyLayer": 8.27,
+            "post/4.GrimmeD3EnergyLayer": 14.573,
+            "post/5.EnergyReduceLayer": 0.218,
+            "post/6.ForceLayer": 0.09,
+            "core": 66.801,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 8.741,
+            "post": 24.456,
+            "core": 66.801,
+            "unassigned": 0.0
+          },
+          "median_ms": 10.231,
+          "peak_allocated_mib": 284.0
+        },
+        "force_training": {
+          "activity_us": 28907.833,
+          "activities": {
+            "kernel": 1471,
+            "gpu_memcpy": 15,
+            "gpu_memset": 48
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 1.779,
+            "pre/1.RangeSeparationLayer": 0.267,
+            "pre/2.GaussianRBFLayer": 2.76,
+            "pre/3.RandomAtomEmbedding": 0.146,
+            "post/0.AtomicAffineLayer": 0.248,
+            "post/1.ChargeConservationLayer": 0.264,
+            "post/2.AtomicCharge2DipoleLayer": 0.035,
+            "post/3.ElectrostaticEnergyLayer": 4.665,
+            "post/4.GrimmeD3EnergyLayer": 46.42,
+            "post/5.EnergyReduceLayer": 0.077,
+            "post/6.ForceLayer": 0.029,
+            "core": 43.202,
+            "unassigned": 0.108
+          },
+          "unassigned_top_us": {
+            "aten::mean": 9.055,
+            "aten::mul": 7.488,
+            "aten::div": 4.672,
+            "aten::pow": 4.161,
+            "aten::copy_": 2.879
+          },
+          "phases": {
+            "pre": 4.952,
+            "post": 51.738,
+            "core": 43.202,
+            "unassigned": 0.108
+          },
+          "median_ms": 31.567,
+          "peak_allocated_mib": 972.62
+        }
+      },
+      "painn": {
+        "energy_forces": {
+          "activity_us": 8188.06,
+          "activities": {
+            "kernel": 340,
+            "gpu_memcpy": 3
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 2.476,
+            "pre/1.RangeSeparationLayer": 1.737,
+            "pre/2.BesselRBFLayer": 1.085,
+            "pre/3.RandomAtomEmbedding": 0.043,
+            "post/0.SimpleReadout": 0.528,
+            "post/1.EnergyReduceLayer": 0.171,
+            "post/2.ForceLayer": 0.103,
+            "core": 93.857,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 5.341,
+            "post": 0.802,
+            "core": 93.857,
+            "unassigned": 0.0
+          },
+          "median_ms": 9.675,
+          "peak_allocated_mib": 745.74
+        },
+        "force_training": {
+          "activity_us": 24331.531,
+          "activities": {
+            "kernel": 1093,
+            "gpu_memcpy": 9,
+            "gpu_memset": 1
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 2.217,
+            "pre/1.RangeSeparationLayer": 1.041,
+            "pre/2.BesselRBFLayer": 1.362,
+            "pre/3.RandomAtomEmbedding": 0.171,
+            "post/0.SimpleReadout": 0.665,
+            "post/1.EnergyReduceLayer": 0.084,
+            "post/2.ForceLayer": 0.041,
+            "core": 94.286,
+            "unassigned": 0.134
+          },
+          "unassigned_top_us": {
+            "aten::mean": 9.472,
+            "aten::mul": 7.999,
+            "aten::div": 4.607,
+            "aten::pow": 4.224,
+            "aten::copy_": 2.879
+          },
+          "phases": {
+            "pre": 4.791,
+            "post": 0.79,
+            "core": 94.286,
+            "unassigned": 0.134
+          },
+          "median_ms": 26.447,
+          "peak_allocated_mib": 1166.2
+        }
+      },
+      "et": {
+        "energy_forces": {
+          "activity_us": 23947.658,
+          "activities": {
+            "kernel": 782,
+            "gpu_memcpy": 13,
+            "gpu_memset": 8
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.864,
+            "pre/1.RangeSeparationLayer": 0.576,
+            "pre/2.ExpNormalSmearing": 0.722,
+            "pre/3.RandomAtomEmbedding": 0.014,
+            "post/0.SimpleReadout": 0.196,
+            "post/1.EnergyReduceLayer": 0.06,
+            "post/2.ForceLayer": 0.03,
+            "core": 97.538,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 2.176,
+            "post": 0.286,
+            "core": 97.538,
+            "unassigned": 0.0
+          },
+          "median_ms": 27.534,
+          "peak_allocated_mib": 1595.08
+        },
+        "force_training": {
+          "activity_us": 81608.448,
+          "activities": {
+            "kernel": 2926,
+            "gpu_memcpy": 27,
+            "gpu_memset": 29
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.671,
+            "pre/1.RangeSeparationLayer": 0.297,
+            "pre/2.ExpNormalSmearing": 0.58,
+            "pre/3.RandomAtomEmbedding": 0.051,
+            "post/0.SimpleReadout": 0.209,
+            "post/1.EnergyReduceLayer": 0.026,
+            "post/2.ForceLayer": 0.011,
+            "core": 98.116,
+            "unassigned": 0.039
+          },
+          "unassigned_top_us": {
+            "aten::mean": 9.024,
+            "aten::mul": 7.744,
+            "aten::div": 4.895,
+            "aten::pow": 4.16,
+            "aten::copy_": 2.88
+          },
+          "phases": {
+            "pre": 1.599,
+            "post": 0.246,
+            "core": 98.116,
+            "unassigned": 0.039
+          },
+          "median_ms": 89.88,
+          "peak_allocated_mib": 4108.27
+        }
+      },
+      "equiformer_v3": {
+        "energy_forces": {
+          "activity_us": 98065.941,
+          "activities": {
+            "kernel": 1248,
+            "gpu_memcpy": 68
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.21,
+            "pre/1.RangeSeparationLayer": 0.109,
+            "pre/2.GaussianRBFLayer": 0.079,
+            "pre/3.RandomAtomEmbedding": 0.003,
+            "post/0.SimpleReadout": 0.013,
+            "post/1.EnergyReduceLayer": 0.015,
+            "post/2.ForceLayer": 0.009,
+            "core": 99.036,
+            "unassigned": 0.524
+          },
+          "unassigned_top_us": {
+            "aten::copy_": 500.445,
+            "aten::fill_": 13.343
+          },
+          "phases": {
+            "pre": 0.401,
+            "post": 0.037,
+            "core": 99.036,
+            "unassigned": 0.524
+          },
+          "median_ms": 101.393,
+          "peak_allocated_mib": 3860.5
+        },
+        "force_training": {
+          "activity_us": 216226.342,
+          "activities": {
+            "kernel": 4448,
+            "gpu_memcpy": 180,
+            "gpu_memset": 55
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.255,
+            "pre/1.RangeSeparationLayer": 0.067,
+            "pre/2.GaussianRBFLayer": 0.098,
+            "pre/3.RandomAtomEmbedding": 0.019,
+            "post/0.SimpleReadout": 0.02,
+            "post/1.EnergyReduceLayer": 0.01,
+            "post/2.ForceLayer": 0.005,
+            "core": 98.443,
+            "unassigned": 1.083
+          },
+          "unassigned_top_us": {
+            "aten::copy_": 1629.396,
+            "aten::add_": 454.717,
+            "aten::fill_": 228.984,
+            "aten::mean": 9.6,
+            "aten::mul": 7.616
+          },
+          "phases": {
+            "pre": 0.439,
+            "post": 0.035,
+            "core": 98.443,
+            "unassigned": 1.083
+          },
+          "median_ms": 220.731,
+          "peak_allocated_mib": 7747.1
+        }
+      },
+      "geodite": {
+        "energy_forces": {
+          "activity_us": 115345.457,
+          "activities": {
+            "kernel": 1610,
+            "gpu_memcpy": 17,
+            "gpu_memset": 104
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.179,
+            "pre/1.RangeSeparationLayer": 0.063,
+            "pre/2.BesselRBFLayer": 0.073,
+            "pre/3.RadialWindowLayer": 0.237,
+            "pre/4.RandomAtomEmbedding": 0.003,
+            "post/0.IsolatedAtomResidualLayer": 0.003,
+            "post/1.HierachicalReadout": 0.079,
+            "post/2.ScreenedZBLRepulsionEnergyLayer": 0.066,
+            "post/3.EnergyReduceLayer": 0.014,
+            "post/4.ForceLayer": 0.008,
+            "core": 99.274,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 0.555,
+            "post": 0.17,
+            "core": 99.274,
+            "unassigned": 0.0
+          },
+          "median_ms": 119.355,
+          "peak_allocated_mib": 5918.62
+        },
+        "force_training": {
+          "activity_us": 360979.641,
+          "activities": {
+            "kernel": 5563,
+            "gpu_memcpy": 45,
+            "gpu_memset": 223
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.153,
+            "pre/1.RangeSeparationLayer": 0.032,
+            "pre/2.BesselRBFLayer": 0.089,
+            "pre/3.RadialWindowLayer": 0.238,
+            "pre/4.RandomAtomEmbedding": 0.011,
+            "post/0.IsolatedAtomResidualLayer": 0.002,
+            "post/1.HierachicalReadout": 0.062,
+            "post/2.ScreenedZBLRepulsionEnergyLayer": 0.055,
+            "post/3.EnergyReduceLayer": 0.007,
+            "post/4.ForceLayer": 0.003,
+            "core": 99.34,
+            "unassigned": 0.009
+          },
+          "unassigned_top_us": {
+            "aten::mean": 9.312,
+            "aten::mul": 7.68,
+            "aten::div": 5.12,
+            "aten::pow": 4.352,
+            "aten::copy_": 2.912
+          },
+          "phases": {
+            "pre": 0.523,
+            "post": 0.129,
+            "core": 99.34,
+            "unassigned": 0.009
+          },
+          "median_ms": 365.149,
+          "peak_allocated_mib": 11918.79
+        }
+      },
+      "penne": {
+        "energy_forces": {
+          "activity_us": 62062.165,
+          "activities": {
+            "kernel": 9018,
+            "gpu_memcpy": 88,
+            "gpu_memset": 1034
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.341,
+            "pre/1.RangeSeparationLayer": 0.122,
+            "pre/2.RandomAtomEmbedding": 0.006,
+            "pre/3.VirtualSiteEmbeddingLayer": 0.066,
+            "post/0.VirtualSiteReadoutLayer": 0.559,
+            "post/1.DrudeEnergyLayer": 72.124,
+            "post/2.SoftenedDispersionEnergyLayer": 1.983,
+            "post/3.EnergyReduceLayer": 0.035,
+            "post/4.ForceLayer": 0.016,
+            "core": 24.028,
+            "unassigned": 0.721
+          },
+          "unassigned_top_us": {
+            "unlinked": 447.521
+          },
+          "phases": {
+            "pre": 0.535,
+            "post": 74.717,
+            "core": 24.028,
+            "unassigned": 0.721
+          },
+          "median_ms": 177.3,
+          "peak_allocated_mib": 589.05
+        },
+        "force_training": {
+          "activity_us": 178273.7,
+          "activities": {
+            "kernel": 28193,
+            "gpu_memcpy": 237,
+            "gpu_memset": 2427
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.31,
+            "pre/1.RangeSeparationLayer": 0.065,
+            "pre/2.RandomAtomEmbedding": 0.021,
+            "pre/3.VirtualSiteEmbeddingLayer": 0.046,
+            "post/0.VirtualSiteReadoutLayer": 0.582,
+            "post/1.DrudeEnergyLayer": 72.827,
+            "post/2.SoftenedDispersionEnergyLayer": 1.49,
+            "post/3.EnergyReduceLayer": 0.017,
+            "post/4.ForceLayer": 0.006,
+            "core": 24.364,
+            "unassigned": 0.271
+          },
+          "unassigned_top_us": {
+            "unlinked": 452.027,
+            "aten::mean": 9.413,
+            "aten::mul": 8.037,
+            "aten::div": 4.386,
+            "aten::pow": 4.259
+          },
+          "phases": {
+            "pre": 0.442,
+            "post": 74.922,
+            "core": 24.364,
+            "unassigned": 0.271
+          },
+          "median_ms": 660.848,
+          "peak_allocated_mib": 3399.85
+        }
+      },
+      "mace_polar": {
+        "energy_forces": {
+          "activity_us": 126527.731,
+          "activities": {
+            "kernel": 3260,
+            "gpu_memcpy": 150,
+            "gpu_memset": 92
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.151,
+            "pre/1.RangeSeparationLayer": 0.056,
+            "pre/2.BesselRBFLayer": 0.137,
+            "pre/3.RandomAtomEmbedding": 0.002,
+            "post/0.MACEEnergyReadout": 0.089,
+            "post/1.AtomicAffineLayer": 0.013,
+            "post/2.PolarFieldLayer": 92.937,
+            "post/3.EnergyReduceLayer": 0.012,
+            "post/4.ForceLayer": 0.005,
+            "core": 6.282,
+            "unassigned": 0.317
+          },
+          "unassigned_top_us": {
+            "aten::copy_": 341.727,
+            "aten::mul": 58.976
+          },
+          "phases": {
+            "pre": 0.346,
+            "post": 93.056,
+            "core": 6.282,
+            "unassigned": 0.317
+          },
+          "median_ms": 143.467,
+          "peak_allocated_mib": 2722.03
+        },
+        "force_training": {
+          "activity_us": 306638.322,
+          "activities": {
+            "kernel": 8842,
+            "gpu_memcpy": 407,
+            "gpu_memset": 188
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.173,
+            "pre/1.RangeSeparationLayer": 0.036,
+            "pre/2.BesselRBFLayer": 0.16,
+            "pre/3.RandomAtomEmbedding": 0.012,
+            "post/0.MACEEnergyReadout": 0.163,
+            "post/1.AtomicAffineLayer": 0.012,
+            "post/2.PolarFieldLayer": 90.188,
+            "post/3.EnergyReduceLayer": 0.007,
+            "post/4.ForceLayer": 0.003,
+            "core": 8.754,
+            "unassigned": 0.49
+          },
+          "unassigned_top_us": {
+            "aten::copy_": 1078.548,
+            "aten::mul": 172.724,
+            "aten::fill_": 155.981,
+            "aten::add_": 75.531,
+            "aten::mean": 9.633
+          },
+          "phases": {
+            "pre": 0.381,
+            "post": 90.373,
+            "core": 8.754,
+            "unassigned": 0.49
+          },
+          "median_ms": 328.618,
+          "peak_allocated_mib": 5306.57
+        }
+      }
+    },
+    "explicit_physics": false
+  },
+  "explicit": {
+    "torch": "2.13.0+cu126",
+    "device": "Tesla V100-PCIE-32GB",
+    "seed": 41,
+    "repeats": 6,
+    "source": "HcgC 545 frame 0",
+    "atoms": 545,
+    "pairs": 296480,
+    "rotation_vector_rad": null,
+    "precision": "FP32, highest, eager",
+    "protocol": "Initialized default model and cutoffs. Frozen force inference and backward of mean(E²) + mean(F²) without optimizer. Three warmups, synchronized medians. Peak allocation includes inputs and model. Percentages are a separate single-step sum of CUDA kernels, copies and memsets. Derivatives inherit the layer that created the forward operation. Unlinked work remains unassigned.",
+    "explicit_physics": true,
+    "models": {
+      "schnet": {
+        "energy_forces": {
+          "activity_us": 9403.042,
+          "activities": {
+            "kernel": 474,
+            "gpu_memcpy": 5,
+            "gpu_memset": 8
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 2.051,
+            "pre/1.RangeSeparationLayer": 0.603,
+            "pre/2.GaussianRBFLayer": 3.108,
+            "pre/3.RandomAtomEmbedding": 0.04,
+            "post/0.AtomicAffineLayer": 0.309,
+            "post/1.ChargeConservationLayer": 0.509,
+            "post/2.AtomicCharge2DipoleLayer": 0.11,
+            "post/3.ElectrostaticEnergyLayer": 5.473,
+            "post/4.GrimmeD3EnergyLayer": 43.044,
+            "post/5.EnergyReduceLayer": 0.167,
+            "post/6.ForceLayer": 0.068,
+            "core": 44.518,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 5.802,
+            "post": 49.68,
+            "core": 44.518,
+            "unassigned": 0.0
+          },
+          "median_ms": 10.726,
+          "peak_allocated_mib": 529.42
+        },
+        "force_training": {
+          "activity_us": 154784.659,
+          "activities": {
+            "kernel": 1426,
+            "gpu_memcpy": 14,
+            "gpu_memset": 40
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.332,
+            "pre/1.RangeSeparationLayer": 0.05,
+            "pre/2.GaussianRBFLayer": 0.512,
+            "pre/3.RandomAtomEmbedding": 0.027,
+            "post/0.AtomicAffineLayer": 0.048,
+            "post/1.ChargeConservationLayer": 0.052,
+            "post/2.AtomicCharge2DipoleLayer": 0.007,
+            "post/3.ElectrostaticEnergyLayer": 0.87,
+            "post/4.GrimmeD3EnergyLayer": 89.978,
+            "post/5.EnergyReduceLayer": 0.014,
+            "post/6.ForceLayer": 0.005,
+            "core": 8.083,
+            "unassigned": 0.021
+          },
+          "unassigned_top_us": {
+            "aten::mean": 9.312,
+            "aten::mul": 7.327,
+            "aten::div": 4.928,
+            "aten::pow": 4.288,
+            "aten::copy_": 2.976
+          },
+          "phases": {
+            "pre": 0.921,
+            "post": 90.974,
+            "core": 8.083,
+            "unassigned": 0.021
+          },
+          "median_ms": 156.641,
+          "peak_allocated_mib": 990.33
+        }
+      },
+      "physnet": {
+        "energy_forces": {
+          "activity_us": 18917.633,
+          "activities": {
+            "kernel": 972,
+            "gpu_memcpy": 5,
+            "gpu_memset": 24
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.983,
+            "pre/1.RangeSeparationLayer": 0.815,
+            "pre/2.ExponentialGaussianRBFLayer": 6.076,
+            "pre/3.RandomAtomEmbedding": 0.022,
+            "post/0.AtomicAffineLayer": 0.157,
+            "post/1.ChargeConservationLayer": 0.253,
+            "post/2.AtomicCharge2DipoleLayer": 0.059,
+            "post/3.ElectrostaticEnergyLayer": 2.556,
+            "post/4.GrimmeD3EnergyLayer": 21.432,
+            "post/5.EnergyReduceLayer": 0.083,
+            "post/6.ForceLayer": 0.033,
+            "core": 67.53,
+            "unassigned": 0.0
+          },
+          "unassigned_top_us": {},
+          "phases": {
+            "pre": 7.896,
+            "post": 24.573,
+            "core": 67.53,
+            "unassigned": 0.0
+          },
+          "median_ms": 21.751,
+          "peak_allocated_mib": 995.34
+        },
+        "force_training": {
+          "activity_us": 182415.4,
+          "activities": {
+            "kernel": 3363,
+            "gpu_memcpy": 16,
+            "gpu_memset": 71
+          },
+          "percent": {
+            "pre/0.DistanceLayer": 0.283,
+            "pre/1.RangeSeparationLayer": 0.168,
+            "pre/2.ExponentialGaussianRBFLayer": 2.131,
+            "pre/3.RandomAtomEmbedding": 0.021,
+            "post/0.AtomicAffineLayer": 0.041,
+            "post/1.ChargeConservationLayer": 0.044,
+            "post/2.AtomicCharge2DipoleLayer": 0.006,
+            "post/3.ElectrostaticEnergyLayer": 0.662,
+            "post/4.GrimmeD3EnergyLayer": 76.402,
+            "post/5.EnergyReduceLayer": 0.012,
+            "post/6.ForceLayer": 0.004,
+            "core": 20.209,
+            "unassigned": 0.017
+          },
+          "unassigned_top_us": {
+            "aten::mean": 9.536,
+            "aten::mul": 6.944,
+            "aten::div": 4.416,
+            "aten::pow": 3.904,
+            "aten::copy_": 2.975
+          },
+          "phases": {
+            "pre": 2.603,
+            "post": 77.171,
+            "core": 20.209,
+            "unassigned": 0.017
+          },
+          "median_ms": 190.284,
+          "peak_allocated_mib": 1878.56
+        }
+      }
+    }
+  }
+}

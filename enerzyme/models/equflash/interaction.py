@@ -163,6 +163,16 @@ class EquFlashConvolution(nn.Module):
         return frozen_tensor_product_modules(self)
 
     @torch.jit.unused
+    def stream_budget(self, features, num_edges):
+        """Return the tile size only when this convolution will use the MD kernel."""
+        if not self.training and md_cuda_enabled(features) and (
+                features.dtype != torch.float32 or torch.get_float32_matmul_precision() == "highest"):
+            budget = self._edge_budget(features)
+            if num_edges > budget and self._can_stream():
+                return budget
+        return None
+
+    @torch.jit.unused
     def _stream(self, features, sph, rbf, sender, receiver, budget):
         from ..mp.message.tensor_product_tiles import streamed_tensor_product
         out = streamed_tensor_product(self.tp, features, sph, rbf, sender, receiver, budget,
@@ -178,11 +188,9 @@ class EquFlashConvolution(nn.Module):
         idx_receiver: Tensor,
     ) -> Tensor:
         if not torch.jit.is_scripting() and not torch.compiler.is_compiling():
-            if md_cuda_enabled(features) and not self.training and (
-                    features.dtype != torch.float32 or torch.get_float32_matmul_precision() == "highest"):
-                budget = self._edge_budget(features)
-                if idx_sender.numel() > budget and self._can_stream():
-                    return self._stream(features, sph, rbf, idx_sender, idx_receiver, budget)
+            budget = self.stream_budget(features, idx_sender.numel())
+            if budget is not None:
+                return self._stream(features, sph, rbf, idx_sender, idx_receiver, budget)
         return irreps_convolution(
             self.tp, self.weight_nn, features, idx_sender, idx_receiver, sph, rbf, denominator=self.denominator
         )

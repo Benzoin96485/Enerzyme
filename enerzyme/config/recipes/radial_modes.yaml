@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# Each ordered pair selects a separate mixture of four shared radial modes
+# for each output channel. The mode bank works with any scalar radial basis.
+schema: 2
+channels: 12
+num_rbf: 8
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+blocks:
+  filter:
+    ops:
+      - [profiles, linear_no_bias, rbf, 4]
+      - [source, sender, x]
+      - [target, receiver, x]
+      - [pair, concat, target, source]
+      - [logits, linear, pair, 4C]
+      - [coefficients, tanh, logits]
+      - [filter, mix_modes, coefficients, profiles]
+      - [message, mul, filter, window]
+      - [delta, sum_receiver, message]
+      - [updated, add, x, delta]
+    returns: [updated]
+schedule: [filter]

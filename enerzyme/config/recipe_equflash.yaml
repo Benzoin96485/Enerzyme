@@ -1,0 +1,87 @@
+# EquFlash, three independent convolutions with degrees 0, 1 and 2.
+# The middle block retains all eleven allowed natural-parity product paths.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 16
+        num_rbf: 8
+        max_Za: 94
+        cutoff_sr: 6.0
+        cuton: 5.5
+        cutoff_fn: xplor
+        e3nn_codegen: fx
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          state:
+            polar: {domain: node, irrep: 1o, width: C}
+            quad: {domain: node, irrep: 2e, width: C}
+          blocks:
+            first:
+              ops:
+                # Scalar input can only contribute to the scalar part of this skip.
+                - [skip, irreps_linear, x, {out: &expanded 3Cx0e + Cx1o + Cx2e, allow_missing: true}]
+                - [pre, irreps_linear, x, Cx0e]
+                - &sources
+                  sequence:
+                    - [neighbor, sender, pre]
+                    - [sh, irreps_harmonics, 2]
+                - &three [weights, radial_mlp, rbf, {widths: [32, 32, 3C], style: e3nn}]
+                - &convolution
+                  sequence:
+                    - [message, irreps_tp, neighbor, sh, weights, [0e, 1o, 2e]]
+                    - [pooled, sum_receiver, message]
+                    - &divide [normalized, divide, pooled, {value: 1.0, trainable: false, skip_empty: true}]
+                    - [post, irreps_linear, normalized, *expanded]
+                    - &add [full, add, post, skip]
+                    - [[scalar, vector, tensor], irreps_gate, full, &hidden Cx0e + Cx1o + Cx2e]
+              returns: {x: scalar, polar: vector, quad: tensor}
+            middle:
+              ops:
+                - &pack
+                  sequence:
+                    - [higher, irreps_pack, polar, quad]
+                    - [nodes, irreps_pack, x, higher]
+                - [skip, irreps_linear, nodes, *expanded]
+                - &pre [pre, irreps_linear, nodes, *hidden]
+                - *sources
+                - [weights, radial_mlp, rbf, {widths: [32, 32, 11C], style: e3nn}]
+                - *convolution
+              returns: {x: scalar, polar: vector, quad: tensor}
+            final:
+              ops:
+                - *pack
+                - [skip, irreps_linear, nodes, Cx0e]
+                - *pre
+                - *sources
+                - *three
+                - [message, irreps_tp, neighbor, sh, weights, [0e]]
+                - [pooled, sum_receiver, message]
+                - *divide
+                - [post, irreps_linear, normalized, Cx0e]
+                - *add
+                - [scalar, irreps_gate, full, Cx0e]
+              returns: {x: scalar, polar: polar, quad: quad}
+          schedule: [first, middle, final]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: equflash, trainable: true, apply_cutoff_fn: true}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: two_layer
+            activation_fn: swish
+            activation_params: {dim_feature: 1, initial_alpha: 1.0, initial_beta: 1.0, learnable: false}
+            keep_feature: false
+        - name: EnergyReduce
+        - name: Force

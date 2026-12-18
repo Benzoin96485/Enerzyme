@@ -27,6 +27,7 @@ Modelhub:
         Hartree_in_E: 1.0
       layers:
         - name: RangeSeparation
+        - name: FACTORadial
         - name: Core
           params:
             preset: custom

@@ -5,6 +5,10 @@ import copy
 from typing import List, Optional
 
 from torch.nn import Linear
+from .coefficient_mapping import reorder_embedding
+from .utils import (
+    can_pack_frozen_pair, can_pack_pair, complex_pair, frozen_order_input, order_block_sizes, packed_complex_pair,
+)
 from ..sph.embedding import SO3_Embedding
 from ...nn.radial_mlp import RadialFunction
 
@@ -52,14 +56,11 @@ class SO2_m_Convolution(torch.nn.Module):
 
 
     def forward(self, x_m):
-        x_m = self.fc(x_m)
-        x_r = x_m.narrow(2, 0, self.fc.out_features // 2)
-        x_i = x_m.narrow(2, self.fc.out_features // 2, self.fc.out_features // 2)
-        x_m_r = x_r.narrow(1, 0, 1) - x_i.narrow(1, 1, 1) #x_r[:, 0] - x_i[:, 1]
-        x_m_i = x_r.narrow(1, 1, 1) + x_i.narrow(1, 0, 1) #x_r[:, 1] + x_i[:, 0]
-        x_out = torch.cat((x_m_r, x_m_i), dim=1)
-        
-        return x_out
+        if getattr(self, "pack", False):
+            if can_pack_pair(self.fc, x_m) or can_pack_frozen_pair(self.fc, x_m):
+                return packed_complex_pair(x_m, self.fc.weight)
+            x_m = frozen_order_input(self.fc, x_m)
+        return complex_pair(self.fc(x_m))
 
 
 class SO2_Convolution(torch.nn.Module):
@@ -136,74 +137,54 @@ class SO2_Convolution(torch.nn.Module):
 
     def forward(self, x, x_edge):
 
-        num_edges = len(x_edge)
+        reorder_embedding(x, self.mappingReduced, to_degree=False)
+        radial = self.rad_func(x_edge) if self.rad_func is not None else None
+        result = self._forward_orders(x.embedding, radial=radial)
+        if self.extra_m0_output_channels is not None:
+            result, extra = result
+        embedding = SO3_Embedding(
+            0, x.lmax_list.copy(), self.m_output_channels, device=x.device, dtype=x.dtype
+        )
+        embedding.set_embedding(result)
+        embedding.set_lmax_mmax(self.lmax_list.copy(), self.mmax_list.copy())
+        reorder_embedding(embedding, self.mappingReduced, to_degree=True)
+        return (embedding, extra) if self.extra_m0_output_channels is not None else embedding
+
+    def _forward_orders(self, x, contract=None, *, radial=None):
+        """The recipe can supply already modulated order-major coefficients."""
+        num_edges = x.shape[0]
         out = []
-
-        # Reshape the spherical harmonics based on m (order)
-        x._m_primary(self.mappingReduced)
-
-        # radial function
-        if self.rad_func is not None:
-            x_edge = self.rad_func(x_edge)
-        offset_rad = 0
+        sizes = self.mappingReduced.order_sizes
+        parts = x.split(order_block_sizes(sizes), dim=1)
+        filters = None
+        if radial is not None:
+            widths = tuple(n * self.sphere_channels for n in sizes)
+            filters = radial.split(widths, dim=1)
 
         # Compute m=0 coefficients separately since they only have real values (no imaginary)
-        x_0 = x.embedding.narrow(1, 0, self.mappingReduced.order_sizes[0])
-        x_0 = x_0.reshape(num_edges, self.fc_m0.in_features)
-        if self.rad_func is not None:
-            x_edge_0 = x_edge.narrow(1, 0, self.fc_m0.in_features)
-            x_0 = x_0 * x_edge_0
+        x_0 = parts[0].reshape(num_edges, self.fc_m0.in_features)
+        if filters is not None:
+            x_0 = x_0 * filters[0]
         x_0 = self.fc_m0(x_0)
 
         x_0_extra = None
         # extract extra m0 features 
         if self.extra_m0_output_channels is not None:
-            x_0_extra = x_0.narrow(-1, 0, self.extra_m0_output_channels)
-            x_0 = x_0.narrow(-1, self.extra_m0_output_channels, (self.fc_m0.out_features - self.extra_m0_output_channels))
-        
-        x_0 = x_0.view(num_edges, self.fc_m0.in_features // self.sphere_channels, self.m_output_channels)
-        #x.embedding[:, 0 : self.mappingReduced.order_sizes[0]] = x_0
-        out.append(x_0)
-        offset_rad = offset_rad + self.fc_m0.in_features
+            x_0_extra, x_0 = x_0.split(
+                (self.extra_m0_output_channels, sizes[0] * self.m_output_channels), dim=1
+            )
+        out.append(x_0.view(num_edges, sizes[0], self.m_output_channels))
 
         # Compute the values for the m > 0 coefficients
-        offset = self.mappingReduced.order_sizes[0]
-        for m in range(1, max(self.mmax_list) + 1):
-            # Get the m order coefficients
-            x_m = x.embedding.narrow(1, offset, 2 * self.mappingReduced.order_sizes[m])
-            x_m = x_m.reshape(num_edges, 2, self.so2_m_conv[m - 1].fc.in_features)
-
-            # Perform SO(2) convolution
-            if self.rad_func is not None:
-                x_edge_m = x_edge.narrow(1, offset_rad, self.so2_m_conv[m - 1].fc.in_features)
-                x_edge_m = x_edge_m.reshape(num_edges, 1, self.so2_m_conv[m - 1].fc.in_features)
-                x_m = x_m * x_edge_m
-            x_m = self.so2_m_conv[m - 1](x_m)
-            x_m = x_m.view(num_edges, self.so2_m_conv[m - 1].fc.out_features // self.m_output_channels, self.m_output_channels)
-            #x.embedding[:, offset : offset + 2 * self.mappingReduced.order_sizes[m]] = x_m
-            out.append(x_m)
-            offset = offset + 2 * self.mappingReduced.order_sizes[m]
-            offset_rad = offset_rad + self.so2_m_conv[m - 1].fc.in_features
+        for m, conv in enumerate(self.so2_m_conv, 1):
+            x_m = parts[m].reshape(num_edges, 2, conv.fc.in_features)
+            if filters is not None:
+                x_m = x_m * filters[m].unsqueeze(1)
+            value = conv(x_m) if contract is None else torch.stack(contract(x_m, conv.fc.weight), dim=1)
+            out.append(value.view(num_edges, 2 * sizes[m], self.m_output_channels))
 
         out = torch.cat(out, dim=1)
-        out_embedding = SO3_Embedding(
-            0, 
-            x.lmax_list.copy(), 
-            self.m_output_channels, 
-            device=x.device, 
-            dtype=x.dtype
-        )
-        out_embedding.set_embedding(out)
-        out_embedding.set_lmax_mmax(self.lmax_list.copy(), self.mmax_list.copy())
-
-        # Reshape the spherical harmonics based on l (degree)
-        out_embedding._l_primary(self.mappingReduced)
-
-        if self.extra_m0_output_channels is not None:
-            return out_embedding, x_0_extra
-        else:
-            return out_embedding
-
+        return (out, x_0_extra) if self.extra_m0_output_channels is not None else out
 
 
 class SO2MLinear(torch.nn.Module):
@@ -213,8 +194,9 @@ class SO2MLinear(torch.nn.Module):
     ``SO2_m_Convolution`` used by EquiformerV2.
     """
 
-    def __init__(self, m, num_in_channels, num_out_channels, lmax, mmax):
+    def __init__(self, m, num_in_channels, num_out_channels, lmax, mmax, *, optimize=True):
         super().__init__()
+        self.optimize = optimize
         self.m = m
         self.num_in_channels = num_in_channels
         self.num_out_channels = num_out_channels
@@ -228,7 +210,14 @@ class SO2MLinear(torch.nn.Module):
         self.fc.weight.data.mul_(1 / math.sqrt(2))
 
     def forward(self, x_m, concat_outputs=True):
+        if getattr(self, "pack", False):
+            if can_pack_pair(self.fc, x_m) or can_pack_frozen_pair(self.fc, x_m):
+                out = packed_complex_pair(x_m, self.fc.weight)
+                return out if concat_outputs else out.chunk(2, dim=1)
+            x_m = frozen_order_input(self.fc, x_m)
         x_m = self.fc(x_m)
+        if getattr(self, "optimize", False):
+            return complex_pair(x_m, concat_outputs)
         x_r = x_m.narrow(2, 0, self.out_features)
         x_i = x_m.narrow(2, self.out_features, self.out_features)
         x_m_r = x_r.narrow(1, 0, 1) - x_i.narrow(1, 1, 1)
@@ -253,8 +242,12 @@ class SO2Linear(torch.nn.Module):
         lmax,
         mmax,
         extra_m0_out_channels=None,
+        *,
+        optimize=True,
     ):
         super().__init__()
+        self.optimize = optimize
+        self.block_sizes = order_block_sizes(tuple(lmax + 1 - m for m in range(mmax + 1)))
         self.num_in_channels = num_in_channels
         self.num_out_channels = num_out_channels
         self.lmax = lmax
@@ -277,29 +270,42 @@ class SO2Linear(torch.nn.Module):
                     self.num_out_channels,
                     self.lmax,
                     self.mmax,
+                    optimize=optimize,
                 )
             )
 
     def forward(self, x):
+        return self._forward_orders(x)
+
+    def _forward_orders(self, x, contract=None):
         num_edges = x.shape[0]
         outputs = []
-        x_m0 = x.narrow(1, 0, (self.lmax + 1))
-        x_m0 = x_m0.reshape(num_edges, -1)
+        # Splitting once makes the pullback concatenate disjoint gradients
+        # instead of zeroing and summing one full edge tensor per order.
+        parts = None
+        if getattr(self, "optimize", False) and x.shape[1] == sum(self.block_sizes):
+            parts = x.split(self.block_sizes, dim=1)
+        x_m0 = parts[0] if parts is not None else x.narrow(1, 0, self.lmax + 1)
+        x_m0 = x_m0.reshape(num_edges, self.fc_m0.in_features)
         x_m0 = self.fc_m0(x_m0)
         x_m0_extra = None
         if self.extra_m0_out_channels is not None:
             x_m0_extra, x_m0 = torch.split(x_m0, self.num_channels_m0_list, dim=1)
-        x_m0 = x_m0.view(num_edges, -1, self.num_out_channels)
+        x_m0 = x_m0.view(num_edges, self.lmax + 1, self.num_out_channels)
         outputs.append(x_m0)
         offset = self.lmax + 1
         for m in range(1, self.mmax + 1):
-            x_m = x.narrow(1, offset, 2 * (self.lmax + 1 - m))
-            offset = offset + 2 * (self.lmax + 1 - m)
-            x_m = x_m.reshape(num_edges, 2, -1)
-            x_m = self.so2_m_linear[m - 1](x_m, concat_outputs=False)
-            x_m_pos, x_m_neg = x_m[0], x_m[1]
-            outputs.append(x_m_pos.view(num_edges, -1, self.num_out_channels))
-            outputs.append(x_m_neg.view(num_edges, -1, self.num_out_channels))
+            width = self.lmax + 1 - m
+            x_m = parts[m] if parts is not None else x.narrow(1, offset, 2 * width)
+            offset = offset + 2 * width
+            x_m = x_m.reshape(num_edges, 2, width * self.num_in_channels)
+            order = self.so2_m_linear[m - 1]
+            if contract is None:
+                x_m_pos, x_m_neg = order(x_m, concat_outputs=False)
+            else:
+                x_m_pos, x_m_neg = contract(x_m, order.fc.weight)
+            outputs.append(x_m_pos.view(num_edges, width, self.num_out_channels))
+            outputs.append(x_m_neg.view(num_edges, width, self.num_out_channels))
         outputs = torch.cat(outputs, dim=1)
         if self.extra_m0_out_channels is not None:
             return outputs, x_m0_extra
@@ -347,15 +353,7 @@ class uvSO2MLinear(torch.nn.Module):
         return self._w1_forward(x, concat_outputs)
 
     def _w1_w2_forward(self, x, concat_outputs=True):
-        x = self.fc(x)
-        w1_x = x.narrow(2, 0, self._Cout)
-        w2_x = x.narrow(2, self._Cout, self._Cout)
-        xr = w1_x.narrow(1, 0, 1) - w2_x.narrow(1, 1, 1)
-        xi = w1_x.narrow(1, 1, 1) + w2_x.narrow(1, 0, 1)
-        x_out = (xr, xi)
-        if concat_outputs:
-            return torch.cat(x_out, dim=1)
-        return x_out
+        return complex_pair(self.fc(x), concat_outputs)
 
     def _w1_w1_forward(self, x, concat_outputs=True):
         xr = x.narrow(1, 0, 1)

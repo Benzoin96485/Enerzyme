@@ -1,0 +1,42 @@
+# Add this Modelhub section to a training or prediction configuration.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 32
+        num_rbf: 16
+        max_Za: 94
+        cutoff_sr: 5.0
+        recipe:
+          schema: 1
+          vectors: true
+          edge_convention: receiver_i
+          output_mode: concat
+          blocks:
+            near:
+              cutoff: 3.0
+              ops:
+                - [r, linear, rbf, C]
+                - [w, mul, window, r]
+                - [x_j, sender, x]
+                - [m, mul, w, x_j]
+                - [dv, transport_sum, v, m, w]
+                - [u, add, v, dv]
+                - [p, dot, u, u]
+                - [z, add, x, p]
+              returns: [z, u]
+            far:
+              ops:
+                - [v_j, sender, v]
+                - [aligned, dot, v_j, direction]
+                - [weighted, mul, window, aligned]
+                - [context, sum_receiver, weighted]
+                - [delta, linear, context, C]
+                - [y, add, x, delta]
+              returns: [y, v]
+          schedule: [near, near, far]

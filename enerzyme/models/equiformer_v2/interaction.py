@@ -4,6 +4,9 @@ import torch.nn.functional as F
 import math
 from ..mp.message.receiver_tiles import can_tile_degree_rotation, degree_messages, use_receiver_tiles
 from ..mp.ops import segment_softmax
+from ..mp.ops.head_score import activation_head_score
+from ..mp.ops.rotated_sum import rotated_sum
+from ..mp.equivariant.so2.radial import gather_degree_rotate
 import copy
 
 from ..mp.nn.activation import SmoothLeakyReLU
@@ -239,31 +242,27 @@ class SO2EquivariantGraphAttention(torch.nn.Module):
         else:
             x_edge = edge_distance  
 
-        x_source = x.clone()
-        x_target = x.clone()
-        x_source._expand_edge(edge_index[0, :])
-        x_target._expand_edge(edge_index[1, :])
-        
-        x_message_data = torch.cat((x_source.embedding, x_target.embedding), dim=2)
+        fuse = (getattr(self, "fuse_edges", False) and can_tile_degree_rotation(rotation)
+                and len(self.lmax_list) == 1 and not torch.is_autocast_enabled(x.embedding.device.type))
         x_message = SO3_Embedding(
-            0,
-            x_target.lmax_list.copy(), 
-            x_target.num_channels * 2, 
-            device=x_target.device, 
-            dtype=x_target.dtype
+            0, x.lmax_list.copy(), x.num_channels * 2, device=x.device, dtype=x.dtype
         )
-        x_message.set_embedding(x_message_data)
         x_message.set_lmax_mmax(self.lmax_list.copy(), self.mmax_list.copy())
 
-        # radial function (scale all m components within a type-L vector of one channel with the same weight)
+        gates = None
         if self.use_m_share_rad:
-            x_edge_weight = self.rad_func(x_edge)
-            x_edge_weight = x_edge_weight.reshape(-1, (max(self.lmax_list) + 1), 2 * self.sphere_channels)
-            x_edge_weight = torch.index_select(x_edge_weight, dim=1, index=self.expand_index) # [E, (L_max + 1) ** 2, C]
-            x_message.embedding = x_message.embedding * x_edge_weight
-
-        # Rotate the irreps to align with the edge
-        x_message._rotate(rotation, self.lmax_list, self.mmax_list)
+            gates = self.rad_func(x_edge).unflatten(-1, (max(self.lmax_list) + 1, 2 * self.sphere_channels))
+        if fuse and gates is not None and gates.dtype == x.embedding.dtype:
+            matrix = rotation[0].matrix(self.lmax_list[0], self.mmax_list[0])
+            x_message.set_embedding(gather_degree_rotate(
+                x.embedding, gates, matrix, self.expand_index, edge_index[0], edge_index[1]
+            ))
+        else:
+            pair = torch.cat((x.embedding[edge_index[0]], x.embedding[edge_index[1]]), dim=2)
+            if gates is not None:
+                pair = pair * gates.index_select(1, self.expand_index)
+            x_message.set_embedding(pair)
+            x_message._rotate(rotation, self.lmax_list, self.mmax_list)
 
         # First SO(2)-convolution
         if self.use_s2_act_attn:
@@ -273,15 +272,15 @@ class SO2EquivariantGraphAttention(torch.nn.Module):
         
         # Activation
         x_alpha_num_channels = self.num_heads * self.attn_alpha_channels
+        if self.use_gate_act or self.use_sep_s2_act:
+            x_0_alpha, x_0_gating = x_0_extra.split(
+                (x_alpha_num_channels, x_0_extra.shape[1] - x_alpha_num_channels), dim=1
+            )
         if self.use_gate_act:   
             # Gate activation
-            x_0_gating = x_0_extra.narrow(1, x_alpha_num_channels, x_0_extra.shape[1] - x_alpha_num_channels) # for activation
-            x_0_alpha  = x_0_extra.narrow(1, 0, x_alpha_num_channels) # for attention weights
             x_message.embedding = self.gate_act(x_0_gating, x_message.embedding)
         else:
             if self.use_sep_s2_act:
-                x_0_gating = x_0_extra.narrow(1, x_alpha_num_channels, x_0_extra.shape[1] - x_alpha_num_channels) # for activation
-                x_0_alpha  = x_0_extra.narrow(1, 0, x_alpha_num_channels) # for attention weights
                 x_message.embedding = self.s2_act(x_0_gating, x_message.embedding, self.SO3_grid)
             else:
                 x_0_alpha = x_0_extra
@@ -299,13 +298,20 @@ class SO2EquivariantGraphAttention(torch.nn.Module):
             alpha = x_0_extra
         else:
             x_0_alpha = x_0_alpha.reshape(-1, self.num_heads, self.attn_alpha_channels)
-            x_0_alpha = self.alpha_norm(x_0_alpha)
-            x_0_alpha = self.alpha_act(x_0_alpha)
-            alpha = torch.einsum('bik, ik -> bi', x_0_alpha, self.alpha_dot)
+            alpha = activation_head_score(self.alpha_norm(x_0_alpha), self.alpha_dot, self.alpha_act, optimize=fuse)
         alpha = segment_softmax(alpha, edge_index[1], x.embedding.shape[0], eps=1e-16, detach_max=True)
         alpha = alpha.reshape(alpha.shape[0], 1, self.num_heads, 1)
         if self.alpha_dropout is not None:
             alpha = self.alpha_dropout(alpha)
+
+        if fuse:
+            inverse = rotation[0].inverse_matrix(self.lmax_list[0], self.mmax_list[0])
+            x_message.set_embedding(rotated_sum(
+                alpha.reshape(alpha.shape[0], self.num_heads), x_message.embedding, inverse,
+                edge_index[1], len(x.embedding),
+            ))
+            x_message.set_lmax_mmax(self.lmax_list.copy(), self.lmax_list.copy())
+            return self.proj(x_message)
         
         # Attention weights * non-linear messages
         attn = x_message.embedding
@@ -580,6 +586,7 @@ class TransBlockV2(torch.nn.Module):
         edge_index,
         batch,          # for GraphDropPath
         rotation=None,
+        num_graphs=None,
     ):
 
         output_embedding = x
@@ -592,7 +599,7 @@ class TransBlockV2(torch.nn.Module):
             edge_index, rotation=rotation)
         
         if self.drop_path is not None:
-            output_embedding.embedding = self.drop_path(output_embedding.embedding, batch)
+            output_embedding.embedding = self.drop_path(output_embedding.embedding, batch, num_graphs)
         if self.proj_drop is not None:
             output_embedding.embedding = self.proj_drop(output_embedding.embedding, batch)
 
@@ -603,7 +610,7 @@ class TransBlockV2(torch.nn.Module):
         output_embedding = self.ffn(output_embedding)
 
         if self.drop_path is not None:
-            output_embedding.embedding = self.drop_path(output_embedding.embedding, batch)
+            output_embedding.embedding = self.drop_path(output_embedding.embedding, batch, num_graphs)
         if self.proj_drop is not None:
             output_embedding.embedding = self.proj_drop(output_embedding.embedding, batch)
 

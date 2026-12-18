@@ -1,0 +1,107 @@
+# Two Cartesian moment steps. The radial layer stores one species-pair
+# table per step and emits C gates for each (feature rank, dyad rank) path.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 4
+        num_rbf: 36
+        max_Za: 8
+        cutoff_sr: 5.0
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          state:
+            vector: {domain: node, irrep: 1o, width: C}
+            tensor: {domain: node, irrep: 'cartesian:2', width: C}
+          output_mode: layers
+          blocks:
+            seed:
+              ops:
+                - [[w00, w01, w02, later], split_widths, rbf, [C, C, C, 6C]]
+                - [pre0, linear_no_bias, x, &channels {width: C, init: torch}]
+                - sequence: &scalar_paths
+                    - [d1, cartesian_dyad, bond_vector, 1]
+                    - [d2, cartesian_dyad, bond_vector, 2]
+                    - [s0, sender, pre0]
+                    - [e00, mul, w00, s0]
+                    - [a00, sum_receiver, e00]
+                    - [c01, cartesian_contract, s0, d1]
+                    - [e01, mul, w01, c01]
+                    - [a01, sum_receiver, e01]
+                    - [c02, cartesian_contract, s0, d2]
+                    - [e02, mul, w02, c02]
+                    - [a02, sum_receiver, e02]
+                - [m0, linear_no_bias, a00, *channels]
+                - [m1, linear_no_bias, a01, *channels]
+                - [m2, linear_no_bias, a02, *channels]
+                # Contract m1 into m2 once, then reuse the vector in two moments.
+                - sequence: &invariants
+                    - [q11, cartesian_contract, m1, m1]
+                    - [q12, cartesian_contract, m1, m2]
+                    - [q112, cartesian_contract, m1, q12]
+                    - [q22, cartesian_contract, m2, m2]
+                    - [lower, concat, m0, q11]
+                    - [higher, concat, q112, q22]
+                    - [paths0, concat, lower, higher]
+                    - [hyper0, cartesian_path_mix, paths0, 4]
+                - [paths1, concat, m1, q12]
+                - [hyper1, cartesian_path_mix, paths1, 2]
+                - [post0, linear_no_bias, hyper0, *channels]
+                - [post1, linear_no_bias, hyper1, *channels]
+                - [post2, linear_no_bias, m2, *channels]
+              returns: {x: post0, vector: post1, tensor: post2}
+            refine:
+              ops:
+                # Group paths by output rank 0, 1, 2.
+                - [[earlier, w00, w11, w22, w01, w12, w02], split_widths, rbf, [3C, C, C, C, C, C, C]]
+                - [pre0, linear_no_bias, x, *channels]
+                - [pre1, linear_no_bias, vector, *channels]
+                - [pre2, linear_no_bias, tensor, *channels]
+                - sequence: *scalar_paths
+                - [s1, sender, pre1]
+                - [s2, sender, pre2]
+                - [c11, cartesian_contract, s1, d1]
+                - [e11, mul, w11, c11]
+                - [a11, sum_receiver, e11]
+                - [c22, cartesian_contract, s2, d2]
+                - [e22, mul, w22, c22]
+                - [a22, sum_receiver, e22]
+                - [c12, cartesian_contract, s1, d2]
+                - [e12, mul, w12, c12]
+                - [a12, sum_receiver, e12]
+                - [pair0, concat, a00, a11]
+                - [atomic0, concat, pair0, a22]
+                - [atomic1, concat, a01, a12]
+                - [mix0, cartesian_path_mix, atomic0, 3]
+                - [mix1, cartesian_path_mix, atomic1, 2]
+                - [m0, linear_no_bias, mix0, *channels]
+                - [m1, linear_no_bias, mix1, *channels]
+                - [m2, linear_no_bias, a02, *channels]
+                - sequence: *invariants
+                - [post0, linear_no_bias, hyper0, *channels]
+                - [skip0, linear_no_bias, pre0, *channels]
+                - [out, add, post0, skip0]
+              returns: {x: out, vector: vector, tensor: tensor}
+          schedule: [seed, refine]
+      layers:
+        - name: RangeSeparation
+        - name: RandomAtomEmbedding
+        - name: CAMPRadial
+          params:
+            path_counts: [3, 6]
+            max_chebyshev_degree: 3
+            envelope_p: 6
+            radial_mlp_hidden_layers: 2
+            atomic_numbers: [1, 6, 7, 8]
+        - name: Core
+        - name: CAMPEnergyReadout
+          params: {hidden: 2}
+        - name: EnergyReduce
+        - name: Force

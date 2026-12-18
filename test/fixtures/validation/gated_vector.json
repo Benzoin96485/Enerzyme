@@ -1,0 +1,413 @@
+{
+  "environment": {
+    "hardware": "Tesla V100-PCIE-32GB",
+    "torch": "2.13.0+cu126",
+    "triton": "3.7.1",
+    "cpu_threads": 4,
+    "base_revision": "e623e74be49ac693962971dc953a4c65c40e30ee",
+    "precision": "Highest FP32 matmul precision with autocast disabled. CUDA atomic sums allow rounding differences between repeats."
+  },
+  "commands": [
+    "python -m scripts.bench_gated_vector --models et --atoms 48 64 128 192 256 --rounds 6 --dtype float32 --probe-small-heads",
+    "python -m scripts.bench_gated_vector --models et visnet freecg --rounds 2",
+    "python -m scripts.bench_gated_vector"
+  ],
+  "protocol": {
+    "comparison": "A uses native PyTorch transport and B uses the Triton reduction. Both execute the same checkout, weights and inputs. Other eager MD kernels remain enabled for both ASE runs.",
+    "timing": "Wall time in milliseconds with CUDA synchronization after each evaluation. Each ABBA cycle alternates the execution order. Speedup is the median time for A divided by the median for B. The reported times pool all measured steps across cycles.",
+    "operator": "Seed 616, 1024 nodes, 32768 receiver-sorted edges, 128 channels. Zero heads denotes flat gates. Each step includes forward and the first derivatives with respect to the vector, direction and both gates. A correctness check and three warmup steps precede ten timed steps per leg in one ABBA cycle.",
+    "operator_tolerance": "Compare values and derivatives with atol and rtol both 1e-4 in FP32 and both 1e-10 in FP64.",
+    "model": "Default random presets with NumPy and PyTorch seed 524. Initialize on CPU, convert to FP32, then transfer to the requested CUDA dtype. Freeze inference weights. Evaluate nonperiodic ASE energy and Cartesian forces with charge zero, spin multiplicity one, full molecular input and 0.6 angstrom neighbor skin.",
+    "model_timing": "Each leg warms up on the first two frames and measures all seven frames. Two ABBA cycles give 28 timed frames per method for each preset and dtype. The size sweep uses six cycles and 84 timed frames per method and size.",
+    "memory": "The operator reports incremental peak allocated CUDA bytes over live inputs and reference outputs. ASE reports total peak allocated CUDA bytes for the process including model weights. The paired measurement isolates the change within a case.",
+    "differences": "Maximum absolute component differences across all measured frames against the first native leg. max_abs_delta compares fused legs and max_abs_eager_repeat compares subsequent native legs. These random models measure implementation parity and runtime only."
+  },
+  "geometry": {
+    "fixture": "hcg_md_frames.npz",
+    "sha256": "49a9696b38bf7cb629e3872129506efb4a84865d244fda4e73b1ed6eec752df7",
+    "source": "example/NNP4MTase/QM_cluster/Yang-case/HcgC/raw/cluster-capped.pdb",
+    "source_sha256": "136b767f56df8e19a4722f2425e097cdf99b28e62aa862172ee5dc3a24f42799",
+    "trajectory": "Frames 0 through 6 of the hcg545 Velocity Verlet replay recorded in molecular_md_receiver_tiles.json, sampled at 0.1 fs. Select the first 256 atoms of Z_545 and R_545 in original order. Coordinates are rounded to FP32 in angstrom. The size sweep takes shorter prefixes.",
+    "original_trajectory_npy_sha256": "854fcfc75158837057359937b95dc57a5102b7a4ef8987c08c9c8bfa5aca6179"
+  },
+  "dispatch": "Use the native path for split FP32 gates below 786432 entries (3 MiB). At width 128 the threshold is 6144 edges, between the measured 5010 and 7454. The probe explicitly lowers this threshold to 65536 entries to compare the smaller inputs. Flat gates and FP64 retain the existing 65536-entry cutoff.",
+  "operator": [
+    {
+      "dtype": "torch.float32",
+      "components": 3,
+      "heads": 0,
+      "eager_ms": 1.93644,
+      "fused_ms": 0.60194,
+      "eager_peak_bytes": 236847104,
+      "fused_peak_bytes": 37093376,
+      "speedup": 3.21698
+    },
+    {
+      "dtype": "torch.float32",
+      "components": 3,
+      "heads": 8,
+      "eager_ms": 1.94948,
+      "fused_ms": 0.61586,
+      "eager_peak_bytes": 236847104,
+      "fused_peak_bytes": 37093376,
+      "speedup": 3.16544
+    },
+    {
+      "dtype": "torch.float32",
+      "components": 8,
+      "heads": 0,
+      "eager_ms": 4.90819,
+      "fused_ms": 1.45885,
+      "eager_peak_bytes": 575668224,
+      "fused_peak_bytes": 42991616,
+      "speedup": 3.36442
+    },
+    {
+      "dtype": "torch.float64",
+      "components": 3,
+      "heads": 0,
+      "eager_ms": 3.43698,
+      "fused_ms": 0.82446,
+      "eager_peak_bytes": 473694208,
+      "fused_peak_bytes": 74186752,
+      "speedup": 4.16878
+    },
+    {
+      "dtype": "torch.float64",
+      "components": 3,
+      "heads": 8,
+      "eager_ms": 3.41726,
+      "fused_ms": 0.83204,
+      "eager_peak_bytes": 473694208,
+      "fused_peak_bytes": 74186752,
+      "speedup": 4.10711
+    },
+    {
+      "dtype": "torch.float64",
+      "components": 8,
+      "heads": 0,
+      "eager_ms": 8.79611,
+      "fused_ms": 1.84987,
+      "eager_peak_bytes": 1151336448,
+      "fused_peak_bytes": 85983232,
+      "speedup": 4.75499
+    }
+  ],
+  "ase": [
+    {
+      "model": "et",
+      "dtype": "torch.float32",
+      "atoms": 256,
+      "gate_shape": [
+        7454,
+        8,
+        16
+      ],
+      "eager_ms": 15.65516,
+      "fused_ms": 15.26094,
+      "cycle_speedups": [
+        1.02763,
+        1.02513
+      ],
+      "eager_peak_bytes": 690706944,
+      "fused_peak_bytes": 623620608,
+      "max_abs_delta": {
+        "energy_eV": 0.00048828125,
+        "force_eV_per_A": 1.9073486328125e-05
+      },
+      "max_abs_eager_repeat": {
+        "energy_eV": 0.00048828125,
+        "force_eV_per_A": 1.621246337890625e-05
+      },
+      "speedup": 1.02583
+    },
+    {
+      "model": "visnet",
+      "dtype": "torch.float32",
+      "atoms": 256,
+      "gate_shape": [
+        7454,
+        256
+      ],
+      "eager_ms": 57.01549,
+      "fused_ms": 43.47789,
+      "cycle_speedups": [
+        1.31055,
+        1.31143
+      ],
+      "eager_peak_bytes": 3053950464,
+      "fused_peak_bytes": 2450421248,
+      "max_abs_delta": {
+        "energy_eV": 0.00048828125,
+        "force_eV_per_A": 2.2411346435546875e-05
+      },
+      "max_abs_eager_repeat": {
+        "energy_eV": 0.00048828125,
+        "force_eV_per_A": 2.47955322265625e-05
+      },
+      "speedup": 1.31137
+    },
+    {
+      "model": "freecg",
+      "dtype": "torch.float32",
+      "atoms": 256,
+      "gate_shape": [
+        7454,
+        256
+      ],
+      "eager_ms": 94.0985,
+      "fused_ms": 82.95659,
+      "cycle_speedups": [
+        1.132,
+        1.13489
+      ],
+      "eager_peak_bytes": 4842684416,
+      "fused_peak_bytes": 4261551104,
+      "max_abs_delta": {
+        "energy_eV": 0.000732421875,
+        "force_eV_per_A": 2.1576881408691406e-05
+      },
+      "max_abs_eager_repeat": {
+        "energy_eV": 0.000732421875,
+        "force_eV_per_A": 2.09808349609375e-05
+      },
+      "speedup": 1.13431
+    },
+    {
+      "model": "et",
+      "dtype": "torch.float64",
+      "atoms": 256,
+      "gate_shape": [
+        7454,
+        8,
+        16
+      ],
+      "eager_ms": 20.51511,
+      "fused_ms": 17.76542,
+      "cycle_speedups": [
+        1.15363,
+        1.15703
+      ],
+      "eager_peak_bytes": 1394169856,
+      "fused_peak_bytes": 1261385728,
+      "max_abs_delta": {
+        "energy_eV": 2.2737367544323206e-12,
+        "force_eV_per_A": 3.197442310920451e-14
+      },
+      "max_abs_eager_repeat": {
+        "energy_eV": 2.7284841053187847e-12,
+        "force_eV_per_A": 3.375077994860476e-14
+      },
+      "speedup": 1.15478
+    },
+    {
+      "model": "visnet",
+      "dtype": "torch.float64",
+      "atoms": 256,
+      "gate_shape": [
+        7454,
+        256
+      ],
+      "eager_ms": 100.23142,
+      "fused_ms": 72.96449,
+      "cycle_speedups": [
+        1.37245,
+        1.37425
+      ],
+      "eager_peak_bytes": 6129463296,
+      "fused_peak_bytes": 4910483968,
+      "max_abs_delta": {
+        "energy_eV": 1.3642420526593924e-12,
+        "force_eV_per_A": 4.618527782440651e-14
+      },
+      "max_abs_eager_repeat": {
+        "energy_eV": 1.3642420526593924e-12,
+        "force_eV_per_A": 6.750155989720952e-14
+      },
+      "speedup": 1.3737
+    },
+    {
+      "model": "freecg",
+      "dtype": "torch.float64",
+      "atoms": 256,
+      "gate_shape": [
+        7454,
+        256
+      ],
+      "eager_ms": 171.51279,
+      "fused_ms": 144.17556,
+      "cycle_speedups": [
+        1.18937,
+        1.19029
+      ],
+      "eager_peak_bytes": 9751683584,
+      "fused_peak_bytes": 8581993984,
+      "max_abs_delta": {
+        "energy_eV": 2.2737367544323206e-12,
+        "force_eV_per_A": 4.973799150320701e-14
+      },
+      "max_abs_eager_repeat": {
+        "energy_eV": 3.183231456205249e-12,
+        "force_eV_per_A": 4.707345624410664e-14
+      },
+      "speedup": 1.18961
+    }
+  ],
+  "split_fp32_probe": [
+    {
+      "model": "et",
+      "dtype": "torch.float32",
+      "atoms": 48,
+      "gate_shape": [
+        970,
+        8,
+        16
+      ],
+      "eager_ms": 15.04716,
+      "fused_ms": 15.1947,
+      "cycle_speedups": [
+        0.98717,
+        0.99352,
+        0.99122,
+        0.99072,
+        0.98911,
+        0.99281
+      ],
+      "eager_peak_bytes": 151265792,
+      "fused_peak_bytes": 142768640,
+      "max_abs_delta": {
+        "energy_eV": 0.000152587890625,
+        "force_eV_per_A": 1.5020370483398438e-05
+      },
+      "max_abs_eager_repeat": {
+        "energy_eV": 9.1552734375e-05,
+        "force_eV_per_A": 1.621246337890625e-05
+      },
+      "speedup": 0.99029
+    },
+    {
+      "model": "et",
+      "dtype": "torch.float32",
+      "atoms": 64,
+      "gate_shape": [
+        1390,
+        8,
+        16
+      ],
+      "eager_ms": 15.09178,
+      "fused_ms": 15.18304,
+      "cycle_speedups": [
+        0.99748,
+        0.9975,
+        0.9974,
+        0.99375,
+        0.99094,
+        0.99061
+      ],
+      "eager_peak_bytes": 190023680,
+      "fused_peak_bytes": 177803264,
+      "max_abs_delta": {
+        "energy_eV": 0.00018310546875,
+        "force_eV_per_A": 1.71661376953125e-05
+      },
+      "max_abs_eager_repeat": {
+        "energy_eV": 0.00018310546875,
+        "force_eV_per_A": 1.71661376953125e-05
+      },
+      "speedup": 0.99399
+    },
+    {
+      "model": "et",
+      "dtype": "torch.float32",
+      "atoms": 128,
+      "gate_shape": [
+        3002,
+        8,
+        16
+      ],
+      "eager_ms": 15.23037,
+      "fused_ms": 15.31713,
+      "cycle_speedups": [
+        0.99478,
+        0.99578,
+        0.98946,
+        1.00058,
+        0.99374,
+        0.99347
+      ],
+      "eager_peak_bytes": 323659776,
+      "fused_peak_bytes": 296745472,
+      "max_abs_delta": {
+        "energy_eV": 0.0003662109375,
+        "force_eV_per_A": 1.5974044799804688e-05
+      },
+      "max_abs_eager_repeat": {
+        "energy_eV": 0.0003662109375,
+        "force_eV_per_A": 1.621246337890625e-05
+      },
+      "speedup": 0.99434
+    },
+    {
+      "model": "et",
+      "dtype": "torch.float32",
+      "atoms": 192,
+      "gate_shape": [
+        5010,
+        8,
+        16
+      ],
+      "eager_ms": 15.60324,
+      "fused_ms": 15.78946,
+      "cycle_speedups": [
+        0.99842,
+        0.96218,
+        1.01036,
+        1.00124,
+        0.98404,
+        0.97295
+      ],
+      "eager_peak_bytes": 489075712,
+      "fused_peak_bytes": 444654592,
+      "max_abs_delta": {
+        "energy_eV": 0.0003662109375,
+        "force_eV_per_A": 1.7404556274414062e-05
+      },
+      "max_abs_eager_repeat": {
+        "energy_eV": 0.0003662109375,
+        "force_eV_per_A": 2.09808349609375e-05
+      },
+      "speedup": 0.98821
+    },
+    {
+      "model": "et",
+      "dtype": "torch.float32",
+      "atoms": 256,
+      "gate_shape": [
+        7454,
+        8,
+        16
+      ],
+      "eager_ms": 15.6925,
+      "fused_ms": 15.27651,
+      "cycle_speedups": [
+        1.04296,
+        1.0273,
+        1.02792,
+        1.03143,
+        1.02325,
+        1.026
+      ],
+      "eager_peak_bytes": 685507072,
+      "fused_peak_bytes": 618420736,
+      "max_abs_delta": {
+        "energy_eV": 0.0009765625,
+        "force_eV_per_A": 1.9073486328125e-05
+      },
+      "max_abs_eager_repeat": {
+        "energy_eV": 0.0009765625,
+        "force_eV_per_A": 1.811981201171875e-05
+      },
+      "speedup": 1.02723
+    }
+  ]
+}

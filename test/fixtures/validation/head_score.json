@@ -1,0 +1,824 @@
+{
+  "setup": {
+    "methods": "The reference runs native PyTorch for the two scalar branches and passes unmodified sign pairs into SO(2) linears. The candidate fuses each branch including its first and mixed second derivatives in Triton. A separate comparison isolates the effect of contiguous frozen FP64 order inputs.",
+    "protocol": "Eager PyTorch with highest FP32 matmul precision. Two warmups per method followed by ABBA groups, synchronized median wall milliseconds. incremental_peak_bytes is the largest increase in max_memory_allocated over resident bytes immediately before a step, ordered as reference then candidate. Compilation and setup are excluded.",
+    "score": "Seed 42. Four heads with 32 channels. SmoothLeakyReLU with slope 0.2 followed by contraction against learned vectors. input_vjp differentiates the sum of squared scores with respect to edge features. mixed differentiates the mean squared feature gradient with respect to features and weights.",
+    "merge": "Nine real coefficients with 64 channels. The 192 scalar inputs are a slice of a 704-column projection. One SwiGLU residual on coefficient zero and one sigmoid gate per channel on every coefficient. input_vjp differentiates the sum of squared outputs with respect to coefficients and scalars. mixed differentiates the sum of their mean squared gradients with respect to both inputs.",
+    "models": "Both sides have use_fused_edges=True and EquiformerV3 also has use_fused_grid=True. All weights initialized with seed 41 and shared across comparisons. A jittered 4 by 4 by 4 lattice at spacing 0.87, elements 1 to 9, complete directed edges, cutoff 5. Frozen energy_forces includes coordinate gradients. force_loss includes all available parameter gradients of the mean squared force. Optimizer and batch setup excluded. kernel_calls reports the number of new forward scalar kernels observed in a candidate evaluation.",
+    "errors": "Maximum absolute differences of the returned tensors on a warmup pair. The per-output deltas and gradient counts are from an independent pair. FP32 scatter reductions can differ across samples.",
+    "cpu": "Intel Xeon Gold 6130, one thread. CPU changes only the frozen order layout. The order test covers SO2MLinear with a strided pair and a random upstream gradient, including the input derivative. The frozen models use the first 32 atoms of the jittered lattice and all 992 directed pairs.",
+    "switches": "With use_fused_edges enabled, EquiformerV2 and V3 can fuse eligible scores and copy strided sign pairs before large frozen FP64 projections. use_fused_grid additionally allows gate merging in V3. During FP64 evaluation the merge requires packed orders and at least 512 edges. The internal --skip-layout ablation disables only the sign-pair copy even while that merge is enabled.",
+    "limitations": "Isolated scalar speedups do not scale directly to complete models. Pure forward gate merging was flat or slower in some smaller cases. The two scalar kernels alone slowed FP64 frozen EquiformerV3 on this graph. The separate model run evaluates the layout correction."
+  },
+  "commands": [
+    "CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m scripts.bench_head_score --dtype float32 --cycles 5",
+    "CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m scripts.bench_head_score --dtype float64 --cycles 5",
+    "CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m scripts.bench_head_score --dtype float32 --cycles 6 --models-only --skip-layout",
+    "CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m scripts.bench_head_score --dtype float64 --cycles 6 --models-only --skip-layout",
+    "taskset -c 14 python -m scripts.bench_head_score --device cpu --dtype float64 --cycles 3"
+  ],
+  "combined": [
+    {
+      "torch": "2.13.0+cu126",
+      "device": "Tesla V100-PCIE-32GB",
+      "dtype": "torch.float32",
+      "cycles": 5,
+      "score": [
+        {
+          "edges": 240,
+          "forward": {
+            "reference_ms": 0.1648509642109275,
+            "candidate_ms": 0.12753548799082637,
+            "speedup": 1.2925889633384648,
+            "max_abs_delta": 2.086162567138672e-07,
+            "incremental_peak_bytes": [
+              368640,
+              4096
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 0.6062464672140777,
+            "candidate_ms": 0.43450650991871953,
+            "speedup": 1.3952528981153458,
+            "max_abs_delta": 8.940696716308594e-08,
+            "incremental_peak_bytes": [
+              619520,
+              132096
+            ]
+          },
+          "mixed": {
+            "reference_ms": 1.5214864979498088,
+            "candidate_ms": 1.0243994765914977,
+            "speedup": 1.4852472426208938,
+            "max_abs_delta": 2.3283064365386963e-10,
+            "incremental_peak_bytes": [
+              1730048,
+              624128
+            ]
+          }
+        },
+        {
+          "edges": 4032,
+          "forward": {
+            "reference_ms": 0.16517250332981348,
+            "candidate_ms": 0.12810545740649104,
+            "speedup": 1.2893479065899989,
+            "max_abs_delta": 2.384185791015625e-07,
+            "incremental_peak_bytes": [
+              6193152,
+              64512
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 0.6066144560463727,
+            "candidate_ms": 0.4345179768279195,
+            "speedup": 1.3960629672327869,
+            "max_abs_delta": 2.980232238769531e-07,
+            "incremental_peak_bytes": [
+              10387456,
+              2194432
+            ]
+          },
+          "mixed": {
+            "reference_ms": 1.5358665259554982,
+            "candidate_ms": 1.036198518704623,
+            "speedup": 1.4822126245417937,
+            "max_abs_delta": 2.3283064365386963e-10,
+            "incremental_peak_bytes": [
+              29359616,
+              10452480
+            ]
+          }
+        },
+        {
+          "edges": 65536,
+          "forward": {
+            "reference_ms": 0.4294604295864701,
+            "candidate_ms": 0.15831750351935625,
+            "speedup": 2.7126528655371533,
+            "max_abs_delta": 4.76837158203125e-07,
+            "incremental_peak_bytes": [
+              100663296,
+              1048576
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 1.3992575113661587,
+            "candidate_ms": 0.5310939741320908,
+            "speedup": 2.634670283451838,
+            "max_abs_delta": 5.960464477539062e-07,
+            "incremental_peak_bytes": [
+              168821760,
+              35652608
+            ]
+          },
+          "mixed": {
+            "reference_ms": 5.123878479935229,
+            "candidate_ms": 1.5040700091049075,
+            "speedup": 3.406675519701718,
+            "max_abs_delta": 6.984919309616089e-10,
+            "incremental_peak_bytes": [
+              471860736,
+              169870848
+            ]
+          }
+        }
+      ],
+      "merge": [
+        {
+          "edges": 240,
+          "forward": {
+            "reference_ms": 0.12450653593987226,
+            "candidate_ms": 0.12451852671802044,
+            "speedup": 0.9999037028588097,
+            "max_abs_delta": 9.5367431640625e-07,
+            "incremental_peak_bytes": [
+              675840,
+              552960
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 0.5610554944723845,
+            "candidate_ms": 0.47363946214318275,
+            "speedup": 1.184562392528804,
+            "max_abs_delta": 7.62939453125e-06,
+            "incremental_peak_bytes": [
+              2458624,
+              2212864
+            ]
+          },
+          "mixed": {
+            "reference_ms": 1.6076894826255739,
+            "candidate_ms": 1.0751414811238647,
+            "speedup": 1.495328299439277,
+            "max_abs_delta": 1.862645149230957e-08,
+            "incremental_peak_bytes": [
+              4793856,
+              4240896
+            ]
+          }
+        },
+        {
+          "edges": 4032,
+          "forward": {
+            "reference_ms": 0.12693303870037198,
+            "candidate_ms": 0.1299884752370417,
+            "speedup": 0.9764945582206579,
+            "max_abs_delta": 9.5367431640625e-07,
+            "incremental_peak_bytes": [
+              11354112,
+              9289728
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 0.5630615050904453,
+            "candidate_ms": 0.4553449689410627,
+            "speedup": 1.2365602861493894,
+            "max_abs_delta": 1.1444091796875e-05,
+            "incremental_peak_bytes": [
+              41288704,
+              37159936
+            ]
+          },
+          "mixed": {
+            "reference_ms": 1.7441955278627574,
+            "candidate_ms": 1.1144999880343676,
+            "speedup": 1.5650027335926469,
+            "max_abs_delta": 2.3283064365386963e-09,
+            "incremental_peak_bytes": [
+              80512512,
+              71222784
+            ]
+          }
+        },
+        {
+          "edges": 65536,
+          "forward": {
+            "reference_ms": 0.7250899798236787,
+            "candidate_ms": 0.5245170323178172,
+            "speedup": 1.382395489846228,
+            "max_abs_delta": 1.9073486328125e-06,
+            "incremental_peak_bytes": [
+              184549376,
+              150994944
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 5.2439875435084105,
+            "candidate_ms": 2.8739790432155132,
+            "speedup": 1.824643626364528,
+            "max_abs_delta": 1.9073486328125e-05,
+            "incremental_peak_bytes": [
+              671089664,
+              603980800
+            ]
+          },
+          "mixed": {
+            "reference_ms": 18.99221900384873,
+            "candidate_ms": 10.004140494856983,
+            "speedup": 1.8984358539958948,
+            "max_abs_delta": 2.3283064365386963e-10,
+            "incremental_peak_bytes": [
+              1308624384,
+              1157629440
+            ]
+          }
+        }
+      ],
+      "equiformer_v2": {
+        "atoms": 64,
+        "edges": 4032,
+        "kernel_calls": {
+          "score": 2,
+          "merge": 0
+        },
+        "energy_forces": {
+          "energy": -7.257072448730469,
+          "force_norm": 14.46402645111084,
+          "max_energy_delta": 0.0,
+          "max_force_delta": 7.152557373046875e-07,
+          "reference_ms": 25.638127990532666,
+          "candidate_ms": 25.286572461482137,
+          "speedup": 1.0139028541565307,
+          "max_abs_delta": 5.364418029785156e-07,
+          "incremental_peak_bytes": [
+            390125568,
+            365148160
+          ]
+        },
+        "force_loss": {
+          "energy": -7.257072925567627,
+          "force_norm": 14.46402645111084,
+          "max_energy_delta": 9.5367431640625e-07,
+          "max_force_delta": 9.5367431640625e-07,
+          "max_grad_delta": 7.152557373046875e-07,
+          "gradients": 87,
+          "reference_ms": 62.62963154586032,
+          "candidate_ms": 61.68935151072219,
+          "speedup": 1.0152421773306322,
+          "max_abs_delta": 1.430511474609375e-06,
+          "incremental_peak_bytes": [
+            1266563584,
+            1185643008
+          ]
+        }
+      },
+      "equiformer_v3": {
+        "atoms": 64,
+        "edges": 4032,
+        "kernel_calls": {
+          "score": 2,
+          "merge": 2
+        },
+        "energy_forces": {
+          "energy": -58.919151306152344,
+          "force_norm": 8.59135913848877,
+          "max_energy_delta": 3.814697265625e-06,
+          "max_force_delta": 7.37607479095459e-07,
+          "reference_ms": 26.65768750011921,
+          "candidate_ms": 25.99271957296878,
+          "speedup": 1.0255828531248405,
+          "max_abs_delta": 1.9073486328125e-05,
+          "incremental_peak_bytes": [
+            257439744,
+            232482816
+          ]
+        },
+        "force_loss": {
+          "energy": -58.919151306152344,
+          "force_norm": 8.59135913848877,
+          "max_energy_delta": 7.62939453125e-06,
+          "max_force_delta": 8.344650268554688e-07,
+          "max_grad_delta": 3.5762786865234375e-07,
+          "gradients": 95,
+          "reference_ms": 66.41909648897126,
+          "candidate_ms": 63.81863396381959,
+          "speedup": 1.040747699592347,
+          "max_abs_delta": 3.814697265625e-06,
+          "incremental_peak_bytes": [
+            662615552,
+            563504640
+          ]
+        }
+      }
+    },
+    {
+      "torch": "2.13.0+cu126",
+      "device": "Tesla V100-PCIE-32GB",
+      "dtype": "torch.float64",
+      "cycles": 5,
+      "score": [
+        {
+          "edges": 240,
+          "forward": {
+            "reference_ms": 0.17137592658400536,
+            "candidate_ms": 0.13273546937853098,
+            "speedup": 1.2911087547766205,
+            "max_abs_delta": 2.220446049250313e-16,
+            "incremental_peak_bytes": [
+              737280,
+              7680
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 0.6212215521372855,
+            "candidate_ms": 0.44740544399246573,
+            "speedup": 1.3884979730996452,
+            "max_abs_delta": 2.220446049250313e-16,
+            "incremental_peak_bytes": [
+              1237504,
+              262144
+            ]
+          },
+          "mixed": {
+            "reference_ms": 1.5776999644003808,
+            "candidate_ms": 1.0182734695263207,
+            "speedup": 1.5493872830982167,
+            "max_abs_delta": 8.673617379884035e-19,
+            "incremental_peak_bytes": [
+              3457536,
+              1245696
+            ]
+          }
+        },
+        {
+          "edges": 4032,
+          "forward": {
+            "reference_ms": 0.16526650870218873,
+            "candidate_ms": 0.12232904555276036,
+            "speedup": 1.350999739721745,
+            "max_abs_delta": 5.551115123125783e-16,
+            "incremental_peak_bytes": [
+              12386304,
+              129024
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 0.6295875064097345,
+            "candidate_ms": 0.45088952174410224,
+            "speedup": 1.3963232145524342,
+            "max_abs_delta": 2.7755575615628914e-16,
+            "incremental_peak_bytes": [
+              21101568,
+              4387840
+            ]
+          },
+          "mixed": {
+            "reference_ms": 1.6095415339805186,
+            "candidate_ms": 1.0723305167630315,
+            "speedup": 1.5009752206242606,
+            "max_abs_delta": 4.336808689942018e-19,
+            "incremental_peak_bytes": [
+              59045376,
+              21231104
+            ]
+          }
+        },
+        {
+          "edges": 65536,
+          "forward": {
+            "reference_ms": 0.8163515594787896,
+            "candidate_ms": 0.21460052812471986,
+            "speedup": 3.8040519592959656,
+            "max_abs_delta": 6.661338147750939e-16,
+            "incremental_peak_bytes": [
+              201326592,
+              2097152
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 2.6669165235944092,
+            "candidate_ms": 0.6511004758067429,
+            "speedup": 4.096013783878716,
+            "max_abs_delta": 6.661338147750939e-16,
+            "incremental_peak_bytes": [
+              337642496,
+              71304192
+            ]
+          },
+          "mixed": {
+            "reference_ms": 9.649896586779505,
+            "candidate_ms": 2.411082445178181,
+            "speedup": 4.002308841026118,
+            "max_abs_delta": 1.734723475976807e-18,
+            "incremental_peak_bytes": [
+              943719936,
+              339740160
+            ]
+          }
+        }
+      ],
+      "merge": [
+        {
+          "edges": 240,
+          "forward": {
+            "reference_ms": 0.13239705003798008,
+            "candidate_ms": 0.13496499741449952,
+            "speedup": 0.9809732343517715,
+            "max_abs_delta": 1.7763568394002505e-15,
+            "incremental_peak_bytes": [
+              1351680,
+              1105920
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 0.5679684691131115,
+            "candidate_ms": 0.47113647451624274,
+            "speedup": 1.2055285460466518,
+            "max_abs_delta": 1.4210854715202004e-14,
+            "incremental_peak_bytes": [
+              4916224,
+              4424704
+            ]
+          },
+          "mixed": {
+            "reference_ms": 1.668731973040849,
+            "candidate_ms": 1.1115290108136833,
+            "speedup": 1.501294124405508,
+            "max_abs_delta": 4.163336342344337e-17,
+            "incremental_peak_bytes": [
+              9586176,
+              8480256
+            ]
+          }
+        },
+        {
+          "edges": 4032,
+          "forward": {
+            "reference_ms": 0.13746449258178473,
+            "candidate_ms": 0.1603304990567267,
+            "speedup": 0.8573820538857568,
+            "max_abs_delta": 1.7763568394002505e-15,
+            "incremental_peak_bytes": [
+              23363584,
+              18579456
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 0.8065069559961557,
+            "candidate_ms": 0.5044079734943807,
+            "speedup": 1.598917936227153,
+            "max_abs_delta": 2.1316282072803006e-14,
+            "incremental_peak_bytes": [
+              83887104,
+              74318848
+            ]
+          },
+          "mixed": {
+            "reference_ms": 2.7194590074941516,
+            "candidate_ms": 1.5633994480594993,
+            "speedup": 1.739452454629916,
+            "max_abs_delta": 6.938893903907228e-18,
+            "incremental_peak_bytes": [
+              163055104,
+              143492096
+            ]
+          }
+        },
+        {
+          "edges": 65536,
+          "forward": {
+            "reference_ms": 1.3591870083473623,
+            "candidate_ms": 0.9566854569129646,
+            "speedup": 1.4207250654077996,
+            "max_abs_delta": 1.7763568394002505e-15,
+            "incremental_peak_bytes": [
+              369098752,
+              301989888
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 10.275805951096117,
+            "candidate_ms": 5.628810031339526,
+            "speedup": 1.8255734149639997,
+            "max_abs_delta": 2.842170943040401e-14,
+            "incremental_peak_bytes": [
+              1342178304,
+              1207960576
+            ]
+          },
+          "mixed": {
+            "reference_ms": 37.20486297970638,
+            "candidate_ms": 19.652432471048087,
+            "speedup": 1.8931428989524064,
+            "max_abs_delta": 6.505213034913027e-19,
+            "incremental_peak_bytes": [
+              2617247232,
+              2315257344
+            ]
+          }
+        }
+      ],
+      "equiformer_v2": {
+        "atoms": 64,
+        "edges": 4032,
+        "kernel_calls": {
+          "score": 2,
+          "merge": 0
+        },
+        "energy_forces": {
+          "energy": -7.2570762912797795,
+          "force_norm": 14.464025968098293,
+          "max_energy_delta": 9.769962616701378e-15,
+          "max_force_delta": 1.7763568394002505e-15,
+          "reference_ms": 32.0367700769566,
+          "candidate_ms": 26.94089646684006,
+          "speedup": 1.1891501129663131,
+          "max_abs_delta": 2.220446049250313e-15,
+          "incremental_peak_bytes": [
+            766461440,
+            756467200
+          ]
+        },
+        "force_loss": {
+          "energy": -7.257076291279787,
+          "force_norm": 14.464025968098293,
+          "max_energy_delta": 6.217248937900877e-15,
+          "max_force_delta": 1.3322676295501878e-15,
+          "max_grad_delta": 1.7763568394002505e-15,
+          "gradients": 87,
+          "reference_ms": 77.4536884855479,
+          "candidate_ms": 76.35349791962653,
+          "speedup": 1.0144091704492633,
+          "max_abs_delta": 6.217248937900877e-15,
+          "incremental_peak_bytes": [
+            2614992384,
+            2562236928
+          ]
+        }
+      },
+      "equiformer_v3": {
+        "atoms": 64,
+        "edges": 4032,
+        "kernel_calls": {
+          "score": 2,
+          "merge": 2
+        },
+        "energy_forces": {
+          "energy": -58.91915351292314,
+          "force_norm": 8.591357655079452,
+          "max_energy_delta": 0.0,
+          "max_force_delta": 1.3322676295501878e-15,
+          "reference_ms": 78.94153648521751,
+          "candidate_ms": 33.47334248246625,
+          "speedup": 2.358340417499927,
+          "max_abs_delta": 7.105427357601002e-15,
+          "incremental_peak_bytes": [
+            1603774976,
+            1586932224
+          ]
+        },
+        "force_loss": {
+          "energy": -58.91915351292313,
+          "force_norm": 8.591357655079452,
+          "max_energy_delta": 1.4210854715202004e-14,
+          "max_force_delta": 1.3322676295501878e-15,
+          "max_grad_delta": 1.7763568394002505e-15,
+          "gradients": 95,
+          "reference_ms": 94.3969389772974,
+          "candidate_ms": 91.04832651792094,
+          "speedup": 1.0367784075495046,
+          "max_abs_delta": 1.3877787807814457e-15,
+          "incremental_peak_bytes": [
+            3163862528,
+            3099826176
+          ]
+        }
+      }
+    }
+  ],
+  "without_order_copy": [
+    {
+      "torch": "2.13.0+cu126",
+      "device": "Tesla V100-PCIE-32GB",
+      "dtype": "torch.float32",
+      "cycles": 6,
+      "equiformer_v3": {
+        "atoms": 64,
+        "edges": 4032,
+        "kernel_calls": {
+          "score": 2,
+          "merge": 2
+        },
+        "energy_forces": {
+          "energy": -58.91915512084961,
+          "force_norm": 8.59135913848877,
+          "max_energy_delta": 1.1444091796875e-05,
+          "max_force_delta": 1.0728836059570312e-06,
+          "reference_ms": 26.687399542424828,
+          "candidate_ms": 26.31535701220855,
+          "speedup": 1.0141378484830617,
+          "max_abs_delta": 7.62939453125e-06,
+          "incremental_peak_bytes": [
+            257439744,
+            232482816
+          ]
+        },
+        "force_loss": {
+          "energy": -58.91913986206055,
+          "force_norm": 8.59135913848877,
+          "max_energy_delta": 3.814697265625e-06,
+          "max_force_delta": 8.344650268554688e-07,
+          "max_grad_delta": 3.5762786865234375e-07,
+          "gradients": 95,
+          "reference_ms": 66.37861800845712,
+          "candidate_ms": 64.0528075164184,
+          "speedup": 1.0363108282403166,
+          "max_abs_delta": 7.152557373046875e-07,
+          "incremental_peak_bytes": [
+            662615552,
+            563504640
+          ]
+        }
+      },
+      "equiformer_v2": {
+        "atoms": 64,
+        "edges": 4032,
+        "kernel_calls": {
+          "score": 2,
+          "merge": 0
+        },
+        "energy_forces": {
+          "energy": -7.257071495056152,
+          "force_norm": 14.46402645111084,
+          "max_energy_delta": 1.430511474609375e-06,
+          "max_force_delta": 7.152557373046875e-07,
+          "reference_ms": 25.946562527678907,
+          "candidate_ms": 25.54115350358188,
+          "speedup": 1.0158727766167714,
+          "max_abs_delta": 2.384185791015625e-06,
+          "incremental_peak_bytes": [
+            390125568,
+            365148160
+          ]
+        },
+        "force_loss": {
+          "energy": -7.257072925567627,
+          "force_norm": 14.464027404785156,
+          "max_energy_delta": 9.5367431640625e-07,
+          "max_force_delta": 9.5367431640625e-07,
+          "max_grad_delta": 1.430511474609375e-06,
+          "gradients": 87,
+          "reference_ms": 62.9137855139561,
+          "candidate_ms": 61.8734429590404,
+          "speedup": 1.0168140401626655,
+          "max_abs_delta": 1.430511474609375e-06,
+          "incremental_peak_bytes": [
+            1266563584,
+            1185643008
+          ]
+        }
+      }
+    },
+    {
+      "torch": "2.13.0+cu126",
+      "device": "Tesla V100-PCIE-32GB",
+      "dtype": "torch.float64",
+      "cycles": 6,
+      "equiformer_v3": {
+        "atoms": 64,
+        "edges": 4032,
+        "kernel_calls": {
+          "score": 2,
+          "merge": 2
+        },
+        "energy_forces": {
+          "energy": -58.919153512923124,
+          "force_norm": 8.591357655079452,
+          "max_energy_delta": 2.1316282072803006e-14,
+          "max_force_delta": 1.1102230246251565e-15,
+          "reference_ms": 78.96687148604542,
+          "candidate_ms": 83.8035955093801,
+          "speedup": 0.9422850058647745,
+          "max_abs_delta": 7.105427357601002e-15,
+          "incremental_peak_bytes": [
+            1603774976,
+            1586932224
+          ]
+        },
+        "force_loss": {
+          "energy": -58.91915351292314,
+          "force_norm": 8.591357655079454,
+          "max_energy_delta": 7.105427357601002e-15,
+          "max_force_delta": 1.887379141862766e-15,
+          "max_grad_delta": 6.661338147750939e-16,
+          "gradients": 95,
+          "reference_ms": 94.41568097099662,
+          "candidate_ms": 91.01656498387456,
+          "speedup": 1.0373461247161357,
+          "max_abs_delta": 7.105427357601002e-15,
+          "incremental_peak_bytes": [
+            3163862528,
+            3099826176
+          ]
+        }
+      },
+      "equiformer_v2": {
+        "atoms": 64,
+        "edges": 4032,
+        "kernel_calls": {
+          "score": 2,
+          "merge": 0
+        },
+        "energy_forces": {
+          "energy": -7.257076291279782,
+          "force_norm": 14.464025968098293,
+          "max_energy_delta": 2.6645352591003757e-15,
+          "max_force_delta": 1.1102230246251565e-15,
+          "reference_ms": 32.0539329550229,
+          "candidate_ms": 31.753923511132598,
+          "speedup": 1.0094479488112744,
+          "max_abs_delta": 5.329070518200751e-15,
+          "incremental_peak_bytes": [
+            766461440,
+            756467200
+          ]
+        },
+        "force_loss": {
+          "energy": -7.2570762912797875,
+          "force_norm": 14.464025968098294,
+          "max_energy_delta": 7.993605777301127e-15,
+          "max_force_delta": 1.1102230246251565e-15,
+          "max_grad_delta": 1.7763568394002505e-15,
+          "gradients": 87,
+          "reference_ms": 77.39985454827547,
+          "candidate_ms": 76.38311496702954,
+          "speedup": 1.013311051554847,
+          "max_abs_delta": 9.769962616701378e-15,
+          "incremental_peak_bytes": [
+            2614992384,
+            2562236928
+          ]
+        }
+      }
+    }
+  ],
+  "cpu": {
+    "torch": "2.13.0+cu126",
+    "device": "cpu",
+    "dtype": "torch.float64",
+    "cycles": 3,
+    "orders": [
+      {
+        "edges": 4032,
+        "width": 64,
+        "reference_ms": 23.17503548692912,
+        "candidate_ms": 17.102398967836052,
+        "speedup": 1.3550751289637017,
+        "max_abs_delta": 1.9984014443252818e-15
+      },
+      {
+        "edges": 4032,
+        "width": 128,
+        "reference_ms": 48.18273248383775,
+        "candidate_ms": 29.310215963050723,
+        "speedup": 1.6438886886598942,
+        "max_abs_delta": 2.220446049250313e-15
+      },
+      {
+        "edges": 4032,
+        "width": 256,
+        "reference_ms": 261.0129635431804,
+        "candidate_ms": 132.88058806210756,
+        "speedup": 1.9642670712834633,
+        "max_abs_delta": 5.773159728050814e-15
+      }
+    ],
+    "equiformer_v2": {
+      "atoms": 32,
+      "edges": 992,
+      "kernel_calls": {
+        "score": 0,
+        "merge": 0
+      },
+      "energy_forces": {
+        "energy": -2.5305626698155805,
+        "force_norm": 10.19775335072515,
+        "max_energy_delta": 3.9968028886505635e-15,
+        "max_force_delta": 1.3322676295501878e-15,
+        "reference_ms": 420.5994845251553,
+        "candidate_ms": 417.27710142731667,
+        "speedup": 1.0079620546789514,
+        "max_abs_delta": 3.9968028886505635e-15
+      }
+    },
+    "equiformer_v3": {
+      "atoms": 32,
+      "edges": 992,
+      "kernel_calls": {
+        "score": 0,
+        "merge": 0
+      },
+      "energy_forces": {
+        "energy": -21.58345123262358,
+        "force_norm": 6.49470869916789,
+        "max_energy_delta": 7.105427357601002e-15,
+        "max_force_delta": 1.7208456881689926e-15,
+        "reference_ms": 1135.5795444687828,
+        "candidate_ms": 985.2311920258217,
+        "speedup": 1.1526021036075975,
+        "max_abs_delta": 7.105427357601002e-15
+      }
+    }
+  }
+}

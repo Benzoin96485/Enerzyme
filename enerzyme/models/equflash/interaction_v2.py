@@ -8,7 +8,7 @@ interaction and feed-forward blocks. Radial weights use the shared
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Sequence
+from typing import Optional, Sequence
 
 import torch
 import torch.nn.functional as F
@@ -17,6 +17,12 @@ from e3nn import o3
 from torch import Tensor, nn
 
 from ..mp.nn.radial_mlp import RadialMLP
+from ..mp.equivariant.e3nn.channelwise import (
+    IrrepsEmbed,
+    bilinear_factors,
+    uuu_instructions as _uuu_instructions,
+    uvu_instructions as _uvu_instructions,
+)
 from ..mp.equivariant.e3nn.rms_norm import EquivariantRMSNormSH
 from .irreps import scale_irreps
 
@@ -25,103 +31,12 @@ def _linear(irreps_in, irreps_out) -> o3.Linear:
     return o3.Linear(o3.Irreps(irreps_in), o3.Irreps(irreps_out), biases=False)
 
 
-class IrrepsEmbed(nn.Module):
-    """Copy matching ``(mul, ir)`` blocks and zero-fill irreps that are new.
-
-    Extra input irreps are dropped. This is the identity skip when a layer
-    grows from scalars to ``l > 0`` or shrinks back to scalars.
-    """
-
-    def __init__(self, irreps_in, irreps_out) -> None:
-        super().__init__()
-        self.irreps_in = o3.Irreps(irreps_in).simplify()
-        self.irreps_out = o3.Irreps(irreps_out).simplify()
-        available: Dict[o3.Irrep, List] = {}
-        for sl, (mul, ir) in zip(self.irreps_in.slices(), self.irreps_in):
-            available.setdefault(ir, []).append((mul, sl))
-        pairs = []
-        for sl, (mul, ir) in zip(self.irreps_out.slices(), self.irreps_out):
-            choices = available.get(ir, [])
-            match = next((i for i, (m, _) in enumerate(choices) if m == mul), None)
-            if match is None:
-                if choices:
-                    raise ValueError(
-                        f"Cannot embed {mul}x{ir} into {self.irreps_out}; "
-                        f"input multiplicities are {[m for m, _ in choices]}"
-                    )
-                continue
-            _, src = choices.pop(match)
-            pairs.append((src.start, src.stop, sl.start, sl.stop))
-        self._pairs = tuple(pairs)
-        self.output_width = self.irreps_out.dim
-        self.is_identity = not self._pairs and self.irreps_in == self.irreps_out
-
-    def forward(self, features: Tensor) -> Tensor:
-        if self.is_identity:
-            return features
-        out = features.new_zeros(features.shape[0], self.output_width)
-        for src_start, src_stop, dst_start, dst_stop in self._pairs:
-            out[:, dst_start:dst_stop] = features[:, src_start:src_stop]
-        return out
-
-
 def _skip(kind: str, irreps_in, irreps_out) -> nn.Module:
     if kind == "identity":
         return IrrepsEmbed(irreps_in, irreps_out)
     if kind == "linear":
         return _linear(irreps_in, irreps_out)
     raise ValueError(f"Unknown skip type {kind!r}; expected 'identity' or 'linear'")
-
-
-def _uvu_instructions(irreps_x, irreps_filter, irreps_out):
-    """Channelwise paths whose multiplicity already matches the output.
-
-    Distinct from :func:`enerzyme.models.mp.equivariant.e3nn.tp_out_irreps_with_instructions`,
-    which emits one output slot per path for a following linear (EquFlash and
-    Nequix). Here an output irrep is kept only when its multiplicity equals
-    the input multiplicity. A mismatch or a missing path raises.
-    """
-    irreps_x = o3.Irreps(irreps_x)
-    irreps_filter = o3.Irreps(irreps_filter)
-    irreps_out = o3.Irreps(irreps_out)
-    raw = []
-    covered = set()
-    for i, (mul_x, ir_x) in enumerate(irreps_x):
-        for j, (_, ir_f) in enumerate(irreps_filter):
-            for produced in ir_x * ir_f:
-                for k, (mul_o, ir_o) in enumerate(irreps_out):
-                    if ir_o == produced and mul_o == mul_x:
-                        raw.append((i, j, k))
-                        covered.add(k)
-                        break
-    missing = []
-    for k, (mul_o, ir_o) in enumerate(irreps_out):
-        if k in covered:
-            continue
-        producer_muls = sorted(
-            {
-                mul_x
-                for mul_x, ir_x in irreps_x
-                for _, ir_f in irreps_filter
-                if ir_o in ir_x * ir_f
-            }
-        )
-        if producer_muls:
-            missing.append(f"{mul_o}x{ir_o} (input multiplicities {producer_muls})")
-        else:
-            missing.append(f"{mul_o}x{ir_o} (no path through {irreps_filter})")
-    if missing or not raw:
-        detail = "; ".join(missing) if missing else "no Clebsch-Gordan paths"
-        raise ValueError(
-            "Channelwise convolution keeps an output irrep only when its "
-            "multiplicity matches the input. "
-            f"{irreps_x} x {irreps_filter} -> {irreps_out}: {detail}"
-        )
-    used = sorted({k for _, _, k in raw})
-    remap = {old: new for new, old in enumerate(used)}
-    instructions = [(i, j, remap[k], "uvu", True) for i, j, k in raw]
-    actual = o3.Irreps([irreps_out[k] for k in used])
-    return instructions, actual
 
 
 class ChannelwiseConv(nn.Module):
@@ -174,9 +89,11 @@ class ChannelwiseConv(nn.Module):
         idx_j: Tensor,
         rbf: Tensor,
         edge_sh: Tensor,
+        radial_weights: Optional[Tensor] = None,
     ) -> Tensor:
         return irreps_convolution(
-            self.tp, self.radial, features, idx_j, idx_i, edge_sh, rbf, denominator=self.denominator
+            self.tp, self.radial, features, idx_j, idx_i, edge_sh, rbf,
+            denominator=self.denominator, weights=radial_weights,
         )
 
 
@@ -213,31 +130,6 @@ class ScalarGate(nn.Module):
 
     def forward(self, features: Tensor) -> Tensor:
         return self.gate(features)
-
-
-def _uuu_instructions(irreps_a, irreps_b, irreps_out, *, min_dim: bool = False):
-    irreps_a = o3.Irreps(irreps_a)
-    irreps_b = o3.Irreps(irreps_b)
-    irreps_out = o3.Irreps(irreps_out)
-    raw = []
-    for i, (mul_a, ir_a) in enumerate(irreps_a):
-        for j, (mul_b, ir_b) in enumerate(irreps_b):
-            if mul_a != mul_b:
-                continue
-            if min_dim and ir_a.dim < ir_b.dim:
-                continue
-            for produced in ir_a * ir_b:
-                for k, (mul_o, ir_o) in enumerate(irreps_out):
-                    if ir_o == produced and mul_o == mul_a:
-                        raw.append((i, j, k))
-                        break
-    if not raw:
-        return [], o3.Irreps("")
-    used = sorted({k for _, _, k in raw})
-    remap = {old: new for new, old in enumerate(used)}
-    instructions = [(i, j, remap[k], "uuu", True) for i, j, k in raw]
-    actual = o3.Irreps([irreps_out[k] for k in used])
-    return instructions, actual
 
 
 class BiLinearGate(nn.Module):
@@ -295,25 +187,12 @@ class BiLinearGate(nn.Module):
         if self.tp is None:
             return act
         weights = F.silu(features[:, :gate_dim])
-        rest = features[:, gate_dim + self.dim_act :]
-        if self.copy_major:
-            # irreps_in contains higher + higher in this order.
-            left, right = rest.split(self.higher.dim, dim=-1)
-        else:
-            first_parts = []
-            second_parts = []
-            offset = 0
-            batch = features.shape[0]
-            for mul, dim in self._higher_layout:
-                width = 2 * mul * dim
-                block = rest[:, offset : offset + width].reshape(batch, 2 * mul, dim)
-                first_parts.append(block[:, :mul].reshape(batch, mul * dim))
-                second_parts.append(block[:, mul:].reshape(batch, mul * dim))
-                offset += width
-            left = torch.cat(first_parts, dim=-1)
-            right = torch.cat(second_parts, dim=-1)
-        ones = features.new_ones(features.shape[0], self.dim_act)
-        right = torch.cat((ones, right), dim=-1)
+        left, right = bilinear_factors(
+            features[:, gate_dim + self.dim_act :],
+            self.dim_act,
+            self._higher_layout,
+            self.copy_major,
+        )
         mixed = self.tp(left, right, weights)
         return torch.cat([act, mixed], dim=-1)
 
@@ -442,10 +321,12 @@ class InteractionBlock(nn.Module):
         idx_j: Tensor,
         rbf: Tensor,
         edge_sh: Tensor,
+        radial_weights: Optional[Tensor] = None,
     ) -> Tensor:
         residual = self.skip(features)
         hidden = self.linear_in(self.norm(features))
-        hidden = self.conv(hidden, idx_i, idx_j, rbf, edge_sh)
+        args = hidden, idx_i, idx_j, rbf, edge_sh
+        hidden = self.conv(*args) if radial_weights is None else self.conv(*args, radial_weights)
         hidden = self.linear_out(self.nonlinear(self.linear_mid(hidden)))
         return hidden + residual
 
@@ -496,10 +377,12 @@ class NequIPInteractionBlock(nn.Module):
         idx_j: Tensor,
         rbf: Tensor,
         edge_sh: Tensor,
+        radial_weights: Optional[Tensor] = None,
     ) -> Tensor:
         residual = self.skip(features)
         hidden = self.linear_in(features)
-        hidden = self.conv(hidden, idx_i, idx_j, rbf, edge_sh)
+        args = hidden, idx_i, idx_j, rbf, edge_sh
+        hidden = self.conv(*args) if radial_weights is None else self.conv(*args, radial_weights)
         hidden = self.nonlinear(self.linear_mid(hidden) + residual)
         return self.project(hidden)
 

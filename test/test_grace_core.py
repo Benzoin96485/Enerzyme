@@ -76,9 +76,10 @@ def test_registration_presets_and_yaml():
         assert core_cls.__name__ == "grace"
         assert build_params["cutoff_sr"] == 6.0
         assert build_params["dim_embedding"] == 128
-        assert layers[1]["name"] == "RandomAtomEmbedding"
-        assert layers[2]["params"]["preset"] == "1L"
-        assert layers[3]["name"] == "GRACEEnergyReadout"
+        names = [layer["name"] for layer in layers]
+        assert names.index("RandomAtomEmbedding") < names.index("Core")
+        assert names.index("GRACERadial") < names.index("Core") < names.index("GRACEEnergyReadout")
+        assert layers[names.index("Core")]["params"]["preset"] == "1L"
 
     paper = PAPER_PRESETS["1L"]
     assert paper["basis"] == "chebyshev"

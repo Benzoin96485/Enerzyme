@@ -16,7 +16,8 @@ from torch.nn import Module, ModuleList, Parameter
 
 from ..mp.nn.activation import ACTIVATION_KEY_TYPE, ACTIVATION_PARAM_TYPE
 from ..mp.nn.mlp import DenseLayer
-from ..mp.ops import scatter_sum
+from ..mp.nn.pair import bilinear
+from ..mp.ops import gather_sender, scatter_sum
 from .grouped import grouped_message
 
 
@@ -32,6 +33,11 @@ def _act_params(
     activation_params: Optional[ACTIVATION_PARAM_TYPE],
 ) -> ACTIVATION_PARAM_TYPE:
     return dict(_SWISH_PARAMS if not activation_params else activation_params)
+
+
+def _project_rbf(layer: DenseLayer, rbf: Tensor, projected: Optional[Tensor]) -> Tensor:
+    """Reuse the first linear map on the graph basis when a layer plan supplied it."""
+    return layer(rbf) if projected is None else projected
 
 
 class DimeNetResidualLayer(Module):
@@ -105,7 +111,7 @@ class DimeNetEmbeddingBlock(Module):
         rbf_h = self.dense_rbf(rbf)
         return self.dense(
             torch.cat(
-                [atom_embedding[idx_i], atom_embedding[idx_j], rbf_h], dim=-1
+                [gather_sender(atom_embedding, idx_i), gather_sender(atom_embedding, idx_j), rbf_h], dim=-1
             )
         )
 
@@ -181,9 +187,9 @@ class DimeNetInteractionBlock(Module):
         sbf: Optional[Tensor] = None,
         idx_kj: Optional[Tensor] = None,
         idx_ji: Optional[Tensor] = None,
-        *, grouped=None,
+        *, grouped=None, projected_rbf: Optional[Tensor] = None,
     ) -> Tensor:
-        rbf_h = self.dense_rbf(rbf)
+        rbf_h = _project_rbf(self.dense_rbf, rbf, projected_rbf)
         sbf_h = self.dense_sbf(sbf) if grouped is None else None
         x_ji = self.dense_ji(x)
         x_kj = self.dense_kj(x) * rbf_h
@@ -192,7 +198,9 @@ class DimeNetInteractionBlock(Module):
         elif idx_kj.numel() == 0:
             x_kj_sum = x.new_zeros(x.shape)
         else:
-            x_kj = torch.einsum("wj,wl,ijl->wi", sbf_h, x_kj[idx_kj], self.W)
+            # One incoming edge table, unlike an atom pair with two endpoint
+            # gradients. Preserve row-wise accumulation in the mixed backward.
+            x_kj = bilinear(sbf_h, x_kj.index_select(0, idx_kj), self.W)
             x_kj_sum = scatter_sum(x_kj, idx_ji, x.shape[0])
         hidden = x_ji + x_kj_sum
         for layer in self.layers_before_skip:
@@ -221,8 +229,9 @@ class DimeNetAtomReadout(Module):
         rbf: Tensor,
         idx_i: Tensor,
         num_nodes: int,
+        *, projected_rbf: Optional[Tensor] = None,
     ) -> Tensor:
-        gated = self.dense_rbf(rbf) * messages
+        gated = _project_rbf(self.dense_rbf, rbf, projected_rbf) * messages
         return scatter_sum(gated, idx_i, num_nodes)
 
 
@@ -288,10 +297,10 @@ class DimeNetPPInteractionBlock(Module):
         sbf: Optional[Tensor] = None,
         idx_kj: Optional[Tensor] = None,
         idx_ji: Optional[Tensor] = None,
-        *, grouped=None,
+        *, grouped=None, projected_rbf: Optional[Tensor] = None,
     ) -> Tensor:
         x_ji = self.dense_ji(x)
-        rbf_h = self.dense_rbf2(self.dense_rbf1(rbf))
+        rbf_h = self.dense_rbf2(_project_rbf(self.dense_rbf1, rbf, projected_rbf))
         x_kj = self.down(self.dense_kj(x) * rbf_h)
         if grouped is not None:
             x_kj_sum = grouped_message(x_kj, grouped, self.dense_sbf1.weight, self.dense_sbf2.weight)
@@ -299,7 +308,7 @@ class DimeNetPPInteractionBlock(Module):
             x_kj_sum = x.new_zeros(x.shape[0], x_kj.shape[-1])
         else:
             sbf_h = self.dense_sbf2(self.dense_sbf1(sbf))
-            x_kj_sum = scatter_sum(x_kj[idx_kj] * sbf_h, idx_ji, x.shape[0])
+            x_kj_sum = scatter_sum(x_kj.index_select(0, idx_kj) * sbf_h, idx_ji, x.shape[0])
         hidden = x_ji + self.up(x_kj_sum)
         for layer in self.layers_before_skip:
             hidden = layer(hidden)
@@ -342,9 +351,11 @@ class DimeNetPPAtomReadout(Module):
         rbf: Tensor,
         idx_i: Tensor,
         num_nodes: int,
+        *, projected_rbf: Optional[Tensor] = None,
     ) -> Tensor:
         if messages.shape[0] == 0:
             hidden = messages.new_zeros(num_nodes, self.dim_embedding)
         else:
-            hidden = scatter_sum(self.dense_rbf(rbf) * messages, idx_i, num_nodes)
+            gated = _project_rbf(self.dense_rbf, rbf, projected_rbf) * messages
+            hidden = scatter_sum(gated, idx_i, num_nodes)
         return self.up(hidden)

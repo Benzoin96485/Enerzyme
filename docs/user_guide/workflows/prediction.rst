@@ -15,6 +15,11 @@ Command
 - :code:`-c` — prediction overrides for Datahub and Metric
 - :code:`-s` — :code:`--simple_predict` (no metric aggregation)
 
+To try a different execution backend on the same checkpoint, copy the
+saved model YAML, edit the switches described in :doc:`../models/named_models`
+and pass the copy with :code:`-mc`. :code:`-c` applies prediction overrides
+and leaves the model definition alone.
+
 Config overrides
 ----------------
 

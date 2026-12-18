@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# Scalar gates and vector moments. Batch statistics are taken over atoms.
+schema: 2
+channels: 8
+num_rbf: 8
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+blocks:
+  moments:
+    ops:
+      - [hidden, linear, x, C]
+      - [source, leaky_relu, hidden]
+      - [atoms, sender, source]
+      - [radial, linear, rbf, 2C]
+      - [positive, softplus, radial]
+      - [filters, mul, positive, window]
+      - [sh, irreps_harmonics, 1]
+      - [messages, irreps_tp, atoms, sh, filters, [0e, 1o]]
+      - [pooled, sum_receiver, messages]
+      - [normalized, irreps_batch_norm, pooled]
+      - [mapped, irreps_linear, normalized, {out: "Cx0e + Cx1o", bias: true}]
+      - [local, irreps_shifted_layer_norm, mapped, {}]
+      - [products, irreps_dot, normalized, local]
+      - [aligned, relu, products]
+      - [delta, linear, aligned, C]
+      - [updated, add, x, delta]
+    returns: {x: updated}
+schedule: [moments]

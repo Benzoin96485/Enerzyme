@@ -61,6 +61,13 @@ class VecLayerNorm(nn.Module):
         return self._field_norm(vec, rms=False)
 
     def _field_norm(self, vec: Tensor, rms: bool) -> Tensor:
+        # The fitted 1e-12 floor vanishes in FP16. Keep both the norm and
+        # the division in FP32 for reduced precision fields.
+        if vec.dtype in (torch.float16, torch.bfloat16):
+            return self._normalize(vec.float(), rms).to(vec.dtype)
+        return self._normalize(vec, rms)
+
+    def _normalize(self, vec: Tensor, rms: bool) -> Tensor:
         dist = zero_safe_norm(vec, dim=1, keepdim=True)
         # For max_min the zero span already produces zero and a flat ReLU.
         # RMS needs the explicit all-zero convention of the reference model.
@@ -91,6 +98,59 @@ class VecLayerNorm(nn.Module):
                 "VecLayerNorm expects 3 or 8 angular channels, " f"got {vec.shape[1]}"
             )
         return normalized * self.weight.view(1, 1, -1)
+
+
+# Cartesian field normalization adapted from TUCIP (MIT, see mp/NOTICE).
+def mixed_rms(x: Tensor, weight: Tensor, eps: float, mix: float) -> Tensor:
+    """Blend RMS normalization and the identity with one gain per last-axis channel."""
+    scale = inverse_rms(x.square().mean(tuple(range(1, x.ndim)), keepdim=True), eps)
+    return x * ((1 - mix) * scale + mix) * weight
+
+
+class BiasFreeRMSNorm(nn.Module):
+    """Normalize each row over its channels and Cartesian components."""
+
+    def __init__(self, dim: int, eps: float = 1e-06, linear_mix: float = 0.0):
+        super().__init__()
+        self.eps = eps
+        self.linear_mix = float(linear_mix)
+        self.gamma = nn.Parameter(torch.ones(dim))
+
+    def forward(self, x):
+        return mixed_rms(x, self.gamma, self.eps, self.linear_mix)
+
+
+class PerIrrepO3RMSNorm(nn.Module):
+    """Independent gains for channel-last scalar, polar and rank-two fields."""
+
+    def __init__(
+        self,
+        hidden_dim: int,
+        num_vec_channels: int,
+        num_quad_channels: int,
+        eps_s: float = 1e-06,
+        eps_vq: float = 0.0001,
+        linear_mix: float = 0.0,
+    ):
+        super().__init__()
+        self.hidden_dim = hidden_dim
+        self.num_vec = num_vec_channels
+        self.num_quad = num_quad_channels
+        self.eps_s = eps_s
+        self.eps_vq = eps_vq
+        self.linear_mix = float(linear_mix)
+        self.gamma_s = nn.Parameter(torch.ones(hidden_dim))
+        self.gamma_v = nn.Parameter(torch.ones(num_vec_channels))
+        self.gamma_q = nn.Parameter(torch.ones(num_quad_channels))
+
+    def forward(
+        self, h: torch.Tensor, V: torch.Tensor, Q: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        return (
+            mixed_rms(h, self.gamma_s, self.eps_s, self.linear_mix),
+            mixed_rms(V, self.gamma_v, self.eps_vq, self.linear_mix),
+            mixed_rms(Q, self.gamma_q, self.eps_vq, self.linear_mix),
+        )
 
 
 class CoupledRMSNorm(nn.Module):

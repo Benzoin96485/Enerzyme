@@ -1,0 +1,1375 @@
+{
+  "torch": "2.13.0+cu126",
+  "gpu": "Tesla V100-PCIE-32GB",
+  "atol_and_rtol": {
+    "float32": 0.0005,
+    "float64": 1e-08
+  },
+  "audit": {
+    "registered": 67,
+    "named": 64,
+    "built": 64,
+    "basis_probes": 64,
+    "ungrouped_basis_reads": {},
+    "native_projection_presets": 30,
+    "standalone": 13,
+    "modelhub": 60,
+    "named_examples": 56,
+    "without_example": [
+      "allscaip",
+      "eqnorm",
+      "equflash",
+      "esen",
+      "mace_polar",
+      "nequix",
+      "spinconv",
+      "xpainn"
+    ],
+    "grammar_ops": 218,
+    "missing_ops": [],
+    "rewrite_rules": 37,
+    "unobserved_rules": [],
+    "command": "python -m scripts.audit_coverage --probe-rbf --probe-forces --out coverage.json",
+    "method": "The FP64 force probe uses a Dynamo recording backend. Operation and rewrite counts measure coverage in the shipped programs.",
+    "modelhub_graphs": 57,
+    "native_force_controls": [
+      "recipe_dpa4",
+      "recipe_e2former_lsr",
+      "recipe_equiformer"
+    ],
+    "examples": {
+      "et": {
+        "parameters": 14737,
+        "greedy": [
+          "transport_sum",
+          "weighted_sum"
+        ],
+        "explored": [
+          "radial_projection",
+          "transport_sum",
+          "weighted_sum"
+        ],
+        "variants": 127,
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "embedding": 2,
+            "index_add_": 8,
+            "linear": 25
+          },
+          "gradients": 57,
+          "changed": [],
+          "failed": []
+        },
+        "native_projection_group_sizes": [
+          13
+        ],
+        "native_calibration": []
+      },
+      "visnet": {
+        "parameters": 16353,
+        "greedy": [
+          "transport_sum"
+        ],
+        "explored": [
+          "radial_projection",
+          "transport_sum"
+        ],
+        "variants": 15,
+        "force_capture": {
+          "graphs": 2,
+          "learned_ops": {
+            "embedding": 2,
+            "index_add_": 8,
+            "linear": 35
+          },
+          "gradients": 71,
+          "changed": [],
+          "failed": []
+        },
+        "native_projection_group_sizes": [
+          2
+        ],
+        "native_calibration": []
+      },
+      "quinnet": {
+        "parameters": 24931,
+        "greedy": [
+          "gather_weighted_sum",
+          "transport_sum"
+        ],
+        "explored": [
+          "gather_weighted_sum",
+          "radial_projection",
+          "transport_sum"
+        ],
+        "variants": 31,
+        "force_capture": {
+          "graphs": 2,
+          "learned_ops": {
+            "embedding": 2,
+            "index_add_": 17,
+            "linear": 68
+          },
+          "gradients": 114,
+          "changed": [],
+          "failed": []
+        },
+        "native_projection_group_sizes": [
+          2
+        ],
+        "native_calibration": []
+      },
+      "freecg": {
+        "parameters": 19629,
+        "greedy": [
+          "transport_sum"
+        ],
+        "explored": [
+          "radial_projection",
+          "transport_sum"
+        ],
+        "variants": 15,
+        "force_capture": {
+          "graphs": 2,
+          "learned_ops": {
+            "einsum": 12,
+            "embedding": 2,
+            "index_add_": 8,
+            "linear": 38
+          },
+          "gradients": 79,
+          "changed": [],
+          "failed": []
+        },
+        "native_projection_group_sizes": [
+          2
+        ],
+        "native_calibration": []
+      },
+      "visnet_pima": {
+        "parameters": 24129,
+        "greedy": [],
+        "explored": [
+          "radial_projection"
+        ],
+        "variants": 1,
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "embedding": 2,
+            "index_add_": 9,
+            "linear": 51,
+            "matmul": 3
+          },
+          "gradients": 109,
+          "changed": [],
+          "failed": []
+        },
+        "native_projection_group_sizes": [
+          2
+        ],
+        "native_calibration": [
+          "float32"
+        ]
+      },
+      "alignn": {
+        "parameters": 153409,
+        "greedy": [
+          "gather_weighted_sum"
+        ],
+        "explored": [
+          "gather_weighted_sum"
+        ],
+        "variants": 63,
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "embedding": 1,
+            "index_add_": 13,
+            "linear": 36
+          },
+          "gradients": 103,
+          "changed": [],
+          "failed": []
+        },
+        "native_projection_group_sizes": [],
+        "native_calibration": []
+      },
+      "chgnet": {
+        "parameters": 402652,
+        "greedy": [],
+        "explored": [],
+        "variants": 0,
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "embedding": 1,
+            "index_add_": 8,
+            "linear": 48
+          },
+          "gradients": 127,
+          "changed": [],
+          "failed": []
+        },
+        "native_projection_group_sizes": [],
+        "native_calibration": []
+      },
+      "dimenet": {
+        "parameters": 2100070,
+        "greedy": [],
+        "explored": [
+          "bilinear_sum",
+          "radial_projection"
+        ],
+        "variants": 3,
+        "force_capture": {
+          "graphs": 1,
+          "learned_ops": {
+            "einsum": 6,
+            "embedding": 1,
+            "index_add_": 14,
+            "linear": 103
+          },
+          "gradients": 188,
+          "changed": [],
+          "failed": []
+        },
+        "native_projection_group_sizes": [
+          13
+        ],
+        "native_calibration": [
+          "float32"
+        ]
+      }
+    }
+  },
+  "native_vs_recipe": {
+    "command": "CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m pytest -q test/test_recipe_directional.py",
+    "method": "Native versus compile_layers(recipe), FP32 and FP64. Each fixture pairs every parameter by name before device conversion. Gradients count tensors with a derivative. DimeNet on CUDA uses deterministic algorithms to eliminate atomic reduction order differences.",
+    "weights": "ET, ViSNet, QuinNet, FreeCG and ViSNet-PiMA use three local layers, four heads, 16 channels and eight radial channels. ViSNet-PiMA has two induced dipole updates. ALIGNN, CHGNet and DimeNet use the native default sizes.",
+    "batch": "test_recipe_tensornet._batch() with 5, 4 and 1 atoms. Seed 188 before the individual fixtures and 268 before each step.",
+    "loss": "mean(E**2) + mean((Fa - cos(Ra))**2)",
+    "changed_gradient_participation": [],
+    "outside_tolerance": [],
+    "cpu": {
+      "et": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 3.3306690738754696e-16,
+          "relative_l2_Fa": 3.544074504643287e-16,
+          "max_gradient": 8.881784197001252e-16,
+          "relative_l2_gradient": 6.648144562525575e-16,
+          "gradients": 57
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 2.980232238769531e-07,
+          "relative_l2_Fa": 2.7724849808669703e-07,
+          "max_gradient": 4.76837158203125e-07,
+          "relative_l2_gradient": 3.72940422515191e-07,
+          "gradients": 57
+        }
+      },
+      "visnet": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 1.249000902703301e-16,
+          "relative_l2_Fa": 1.8678678028219464e-16,
+          "max_gradient": 8.881784197001252e-16,
+          "relative_l2_gradient": 1.9472149978971834e-15,
+          "gradients": 71
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 5.960464477539063e-08,
+          "relative_l2_Fa": 1.0836102660236678e-07,
+          "max_gradient": 4.76837158203125e-07,
+          "relative_l2_gradient": 2.1504459515863846e-07,
+          "gradients": 71
+        }
+      },
+      "quinnet": {
+        "float64": {
+          "E": 2.220446049250313e-16,
+          "Fa": 1.1102230246251565e-16,
+          "relative_l2_Fa": 1.7233379408540129e-16,
+          "max_gradient": 8.881784197001252e-16,
+          "relative_l2_gradient": 4.759122675021046e-15,
+          "gradients": 114
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 1.1920928955078125e-07,
+          "relative_l2_Fa": 1.4604050221282502e-07,
+          "max_gradient": 1.7881393432617188e-07,
+          "relative_l2_gradient": 5.880173448306284e-07,
+          "gradients": 114
+        }
+      },
+      "freecg": {
+        "float64": {
+          "E": 4.440892098500626e-16,
+          "Fa": 2.220446049250313e-16,
+          "relative_l2_Fa": 5.318600309003721e-16,
+          "max_gradient": 1.7763568394002505e-15,
+          "relative_l2_gradient": 1.7161967447382551e-15,
+          "gradients": 79
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 5.960464477539063e-08,
+          "relative_l2_Fa": 1.764649629481753e-07,
+          "max_gradient": 2.384185791015625e-07,
+          "relative_l2_gradient": 4.6627160297629647e-07,
+          "gradients": 79
+        }
+      },
+      "visnet_pima": {
+        "float64": {
+          "E": 1.2212453270876722e-15,
+          "Fa": 1.9984014443252818e-14,
+          "relative_l2_Fa": 6.4621931256580374e-15,
+          "max_gradient": 6.0254023992456496e-12,
+          "relative_l2_gradient": 1.5379729549941842e-14,
+          "gradients": 109
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 8.940696716308594e-07,
+          "relative_l2_Fa": 3.065849630262267e-07,
+          "max_gradient": 0.00018310546875,
+          "relative_l2_gradient": 7.296340497868922e-07,
+          "gradients": 109
+        }
+      },
+      "alignn": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 6.661338147750939e-16,
+          "relative_l2_Fa": 8.342161618455099e-16,
+          "max_gradient": 3.552713678800501e-15,
+          "relative_l2_gradient": 2.204331010536996e-15,
+          "gradients": 103
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 2.384185791015625e-07,
+          "relative_l2_Fa": 3.81354119624921e-07,
+          "max_gradient": 1.9073486328125e-06,
+          "relative_l2_gradient": 1.0247032888146307e-06,
+          "gradients": 103
+        }
+      },
+      "chgnet": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 5.551115123125783e-17,
+          "relative_l2_Fa": 1.6214526519477673e-16,
+          "max_gradient": 8.881784197001252e-16,
+          "relative_l2_gradient": 1.3342686659828052e-15,
+          "gradients": 127
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 5.960464477539063e-08,
+          "relative_l2_Fa": 1.748657846240443e-07,
+          "max_gradient": 9.5367431640625e-07,
+          "relative_l2_gradient": 5.582924120102618e-07,
+          "gradients": 127
+        }
+      },
+      "dimenet": {
+        "float64": {
+          "E": 8.526512829121202e-14,
+          "Fa": 3.183231456205249e-12,
+          "relative_l2_Fa": 3.4901740794538954e-15,
+          "max_gradient": 4.528556019067764e-08,
+          "relative_l2_gradient": 7.935624854036348e-14,
+          "gradients": 188
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "relative_l2_Fa": 0.0,
+          "max_gradient": 0,
+          "relative_l2_gradient": 0,
+          "gradients": 188
+        }
+      }
+    },
+    "cuda": {
+      "et": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 1.1102230246251565e-16,
+          "relative_l2_Fa": 1.545957711612107e-16,
+          "max_gradient": 1.7763568394002505e-15,
+          "relative_l2_gradient": 1.2329991168195407e-15,
+          "gradients": 57
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 1.1920928955078125e-07,
+          "relative_l2_Fa": 1.3271872456960426e-07,
+          "max_gradient": 4.76837158203125e-07,
+          "relative_l2_gradient": 6.770850479613982e-07,
+          "gradients": 57
+        }
+      },
+      "visnet": {
+        "float64": {
+          "E": 2.220446049250313e-16,
+          "Fa": 2.220446049250313e-16,
+          "relative_l2_Fa": 3.4228869701479377e-16,
+          "max_gradient": 3.552713678800501e-15,
+          "relative_l2_gradient": 2.0752324691600867e-15,
+          "gradients": 71
+        },
+        "float32": {
+          "E": 1.1920928955078125e-07,
+          "Fa": 2.682209014892578e-07,
+          "relative_l2_Fa": 3.0092069709476823e-07,
+          "max_gradient": 4.76837158203125e-07,
+          "relative_l2_gradient": 1.4072647902595373e-06,
+          "gradients": 71
+        }
+      },
+      "quinnet": {
+        "float64": {
+          "E": 8.881784197001252e-16,
+          "Fa": 6.661338147750939e-16,
+          "relative_l2_Fa": 7.686940846312857e-16,
+          "max_gradient": 2.4424906541753444e-15,
+          "relative_l2_gradient": 7.159188666194857e-15,
+          "gradients": 114
+        },
+        "float32": {
+          "E": 2.384185791015625e-07,
+          "Fa": 5.960464477539063e-08,
+          "relative_l2_Fa": 9.028226603672146e-08,
+          "max_gradient": 7.748603820800781e-07,
+          "relative_l2_gradient": 1.1475535560172694e-06,
+          "gradients": 114
+        }
+      },
+      "freecg": {
+        "float64": {
+          "E": 2.220446049250313e-16,
+          "Fa": 4.440892098500626e-16,
+          "relative_l2_Fa": 8.30276182033397e-16,
+          "max_gradient": 8.881784197001252e-16,
+          "relative_l2_gradient": 2.263593497397305e-15,
+          "gradients": 79
+        },
+        "float32": {
+          "E": 1.1920928955078125e-07,
+          "Fa": 1.043081283569336e-07,
+          "relative_l2_Fa": 2.6860583263133134e-07,
+          "max_gradient": 4.76837158203125e-07,
+          "relative_l2_gradient": 9.447974884856226e-07,
+          "gradients": 79
+        }
+      },
+      "visnet_pima": {
+        "float64": {
+          "E": 1.3322676295501878e-15,
+          "Fa": 2.2648549702353193e-14,
+          "relative_l2_Fa": 7.321680039131334e-15,
+          "max_gradient": 7.617018127348274e-12,
+          "relative_l2_gradient": 1.6377297713977182e-14,
+          "gradients": 109
+        },
+        "float32": {
+          "E": 3.5762786865234375e-07,
+          "Fa": 5.7220458984375e-06,
+          "relative_l2_Fa": 2.265625768094558e-06,
+          "max_gradient": 0.0029296875,
+          "relative_l2_gradient": 4.956357859065448e-06,
+          "gradients": 109
+        }
+      },
+      "alignn": {
+        "float64": {
+          "E": 2.220446049250313e-15,
+          "Fa": 6.938893903907228e-16,
+          "relative_l2_Fa": 9.279594149080966e-16,
+          "max_gradient": 1.4210854715202004e-14,
+          "relative_l2_gradient": 2.389334003729463e-15,
+          "gradients": 103
+        },
+        "float32": {
+          "E": 4.76837158203125e-07,
+          "Fa": 2.384185791015625e-07,
+          "relative_l2_Fa": 4.152436244229549e-07,
+          "max_gradient": 3.814697265625e-06,
+          "relative_l2_gradient": 1.4369418383605615e-06,
+          "gradients": 103
+        }
+      },
+      "chgnet": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 1.6653345369377348e-16,
+          "relative_l2_Fa": 4.559324655481219e-16,
+          "max_gradient": 1.7763568394002505e-15,
+          "relative_l2_gradient": 1.9627073416356526e-15,
+          "gradients": 127
+        },
+        "float32": {
+          "E": 2.384185791015625e-07,
+          "Fa": 7.078051567077637e-08,
+          "relative_l2_Fa": 2.663804269931058e-07,
+          "max_gradient": 1.9073486328125e-06,
+          "relative_l2_gradient": 7.005218737612658e-07,
+          "gradients": 127
+        }
+      },
+      "dimenet": {
+        "float64": {
+          "E": 0.0,
+          "Fa": 2.2737367544323206e-13,
+          "relative_l2_Fa": 1.8321400768865889e-16,
+          "max_gradient": 3.725290298461914e-09,
+          "relative_l2_gradient": 3.070248607421211e-15,
+          "gradients": 188
+        },
+        "float32": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "relative_l2_Fa": 0.0,
+          "max_gradient": 0,
+          "relative_l2_gradient": 0,
+          "gradients": 188
+        }
+      }
+    }
+  },
+  "cpu_inductor": {
+    "command": "python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_NAME.yaml --device cpu --dtype DTYPE --mode MODE --atol TOL --rtol TOL --require-projection",
+    "method": "The native entries use the named preset without --recipe-config. Compare ordinary torch.compile against eager evaluation of that same model. Seed 142 and molecules 107 with [5,4] atoms at density 0.12. Training uses sum(E**2) + sum(Fa**2). Inference differentiates E twice with the graph retained.",
+    "units": "E, Fa, max_gradient and max_retained_derivative are maximum absolute differences. relative_l2_gradient is the largest relative L2 error across parameter tensors with nonzero reference norm.",
+    "limits": "All energy, force and retained derivative comparisons pass. Some parameter tensors have individual elements exceeding the mixed tolerance. Counts include each affected tensor once. The tests retain the original elementwise thresholds.",
+    "changed_gradient_participation": [],
+    "gradient_tensors_outside_tolerance": {
+      "dimenet float32": 162,
+      "dimenet float64": 5,
+      "dimenetpp float32": 2,
+      "visnet_pima-native float32": 1,
+      "dimenet-native float32": 170,
+      "dimenet-native float64": 9,
+      "dimenet++-native float32": 6
+    },
+    "cases": {
+      "et": {
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 4.76837158203125e-07,
+          "Fa": 8.940696716308594e-08,
+          "relative_l2_Fa": 2.108146616227198e-07,
+          "gradients": 57,
+          "max_gradient": 1.1444091796875e-05,
+          "relative_l2_gradient": 3.396579725060908e-07
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 4.76837158203125e-07,
+          "Fa": 1.1920928955078125e-07,
+          "relative_l2_Fa": 2.3025977863944281e-07,
+          "max_retained_derivative": 1.1920928955078125e-07
+        },
+        "float64-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 0.0,
+          "Fa": 1.942890293094024e-16,
+          "relative_l2_Fa": 3.6639747236433003e-16,
+          "gradients": 57,
+          "max_gradient": 2.1316282072803006e-14,
+          "relative_l2_gradient": 1.3498189898430351e-15
+        },
+        "float64-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 0.0,
+          "Fa": 1.1102230246251565e-16,
+          "relative_l2_Fa": 2.6350846913970123e-16,
+          "max_retained_derivative": 1.1102230246251565e-16
+        }
+      },
+      "visnet": {
+        "float32-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 2.384185791015625e-07,
+          "Fa": 1.1920928955078125e-07,
+          "relative_l2_Fa": 1.9552032044776294e-07,
+          "gradients": 71,
+          "max_gradient": 5.7220458984375e-06,
+          "relative_l2_gradient": 1.4486530589837925e-06
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.384185791015625e-07,
+          "Fa": 1.1920928955078125e-07,
+          "relative_l2_Fa": 1.9927705053166227e-07,
+          "max_retained_derivative": 1.1920928955078125e-07
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 3.885780586188048e-16,
+          "Fa": 1.942890293094024e-16,
+          "relative_l2_Fa": 3.2775125643104084e-16,
+          "gradients": 71,
+          "max_gradient": 7.105427357601002e-15,
+          "relative_l2_gradient": 3.2985392792567722e-15
+        },
+        "float64-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 3.885780586188048e-16,
+          "Fa": 1.6653345369377348e-16,
+          "relative_l2_Fa": 2.770312249672429e-16,
+          "max_retained_derivative": 1.6653345369377348e-16
+        }
+      },
+      "quinnet": {
+        "float32-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 3.5762786865234375e-07,
+          "Fa": 1.1920928955078125e-07,
+          "relative_l2_Fa": 2.565868453528308e-07,
+          "gradients": 114,
+          "max_gradient": 5.7220458984375e-06,
+          "relative_l2_gradient": 8.316782540664692e-07
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 3.5762786865234375e-07,
+          "Fa": 1.6391277313232422e-07,
+          "relative_l2_Fa": 3.079486723926675e-07,
+          "max_retained_derivative": 1.6391277313232422e-07
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 4.440892098500626e-16,
+          "Fa": 1.6653345369377348e-16,
+          "relative_l2_Fa": 3.1594975018609247e-16,
+          "gradients": 114,
+          "max_gradient": 3.552713678800501e-15,
+          "relative_l2_gradient": 4.127315463828783e-15
+        },
+        "float64-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 4.440892098500626e-16,
+          "Fa": 2.220446049250313e-16,
+          "relative_l2_Fa": 5.519342825251548e-16,
+          "max_retained_derivative": 2.220446049250313e-16
+        }
+      },
+      "freecg": {
+        "float32-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 2.384185791015625e-07,
+          "Fa": 1.341104507446289e-07,
+          "relative_l2_Fa": 2.6438568591411575e-07,
+          "gradients": 79,
+          "max_gradient": 7.62939453125e-06,
+          "relative_l2_gradient": 1.2285711653019229e-06
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.384185791015625e-07,
+          "Fa": 1.4901161193847656e-07,
+          "relative_l2_Fa": 3.3676743974557173e-07,
+          "max_retained_derivative": 1.4901161193847656e-07
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 4.440892098500626e-16,
+          "Fa": 2.220446049250313e-16,
+          "relative_l2_Fa": 5.64743755757184e-16,
+          "gradients": 79,
+          "max_gradient": 7.105427357601002e-15,
+          "relative_l2_gradient": 4.407368877344499e-15
+        },
+        "float64-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 4.440892098500626e-16,
+          "Fa": 1.2836953722228372e-16,
+          "relative_l2_Fa": 4.614293668619096e-16,
+          "max_retained_derivative": 1.2836953722228372e-16
+        }
+      },
+      "visnet_pima": {
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.7881393432617188e-07,
+          "Fa": 1.5497207641601562e-06,
+          "relative_l2_Fa": 1.486393167747451e-06,
+          "gradients": 109,
+          "max_gradient": 0.06640625,
+          "relative_l2_gradient": 5.404443581031829e-06
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.7881393432617188e-07,
+          "Fa": 1.4901161193847656e-06,
+          "relative_l2_Fa": 1.4032012254756194e-06,
+          "max_retained_derivative": 1.4901161193847656e-06
+        },
+        "float64-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 3.885780586188048e-16,
+          "Fa": 3.3306690738754696e-15,
+          "relative_l2_Fa": 3.693561288695717e-15,
+          "gradients": 109,
+          "max_gradient": 1.1823431123048067e-10,
+          "relative_l2_gradient": 2.117145870268838e-14
+        },
+        "float64-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 3.885780586188048e-16,
+          "Fa": 3.4416913763379853e-15,
+          "relative_l2_Fa": 3.5400970176592476e-15,
+          "max_retained_derivative": 3.4416913763379853e-15
+        }
+      },
+      "alignn": {
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.9073486328125e-06,
+          "Fa": 3.129243850708008e-07,
+          "relative_l2_Fa": 4.099182464981956e-07,
+          "gradients": 103,
+          "max_gradient": 0.00018310546875,
+          "relative_l2_gradient": 2.510633638501743e-06
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.9073486328125e-06,
+          "Fa": 2.8312206268310547e-07,
+          "relative_l2_Fa": 4.0033419349745335e-07,
+          "max_retained_derivative": 2.8312206268310547e-07
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 8.881784197001252e-16,
+          "Fa": 5.551115123125783e-16,
+          "relative_l2_Fa": 6.725681268240485e-16,
+          "gradients": 103,
+          "max_gradient": 1.1368683772161603e-13,
+          "relative_l2_gradient": 5.2212612147697525e-15
+        },
+        "float64-inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 8.881784197001252e-16,
+          "Fa": 6.661338147750939e-16,
+          "relative_l2_Fa": 6.883171695757054e-16,
+          "max_retained_derivative": 6.661338147750939e-16
+        }
+      },
+      "chgnet": {
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.682209014892578e-07,
+          "Fa": 8.940696716308594e-08,
+          "relative_l2_Fa": 2.453920499601932e-07,
+          "gradients": 127,
+          "max_gradient": 2.86102294921875e-06,
+          "relative_l2_gradient": 1.4069661216450711e-06
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.682209014892578e-07,
+          "Fa": 5.960464477539063e-08,
+          "relative_l2_Fa": 1.9854296359721657e-07,
+          "max_retained_derivative": 5.960464477539063e-08
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 5.551115123125783e-17,
+          "Fa": 2.220446049250313e-16,
+          "relative_l2_Fa": 5.668441894833415e-16,
+          "gradients": 127,
+          "max_gradient": 1.7763568394002505e-15,
+          "relative_l2_gradient": 3.4087746895601875e-15
+        },
+        "float64-inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 5.551115123125783e-17,
+          "Fa": 2.220446049250313e-16,
+          "relative_l2_Fa": 6.078824150709659e-16,
+          "max_retained_derivative": 2.220446049250313e-16
+        }
+      },
+      "dimenet": {
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 9.1552734375e-05,
+          "Fa": 0.00128173828125,
+          "relative_l2_Fa": 1.071573078379092e-06,
+          "gradients": 188,
+          "max_gradient": 2584.0,
+          "relative_l2_gradient": 7.374474627587622e-05,
+          "gradient_tensors_outside_tolerance": 162,
+          "largest_failed_relative_l2_tensor": "blocks.6.fn.op_dense_sbf.weight"
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 9.1552734375e-05,
+          "Fa": 0.001220703125,
+          "relative_l2_Fa": 1.0588033643924728e-06,
+          "max_retained_derivative": 0.001220703125
+        },
+        "float64-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 7.389644451905042e-13,
+          "Fa": 4.547473508864641e-12,
+          "relative_l2_Fa": 2.5702011436807288e-15,
+          "gradients": 188,
+          "max_gradient": 9.639188647270203e-06,
+          "relative_l2_gradient": 2.0139692112833515e-13,
+          "gradient_tensors_outside_tolerance": 5,
+          "largest_failed_relative_l2_tensor": "blocks.6.fn.op_paths.weight"
+        },
+        "float64-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 7.389644451905042e-13,
+          "Fa": 4.888534022029489e-12,
+          "relative_l2_Fa": 2.705177376437235e-15,
+          "max_retained_derivative": 4.888534022029489e-12
+        }
+      },
+      "dimenetpp": {
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 4.470348358154297e-07,
+          "Fa": 8.58306884765625e-06,
+          "relative_l2_Fa": 5.316377057584273e-07,
+          "gradients": 147,
+          "max_gradient": 0.00281524658203125,
+          "relative_l2_gradient": 3.135190613452319e-06,
+          "gradient_tensors_outside_tolerance": 2,
+          "largest_failed_relative_l2_tensor": "blocks.2.fn.op_up.weight"
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 4.470348358154297e-07,
+          "Fa": 1.1444091796875e-05,
+          "relative_l2_Fa": 7.658581941614085e-07,
+          "max_retained_derivative": 1.1444091796875e-05
+        },
+        "float64-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.887379141862766e-15,
+          "Fa": 1.4210854715202004e-14,
+          "relative_l2_Fa": 1.0875647848430366e-15,
+          "gradients": 147,
+          "max_gradient": 2.8421709430404007e-12,
+          "relative_l2_gradient": 3.6994474968585266e-15
+        },
+        "float64-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.887379141862766e-15,
+          "Fa": 8.881784197001252e-15,
+          "relative_l2_Fa": 8.157593474537661e-16,
+          "max_retained_derivative": 8.881784197001252e-15
+        }
+      },
+      "et-native": {
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.1920928955078125e-07,
+          "Fa": 1.7881393432617188e-07,
+          "relative_l2_Fa": 2.411671477146884e-07,
+          "gradients": 102,
+          "max_gradient": 2.384185791015625e-06,
+          "relative_l2_gradient": 6.273399095146477e-07
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.1920928955078125e-07,
+          "Fa": 3.5762786865234375e-07,
+          "relative_l2_Fa": 3.862988421455904e-07,
+          "max_retained_derivative": 3.5762786865234375e-07
+        },
+        "float64-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.220446049250313e-16,
+          "Fa": 5.273559366969494e-16,
+          "relative_l2_Fa": 6.077445163428353e-16,
+          "gradients": 102,
+          "max_gradient": 7.105427357601002e-15,
+          "relative_l2_gradient": 1.3559668682224037e-15
+        },
+        "float64-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.220446049250313e-16,
+          "Fa": 7.355227538141662e-16,
+          "relative_l2_Fa": 8.862253793059526e-16,
+          "max_retained_derivative": 7.355227538141662e-16
+        }
+      },
+      "visnet-native": {
+        "float32-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 4.76837158203125e-07,
+          "Fa": 1.7881393432617188e-07,
+          "relative_l2_Fa": 3.7956789356791064e-07,
+          "gradients": 197,
+          "max_gradient": 1.52587890625e-05,
+          "relative_l2_gradient": 1.1483999693478412e-06
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 4.76837158203125e-07,
+          "Fa": 3.5762786865234375e-07,
+          "relative_l2_Fa": 6.841101224706113e-07,
+          "max_retained_derivative": 3.5762786865234375e-07
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 4.440892098500626e-16,
+          "Fa": 6.661338147750939e-16,
+          "relative_l2_Fa": 1.0916377110285028e-15,
+          "gradients": 197,
+          "max_gradient": 1.4210854715202004e-14,
+          "relative_l2_gradient": 3.392016724792124e-15
+        },
+        "float64-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 4.440892098500626e-16,
+          "Fa": 3.885780586188048e-16,
+          "relative_l2_Fa": 5.755579954978309e-16,
+          "max_retained_derivative": 3.885780586188048e-16
+        }
+      },
+      "visnet_pima-native": {
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.7881393432617188e-07,
+          "Fa": 2.600252628326416e-06,
+          "relative_l2_Fa": 5.899412244772311e-06,
+          "gradients": 182,
+          "max_gradient": 0.01715087890625,
+          "relative_l2_gradient": 2.379226454308497e-05,
+          "gradient_tensors_outside_tolerance": 1,
+          "largest_failed_relative_l2_tensor": "blocks.1.module.s_proj.bias"
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.7881393432617188e-07,
+          "Fa": 2.816319465637207e-06,
+          "relative_l2_Fa": 6.094773419014814e-06,
+          "max_retained_derivative": 2.816319465637207e-06
+        },
+        "float64-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 4.440892098500626e-16,
+          "Fa": 3.1086244689504383e-15,
+          "relative_l2_Fa": 8.125147608711598e-15,
+          "gradients": 182,
+          "max_gradient": 4.4281023292569444e-11,
+          "relative_l2_gradient": 7.736468153875379e-14
+        },
+        "float64-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 4.440892098500626e-16,
+          "Fa": 3.552713678800501e-15,
+          "relative_l2_Fa": 8.484076745807449e-15,
+          "max_retained_derivative": 3.552713678800501e-15
+        }
+      },
+      "quinnet-native": {
+        "float32-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 3.5762786865234375e-07,
+          "Fa": 5.960464477539063e-08,
+          "relative_l2_Fa": 1.2843362070881329e-07,
+          "gradients": 182,
+          "max_gradient": 5.7220458984375e-06,
+          "relative_l2_gradient": 2.2528760718126076e-06
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 3.5762786865234375e-07,
+          "Fa": 5.960464477539063e-08,
+          "relative_l2_Fa": 1.1001055793737994e-07,
+          "max_retained_derivative": 5.960464477539063e-08
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 5.551115123125783e-16,
+          "Fa": 2.220446049250313e-16,
+          "relative_l2_Fa": 3.9361023998055335e-16,
+          "gradients": 182,
+          "max_gradient": 5.773159728050814e-15,
+          "relative_l2_gradient": 5.929426723697296e-15
+        },
+        "float64-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 5.551115123125783e-16,
+          "Fa": 5.134781488891349e-16,
+          "relative_l2_Fa": 8.245039804923213e-16,
+          "max_retained_derivative": 5.134781488891349e-16
+        }
+      },
+      "freecg-native": {
+        "float32-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 3.5762786865234375e-07,
+          "Fa": 1.1920928955078125e-07,
+          "relative_l2_Fa": 5.635775547897917e-07,
+          "gradients": 223,
+          "max_gradient": 5.7220458984375e-06,
+          "relative_l2_gradient": 1.3500431327441555e-06
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 3.5762786865234375e-07,
+          "Fa": 6.705522537231445e-08,
+          "relative_l2_Fa": 2.987121018571945e-07,
+          "max_retained_derivative": 6.705522537231445e-08
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 1.3322676295501878e-15,
+          "Fa": 8.465450562766819e-16,
+          "relative_l2_Fa": 3.5014980066669686e-15,
+          "gradients": 223,
+          "max_gradient": 2.1316282072803006e-14,
+          "relative_l2_gradient": 9.388298997859338e-15
+        },
+        "float64-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.3322676295501878e-15,
+          "Fa": 8.604228440844963e-16,
+          "relative_l2_Fa": 3.192716613953972e-15,
+          "max_retained_derivative": 8.604228440844963e-16
+        }
+      },
+      "alignn-native": {
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.9073486328125e-06,
+          "Fa": 2.384185791015625e-07,
+          "relative_l2_Fa": 3.2492402635127845e-07,
+          "gradients": 103,
+          "max_gradient": 0.000152587890625,
+          "relative_l2_gradient": 1.8042394811852887e-06
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.9073486328125e-06,
+          "Fa": 1.7881393432617188e-07,
+          "relative_l2_Fa": 2.7370957315593534e-07,
+          "max_retained_derivative": 1.7881393432617188e-07
+        },
+        "float64-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 1.7763568394002505e-15,
+          "Fa": 5.551115123125783e-16,
+          "relative_l2_Fa": 7.346322895442347e-16,
+          "gradients": 103,
+          "max_gradient": 1.7053025658242404e-13,
+          "relative_l2_gradient": 4.474713697857134e-15
+        },
+        "float64-inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 1.7763568394002505e-15,
+          "Fa": 5.551115123125783e-16,
+          "relative_l2_Fa": 7.487316794136977e-16,
+          "max_retained_derivative": 5.551115123125783e-16
+        }
+      },
+      "chgnet-native": {
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.086162567138672e-07,
+          "Fa": 1.2665987014770508e-07,
+          "relative_l2_Fa": 3.802584124514713e-07,
+          "gradients": 127,
+          "max_gradient": 4.76837158203125e-06,
+          "relative_l2_gradient": 1.325028086767823e-06
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 2.086162567138672e-07,
+          "Fa": 1.1175870895385742e-07,
+          "relative_l2_Fa": 3.279433368861032e-07,
+          "max_retained_derivative": 1.1175870895385742e-07
+        },
+        "float64-training": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 3.885780586188048e-16,
+          "Fa": 6.106226635438361e-16,
+          "relative_l2_Fa": 1.5259305309761e-15,
+          "gradients": 127,
+          "max_gradient": 3.552713678800501e-15,
+          "relative_l2_gradient": 4.5349989982950475e-15
+        },
+        "float64-inference": {
+          "graphs": 2,
+          "projection_graphs": 2,
+          "E": 3.885780586188048e-16,
+          "Fa": 5.412337245047638e-16,
+          "relative_l2_Fa": 1.327660836274997e-15,
+          "max_retained_derivative": 5.412337245047638e-16
+        }
+      },
+      "dimenet-native": {
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 0.0001220703125,
+          "Fa": 0.005615234375,
+          "relative_l2_Fa": 1.360329729982666e-06,
+          "gradients": 188,
+          "max_gradient": 17344.0,
+          "relative_l2_gradient": 0.00011213781775793513,
+          "gradient_tensors_outside_tolerance": 170,
+          "largest_failed_relative_l2_tensor": "post_sequence.0.heads.6.1.bias"
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 0.0001220703125,
+          "Fa": 0.006103515625,
+          "relative_l2_Fa": 1.4834158051979017e-06,
+          "max_retained_derivative": 0.006103515625
+        },
+        "float64-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 5.115907697472721e-13,
+          "Fa": 1.9554136088117957e-11,
+          "relative_l2_Fa": 5.4509514839988926e-15,
+          "gradients": 188,
+          "max_gradient": 7.18235969543457e-05,
+          "relative_l2_gradient": 2.693227724305e-13,
+          "gradient_tensors_outside_tolerance": 9,
+          "largest_failed_relative_l2_tensor": "blocks.5.interaction.W"
+        },
+        "float64-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 5.115907697472721e-13,
+          "Fa": 1.9099388737231493e-11,
+          "relative_l2_Fa": 5.211826198870028e-15,
+          "max_retained_derivative": 1.9099388737231493e-11
+        }
+      },
+      "dimenet++-native": {
+        "float32-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 7.152557373046875e-07,
+          "Fa": 2.47955322265625e-05,
+          "relative_l2_Fa": 2.091628171730395e-06,
+          "gradients": 147,
+          "max_gradient": 0.008056640625,
+          "relative_l2_gradient": 7.471088175853817e-06,
+          "gradient_tensors_outside_tolerance": 6,
+          "largest_failed_relative_l2_tensor": "blocks.2.interaction.dense_sbf1.weight"
+        },
+        "float32-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 7.152557373046875e-07,
+          "Fa": 2.574920654296875e-05,
+          "relative_l2_Fa": 2.429164281241883e-06,
+          "max_retained_derivative": 2.574920654296875e-05
+        },
+        "float64-training": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 5.329070518200751e-15,
+          "Fa": 2.1316282072803006e-14,
+          "relative_l2_Fa": 2.345091189339432e-15,
+          "gradients": 147,
+          "max_gradient": 5.4569682106375694e-12,
+          "relative_l2_gradient": 6.3811525627455415e-15
+        },
+        "float64-inference": {
+          "graphs": 1,
+          "projection_graphs": 1,
+          "E": 5.329070518200751e-15,
+          "Fa": 3.907985046680551e-14,
+          "relative_l2_Fa": 4.0919873339912135e-15,
+          "max_retained_derivative": 3.907985046680551e-14
+        }
+      }
+    },
+    "angular_supervision": {
+      "method": "Add nonzero initial angular features and the squared norms of atom_vector_feature and atom_l2_feature to the force loss.",
+      "cases": {
+        "freecg": {
+          "float32": {
+            "graphs": 2,
+            "projection_graphs": 2,
+            "E": 2.384185791015625e-07,
+            "Fa": 1.6391277313232422e-07,
+            "relative_l2_Fa": 3.0895024770428796e-07,
+            "atom_vector_feature": 5.960464477539063e-08,
+            "atom_l2_feature": 5.960464477539063e-08,
+            "gradients": 82,
+            "max_gradient": 3.814697265625e-06,
+            "relative_l2_gradient": 1.0524998316709545e-06
+          },
+          "float64": {
+            "graphs": 2,
+            "projection_graphs": 2,
+            "E": 4.440892098500626e-16,
+            "Fa": 2.7755575615628914e-16,
+            "relative_l2_Fa": 7.542583820565912e-16,
+            "atom_vector_feature": 2.220446049250313e-16,
+            "atom_l2_feature": 1.6653345369377348e-16,
+            "gradients": 82,
+            "max_gradient": 7.105427357601002e-15,
+            "relative_l2_gradient": 2.3418131087926905e-15
+          }
+        },
+        "quinnet": {
+          "float32": {
+            "graphs": 2,
+            "projection_graphs": 2,
+            "E": 2.384185791015625e-07,
+            "Fa": 8.940696716308594e-08,
+            "relative_l2_Fa": 2.609389564280867e-07,
+            "atom_vector_feature": 4.470348358154297e-08,
+            "atom_l2_feature": 6.705522537231445e-08,
+            "gradients": 116,
+            "max_gradient": 5.7220458984375e-06,
+            "relative_l2_gradient": 1.8327479536322377e-06
+          },
+          "float64": {
+            "graphs": 2,
+            "projection_graphs": 2,
+            "E": 4.440892098500626e-16,
+            "Fa": 1.3183898417423734e-16,
+            "relative_l2_Fa": 3.115115107631082e-16,
+            "atom_vector_feature": 2.7755575615628914e-16,
+            "atom_l2_feature": 2.7755575615628914e-16,
+            "gradients": 116,
+            "max_gradient": 7.105427357601002e-15,
+            "relative_l2_gradient": 1.5656933253946647e-15
+          }
+        }
+      }
+    },
+    "magnetic_supervision": {
+      "method": "Compile a graph returning Ma alone as in test_compiled_magnetic_only. The ordinary joint force graph can give zero gradients instead of None to unused parameters when only Ma is supervised.",
+      "cases": {
+        "float32": {
+          "samples": [
+            "recipe[5, 4]",
+            "native[5, 4]",
+            "recipe[2]",
+            "native[2]",
+            "recipe[1]",
+            "native[1]"
+          ],
+          "max_Ma": 1.4901161193847656e-07,
+          "max_gradient": 1.9073486328125e-06
+        },
+        "float64": {
+          "samples": [
+            "recipe[5, 4]",
+            "native[5, 4]",
+            "recipe[2]",
+            "native[2]",
+            "recipe[1]",
+            "native[1]"
+          ],
+          "max_Ma": 2.220446049250313e-16,
+          "max_gradient": 2.886579864025407e-15
+        }
+      }
+    },
+    "prepared_topology": {
+      "method": "CPU inference graph counts before and after moving discrete graph preparation outside the compiled energy derivative. The numbers measure graph partitioning only.",
+      "graphs": {
+        "alignn": {
+          "float32": [
+            17,
+            1
+          ],
+          "float64": [
+            19,
+            2
+          ]
+        },
+        "chgnet-native": {
+          "float32": [
+            30,
+            1
+          ],
+          "float64": [
+            31,
+            2
+          ]
+        }
+      }
+    }
+  }
+}

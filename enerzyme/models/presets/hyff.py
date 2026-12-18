@@ -5,9 +5,11 @@ from __future__ import annotations
 from dataclasses import replace
 
 from ..hyff import VARIANTS
+from ..layers.gaussian_filters import HyFFRadialLayer
 from ..mp.core import ComposableCore
 from ..mp.graph import GraphRequires
 from ..mp.head import FeatureHead
+from ..mp.radial_stack import build_radial_stack, producer, register_radial_inputs
 
 
 def hyff(
@@ -27,6 +29,7 @@ def hyff(
     lmax: int = 5,
     mmax: int = 2,
     ffn_channels: int = 256,
+    built_layers=None,
 ) -> ComposableCore:
     """Build a feature-only network. Use hyff.build_params for paper widths."""
     if preset not in VARIANTS:
@@ -68,7 +71,7 @@ def hyff(
         if atomic_numbers is not None:
             raise ValueError("atomic_numbers selects Cartesian experts and is not used by Pro")
         fields.append("electronic_state")
-        embed = ProInput(spec, count, lmax, mmax)
+        embed = ProInput(spec, lmax, mmax)
         blocks = [ProBlock(spec, count, i, lmax, mmax, ffn_channels, c3) for i in range(len(cutoffs))]
     else:
         from ..hyff.cartesian import CartesianBlock, CartesianInput, ThinShell, FlashHead
@@ -86,7 +89,7 @@ def hyff(
         if flash:
             fields.append("element_embedding")
         chem = chemical_width or dim_embedding
-        embed = CartesianInput(dim_embedding, count, max(cutoffs), spec.family, chem, numbers, max_Za)
+        embed = CartesianInput(dim_embedding, spec.family, chem, numbers, max_Za)
         blocks = [
             CartesianBlock(spec, i, count, len(numbers), chem, c3, electronic, prune_edges)
             for i in range(len(cutoffs) - int(flash))
@@ -95,12 +98,22 @@ def hyff(
             blocks.append(ThinShell(spec, count, c3))
             head = FlashHead()
             width += chem + 2
-    return ComposableCore(
+    radial = producer(built_layers, "rbf")
+    if radial is None:
+        radial = HyFFRadialLayer(cutoff_sr)
+    if isinstance(radial, HyFFRadialLayer):
+        radial.bind(count, spec.family, max(cutoffs))
+    if getattr(radial, "num_rbf", None) != count or getattr(radial, "cutoff_sr", cutoff_sr) != cutoff_sr:
+        raise ValueError("HyFF radial width and cutoff must match the Core")
+    core = ComposableCore(
         embed,
         blocks,
         head,
-        GraphRequires(rbf=False, optional_cutoff_values=False, fields=tuple(fields)),
+        GraphRequires(optional_cutoff_values=False, fields=tuple(fields)),
+        builder=build_radial_stack,
+        num_rbf=count,
         architecture="hyff",
+        _joint_cpu_force_inference=not pro,
         is_parity=True,
         preset=preset,
         dim_embedding=dim_embedding,
@@ -111,3 +124,5 @@ def hyff(
         dim_feature_out=width,
         feature_irreps=f"{width}x0e",
     )
+    legacy = {"embed.basis.offset": "basis.offset"} if isinstance(radial, HyFFRadialLayer) else {}
+    return register_radial_inputs(core, radial, legacy)

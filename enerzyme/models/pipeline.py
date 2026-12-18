@@ -7,7 +7,7 @@ from torch.nn import Module
 
 from ..utils import logger
 from . import layers as Layers
-from ._e3nn_codegen import construction_lock, traceable_e3nn_kernels
+from ._e3nn_codegen import DEFAULT_DUAL_PRESETS, IRREPS_PRESETS, construction_lock, traceable_e3nn_kernels
 
 
 def build_layer(layer: Callable, layer_params: Dict[str, Any], build_params: Dict[str, Any], built_layers: Optional[Dict[str, Module]]=None) -> Module:
@@ -32,6 +32,10 @@ def build_layer(layer: Callable, layer_params: Dict[str, Any], build_params: Dic
     return layer(**final_params)
 
 
+# Adding only execution settings to a preset must keep its physical defaults.
+_EXECUTION_SETTINGS = frozenset({"block_backend", "fuse_layers", "e3nn_codegen", "cuda_force_inference"})
+
+
 def build_model(
     architecture: str,
     layer_params: Optional[List[Dict[Literal["name", "params"], Any]]]=None,
@@ -39,48 +43,74 @@ def build_model(
     verbose: int=1
 ) -> Module:
     from .ff import get_ff_core
+    from .presets import get_architecture
 
     Core, default_build_params, default_layer_params = get_ff_core(architecture)
-    if layer_params is None:
-        layer_params = default_layer_params
+    preset = get_architecture(architecture).name
     if build_params is None:
         build_params = default_build_params
-    e3nn_codegen = build_params.get("e3nn_codegen", "default")
-    if e3nn_codegen == "default":
-        with construction_lock:
-            if architecture.casefold() in ("nequip", "allegro"):
-                import e3nn
-                if e3nn.get_optimization_defaults()["jit_script_fx"]:
-                    from .mp.equivariant.e3nn.dispatch import install_generated_kernels
+    elif preset != "recipe" and build_params and build_params.keys() <= _EXECUTION_SETTINGS:
+        # A user-supplied model configuration still replaces the preset as
+        # before. In particular, never inject extra units or cutoffs into it.
+        build_params = {**default_build_params, **build_params}
+    if layer_params is None:
+        layer_params = default_layer_params
+        if preset == "recipe" and isinstance(build_params.get("recipe"), dict):
+            from .presets.recipe import default_layers
 
-                    with traceable_e3nn_kernels():
-                        core = _build_layers(Core, layer_params, build_params, verbose)
-                    return install_generated_kernels(core)
-            return _build_layers(Core, layer_params, build_params, verbose)
-    if e3nn_codegen != "fx":
-        raise ValueError("e3nn_codegen must be 'default' or 'fx'")
+            layer_params = default_layers({
+                "channels": build_params["dim_embedding"], "num_rbf": build_params["num_rbf"],
+                "cutoff": build_params["cutoff_sr"], **build_params["recipe"],
+            })
+    codegen = build_params.get("e3nn_codegen", "default")
+    if codegen not in ("default", "dual", "fx"):
+        raise ValueError("e3nn_codegen must be 'default', 'dual' or 'fx'")
+    with construction_lock:
+        if codegen == "default":
+            if preset not in DEFAULT_DUAL_PRESETS:
+                return _build_layers(Core, layer_params, build_params, verbose, preset)
+            import e3nn
+            # Respect a caller who selected FX process-wide. Keep the CPU
+            # force guards below even when no scripted kernel is needed.
+            if e3nn.get_optimization_defaults()["jit_script_fx"]:
+                codegen = "dual"
+        with traceable_e3nn_kernels():
+            core = _build_layers(Core, layer_params, build_params, verbose, preset)
+        if codegen == "dual":
+            from .mp.equivariant.e3nn.dispatch import install_generated_kernels
 
-    with traceable_e3nn_kernels():
-        core = _build_layers(Core, layer_params, build_params, verbose)
-    if architecture.casefold() == "mace":
+            install_generated_kernels(core)
+    if preset == "mace" and codegen != "default":
         from .mace.compile import prepare_edge_tensor_products
 
         prepare_edge_tensor_products(core)
-    elif getattr(core, "architecture", None) in ("nequix", "equflashv2"):
+    elif preset in ("nequix", "equflashv2"):
         core._cpu_force_training_option = "cpp.simdlen"
-    elif getattr(core, "architecture", None) == "equiformer":
+    elif preset == "equiformer":
         # PyTorch 2.13 CPU kernels miscompute Equiformer FX forces during training.
         core._native_cpu_inductor_forces = True
+    elif preset == "equflash" and codegen == "dual":
+        # Vectorized FP32 reductions change readout gradients in the force
+        # loss. Keep ordinary vectorization for FP64 and all CUDA kernels.
+        import torch
+        core._cpu_force_training_option = "cpp.simdlen"
+        core._cpu_force_training_option_dtype = torch.float32
     return core
 
 
-def _build_layers(Core, layer_params, build_params, verbose):
+def _build_layers(Core, layer_params, build_params, verbose, preset=None):
     built_layers = []
     core = None
     for layer_param in layer_params:
         layer_name = layer_param["name"]
         params = layer_param.get("params", dict())
         if layer_name == "Core":
+            params = dict(params)
+            precision_spans = params.pop("precision_spans", None)
+            block_backend = params.pop("block_backend", build_params.get("block_backend", "native"))
+            if block_backend not in ("native", "recipe"):
+                raise ValueError("block_backend must be native or recipe")
+            cuda_inference = params.pop("cuda_force_inference", build_params.get("cuda_force_inference"))
             Layer = Core
         elif hasattr(Layers, layer_name + "Layer"):
             Layer = getattr(Layers, layer_name + "Layer")
@@ -95,14 +125,46 @@ def _build_layers(Core, layer_params, build_params, verbose):
         layer = build_layer(Layer, params, build_params, built_layers)
         if layer_name == "Core":
             core = layer
+            joint_if_fx = preset in IRREPS_PRESETS
+            if block_backend == "recipe":
+                from .mp.recipe.bind import CLUSTER_PRESETS, bind_recipe_blocks
+
+                bind_recipe_blocks(core, preset, cutoff=build_params.get("cutoff_sr"))
+                joint_if_fx = joint_if_fx or preset in CLUSTER_PRESETS or preset in ("freecg", "allegro")
+            if joint_if_fx:
+                # Prepare discrete radii before capturing the continuous
+                # energy and its coordinate derivative in one graph.
+                core._joint_cpu_force_inference_if_fx = True
+                core._joint_cuda_force_inference = True
+                core._native_empty_short_range_forces = True
+            if cuda_inference is not None:
+                if cuda_inference not in ("split", "joint"):
+                    raise ValueError("cuda_force_inference must be split or joint")
+                if not hasattr(core, "_joint_cuda_force_inference"):
+                    raise ValueError(f"cuda_force_inference is unavailable for this {preset} program")
+                core._joint_cuda_force_inference = cuda_inference == "joint"
         if verbose:
             logger.info(f"built {layer_name}")
         built_layers.append(layer)
 
     if hasattr(core, "build"):
         core.build(built_layers)
+        if precision_spans is not None:
+            from .mp.precision_core import bind_precision_spans
+            bind_precision_spans(core, precision_spans)
+        if joint_if_fx and cuda_inference is None and core._scripted_force_kernels:
+            # A scripted e3nn kernel cannot enter a joint VJP. Keep separate
+            # CUDA inference so the surrounding layers can still compile.
+            core._joint_cuda_force_inference = False
         # Carry the configured units to inference without changing checkpoint keys.
         for unit in ("Hartree_in_E", "Bohr_in_R"):
             if unit in build_params:
                 setattr(core, unit, float(build_params[unit]))
+        if "fuse_layers" in build_params:
+            from .mp.fusion import FusionPolicy, compile_layers
+            options = build_params["fuse_layers"]
+            if isinstance(options, dict):
+                compile_layers(core, policy=FusionPolicy(**options))
+            else:
+                compile_layers(core, enabled=options)
     return core

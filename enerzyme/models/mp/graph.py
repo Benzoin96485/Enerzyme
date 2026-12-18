@@ -520,7 +520,9 @@ class GraphContext:
             receiver=receiver, sender=sender, num_nodes=int(num_nodes), vec=vec, dist=dist, rbf=rbf,
             cutoff_values=cutoff_values, batch=inputs.get("batch_seg"), inputs=inputs, key=(),
         )
-        if "_prepared_topology" in inputs:
+        # A pre-Core geometry layer may own an independent discrete
+        # ordering (e.g. BiKNN) alongside the ordinary radius graph.
+        if hasattr(inputs.get("_prepared_topology"), "apply"):
             inputs["_prepared_topology"].apply(ctx)
 
         if requires.csr:
@@ -528,9 +530,9 @@ class GraphContext:
         if requires.unit:
             ctx.unit()
         for request in requires.topology + requires.harmonics + requires.rotations:
-            # MD blocks can contract neighborhoods without enumerating every
-            # tuple. PreparedTopology still resolves explicit indices for compilation.
-            if not (isinstance(request, (TripletRequest, QuadrupletRequest)) and request.defer):
+            # Eager blocks may choose a specialized layout or skip enumeration.
+            # PreparedTopology still resolves explicit indices for compilation.
+            if not getattr(request, "defer", False):
                 request.prepare(ctx)
         if requires.path_triplets:
             ctx.path_pairs(exclude_backtracking=True)
@@ -540,15 +542,24 @@ class GraphContext:
     def num_edges(self) -> int:
         return 0 if self.receiver is None else int(self.receiver.numel())
 
+    def shared_window(self, signature):
+        """A matching transition is reusable only on the very same distances."""
+        entry = self.inputs.get("_shared_window")
+        if entry is not None and self.dist is entry[1] and signature == entry[0]:
+            return entry[2]
+        return None
+
     def cached(self, key: Hashable, fn: Callable[[], Any]) -> Any:
         if key not in self.cache:
             self.cache[key] = fn()
         return self.cache[key]
 
     def unit(self, eps: float = 1e-12) -> Tensor:
-        """``vec / max(|vec|, eps)``."""
-        return self.cached(("unit", eps), lambda: self.vec / torch.linalg.vector_norm(
-            self.vec, dim=-1, keepdim=True).clamp_min(eps))
+        """Normalize displacements, keeping a zero direction and derivative on site."""
+        from .ops.self_pairs import unit_direction
+
+        return self.cached(("unit", eps), lambda: unit_direction(
+            self.vec, torch.linalg.vector_norm(self.vec, dim=-1), eps=eps))
 
     def edge_length(self) -> Tensor:
         if self.dist is not None:

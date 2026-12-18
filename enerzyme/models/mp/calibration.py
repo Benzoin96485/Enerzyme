@@ -1,0 +1,437 @@
+"""Explicit, offline whole-step calibration of guarded layer rewrites."""
+
+from __future__ import annotations
+
+import copy
+import math
+from time import perf_counter
+
+import torch
+
+from .fusion import compile_layers
+from .fusion_cost import DEFAULT_MAX_VARIANTS, FORMAT, MAX_ADJUSTED_TAIL, FusionPolicy, estimate, trace_fusions
+
+
+def _copy_model(model):
+    # Scripted functions (e.g. e3nn's spherical harmonics) are stateless,
+    # like Python functions, but reject pickling. Modules, parameters and
+    # buffers must still be copied for isolated FP64 and timing runs.
+    functions = {id(value): value for layer in model.modules() for value in vars(layer).values()
+                 if isinstance(value, torch.jit.ScriptFunction)}
+    return copy.deepcopy(model, functions)
+
+
+def _snapshot(model, out, *, extra_outputs=()):
+    outputs = {
+        k: out[k].detach().cpu()
+        for k in ("E", "Fa", "M2", "E_ele_a", "E_disp_a", "E_pol_a", "drude_offset", "stress", *extra_outputs)
+        if torch.is_tensor(out.get(k))
+    }
+    gradients = {k: p.grad.detach().cpu() for k, p in model.named_parameters() if p.grad is not None}
+    return outputs, gradients
+
+
+def _validate_stress_batch(batch):
+    """A single system with Cartesian positions, lattice and periodic image vectors."""
+    cell, pbc = batch.get("cell"), batch.get("pbc")
+    x, shifts = batch["Ra"], batch.get("offsets")
+    if (
+        not torch.is_tensor(cell)
+        or cell.shape not in ((3, 3), (1, 3, 3))
+        or cell.dtype != x.dtype
+        or cell.device != x.device
+        or not torch.isfinite(cell).all()
+        or not torch.linalg.det(cell.reshape(3, 3)).abs() > 0
+        or (pbc is not None and not torch.as_tensor(pbc).all())
+        or (batch.get("N") is not None and torch.as_tensor(batch["N"]).numel() != 1)
+        or (batch.get("batch_seg") is not None and torch.as_tensor(batch["batch_seg"]).ne(0).any())
+    ):
+        raise ValueError("stress calibration requires one fully periodic system with a nonsingular cell")
+    if shifts is not None and (
+        not torch.is_tensor(shifts)
+        or shifts.ndim != 2
+        or shifts.shape[1] != 3
+        or shifts.dtype != x.dtype
+        or shifts.device != x.device
+    ):
+        raise ValueError("stress calibration expects Cartesian offsets with shape [edges, 3]")
+
+
+def _stress(fields, out, training):
+    """Derivative under a common right deformation of positions, cell and image vectors."""
+    if out["E"].numel() != 1 or out["Fa"].shape != fields["Ra"].shape:
+        raise ValueError("stress calibration requires one energy and one force vector per atom")
+    inputs = [fields["cell"]]
+    if fields.get("offsets") is not None:
+        inputs.append(fields["offsets"])
+    virial = -(fields["Ra"].T @ out["Fa"])
+    if out["E"].requires_grad:
+        gradients = torch.autograd.grad(
+            out["E"].sum(), inputs, retain_graph=training, create_graph=training, allow_unused=True
+        )
+        for value, gradient in zip(inputs, gradients):
+            if gradient is not None:
+                virial = virial + value.reshape(-1, 3).T @ gradient.reshape(-1, 3)
+    return virial / torch.linalg.det(inputs[0].reshape(3, 3)).abs()
+
+
+def _step_fields(batch, stress, *, promote=False):
+    fields = {k: (v.detach().clone() if torch.is_tensor(v) else copy.deepcopy(v)) for k, v in batch.items()}
+    if promote:
+        fields = {
+            k: v.double() if torch.is_tensor(v) and v.is_floating_point() else v for k, v in fields.items()
+        }
+    fields["Ra"].requires_grad_()
+    if stress:
+        fields["cell"].requires_grad_()
+        if fields.get("offsets") is not None:
+            fields["offsets"].requires_grad_()
+    return fields
+
+
+def _force_step(net, fields, stress, reduction="mean", *, before_backward=None):
+    out = net(fields)
+    if stress:
+        out = {**out, "stress": _stress(fields, out, net.training)}
+    if net.training:
+        reduce = torch.mean if reduction == "mean" else torch.sum
+        loss = reduce(out["E"].square()) + reduce(out["Fa"].square())
+        if stress:
+            loss = loss + out["stress"].square().sum()
+        if before_backward is not None:
+            before_backward()
+        loss.backward()
+    return out
+
+
+def _compare(reference, candidate, tolerance, *, elementwise=False):
+    """Scale each output or parameter separately. A missing gradient is a failure."""
+    errors = {}
+    for label, a, b in zip(("outputs", "gradients"), reference, candidate):
+        if a.keys() != b.keys():
+            return False, {"reason": f"{label} changed"}
+        worst = 0.0
+        pointwise = 0.0
+        for key, x in a.items():
+            y = b[key]
+            if x.shape != y.shape or x.dtype != y.dtype:
+                return False, {"reason": f"{key} changed layout or precision"}
+            if x.numel():
+                if not (torch.isfinite(x).all() and torch.isfinite(y).all()):
+                    return False, {"reason": f"{key} is nonfinite"}
+                error = float((x - y).abs().max())
+                if label == "outputs":
+                    errors[key] = error
+                worst = max(worst, error / (1 + float(x.abs().max())))
+                if elementwise:
+                    pointwise = max(pointwise, float(((x - y).abs() / (1 + x.abs())).max()))
+        errors[label + "_scaled"] = worst
+        if elementwise:
+            errors[label + "_elementwise"] = pointwise
+    errors["gradients"] = len(reference[1])
+    metric = "_elementwise" if elementwise else "_scaled"
+    return max(errors["outputs" + metric], errors["gradients" + metric]) <= tolerance, errors
+
+
+def _details(before, after, tolerance):
+    """Locate a failure even if it is hidden by the scale of another entry."""
+    count = outside = changed_sign = 0
+    difference = magnitude = 0.0
+    worst = None
+    for key, original in before.items():
+        if not original.numel():
+            continue
+        a = original.flatten()
+        b = after[key].flatten()
+        delta = (b - a).abs()
+        relative = delta / (1 + a.abs())
+        bad = relative > tolerance
+        count += a.numel()
+        outside += int(bad.sum())
+        changed_sign += int((bad & ((a < 0) & (b > 0) | (a > 0) & (b < 0))).sum())
+        difference = math.hypot(difference, float((a.double() - b.double()).norm()))
+        magnitude = math.hypot(magnitude, float(a.double().norm()))
+        error, index = relative.max(0)
+        if worst is None or float(error) > worst["error"]:
+            worst = dict(
+                name=key,
+                index=int(index),
+                reference=float(a[index]),
+                candidate=float(b[index]),
+                error=float(error),
+                peak=float(a.abs().max()),
+            )
+    return dict(
+        elements=count,
+        outside=outside,
+        sign_changes_outside=changed_sign,
+        relative_l2=difference / magnitude if magnitude else None,
+        worst=worst,
+    )
+
+
+def compare_snapshots(reference, candidate, tolerance, *, elementwise=True, details=True):
+    """Compare model outputs and parameter gradients, locating any failing entries."""
+    ok, errors = _compare(reference, candidate, tolerance, elementwise=elementwise)
+    if any(isinstance(x, float) and not math.isfinite(x) for x in errors.values()):
+        return dict(verified=False, errors={"reason": "comparison overflow"})
+    result = dict(verified=ok, errors=errors)
+    if (details or not ok) and "reason" not in errors:
+        for label, a, b in zip(("outputs", "gradients"), reference, candidate):
+            summary = _details(a, b, tolerance)
+            if details:
+                result[label] = summary
+            else:
+                errors[label + "_details"] = summary
+    return result
+
+
+def calibrate_layers(
+    model,
+    batch,
+    *,
+    repeats=6,
+    workspace_bytes=32 * 1024**2,
+    tolerance=None,
+    reference="native",
+    max_variants=DEFAULT_MAX_VARIANTS,
+    algebra=False,
+    search_strategy=None,
+    stress=False,
+):
+    """Return JSON-compatible evidence for the current model mode and representative batch.
+
+    Copies the model and batch, preserves torch RNG and caller gradients. Evaluation
+    measures E+F. Training includes backward of mean(E²)+mean(F²) without updates.
+    For a periodic system stress=True also checks the affine stress tensor and
+    adds its squared Frobenius norm to the training objective.
+    Calibration compares startup and repeated snapshots of both graphs
+    before timing. An optional FP64 control also checks the original path.
+    Calibration deliberately runs candidates, including their first compilations.
+    """
+    if type(repeats) is not int or repeats < 3:
+        raise ValueError("repeats must be an integer >= 3")
+    if reference not in ("native", "float64"):
+        raise ValueError("reference must be native or float64")
+    if type(stress) is not bool:
+        raise ValueError("stress must be boolean")
+    if stress:
+        _validate_stress_batch(batch)
+    if torch.is_inference_mode_enabled() or not torch.is_grad_enabled():
+        raise ValueError("Force calibration needs autograd enabled")
+    device = batch["Ra"].device
+    cuda = device.type == "cuda"
+    if device.type not in ("cpu", "cuda") or torch.is_autocast_enabled(device.type):
+        raise ValueError("Use an unautocast CPU or CUDA batch")
+    if tolerance is None:
+        tolerance = 1.0e-8 if batch["Ra"].dtype == torch.float64 else 1.0e-4
+    if not 0 < tolerance < float("inf"):
+        raise ValueError("tolerance must be finite and positive")
+    with torch.random.fork_rng(devices=[device] if cuda else []):
+        return _measure(
+            _copy_model(model),
+            batch,
+            repeats,
+            device,
+            workspace_bytes,
+            tolerance,
+            reference,
+            max_variants,
+            stress,
+            algebra,
+            search_strategy,
+        )
+
+
+def _measure(model, batch, repeats, device, budget, tolerance, reference, max_variants, stress, algebra, search_strategy):
+    cuda = device.type == "cuda"
+    policy = FusionPolicy(
+        workspace_bytes=budget, max_variants=max_variants, algebra=algebra, search_strategy=search_strategy,
+    )
+    compile_layers(model, policy=policy)
+    cpu_rng = torch.random.get_rng_state()
+    gpu_rng = torch.cuda.get_rng_state(device) if cuda else None
+
+    def step(trial, check=False, net=model):
+        policy._trial = trial
+        fields = _step_fields(batch, stress, promote=net is not model)
+        net.zero_grad(set_to_none=True)
+        torch.random.set_rng_state(cpu_rng)
+        if cuda:
+            torch.cuda.set_rng_state(gpu_rng, device)
+            torch.cuda.synchronize(device)
+            baseline = torch.cuda.memory_allocated(device)
+            torch.cuda.reset_peak_memory_stats(device)
+        start = perf_counter()
+        out = _force_step(net, fields, stress)
+        if cuda:
+            torch.cuda.synchronize(device)
+        elapsed = (perf_counter() - start) * 1000
+        peak = torch.cuda.max_memory_allocated(device) - baseline if cuda else 0
+        return elapsed, peak, _snapshot(net, out) if check else None
+
+    report = dict(format=FORMAT, records=[], skipped=[], tolerance=tolerance, reference=reference, stress=stress)
+    if model.layer_plan.recipe_search is not None:
+        report.update(
+            max_variants=policy.max_variants,
+            algebra=policy.algebra,
+            search_strategy=policy.search_strategy,
+            search=model.layer_plan.recipe_search.describe(),
+        )
+    # Keep the initial comparison and check the warmed graphs independently.
+    # All three snapshots are outside the timing pairs, with the same RNG.
+    def check(a, b, pointwise):
+        return compare_snapshots(a, b, tolerance, elementwise=pointwise, details=False)
+
+    def trial_step(key, net=model):
+        with trace_fusions() as attempted:
+            ms, _, values = step(key, True, net)
+        if key is not None and not any(row["selected"] and row["workload"] == key for row in attempted):
+            return ms, None
+        return ms, values
+
+    def controls(key, first, pointwise, net=model):
+        _, warm = trial_step(key, net)
+        _, repeat = trial_step(key, net)
+        if warm is None or repeat is None:
+            return None, None
+        startup = check(first, warm, pointwise)
+        again = check(warm, repeat, pointwise)
+        return warm, dict(
+            verified=startup["verified"] and again["verified"],
+            first_to_warm=startup,
+            warm_repeat=again,
+        )
+
+    strict = stress or "search" in report or reference == "float64"
+    if reference == "float64":
+        # Promote identical weights and coordinates, leaving all trials off.
+        high = _copy_model(model).double()
+        if model.layer_plan.recipe_search is not None:
+            compile_layers(high, policy=FusionPolicy(
+                max_variants=policy.max_variants, algebra=policy.algebra, search_strategy=policy.search_strategy,
+            ))
+        else:
+            compile_layers(high, enabled=False)
+        _, _, gold = step(None, True, high)
+        warm_gold, report["float64_controls"] = controls(None, gold, strict, high)
+        del high
+    with trace_fusions() as candidates:
+        _, _, ref = step(None, True)
+    if not {"E", "Fa"}.issubset(ref[0]):
+        raise ValueError("Calibration requires a model with energy and force outputs")
+    warm_ref, original = controls(None, ref, strict)
+    report["reference_controls"] = original
+    report["reference_repeat_verified"] = original["verified"]
+    # Keep the legacy summary field, pointing to the first failed check.
+    repeat = original["warm_repeat"] if original["first_to_warm"]["verified"] else original["first_to_warm"]
+    report["reference_repeat_errors"] = repeat["errors"]
+
+    def promote(snapshot):
+        return tuple({key: x.double() for key, x in section.items()} for section in snapshot)
+
+    if reference == "float64":
+        native = check(gold, promote(ref), strict)
+        warm_native = check(warm_gold, promote(warm_ref), strict)
+        report["native_errors"] = native["errors"]
+        report["native_vs_float64"] = dict(first=native, warm=warm_native)
+        report["native_verified"] = native["verified"] and warm_native["verified"]
+
+    def validate(values, elementwise, *, warm=False):
+        same = check(warm_ref if warm else ref, values, elementwise)
+        if reference == "float64" and "reason" not in same["errors"]:
+            anchor = check(warm_gold if warm else gold, promote(values), elementwise)
+            anchor["errors"]["vs_native"] = same["errors"]
+            anchor["verified"] = same["verified"] and anchor["verified"]
+            return anchor
+        return same
+    def paired(key, *, reverse=False, count=repeats):
+        times = [[], []]
+        peaks = [0, 0]
+        for trial in (None, key):
+            step(trial)
+        for n in range(count):
+            for k in (1, 0) if (n + reverse) % 2 else (0, 1):
+                ms, peak, _ = step(key if k else None)
+                times[k].append(ms)
+                peaks[k] = max(peaks[k], peak)
+        return dict(
+            plain_ms=times[0],
+            candidate_ms=times[1],
+            peak_extra_bytes=max(0, peaks[1] - peaks[0]),
+            peaks=peaks if cuda else None,
+        )
+
+    seen = []
+    for info in candidates:
+        key = info["workload"]
+        if key in seen:
+            continue
+        seen.append(key)
+        if info["workspace_bytes"] > budget:
+            report["skipped"].append(info)
+            continue
+        first, values = trial_step(key)
+        if values is None:
+            report["skipped"].append(dict(info, reason="backend declined"))
+            continue
+        elementwise = strict or key["rule"] == "drude_mesh_field"
+        warm, candidate = controls(key, values, elementwise)
+        if warm is None:
+            report["skipped"].append(dict(info, reason="backend declined"))
+            continue
+        cold_pair = validate(values, elementwise)
+        warm_pair = validate(warm, elementwise, warm=True)
+        del values, warm
+        evidence = dict(
+            errors=cold_pair["errors"], candidate_controls=candidate, warm_comparison=warm_pair,
+        )
+        if not original["verified"]:
+            reason = "unstable reference"
+        elif reference == "float64" and not report["float64_controls"]["verified"]:
+            reason = "unstable float64 reference"
+        elif not candidate["verified"]:
+            reason = "unstable candidate"
+        elif not cold_pair["verified"] or not warm_pair["verified"]:
+            reason = "validation failed"
+        elif reference == "float64" and not report["native_verified"]:
+            reason = "native precision failed"
+        else:
+            reason = None
+        if reason:
+            report["skipped"].append(dict(info, reason=reason, **evidence))
+            continue
+        record = {k: v for k, v in info.items() if k not in ("selected", "reason", "break_even_calls")}
+        record.update(first_ms=first, verified=True, **evidence, **paired(key))
+        record["break_even_calls"] = estimate(record).break_even_calls
+        report["records"].append(record)
+
+    # Searching multiple graphs can select a lucky timing outlier. Recheck
+    # promising graphs after the screen, reversing the initial timing order.
+    for record in report["records"]:
+        key = record["workload"]
+        if (not stress and key["rule"] not in ("recipe_contractions", "drude_mesh_field")) or record[
+            "break_even_calls"
+        ] is None:
+            continue
+        _, values = trial_step(key)
+        if values is None:
+            record.update(verified=False, break_even_calls=None, confirmation_errors={"reason": "backend declined"})
+            continue
+        confirmation = validate(values, True, warm=True)
+        verified = confirmation["verified"]
+        record["confirmation_errors"] = confirmation["errors"]
+        record["verified"] = verified
+        if verified:
+            count = repeats
+            if policy.algebra and key["rule"] == "recipe_contractions":
+                # A clean sweep must have enough pairs to pass the search-wide screen.
+                comparisons = len(report["search"]["candidates"])
+                record["comparisons"] = comparisons
+                count = max(count, math.ceil(math.log2(comparisons / MAX_ADJUSTED_TAIL)) - repeats)
+            record["confirmation"] = paired(key, reverse=True, count=count)
+        cost = estimate(record)
+        record["break_even_calls"] = cost.break_even_calls if verified else None
+        if cost.adjusted_tail is not None:
+            record["adjusted_tail"] = cost.adjusted_tail
+    return report

@@ -1,0 +1,85 @@
+# Two local pair updates. Each one builds an environment at the center
+# atom, then contracts it with the tensor on each outgoing pair.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 64
+        dim_edge: 64
+        num_rbf: 8
+        max_Za: 94
+        cutoff_sr: 5.0
+        e3nn_codegen: fx
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          embedding_inputs: {edge_embedding: C}
+          state:
+            pairs: {domain: edge, irrep: 0e, width: 3C}
+          output_state: pairs
+          output_field: edge_feature
+          blocks:
+            local:
+              ops:
+                # Xavier gain = sqrt((in + out)/(2 in)), multiplied by
+                # sqrt(2) immediately after SiLU, for fan-in initialization.
+                - [embedding, linear_no_bias, edge_embedding, C]
+                - [activated, silu, embedding]
+                - [scalar, linear_no_bias, activated, &after_silu {width: C, gain: 1.4142135623730951}]
+                - [sh, irreps_harmonics, 1]
+                - [tensor_weight, linear_no_bias, scalar, C]
+                - [initial, weighted_channels, sh, tensor_weight, 32]
+                - [projected, linear_no_bias, scalar, {width: 2C, gain: 1.224744871391589}]
+                - [[x0, w0], split, projected]
+                # Keep the scalar and vector paths for the second product.
+                - [env0, weighted_channels, sh, w0, 32]
+                - [sum0, sum_receiver, env0]
+                - [local0, receiver, sum0]
+                - [tensor1, channel_product, initial, local0, [0e, 1o]]
+                - [[s1, v1], irreps_unpack, tensor1]
+                - [input1, concat, x0, s1]
+                - [hidden1, linear_no_bias, input1, {width: C, gain: 0.9128709291752769}]
+                - [active1, silu, hidden1]
+                - [updated1, linear_no_bias, active1, {width: 2C, gain: 1.7320508075688772}]
+                - [[x1, w1], split, updated1]
+                # Only even scalars enter the final latent map.
+                - [env1, weighted_channels, sh, w1, 32]
+                - [sum1, sum_receiver, env1]
+                - [local1, receiver, sum1]
+                - [s2, channel_product, tensor1, local1, [0e]]
+                - [history, concat, x0, x1]
+                - [input2, concat, history, s2]
+                - [hidden2, linear_no_bias, input2, {width: C, gain: 0.8366600265340756}]
+                - [active2, silu, hidden2]
+                - [x2, linear_no_bias, active2, *after_silu]
+                - [result, concat, history, x2]
+              returns: {x: x, pairs: result}
+          schedule: [local]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: nequip, trainable: false, polynomial_p: 6}
+        - name: PairChemicalRadial
+        - name: Core
+        - name: EdgeReadout
+          params:
+            output_fields: [Eij]
+            head_type: variance_preserving
+            hidden_layers_depth: 1
+            hidden_layers_width: 64
+            nonlinearity: silu
+            use_bias: false
+        - name: EdgeEnergyReduce
+          params: {avg_num_neighbors: 1.0}
+        - name: AtomicAffine
+          params:
+            shifts: {Ea: {values: 0.0, learnable: true}}
+            scales: {Ea: {values: 1.0, learnable: true}}
+        - name: EnergyReduce
+        - name: Force

@@ -9,6 +9,7 @@ from torch.utils.checkpoint import checkpoint
 from .. import BaseFFLayer
 from ..molecular_blocks import molecular_block_rows
 from .molecular_d3 import D3Coordination, D3Potential
+from .interpolation import pair_coefficients, project_species, species_groups
 from ...mp.basis.envelope import polynomial_transition
 from ...mp.ops import scatter_sum
 
@@ -218,11 +219,32 @@ def edisp(Za: Tensor, Dij: Tensor, idx_i: Tensor, idx_j: Tensor, cutoff: Optiona
     Zj = Za[idx_j]
     N = len(Za)
     
-    nc = _ncoord(Zi, Zj, Dij, idx_i, N, cutoff=cutoff, rcov=rcov) # coordination numbers
-    nci = nc[idx_i]
-    ncj = nc[idx_j]
-    c6 = _getc6(Zi, Zj, nci, ncj, c6ab=c6ab, k3=k3) # c6 coefficients
-    pair_energy = _pair_energy(c6, Dij, 3 * r2r4[Zi] * r2r4[Zj], cutoff, s6, s8, a1, a2)
+    # Dense CUDA force training otherwise sends many simultaneous updates to
+    # the same handful of element rows. Accumulate first at the atom, then at
+    # its species. Every table entry still has its own gradient.
+    train_groups = None
+    if Dij.is_cuda and torch.is_grad_enabled() and c6ab.requires_grad:
+        train_groups = species_groups(Za, idx_i, Dij)
+    if train_groups is None:
+        nc = _ncoord(Zi, Zj, Dij, idx_i, N, cutoff=cutoff, rcov=rcov)
+        radii = 3 * r2r4[Zi] * r2r4[Zj]
+    else:
+        nc = _ncoord(idx_i, idx_j, Dij, idx_i, N, cutoff=cutoff, rcov=rcov[Za])
+        atomic = r2r4[Za]
+        radii = 3 * atomic[idx_i] * atomic[idx_j]
+        elements, types = train_groups
+        c6ab = c6ab[Za[:, None], elements]
+        Zi, Zj = idx_i, types[idx_j]
+    projected = None
+    if not c6ab.requires_grad and isinstance(k3, (int, float)) and k3 == d3_k3:
+        groups = species_groups(Za, idx_i, nc)
+        if groups is not None:
+            projected = _atomic_interpolation(nc, Za, c6ab, groups=groups)
+    if projected is None:
+        c6 = _getc6(Zi, Zj, nc[idx_i], nc[idx_j], c6ab=c6ab, k3=k3)
+    else:
+        c6 = pair_coefficients(*projected, idx_i, idx_j)
+    pair_energy = _pair_energy(c6, Dij, radii, cutoff, s6, s8, a1, a2)
     return scatter_sum(pair_energy, idx_i, N)
 
 
@@ -296,7 +318,7 @@ def _molecular_energy_rows(positions, numbers, cn, c6ab, r2r4, start, stop, bohr
     return pair.sum(1)
 
 
-def _atomic_interpolation(cn, numbers, c6ab):
+def _atomic_interpolation(cn, numbers, c6ab, *, groups=None):
     """Factor the Cartesian grids of D3 reference environments when present.
 
     On such a grid the normalized Gaussian for a pair is the product of
@@ -308,7 +330,7 @@ def _atomic_interpolation(cn, numbers, c6ab):
     # reference centers. The general interpolation preserves those gradients.
     if c6ab.requires_grad:
         return None
-    elements, types = torch.unique(numbers, return_inverse=True)
+    elements, types = torch.unique(numbers, return_inverse=True) if groups is None else groups
     tables = c6ab[elements[:, None], elements]
     diagonal = c6ab[elements, elements]
     centers = diagonal[:, :, 0, 1]
@@ -326,7 +348,7 @@ def _atomic_interpolation(cn, numbers, c6ab):
     if not compatible:
         return None
     weights = softmax(logits, dim=1)
-    coefficients = (weights[:, None, :, None] * tables[..., 0][types]).sum(2)
+    coefficients = project_species(weights, tables[..., 0], types)
     return weights, coefficients, types
 
 

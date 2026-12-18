@@ -9,13 +9,12 @@ activation and a zero linear. LayerNorm sits on the activated features.
 
 from __future__ import annotations
 
-import math
 from typing import Optional, Sequence
 
 import torch
 from torch import Tensor, nn
 
-from ..mp.nn.activation import get_activation_fn
+from ..mp.nn.tempered import tempered_activation as _tempered
 
 
 _ACTIVATION_ALIAS = {
@@ -33,23 +32,6 @@ def resolve_reann_activation(name: str) -> str:
         known = ", ".join(sorted(set(_ACTIVATION_ALIAS)))
         raise ValueError(f"activation must be one of {known}, got {name!r}")
     return _ACTIVATION_ALIAS[key]
-
-
-def _tempered(name: str, width: int, fan: int) -> nn.Module:
-    fan = max(int(fan), 1)
-    if name == "tanh_like":
-        alpha = 1.0 / math.sqrt(float(fan))
-    else:
-        alpha = 1.0
-    return get_activation_fn(
-        name,
-        {
-            "dim_feature": int(width),
-            "initial_alpha": alpha,
-            "initial_beta": 1.0 / float(fan),
-            "learnable": True,
-        },
-    )
 
 
 class REANNSubLayer(nn.Module):

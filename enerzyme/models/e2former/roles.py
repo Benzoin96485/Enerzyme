@@ -6,6 +6,7 @@ images share a key row, but retain separate edges, displacements and cutoffs.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import NamedTuple
 
 import torch
@@ -122,6 +123,34 @@ def role_graph(high_ids, low_ids, i, j, role, union_ratio, use_triton):
     return RoleGraph(receiver, sender, edges, target, source, high_rows, low_rows, table)
 
 
+@dataclass(frozen=True)
+class BankTopology:
+    """Partition atoms and select discrete source rows outside the coordinate VJP."""
+
+    water: bool
+    routes: tuple
+    source_union_ratio: float = 0
+    defer: bool = False
+    force_cache_key = "atom_banks"
+
+    @property
+    def force_input_fields(self):
+        return ("Za", "hoh_o_mask") if self.water else ("Za",)
+
+    def build(self, inputs, receiver, sender, triton=False):
+        high, low, restore = partition_atoms(inputs["Za"], self.water, inputs.get("hoh_o_mask"))
+        i, j = restore.index_select(0, receiver), restore.index_select(0, sender)
+        graphs = {
+            route: role_graph(high, low, i, j, route, self.source_union_ratio,
+                              triton and (self.water or route != "A2L"))
+            for route in self.routes
+        }
+        return high, low, restore, graphs
+
+    def prepare(self, ctx):
+        return ctx.cached(self.force_cache_key, lambda: self.build(ctx.inputs, ctx.receiver, ctx.sender))
+
+
 class DegreeMessages(nn.Module):
     """Eq. 6, using the same all-source graph as the corresponding attention."""
 
@@ -158,26 +187,26 @@ class RoleEmbed(Embed):
         self.high = DegreeMessages(node_width, num_rbf, hidden, widths[0])
         self.low = DegreeMessages(node_width, num_rbf, hidden, widths[1])
 
+    def topology_request(self):
+        # Defer the eager choice of padded kernels to the live embedding.
+        routes = ("A2H", "A2L") if self.flash else ("A2H", "A2L", "H2A")
+        return BankTopology(self.flash, routes, self.union_ratio, defer=True)
+
     def topology(self, inputs, receiver, sender):
         nodes = inputs["atom_embedding"]
-        high, low, restore = partition_atoms(inputs["Za"], self.flash, inputs.get("hoh_o_mask"))
-        i = restore.index_select(0, receiver)
-        j = restore.index_select(0, sender)
         triton = (self.use_triton and nodes.is_cuda and nodes.dtype == torch.float32
                   and not torch.compiler.is_compiling() and triton_kernels_available())
-        graphs = {
-            "A2H": role_graph(high, low, i, j, "A2H", self.union_ratio, triton),
-            "A2L": role_graph(high, low, i, j, "A2L", 0, triton and self.flash),
-        }
-        if not self.flash:
-            graphs["H2A"] = role_graph(high, low, i, j, "H2A", 0, triton)
+        _, _, restore, graphs = self.topology_request().build(inputs, receiver, sender, triton)
         return graphs, restore
 
     def forward(self, inputs, ctx):
         topology = inputs.get("_role_topology")
-        if topology is None:
-            topology = self.topology(inputs, ctx.receiver, ctx.sender)
-        indices, restore = topology
+        if topology is not None:
+            indices, restore = topology
+        elif "atom_banks" in ctx.cache:
+            _, _, restore, indices = ctx.cache["atom_banks"]
+        else:
+            indices, restore = self.topology(inputs, ctx.receiver, ctx.sender)
         graphs = {role: index.with_geometry(ctx) for role, index in indices.items()}
         nodes = inputs["atom_embedding"]
         high = self.high(nodes, graphs["A2H"])

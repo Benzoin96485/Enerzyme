@@ -72,17 +72,15 @@ def newtonnet(
         raise ValueError(f"variant must be 'paper' or 'repo', got {variant!r}")
 
     from ..newtonnet.interaction import (
-        NewtonEmbed, NewtonHead, NewtonNetPaperInteraction, NewtonNetRepoInteraction,
-        build_newtonnet, newton_paper_step, newton_repo_step,
+        NewtonBlock, NewtonEmbed, NewtonHead, NewtonNetPaperInteraction, NewtonNetRepoInteraction, build_newtonnet,
     )
 
     n_blocks = 1 if shared_interactions else num_interactions
     if variant_key == "paper":
-        blocks = [FnBlock(NewtonNetPaperInteraction(dim_embedding, num_rbf, displacement_init_gain),
-                          newton_paper_step) for _ in range(n_blocks)]
-    else:
-        blocks = [FnBlock(NewtonNetRepoInteraction(dim_embedding, num_rbf), newton_repo_step)
+        blocks = [NewtonBlock(NewtonNetPaperInteraction(dim_embedding, num_rbf, displacement_init_gain))
                   for _ in range(n_blocks)]
+    else:
+        blocks = [NewtonBlock(NewtonNetRepoInteraction(dim_embedding, num_rbf)) for _ in range(n_blocks)]
     schedule = [0] * num_interactions if shared_interactions else list(range(n_blocks))
     if layer_norm:
         blocks.extend(ScalarNormBlock(nn.LayerNorm(dim_embedding)) for _ in range(num_interactions))
@@ -113,13 +111,15 @@ def _attention_embed(width, num_rbf, max_Za, cutoff, include_self, lmax, neighbo
 
 
 def _attention_core(arch, embed, layers, head, num_heads, **attributes):
-    from ..mp.message.vector import build_attention_stack, edge_attention_step, vector_attention_step
+    from ..mp.message.vector import RadialAttentionBlock, build_attention_stack, edge_attention_step, vector_attention_step
 
     step = vector_attention_step if embed.edge_embedding is None else edge_attention_step
-    blocks = [FnBlock(layer, step) for layer in layers]
+    block = RadialAttentionBlock if embed.edge_embedding is None else FnBlock
+    blocks = [block(layer, step) for layer in layers]
     return ComposableCore(
-        embed, blocks, head, GraphRequires(), builder=build_attention_stack,
-        positional_fields=_ATTENTION_INPUTS, architecture=arch, lmax=embed.lmax, angular_dim=embed.angular_dim,
+        embed, blocks, head, GraphRequires(optional_fields=("atom_vector_embedding",)),
+        builder=build_attention_stack, positional_fields=_ATTENTION_INPUTS + ("atom_vector_embedding",),
+        architecture=arch, lmax=embed.lmax, angular_dim=embed.angular_dim,
         num_heads=num_heads, num_layers=len(blocks), **vector_metadata(embed.dim_embedding), **attributes,
     )
 
@@ -342,6 +342,9 @@ def visnet_lsrm(
         embed, blocks, head, GraphRequires(), builder=build_attention_stack,
         positional_fields=_ATTENTION_INPUTS + ("Ra", "batch_seg", "cluster_ids"),
         architecture="visnet_lsrm", _force_topology_block=len(layers) if long_layers else None,
+        # Near the cutoff, vector normalization can amplify FP32 rounding
+        # in the grouped basis gradient into a force-loss gradient mismatch.
+        _calibrate_fp32_projections=True,
         _match_training_dropout=bool(long_layers and dropout),
         lmax=lmax, angular_dim=embed.angular_dim, num_heads=num_heads,
         num_layers=num_layers, dim_embedding=dim_embedding, dim_feature_out=2*dim_embedding,
@@ -376,7 +379,7 @@ def leftnet(
     messages = [CartesianMessage(dim_embedding, num_rbf) for _ in range(num_layers)]
     blocks = [FrameBlock(message, FrameTransition(dim_embedding, fte_scalarization)) for message in messages]
     return ComposableCore(
-        embed, blocks, FeatureHead(equi_field="atom_vector_feature"), GraphRequires(),
+        embed, blocks, FeatureHead(equi_field="atom_vector_feature"), GraphRequires(optional_fields=("N",)),
         positional_fields=_VECTOR_INPUTS + ("Ra", "batch_seg", "cutoff_values_sr"),
         architecture="leftnet", fte_scalarization=fte_scalarization, num_layers=num_layers,
         **vector_metadata(dim_embedding),
@@ -459,6 +462,10 @@ def alphanet(
         positional_fields=_VECTOR_INPUTS + ("Ra", "batch_seg", "cutoff_values_sr"),
         architecture="alphanet", fte_scalarization=fte_scalarization, num_layers=layers,
         _match_training_dropout=has_dropout_flag,
+        # Match the force-derivative safeguards for the same temporal
+        # contractions in the recipe compiler.
+        _native_cpu_inductor_forces=torch.float32,
+        _calibrate_fp32_projections=True,
         main_chi1=main_chi1, muon_head_names=(), **vector_metadata(hidden),
     )
 
@@ -514,6 +521,7 @@ def geodite(
         embed, blocks, GeoditeHead(), GraphRequires(distances=False, optional_cutoff_values=False),
         positional_fields=("atom_embedding", "rbf", "idx_i_sr", "idx_j_sr", "vij_sr", "Za"),
         architecture="geodite", dim_embedding=dim_embedding, dim_feature_out=dim_embedding,
+        _calibrate_fp32_projections=True,
         num_layers=num_layers, num_output_blocks=num_layers, feature_irreps=f"{dim_embedding}x0e",
         steerable_layout="geodite_polynomial", emits_isolated_atom_feature=True, lmax=lmax,
         attn_dropout=attn_dropout, angular_dim=embed.angular_dim, _match_training_dropout=0 < attn_dropout < 1,
@@ -560,5 +568,5 @@ def visnet_pima(
         positional_fields=_ATTENTION_INPUTS + PIMABlock.input_fields + ("atom_vector_embedding",),
         architecture="visnet_pima", lmax=lmax, angular_dim=embed.angular_dim,
         num_heads=num_heads, num_layers=num_layers, cutoff_lr=cutoff_lr,
-        is_parity=True, **vector_metadata(dim_embedding),
+        _calibrate_fp32_projections=vecnorm_type == "max_min", is_parity=True, **vector_metadata(dim_embedding),
     )

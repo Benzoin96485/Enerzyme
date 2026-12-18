@@ -110,8 +110,10 @@ class TSQDODispersionEnergyLayer(BaseFFLayer):
             torch._assert_async(((Za >= 1) & (Za <= MAX_ZA_TSQDO)).all(),
                                 f"TS–QDO free-atom tables cover Z=1..{MAX_ZA_TSQDO}")
             return
-        z_min = int(Za.min().item())
-        z_max = int(Za.max().item())
+        if Za.is_cuda:
+            z_min, z_max = torch.stack(torch.aminmax(Za)).tolist()
+        else:
+            z_min, z_max = int(Za.min()), int(Za.max())
         if z_min < 1 or z_max > MAX_ZA_TSQDO:
             raise ValueError(
                 f"TS–QDO free-atom tables cover Z=1..{MAX_ZA_TSQDO}; "
@@ -144,12 +146,14 @@ class TSQDODispersionEnergyLayer(BaseFFLayer):
 
     @staticmethod
     def _gamma_cubic_fit(alpha: Tensor) -> Tensor:
-        vdW = (_FINE_STRUCTURE ** (-4.0 / 21.0)) * alpha ** (1.0 / 7.0)
-        b0 = alpha.new_tensor(-0.00433008)
-        b1 = alpha.new_tensor(0.24428889)
-        b2 = alpha.new_tensor(0.04125273)
-        b3 = alpha.new_tensor(-0.00078893)
-        sigma = b3 * vdW.pow(3) + b2 * vdW.square() + b1 * vdW + b0
+        return TSQDODispersionEnergyLayer._gamma_from_root(alpha ** (1.0 / 7.0))
+
+    @staticmethod
+    def _gamma_from_root(root: Tensor) -> Tensor:
+        # Share alpha**(1/7) with the damping radius. Scalar literals avoid
+        # four host-to-device transfers for every pair tile.
+        vdW = (_FINE_STRUCTURE ** (-4.0 / 21.0)) * root
+        sigma = -0.00078893 * vdW.pow(3) + 0.04125273 * vdW.square() + 0.24428889 * vdW - 0.00433008
         return 0.5 / sigma.square()
 
     def get_E_disp_a(
@@ -166,11 +170,12 @@ class TSQDODispersionEnergyLayer(BaseFFLayer):
 
     def _pair_energy(self, r, idx_i, idx_j, polarizability, atomic_c6):
         alpha_ij, c6_ij = self._mixing(polarizability, atomic_c6, idx_i, idx_j)
-        gamma = self._gamma_cubic_fit(alpha_ij)
+        root = alpha_ij ** (1.0 / 7.0)
+        gamma = self._gamma_from_root(root)
         r_au = r / self.Bohr_in_R
         c8 = 5.0 / gamma * c6_ij
         c10 = 245.0 / 8.0 / gamma.square() * c6_ij
-        p = self.gamma_scale * 2.0 * 2.54 * alpha_ij ** (1.0 / 7.0)
+        p = self.gamma_scale * 2.0 * 2.54 * root
         # v is in Hartree; scale to dataset energy units via Hartree_in_E.
         v = (
             -c6_ij / (r_au.pow(6) + p.pow(6))

@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# A scalar and a polar vector travel back to the neighbors. Only the
+# scalars get an element-dependent bias. The final contraction is invariant.
+schema: 2
+channels: 8
+num_rbf: 16
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+blocks:
+  local:
+    ops:
+      - [chemical, linear, x, C]
+      - [active, mish, chemical]
+      - [neighbor, sender, active]
+      - [basis, irreps_harmonics, 1]
+      - [messages, degree_modulate, rbf, neighbor, basis]
+      - [environment, sum_receiver, messages]
+      - [[local_s, local_p], irreps_unpack, environment]
+      - [s, species_linear, local_s, {elements: 95, width: C, bias: true}]
+      - [p, species_linear, local_p, {elements: 95, width: C}]
+      - [field, irreps_pack, s, p]
+      - [incoming, sender, field]
+      - [pair, sparse_cg, messages, incoming, 0]
+      - [total, sum_receiver, pair]
+      - [delta, linear, total, C]
+      - [result, add, x, delta]
+    returns: {x: result}
+schedule: [local]

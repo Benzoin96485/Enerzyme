@@ -1,0 +1,94 @@
+# Energy-centric SpinConv with a species-dependent Gaussian embedding.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 32
+        num_rbf: 512
+        max_Za: 94
+        cutoff_sr: 6.0
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          spin_grid: {latitude: 16, longitude: 12, max_neighbors: 40}
+          state:
+            bond: {domain: edge, irrep: 0e, width: C}
+            radial: {domain: edge, irrep: 0e, width: 256}
+            energy: {domain: node, irrep: 0e, width: 256}
+          output_state: energy
+          blocks:
+            seed:
+              ops:
+                - [distance, linear, rbf, &mid {width: 256, init: torch}]
+                - [first, linear, distance, *mid]
+                - [a, silu, first]
+                - [second, linear, a, *mid]
+                - [h, silu, second]
+                - [gate, species_gates, x, &edge {domain: edge, hidden: C, experts: 8}]
+                - [fc1, linear, h, *mid]
+                - [u, silu, fc1]
+                - [fc2, linear, u, &expand {width: 2048, init: torch}]
+                - [stack, silu, fc2]
+                - [mix, expert_sum, stack, gate]
+                - [fc3, linear, mix, &hidden {width: C, init: torch}]
+              returns: {x: x, bond: fc3, radial: distance, energy: energy}
+            update:
+              ops:
+                - &step
+                  sequence:
+                    - [spin, spin_convolution, bond, spin_frame, {width: 256, group_channels: 8}]
+                    - [sp_gate, species_gates, x, *edge]
+                    - [sp_fc1, linear, spin, *mid]
+                    - [sp_u, silu, sp_fc1]
+                    - [sp_fc2, linear, sp_u, *expand]
+                    - [sp_stack, silu, sp_fc2]
+                    - [sp_mix, expert_sum, sp_stack, sp_gate]
+                    - [sp_fc3, linear, sp_mix, *mid]
+                    - [dist1, linear, radial, *mid]
+                    - [dist_act, silu, dist1]
+                    - [dist2, linear, dist_act, *mid]
+                    - [joint, add, sp_fc3, dist2]
+                    - [h, silu, joint]
+                    - [gate, species_gates, x, *edge]
+                    - [fc1, linear, h, *mid]
+                    - [u, silu, fc1]
+                    - [fc2, linear, u, *expand]
+                    - [stack, silu, fc2]
+                    - [mix, expert_sum, stack, gate]
+                    - [fc3, linear, mix, *hidden]
+              returns: {x: x, bond: fc3, radial: radial, energy: energy}
+            second: &residual
+              ops:
+                - *step
+                - [updated, add, fc3, bond]
+              returns: {x: x, bond: updated, radial: radial, energy: energy}
+            third: *residual
+            pool:
+              ops:
+                - [aggregate, sum_receiver, bond]
+                # The published divisor is max_neighbors / 2 + 1.
+                - [scaled, divide, aggregate, 21.0]
+                - [gate, species_gates, x, {domain: node, hidden: C, experts: 8}]
+                - [fc1, linear, scaled, *mid]
+                - [u, silu, fc1]
+                - [fc2, linear, u, *expand]
+                - [stack, silu, fc2]
+                - [mix, expert_sum, stack, gate]
+              returns: {x: x, bond: bond, radial: radial, energy: mix}
+          schedule: [seed, update, second, third, pool]
+      layers:
+        - name: RangeSeparation
+        - name: RandomAtomEmbedding
+        - name: PairGaussianRBF
+          params: {distance_scale_max: 2.0, basis_width_scalar: 3.0}
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: dense, use_bias: true}
+        - name: EnergyReduce
+        - name: Force

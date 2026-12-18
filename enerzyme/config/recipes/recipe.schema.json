@@ -1,0 +1,1976 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Enerzyme message-passing Core recipe",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "channels", "num_rbf", "cutoff", "edge_convention", "vectors", "blocks", "schedule"],
+  "dependentRequired": {"sphere_backend": ["sphere"], "sphere_channels": ["sphere"]},
+  "dependentSchemas": {
+    "site_bounds": {"properties": {"schema": {"const": 2}, "clouds": false}},
+    "clouds": {"properties": {
+      "schema": {"const": 2}, "vectors": {"const": true}, "edge_convention": {"const": "receiver_i"},
+      "state": false, "readout": false, "blocks": {"additionalProperties": {"properties": {
+        "returns": {"type": "object", "required": ["x", "v", "q", "mu", "sigma", "w", "b"], "maxProperties": 7}
+      }}}
+    }},
+    "edge_set": {
+      "if": {"properties": {"edge_set": {"const": "lr"}}},
+      "then": {"properties": {"window_input": {"not": {"const": "cutoff_values_sr"}}, "spin_grid": false}}
+    },
+    "vector_channels": {"properties": {"vectors": {"const": true}, "schema": {"const": 2}}},
+    "output_field": {"required": ["output_state"], "properties": {
+      "output_mode": {"const": "feature"}, "output_features": false, "readout": false
+    }},
+    "readout": {"properties": {"output_mode": false, "output_features": false}},
+    "sphere": {
+      "properties": {"sphc": false},
+      "if": {"required": ["sphere_backend"], "properties": {"sphere_backend": {"const": "polar"}}},
+      "else": {"properties": {"sphere": {"properties": {
+        "lmax": {"minimum": 1, "maximum": 4}, "mmax": {"maximum": 4}
+      }}}}
+    },
+    "window_kind": {"properties": {"window_exponent": false}}
+  },
+  "properties": {
+    "schema": {"enum": [1, 2]},
+    "site_bounds": {"type": "object", "propertyNames": {"$ref": "#/$defs/name"},
+                    "additionalProperties": {"$ref": "#/$defs/positive"}},
+    "clouds": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "num_vec_channels": {"$ref": "#/$defs/count"},
+        "num_quad_channels": {"$ref": "#/$defs/count"},
+        "k_bond_splats": {"type": "integer", "minimum": 0},
+        "d_edge": {"$ref": "#/$defs/count"},
+        "d_bond_vec": {"$ref": "#/$defs/count"},
+        "num_fourier_shells": {"$ref": "#/$defs/count"},
+        "num_torsion": {"$ref": "#/$defs/count"},
+        "num_heads": {"$ref": "#/$defs/count"},
+        "d_edge_vec": {"$ref": "#/$defs/count"},
+        "d_edge_quad": {"$ref": "#/$defs/count"},
+        "d_ffn": {"$ref": "#/$defs/count"},
+        "r0": {"$ref": "#/$defs/positive"},
+        "r0_intra": {"$ref": "#/$defs/positive"},
+        "s_min": {"$ref": "#/$defs/positive"},
+        "max_shift": {"type": "number", "minimum": 0},
+        "overlap_features": {"type": "boolean"},
+        "anisotropic": {"type": "boolean"},
+        "long_range": {"type": "boolean"},
+        "exclude_intra_atom_lr": {"type": "boolean"},
+        "readout_linear_mix": {"type": "number", "minimum": 0, "maximum": 1},
+        "covalent_core": {"type": "boolean"},
+        "core_alpha_sr": {"$ref": "#/$defs/positive"},
+        "core_scale": {"type": "number", "minimum": 0},
+        "num_lr_channels": {"$ref": "#/$defs/count"},
+        "energy_mean": {"type": "number"},
+        "energy_std": {"$ref": "#/$defs/positive"},
+        "per_element_ref": {"type": ["object", "null"], "propertyNames": {"pattern": "^[0-9]+$"}, "additionalProperties": {"type": "number"}},
+        "direct_forces": {"type": "boolean"},
+        "max_z": {"$ref": "#/$defs/count"},
+        "dropout": {"type": "number", "minimum": 0, "exclusiveMaximum": 1},
+        "use_edge_8shell": {"type": "boolean"},
+        "use_4body_triple": {"type": "boolean"}
+      }
+    },
+    "equivariance_group": {"enum": ["O(3)", "SO(3)"]},
+    "edge_set": {"enum": ["sr", "lr"]},
+    "spin_grid": {
+      "type": "object", "required": ["latitude", "longitude", "max_neighbors"], "additionalProperties": false,
+      "properties": {
+        "latitude": {"type": "integer", "minimum": 2}, "longitude": {"type": "integer", "minimum": 2},
+        "max_neighbors": {"$ref": "#/$defs/count"}
+      }
+    },
+    "sphere_backend": {"enum": ["fused", "recursive", "direct", "quaternion", "polar"]},
+    "harmonics_sign": {"enum": [-1, 1]},
+    "normalize_harmonics": {"type": "boolean"},
+    "element_types": {"$ref": "#/$defs/count"},
+    "biknn": {
+      "type": "object", "additionalProperties": false,
+      "required": ["max_neighbors", "heads", "frequencies", "edge_lmax", "node_lmax"],
+      "dependentRequired": {"max_atoms": ["max_batch_size"], "max_batch_size": ["max_atoms"]},
+      "properties": {
+        "max_neighbors": {"$ref": "#/$defs/count"}, "heads": {"$ref": "#/$defs/count"},
+        "frequencies": {"$ref": "#/$defs/count"}, "pbc": {"type": "boolean"},
+        "knn_soft": {"type": "boolean"}, "knn_use_low_mem": {"type": "boolean"},
+        "knn_sigmoid_scale": {"$ref": "#/$defs/positive"}, "knn_lse_scale": {"$ref": "#/$defs/positive"},
+        "knn_pad_size": {"$ref": "#/$defs/count"}, "use_envelope": {"type": "boolean"},
+        "distance_function": {"enum": ["gaussian", "sigmoid", "linear_sigmoid", "silu"]},
+        "radial_width": {"$ref": "#/$defs/count"},
+        "max_atoms": {"$ref": "#/$defs/count"}, "max_batch_size": {"$ref": "#/$defs/count"},
+        "preprocess_on_cpu": {"type": "boolean"}, "single_system_no_padding": {"type": "boolean"},
+        "use_freq_mask": {"type": "boolean"}, "use_sincx_mask": {"type": "boolean"},
+        "attention_dropout": {"type": "number", "minimum": 0, "exclusiveMaximum": 1},
+        "frequency_repeats": {"type": "array", "minItems": 1, "maxItems": 6,
+                              "items": {"type": "integer", "minimum": 0}},
+        "edge_lmax": {"type": "integer", "minimum": 0, "maximum": 5},
+        "node_lmax": {"type": "integer", "minimum": 0, "maximum": 5}
+      }
+    },
+    "neighbors": {
+      "type": "object", "additionalProperties": false, "required": ["max_neighbors"],
+      "properties": {"max_neighbors": {"$ref": "#/$defs/count"}}
+    },
+    "multipoles": {
+      "type": "object", "additionalProperties": false, "required": ["cutoff"],
+      "properties": {
+        "cutoff": {"type": "number", "exclusiveMinimum": 0}, "charges": {"type": "boolean"},
+        "backend": {"enum": ["auto", "dense", "sparse"]}
+      }
+    },
+    "fragments": {
+      "type": "object", "additionalProperties": false,
+      "required": ["mode", "center", "cutoff", "min_nodes", "seed"],
+      "properties": {
+        "mode": {"enum": ["kmeans", "spectral", "precomputed"]},
+        "center": {"enum": ["atomic_number", "geometric"]},
+        "cutoff": {"$ref": "#/$defs/positive"},
+        "min_nodes": {"$ref": "#/$defs/count"},
+        "seed": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "max_neighbors": {"$ref": "#/$defs/count"},
+        "exclude_self": {"type": "boolean"}
+      },
+      "if": {"required": ["max_neighbors"]},
+      "then": {
+        "required": ["exclude_self"],
+        "properties": {"mode": {"enum": ["kmeans", "precomputed"]}, "center": {"const": "geometric"}}
+      },
+      "else": {"properties": {"exclude_self": false}}
+    },
+    "bond_graph": {
+      "type": "object", "required": ["cutoff"], "additionalProperties": false,
+      "properties": {"cutoff": {"$ref": "#/$defs/positive"}}
+    },
+    "edge_views": {
+      "type": "object", "minProperties": 1, "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false, "required": ["cutoff"],
+        "not": {"required": ["mirror", "reverse"], "properties": {"mirror": {"const": true}, "reverse": {"const": true}}},
+        "properties": {
+          "cutoff": {"$ref": "#/$defs/positive"}, "limit": {"$ref": "#/$defs/count"},
+          "mirror": {"type": "boolean"}, "reverse": {"type": "boolean"}, "radial": {"$ref": "#/$defs/name"}
+        }
+      }
+    },
+    "angle_views": {
+      "type": "object", "minProperties": 1, "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false, "required": ["target", "source", "degrees"],
+        "properties": {
+          "target": {"$ref": "#/$defs/name"}, "source": {"$ref": "#/$defs/name"}, "degrees": {"$ref": "#/$defs/count"},
+          "images": {"type": "boolean"}
+        }
+      }
+    },
+    "torsion_views": {
+      "type": "object", "minProperties": 1, "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false, "required": ["edge", "bridge", "degrees"],
+        "properties": {
+          "edge": {"$ref": "#/$defs/name"}, "bridge": {"$ref": "#/$defs/name"}, "degrees": {"$ref": "#/$defs/count"},
+          "images": {"type": "boolean"}, "basis": {"enum": ["legendre", "spherical_harmonics"]}
+        }
+      }
+    },
+    "roles": {
+      "type": "object", "required": ["low_width", "water"], "additionalProperties": false,
+      "properties": {"low_width": {"$ref": "#/$defs/width"}, "water": {"type": "boolean"},
+                     "source_union_ratio": {"type": "number", "minimum": 0, "maximum": 1}}
+    },
+    "local_frame": {
+      "type": "object", "additionalProperties": false, "required": ["center", "eps"],
+      "properties": {
+        "center": {"enum": ["molecule", "neighbors"]}, "eps": {"$ref": "#/$defs/positive"}
+      }
+    },
+    "output_features": {
+      "type": "object", "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^([a-zA-Z][a-zA-Z0-9_]*_feature|latent_force|charge_channels|atom_feature_charge)$",
+        "not": {"enum": ["atom_feature", "atom_sphere_feature"]}
+      },
+      "properties": {"atom_vector_feature": {"$ref": "#/$defs/name"}, "latent_force": {"$ref": "#/$defs/vectorSum"},
+                     "charge_channels": {"$ref": "#/$defs/name"}, "atom_feature_charge": {"$ref": "#/$defs/name"}},
+      "additionalProperties": {"oneOf": [{"$ref": "#/$defs/name"}, {"$ref": "#/$defs/vectorSum"}]}
+    },
+    "add_embeddings": {
+      "type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_]*_embedding$",
+        "not": {"enum": ["atom_embedding", "edge_embedding"]}}
+    },
+    "embedding_inputs": {
+      "properties": {
+        "graph_state": {"const": 3}, "electronic_state": {"const": 4},
+        "edge_embedding": {"$ref": "#/$defs/width"}, "edge_radial_features": {"$ref": "#/$defs/width"},
+        "edge_harmonics": {"type": "object", "required": ["irreps"], "additionalProperties": false,
+          "properties": {"irreps": {"$ref": "#/$defs/layout"}}},
+        "atom_vector_embedding": {"oneOf": [
+          {"$ref": "#/$defs/width"},
+          {"type": "object", "required": ["irrep", "width"], "additionalProperties": false,
+           "properties": {"irrep": {"enum": ["1o", "polynomial:2"]}, "width": {"$ref": "#/$defs/width"}}}
+        ]}
+      },
+      "type": "object", "propertyNames": {"pattern": "^([a-zA-Z][a-zA-Z0-9_]*_embedding|edge_radial_features|edge_harmonics|graph_state|electronic_state)$"},
+      "additionalProperties": {"oneOf": [
+        {"$ref": "#/$defs/width"},
+        {"type": "object", "required": ["irreps"], "additionalProperties": false,
+         "properties": {"irreps": {"$ref": "#/$defs/layout"}}}
+      ]}
+    },
+    "readout": {
+      "type": "object", "unevaluatedProperties": false, "required": ["mode", "fields", "type"],
+      "properties": {
+        "type": {"enum": ["linear", "residual_mlp"]},
+        "mode": {"enum": ["final", "per_block", "sum_taps"]},
+        "fields": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {
+          "$ref": "#/$defs/name", "not": {"enum": ["nh_loss", "l2_penalty"]}
+        }},
+        "bias": {"type": "boolean"},
+        "nh_loss": {"type": "boolean"},
+        "l2_penalty": {"type": "boolean"},
+        "block_keep_prob": {"type": "number", "minimum": 0, "maximum": 1},
+        "ensemble_size": {"$ref": "#/$defs/count"}
+      },
+      "dependentSchemas": {"block_keep_prob": {"properties": {"mode": {"const": "sum_taps"}}}},
+      "allOf": [
+        {"if": {"properties": {"type": {"const": "residual_mlp"}}},
+         "then": {"$ref": "#/$defs/residualMLP"}, "else": {"properties": {"l2_penalty": {"const": false}}}},
+        {"if": {"properties": {"mode": {"not": {"const": "per_block"}}}},
+         "then": {"properties": {"nh_loss": {"const": false}, "l2_penalty": {"const": false}}}}
+      ]
+    },
+    "window_exponent": {"$ref": "#/$defs/count"},
+    "window_cutoff": {"$ref": "#/$defs/positive"},
+    "window_input": {"enum": ["edge_envelope_weight", "cutoff_values_sr"]},
+    "window_kind": {"enum": ["cosine", "squared_cosine", "phys", "polynomial", "polynomial_p5", "bump", "smooth", "xplor", "exponential", "facto"]},
+    "sphc": {
+      "type": "object", "additionalProperties": false, "required": ["degrees", "edge_sign", "init"],
+      "properties": {
+        "degrees": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 0, "maximum": 4}},
+        "edge_sign": {"enum": [-1, 1]},
+        "init": {"enum": ["zeros", "weighted_sum"]}
+      }
+    },
+    "sphere": {
+      "type": "object", "additionalProperties": false, "required": ["lmax", "mmax", "edge_sign"],
+      "properties": {
+        "lmax": {"type": "integer", "minimum": 0, "maximum": 5},
+        "mmax": {"type": "integer", "minimum": 0, "maximum": 5},
+        "edge_sign": {"enum": [-1, 1]}
+      }
+    },
+    "channels": {"type": "integer", "minimum": 1},
+    "num_rbf": {"type": "integer", "minimum": 1},
+    "cutoff": {"$ref": "#/$defs/positive"},
+    "edge_convention": {"enum": ["receiver_i", "swap"]},
+    "vectors": {"type": "boolean"},
+    "vector_channels": {"$ref": "#/$defs/count"},
+    "sphere_channels": {"$ref": "#/$defs/count"},
+    "output_state": {"$ref": "#/$defs/name", "not": {"enum": ["scalar", "equi"]}},
+    "output_field": {"const": "edge_feature"},
+    "isolated_references": {"type": "boolean"},
+    "triplets": {
+      "type": "object", "additionalProperties": false, "required": ["kind"],
+      "properties": {
+        "kind": {"enum": ["receiver", "path", "line_graph"]},
+        "backtracking": {"type": "boolean"},
+        "include_self": {"type": "boolean"},
+        "exclude_same_sender": {"type": "boolean"},
+        "strict": {"type": "boolean"},
+        "cutoff": {"$ref": "#/$defs/positive"},
+        "window_exponent": {"$ref": "#/$defs/count"},
+        "basis": {
+          "type": "object", "additionalProperties": false, "required": ["kind"],
+          "properties": {
+            "kind": {"enum": ["zonal", "legendre", "spherical_bessel", "gaussian_cosine"]},
+            "width": {"type": "integer", "minimum": 2},
+            "degrees": {"$ref": "#/$defs/count"},
+            "exponent": {"$ref": "#/$defs/count"}
+          }
+        }
+      },
+      "if": {"properties": {"kind": {"const": "path"}}},
+      "then": {"properties": {
+        "cutoff": false, "window_exponent": false, "include_self": false, "strict": false, "exclude_same_sender": false,
+        "backtracking": false,
+        "basis": {"required": ["degrees", "exponent"], "properties": {"kind": {"const": "spherical_bessel"}, "width": false}}
+      }},
+      "else": {
+        "if": {"properties": {"kind": {"const": "line_graph"}}},
+        "then": {"properties": {
+          "cutoff": false, "window_exponent": false, "include_self": false, "strict": false, "exclude_same_sender": false,
+          "basis": {"required": ["width"], "properties": {"kind": {"const": "gaussian_cosine"}, "degrees": false, "exponent": false}}
+        }},
+        "else": {"properties": {
+          "backtracking": false,
+          "basis": {"required": ["degrees"], "properties": {"kind": {"enum": ["zonal", "legendre"]}, "exponent": false, "width": false}}
+        }}
+      }
+    },
+    "radial_inputs": {
+      "type": "array", "items": {
+        "type": "object", "additionalProperties": false, "required": ["name", "width"],
+        "properties": {"name": {"$ref": "#/$defs/name"}, "width": {"$ref": "#/$defs/count"}}
+      }
+    },
+    "output_mode": {"enum": ["feature", "sum", "concat", "layers"]},
+    "state": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "oneOf": [
+          {"required": ["domain", "irrep", "width"], "properties": {"irreps": false}},
+          {"required": ["domain", "irreps"], "properties": {
+            "domain": {"enum": ["node", "edge"]}, "irrep": false, "width": false
+          }}
+        ],
+        "properties": {
+          "irreps": {"$ref": "#/$defs/layout"},
+          "domain": {"oneOf": [
+            {"enum": ["node", "edge", "triplet", "bond", "bond_angle", "fragment_edge", "neighbor", "fragment_neighbor", "slot"]},
+            {"type": "string", "pattern": "^(edges|angles|torsions):[a-zA-Z][a-zA-Z0-9_]*$"}
+          ]},
+          "irrep": {"type": "string", "pattern": "^([0-6][eo]|sphere|matrix|stf_matrix|cartesian:[2-6]|stf:[2-4]|polynomial:[1-4]|polynomial_degree:[2-4])$"},
+          "width": {"oneOf": [
+            {"$ref": "#/$defs/width"}, {"type": "string", "pattern": "^([1-9][0-9]*)?C[+]R$"}
+          ]}
+        },
+        "if": {"required": ["irrep"], "properties": {"irrep": {"const": "sphere"}}},
+        "then": {"properties": {"domain": {"const": "node"}}}
+      }
+    },
+    "schedule": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/name"}},
+    "blocks": {
+      "type": "object", "minProperties": 1,
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false, "required": ["ops", "returns"],
+        "properties": {
+          "route": {"enum": ["A2H", "A2L", "H2A"]},
+          "cutoff": {"$ref": "#/$defs/positive"},
+          "ops": {"type": "array", "items": {"oneOf": [
+            {"$ref": "#/$defs/operation"},
+            {"type": "object", "additionalProperties": false, "required": ["sequence"],
+             "properties": {"sequence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/operation"}}}}
+          ]}},
+          "returns": {
+            "oneOf": [
+              {"type": "array", "minItems": 1, "maxItems": 2, "items": {"$ref": "#/$defs/name"}},
+              {
+                "type": "object", "required": ["x"], "propertyNames": {"$ref": "#/$defs/name"},
+                "additionalProperties": {"$ref": "#/$defs/name"}
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {"if": {"required": ["equivariance_group"], "properties": {"equivariance_group": {"const": "SO(3)"}}},
+     "else": {"properties": {"blocks": {"additionalProperties": {"properties": {"ops": {"items": {
+       "if": {"type": "array"}, "then": {"$ref": "#/$defs/noOrderedProduct"},
+       "else": {"properties": {"sequence": {"items": {"$ref": "#/$defs/noOrderedProduct"}}}}
+     }}}}}}}},
+    {"if": {"required": ["roles"]},
+     "then": {"required": ["sphere", "window_input"], "properties": {
+       "schema": {"const": 2}, "vectors": {"const": false}, "window_input": {"const": "cutoff_values_sr"},
+       "blocks": {"additionalProperties": {"required": ["route"], "properties": {"cutoff": false}}}
+     }},
+     "else": {"properties": {"blocks": {"additionalProperties": {"properties": {"route": false}}}}}},
+    {"if": {"required": ["sphere"]},
+     "else": {"properties": {"state": {"additionalProperties": {"properties": {"irrep": {"not": {"const": "sphere"}}}}}}}},
+    {"if": {"required": ["bond_graph"]},
+     "else": {"properties": {"state": {"additionalProperties": {"properties": {"domain": {"not": {"enum": ["bond", "bond_angle"]}}}}}}}},
+    {"if": {"required": ["biknn"]},
+     "then": {"properties": {"roles": false, "neighbors": false, "fragments": false, "triplets": false,
+                             "bond_graph": false, "edge_views": false, "spin_grid": false, "num_rbf": {"minimum": 2}}},
+     "else": {"properties": {"state": {"additionalProperties": {"properties": {"domain": {"not": {"const": "slot"}}}}}}}},
+    {"if": {"required": ["neighbors"]},
+     "else": {"properties": {"state": {"additionalProperties": {"properties": {"domain": {"not": {"const": "neighbor"}}}}}}}},
+    {"if": {"required": ["fragments"], "properties": {"fragments": {"required": ["max_neighbors"]}}},
+     "else": {"properties": {"state": {"additionalProperties": {"properties": {"domain": {"not": {"const": "fragment_neighbor"}}}}}}}},
+    {"if": {"required": ["fragments"], "properties": {"fragments": {"not": {"required": ["max_neighbors"]}}}},
+     "else": {"properties": {"state": {"additionalProperties": {"properties": {"domain": {"not": {"const": "fragment_edge"}}}}}}}}
+  ],
+  "if": {"properties": {"schema": {"const": 1}}},
+  "then": {
+    "properties": {
+      "equivariance_group": false,
+      "sphere_backend": false, "sphere_channels": false, "harmonics_sign": false, "normalize_harmonics": false, "element_types": false, "fragments": false, "neighbors": false, "biknn": false,
+      "sphere": false, "sphc": false, "window_kind": false, "window_exponent": false, "window_cutoff": false, "window_input": false,
+      "spin_grid": false, "edge_set": false, "multipoles": false, "triplets": false, "radial_inputs": false, "embedding_inputs": false, "output_state": false, "readout": false,
+      "output_field": false, "add_embeddings": false, "isolated_references": false,
+      "local_frame": false, "output_features": false,
+      "bond_graph": false, "edge_views": false, "angle_views": false, "torsion_views": false,
+      "state": {"additionalProperties": {"properties": {
+        "irreps": false, "width": {"$ref": "#/$defs/width"}, "irrep": {"pattern": "^[0-4][eo]$"}
+      }}},
+      "blocks": {"additionalProperties": {
+        "properties": {"ops": {"items": {"$ref": "#/$defs/instruction"}}}
+      }}
+    }
+  },
+  "$defs": {
+    "so3Width": {"oneOf": [
+      {"$ref": "#/$defs/width"},
+      {"type": "object", "additionalProperties": false, "required": ["width", "bias"],
+       "properties": {"width": {"$ref": "#/$defs/width"}, "bias": {"type": "boolean"}}},
+      {"type": "object", "additionalProperties": false, "required": ["width", "scalar_gain"],
+       "properties": {"width": {"$ref": "#/$defs/width"}, "scalar_gain": {"$ref": "#/$defs/positive"}}}
+    ]},
+    "noOrderedProduct": {"prefixItems": [true, {"not": {"const": "matrix_product"}}]},
+    "operation": {"oneOf": [{"$ref": "#/$defs/instruction"}, {"$ref": "#/$defs/extended"}]},
+    "vectorSum": {
+      "type": "object", "required": ["state", "reduce"], "additionalProperties": false,
+      "properties": {"state": {"$ref": "#/$defs/name"}, "reduce": {"const": "sum"}}
+    },
+    "affineLayout": {
+      "oneOf": [
+        {"$ref": "#/$defs/layout"},
+        {"type": "object", "required": ["out"], "additionalProperties": false,
+         "properties": {"out": {"$ref": "#/$defs/layout"}, "bias": {"type": "boolean"},
+           "allow_missing": {"type": "boolean"}, "init": {"enum": ["normal", "small_uniform"]}}}
+      ]
+    },
+    "rescaledLayout": {
+      "oneOf": [
+        {"$ref": "#/$defs/layout"},
+        {"type": "object", "required": ["out"], "additionalProperties": false,
+         "properties": {"out": {"$ref": "#/$defs/layout"}, "bias": {"type": "boolean"}, "merge": {"type": "boolean"}}}
+      ]
+    },
+    "channelTypes": {
+      "type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^[0-5][eo]$"}
+    },
+    "productTypes": {
+      "type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^[0-4][eo]$"}
+    },
+    "angularComparison": {"enum": ["<", "<=", ">", ">=", "==", "!="]},
+    "rankLinear": {
+      "oneOf": [
+        {"$ref": "#/$defs/width"},
+        {"type": "object", "additionalProperties": false, "required": ["width"],
+         "properties": {"width": {"$ref": "#/$defs/width"}, "bias": {"type": "boolean"}}}
+      ]
+    },
+    "uuuTypes": {
+      "oneOf": [
+        {"$ref": "#/$defs/productTypes"},
+        {"type": "object", "additionalProperties": false, "required": ["out"],
+         "properties": {"out": {"$ref": "#/$defs/productTypes"}, "width": {"$ref": "#/$defs/width"},
+                        "l1l2": {"$ref": "#/$defs/angularComparison"}}}
+      ]
+    },
+    "activationParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "dim_feature": {"$ref": "#/$defs/count"}, "learnable": {"type": "boolean"},
+        "initial_alpha": {"type": "number"}, "initial_beta": {"type": "number"}
+      }
+    },
+    "residual": {
+      "type": "object", "required": ["depth", "activation"],
+      "not": {"required": ["learnable", "activation_params"]},
+      "if": {"properties": {"activation": {"enum": ["silu", null]}}},
+      "then": {"properties": {"learnable": {"const": false}, "activation_params": false}},
+      "properties": {
+        "depth": {"type": "integer", "minimum": 0},
+        "activation": {"enum": ["swish", "shifted_softplus", "relu_like", "tanh_like", "silu", null]},
+        "activation_params": {"$ref": "#/$defs/activationParams"},
+        "learnable": {"type": "boolean"},
+        "init": {"enum": ["orthogonal", "semi_orthogonal_glorot", "xavier_uniform"]},
+        "zero_last": {"type": "boolean"},
+        "dropout": {"type": "number", "minimum": 0, "exclusiveMaximum": 1}
+      }
+    },
+    "residualMLP": {
+      "$ref": "#/$defs/residual",
+      "properties": {
+        "bias": {"type": "boolean"},
+        "output_init": {"enum": ["zero", "orthogonal", "xavier_uniform"]}
+      }
+    },
+    "count": {"type": "integer", "minimum": 1},
+    "contractOptions": {
+      "type": "object", "required": ["equation"], "additionalProperties": false,
+      "properties": {"equation": {"type": "string", "pattern": "^[a-y]+(,[a-y]+){0,2}->[a-y]+$"},
+                     "heads": {"$ref": "#/$defs/count"}}
+    },
+    "name": {"type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$"},
+    "positive": {"type": "number", "exclusiveMinimum": 0},
+    "couplingPaths": {
+      "type": "array", "minItems": 1, "uniqueItems": true,
+      "items": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 0}}
+    },
+    "fullProduct": {
+      "oneOf": [
+        {"$ref": "#/$defs/layout"},
+        {"type": "object", "required": ["out"], "additionalProperties": false,
+         "properties": {"out": {"$ref": "#/$defs/layout"}, "paths": {"$ref": "#/$defs/couplingPaths"}}}
+      ]
+    },
+    "layout": {
+      "type": "string",
+      "pattern": "^\\s*([1-9][0-9]*C?|C)x[0-4][eo](\\s*[+]\\s*([1-9][0-9]*C?|C)x[0-4][eo])*\\s*$"
+    },
+    "width": {
+      "oneOf": [
+        {"type": "integer", "minimum": 1},
+        {"type": "string", "pattern": "^([1-9][0-9]*)?C$"}
+      ]
+    },
+    "extended": {
+      "type": "array",
+      "oneOf": [
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"type": "array", "uniqueItems": true, "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/name"}},
+            {"const": "site_vectors"}
+          ],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 6, "maxItems": 6,
+          "prefixItems": [
+            {"type": "array", "uniqueItems": true, "minItems": 3, "maxItems": 3, "items": {"$ref": "#/$defs/name"}},
+            {"const": "site_neighbors"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/positive"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "site_step"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["radius", "memory"], "properties": {
+              "radius": {"$ref": "#/$defs/positive"}, "memory": {"type": "number", "minimum": 0, "maximum": 1}
+            }}
+          ]
+        },
+        {
+          "minItems": 7, "maxItems": 7,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "site_step"}, {"const": "mu0"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["memory"],
+             "properties": {"memory": {"type": "number", "minimum": 0, "maximum": 1}}}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [{"type": "array", "uniqueItems": true, "minItems": 3, "maxItems": 3, "items": {"$ref": "#/$defs/name"}},
+                          {"enum": ["cloud_norm"]}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 7, "maxItems": 7,
+          "prefixItems": [{"type": "array", "uniqueItems": true, "minItems": 9, "maxItems": 9, "items": {"$ref": "#/$defs/name"}},
+                          {"enum": ["cloud_pairs"]}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [{"type": "array", "uniqueItems": true, "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/name"}},
+                          {"enum": ["cloud_radial"]}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 6, "maxItems": 6,
+          "prefixItems": [{"type": "array", "uniqueItems": true, "minItems": 5, "maxItems": 5, "items": {"$ref": "#/$defs/name"}},
+                          {"enum": ["gaussian_overlap"]}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 8, "maxItems": 8,
+          "prefixItems": [{"type": "array", "uniqueItems": true, "minItems": 8, "maxItems": 8, "items": {"$ref": "#/$defs/name"}},
+                          {"enum": ["cloud_moments"]}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 8, "maxItems": 8,
+          "prefixItems": [{"$ref": "#/$defs/name"},
+                          {"enum": ["gaussian_shells"]}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 6, "maxItems": 6,
+          "prefixItems": [{"$ref": "#/$defs/name"},
+                          {"enum": ["cloud_features", "move_cloud"]}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 7, "maxItems": 7,
+          "prefixItems": [{"type": "array", "uniqueItems": true, "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/name"}},
+                          {"enum": ["scalar_memory", "restore_edges"]}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [{"$ref": "#/$defs/name"},
+                          {"enum": ["bond_projection", "attention_projection", "message_projection"]}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 10, "maxItems": 10,
+          "prefixItems": [{"$ref": "#/$defs/name"},
+                          {"enum": ["vector_memory"]}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 7, "maxItems": 7,
+          "prefixItems": [{"type": "array", "uniqueItems": true, "minItems": 3, "maxItems": 3, "items": {"$ref": "#/$defs/name"}},
+                          {"enum": ["anchor_attention"]}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 6, "maxItems": 6,
+          "prefixItems": [{"type": "array", "uniqueItems": true, "minItems": 3, "maxItems": 3, "items": {"$ref": "#/$defs/name"}},
+                          {"enum": ["cloud_filters"]}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 13, "maxItems": 13,
+          "prefixItems": [{"type": "array", "uniqueItems": true, "minItems": 3, "maxItems": 3, "items": {"$ref": "#/$defs/name"}},
+                          {"enum": ["cloud_sum"]}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [{"type": "array", "uniqueItems": true, "minItems": 5, "maxItems": 5, "items": {"$ref": "#/$defs/name"}},
+                          {"enum": ["intra_cloud"]}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [{"$ref": "#/$defs/name"},
+                          {"enum": ["cloud_shape"]}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "gaussian_grid"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["width", "cutoff"],
+             "properties": {"width": {"type": "integer", "minimum": 2}, "cutoff": {"$ref": "#/$defs/positive"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "sphere_norm"}, {"$ref": "#/$defs/name"},
+            {"enum": ["layer_norm", "layer_norm_sh", "rms_norm_sh", "equivariant_layer_norm", "sep_layer_norm",
+                      "merge_layer_norm", "merge_layer_norm_attn_rms_norm", "merge_rms_norm"]}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["bank_join", "degree_dot"]},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "normalize_receiver"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/positive"}
+          ]
+        },
+        {
+          "minItems": 6, "maxItems": 6,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "pair_radial_mlp"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/width"}}
+          ]
+        },
+        {
+          "minItems": 8, "maxItems": 8,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "wigner_sum"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["width", "order"],
+             "properties": {"width": {"$ref": "#/$defs/width"}, "order": {"type": "integer", "minimum": 1, "maximum": 4}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "irreps_affine"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/affineLayout"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "irreps_conditioned"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/affineLayout"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "irreps_square"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/uuuTypes"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "irreps_uuu"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/uuuTypes"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "irreps_sigmoid_gate"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["out", "scalar"],
+             "properties": {"out": {"$ref": "#/$defs/layout"}, "scalar": {"enum": ["sigmoid", "silu"]}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "bounded_scale"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["lower", "upper", "initial"],
+             "properties": {"lower": {"$ref": "#/$defs/positive"}, "upper": {"$ref": "#/$defs/positive"}, "initial": {"$ref": "#/$defs/positive"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "scaled_activation"}, {"$ref": "#/$defs/name"},
+            {"enum": ["sigmoid", "silu"]}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"oneOf": [{"$ref": "#/$defs/name"}, {"type": "array", "minItems": 2, "maxItems": 2, "uniqueItems": true, "items": {"$ref": "#/$defs/name"}}]}, {"const": "so2_uv"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["width", "layout", "weight_type"],
+             "properties": {"width": {"$ref": "#/$defs/width"}, "layout": {"enum": ["local", "uniform"]}, "weight_type": {"enum": ["w1", "w1_w1", "w1_w2"]}, "gates": {"enum": ["positive", "all"]}}}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "so2_gate"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["scalar", "tensor"],
+             "properties": {"scalar": {"enum": ["sigmoid", "silu"]}, "tensor": {"enum": ["sigmoid", "silu"]}}}
+          ]
+        },
+        {
+          "minItems": 6, "maxItems": 6,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "so2_product"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["m1m2"],
+             "properties": {"m1m2": {"enum": [">=", "all"]}}}
+          ]
+        },
+        {
+          "minItems": 6, "maxItems": 6,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "rotary_dot"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["normalization"],
+             "properties": {"normalization": {"enum": ["local", "uniform", "none"]}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "vector_norm"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["mode", "trainable"],
+             "properties": {"mode": {"enum": ["none", "max_min", "rms"]}, "trainable": {"type": "boolean"}}}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/name"}},
+            {"const": "vector_norm"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["mode", "trainable"],
+             "properties": {"mode": {"enum": ["none", "max_min", "rms"]}, "trainable": {"type": "boolean"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "multipole_field"}, {"$ref": "#/$defs/name"}, {"const": "field_operator"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/name"}},
+            {"const": "multipole_field"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"const": "field_operator"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "rejection_inner"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "exp_normal"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["width", "cutoff", "trainable"],
+             "properties": {"width": {"type": "integer", "minimum": 2}, "cutoff": {"$ref": "#/$defs/positive"}, "trainable": {"type": "boolean"}}}
+          ]
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["rotate", "rotate_inv", "rotate_transpose", "sphere_seed", "s2_project", "asinh", "graph_softmax",
+             "tanh", "mish", "abs", "normalized_silu", "channel_max", "ones_like", "sqrt", "irreps_to_sphere", "sphere_to_irreps", "sum_other_receiver", "neighbor_harmonics",
+             "fragment_mean", "fragment_receiver", "fragment_sender", "sum_fragment_edges", "index_add_receiver", "smooth_leaky_relu", "normalized_smooth_leaky_relu", "sigmoid", "gelu", "relu", "leaky_relu", "softplus", "layer_norm", "sphc_invariants", "channel_scale", "channel_bias", "ones", "irreps_layer_norm", "irreps_batch_norm", "irreps_rms_norm", "power_norm", "degree_scalars"]},
+            {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "unit_harmonics"}, {"type": "integer", "minimum": 1, "maximum": 4}
+          ]
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["irreps_harmonics", "irreps_so3_harmonics"]}, {"type": "integer", "minimum": 1, "maximum": 5}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "irreps_rms_norm"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "required": ["balance"], "additionalProperties": false, "properties": {
+              "balance": {"enum": ["block", "channel"]}, "centering": {"type": "boolean"},
+              "eps": {"$ref": "#/$defs/positive"}
+            }}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "species_gates"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "required": ["domain", "hidden", "experts"], "additionalProperties": false,
+             "properties": {"domain": {"enum": ["node", "edge"]}, "hidden": {"$ref": "#/$defs/width"},
+                            "experts": {"$ref": "#/$defs/count"}}}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "spin_convolution"}, {"$ref": "#/$defs/name"},
+            {"const": "spin_frame"},
+            {"type": "object", "required": ["width", "group_channels"], "additionalProperties": false,
+             "properties": {"width": {"$ref": "#/$defs/width"}, "group_channels": {"$ref": "#/$defs/count"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["irreps_norm", "irreps_shifted_layer_norm"]}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "properties": {
+              "component_shift": {"type": "number"}, "offset": {"type": "number"}
+            }}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "irreps_linear"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "required": ["out"], "additionalProperties": false,
+             "properties": {"out": {"$ref": "#/$defs/layout"}, "allow_missing": {"type": "boolean"},
+                            "bias": {"type": "boolean"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["irreps_linear", "irreps_sigmoid_gate", "irreps_embed"]}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/layout"}
+          ]
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [
+            {"oneOf": [{"$ref": "#/$defs/name"},
+              {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "#/$defs/name"}}]},
+            {"enum": ["irreps_unpack", "so2_split", "split_degrees"]}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"type": "array", "uniqueItems": true, "minItems": 4, "maxItems": 4, "items": {"$ref": "#/$defs/name"}},
+            {"const": "irreps_bilinear_split"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "required": ["out"], "additionalProperties": false,
+             "properties": {"out": {"$ref": "#/$defs/layout"}, "copy_major": {"type": "boolean"}}}
+          ]
+        },
+        {
+          "minItems": 6, "maxItems": 6,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "irreps_channelwise"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "required": ["out", "mode"], "additionalProperties": false,
+             "properties": {"out": {"$ref": "#/$defs/layout"}, "mode": {"enum": ["uvu", "uuu"]}, "min_dim": {"type": "boolean"}},
+             "dependentSchemas": {"min_dim": {"properties": {"mode": {"const": "uuu"}}}}}
+          ]
+        },
+        {
+          "minItems": 3, "maxItems": 8,
+          "prefixItems": [{"$ref": "#/$defs/name"}, {"const": "so2_merge"}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "s2_grid"}, {"$ref": "#/$defs/name"},
+            {"const": {"quadrature": "lebedev"}}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "scalar_vector_gram"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/count"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "bilinear"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/width"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "divide_offset"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/positive"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "dynamic_degree_mix"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "required": ["mode", "rank"], "additionalProperties": false,
+             "properties": {"mode": {"enum": ["degree", "degree_channel"]}, "rank": {"type": "integer", "minimum": 0}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["focus_so2_linear", "focus_so3_linear"]}, {"$ref": "#/$defs/name"},
+            {"type": "object", "required": ["width"], "additionalProperties": false,
+             "properties": {"width": {"$ref": "#/$defs/width"}, "focus": {"$ref": "#/$defs/count"}, "zero": {"type": "boolean"}}}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "focus_gate"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "properties": {"focus": {"$ref": "#/$defs/count"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "degree_rms"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false,
+             "properties": {"focus": {"$ref": "#/$defs/count"}, "eps": {"$ref": "#/$defs/positive"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "s2_grid"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "required": ["normalization"], "additionalProperties": false,
+             "properties": {"normalization": {"enum": ["component", "integral"]},
+               "rescale_by_mmax": {"type": "boolean"},
+               "resolution": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/count"}}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "irreps_linear_rs"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/rescaledLayout"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "irreps_fc_rs"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/rescaledLayout"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "irreps_depthwise_shared"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/productTypes"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["linear", "linear_no_bias"]}, {"$ref": "#/$defs/name"},
+            {"type": "object", "required": ["width"], "additionalProperties": false,
+             "oneOf": [{"required": ["gain"]}, {"required": ["init"]}],
+             "properties": {"width": {"$ref": "#/$defs/width"}, "gain": {"$ref": "#/$defs/positive"}, "init": {"enum": ["torch", "identity", "he_orthogonal"]}}}
+          ]
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["edge_reverse", "variance_scale"]}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "basis_projection"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["orders", "width"],
+             "properties": {"orders": {"$ref": "#/$defs/count"}, "width": {"$ref": "#/$defs/width"},
+                            "shared": {"type": "boolean"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["row_gather", "node_sum", "order_contract"]},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["row_sum", "row_residual"]},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "fourier_basis"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["order", "learnable"],
+             "properties": {"order": {"type": "integer", "minimum": 0}, "learnable": {"type": "boolean"}}}
+          ]
+        },
+        {
+          "minItems": 7, "maxItems": 7,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "angular_bilinear"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/width"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "softmax_receiver"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "required": ["detach_max"], "additionalProperties": false,
+             "oneOf": [{"required": ["eps"]}, {"required": ["clamp_min"]}],
+             "properties": {"eps": {"$ref": "#/$defs/positive"}, "clamp_min": {"$ref": "#/$defs/positive"},
+                            "detach_max": {"type": "boolean"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "graph_drop_path"}, {"$ref": "#/$defs/name"},
+            {"type": "number", "minimum": 0, "exclusiveMaximum": 1}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "dropout"}, {"$ref": "#/$defs/name"},
+            {"oneOf": [
+              {"type": "number", "minimum": 0, "maximum": 1},
+              {"type": "object", "required": ["p"], "additionalProperties": false,
+               "properties": {"p": {"type": "number", "minimum": 0, "maximum": 1},
+                              "skip_empty": {"type": "boolean"}}}
+            ]}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "head_score"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "required": ["heads", "init"], "additionalProperties": false,
+             "properties": {"heads": {"$ref": "#/$defs/count"}, "init": {"const": "glorot"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"oneOf": [{"$ref": "#/$defs/name"},
+              {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "#/$defs/name"}}]},
+            {"const": "irreps_gate"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/layout"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "irreps_gate"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["out"],
+             "properties": {
+               "out": {"$ref": "#/$defs/layout"}, "mode": {"enum": ["gate", "norm"]},
+               "even": {"type": "string"}, "odd": {"const": "tanh"}, "gate": {"type": "string"}
+             },
+             "if": {"required": ["mode"], "properties": {"mode": {"const": "norm"}}},
+             "then": {"properties": {"odd": false, "gate": false}}}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "irreps_symmetric"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"type": "object", "required": ["out", "correlation"], "additionalProperties": false,
+              "properties": {"out": {"$ref": "#/$defs/layout"}, "correlation": {"enum": [1, 2, 3, 4]}}}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "weighted_channels"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/width"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "channel_product"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"oneOf": [
+              {"$ref": "#/$defs/channelTypes"},
+              {"type": "object", "additionalProperties": false, "required": ["out"],
+               "properties": {"out": {"$ref": "#/$defs/channelTypes"}, "path_channel_coupling": {"type": "boolean"}}}
+            ]}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "linear"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["width", "init", "bias"],
+             "properties": {"width": {"$ref": "#/$defs/width"}, "init": {"enum": ["zero", "torch"]}, "bias": {"type": "number"}}}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "cartesian_powers"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "integer", "minimum": 0, "maximum": 6}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "power_filter"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["width", "count"],
+             "properties": {"width": {"$ref": "#/$defs/width"}, "count": {"$ref": "#/$defs/count"}}}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "power_mix"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "integer", "minimum": 0}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "tempered"}, {"$ref": "#/$defs/name"},
+            {"oneOf": [
+              {"type": "object", "additionalProperties": false, "required": ["share"],
+               "properties": {"share": {"$ref": "#/$defs/name"}}},
+              {"type": "object", "additionalProperties": false, "required": ["kind", "fan"],
+               "properties": {"kind": {"enum": ["relu_like", "tanh_like", "swish"]}, "fan": {"$ref": "#/$defs/count"}}},
+              {"type": "object", "additionalProperties": false, "required": ["kind", "params"],
+               "properties": {
+                 "kind": {"enum": ["relu_like", "tanh_like", "swish", "shifted_softplus"]},
+                 "params": {"$ref": "#/$defs/activationParams"}
+               }}
+            ]}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["degree_modulate", "equilibrate_charge", "matrix_pack"]},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["stf_matrix", "matrix_square"]}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [
+            {"type": "array", "minItems": 3, "maxItems": 3, "items": {"$ref": "#/$defs/name"}},
+            {"const": "matrix_split"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["cartesian_dyad", "cartesian_zeros"]}, {"$ref": "#/$defs/name"},
+            {"type": "integer", "minimum": 0, "maximum": 6}
+          ]
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "cartesian_project"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "cartesian_couple"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "integer", "minimum": 0, "maximum": 6}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "cartesian_linear"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/rankLinear"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "cartesian_conditioned"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/rankLinear"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "cartesian_path_mix"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/count"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["cartesian_contract", "mix_modes", "normalize_moment", "cross_gram", "pair_distance", "anticommutator", "matrix_product"]},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "windowed_sine"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["cutoff", "modes"],
+             "properties": {"cutoff": {"$ref": "#/$defs/positive"}, "modes": {"$ref": "#/$defs/count"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "power_window"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["cutoff", "power"],
+             "properties": {"cutoff": {"$ref": "#/$defs/positive"}, "power": {"$ref": "#/$defs/count"}}}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "species_select"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["endpoint", "element"],
+             "properties": {"endpoint": {"enum": ["sender", "receiver"]}, "element": {"$ref": "#/$defs/count"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "repeat_channels"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/count"}
+          ]
+        },
+        {
+          "minItems": 5,
+          "prefixItems": [
+            {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"$ref": "#/$defs/name"}},
+            {"const": "coupled_rms"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}
+          ],
+          "items": {"oneOf": [{"$ref": "#/$defs/name"}, {"$ref": "#/$defs/positive"}]},
+          "contains": {"$ref": "#/$defs/positive"}, "maxContains": 1
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"type": "array", "minItems": 2, "maxItems": 2, "uniqueItems": true, "items": {"$ref": "#/$defs/name"}},
+            {"const": "tensor_rms"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/positive"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "polynomial_harmonics"}, {"$ref": "#/$defs/name"},
+            {"type": "integer", "minimum": 1, "maximum": 4}
+          ]
+        },
+        {
+          "minItems": 4,
+          "prefixItems": [{"$ref": "#/$defs/name"}, {"const": "learned_sum"}],
+          "items": {"$ref": "#/$defs/name"}
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "vector_rejection"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "group_sparse_cg"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/count"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "roll_channels"}, {"$ref": "#/$defs/name"}, {"type": "integer"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"oneOf": [{"$ref": "#/$defs/name"}, {"type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": {"$ref": "#/$defs/name"}}]},
+            {"const": "cartesian_harmonics"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["lmax", "epsilon"],
+             "properties": {"lmax": {"type": "integer", "minimum": 1, "maximum": 4}, "epsilon": {"$ref": "#/$defs/positive"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"type": "array", "minItems": 2, "maxItems": 2, "uniqueItems": true, "items": {"$ref": "#/$defs/name"}},
+            {"const": "vector_tensor_invariants"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "gaunt_bispectrum"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "channel_gram"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["sqrt_offset", "rsqrt_offset"]}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/positive"}
+          ]
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "stf_trace_cube"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["stf_apply", "stf_outer"]}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "tanh_channel_scale"}, {"$ref": "#/$defs/name"},
+            {"type": "number", "exclusiveMinimum": -1, "exclusiveMaximum": 1}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "switch_window"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["cutoff", "width", "order"],
+             "properties": {"cutoff": {"$ref": "#/$defs/positive"}, "width": {"$ref": "#/$defs/positive"}, "order": {"enum": [2, 3]}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "coordination"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/positive"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "coordination_scale"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["reference", "width"],
+             "properties": {"reference": {"$ref": "#/$defs/positive"}, "width": {"$ref": "#/$defs/width"}}}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "species_mlp"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["hidden", "width"],
+             "oneOf": [{"required": ["max_Za"]}, {"required": ["atomic_numbers"]}],
+             "properties": {"max_Za": {"$ref": "#/$defs/count"},
+                            "atomic_numbers": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/count"}},
+                            "hidden": {"$ref": "#/$defs/width"}, "width": {"$ref": "#/$defs/width"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "species_mlp"}, {"$ref": "#/$defs/name"},
+            {"oneOf": [
+              {"type": "object", "additionalProperties": false, "required": ["max_Za", "hidden", "width"],
+               "properties": {"max_Za": {"$ref": "#/$defs/count"}, "hidden": {"$ref": "#/$defs/width"}, "width": {"$ref": "#/$defs/width"}}},
+              {"type": "object", "additionalProperties": false, "required": ["atomic_numbers", "hidden", "width"],
+               "properties": {
+                 "atomic_numbers": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/count"}},
+                 "hidden": {"$ref": "#/$defs/width"}, "width": {"$ref": "#/$defs/width"}
+               }},
+              {"type": "object", "additionalProperties": false, "required": ["atomic_numbers", "ops"],
+               "properties": {
+                 "atomic_numbers": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "integer", "minimum": 0}},
+                 "ops": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/operation"}}
+               }}
+            ]}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["descriptor_calibration", "orthonormal_probe"]}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/width"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "degree_mix"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["width"],
+             "properties": {"width": {"$ref": "#/$defs/width"}, "lmax": {"type": "integer", "minimum": 0, "maximum": 5}, "normalize": {"type": "boolean"}, "epsilon": {"$ref": "#/$defs/positive"}}}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "sparse_cg"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "integer", "minimum": 0, "maximum": 5}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "species_linear"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["elements", "width"],
+             "properties": {"elements": {"$ref": "#/$defs/count"}, "width": {"$ref": "#/$defs/width"}, "bias": {"type": "boolean"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "cartesian_basis"}, {"$ref": "#/$defs/name"},
+            {"type": "integer", "minimum": 0}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "shell_scale"}, {"$ref": "#/$defs/name"},
+            {"type": "number"}
+          ]
+        },
+        {
+          "minItems": 6, "maxItems": 6,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "shell_decay"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/positive"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "density_invariants"}, {"$ref": "#/$defs/name"},
+            {"type": "integer", "minimum": 1, "maximum": 4}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "irreps_fc"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/fullProduct"}
+          ]
+        },
+        {
+          "minItems": 6, "maxItems": 6,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "irreps_fc"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/fullProduct"}
+          ]
+        },
+        {
+          "minItems": 6, "maxItems": 6,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "irreps_tp"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"oneOf": [
+              {"type": "object", "required": ["out"], "additionalProperties": false, "properties": {
+                "out": {"$ref": "#/$defs/productTypes"}, "merge": {"type": "boolean"},
+                "order": {"enum": ["input", "output"]}, "l1l2": {"$ref": "#/$defs/angularComparison"}
+              }},
+              {"type": "object", "required": ["out", "paths"], "additionalProperties": false, "properties": {
+                "out": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[0-4][eo]$"}},
+                "merge": {"type": "boolean"},
+                "paths": {"$ref": "#/$defs/couplingPaths"}
+              }}
+            ]}
+          ]
+        },
+        {
+          "minItems": 6, "maxItems": 6,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["irreps_tp", "irreps_depthwise"]}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/productTypes"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "frame_pair"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["order", "normalize"],
+             "properties": {"order": {"enum": ["sender_receiver", "receiver_sender"]}, "normalize": {"type": "boolean"}}}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["complex_contract", "distance_divide"]}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/positive"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "mps_phase"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["heads", "hidden", "channels", "rank", "dropout"],
+             "properties": {
+               "heads": {"$ref": "#/$defs/count"}, "hidden": {"$ref": "#/$defs/width"},
+               "channels": {"$ref": "#/$defs/width"}, "rank": {"$ref": "#/$defs/width"}, "dropout": {"type": "boolean"}
+             }}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "residual_stack"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/residual", "unevaluatedProperties": false}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "residual_mlp"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/residualMLP", "unevaluatedProperties": false}
+          ]
+        },
+        {
+          "minItems": 6, "maxItems": 6,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "performer"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/width"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "clamp"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "minProperties": 1, "additionalProperties": false,
+             "properties": {"min": {"type": "number"}, "max": {"type": "number"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "channel_scale"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["std"],
+             "properties": {"std": {"$ref": "#/$defs/positive"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "silut"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/positive"}
+          ]
+        },
+        {
+          "minItems": 6, "maxItems": 6,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "where_lt"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"type": "number"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["channel_scale", "learned_scale"]}, {"$ref": "#/$defs/name"}, {"type": "number"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "scale"}, {"$ref": "#/$defs/name"},
+            {"oneOf": [{"type": "number"}, {"const": "inv_sqrt_C"}]}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "density_normalize"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["alpha", "beta"],
+             "properties": {"alpha": {"type": "number"}, "beta": {"type": "number"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "divide"}, {"$ref": "#/$defs/name"},
+            {"oneOf": [
+              {"type": "number", "not": {"const": 0}},
+              {"type": "object", "additionalProperties": false, "required": ["value", "trainable"],
+               "properties": {"value": {"type": "number", "not": {"const": 0}}, "trainable": {"type": "boolean"},
+                              "skip_empty": {"type": "boolean"}}}
+            ]}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "layer_norm"}, {"$ref": "#/$defs/name"},
+            {"oneOf": [
+              {"$ref": "#/$defs/positive"},
+              {"type": "object", "additionalProperties": false, "required": ["share"], "properties": {"share": {"$ref": "#/$defs/name"}}},
+              {"type": "object", "additionalProperties": false,
+               "properties": {"eps": {"$ref": "#/$defs/positive"}, "affine": {"type": "boolean"}}}
+            ]}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"$ref": "#/$defs/name"}},
+            {"const": "split_widths"}, {"$ref": "#/$defs/name"},
+            {"type": "array", "minItems": 2, "items": {"$ref": "#/$defs/width"}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"$ref": "#/$defs/name"}},
+            {"const": "head_split"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/count"}
+          ]
+        },
+        {
+          "minItems": 6, "maxItems": 6,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "euclidean_attention"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false,
+             "properties": {
+               "lebedev_num": {"$ref": "#/$defs/count"}, "max_length": {"$ref": "#/$defs/positive"},
+               "max_frequency": {"type": ["number", "null"], "minimum": 0}
+             }}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "feature_norm"}, {"$ref": "#/$defs/name"},
+            {"enum": ["layer", "batch"]}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "feature_norm"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"enum": ["layer", "batch"]}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "gated_mlp"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["widths", "bias", "activate_last"],
+             "properties": {
+               "widths": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/width"}},
+               "bias": {"type": "boolean"}, "activate_last": {"type": "boolean"}, "norm": {"enum": ["layer", "batch", null]},
+               "dropout": {"type": "number", "minimum": 0, "exclusiveMaximum": 1}
+             }}
+          ]
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "species"},
+            {"type": "object", "additionalProperties": false, "required": ["endpoint", "elements", "width"],
+             "properties": {
+               "init": {"enum": ["uniform", "normal", "padded_normal"]},
+               "endpoint": {"enum": ["receiver", "sender", "node"]}, "elements": {"$ref": "#/$defs/count"},
+               "width": {"$ref": "#/$defs/width"}
+             }}
+          ]
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [
+            {"type": "array", "minItems": 2, "maxItems": 2, "uniqueItems": true, "items": {"$ref": "#/$defs/name"}},
+            {"const": "slot_split"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "slot_invariants"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/width"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"},
+            {"enum": ["slot_join", "slot_gather", "slot_reverse", "slot_attention", "sinc_attention", "slot_mean",
+                      "degree_gate", "head_mul", "index_add_receiver", "edge_residual", "fragment_residual", "so2_modulate", "sub", "sphc_gate", "frame_reduce", "rotary", "expert_sum", "irreps_scale", "irreps_dot", "irreps_pack", "irreps_head_mul", "so2_complex",
+                      "neighbor_sender", "neighbor_receiver", "neighbor_softmax", "mask_neighbors", "sum_neighbors", "replace_scalar", "sphere_gate", "lebedev_product", "axial_product",
+                      "channel_outer", "shell_mix", "shell_gate"]},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "degree_projection"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["width"],
+             "properties": {"width": {"$ref": "#/$defs/width"}, "scale": {"$ref": "#/$defs/positive"}, "eps": {"$ref": "#/$defs/positive"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "degree"}, {"$ref": "#/$defs/name"},
+            {"type": "integer", "minimum": 0, "maximum": 5}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["zonal_seed", "path_mix", "degree_bilinear", "zero_linear", "zero_linear_no_bias", "shell_filter"]}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/width"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "so3_linear"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/so3Width"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"type": "array", "uniqueItems": true, "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/name"}},
+            {"const": "so3_linear"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/so3Width"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "neighbor_harmonics"}, {"$ref": "#/$defs/name"},
+            {"enum": ["norm", "integral", "component"]}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"oneOf": [{"$ref": "#/$defs/name"},
+              {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "#/$defs/name"}}]},
+            {"const": "so2_linear"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["width"], "properties": {
+              "width": {"$ref": "#/$defs/width"},
+              "scalar_gain": {"$ref": "#/$defs/positive"},
+              "m0_gain_rows": {"$ref": "#/$defs/count"},
+              "extra": {"type": "array", "items": {"$ref": "#/$defs/width"}}
+            }, "dependentRequired": {"m0_gain_rows": ["scalar_gain"]}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "radial_mlp"}, {"$ref": "#/$defs/name"},
+            {"oneOf": [
+              {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/width"}},
+              {"type": "object", "additionalProperties": false, "required": ["widths"],
+               "oneOf": [{"required": ["style"]}, {"required": ["output_gain"]}, {"required": ["init_scale"]}],
+               "dependentRequired": {"activation": ["style"]},
+               "properties": {
+                 "activation": {"type": "string"},
+                 "widths": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/width"}},
+                 "output_gain": {"$ref": "#/$defs/positive"},
+                 "init_scale": {"$ref": "#/$defs/positive"},
+                 "style": {"const": "e3nn"}
+               }}
+            ]}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "head_norm"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["heads", "norm"],
+             "properties": {"heads": {"$ref": "#/$defs/count"}, "norm": {"const": "rms"}}}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["head_norm", "head_score", "head_linear"]},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/count"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 6,
+          "prefixItems": [{"$ref": "#/$defs/name"}, {"const": "contract"}, {"$ref": "#/$defs/name"}],
+          "oneOf": [
+            {"maxItems": 4, "prefixItems": [true, true, true, {"$ref": "#/$defs/contractOptions"}]},
+            {"minItems": 5, "maxItems": 5, "prefixItems": [
+              true, true, true, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/contractOptions"}
+            ]},
+            {"minItems": 6, "prefixItems": [
+              true, true, true, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/contractOptions"}
+            ]}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "head_dot"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/count"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "s2_swiglu"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"},
+            {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/count"}}
+          ]
+        },
+        {
+          "minItems": 6, "maxItems": 6,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "attention"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"const": {"normalization": "softplus"}}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "attention"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"},
+            {"type": "object", "required": ["normalization"], "oneOf": [
+              {"additionalProperties": false, "required": ["eps"],
+               "if": {"properties": {"eps": {"const": 0}}}, "then": {"required": ["null_mass"]},
+               "properties": {"normalization": {"const": "softmax"}, "eps": {"type": "number", "minimum": 0},
+                              "null_mass": {"$ref": "#/$defs/positive"}}},
+              {"additionalProperties": false, "required": ["eps"],
+               "properties": {"normalization": {"const": "graph_softmax"}, "eps": {"$ref": "#/$defs/positive"}, "softcap": {"$ref": "#/$defs/positive"}}},
+              {"additionalProperties": false, "properties": {"normalization": {"const": "softplus"}}},
+              {"additionalProperties": false, "required": ["focus", "eps"],
+               "properties": {"normalization": {"const": "dpa4"}, "eps": {"$ref": "#/$defs/positive"},
+                              "focus": {"$ref": "#/$defs/count"}}}
+            ]}
+          ]
+        }
+      ]
+    },
+    "instruction": {
+      "type": "array",
+      "oneOf": [
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["linear", "linear_no_bias", "axial_linear"]},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/width"}
+          ]
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"},
+            {"enum": ["sender", "receiver", "sum_receiver", "sum_sender", "mean_receiver", "softmax_receiver",
+                      "silu", "shifted_softplus", "incoming", "outgoing", "sum_triplets"]},
+            {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["add", "mul", "concat", "dot"]},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 4, "maxItems": 4,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "norm"},
+            {"$ref": "#/$defs/name"}, {"oneOf": [{"$ref": "#/$defs/positive"}, {"const": "l1"}]}
+          ]
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [
+            {"type": "array", "items": {"$ref": "#/$defs/name"}, "minItems": 2, "uniqueItems": true},
+            {"const": "split"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"enum": ["transport_sum", "neighbor_value_sum", "density_product"]}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"}
+          ]
+        },
+        {
+          "minItems": 3, "maxItems": 3,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "harmonics"}, {"type": "integer", "minimum": 1, "maximum": 6}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "couple"}, {"$ref": "#/$defs/name"},
+            {"$ref": "#/$defs/name"}, {"type": "integer", "minimum": 0, "maximum": 4}
+          ]
+        }
+      ]
+    }
+  }
+}

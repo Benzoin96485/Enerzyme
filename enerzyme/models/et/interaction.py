@@ -24,6 +24,7 @@ from torch import Tensor
 from torch.nn import LayerNorm, Linear, Module
 
 from ..mp.ops import scatter_sum
+from ..mp.ops.gated_vector import gated_vector_sum
 from ..mp.message.attention import dot_product_attention_logits
 from ..layers.atom_embedding import RandomAtomEmbedding
 
@@ -82,6 +83,7 @@ class ETNeighborEmbedding(Module):
         idx_j: Tensor,
         rbf: Tensor,
         window: Tensor,
+        projected: bool = False,
     ) -> Tensor:
         n_atoms = int(scalar.shape[0])
         keep = idx_i != idx_j
@@ -91,7 +93,7 @@ class ETNeighborEmbedding(Module):
             rbf = rbf[keep]
             window = window[keep]
         species = self.species.get_embedding(atomic_numbers).to(dtype=scalar.dtype)
-        weight = self.distance_proj(rbf) * window.unsqueeze(-1)
+        weight = (rbf if projected else self.distance_proj(rbf)) * window.unsqueeze(-1)
         message = weight * species.index_select(0, idx_j)
         aggregated = scatter_sum(message, idx_i, n_atoms)
         return self.combine(torch.cat((scalar, aggregated), dim=-1))
@@ -164,11 +166,13 @@ class EquivariantMultiHeadAttention(Module):
         rbf: Tensor,
         window: Tensor,
         direction: Tensor,
+        *,
+        projections=None,
     ) -> tuple[Tensor, Tensor]:
         return self._receiver_update(self.layernorm(scalar), vector, scalar.shape[0], idx_i, idx_j,
-                                     rbf, window, direction)
+                                     rbf, window, direction, projections)
 
-    def _receiver_update(self, normed, vector, n_receivers, idx_i, idx_j, rbf, window, direction):
+    def _receiver_update(self, normed, vector, n_receivers, idx_i, idx_j, rbf, window, direction, projections=None):
         n_atoms = normed.shape[0]
         receiver_scalar = normed if n_receivers == n_atoms else normed[:n_receivers]
         receiver_vector = vector if n_receivers == n_atoms else vector[:n_receivers]
@@ -181,23 +185,22 @@ class EquivariantMultiHeadAttention(Module):
             self.vec_proj(receiver_vector), self.hidden_channels, dim=-1
         )
         vector_dot = (vec1 * vec2).sum(dim=1)
-        vector_heads = vector.reshape(n_atoms, 3, self.num_heads, self.head_dim)
 
+        key_basis, value_basis = (None, None) if projections is None else projections
         filter_key = None
         if self.dk_proj is not None:
-            filter_key = F.silu(self.dk_proj(rbf)).reshape(
+            filter_key = F.silu(self.dk_proj(rbf) if key_basis is None else key_basis).reshape(
                 -1, self.num_heads, self.head_dim
             )
         filter_value = None
         if self.dv_proj is not None:
-            filter_value = F.silu(self.dv_proj(rbf)).reshape(
+            filter_value = F.silu(self.dv_proj(rbf) if value_basis is None else value_basis).reshape(
                 -1, self.num_heads, self.head_dim * 3
             )
 
         query_i = query.index_select(0, idx_i)
         key_j = key.index_select(0, idx_j)
         value_j = value.index_select(0, idx_j)
-        vector_j = vector_heads.index_select(0, idx_j)
         attention = dot_product_attention_logits(query_i, key_j, filter_key, activation=F.silu)
         cutoff = window.reshape(-1, 1)
         if self.vector_cutoff:
@@ -208,12 +211,11 @@ class EquivariantMultiHeadAttention(Module):
             value_j = value_j * filter_value
         scalar_message, gate, coeff = torch.split(value_j, self.head_dim, dim=2)
         scalar_message = scalar_message * attention.unsqueeze(-1)
-        vector_message = vector_j * gate.unsqueeze(1) + coeff.unsqueeze(1) * direction.reshape(
-            -1, 3, 1, 1
-        )
-
         aggregated_scalar = scatter_sum(scalar_message, idx_i, n_receivers).reshape(n_receivers, self.hidden_channels)
-        aggregated_vector = scatter_sum(vector_message, idx_i, n_receivers).reshape(n_receivers, 3, self.hidden_channels)
+        aggregated_vector = gated_vector_sum(
+            vector.reshape(n_atoms, 3, self.hidden_channels), direction.reshape(-1, 3),
+            coeff, gate, idx_i, idx_j, n_receivers, training=self.training
+        )
 
         out_scalar, out_gate, out_bias = torch.split(
             self.o_proj(aggregated_scalar), self.hidden_channels, dim=-1

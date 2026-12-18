@@ -1,6 +1,6 @@
 # DPA4C-Nano (Li et al., arXiv:2608.19041).
 # The Core is the single aggregation and the polynomial invariants.
-# Leave cutoff_fn unset: the C³ envelope inside the Core is the smooth cutoff.
+# Leave cutoff_fn unset. DPA4CRadial supplies the C³ envelope.
 # Published grades (channels, lmax, radial_modes, fitting width) are
 # DPA4CCore.PUBLISHED_GRADES. This file is Nano, fitting width 96.
 # Call core.fit_output_calibration(core.raw_descriptor(...)) once if you want
@@ -20,12 +20,15 @@ Modelhub:
       layers:
         - name: RangeSeparation
         - name: RandomAtomEmbedding
+        - name: DPA4CRadial
+          params:
+            basis_type: bessel
+            n_radial: 16
+            radial_modes: 0
         - name: Core
           params:
             channels: 8
             lmax: 2
-            radial_modes: 0
-            n_radial: 16
         - name: SimpleReadout
           params:
             output_fields: [Ea]

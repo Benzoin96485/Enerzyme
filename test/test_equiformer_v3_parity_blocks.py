@@ -10,6 +10,7 @@ sys.path.extend(["..", "."])
 
 from equiformer_v3_parity_utils import (  # noqa: E402
     PARITY_HPARAMS,
+    upstream as upstream,
     assert_close,
 )
 

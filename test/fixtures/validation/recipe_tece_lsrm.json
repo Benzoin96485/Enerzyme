@@ -1,0 +1,972 @@
+{
+  "scope": "Synthetic geometries and initialized weights. These are execution and numerical checks. Prediction accuracy on trained models has not been evaluated.",
+  "torch": "2.13.0+cu126",
+  "audit": {
+    "command": "python -m scripts.audit_coverage --probe-rbf --probe-forces --out coverage.json",
+    "named": 64,
+    "built": 64,
+    "probed": 53,
+    "projection_presets": 20,
+    "ungrouped_direct_reads": {},
+    "probe_scope": "Six atoms. Direct repeated linear reads of the same basis with compatible biases.",
+    "grammar_ops": 116,
+    "missing_ops": [],
+    "rewrite_rules": 22,
+    "unobserved_rules": [],
+    "standalone": 12,
+    "modelhub_including_template": 22,
+    "modelhub_force_checks_passed": 22
+  },
+  "pipelines": {
+    "tece": {
+      "parameters": 7739879,
+      "force_capture": {
+        "graphs": 1,
+        "learned_ops": {
+          "bmm": 4,
+          "einsum": 109,
+          "index_add_": 6,
+          "linear": 45
+        },
+        "gradients": 105,
+        "changed": [],
+        "failed": []
+      },
+      "guards": {},
+      "projection_groups": {
+        "named": [
+          [
+            "blocks.0.interaction.rejector.radial_proj",
+            "blocks.1.interaction.rejector.radial_proj"
+          ]
+        ],
+        "recipe": [
+          [
+            "blocks.1.fn.op_rotary",
+            "blocks.2.fn.op_rotary"
+          ]
+        ]
+      },
+      "projection_requires_calibration": [],
+      "greedy": [
+        "rotated_sum"
+      ],
+      "explored": [
+        "radial_projection",
+        "rotate_before_weight",
+        "rotated_sum"
+      ],
+      "variants": 17,
+      "truncated": false,
+      "cpu_checks": {
+        "training": {
+          "float32": {
+            "codegen": "fx",
+            "graphs": 1,
+            "operators": [
+              1713
+            ],
+            "parameters": 105,
+            "changed": {},
+            "failed": 0,
+            "max_abs": {
+              "E": 3.0994415283203125e-06,
+              "Fa": 7.078051567077637e-08,
+              "other": 6.866455078125e-05
+            }
+          },
+          "float64": {
+            "codegen": "fx",
+            "graphs": 2,
+            "operators": [
+              1713,
+              1713
+            ],
+            "parameters": 105,
+            "changed": {},
+            "failed": 0,
+            "max_abs": {
+              "E": 2.6645352591003757e-15,
+              "Fa": 1.249000902703301e-16,
+              "other": 6.394884621840902e-14
+            }
+          }
+        },
+        "inference": {
+          "float32": {
+            "codegen": "fx",
+            "graphs": 10,
+            "operators": [
+              5,
+              1,
+              21,
+              8,
+              1,
+              1633,
+              4,
+              6,
+              1,
+              1
+            ],
+            "parameters": 0,
+            "changed": {},
+            "failed": 0,
+            "max_abs": {
+              "E": 4.0531158447265625e-06,
+              "Fa": 6.705522537231445e-08,
+              "other": 6.705522537231445e-08
+            }
+          },
+          "float64": {
+            "codegen": "fx",
+            "graphs": 11,
+            "operators": [
+              5,
+              1,
+              21,
+              8,
+              8,
+              1,
+              1633,
+              4,
+              6,
+              1,
+              1
+            ],
+            "parameters": 0,
+            "changed": {},
+            "failed": 0,
+            "max_abs": {
+              "E": 3.9968028886505635e-15,
+              "Fa": 1.3877787807814457e-16,
+              "other": 1.3877787807814457e-16
+            }
+          }
+        },
+        "nonzero_matrices_training": {
+          "float32": {
+            "codegen": "fx",
+            "graphs": 1,
+            "operators": [
+              1713
+            ],
+            "parameters": 105,
+            "changed": {},
+            "failed": 0,
+            "max_abs": {
+              "E": 1.9073486328125e-06,
+              "Fa": 7.450580596923828e-08,
+              "other": 4.57763671875e-05
+            },
+            "activated_matrices": [
+              "pre_sequence.3.element_embedding",
+              "pre_sequence.3.config_linear.weight",
+              "blocks.1.fn.op_rotary.weight",
+              "blocks.1.fn.op_first_order.bias",
+              "blocks.1.fn.op_second_order.bias",
+              "blocks.2.fn.op_rotary.weight",
+              "blocks.2.fn.op_first_order.bias",
+              "blocks.2.fn.op_second_order.bias",
+              "blocks.2.fn.op_skip.bias"
+            ],
+            "nonzero_gradients": 105
+          },
+          "float64": {
+            "codegen": "fx",
+            "graphs": 2,
+            "operators": [
+              1713,
+              1713
+            ],
+            "parameters": 105,
+            "changed": {},
+            "failed": 0,
+            "max_abs": {
+              "E": 4.440892098500626e-15,
+              "Fa": 2.498001805406602e-16,
+              "other": 5.684341886080802e-14
+            },
+            "activated_matrices": [
+              "pre_sequence.3.element_embedding",
+              "pre_sequence.3.config_linear.weight",
+              "blocks.1.fn.op_rotary.weight",
+              "blocks.1.fn.op_first_order.bias",
+              "blocks.1.fn.op_second_order.bias",
+              "blocks.2.fn.op_rotary.weight",
+              "blocks.2.fn.op_first_order.bias",
+              "blocks.2.fn.op_second_order.bias",
+              "blocks.2.fn.op_skip.bias"
+            ],
+            "nonzero_gradients": 105
+          }
+        }
+      }
+    },
+    "visnet_lsrm": {
+      "parameters": 2074441,
+      "force_capture": {
+        "graphs": 2,
+        "learned_ops": {
+          "embedding": 2,
+          "index_add_": 30,
+          "linear": 95
+        },
+        "gradients": 182,
+        "changed": [],
+        "failed": []
+      },
+      "guards": {
+        "native_cpu": true,
+        "native_cpu_dtype": "torch.float32"
+      },
+      "projection_groups": {
+        "named": [
+          [
+            "embed.neighborhood.distance_proj",
+            "embed.edge_embedding.edge_proj"
+          ]
+        ],
+        "recipe": [
+          [
+            "blocks.0.fn.op_distance_proj",
+            "blocks.0.fn.op_edge_proj"
+          ]
+        ]
+      },
+      "projection_requires_calibration": [
+        "float32"
+      ],
+      "greedy": [],
+      "explored": [
+        "radial_projection"
+      ],
+      "variants": 1,
+      "truncated": false,
+      "cpu_checks": {
+        "training": {
+          "float32": {
+            "codegen": "default",
+            "graphs": 0,
+            "operators": [],
+            "parameters": 182,
+            "changed": {},
+            "failed": 0,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 0.0,
+              "other": 0.0
+            },
+            "path": "Native differentiation under ordinary torch.compile"
+          },
+          "float64": {
+            "codegen": "default",
+            "graphs": 2,
+            "operators": [
+              1126,
+              103
+            ],
+            "parameters": 182,
+            "changed": {},
+            "failed": 0,
+            "max_abs": {
+              "E": 6.661338147750939e-16,
+              "Fa": 1.5543122344752192e-15,
+              "other": 5.03632691106759e-11
+            }
+          }
+        },
+        "inference": {
+          "float32": {
+            "codegen": "default",
+            "graphs": 1,
+            "operators": [
+              1222
+            ],
+            "parameters": 0,
+            "changed": {},
+            "failed": 0,
+            "max_abs": {
+              "E": 2.980232238769531e-07,
+              "Fa": 2.980232238769531e-07,
+              "other": 3.5762786865234375e-07
+            }
+          },
+          "float64": {
+            "codegen": "default",
+            "graphs": 1,
+            "operators": [
+              1222
+            ],
+            "parameters": 0,
+            "changed": {},
+            "failed": 0,
+            "max_abs": {
+              "E": 6.661338147750939e-16,
+              "Fa": 1.7763568394002505e-15,
+              "other": 1.9984014443252818e-15
+            }
+          }
+        },
+        "unguarded_float32_training": {
+          "codegen": "default",
+          "graphs": 2,
+          "operators": [
+            1126,
+            103
+          ],
+          "parameters": 182,
+          "changed": {},
+          "failed": 8,
+          "max_abs": {
+            "E": 2.980232238769531e-07,
+            "Fa": 2.5331974029541016e-07,
+            "other": 0.0203857421875
+          },
+          "failed_biases": [
+            "blocks.0.fn.op_edge_proj.bias",
+            "blocks.1.fn.op_s_proj.bias",
+            "blocks.2.fn.op_s_proj.bias",
+            "blocks.3.fn.op_s_proj.bias",
+            "blocks.4.fn.op_s_proj.bias",
+            "blocks.5.fn.op_s_proj.bias",
+            "blocks.5.fn.op_o_proj.bias",
+            "blocks.6.fn.op_s_proj.bias"
+          ]
+        }
+      },
+      "terminal_vector": {
+        "inputs": [
+          "_atoms",
+          "_fragments",
+          "_membership",
+          "aggregate",
+          "fragment_direction",
+          "message",
+          "norm_node_vec",
+          "short_v",
+          "v"
+        ],
+        "operations": [
+          "group_v",
+          "norm_group_vec",
+          "pos1",
+          "pos_act",
+          "pos2",
+          "vec1",
+          "vec_act",
+          "vec2",
+          "remote",
+          "along",
+          "aligned",
+          "vector_msg",
+          "vectors_sum",
+          "mix0",
+          "mix1",
+          "gated",
+          "dv",
+          "v_out",
+          "short_vec_norm",
+          "long_vec_norm",
+          "joined_v"
+        ]
+      }
+    }
+  },
+  "parity": {
+    "command": "python -m pytest -q test/test_recipe_tece.py test/test_recipe_visnet_lsrm.py test/test_recipe_rotary.py test/test_tece_lsr_projection.py",
+    "comparison": "FP64. Same weights from the native model, seed 24. Nonzero TECE radial phases from seed 173 with standard deviation 0.1. Each case compares all four combinations of recipe optimization and layer grouping. Check absent gradients too.",
+    "batch": "random_molecules(108, [5,4,1]) or [1]. Loss mean(E^2) + mean((Fa - cos(Ra))^2).",
+    "atol": 1e-10,
+    "rtol": 1e-10,
+    "results": {
+      "cpu": {
+        "tece": {
+          "cases": [
+            "batch",
+            "asymmetric",
+            "sparse",
+            "isolated"
+          ],
+          "comparisons": 16,
+          "parameters": 105,
+          "max_abs": {
+            "atom_embedding": 0,
+            "rbf": 0,
+            "atom_feature": 1.9984014443252818e-15,
+            "Ea": 1.3322676295501878e-15,
+            "E": 1.3322676295501878e-15,
+            "Fa": 1.249000902703301e-16,
+            "gradients": 2.1316282072803006e-14
+          }
+        },
+        "visnet_lsrm": {
+          "cases": [
+            "batch",
+            "asymmetric",
+            "sparse",
+            "isolated",
+            "precomputed"
+          ],
+          "comparisons": 20,
+          "parameters": 192,
+          "max_abs": {
+            "atom_embedding": 0,
+            "rbf": 0,
+            "atom_feature": 1.3322676295501878e-15,
+            "atom_vector_feature": 1.2212453270876722e-15,
+            "Ea": 4.440892098500626e-16,
+            "E": 1.7763568394002505e-15,
+            "Fa": 5.551115123125783e-16,
+            "gradients": 5.1386450650170445e-11
+          }
+        }
+      },
+      "cuda": {
+        "tece": {
+          "cases": [
+            "batch",
+            "asymmetric",
+            "sparse",
+            "isolated"
+          ],
+          "comparisons": 16,
+          "parameters": 105,
+          "max_abs": {
+            "atom_embedding": 0,
+            "rbf": 0,
+            "atom_feature": 1.7763568394002505e-15,
+            "Ea": 1.7763568394002505e-15,
+            "E": 2.6645352591003757e-15,
+            "Fa": 1.6653345369377348e-16,
+            "gradients": 2.1316282072803006e-14
+          }
+        },
+        "visnet_lsrm": {
+          "cases": [
+            "batch",
+            "asymmetric",
+            "sparse",
+            "isolated",
+            "precomputed"
+          ],
+          "comparisons": 20,
+          "parameters": 192,
+          "max_abs": {
+            "atom_embedding": 0,
+            "rbf": 0,
+            "atom_feature": 8.881784197001252e-16,
+            "atom_vector_feature": 1.1102230246251565e-15,
+            "Ea": 8.881784197001252e-16,
+            "E": 1.7763568394002505e-15,
+            "Fa": 5.898059818321144e-16,
+            "gradients": 1.6416379367001355e-10
+          }
+        }
+      }
+    }
+  },
+  "compiled_forces": {
+    "command": "python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_{name}.yaml --mode {mode} --dtype {dtype} --atol {tolerance} --rtol {tolerance}",
+    "tolerance": {
+      "float32": 0.0005,
+      "float64": 1e-08
+    },
+    "extra_tece": "--activate-zero-matrices 0.1",
+    "comparison": "CPU Inductor, initialized weights, two structures with 5 and 4 atoms. Training checks sum(E^2) + sum(Fa^2) and gradient presence. Inference differentiates energy twice on the retained graph."
+  },
+  "calibration": {
+    "command": "python -m scripts.calibrate_layers --recipe enerzyme/config/recipe_{name}.yaml --device {device} --atoms 32 --mode train --dtype float32 --max-variants 64 --algebra --repeats 5 --replay --expected-calls 1000 --out local.json",
+    "settings": "One thread, CUBLAS_WORKSPACE_CONFIG=:4096:8 and torch.use_deterministic_algorithms(True). Replay times in milliseconds for reference and automatic selection. Speedups divide reference median by candidate median. A single fast median does not imply a consistent saving.",
+    "results": {
+      "cpu": {
+        "tece": {
+          "basis_shape": [
+            710,
+            8
+          ],
+          "verified": 17,
+          "selected": [],
+          "tolerance": 0.0001,
+          "repeat_verified": true,
+          "skipped": [],
+          "median_speedup_range": [
+            0.9375464847949373,
+            1.0165579655048007
+          ],
+          "max_errors": {
+            "E": 0.0,
+            "Fa": 2.421438694000244e-07,
+            "outputs_scaled": 2.13970476050864e-07,
+            "outputs_elementwise": 2.3028118789625296e-07,
+            "gradients_scaled": 5.62712887077744e-05,
+            "gradients_elementwise": 5.7695644500199705e-05
+          },
+          "replay_ms": [
+            621.2676459690556,
+            676.7267549876124
+          ],
+          "replay_abs_error": {
+            "E": 0.0,
+            "Fa": 0.0
+          }
+        },
+        "visnet_lsrm": {
+          "basis_shape": [
+            318,
+            50
+          ],
+          "verified": 1,
+          "selected": [],
+          "tolerance": 0.0001,
+          "repeat_verified": true,
+          "skipped": [],
+          "median_speedup_range": [
+            1.0209516588366347,
+            1.0209516588366347
+          ],
+          "max_errors": {
+            "E": 0.0,
+            "Fa": 5.662441253662109e-07,
+            "outputs_scaled": 1.9214820152115033e-07,
+            "outputs_elementwise": 4.578187997594796e-07,
+            "gradients_scaled": 2.299982060139931e-07,
+            "gradients_elementwise": 3.2923755497904494e-05
+          },
+          "replay_ms": [
+            208.48748495336622,
+            234.90651499014348
+          ],
+          "replay_abs_error": {
+            "E": 0.0,
+            "Fa": 0.0
+          }
+        }
+      },
+      "cuda": {
+        "tece": {
+          "basis_shape": [
+            710,
+            8
+          ],
+          "verified": 17,
+          "selected": [],
+          "tolerance": 0.0001,
+          "repeat_verified": true,
+          "skipped": [],
+          "median_speedup_range": [
+            0.9903653408774503,
+            0.9997114393107214
+          ],
+          "max_errors": {
+            "E": 0.0,
+            "Fa": 1.9371509552001953e-07,
+            "outputs_scaled": 1.7117637633279079e-07,
+            "outputs_elementwise": 1.9352887647983152e-07,
+            "gradients_scaled": 2.976333253058564e-05,
+            "gradients_elementwise": 3.0516646802425385e-05
+          },
+          "replay_ms": [
+            192.23396899178624,
+            191.46038498729467
+          ],
+          "replay_abs_error": {
+            "E": 0.0,
+            "Fa": 0.0
+          }
+        },
+        "visnet_lsrm": {
+          "basis_shape": [
+            318,
+            50
+          ],
+          "verified": 0,
+          "selected": [],
+          "tolerance": 0.0001,
+          "repeat_verified": true,
+          "skipped": [
+            {
+              "reason": "validation failed",
+              "sites": [
+                "rbf:radial_projection"
+              ],
+              "errors": {
+                "E": 1.9073486328125e-06,
+                "Fa": 1.430511474609375e-06,
+                "outputs_scaled": 4.854268979655718e-07,
+                "outputs_elementwise": 6.580779654541402e-07,
+                "gradients_scaled": 1.2572037335884538e-05,
+                "gradients_elementwise": 0.005647443700581789,
+                "gradients": 182
+              }
+            }
+          ],
+          "median_speedup_range": null,
+          "max_errors": {},
+          "replay_ms": [
+            161.13703593146056,
+            161.82133799884468
+          ],
+          "replay_abs_error": {
+            "E": 0.0,
+            "Fa": 0.0
+          },
+          "nondeterministic_baseline_repeat": {
+            "E": 9.5367431640625e-07,
+            "Fa": 8.344650268554688e-07,
+            "outputs_scaled": 2.8316573629867187e-07,
+            "outputs_elementwise": 5.743148108194873e-07,
+            "gradients_scaled": 4.530389545929038e-06,
+            "gradients_elementwise": 0.0020428241696208715,
+            "gradients": 182
+          }
+        }
+      }
+    }
+  },
+  "grouping_controls": {
+    "measurement": "Native presets. Force grouping on and off, with all other plan fields fixed. Training loss mean(Fa^2). Compare frozen energy and forces and force training for five ABBA rounds with synchronization. Each median pair is individual then grouped. The isolated atom control matched exactly.",
+    "inputs": "16 atoms, 240 directed edges. Cartesian product of ranges 4, 2, 2 plus 0.14 times uniform jitter with seed 119. Atomic numbers [1,6,7,8,1,8,6,1] repeated twice. Weights seed 293. TECE phase projections use normal samples with standard deviation 0.1 and seed 173.",
+    "tolerances_atol_rtol": {
+      "float32": [
+        2e-05,
+        0.0002
+      ],
+      "float64": [
+        2e-10,
+        1e-09
+      ]
+    },
+    "cpu": {
+      "target": {
+        "device": "cpu",
+        "torch": "2.13.0+cu126",
+        "cpu": "Intel(R) Xeon(R) Gold 6130 CPU @ 2.10GHz",
+        "threads": 1,
+        "precision": "highest",
+        "deterministic": false
+      },
+      "rows": {
+        "tece_float64": {
+          "max_abs": {
+            "E": 0.0,
+            "Fa": 1.3877787807814457e-17,
+            "gradients": 3.469446951953614e-18
+          },
+          "gradient_relative_l2": 2.3420282441268563e-16,
+          "ef_frozen": {
+            "ms": [
+              167.8494354709983,
+              169.67510047834367
+            ],
+            "speedup": 0.9892402302860083
+          },
+          "force_train": {
+            "ms": [
+              475.32838699407876,
+              469.1816749400459
+            ],
+            "speedup": 1.0131009209914652
+          }
+        },
+        "visnet_lsrm_float64": {
+          "max_abs": {
+            "E": 0.0,
+            "Fa": 1.7763568394002505e-15,
+            "gradients": 5.684341886080802e-14
+          },
+          "gradient_relative_l2": 6.193482150907939e-16,
+          "ef_frozen": {
+            "ms": [
+              91.0983934882097,
+              91.38799947686493
+            ],
+            "speedup": 0.9968310282497369
+          },
+          "force_train": {
+            "ms": [
+              260.31718449667096,
+              265.6821584678255
+            ],
+            "speedup": 0.9798067962030493
+          }
+        },
+        "tece_float32": {
+          "max_abs": {
+            "E": 0.0,
+            "Fa": 3.725290298461914e-09,
+            "gradients": 2.3283064365386963e-09
+          },
+          "gradient_relative_l2": 1.1005756255302722e-07,
+          "ef_frozen": {
+            "ms": [
+              130.32943097641692,
+              134.24445095006377
+            ],
+            "speedup": 0.970836634617373
+          },
+          "force_train": {
+            "ms": [
+              307.1828285465017,
+              318.7891084817238
+            ],
+            "speedup": 0.9635926083218508
+          }
+        },
+        "visnet_lsrm_float32": {
+          "max_abs": {
+            "E": 0.0,
+            "Fa": 1.0132789611816406e-06,
+            "gradients": 1.9073486328125e-05
+          },
+          "gradient_relative_l2": 3.6820046962316196e-07,
+          "ef_frozen": {
+            "ms": [
+              65.7825765083544,
+              66.0721100284718
+            ],
+            "speedup": 0.9956179162434401
+          },
+          "force_train": {
+            "ms": [
+              183.59647848410532,
+              192.9799935896881
+            ],
+            "speedup": 0.9513757103467736
+          }
+        }
+      }
+    },
+    "cuda": {
+      "target": {
+        "device": "cuda",
+        "torch": "2.13.0+cu126",
+        "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+        "threads": 1,
+        "precision": "highest",
+        "deterministic": false,
+        "accelerator": "Tesla V100-PCIE-32GB",
+        "capability": [
+          7,
+          0
+        ],
+        "multiprocessors": 80,
+        "memory": 34072559616,
+        "cuda": "12.6",
+        "hip": null
+      },
+      "rows": {
+        "tece_float64": {
+          "max_abs": {
+            "E": 7.105427357601002e-15,
+            "Fa": 1.1102230246251565e-16,
+            "gradients": 3.469446951953614e-18
+          },
+          "gradient_relative_l2": 4.299714479239525e-16,
+          "ef_frozen": {
+            "ms": [
+              56.49602191988379,
+              57.05076246522367
+            ],
+            "speedup": 0.9902763693004447
+          },
+          "force_train": {
+            "ms": [
+              138.86134850326926,
+              139.17803904041648
+            ],
+            "speedup": 0.9977245653169804
+          }
+        },
+        "visnet_lsrm_float64": {
+          "max_abs": {
+            "E": 4.440892098500626e-16,
+            "Fa": 3.552713678800501e-15,
+            "gradients": 1.6253665080512292e-12
+          },
+          "gradient_relative_l2": 8.084033204043125e-15,
+          "ef_frozen": {
+            "ms": [
+              41.59107047598809,
+              41.85486352071166
+            ],
+            "speedup": 0.9936974338814166
+          },
+          "force_train": {
+            "ms": [
+              103.08358201291412,
+              103.30542147858068
+            ],
+            "speedup": 0.9978525864132644
+          }
+        },
+        "tece_float32": {
+          "max_abs": {
+            "E": 3.814697265625e-06,
+            "Fa": 4.470348358154297e-08,
+            "gradients": 1.979060471057892e-09
+          },
+          "gradient_relative_l2": 1.4461948996258855e-07,
+          "ef_frozen": {
+            "ms": [
+              56.16524151992053,
+              56.20967299910262
+            ],
+            "speedup": 0.9992095403368954
+          },
+          "force_train": {
+            "ms": [
+              137.27334392024204,
+              137.60645396541804
+            ],
+            "speedup": 0.9975792556556997
+          }
+        },
+        "visnet_lsrm_float32": {
+          "max_abs": {
+            "E": 0.0,
+            "Fa": 1.430511474609375e-06,
+            "gradients": 0.000209808349609375
+          },
+          "gradient_relative_l2": 4.657251982630815e-06,
+          "ef_frozen": {
+            "ms": [
+              40.97510199062526,
+              41.24676249921322
+            ],
+            "speedup": 0.9934137737818056
+          },
+          "force_train": {
+            "ms": [
+              101.09707398805767,
+              101.60188446752727
+            ],
+            "speedup": 0.9950314850741677
+          }
+        }
+      }
+    }
+  },
+  "visnet_lsrm_cutoff": {
+    "comparison": "Native model, individual versus grouped short projections. Fixed ordering of all directed non-self pairs. CUDA deterministic reductions. Loss sum(E^2) + sum(Fa^2). Errors are max(abs(delta)/(1+abs(reference))).",
+    "threshold": 0.0005,
+    "seeds": [
+      293,
+      186
+    ],
+    "atomic_numbers": [
+      6,
+      6,
+      7,
+      1,
+      8
+    ],
+    "r": [
+      3.25,
+      3.55,
+      3.72,
+      3.8,
+      3.85,
+      3.92,
+      3.95,
+      3.99,
+      3.995
+    ],
+    "positions": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        "r",
+        0,
+        0
+      ],
+      [
+        "sqrt(r*r-1.5**2)",
+        1.5,
+        0
+      ],
+      [
+        4.4,
+        0,
+        1.2
+      ],
+      [
+        4.7,
+        0.5,
+        0.3
+      ]
+    ],
+    "results": {
+      "cpu": {
+        "float32_unguarded": {
+          "comparisons": 18,
+          "failures": 9,
+          "peak_output": 4.511529994033481e-07,
+          "peak_gradient": 0.002758809830993414,
+          "worst_case": {
+            "r": 3.8,
+            "seed": 186,
+            "parameter": "blocks.4.module.s_proj.bias"
+          }
+        },
+        "float32_default": {
+          "comparisons": 18,
+          "failures": 0,
+          "peak_output": 0.0,
+          "peak_gradient": 0.0,
+          "worst_case": null
+        },
+        "float64_grouped": {
+          "comparisons": 18,
+          "failures": 0,
+          "peak_output": 8.233728329162585e-16,
+          "peak_gradient": 1.6899533516574997e-11,
+          "worst_case": {
+            "r": 3.92,
+            "seed": 186,
+            "parameter": "blocks.3.module.s_proj.bias"
+          }
+        }
+      },
+      "cuda": {
+        "float32_unguarded": {
+          "comparisons": 18,
+          "failures": 7,
+          "peak_output": 2.976185271563736e-07,
+          "peak_gradient": 0.002984961261972785,
+          "worst_case": {
+            "r": 3.92,
+            "seed": 186,
+            "parameter": "blocks.3.module.s_proj.bias"
+          }
+        },
+        "float32_default": {
+          "comparisons": 18,
+          "failures": 0,
+          "peak_output": 0.0,
+          "peak_gradient": 0.0,
+          "worst_case": null
+        },
+        "float64_grouped": {
+          "comparisons": 18,
+          "failures": 0,
+          "peak_output": 4.515997706175187e-16,
+          "peak_gradient": 4.828438147461417e-12,
+          "worst_case": {
+            "r": 3.92,
+            "seed": 186,
+            "parameter": "blocks.3.module.s_proj.bias"
+          }
+        }
+      }
+    }
+  },
+  "auxiliary_outputs": {
+    "command": "python -m pytest -q test/test_recipe_visnet_lsrm.py test/test_recipe_contractions.py -k 'independent_compiled or compiled_fragment or vector_partition or round_trip'",
+    "supervision": "Compare energy and force training with and without an additional mean squared vector loss under AOTAutograd. Require equal gradients, including the absence of gradients on the ten vector-only weights for energy and force batches.",
+    "topology": "Alternate precomputed labels between one merged group, single atoms and one merged group. Require one membership selection per call, including zero-contact batches.",
+    "controls": "A single-block recipe without fragment inputs passes one shared tensor to the vector branch. Both complete models preserve weights, outputs and strict loading after deep copy and a serialization round trip."
+  }
+}

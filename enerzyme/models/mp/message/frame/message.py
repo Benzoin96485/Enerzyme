@@ -51,9 +51,12 @@ class DirectionalEmbedding(nn.Module):
         self.hidden = hidden
         init_linears(self)
 
-    def forward(self, features: Tensor, rbf: Tensor, weight: Tensor) -> tuple[Tensor, Tensor]:
+    def forward(
+        self, features: Tensor, rbf: Tensor, weight: Tensor, projected: Tensor | None = None
+    ) -> tuple[Tensor, Tensor]:
         hidden = self.x_proj(self.norm(features))
-        gated = self.rbf_proj(rbf) * self.dir_proj(weight)
+        radial = self.rbf_proj(rbf) if projected is None else projected
+        gated = radial * self.dir_proj(weight)
         return hidden, gated
 
 
@@ -76,8 +79,12 @@ class CartesianMessage(nn.Module):
         edge_unit: Tensor,
         idx_i: Tensor,
         idx_j: Tensor,
+        projected: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
-        hidden, gated = self.embed(features, rbf, weight)
+        if projected is None:
+            hidden, gated = self.embed(features, rbf, weight)
+        else:
+            hidden, gated = self.embed(features, rbf, weight, projected)
         scalar, vec_gate, radial_gate = (hidden[idx_j] * gated).split(self.hidden, dim=-1)
         vec_gate = vec_gate * self.inv_sqrt_3
         message = vectors[idx_j] * vec_gate.unsqueeze(1)
@@ -90,46 +97,36 @@ class CartesianMessage(nn.Module):
         )
 
 
-class AlphaNetMessage(nn.Module):
-    """AlphaNet message: the Cartesian update plus an MPS phase (RoPE).
+class _MPSPhase(nn.Module):
+    """Matrix-product phase shared by standalone and directional messages."""
 
-    The returned phase is ``exp(i θ)`` with ``θ`` in ``R^{F/2}``. The next
-    layer multiplies it onto the scalar state. The scalar residual is the
-    ungated half of the aggregated message, not that phase.
-    """
-
-    def __init__(
+    def _init_phase(
         self,
         hidden: int,
-        num_rbf: int,
+        gate_width: int,
         hidden_chi: int,
         head: int,
         chi1: int,
         chi2: int,
         dropout: bool,
-        norm_before: bool,
-        norm_after: bool,
-        reduce: str,
+        rope_width: int | None = None,
     ) -> None:
-        super().__init__()
-        self.embed = DirectionalEmbedding(hidden, num_rbf, layernorm=True)
         self.hidden = hidden
         self.hidden_chi = hidden_chi
         self.head = head
         self.chi1 = chi1
         self.chi2 = chi2
-        self.reduce = reduce
-        self.inv_sqrt_3 = 1.0 / math.sqrt(3.0)
-        self.inv_sqrt_h = 1.0 / math.sqrt(hidden)
         self.inv_sqrt_kernel = 1.0 / math.sqrt(hidden // head)
         self.scale = nn.Linear(hidden, hidden_chi * 2)
         self.diagonal = nn.Sequential(
-            nn.Linear(hidden * 3, hidden_chi // 2),
+            nn.Linear(gate_width, hidden_chi // 2),
             nn.SiLU(),
             nn.Linear(hidden_chi // 2, chi2),
         )
         self.diachi1 = nn.Parameter(torch.randn(chi1))
-        self.scale2 = nn.Linear(chi1, hidden // 2)
+        # Preserve the native projection's parameter names and seeded initialization order.
+        if rope_width is not None:
+            self.scale2 = nn.Linear(chi1, rope_width)
         width = hidden_chi // head
         self.kernel_real = nn.Parameter(torch.randn(head + 1, width, chi2))
         self.kernel_imag = nn.Parameter(torch.randn(head + 1, width, chi2))
@@ -137,9 +134,6 @@ class AlphaNetMessage(nn.Module):
         self.dia = nn.Linear(chi1, chi1)
         self.dropout = nn.Dropout(p=0.5) if dropout else nn.Identity()
         self.activation = nn.SiLU()
-        self.norm_before = nn.LayerNorm(chi1 + hidden) if norm_before else None
-        self.norm_after = nn.LayerNorm(chi1) if norm_after else None
-        init_linears(self)
 
     def _phase(self, scalar: Tensor, gated: Tensor) -> Tensor:
         real, imag = self.scale(scalar).split(self.hidden_chi, dim=-1)
@@ -170,6 +164,50 @@ class AlphaNetMessage(nn.Module):
         mixed = torch.einsum("ik,ikl->il", conv, self.dia(raw).to(query.dtype))
         return torch.angle(torch.complex(self.fc_mps(mixed.real), self.fc_mps(mixed.imag)))
 
+
+class MPSPhase(_MPSPhase):
+    """Map scalar values and gates to real angles before neighborhood reduction."""
+
+    def __init__(self, width, gate_width, *, hidden, heads, channels, rank, dropout):
+        super().__init__()
+        self._init_phase(width, gate_width, hidden, heads, channels, rank, dropout)
+        init_linears(self)
+
+    def forward(self, scalar: Tensor, gated: Tensor) -> Tensor:
+        return self._phase(scalar, gated)
+
+
+class AlphaNetMessage(_MPSPhase):
+    """AlphaNet message: the Cartesian update plus an MPS phase (RoPE).
+
+    The returned phase is ``exp(i θ)`` with ``θ`` in ``R^{F/2}``. The next
+    layer multiplies it onto the scalar state. The scalar residual is the
+    ungated half of the aggregated message, not that phase.
+    """
+
+    def __init__(
+        self,
+        hidden: int,
+        num_rbf: int,
+        hidden_chi: int,
+        head: int,
+        chi1: int,
+        chi2: int,
+        dropout: bool,
+        norm_before: bool,
+        norm_after: bool,
+        reduce: str,
+    ) -> None:
+        super().__init__()
+        self.embed = DirectionalEmbedding(hidden, num_rbf, layernorm=True)
+        self.reduce = reduce
+        self.inv_sqrt_3 = 1.0 / math.sqrt(3.0)
+        self.inv_sqrt_h = 1.0 / math.sqrt(hidden)
+        self._init_phase(hidden, hidden * 3, hidden_chi, head, chi1, chi2, dropout, hidden // 2)
+        self.norm_before = nn.LayerNorm(chi1 + hidden) if norm_before else None
+        self.norm_after = nn.LayerNorm(chi1) if norm_after else None
+        init_linears(self)
+
     def forward(
         self,
         features: Tensor,
@@ -180,9 +218,13 @@ class AlphaNetMessage(nn.Module):
         idx_i: Tensor,
         idx_j: Tensor,
         rope: Tensor | None,
+        projected: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor]:
         features = apply_rope(features, rope)
-        hidden, gated = self.embed(features, rbf, weight)
+        if projected is None:
+            hidden, gated = self.embed(features, rbf, weight)
+        else:
+            hidden, gated = self.embed(features, rbf, weight, projected)
         scalar, vec_gate, radial_gate = (hidden[idx_j] * gated).split(self.hidden, dim=-1)
         vec_gate = vec_gate * self.inv_sqrt_3
         message = vectors[idx_j] * vec_gate.unsqueeze(1)

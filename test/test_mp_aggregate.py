@@ -81,14 +81,15 @@ def test_dpa4_opts_in_to_ordered_sum_only_for_double_cuda_training(monkeypatch):
     from torch._subclasses.fake_tensor import FakeTensorMode
     from enerzyme.models.dpa4.so2 import SO2Convolution
     from enerzyme.models.mp import aggregate
+    from enerzyme.models.mp.ops import attention
 
     selected = []
 
-    def record(logits, *args, ordered_sum):
+    def record(logits, *args, ordered_sum, **kwargs):
         selected.append(ordered_sum)
         return logits
 
-    monkeypatch.setattr(aggregate, "segment_envelope_gated_softmax", record)
+    monkeypatch.setattr(attention, "segment_envelope_gated_softmax", record)
     monkeypatch.setattr(aggregate, "scatter_sum", lambda values, *_: values)
     default = EnvelopeGated()
     legacy = EnvelopeGated()

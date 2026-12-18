@@ -1,0 +1,180 @@
+# One compact E2Former-V3 Flash cycle. Reusing YAML instructions leaves weights independent.
+# A = all atoms, H = high-width bank, L = low-width bank. Only query rows are updated.
+# Provide hoh_o_mask marking water oxygens only, or zeros for a dry system.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 16
+        num_rbf: 12
+        max_Za: 118
+        cutoff_sr: 5.0
+        cutoff_fn: polynomial_p5
+        e3nn_codegen: fx
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          window_input: cutoff_values_sr
+          sphere: {lmax: 2, mmax: 2, edge_sign: 1}
+          roles: {low_width: 8, water: true, source_union_ratio: 0.9}
+          blocks:
+            seed_high:
+              route: A2H
+              ops:
+                - &high_profiles
+                  sequence:
+                    - [p0, pair_radial_mlp, rbf, x, source_x, [12, C]]
+                    - [p1, pair_radial_mlp, rbf, x, source_x, [12, C]]
+                    - [p2, pair_radial_mlp, rbf, x, source_x, [12, C]]
+                - &seed
+                  sequence:
+                    - [p01, concat, p0, p1]
+                    - [profiles, concat, p01, p2]
+                    - [weight, normalize_receiver, window, 1.0e-8]
+                    - [coeff, mul, weight, profiles]
+                    - [sh, irreps_harmonics, 2]
+                    - [harmonics, irreps_to_sphere, sh]
+                    - [message, degree_gate, harmonics, coeff]
+                    - [initial, sum_receiver, message]
+              returns: {x: x, s: initial}
+            seed_low:
+              route: A2L
+              ops:
+                - [p0, pair_radial_mlp, rbf, x, source_x, [12, 8]]
+                - [p1, pair_radial_mlp, rbf, x, source_x, [12, 8]]
+                - [p2, pair_radial_mlp, rbf, x, source_x, [12, 8]]
+                - *seed
+              returns: {x: x, s: initial}
+            to_high:
+              route: A2H
+              ops:
+                - [lift, so3_linear, partner, {width: C, bias: false}]
+                - [joint, bank_join, s, lift]
+                - &banks
+                  sequence:
+                    - [normalized, sphere_norm, joint, rms_norm_sh]
+                    - [target, row_gather, normalized, query_rows]
+                    - [source, row_gather, normalized, source_rows]
+                - &scores
+                  sequence:
+                    - [q0, degree_bilinear, target, 8]
+                    - [q1, linear, q0, {width: 8, init: torch}]
+                    - [qn, layer_norm, q1]
+                    - [qa, silu, qn]
+                    - [query, linear, qa, {width: C, init: torch}]
+                    - [k0, degree_bilinear, source, 8]
+                    - [k1, linear, k0, {width: 8, init: torch}]
+                    - [kn, layer_norm, k1]
+                    - [ka, silu, kn]
+                    - [key, linear, ka, {width: C, init: torch}]
+                    - [q, receiver, query]
+                    - [k, sender, key]
+                    - [dot, head_dot, q, k, 4]
+                    - [radial, pair_radial_mlp, rbf, x, source_x, [12, 8]]
+                    - [[gate, eta], split, radial]
+                    - [gated, mul, dot, gate]
+                    - [logits, scale, gated, 0.5]
+                    - [alpha, attention, logits, window, eta, {normalization: softplus}]
+                - &update
+                  sequence:
+                    - [value, so3_linear, source, C]
+                    - [v_j, sender, value]
+                    - [weighted, head_mul, alpha, v_j]
+                    - [total, sum_receiver, weighted]
+                    - [out, so3_linear, total, {width: C, bias: false}]
+                    - [residual, edge_residual, s, out]
+                    - [pre, sphere_norm, residual, rms_norm_sh]
+                    - [f0, degree, pre, 0]
+                    - [scalar_map, linear, f0, {width: C, init: torch}]
+                    - [scalar, silu, scalar_map]
+                    - [up, so3_linear, pre, C]
+                    - [grid, s2_grid, up, {normalization: component, resolution: [8, 8]}]
+                    - [g0, linear_no_bias, grid, {width: C, init: torch}]
+                    - [a0, silu, g0]
+                    - [g1, linear_no_bias, a0, {width: C, init: torch}]
+                    - [a1, silu, g1]
+                    - [g2, linear_no_bias, a1, {width: C, init: torch}]
+                    - [coeff, s2_project, g2]
+                    - [combined, replace_scalar, coeff, scalar]
+                    - [down, so3_linear, combined, C]
+                    - [result, add, residual, down]
+              returns: {x: x, s: result}
+            refine_high:
+              route: A2H
+              ops:
+                - [lift, so3_linear, partner, {width: C, bias: false}]
+                - [joint, bank_join, s, lift]
+                - *banks
+                - *scores
+                - *update
+              returns: {x: x, s: result}
+            to_low:
+              route: A2L
+              ops:
+                - [lift, so3_linear, partner, {width: 8, bias: false}]
+                - [joint, bank_join, s, lift]
+                - *banks
+                - sequence:
+                    - [q0, degree_bilinear, target, 4]
+                    - [q1, linear, q0, {width: 4, init: torch}]
+                    - [qn, layer_norm, q1]
+                    - [qa, silu, qn]
+                    - [query, linear, qa, {width: 8, init: torch}]
+                    - [k0, degree_bilinear, source, 4]
+                    - [k1, linear, k0, {width: 4, init: torch}]
+                    - [kn, layer_norm, k1]
+                    - [ka, silu, kn]
+                    - [key, linear, ka, {width: 8, init: torch}]
+                    - [q, receiver, query]
+                    - [k, sender, key]
+                    - [dot, head_dot, q, k, 2]
+                    - [radial, pair_radial_mlp, rbf, x, source_x, [12, 4]]
+                    - [[gate, eta], split, radial]
+                    - [gated, mul, dot, gate]
+                    - [logits, scale, gated, 0.5]
+                    - [alpha, attention, logits, window, eta, {normalization: softplus}]
+                - sequence:
+                    - [value, so3_linear, source, 8]
+                    - [v_j, sender, value]
+                    - [weighted, head_mul, alpha, v_j]
+                    - [total, sum_receiver, weighted]
+                    - [out, so3_linear, total, {width: 8, bias: false}]
+                    - [residual, edge_residual, s, out]
+                    - [pre, sphere_norm, residual, rms_norm_sh]
+                    - [f0, degree, pre, 0]
+                    - [scalar_map, linear, f0, {width: 8, init: torch}]
+                    - [scalar, silu, scalar_map]
+                    - [up, so3_linear, pre, 8]
+                    - [grid, s2_grid, up, {normalization: component, resolution: [8, 8]}]
+                    - [g0, linear_no_bias, grid, {width: 8, init: torch}]
+                    - [a0, silu, g0]
+                    - [g1, linear_no_bias, a0, {width: 8, init: torch}]
+                    - [a1, silu, g1]
+                    - [g2, linear_no_bias, a1, {width: 8, init: torch}]
+                    - [coeff, s2_project, g2]
+                    - [combined, replace_scalar, coeff, scalar]
+                    - [down, so3_linear, combined, 8]
+                    - [result, add, residual, down]
+              returns: {x: x, s: result}
+          schedule: [seed_high, seed_low, to_high, refine_high, to_low]
+      layers:
+        - name: RangeSeparation
+        - name: GaussianRBF
+          params: {flavor: SchNet, apply_cutoff_fn: false}
+        - name: RandomAtomEmbedding
+        - name: ChargeSpinEmbedding
+          params: {attribute: charge}
+        - name: ChargeSpinEmbedding
+          params: {attribute: spin}
+        - name: GatherAtomEmbedding
+        - name: Core
+        - name: RoleReadout
+          params: {output_fields: [Ea]}
+        - name: EnergyReduce
+        - name: Force

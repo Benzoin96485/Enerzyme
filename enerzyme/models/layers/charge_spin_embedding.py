@@ -12,6 +12,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 from torch.nn import Linear, Module, Parameter, Sequential, SiLU
+from ..mp.nn.guards import can_inline
 from ..mp.ops import batch_size_from_counts, scatter_sum
 
 from . import BaseFFLayer
@@ -83,22 +84,41 @@ class ChargeSpinEmbeddingLayer(BaseFFLayer):
             psi = psi.to(dtype=self.Wq.weight.dtype)
         # Index 0 ↔ Z=1 (H), matching So3krates-torch AtomicNumberTable([1..N]).
         z_idx = (Za.long() - 1).clamp(min=0, max=self.num_elements - 1)
-        one_hot = F.one_hot(z_idx, self.num_elements).to(dtype=psi.dtype)
-        q = self.Wq(one_hot)
-        # Floor-div by +inf: 0 if psi >= 0, -1 if psi < 0 (indexes last Wk/Wv row).
-        idx = torch.div(
-            psi,
-            torch.tensor(float("inf"), device=psi.device, dtype=psi.dtype),
-            rounding_mode="floor",
-        ).to(torch.long)
-        idx_atom = idx[batch_seg]
-        k = self.Wk[idx_atom]
-        v = self.Wv[idx_atom]
-        y = F.softplus((q * k).sum(dim=-1) / self.sqrt_dim)
+        # Use the second row only for negative totals. Floor division by
+        # infinity can round a negative value to -0 in compiled kernels.
+        idx = (psi < 0).long()
+        single = psi.ndim == 1 and psi.shape[0] == 1
+        if (psi.ndim == 1 and Za.ndim == 1 and type(self.Wq) is Linear
+                and self.Wq.bias is None and can_inline(self.Wq)
+                and psi.dtype in (torch.float32, torch.float64)
+                and not torch.is_autocast_enabled(psi.device.type)
+                and (psi.dtype == torch.float64 or torch.get_float32_matmul_precision() == "highest")):
+            # Each query is exactly one column of Wq. Contract both sign keys
+            # against those columns once, retaining the graph for training.
+            table = self.Wk @ self.Wq.weight
+            if (len(psi) > 0 and len(Za) >= 4 * self.num_elements * len(psi)
+                    and (not single or Za.device.type == "cpu")
+                    and type(self.mlp) is Sequential and can_inline(self.mlp)
+                    and all(type(m) in (SiLU, Linear) and can_inline(m) for m in self.mlp)):
+                # Within a graph every atom of the same species has identical
+                # attention and state. Keep multiplicities in the denominator.
+                # A single CUDA graph is faster with the broadcast below.
+                y = F.softplus(table[idx] / self.sqrt_dim)
+                denom = scatter_sum(y[batch_seg, z_idx], batch_seg, len(psi)) + 1e-6
+                att = psi[:, None] * y / denom[:, None]
+                state = att[..., None] * self.Wv[idx][:, None]
+                return (state + self.mlp(state))[batch_seg, z_idx]
+            rows = idx if single else idx[batch_seg]
+            y = F.softplus(table[rows, z_idx] / self.sqrt_dim)
+            v = self.Wv[rows]
+        else:
+            # In autocast the original linear only rounds the query.
+            q = self.Wq(F.one_hot(z_idx, self.num_elements).to(dtype=psi.dtype))
+            rows = idx[batch_seg]
+            y = F.softplus((q * self.Wk[rows]).sum(dim=-1) / self.sqrt_dim)
+            v = self.Wv[rows]
         denom = scatter_sum(y, batch_seg, psi.shape[0]) + 1e-6
-        if psi.ndim == 1 and psi.shape[0] == 1:
-            # A single graph shares one attention normalization. Broadcasting
-            # gives its backward a sum instead of an atomic scatter to one row.
+        if single:
             att = psi * y / denom
         else:
             att = psi[batch_seg] * y / denom[batch_seg]

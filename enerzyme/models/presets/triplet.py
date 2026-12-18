@@ -15,20 +15,53 @@ from ..dimenet.interaction import (
     DimeNetPPAtomReadout, DimeNetPPInteractionBlock,
 )
 from ..dimenet.triplets import triplet_angles
+from ..mp.nn.guards import can_inline, has_hooks
 from ..mp.nn.mlp import DenseLayer
 from ..mp.block import Block, BlockState
 from ..mp.core import ComposableCore, Embed
 from ..mp.graph import GraphRequires, TripletRequest
 from ..mp.head import FeatureHead, Head
+from ..mp.radial_stack import build_radial_stack, path_force_options, register_path_radial
 from ..m3gnet.message import MaterialBlock, MaterialEmbed, build_material_stack
 from ..mattersim.attention import CentralityEncoding, GraphormerMessage
 from ..mp.nn.activation import ACTIVATION_KEY_TYPE, ACTIVATION_PARAM_TYPE
 
 
+def _use_program(module):
+    return not has_hooks(module) if torch.compiler.is_compiling() else can_inline(module)
+
+
 def _explicit_triplets(ctx, basis):
     incoming, outgoing = ctx.triplets("path", exclude_backtracking=True)
     angles = triplet_angles(ctx.vec, incoming, outgoing)
-    return basis(ctx.dist, angles, incoming), incoming, outgoing
+    return basis(ctx.dist, angles, incoming, radial=ctx.inputs["triplet_rbf"]), incoming, outgoing
+
+
+def _radial_layer(owner, module):
+    """The first bias-free, unactivated map on ctx.rbf, before any triplet gather."""
+    if type(owner) not in (TripletMessage, DimeNetHead) or not can_inline(owner):
+        return None
+    if type(module) is DimeNetPPInteractionBlock:
+        layer = module.dense_rbf1
+    elif type(module) in (DimeNetInteractionBlock, DimeNetAtomReadout, DimeNetPPAtomReadout):
+        layer = module.dense_rbf
+    else:
+        return None
+    if (type(layer) is DenseLayer and layer.bias is None and layer.activation_fn is None
+            and layer.shallow_ensemble_size == 1 and can_inline(module) and can_inline(layer)):
+        return layer
+    return None
+
+
+def _projection_args(ctx, owner, module):
+    # Keep the original signatures for hooks and user-supplied modules.
+    if not torch.compiler.is_compiling() and "_projection_group" in ctx.cache:
+        layer = _radial_layer(owner, module)
+        if layer is not None:
+            projected = ctx.cache.get(("radial_projection", layer))
+            if projected is not None:
+                return {"projected_rbf": projected}
+    return {}
 
 
 class DimeNetEmbed(Embed):
@@ -36,7 +69,8 @@ class DimeNetEmbed(Embed):
 
     def __init__(self, basis, embedding):
         super().__init__()
-        self.basis = basis
+        # The pre-Core radial provider owns the tables and their checkpoint keys.
+        object.__setattr__(self, "basis", basis)
         self.embedding = embedding
 
     def forward(self, inputs, ctx):
@@ -45,7 +79,12 @@ class DimeNetEmbed(Embed):
             aux = {"grouped": grouped_geometry(ctx, self.basis), "basis": self.basis}
         else:
             aux = {"triplets": _explicit_triplets(ctx, self.basis)}
-        edge = self.embedding(inputs["atom_embedding"], ctx.rbf, ctx.receiver, ctx.sender)
+        if hasattr(self, "fn") and _use_program(self.embedding):
+            from ..mp.recipe.bind import _fn
+
+            edge, = _fn(self, ctx)(self, x=inputs["atom_embedding"], rbf=ctx.rbf, i=ctx.receiver, j=ctx.sender)
+        else:
+            edge = self.embedding(inputs["atom_embedding"], ctx.rbf, ctx.receiver, ctx.sender)
         return BlockState(edge=edge, aux=aux)
 
 
@@ -56,14 +95,24 @@ class TripletMessage(Block):
         super().__init__()
         self.interaction = interaction
 
+    def radial_projection(self):
+        return _radial_layer(self, self.interaction)
+
     def forward(self, state, ctx):
+        if hasattr(self, "fn") and "triplets" in state.aux:
+            from ..mp.recipe.bind_path import path_update
+
+            edge = path_update(self, state, ctx)
+            if edge is not None:
+                return BlockState(edge=edge, aux=state.aux)
+        extra = _projection_args(ctx, self, self.interaction)
         if "grouped" in state.aux and self._plain_projections():
-            edge = self.interaction(state.edge, ctx.rbf, grouped=state.aux["grouped"])
+            edge = self.interaction(state.edge, ctx.rbf, grouped=state.aux["grouped"], **extra)
         else:
             triplets = state.aux.get("triplets")
             if triplets is None:
                 triplets = ctx.cached("dimenet_explicit_triplets", lambda: _explicit_triplets(ctx, state.aux["basis"]))
-            edge = self.interaction(state.edge, ctx.rbf, *triplets)
+            edge = self.interaction(state.edge, ctx.rbf, *triplets, **extra)
         return BlockState(edge=edge, aux=state.aux)
 
     def _plain_projections(self):
@@ -86,12 +135,34 @@ class DimeNetHead(Head):
         self.readouts = nn.ModuleList(readouts)
         self.needs_taps = output_mode != "last"
 
+    def radial_projections(self):
+        active = self.readouts if self.needs_taps else (self.readouts[-1],)
+        for readout in active:
+            layer = _radial_layer(self, readout)
+            if layer is not None:
+                yield layer
+
+    def _read(self, readout, state, ctx):
+        if hasattr(readout, "fn") and _use_program(readout) and ctx.num_edges:
+            from ..mp.recipe.bind import _fn, _radial_cache
+
+            atom, = _fn(readout, ctx)(
+                readout, rbf=ctx.rbf, extra=(state.edge,), i=ctx.receiver, n=ctx.num_nodes, radial_cache=_radial_cache(ctx)
+            )
+            return atom
+        return readout(state.edge, ctx.rbf, ctx.receiver, ctx.num_nodes, **_projection_args(ctx, self, readout))
+
+    def project_tap(self, state, ctx, index):
+        # Keep one node feature per layer. Interleaving the RBF gates with
+        # interactions also matches the gradient accumulation order in YAML.
+        return BlockState(scalar=self._read(self.readouts[index], state, ctx))
+
     def forward(self, state, ctx, taps, inputs):
         if self.needs_taps:
-            features = [readout(tap.edge, ctx.rbf, ctx.receiver, ctx.num_nodes)
+            features = [tap.scalar if tap.edge is None else self._read(readout, tap, ctx)
                         for readout, tap in zip(self.readouts, taps)]
             return {"atom_feature": torch.stack(features, dim=-1)}
-        return {"atom_feature": self.readouts[-1](state.edge, ctx.rbf, ctx.receiver, ctx.num_nodes)}
+        return {"atom_feature": self._read(self.readouts[-1], state, ctx)}
 
 
 def _dimenet(dim_embedding, num_rbf, cutoff_sr, num_blocks, num_spherical, num_before_skip,
@@ -99,8 +170,12 @@ def _dimenet(dim_embedding, num_rbf, cutoff_sr, num_blocks, num_spherical, num_b
              interaction, readout, width, interaction_params, architecture):
     if num_spherical < 1 or num_blocks < 1:
         raise ValueError("num_spherical and num_blocks must be >= 1")
-    if activation_params is None:
-        activation_params = dict(_SWISH)
+    activation_params = dict(activation_params or _SWISH)
+    if activation_fn == "silu" and activation_params == _SWISH:
+        activation_params = {"inplace": False}
+    for key in ("initial_alpha", "initial_beta"):
+        if key in activation_params:
+            activation_params[key] = float(activation_params[key])
     basis = SphericalFourierBesselBasis(num_spherical, num_rbf, cutoff_sr, envelope_exponent)
     embed = DimeNetEmbed(basis, DimeNetEmbeddingBlock(dim_embedding, num_rbf, activation_fn, activation_params))
     blocks = [TripletMessage(interaction(
@@ -109,14 +184,21 @@ def _dimenet(dim_embedding, num_rbf, cutoff_sr, num_blocks, num_spherical, num_b
         activation_fn=activation_fn, activation_params=activation_params, **interaction_params,
     )) for _ in range(num_blocks)]
     head = DimeNetHead([readout() for _ in range(num_blocks + 1)], output_mode)
-    return ComposableCore(
-        embed, blocks, head, GraphRequires(optional_cutoff_values=False, topology=(TripletRequest("path", exclude_backtracking=True, defer=True),)),
+    core = ComposableCore(
+        embed, blocks, head, GraphRequires(
+            optional_cutoff_values=False, fields=("triplet_rbf",),
+            topology=(TripletRequest("path", exclude_backtracking=True, defer=True),),
+        ),
+        builder=build_radial_stack,
         positional_fields=("atom_embedding", "rbf", "Dij_sr", "vij_sr", "idx_i_sr", "idx_j_sr"),
         architecture=architecture, output_mode=output_mode, num_output_blocks=num_blocks + 1,
         dim_feature_out=width, feature_irreps=f"{width}x0e", dim_embedding=dim_embedding,
         num_rbf=num_rbf, cutoff_sr=cutoff_sr, num_blocks=num_blocks, num_spherical=num_spherical,
+        _path_activation=(activation_fn, activation_params),
+        **path_force_options(bilinear=interaction is DimeNetInteractionBlock),
         **interaction_params,
     )
+    return register_path_radial(core, basis, "embed.basis")
 
 
 def dimenet(dim_embedding: int, num_rbf: int, cutoff_sr: float, num_blocks: int = 6,
@@ -204,6 +286,8 @@ def m3gnet(
         embed, blocks, FeatureHead(), GraphRequires(optional_cutoff_values=False,
             topology=(TripletRequest("receiver", cutoff=threebody_cutoff),)),
         builder=build_material_stack, architecture="m3gnet",
+        _joint_cpu_force_inference=True, _joint_cuda_force_inference=True,
+        _match_training_dropout=bool(dropout),
         positional_fields=("atom_embedding", "rbf", "Dij_sr", "vij_sr", "idx_i_sr", "idx_j_sr"),
         dim_embedding=dim_embedding, dim_feature_out=dim_embedding, feature_irreps=f"{dim_embedding}x0e",
         units=units, readout_hidden_width=units, num_blocks=num_blocks, num_rbf=num_rbf, max_l=max_l,
@@ -285,6 +369,7 @@ def mattersim(
         core.embed.attention_cutoff = resolved_cutoff
         if use_centrality:
             core.embed.centrality = CentralityEncoding(graphormer_num_basis, dim_embedding)
+            core._affine_sum_paths = ("embed.centrality.linear",)
     for _ in range(num_attn_layers):
         core.blocks.append(GraphormerMessage(dim_embedding, num_heads, graphormer_num_basis, resolved_ffn, dropout))
     core.schedule = []

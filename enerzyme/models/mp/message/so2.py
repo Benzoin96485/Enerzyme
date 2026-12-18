@@ -2,17 +2,24 @@
 
 import torch
 
+from ..basis.envelope import polynomial_envelope
 from ..block import Block, BlockState
 from ..core import Embed
 from ..equivariant import CoefficientMapping, SO3_Embedding
 from ..equivariant.rotation.so3_rotation import DegreeRotation
 from ..head import Head
+from ..nn.guards import can_inline
+from ..nn.radial_projection import cached_projection
+from ..ops import batch_size_from_counts
 
 
 def _full_mapping(lmax, mapping):
     if mapping.mmax_list == [lmax]:
         return mapping
-    return CoefficientMapping([lmax], [lmax], torch.device("cpu"))
+    full = CoefficientMapping([lmax], [lmax], torch.device("cpu"))
+    # A fresh CPU model may be compiled without calling Module.to first.
+    full.coefficient_idx(lmax, mapping.mmax_list[0])
+    return full
 
 
 def _seed(node, projection, lmax):
@@ -40,7 +47,21 @@ class SphereHead(Head):
         return {"atom_feature": x[:, 0, :], "atom_sphere_feature": x}
 
 
-class ChannelEmbed(Embed):
+class _DegreeChannelEmbed(Embed):
+    def _apply(self, fn, recurse=True):
+        super()._apply(fn, recurse=recurse)
+        # CoefficientMapping is shared by the degree seed and convolutions.
+        # Moving its index tensors inside torch.func.grad would let wrapped
+        # tensors escape the derivative. Prepare them with the module instead.
+        device = next(self.parameters()).device
+        self.mapping.to(device)
+        self.rotation_mapping.to(device)
+        if self.rotation_mapping is not self.mapping and device.type != "meta":
+            self.rotation_mapping.coefficient_idx(self.lmax, self.mapping.mmax_list[0])
+        return self
+
+
+class ChannelEmbed(_DegreeChannelEmbed):
     """Scalar-to-sphere projection in the edge frames of eSCN or EquiformerV2."""
 
     def __init__(self, sphere_proj, lmax, mmax, degree=None, mapping=None):
@@ -51,6 +72,18 @@ class ChannelEmbed(Embed):
         self.degree = degree
         self.mapping = mapping if mapping is not None else CoefficientMapping([lmax], [mmax], torch.device("cpu"))
         self.rotation_mapping = _full_mapping(lmax, self.mapping)
+        self._prepare_inverse()
+
+    def _prepare_inverse(self):
+        # Truncated V2 also caches a floating-point scale. Build it outside
+        # torch.func.grad at the model precision, just like the index map.
+        if self.degree is not None and self.mmax < self.lmax and self.sphere_proj.weight.device.type != "meta":
+            self.rotation_mapping.get_rotate_inv_rescale(self.lmax, self.mmax, dtype=self.sphere_proj.weight.dtype)
+
+    def _apply(self, fn, recurse=True):
+        super()._apply(fn, recurse=recurse)
+        self._prepare_inverse()
+        return self
 
     def forward(self, inputs, ctx):
         node = inputs["atom_embedding"]
@@ -76,8 +109,33 @@ class ChannelBlock(Block):
         self.module = module
         self.residual = residual
 
+    def radial_projection(self):
+        """Only the distance map is independent of the atom embeddings."""
+        from ...escn.interaction import EdgeBlock, LayerBlock, MessageBlock
+
+        if type(self) is not ChannelBlock or type(self.module) is not LayerBlock:
+            return None
+        message = self.module.message_block
+        if type(message) is not MessageBlock or "_messages" in vars(message):
+            return None
+        edge = message.edge_block
+        if type(edge) is not EdgeBlock or type(edge.fc1_dist) is not torch.nn.Linear:
+            return None
+        if all(can_inline(m) for m in (self, self.module, message, edge, edge.fc1_dist)):
+            return edge.fc1_dist
+        return None
+
     def forward(self, state, ctx):
-        x = self.module(state.equi, state.aux["Za"], ctx.rbf, state.edge, state.aux["rotation"], state.aux["mapping"])
+        if hasattr(self, "fn"):
+            from ..recipe.bind_so2 import channel_step
+
+            result = channel_step(self, state, ctx)
+            if result is not None:
+                return result
+        projected = cached_projection(self, ctx)
+        basis = ctx.rbf if projected is None else projected
+        args = state.equi, state.aux["Za"], basis, state.edge, state.aux["rotation"], state.aux["mapping"]
+        x = self.module(*args) if projected is None else self.module(*args, projected=True)
         if self.residual:
             x.embedding = state.equi.embedding + x.embedding
         return state._replace(equi=x)
@@ -85,7 +143,7 @@ class ChannelBlock(Block):
 
 def channel_attention(layer, state, ctx):
     x = layer(state.equi, state.aux["Za"], ctx.rbf, state.edge, batch=state.aux["batch"],
-              rotation=state.aux["rotation"])
+              rotation=state.aux["rotation"], num_graphs=batch_size_from_counts(ctx.inputs.get("N")))
     return state._replace(equi=x)
 
 
@@ -117,11 +175,11 @@ class FusedChannelEmbed(Embed):
 def fused_attention(layer, state, ctx):
     aux = state.aux
     x = layer(state.equi, aux["source_z"], aux["target_z"], ctx.rbf, state.edge,
-              aux["window"], aux["batch"], rotation=aux["rotation"])
+              aux["window"], aux["batch"], rotation=aux["rotation"], num_graphs=batch_size_from_counts(ctx.inputs.get("N")))
     return state._replace(equi=x)
 
 
-class SmoothChannelEmbed(Embed):
+class SmoothChannelEmbed(_DegreeChannelEmbed):
     def __init__(self, projection, source, target, degree, lmax, mapping):
         super().__init__()
         self.projection = projection
@@ -139,18 +197,31 @@ class SmoothChannelEmbed(Embed):
         src, dst = ctx.sender.to(node.device), ctx.receiver.to(node.device)
         edge = torch.stack((src, dst))
         x = _seed(node, self.projection, self.lmax)
-        rotation = radial = distance = None
+        rotation = radial = distance = window = None
         if ctx.num_edges:
             vec = ctx.vec.to(node.device)
             matrices = ctx.edge_rotation(self.lmax, "jd", frame_field="edge_rot_mat")
             rotation = [DegreeRotation(matrices, self.lmax, mapping=self.rotation_mapping.to(node.device))]
             distance = torch.linalg.vector_norm(vec, dim=-1)
             radial = torch.cat((ctx.rbf.to(node.device), self.source(z[src]), self.target(z[dst])), dim=1)
-            x = x + self.degree(radial, distance, edge, rotation, ctx.num_nodes)
-        return BlockState(equi=x, edge=edge, aux={"radial": radial, "distance": distance, "rotation": rotation})
+            if self.degree.use_envelope:
+                window = polynomial_envelope(distance, self.degree.cutoff, 5).reshape(-1, 1)
+            x = x + self.degree(radial, distance, edge, rotation, ctx.num_nodes, window=window)
+        return BlockState(equi=x, edge=edge, aux=dict(radial=radial, distance=distance, rotation=rotation,
+                                                       window=window, cutoff=self.degree.cutoff))
+
+
+def smooth_window(layer, aux):
+    # Custom stacks may use a different cutoff from the embedding.
+    if not layer.use_envelope or aux["distance"] is None:
+        return None
+    if aux["window"] is not None and layer.cutoff == aux["cutoff"]:
+        return aux["window"]
+    return polynomial_envelope(aux["distance"], layer.cutoff, 5).reshape(-1, 1)
 
 
 def smooth_convolution(layer, state, ctx):
     aux = state.aux
-    x = layer(state.equi, aux["radial"], aux["distance"], state.edge, aux["rotation"])
+    x = layer(state.equi, aux["radial"], aux["distance"], state.edge, aux["rotation"],
+              window=smooth_window(layer.edge_wise, aux))
     return state._replace(equi=x)

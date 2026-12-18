@@ -131,15 +131,17 @@ class ElectronicEmbedding(BaseElectronEmbedding):
                 S = torch.zeros(batch_seg[-1] + 1, dtype=atom_embedding.dtype, device=atom_embedding.device)
             e = torch.abs(S).unsqueeze(-1)  # +/- spin is the same => abs
         enorm = torch.maximum(e, torch.ones_like(e))
-        k = self.linear_k(e / enorm)[batch_seg]  # keys
-        v = self.linear_v(e)[batch_seg]  # values
+        k = self.linear_k(e / enorm)
+        v = self.linear_v(e)
+        # A single molecule shares the same graph row across all atoms.
+        single = e.shape[0] == 1
+        if not single:
+            k, v = k[batch_seg], v[batch_seg]
         dot = torch.sum(k * q, dim=-1) / self.sqrt_dim_embedding  # scaled dot product
         a = F.softplus(dot)  # unnormalized attention weights
-        anorm = scatter_sum(a, batch_seg)
-        if a.device.type == "cpu":  # indexing is faster on CPUs
+        anorm = scatter_sum(a, batch_seg, e.shape[0])
+        if not single:
             anorm = anorm[batch_seg]
-        else:  # gathering is faster on GPUs
-            anorm = torch.gather(anorm, 0, batch_seg)
         return self.resblock((a / (anorm + self.eps)).unsqueeze(-1) * v)
 
 

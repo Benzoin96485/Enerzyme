@@ -14,44 +14,11 @@ which that layer leaves as a division by ``r``.
 
 from __future__ import annotations
 
-import math
-
-import torch
 from torch import Tensor
 from torch.nn import Linear, Module, Sequential, SiLU, Tanh
 
 from ..mp.basis.envelope import powered_cosine_window
-from ..mp.basis.radial import chebyshev_first
-
-
-def chebyshev_basis(distance: Tensor, n_basis: int, cutoff: float) -> Tensor:
-    """Chebyshev polynomials ``T_0 ... T_{n-1}`` of ``2r/rc - 1``. Shape ``[E, n]``."""
-    if n_basis < 1:
-        raise ValueError(f"n_basis must be >= 1, got {n_basis}")
-    argument = 2.0 * (distance / cutoff) - 1.0
-    return chebyshev_first(n_basis - 1, argument, dim=-1)
-
-
-def spherical_bessel_basis(distance: Tensor, n_basis: int, cutoff: float) -> Tensor:
-    """``sqrt(2/rc) sin(n π r / rc) / r`` for ``n = 1 ... n_basis``.
-
-    Same radial functions as ``BesselRBF(flavor="default")``. The ``r → 0``
-    limit ``sqrt(2/rc) * n π / rc`` is filled in explicitly.
-    """
-    if n_basis < 1:
-        raise ValueError(f"n_basis must be >= 1, got {n_basis}")
-    frequencies = torch.arange(
-        1, n_basis + 1, device=distance.device, dtype=distance.dtype
-    )
-    prefactor = math.sqrt(2.0 / cutoff)
-    argument = distance.unsqueeze(-1) * (math.pi / cutoff) * frequencies
-    safe = distance.unsqueeze(-1).clamp_min(1e-12)
-    values = prefactor * torch.sin(argument) / safe
-    small = distance < 1e-8
-    if bool(small.any()):
-        limit = prefactor * (math.pi / cutoff) * frequencies
-        values = torch.where(small.unsqueeze(-1), limit.expand_as(values), values)
-    return values
+from ..mp.basis.orthogonal import chebyshev_basis, spherical_bessel_basis
 
 
 def _activation(name: str) -> Module:
@@ -61,6 +28,19 @@ def _activation(name: str) -> Module:
     if key == "tanh":
         return Tanh()
     raise ValueError(f"Unknown radial activation {name!r}; expected 'silu' or 'tanh'")
+
+
+def radial_network(n_basis: int, width: int, hidden: int, activation: str) -> Module:
+    """Project a shared distance expansion to one set of degree gates."""
+    if hidden <= 0:
+        return Linear(n_basis, width)
+    return Sequential(
+        Linear(n_basis, hidden),
+        _activation(activation),
+        Linear(hidden, hidden),
+        _activation(activation),
+        Linear(hidden, width),
+    )
 
 
 class RadialEmbedding(Module):
@@ -98,18 +78,7 @@ class RadialEmbedding(Module):
         self.cutoff_order = int(cutoff_order)
         self.basis = key
         self.hidden = int(hidden)
-        out = self.n_rad * (self.lmax + 1)
-        if self.hidden > 0:
-            act = _activation(activation)
-            self.network: Module = Sequential(
-                Linear(self.n_basis, self.hidden),
-                act,
-                Linear(self.hidden, self.hidden),
-                _activation(activation),
-                Linear(self.hidden, out),
-            )
-        else:
-            self.network = Linear(self.n_basis, out)
+        self.network = radial_network(self.n_basis, self.n_rad * (self.lmax + 1), self.hidden, activation)
 
     def forward(self, distance: Tensor) -> Tensor:
         if distance.numel() == 0:

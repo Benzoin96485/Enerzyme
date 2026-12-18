@@ -1,0 +1,124 @@
+# Compact three-block FACTO. Two angular degrees carry independent channel
+# widths. The last block only reads tensors into the scalar energy path.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 32
+        num_rbf: 44
+        max_Za: 94
+        cutoff_sr: 6.0
+        cutoff_fn: facto
+        Hartree_in_E: 1.0
+        Bohr_in_R: 0.5291772105638411
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          window_input: edge_envelope_weight
+          output_mode: layers
+          isolated_references: true
+          state:
+            dipole: {domain: node, irrep: 1o, width: 8}
+            quadrupole: {domain: node, irrep: 2e, width: 4}
+          blocks:
+            seed: &interaction
+              ops:
+                - sequence: &scalar
+                    - [[rho, xi1, xi2], split_widths, rbf, [C, 8, 4]]
+                    - [[s, d, q], coupled_rms, x, dipole, quadrupole, 1.0e-6]
+                    # Key and value are shared across the four query groups.
+                    - [query, linear, s, &wide {width: C, init: torch}]
+                    - [key, linear, s, &small {width: 8, init: torch}]
+                    - [value, linear, s, *small]
+                    - [key_gate, silu, key]
+                    - [source, mul, key_gate, value]
+                    - [groups, repeat_channels, source, 4]
+                    - [gathered, sender, groups]
+                    - [weighted, mul, rho, gathered]
+                    - [pooled, sum_receiver, weighted]
+                    - [query_gate, silu, query]
+                    - [gated, mul, query_gate, pooled]
+                    - [mixed, linear, gated, *wide]
+                    - [mid, silu, mixed]
+                    # Tensor feedback through invariant per-channel dots.
+                    - [left1, linear_no_bias, d, *small]
+                    - [right1, linear_no_bias, d, *small]
+                    - [dot1, dot, left1, right1]
+                    - [left2, linear_no_bias, q, &tiny {width: 4, init: torch}]
+                    - [right2, linear_no_bias, q, *tiny]
+                    - [dot2, dot, left2, right2]
+                    - [dots, concat, dot1, dot2]
+                    - [feedback, linear, dots, *wide]
+                    - [gate, linear, mid, *wide]
+                    - [residual, linear, mid, *wide]
+                    - [contribution, mul, feedback, gate]
+                    - [delta, add, contribution, residual]
+                    - [scaled, scale, delta, &alpha 0.15811388300841897]
+                    - [next_x, add, x, scaled]
+                # Integral-normalized harmonics for injection and transport.
+                - [raw1, harmonics, 1]
+                - [raw2, harmonics, 2]
+                - [y1, divide, raw1, &sqrt4pi 3.5449077018110318]
+                - [y2, divide, raw2, *sqrt4pi]
+                - [project1, linear, mid, *small]
+                - [source1, sender, project1]
+                - [amplitude1, mul, source1, xi1]
+                - [message1, mul, amplitude1, y1]
+                - [injection1, sum_receiver, message1]
+                - [project2, linear, mid, *tiny]
+                - [source2, sender, project2]
+                - [amplitude2, mul, source2, xi2]
+                - [message2, mul, amplitude2, y2]
+                - [injection2, sum_receiver, message2]
+                - sequence:
+                    - [align1, linear_no_bias, d, *small]
+                    - [aligned1, sender, align1]
+                    - [score1, dot, aligned1, y1]
+                    - [payload1, linear_no_bias, d, *small]
+                    - [carried1, sender, payload1]
+                    - [transport_gate1, linear, mid, *small]
+                    - [edge_gate1, sender, transport_gate1]
+                    - [tapered1, mul, window, edge_gate1]
+                    - [weight1, mul, tapered1, score1]
+                    - [transport1, mul, weight1, carried1]
+                    - [received1, sum_receiver, transport1]
+                    - [update1, add, injection1, received1]
+                    - [align2, linear_no_bias, q, *tiny]
+                    - [aligned2, sender, align2]
+                    - [score2, dot, aligned2, y2]
+                    - [payload2, linear_no_bias, q, *tiny]
+                    - [carried2, sender, payload2]
+                    - [transport_gate2, linear, mid, *tiny]
+                    - [edge_gate2, sender, transport_gate2]
+                    - [tapered2, mul, window, edge_gate2]
+                    - [weight2, mul, tapered2, score2]
+                    - [transport2, mul, weight2, carried2]
+                    - [received2, sum_receiver, transport2]
+                    - [update2, add, injection2, received2]
+                - [inc1, scale, update1, *alpha]
+                - [next_d, add, dipole, inc1]
+                - [inc2, scale, update2, *alpha]
+                - [next_q, add, quadrupole, inc2]
+              returns: {x: next_x, dipole: next_d, quadrupole: next_q}
+            refine: *interaction
+            final:
+              ops:
+                - sequence: *scalar
+              returns: {x: next_x, dipole: dipole, quadrupole: quadrupole}
+          schedule: [seed, refine, final]
+      layers:
+        - name: RangeSeparation
+        - name: FACTOAtomEmbedding
+        - name: FACTORadial
+          params: {scalar_dim: 32, tensor_channels: [8, 4], num_radial: 8, r_short: 1.0}
+        - name: Core
+        - name: FACTOEnergyReadout
+        - name: ZBLRepulsionEnergy
+        - name: EnergyReduce
+        - name: Force

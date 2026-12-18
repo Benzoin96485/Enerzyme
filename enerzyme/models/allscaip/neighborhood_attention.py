@@ -12,98 +12,26 @@ from .nn_utils import get_normalization
 from .types import GraphAttentionData
 
 
-class NeighborhoodAttention(nn.Module):
-    """Self-attention over neighbors per source node (fairchem AllScAIP).
+class DirectionalAttention(GlobalAttention):
+    """Attend in a single ordering of BiKNN slots with SH-modulated Q and K."""
 
-    With rotation-invariant scalar messages (``EquivariantInputBlock`` + no SH frequency
-    mask), query/key dot-product logits are invariant; value projections remain standard.
-    """
+    def __init__(self, hidden_size, attn_num_heads, atten_dropout, freequency_list, reverse):
+        super().__init__(hidden_size, attn_num_heads, atten_dropout)
+        self.reverse = reverse
+        self.repeating_dimensions_list = list(freequency_list)
+        self.rep_dim_len = len(freequency_list)
+        freq_dim = sum(count * (2 * degree + 1) for degree, count in enumerate(freequency_list))
+        self.padding_size = -freq_dim % 8
 
-    def __init__(
-        self,
-        hidden_size: int,
-        num_layers: int,
-        attn_num_heads: int,
-        atten_dropout: float,
-        use_freq_mask: bool,
-        freequency_list: list[int],
-        use_residual_scaling: bool,
-        normalization: str,
-    ) -> None:
-        super().__init__()
-        self.attn_num_heads = attn_num_heads
-        self.src_attn = GlobalAttention(hidden_size, attn_num_heads, atten_dropout)
-        self.dst_attn = GlobalAttention(hidden_size, attn_num_heads, atten_dropout)
-        self.use_freq_mask = use_freq_mask
-
-        if use_freq_mask:
-            self.repeating_dimensions_list = list(freequency_list)
-            self.rep_dim_len = len(self.repeating_dimensions_list)
-            freq_dim = 0
-            for _l, rep_count in enumerate(freequency_list):
-                if rep_count > 0:
-                    freq_dim += rep_count * (2 * _l + 1)
-            padding_size = (8 - freq_dim % 8) % 8
-            self.padding_size = padding_size
-        else:
-            self.repeating_dimensions_list = []
-            self.rep_dim_len = 0
-            self.padding_size = 0
-
-        self.src_attn_norm = get_normalization(normalization, hidden_size)
-        self.dst_attn_norm = get_normalization(normalization, hidden_size)
-
-        if use_residual_scaling:
-            s = 1.0 / num_layers
-            self.src_attn_res_scale = nn.Parameter(torch.tensor(s), requires_grad=True)
-            self.dst_attn_res_scale = nn.Parameter(torch.tensor(s), requires_grad=True)
-        else:
-            self.src_attn_res_scale = nn.Parameter(torch.tensor(1.0), requires_grad=False)
-            self.dst_attn_res_scale = nn.Parameter(torch.tensor(1.0), requires_grad=False)
-
-    def forward(self, data: GraphAttentionData, neighbor_reps: Tensor) -> Tensor:
-        neighbor_reps = (
-            neighbor_reps
-            + self.src_attn_res_scale
-            * self.multi_head_self_attention(
-                attn_module=self.src_attn,
-                input_tensor=self.src_attn_norm(neighbor_reps),
-                attn_mask=data.src_neighbor_attn_mask[:, None, None, :],
-                frequency_vectors=data.frequency_vectors,
-            )
-        )
-
-        neighbor_reps = neighbor_reps[data.dst_index[0], data.dst_index[1]]
-        if self.use_freq_mask and data.frequency_vectors is not None:
-            frequency_vectors_dst = data.frequency_vectors[data.dst_index[0], data.dst_index[1]]
-        else:
-            frequency_vectors_dst = None
-
-        neighbor_reps = (
-            neighbor_reps
-            + self.dst_attn_res_scale
-            * self.multi_head_self_attention(
-                attn_module=self.dst_attn,
-                input_tensor=self.dst_attn_norm(neighbor_reps),
-                attn_mask=data.dst_neighbor_attn_mask[:, None, None, :],
-                frequency_vectors=frequency_vectors_dst,
-            )
-        )
-
-        neighbor_reps = neighbor_reps[data.src_index[0], data.src_index[1]]
-        return neighbor_reps
-
-    def multi_head_self_attention(
-        self,
-        attn_module: GlobalAttention,
-        input_tensor: Tensor,
-        attn_mask: Tensor,
-        frequency_vectors: Tensor | None = None,
-    ) -> Tensor:
-        q, k, v = attn_module.qkv_projection(input_tensor, input_tensor, input_tensor)
-        if self.use_freq_mask and frequency_vectors is not None:
-            q, k = self.apply_frequency_embedding(q, k, frequency_vectors)
-        return attn_module.scaled_dot_product_attention(q, k, v, attn_mask)
+    def forward(self, x: Tensor, data: GraphAttentionData) -> Tensor:
+        q, k, v = self.qkv_projection(x, x, x)
+        mask = data.dst_neighbor_attn_mask if self.reverse else data.src_neighbor_attn_mask
+        frequency = data.frequency_vectors
+        if self.repeating_dimensions_list and frequency is not None:
+            if self.reverse:
+                frequency = frequency[data.dst_index[0], data.dst_index[1]]
+            q, k = self.apply_frequency_embedding(q, k, frequency)
+        return self.scaled_dot_product_attention(q, k, v, mask[:, None, None, :])
 
     def apply_frequency_embedding(
         self,
@@ -149,3 +77,46 @@ class NeighborhoodAttention(nn.Module):
             q = F.pad(q, (0, self.padding_size))
             k = F.pad(k, (0, self.padding_size))
         return q, k
+
+
+class NeighborhoodAttention(nn.Module):
+    """Self-attention over neighbors per source node (fairchem AllScAIP).
+
+    With rotation-invariant scalar messages (``EquivariantInputBlock`` + no SH frequency
+    mask), query/key dot-product logits are invariant; value projections remain standard.
+    """
+
+    def __init__(
+        self,
+        hidden_size: int,
+        num_layers: int,
+        attn_num_heads: int,
+        atten_dropout: float,
+        use_freq_mask: bool,
+        freequency_list: list[int],
+        use_residual_scaling: bool,
+        normalization: str,
+    ) -> None:
+        super().__init__()
+        frequencies = freequency_list if use_freq_mask else []
+        self.src_attn = DirectionalAttention(hidden_size, attn_num_heads, atten_dropout, frequencies, False)
+        self.dst_attn = DirectionalAttention(hidden_size, attn_num_heads, atten_dropout, frequencies, True)
+
+        self.src_attn_norm = get_normalization(normalization, hidden_size)
+        self.dst_attn_norm = get_normalization(normalization, hidden_size)
+
+        if use_residual_scaling:
+            s = 1.0 / num_layers
+            self.src_attn_res_scale = nn.Parameter(torch.tensor(s), requires_grad=True)
+            self.dst_attn_res_scale = nn.Parameter(torch.tensor(s), requires_grad=True)
+        else:
+            self.src_attn_res_scale = nn.Parameter(torch.tensor(1.0), requires_grad=False)
+            self.dst_attn_res_scale = nn.Parameter(torch.tensor(1.0), requires_grad=False)
+
+    def forward(self, data: GraphAttentionData, neighbor_reps: Tensor) -> Tensor:
+        update = self.src_attn(self.src_attn_norm(neighbor_reps), data)
+        neighbor_reps = neighbor_reps + self.src_attn_res_scale * update
+        neighbor_reps = neighbor_reps[data.dst_index[0], data.dst_index[1]]
+        update = self.dst_attn(self.dst_attn_norm(neighbor_reps), data)
+        neighbor_reps = neighbor_reps + self.dst_attn_res_scale * update
+        return neighbor_reps[data.src_index[0], data.src_index[1]]

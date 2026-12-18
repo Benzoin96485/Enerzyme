@@ -1,0 +1,400 @@
+{
+  "scope": "Four full Modelhub recipes and the matching native presets on synthetic molecules. Random weights. No accuracy estimates.",
+  "torch": "2.13.0+cu126",
+  "gpu": "Tesla V100-PCIE-32GB",
+  "native_parity": {
+    "command": "python -m pytest -q test/test_recipe_spherical.py",
+    "input": "A charged three-molecule batch with 4, 3 and 1 atoms, then one isolated atom. Seed 21, explicit parameter mapping. The two EFA output layers use seeded nonzero weights so gradients reach all Q/K/V projections.",
+    "comparisons": "FP64 with both optimize modes and both compile_layers modes. Compare scalar and spherical outputs, energy, forces, physical terms and joint loss gradients including absent gradients. Intermediate states are compared without layer fusion to avoid changing eligibility with hooks.",
+    "atol_and_rtol": 1e-10
+  },
+  "audit": {
+    "command": "python -m scripts.audit_coverage --probe-rbf --probe-forces --out coverage.json",
+    "named_presets": 64,
+    "built": 64,
+    "presets_with_projection_groups": 10,
+    "remaining_repeated_reads": {
+      "alphanet": [
+        4
+      ],
+      "equflashv2": [
+        2
+      ],
+      "equiformer": [
+        3
+      ],
+      "escn": [
+        2
+      ],
+      "leftnet": [
+        5
+      ],
+      "nequip": [
+        4
+      ],
+      "newtonnet": [
+        3
+      ],
+      "spookynet": [
+        9
+      ],
+      "tece": [
+        2
+      ],
+      "visnet_lsrm": [
+        2
+      ]
+    }
+  },
+  "cpu_inductor": {
+    "command": "python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_{name}.yaml --dtype {dtype} --atol {tol} --rtol {tol}",
+    "input": "Seed 142. random_molecules(107, [5, 4], density=0.12). Compile the model with CPU Inductor and backpropagate sum(E**2) + sum(Fa**2).",
+    "tolerances": {
+      "float64": 1e-08,
+      "float32": 0.0005
+    },
+    "nonzero": "Additional FP64 run. With a shared CPU generator seeded at 52, initialize op_delta weights with normal_(std=0.04) and biases with normal_(std=0.01) in block order before casting the model to FP64.",
+    "xavier_stress": "Additional FP64 run replacing zero_linear with linear in the EFA residuals. One component of the EFA geometric key gradient exceeds the elementwise tolerance. No tolerance changes or effect on the distributed YAML defaults."
+  },
+  "native_projection_timing": {
+    "target": {
+      "device": "cpu",
+      "torch": "2.13.0+cu126",
+      "cpu": "Intel(R) Xeon(R) Gold 6130 CPU @ 2.10GHz",
+      "threads": 1,
+      "precision": "highest",
+      "deterministic": false
+    },
+    "input": "16 atoms, 240 directed edges. Default presets. Hold other plan choices fixed and compare six separate biased projections with one grouped projection. Five ABBA rounds after warmup.",
+    "metric": "Ratio of median separate to grouped time. Frozen energy plus forces and training with a mean squared force loss. This sample does not set a dispatch threshold."
+  },
+  "pipelines": {
+    "so3krates": {
+      "parameters": 300997,
+      "matched_parameter_tensors": 72,
+      "isolated_gradients_absent": 63,
+      "projection_group_sizes": [
+        6
+      ],
+      "window_consumers": 3,
+      "pair_spans": [],
+      "rewrites": [
+        "sparse_weighted_sum"
+      ],
+      "alternatives": 53,
+      "truncated": false,
+      "cpu_mapped_max_abs": {
+        "E": 0.0,
+        "Fa": 3.885780586188048e-16,
+        "gradient": 7.105427357601002e-15,
+        "states": 0.0
+      },
+      "cuda_mapped_max_abs": {
+        "E": 0.0,
+        "Fa": 3.3306690738754696e-16,
+        "gradient": 3.552713678800501e-15,
+        "states": 0.0
+      },
+      "inductor_float64": {
+        "graphs": 1,
+        "parameter_gradients": 72,
+        "changed_participation": 0,
+        "outside_tolerance": [],
+        "max_abs": {
+          "E": 8.881784197001252e-16,
+          "Fa": 5.273559366969494e-16,
+          "gradient": 1.1368683772161603e-13
+        },
+        "largest_tensor_relative_l2": 6.415540708874723e-15
+      },
+      "projection_speedup_float64": {
+        "ef_frozen": 1.1262,
+        "force_train": 0.9366
+      },
+      "inductor_float32": {
+        "graphs": 1,
+        "parameter_gradients": 72,
+        "changed_participation": 0,
+        "outside_tolerance": [],
+        "max_abs": {
+          "E": 1.9073486328125e-06,
+          "Fa": 1.4901161193847656e-07,
+          "gradient": 9.1552734375e-05
+        },
+        "largest_tensor_relative_l2": 1.194710842818484e-06
+      },
+      "projection_speedup_float32": {
+        "ef_frozen": 0.9165,
+        "force_train": 0.9393
+      }
+    },
+    "efa": {
+      "parameters": 396829,
+      "matched_parameter_tensors": 90,
+      "isolated_gradients_absent": 63,
+      "projection_group_sizes": [
+        6
+      ],
+      "window_consumers": 3,
+      "pair_spans": [],
+      "rewrites": [
+        "sparse_weighted_sum"
+      ],
+      "alternatives": 53,
+      "truncated": false,
+      "cpu_mapped_max_abs": {
+        "E": 0.0,
+        "Fa": 3.3306690738754696e-16,
+        "gradient": 3.552713678800501e-15,
+        "states": 0.0
+      },
+      "cuda_mapped_max_abs": {
+        "E": 0.0,
+        "Fa": 2.7755575615628914e-16,
+        "gradient": 5.329070518200751e-15,
+        "states": 0.0
+      },
+      "inductor_float64": {
+        "graphs": 1,
+        "parameter_gradients": 90,
+        "changed_participation": 0,
+        "outside_tolerance": [],
+        "max_abs": {
+          "E": 2.220446049250313e-15,
+          "Fa": 1.6653345369377348e-16,
+          "gradient": 2.2737367544323206e-13
+        },
+        "largest_tensor_relative_l2": 3.434901314820514e-15
+      },
+      "projection_speedup_float64": {
+        "ef_frozen": 0.9051,
+        "force_train": 0.9567
+      },
+      "inductor_float32": {
+        "graphs": 1,
+        "parameter_gradients": 90,
+        "changed_participation": 0,
+        "outside_tolerance": [],
+        "max_abs": {
+          "E": 2.384185791015625e-07,
+          "Fa": 1.341104507446289e-07,
+          "gradient": 5.340576171875e-05
+        },
+        "largest_tensor_relative_l2": 1.0571299596322808e-06
+      },
+      "projection_speedup_float32": {
+        "ef_frozen": 1.0813,
+        "force_train": 0.9135
+      },
+      "inductor_nonzero": {
+        "graphs": 1,
+        "parameter_gradients": 90,
+        "changed_participation": 0,
+        "outside_tolerance": [],
+        "max_abs": {
+          "E": 4.263256414560601e-14,
+          "Fa": 3.069544618483633e-12,
+          "gradient": 7.450580596923828e-07
+        },
+        "largest_tensor_relative_l2": 1.4330869549354538e-14,
+        "nonzero_qkv_gradients": 6,
+        "values_compared": 396858
+      },
+      "inductor_xavier_stress": {
+        "graphs": 1,
+        "parameter_gradients": 90,
+        "changed_participation": 0,
+        "outside_tolerance": [
+          "blocks.0.fn.op_k_ev.weight"
+        ],
+        "max_abs": {
+          "E": 1.3969838619232178e-09,
+          "Fa": 3.6088749766349792e-09,
+          "gradient": 0.3046875
+        },
+        "largest_tensor_relative_l2": 2.112947639962947e-14,
+        "nonzero_qkv_gradients": 6,
+        "values_compared": 396858,
+        "outside_elements": [
+          {
+            "key": "blocks.0.fn.op_k_ev.weight",
+            "count": 1,
+            "max_reference": 52274860690.39106,
+            "at": [
+              [
+                2,
+                41,
+                15
+              ]
+            ],
+            "reference": [
+              -295.11797061942667
+            ],
+            "actual": [
+              -295.11796544986845
+            ],
+            "abs_delta": [
+              5.169558221496118e-06
+            ]
+          }
+        ]
+      }
+    },
+    "so3lr": {
+      "parameters": 493933,
+      "matched_parameter_tensors": 122,
+      "isolated_gradients_absent": 79,
+      "projection_group_sizes": [
+        6
+      ],
+      "window_consumers": 3,
+      "pair_spans": [
+        [
+          5,
+          6
+        ]
+      ],
+      "rewrites": [
+        "sparse_weighted_sum"
+      ],
+      "alternatives": 53,
+      "truncated": false,
+      "cpu_mapped_max_abs": {
+        "E": 0.0,
+        "Fa": 8.881784197001252e-16,
+        "gradient": 1.7763568394002505e-15,
+        "states": 0.0
+      },
+      "cuda_mapped_max_abs": {
+        "E": 0.0,
+        "Fa": 2.220446049250313e-16,
+        "gradient": 1.7763568394002505e-15,
+        "states": 0.0
+      },
+      "inductor_float64": {
+        "graphs": 1,
+        "parameter_gradients": 121,
+        "changed_participation": 0,
+        "outside_tolerance": [],
+        "max_abs": {
+          "E": 4.884981308350689e-15,
+          "Fa": 8.881784197001252e-16,
+          "gradient": 8.526512829121202e-14
+        },
+        "largest_tensor_relative_l2": 3.1784381511225285e-15
+      },
+      "projection_speedup_float64": {
+        "ef_frozen": 0.9054,
+        "force_train": 0.9175
+      },
+      "inductor_float32": {
+        "graphs": 1,
+        "parameter_gradients": 121,
+        "changed_participation": 0,
+        "outside_tolerance": [],
+        "max_abs": {
+          "E": 2.6226043701171875e-06,
+          "Fa": 9.5367431640625e-07,
+          "gradient": 0.0003509521484375
+        },
+        "largest_tensor_relative_l2": 2.3901255352709715e-06
+      },
+      "projection_speedup_float32": {
+        "ef_frozen": 1.0124,
+        "force_train": 0.9579
+      }
+    },
+    "so3lr_efa": {
+      "parameters": 584813,
+      "matched_parameter_tensors": 140,
+      "isolated_gradients_absent": 79,
+      "projection_group_sizes": [
+        6
+      ],
+      "window_consumers": 3,
+      "pair_spans": [
+        [
+          5,
+          6
+        ]
+      ],
+      "rewrites": [
+        "sparse_weighted_sum"
+      ],
+      "alternatives": 53,
+      "truncated": false,
+      "cpu_mapped_max_abs": {
+        "E": 0.0,
+        "Fa": 8.881784197001252e-16,
+        "gradient": 1.4210854715202004e-14,
+        "states": 0.0
+      },
+      "cuda_mapped_max_abs": {
+        "E": 0.0,
+        "Fa": 8.881784197001252e-16,
+        "gradient": 1.0658141036401503e-14,
+        "states": 0.0
+      },
+      "inductor_float64": {
+        "graphs": 1,
+        "parameter_gradients": 139,
+        "changed_participation": 0,
+        "outside_tolerance": [],
+        "max_abs": {
+          "E": 2.7755575615628914e-15,
+          "Fa": 8.881784197001252e-16,
+          "gradient": 1.1368683772161603e-13
+        },
+        "largest_tensor_relative_l2": 5.999388430681251e-15
+      },
+      "projection_speedup_float64": {
+        "ef_frozen": 0.9728,
+        "force_train": 0.9856
+      },
+      "inductor_float32": {
+        "graphs": 1,
+        "parameter_gradients": 139,
+        "changed_participation": 0,
+        "outside_tolerance": [],
+        "max_abs": {
+          "E": 9.5367431640625e-07,
+          "Fa": 9.5367431640625e-07,
+          "gradient": 0.0001468658447265625
+        },
+        "largest_tensor_relative_l2": 4.42498591204971e-06
+      },
+      "projection_speedup_float32": {
+        "ef_frozen": 1.0048,
+        "force_train": 1.0445
+      },
+      "inductor_nonzero": {
+        "graphs": 1,
+        "parameter_gradients": 139,
+        "changed_participation": 0,
+        "outside_tolerance": [],
+        "max_abs": {
+          "E": 1.021405182655144e-14,
+          "Fa": 1.3877787807814457e-15,
+          "gradient": 3.410605131648481e-13
+        },
+        "largest_tensor_relative_l2": 6.099839812561536e-14,
+        "nonzero_qkv_gradients": 6,
+        "values_compared": 584723
+      },
+      "inductor_xavier_stress": {
+        "graphs": 1,
+        "parameter_gradients": 139,
+        "changed_participation": 0,
+        "outside_tolerance": [],
+        "max_abs": {
+          "E": 4.3298697960381105e-15,
+          "Fa": 3.774758283725532e-15,
+          "gradient": 2.0321522242738865e-12
+        },
+        "largest_tensor_relative_l2": 1.3468637384687772e-14,
+        "nonzero_qkv_gradients": 6,
+        "values_compared": 584723
+      }
+    }
+  }
+}

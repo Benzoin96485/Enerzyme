@@ -1,6 +1,7 @@
 """EQUIREANN model and pipeline defaults."""
 
 DEFAULT_BUILD_PARAMS = {
+    "num_rbf": 20,
     "dim_embedding": 32,
     "max_Za": 94,
     "cutoff_sr": 6.0,
@@ -23,11 +24,12 @@ _READOUT = {
 DEFAULT_LAYER_PARAMS = [
     {"name": "RangeSeparation"},
     {"name": "RandomAtomEmbedding"},
+    {"name": "SpeciesGaussianRBF"},
+    {"name": "EdgeEnvelope", "params": {"kind": "squared_cosine"}},
     {
         "name": "Core",
         "params": {
             "lmax": 2,
-            "nwave": 20,
             "num_iterations": 2,
             "nblock": 1,
             "hidden_dims": [32, 32],

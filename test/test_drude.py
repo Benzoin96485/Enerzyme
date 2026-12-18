@@ -96,6 +96,33 @@ def test_periodic_mesh_converges_to_direct_reciprocal_sum():
     torch.testing.assert_close(e, mesh.energy(pos + cell[1], charges))
 
 
+@pytest.mark.parametrize("periodic", [False, True])
+def test_coordinate_vjp_preserves_scf_force_adjoint(periodic):
+    torch.manual_seed(48)
+    layer = DrudeEnergyLayer(scf_tol=1.e-9).double().train()
+    data = _physical()
+    pos = data.pop("Ra")
+    sites = data["site_offset"].requires_grad_()
+    if periodic:
+        i, j = (~torch.eye(len(pos), dtype=torch.bool)).nonzero().T
+        data.update(cell=20 * torch.eye(3, dtype=pos.dtype), pbc=torch.ones(3), idx_i=i, idx_j=j)
+
+    def energy(positions):
+        inputs = dict(data, Ra=positions)
+        if periodic:
+            inputs["vij_lr"] = positions[j] - positions[i]
+        out = layer(inputs)
+        return (out["E_ele_a"] + out["E_pol_a"]).sum()
+
+    reference = energy(pos)
+    derivative, = torch.autograd.grad(reference, pos, create_graph=True)
+    expected, = torch.autograd.grad(derivative.square().sum(), sites)
+    result, vjp = torch.func.vjp(energy, pos)
+    actual, = vjp(torch.ones_like(result))
+    mixed, = torch.autograd.grad(actual.square().sum(), sites)
+    torch.testing.assert_close((result, actual, mixed), (reference, derivative, expected), atol=1.e-10, rtol=1.e-9)
+
+
 def test_periodic_image_forces_and_adjoint():
     torch.manual_seed(48)
     m = build_model("penne", verbose=0).double()
@@ -187,3 +214,53 @@ def test_local_spring_adjoint_matches_schur_complement():
     grad, = torch.autograd.grad(result["E_pol_a"].sum() / layer.ke, x, create_graph=True)
     actual = torch.stack([torch.autograd.grad(t, x, retain_graph=True)[0].flatten() for t in grad.flatten()])
     torch.testing.assert_close(actual, expected, atol=1.e-10, rtol=1.e-8)
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("scf_steps", 1.5), ("scf_depth", True), ("scf_tol", float("nan")), ("scf_tol", 0.),
+])
+def test_invalid_scf_controls_fail_at_build_time(key, value):
+    with pytest.raises(ValueError, match=key):
+        DrudeEnergyLayer(**{key: value})
+
+
+def test_anderson_iteration_and_static_replay_keep_first_converged_result():
+    from enerzyme.models.mp.ops.response import SCFConvergenceError, solve_scf
+
+    x = torch.zeros(2, 3, dtype=torch.double)
+    target = torch.arange(6, dtype=x.dtype).reshape_as(x)
+
+    def update(y):
+        return y * .25 + target * .75
+
+    flag = torch.tensor(True)
+    for depth in (1, 4):
+        controls = dict(depth=depth, steps=28, tol=1.e-8)
+        solution = solve_scf(update, x, **controls)
+        replay = solve_scf(update, x, replay=flag, **controls)
+        assert flag and torch.equal(solution, replay)
+        torch.testing.assert_close(solution, target, atol=1.e-8, rtol=0)
+    with pytest.raises(SCFConvergenceError, match="within 1 iterations"):
+        solve_scf(update, x, depth=2, steps=1, tol=1.e-8)
+    solve_scf(update, x, depth=2, steps=1, tol=1.e-8, replay=flag)
+    assert not flag
+
+
+def test_frozen_scf_only_changes_mixed_derivative():
+    torch.manual_seed(48)
+    data = _physical()
+    sites = data["site_offset"].requires_grad_()
+
+    def evaluate(adjoint):
+        layer = DrudeEnergyLayer(scf_tol=1.e-11, adjoint=adjoint).double()
+        energy = layer(data)["E_pol_a"].sum()
+        force, = torch.autograd.grad(-energy, data["Ra"], create_graph=True)
+        mixed, = torch.autograd.grad(force.square().sum(), sites)
+        return energy, force, mixed
+
+    reference = evaluate("local_spring")
+    frozen = evaluate("frozen")
+    torch.testing.assert_close(reference[:2], frozen[:2])
+    assert (reference[2] - frozen[2]).abs().max() > 1.e-8
+    with pytest.raises(ValueError, match="adjoint"):
+        DrudeEnergyLayer(adjoint="unrecognized")

@@ -1,0 +1,413 @@
+{
+  "commands": {
+    "cuda": "python -m scripts.bench_layer_fusion --out so3lr_cuda.json",
+    "cpu": "python -m scripts.bench_layer_fusion --device cpu --repeats 6 --out so3lr_cpu.json",
+    "inspection": "python -m scripts.profile_layers --plans --only so3lr physnet schnet --out plans.json"
+  },
+  "notes": [
+    "Same initialized SO3LR parameters, first 545-atom HcgC frame for timing. Check frames 0, 3 and 6.",
+    "plain = regular stack, window = reuse cutoff only, joint = reuse cutoff and evaluate both long-range energy terms together.",
+    "CPU uses pruning beyond the maximum cutoff. CUDA compiles forward and pullbacks lazily. Training is run after inference and can reuse the compiler cache.",
+    "Max errors use the plain path as reference. max_grad_scaled is the maximum over parameter tensors of max(abs(candidate-reference)) / (1+max(abs(reference))). All participating parameter names must agree.",
+    "Reported training times exclude optimizer updates. These are synthetic-weight checks, not a measurement of prediction accuracy."
+  ],
+  "cuda": {
+    "device": "Tesla V100-PCIE-32GB",
+    "torch": "2.13.0+cu126",
+    "seed": 241,
+    "repeats": 14,
+    "plan": {
+      "window_source": 1,
+      "window_consumers": [
+        "embed"
+      ],
+      "projections": [],
+      "pairs": [
+        5
+      ],
+      "skipped": []
+    },
+    "protocol": "Initialized SO3LR FP32. Frozen E+F or backward of mean(E\u00b2)+mean(F\u00b2) without optimizer. Compare all frames against plain. Also check a pure force loss on first frame. First call includes any compilation with available disk cache. Three warmups, alternating synchronized medians on first frame, incremental peak MiB on CUDA.",
+    "source": "HcgC 545 atoms, 296480 directed long-range edges",
+    "energy_forces": {
+      "first_ms": {
+        "plain": 2355.697,
+        "joint": 14108.775
+      },
+      "median_ms": {
+        "plain": 27.936,
+        "window": 27.57,
+        "joint": 23.159
+      },
+      "speedup": 1.206,
+      "peak_extra_mib": {
+        "plain": 394.73,
+        "window": 394.41,
+        "joint": 322.51
+      },
+      "max_errors": {
+        "0": {
+          "E": 3.0517578125e-05,
+          "Fa": 3.814697265625e-06,
+          "E_ele_a": 8.83638858795166e-06,
+          "E_disp_a": 1.6763806343078613e-08,
+          "gradients": 0,
+          "max_grad_abs": 0.0,
+          "max_grad_scaled": 0.0
+        },
+        "3": {
+          "E": 9.1552734375e-05,
+          "Fa": 6.67572021484375e-06,
+          "E_ele_a": 1.33514404296875e-05,
+          "E_disp_a": 1.4901161193847656e-08,
+          "gradients": 0,
+          "max_grad_abs": 0.0,
+          "max_grad_scaled": 0.0
+        },
+        "6": {
+          "E": 6.103515625e-05,
+          "Fa": 4.291534423828125e-06,
+          "E_ele_a": 9.775161743164062e-06,
+          "E_disp_a": 1.1175870895385742e-08,
+          "gradients": 0,
+          "max_grad_abs": 0.0,
+          "max_grad_scaled": 0.0
+        }
+      }
+    },
+    "force_training": {
+      "first_ms": {
+        "plain": 673.21,
+        "joint": 31391.006
+      },
+      "median_ms": {
+        "plain": 90.03,
+        "window": 88.012,
+        "joint": 75.191
+      },
+      "speedup": 1.197,
+      "peak_extra_mib": {
+        "plain": 1007.61,
+        "window": 1007.12,
+        "joint": 838.29
+      },
+      "max_errors": {
+        "0": {
+          "E": 0.0001220703125,
+          "Fa": 4.76837158203125e-06,
+          "E_ele_a": 1.239776611328125e-05,
+          "E_disp_a": 1.30385160446167e-08,
+          "gradients": 121,
+          "max_grad_abs": 0.3125,
+          "max_grad_scaled": 1.1661763071988275e-06
+        },
+        "3": {
+          "E": 6.103515625e-05,
+          "Fa": 3.814697265625e-06,
+          "E_ele_a": 1.1444091796875e-05,
+          "E_disp_a": 1.4901161193847656e-08,
+          "gradients": 121,
+          "max_grad_abs": 0.28125,
+          "max_grad_scaled": 8.744310077432614e-07
+        },
+        "6": {
+          "E": 9.1552734375e-05,
+          "Fa": 5.0067901611328125e-06,
+          "E_ele_a": 9.059906005859375e-06,
+          "E_disp_a": 1.4901161193847656e-08,
+          "gradients": 121,
+          "max_grad_abs": 0.234375,
+          "max_grad_scaled": 1.1040150703867713e-06
+        },
+        "force_loss_first_frame": {
+          "E": 3.0517578125e-05,
+          "Fa": 5.7220458984375e-06,
+          "E_ele_a": 6.4373016357421875e-06,
+          "E_disp_a": 2.2351741790771484e-08,
+          "gradients": 121,
+          "max_grad_abs": 2.0265579223632812e-06,
+          "max_grad_scaled": 7.487828451033869e-07
+        }
+      }
+    }
+  },
+  "cpu": {
+    "device": "CPU, 2 threads",
+    "torch": "2.13.0+cu126",
+    "seed": 241,
+    "repeats": 6,
+    "plan": {
+      "window_source": 1,
+      "window_consumers": [
+        "embed"
+      ],
+      "projections": [],
+      "pairs": [
+        5
+      ],
+      "skipped": []
+    },
+    "protocol": "Initialized SO3LR FP32. Frozen E+F or backward of mean(E\u00b2)+mean(F\u00b2) without optimizer. Compare all frames against plain. Also check a pure force loss on first frame. First call includes any compilation with available disk cache. Three warmups, alternating synchronized medians on first frame, incremental peak MiB on CUDA.",
+    "source": "HcgC 545 atoms, 296480 directed long-range edges",
+    "energy_forces": {
+      "first_ms": {
+        "plain": 562.864,
+        "joint": 417.304
+      },
+      "median_ms": {
+        "plain": 519.049,
+        "window": 533.522,
+        "joint": 492.207
+      },
+      "speedup": 1.055,
+      "peak_extra_mib": {},
+      "max_errors": {
+        "0": {
+          "E": 0.0,
+          "Fa": 2.86102294921875e-06,
+          "E_ele_a": 0.0,
+          "E_disp_a": 0.0,
+          "gradients": 0,
+          "max_grad_abs": 0.0,
+          "max_grad_scaled": 0.0
+        },
+        "3": {
+          "E": 0.0,
+          "Fa": 1.9073486328125e-06,
+          "E_ele_a": 0.0,
+          "E_disp_a": 0.0,
+          "gradients": 0,
+          "max_grad_abs": 0.0,
+          "max_grad_scaled": 0.0
+        },
+        "6": {
+          "E": 0.0,
+          "Fa": 1.9073486328125e-06,
+          "E_ele_a": 0.0,
+          "E_disp_a": 0.0,
+          "gradients": 0,
+          "max_grad_abs": 0.0,
+          "max_grad_scaled": 0.0
+        }
+      }
+    },
+    "force_training": {
+      "first_ms": {
+        "plain": 2902.046,
+        "joint": 1257.794
+      },
+      "median_ms": {
+        "plain": 1378.576,
+        "window": 1411.579,
+        "joint": 1333.228
+      },
+      "speedup": 1.034,
+      "peak_extra_mib": {},
+      "max_errors": {
+        "0": {
+          "E": 0.0,
+          "Fa": 1.9073486328125e-06,
+          "E_ele_a": 0.0,
+          "E_disp_a": 0.0,
+          "gradients": 121,
+          "max_grad_abs": 0.125,
+          "max_grad_scaled": 3.359270541120537e-07
+        },
+        "3": {
+          "E": 0.0,
+          "Fa": 1.9073486328125e-06,
+          "E_ele_a": 0.0,
+          "E_disp_a": 0.0,
+          "gradients": 121,
+          "max_grad_abs": 0.140625,
+          "max_grad_scaled": 4.3147772382987825e-07
+        },
+        "6": {
+          "E": 0.0,
+          "Fa": 1.9073486328125e-06,
+          "E_ele_a": 0.0,
+          "E_disp_a": 0.0,
+          "gradients": 121,
+          "max_grad_abs": 0.125,
+          "max_grad_scaled": 4.648480995527987e-07
+        },
+        "force_loss_first_frame": {
+          "E": 0.0,
+          "Fa": 1.9073486328125e-06,
+          "E_ele_a": 0.0,
+          "E_disp_a": 0.0,
+          "gradients": 121,
+          "max_grad_abs": 1.6689300537109375e-06,
+          "max_grad_scaled": 6.153210547481909e-07
+        }
+      }
+    }
+  },
+  "inspection": {
+    "so3lr": {
+      "window_source": 1,
+      "window_consumers": [
+        "embed"
+      ],
+      "projections": [],
+      "pairs": [
+        5
+      ],
+      "skipped": [],
+      "layers": {
+        "pre_sequence.1": {
+          "layer": "RangeSeparationLayer",
+          "distance": "Dij_sr",
+          "window": "cutoff_values_sr",
+          "cutoff": 4.5,
+          "cuton": 0.0
+        },
+        "post_sequence.5": {
+          "layer": "ElectrostaticEnergyLayer",
+          "inputs": {
+            "Dij_lr": "Dij_lr",
+            "Qa": "Qa",
+            "Ra": "Ra",
+            "_md_dense_coulomb": "_md_dense_coulomb",
+            "idx_i": "idx_i",
+            "idx_j": "idx_j"
+          },
+          "outputs": {
+            "E_ele_a": "E_ele_a"
+          },
+          "cutoff": 12.0
+        },
+        "post_sequence.6": {
+          "layer": "TSQDODispersionEnergyLayer",
+          "inputs": {
+            "Dij_lr": "Dij_lr",
+            "Za": "Za",
+            "ha": "ha",
+            "idx_i": "idx_i",
+            "idx_j": "idx_j"
+          },
+          "outputs": {
+            "E_disp_a": "E_disp_a"
+          },
+          "cutoff": 12.0
+        }
+      }
+    },
+    "physnet": {
+      "window_source": null,
+      "window_consumers": [],
+      "projections": [
+        [
+          "blocks.0.interaction.k2f",
+          "blocks.1.interaction.k2f",
+          "blocks.2.interaction.k2f",
+          "blocks.3.interaction.k2f",
+          "blocks.4.interaction.k2f"
+        ]
+      ],
+      "pairs": [],
+      "skipped": [],
+      "layers": {
+        "blocks.0.interaction.k2f": {
+          "layer": "DenseLayer",
+          "basis": "rbf",
+          "weight_shape": [
+            128,
+            64
+          ],
+          "bias": false
+        },
+        "blocks.1.interaction.k2f": {
+          "layer": "DenseLayer",
+          "basis": "rbf",
+          "weight_shape": [
+            128,
+            64
+          ],
+          "bias": false
+        },
+        "blocks.2.interaction.k2f": {
+          "layer": "DenseLayer",
+          "basis": "rbf",
+          "weight_shape": [
+            128,
+            64
+          ],
+          "bias": false
+        },
+        "blocks.3.interaction.k2f": {
+          "layer": "DenseLayer",
+          "basis": "rbf",
+          "weight_shape": [
+            128,
+            64
+          ],
+          "bias": false
+        },
+        "blocks.4.interaction.k2f": {
+          "layer": "DenseLayer",
+          "basis": "rbf",
+          "weight_shape": [
+            128,
+            64
+          ],
+          "bias": false
+        }
+      }
+    },
+    "schnet": {
+      "window_source": null,
+      "window_consumers": [],
+      "projections": [
+        [
+          "blocks.0.message.filter.0",
+          "blocks.1.message.filter.0",
+          "blocks.2.message.filter.0",
+          "blocks.3.message.filter.0"
+        ]
+      ],
+      "pairs": [],
+      "skipped": [
+        "embed has no matching short-range window"
+      ],
+      "layers": {
+        "blocks.0.message.filter.0": {
+          "layer": "Linear",
+          "basis": "rbf",
+          "weight_shape": [
+            128,
+            128
+          ],
+          "bias": true
+        },
+        "blocks.1.message.filter.0": {
+          "layer": "Linear",
+          "basis": "rbf",
+          "weight_shape": [
+            128,
+            128
+          ],
+          "bias": true
+        },
+        "blocks.2.message.filter.0": {
+          "layer": "Linear",
+          "basis": "rbf",
+          "weight_shape": [
+            128,
+            128
+          ],
+          "bias": true
+        },
+        "blocks.3.message.filter.0": {
+          "layer": "Linear",
+          "basis": "rbf",
+          "weight_shape": [
+            128,
+            128
+          ],
+          "bias": true
+        }
+      }
+    }
+  }
+}

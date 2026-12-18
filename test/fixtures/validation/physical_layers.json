@@ -1,0 +1,868 @@
+{
+  "commands": [
+    "python -m scripts.bench_physical_layers --device cpu --repeats 3 --out cpu.json",
+    "python -m scripts.bench_physical_layers --device cuda --repeats 6 --out cuda.json",
+    "python -m scripts.bench_physical_layers --device cuda --models --repeats 6 --out models.json",
+    "python -m scripts.bench_physical_layers --device cuda --models schnet physnet --frames 3 6 --repeats 6 --out extra.json"
+  ],
+  "notes": "CUDA jobs 6491232 and 6491245. All runs compare the same in-tree model with and without the transformations in scripts.bench_physical_layers.reference. Peak order is explicit then optimized, relative to warm allocation. Other optimizations are held fixed. Force loss is a mean square against a fixed random target. max_abs_gradient compares participating parameter gradients. The D3 trainable path uses explicit pair interpolation and only changes CUDA gradient accumulation. At 128 atoms it retains the original implementation.",
+  "layers_cpu": {
+    "torch": "2.13.0+cu126",
+    "device": "Intel Xeon Gold 6130 CPU @ 2.10GHz",
+    "precision": "FP32",
+    "seed": 81,
+    "threads": 1,
+    "samples": 6,
+    "protocol": "Interleaved ABBA medians. Two warmups per block. Peak bytes above block baseline. First includes forward and input gradients. Mixed adds the derivative of a coordinate VJP against all inputs and trainable parameters.",
+    "source": "HcgC frame 0. First N atoms. Explicit directed pairs for frozen or trainable D3 and charge-dependent D4. Distinct upper pairs for weighted Coulomb with 48 channels. The pair construction sweep uses interleaved equal-size molecules.",
+    "pair_construction": [
+      {
+        "atoms": 256,
+        "molecules": 16,
+        "reference_ms": 0.4250595229677856,
+        "factored_ms": 0.11269497917965055,
+        "speedup": 3.7717698344855726,
+        "max_abs_delta": 0.0
+      },
+      {
+        "atoms": 1024,
+        "molecules": 16,
+        "reference_ms": 12.068782933056355,
+        "factored_ms": 0.2890090108849108,
+        "speedup": 41.759192545945865,
+        "max_abs_delta": 0.0
+      },
+      {
+        "atoms": 2048,
+        "molecules": 128,
+        "reference_ms": 41.26478498801589,
+        "factored_ms": 0.27099496219307184,
+        "speedup": 152.2714099704059,
+        "max_abs_delta": 0.0
+      },
+      {
+        "atoms": 4096,
+        "molecules": 256,
+        "reference_ms": 147.1180060179904,
+        "factored_ms": 0.5050065228715539,
+        "speedup": 291.3190213493722,
+        "max_abs_delta": 0.0
+      },
+      {
+        "atoms": 4096,
+        "molecules": 64,
+        "reference_ms": 155.6902005104348,
+        "factored_ms": 0.9390889317728579,
+        "speedup": 165.78855872203206,
+        "max_abs_delta": 0.0
+      }
+    ],
+    "layers": [
+      {
+        "layer": "coulomb",
+        "atoms": 128,
+        "pairs": 8128,
+        "forward": {
+          "reference_ms": 2.690741966944188,
+          "factored_ms": 1.851819979492575,
+          "speedup": 1.4530256702822104,
+          "max_abs_delta": 6.984919309616089e-10
+        },
+        "first": {
+          "reference_ms": 6.382902967743576,
+          "factored_ms": 4.0164729580283165,
+          "speedup": 1.5891811134904137,
+          "max_abs_delta": 6.984919309616089e-10
+        },
+        "mixed": {
+          "reference_ms": 10.224907484371215,
+          "factored_ms": 8.329406031407416,
+          "speedup": 1.2275674214723709,
+          "max_abs_delta": 6.984919309616089e-10
+        }
+      },
+      {
+        "layer": "coulomb",
+        "atoms": 545,
+        "pairs": 148240,
+        "forward": {
+          "reference_ms": 61.53059145435691,
+          "factored_ms": 47.415877983439714,
+          "speedup": 1.2976790491119208,
+          "max_abs_delta": 1.7462298274040222e-09
+        },
+        "first": {
+          "reference_ms": 134.67315898742527,
+          "factored_ms": 77.31705199694261,
+          "speedup": 1.7418299781107889,
+          "max_abs_delta": 1.7462298274040222e-09
+        },
+        "mixed": {
+          "reference_ms": 177.64334799721837,
+          "factored_ms": 152.86221349379048,
+          "speedup": 1.1621141938026074,
+          "max_abs_delta": 1.7462298274040222e-09
+        }
+      },
+      {
+        "layer": "d3",
+        "atoms": 128,
+        "pairs": 16256,
+        "forward": {
+          "reference_ms": 8.485897036734968,
+          "factored_ms": 3.052279003895819,
+          "speedup": 2.7801839300745033,
+          "max_abs_delta": 2.7939677238464355e-09
+        },
+        "first": {
+          "reference_ms": 17.397732008248568,
+          "factored_ms": 6.034506484866142,
+          "speedup": 2.883041397317263,
+          "max_abs_delta": 2.7939677238464355e-09
+        },
+        "mixed": {
+          "reference_ms": 40.83065048325807,
+          "factored_ms": 13.959124975372106,
+          "speedup": 2.9250150389293763,
+          "max_abs_delta": 2.7939677238464355e-09
+        }
+      },
+      {
+        "layer": "d3",
+        "atoms": 545,
+        "pairs": 296480,
+        "forward": {
+          "reference_ms": 208.66692898562178,
+          "factored_ms": 35.53561744047329,
+          "speedup": 5.872050185568483,
+          "max_abs_delta": 2.7939677238464355e-09
+        },
+        "first": {
+          "reference_ms": 390.917573007755,
+          "factored_ms": 71.17351453052834,
+          "speedup": 5.492458474002705,
+          "max_abs_delta": 2.7939677238464355e-09
+        },
+        "mixed": {
+          "reference_ms": 829.2039285297506,
+          "factored_ms": 208.7535564787686,
+          "speedup": 3.9721667142666632,
+          "max_abs_delta": 2.7939677238464355e-09
+        }
+      },
+      {
+        "layer": "d3_trainable",
+        "atoms": 128,
+        "pairs": 16256,
+        "forward": {
+          "reference_ms": 7.9452969948761165,
+          "factored_ms": 8.450443448964506,
+          "speedup": 0.9402224916196216,
+          "max_abs_delta": 0.0
+        },
+        "first": {
+          "reference_ms": 15.548002033028752,
+          "factored_ms": 15.995106019545346,
+          "speedup": 0.9720474508909005,
+          "max_abs_delta": 0.0
+        },
+        "mixed": {
+          "reference_ms": 46.83861345984042,
+          "factored_ms": 46.43211601069197,
+          "speedup": 1.0087546613007006,
+          "max_abs_delta": 0.0
+        }
+      },
+      {
+        "layer": "d3_trainable",
+        "atoms": 545,
+        "pairs": 296480,
+        "forward": {
+          "reference_ms": 206.0311174718663,
+          "factored_ms": 207.7552599948831,
+          "speedup": 0.9917010884679442,
+          "max_abs_delta": 0.0
+        },
+        "first": {
+          "reference_ms": 398.2667629607022,
+          "factored_ms": 402.25546597503126,
+          "speedup": 0.9900841545939946,
+          "max_abs_delta": 0.0
+        },
+        "mixed": {
+          "reference_ms": 971.5492010000162,
+          "factored_ms": 974.8773999745026,
+          "speedup": 0.9965860333057537,
+          "max_abs_delta": 0.0
+        }
+      },
+      {
+        "layer": "d4",
+        "atoms": 128,
+        "pairs": 16256,
+        "forward": {
+          "reference_ms": 6.713460432365537,
+          "factored_ms": 3.269339504186064,
+          "speedup": 2.0534607751105747,
+          "max_abs_delta": 1.862645149230957e-09
+        },
+        "first": {
+          "reference_ms": 16.410300508141518,
+          "factored_ms": 6.823354982770979,
+          "speedup": 2.40501931228518,
+          "max_abs_delta": 1.862645149230957e-09
+        },
+        "mixed": {
+          "reference_ms": 40.52997299004346,
+          "factored_ms": 14.217800518963486,
+          "speedup": 2.8506499958263727,
+          "max_abs_delta": 1.862645149230957e-09
+        }
+      },
+      {
+        "layer": "d4",
+        "atoms": 545,
+        "pairs": 296480,
+        "forward": {
+          "reference_ms": 144.51568049844354,
+          "factored_ms": 42.32957202475518,
+          "speedup": 3.414059570787247,
+          "max_abs_delta": 1.862645149230957e-09
+        },
+        "first": {
+          "reference_ms": 335.2350125205703,
+          "factored_ms": 117.78069246793166,
+          "speedup": 2.8462645744067543,
+          "max_abs_delta": 3.725290298461914e-09
+        },
+        "mixed": {
+          "reference_ms": 865.96186645329,
+          "factored_ms": 227.66220243647695,
+          "speedup": 3.803713823312034,
+          "max_abs_delta": 1.8044374883174896e-08
+        }
+      }
+    ]
+  },
+  "layers_cuda": {
+    "torch": "2.13.0+cu126",
+    "device": "Tesla V100-PCIE-32GB",
+    "precision": "FP32",
+    "seed": 81,
+    "threads": 1,
+    "samples": 12,
+    "protocol": "Interleaved ABBA medians. Two warmups per block. Peak bytes above block baseline. First includes forward and input gradients. Mixed adds the derivative of a coordinate VJP against all inputs and trainable parameters.",
+    "source": "HcgC frame 0. First N atoms. Explicit directed pairs for frozen or trainable D3 and charge-dependent D4. Distinct upper pairs for weighted Coulomb with 48 channels. The pair construction sweep uses interleaved equal-size molecules.",
+    "pair_construction": [
+      {
+        "atoms": 256,
+        "molecules": 16,
+        "reference_ms": 0.16701349522918463,
+        "factored_ms": 0.16666651936247945,
+        "speedup": 1.0020818570402286,
+        "max_abs_delta": 0.0,
+        "incremental_peak_bytes": [
+          1077248,
+          1077248
+        ]
+      },
+      {
+        "atoms": 1024,
+        "molecules": 16,
+        "reference_ms": 0.1667924807406962,
+        "factored_ms": 0.17061352264136076,
+        "speedup": 0.9776041087393957,
+        "max_abs_delta": 0.0,
+        "incremental_peak_bytes": [
+          17284608,
+          17284608
+        ]
+      },
+      {
+        "atoms": 2048,
+        "molecules": 128,
+        "reference_ms": 0.32816402381286025,
+        "factored_ms": 0.33913651714101434,
+        "speedup": 0.9676457922589572,
+        "max_abs_delta": 0.0,
+        "incremental_peak_bytes": [
+          69196800,
+          466944
+        ]
+      },
+      {
+        "atoms": 4096,
+        "molecules": 256,
+        "reference_ms": 1.0001594782806933,
+        "factored_ms": 0.33814297057688236,
+        "speedup": 2.9578005911948733,
+        "max_abs_delta": 0.0,
+        "incremental_peak_bytes": [
+          276822016,
+          933888
+        ]
+      },
+      {
+        "atoms": 4096,
+        "molecules": 64,
+        "reference_ms": 1.0209665051661432,
+        "factored_ms": 0.34079403849318624,
+        "speedup": 2.9958461412069455,
+        "max_abs_delta": 0.0,
+        "incremental_peak_bytes": [
+          276822016,
+          3293184
+        ]
+      }
+    ],
+    "layers": [
+      {
+        "layer": "coulomb",
+        "atoms": 128,
+        "pairs": 8128,
+        "forward": {
+          "reference_ms": 0.7807665388099849,
+          "factored_ms": 0.7880080374889076,
+          "speedup": 0.9908103745971949,
+          "max_abs_delta": 8.149072527885437e-10,
+          "incremental_peak_bytes": [
+            4943872,
+            4943872
+          ]
+        },
+        "first": {
+          "reference_ms": 1.914385473355651,
+          "factored_ms": 1.836617011576891,
+          "speedup": 1.0423433199673944,
+          "max_abs_delta": 9.313225746154785e-10,
+          "incremental_peak_bytes": [
+            9886720,
+            6798848
+          ]
+        },
+        "mixed": {
+          "reference_ms": 3.4335904638282955,
+          "factored_ms": 3.375548985786736,
+          "speedup": 1.0171946780467271,
+          "max_abs_delta": 9.313225746154785e-10,
+          "incremental_peak_bytes": [
+            11537920,
+            9784320
+          ]
+        }
+      },
+      {
+        "layer": "coulomb",
+        "atoms": 545,
+        "pairs": 148240,
+        "forward": {
+          "reference_ms": 1.6057930188253522,
+          "factored_ms": 0.9225639514625072,
+          "speedup": 1.7405763755236119,
+          "max_abs_delta": 4.190951585769653e-09,
+          "incremental_peak_bytes": [
+            90135552,
+            7713280
+          ]
+        },
+        "first": {
+          "reference_ms": 4.079549456946552,
+          "factored_ms": 2.8130305581726134,
+          "speedup": 1.4502328974331113,
+          "max_abs_delta": 3.259629011154175e-09,
+          "incremental_peak_bytes": [
+            180267520,
+            13221376
+          ]
+        },
+        "mixed": {
+          "reference_ms": 6.274233979638666,
+          "factored_ms": 4.721360455732793,
+          "speedup": 1.3289038272899363,
+          "max_abs_delta": 2.7939677238464355e-09,
+          "incremental_peak_bytes": [
+            211672064,
+            30557184
+          ]
+        }
+      },
+      {
+        "layer": "d3",
+        "atoms": 128,
+        "pairs": 16256,
+        "forward": {
+          "reference_ms": 1.0708990157581866,
+          "factored_ms": 1.0775564587675035,
+          "speedup": 0.9938217223281909,
+          "max_abs_delta": 7.450580596923828e-09,
+          "incremental_peak_bytes": [
+            12371456,
+            12371456
+          ]
+        },
+        "first": {
+          "reference_ms": 2.7430809568613768,
+          "factored_ms": 2.7972920215688646,
+          "speedup": 0.9806201625395251,
+          "max_abs_delta": 4.6566128730773926e-09,
+          "incremental_peak_bytes": [
+            16012800,
+            16012800
+          ]
+        },
+        "mixed": {
+          "reference_ms": 5.334559537004679,
+          "factored_ms": 5.368573998566717,
+          "speedup": 0.9936641533541088,
+          "max_abs_delta": 8.381903171539307e-09,
+          "incremental_peak_bytes": [
+            32075264,
+            32075264
+          ]
+        }
+      },
+      {
+        "layer": "d3",
+        "atoms": 545,
+        "pairs": 296480,
+        "forward": {
+          "reference_ms": 2.2336984402500093,
+          "factored_ms": 1.778853009454906,
+          "speedup": 1.2556959053825822,
+          "max_abs_delta": 1.1175870895385742e-08,
+          "incremental_peak_bytes": [
+            226651648,
+            31561216
+          ]
+        },
+        "first": {
+          "reference_ms": 5.336159490980208,
+          "factored_ms": 3.802114981226623,
+          "speedup": 1.4034713619467336,
+          "max_abs_delta": 1.862645149230957e-08,
+          "incremental_peak_bytes": [
+            293065216,
+            53201920
+          ]
+        },
+        "mixed": {
+          "reference_ms": 11.991622450295836,
+          "factored_ms": 6.323900481220335,
+          "speedup": 1.8962383241018035,
+          "max_abs_delta": 9.313225746154785e-09,
+          "incremental_peak_bytes": [
+            590253568,
+            95719424
+          ]
+        }
+      },
+      {
+        "layer": "d3_trainable",
+        "atoms": 128,
+        "pairs": 16256,
+        "forward": {
+          "reference_ms": 1.0720975114963949,
+          "factored_ms": 1.0721025173552334,
+          "speedup": 0.9999953308020851,
+          "max_abs_delta": 4.6566128730773926e-09,
+          "incremental_peak_bytes": [
+            12371456,
+            12371456
+          ]
+        },
+        "first": {
+          "reference_ms": 2.736208029091358,
+          "factored_ms": 2.789524442050606,
+          "speedup": 0.9808869167247538,
+          "max_abs_delta": 3.725290298461914e-09,
+          "incremental_peak_bytes": [
+            16142848,
+            16142848
+          ]
+        },
+        "mixed": {
+          "reference_ms": 10.871130507439375,
+          "factored_ms": 10.94599801581353,
+          "speedup": 0.9931602848579002,
+          "max_abs_delta": 6.51925802230835e-09,
+          "incremental_peak_bytes": [
+            32985600,
+            32985600
+          ]
+        }
+      },
+      {
+        "layer": "d3_trainable",
+        "atoms": 545,
+        "pairs": 296480,
+        "forward": {
+          "reference_ms": 2.2376495180651546,
+          "factored_ms": 2.2338469862006605,
+          "speedup": 1.0017022347045181,
+          "max_abs_delta": 1.1175870895385742e-08,
+          "incremental_peak_bytes": [
+            226651648,
+            226651648
+          ]
+        },
+        "first": {
+          "reference_ms": 5.337824986781925,
+          "factored_ms": 5.594534508418292,
+          "speedup": 0.954114230370715,
+          "max_abs_delta": 9.313225746154785e-09,
+          "incremental_peak_bytes": [
+            295437824,
+            293895168
+          ]
+        },
+        "mixed": {
+          "reference_ms": 141.582005424425,
+          "factored_ms": 16.03037246968597,
+          "speedup": 8.832109527845459,
+          "max_abs_delta": 1.0943040251731873e-08,
+          "incremental_peak_bytes": [
+            605957120,
+            604532736
+          ]
+        }
+      },
+      {
+        "layer": "d4",
+        "atoms": 128,
+        "pairs": 16256,
+        "forward": {
+          "reference_ms": 1.746588503010571,
+          "factored_ms": 1.7459035152569413,
+          "speedup": 1.0003923399819312,
+          "max_abs_delta": 2.7939677238464355e-09,
+          "incremental_peak_bytes": [
+            11128320,
+            11128320
+          ]
+        },
+        "first": {
+          "reference_ms": 3.577040450181812,
+          "factored_ms": 3.679416491650045,
+          "speedup": 0.9721760116853958,
+          "max_abs_delta": 4.6566128730773926e-09,
+          "incremental_peak_bytes": [
+            12044800,
+            12044800
+          ]
+        },
+        "mixed": {
+          "reference_ms": 6.807664525695145,
+          "factored_ms": 6.673757452517748,
+          "speedup": 1.0200647197819392,
+          "max_abs_delta": 6.28642737865448e-09,
+          "incremental_peak_bytes": [
+            20160512,
+            20160512
+          ]
+        }
+      },
+      {
+        "layer": "d4",
+        "atoms": 545,
+        "pairs": 296480,
+        "forward": {
+          "reference_ms": 2.3070460301823914,
+          "factored_ms": 2.0651674713008106,
+          "speedup": 1.1171229753726588,
+          "max_abs_delta": 6.51925802230835e-09,
+          "incremental_peak_bytes": [
+            202829312,
+            39262720
+          ]
+        },
+        "first": {
+          "reference_ms": 4.4395310105755925,
+          "factored_ms": 4.414010560140014,
+          "speedup": 1.0057816922021068,
+          "max_abs_delta": 5.587935447692871e-09,
+          "incremental_peak_bytes": [
+            219253760,
+            56604672
+          ]
+        },
+        "mixed": {
+          "reference_ms": 8.534781460184604,
+          "factored_ms": 7.629145053215325,
+          "speedup": 1.118707456818847,
+          "max_abs_delta": 3.3527612686157227e-08,
+          "incremental_peak_bytes": [
+            368038400,
+            102066688
+          ]
+        }
+      }
+    ]
+  },
+  "models": {
+    "torch": "2.13.0+cu126",
+    "device": "Tesla V100-PCIE-32GB",
+    "samples": 12,
+    "precision": "FP32",
+    "threads": 1,
+    "source": "HcgC 545. All directed candidate edges, model defaults and initialized weights.",
+    "protocol": "Same model and inputs, toggling the explicit dispersion or Coulomb contractions only. Frozen E+F and backward of a force loss. Paired ABBA, two warmups per block, synchronized medians. Trainable D3 keeps the full pair softmax and reduces gradients by atom before species.",
+    "results": [
+      {
+        "architecture": "tensornet2",
+        "atoms": 545,
+        "seed": 241,
+        "energy_forces": {
+          "reference_ms": 36.41000995412469,
+          "factored_ms": 36.18705953704193,
+          "speedup": 1.0061610537008274,
+          "max_abs_delta": 1.1444091796875e-05,
+          "incremental_peak_bytes": [
+            904051712,
+            819363840
+          ],
+          "max_abs_energy": 3.814697265625e-06,
+          "max_abs_force": 4.991888999938965e-07
+        },
+        "force_loss": {
+          "reference_ms": 98.46420597750694,
+          "factored_ms": 97.35432954039425,
+          "speedup": 1.011400380880361,
+          "max_abs_delta": 3.814697265625e-06,
+          "incremental_peak_bytes": [
+            2191807488,
+            2050767872
+          ],
+          "max_abs_energy": 0.0,
+          "max_abs_force": 5.364418029785156e-07,
+          "gradients": 73,
+          "max_abs_gradient": 2.9802322387695312e-08
+        },
+        "frame": 0
+      },
+      {
+        "architecture": "physnet",
+        "atoms": 545,
+        "seed": 241,
+        "energy_forces": {
+          "reference_ms": 20.25862195296213,
+          "factored_ms": 20.597839553374797,
+          "speedup": 0.9835313990317451,
+          "max_abs_delta": 7.82310962677002e-08,
+          "incremental_peak_bytes": [
+            1006225408,
+            835797504
+          ],
+          "max_abs_energy": 0.0,
+          "max_abs_force": 7.82310962677002e-08
+        },
+        "force_loss": {
+          "reference_ms": 190.2185479993932,
+          "factored_ms": 64.49805398005992,
+          "speedup": 2.949213755475487,
+          "max_abs_delta": 4.76837158203125e-07,
+          "incremental_peak_bytes": [
+            1917377536,
+            1915223552
+          ],
+          "max_abs_energy": 0.0,
+          "max_abs_force": 2.2351741790771484e-08,
+          "gradients": 175,
+          "max_abs_gradient": 5.20230969414115e-10
+        },
+        "frame": 0
+      },
+      {
+        "architecture": "schnet",
+        "atoms": 545,
+        "seed": 241,
+        "energy_forces": {
+          "reference_ms": 10.220935044344515,
+          "factored_ms": 9.646884980611503,
+          "speedup": 1.0595062618541373,
+          "max_abs_delta": 4.76837158203125e-06,
+          "incremental_peak_bytes": [
+            528057856,
+            281333760
+          ],
+          "max_abs_energy": 7.62939453125e-06,
+          "max_abs_force": 4.291534423828125e-06
+        },
+        "force_loss": {
+          "reference_ms": 156.5998134901747,
+          "factored_ms": 31.081419554539025,
+          "speedup": 5.038373913887257,
+          "max_abs_delta": 1.52587890625e-05,
+          "incremental_peak_bytes": [
+            1001024512,
+            998397440
+          ],
+          "max_abs_energy": 0.0,
+          "max_abs_force": 5.4836273193359375e-06,
+          "gradients": 47,
+          "max_abs_gradient": 1.0728836059570312e-06
+        },
+        "frame": 0
+      },
+      {
+        "architecture": "spookynet",
+        "atoms": 545,
+        "seed": 241,
+        "energy_forces": {
+          "reference_ms": 33.23110600467771,
+          "factored_ms": 33.37508498225361,
+          "speedup": 0.9956860341283789,
+          "max_abs_delta": 3.5762786865234375e-07,
+          "incremental_peak_bytes": [
+            461226496,
+            321393152
+          ],
+          "max_abs_energy": 3.814697265625e-05,
+          "max_abs_force": 2.980232238769531e-07
+        },
+        "force_loss": {
+          "reference_ms": 112.44030098896474,
+          "factored_ms": 113.27223456464708,
+          "speedup": 0.9926554501296826,
+          "max_abs_delta": 3.0517578125e-05,
+          "incremental_peak_bytes": [
+            825384960,
+            730674176
+          ],
+          "max_abs_energy": 7.62939453125e-06,
+          "max_abs_force": 4.76837158203125e-07,
+          "gradients": 434,
+          "max_abs_gradient": 7.450580596923828e-09
+        },
+        "frame": 0
+      },
+      {
+        "architecture": "schnet",
+        "atoms": 545,
+        "seed": 241,
+        "frame": 3,
+        "energy_forces": {
+          "reference_ms": 10.50147449132055,
+          "factored_ms": 9.060668002348393,
+          "speedup": 1.1590176892695683,
+          "max_abs_delta": 5.340576171875e-05,
+          "incremental_peak_bytes": [
+            529214464,
+            279280640
+          ],
+          "max_abs_energy": 6.103515625e-05,
+          "max_abs_force": 5.245208740234375e-06
+        },
+        "force_loss": {
+          "reference_ms": 156.60840447526425,
+          "factored_ms": 30.441525974310935,
+          "speedup": 5.144564848931138,
+          "max_abs_delta": 3.814697265625e-05,
+          "incremental_peak_bytes": [
+            1008442880,
+            1004959232
+          ],
+          "max_abs_energy": 3.0517578125e-05,
+          "max_abs_force": 5.245208740234375e-06,
+          "gradients": 47,
+          "max_abs_gradient": 1.7881393432617188e-06
+        }
+      },
+      {
+        "architecture": "physnet",
+        "atoms": 545,
+        "seed": 241,
+        "frame": 3,
+        "energy_forces": {
+          "reference_ms": 20.3731024521403,
+          "factored_ms": 19.797791028395295,
+          "speedup": 1.0290593744988952,
+          "max_abs_delta": 4.76837158203125e-07,
+          "incremental_peak_bytes": [
+            1013793792,
+            843503616
+          ],
+          "max_abs_energy": 4.76837158203125e-07,
+          "max_abs_force": 3.91155481338501e-08
+        },
+        "force_loss": {
+          "reference_ms": 186.2658839672804,
+          "factored_ms": 60.11071754619479,
+          "speedup": 3.0987133671152067,
+          "max_abs_delta": 4.76837158203125e-07,
+          "incremental_peak_bytes": [
+            1929975296,
+            1927144448
+          ],
+          "max_abs_energy": 2.384185791015625e-06,
+          "max_abs_force": 3.073364496231079e-08,
+          "gradients": 175,
+          "max_abs_gradient": 2.764863893389702e-10
+        }
+      },
+      {
+        "architecture": "schnet",
+        "atoms": 545,
+        "seed": 241,
+        "frame": 6,
+        "energy_forces": {
+          "reference_ms": 10.20298048388213,
+          "factored_ms": 8.832427964080125,
+          "speedup": 1.1551727934126144,
+          "max_abs_delta": 1.52587890625e-05,
+          "incremental_peak_bytes": [
+            529664512,
+            279441408
+          ],
+          "max_abs_energy": 7.62939453125e-06,
+          "max_abs_force": 3.814697265625e-06
+        },
+        "force_loss": {
+          "reference_ms": 155.97547049401328,
+          "factored_ms": 30.402907927054912,
+          "speedup": 5.130281316124171,
+          "max_abs_delta": 7.62939453125e-06,
+          "incremental_peak_bytes": [
+            1006938112,
+            1004197888
+          ],
+          "max_abs_energy": 2.288818359375e-05,
+          "max_abs_force": 4.76837158203125e-06,
+          "gradients": 47,
+          "max_abs_gradient": 2.384185791015625e-06
+        }
+      },
+      {
+        "architecture": "physnet",
+        "atoms": 545,
+        "seed": 241,
+        "frame": 6,
+        "energy_forces": {
+          "reference_ms": 20.268691470846534,
+          "factored_ms": 19.620332517661154,
+          "speedup": 1.033045258157667,
+          "max_abs_delta": 1.9073486328125e-06,
+          "incremental_peak_bytes": [
+            1015466496,
+            844073472
+          ],
+          "max_abs_energy": 4.76837158203125e-07,
+          "max_abs_force": 4.6566128730773926e-08
+        },
+        "force_loss": {
+          "reference_ms": 185.298522002995,
+          "factored_ms": 59.56881050951779,
+          "speedup": 3.110663456564881,
+          "max_abs_delta": 9.5367431640625e-07,
+          "incremental_peak_bytes": [
+            1930056192,
+            1927234560
+          ],
+          "max_abs_energy": 9.5367431640625e-07,
+          "max_abs_force": 4.0978193283081055e-08,
+          "gradients": 175,
+          "max_abs_gradient": 9.422365110367537e-10
+        }
+      }
+    ]
+  }
+}

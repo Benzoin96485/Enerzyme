@@ -1,10 +1,12 @@
 """Shared bond and three-body geometry for M3GNet and MatterSim."""
 
+import torch
 from torch import nn
 
 from ..mp.block import BlockState
 from ..mp.core import Embed
 from ..mp.basis.envelope import polynomial_envelope
+from ..mp.nn.guards import can_inline
 from ..layers.atom_embedding import BaseAtomEmbedding
 from ..layers.rbf import BaseRBF, GaussianRBFLayer
 from .basis import joint_zonal_basis
@@ -42,22 +44,50 @@ class MaterialEmbed(Embed):
         joint = joint_zonal_basis(ctx.rbf, angle, second, self.max_l, self.num_rbf)
         envelope = polynomial_envelope(ctx.dist, self.threebody_cutoff, self.envelope_exponent)
         aux = {"threebody": (first, second, joint, envelope)}
+        radial = None
         if self.attention_width is not None:
             radial = inputs.get("graphormer_rbf")
             if radial is None:
                 raise ValueError("graphormer_rbf is required when centrality or attention is enabled")
             if radial.shape != (ctx.num_edges, self.attention_width):
                 raise ValueError(f"graphormer_rbf must be (E, {self.attention_width}), got {tuple(radial.shape)}")
-            if self.centrality is not None:
-                node = node + self.centrality(radial, ctx.dist, ctx.receiver, ctx.num_nodes, self.attention_cutoff)
             aux["attention_mask"] = polynomial_envelope(ctx.dist, self.attention_cutoff, 3)
-        return BlockState(scalar=node, edge=self.edge_embed(ctx.rbf), aux=aux)
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_material import initial_features
+
+            node, edge = initial_features(self, node, ctx, radial, aux)
+        else:
+            node, edge = self.initial_features(node, ctx, radial)
+        return BlockState(scalar=node, edge=edge, aux=aux)
+
+    def initial_features(self, node, ctx, radial):
+        if self.centrality is not None:
+            node = node + self.centrality(radial, ctx.dist, ctx.receiver, ctx.num_nodes, self.attention_cutoff)
+        return node, self.edge_embed(ctx.rbf)
 
 
 class MaterialBlock(M3GNetBlock):
+    def radial_projections(self):
+        """Only the two bond-basis maps consume the unmodified graph RBF."""
+        if type(self) is not MaterialBlock or not can_inline(self):
+            return ()
+        layers = (self.edge_weight, self.node_weight)
+        if all(type(m) is nn.Linear and m.bias is None and can_inline(m) for m in layers):
+            return layers
+        return ()
+
     def forward(self, state, ctx):
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_material import material_step
+
+            return material_step(self, state, ctx)
+        radial_edge = radial_node = None
+        if not torch.compiler.is_compiling() and "_projection_group" in ctx.cache and self.radial_projections():
+            radial_edge = ctx.cache.get(("radial_projection", self.edge_weight))
+            radial_node = ctx.cache.get(("radial_projection", self.node_weight))
         node, edge = super().forward(
-            state.scalar, state.edge, ctx.rbf, ctx.receiver, ctx.sender, *state.aux["threebody"]
+            state.scalar, state.edge, ctx.rbf, ctx.receiver, ctx.sender, *state.aux["threebody"],
+            radial_edge=radial_edge, radial_node=radial_node,
         )
         return BlockState(scalar=node, edge=edge, aux=state.aux)
 

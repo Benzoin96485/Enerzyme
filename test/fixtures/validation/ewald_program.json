@@ -1,0 +1,481 @@
+{
+  "commands": {
+    "cpu": "python -m scripts.bench_ewald_program --device cpu --cycles 7 --out cpurepeat.json",
+    "cuda": "python -m scripts.bench_ewald_program --device cuda --cycles 5 --sides 3 6 8 --out cudafinal.json",
+    "tests": "python -m pytest -q test/test_ewald_program.py test/test_ewald_electrostatics.py test/test_pbc_ewald_end_to_end_smoke.py"
+  },
+  "scope": "EwaldElectrostaticEnergyLayer on its own, comparing use_fused_ewald=False with True. Both sides differentiate energies with respect to positions, charges and the lattice at fixed real-image indices and reciprocal membership. Timing includes recomputing reciprocal membership. No trained model or optimizer.",
+  "environment": "Intel Xeon Gold 6130 and Tesla V100 PCIe. Shared hosts. Measurements describe the tested hardware and are never used as dispatch thresholds.",
+  "cpu": {
+    "device": "CPU, 1 thread",
+    "torch": "2.13.0+cu126",
+    "cycles": 7,
+    "cutoff_real": 4.25,
+    "k_cutoff": 6.15,
+    "protocol": "Jittered triclinic grids with a neutral first channel. Full periodic Ewald layer including mode selection and image distances, excluding neighbor list construction. Two warmups then synchronized ABBA medians. Mixed differentiates sum of squared forces and stress. Phase bytes count one [atoms,modes] matrix. Array order is baseline then use_fused_ewald.",
+    "results": [
+      {
+        "atoms": 27,
+        "channels": 2,
+        "dtype": "torch.float32",
+        "directed_edges": 756,
+        "modes": [
+          1098,
+          549
+        ],
+        "phase_bytes": [
+          118584,
+          59292
+        ],
+        "max_abs": {
+          "atomic_energy": 1.4901161193847656e-08,
+          "force": 1.341104507446289e-07,
+          "stress": 7.2177499532699585e-09,
+          "dE_dq": 2.086162567138672e-07,
+          "loss_position_grad": 7.450580596923828e-08,
+          "loss_cell_grad": 3.585591912269592e-08,
+          "loss_charge_grad": 5.960464477539063e-08
+        },
+        "energy": {
+          "reference_ms": 1.29763,
+          "candidate_ms": 1.10606,
+          "speedup": 1.1732
+        },
+        "energy_force_stress": {
+          "reference_ms": 3.14937,
+          "candidate_ms": 3.0167,
+          "speedup": 1.044
+        },
+        "mixed": {
+          "reference_ms": 7.11937,
+          "candidate_ms": 6.08855,
+          "speedup": 1.1693
+        }
+      },
+      {
+        "atoms": 27,
+        "channels": 2,
+        "dtype": "torch.float64",
+        "directed_edges": 756,
+        "modes": [
+          1098,
+          549
+        ],
+        "phase_bytes": [
+          237168,
+          118584
+        ],
+        "max_abs": {
+          "atomic_energy": 1.3877787807814457e-17,
+          "force": 1.3877787807814457e-16,
+          "stress": 6.938893903907228e-18,
+          "dE_dq": 4.718447854656915e-16,
+          "loss_position_grad": 1.942890293094024e-16,
+          "loss_cell_grad": 5.377642775528102e-17,
+          "loss_charge_grad": 2.220446049250313e-16
+        },
+        "energy": {
+          "reference_ms": 1.66178,
+          "candidate_ms": 1.31635,
+          "speedup": 1.2624
+        },
+        "energy_force_stress": {
+          "reference_ms": 3.73471,
+          "candidate_ms": 2.98589,
+          "speedup": 1.2508
+        },
+        "mixed": {
+          "reference_ms": 7.53045,
+          "candidate_ms": 6.60404,
+          "speedup": 1.1403
+        }
+      },
+      {
+        "atoms": 216,
+        "channels": 2,
+        "dtype": "torch.float32",
+        "directed_edges": 6210,
+        "modes": [
+          8782,
+          4391
+        ],
+        "phase_bytes": [
+          7587648,
+          3793824
+        ],
+        "max_abs": {
+          "atomic_energy": 3.3527612686157227e-08,
+          "force": 2.682209014892578e-07,
+          "stress": 7.566995918750763e-09,
+          "dE_dq": 5.364418029785156e-07,
+          "loss_position_grad": 2.086162567138672e-07,
+          "loss_cell_grad": 3.5762786865234375e-07,
+          "loss_charge_grad": 4.172325134277344e-07
+        },
+        "energy": {
+          "reference_ms": 23.77691,
+          "candidate_ms": 6.38127,
+          "speedup": 3.726
+        },
+        "energy_force_stress": {
+          "reference_ms": 60.62353,
+          "candidate_ms": 21.63399,
+          "speedup": 2.8022
+        },
+        "mixed": {
+          "reference_ms": 149.03299,
+          "candidate_ms": 50.88218,
+          "speedup": 2.929
+        }
+      },
+      {
+        "atoms": 216,
+        "channels": 2,
+        "dtype": "torch.float64",
+        "directed_edges": 6210,
+        "modes": [
+          8782,
+          4391
+        ],
+        "phase_bytes": [
+          15175296,
+          7587648
+        ],
+        "max_abs": {
+          "atomic_energy": 9.020562075079397e-17,
+          "force": 4.440892098500626e-16,
+          "stress": 9.75781955236954e-18,
+          "dE_dq": 1.1102230246251565e-15,
+          "loss_position_grad": 4.440892098500626e-16,
+          "loss_cell_grad": 4.440892098500626e-16,
+          "loss_charge_grad": 5.551115123125783e-16
+        },
+        "energy": {
+          "reference_ms": 36.52991,
+          "candidate_ms": 15.94356,
+          "speedup": 2.2912
+        },
+        "energy_force_stress": {
+          "reference_ms": 129.39543,
+          "candidate_ms": 50.57105,
+          "speedup": 2.5587
+        },
+        "mixed": {
+          "reference_ms": 215.05672,
+          "candidate_ms": 86.39356,
+          "speedup": 2.4893
+        }
+      }
+    ]
+  },
+  "cuda": {
+    "device": "Tesla V100-PCIE-32GB",
+    "torch": "2.13.0+cu126",
+    "cycles": 5,
+    "cutoff_real": 4.25,
+    "k_cutoff": 6.15,
+    "protocol": "Jittered triclinic grids with a neutral first channel. Full periodic Ewald layer including mode selection and image distances, excluding neighbor list construction. Two warmups then synchronized ABBA medians. Mixed differentiates sum of squared forces and stress. Phase bytes count one [atoms,modes] matrix. Array order is baseline then use_fused_ewald.",
+    "results": [
+      {
+        "atoms": 27,
+        "channels": 2,
+        "dtype": "torch.float32",
+        "directed_edges": 756,
+        "modes": [
+          1098,
+          549
+        ],
+        "phase_bytes": [
+          118584,
+          59292
+        ],
+        "max_abs": {
+          "atomic_energy": 3.725290298461914e-09,
+          "force": 4.470348358154297e-08,
+          "stress": 4.190951585769653e-09,
+          "dE_dq": 1.4901161193847656e-07,
+          "loss_position_grad": 4.470348358154297e-08,
+          "loss_cell_grad": 3.3527612686157227e-08,
+          "loss_charge_grad": 5.960464477539063e-08
+        },
+        "energy": {
+          "reference_ms": 1.65908,
+          "candidate_ms": 1.52481,
+          "speedup": 1.0881,
+          "extra_peak_bytes": [
+            471040,
+            243712
+          ]
+        },
+        "energy_force_stress": {
+          "reference_ms": 4.78855,
+          "candidate_ms": 4.44637,
+          "speedup": 1.077,
+          "extra_peak_bytes": [
+            794624,
+            410112
+          ]
+        },
+        "mixed": {
+          "reference_ms": 10.37419,
+          "candidate_ms": 9.75613,
+          "speedup": 1.0634,
+          "extra_peak_bytes": [
+            1486336,
+            657920
+          ]
+        }
+      },
+      {
+        "atoms": 27,
+        "channels": 2,
+        "dtype": "torch.float64",
+        "directed_edges": 756,
+        "modes": [
+          1098,
+          549
+        ],
+        "phase_bytes": [
+          237168,
+          118584
+        ],
+        "max_abs": {
+          "atomic_energy": 5.551115123125783e-17,
+          "force": 5.551115123125783e-17,
+          "stress": 6.938893903907228e-18,
+          "dE_dq": 1.6653345369377348e-16,
+          "loss_position_grad": 4.163336342344337e-17,
+          "loss_cell_grad": 2.7755575615628914e-17,
+          "loss_charge_grad": 8.326672684688674e-17
+        },
+        "energy": {
+          "reference_ms": 1.64501,
+          "candidate_ms": 1.51384,
+          "speedup": 1.0866,
+          "extra_peak_bytes": [
+            909312,
+            471040
+          ]
+        },
+        "energy_force_stress": {
+          "reference_ms": 4.80568,
+          "candidate_ms": 4.50355,
+          "speedup": 1.0671,
+          "extra_peak_bytes": [
+            1582080,
+            812544
+          ]
+        },
+        "mixed": {
+          "reference_ms": 10.40077,
+          "candidate_ms": 9.77366,
+          "speedup": 1.0642,
+          "extra_peak_bytes": [
+            2916352,
+            1288704
+          ]
+        }
+      },
+      {
+        "atoms": 216,
+        "channels": 2,
+        "dtype": "torch.float32",
+        "directed_edges": 6210,
+        "modes": [
+          8782,
+          4391
+        ],
+        "phase_bytes": [
+          7587648,
+          3793824
+        ],
+        "max_abs": {
+          "atomic_energy": 3.166496753692627e-08,
+          "force": 1.4901161193847656e-07,
+          "stress": 3.637978807091713e-09,
+          "dE_dq": 3.8743019104003906e-07,
+          "loss_position_grad": 1.1920928955078125e-07,
+          "loss_cell_grad": 2.0489096641540527e-07,
+          "loss_charge_grad": 2.2351741790771484e-07
+        },
+        "energy": {
+          "reference_ms": 1.66838,
+          "candidate_ms": 1.54727,
+          "speedup": 1.0783,
+          "extra_peak_bytes": [
+            23642112,
+            12019712
+          ]
+        },
+        "energy_force_stress": {
+          "reference_ms": 5.00786,
+          "candidate_ms": 4.62542,
+          "speedup": 1.0827,
+          "extra_peak_bytes": [
+            46147584,
+            23296000
+          ]
+        },
+        "mixed": {
+          "reference_ms": 10.54241,
+          "candidate_ms": 9.80821,
+          "speedup": 1.0749,
+          "extra_peak_bytes": [
+            77981696,
+            31786496
+          ]
+        }
+      },
+      {
+        "atoms": 216,
+        "channels": 2,
+        "dtype": "torch.float64",
+        "directed_edges": 6210,
+        "modes": [
+          8782,
+          4391
+        ],
+        "phase_bytes": [
+          15175296,
+          7587648
+        ],
+        "max_abs": {
+          "atomic_energy": 8.673617379884035e-17,
+          "force": 2.7755575615628914e-16,
+          "stress": 4.336808689942018e-18,
+          "dE_dq": 5.551115123125783e-16,
+          "loss_position_grad": 3.3306690738754696e-16,
+          "loss_cell_grad": 3.3306690738754696e-16,
+          "loss_charge_grad": 4.440892098500626e-16
+        },
+        "energy": {
+          "reference_ms": 1.67633,
+          "candidate_ms": 1.55224,
+          "speedup": 1.0799,
+          "extra_peak_bytes": [
+            47064576,
+            23653888
+          ]
+        },
+        "energy_force_stress": {
+          "reference_ms": 4.90283,
+          "candidate_ms": 4.59642,
+          "speedup": 1.0667,
+          "extra_peak_bytes": [
+            92278784,
+            46301696
+          ]
+        },
+        "mixed": {
+          "reference_ms": 10.58651,
+          "candidate_ms": 9.83231,
+          "speedup": 1.0767,
+          "extra_peak_bytes": [
+            155992064,
+            63256576
+          ]
+        }
+      },
+      {
+        "atoms": 512,
+        "channels": 2,
+        "dtype": "torch.float32",
+        "directed_edges": 14738,
+        "modes": [
+          20852,
+          10426
+        ],
+        "phase_bytes": [
+          42704896,
+          21352448
+        ],
+        "max_abs": {
+          "atomic_energy": 3.3527612686157227e-08,
+          "force": 1.7881393432617188e-07,
+          "stress": 8.789356797933578e-09,
+          "dE_dq": 2.980232238769531e-07,
+          "loss_position_grad": 1.9744038581848145e-07,
+          "loss_cell_grad": 5.960464477539062e-07,
+          "loss_charge_grad": 2.980232238769531e-07
+        },
+        "energy": {
+          "reference_ms": 1.81477,
+          "candidate_ms": 1.54506,
+          "speedup": 1.1746,
+          "extra_peak_bytes": [
+            130187776,
+            65236480
+          ]
+        },
+        "energy_force_stress": {
+          "reference_ms": 4.92959,
+          "candidate_ms": 4.53542,
+          "speedup": 1.0869,
+          "extra_peak_bytes": [
+            257687552,
+            129038848
+          ]
+        },
+        "mixed": {
+          "reference_ms": 12.42328,
+          "candidate_ms": 9.79466,
+          "speedup": 1.2684,
+          "extra_peak_bytes": [
+            432227328,
+            173844480
+          ]
+        }
+      },
+      {
+        "atoms": 512,
+        "channels": 2,
+        "dtype": "torch.float64",
+        "directed_edges": 14738,
+        "modes": [
+          20852,
+          10426
+        ],
+        "phase_bytes": [
+          85409792,
+          42704896
+        ],
+        "max_abs": {
+          "atomic_energy": 2.7755575615628914e-17,
+          "force": 5.412337245047638e-16,
+          "stress": 5.7462715141731735e-18,
+          "dE_dq": 1.3322676295501878e-15,
+          "loss_position_grad": 4.440892098500626e-16,
+          "loss_cell_grad": 1.5543122344752192e-15,
+          "loss_charge_grad": 6.661338147750939e-16
+        },
+        "energy": {
+          "reference_ms": 2.24276,
+          "candidate_ms": 1.74326,
+          "speedup": 1.2865,
+          "extra_peak_bytes": [
+            261587456,
+            130217472
+          ]
+        },
+        "energy_force_stress": {
+          "reference_ms": 6.13908,
+          "candidate_ms": 4.55221,
+          "speedup": 1.3486,
+          "extra_peak_bytes": [
+            518788608,
+            258054144
+          ]
+        },
+        "mixed": {
+          "reference_ms": 17.03248,
+          "candidate_ms": 10.59529,
+          "speedup": 1.6076,
+          "extra_peak_bytes": [
+            870144512,
+            347645952
+          ]
+        }
+      }
+    ]
+  }
+}

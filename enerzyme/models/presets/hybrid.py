@@ -4,22 +4,26 @@ from __future__ import annotations
 
 from typing import List, Optional, Sequence
 
+import torch
 from torch.nn import Identity, SiLU
 
 from ..allscaip.equivariant_input import EquivariantInputBlock
 from ..allscaip.graph_blocks import GraphAttentionBlock, InputBlock
-from ..allscaip.radius_graph import prepare_biknn
-from ..allscaip.graph_preprocess import AllScAIPGraphHParams, _default_freequency_list, build_graph_attention_data
+from ..allscaip.geometry import BiKNNTopology, register_biknn
+from ..allscaip.graph_preprocess import AllScAIPGraphHParams, _default_freequency_list
+from ..mp.radial_stack import build_radial_stack
 from ..mp.basis.angular import RealSphericalHarmonics
 from ..mp.basis.envelope import CUTOFF_REGISTER, CUTOFF_KEY_TYPE
 from ..mp.block import BlockState
 from ..mp.core import ComposableCore, Embed
 from ..mp.graph import GraphRequires
 from ..mp.head import FeatureHead, Head
+from ..mp.nn.guards import can_inline
+from ..mp.nn.radial_projection import projection_key
 from ..mp.nonlocal_ import build_efa_blocks, parse_era_iterations
 from ..mp.ops import batch_size_from_counts, scatter_sum
 from ..so3krates.defaults import _AVG_NUM_NEIGHBORS
-from ..so3krates.interaction import EuclideanTransformer
+from ..so3krates.interaction import EuclideanAttentionBlock, EuclideanTransformer, FilterNet
 
 
 class SphericalAttentionEmbed(Embed):
@@ -33,10 +37,16 @@ class SphericalAttentionEmbed(Embed):
         self.zero_init = zero_init
         self.needs_positions = needs_positions
 
+    def radial_window(self):
+        return self.cutoff_fn, self.radius, 0.0
+
     def forward(self, inputs, ctx):
         scalar = inputs["atom_embedding"]
         harmonics = self.harmonics(-ctx.vec)
-        cutoff = self.cutoff_fn(ctx.dist, self.radius).to(scalar.dtype)
+        cutoff = ctx.shared_window(self.radial_window()) if "_shared_window" in ctx.inputs else None
+        if cutoff is None:
+            cutoff = self.cutoff_fn(ctx.dist, self.radius)
+        cutoff = cutoff.to(scalar.dtype)
         if self.zero_init:
             sphere = scalar.new_zeros(ctx.num_nodes, self.harmonics.m_tot)
         else:
@@ -53,10 +63,38 @@ class SphericalAttentionEmbed(Embed):
 
 
 class SphericalAttentionBlock(EuclideanTransformer):
+    def radial_projections(self):
+        attention = self.euclidean_attention_block
+        if (type(self) is not SphericalAttentionBlock or type(attention) is not EuclideanAttentionBlock
+                or not can_inline(self) or not can_inline(attention)):
+            return ()
+        # Use the live filters called by attention. The block also registers
+        # aliases for the original checkpoint paths.
+        filters = (attention.filter_net_inv, attention.filter_net_ev)
+        if not all(type(f) is FilterNet for f in filters):
+            return ()
+        layers = tuple(f.radial_projection() for f in filters)
+        return layers if all(m is not None for m in layers) else ()
+
     def forward(self, state, ctx):
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_spherical import spherical_step
+
+            return spherical_step(self, state, ctx)
+        return self.native_step(state, ctx)
+
+    def native_step(self, state, ctx):
+        projected = None
+        if not torch.compiler.is_compiling() and "_projection_group" in ctx.cache:
+            layers = self.radial_projections()
+            if layers:
+                outputs = tuple(ctx.cache.get(projection_key(m, "rbf")) for m in layers)
+                if all(x is not None for x in outputs):
+                    projected = outputs
         scalar, sphere = super().forward(
             state.scalar, state.equi, rbf=ctx.rbf, senders=ctx.sender, receivers=ctx.receiver,
             sh_vectors=state.aux["harmonics"], cutoffs=state.aux["cutoff"],
+            projected_rbf=projected,
         )
         if self.nonlocal_update is not None:
             scalar = scalar + self.nonlocal_update(
@@ -168,44 +206,56 @@ def so3krates(
         num_features=num_features, num_heads=num_heads, num_layers=num_layers, cutoff_sr=cutoff_sr,
         cutoff_fn_name=cutoff_fn, message_normalization=message_normalization, avg_num_neighbors=avg_num_neighbors,
         era_enabled=era_iters is not None, initialize_ev_to_zeros=initialize_ev_to_zeros, m_tot=embed.harmonics.m_tot,
+        # Prepare the radius mask once. Trace both attention streams, the
+        # optional energy priors and the coordinate derivative together.
+        _joint_cpu_force_inference=True,
     )
 
 
-class NeighborEmbed(Embed):
-    input_fields = ("atom_embedding", "charge_embedding", "spin_embedding", "Za", "Ra", "batch_seg", "cell")
+class NeighborEmbed(BiKNNTopology, Embed):
+    input_fields = ("atom_embedding", "charge_embedding", "spin_embedding", *BiKNNTopology.input_fields)
 
     def __init__(self, input_block, graph_params):
         super().__init__()
         self.input_block = input_block
         self.graph_params = graph_params
 
-    topology_fields = ("Ra", "batch_seg", "cell")
-
-    def prepare_force_topology(self, Ra, batch_seg, cell):
-        return prepare_biknn(Ra, batch_seg, cell, self.graph_params)
-
     def forward(self, inputs, ctx):
         node = inputs["atom_embedding"]
         for field in ("charge_embedding", "spin_embedding"):
             if inputs.get(field) is not None:
                 node = node + inputs[field]
-        graph = build_graph_attention_data(
-            inputs["Ra"], inputs["Za"], ctx.batch, hparams=self.graph_params,
-            cell=inputs.get("cell"), prepared=inputs.get("_prepared_topology"),
-        )
-        return BlockState(edge=self.input_block(graph, node), aux={"graph": graph})
+        graph = inputs["biknn_graph"]
+        if self.graph_params.use_padding:
+            node = torch.nn.functional.pad(node, (0, 0, 0, graph.max_num_nodes - graph.num_nodes))
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_allscaip import embed_slots
+
+            edge = embed_slots(self, ctx, graph, node)
+        else:
+            edge = self.input_block(graph, node)
+        return BlockState(edge=edge, aux={"graph": graph})
 
 
 class NeighborAttentionBlock(GraphAttentionBlock):
     def forward(self, state, ctx):
-        edge = super().forward(state.aux["graph"], state.edge)
+        edge = None
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_allscaip import step
+
+            edge = step(self, state, ctx)
+        if edge is None:
+            edge = super().forward(state.aux["graph"], state.edge)
         return BlockState(edge=edge, aux=state.aux)
 
 
 class NeighborHead(Head):
     def forward(self, state, ctx, taps, inputs):
         node = state.edge[:, 0]
-        mask = state.aux["graph"].node_padding_mask.to(node.dtype).unsqueeze(-1)
+        graph = state.aux["graph"]
+        if graph.max_num_nodes != graph.num_nodes:
+            return {"atom_feature": node[:graph.num_nodes]}
+        mask = graph.node_padding_mask.to(node.dtype).unsqueeze(-1)
         return {"atom_feature": node * mask}
 
 
@@ -245,6 +295,7 @@ def allscaip(
     equivariant_mode: bool = False,
     equivariant_tp_hidden: int = 32,
     equivariant_tp_mul: int = 8,
+    num_rbf: int = 8,
 ) -> ComposableCore:
     lmax_edge = edge_direction_expansion_size - 1
     if equivariant_mode:
@@ -321,14 +372,16 @@ def allscaip(
         preprocess_on_cpu=preprocess_on_cpu,
         pbc=pbc,
     )
-    return ComposableCore(
+    core = ComposableCore(
         NeighborEmbed(input_block, params), blocks, NeighborHead(),
         GraphRequires(edge_set="internal", vectors=False, distances=False, rbf=False, optional_cutoff_values=False),
+        builder=build_radial_stack,
         positional_fields=("Ra", "Za", "batch_seg", "atom_embedding", "charge_embedding", "spin_embedding"),
-        architecture="allscaip", dim_embedding=dim_embedding, dim_feature_out=dim_embedding,
+        architecture="allscaip", dim_embedding=dim_embedding, dim_feature_out=dim_embedding, num_rbf=num_rbf,
         num_layers=num_layers, atten_num_heads=atten_num_heads, equivariant_mode=equivariant_mode,
         cutoff_sr=cutoff_sr, knn_k=knn_k,
         # Inductor's mix-order reduction cannot split this preset's symbolic
         # attention ranges once a third system size compiles dynamically.
         _cuda_mix_order_reduction=False,
     )
+    return register_biknn(core, invariant_input=equivariant_mode)

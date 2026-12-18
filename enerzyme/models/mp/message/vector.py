@@ -1,14 +1,17 @@
 """Common operations for Cartesian-vector message-passing presets."""
 
+import torch
 from torch import nn
 
 from ...layers.atom_embedding import RandomAtomEmbedding
 from ..basis.angular import angular_dim, polynomial_spherical_harmonics
-from ..ops.self_pairs import insert_missing_self_pairs, unit_direction
+from ..ops.self_pairs import SelfPairInput, insert_missing_self_pairs, unit_direction
 from ..basis.envelope import cosine_transition
+from ..nn.guards import can_inline
+from ..nn.radial_projection import projection_key
 from .vector_tiles import vector_tiles
-from ..block import Block, BlockState
-from ..core import Embed
+from ..block import Block, BlockState, FnBlock
+from ..core import Embed, initial_angular_features
 from ..head import Head
 
 
@@ -64,12 +67,14 @@ def build_attention_stack(core, built_layers):
                 f"radial num_rbf ({radial_width}) != Core num_rbf ({embed.num_rbf})"
             )
     embed._radial_holder = [] if radial is None else [radial]
+    if embed.include_self or core.architecture != "visnet_lsrm":
+        embed.bind_self_pairs(core.pre_sequence)
 
 
-class VectorAttentionEmbed(Embed):
+class VectorAttentionEmbed(SelfPairInput, Embed):
     """Initialize scalar, angular and optional edge states on a graph with self pairs."""
 
-    input_fields = ("atom_embedding", "Za")
+    input_fields = ("atom_embedding", "Za", "idx_added_self_sr")
 
     def __init__(self, width, num_rbf, max_Za, cutoff, include_self, lmax,
                  neighborhood=None, edge_embedding=None):
@@ -78,12 +83,43 @@ class VectorAttentionEmbed(Embed):
         self.num_rbf = num_rbf
         self.max_Za = max_Za
         self.cutoff_sr = cutoff
+        self._self_pair_layer = []
         self.include_self = include_self
         self.lmax = lmax
         self.angular_dim = angular_dim(lmax)
         self.neighborhood = neighborhood
         self.edge_embedding = edge_embedding
         self._radial_holder = []
+
+    def radial_projections(self):
+        """Share the input basis only when no additional self pairs are needed."""
+        from ...et.interaction import ETNeighborEmbedding
+        from ...visnet.interaction import EdgeEmbedding
+
+        if type(self) is not VectorAttentionEmbed or (self.include_self and not self._self_pair_layer):
+            return ()
+        if type(self.neighborhood) is not ETNeighborEmbedding:
+            return ()
+        layers = (self.neighborhood.distance_proj,)
+        owners = (self, self.neighborhood)
+        if self.edge_embedding is not None:
+            if type(self.edge_embedding) is not EdgeEmbedding:
+                return ()
+            layers += (self.edge_embedding.edge_proj,)
+            owners += (self.edge_embedding,)
+        if all(type(m) is nn.Linear for m in layers) and all(can_inline(m) for m in (*owners, *layers)):
+            return layers
+        return ()
+
+    def _cached_projections(self, ctx, basis):
+        if not torch.jit.is_scripting() and not torch.compiler.is_compiling():
+            if "_projection_group" in ctx.cache and basis is ctx.rbf:
+                layers = self.radial_projections()
+                if layers:
+                    distance = ctx.cache.get(projection_key(layers[0], "rbf"))
+                    edge = ctx.cache.get(projection_key(layers[1], "rbf")) if len(layers) == 2 else None
+                    return distance, edge
+        return None, None
 
     def forward(self, inputs, ctx):
         x = inputs["atom_embedding"]
@@ -104,28 +140,60 @@ class VectorAttentionEmbed(Embed):
             window = cosine_transition(dist, self.cutoff_sr)
         elif window.numel() != ctx.num_edges:
             raise ValueError("cutoff_values_sr and Dij_sr must describe the same edges")
-        receiver, sender, vec, dist, basis, window = insert_missing_self_pairs(
-            n, ctx.receiver, ctx.sender, ctx.vec, dist, ctx.rbf, window.reshape(-1),
-            enabled=self.include_self, radial_basis=self._radial_holder[0] if self._radial_holder else None,
-            num_rbf=self.num_rbf,
-        )
+        receiver, sender, vec, basis, window = ctx.receiver, ctx.sender, ctx.vec, ctx.rbf, window.reshape(-1)
+        if self.include_self and inputs.get("idx_added_self_sr") is None:
+            receiver, sender, vec, dist, basis, window = insert_missing_self_pairs(
+                n, receiver, sender, vec, dist, basis, window, enabled=True,
+                radial_basis=self._radial_holder[0] if self._radial_holder else None, num_rbf=self.num_rbf,
+            )
         direction = unit_direction(vec, dist)
+        distance, edge = self._cached_projections(ctx, basis)
         if self.edge_embedding is not None:
             direction = polynomial_spherical_harmonics(direction, self.lmax).to(x.dtype)
         if self.neighborhood is not None:
             if inputs.get("Za") is None:
                 raise ValueError("neighbor_embedding requires atomic numbers Za")
-            x = self.neighborhood(inputs["Za"].long(), x, receiver, sender, basis, window)
-        vectors = inputs.get("atom_vector_embedding")
-        if vectors is None:
-            vectors = x.new_zeros(n, self.angular_dim, self.dim_embedding)
-        elif vectors.shape != (n, self.angular_dim, self.dim_embedding):
-            raise ValueError(f"atom_vector_embedding must have shape [{n}, {self.angular_dim}, {self.dim_embedding}]")
-        else:
-            vectors = vectors.to(x.dtype)
-        edges = None if self.edge_embedding is None else self.edge_embedding(receiver, sender, basis, x)
+            args = inputs["Za"].long(), x, receiver, sender
+            if distance is None:
+                x = self.neighborhood(*args, basis, window)
+            else:
+                x = self.neighborhood(*args, distance, window, projected=True)
+        vectors = initial_angular_features(
+            inputs.get("atom_vector_embedding"), x, n, self.angular_dim, self.dim_embedding,
+        )
+        edges = None
+        if self.edge_embedding is not None:
+            if edge is None:
+                edges = self.edge_embedding(receiver, sender, basis, x)
+            else:
+                edges = self.edge_embedding(receiver, sender, edge, x, projected=True)
         ctx.cache["attention_edges"] = receiver, sender, basis, window, direction
         return BlockState(x, vectors, edges)
+
+
+class RadialAttentionBlock(FnBlock):
+    """Expose the linear key and value filters when they read the original basis."""
+
+    def radial_projections(self):
+        from ...et.interaction import EquivariantMultiHeadAttention
+
+        if type(self.module) is not EquivariantMultiHeadAttention or not can_inline(self) or not can_inline(self.module):
+            return ()
+        return tuple(layer for layer in (self.module.dk_proj, self.module.dv_proj)
+                     if type(layer) is nn.Linear and can_inline(layer))
+
+    def forward(self, state, ctx):
+        if not torch.compiler.is_compiling() and "_projection_group" in ctx.cache:
+            receiver, sender, basis, window, direction = ctx.cache["attention_edges"]
+            layers = self.radial_projections()
+            if (basis is ctx.rbf and layers and all(projection_key(m, "rbf") in ctx.cache for m in layers)
+                    and vector_tiles(ctx, self.module, state.equi, receiver, sender) is None):
+                projections = tuple(ctx.cache.get(projection_key(m, "rbf")) if m in layers else None
+                                    for m in (self.module.dk_proj, self.module.dv_proj))
+                dx, dv = self.module(state.scalar, state.equi, receiver, sender, basis, window, direction,
+                                     projections=projections)
+                return BlockState(state.scalar + dx, state.equi + dv)
+        return super().forward(state, ctx)
 
 
 def vector_attention_step(layer, state, ctx):

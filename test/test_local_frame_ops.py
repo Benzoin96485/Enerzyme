@@ -140,6 +140,20 @@ def test_graphs_are_centered_separately():
     assert not torch.allclose(centered, pos - pos.mean(dim=0))
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_centered_complete_graph_has_no_transverse_node_axis(dtype):
+    pos = torch.randn(7, 3, generator=torch.Generator().manual_seed(981), dtype=dtype, requires_grad=True)
+    i, j = torch.where(~torch.eye(7, dtype=torch.bool))
+    frame = leftnet_node_frame(subtract_graph_mean(pos, None), i, j, 1e-10)
+    transverse = frame[..., 1:]
+    assert not transverse.count_nonzero()
+    assert not torch.autograd.grad(transverse.sum(), pos)[0].count_nonzero()
+    # A proper subset of neighbors has an independent centroid.
+    subset = j != 0
+    partial = leftnet_node_frame(subtract_graph_mean(pos, None), i[subset], j[subset], 1e-10)
+    assert partial[1:, :, 1].norm(dim=1).min() > 0.99
+
+
 def test_unconnected_atom_gets_the_identity_node_frame():
     pos = torch.tensor(
         [[4.0, -1.0, 0.3], [0.0, 0.0, 0.0], [1.2, 0.1, 0.0]],

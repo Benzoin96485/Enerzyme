@@ -13,16 +13,43 @@ class ElementGroups(NamedTuple):
     order: torch.Tensor
     inverse: torch.Tensor
 
+    def apply(self, graph):
+        """Install the discrete routing plan prepared outside the coordinate VJP."""
+        graph.cache["element_groups"] = self
 
-def element_groups(z):
+
+class NumberedGroups(NamedTuple):
+    """Static module keys and a stable partition of the atom rows."""
+
+    keys: tuple[str, ...]
+    groups: ElementGroups
+
+    def apply(self, graph):
+        graph.cache["element_groups"] = self
+
+    def indexed(self):
+        # Tensor banks index species 1..max_Za at rows 0..max_Za-1.
+        if self.keys and self.keys[0] == "0":
+            raise ValueError("Element absent from the configured atomic_numbers")
+        return self.groups._replace(species=self.groups.species - 1)
+
+
+def element_groups(z, *, numbered=False):
     """Group once per graph batch. Never materialize an expert matrix per atom."""
-    order = z.argsort()
+    order = z.argsort(stable=True) if numbered else z.argsort()
     species, sizes = torch.unique_consecutive(z.index_select(0, order), return_counts=True)
     # Combine validation and split sizes into the same host transfer.
     ids, counts = torch.stack((species, sizes)).tolist()
     if ids and ids[0] < 0:
         raise ValueError("Element absent from the configured atomic_numbers")
-    return ElementGroups(species, counts, order, order.argsort())
+    groups = ElementGroups(species, counts, order, order.argsort())
+    if numbered:
+        return NumberedGroups(tuple(str(i) for i in ids), groups)
+    return groups
+
+
+def numbered_groups(Za):
+    return element_groups(Za.reshape(-1).long(), numbered=True)
 
 
 class ElementMLP(nn.Module):
@@ -48,6 +75,8 @@ class ElementMLP(nn.Module):
         self.second = bank(outputs, hidden)
 
     def forward(self, x, groups, condition=None):
+        if isinstance(groups, NumberedGroups):
+            groups = groups.indexed()
         species, sizes, order, inverse = groups
         if not sizes:
             return x.new_empty(0, self.second.size(1) if self.condition is None else self.up.size(1))

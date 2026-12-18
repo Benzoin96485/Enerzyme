@@ -48,12 +48,17 @@ def _xavier(*layers: Linear) -> None:
 
 
 class _SchNetEmbed(FieldEmbed):
+    precision_fields = ("dist",)
+
     def __init__(self, cutoff: float):
         super().__init__("atom_embedding")
         self.envelope = Envelope("cosine", cutoff)
 
+    def radial_window(self):
+        return self.envelope.signature()
+
     def forward(self, inputs, ctx):
-        return BlockState(scalar=inputs[self.field], edge=self.envelope(ctx.dist).view(-1, 1))
+        return BlockState(scalar=inputs[self.field], edge=self.envelope.on_graph(ctx).view(-1, 1))
 
 
 def _scalar_radius_builder(core: ComposableCore, layers: List[nn.Module]) -> None:
@@ -160,6 +165,7 @@ def physnet(
         builder=_scalar_radius_builder, banner=PHYSNET_BANNER, architecture="physnet", output_mode=output_mode,
         num_blocks=num_blocks, shallow_ensemble_size=shallow_ensemble_size,
         dim_feature_out=dim_embedding, num_output_blocks=num_blocks,
+        _physnet_activation=(activation_fn, dict(activation_params or {})),
     )
 
 

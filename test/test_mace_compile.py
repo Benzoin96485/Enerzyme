@@ -1,21 +1,23 @@
-"""MACE's optional FX kernels preserve the eager checkpoint and its derivatives."""
+"""MACE's compiled kernels preserve the eager checkpoint and its derivatives."""
 import copy
 
 import pytest
 import torch
 
+from enerzyme.models import pipeline
 from enerzyme.models.ff import build_model, get_ff_core
 
 
-def _mace_models():
-    _, defaults, layer_params = get_ff_core("mace")
+def _mace_models(codegen):
+    constructor, defaults, layer_params = get_ff_core("mace")
     params = {**defaults, "dim_embedding": 4, "num_rbf": 3, "max_Za": 8, "cutoff_sr": 2.0}
     layers = copy.deepcopy(layer_params)
     core = next(layer["params"] for layer in layers if layer["name"] == "Core")
     core.update(additional_hidden_irreps="4x1o", radial_MLP=[8], MLP_irreps="4x0e")
     torch.manual_seed(61)
-    reference = build_model("mace", layers, params, verbose=0)
-    model = build_model("mace", layers, {**params, "e3nn_codegen": "fx"}, verbose=0)
+    reference = pipeline._build_layers(constructor, layers, params, verbose=0)
+    model = build_model("mace", layers, {**params, "e3nn_codegen": codegen}, verbose=0)
+    assert reference._scripted_force_kernels and not model._scripted_force_kernels
     assert set(model.state_dict()) == set(reference.state_dict())
     model.load_state_dict(reference.state_dict(), strict=True)
     model = copy.deepcopy(model)
@@ -23,11 +25,12 @@ def _mace_models():
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_mace_fx_checkpoint_sparse_edges_and_derivatives(dtype):
+@pytest.mark.parametrize("codegen", ["default", "fx"])
+def test_mace_fx_checkpoint_sparse_edges_and_derivatives(dtype, codegen):
     old_dtype = torch.get_default_dtype()
     torch.set_default_dtype(dtype)
     try:
-        reference, model, params = _mace_models()
+        reference, model, params = _mace_models(codegen)
         compiled = torch.compile(model, fullgraph=True, backend="eager")
         features = dict(
             Za=torch.tensor([1, 8]), batch_seg=torch.zeros(2, dtype=torch.long),
@@ -66,8 +69,9 @@ def test_mace_fx_checkpoint_sparse_edges_and_derivatives(dtype):
         torch.set_default_dtype(old_dtype)
 
 
-def test_ordinary_mace_fx_leaves_isolated_coordinates_unused():
-    reference, model, _ = _mace_models()
+@pytest.mark.parametrize("codegen", ["default", "fx"])
+def test_ordinary_mace_fx_leaves_isolated_coordinates_unused(codegen):
+    reference, model, _ = _mace_models(codegen)
     compiled = torch.compile(model, backend="aot_eager")
     for pairs, distance in [(1, 1.1), (1, 3.0), (0, 1.1), (1, 1.1)]:
         features = {

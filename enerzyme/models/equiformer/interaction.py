@@ -2,18 +2,23 @@
 # Ported from https://github.com/atomicarchitects/equiformer (MIT License)
 # into Enerzyme with package-local imports.
 
-import math
+from typing import Dict, List, Optional, Set
+
 import torch
 import torch_geometric
-from ..mp.ops import scatter_sum as scatter, segment_softmax
 from e3nn import o3
 from e3nn.util.jit import compile_mode
-from e3nn.nn.models.v2106.gate_points_message_passing import tp_path_exists
+from torch import Tensor
+from torch.nn import Module
+
+from ..layers._base_layer import BaseFFLayer
+from ..layers.readout import split_readout_field_outputs
+from ..mp.repr import IrrepsSpec
+from ..mp.ops import scatter_sum as scatter, segment_softmax
 
 from ..mp.equivariant.e3nn import EquivariantLayerNormV2
 from ..mp.nn.radial_mlp import RadialProfile
 from ..mp.equivariant.e3nn import (
-    TensorProductRescale,
     LinearRS,
     FullyConnectedTensorProductRescale,
     irreps2gate,
@@ -24,6 +29,7 @@ from ..mp.equivariant.e3nn import (
 )
 from ..mp.nn.drop import GraphDropPath
 from ..mp.nn.activation import SmoothLeakyReLU
+from ..mp.equivariant.e3nn.tensor_product import depthwise_tensor_product
 
 _RESCALE = True
 _USE_BIAS = True
@@ -128,27 +134,12 @@ def DepthwiseTensorProduct(irreps_node_input, irreps_edge_attr, irreps_node_outp
         The irreps of output is pre-determined. 
         `irreps_node_output` is used to get certain types of vectors.
     '''
-    irreps_output = []
-    instructions = []
-    
-    for i, (mul, ir_in) in enumerate(irreps_node_input):
-        for j, (_, ir_edge) in enumerate(irreps_edge_attr):
-            for ir_out in ir_in * ir_edge:
-                if ir_out in irreps_node_output or ir_out == o3.Irrep(0, 1):
-                    k = len(irreps_output)
-                    irreps_output.append((mul, ir_out))
-                    instructions.append((i, j, k, 'uvu', True))
-        
-    irreps_output = o3.Irreps(irreps_output)
-    irreps_output, p, _ = sort_irreps_even_first(irreps_output) #irreps_output.sort()
-    instructions = [(i_1, i_2, p[i_out], mode, train)
-        for i_1, i_2, i_out, mode, train in instructions]
-    tp = TensorProductRescale(irreps_node_input, irreps_edge_attr,
-            irreps_output, instructions,
-            internal_weights=internal_weights,
-            shared_weights=internal_weights,
-            bias=bias, rescale=_RESCALE)
-    return tp    
+    # The score branch always consumes even scalars, including when
+    # the requested value layout contains only higher degrees.
+    return depthwise_tensor_product(
+        irreps_node_input, irreps_edge_attr, irreps_node_output + o3.Irreps("1x0e"),
+        internal_weights=internal_weights, bias=bias,
+    )
 
 
 class SeparableFCTP(torch.nn.Module):
@@ -204,8 +195,8 @@ class SeparableFCTP(torch.nn.Module):
             Depthwise TP: `node_input` TP `edge_attr`, with TP parametrized by 
             self.dtp_rad(`edge_scalars`).
         '''
-        weight = None
-        if self.dtp_rad is not None and edge_scalars is not None:    
+        weight = kwargs.get("radial_weight")
+        if weight is None and self.dtp_rad is not None and edge_scalars is not None:
             weight = self.dtp_rad(edge_scalars)
         out = self.dtp(node_input, edge_attr, weight)
         out = self.lin(out)
@@ -242,7 +233,8 @@ class Vec2AttnHeads(torch.nn.Module):
         out = []
         for ir_idx, (start_idx, end_idx) in enumerate(self.mid_in_indices):
             temp = x.narrow(1, start_idx, end_idx - start_idx)
-            temp = temp.reshape(N, self.num_heads, -1)
+            # No incoming edges is a valid graph. -1 is ambiguous when N == 0.
+            temp = temp.reshape(N, self.num_heads, (end_idx - start_idx) // self.num_heads)
             out.append(temp)
         out = torch.cat(out, dim=2)
         return out
@@ -270,11 +262,10 @@ class AttnHeads2Vec(torch.nn.Module):
     
     
     def forward(self, x):
-        N, _, _ = x.shape
         out = []
         for ir_idx, (start_idx, end_idx) in enumerate(self.head_indices):
             temp = x.narrow(2, start_idx, end_idx - start_idx)
-            temp = temp.reshape(N, -1)
+            temp = temp.flatten(1)
             out.append(temp)
         out = torch.cat(out, dim=1)
         return out
@@ -454,8 +445,10 @@ class GraphAttention(torch.nn.Module):
         message_dst = self.merge_dst(node_input)
         message = message_src[edge_src] + message_dst[edge_dst]
         
-        if self.nonlinear_message:          
-            weight = self.sep_act.dtp_rad(edge_scalars)
+        if self.nonlinear_message:
+            weight = kwargs.get("radial_weight")
+            if weight is None:
+                weight = self.sep_act.dtp_rad(edge_scalars)
             message = self.sep_act.dtp(message, edge_attr, weight)
             alpha = self.sep_alpha(message)
             alpha = self.vec2heads_alpha(alpha)
@@ -464,7 +457,7 @@ class GraphAttention(torch.nn.Module):
             value = self.sep_value(value, edge_attr=edge_attr, edge_scalars=edge_scalars)
             value = self.vec2heads_value(value)
         else:
-            message = self.sep(message, edge_attr=edge_attr, edge_scalars=edge_scalars)
+            message = self.sep(message, edge_attr=edge_attr, edge_scalars=edge_scalars, **kwargs)
             message = self.vec2heads(message)
             head_dim_size = message.shape[-1]
             alpha = message.narrow(2, 0, self.mul_alpha_head)
@@ -605,7 +598,7 @@ class TransBlock(torch.nn.Module):
             
             
     def forward(self, node_input, node_attr, edge_src, edge_dst, edge_attr, edge_scalars, 
-        batch, **kwargs):
+        batch, num_graphs=None, **kwargs):
         
         node_output = node_input
         node_features = node_input
@@ -615,10 +608,10 @@ class TransBlock(torch.nn.Module):
             node_attr=node_attr, 
             edge_src=edge_src, edge_dst=edge_dst, 
             edge_attr=edge_attr, edge_scalars=edge_scalars,
-            batch=batch)
+            batch=batch, **kwargs)
         
         if self.drop_path is not None:
-            node_features = self.drop_path(node_features, batch)
+            node_features = self.drop_path(node_features, batch, num_graphs)
         node_output = node_output + node_features
         
         node_features = node_output
@@ -629,22 +622,12 @@ class TransBlock(torch.nn.Module):
             node_output = self.ffn_shortcut(node_output, node_attr)
         
         if self.drop_path is not None:
-            node_features = self.drop_path(node_features, batch)
+            node_features = self.drop_path(node_features, batch, num_graphs)
         node_output = node_output + node_features
         
         return node_output
 
 # --- architecture-specific readout (layer-stack discoverable via layers re-export) ---
-
-from typing import Dict, List, Optional, Set
-
-from torch import Tensor
-from torch.nn import Module
-
-from ..layers._base_layer import BaseFFLayer
-from ..layers.readout import split_readout_field_outputs
-from ..mp.repr import IrrepsSpec
-
 
 class EquiformerGraphAttentionReadout(BaseFFLayer):
     """Equivariant GraphAttention head mapping full irreps → atomic scalars.

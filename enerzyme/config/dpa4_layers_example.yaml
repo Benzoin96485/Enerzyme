@@ -1,5 +1,5 @@
 # Minimal DPA4 EMFA SO(2) descriptor stack (water-mini defaults).
-# DPA4 owns its radial basis; no shared RBF layer is needed.
+# The two C³ windows and degree-channel projection are shared across all blocks.
 
 Modelhub:
   internal_FFs:
@@ -14,6 +14,12 @@ Modelhub:
       layers:
         - name: RangeSeparation
         - name: RandomAtomEmbedding
+        - name: DPA4Radial
+          params:
+            n_radial: 16
+            basis_type: bessel
+            envelope_exponent: 5
+        - name: DPA4Projection
         - name: Core
           params:
             channels: 32

@@ -154,10 +154,15 @@ class BaseFFCore(BaseFFModule):
         if torch.compiler.is_compiling():
             from .compiled_grad import (
                 compiled_coordinate_vjp, compiling_fullgraph, forward_with_coordinate_gradients, retained_inference,
-                inductor_force_device, uses_cpu_inductor_forces, native_forces,
-                compiled_cpu_forces_with_options, cpu_inductor_options,
+                inductor_force_device, force_backend, native_forces, using_inductor,
+                compiled_forces_with_options, cpu_force_options, inductor_options, requires_native_force_training,
             )
 
+            if requires_native_force_training(self, net_input):
+                torch._assert(not compiling_fullgraph(),
+                              "This model needs native force-loss derivatives at this precision. "
+                              "Use ordinary torch.compile or float64.")
+                return native_forces(self, net_input)
             # A graph break inside a VJP discards the whole energy trace. In
             # normal inference the ordinary stack can compile on both sides
             # of a break and autograd can differentiate the compiled pieces.
@@ -187,51 +192,101 @@ class BaseFFCore(BaseFFModule):
                                "for reusable energy derivatives in this model")
                 torch._assert(not compiling_fullgraph(), message)
                 return native_forces(self, net_input)
-            option = getattr(self, "_cpu_force_training_option" if self.training
-                             else "_cpu_force_inference_option", None)
-            if option and uses_cpu_inductor_forces(self, net_input, include_eval=not self.training):
-                required = (option,) if isinstance(option, str) else option
-                overrides = cpu_inductor_options(required)
+            backend = force_backend(self, net_input)
+            if backend is not None and using_inductor():
+                torch._assert(not compiling_fullgraph(),
+                              f"These derivatives require fullgraph with backend='{backend}' "
+                              "or ordinary torch.compile.")
+                if self.training:
+                    return compiled_coordinate_vjp(self, net_input, backend=backend)
+                return retained_inference(self, net_input, joint=True, backend=backend)
+            stage = "training" if self.training else "inference"
+            for device in ("cpu", "cuda"):
+                key = f"_{device}_force_{stage}_option"
+                option = getattr(self, key, None)
+                if not option or not inductor_force_device(
+                    self, net_input, devices=(device,), include_eval=not self.training, dtype=getattr(self, key + "_dtype", None)
+                ):
+                    continue
+                required = cpu_force_options(option) if device == "cpu" else option
+                overrides = inductor_options(tuple(required))
                 if compiling_fullgraph():
                     for name, value in zip(required, overrides):
-                        torch._assert(value == 1, f"Fullgraph CPU forces for this preset require {name}=1")
-                elif all(value is None or value == 1 for value in overrides):
-                    return compiled_cpu_forces_with_options(self, net_input, required)
+                        torch._assert(value == required[name],
+                                      f"Fullgraph {device.upper()} forces for this preset require {name}={required[name]}")
+                elif all(value is None or value == required[name] for name, value in zip(required, overrides)):
+                    return compiled_forces_with_options(self, net_input, device, required)
                 else:
                     return native_forces(self, net_input)
             if compiling_fullgraph():
                 return forward_with_coordinate_gradients(self, net_input)
             if self.training:
                 return compiled_coordinate_vjp(self, net_input)
-            joint = (getattr(self, "_joint_cpu_force_inference", False)
-                     and uses_cpu_inductor_forces(self, net_input, include_eval=True))
+            cpu_joint = getattr(self, "_joint_cpu_force_inference", False)
+            cuda_joint = getattr(self, "_joint_cuda_force_inference", False)
+            # An explicitly selected backend keeps control of graph lowering.
+            # The validated inference override also needs a joint VJP when
+            # the caller invokes its eager backend directly.
+            joint = backend is not None
+            if not joint and (cpu_joint or cuda_joint):
+                device = inductor_force_device(
+                    self, net_input, devices=("cpu", "cuda"), include_eval=True,
+                    dtype=getattr(self, "_joint_force_inference_dtype", None),
+                )
+                joint = (cpu_joint and device == "cpu") or (cuda_joint and device == "cuda")
             return retained_inference(self, net_input, joint=joint)
         if _ase_force is not None:
             return self._run_layers(net_input, _ase_force=_ase_force)
         return self._run_layers(net_input)
 
     def _run_layers(self, net_input, *, prepared_topology=None, _ase_force=None):
+        plan = None if torch.compiler.is_compiling() else getattr(self, "layer_plan", None)
+        if (plan is not None and plan.policy is not None and isinstance(net_input, dict)
+                and torch.is_tensor(net_input.get("cell"))):
+            from ..mp.fusion_cost import periodic_derivatives
+            with periodic_derivatives(self, net_input):
+                return self._execute_layers(net_input, plan, prepared_topology, _ase_force)
+        return self._execute_layers(net_input, plan, prepared_topology, _ase_force)
+
+    def _execute_layers(self, net_input, plan, prepared_topology, _ase_force):
+        adaptive = plan is not None and plan.policy is not None
+        projection = None
         for layer in self.pre_sequence:
             if layer.test_only and not self.test_mode:
                 continue
             elif layer.test_exclude and self.test_mode:
                 continue
+            elif prepared_topology is not None and getattr(layer, "_uses_prepared_topology", False):
+                net_input = layer._forward(net_input, extra_inputs={"_prepared_topology": prepared_topology})
+            elif plan is not None and plan.boundary_projection and layer is self.pre_sequence[-1]:
+                net_input, projection = plan.project_boundary(self, layer, net_input)
             else:
-                net_input = layer(net_input)
-        if prepared_topology is None:
-            net_output = self._forward(net_input)
-        else:
-            net_output = self._forward(net_input, extra_inputs={"_prepared_topology": prepared_topology})
+                net_input = plan.invoke(self, layer, net_input) if adaptive else layer(net_input)
+        extra = plan.core_inputs(self, net_input) if plan is not None else None
+        if projection is not None:
+            extra = {**(extra or {}), "_embed_projection": projection}
+        if prepared_topology is not None:
+            extra = {**(extra or {}), "_prepared_topology": prepared_topology}
+        net_output = self._forward(net_input) if extra is None else self._forward(net_input, extra_inputs=extra)
+        skip = None
         for position, layer in enumerate(self.post_sequence):
+            if skip is not None and position <= skip:
+                continue
             if layer.test_only and not self.test_mode:
                 continue
             elif layer.test_exclude and self.test_mode:
                 continue
             else:
+                if plan is not None and position in plan.pairs:
+                    updated = plan.pairs_at(self, position, net_output)
+                    if updated is not None:
+                        net_output = updated
+                        skip = plan.pair_end(position)
+                        continue
                 # ASE can combine the final ensemble force and its mean reduction.
                 if layer is _ase_force and position == len(self.post_sequence) - 2:
                     return layer.reduce_mean_force(net_output, self.post_sequence[-1])
-                net_output = layer(net_output)
+                net_output = plan.invoke(self, layer, net_output) if adaptive else layer(net_output)
         return net_output
     
     def adopt_radius_stack(self, built_layers: List[Module], *, vectors: bool = True) -> None:

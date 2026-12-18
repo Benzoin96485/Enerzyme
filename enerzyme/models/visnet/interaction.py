@@ -28,6 +28,7 @@ from torch.nn import LayerNorm, Linear, Module
 from ..mp.nn.mlp import xavier_linear as _xavier_linear
 from ..mp.nn.field_norm import VECNORM_TYPES, VecLayerNorm, normalize_vecnorm_type  # noqa: F401
 from ..mp.ops import gather_sender, scatter_sum
+from ..mp.ops.gated_vector import gated_vector_message, gated_vector_sum
 from ..mp.equivariant.body_order import rejection_inner
 
 
@@ -83,9 +84,10 @@ class EdgeEmbedding(Module):
         idx_j: Tensor,
         rbf: Tensor,
         scalar: Tensor,
+        projected: bool = False,
     ) -> Tensor:
         mixed = scalar.index_select(0, idx_i) + gather_sender(scalar, idx_j)
-        return mixed * self.edge_proj(rbf)
+        return mixed * (rbf if projected else self.edge_proj(rbf))
 
 
 class ViSInteraction(Module):
@@ -245,10 +247,13 @@ class ViSInteraction(Module):
         """
         return vector_gate * out_scale.unsqueeze(1) + aggregated_vector
 
-    def _vector_message(self, scalar_message: Tensor, vector_n: Tensor, idx_j: Tensor, direction: Tensor) -> Tensor:
+    def _vector_gates(self, scalar_message: Tensor) -> tuple[Tensor, Tensor]:
         gate, coeff = torch.split(F.silu(self.s_proj(scalar_message)), self.hidden_channels, dim=-1)
-        vector_message = vector_n.index_select(0, idx_j) * gate.unsqueeze(1)
-        return vector_message + coeff.unsqueeze(1) * direction.unsqueeze(-1)
+        return coeff, gate
+
+    def _vector_message(self, scalar_message: Tensor, vector_n: Tensor, idx_j: Tensor, direction: Tensor) -> Tensor:
+        coeff, gate = self._vector_gates(scalar_message)
+        return gated_vector_message(vector_n, direction, coeff, gate, idx_j)
 
     def forward(
         self,
@@ -332,11 +337,19 @@ class ViSInteraction(Module):
         scalar_message = (value_j * attention.unsqueeze(-1)).reshape(
             n_edges, self.hidden_channels
         )
-        if not defer_vector:
-            vector_message = self._vector_message(scalar_message, vector_n, idx_j, direction)
         aggregated_scalar = scatter_sum(scalar_message, idx_i, n_receivers)
         if not defer_vector:
-            aggregated_vector = scatter_sum(vector_message, idx_i, n_receivers)
+            # Keep the per-edge extension point for custom messages and the
+            # split output graph used by compiled force training.
+            if (torch.jit.is_scripting() or torch.compiler.is_compiling()
+                    or getattr(self._vector_message, "__func__", None) is not ViSInteraction._vector_message):
+                vector_message = self._vector_message(scalar_message, vector_n, idx_j, direction)
+                aggregated_vector = scatter_sum(vector_message, idx_i, n_receivers)
+            else:
+                coeff, gate = self._vector_gates(scalar_message)
+                aggregated_vector = gated_vector_sum(
+                    vector_n, direction, coeff, gate, idx_i, idx_j, n_receivers, training=self.training
+                )
         mixed = self.o_proj(aggregated_scalar)
         if self.vertex_type == "node":
             angle = self._receiver_angle(vector_n, idx_i, direction)

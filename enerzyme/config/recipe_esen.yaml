@@ -1,0 +1,94 @@
+# eSEN. Each update receives the same radial and endpoint features.
+# In full order, rotate_inv is exactly the transpose of rotate.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 16
+        num_rbf: 8
+        max_Za: 94
+        cutoff_sr: 6.0
+        cutoff_fn: null
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          sphere: {lmax: 2, mmax: 2, edge_sign: 1}
+          window_exponent: 5
+          state:
+            edge: {domain: edge, irrep: 0e, width: 2C+R}
+          blocks:
+            seed:
+              ops:
+                - [projection, linear, x, {width: C, init: torch}]
+                - [initial, sphere_seed, projection]
+                - [source, species, {endpoint: sender, elements: 95, width: C}]
+                - [target, species, {endpoint: receiver, elements: 95, width: C}]
+                - [elements, concat, source, target]
+                - [features, concat, rbf, elements]
+                - [radial, radial_mlp, features, [C, C, 3C]]
+                - [local, zonal_seed, radial, C]
+                - [global_value, rotate_inv, local]
+                - [tapered, mul, window, global_value]
+                - [aggregate, sum_receiver, tapered]
+                - [scaled, divide, aggregate, 5.0]
+                - [seeded, add, initial, scaled]
+              returns: {x: x, s: seeded, edge: features}
+            first:
+              ops:
+                - &edgewise
+                  sequence:
+                    - [normalized, sphere_norm, s, rms_norm_sh]
+                    - [src, sender, normalized]
+                    - [dst, receiver, normalized]
+                    - [pair, concat, src, dst]
+                    - [local, rotate, pair]
+                    - [radial, radial_mlp, edge, [C, C, 12C]]
+                    - [modulated, so2_modulate, local, radial]
+                    - [[so2_conv_1, gates], so2_linear, modulated, {width: C, extra: [2C]}]
+                    - [activated, sphere_gate, so2_conv_1, gates]
+                    - [so2_conv_2, so2_linear, activated, {width: C}]
+                    - [tapered, head_mul, window, so2_conv_2]
+                    - [global_value, rotate_inv, tapered]
+                    - [aggregate, sum_receiver, global_value]
+                    - [residual, add, s, aggregate]
+                - &atomwise
+                  sequence:
+                    - [pre, sphere_norm, residual, rms_norm_sh]
+                    - [scalar, degree, pre, 0]
+                    - [projected, linear, scalar, {width: 2C, init: torch}]
+                    - [activation, silu, projected]
+                    - [up, so3_linear, pre, C]
+                    - [gated, sphere_gate, up, activation]
+                    - [down, so3_linear, gated, C]
+                    - [updated, add, residual, down]
+              returns: {x: x, s: updated, edge: edge}
+            second:
+              ops:
+                - *edgewise
+                - *atomwise
+                - [norm, sphere_norm, updated, rms_norm_sh]
+                - [out, degree, norm, 0]
+              returns: {x: out, s: norm, edge: edge}
+          schedule: [seed, first, second]
+      layers:
+        - name: RangeSeparation
+        - name: GaussianRBF
+          params: {flavor: esen, apply_cutoff_fn: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: mlp
+            num_hidden_layers: 2
+            use_bias_out: true
+            activation_fn: swish
+            keep_feature: false
+        - name: EnergyReduce
+        - name: Force

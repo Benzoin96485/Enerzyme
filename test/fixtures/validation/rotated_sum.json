@@ -1,0 +1,504 @@
+{
+  "device": "Tesla V100-PCIE-32GB",
+  "pytorch": "2.13.0+cu126",
+  "cuda": "12.6",
+  "triton": "3.7.1",
+  "seed": 104,
+  "dtype": "float32",
+  "heads": 4,
+  "per_head_channels": 16,
+  "global_components": 9,
+  "average_degree": 48,
+  "minimum_edges": 768,
+  "inputs": "IID Gaussian (std=0.25), dense contiguous inverse, random uniform COO receivers",
+  "previous": "K=9 bmm then weighted_sum(auto), K<9 head_mul then bmm then scatter_sum",
+  "candidate": "rotated_sum(auto), including dispatch and validation, fused kernel verified",
+  "method": "Median CUDA event time across ABBA groups, four warmup steps, peak extra allocated MiB",
+  "derivatives": "Cumulative with forward. VJP for w,x,A. Mixed differentiates VJP for w,x,A and upstream.",
+  "repeats": 3,
+  "steps": 8,
+  "atol": 0.0001,
+  "rtol": 0.0001,
+  "measurements": [
+    {
+      "nodes": 16,
+      "edges": 768,
+      "components": 9,
+      "forward": {
+        "previous_ms": 0.1368,
+        "fused_ms": 0.0876,
+        "speedup": 1.563,
+        "previous_MiB": 3.41,
+        "fused_MiB": 0.04,
+        "max_abs_error": [
+          3.5762786865234375e-07
+        ]
+      },
+      "vjp": {
+        "previous_ms": 0.3773,
+        "fused_ms": 0.2959,
+        "speedup": 1.275,
+        "previous_MiB": 6.8,
+        "fused_MiB": 1.97,
+        "max_abs_error": [
+          3.5762786865234375e-07,
+          8.940696716308594e-08,
+          1.4901161193847656e-07
+        ]
+      },
+      "mixed": {
+        "previous_ms": 0.8605,
+        "fused_ms": 0.4968,
+        "speedup": 1.732,
+        "previous_MiB": 12.35,
+        "fused_MiB": 3.94,
+        "max_abs_error": [
+          4.76837158203125e-07,
+          1.7881393432617188e-07,
+          1.7881393432617188e-07,
+          7.152557373046875e-07
+        ]
+      }
+    },
+    {
+      "nodes": 16,
+      "edges": 768,
+      "components": 7,
+      "forward": {
+        "previous_ms": 0.1265,
+        "fused_ms": 0.0835,
+        "speedup": 1.516,
+        "previous_MiB": 3.04,
+        "fused_MiB": 0.04,
+        "max_abs_error": [
+          3.5762786865234375e-07
+        ]
+      },
+      "vjp": {
+        "previous_ms": 0.3703,
+        "fused_ms": 0.2917,
+        "speedup": 1.269,
+        "previous_MiB": 4.54,
+        "fused_MiB": 1.54,
+        "max_abs_error": [
+          1.7881393432617188e-07,
+          0.0,
+          1.1920928955078125e-07
+        ]
+      },
+      "mixed": {
+        "previous_ms": 0.8337,
+        "fused_ms": 0.498,
+        "speedup": 1.674,
+        "previous_MiB": 12.82,
+        "fused_MiB": 3.09,
+        "max_abs_error": [
+          4.76837158203125e-07,
+          5.960464477539063e-08,
+          1.7881393432617188e-07,
+          5.960464477539062e-07
+        ]
+      }
+    },
+    {
+      "nodes": 16,
+      "edges": 768,
+      "components": 3,
+      "forward": {
+        "previous_ms": 0.1268,
+        "fused_ms": 0.085,
+        "speedup": 1.492,
+        "previous_MiB": 2.29,
+        "fused_MiB": 0.04,
+        "max_abs_error": [
+          2.682209014892578e-07
+        ]
+      },
+      "vjp": {
+        "previous_ms": 0.38,
+        "fused_ms": 0.2898,
+        "speedup": 1.311,
+        "previous_MiB": 2.93,
+        "fused_MiB": 0.69,
+        "max_abs_error": [
+          1.1920928955078125e-07,
+          0.0,
+          1.1920928955078125e-07
+        ]
+      },
+      "mixed": {
+        "previous_ms": 0.8566,
+        "fused_ms": 0.4941,
+        "speedup": 1.734,
+        "previous_MiB": 7.53,
+        "fused_MiB": 1.38,
+        "max_abs_error": [
+          2.384185791015625e-07,
+          5.960464477539063e-08,
+          2.384185791015625e-07,
+          3.5762786865234375e-07
+        ]
+      }
+    },
+    {
+      "nodes": 128,
+      "edges": 6144,
+      "components": 9,
+      "forward": {
+        "previous_ms": 0.2076,
+        "fused_ms": 0.0886,
+        "speedup": 2.342,
+        "previous_MiB": 28.59,
+        "fused_MiB": 0.28,
+        "max_abs_error": [
+          3.5762786865234375e-07
+        ]
+      },
+      "vjp": {
+        "previous_ms": 0.5858,
+        "fused_ms": 0.3,
+        "speedup": 1.953,
+        "previous_MiB": 56.38,
+        "fused_MiB": 16.27,
+        "max_abs_error": [
+          4.76837158203125e-07,
+          1.1920928955078125e-07,
+          1.7881393432617188e-07
+        ]
+      },
+      "mixed": {
+        "previous_ms": 1.5962,
+        "fused_ms": 0.5254,
+        "speedup": 3.038,
+        "previous_MiB": 102.07,
+        "fused_MiB": 32.55,
+        "max_abs_error": [
+          7.152557373046875e-07,
+          1.4901161193847656e-07,
+          2.384185791015625e-07,
+          7.748603820800781e-07
+        ]
+      }
+    },
+    {
+      "nodes": 128,
+      "edges": 6144,
+      "components": 7,
+      "forward": {
+        "previous_ms": 0.1949,
+        "fused_ms": 0.0866,
+        "speedup": 2.251,
+        "previous_MiB": 24.78,
+        "fused_MiB": 0.28,
+        "max_abs_error": [
+          2.980232238769531e-07
+        ]
+      },
+      "vjp": {
+        "previous_ms": 0.494,
+        "fused_ms": 0.2986,
+        "speedup": 1.654,
+        "previous_MiB": 36.76,
+        "fused_MiB": 12.35,
+        "max_abs_error": [
+          3.5762786865234375e-07,
+          0.0,
+          1.7881393432617188e-07
+        ]
+      },
+      "mixed": {
+        "previous_ms": 1.3504,
+        "fused_ms": 0.5089,
+        "speedup": 2.654,
+        "previous_MiB": 103.54,
+        "fused_MiB": 24.73,
+        "max_abs_error": [
+          4.76837158203125e-07,
+          5.960464477539063e-08,
+          2.384185791015625e-07,
+          5.960464477539062e-07
+        ]
+      }
+    },
+    {
+      "nodes": 128,
+      "edges": 6144,
+      "components": 3,
+      "forward": {
+        "previous_ms": 0.1629,
+        "fused_ms": 0.0898,
+        "speedup": 1.814,
+        "previous_MiB": 18.78,
+        "fused_MiB": 0.28,
+        "max_abs_error": [
+          2.384185791015625e-07
+        ]
+      },
+      "vjp": {
+        "previous_ms": 0.4,
+        "fused_ms": 0.2895,
+        "speedup": 1.382,
+        "previous_MiB": 23.91,
+        "fused_MiB": 5.51,
+        "max_abs_error": [
+          1.7881393432617188e-07,
+          0.0,
+          1.1920928955078125e-07
+        ]
+      },
+      "mixed": {
+        "previous_ms": 1.0217,
+        "fused_ms": 0.4983,
+        "speedup": 2.05,
+        "previous_MiB": 62.23,
+        "fused_MiB": 11.02,
+        "max_abs_error": [
+          3.5762786865234375e-07,
+          5.960464477539063e-08,
+          1.7881393432617188e-07,
+          4.76837158203125e-07
+        ]
+      }
+    },
+    {
+      "nodes": 512,
+      "edges": 24576,
+      "components": 9,
+      "forward": {
+        "previous_ms": 0.6004,
+        "fused_ms": 0.2483,
+        "speedup": 2.418,
+        "previous_MiB": 55.12,
+        "fused_MiB": 1.12,
+        "max_abs_error": [
+          4.76837158203125e-07
+        ]
+      },
+      "vjp": {
+        "previous_ms": 1.5514,
+        "fused_ms": 0.5587,
+        "speedup": 2.777,
+        "previous_MiB": 117.09,
+        "fused_MiB": 63.09,
+        "max_abs_error": [
+          4.76837158203125e-07,
+          1.7881393432617188e-07,
+          1.7881393432617188e-07
+        ]
+      },
+      "mixed": {
+        "previous_ms": 5.0194,
+        "fused_ms": 1.1364,
+        "speedup": 4.417,
+        "previous_MiB": 340.69,
+        "fused_MiB": 126.19,
+        "max_abs_error": [
+          5.960464477539062e-07,
+          1.7881393432617188e-07,
+          2.384185791015625e-07,
+          9.5367431640625e-07
+        ]
+      }
+    },
+    {
+      "nodes": 512,
+      "edges": 24576,
+      "components": 7,
+      "forward": {
+        "previous_ms": 0.7095,
+        "fused_ms": 0.2368,
+        "speedup": 2.996,
+        "previous_MiB": 97.12,
+        "fused_MiB": 1.12,
+        "max_abs_error": [
+          3.5762786865234375e-07
+        ]
+      },
+      "vjp": {
+        "previous_ms": 1.8154,
+        "fused_ms": 0.4634,
+        "speedup": 3.918,
+        "previous_MiB": 145.03,
+        "fused_MiB": 49.41,
+        "max_abs_error": [
+          2.682209014892578e-07,
+          0.0,
+          2.384185791015625e-07
+        ]
+      },
+      "mixed": {
+        "previous_ms": 5.0509,
+        "fused_ms": 0.9336,
+        "speedup": 5.41,
+        "previous_MiB": 410.16,
+        "fused_MiB": 98.81,
+        "max_abs_error": [
+          4.76837158203125e-07,
+          5.960464477539063e-08,
+          2.384185791015625e-07,
+          8.344650268554688e-07
+        ]
+      }
+    },
+    {
+      "nodes": 512,
+      "edges": 24576,
+      "components": 3,
+      "forward": {
+        "previous_ms": 0.5805,
+        "fused_ms": 0.2249,
+        "speedup": 2.581,
+        "previous_MiB": 73.41,
+        "fused_MiB": 1.41,
+        "max_abs_error": [
+          2.384185791015625e-07
+        ]
+      },
+      "vjp": {
+        "previous_ms": 1.438,
+        "fused_ms": 0.3745,
+        "speedup": 3.84,
+        "previous_MiB": 93.94,
+        "fused_MiB": 22.31,
+        "max_abs_error": [
+          2.384185791015625e-07,
+          0.0,
+          1.7881393432617188e-07
+        ]
+      },
+      "mixed": {
+        "previous_ms": 3.7643,
+        "fused_ms": 0.6337,
+        "speedup": 5.94,
+        "previous_MiB": 241.22,
+        "fused_MiB": 45.09,
+        "max_abs_error": [
+          3.5762786865234375e-07,
+          5.960464477539063e-08,
+          2.384185791015625e-07,
+          3.5762786865234375e-07
+        ]
+      }
+    },
+    {
+      "nodes": 2048,
+      "edges": 98304,
+      "components": 9,
+      "forward": {
+        "previous_ms": 2.2534,
+        "fused_ms": 1.1892,
+        "speedup": 1.895,
+        "previous_MiB": 220.5,
+        "fused_MiB": 4.5,
+        "max_abs_error": [
+          4.76837158203125e-07
+        ]
+      },
+      "vjp": {
+        "previous_ms": 6.1316,
+        "fused_ms": 2.5004,
+        "speedup": 2.452,
+        "previous_MiB": 468.38,
+        "fused_MiB": 252.38,
+        "max_abs_error": [
+          4.76837158203125e-07,
+          1.7881393432617188e-07,
+          2.384185791015625e-07
+        ]
+      },
+      "mixed": {
+        "previous_ms": 19.7096,
+        "fused_ms": 4.9234,
+        "speedup": 4.003,
+        "previous_MiB": 1362.75,
+        "fused_MiB": 504.75,
+        "max_abs_error": [
+          7.152557373046875e-07,
+          1.7881393432617188e-07,
+          2.384185791015625e-07,
+          1.430511474609375e-06
+        ]
+      }
+    },
+    {
+      "nodes": 2048,
+      "edges": 98304,
+      "components": 7,
+      "forward": {
+        "previous_ms": 3.0616,
+        "fused_ms": 1.1265,
+        "speedup": 2.718,
+        "previous_MiB": 388.5,
+        "fused_MiB": 4.5,
+        "max_abs_error": [
+          3.5762786865234375e-07
+        ]
+      },
+      "vjp": {
+        "previous_ms": 7.5467,
+        "fused_ms": 2.1046,
+        "speedup": 3.586,
+        "previous_MiB": 580.12,
+        "fused_MiB": 197.62,
+        "max_abs_error": [
+          3.5762786865234375e-07,
+          0.0,
+          2.384185791015625e-07
+        ]
+      },
+      "mixed": {
+        "previous_ms": 20.5572,
+        "fused_ms": 4.1396,
+        "speedup": 4.966,
+        "previous_MiB": 1640.62,
+        "fused_MiB": 395.25,
+        "max_abs_error": [
+          4.76837158203125e-07,
+          5.960464477539063e-08,
+          2.384185791015625e-07,
+          5.960464477539062e-07
+        ]
+      }
+    },
+    {
+      "nodes": 2048,
+      "edges": 98304,
+      "components": 3,
+      "forward": {
+        "previous_ms": 2.55,
+        "fused_ms": 0.9944,
+        "speedup": 2.564,
+        "previous_MiB": 292.5,
+        "fused_MiB": 4.5,
+        "max_abs_error": [
+          1.7881393432617188e-07
+        ]
+      },
+      "vjp": {
+        "previous_ms": 6.0636,
+        "fused_ms": 1.6809,
+        "speedup": 3.607,
+        "previous_MiB": 374.62,
+        "fused_MiB": 88.12,
+        "max_abs_error": [
+          2.384185791015625e-07,
+          0.0,
+          1.7881393432617188e-07
+        ]
+      },
+      "mixed": {
+        "previous_ms": 15.4367,
+        "fused_ms": 2.8931,
+        "speedup": 5.336,
+        "previous_MiB": 964.12,
+        "fused_MiB": 176.62,
+        "max_abs_error": [
+          3.5762786865234375e-07,
+          5.960464477539063e-08,
+          2.384185791015625e-07,
+          4.76837158203125e-07
+        ]
+      }
+    }
+  ]
+}

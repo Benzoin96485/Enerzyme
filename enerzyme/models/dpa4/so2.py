@@ -1,16 +1,13 @@
 """SO(2)-equivariant convolution for DPA4 EMFA.
 
-EdgeCache, DynamicRadialDegreeMixer, and SO2Convolution stay local.
-Focus-major SO(2) linear lives in ``enerzyme.models.mp.equivariant.so2.focus``.
+The quaternion frame and degree mixer are shared with spherical recipes.
 """
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Optional
 
-import numpy as np
 import torch
 import torch.nn as nn
 from torch import Tensor
@@ -19,23 +16,19 @@ from ..mp.equivariant.sph.gated import SO3GatedActivation
 from ..mp.equivariant.indexing import (
     build_m_major_index,
     build_m_major_l_index,
-    build_rotate_inv_rescale,
+    build_full_inv_rescale,
     get_so3_dim,
     project_D_to_m,
     project_Dt_from_m,
 )
+from ..mp.equivariant.so2.dynamic import DynamicRadialDegreeMixer
 from ..mp.equivariant.so2.focus import FocusSO2Linear
 from ..mp.aggregate import EnvelopeGated
+from ..mp.nn.guards import can_inline
+from ..mp.nn.md_kernels import allow_eager_kernels
 from ..mp.ops import scatter_sum
-from ..mp.equivariant.rotation import edge_rotation
-from ..mp.equivariant.rotation.wigner_cg import wigner_from_cg
-from ..mp.equivariant.rotation.wigner_quaternion import (
-    WignerDCalculator,
-    build_edge_quaternion,
-    quaternion_multiply,
-    quaternion_z_rotation,
-    safe_norm,
-)
+from ..mp.ops.rotated_sum import rotated_sum
+from ..mp.equivariant.rotation.wigner_quaternion import WignerDCalculator, quaternion_edge_frame
 
 
 @dataclass
@@ -60,37 +53,20 @@ def build_edge_cache(
     idx_j: Tensor,
     vij: Tensor,
     n_nodes: int,
-    radial_basis: torch.nn.Module,
-    envelope: torch.nn.Module,
+    edge_rbf: Tensor,
+    edge_env: Tensor,
+    edge_len: Optional[Tensor] = None,
     wigner_calc: WignerDCalculator,
     random_gamma: bool = False,
     deg_norm_floor: float = 1e-7,
 ) -> EdgeCache:
-    """Build the edge cache from a sparse edge list."""
+    """Combine supplied edge features with a freshly sampled angular frame."""
     device = vij.device
     dtype = vij.dtype
     src = idx_i.long()
     dst = idx_j.long()
 
-    edge_len = safe_norm(vij)
-    edge_env = envelope(edge_len)
-    edge_rbf = radial_basis(edge_len)
-
-    edge_quat = build_edge_quaternion(vij, edge_len)
-    if random_gamma and wigner_calc.training:
-        gamma = torch.rand(src.shape[0], device=device, dtype=dtype) * (2 * math.pi)
-        edge_quat = quaternion_multiply(quaternion_z_rotation(gamma), edge_quat)
-    frame = wigner_calc.cartesian_frame(edge_quat)
-    if (torch.compiler.is_compiling() and wigner_calc.training and vij.is_cuda
-            and dtype == torch.float32 and wigner_calc.lmax == 2 and not torch.is_autocast_enabled()):
-        # Rounding near an Euler pole can make acos singular in force training.
-        # Couple two copies of the same Cartesian l=1 rotation for the l=2 block.
-        quadrupole = getattr(wigner_calc, "_quadrupole_cg", None)
-        coefficients = (lambda _: quadrupole.to(frame)) if quadrupole is not None else None
-        D_full = wigner_from_cg(frame, 2, coefficients=coefficients)
-        Dt_full = D_full.transpose(-1, -2)
-    else:
-        D_full, Dt_full = edge_rotation(vij, wigner_calc.lmax, wigner_calc, frame=frame)
+    D_full, Dt_full, edge_quat = quaternion_edge_frame(vij, edge_len, wigner_calc, random_gamma)
 
     deg = torch.zeros(n_nodes, device=device, dtype=dtype)
     deg.scatter_add_(0, dst, (edge_env.squeeze(-1) ** 2))
@@ -108,180 +84,6 @@ def build_edge_cache(
         Dt_full=Dt_full,
         edge_quat=edge_quat,
     )
-
-
-class DynamicRadialDegreeMixer(nn.Module):
-    """Edge-conditioned degree mixer on m-major ``(E, D_m, C)`` features.
-
-    Matches deepmd ``degree_channel`` with optional low-rank channel factorization:
-    kernels are produced from the m=0 radial slice ``(E, (lmax+1), C)``.
-    """
-
-    def __init__(
-        self,
-        lmax: int,
-        mmax: int,
-        channels: int,
-        mode: str = "degree_channel",
-        rank: int = 1,
-    ) -> None:
-        super().__init__()
-        self.lmax = int(lmax)
-        self.mmax = int(mmax)
-        self.channels = int(channels)
-        self.mode = str(mode).lower()
-        self.rank = int(rank)
-        if self.mode not in {"degree", "degree_channel"}:
-            raise ValueError("`mode` must be 'degree' or 'degree_channel'")
-        if self.rank < 0:
-            raise ValueError("`rank` must be non-negative")
-
-        self.reduced_dim = (self.lmax + 1) + sum(
-            2 * (self.lmax - m + 1) for m in range(1, self.mmax + 1)
-        )
-        self.degree_kernel_size = sum(
-            (self.lmax - m + 1) ** 2 for m in range(self.mmax + 1)
-        )
-        self.input_dim = (self.lmax + 1) * self.channels
-        if self.mode == "degree":
-            proj_out = self.degree_kernel_size
-        elif self.rank > 0:
-            proj_out = self.degree_kernel_size * self.rank
-        else:
-            proj_out = self.degree_kernel_size * self.channels
-
-        self.weight = nn.Parameter(torch.empty(self.input_dim, proj_out))
-        nn.init.xavier_uniform_(self.weight)
-        if self.mode == "degree_channel" and self.rank > 0:
-            self.channel_basis = nn.Parameter(torch.empty(self.rank, self.channels))
-            nn.init.xavier_uniform_(self.channel_basis)
-        else:
-            self.register_parameter("channel_basis", None)
-
-        compact_idx, dense_idx = self._build_dense_scatter_indices()
-        self.register_buffer(
-            "kernel_compact_index", torch.as_tensor(compact_idx, dtype=torch.long)
-        )
-        self.register_buffer(
-            "kernel_dense_index", torch.as_tensor(dense_idx, dtype=torch.long)
-        )
-
-    def _build_dense_scatter_indices(self) -> Tuple[np.ndarray, np.ndarray]:
-        compact_indices: List[int] = []
-        dense_indices: List[int] = []
-        compact_offset = 0
-        reduced_dim = self.reduced_dim
-
-        def append_block(start_in: int, start_out: int, num_l: int) -> None:
-            nonlocal compact_offset
-            for l_in in range(num_l):
-                for l_out in range(num_l):
-                    compact_indices.append(compact_offset + l_in * num_l + l_out)
-                    dense_indices.append(
-                        (start_out + l_out) * reduced_dim + start_in + l_in
-                    )
-
-        num_l0 = self.lmax + 1
-        append_block(0, 0, num_l0)
-        compact_offset += num_l0 * num_l0
-        offset = num_l0
-        for m in range(1, self.mmax + 1):
-            num_l = self.lmax - m + 1
-            neg_start = offset
-            pos_start = offset + num_l
-            append_block(neg_start, neg_start, num_l)
-            append_block(pos_start, pos_start, num_l)
-            compact_offset += num_l * num_l
-            offset += 2 * num_l
-        return (
-            np.asarray(compact_indices, dtype=np.int64),
-            np.asarray(dense_indices, dtype=np.int64),
-        )
-
-    def forward(self, x_local: Tensor, radial_feat: Tensor) -> Tensor:
-        """``x_local`` / ``radial_feat``: ``(E, D_m, C)``."""
-        if x_local.shape != radial_feat.shape:
-            raise ValueError("`x_local` and `radial_feat` must have the same shape")
-        if x_local.shape[1] != self.reduced_dim or x_local.shape[2] != self.channels:
-            raise ValueError("Input shape is incompatible with this mixer")
-
-        radial_m0 = radial_feat[:, : self.lmax + 1, :].reshape(
-            radial_feat.shape[0], self.input_dim
-        )
-        kernel_flat = radial_m0 @ self.weight
-
-        if self.mode == "degree":
-            kernel = self._scatter_degree_kernel(kernel_flat)
-            return torch.matmul(kernel, x_local)
-
-        if self.rank > 0:
-            compact = kernel_flat.reshape(
-                x_local.shape[0], self.degree_kernel_size, self.rank
-            )
-            return self._mix_rank_compact(compact, x_local)
-
-        compact = kernel_flat.reshape(
-            x_local.shape[0], self.degree_kernel_size, self.channels
-        )
-        kernel = self._scatter_channel_kernel(compact)
-        return (kernel * x_local[:, None, :, :]).sum(dim=2)
-
-    def _scatter_degree_kernel(self, compact: Tensor) -> Tensor:
-        n_edge = compact.shape[0]
-        source = compact.index_select(1, self.kernel_compact_index)
-        dense = torch.zeros(
-            self.reduced_dim * self.reduced_dim,
-            n_edge,
-            dtype=compact.dtype,
-            device=compact.device,
-        )
-        dense.index_add_(0, self.kernel_dense_index, source.transpose(0, 1))
-        return dense.transpose(0, 1).reshape(
-            n_edge, self.reduced_dim, self.reduced_dim
-        )
-
-    def _scatter_rank_kernel(self, compact: Tensor) -> Tensor:
-        n_edge = compact.shape[0]
-        source = compact.index_select(1, self.kernel_compact_index)
-        dense = torch.zeros(
-            self.reduced_dim * self.reduced_dim,
-            n_edge,
-            self.rank,
-            dtype=compact.dtype,
-            device=compact.device,
-        )
-        dense.index_add_(0, self.kernel_dense_index, source.permute(1, 0, 2))
-        return dense.permute(1, 0, 2).reshape(
-            n_edge, self.reduced_dim, self.reduced_dim, self.rank
-        )
-
-    def _scatter_channel_kernel(self, compact: Tensor) -> Tensor:
-        n_edge = compact.shape[0]
-        source = compact.index_select(1, self.kernel_compact_index)
-        dense = torch.zeros(
-            self.reduced_dim * self.reduced_dim,
-            n_edge,
-            self.channels,
-            dtype=compact.dtype,
-            device=compact.device,
-        )
-        dense.index_add_(0, self.kernel_dense_index, source.permute(1, 0, 2))
-        return dense.permute(1, 0, 2).reshape(
-            n_edge, self.reduced_dim, self.reduced_dim, self.channels
-        )
-
-    def _mix_rank_compact(self, compact: Tensor, x_local: Tensor) -> Tensor:
-        kernel = self._scatter_rank_kernel(compact)
-        kernel_or = kernel.permute(0, 1, 3, 2).reshape(
-            x_local.shape[0], self.reduced_dim * self.rank, self.reduced_dim
-        )
-        mixed = torch.matmul(kernel_or, x_local)
-        mixed = mixed.reshape(
-            x_local.shape[0], self.reduced_dim, self.rank, self.channels
-        )
-        return (mixed * self.channel_basis.view(1, 1, self.rank, self.channels)).sum(
-            dim=2
-        )
 
 
 class SO2Convolution(nn.Module):
@@ -318,6 +120,7 @@ class SO2Convolution(nn.Module):
         self.mixing_layers = mixing_layers
         self.n_atten_head = n_atten_head
         self.eps = eps
+        self.fuse_edges = False
         self.aggregate = EnvelopeGated(ordered_sum=True)
         self.message_node_so3 = message_node_so3
         # n_radial kept for API compatibility with interaction/core builders.
@@ -328,11 +131,7 @@ class SO2Convolution(nn.Module):
         coeff_idx_m = build_m_major_index(lmax, mmax)
         self.register_buffer("coeff_index_m", torch.from_numpy(coeff_idx_m).long())
         self.register_buffer("degree_index_m", torch.from_numpy(degree_idx_m).long())
-        inv_rescale = build_rotate_inv_rescale(lmax, mmax, degree_idx_m)
-        # Applied on full packed D after rotate-back (deepmd rotate_inv_rescale_full).
-        full_rescale = torch.ones(self.ebed_dim)
-        for i, packed_idx in enumerate(coeff_idx_m.tolist()):
-            full_rescale[packed_idx] = float(inv_rescale[i])
+        full_rescale = torch.tensor(build_full_inv_rescale(lmax, mmax), dtype=torch.get_default_dtype())
         self.register_buffer("inv_rescale_full", full_rescale)
         self.D_m_trunc = int(coeff_idx_m.shape[0])
 
@@ -387,6 +186,20 @@ class SO2Convolution(nn.Module):
         else:
             self.attn_radial_bias = None
 
+    def _can_fuse_edges(self, x: Tensor) -> bool:
+        score = self.attn_radial_bias
+        return (
+            not torch.compiler.is_compiling()
+            and not torch.jit.is_tracing()
+            and allow_eager_kernels()
+            and x.device.type in ("cpu", "cuda")
+            and x.dtype in (torch.float32, torch.float64)
+            and not torch.is_autocast_enabled(x.device.type)
+            and not torch.are_deterministic_algorithms_enabled()
+            and can_inline(self)
+            and (score is None or (type(score) is nn.Linear and can_inline(score)))
+        )
+
     def forward(self, x: Tensor, edge_cache: EdgeCache, radial_feat: Tensor) -> Tensor:
         """
         Args:
@@ -402,9 +215,18 @@ class SO2Convolution(nn.Module):
         dst = edge_cache.dst
         E = src.shape[0]
         H = self.hidden_channels
+        fused = getattr(self, "fuse_edges", False) and self._can_fuse_edges(x)
+        mixer = self.radial_mixer
+        compact = fused and type(mixer) is DynamicRadialDegreeMixer and can_inline(mixer)
+        scale_source = compact and mixer.mode == "degree_channel" and mixer.rank == 1
 
         # Step 1: Pre-mix C → H=F*Cf
-        x_h = self.pre_mix(x).reshape(N, D, self.n_focus, self.Cf)
+        x_h = self.pre_mix(x)
+        if scale_source:
+            # Rank one is a degree matrix times a channel diagonal.
+            # Both rotation and degree mixing act independently per channel.
+            x_h = x_h.reshape(N, D, H) * mixer.channel_basis
+        x_h = x_h.reshape(N, D, self.n_focus, self.Cf)
         x_src = x_h[src]  # (E, D, F, Cf)
 
         # Step 2: Rotate source features into m-major local frame
@@ -422,11 +244,16 @@ class SO2Convolution(nn.Module):
                 f"got {tuple(radial_feat.shape)}"
             )
         rad = self.radial_hidden_proj(radial_feat)  # (E, lmax+1, H)
-        rad_m = rad.index_select(1, self.degree_index_m)  # (E, D_m, H)
 
         # Step 4: A1 DynamicRadialDegreeMixer (or elementwise fallback)
-        if self.radial_mixer is not None:
-            x_local_flat = self.radial_mixer(x_local_flat, rad_m)
+        # Kernel generation and the attention score consume only m=0.
+        # Keep the checkpoint's degree map, including its row ordering.
+        degrees = self.degree_index_m[: self.lmax + 1] if compact else self.degree_index_m
+        rad_m = rad.index_select(1, degrees)
+        if compact:
+            x_local_flat = mixer._mix_m0(x_local_flat, rad_m, basis_applied=scale_source)
+        elif mixer is not None:
+            x_local_flat = mixer(x_local_flat, rad_m)
         else:
             x_local_flat = x_local_flat * rad_m
 
@@ -450,13 +277,34 @@ class SO2Convolution(nn.Module):
         Dt_from_m = project_Dt_from_m(
             edge_cache.Dt_full, self.coeff_index_m, self.ebed_dim
         )
+        use_attention = self.attn_radial_bias is not None and self.n_atten_head > 0
+        envelope = edge_cache.edge_env
+        if (
+            fused
+            and x_local_flat.dtype == Dt_from_m.dtype == envelope.dtype == self.inv_rescale_full.dtype
+            and (not use_attention or (
+                type(self.aggregate) is EnvelopeGated
+                and can_inline(self.aggregate)
+                and "weights" not in vars(self.aggregate)
+            ))
+        ):
+            # A scalar per focus commutes with the inverse rotation. Keep
+            # both envelope factors: one inside DPA4's normalization and
+            # another on the message. The diagonal rescale is node-local.
+            weights = envelope
+            if use_attention:
+                logits = self.attn_radial_bias(rad_m[:, 0, :]).reshape(E, self.n_focus, self.n_atten_head)
+                weights = envelope * self.aggregate.weights(logits, envelope, dst, N, self.z_bias, self.eps)
+            out = rotated_sum(weights, x_local_flat, Dt_from_m[:, :D, :], dst, N)
+            return self.post_mix(out * self.inv_rescale_full[:D].view(1, D, 1))
+
         x_global = torch.einsum("edm,emh->edh", Dt_from_m[:, :D, :], x_local_flat)
         x_global = x_global * self.inv_rescale_full[:D].view(1, D, 1)
         x_global = x_global.reshape(E, D, self.n_focus, self.Cf)
 
         # Step 7: Envelope + optional attention aggregation
         msg = x_global * edge_cache.edge_env.unsqueeze(-1).unsqueeze(-1)
-        if self.attn_radial_bias is not None and self.n_atten_head > 0:
+        if use_attention:
             logits = self.attn_radial_bias(rad_m[:, 0, :]).reshape(
                 E, self.n_focus, self.n_atten_head
             )

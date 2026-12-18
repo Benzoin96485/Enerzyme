@@ -1,0 +1,500 @@
+{
+  "device": "Tesla V100-PCIE-32GB",
+  "cpu_threads": 1,
+  "min_compact_edges": 1024,
+  "min_fused_edges": 1024,
+  "pytorch": "2.13.0+cu126",
+  "dtype": "float32",
+  "seed": 245,
+  "inputs": "Paired directed COO, mean degree 48, Z in {1,6,7,8,16}, uniform distances 0.6 to 5 Angstrom",
+  "models": "Default parameters, eV, Angstrom. SpookyNet and SO3LR include an external p=5 envelope.",
+  "method": "Median of ABBA groups after 3 warmups, CUDA events or perf_counter, extra peak allocation MiB",
+  "derivatives": "Cumulative radial gradient then random force VJP into distances and all learnable parameters",
+  "error": "Maximum over outputs of max(abs(new-old))/max(1,max(abs(old)))",
+  "repeats": 3,
+  "steps": 5,
+  "cuda": "12.6",
+  "triton": "3.7.1",
+  "measurements": [
+    {
+      "layer": "spooky",
+      "nodes": 16,
+      "edges": 768,
+      "fused": false,
+      "forward": {
+        "previous_ms": 0.78449,
+        "current_ms": 0.56771,
+        "speedup": 1.382,
+        "max_scaled_error": 7.295915549485678e-08,
+        "previous_MiB": 0.086,
+        "current_MiB": 0.046
+      },
+      "forces": {
+        "previous_ms": 1.51481,
+        "current_ms": 1.15907,
+        "speedup": 1.307,
+        "max_scaled_error": 1.9122563104219212e-07,
+        "previous_MiB": 0.086,
+        "current_MiB": 0.062
+      },
+      "mixed": {
+        "previous_ms": 4.1089,
+        "current_ms": 3.12893,
+        "speedup": 1.313,
+        "max_scaled_error": 4.01872823808425e-07,
+        "previous_MiB": 0.128,
+        "current_MiB": 0.121
+      }
+    },
+    {
+      "layer": "so3lr",
+      "nodes": 16,
+      "edges": 768,
+      "fused": false,
+      "forward": {
+        "previous_ms": 1.0453,
+        "current_ms": 0.81213,
+        "speedup": 1.287,
+        "max_scaled_error": 8.1198166642835e-08,
+        "previous_MiB": 0.111,
+        "current_MiB": 0.071
+      },
+      "forces": {
+        "previous_ms": 2.23335,
+        "current_ms": 1.7579,
+        "speedup": 1.27,
+        "max_scaled_error": 2.0732792248921221e-07,
+        "previous_MiB": 0.111,
+        "current_MiB": 0.083
+      },
+      "mixed": {
+        "previous_ms": 5.71587,
+        "current_ms": 4.67487,
+        "speedup": 1.223,
+        "max_scaled_error": 6.836850192794292e-07,
+        "previous_MiB": 0.185,
+        "current_MiB": 0.174
+      }
+    },
+    {
+      "layer": "geodite",
+      "nodes": 16,
+      "edges": 768,
+      "fused": false,
+      "forward": {
+        "previous_ms": 0.54733,
+        "current_ms": 0.54211,
+        "speedup": 1.01,
+        "max_scaled_error": 0.0,
+        "previous_MiB": 0.067,
+        "current_MiB": 0.054
+      },
+      "forces": {
+        "previous_ms": 1.10254,
+        "current_ms": 1.1179,
+        "speedup": 0.986,
+        "max_scaled_error": 6.271267042403361e-08,
+        "previous_MiB": 0.071,
+        "current_MiB": 0.063
+      },
+      "mixed": {
+        "previous_ms": 2.8418,
+        "current_ms": 2.9142,
+        "speedup": 0.975,
+        "max_scaled_error": 6.095112152806413e-08,
+        "previous_MiB": 0.153,
+        "current_MiB": 0.131
+      }
+    },
+    {
+      "layer": "standard",
+      "nodes": 16,
+      "edges": 768,
+      "fused": false,
+      "forward": {
+        "previous_ms": 0.57631,
+        "current_ms": 0.59075,
+        "speedup": 0.976,
+        "max_scaled_error": 0.0,
+        "previous_MiB": 0.058,
+        "current_MiB": 0.047
+      },
+      "forces": {
+        "previous_ms": 1.14596,
+        "current_ms": 1.14995,
+        "speedup": 0.997,
+        "max_scaled_error": 2.955200810623403e-08,
+        "previous_MiB": 0.058,
+        "current_MiB": 0.053
+      },
+      "mixed": {
+        "previous_ms": 2.28792,
+        "current_ms": 2.29499,
+        "speedup": 0.997,
+        "max_scaled_error": 0.0,
+        "previous_MiB": 0.123,
+        "current_MiB": 0.111
+      }
+    },
+    {
+      "layer": "spooky",
+      "nodes": 32,
+      "edges": 1536,
+      "fused": true,
+      "forward": {
+        "previous_ms": 0.798,
+        "current_ms": 0.43694,
+        "speedup": 1.826,
+        "max_scaled_error": 2.1498011541422476e-07,
+        "previous_MiB": 0.163,
+        "current_MiB": 0.025
+      },
+      "forces": {
+        "previous_ms": 1.53211,
+        "current_ms": 1.0366,
+        "speedup": 1.478,
+        "max_scaled_error": 3.1543766108021313e-07,
+        "previous_MiB": 0.163,
+        "current_MiB": 0.057
+      },
+      "mixed": {
+        "previous_ms": 4.12057,
+        "current_ms": 2.3468,
+        "speedup": 1.756,
+        "max_scaled_error": 5.4389321802428994e-05,
+        "previous_MiB": 0.247,
+        "current_MiB": 0.082
+      }
+    },
+    {
+      "layer": "so3lr",
+      "nodes": 32,
+      "edges": 1536,
+      "fused": true,
+      "forward": {
+        "previous_ms": 1.05124,
+        "current_ms": 0.68987,
+        "speedup": 1.524,
+        "max_scaled_error": 1.6609157458965001e-07,
+        "previous_MiB": 0.21,
+        "current_MiB": 0.084
+      },
+      "forces": {
+        "previous_ms": 2.26847,
+        "current_ms": 1.63861,
+        "speedup": 1.384,
+        "max_scaled_error": 1.7075145409803916e-07,
+        "previous_MiB": 0.21,
+        "current_MiB": 0.091
+      },
+      "mixed": {
+        "previous_ms": 5.74259,
+        "current_ms": 3.92489,
+        "speedup": 1.463,
+        "max_scaled_error": 1.987888323152485e-05,
+        "previous_MiB": 0.358,
+        "current_MiB": 0.193
+      }
+    },
+    {
+      "layer": "geodite",
+      "nodes": 32,
+      "edges": 1536,
+      "fused": true,
+      "forward": {
+        "previous_ms": 0.5379,
+        "current_ms": 0.20019,
+        "speedup": 2.687,
+        "max_scaled_error": 1.8062702866731573e-07,
+        "previous_MiB": 0.132,
+        "current_MiB": 0.002
+      },
+      "forces": {
+        "previous_ms": 1.13357,
+        "current_ms": 0.54466,
+        "speedup": 2.081,
+        "max_scaled_error": 1.7196290756254427e-06,
+        "previous_MiB": 0.139,
+        "current_MiB": 0.011
+      },
+      "mixed": {
+        "previous_ms": 2.85757,
+        "current_ms": 0.97106,
+        "speedup": 2.943,
+        "max_scaled_error": 1.0547241323174352e-05,
+        "previous_MiB": 0.304,
+        "current_MiB": 0.019
+      }
+    },
+    {
+      "layer": "standard",
+      "nodes": 32,
+      "edges": 1536,
+      "fused": true,
+      "forward": {
+        "previous_ms": 0.58409,
+        "current_ms": 0.23695,
+        "speedup": 2.465,
+        "max_scaled_error": 1.7905545383216274e-07,
+        "previous_MiB": 0.114,
+        "current_MiB": 0.002
+      },
+      "forces": {
+        "previous_ms": 1.16122,
+        "current_ms": 0.50135,
+        "speedup": 2.316,
+        "max_scaled_error": 1.9503664207624387e-07,
+        "previous_MiB": 0.114,
+        "current_MiB": 0.009
+      },
+      "mixed": {
+        "previous_ms": 2.3296,
+        "current_ms": 0.66816,
+        "speedup": 3.487,
+        "max_scaled_error": 2.995506304832743e-07,
+        "previous_MiB": 0.244,
+        "current_MiB": 0.015
+      }
+    },
+    {
+      "layer": "spooky",
+      "nodes": 512,
+      "edges": 24576,
+      "fused": true,
+      "forward": {
+        "previous_ms": 0.80548,
+        "current_ms": 0.44298,
+        "speedup": 1.818,
+        "max_scaled_error": 3.247630106882105e-07,
+        "previous_MiB": 2.475,
+        "current_MiB": 0.399
+      },
+      "forces": {
+        "previous_ms": 1.54604,
+        "current_ms": 1.03926,
+        "speedup": 1.488,
+        "max_scaled_error": 1.4252526260279636e-07,
+        "previous_MiB": 2.475,
+        "current_MiB": 0.853
+      },
+      "mixed": {
+        "previous_ms": 4.20516,
+        "current_ms": 2.41603,
+        "speedup": 1.741,
+        "max_scaled_error": 7.233763903035873e-06,
+        "previous_MiB": 3.811,
+        "current_MiB": 1.252
+      }
+    },
+    {
+      "layer": "so3lr",
+      "nodes": 512,
+      "edges": 24576,
+      "fused": true,
+      "forward": {
+        "previous_ms": 1.07039,
+        "current_ms": 0.69836,
+        "speedup": 1.533,
+        "max_scaled_error": 2.0333070607468785e-07,
+        "previous_MiB": 3.225,
+        "current_MiB": 1.336
+      },
+      "forces": {
+        "previous_ms": 2.28157,
+        "current_ms": 1.64137,
+        "speedup": 1.39,
+        "max_scaled_error": 1.5014478461580503e-07,
+        "previous_MiB": 3.225,
+        "current_MiB": 1.392
+      },
+      "mixed": {
+        "previous_ms": 5.81775,
+        "current_ms": 3.94045,
+        "speedup": 1.476,
+        "max_scaled_error": 3.636924798949371e-06,
+        "previous_MiB": 5.592,
+        "current_MiB": 3.034
+      }
+    },
+    {
+      "layer": "geodite",
+      "nodes": 512,
+      "edges": 24576,
+      "fused": true,
+      "forward": {
+        "previous_ms": 0.54456,
+        "current_ms": 0.19794,
+        "speedup": 2.751,
+        "max_scaled_error": 3.1323127266570857e-07,
+        "previous_MiB": 2.091,
+        "current_MiB": 0.008
+      },
+      "forces": {
+        "previous_ms": 1.13807,
+        "current_ms": 0.54456,
+        "speedup": 2.09,
+        "max_scaled_error": 1.3328680412171267e-06,
+        "previous_MiB": 2.184,
+        "current_MiB": 0.111
+      },
+      "mixed": {
+        "previous_ms": 2.86935,
+        "current_ms": 0.97464,
+        "speedup": 2.944,
+        "max_scaled_error": 2.3214555337460366e-06,
+        "previous_MiB": 4.832,
+        "current_MiB": 0.209
+      }
+    },
+    {
+      "layer": "standard",
+      "nodes": 512,
+      "edges": 24576,
+      "fused": true,
+      "forward": {
+        "previous_ms": 0.59986,
+        "current_ms": 0.2347,
+        "speedup": 2.556,
+        "max_scaled_error": 2.8438508607255894e-07,
+        "previous_MiB": 1.809,
+        "current_MiB": 0.008
+      },
+      "forces": {
+        "previous_ms": 1.17187,
+        "current_ms": 0.50115,
+        "speedup": 2.338,
+        "max_scaled_error": 5.535156387162371e-07,
+        "previous_MiB": 1.809,
+        "current_MiB": 0.104
+      },
+      "mixed": {
+        "previous_ms": 2.3339,
+        "current_ms": 0.66703,
+        "speedup": 3.499,
+        "max_scaled_error": 5.098288307056649e-07,
+        "previous_MiB": 3.893,
+        "current_MiB": 0.199
+      }
+    },
+    {
+      "layer": "spooky",
+      "nodes": 2048,
+      "edges": 98304,
+      "fused": true,
+      "forward": {
+        "previous_ms": 0.8148,
+        "current_ms": 0.44032,
+        "speedup": 1.85,
+        "max_scaled_error": 2.1689646606249915e-07,
+        "previous_MiB": 9.875,
+        "current_MiB": 1.594
+      },
+      "forces": {
+        "previous_ms": 1.55597,
+        "current_ms": 1.04448,
+        "speedup": 1.49,
+        "max_scaled_error": 2.859512984905489e-07,
+        "previous_MiB": 9.875,
+        "current_MiB": 3.401
+      },
+      "mixed": {
+        "previous_ms": 4.23956,
+        "current_ms": 2.44112,
+        "speedup": 1.737,
+        "max_scaled_error": 8.098223023118483e-06,
+        "previous_MiB": 15.219,
+        "current_MiB": 5.002
+      }
+    },
+    {
+      "layer": "so3lr",
+      "nodes": 2048,
+      "edges": 98304,
+      "fused": true,
+      "forward": {
+        "previous_ms": 1.08176,
+        "current_ms": 0.71086,
+        "speedup": 1.522,
+        "max_scaled_error": 1.4122256230968935e-07,
+        "previous_MiB": 12.875,
+        "current_MiB": 5.344
+      },
+      "forces": {
+        "previous_ms": 2.28905,
+        "current_ms": 1.65509,
+        "speedup": 1.383,
+        "max_scaled_error": 3.013764086615881e-07,
+        "previous_MiB": 12.875,
+        "current_MiB": 5.558
+      },
+      "mixed": {
+        "previous_ms": 5.87878,
+        "current_ms": 3.99268,
+        "speedup": 1.472,
+        "max_scaled_error": 6.023703868609275e-06,
+        "previous_MiB": 22.344,
+        "current_MiB": 12.127
+      }
+    },
+    {
+      "layer": "geodite",
+      "nodes": 2048,
+      "edges": 98304,
+      "fused": true,
+      "forward": {
+        "previous_ms": 0.55511,
+        "current_ms": 0.20378,
+        "speedup": 2.724,
+        "max_scaled_error": 2.4125994823333545e-07,
+        "previous_MiB": 8.36,
+        "current_MiB": 0.032
+      },
+      "forces": {
+        "previous_ms": 1.14985,
+        "current_ms": 0.54682,
+        "speedup": 2.103,
+        "max_scaled_error": 1.5256943573719887e-06,
+        "previous_MiB": 8.729,
+        "current_MiB": 0.437
+      },
+      "mixed": {
+        "previous_ms": 2.93478,
+        "current_ms": 0.97167,
+        "speedup": 3.02,
+        "max_scaled_error": 9.791892900192215e-06,
+        "previous_MiB": 19.325,
+        "current_MiB": 0.828
+      }
+    },
+    {
+      "layer": "standard",
+      "nodes": 2048,
+      "edges": 98304,
+      "fused": true,
+      "forward": {
+        "previous_ms": 0.6017,
+        "current_ms": 0.23511,
+        "speedup": 2.559,
+        "max_scaled_error": 2.872163121402544e-07,
+        "previous_MiB": 7.235,
+        "current_MiB": 0.031
+      },
+      "forces": {
+        "previous_ms": 1.18897,
+        "current_ms": 0.50391,
+        "speedup": 2.359,
+        "max_scaled_error": 6.038931056060484e-07,
+        "previous_MiB": 7.235,
+        "current_MiB": 0.415
+      },
+      "mixed": {
+        "previous_ms": 2.35479,
+        "current_ms": 0.66652,
+        "speedup": 3.533,
+        "max_scaled_error": 3.515921543601725e-07,
+        "previous_MiB": 15.571,
+        "current_MiB": 0.797
+      }
+    }
+  ]
+}

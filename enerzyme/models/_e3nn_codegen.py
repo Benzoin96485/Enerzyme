@@ -5,6 +5,14 @@ from threading import RLock
 # Presets may temporarily change codegen even inside an ordinary registry build.
 construction_lock = RLock()
 
+# Scalar-seeded irreps stacks with a shared recipe adapter and validated
+# joint coordinate derivatives on CPU and CUDA.
+IRREPS_PRESETS = frozenset({"mace", "botnet", "nequip", "equflash", "eqnorm", "nequix", "mace_polar"})
+
+# These presets have CPU Inductor checks in test/fixtures/e3nn_codegen_cpu.json
+# or test/test_e3nn_codegen.py. Others can opt in to dual dispatch.
+DEFAULT_DUAL_PRESETS = (IRREPS_PRESETS - {"equflash"}) | {"allegro", "equflashv2"}
+
 
 @contextmanager
 def traceable_e3nn_kernels():

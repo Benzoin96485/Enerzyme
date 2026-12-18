@@ -1,0 +1,75 @@
+# XequiNet xPaiNN. Geometry and features share the full input edge list.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 128
+        num_rbf: 20
+        max_Za: 94
+        cutoff_sr: 5.0
+        cutoff_fn: cosine
+        recipe:
+          schema: 2
+          edge_set: lr
+          edge_convention: receiver_i
+          vectors: false
+          window_input: edge_envelope_weight
+          embedding_inputs:
+            edge_harmonics: {irreps: &tower "128x0e + 64x1o + 32x2e"}
+          state:
+            moments: {domain: node, irreps: *tower}
+          blocks:
+            first: &layer
+              ops:
+                - [project, linear, x, &scalar {width: C, init: torch}]
+                - [hidden, silu, project]
+                - [filters, linear, hidden, &filters {width: 576, init: torch}]
+                - [send, sender, filters]
+                - [distance, linear, rbf, *filters]
+                - [radial, mul, distance, window]
+                - [coefficients, mul, send, radial]
+                - [[history, angular, scalar], split_widths, coefficients, [224, 224, C]]
+                - [source, sender, moments]
+                - [carried, irreps_scale, source, history]
+                - [created, irreps_scale, edge_harmonics, angular]
+                - [message, add, carried, created]
+                - [atoms, index_add_receiver, scalar, x]
+                - [aggregate, index_add_receiver, message, moments]
+                - [u, irreps_linear, aggregate, &affine {out: *tower, bias: true}]
+                - [v_map, irreps_linear, aggregate, *affine]
+                - [length, irreps_norm, v_map, {component_shift: 1.0e-12, offset: -1.0e-6}]
+                - [joint, concat, atoms, length]
+                - [update, linear, joint, *scalar]
+                - [activated, silu, update]
+                - [values, linear, activated, {width: 480, init: torch}]
+                - [[gate, scale, shift], split_widths, values, [224, C, C]]
+                - [delta, irreps_scale, u, gate]
+                - [correlation, irreps_dot, u, v_map]
+                - [dot_lin, linear_no_bias, correlation, *scalar]
+                - [weighted, mul, scale, dot_lin]
+                - [dx, add, weighted, shift]
+                - [updated, add, atoms, dx]
+                - [angular_out, add, aggregate, delta]
+              returns: {x: updated, moments: angular_out}
+            second: *layer
+            third: *layer
+          schedule: [first, second, third]
+      layers:
+        - name: RangeSeparation
+        - name: XPaiNNEmbedding
+          params: {edge_irreps: *tower, embed_basis: gfn2-xtb, aux_basis: aux56, rbf_kernel: bessel}
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: two_layer
+            dim_hidden: 64
+            activation_fn: swish
+            activation_params: {dim_feature: 1, initial_alpha: 1, initial_beta: 1, learnable: false}
+        - name: EnergyReduce
+        - name: Force

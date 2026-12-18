@@ -1,0 +1,586 @@
+{
+  "commands": [
+    "python -m scripts.bench_order_contractions --cycles 3 --out cpu.json",
+    "python -m scripts.bench_order_contractions --cycles 3 --pack --out packed.json"
+  ],
+  "protocol": [
+    "CPU microbenchmark of one OrderLinear including order zero. Synthetic Gaussian inputs and probes, seed 634, identical native weights for all contractions. Intel Xeon Gold 6130, one thread, highest FP32 matmul precision. Shared host. Two warmups per arm, interleaved ABBA cycles, medians in milliseconds, speedup = reference / candidate.",
+    "The reference calls auto with packing disabled or with the existing per-order packing policy. Frozen weights can trigger that policy on CPU. A candidate matching auto on every nonzero order is marked duplicate and skipped.",
+    "Frozen input VJP differentiates the sum of squared outputs with respect to inputs. Mixed also differentiates this input gradient against a random probe with respect to trainable parameters. max_abs_delta ranges over all returned tensors, including the unnormalized derivatives.",
+    "These cases include slowdowns. Speed and floating-point cancellation depend on the contraction, input distribution and workload. They set no dispatch thresholds."
+  ],
+  "without_packing": {
+    "torch": "2.13.0+cu126",
+    "cycles": 3,
+    "threads": 1,
+    "device": "cpu",
+    "pack": false,
+    "float32": [
+      {
+        "edges": 64,
+        "lmax": 2,
+        "mmax": 1,
+        "cin": 16,
+        "cout": 32,
+        "frozen_input_vjp": {
+          "separate": {
+            "reference_ms": 0.6717155,
+            "candidate_ms": 0.5575001,
+            "speedup": 1.204871,
+            "max_abs_delta": 2.384186e-06
+          },
+          "packed": {
+            "reference_ms": 0.6539595,
+            "candidate_ms": 0.540984,
+            "speedup": 1.208833,
+            "max_abs_delta": 2.384186e-06
+          },
+          "gauss": {
+            "reference_ms": 0.6148845,
+            "candidate_ms": 0.580644,
+            "speedup": 1.05897,
+            "max_abs_delta": 2.384186e-06
+          }
+        },
+        "mixed": {
+          "separate": {
+            "reference_ms": 1.257767,
+            "candidate_ms": 1.484748,
+            "speedup": 0.8471255,
+            "max_abs_delta": 2.861023e-05
+          },
+          "packed": {
+            "reference_ms": 1.349518,
+            "candidate_ms": 1.332327,
+            "speedup": 1.012903,
+            "max_abs_delta": 3.242493e-05
+          },
+          "gauss": {
+            "reference_ms": 1.435366,
+            "candidate_ms": 1.417958,
+            "speedup": 1.012276,
+            "max_abs_delta": 3.051758e-05
+          }
+        }
+      },
+      {
+        "edges": 512,
+        "lmax": 3,
+        "mmax": 2,
+        "cin": 32,
+        "cout": 64,
+        "frozen_input_vjp": {
+          "separate": {
+            "reference_ms": 7.600143,
+            "candidate_ms": 5.131776,
+            "speedup": 1.480997,
+            "max_abs_delta": 6.198883e-06
+          },
+          "packed": {
+            "reference_ms": 7.892211,
+            "candidate_ms": 4.790153,
+            "speedup": 1.647591,
+            "max_abs_delta": 8.106232e-06
+          },
+          "gauss": {
+            "reference_ms": 8.468686,
+            "candidate_ms": 4.803563,
+            "speedup": 1.763001,
+            "max_abs_delta": 5.722046e-06
+          }
+        },
+        "mixed": {
+          "separate": {
+            "reference_ms": 12.70204,
+            "candidate_ms": 12.01751,
+            "speedup": 1.056961,
+            "max_abs_delta": 0.0001144409
+          },
+          "packed": {
+            "reference_ms": 13.09653,
+            "candidate_ms": 11.62545,
+            "speedup": 1.12654,
+            "max_abs_delta": 0.0001296997
+          },
+          "gauss": {
+            "reference_ms": 13.32455,
+            "candidate_ms": 11.58133,
+            "speedup": 1.15052,
+            "max_abs_delta": 0.0001449585
+          }
+        }
+      },
+      {
+        "edges": 1024,
+        "lmax": 3,
+        "mmax": 3,
+        "cin": 96,
+        "cout": 128,
+        "frozen_input_vjp": {
+          "separate": {
+            "reference_ms": 83.98762,
+            "candidate_ms": 60.9518,
+            "speedup": 1.377935,
+            "max_abs_delta": 3.33786e-06
+          },
+          "packed": {
+            "reference_ms": 84.54337,
+            "candidate_ms": 61.08313,
+            "speedup": 1.384071,
+            "max_abs_delta": 4.053116e-06
+          },
+          "gauss": {
+            "reference_ms": 77.03402,
+            "candidate_ms": 53.69198,
+            "speedup": 1.43474,
+            "max_abs_delta": 7.867813e-06
+          }
+        },
+        "mixed": {
+          "separate": {
+            "reference_ms": 146.5528,
+            "candidate_ms": 134.9925,
+            "speedup": 1.085637,
+            "max_abs_delta": 0.0001907349
+          },
+          "packed": {
+            "reference_ms": 168.6549,
+            "candidate_ms": 131.7225,
+            "speedup": 1.28038,
+            "max_abs_delta": 0.000213623
+          },
+          "gauss": {
+            "reference_ms": 139.265,
+            "candidate_ms": 125.2085,
+            "speedup": 1.112264,
+            "max_abs_delta": 0.0002975464
+          }
+        }
+      }
+    ],
+    "float64": [
+      {
+        "edges": 64,
+        "lmax": 2,
+        "mmax": 1,
+        "cin": 16,
+        "cout": 32,
+        "frozen_input_vjp": {
+          "separate": {
+            "reference_ms": 0.5978885,
+            "candidate_ms": 0.5380505,
+            "speedup": 1.111213,
+            "max_abs_delta": 3.552714e-15
+          },
+          "packed": {
+            "reference_ms": 0.680591,
+            "candidate_ms": 0.5158795,
+            "speedup": 1.319283,
+            "max_abs_delta": 3.552714e-15
+          },
+          "gauss": {
+            "reference_ms": 0.5669095,
+            "candidate_ms": 0.700667,
+            "speedup": 0.8090997,
+            "max_abs_delta": 4.884981e-15
+          }
+        },
+        "mixed": {
+          "separate": {
+            "reference_ms": 1.436098,
+            "candidate_ms": 1.624366,
+            "speedup": 0.8840973,
+            "max_abs_delta": 4.973799e-14
+          },
+          "packed": {
+            "reference_ms": 1.450642,
+            "candidate_ms": 1.288584,
+            "speedup": 1.125765,
+            "max_abs_delta": 4.973799e-14
+          },
+          "gauss": {
+            "reference_ms": 1.400949,
+            "candidate_ms": 1.376561,
+            "speedup": 1.017716,
+            "max_abs_delta": 5.684342e-14
+          }
+        }
+      },
+      {
+        "edges": 512,
+        "lmax": 3,
+        "mmax": 2,
+        "cin": 32,
+        "cout": 64,
+        "frozen_input_vjp": {
+          "separate": {
+            "reference_ms": 12.41372,
+            "candidate_ms": 8.795267,
+            "speedup": 1.411409,
+            "max_abs_delta": 9.769963e-15
+          },
+          "packed": {
+            "reference_ms": 12.09552,
+            "candidate_ms": 8.287355,
+            "speedup": 1.459515,
+            "max_abs_delta": 1.332268e-14
+          },
+          "gauss": {
+            "reference_ms": 15.49697,
+            "candidate_ms": 9.011012,
+            "speedup": 1.719782,
+            "max_abs_delta": 1.154632e-14
+          }
+        },
+        "mixed": {
+          "separate": {
+            "reference_ms": 34.26426,
+            "candidate_ms": 31.64599,
+            "speedup": 1.082736,
+            "max_abs_delta": 2.415845e-13
+          },
+          "packed": {
+            "reference_ms": 36.18188,
+            "candidate_ms": 31.68114,
+            "speedup": 1.142064,
+            "max_abs_delta": 2.557954e-13
+          },
+          "gauss": {
+            "reference_ms": 37.88398,
+            "candidate_ms": 32.54043,
+            "speedup": 1.164213,
+            "max_abs_delta": 3.694822e-13
+          }
+        }
+      },
+      {
+        "edges": 1024,
+        "lmax": 3,
+        "mmax": 3,
+        "cin": 96,
+        "cout": 128,
+        "frozen_input_vjp": {
+          "separate": {
+            "reference_ms": 272.3954,
+            "candidate_ms": 132.4218,
+            "speedup": 2.057029,
+            "max_abs_delta": 1.24345e-14
+          },
+          "packed": {
+            "reference_ms": 258.2521,
+            "candidate_ms": 110.474,
+            "speedup": 2.337673,
+            "max_abs_delta": 1.24345e-14
+          },
+          "gauss": {
+            "reference_ms": 262.1123,
+            "candidate_ms": 112.1965,
+            "speedup": 2.336189,
+            "max_abs_delta": 1.421085e-14
+          }
+        },
+        "mixed": {
+          "separate": {
+            "reference_ms": 285.285,
+            "candidate_ms": 280.9254,
+            "speedup": 1.015518,
+            "max_abs_delta": 3.836931e-13
+          },
+          "packed": {
+            "reference_ms": 321.3438,
+            "candidate_ms": 291.4769,
+            "speedup": 1.102467,
+            "max_abs_delta": 3.836931e-13
+          },
+          "gauss": {
+            "reference_ms": 271.6615,
+            "candidate_ms": 270.0366,
+            "speedup": 1.006017,
+            "max_abs_delta": 5.400125e-13
+          }
+        }
+      }
+    ]
+  },
+  "packing_enabled": {
+    "torch": "2.13.0+cu126",
+    "cycles": 3,
+    "threads": 1,
+    "device": "cpu",
+    "pack": true,
+    "float32": [
+      {
+        "edges": 64,
+        "lmax": 2,
+        "mmax": 1,
+        "cin": 16,
+        "cout": 32,
+        "frozen_input_vjp": {
+          "separate": {
+            "reference_ms": 0.7728185,
+            "candidate_ms": 0.7155049,
+            "speedup": 1.080102,
+            "max_abs_delta": 2.384186e-06
+          },
+          "packed": {
+            "reference_ms": 0.7024845,
+            "candidate_ms": 0.6934381,
+            "speedup": 1.013046,
+            "max_abs_delta": 2.384186e-06
+          },
+          "gauss": {
+            "reference_ms": 0.742425,
+            "candidate_ms": 0.737985,
+            "speedup": 1.006016,
+            "max_abs_delta": 2.384186e-06
+          }
+        },
+        "mixed": {
+          "separate": {
+            "reference_ms": 1.54972,
+            "candidate_ms": 1.731445,
+            "speedup": 0.8950443,
+            "max_abs_delta": 2.861023e-05
+          },
+          "packed": {
+            "reference_ms": 1.325957,
+            "candidate_ms": 1.300991,
+            "speedup": 1.01919,
+            "max_abs_delta": 3.242493e-05
+          },
+          "gauss": {
+            "reference_ms": 1.194589,
+            "candidate_ms": 1.165141,
+            "speedup": 1.025274,
+            "max_abs_delta": 3.051758e-05
+          }
+        }
+      },
+      {
+        "edges": 512,
+        "lmax": 3,
+        "mmax": 2,
+        "cin": 32,
+        "cout": 64,
+        "frozen_input_vjp": {
+          "separate": {
+            "reference_ms": 5.126908,
+            "candidate_ms": 5.258414,
+            "speedup": 0.9749912,
+            "max_abs_delta": 7.152557e-06
+          },
+          "packed": {
+            "duplicate_of": "auto"
+          },
+          "gauss": {
+            "reference_ms": 4.223753,
+            "candidate_ms": 3.846834,
+            "speedup": 1.097982,
+            "max_abs_delta": 6.67572e-06
+          }
+        },
+        "mixed": {
+          "separate": {
+            "reference_ms": 14.60611,
+            "candidate_ms": 13.70824,
+            "speedup": 1.065498,
+            "max_abs_delta": 0.0001144409
+          },
+          "packed": {
+            "reference_ms": 15.12904,
+            "candidate_ms": 14.04893,
+            "speedup": 1.076882,
+            "max_abs_delta": 0.0001296997
+          },
+          "gauss": {
+            "reference_ms": 14.23884,
+            "candidate_ms": 13.53614,
+            "speedup": 1.051913,
+            "max_abs_delta": 0.0001449585
+          }
+        }
+      },
+      {
+        "edges": 1024,
+        "lmax": 3,
+        "mmax": 3,
+        "cin": 96,
+        "cout": 128,
+        "frozen_input_vjp": {
+          "separate": {
+            "reference_ms": 59.19514,
+            "candidate_ms": 55.20058,
+            "speedup": 1.072364,
+            "max_abs_delta": 3.33786e-06
+          },
+          "packed": {
+            "duplicate_of": "auto"
+          },
+          "gauss": {
+            "reference_ms": 53.24028,
+            "candidate_ms": 51.36048,
+            "speedup": 1.0366,
+            "max_abs_delta": 7.390976e-06
+          }
+        },
+        "mixed": {
+          "separate": {
+            "reference_ms": 133.2487,
+            "candidate_ms": 140.4918,
+            "speedup": 0.9484445,
+            "max_abs_delta": 0.0001907349
+          },
+          "packed": {
+            "reference_ms": 139.3628,
+            "candidate_ms": 124.3888,
+            "speedup": 1.120381,
+            "max_abs_delta": 0.000213623
+          },
+          "gauss": {
+            "reference_ms": 135.3405,
+            "candidate_ms": 127.6593,
+            "speedup": 1.06017,
+            "max_abs_delta": 0.0002975464
+          }
+        }
+      }
+    ],
+    "float64": [
+      {
+        "edges": 64,
+        "lmax": 2,
+        "mmax": 1,
+        "cin": 16,
+        "cout": 32,
+        "frozen_input_vjp": {
+          "separate": {
+            "reference_ms": 0.63861,
+            "candidate_ms": 0.5616415,
+            "speedup": 1.137042,
+            "max_abs_delta": 5.329071e-15
+          },
+          "packed": {
+            "reference_ms": 0.6775805,
+            "candidate_ms": 0.7332829,
+            "speedup": 0.924037,
+            "max_abs_delta": 5.329071e-15
+          },
+          "gauss": {
+            "reference_ms": 0.5722585,
+            "candidate_ms": 0.6131225,
+            "speedup": 0.933351,
+            "max_abs_delta": 4.884981e-15
+          }
+        },
+        "mixed": {
+          "separate": {
+            "reference_ms": 1.191959,
+            "candidate_ms": 1.398343,
+            "speedup": 0.8524082,
+            "max_abs_delta": 4.973799e-14
+          },
+          "packed": {
+            "reference_ms": 1.380617,
+            "candidate_ms": 1.327012,
+            "speedup": 1.040395,
+            "max_abs_delta": 4.973799e-14
+          },
+          "gauss": {
+            "reference_ms": 1.438883,
+            "candidate_ms": 1.236107,
+            "speedup": 1.164044,
+            "max_abs_delta": 5.684342e-14
+          }
+        }
+      },
+      {
+        "edges": 512,
+        "lmax": 3,
+        "mmax": 2,
+        "cin": 32,
+        "cout": 64,
+        "frozen_input_vjp": {
+          "separate": {
+            "reference_ms": 10.47641,
+            "candidate_ms": 10.37384,
+            "speedup": 1.009887,
+            "max_abs_delta": 1.24345e-14
+          },
+          "packed": {
+            "duplicate_of": "auto"
+          },
+          "gauss": {
+            "reference_ms": 10.1165,
+            "candidate_ms": 9.937219,
+            "speedup": 1.018042,
+            "max_abs_delta": 1.154632e-14
+          }
+        },
+        "mixed": {
+          "separate": {
+            "reference_ms": 25.94889,
+            "candidate_ms": 24.3641,
+            "speedup": 1.065046,
+            "max_abs_delta": 2.415845e-13
+          },
+          "packed": {
+            "reference_ms": 28.3305,
+            "candidate_ms": 27.57886,
+            "speedup": 1.027254,
+            "max_abs_delta": 2.557954e-13
+          },
+          "gauss": {
+            "reference_ms": 25.51614,
+            "candidate_ms": 24.26585,
+            "speedup": 1.051525,
+            "max_abs_delta": 3.694822e-13
+          }
+        }
+      },
+      {
+        "edges": 1024,
+        "lmax": 3,
+        "mmax": 3,
+        "cin": 96,
+        "cout": 128,
+        "frozen_input_vjp": {
+          "separate": {
+            "reference_ms": 125.7488,
+            "candidate_ms": 134.1741,
+            "speedup": 0.937206,
+            "max_abs_delta": 7.105427e-15
+          },
+          "packed": {
+            "duplicate_of": "auto"
+          },
+          "gauss": {
+            "reference_ms": 107.0497,
+            "candidate_ms": 100.8723,
+            "speedup": 1.06124,
+            "max_abs_delta": 1.154632e-14
+          }
+        },
+        "mixed": {
+          "separate": {
+            "reference_ms": 275.3654,
+            "candidate_ms": 269.6058,
+            "speedup": 1.021363,
+            "max_abs_delta": 3.836931e-13
+          },
+          "packed": {
+            "reference_ms": 264.544,
+            "candidate_ms": 245.5125,
+            "speedup": 1.077518,
+            "max_abs_delta": 3.836931e-13
+          },
+          "gauss": {
+            "reference_ms": 261.4598,
+            "candidate_ms": 243.6936,
+            "speedup": 1.072904,
+            "max_abs_delta": 5.400125e-13
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,144 @@
+# Two nonlinear equivariant attention layers. Each head contains
+# 16x0e + 8x1o + 4x2e. The edge harmonics use the SO(3) convention.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 64
+        num_rbf: 16
+        max_Za: 86
+        cutoff_sr: 5.0
+        e3nn_codegen: fx
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          embedding_inputs:
+            atom_embedding: {irreps: &node 32x0e + 16x1e + 8x2e}
+          state:
+            out: {domain: node, irrep: 0e, width: C}
+          output_state: out
+          blocks:
+            degree:
+              ops:
+                - &ones [attr, ones, x]
+                - &sh [sh, irreps_so3_harmonics, 2]
+                - [exp, irreps_linear_rs, attr, *node]
+                - [source, sender, exp]
+                # Each block owns its own radial weights. The first
+                # projections can run as one matrix multiplication.
+                - &r1 [r1, linear, rbf, {width: C, init: torch}]
+                - &rn1 [rn1, layer_norm, r1]
+                - &ra1 [ra1, silu, rn1]
+                - &r2 [r2, linear, ra1, {width: C, init: torch}]
+                - &rn2 [rn2, layer_norm, r2]
+                - &ra2 [ra2, silu, rn2]
+                - &weights [weights, linear, ra2, {width: 240, init: torch}]
+                - &dw [dw, irreps_depthwise, source, sh, weights, [0e, 1e, 2e]]
+                - [proj, irreps_linear_rs, dw, *node]
+                - [degree, sum_receiver, proj]
+                # Square root of the mean degree, 15.57930850982666.
+                - [normalized, divide, degree, 3.9470632766433655]
+                - [initial, add, x, normalized]
+              returns: {x: initial, out: out}
+            hidden:
+              ops:
+                - *ones
+                - *sh
+                - &norm1 [norm_1, irreps_layer_norm, x]
+                - &src [merge_src, irreps_linear_rs, norm_1, *node]
+                - &dst [merge_dst, irreps_linear_rs, norm_1, {out: *node, bias: false}]
+                - &send [src, sender, merge_src]
+                - &recv [dst, receiver, merge_dst]
+                - &message [source, add, src, dst]
+                - *r1
+                - *rn1
+                - *ra1
+                - *r2
+                - *rn2
+                - *ra2
+                - *weights
+                - *dw
+                # Score each head from the unmerged scalar paths.
+                - &alpha [sep_alpha, irreps_linear_rs, dw, {out: 32x0e, merge: false}]
+                - &act [activated, normalized_smooth_leaky_relu, sep_alpha]
+                - &score [score, head_score, activated, {heads: 2, init: glorot}]
+                - &softmax [prob, softmax_receiver, score, {eps: 1.0e-16, detach_max: true}]
+                # Of the requested value types only 0e and 2e are reachable.
+                # The linear map zero-fills 1o because both inputs are even.
+                - &pre [value_in, irreps_linear_rs, dw, &gated 56x0e + 16x1e + 8x2e]
+                - &gate [gated, irreps_sigmoid_gate, value_in, *node]
+                - &value_dw [value_dw, irreps_depthwise_shared, gated, sh, [0e, 2e]]
+                - &value [value, irreps_linear_rs, value_dw, 32x0e + 16x1o + 8x2e]
+                - &weighted [weighted, irreps_head_mul, prob, value]
+                - &pool [pooled, sum_receiver, weighted]
+                - &proj [proj, irreps_linear_rs, pooled, *node]
+                - &skip [residual, add, x, proj]
+                - &norm2 [norm_2, irreps_layer_norm, residual]
+                - &ff1 [fctp_1, irreps_fc_rs, norm_2, attr, *gated]
+                - &ffgate [ff_gate, irreps_sigmoid_gate, fctp_1, *node]
+                - [fctp_2, irreps_fc_rs, ff_gate, attr, *node]
+                - [next, add, residual, fctp_2]
+              returns: {x: next, out: out}
+            final:
+              ops:
+                - *ones
+                - *sh
+                - *norm1
+                - *src
+                - *dst
+                - *send
+                - *recv
+                - *message
+                - *r1
+                - *rn1
+                - *ra1
+                - *r2
+                - *rn2
+                - *ra2
+                - *weights
+                - *dw
+                - *alpha
+                - *act
+                - *score
+                - *softmax
+                - *pre
+                - *gate
+                - *value_dw
+                - *value
+                - *weighted
+                - *pool
+                - *proj
+                - *skip
+                - *norm2
+                - *ff1
+                - *ffgate
+                - [fctp_2, irreps_fc_rs, ff_gate, attr, Cx0e]
+                - [shortcut, irreps_fc_rs, residual, attr, Cx0e]
+                - [features, add, shortcut, fctp_2]
+                - [output, irreps_layer_norm, features]
+              returns: {x: x, out: output}
+          schedule: [degree, hidden, final]
+      layers:
+        - name: RangeSeparation
+          params: {cutoff_fn: polynomial}
+        - name: ExpNormalSmearing
+          params: {trainable: false}
+        - name: EquiformerNodeEmbedding
+          params: {irreps_node_embedding: *node}
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea, Qa], head_type: two_layer, dim_embedding: 64, activation_fn: swish}
+        - name: AtomicAffine
+          params:
+            shifts: {Ea: {values: 0, learnable: true}, Qa: {values: 0, learnable: true}}
+            scales: {Ea: {values: 1, learnable: true}, Qa: {values: 1, learnable: true}}
+        - name: ChargeConservation
+        - name: AtomicCharge2Dipole
+        - name: EnergyReduce
+        - name: Force

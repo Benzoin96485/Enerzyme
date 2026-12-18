@@ -1,11 +1,10 @@
 """DPA4C descriptor profiles and YAML defaults."""
 
+from ..mp.nn.descriptor import CALIBRATION_RMS_FLOOR as CALIBRATION_RMS_FLOOR
+
 ENVELOPE_EXPONENT = 5
 DISTANCE_EPS = 1.0e-7
 NORM_FLOOR = 0.25
-# A geometric column this small on the calibration set has no magnitude to
-# match to the embedding. Leave its scale at 1 instead of dividing by it.
-CALIBRATION_RMS_FLOOR = 1.0e-12
 
 # Grades in Li et al. and the DeePMD-kit descriptor docs. ``fitting_hidden``
 # is the width of the external residual MLP, three layers in the released nets.
@@ -26,13 +25,12 @@ DEFAULT_BUILD_PARAMS = {
 DEFAULT_LAYER_PARAMS = [
     {"name": "RangeSeparation"},
     {"name": "RandomAtomEmbedding"},
+    {"name": "DPA4CRadial"},
     {
         "name": "Core",
         "params": {
             "channels": 8,
             "lmax": 2,
-            "radial_modes": 0,
-            "n_radial": 16,
         },
     },
     {

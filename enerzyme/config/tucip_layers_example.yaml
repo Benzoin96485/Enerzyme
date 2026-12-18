@@ -1,0 +1,27 @@
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: TUCIP
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 196
+        num_rbf: 32
+        max_Za: 99
+        cutoff_sr: 5.5
+        Hartree_in_E: 27.211386245988
+        Bohr_in_R: 0.529177210903
+        block_backend: recipe
+      layers:
+        - name: Core
+          params:
+            num_layers: 6
+            k_bond_splats: 1
+            d_ffn: 201
+            anisotropic: true
+            long_range: true
+            covalent_core: true
+        - name: EnergyReduce
+        - name: Force

@@ -22,7 +22,7 @@ and its derivatives on native Cartesian dipoles. Periodic k-space is not impleme
 from __future__ import annotations
 
 import math
-from typing import List, Optional, Sequence, Tuple
+from typing import List, NamedTuple, Optional, Sequence, Tuple
 
 import torch
 from torch import Tensor, nn
@@ -244,21 +244,20 @@ def _pair_node_energy(
     return node
 
 
-def _scalar_projection(
-    charges: Tensor,
-    positions: Tensor,
-    sender: Tensor,
-    receiver: Tensor,
-    total_width: Tensor,
-) -> Tensor:
+class GaussianProjection(NamedTuple):
+    """Position-dependent part of a projection, local to one forward graph."""
+
+    sender: Tensor
+    receiver: Tensor
+    kernel: Tensor
+
+
+def _scalar_projection(charges: Tensor, projection: GaussianProjection) -> Tensor:
     """Smeared Coulomb scalars, one column per receiver width. Shape ``[N, n_radial]``."""
-    n_radial = int(total_width.numel())
-    out = charges.new_zeros(charges.shape[0], n_radial)
+    sender, receiver, smooth = projection
+    out = charges.new_zeros(charges.shape[0], smooth.shape[1])
     if sender.numel() == 0:
         return out
-    displacement = positions[sender] - positions[receiver]
-    distance = torch.linalg.norm(displacement, dim=-1, keepdim=True)
-    smooth = torch.erf(0.5 * distance / total_width) / (distance + 1.0e-6)
     contrib = charges[sender].unsqueeze(-1) * smooth
     out.index_add_(0, receiver, contrib)
     return out * (FIELD_CONSTANT / (4.0 * math.pi))
@@ -509,14 +508,30 @@ class GaussianPotentialFeatures(nn.Module):
     def forward(self, multipoles: Tensor, positions: Tensor, batch: Tensor, pairs: Optional[PairIndices] = None) -> Tensor:
         if _use_md_projection(self, positions, pairs):
             return self.md_features(multipoles.unsqueeze(1), positions, batch).squeeze(1)
+        return self.project(multipoles, self.prepare_projection(positions, batch, pairs))
+
+    def prepare_projection(self, positions: Tensor, batch: Tensor,
+                           pairs: Optional[PairIndices] = None) -> GaussianProjection:
+        images = 4 if self.density_max_l or self.projection_max_l else 1
+        sites = positions
+        if images == 4:
+            sites = _displaced_positions(positions, self.shift_x, self.shift_y, self.shift_z)
+        sender, receiver = _pair_index(batch, images, pairs)
+        distance = torch.linalg.norm(sites[sender] - sites[receiver], dim=-1, keepdim=True)
+        width = self.total_width.to(dtype=positions.dtype)
+        kernel = torch.erf(0.5 * distance / width) / (distance + 1.0e-6)
+        return GaussianProjection(sender, receiver, kernel)
+
+    def project(self, multipoles: Tensor, projection: GaussianProjection) -> Tensor:
         if self.density_max_l == 0 and self.projection_max_l == 0:
-            features = self._monopole_on_monopole(multipoles, positions, batch, pairs)
+            scalars = _scalar_projection(multipoles[:, 0], projection)
+            features = self.l0_factors.to(dtype=scalars.dtype) * scalars
         else:
             source = multipoles
             if self.density_max_l == 0:
                 source = multipoles.new_zeros(multipoles.shape[0], 4)
                 source[:, 0] = multipoles[:, 0]
-            features = self._dipole_projection(source, positions, batch, pairs)
+            features = self._dipole_projection(source, projection)
             if self.projection_max_l == 0:
                 features = features[:, : self.num_radial]
         if self.include_self:
@@ -542,36 +557,17 @@ class GaussianPotentialFeatures(nn.Module):
             features = features + self.self_overlap(multipoles.flatten(0, 1)).reshape_as(features)
         return features
 
-    def _monopole_on_monopole(self, multipoles: Tensor, positions: Tensor, batch: Tensor, pairs: Optional[PairIndices] = None) -> Tensor:
-        sender, receiver = _pair_index(batch, 1, pairs)
-        scalars = _scalar_projection(
-            multipoles[:, 0],
-            positions,
-            sender,
-            receiver,
-            self.total_width.to(dtype=positions.dtype),
-        )
-        return self.l0_factors.to(dtype=scalars.dtype) * scalars
-
-    def _dipole_projection(self, multipoles: Tensor, positions: Tensor, batch: Tensor, pairs: Optional[PairIndices] = None) -> Tensor:
+    def _dipole_projection(self, multipoles: Tensor, projection: GaussianProjection) -> Tensor:
         if multipoles.shape[-1] < 4:
             raise ValueError(
                 f"l = 1 multipoles need 4 components (q, y, z, x), got {multipoles.shape[-1]}"
             )
-        extended = _displaced_positions(positions, self.shift_x, self.shift_y, self.shift_z)
-        charges = positions.new_zeros(extended.shape[0])
+        charges = projection.kernel.new_zeros(4 * multipoles.shape[0])
         charges[1::4] = multipoles[:, 3] / self.offset
         charges[2::4] = multipoles[:, 1] / self.offset
         charges[3::4] = multipoles[:, 2] / self.offset
         charges[0::4] = multipoles[:, 0] - (charges[1::4] + charges[2::4] + charges[3::4])
-        sender, receiver = _pair_index(batch, 4, pairs)
-        scalars = _scalar_projection(
-            charges,
-            extended,
-            sender,
-            receiver,
-            self.total_width.to(dtype=positions.dtype),
-        )
+        scalars = _scalar_projection(charges, projection)
         packed = multipoles.new_zeros(multipoles.shape[0], 4 * self.num_radial)
         l0 = self.l0_factors.to(dtype=scalars.dtype)
         l1 = self.l1_factors.to(dtype=scalars.dtype)

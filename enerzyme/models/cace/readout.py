@@ -12,10 +12,10 @@ from __future__ import annotations
 
 from typing import List, Optional, Sequence
 
-import torch
 from torch import Tensor, nn
 
 from ..layers._base_layer import BaseFFLayer
+from ..mp.repr import FeatureLayout
 
 
 class CACEEnergyReadout(BaseFFLayer):
@@ -28,7 +28,7 @@ class CACEEnergyReadout(BaseFFLayer):
         add_linear: bool = True,
     ) -> None:
         super().__init__(input_fields={"atom_feature"}, output_fields={"Ea"})
-        core = _find_cace_core(built_layers)
+        core = _find_cace_core(built_layers, explicit_hidden=hidden is not None)
         self.dim_feature_in = int(core.dim_feature_out)
         widths = tuple(core.readout_hidden if hidden is None else (int(h) for h in hidden))
         if any(width < 1 for width in widths):
@@ -53,8 +53,7 @@ class CACEEnergyReadout(BaseFFLayer):
     def get_Ea(self, atom_feature: Tensor) -> Tensor:
         if atom_feature.ndim != 2 or atom_feature.shape[-1] != self.dim_feature_in:
             raise ValueError(
-                f"CACE atom_feature must be [N, {self.dim_feature_in}], "
-                f"got {tuple(atom_feature.shape)}"
+                f"CACE atom_feature must be [N, {self.dim_feature_in}], " f"got {tuple(atom_feature.shape)}"
             )
         energy = atom_feature.new_zeros(atom_feature.shape[0])
         if self.linear is not None:
@@ -64,8 +63,16 @@ class CACEEnergyReadout(BaseFFLayer):
         return energy
 
 
-def _find_cace_core(built_layers: List[nn.Module]) -> nn.Module:
+def _find_cace_core(built_layers: List[nn.Module], *, explicit_hidden: bool) -> nn.Module:
     for layer in reversed(built_layers):
         if getattr(layer, "is_cace_core", False):
             return layer
-    raise TypeError("CACEEnergyReadout must follow the CACE preset in the layer list")
+        spec = getattr(layer, "feature_spec", None)
+        if spec is not None:
+            stacked = getattr(getattr(layer, "head", None), "output_mode", None) == "layers"
+            if explicit_hidden and spec.layout == FeatureLayout.SCALAR and spec.num_taps == 1 and not stacked:
+                return layer
+            break
+    raise TypeError(
+        "CACEEnergyReadout needs the CACE preset or single-step scalar features and explicit hidden widths"
+    )

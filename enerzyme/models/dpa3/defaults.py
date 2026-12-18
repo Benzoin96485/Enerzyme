@@ -28,6 +28,7 @@ DEFAULT_BUILD_PARAMS = {
 DEFAULT_LAYER_PARAMS = [
     {"name": "RangeSeparation"},
     {"name": "RandomAtomEmbedding"},
+    {"name": "DPA3Radial"},
     {
         "name": "Core",
         "params": {

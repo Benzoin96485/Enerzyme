@@ -308,7 +308,10 @@ def test_compiled_topology_preserves_force_and_parameter_gradients(architecture)
     assert "linear" in operators
 
 
-@pytest.mark.parametrize("architecture", ["so3krates", "mattersim", "dpa3", "facto", "cace", "grace", "equiformer_v3", "camp"])
+@pytest.mark.parametrize("architecture", [
+    "so3krates", "mattersim", "dpa3", "facto", "cace", "grace", "equiformer_v3", "camp", "dpa4c", "hyff", "penne",
+    "gemnet-oc",
+])
 def test_cpu_compiler_keeps_force_gradients(architecture):
     from scripts.core_harness import build, forward, make_batch, random_molecules
 
@@ -320,10 +323,12 @@ def test_cpu_compiler_keeps_force_gradients(architecture):
     from torch._inductor import config
 
     fusion = getattr(config.cpp, "max_horizontal_fusion_size", None)
+    max_fusion = config.max_fusion_size
     simdlen = getattr(config.cpp, "simdlen", None)
     eager_backward = getattr(autograd_config, "force_non_lazy_backward_lowering", None)
     actual = forward(torch.compile(model), batch, torch.float64, train=True)
     assert getattr(config.cpp, "max_horizontal_fusion_size", None) == fusion
+    assert config.max_fusion_size == max_fusion
     assert getattr(config.cpp, "simdlen", None) == simdlen
     assert getattr(autograd_config, "force_non_lazy_backward_lowering", None) == eager_backward
     for field in ("E", "Fa"):

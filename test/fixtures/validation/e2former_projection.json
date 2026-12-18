@@ -1,0 +1,111 @@
+{
+  "slurm_job": 6490438,
+  "baseline": {
+    "branch": "codex/composable-core-ir",
+    "base_commit": "e623e74be49ac693962971dc953a4c65c40e30ee",
+    "original_so3_ops_blob": "2b3c802ae3a86f99eb177cb81a8d433199f41610",
+    "packed_so3_ops_blob": "da68b46dd43f0d88a0c77ab56f9d86f214f3eb8d",
+    "comparison": "Both paths share the current working tree, model and weights. The original path reinstates the previous two-projection forward with scalar slice assignment. The packed path concatenates the same parameters and uses one projection with degree splits."
+  },
+  "commands": {
+    "paired_fp32": "CUBLAS_WORKSPACE_CONFIG=:4096:8 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python -m scripts.bench_e2former_projection --device cuda --model e2former_v3 --repeats 8",
+    "fp64_max_abs_errors": "CUBLAS_WORKSPACE_CONFIG=:4096:8 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python -m scripts.bench_e2former_projection --check-double",
+    "tests": "python -m pytest -q test/test_e2former_projection.py test/test_e2former_v3.py::test_cuda_fixed_list_cutoff_crossing"
+  },
+  "measurement": {
+    "torch": "2.13.0+cu126",
+    "cuda": "12.6",
+    "model": "Default E2Former-V3 with 5 angstrom short-range cutoff, eager FP32 and highest matmul precision",
+    "graph": {
+      "source": "test/pretrained_doublet.json",
+      "rotation_vector_rad": [
+        0.411,
+        -0.237,
+        0.163
+      ],
+      "atoms": 16,
+      "charge": -1,
+      "spin": 1,
+      "candidate_edges": 240,
+      "inside_cutoff": 180,
+      "cutoff_angstrom": 5.0
+    },
+    "order": "original, packed, packed, original, repeated twice for each mode",
+    "warmups_per_block": 3,
+    "timing": "Median of four block medians per path. Each block contains eight individually synchronized steps after warmup. Model construction and profiling are excluded.",
+    "speedup": "Original median divided by packed median",
+    "peak_allocated_mib": "Last block per path, CUDA peak allocated tensor memory after warmup and reset",
+    "energy_forces": "Evaluation mode with coordinate gradients for conservative forces",
+    "force_training": "zero_grad(set_to_none=True), E and F, backward(mean(E²) + mean(F²)), no optimizer",
+    "fp32_check": "Last E and F in each block checked against the first reference output with atol=5e-5 and rtol=3e-4"
+  },
+  "model": "e2former_v3",
+  "dtype": "float32",
+  "repeats": 8,
+  "seed": 41,
+  "device": "Tesla V100-PCIE-32GB",
+  "energy_forces": {
+    "block_medians_ms": {
+      "original": [
+        52.8357,
+        53.1758,
+        53.034,
+        53.3079
+      ],
+      "packed": [
+        49.4009,
+        49.1153,
+        48.9914,
+        49.178
+      ]
+    },
+    "original_ms": 53.1049,
+    "packed_ms": 49.146649999999994,
+    "speedup": 1.0805395688210693,
+    "peak_allocated_mib": {
+      "original": 313.3515625,
+      "packed": 314.515625
+    }
+  },
+  "force_training": {
+    "block_medians_ms": {
+      "original": [
+        150.6223,
+        141.0944,
+        141.9843,
+        140.6435
+      ],
+      "packed": [
+        133.2735,
+        131.6969,
+        131.9206,
+        132.016
+      ]
+    },
+    "original_ms": 141.53935,
+    "packed_ms": 131.9683,
+    "speedup": 1.072525371623337,
+    "peak_allocated_mib": {
+      "original": 515.900390625,
+      "packed": 517.564453125
+    }
+  },
+  "fp64_validation": {
+    "scope": "Separate reduced CPU models on the same FP32 input promoted to FP64. Parameters initialized with seed 41 and promoted to FP64. Widths 16 and 8, 4 and 2 attention heads, head size 4, embedding and radial widths 12.",
+    "loss": "mean(Fa ** 2). Differentiating this loss gives a scaled coordinate Hessian-vector product and a mixed parameter derivative.",
+    "max_abs_errors": {
+      "e2former_v3": {
+        "energy": 0.0,
+        "force": 1.6653345369377348e-16,
+        "force_loss_wrt_positions": 1.3227266504323154e-17,
+        "force_loss_wrt_parameters": 4.163336342344337e-17
+      },
+      "e2former_v3_flash": {
+        "energy": 2.220446049250313e-16,
+        "force": 3.3306690738754696e-16,
+        "force_loss_wrt_positions": 2.42861286636753e-17,
+        "force_loss_wrt_parameters": 2.220446049250313e-16
+      }
+    }
+  }
+}

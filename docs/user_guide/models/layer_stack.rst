@@ -3,6 +3,10 @@ Layer Stack
 
 Enerzyme builds models as ordered **layers** rather than monolithic classes. The :code:`architecture` name selects a :code:`Core`; pre- and post-core layers handle geometry, embeddings, physics, and output reductions.
 
+See :doc:`math/layers` for the equations behind geometry, embeddings,
+radial functions, energy corrections and derivatives. The
+:doc:`recipe_operators` index covers instructions inside a Core.
+
 Registered layers
 -----------------
 
@@ -17,6 +21,19 @@ From :code:`enerzyme/models/layers/`:
 
 **Radial basis**
     :code:`GaussianRBFLayer` (``flavor``: PhysNet / SchNet / esen / alignn / spinconv / gemnet-oc; optional ``apply_cutoff_fn``; ``basis_width_scalar`` for spinconv; ``envelope_exponent`` for gemnet-oc), :code:`ExponentialGaussianRBFLayer`, :code:`ExponentialBernsteinRBFLayer`, :code:`BesselRBFLayer` (``flavor``: default / dimenet / painn / equflash / nequip / esen / gemnet), :code:`SphericalBesselRBFLayer` (M3GNet ``j_l`` stack, width ``max_l * num_rbf``, no envelope), :code:`BernsteinRBFLayer`, :code:`SincRBFLayer`. Cutoff key :code:`nequip` is the polynomial envelope (``p = 6``) that Nequix and EQNorm multiply onto the equflash Bessel basis. Bessel flavor :code:`nequip` is the separate mir-group basis, with that envelope already inside the layer.
+
+    :code:`HybridExpSincRBFLayer` learns exponential and sinc channels on
+    softened distances. For example, replace the Gaussian RBF entry
+    in the SchNet layer list with this entry and retrain the model.
+
+    .. code-block:: yaml
+
+       - name: HybridExpSincRBF
+         params: {r0: 0.12}
+
+    The layer inherits ``cutoff_sr`` and ``num_rbf`` from the model.
+    Use an even width of at least four. The layer applies its own C3
+    envelope. The same basis operates on moving centers in :doc:`tucip`.
 
 **Embeddings**
     :code:`RandomAtomEmbedding`, :code:`OneHotAtomEmbedding` (Nequix and EQNorm species vocabulary), :code:`NuclearEmbedding`, :code:`ElectronicEmbedding`, :code:`ChargeSpinEmbedding` (SO3LR-style), :code:`ScalarDenseEmbedding`, :code:`GatherAtomEmbedding` (optional :code:`scale_by_sqrt_count` for SO3LR)
@@ -62,6 +79,14 @@ and the Ewald real-space cutoff (``cutoff_real``). The directed neighbor list
 must include periodic images, including images of the same atom.
 ``k_cutoff`` sets the reciprocal-space radius in inverse position units.
 See :doc:`../data/datahub_reference` for the cutoff neighbor list settings.
+
+Set ``use_fused_ewald: true`` in the layer's ``params`` to evaluate one
+member of each reciprocal pair and double its contribution. The spherical
+cutoff, self term and neutralizing background stay unchanged. The optional
+path also shares trigonometric values across eager derivatives. Position
+and cell gradients assume fixed real-space image and reciprocal mode
+membership. See ``test/fixtures/validation/ewald_program.json`` for
+single-layer measurements with force and stress losses.
 
 Compiling energy and force predictions
 --------------------------------------
@@ -359,7 +384,7 @@ With :code:`architecture: visnet_lsrm` (aliases :code:`visnet-lsrm`, :code:`visn
 
 With :code:`architecture: tensornet2`, the pre-core layers are the same :code:`ExpNormalSmearing` and :code:`RandomAtomEmbedding` used by TensorNet. The Core returns the TensorNet latents plus ``charge_channels`` ``[N, (L+1) q]``. Every channel sums to the molecular total charge ``Q``. Energy is :code:`SimpleReadout` plus :code:`WeightedCoulombEnergy` (AIMNet-damped, weighted over charge channels), then :code:`EnergyReduce` and :code:`Force`. ``layer_weights: [1, 2, 3]`` is the default for two interaction layers. Its length must divide ``(L+1) q``; a mismatch fails when the model is built. A channel whose weights are all zero is still shifted so that it sums to ``Q``. A length-``N`` ``Q`` has to repeat the same molecular total on every atom of that molecule. ``pairs: all_to_all`` ignores periodic images. A periodic reaction field uses ``pairs: directed``, ``cutoff``, and ``reaction_field: true``. AceFF-2-OMOL adds :code:`StandardZBLRepulsionEnergy` on the short-range list. Set ``Hartree_in_E: 27.211386245988`` on those pair layers when energies are in eV. Example: :code:`enerzyme/config/tensornet2_layers_example.yaml`.
 
-With :code:`architecture: tensornet`, pre-core layers are :code:`ExpNormalSmearing` (``trainable: false``) and :code:`RandomAtomEmbedding`. :code:`RangeSeparation` with :code:`cutoff_fn: cosine` supplies the second window. The basis already contains a cosine window, so the Core's extra multiply matches TorchMD-Net. The Core inserts self pairs at ``r = 0``. It returns ``atom_feature`` ``[N, F]``, ``atom_vector_feature`` ``[N, 3, F]`` (the skew part), and ``atom_tensor_feature`` ``[N, 3, 3, F]``. Energy uses :code:`SimpleReadout` (``head_type: two_layer``, ``pyramidal: true``) → :code:`EnergyReduce` → :code:`Force`. ``Q`` is an optional molecular total charge; the default factor is ``1 + 0.1 Q``. The rMD17 widths are 2 interactions, 128 channels, 32 radial functions, and 4.5 Å. Example: :code:`enerzyme/config/tensornet_layers_example.yaml`.
+With :code:`architecture: tensornet`, pre-core layers are :code:`ExpNormalSmearing` (``trainable: false``) and :code:`RandomAtomEmbedding`. :code:`RangeSeparation` with :code:`cutoff_fn: cosine` supplies the second window. The basis already contains a cosine window, so the Core's extra multiply matches TorchMD-Net. The built-in range layer inserts missing self pairs at ``r = 0`` before the expansion. It returns ``atom_feature`` ``[N, F]``, ``atom_vector_feature`` ``[N, 3, F]`` (the skew part), and ``atom_tensor_feature`` ``[N, 3, 3, F]``. Energy uses :code:`SimpleReadout` (``head_type: two_layer``, ``pyramidal: true``) → :code:`EnergyReduce` → :code:`Force`. ``Q`` is an optional molecular total charge; the default factor is ``1 + 0.1 Q``. The rMD17 widths are 2 interactions, 128 channels, 32 radial functions, and 4.5 Å. Example: :code:`enerzyme/config/tensornet_layers_example.yaml`.
 
 REANN
 -----
@@ -410,8 +435,10 @@ DimeNet and modular readouts
 ----------------------------
 
 With :code:`architecture: dimenet`, the Core is original DimeNet directional
-message passing (bilinear SBF — not DimeNet++). Pre-core :code:`BesselRBF`
-must use :code:`flavor: dimenet`. The Core emits hierarchical
+message passing with a bilinear angular filter. Pre-core :code:`BesselRBF`
+must use :code:`flavor: dimenet`. Both DimeNet presets also install a
+:code:`PathRadialLayer` that expands the incoming distances once before
+the Core. The angle and the path gather remain in the Core. It emits hierarchical
 :code:`atom_feature` of shape :code:`(N, F, num_blocks+1)` (embedding block plus
 each interaction). Default stacks use :code:`HierachicalReadout` with
 :code:`head_type: mlp` (inferred :code:`num_blocks` from Core
@@ -443,7 +470,7 @@ With :code:`architecture: chgnet`, pre-core layers are :code:`RangeSeparation`, 
 
 With :code:`architecture: alignn`, pre-core layers are :code:`RangeSeparation`, :code:`GaussianRBF` (``flavor: alignn``, ``apply_cutoff_fn: false``), and :code:`RandomAtomEmbedding`. ``cutoff_sr`` is both the neighbor list and the Gaussian support (default 8 Å). The Core owns the directed line graph, the cosine Gaussian on ``[-1, 1]``, and the edge-gated updates. ``update_order: code`` is the released layer order. Energy uses :code:`SimpleReadout` (``head_type: dense``) → :code:`EnergyReduce` → :code:`Force`. Example: :code:`enerzyme/config/alignn_layers_example.yaml`.
 
-With :code:`architecture: spinconv`, pre-core layers are :code:`RangeSeparation`, :code:`GaussianRBF` (``flavor: spinconv``, ``apply_cutoff_fn: false``, ``basis_width_scalar`` default 3), and :code:`RandomAtomEmbedding`. ``cutoff_sr`` is the neighbor list and the Gaussian support (default 6 Å). The Core owns the source-centered latitude–longitude grid, the circular spin convolution, and the species mixture. ``atom_feature`` is ``(N, mid_hidden_channels)``. Energy uses :code:`SimpleReadout` (``head_type: dense``) → :code:`EnergyReduce` → :code:`Force`. The bilinear splat weights are held fixed in the backward pass, which is how the released model evaluates gradient forces. Example: :code:`enerzyme/config/spinconv_layers_example.yaml`.
+With :code:`architecture: spinconv`, pre-core layers are :code:`RangeSeparation`, :code:`GaussianRBF` (``flavor: spinconv``, ``apply_cutoff_fn: false``, ``basis_width_scalar`` default 3), and :code:`RandomAtomEmbedding`. ``cutoff_sr`` is the neighbor list and the Gaussian support (default 6 Å). With the default ``scale_distances: true``, the stack inserts :code:`PairGaussianRBF` before the Core. It learns a gain and offset for each ordered pair of atomic numbers. The unscaled ``rbf`` remains available for other layers. The Core selects neighbors by their physical distances and reads the corresponding scaled features. It owns the source-centered latitude–longitude grid, circular convolution and species mixture. ``atom_feature`` is ``(N, mid_hidden_channels)``. Energy uses :code:`SimpleReadout` (``head_type: dense``) → :code:`EnergyReduce` → :code:`Force`. The bilinear splat weights are held fixed in the backward pass, which is how the released model evaluates gradient forces. Example: :code:`enerzyme/config/spinconv_layers_example.yaml`.
 
 So3krates and modular readouts
 ------------------------------

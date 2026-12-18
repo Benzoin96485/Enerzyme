@@ -4,7 +4,7 @@ from .pima import PIMABlock
 from .performer import Performer
 from .fragment import FragmentLR
 from .global_attention import GlobalAttention
-from .attention import EuclideanFastAttention
+from .attention import EuclideanAttentionAggregate, EuclideanFastAttention, validate_efa_aggregate
 from .block import EFABlock, parse_era_iterations
 from .hook import apply_efa_if_configured, build_efa_blocks, efa_input_fields
 from ..equivariant.s2.lebedev import (
@@ -26,6 +26,7 @@ __all__ = [
     "Performer",
     "FragmentLR",
     "GlobalAttention",
+    "EuclideanAttentionAggregate",
     "EuclideanFastAttention",
     "EFABlock",
     "LEBEDEV_FREQUENCY_LOOKUP",
@@ -41,4 +42,5 @@ __all__ = [
     "linear_efa_aggregate",
     "parse_era_iterations",
     "recommend_max_frequency",
+    "validate_efa_aggregate",
 ]

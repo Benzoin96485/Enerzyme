@@ -1,0 +1,776 @@
+{
+  "base_commit": "e623e74be49ac693962971dc953a4c65c40e30ee",
+  "local_model_changes": true,
+  "torch": "2.13.0+cu126",
+  "device": "Tesla V100-PCIE-32GB",
+  "cuda": "12.6",
+  "precision": "FP32, highest matmul precision, eager",
+  "source": "test/pretrained_doublet.json",
+  "rotation_vector_rad": [
+    0.411,
+    -0.237,
+    0.163
+  ],
+  "charge": -1,
+  "spin": 1,
+  "atoms": 16,
+  "candidate_edges": 240,
+  "cutoff_angstrom": 5.0,
+  "inside_cutoff": 180,
+  "seed": 41,
+  "warmup": 3,
+  "timing_repeats": 10,
+  "timing": "Synchronized median without profiler. Peak allocated tensor memory includes model and batch.",
+  "force_training": "zero_grad(set_to_none=True), E and F, backward(mean(E\u00b2) + mean(F\u00b2)), no optimizer",
+  "profile": "Separate single step. Percent of summed CUDA kernels, copies and memsets by launch scope.",
+  "models": {
+    "dpa4": {
+      "parameters": 341235,
+      "parameter_sha256": "7805bed1915da46d2a4e943f8f62918b31e19f89cab70d79608e2318c4447921",
+      "energy_forces": {
+        "median_ms": 37.629,
+        "peak_allocated_mib": 85.79,
+        "cuda": {
+          "activity_us": 5548.215,
+          "activities": {
+            "kernel": 1797,
+            "gpu_memcpy": 13
+          },
+          "percent": {
+            "attention_score": 0.215,
+            "attention_weights": 5.62,
+            "so2_linear": 11.648,
+            "rotation_layout": 32.286,
+            "activation_grid": 10.494,
+            "aggregation": 1.268,
+            "radial": 7.197,
+            "normalization": 11.667,
+            "tensor_product": 0.0,
+            "other_linear": 5.213,
+            "other_index_copy": 5.814,
+            "unassigned": 8.579
+          },
+          "unassigned_top_us": {
+            "aten::mul": 153.152,
+            "aten::sum": 55.266,
+            "aten::add": 47.997,
+            "aten::add_": 47.262,
+            "aten::fill_": 39.805
+          }
+        }
+      },
+      "force_training": {
+        "median_ms": 108.386,
+        "peak_allocated_mib": 103.46,
+        "cuda": {
+          "activity_us": 16710.485,
+          "activities": {
+            "kernel": 5659,
+            "gpu_memcpy": 36
+          },
+          "percent": {
+            "attention_score": 0.283,
+            "attention_weights": 4.641,
+            "so2_linear": 12.986,
+            "rotation_layout": 32.909,
+            "activation_grid": 12.005,
+            "aggregation": 0.982,
+            "radial": 7.601,
+            "normalization": 10.594,
+            "tensor_product": 0.0,
+            "other_linear": 6.353,
+            "other_index_copy": 4.167,
+            "unassigned": 7.479
+          },
+          "unassigned_top_us": {
+            "aten::mul": 462.618,
+            "aten::add_": 152.705,
+            "aten::sum": 146.24,
+            "aten::add": 106.049,
+            "aten::fill_": 81.344
+          }
+        }
+      }
+    },
+    "tece": {
+      "parameters": 7739879,
+      "parameter_sha256": "6308cd43c7d21ec328ac3e62cabdb0b29d3e489a0c82e0e62537b14154bae2e6",
+      "energy_forces": {
+        "median_ms": 59.751,
+        "peak_allocated_mib": 126.32,
+        "cuda": {
+          "activity_us": 7868.507,
+          "activities": {
+            "kernel": 2604,
+            "gpu_memcpy": 21
+          },
+          "percent": {
+            "attention_score": 9.728,
+            "attention_weights": 1.998,
+            "so2_linear": 15.753,
+            "rotation_layout": 11.047,
+            "activation_grid": 2.835,
+            "aggregation": 0.426,
+            "radial": 2.88,
+            "normalization": 0.247,
+            "tensor_product": 23.847,
+            "other_linear": 18.432,
+            "other_index_copy": 5.734,
+            "unassigned": 7.072
+          },
+          "unassigned_top_us": {
+            "aten::mul": 179.873,
+            "aten::add_": 73.952,
+            "aten::fill_": 70.269,
+            "aten::sum": 38.079,
+            "aten::add": 26.88
+          }
+        }
+      },
+      "force_training": {
+        "median_ms": 164.524,
+        "peak_allocated_mib": 159.46,
+        "cuda": {
+          "activity_us": 22982.297,
+          "activities": {
+            "kernel": 7642,
+            "gpu_memcpy": 91
+          },
+          "percent": {
+            "attention_score": 9.483,
+            "attention_weights": 1.641,
+            "so2_linear": 16.211,
+            "rotation_layout": 11.111,
+            "activation_grid": 3.472,
+            "aggregation": 0.292,
+            "radial": 3.486,
+            "normalization": 1.489,
+            "tensor_product": 23.339,
+            "other_linear": 18.26,
+            "other_index_copy": 4.452,
+            "unassigned": 6.764
+          },
+          "unassigned_top_us": {
+            "aten::mul": 553.015,
+            "aten::add_": 229.063,
+            "aten::fill_": 154.574,
+            "aten::sum": 122.337,
+            "aten::add": 122.017
+          }
+        }
+      }
+    },
+    "e2former_v2": {
+      "parameters": 584307,
+      "parameter_sha256": "05b5c602560e5c0b2ee3732d944fe913efb28a67d2674c0816065aabe32efb72",
+      "energy_forces": {
+        "median_ms": 51.524,
+        "peak_allocated_mib": 78.3,
+        "cuda": {
+          "activity_us": 5516.951,
+          "activities": {
+            "kernel": 1767,
+            "gpu_memcpy": 111
+          },
+          "percent": {
+            "attention_score": 14.972,
+            "attention_weights": 0.903,
+            "so2_linear": 2.726,
+            "rotation_layout": 26.039,
+            "activation_grid": 3.699,
+            "aggregation": 4.441,
+            "radial": 5.417,
+            "normalization": 10.589,
+            "tensor_product": 2.371,
+            "other_linear": 4.498,
+            "other_index_copy": 9.973,
+            "unassigned": 14.372
+          },
+          "unassigned_top_us": {
+            "aten::mul": 141.28,
+            "aten::sort": 80.319,
+            "aten::div": 74.913,
+            "aten::fill_": 49.086,
+            "aten::add_": 45.471
+          }
+        }
+      },
+      "force_training": {
+        "median_ms": 138.069,
+        "peak_allocated_mib": 108.95,
+        "cuda": {
+          "activity_us": 21193.142,
+          "activities": {
+            "kernel": 6441,
+            "gpu_memcpy": 269
+          },
+          "percent": {
+            "attention_score": 15.705,
+            "attention_weights": 0.738,
+            "so2_linear": 2.386,
+            "rotation_layout": 20.034,
+            "activation_grid": 5.022,
+            "aggregation": 5.832,
+            "radial": 7.226,
+            "normalization": 17.32,
+            "tensor_product": 1.492,
+            "other_linear": 3.49,
+            "other_index_copy": 9.745,
+            "unassigned": 11.011
+          },
+          "unassigned_top_us": {
+            "aten::mul": 512.7,
+            "aten::div": 295.744,
+            "aten::add_": 242.431,
+            "aten::sum": 213.152,
+            "aten::fill_": 161.815
+          }
+        }
+      }
+    },
+    "e2former_lsr": {
+      "parameters": 1609695,
+      "parameter_sha256": "ee3dfa091838402c477a899ba036e57c4a650c4a5574ed2306a7c5ec9064879e",
+      "energy_forces": {
+        "median_ms": 149.425,
+        "peak_allocated_mib": 149.62,
+        "cuda": {
+          "activity_us": 24322.295,
+          "activities": {
+            "kernel": 4780,
+            "gpu_memcpy": 263
+          },
+          "percent": {
+            "attention_score": 13.252,
+            "attention_weights": 0.55,
+            "so2_linear": 0.0,
+            "rotation_layout": 0.0,
+            "activation_grid": 2.159,
+            "aggregation": 0.127,
+            "radial": 2.528,
+            "normalization": 7.17,
+            "tensor_product": 44.506,
+            "other_linear": 2.766,
+            "other_index_copy": 15.75,
+            "unassigned": 11.191
+          },
+          "unassigned_top_us": {
+            "aten::mm": 1097.774,
+            "aten::mul": 387.711,
+            "aten::div": 169.151,
+            "aten::masked_fill_": 123.904,
+            "aten::sort": 109.376
+          }
+        }
+      },
+      "force_training": {
+        "median_ms": 411.063,
+        "peak_allocated_mib": 228.69,
+        "cuda": {
+          "activity_us": 67372.3,
+          "activities": {
+            "kernel": 16035,
+            "gpu_memcpy": 639
+          },
+          "percent": {
+            "attention_score": 17.929,
+            "attention_weights": 0.626,
+            "so2_linear": 0.0,
+            "rotation_layout": 0.0,
+            "activation_grid": 3.268,
+            "aggregation": 0.073,
+            "radial": 4.157,
+            "normalization": 11.425,
+            "tensor_product": 35.184,
+            "other_linear": 2.675,
+            "other_index_copy": 13.389,
+            "unassigned": 11.274
+          },
+          "unassigned_top_us": {
+            "aten::mm": 3293.196,
+            "aten::mul": 1224.13,
+            "aten::div": 557.344,
+            "aten::sum": 382.975,
+            "aten::add_": 371.083
+          }
+        }
+      }
+    },
+    "e2former_v3": {
+      "parameters": 22918918,
+      "parameter_sha256": "962a5ff4165c0aa4f7e4b3948991b6ded553706016a5298beae5d0a2363eecca",
+      "energy_forces": {
+        "median_ms": 56.506,
+        "peak_allocated_mib": 313.35,
+        "cuda": {
+          "activity_us": 9194.377,
+          "activities": {
+            "kernel": 2134,
+            "gpu_memcpy": 114
+          },
+          "percent": {
+            "attention_score": 29.871,
+            "attention_weights": 4.855,
+            "so2_linear": 0.0,
+            "rotation_layout": 0.0,
+            "activation_grid": 6.4,
+            "aggregation": 3.138,
+            "radial": 9.375,
+            "normalization": 13.987,
+            "tensor_product": 0.0,
+            "other_linear": 17.007,
+            "other_index_copy": 7.052,
+            "unassigned": 8.314
+          },
+          "unassigned_top_us": {
+            "aten::mul": 235.362,
+            "aten::sum": 99.391,
+            "aten::div": 59.487,
+            "aten::add": 55.679,
+            "aten::add_": 54.112
+          }
+        }
+      },
+      "force_training": {
+        "median_ms": 168.317,
+        "peak_allocated_mib": 515.9,
+        "cuda": {
+          "activity_us": 31405.892,
+          "activities": {
+            "kernel": 8261,
+            "gpu_memcpy": 282
+          },
+          "percent": {
+            "attention_score": 29.645,
+            "attention_weights": 3.032,
+            "so2_linear": 0.0,
+            "rotation_layout": 0.0,
+            "activation_grid": 8.62,
+            "aggregation": 2.24,
+            "radial": 8.721,
+            "normalization": 19.648,
+            "tensor_product": 0.0,
+            "other_linear": 15.732,
+            "other_index_copy": 5.571,
+            "unassigned": 6.79
+          },
+          "unassigned_top_us": {
+            "aten::mul": 736.161,
+            "aten::add_": 287.666,
+            "aten::sum": 280.336,
+            "aten::div": 190.249,
+            "aten::fill_": 166.689
+          }
+        }
+      }
+    },
+    "escn": {
+      "parameters": 836161,
+      "parameter_sha256": "1a5423249945abeed9b0d369e9409312f4e46e2a1019872c9885b66ea69ce94f",
+      "energy_forces": {
+        "median_ms": 27.069,
+        "peak_allocated_mib": 92.45,
+        "cuda": {
+          "activity_us": 4158.166,
+          "activities": {
+            "kernel": 1065,
+            "gpu_memcpy": 20
+          },
+          "percent": {
+            "attention_score": 0.0,
+            "attention_weights": 0.0,
+            "so2_linear": 36.127,
+            "rotation_layout": 38.103,
+            "activation_grid": 11.016,
+            "aggregation": 0.681,
+            "radial": 1.473,
+            "normalization": 0.0,
+            "tensor_product": 0.0,
+            "other_linear": 4.569,
+            "other_index_copy": 4.467,
+            "unassigned": 3.563
+          },
+          "unassigned_top_us": {
+            "aten::mul": 28.929,
+            "aten::add": 21.088,
+            "aten::fill_": 11.776,
+            "aten::where": 11.423,
+            "aten::nonzero": 10.656
+          }
+        }
+      },
+      "force_training": {
+        "median_ms": 75.515,
+        "peak_allocated_mib": 135.11,
+        "cuda": {
+          "activity_us": 12876.924,
+          "activities": {
+            "kernel": 3579,
+            "gpu_memcpy": 52
+          },
+          "percent": {
+            "attention_score": 0.0,
+            "attention_weights": 0.0,
+            "so2_linear": 37.405,
+            "rotation_layout": 35.122,
+            "activation_grid": 13.369,
+            "aggregation": 0.394,
+            "radial": 1.615,
+            "normalization": 0.0,
+            "tensor_product": 0.0,
+            "other_linear": 5.457,
+            "other_index_copy": 3.436,
+            "unassigned": 3.201
+          },
+          "unassigned_top_us": {
+            "aten::mul": 91.586,
+            "aten::embedding_dense_backward": 64.767,
+            "aten::add": 33.887,
+            "aten::fill_": 31.489,
+            "aten::neg": 29.567
+          }
+        }
+      }
+    },
+    "esen": {
+      "parameters": 55845,
+      "parameter_sha256": "4df420578b057188be88b6fc477c7b929ea9f8110984daa12598b4f543f60628",
+      "energy_forces": {
+        "median_ms": 29.952,
+        "peak_allocated_mib": 68.81,
+        "cuda": {
+          "activity_us": 3681.279,
+          "activities": {
+            "kernel": 1186,
+            "gpu_memcpy": 38
+          },
+          "percent": {
+            "attention_score": 0.0,
+            "attention_weights": 0.0,
+            "so2_linear": 11.275,
+            "rotation_layout": 39.422,
+            "activation_grid": 7.893,
+            "aggregation": 0.935,
+            "radial": 4.138,
+            "normalization": 15.025,
+            "tensor_product": 0.0,
+            "other_linear": 4.315,
+            "other_index_copy": 7.975,
+            "unassigned": 9.022
+          },
+          "unassigned_top_us": {
+            "aten::mul": 93.378,
+            "aten::pow": 56.928,
+            "aten::add": 34.173,
+            "aten::div": 23.072,
+            "aten::fill_": 20.192
+          }
+        }
+      },
+      "force_training": {
+        "median_ms": 83.266,
+        "peak_allocated_mib": 72.88,
+        "cuda": {
+          "activity_us": 11837.849,
+          "activities": {
+            "kernel": 4066,
+            "gpu_memcpy": 107
+          },
+          "percent": {
+            "attention_score": 0.0,
+            "attention_weights": 0.0,
+            "so2_linear": 12.183,
+            "rotation_layout": 35.202,
+            "activation_grid": 9.679,
+            "aggregation": 0.585,
+            "radial": 5.3,
+            "normalization": 19.598,
+            "tensor_product": 0.0,
+            "other_linear": 3.907,
+            "other_index_copy": 5.821,
+            "unassigned": 7.724
+          },
+          "unassigned_top_us": {
+            "aten::mul": 309.339,
+            "aten::pow": 118.685,
+            "aten::add_": 87.685,
+            "aten::div": 67.457,
+            "aten::sum": 61.728
+          }
+        }
+      }
+    },
+    "equiformer_v2": {
+      "parameters": 960513,
+      "parameter_sha256": "69c61d3416ba5a6302af999ad32255977dc249844150f3dbac7644044a5ff697",
+      "energy_forces": {
+        "median_ms": 33.146,
+        "peak_allocated_mib": 91.73,
+        "cuda": {
+          "activity_us": 4560.056,
+          "activities": {
+            "kernel": 1188,
+            "gpu_memcpy": 53
+          },
+          "percent": {
+            "attention_score": 0.328,
+            "attention_weights": 4.433,
+            "so2_linear": 14.181,
+            "rotation_layout": 36.033,
+            "activation_grid": 8.652,
+            "aggregation": 1.168,
+            "radial": 4.408,
+            "normalization": 13.96,
+            "tensor_product": 0.0,
+            "other_linear": 5.013,
+            "other_index_copy": 8.295,
+            "unassigned": 3.528
+          },
+          "unassigned_top_us": {
+            "aten::mul": 35.199,
+            "aten::sum": 21.76,
+            "aten::fill_": 19.999,
+            "aten::add": 19.425,
+            "aten::nonzero": 10.976
+          }
+        }
+      },
+      "force_training": {
+        "median_ms": 90.128,
+        "peak_allocated_mib": 128.56,
+        "cuda": {
+          "activity_us": 14159.582,
+          "activities": {
+            "kernel": 4140,
+            "gpu_memcpy": 135
+          },
+          "percent": {
+            "attention_score": 0.366,
+            "attention_weights": 2.966,
+            "so2_linear": 14.055,
+            "rotation_layout": 32.561,
+            "activation_grid": 10.482,
+            "aggregation": 0.742,
+            "radial": 5.114,
+            "normalization": 19.841,
+            "tensor_product": 0.0,
+            "other_linear": 4.307,
+            "other_index_copy": 6.102,
+            "unassigned": 3.463
+          },
+          "unassigned_top_us": {
+            "aten::embedding_dense_backward": 95.263,
+            "aten::mul": 94.815,
+            "aten::fill_": 61.566,
+            "aten::add_": 49.792,
+            "aten::sum": 49.183
+          }
+        }
+      }
+    },
+    "equiformer_v3": {
+      "parameters": 1895809,
+      "parameter_sha256": "946fd078b7bf56cc6292ef6d1de2ef73bfcaa1d0f5365036fa5fca41d9a14c28",
+      "energy_forces": {
+        "median_ms": 32.414,
+        "peak_allocated_mib": 122.05,
+        "cuda": {
+          "activity_us": 5162.715,
+          "activities": {
+            "kernel": 1263,
+            "gpu_memcpy": 68
+          },
+          "percent": {
+            "attention_score": 0.298,
+            "attention_weights": 4.773,
+            "so2_linear": 11.349,
+            "rotation_layout": 25.84,
+            "activation_grid": 22.156,
+            "aggregation": 1.09,
+            "radial": 4.761,
+            "normalization": 12.785,
+            "tensor_product": 0.0,
+            "other_linear": 4.453,
+            "other_index_copy": 5.733,
+            "unassigned": 6.762
+          },
+          "unassigned_top_us": {
+            "aten::mul": 104.319,
+            "aten::sum": 35.553,
+            "aten::fill_": 32.8,
+            "aten::add": 25.632,
+            "aten::pow": 23.776
+          }
+        }
+      },
+      "force_training": {
+        "median_ms": 91.165,
+        "peak_allocated_mib": 162.25,
+        "cuda": {
+          "activity_us": 15981.734,
+          "activities": {
+            "kernel": 4374,
+            "gpu_memcpy": 180
+          },
+          "percent": {
+            "attention_score": 0.323,
+            "attention_weights": 3.266,
+            "so2_linear": 11.084,
+            "rotation_layout": 24.722,
+            "activation_grid": 21.52,
+            "aggregation": 0.664,
+            "radial": 5.045,
+            "normalization": 17.819,
+            "tensor_product": 0.0,
+            "other_linear": 3.786,
+            "other_index_copy": 4.799,
+            "unassigned": 6.973
+          },
+          "unassigned_top_us": {
+            "aten::mul": 328.352,
+            "aten::add_": 135.425,
+            "aten::sum": 99.519,
+            "aten::fill_": 99.361,
+            "aten::embedding_dense_backward": 95.073
+          }
+        }
+      }
+    },
+    "e2former": {
+      "parameters": 561547,
+      "parameter_sha256": "38ac829bce56fe1754291db31f8f206fd546f76cebc97b350e59ad172cc976e8",
+      "energy_forces": {
+        "median_ms": 52.757,
+        "peak_allocated_mib": 92.32,
+        "cuda": {
+          "activity_us": 7310.73,
+          "activities": {
+            "kernel": 1764,
+            "gpu_memcpy": 80
+          },
+          "percent": {
+            "attention_score": 17.847,
+            "attention_weights": 0.776,
+            "so2_linear": 0.0,
+            "rotation_layout": 0.0,
+            "activation_grid": 2.351,
+            "aggregation": 0.115,
+            "radial": 3.703,
+            "normalization": 8.696,
+            "tensor_product": 39.012,
+            "other_linear": 3.079,
+            "other_index_copy": 8.378,
+            "unassigned": 16.044
+          },
+          "unassigned_top_us": {
+            "aten::mm": 364.029,
+            "aten::mul": 185.405,
+            "aten::sort": 87.487,
+            "aten::div": 78.815,
+            "aten::fill_": 48.897
+          }
+        }
+      },
+      "force_training": {
+        "median_ms": 148.665,
+        "peak_allocated_mib": 118.61,
+        "cuda": {
+          "activity_us": 21880.276,
+          "activities": {
+            "kernel": 6168,
+            "gpu_memcpy": 208
+          },
+          "percent": {
+            "attention_score": 21.887,
+            "attention_weights": 0.719,
+            "so2_linear": 0.0,
+            "rotation_layout": 0.0,
+            "activation_grid": 3.545,
+            "aggregation": 0.049,
+            "radial": 5.1,
+            "normalization": 13.881,
+            "tensor_product": 28.998,
+            "other_linear": 2.689,
+            "other_index_copy": 8.708,
+            "unassigned": 14.424
+          },
+          "unassigned_top_us": {
+            "aten::mm": 1076.792,
+            "aten::mul": 563.713,
+            "aten::div": 258.043,
+            "aten::add_": 173.434,
+            "aten::add": 157.563
+          }
+        }
+      }
+    },
+    "e2former_v3_flash": {
+      "parameters": 23294694,
+      "parameter_sha256": "03113fe86ee2dae99a91f15fc5e1d0d782257eb0a7331314c1da26e303cb5dad",
+      "energy_forces": {
+        "median_ms": 74.721,
+        "peak_allocated_mib": 296.49,
+        "cuda": {
+          "activity_us": 10568.649,
+          "activities": {
+            "kernel": 2749,
+            "gpu_memcpy": 155
+          },
+          "percent": {
+            "attention_score": 28.697,
+            "attention_weights": 1.861,
+            "so2_linear": 0.0,
+            "rotation_layout": 0.0,
+            "activation_grid": 6.214,
+            "aggregation": 3.536,
+            "radial": 9.823,
+            "normalization": 19.663,
+            "tensor_product": 0.0,
+            "other_linear": 15.415,
+            "other_index_copy": 7.35,
+            "unassigned": 7.441
+          },
+          "unassigned_top_us": {
+            "aten::mul": 232.069,
+            "aten::sum": 95.391,
+            "aten::add": 69.631,
+            "aten::div": 61.347,
+            "aten::fill_": 55.684
+          }
+        }
+      },
+      "force_training": {
+        "median_ms": 226.0,
+        "peak_allocated_mib": 477.3,
+        "cuda": {
+          "activity_us": 36988.74,
+          "activities": {
+            "kernel": 10819,
+            "gpu_memcpy": 397
+          },
+          "percent": {
+            "attention_score": 29.039,
+            "attention_weights": 1.959,
+            "so2_linear": 0.0,
+            "rotation_layout": 0.0,
+            "activation_grid": 7.615,
+            "aggregation": 2.454,
+            "radial": 8.981,
+            "normalization": 23.985,
+            "tensor_product": 0.0,
+            "other_linear": 14.073,
+            "other_index_copy": 5.992,
+            "unassigned": 5.902
+          },
+          "unassigned_top_us": {
+            "aten::mul": 717.842,
+            "aten::add_": 307.073,
+            "aten::sum": 267.371,
+            "aten::fill_": 201.494,
+            "aten::div": 193.546
+          }
+        }
+      }
+    }
+  }
+}

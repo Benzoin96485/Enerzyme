@@ -6,7 +6,8 @@ import torch
 from torch import Tensor, nn
 
 from .graph import GraphContext
-from .ops import scatter_count, scatter_sum, segment_envelope_gated_softmax, segment_softmax
+from .ops import scatter_count, scatter_sum, segment_softmax
+from .ops.attention import attention_weights
 
 
 class Aggregate(nn.Module):
@@ -50,9 +51,12 @@ class Aggregate(nn.Module):
         self, message: Tensor, index: Tensor, num_nodes: int, norm: Optional[Tensor]
     ) -> Tensor:
         """Reuse the same receiver density for multiple feature streams."""
-        out = scatter_sum(message, index, num_nodes)
+        return self.apply_normalizer(scatter_sum(message, index, num_nodes), norm)
+
+    def apply_normalizer(self, out: Tensor, norm: Optional[Tensor]) -> Tensor:
+        """Normalize a completed node sum, including fused or tiled reductions."""
         if norm is not None:
-            out = out / norm.view((num_nodes,) + (1,) * (out.ndim - 1))
+            out = out / norm.view((out.shape[0],) + (1,) * (out.ndim - 1))
         if self.divisor is not None:
             out = out / self.divisor
         return out
@@ -93,12 +97,31 @@ class EnvelopeGated(nn.Module):
         super().__init__()
         self.ordered_sum = ordered_sum
 
-    def forward(self, values: Tensor, logits: Tensor, envelope: Tensor, index: Tensor,
+    def weights(self, logits: Tensor, envelope: Tensor, index: Tensor,
                 num_nodes: int, null_bias: Tensor, eps: float = 1e-6) -> Tensor:
+        """Average normalized heads within each focus, retaining [edges, focus]."""
+        if (torch.compiler.is_compiling() and not self.training
+                and logits.device.type in ("cpu", "cuda") and logits.dtype == torch.float64):
+            from ..layers.compiled_grad import compiling_fullgraph
+
+            if not compiling_fullgraph():
+                # The published envelope softmax always runs in FP32. Its
+                # rounding reaches the next degree norm once post_mix is live.
+                return self._native_weights(logits, envelope, index, num_nodes, null_bias, eps)
+        return self._weights(logits, envelope, index, num_nodes, null_bias, eps)
+
+    def _weights(self, logits, envelope, index, num_nodes, null_bias, eps):
         ordered_sum = (getattr(self, "ordered_sum", False) and self.training
                        and logits.is_cuda and logits.dtype == torch.float64)
-        weights = segment_envelope_gated_softmax(
-            logits, envelope, index, num_nodes, null_bias, eps, ordered_sum=ordered_sum
+        weights = attention_weights(
+            logits, index, num_nodes, normalization="dpa4", cutoff=envelope,
+            null_mass=null_bias, eps=eps, ordered_sum=ordered_sum
         )
-        weights = weights.mean(dim=-1)[:, None, :, None]
+        return weights.mean(dim=-1)
+
+    _native_weights = torch.compiler.disable(_weights)
+
+    def forward(self, values: Tensor, logits: Tensor, envelope: Tensor, index: Tensor,
+                num_nodes: int, null_bias: Tensor, eps: float = 1e-6) -> Tensor:
+        weights = self.weights(logits, envelope, index, num_nodes, null_bias, eps)[:, None, :, None]
         return scatter_sum(values * weights, index, num_nodes)

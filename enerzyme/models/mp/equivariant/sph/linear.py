@@ -14,6 +14,17 @@ from torch.nn import Parameter
 from .embedding import SO3_Embedding
 
 
+def degree_linear(inputs: torch.Tensor, weight: torch.Tensor, expand_index: torch.Tensor,
+                  bias: Optional[torch.Tensor]) -> torch.Tensor:
+    """Share one tensor kernel between wrapped and raw spherical features."""
+    weights = torch.index_select(weight, dim=0, index=expand_index)
+    outputs = torch.einsum("bmi,moi->bmo", inputs, weights)
+    if bias is not None:
+        outputs = outputs.clone()
+        outputs[:, :1] = outputs.narrow(1, 0, 1) + bias
+    return outputs
+
+
 class SO3_LinearV2(torch.nn.Module):
     """Per-degree linear map: shared weight for all ``m`` of a given ``l``."""
 
@@ -43,11 +54,7 @@ class SO3_LinearV2(torch.nn.Module):
         self.register_buffer("expand_index", expand_index)
 
     def forward(self, input_embedding: SO3_Embedding) -> SO3_Embedding:
-        weight = torch.index_select(self.weight, dim=0, index=self.expand_index)
-        out = torch.einsum("bmi,moi->bmo", input_embedding.embedding, weight)
-        if self.bias is not None:
-            out = out.clone()
-            out[:, 0:1, :] = out.narrow(1, 0, 1) + self.bias.view(1, 1, self.out_features)
+        out = degree_linear(input_embedding.embedding, self.weight, self.expand_index, self.bias)
 
         out_embedding = SO3_Embedding(
             0,
@@ -92,12 +99,7 @@ class SO3Linear(torch.nn.Module):
         self.register_buffer("expand_index", expand_index)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        weight = torch.index_select(self.weight, dim=0, index=self.expand_index)
-        outputs = torch.einsum("bmi, moi -> bmo", inputs, weight)
-        if self.bias is not None:
-            outputs = outputs.clone()
-            outputs[:, 0:1, :] = outputs.narrow(1, 0, 1) + self.bias
-        return outputs
+        return degree_linear(inputs, self.weight, self.expand_index, self.bias)
 
     def __repr__(self) -> str:
         return (

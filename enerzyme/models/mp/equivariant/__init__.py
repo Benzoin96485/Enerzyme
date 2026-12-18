@@ -91,6 +91,7 @@ _EXPORTS = {
     "init_edge_rot_mat_quaternion": ".rotation.wigner_cg",
     "SO3FocusLinear": ".sph.linear",
     "SO3Linear": ".sph.linear",
+    "DegreeBilinear": ".sph.bilinear",
     "SO3_LinearV2": ".sph.linear",
     "EquivariantDegreeRMSNorm": ".sph.layer_norm",
     "EquivariantMergeLayerNorm": ".sph.layer_norm",

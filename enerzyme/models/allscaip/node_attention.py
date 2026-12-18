@@ -12,20 +12,10 @@ from .nn_utils import get_normalization
 from .types import GraphAttentionData
 
 
-class NodeAttention(GlobalAttention):
-    """All-to-all node self-attention with optional sinc radial bias (fairchem AllScAIP)."""
+class RadialAttention(GlobalAttention):
+    """Global node attention with a learned bias over pairwise radial frequencies."""
 
-    def __init__(
-        self,
-        hidden_size: int,
-        num_layers: int,
-        attn_num_heads: int,
-        attn_num_freq: int,
-        atten_dropout: float,
-        use_sincx_mask: bool,
-        use_residual_scaling: bool,
-        normalization: str,
-    ) -> None:
+    def __init__(self, hidden_size, attn_num_heads, attn_num_freq, atten_dropout, use_sincx_mask):
         super().__init__(hidden_size, attn_num_heads, atten_dropout)
         self.num_heads = attn_num_heads
         self.use_sincx_mask = use_sincx_mask
@@ -37,23 +27,14 @@ class NodeAttention(GlobalAttention):
         else:
             self.radial_weight = None
 
-        self.node_norm = get_normalization(normalization, hidden_size)
-        if use_residual_scaling:
-            self.node_attn_res_scale = nn.Parameter(
-                torch.tensor(1.0 / num_layers), requires_grad=True
-            )
-        else:
-            self.node_attn_res_scale = nn.Parameter(torch.tensor(1.0), requires_grad=False)
-
-    def forward(self, data: GraphAttentionData, node_reps: Tensor) -> Tensor:
-        node_reps_normalized = self.node_norm(node_reps)
-        features = node_reps_normalized.unsqueeze(0)
+    def forward(self, x: Tensor, data: GraphAttentionData) -> Tensor:
+        features = x.unsqueeze(0)
         if data.node_pair_distances is None:
             node_attn_mask = self.get_node_attention_mask(data, self.radial_weight)
             attn_output = super().forward(features, features, features, node_attn_mask)
         else:
             attn_output = self._tiled_attention(features, data.node_pair_distances)
-        return self.node_attn_res_scale * attn_output.squeeze(0) + node_reps
+        return attn_output.squeeze(0)
 
     def _tiled_attention(self, features, distances, rows=None):
         from torch.utils.checkpoint import checkpoint
@@ -108,3 +89,31 @@ class NodeAttention(GlobalAttention):
         if data.node_base_attn_mask is None:
             return None
         return data.node_base_attn_mask.expand(self.num_heads, -1, -1)
+
+
+class NodeAttention(RadialAttention):
+    """All-to-all node self-attention with optional sinc radial bias (fairchem AllScAIP)."""
+
+    def __init__(
+        self,
+        hidden_size: int,
+        num_layers: int,
+        attn_num_heads: int,
+        attn_num_freq: int,
+        atten_dropout: float,
+        use_sincx_mask: bool,
+        use_residual_scaling: bool,
+        normalization: str,
+    ) -> None:
+        super().__init__(hidden_size, attn_num_heads, attn_num_freq, atten_dropout, use_sincx_mask)
+        self.node_norm = get_normalization(normalization, hidden_size)
+        if use_residual_scaling:
+            self.node_attn_res_scale = nn.Parameter(
+                torch.tensor(1.0 / num_layers), requires_grad=True
+            )
+        else:
+            self.node_attn_res_scale = nn.Parameter(torch.tensor(1.0), requires_grad=False)
+
+    def forward(self, data: GraphAttentionData, node_reps: Tensor) -> Tensor:
+        attended = super().forward(self.node_norm(node_reps), data)
+        return self.node_attn_res_scale * attended + node_reps

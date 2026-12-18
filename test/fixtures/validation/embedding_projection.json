@@ -1,0 +1,205 @@
+{
+  "baseline": {
+    "branch": "codex/composable-core-ir",
+    "base_commit": "e623e74be49ac693962971dc953a4c65c40e30ee",
+    "layer_blobs": {
+      "charge_spin_embedding.py": "9ea34d9a357a4de48b4b90d28813b8b7c32a289a",
+      "electron_embedding.py": "c29dd2533b4518d5f1744975593f38482317eeb7",
+      "gather_embedding.py": "72b5b49e26513559b4d237a75798ce27272cf5e8",
+      "pair_embedding.py": "915202e9ab46a2c45dadd439810951246b661fd6"
+    },
+    "comparison": "Paired paths use the same module instances, tensors and weights in the same working tree. The before path applies the original formulas reproduced in scripts/bench_embeddings.py. The scalar experiment is a rejected candidate and remains benchmark-only."
+  },
+  "slurm_jobs": {
+    "cuda_timing": 6491138,
+    "cuda_tests": 6491144
+  },
+  "commands": {
+    "cuda": "PYTHONHASHSEED=41 CUBLAS_WORKSPACE_CONFIG=:4096:8 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python -m scripts.bench_embeddings --device cuda --repeats 10 --models so3lr e2former_v3",
+    "cpu": "PYTHONHASHSEED=41 CUBLAS_WORKSPACE_CONFIG=:4096:8 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python -m scripts.bench_embeddings --device cpu --repeats 4 --models so3lr",
+    "cpu_spookynet_smoke": "PYTHONHASHSEED=41 CUBLAS_WORKSPACE_CONFIG=:4096:8 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python -m scripts.bench_embeddings --device cpu --skip-layers --models spookynet --repeats 3",
+    "cpu_tests": "python -m pytest -q test/test_embedding_projection.py test/test_so3lr.py test/test_e2former_v3.py test/test_spookynet.py test/test_uma_flow_qs_train_smoke.py test/test_allegro_core.py",
+    "cuda_tests": "CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m pytest -q test/test_embedding_projection.py test/test_e2former_v3.py::test_cuda_fixed_list_cutoff_crossing"
+  },
+  "measurement": {
+    "cpu": "Intel Xeon Gold 6130 at 2.10 GHz, two threads on a shared host",
+    "protocol": "FP32 eager, highest matmul precision, three warm-up iterations per block. Paired block order before, after, after, before. Each number is a median in milliseconds, synchronizing each CUDA step. Speedup is median(before) / median(after).",
+    "layers": "Synthetic atoms with Z in 1..9, contiguous graph labels, graph charges linearly spaced from -1 to 2, width 128. Pair uses 16 directed edges per atom, eight radial coefficients, 64 channels and max_Za=94. The electron residual matrices are randomized to exercise nonzero gradients.",
+    "forward": "Layer with gradients disabled.",
+    "forward_grad": "Layer forward and autograd.grad(mean(output²)) for the floating-point inputs and parameters. These timings exclude the rest of the model.",
+    "models": "Default configurations with their native cutoffs on test/pretrained_doublet.json. The graph has 16 atoms, 240 directed candidate edges, Q=-1 and S=1, with rigid rotation vector [0.411, -0.237, 0.163] radians.",
+    "energy_forces": "Evaluation with coordinate gradients.",
+    "force_training": "Model zero_grad(set_to_none=True), energy and forces, then backward(mean(E²) + mean(F²)), without an optimizer.",
+    "peak_allocated_mib": "Last block per path, live CUDA tensor memory including the benchmark inputs after a peak reset following warm-up.",
+    "max_absolute_error": "Largest difference from the first before block among final outputs of all blocks. This includes baseline variation on CUDA. Outputs are embeddings for layers and E/F for models. Separate FP64 tests cover input and parameter gradients and mixed second derivatives.",
+    "coverage": "Large layer gains do not establish whole-model acceleration. The small whole-model tests show little change on V100 and noisy CPU slowdowns."
+  },
+  "decisions": {
+    "atom": "Learned atom embeddings are already lookups. NuclearEmbedding projects the small electron-configuration table and OneHotAtomEmbedding must return full one-hot features to its consumers.",
+    "charge": "Compute Wk @ Wq.weight as a differentiable 2 by Z score table in eager FP32 with highest matmul precision and FP64. Preserve the original query projection for autocast, compilation, reduced precision and non-vector inputs. For standard SiLU with at least 4 times as many atoms as graph-element pairs, compute the MLP per graph and element except for single-graph CUDA, where broadcasting the value row was faster.",
+    "electron": "ElectronicEmbedding shares one graph row for a single structure and uses the input graph count for normalization. The nonlinear variant has separate masked-max semantics including zeros outside a graph and is unchanged.",
+    "atomic_state": "The standard HyFF path already looks up the species and computes charge/spin shifts per graph. Optional projection retains the original dependence on the separately returned element embedding.",
+    "pair": "Interleave center and neighbor species tables on CPU for at least 4 * (max_Za + 1) edges. Preserve separate GPU lookups because the packing overhead was not consistently worthwhile.",
+    "gather": "Direct addition for two or three equal-shape FP32 or FP64 embeddings of matching dtype. Keep stack and reduction for all other inputs.",
+    "scalar_experiment": "The graph scalar is projected before its broadcast in the benchmark candidate. Gradient reduction then operates on vectors instead of scalars, making large batches slower. Production keeps the original order. Per-atom dense and residual inputs are not assumed constant within a graph."
+  },
+  "cuda": {
+    "device": "Tesla V100-PCIE-32GB",
+    "dtype": "float32",
+    "torch": "2.13.0+cu126",
+    "seed": 41,
+    "repeats": 10,
+    "layers": {
+      "16_atoms_1_graphs": {
+        "charge": {
+          "forward": {"block_medians_ms": {"before": [0.462891, 0.438346], "after": [0.377973, 0.362133]}, "speedup": 1.2177, "max_absolute_error": 0.0, "peak_allocated_mib": {"before": 32.2822265625, "after": 32.26025390625}},
+          "forward_grad": {"block_medians_ms": {"before": [1.210773, 1.257804], "after": [1.178002, 1.175384]}, "speedup": 1.0489, "max_absolute_error": 0.0, "peak_allocated_mib": {"before": 64.44189453125, "after": 64.427734375}}
+        },
+        "electron": {
+          "forward": {"block_medians_ms": {"before": [0.578617, 0.577081], "after": [0.492, 0.496488]}, "speedup": 1.1692, "max_absolute_error": 0.0, "peak_allocated_mib": {"before": 64.56005859375, "after": 64.54638671875}},
+          "forward_grad": {"block_medians_ms": {"before": [2.138019, 2.169955], "after": [1.783202, 1.808056]}, "speedup": 1.1996, "max_absolute_error": 0.0, "peak_allocated_mib": {"before": 64.76904296875, "after": 64.7685546875}}
+        },
+        "gather": {
+          "forward": {"block_medians_ms": {"before": [0.032245, 0.031742], "after": [0.0286, 0.027714]}, "speedup": 1.1363, "max_absolute_error": 0.0, "peak_allocated_mib": {"before": 64.51953125, "after": 64.50390625}},
+          "forward_grad": {"block_medians_ms": {"before": [0.232003, 0.224526], "after": [0.199785, 0.197584]}, "speedup": 1.1489, "max_absolute_error": 0.0, "peak_allocated_mib": {"before": 64.5283203125, "after": 64.5283203125}}
+        },
+        "scalar_experiment": {
+          "forward": {"block_medians_ms": {"before": [0.070223, 0.065657], "after": [0.066116, 0.067369]}, "speedup": 1.0179, "max_absolute_error": 0.0, "peak_allocated_mib": {"before": 64.49755859375, "after": 64.49755859375}},
+          "forward_grad": {"block_medians_ms": {"before": [0.411623, 0.403136], "after": [0.403656, 0.431894]}, "speedup": 0.9751, "max_absolute_error": 0.0, "peak_allocated_mib": {"before": 64.52978515625, "after": 64.529296875}}
+        }
+      },
+      "6000_atoms_1_graphs": {
+        "charge": {
+          "forward": {"block_medians_ms": {"before": [0.479651, 0.474761], "after": [0.392593, 0.393115]}, "speedup": 1.2147, "max_absolute_error": 2.9103830456733704e-11, "peak_allocated_mib": {"before": 99.57421875, "after": 90.7412109375}},
+          "forward_grad": {"block_medians_ms": {"before": [10.265725, 9.854261], "after": [1.236945, 1.241307]}, "speedup": 8.1186, "max_absolute_error": 4.001776687800884e-11, "peak_allocated_mib": {"before": 120.0830078125, "after": 108.365234375}}
+        },
+        "electron": {
+          "forward": {"block_medians_ms": {"before": [0.604039, 0.600222], "after": [0.519314, 0.516906]}, "speedup": 1.1622, "max_absolute_error": 2.000888343900442e-11, "peak_allocated_mib": {"before": 108.52685546875, "after": 102.66943359375}},
+          "forward_grad": {"block_medians_ms": {"before": [10.524197, 10.5314], "after": [2.067782, 2.093092]}, "speedup": 5.0604, "max_absolute_error": 1.4551915228366852e-11, "peak_allocated_mib": {"before": 140.80224609375, "after": 134.9208984375}}
+        },
+        "gather": {
+          "forward": {"block_medians_ms": {"before": [0.063866, 0.062036], "after": [0.038986, 0.038591]}, "speedup": 1.6229, "max_absolute_error": 0.0, "peak_allocated_mib": {"before": 93.83203125, "after": 87.97265625}},
+          "forward_grad": {"block_medians_ms": {"before": [0.226076, 0.239582], "after": [0.209032, 0.207655]}, "speedup": 1.1175, "max_absolute_error": 0.0, "peak_allocated_mib": {"before": 96.7626953125, "after": 96.7626953125}}
+        },
+        "scalar_experiment": {
+          "forward": {"block_medians_ms": {"before": [0.067672, 0.069921], "after": [0.067972, 0.067936]}, "speedup": 1.0124, "max_absolute_error": 0.0, "peak_allocated_mib": {"before": 85.06689453125, "after": 85.04443359375}},
+          "forward_grad": {"block_medians_ms": {"before": [1.061954, 1.045782], "after": [3.476464, 3.473286]}, "speedup": 0.3033, "max_absolute_error": 0.0, "peak_allocated_mib": {"before": 96.78662109375, "after": 96.763671875}}
+        }
+      },
+      "6000_atoms_8_graphs": {
+        "charge": {
+          "forward": {"block_medians_ms": {"before": [0.498004, 0.47751], "after": [0.415608, 0.410276]}, "speedup": 1.1812, "max_absolute_error": 1.7462298274040222e-10, "peak_allocated_mib": {"before": 99.5771484375, "after": 85.76806640625}},
+          "forward_grad": {"block_medians_ms": {"before": [6.815514, 6.832284], "after": [1.530184, 1.526595]}, "speedup": 4.4648, "max_absolute_error": 2.3283064365386963e-10, "peak_allocated_mib": {"before": 120.13134765625, "after": 98.42041015625}}
+        },
+        "electron": {
+          "forward": {"block_medians_ms": {"before": [0.601739, 0.597312], "after": [0.560825, 0.562394]}, "speedup": 1.0675, "max_absolute_error": 2.9103830456733704e-10, "peak_allocated_mib": {"before": 108.52978515625, "after": 108.55322265625}},
+          "forward_grad": {"block_medians_ms": {"before": [3.161165, 3.12108], "after": [3.109269, 3.1452]}, "speedup": 1.0044, "max_absolute_error": 1.7462298274040222e-10, "peak_allocated_mib": {"before": 140.80517578125, "after": 140.8046875}}
+        },
+        "gather": {
+          "forward": {"block_medians_ms": {"before": [0.062861, 0.062171], "after": [0.038273, 0.03773]}, "speedup": 1.6451, "max_absolute_error": 0.0, "peak_allocated_mib": {"before": 93.8349609375, "after": 87.9755859375}},
+          "forward_grad": {"block_medians_ms": {"before": [0.225456, 0.238204], "after": [0.213002, 0.207102]}, "speedup": 1.1037, "max_absolute_error": 0.0, "peak_allocated_mib": {"before": 96.765625, "after": 96.765625}}
+        },
+        "scalar_experiment": {
+          "forward": {"block_medians_ms": {"before": [0.067222, 0.06721], "after": [0.063322, 0.063206]}, "speedup": 1.0625, "max_absolute_error": 0.0, "peak_allocated_mib": {"before": 85.06982421875, "after": 85.05078125}},
+          "forward_grad": {"block_medians_ms": {"before": [0.488409, 0.48147], "after": [0.71629, 0.703794]}, "speedup": 0.683, "max_absolute_error": 0.0, "peak_allocated_mib": {"before": 96.78955078125, "after": 96.7666015625}}
+        }
+      }
+    },
+    "models": {
+      "so3lr": {
+        "energy_forces": {"block_medians_ms": {"before": [24.063278, 24.032683], "after": [23.998797, 24.110974]}, "speedup": 0.9997, "max_absolute_error": 5.7220458984375e-06, "peak_allocated_mib": {"before": 70.8359375, "after": 70.7763671875}},
+        "force_training": {"block_medians_ms": {"before": [67.560631, 67.776082], "after": [67.145311, 67.735989]}, "speedup": 1.0034, "max_absolute_error": 4.76837158203125e-06, "peak_allocated_mib": {"before": 75.90576171875, "after": 75.84619140625}}
+      },
+      "e2former_v3": {
+        "energy_forces": {"block_medians_ms": {"before": [48.280581, 48.629733], "after": [47.853802, 47.853165]}, "speedup": 1.0126, "max_absolute_error": 1.430511474609375e-06, "peak_allocated_mib": {"before": 315.1171875, "after": 315.01171875}},
+        "force_training": {"block_medians_ms": {"before": [130.45734, 129.388404], "after": [129.390301, 129.121986]}, "speedup": 1.0052, "max_absolute_error": 2.86102294921875e-06, "peak_allocated_mib": {"before": 518.8330078125, "after": 518.7275390625}}
+      }
+    }
+  },
+  "cpu": {
+    "device": "CPU",
+    "dtype": "float32",
+    "torch": "2.13.0+cu126",
+    "seed": 41,
+    "repeats": 4,
+    "layers": {
+      "16_atoms_1_graphs": {
+        "charge": {
+          "forward": {"block_medians_ms": {"before": [0.360081, 0.342834], "after": [0.282649, 0.315883]}, "speedup": 1.1744, "max_absolute_error": 0.0},
+          "forward_grad": {"block_medians_ms": {"before": [0.893472, 0.986878], "after": [1.003284, 0.949824]}, "speedup": 0.9627, "max_absolute_error": 0.0}
+        },
+        "electron": {
+          "forward": {"block_medians_ms": {"before": [0.428281, 0.483179], "after": [0.469657, 0.439814]}, "speedup": 1.0022, "max_absolute_error": 0.0},
+          "forward_grad": {"block_medians_ms": {"before": [1.817849, 1.657615], "after": [1.683576, 1.788408]}, "speedup": 1.001, "max_absolute_error": 0.0}
+        },
+        "gather": {
+          "forward": {"block_medians_ms": {"before": [0.018753, 0.013953], "after": [0.011352, 0.011517]}, "speedup": 1.4301, "max_absolute_error": 0.0},
+          "forward_grad": {"block_medians_ms": {"before": [0.214245, 0.189348], "after": [0.171369, 0.20475]}, "speedup": 1.073, "max_absolute_error": 0.0}
+        },
+        "scalar_experiment": {
+          "forward": {"block_medians_ms": {"before": [0.034389, 0.033385], "after": [0.03099, 0.031364]}, "speedup": 1.0869, "max_absolute_error": 0.0},
+          "forward_grad": {"block_medians_ms": {"before": [0.278796, 0.22328], "after": [0.344697, 0.334456]}, "speedup": 0.7393, "max_absolute_error": 0.0}
+        }
+      },
+      "6000_atoms_1_graphs": {
+        "charge": {
+          "forward": {"block_medians_ms": {"before": [8.115595, 8.110988], "after": [1.044669, 1.028895]}, "speedup": 7.8255, "max_absolute_error": 0.0},
+          "forward_grad": {"block_medians_ms": {"before": [39.474473, 33.39061], "after": [7.307648, 7.367049]}, "speedup": 4.9654, "max_absolute_error": 0.0}
+        },
+        "electron": {
+          "forward": {"block_medians_ms": {"before": [19.205557, 19.681794], "after": [9.566342, 18.224182]}, "speedup": 1.3993, "max_absolute_error": 0.0},
+          "forward_grad": {"block_medians_ms": {"before": [64.848555, 53.682772], "after": [37.860755, 39.749786]}, "speedup": 1.5273, "max_absolute_error": 0.0}
+        },
+        "gather": {
+          "forward": {"block_medians_ms": {"before": [3.134989, 1.127857], "after": [0.532562, 0.444551]}, "speedup": 4.3627, "max_absolute_error": 0.0},
+          "forward_grad": {"block_medians_ms": {"before": [4.561224, 2.751836], "after": [2.819159, 2.385644]}, "speedup": 1.4051, "max_absolute_error": 0.0}
+        },
+        "scalar_experiment": {
+          "forward": {"block_medians_ms": {"before": [0.234544, 0.22523], "after": [0.381068, 0.39842]}, "speedup": 0.5898, "max_absolute_error": 0.0},
+          "forward_grad": {"block_medians_ms": {"before": [2.861015, 2.415055], "after": [10.641159, 10.545772]}, "speedup": 0.249, "max_absolute_error": 0.0}
+        },
+        "pair": {
+          "forward": {"block_medians_ms": {"before": [14.326537, 10.085947], "after": [11.419383, 8.649634]}, "speedup": 1.2164, "max_absolute_error": 0.0},
+          "forward_grad": {"block_medians_ms": {"before": [65.386046, 58.070628], "after": [51.341511, 56.609374]}, "speedup": 1.1436, "max_absolute_error": 0.0}
+        }
+      },
+      "6000_atoms_8_graphs": {
+        "charge": {
+          "forward": {"block_medians_ms": {"before": [6.860726, 7.271752], "after": [1.475615, 1.503341]}, "speedup": 4.7441, "max_absolute_error": 1.1641532182693481e-10},
+          "forward_grad": {"block_medians_ms": {"before": [29.685603, 26.657409], "after": [8.617082, 8.01339]}, "speedup": 3.3879, "max_absolute_error": 1.1641532182693481e-10}
+        },
+        "electron": {
+          "forward": {"block_medians_ms": {"before": [9.875275, 9.965408], "after": [10.149926, 10.176722]}, "speedup": 0.9761, "max_absolute_error": 0.0},
+          "forward_grad": {"block_medians_ms": {"before": [39.955623, 39.093329], "after": [37.464046, 43.350443]}, "speedup": 0.9782, "max_absolute_error": 0.0}
+        },
+        "gather": {
+          "forward": {"block_medians_ms": {"before": [1.435841, 1.137669], "after": [0.480859, 0.437641]}, "speedup": 2.8019, "max_absolute_error": 0.0},
+          "forward_grad": {"block_medians_ms": {"before": [3.103604, 2.837879], "after": [2.247598, 2.312788]}, "speedup": 1.3028, "max_absolute_error": 0.0}
+        },
+        "scalar_experiment": {
+          "forward": {"block_medians_ms": {"before": [0.268891, 0.246429], "after": [0.417252, 0.330858]}, "speedup": 0.6888, "max_absolute_error": 0.0},
+          "forward_grad": {"block_medians_ms": {"before": [2.32092, 2.094035], "after": [5.199681, 5.286946]}, "speedup": 0.421, "max_absolute_error": 0.0}
+        }
+      }
+    },
+    "models": {
+      "so3lr": {
+        "energy_forces": {"block_medians_ms": {"before": [23.403869, 23.962358], "after": [24.69387, 23.6944]}, "speedup": 0.9789, "max_absolute_error": 0.0},
+        "force_training": {"block_medians_ms": {"before": [69.165367, 59.244455], "after": [69.221702, 66.428143]}, "speedup": 0.9466, "max_absolute_error": 0.0}
+      }
+    }
+  },
+  "cpu_spookynet_smoke": {
+    "device": "CPU",
+    "dtype": "float32",
+    "torch": "2.13.0+cu126",
+    "seed": 41,
+    "repeats": 3,
+    "models": {
+      "spookynet": {
+        "energy_forces": {"block_medians_ms": {"before": [27.532665, 31.98881], "after": [30.675027, 31.018551]}, "speedup": 0.9648, "max_absolute_error": 0.0},
+        "force_training": {"block_medians_ms": {"before": [75.728189, 79.011729], "after": [93.918235, 79.175548]}, "speedup": 0.894, "max_absolute_error": 0.0}
+      }
+    }
+  }
+}

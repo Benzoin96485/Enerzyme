@@ -1,6 +1,7 @@
 """Compile force-field inference partitions or joint force-training derivatives."""
 
-from functools import partial
+from contextlib import contextmanager
+from functools import lru_cache, partial
 from typing import Any, Dict
 
 import torch
@@ -9,6 +10,7 @@ from torch_geometric.data import Data
 
 from .geometry import DistanceLayer, RangeSeparationLayer
 from .gradient import ForceLayer
+from ..mp.nn.guards import can_inline
 
 
 @torch.compiler.assume_constant_result
@@ -27,23 +29,38 @@ def compiling_fullgraph() -> bool:
         return True
 
 
-@torch.compiler.assume_constant_result
-def _backend_may_use_inductor() -> bool:
-    """Custom backends may delegate to Inductor. Eager backends do no kernel lowering."""
-    from torch._dynamo.backends.registry import lookup_backend
+def _compiler_backend():
     from torch._dynamo.symbolic_convert import InstructionTranslator
 
     try:
         wrapper = InstructionTranslator.current_tx().output.compiler_fn
     except AttributeError:
-        return True
-    backend = getattr(wrapper, "_torchdynamo_orig_backend", wrapper)
+        return None
+    return getattr(wrapper, "_torchdynamo_orig_backend", wrapper)
+
+
+@torch.compiler.assume_constant_result
+def _backend_may_use_inductor() -> bool:
+    """Custom backends may delegate to Inductor. Eager backends do no kernel lowering."""
+    from torch._dynamo.backends.registry import lookup_backend
+
+    backend = _compiler_backend()
     compiler = getattr(backend, "compiler_fn", backend)
     return all(compiler is not lookup_backend(name) for name in ("eager", "aot_eager"))
 
 
-def inductor_force_device(core, inputs, *, devices=("cpu",), include_eval=False, dtype=None):
-    """Return the device of an active force head with the requested coordinate dtype."""
+@torch.compiler.assume_constant_result
+def using_inductor() -> bool:
+    """Leave explicitly supplied custom backends in control of their graphs."""
+    from torch._dynamo.backends.registry import lookup_backend
+
+    backend = _compiler_backend()
+    return (getattr(backend, "compiler_name", None) == "inductor"
+            or getattr(backend, "compiler_fn", backend) is lookup_backend("inductor"))
+
+
+def _force_coordinates(core, inputs, devices, include_eval, dtype):
+    """Find an active force head with the requested coordinate dtype."""
     for stages in (core.pre_sequence, core.post_sequence):
         for layer in stages:
             if type(layer) is not ForceLayer:
@@ -55,7 +72,36 @@ def inductor_force_device(core, inputs, *, devices=("cpu",), include_eval=False,
             coordinates = inputs.get(layer._name_mapping["Ra"])
             if (coordinates is not None and coordinates.device.type in devices
                     and (dtype is None or coordinates.dtype == dtype)):
-                return coordinates.device.type if _backend_may_use_inductor() else None
+                return coordinates
+    return None
+
+
+def requires_native_force_training(core, inputs):
+    """Some mixed derivatives are sensitive to the VJP transform itself."""
+    if core.training:
+        for dtype in getattr(core, "_native_force_training_dtypes", ()):
+            if _force_coordinates(core, inputs, ("cpu", "cuda"), False, dtype) is not None:
+                return True
+    return False
+
+
+def inductor_force_device(core, inputs, *, devices=("cpu",), include_eval=False, dtype=None):
+    coordinates = _force_coordinates(core, inputs, devices, include_eval, dtype)
+    if coordinates is not None and _backend_may_use_inductor():
+        return coordinates.device.type
+    return None
+
+
+def force_backend(core, inputs):
+    """Select a backend only for an active force head on a supported device."""
+    key = "_force_training_backends" if core.training else "_force_inference_backends"
+    backends = getattr(core, key, None)
+    if backends:
+        coords = _force_coordinates(core, inputs, ("cpu", "cuda"), not core.training, None)
+        if coords is not None:
+            if not core.training and not getattr(core, f"_joint_{coords.device.type}_force_inference", False):
+                return None
+            return backends.get((coords.device.type, coords.dtype))
     return None
 
 
@@ -118,19 +164,30 @@ def _replaces_force_coordinates(core):
 
 @torch.compiler.disable
 def _requires_native_vjp(core):
+    # A hook can change a per-edge affine before its reduction. Moving the
+    # affine past the sum would bypass that hook, while tracing the expanded
+    # CPU operation can produce wrong values under Inductor horizontal fusion.
+    for path in getattr(core, "_affine_sum_paths", ()):
+        try:
+            layer = core.get_submodule(path)
+        except AttributeError:
+            return True
+        if type(layer) is not torch.nn.Linear or (layer.weight.device.type == "cpu" and not can_inline(layer)):
+            return True
     return has_force_hooks(core) or _replaces_force_coordinates(core)
 
 
-@torch.compiler.assume_constant_result
-def cpu_inductor_options(options):
-    """Read explicit Inductor backend overrides before entering its lowering."""
-    from torch._dynamo.symbolic_convert import InstructionTranslator
+def cpu_force_options(option):
+    """Normalize preset controls. The legacy C++ option names all request 1."""
+    if isinstance(option, dict):
+        return option
+    return dict.fromkeys((option,) if isinstance(option, str) else option or (), 1)
 
-    try:
-        wrapper = InstructionTranslator.current_tx().output.compiler_fn
-    except AttributeError:
-        return (None,) * len(options)
-    backend = getattr(wrapper, "_torchdynamo_orig_backend", wrapper)
+
+@torch.compiler.assume_constant_result
+def inductor_options(options):
+    """Read explicit Inductor backend overrides before entering its lowering."""
+    backend = _compiler_backend()
     overrides = getattr(backend, "config", None)
     if overrides is None:
         # torch.compile forwards options to custom backends as keyword arguments.
@@ -138,6 +195,15 @@ def cpu_inductor_options(options):
     if not isinstance(overrides, dict):
         overrides = {}
     return tuple(overrides.get(key) for key in options)
+
+
+# Keep the CPU entry points available to callers of the original force API.
+cpu_inductor_options = inductor_options
+
+
+def compiled_cpu_forces_with_options(core, inputs, options):
+    """Apply the requested Inductor settings to a CPU force graph."""
+    return compiled_forces_with_options(core, inputs, "cpu", options)
 
 
 @torch.compiler.disable
@@ -185,28 +251,32 @@ def float64_cuda_reduction_scope(core, inputs):
 
 
 @torch.compiler.disable(recursive=False)
-def compiled_cpu_forces_with_options(core, inputs, options):
-    """Lower the forward and backward under the preset's required CPU kernel options."""
+def compiled_forces_with_options(core, inputs, device, options):
+    """Lower the forward and backward under the preset’s device-specific kernel options."""
     from torch._functorch import config as autograd_config
     from torch._inductor import config
 
-    if not (all(hasattr(config.cpp, key.removeprefix("cpp.")) for key in options)
+    if not (all(hasattr(config.cpp if key.startswith("cpp.") else config,
+                        key.removeprefix("cpp.")) for key in options)
             and hasattr(autograd_config, "force_non_lazy_backward_lowering")):
         return native_forces(core, inputs)
     # Training's weight backward happens after this scope. During inference
     # the Force layer runs its retained backward here. Let AOT lower that
     # backward on its first use so it records that the caller can reuse it.
-    with config.patch(dict.fromkeys(options, 1)), autograd_config.patch(
+    with config.patch(options), autograd_config.patch(
         force_non_lazy_backward_lowering=core.training
     ):
         if core.training:
             return compiled_coordinate_vjp(core, inputs)
-        return retained_inference(core, inputs)
+        return retained_inference(core, inputs, joint=getattr(core, f"_joint_{device}_force_inference", False))
 
 
 @torch.compiler.disable
 def _prepare_radius_graph(core, inputs):
     """Choose discrete neighbors once, before tracing the differentiable geometry."""
+    if hasattr(core, "prepare_internal_topology"):
+        with torch.no_grad():
+            return None, core.prepare_internal_topology(_input_fields(inputs))
     if len(core.pre_sequence) < 2:
         return None, None
     distance, ranges = core.pre_sequence[0], core.pre_sequence[1]
@@ -221,7 +291,16 @@ def _prepare_radius_graph(core, inputs):
     with torch.no_grad():
         fields = {k: inputs.get(distance._name_mapping[k]) for k in distance._input_fields}
         geometry = distance.get_output(**fields)
-        edges = torch.where(geometry["Dij"] < ranges.cutoff_sr)[0]
+        if ranges.include_self:
+            if any(ranges._name_mapping[k] != distance._name_mapping[v] for k, v in (
+                ("Ra", "Ra"), ("idx_i_lr", "idx_i"), ("idx_j_lr", "idx_j"), ("vij_lr", "vij")
+            )):
+                return None, None
+            edges = ranges._edge_indices(
+                geometry["Dij"], fields["idx_i"], fields["idx_j"], geometry.get("vij"), fields["Ra"]
+            )
+        else:
+            edges = torch.where(geometry["Dij"] < ranges.cutoff_sr)[0]
         embed = getattr(core, "embed", None)
         block_index = getattr(core, "_force_topology_block", None)
         provider = embed if block_index is None else core.blocks[block_index]
@@ -238,11 +317,20 @@ def _prepare_radius_graph(core, inputs):
                 changed |= any(p.is_floating_point() and p.dtype != geometry["Dij"].dtype
                                for p in core.parameters())
             if not changed and not embed._forward_pre_hooks:
-                return edges, provider.prepare_force_topology(*(inputs.get(name) for name in names))
-        return edges, _topology_indices(core, ranges, fields, geometry, edges)
+                prepared = provider.prepare_force_topology(*(inputs.get(name) for name in names))
+                # A separate fragment graph can coexist with the short-range
+                # indices declared by GraphRequires. Rebuild geometry in both.
+                key = getattr(prepared, "force_cache_key", None)
+                if key is not None:
+                    topology = _topology_indices(core, ranges, fields, geometry, edges, inputs)
+                    if topology is not None:
+                        topology.root[key] = prepared
+                        return edges, topology
+                return edges, prepared
+        return edges, _topology_indices(core, ranges, fields, geometry, edges, inputs)
 
 
-def _topology_indices(core, ranges, fields, geometry, edges):
+def _topology_indices(core, ranges, fields, geometry, edges, inputs):
     """Build the declared integer topology for an unmodified short-range graph."""
     from ..mp.graph import GraphContext, PreparedTopology, QuadrupletRequest, ReverseEdgeRequest, TripletRequest
 
@@ -268,13 +356,29 @@ def _topology_indices(core, ranges, fields, geometry, edges):
         return None
     if any(p.is_floating_point() and p.dtype != geometry["Dij"].dtype for p in core.parameters()):
         return None
-    dist = geometry["Dij"][edges]
-    vec = geometry["vij"][edges] if "vij" in geometry else None
-    receiver, sender = fields["idx_i"][edges].long(), fields["idx_j"][edges].long()
+    if isinstance(edges, tuple):
+        selected = ranges._select_edges(edges, geometry["Dij"], fields["idx_i"], fields["idx_j"], geometry.get("vij"))
+        dist, vec = selected["Dij_sr"], selected.get("vij_sr")
+        receiver, sender = selected["idx_i_sr"].long(), selected["idx_j_sr"].long()
+    else:
+        dist = geometry["Dij"][edges]
+        vec = geometry["vij"][edges] if "vij" in geometry else None
+        receiver, sender = fields["idx_i"][edges].long(), fields["idx_j"][edges].long()
     if requires.edge_convention == "swap":
         receiver, sender = sender, receiver
         vec = -vec if vec is not None else None
-    ctx = GraphContext(receiver, sender, fields["Ra"].shape[0], dist=dist, vec=vec)
+    # Some discrete neighborhoods also depend on composition or fixed atom
+    # labels. Precompute only if preprocessing leaves those inputs unchanged.
+    static = {}
+    for request in requires.topology:
+        for key in getattr(request, "force_input_fields", ()):
+            name = "batch" if key == "batch_seg" and isinstance(inputs, Data) else core._name_mapping.get(key, key)
+            if any(layer._forward_hooks or layer._forward_pre_hooks or
+                   any(layer._name_mapping[k] == name for k in layer._output_fields)
+                   for layer in core.pre_sequence):
+                return None
+            static[key] = inputs.get(name)
+    ctx = GraphContext(receiver, sender, fields["Ra"].shape[0], dist=dist, vec=vec, inputs=static)
     return PreparedTopology.build(ctx, requires.topology)
 
 
@@ -304,22 +408,82 @@ def _post_pair_indices(core, inputs):
     return prepared
 
 
+@contextmanager
+def _vjp_state():
+    """Restore the caller's autograd state if a compiled pullback aborts."""
+    # Dynamo inlines torch.func.vjp's context managers. A runtime error
+    # (e.g. an unconverged SCF) can skip their trailing restoration nodes
+    # and disable checkpointing on every subsequent model in this thread.
+    hooks = torch._C._autograd
+    status = getattr(hooks, "_saved_tensors_hooks_get_disabled_error_message", None)
+    previous = status() if status else None
+    with torch.set_grad_enabled(torch.is_grad_enabled()):
+        try:
+            yield
+        finally:
+            if status and status() != previous:
+                if previous is None:
+                    hooks._saved_tensors_hooks_enable()
+                else:
+                    hooks._saved_tensors_hooks_disable(previous)
+
+
+def _independent_charge_affine(core):
+    """Recognize a terminal charge branch with no path back to the energy."""
+    from .denormalize import AtomicAffineLayer
+    from .electrostatics import AtomicCharge2DipoleLayer, ChargeConservationLayer
+    from .reduce import EnergyReduceLayer
+
+    layers = core.post_sequence
+    start = len(layers) - 5
+    if start < 0 or type(layers[start]) is not AtomicAffineLayer:
+        return None
+    tail = list(layers)[start:]
+    if tuple(map(type, tail[1:])) != (ChargeConservationLayer, AtomicCharge2DipoleLayer, EnergyReduceLayer, ForceLayer):
+        return None
+    if tail[0]._output_fields != {"Ea", "Qa"} or not core.training:
+        return None
+    for layer in tail:
+        if (layer.test_only or layer.test_exclude or layer.eval_only or not layer.training
+                or any(name != mapped for name, mapped in layer._name_mapping.items())):
+            return None
+    if not has_module_hooks(layers):
+        return start
+
+
+@torch.compiler.disable
+def _finish_charges(layers, fields, start):
+    # Keep charge-only parameters out of AOT's joint energy graph. An
+    # unused auxiliary output would turn None into a zero weight gradient.
+    fields = layers[start]._forward(fields, extra_inputs={"Ea": None})
+    return layers[start + 2](layers[start + 1](fields))
+
+
+@lru_cache(maxsize=2)
+def _coordinate_vjp_runner(backend):
+    return torch.compile(forward_with_coordinate_gradients, backend=backend)
+
+
 @torch.compiler.disable(recursive=False)
-def compiled_coordinate_vjp(core, inputs):
+def compiled_coordinate_vjp(core, inputs, *, backend=None):
     """Keep differentiable distances inside the VJP and discrete sizes outside it."""
     from torch._dynamo import config
 
     if getattr(core, "_scripted_force_kernels", False) or _requires_native_vjp(core):
         # Differentiate the live coordinate tensor if an earlier stage replaced it.
         return native_forces(core, inputs)
-    separate_vectors = core.training and getattr(core, "architecture", None) in ("visnet", "quinnet", "freecg", "visnet_lsrm")
+    separate_vectors = core.training and (
+        getattr(core, "architecture", None) in ("visnet", "quinnet", "freecg", "visnet_lsrm")
+        or getattr(core, "_terminal_vector", None) is not None
+    )
     if separate_vectors:
         from ..presets.compiled_vector import has_training_hooks, train_with_vector_outputs
         if has_training_hooks(core):
             return native_forces(core, inputs)
     edges, topology = _prepare_radius_graph(core, inputs)
-    if getattr(core, "_native_empty_short_range_forces", False) and edges is not None and edges.numel() == 0:
-        # With no MACE messages, an energy/force loss can be independent of
+    if (getattr(core, "_native_empty_short_range_forces", False) and edges is not None
+            and (all(t.numel() == 0 for t in edges) if isinstance(edges, tuple) else edges.numel() == 0)):
+        # With no short-range messages, an energy/force loss can be independent of
         # the coordinates. Its joint VJP would materialize a zero derivative.
         return native_forces(core, inputs)
     post_pairs = _post_pair_indices(core, inputs)
@@ -328,17 +492,23 @@ def compiled_coordinate_vjp(core, inputs):
         # A cached joint VJP must be retraced when callbacks change the
         # energy or its inputs, including after the first compiled call.
         options["skip_nnmodule_hook_guards"] = False
-    with config.patch(options), float64_cuda_reduction_scope(core, inputs):
+    with config.patch(options), float64_cuda_reduction_scope(core, inputs), _vjp_state():
         if separate_vectors:
             return train_with_vector_outputs(core, inputs, edges, topology, post_pairs)
-        if core.training and getattr(core, "architecture", None) == "chgnet":
+        if core.training and "atom_feature_charge" in core._output_fields:
             from ..chgnet.stages import train_with_magnetic_readout
             return train_with_magnetic_readout(core, inputs, edges, topology, post_pairs)
-        return forward_with_coordinate_gradients(core, inputs, edges, topology, post_pairs)
+        runner = _coordinate_vjp_runner(backend) if backend is not None else forward_with_coordinate_gradients
+        affine = _independent_charge_affine(core)
+        if affine is not None:
+            fields = runner(core, inputs, edges, topology, post_pairs, energy_affine=affine,
+                            skip_post=(affine + 1, affine + 2))
+            return _finish_charges(core.post_sequence, fields, affine)
+        return runner(core, inputs, edges, topology, post_pairs)
 
 
 @torch.compiler.disable(recursive=False)
-def retained_inference(core, inputs, *, joint=False):
+def retained_inference(core, inputs, *, joint=False, backend=None):
     """Compile inference with reusable backward activations.
 
     Force evaluation keeps the energy graph for other response heads and for
@@ -350,7 +520,7 @@ def retained_inference(core, inputs, *, joint=False):
     from torch._dynamo import config as dynamo_config
     from torch._functorch import config
 
-    run = partial(compiled_coordinate_vjp, core) if joint else core._run_layers
+    run = partial(compiled_coordinate_vjp, core, backend=backend) if joint else core._run_layers
     if not hasattr(config, "donated_buffer"):
         return run(inputs)
 
@@ -374,7 +544,7 @@ def retained_inference(core, inputs, *, joint=False):
 
 
 def forward_with_coordinate_gradients(core, inputs: Dict[str, Any], edges=None, topology=None,
-                                      post_pairs=None, *, core_stage=None, skip_post=()) -> Dict[str, Any]:
+                                      post_pairs=None, *, core_stage=None, skip_post=(), energy_affine=None) -> Dict[str, Any]:
     """Functional coordinate VJPs make force fitting a single compiled backward.
 
     The prefix ending at each Force layer returns energy and tensor-valued
@@ -404,6 +574,25 @@ def forward_with_coordinate_gradients(core, inputs: Dict[str, Any], edges=None, 
             return {**state, **{ranges._name_mapping[k]: v for k, v in selected.items()}}
 
         stages[1] = select_neighbors
+        if topology is not None:
+            from ..mp.graph import PreparedTopology
+            from .rbf import SubgraphRadialLayer
+
+            # Use the very same compact edge order in the pre-stack and
+            # Core. A second nonzero would introduce an unrelated symbolic
+            # length in a graph whose angles have already been selected.
+            if isinstance(topology, PreparedTopology):
+                for pos, layer in enumerate(stages):
+                    if (type(layer) is SubgraphRadialLayer
+                            and layer._name_mapping["Dij_sr"] == ranges._name_mapping["Dij_sr"]
+                            and not layer._forward_hooks and not layer._forward_pre_hooks):
+                        selected = topology.root.get(("edge_indices", layer.basis.cutoff, True))
+                        if selected is not None:
+                            stages[pos] = partial(layer._forward, extra_inputs={"_edge_ids": selected})
+    if topology is not None:
+        for pos, layer in enumerate(stages):
+            if getattr(layer, "_uses_prepared_topology", False):
+                stages[pos] = partial(layer._forward, extra_inputs={"_prepared_topology": topology})
     if core_stage is None:
         core_stage = core._forward if topology is None else partial(
             core._forward, extra_inputs={"_prepared_topology": topology}
@@ -411,7 +600,9 @@ def forward_with_coordinate_gradients(core, inputs: Dict[str, Any], edges=None, 
     stages.append(core_stage)
     for i, layer in enumerate(core.post_sequence):
         if i not in skip_post and active(layer):
-            if post_pairs and i in post_pairs:
+            if i == energy_affine:
+                stages.append(partial(layer._forward, extra_inputs={"Qa": None}))
+            elif post_pairs and i in post_pairs:
                 stages.append(partial(layer._forward, extra_inputs={"_pair_indices": post_pairs[i]}))
             else:
                 stages.append(layer)

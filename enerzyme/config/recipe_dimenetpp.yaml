@@ -1,0 +1,113 @@
+# DimeNet++ with a separate output for the initial bonds and each interaction.
+# The YAML anchor shares instructions. Each named block owns independent weights.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 128
+        num_rbf: 6
+        max_Za: 94
+        cutoff_sr: 5.0
+        Hartree_in_E: 1
+        Bohr_in_R: 0.5291772108
+        cutoff_fn: polynomial
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          triplets:
+            kind: path
+            basis: {kind: spherical_bessel, degrees: 7, exponent: 5}
+          state:
+            bond: {domain: edge, irrep: 0e, width: C}
+            read: {domain: node, irrep: 0e, width: 256}
+          output_state: read
+          output_mode: layers
+          blocks:
+            init:
+              ops:
+                # Embed j → i in receiver, sender, radial order.
+                - [dense_rbf, linear, rbf, C]
+                - [radial, silu, dense_rbf]
+                - [h_i, receiver, x]
+                - [h_j, sender, x]
+                - [pair, concat, h_i, h_j]
+                - [features, concat, pair, radial]
+                - [dense, linear, features, C]
+                - [next_bond, silu, dense]
+                - [read_rbf, linear_no_bias, rbf, C]
+                - [gated, mul, read_rbf, next_bond]
+                - [atom, sum_receiver, gated]
+                - [read_up, linear_no_bias, atom, 256]
+              returns: {x: x, bond: next_bond, read: read_up}
+            layer0: &interaction
+              ops:
+                # Compress incoming bonds on the edge graph before gathering k → j → i.
+                - [dense_ji, linear, bond, C]
+                - [ji, silu, dense_ji]
+                - [dense_rbf1, linear_no_bias, rbf, 8]
+                - [dense_rbf2, linear_no_bias, dense_rbf1, C]
+                - [dense_kj, linear, bond, C]
+                - [kj, silu, dense_kj]
+                - [filtered, mul, kj, dense_rbf2]
+                - [down, linear_no_bias, filtered, 64]
+                - [compressed, silu, down]
+                - [source, incoming, compressed]
+                - [dense_sbf1, linear_no_bias, angular, 8]
+                - [dense_sbf2, linear_no_bias, dense_sbf1, 64]
+                - [paths, mul, source, dense_sbf2]
+                - [neighbors, sum_triplets, paths]
+                - [up, linear_no_bias, neighbors, C]
+                - [message, silu, up]
+                - [hidden, add, ji, message]
+                # One residual layer precedes the long skip and two follow it.
+                - [before1, linear, hidden, C]
+                - [before_act, silu, before1]
+                - [before2, linear, before_act, C]
+                - [before_delta, silu, before2]
+                - [refined, add, hidden, before_delta]
+                - [final_before_skip, linear, refined, C]
+                - [update, silu, final_before_skip]
+                - [skip, add, update, bond]
+                - [after1, linear, skip, C]
+                - [after_act, silu, after1]
+                - [after2, linear, after_act, C]
+                - [after_delta, silu, after2]
+                - [first, add, skip, after_delta]
+                - [after3, linear, first, C]
+                - [second_act, silu, after3]
+                - [after4, linear, second_act, C]
+                - [second_delta, silu, after4]
+                - [next_bond, add, first, second_delta]
+                - [read_rbf, linear_no_bias, rbf, C]
+                - [gated, mul, read_rbf, next_bond]
+                - [atom, sum_receiver, gated]
+                - [read_up, linear_no_bias, atom, 256]
+              returns: {x: x, bond: next_bond, read: read_up}
+            layer1: *interaction
+            layer2: *interaction
+            layer3: *interaction
+          schedule: [init, layer0, layer1, layer2, layer3]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: dimenet, trainable: true, envelope_exponent: 5}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: HierachicalReadout
+          params:
+            output_fields: [Ea]
+            head_type: mlp
+            num_hidden_layers: 3
+            activation_fn: swish
+            activation_params: {dim_feature: 1, initial_alpha: 1, initial_beta: 1, learnable: false}
+            initial_weight: semi_orthogonal_glorot
+            use_bias_out: false
+            keep_feature: false
+        - name: EnergyReduce
+        - name: Force

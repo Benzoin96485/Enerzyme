@@ -1,0 +1,99 @@
+# EquiformerV2 with separate radial profiles for each (degree, |order|) pair.
+# YAML aliases share instructions. Each block learns its own parameters.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 64
+        num_rbf: 32
+        max_Za: 94
+        cutoff_sr: 5.0
+        cutoff_fn: polynomial
+        recipe:
+          schema: 2
+          edge_convention: swap
+          vectors: false
+          sphere: {lmax: 2, mmax: 2, edge_sign: -1}
+          blocks:
+            seed:
+              ops:
+                - [projection, linear, x, {width: C, init: torch}]
+                - [initial, sphere_seed, projection]
+                - &elements
+                  sequence:
+                    - [source_embedding, species, {endpoint: sender, elements: 95, width: C}]
+                    - [target_embedding, species, {endpoint: receiver, elements: 95, width: C}]
+                    - [elements, concat, source_embedding, target_embedding]
+                    - [features, concat, rbf, elements]
+                - [radial, radial_mlp, features, [C, C, 3C]]
+                - [local, zonal_seed, radial, C]
+                - [global_value, rotate_inv, local]
+                - [degree_sum, sum_receiver, global_value]
+                - [scaled, divide, degree_sum, 15.57930850982666]
+                - [seeded, add, initial, scaled]
+              returns: {x: x, s: seeded}
+            first:
+              ops:
+                - *elements
+                - &interaction
+                  sequence:
+                    - [normalized, sphere_norm, s, rms_norm_sh]
+                    - [src, sender, normalized]
+                    - [dst, receiver, normalized]
+                    - [pair, concat, src, dst]
+                    - [local, rotate, pair]
+                    # Six (degree, |order|) pairs, each with two endpoints.
+                    - [radial, radial_mlp, features, [C, C, 12C]]
+                    - [modulated, so2_modulate, local, radial]
+                    - [[so2_conv_1, alpha, gates], so2_linear, modulated, {width: C, extra: [2C, C]}]
+                    - [scalars, silu, gates]
+                    - [grid, s2_grid, so2_conv_1, {normalization: component, rescale_by_mmax: true}]
+                    - [activated, silu, grid]
+                    - [projected, s2_project, activated]
+                    - [separated, replace_scalar, projected, scalars]
+                    - [so2_conv_2, so2_linear, separated, {width: C}]
+                    - [alpha_norm, head_norm, alpha, 4]
+                    - [alpha_act, smooth_leaky_relu, alpha_norm]
+                    - [alpha_dot, head_score, alpha_act, 4]
+                    - [weights, softmax_receiver, alpha_dot, {eps: 1.0e-16, detach_max: true}]
+                    - [weighted, head_mul, weights, so2_conv_2]
+                    - [global_value, rotate_inv, weighted]
+                    # Retain the attention gradient path even when there are no edges.
+                    - [aggregate, index_add_receiver, global_value]
+                    - [proj, so3_linear, aggregate, C]
+                    - [residual, add, s, proj]
+                    - [pre, sphere_norm, residual, rms_norm_sh]
+                    - [f0, degree, pre, 0]
+                    - [gate, linear, f0, {width: 2C, init: torch}]
+                    - [scalar, silu, gate]
+                    - [up, so3_linear, pre, 2C]
+                    - [node_grid, s2_grid, up, {normalization: component}]
+                    - [node_act, silu, node_grid]
+                    - [coeff, s2_project, node_act]
+                    - [ffn, replace_scalar, coeff, scalar]
+                    - [down, so3_linear, ffn, C]
+                    - [ffout, add, residual, down]
+              returns: {x: x, s: ffout}
+            second:
+              ops:
+                - *elements
+                - *interaction
+                - [norm, sphere_norm, ffout, rms_norm_sh]
+                - [out, degree, norm, 0]
+              returns: {x: out, s: norm}
+          schedule: [seed, first, second]
+      layers:
+        - name: RangeSeparation
+        - name: GaussianRBF
+          params: {flavor: SchNet, apply_cutoff_fn: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: dense, keep_feature: false}
+        - name: EnergyReduce
+        - name: Force

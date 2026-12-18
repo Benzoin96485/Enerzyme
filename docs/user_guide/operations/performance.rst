@@ -37,6 +37,142 @@ Training
     Select the Lightning trainer. Native multi-GPU training uses PyTorch DDP.
     See :doc:`../workflows/distributed_training` for launch and batch-size settings.
 
+Local precision
+~~~~~~~~~~~~~~~
+
+**Choose a region from data**
+
+Keep the named Core and ordinary layer list. For an FP32 model with
+trained weights, run this offline before constructing the optimizer or
+installing a fusion profile. Use the same mode, device and loss reduction
+as your workload. Supply independent geometries for validation.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.precision import compile_precision
+
+   prepared, evidence = compile_precision(
+       model, batch, holdouts=[other_batch], loss_reduction="mean"
+   )
+   print(evidence["status"], evidence["selected"])
+   if evidence["verified"]:
+       model = prepared
+
+The returned model is an unfused copy with new parameter objects.
+``baseline`` means the original settings passed. ``promoted`` lists
+the first verified extension in search order.
+``unresolved`` leaves the precision unchanged. Inspect ``reason`` and
+``candidates`` before using the model. A failed validation batch vetoes
+the selection. Changing the checkpoint, geometry distribution or training
+objective calls for another check.
+
+If several batches should influence the choice, pass them as
+``calibration_batches=[second_batch, third_batch]``. The search can try
+another region when one of these fails. Keep ``holdouts`` separate.
+The compiler tries reductions first, then supported parts of the
+embedding and interaction stack. Set ``search_core=False`` to limit
+selection to the readout and reductions. The ordinary build and training
+paths perform no precision search unless requested.
+
+To preview a preset on initialized weights, run
+
+.. code-block:: bash
+
+   python -m scripts.calibrate_layers --only schnet --mode train \
+       --auto-precision --atoms 8 --calibration-seeds 2 --holdout-seeds 44 \
+       --out profile.json
+
+The command records the decision in ``precision.schnet``. For a promoted
+model, copy each selected ``params`` mapping into the corresponding layer
+before using the fusion profile. A ``post_sequence.i`` path counts layers
+after the Core, starting at zero. An empty path with ``layer="Core"``
+means merge ``precision_spans`` into your existing Core parameters. Keep
+its other parameters and the order of the layers. Loading the profile
+alone leaves precision unchanged.
+See :ref:`the search and checkpoint example <local-precision-search>`
+for the checked quantities and limits.
+
+**Replay a Core selection**
+
+Each inner list in ``precision_spans`` is one interval. For example,
+a trained SchNet checkpoint needed the following Core parameter on
+one CPU, along with the charge readout setting below.
+
+.. code-block:: yaml
+
+   precision_spans:
+     - [steps.0.message.pre]
+
+The same weights on a V100 needed ``[[embed, steps.0]]`` instead.
+This keeps the cutoff envelope and first interaction together in FP64.
+The second interaction still runs in FP32. The parameters and the
+optimizer keep their original precision. These choices depend on
+the model and the workload. Check ``evidence["selected"]`` on your target
+before using a measured example. Use FP32 without autocast for replay.
+
+**Set a reduction explicitly**
+
+In an existing layer list, set ``accumulation_precision`` on a reduction
+to sum in double precision. Keep the other layers in their original
+order. For example, a model with a charge readout can use
+
+.. code-block:: yaml
+
+   - name: ChargeConservation
+     params:
+       accumulation_precision: float64
+
+When the gradient of a charge bias is sensitive to cancellation,
+the correction can also retain precision through the readout. For
+example, in the default SchNet layer stack keep ``AtomicAffine`` in
+place and replace the charge entry with
+
+.. code-block:: yaml
+
+   - name: ChargeConservation
+     params:
+       accumulation_precision: float64
+       include_readout: true
+
+This option requires a direct final readout ending in a biased
+``DenseLayer`` without an activation, immediately followed by an
+``AtomicAffine`` covering the output fields. Further private affine
+adjustments of ``Qa`` may precede ``ChargeConservation``. An unrelated
+layer can intervene if it declares its reads and leaves the charge
+untouched. Unsupported stacks raise a configuration error. The matrix multiplication stays in model precision. Bias
+addition and the atomic affine transform run in FP64. The affine
+layer restores the other fields and the charge layer restores the
+public charge dtype after centering. Checkpoint keys stay the same.
+Improving a particular bias gradient does not guarantee that all
+gradients meet tolerance.
+
+For a model that adds atomic energies and physical terms, edit its
+existing energy reduction entry.
+
+.. code-block:: yaml
+
+   - name: EnergyReduce
+     params:
+       accumulation_precision: float64
+
+When a preceding affine adjustment loses significant digits, add
+``include_affines: 1`` alongside ``accumulation_precision: float64``
+on ``EnergyReduce`` or ``ChargeConservation``. The count selects
+consecutive private producers of the matching field, ``Ea`` or ``Qa``.
+Use ``include_readout`` separately as it already covers its affine step.
+``EdgeEnergyReduce`` accepts ``accumulation_precision: float64`` for
+the edge-to-atom sum and normalization.
+
+All three reductions default to ``native``. ``ChargeConservation`` accumulates
+each structure's raw charge, forms the correction and adds it to each
+atom in FP64. ``EnergyReduce`` adds the per-atom terms and reduces by
+structure before rounding. Public outputs retain their usual dtypes.
+The total energy can therefore differ slightly from a fresh FP32 sum
+of the returned atomic energies. Rounding the corrected atomic charges
+can also leave a small residual. A wider sum cannot recover digits lost
+upstream. Measure time and precision on representative systems, including
+forces and parameter gradients. Recalibrate after changing these settings.
+
 Single-device Muon
 ~~~~~~~~~~~~~~~~~~
 
@@ -55,6 +191,334 @@ optimizer state as the single-device Muon implementation. Batched bfloat16
 matrix products may round differently. The default is ``batched: false``.
 If a process group is initialized when Enerzyme builds the optimizer, the trainer
 uses distributed Muon.
+
+Profiling the full layer stack
+------------------------------
+
+A preset can spend most of its time in a physical energy term after message
+passing. Measure both frozen force inference and a force loss with trainable
+parameters. Run the following commands from the repository root.
+
+.. code-block:: bash
+
+   python -m scripts.profile_layers --inventory --out inventory.json
+   python -m scripts.profile_layers --plans --only physnet schnet so3lr --out plans.json
+   python -m scripts.profile_layers --only schnet physnet so3lr --out small.json
+   python -m scripts.profile_layers --hcg-frame 0 --out large.json
+
+The inventory reads the preset registry on CPU. The plan inspector builds
+the selected models on CPU and reports candidate rewrites. The two timing
+commands need CUDA and Kineto. ``pre``, ``core`` and ``post`` count CUDA work from the corresponding
+part of the forward pass, including its derivatives. The percentages sum
+device activities. Use ``median_ms`` from the separate uninstrumented run
+for elapsed time. The two inputs have 16 and 545 atoms. Both start with
+all directed pairs and let each model apply its usual cutoffs.
+
+On a V100, moving trainable D3 gradient accumulation from edges to atoms
+before reducing by element brought a SchNet force-loss step from 156.6 to
+31.1 ms and a PhysNet step from 190.2 to 64.5 ms on the first 545-atom
+frame. The same change has no effect on a frozen D3 table. For TensorNet2
+and SpookyNet, the main benefit of the new contractions on this frame
+was reduced peak allocation. See ``test/fixtures/validation/physical_layers.json``
+for paired measurements with the other optimizations held fixed.
+
+Reusing work across layers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To inspect an existing Modelhub file and calibrate its configured layers,
+see :doc:`../models/named_models`. Use ``--config train.yaml --ff FF01``
+in the calibration script to preserve the selected model's custom settings.
+The ``--only`` option starts from preset defaults. Supply a real batch to
+the Python interface below if the model requires extra input fields.
+
+Add ``fuse_layers: true`` to the existing ``build_params`` for an opt-in
+execution plan. To inspect a customized model after building it, use
+the same interface in Python.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.fusion import compile_layers, explain_layers
+
+   print(explain_layers(model))
+   compile_layers(model)
+   # Run the usual training or inference loop.
+   compile_layers(model, enabled=False)
+
+The plan keeps the original checkpoint keys and parameters. It can reuse
+the short-range cutoff in an embedding, group compatible linear projections
+of one RBF tensor and jointly evaluate adjacent SO3LR Coulomb and TS-QDO
+energies. Eligible maps include the radial projections of PhysNet and
+NewtonNet, the first affine map in a SchNet filter, the degree and attention
+filters of Equiformer and the corresponding recipe operations.
+The two physical energy layers can also enclose independent dipole,
+atomic affine or ZBL calculations.
+Field dependencies and hooks can prevent this transformation.
+Each block keeps its own
+weights. The group is skipped if the combined output exceeds 8 MiB on CPU
+or 32 MiB on CUDA. Small models can slow down. Check the complete training
+step on your own data.
+
+The SO3LR pair rule needs at least 4,096 directed edges. On CPU it removes
+edges outside both cutoffs when over a quarter can be discarded. On CUDA
+it compiles the energies, coordinate derivatives and derivatives of a force
+loss on demand. An outer ``torch.compile`` call uses the original layer stack.
+Model hooks, autocast or a requested MD tile budget can prevent specific
+rewrites. A plan lists candidates before those checks.
+
+On a 545-atom HcgC frame, the FP32 V100 median for energy and forces fell
+from 27.94 to 23.16 ms. A training step with both losses fell from 90.03 to
+75.19 ms and its incremental peak from 1,008 to 838 MiB. The first planned
+inference took 14.1 seconds and the subsequent first training step took
+31.4 seconds with the available compiler cache. Short runs can be slower
+overall. See ``test/fixtures/validation/layer_fusion.json`` for the cutoff-only
+control, three geometries and the CPU comparison.
+
+.. code-block:: bash
+
+   python -m scripts.bench_layer_fusion --out so3lr_cuda.json
+   python -m scripts.bench_layer_fusion --device cpu --repeats 6 --out so3lr_cpu.json
+
+Calibrating on the target device
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For a long run, measure the candidates on a representative batch with
+the actual model, device, precision and training mode. Enable autograd
+even for frozen weights so that Enerzyme can differentiate the energy
+with respect to positions. Calibration runs independent trials offline.
+The forward pass only consults the resulting records.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.calibration import calibrate_layers
+   from enerzyme.models.mp.fusion import compile_layers
+   from enerzyme.models.mp.fusion_cost import FusionPolicy, trace_fusions
+
+   evidence = calibrate_layers(model, batch, repeats=8)
+   policy = FusionPolicy(evidence, expected_calls=10000)
+   compile_layers(model, policy=policy)
+   with trace_fusions() as choices:
+       out = model({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
+   for choice in choices:
+       print(choice["workload"]["rule"], choice["reason"], choice["break_even_calls"])
+
+The calibration copies the model and inputs, restores the PyTorch random
+state and leaves the caller's gradients intact. It can compile kernels and
+resets CUDA peak memory counters. Evaluation times energy and forces.
+Training also runs backward on the sum of mean squared energies and mean
+squared forces, with no optimizer step. Candidate outputs, selected atomic
+terms, Drude offsets and participating parameter gradients are checked.
+For each tensor the maximum absolute error is divided by one plus the
+largest absolute reference value. The default bounds are ``1e-4`` in FP32
+and ``1e-8`` in FP64. The default reference is the original precision.
+To investigate cancellation, ``reference="float64"`` checks against the
+unfused model with its weights and inputs promoted to double precision.
+This option checks every entry of both paths against that reference
+and still requires agreement with the original path.
+
+The first evaluation and two subsequent evaluations on the same input
+are checked separately from timing. Inspect ``reference_controls`` for the
+original and ``candidate_controls`` and ``warm_comparison`` for each trial.
+With the double reference, ``float64_controls`` measures its repeatability
+and ``native_vs_float64`` checks the original precision. Failed comparisons
+include the failing count, worst entry and relative L2 difference where
+the tensors are comparable. An unstable or inaccurate trial is excluded
+even if its first comparison passes. The periodic calibration command
+also accepts ``--reference float64``.
+
+For a reproducible experiment with initialized weights, run the following
+from the checkout. The two holdout frames are timed after selection.
+
+.. code-block:: bash
+
+   python -m scripts.calibrate_layers --only so3lr penne --device cuda \
+       --mode train --hcg-frame 0 --holdout 3 6 --repeats 8 \
+       --expected-calls 10000 --out local.json
+
+Use ``--device cpu --only schnet physnet --atoms 64`` for a CPU experiment
+without the frame options. Save Python results with ``json.dump`` or pass the
+CLI output path in the existing model configuration. The profile is read
+at build time. Set the anticipated number of calls for each matching
+workload explicitly, as it defaults to one.
+
+.. code-block:: yaml
+
+   build_params:
+     fuse_layers:
+       profile: local.json
+       expected_calls: 10000
+       workspace_bytes: 33554432
+
+This mapping replaces the size heuristics of the boolean option for
+grouped projections and joint pair energies. It can also dispatch the CUDA
+exponential Gaussian basis, isolated Drude pairs and periodic Drude mesh
+fields when their individual switches are off. Explicit kernel switches
+retain their own behavior.
+Reuse of an identical cutoff tensor needs no timing record. Other
+candidates require a verified local record, consistent paired savings
+and enough calls to recover the measured startup cost. The 32 MiB default
+budget applies separately to each rule's workspace estimate and measured
+additional CUDA peak. It cannot bound total model memory or calibration
+allocations.
+
+Changing devices, precision, shapes, strides, training mode or freezing
+all weights can invalidate a record. Check ``trace_fusions()`` on the actual
+batch. Unsupported operations can be absent from the trace. Repeat
+calibration after changing the model, compiler cache or operating conditions.
+The profile omits weight values. Validate representative geometries and
+SCF convergence with the weights you intend to use.
+
+An exception for :ref:`changing neighbor lists <recipe-neighbor-replay>`
+applies when the compiler proves every edit in a candidate is local to
+atom rows. Exact matches have priority. Look for ``measured node saving``
+and ``source_edges`` in the trace to distinguish this case. The device,
+atom count, precision, strides, training and gradient settings still
+have to match.
+
+For :doc:`recipe programs </user_guide/models/recipe>`, calibration tests
+whole graphs. It divides the absolute error of **each entry** by one plus
+the absolute reference entry. This catches cancellation in small entries
+of a large embedding gradient. Use ``--tolerance`` to set the limit.
+``reference_repeat_errors`` measures the original graph against itself.
+When this check fails the recipe keeps the reference graph. With
+``--reference float64``, candidates must also pass a comparison to
+the promoted graph.
+
+To investigate a failed check, see :ref:`Diagnosing numerical differences <numerical-diagnosis>`.
+The diagnostic runs one rewrite at a time and can compare both paths
+to the same weights and inputs promoted to FP64. It leaves the active
+profile unchanged. To measure how a small coordinate change propagates,
+see :ref:`the sensitivity probe <conditioning-probe>`.
+
+Use ``--holdout-seeds`` with synthetic inputs or ``--holdout`` with
+HcgC to check other geometries. Check ``choices`` to see whether the
+candidate ran on each input. A different edge count may exercise only
+the reference. If an active recipe graph fails verification during
+replay or a holdout, the calibration command marks that model's
+recipe records ``verified: false`` and lists the failed checks under
+``failed_replays``. This keeps the timing evidence and avoids selecting
+an unchecked runner-up.
+
+For :ref:`weighted angular projections <recipe-uvu-projection>`, the
+named architecture and Core parameters can stay in place. Select
+``block_backend: recipe`` in the build parameters, calibrate with
+``--algebra`` and load the resulting profile with ``fuse_layers``.
+For example, to test Equiformer with a 64 MiB workspace budget, run
+
+.. code-block:: bash
+
+   python -m scripts.calibrate_layers --only equiformer --block-backend recipe \
+       --device cuda --dtype float32 --atoms 36 --algebra --max-variants 12 \
+       --workspace-mib 64 --expected-calls 500 --repeats 8 --replay \
+       --holdout-seeds 245 81 --out local.json
+
+Set ``workspace_bytes: 67108864`` and ``expected_calls: 500`` under
+``fuse_layers`` to replay with the same budget and call horizon.
+EquFlash can require more workspace. Its eight-site projection at
+128 edges exceeded the default 32 MiB estimate. Measure on the actual
+target with a budget that leaves room for the full model.
+
+Candidates with a positive estimated saving get a second numerical check
+and an independent round of paired timings. The policy uses the smaller
+of the two savings, the larger startup charge and the larger additional
+CUDA peak. It picks one verified graph for the entire schedule. A graph
+may lose its advantage on independent replay, especially for short runs.
+See ``test/fixtures/validation/rewrite_search.json`` for CPU and GPU examples
+and ``test/fixtures/validation/recipe_contractions.json`` for the sensitivity
+of gradient errors to the training loss.
+
+On one V100 with fresh compiler caches, the SO3LR training candidate
+took 47.3 seconds on its first call and needed an estimated 3,542 matching
+calls to pay for startup. On the two other 545-atom frames the complete
+step went from about 90 to 75 ms. The smaller PhysNet trials showed no
+consistent savings. See ``test/fixtures/validation/fusion_cost.json`` for
+both accepted and rejected measurements. These examples supply no default
+timings for other devices.
+
+Periodic field selection and stress
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For periodic PENNe, leave the explicit ``analytic_mesh_field`` switch
+off when calibrating. The ``drude_mesh_field`` trial evaluates the
+analytical spline field in the polarization solver. Dispatch waits for
+the actual mesh and image list. A changed grid, real-space pair count,
+SCF configuration or gradient requirement can invalidate the measurement.
+If the selected solver fails to converge on new data, the layer restarts
+the original solve from its initial state. A failure of that solve still
+raises an error.
+
+To include stress in the objective, use one fully periodic system with
+one nonsingular cell, Cartesian coordinates and Cartesian edge offsets.
+Calibration takes derivatives under a common affine deformation of the
+positions, lattice and periodic images. Training adds the sum of squared
+stress entries to the energy and force loss. Cell and offset gradients
+are enabled on private copies. During replay, enable those same gradients
+on the inputs used to compute stress.
+
+.. code-block:: python
+
+   model.train()
+   profile = calibrate_layers(model, batch, stress=True, repeats=8)
+   compile_layers(model, policy=FusionPolicy(profile, expected_calls=100))
+
+To reproduce the check on a synthetic 27-atom triclinic cell, run
+``python -m scripts.calibrate_periodic_mesh --device cpu --side 3 --out mesh.json``.
+This script also replays the profile on displaced coordinates. In
+``test/fixtures/validation/periodic_mesh_policy.json``, the FP64 training
+trial passed on both hosts. The FP32 training trial exceeded the
+pointwise gradient tolerance and retained the reference on both hosts.
+
+Radial bases and displaced charges
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* Set ``use_fused_rbf: true`` in ``build_params`` or on a specific
+  ``GaussianRBF``, ``ExponentialGaussianRBF`` or ``ExpNormalSmearing`` layer
+  to try the fused expansion. Layer parameters take precedence. The CUDA
+  path handles FP32 or FP64 and a differentiable cutoff, including learned
+  centers and widths in the PhysNet exponential Gaussian basis. Autocast
+  and compiled calls retain the PyTorch expression. The default is off.
+  On the 384-atom PhysNet benchmark the training peak dropped by about
+  104 MiB with little change in elapsed time. See ``radial_projection.json``.
+* Add ``fused_pairs: true`` to the existing ``params`` of ``DrudeEnergy`` in
+  PENNe for isolated CUDA systems with at least 32 atoms and two or four
+  virtual sites per atom. Periodic inputs keep the original implementation.
+  Pair and field arithmetic uses FP64 internally with FP32 or FP64 inputs.
+  Use the default path for derivatives beyond second order. On the V100
+  with 545 atoms, energy and forces fell from 166.6 to 28.5 ms, and the
+  combined training step from 449.1 to 68.5 ms. All seven frames converged
+  in four SCF iterations under both settings. Check convergence and timing
+  with your trained weights, especially on devices with lower FP64 throughput.
+  See ``test/fixtures/validation/drude.json`` for the FP64 comparisons.
+* For periodic PENNe calculations set ``analytic_mesh_field: true`` on
+  ``DrudeEnergy`` to evaluate the mesh field with sixth-order spline
+  derivatives. Each SCF solve deposits fixed charges once. Training
+  rebuilds the differentiable density for the converged energy and
+  reuses its potential for the local spring derivative. The setting is
+  independent of ``fused_pairs`` and defaults to false. The periodic
+  V100 tests with 27 and 216 atoms showed 2.16–2.70 times the throughput
+  for a field evaluation and 1.12–1.13 times for force and stress
+  training on the full model. See ``periodic_mesh.json`` for SCF
+  convergence, stress and mixed derivative checks and CPU comparisons.
+* On the ``PolarField`` layer, ``displaced_precision`` controls the displaced
+  Gaussian calculation. ``native`` preserves the network precision. FP64
+  shares one differentiable geometry across spin channels and updates.
+  With an FP32 network, ``mixed`` shares the FP32 field and evaluates the final
+  Coulomb term in FP64. ``float64`` also evaluates the Gaussian field in FP64.
+  Public outputs retain the network dtype. The analytic backend uses
+  ``native``. The separate tiled MD path already promotes its site calculation.
+
+For example, add the following to the existing ``params`` of ``PolarField``
+in ``enerzyme/config/mace_polar_layers_example.yaml``.
+
+.. code-block:: yaml
+
+   displaced_precision: mixed
+
+Over three 545-atom frames, the mixed setting reduced the maximum force
+difference from a full FP64 reference from 0.0093 to 0.000047. A force-loss
+step took about 215 ms compared with 323 ms for native FP32. These tests use
+initialized models with the same weights. Verify the precision choice on
+your trained checkpoint and target systems. Full results are in
+``test/fixtures/validation/polar_projection.json``.
 
 Simulation
 ----------
@@ -149,7 +613,36 @@ The HcgC measurements in :file:`test/fixtures/validation/molecular_md_receiver_t
 record synchronized energy and full-force evaluations for 545 and 5,999 atoms,
 the median of five timed frames after two warmups, and peak allocated GPU memory.
 :file:`test/fixtures/validation/molecular_md_latest.csv` lists the latest measured
-latencies for all 59 canonical presets and identifies the source of each row.
+latencies for the 59 presets in this benchmark and identifies the source of each row.
+QuinNet and Geodite now use bounded edge slices on large frozen CUDA graphs.
+QuinNet accumulates both sender and receiver sums. Geodite applies density
+normalization once across all slices before updating the edges. The two rows
+use :file:`test/fixtures/validation/md_angular_tiles.json`. Run
+``python -m scripts.bench_md_angular_tiles quinnet --atoms 5999 --dtype float64``
+to repeat the seven-frame measurement. Substitute ``geodite`` to run the second
+model. See :doc:`/developer_fusion` for the shared gated reductions,
+:doc:`/user_guide/models/recipe_inference` for graph replay and
+:doc:`/user_guide/models/recipe_inspection` for execution plans.
+
+For DPA4, EquiformerV2 and EquiformerV3, ``use_fused_edges: true`` enables
+shared spherical message operations in the Core. DPA4 can project both
+signs of each nonzero SO(2) order with a single batched product across
+focus streams. The same option integrates the radial mixer, attention
+weights, envelope, inverse rotation and receiver reduction. On V100 the
+force-loss step used 4.4–16.1% less incremental peak memory and ran
+1.011–1.025 times as fast as the version with order packing alone.
+See ``focus_transport.json`` for the individual variants.
+Packing requires contiguous signs and channels, with
+enough edges to offset the matrix storage. Measure latency on the target
+device. See ``test/fixtures/validation/focus_order.json`` for examples
+where packing slows execution. V3 also accepts
+``use_fused_grid: true`` and ``use_cartesian: true``. The native checkpoint
+keys are unchanged. See :doc:`/user_guide/models/recipe` for dispatch
+conditions and the corresponding compiler options. The isolated model
+timings in :file:`test/fixtures/validation/edge_fusion.json` use initialized
+weights with a prebuilt graph. They exclude ASE overhead, graph generation
+and first-time compilation.
+
 The distinct SpookyNet comparison in
 :file:`test/fixtures/validation/molecular_md_spookynet_branch_replay.json`
 uses one four-member checkpoint to compare the pre-optimization baseline, the

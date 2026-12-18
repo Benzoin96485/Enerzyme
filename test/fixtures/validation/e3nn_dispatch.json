@@ -1,0 +1,516 @@
+{
+  "command": "python -m scripts.check_e3nn_dispatch --out e3nn_dispatch.json",
+  "torch": "2.13.0+cu126",
+  "e3nn": "0.5.6",
+  "device": "cpu",
+  "threads": 1,
+  "reference": "Default preset built directly with the original scripted e3nn generator, seed 21.",
+  "candidate": "Public build_model, strict checkpoint load with assign=True, then deepcopy.",
+  "inputs": "random_molecules(107, [5, 4], density=0.12) with the measured dtype.",
+  "training": "Seed 22. Compare E, Fa, and all named parameter gradients of sum(E**2) + sum(Fa**2), including None.",
+  "backend": "Dynamo recording backend runs graph.forward. Counts einsum and tensordot. Empty lists indicate protected native derivatives. No Inductor lowering or performance measurement.",
+  "atol_and_rtol": {
+    "float32": 0.0005,
+    "float64": 1e-08
+  },
+  "results": {
+    "botnet": {
+      "codegen": "default",
+      "kernels": 15,
+      "float32": {
+        "contractions_per_graph": [
+          71
+        ],
+        "parameter_gradients": 20,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 1.862645149230957e-09,
+          "gradients": 1.1920928955078125e-07
+        }
+      },
+      "float64": {
+        "contractions_per_graph": [
+          71
+        ],
+        "parameter_gradients": 20,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 6.938893903907228e-18,
+          "gradients": 1.1102230246251565e-16
+        }
+      }
+    },
+    "mace": {
+      "codegen": "default",
+      "kernels": 20,
+      "float32": {
+        "contractions_per_graph": [
+          81
+        ],
+        "parameter_gradients": 33,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 9.094947017729282e-13
+        }
+      },
+      "float64": {
+        "contractions_per_graph": [
+          81
+        ],
+        "parameter_gradients": 33,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        }
+      }
+    },
+    "eqnorm": {
+      "codegen": "default",
+      "kernels": 27,
+      "float32": {
+        "contractions_per_graph": [
+          53
+        ],
+        "parameter_gradients": 35,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        }
+      },
+      "float64": {
+        "contractions_per_graph": [
+          53
+        ],
+        "parameter_gradients": 35,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        }
+      }
+    },
+    "mace_polar": {
+      "codegen": "default",
+      "kernels": 61,
+      "float32": {
+        "contractions_per_graph": [],
+        "parameter_gradients": 86,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        }
+      },
+      "float64": {
+        "contractions_per_graph": [
+          188
+        ],
+        "parameter_gradients": 86,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 2.7755575615628914e-16,
+          "gradients": 2.3314683517128287e-14
+        }
+      }
+    },
+    "equflashv2": {
+      "codegen": "default",
+      "kernels": 18,
+      "float32": {
+        "contractions_per_graph": [
+          72
+        ],
+        "parameter_gradients": 34,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 7.450580596923828e-09,
+          "gradients": 7.62939453125e-06
+        }
+      },
+      "float64": {
+        "contractions_per_graph": [
+          72
+        ],
+        "parameter_gradients": 34,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 1.734723475976807e-17,
+          "gradients": 3.552713678800501e-15
+        }
+      }
+    },
+    "nequix": {
+      "codegen": "default",
+      "kernels": 12,
+      "float32": {
+        "contractions_per_graph": [
+          34
+        ],
+        "parameter_gradients": 18,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        }
+      },
+      "float64": {
+        "contractions_per_graph": [
+          34
+        ],
+        "parameter_gradients": 18,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        }
+      }
+    },
+    "nequip": {
+      "codegen": "default",
+      "kernels": 34,
+      "float32": {
+        "contractions_per_graph": [
+          96
+        ],
+        "parameter_gradients": 23,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        }
+      },
+      "float64": {
+        "contractions_per_graph": [
+          96
+        ],
+        "parameter_gradients": 23,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        }
+      }
+    },
+    "allegro": {
+      "codegen": "default",
+      "kernels": 4,
+      "float32": {
+        "contractions_per_graph": [
+          18
+        ],
+        "parameter_gradients": 17,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        }
+      },
+      "float64": {
+        "contractions_per_graph": [
+          18
+        ],
+        "parameter_gradients": 17,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        }
+      }
+    },
+    "e2former": {
+      "codegen": "dual",
+      "kernels": 6,
+      "float32": {
+        "contractions_per_graph": [
+          94
+        ],
+        "parameter_gradients": 145,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 2.384185791015625e-07,
+          "Fa": 2.384185791015625e-07,
+          "gradients": 1.52587890625e-05
+        }
+      },
+      "float64": {
+        "contractions_per_graph": [
+          94
+        ],
+        "parameter_gradients": 145,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 1.7763568394002505e-15,
+          "Fa": 9.992007221626409e-16,
+          "gradients": 8.526512829121202e-14
+        }
+      }
+    },
+    "e2former_lsr": {
+      "codegen": "dual",
+      "kernels": 18,
+      "float32": {
+        "contractions_per_graph": [
+          276
+        ],
+        "parameter_gradients": 359,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 4.172325134277344e-07,
+          "Fa": 3.8370490074157715e-07,
+          "gradients": 9.5367431640625e-06
+        }
+      },
+      "float64": {
+        "contractions_per_graph": [
+          276
+        ],
+        "parameter_gradients": 359,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 1.887379141862766e-15,
+          "Fa": 5.759281940243e-16,
+          "gradients": 6.750155989720952e-14
+        }
+      }
+    },
+    "tace": {
+      "codegen": "dual",
+      "kernels": 30,
+      "float32": {
+        "contractions_per_graph": [
+          188
+        ],
+        "parameter_gradients": 43,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        }
+      },
+      "float64": {
+        "contractions_per_graph": [
+          188
+        ],
+        "parameter_gradients": 43,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        }
+      }
+    },
+    "tece": {
+      "codegen": "dual",
+      "kernels": 30,
+      "float32": {
+        "contractions_per_graph": [
+          117
+        ],
+        "parameter_gradients": 105,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 1.430511474609375e-06,
+          "Fa": 3.3527612686157227e-08,
+          "gradients": 6.103515625e-05
+        }
+      },
+      "float64": {
+        "contractions_per_graph": [
+          117
+        ],
+        "parameter_gradients": 105,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 8.881784197001252e-16,
+          "Fa": 1.3877787807814457e-16,
+          "gradients": 3.197442310920451e-14
+        }
+      }
+    },
+    "equflash": {
+      "codegen": "dual",
+      "kernels": 80,
+      "float32": {
+        "contractions_per_graph": [
+          837
+        ],
+        "parameter_gradients": 66,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 2.384185791015625e-07,
+          "gradients": 0.0025634765625
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 4.76837158203125e-07,
+          "gradients": 0.0015716552734375
+        }
+      },
+      "float64": {
+        "contractions_per_graph": [
+          837
+        ],
+        "parameter_gradients": 66,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 1.7763568394002505e-15,
+          "gradients": 3.637978807091713e-12
+        }
+      }
+    },
+    "equiformer": {
+      "codegen": "dual",
+      "kernels": 58,
+      "float32": {
+        "contractions_per_graph": [],
+        "parameter_gradients": 90,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        }
+      },
+      "float64": {
+        "contractions_per_graph": [],
+        "parameter_gradients": 90,
+        "eager_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        },
+        "compiled_max_abs": {
+          "E": 0.0,
+          "Fa": 0.0,
+          "gradients": 0.0
+        }
+      }
+    }
+  }
+}

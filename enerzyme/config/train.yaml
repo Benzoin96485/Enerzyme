@@ -202,15 +202,16 @@ Modelhub:
           params:
             num_residual: 1
             attribute: spin
-        - name: ScalarResidualMLPEmbedding  # a residual MLP of an atomicscalar feature
+        - name: ScalarResidualMLPEmbedding  # a residual MLP for an atomic scalar feature
           params:                           # dim_embedding in build_params
-            embed_field: Qa_xTB             
+            embed_field: Qa_xTB
+            num_residual: 1
             activation_fn: swish            # activation function type: swish (as a perceptron) or None (as a linear layer)
             activation_params:
               dim_feature: 1                # dimension of features passing through the activation function, 1 is compatible with any shape of features
               initial_alpha: 1              # initial scaling parameter
               initial_beta: 1               # initial temperature parameter
-            learnable: false                # learnable scaling and temperature parameter
+              learnable: false              # learnable scaling and temperature parameter
             initial_weight1: orthogonal     # initial weight initialization flavor for the first linear layer in each residual block
             initial_weight2: orthogonal     # initial weight initialization flavor for the second linear layer in each residual block
             initial_weight_out: orthogonal  # initial weight initialization flavor for the output linear layer
@@ -657,6 +658,7 @@ Modelhub:
         - name: RangeSeparation
         - name: RandomAtomEmbedding
         - name: VirtualSiteEmbedding
+        - name: PENNeRadial
         - name: Core
           params:
             layer_cutoffs: [6.0, 6.0, 6.0, 4.0]
@@ -690,6 +692,7 @@ Modelhub:
         cutoff_sr: 5.0
       layers:
         - name: RangeSeparation
+        - name: XPaiNNEmbedding
         - name: Core
           params:
             embed_basis: "gfn2-xtb"
@@ -709,6 +712,7 @@ Modelhub:
             output_dim: 1
             node_average: false
             default_dtype: "float32"
+        - name: Force
     FF09:
       suffix:
       architecture: Equiformer
@@ -1180,6 +1184,7 @@ Modelhub:
         Hartree_in_E: 1.0
       layers:
         - name: RangeSeparation
+        - name: FACTORadial
         - name: Core
           params:
             preset: S

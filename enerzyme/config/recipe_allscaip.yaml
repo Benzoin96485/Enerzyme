@@ -1,0 +1,108 @@
+# AllScAIP's default directional input. Slots include each central atom at index 0.
+# For angular order > 0, this input path is not invariant under arbitrary rotations.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 128
+        num_rbf: 8
+        max_Za: 86
+        cutoff_sr: 5.0
+        cutoff_fn: polynomial
+        Hartree_in_E: 1
+        Bohr_in_R: 0.5291772108
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          add_embeddings: [charge_embedding, spin_embedding]
+          biknn: {max_neighbors: 32, heads: 4, frequencies: 32, edge_lmax: 2, node_lmax: 2}
+          state:
+            slots: {domain: slot, irrep: 0e, width: C}
+          blocks:
+            seed:
+              ops:
+                - [directional, linear, node_direction, {width: C, init: torch, bias: 0}]
+                - [initial, concat, x, directional]
+                - [normal, layer_norm, initial]
+                - [hidden, linear, normal, {width: C, init: torch, bias: 0}]
+                - [nodes, silu, hidden]
+                - [source, slot_gather, nodes, slot_graph]
+                - [basis, concat, slot_rbf, slot_harmonics]
+                - [projection, linear, basis, {width: C, init: torch, bias: 0}]
+                - [edge, silu, projection]
+                - [pair, concat, source, edge]
+                - [mix, linear, pair, {width: C, init: torch, bias: 0}]
+                - [activated, silu, mix]
+                - [masked, mask_neighbors, activated, slot_valid]
+              returns: {x: x, slots: masked}
+            first: &interaction
+              ops:
+                - [src_norm, layer_norm, slots]
+                - [src_attention, slot_attention, src_norm, slot_graph]
+                - [src_scaled, learned_scale, src_attention, 0.25]
+                - [src, add, slots, src_scaled]
+                - [reverse, slot_reverse, src, slot_graph]
+                - [dst_norm, layer_norm, reverse]
+                - [dst_attention, slot_attention, dst_norm, slot_graph]
+                - [dst_scaled, learned_scale, dst_attention, 0.25]
+                - [dst, add, reverse, dst_scaled]
+                - [ordered, slot_reverse, dst, slot_graph]
+                - [[node, neighbors], slot_split, ordered]
+                - [edge_norm, layer_norm, neighbors]
+                - [edge_up, linear, edge_norm, {width: 2C, init: torch}]
+                - [edge_activation, silu, edge_up]
+                - [edge_down, linear, edge_activation, {width: C, init: torch}]
+                - [edge_scaled, learned_scale, edge_down, 0.25]
+                - [edges, add, neighbors, edge_scaled]
+                - [node_norm, layer_norm, node]
+                - [global_attention, sinc_attention, node_norm, slot_graph]
+                - [global_scaled, learned_scale, global_attention, 0.25]
+                - [global_node, add, node, global_scaled]
+                - [node_ffn_norm, layer_norm, global_node]
+                - [node_up, linear, node_ffn_norm, {width: 2C, init: torch}]
+                - [node_activation, silu, node_up]
+                - [node_down, linear, node_activation, {width: C, init: torch}]
+                - [node_scaled, learned_scale, node_down, 0.25]
+                - [updated, add, global_node, node_scaled]
+                - [joined, slot_join, updated, edges]
+                # Read the node back from the joined tensor so the last edge
+                # branch receives a zero gradient, as in the native graph.
+                - [[out, tail], slot_split, joined]
+              returns: {x: out, slots: joined}
+            second: *interaction
+            third: *interaction
+            fourth: *interaction
+          schedule: [seed, first, second, third, fourth]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {trainable: false}
+        - name: NuclearEmbedding
+          params: {zero_init: false, use_electron_config: true}
+        - name: ElectronicEmbedding
+          params: {num_residual: 1, attribute: charge}
+        - name: ElectronicEmbedding
+          params: {num_residual: 1, attribute: spin}
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea, Qa]
+            head_type: residual_mlp
+            num_residual: 2
+            dim_embedding: 128
+        - name: AtomicAffine
+          params:
+            shifts: {Ea: {values: 0, learnable: true}, Qa: {values: 0, learnable: true}}
+            scales: {Ea: {values: 1, learnable: true}, Qa: {values: 1, learnable: true}}
+        - name: ChargeConservation
+        - name: ElectrostaticEnergy
+          params: {flavor: PhysNet, cutoff_lr: null}
+        - name: AtomicCharge2Dipole
+        - name: EnergyReduce
+        - name: Force

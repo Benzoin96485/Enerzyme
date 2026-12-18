@@ -16,12 +16,12 @@ from __future__ import annotations
 
 import torch
 from torch import Tensor
+from torch.fx.experimental.symbolic_shapes import statically_known_true
 from torch.nn import Parameter
 
-from ..mp.basis.envelope import polynomial_envelope
-from ..mp.ops import scatter_sum
 from . import BaseFFLayer
-from .covalent import covalent_radii_table, pair_covalent_radius
+from .covalent import covalent_radii_table
+from ._zbl import zbl_sum
 
 
 class ScreenedZBLRepulsionEnergyLayer(BaseFFLayer):
@@ -60,37 +60,11 @@ class ScreenedZBLRepulsionEnergyLayer(BaseFFLayer):
         idx_i_sr: Tensor,
         idx_j_sr: Tensor,
     ) -> Tensor:
-        energy = self.a_factor.new_zeros(Za.shape[0])
-        if Dij_sr.numel() == 0:
-            return energy
-        atomic_number = Za.to(dtype=energy.dtype)
-        left = atomic_number[idx_i_sr]
-        right = atomic_number[idx_j_sr]
-        screening_length = self.a_factor * self.bohr / (
-            left.pow(self.z_power) + right.pow(self.z_power)
+        return zbl_sum(
+            Za, Dij_sr, idx_i_sr, idx_j_sr, self.z_power, self.a_factor * self.bohr,
+            self.screen_coefs, self.screen_exponents, 0.5 * self.bohr * self.hartree,
+            covalent_radii=self.covalent_radii, bohr=self.bohr, envelope_p=self.envelope_p,
         )
-        reduced = (Dij_sr / screening_length.clamp_min(1e-8)).unsqueeze(-1)
-        phi = (
-            self.screen_coefs.view(1, -1)
-            * torch.exp(-self.screen_exponents.view(1, -1) * reduced)
-        ).sum(dim=-1)
-        radii = self.covalent_radii.to(dtype=energy.dtype)
-        radius_sum = pair_covalent_radius(radii, Za, idx_i_sr, idx_j_sr, self.bohr)
-        envelope = polynomial_envelope(
-            Dij_sr, radius_sum.clamp_min(1e-6), self.envelope_p
-        )
-        # 0.5 because the graph stores ij and ji.
-        pair = (
-            0.5
-            * self.bohr
-            * self.hartree
-            * left
-            * right
-            / Dij_sr.clamp_min(1e-8)
-            * phi
-            * envelope
-        )
-        return scatter_sum(pair, idx_i_sr, Za.shape[0])
 
 
 class StandardZBLRepulsionEnergyLayer(BaseFFLayer):
@@ -146,37 +120,16 @@ class StandardZBLRepulsionEnergyLayer(BaseFFLayer):
         idx_i_sr: Tensor,
         idx_j_sr: Tensor,
     ) -> Tensor:
-        energy = self.screen_coefs.new_zeros(Za.shape[0])
-        if Dij_sr.numel() == 0:
-            return energy
-        if int(Za.max()) > self.max_Za or int(Za.min()) < 1:
+        if statically_known_true(Dij_sr.numel() == 0):
+            return self.screen_coefs.new_zeros(Za.shape[0])
+        if torch.compiler.is_compiling():
+            torch._assert_async(((Za >= 1) & (Za <= self.max_Za)).all(), f"Za must lie in 1..{self.max_Za}")
+        elif int(Za.max()) > self.max_Za or int(Za.min()) < 1:
             raise ValueError(
                 f"Za must lie in 1..{self.max_Za}, got {int(Za.min())}..{int(Za.max())}"
             )
-        atomic_number = Za.to(dtype=energy.dtype)
-        left = atomic_number[idx_i_sr]
-        right = atomic_number[idx_j_sr]
-        screening_length = self.a_prefactor * self.bohr / (
-            left.pow(self.z_exponent) + right.pow(self.z_exponent)
+        return zbl_sum(
+            Za, Dij_sr, idx_i_sr, idx_j_sr, self.z_exponent, self.a_prefactor * self.bohr,
+            self.screen_coefs, self.screen_exponents, 0.5 * self.bohr * self.hartree,
+            covalent_radii=self.covalent_radii, bohr=self.bohr, envelope_p=self.envelope_p,
         )
-        reduced = Dij_sr / screening_length.clamp_min(1e-8)
-        phi = (
-            self.screen_coefs.view(1, -1)
-            * torch.exp(-self.screen_exponents.view(1, -1) * reduced.unsqueeze(-1))
-        ).sum(dim=-1)
-        radii = self.covalent_radii.to(dtype=energy.dtype)
-        radius_sum = pair_covalent_radius(radii, Za, idx_i_sr, idx_j_sr, self.bohr)
-        envelope = polynomial_envelope(
-            Dij_sr, radius_sum.clamp_min(1e-6), self.envelope_p
-        )
-        pair = (
-            0.5
-            * self.bohr
-            * self.hartree
-            * left
-            * right
-            / Dij_sr.clamp_min(1e-8)
-            * phi
-            * envelope
-        )
-        return scatter_sum(pair, idx_i_sr, Za.shape[0])

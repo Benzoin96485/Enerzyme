@@ -31,14 +31,14 @@ def _nonnegative(name: str, value: int) -> int:
 def dpa3(
     dim_embedding: int,
     n_dim: Optional[int] = None,
-    e_dim: int = 32,
+    e_dim: Optional[int] = None,
     a_dim: int = 32,
     nlayers: int = 2,
-    e_rcut: float = 6.0,
-    e_rcut_smth: float = 5.0,
+    e_rcut: Optional[float] = None,
+    e_rcut_smth: Optional[float] = None,
     e_sel: int = 32,
-    a_rcut: float = 4.0,
-    a_rcut_smth: float = 3.5,
+    a_rcut: Optional[float] = None,
+    a_rcut_smth: Optional[float] = None,
     a_sel: int = 16,
     axis_neuron: int = 4,
     n_multi_edge_message: int = 1,
@@ -51,14 +51,15 @@ def dpa3(
     a_compress_use_split: bool = False,
     sequential_update: bool = False,
     smooth_edge_update: bool = True,
-    edge_init_use_dist: bool = False,
-    switch: str = "polynomial",
-    switch_decay: float = 20.0,
+    edge_init_use_dist: Optional[bool] = None,
+    switch: Optional[str] = None,
+    switch_decay: Optional[float] = None,
     dynamic_normalize: bool = False,
     sel_reduce_factor: float = 10.0,
-    fix_stat_std: float = 0.3,
-    env_protection: float = 0.0,
-    activation: str = "silu",
+    fix_stat_std: Optional[float] = None,
+    env_protection: Optional[float] = None,
+    activation: Optional[str] = None,
+    built_layers=None,
 ) -> ComposableCore:
     from ..dpa3.stages import (
         DPA3Embed,
@@ -66,7 +67,8 @@ def dpa3(
         repflow_step,
     )
     from ..dpa3.interaction import RepFlowBlock
-    from ..mp.nn.activation import resolve_scalar_activation
+    from ..layers.dpa3_radial import DPA3RadialLayer
+    from ..mp.radial_stack import register_radial_inputs
 
     n_dim = dim_embedding if n_dim is None else _positive("n_dim", n_dim)
     if int(n_dim) != int(dim_embedding):
@@ -74,6 +76,12 @@ def dpa3(
             f"n_dim ({n_dim}) must equal dim_embedding ({dim_embedding}); "
             "the atom embedding is the initial node state"
         )
+    providers = [m for m in built_layers or () if isinstance(m, DPA3RadialLayer)]
+    if len(providers) > 1:
+        raise ValueError("DPA3 accepts one DPA3Radial layer")
+    basis = providers[0] if providers else DPA3RadialLayer()
+    if e_dim is None:
+        e_dim = basis.edge_embed.out_features if basis.num_rbf is not None else 32
     e_dim = _positive("e_dim", e_dim)
     a_dim = _positive("a_dim", a_dim)
     nlayers = _positive("nlayers", nlayers)
@@ -83,14 +91,6 @@ def dpa3(
     n_multi_edge_message = _positive("n_multi_edge_message", n_multi_edge_message)
     if axis_neuron > n_dim or axis_neuron > e_dim:
         raise ValueError(f"axis_neuron ({axis_neuron}) must be <= n_dim ({n_dim}) and e_dim ({e_dim})")
-    if float(e_rcut) <= 0.0 or float(a_rcut) <= 0.0:
-        raise ValueError("e_rcut and a_rcut must be positive")
-    if float(a_rcut) > float(e_rcut) + 1e-8:
-        raise ValueError(f"a_rcut ({a_rcut}) must be <= e_rcut ({e_rcut})")
-    if not 0.0 <= float(e_rcut_smth) < float(e_rcut):
-        raise ValueError(f"e_rcut_smth ({e_rcut_smth}) must lie in [0, e_rcut) with e_rcut={e_rcut}")
-    if not 0.0 <= float(a_rcut_smth) < float(a_rcut):
-        raise ValueError(f"a_rcut_smth ({a_rcut_smth}) must lie in [0, a_rcut) with a_rcut={a_rcut}")
     if update_style not in ("res_avg", "res_incr", "res_residual"):
         raise ValueError(f"unknown update_style {update_style!r}")
     if update_residual_init not in ("const", "norm"):
@@ -114,31 +114,19 @@ def dpa3(
             raise ValueError("split compression needs n_dim >= " f"{n_compress} and e_dim >= {e_compress}")
     if float(sel_reduce_factor) <= 0.0:
         raise ValueError(f"sel_reduce_factor must be positive, got {sel_reduce_factor}")
-    if float(fix_stat_std) < 0.0:
-        raise ValueError(f"fix_stat_std must be >= 0, got {fix_stat_std}")
-    if float(env_protection) < 0.0:
-        raise ValueError(f"env_protection must be >= 0, got {env_protection}")
-    if switch not in ("polynomial", "exponential"):
-        raise ValueError(f"switch must be 'polynomial' or 'exponential', got {switch!r}")
-    if switch == "exponential" and (float(e_rcut_smth) <= 0.0 or float(a_rcut_smth) <= 0.0):
-        raise ValueError("exponential switch needs a positive smoothing distance")
-    if float(switch_decay) <= 0.0:
-        raise ValueError(f"switch_decay must be positive, got {switch_decay}")
 
+    basis.bind(
+        e_dim, e_rcut=e_rcut, e_rcut_smth=e_rcut_smth, a_rcut=a_rcut, a_rcut_smth=a_rcut_smth,
+        switch=switch, switch_decay=switch_decay, env_protection=env_protection, fix_stat_std=fix_stat_std,
+        edge_init_use_dist=edge_init_use_dist, activation=activation,
+    )
+    e_rcut, a_rcut = basis.e_rcut, basis.a_rcut
     dim_embedding = int(dim_embedding)
     n_dim = int(n_dim)
-    e_rcut = float(e_rcut)
-    e_rcut_smth = float(e_rcut_smth)
-    a_rcut = float(a_rcut)
-    a_rcut_smth = float(a_rcut_smth)
     update_angle = bool(update_angle)
-    edge_init_use_dist = bool(edge_init_use_dist)
-    switch_decay = float(switch_decay)
-    env_protection = float(env_protection)
-    stat_std = float(fix_stat_std) if float(fix_stat_std) > 0.0 else 1.0
     dim_feature_out = n_dim
     feature_irreps = f"{n_dim}x0e"
-    act = resolve_scalar_activation(activation)
+    act = basis.act
 
     if dynamic_normalize:
         neighbor_scale = e_sel / float(sel_reduce_factor)
@@ -147,7 +135,6 @@ def dpa3(
         neighbor_scale = float(e_sel)
         angular_scale = float(a_sel)
 
-    edge_embed = nn.Linear(1, e_dim)
     angle_embed = nn.Linear(1, a_dim, bias=False) if update_angle else None
     block_kwargs = dict(
         n_dim=n_dim,
@@ -171,36 +158,23 @@ def dpa3(
     blocks = [RepFlowBlock(**block_kwargs) for _ in range(nlayers)]
 
     embed = DPA3Embed(
-        n_dim,
-        a_dim,
-        e_rcut,
-        e_rcut_smth,
-        a_rcut,
-        a_rcut_smth,
-        update_angle,
-        edge_init_use_dist,
-        switch,
-        switch_decay,
-        env_protection,
-        stat_std,
-        act,
-        edge_embed,
-        angle_embed,
+        n_dim, a_dim, e_rcut, a_rcut, update_angle, basis.stat_std, basis.num_rbf, act, angle_embed,
     )
     blocks = [FnBlock(block, repflow_step) for block in blocks]
     head = FeatureHead()
-    return ComposableCore(
+    core = ComposableCore(
         embed,
         blocks,
         head,
-        GraphRequires(rbf=False, optional_cutoff_values=False, topology=(
+        GraphRequires(optional_cutoff_values=False, topology=(
             TripletRequest("receiver", edge_cutoff=e_rcut, cutoff=a_rcut, strict=True, include_self=True),
         ) if update_angle else ()),
         builder=build_stack,
         positional_fields=("atom_embedding", "Dij_sr", "vij_sr", "idx_i_sr", "idx_j_sr"),
         architecture="dpa3",
-        # Fusing both endpoint reductions can drop a RepFlow force-gradient term.
-        _cpu_force_training_option="cpp.max_horizontal_fusion_size",
+        # CPU Inductor can drop a RepFlow coordinate derivative when it
+        # fuses the endpoint reductions or the sparse angular backward.
+        _cpu_force_training_option=("cpp.max_horizontal_fusion_size", "max_fusion_size"),
         _cpu_force_inference_option=("cpp.simdlen", "cpp.max_horizontal_fusion_size"),
         dim_embedding=dim_embedding,
         dim_feature_out=dim_feature_out,
@@ -210,7 +184,10 @@ def dpa3(
         a_dim=a_dim,
         nlayers=nlayers,
         e_rcut=e_rcut,
+        cutoff_sr=e_rcut,
+        num_rbf=basis.num_rbf,
     )
+    return register_radial_inputs(core, basis, {f"embed.{k}": k for k in basis.state_dict()})
 
 
 def alignn(
@@ -507,6 +484,9 @@ def chgnet(
         builder=build_stack,
         positional_fields=("atom_embedding", "rbf", "rbf_bg", "Dij_sr", "vij_sr", "idx_i_sr", "idx_j_sr"),
         architecture="chgnet",
+        _match_training_dropout=bool(dropout),
+        # Prepare discrete bond and angle rows before the retained VJP.
+        _joint_cpu_force_inference=True, _joint_cuda_force_inference=True,
         dim_embedding=dim_embedding,
         dim_feature_out=dim_feature_out,
         feature_irreps=feature_irreps,
@@ -544,8 +524,8 @@ def spinconv(
         build_stack,
     )
     from torch.nn import Linear
-    from ..layers.rbf import spinconv_gaussian_terms
-    from ..spinconv.interaction import EmbeddingBlock, MessageBlock, PairDistanceScale, _swish
+    from ..layers.rbf import PairGaussianRBFLayer, spinconv_gaussian_terms
+    from ..spinconv.interaction import EmbeddingBlock, MessageBlock, _swish
 
     dim_embedding = _positive("dim_embedding", dim_embedding)
     num_rbf = _positive("num_rbf", num_rbf)
@@ -589,10 +569,6 @@ def spinconv(
     feature_irreps = f"{mid_hidden_channels}x0e"
     num_output_blocks = 1
 
-    center, coeff = spinconv_gaussian_terms(cutoff_sr, num_rbf, basis_width_scalar)
-    gaussian_center = center
-    gaussian_coeff = coeff
-
     act = _swish()
     distance_map = Linear(num_rbf, mid_hidden_channels)
     init_fc1 = Linear(mid_hidden_channels, mid_hidden_channels)
@@ -629,7 +605,10 @@ def spinconv(
         project=False,
         **mix_kwargs,
     )
-    pair_scale = PairDistanceScale(max_Za, distance_scale_max) if scale_distances else None
+    scaled_basis = None
+    if scale_distances:
+        scaled_basis = PairGaussianRBFLayer(max_Za, num_rbf, cutoff_sr, distance_scale_max, basis_width_scalar)
+        scaled_basis.reset_field_name(rbf="scaled_rbf")
 
     embed = SpinConvEmbed(
         dim_embedding,
@@ -640,9 +619,7 @@ def spinconv(
         init_fc1,
         init_fc2,
         init_mix,
-        pair_scale,
-        gaussian_center,
-        gaussian_coeff,
+        scaled_basis,
         cutoff_sr,
         sphere_size_lat,
         sphere_size_long,
@@ -650,14 +627,16 @@ def spinconv(
     )
     blocks = [SpinMessage(layer, residual_first or i > 0, i) for i, layer in enumerate(interactions)]
     head = SpinHead(energy_mix, hidden_channels, message_divisor)
-    return ComposableCore(
+    core = ComposableCore(
         embed,
         blocks,
         head,
-        GraphRequires(optional_cutoff_values=False, fields=("Za",), topology=(embed.projection,)),
+        GraphRequires(optional_cutoff_values=False, fields=("Za", "scaled_rbf") if scale_distances else ("Za",),
+                      topology=(embed.projection,)),
         builder=build_stack,
         positional_fields=("atom_embedding", "rbf", "Dij_sr", "vij_sr", "idx_i_sr", "idx_j_sr", "Za"),
         architecture="spinconv",
+        _joint_cpu_force_inference=True,
         dim_embedding=dim_embedding,
         dim_feature_out=dim_feature_out,
         feature_irreps=feature_irreps,
@@ -676,6 +655,22 @@ def spinconv(
         basis_width_scalar=basis_width_scalar,
         max_Za=max_Za,
     )
+    if scaled_basis is None:
+        center, coeff = spinconv_gaussian_terms(cutoff_sr, num_rbf, basis_width_scalar)
+        embed.register_buffer("gaussian_center", center)
+        embed.register_buffer("gaussian_coeff", coeff)
+        return core
+
+    from ..mp.radial_stack import register_radial_inputs
+
+    legacy = {
+        "embed.gaussian_center": ("scaled_rbf", "center"),
+        "embed.gaussian_coeff": ("scaled_rbf", "coeff"),
+        **{f"embed.pair_scale.{key}": ("scaled_rbf", f"pair_scale.{key}")
+           for key in scaled_basis.pair_scale.state_dict()},
+    }
+    core._temporary_inputs = ("scaled_rbf",)
+    return register_radial_inputs(core, None, legacy, scaled_rbf=scaled_basis)
 
 
 def gemnet(
@@ -818,23 +813,28 @@ def gemnet(
                                                              exclude_same_sender=True))
     if not triplets_only:
         topology += (QuadrupletRequest(emb_cutoff, int_cutoff, defer=True),)
-    return ComposableCore(
+    from ..gemnet.stages import radial_inputs
+
+    core = ComposableCore(
         embed,
         blocks,
         head,
         GraphRequires(optional_cutoff_values=False, topology=topology),
         builder=build_stack,
+        extra_input_fields=("triplet_rbf",) if triplets_only else ("triplet_rbf", "central_rbf", "spherical_rbf"),
+        cutoff_sr=cutoff_sr,
         positional_fields=("atom_embedding", "rbf", "Dij_sr", "vij_sr", "idx_i_sr", "idx_j_sr"),
         architecture="gemnet" if triplets_only else "gemnet-q",
         dim_embedding=dim_embedding,
         dim_feature_out=dim_feature_out,
         feature_irreps=feature_irreps,
         num_blocks=num_blocks,
-        num_output_blocks=num_output_blocks,
+        num_output_blocks=1 if head.last_only else num_output_blocks,
         output_mode=output_mode,
         triplets_only=triplets_only,
         emb_cutoff=emb_cutoff,
     )
+    return radial_inputs(core)
 
 
 def gemnet_oc(
@@ -1032,11 +1032,12 @@ def gemnet_oc(
         builder=build_stack,
         positional_fields=("atom_embedding", "rbf", "Dij_sr", "vij_sr", "idx_i_sr", "idx_j_sr"),
         architecture="gemnet-oc",
+        _joint_cpu_force_inference=True,
         dim_embedding=dim_embedding,
         dim_feature_out=dim_feature_out,
         feature_irreps=feature_irreps,
         num_blocks=num_blocks,
-        num_output_blocks=num_output_blocks,
+        num_output_blocks=1 if head.last_only else num_output_blocks,
         output_mode=output_mode,
         atom_edge_interaction=atom_edge_interaction,
         edge_atom_interaction=edge_atom_interaction,

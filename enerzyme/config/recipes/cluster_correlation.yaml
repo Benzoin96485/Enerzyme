@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# A third-order invariant built from scalar, vector and quadrupole moments.
+schema: 2
+channels: 8
+num_rbf: 8
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+blocks:
+  correlation:
+    ops:
+      - [radial, radial_mlp, rbf, [C, 3C]]
+      - [weights, mul, radial, window]
+      - [atoms, sender, x]
+      - [sh, irreps_harmonics, 2]
+      - [messages, irreps_tp, atoms, sh, weights, [0e, 1o, 2e]]
+      - [pooled, sum_receiver, messages]
+      - [density, sum_receiver, window]
+      - [features, density_normalize, pooled, density, {alpha: 1, beta: 1}]
+      - [square, irreps_square, features, {out: [0e, 1o, 2e], l1l2: "<="}]
+      # Split packed paths back into groups of C channels for the third factor.
+      - [third, irreps_uuu, square, features, {out: [0e], width: C}]
+      - [delta, irreps_affine, third, {out: Cx0e, bias: false}]
+      - [updated, add, x, delta]
+    returns: {x: updated}
+schedule: [correlation]

@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# An invariant scalar attention bias from the strongest aligned vector channel.
+schema: 2
+channels: 16
+num_rbf: 8
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: true
+blocks:
+  attention:
+    ops:
+      - [radial, radial_mlp, rbf, [C, C]]
+      - [neighbor, sender, x]
+      - [filtered, mul, neighbor, radial]
+      - [carried, sender, v]
+      - [alignment, dot, carried, direction]
+      - [bias, channel_max, alignment]
+      - [weight, add, bias, window]
+      - [scale, mul, weight, window]
+      - [message, mul, scale, filtered]
+      - [polar, mul, message, direction]
+      - [dv, sum_receiver, polar]
+      - [dx, sum_receiver, message]
+      - [next_x, add, x, dx]
+      - [next_v, add, v, dv]
+    returns: {x: next_x, v: next_v}
+schedule: [attention, attention]

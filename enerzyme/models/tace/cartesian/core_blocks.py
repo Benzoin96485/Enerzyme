@@ -5,8 +5,6 @@ Uses vendored ``enerzyme.models.tace.cartnn`` (from tace v0.1.0, MIT).
 
 from __future__ import annotations
 
-import math
-import string
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
@@ -15,8 +13,10 @@ from torch import Tensor, nn
 from ...mp.ops import scatter_sum
 from ...mp.block import Block
 from ...mp.head import Head
+from ...mp.equivariant.cartesian_rank import ElementRankLinear, InterEinsum, RankLinear, project_rank
 
 from ..cartnn import ICTD, CartesianHarmonics
+from ...mp.nn.norm import neighbor_density_divisor
 from ...mp.nn.radial_mlp import RadialMLP
 from ..interaction import EDGE_UPDATE
 
@@ -37,50 +37,6 @@ def dict_to_scalar(feats: Dict[int, Tensor]) -> Tensor:
     return t.reshape(t.shape[0], -1)
 
 
-class RankLinear(nn.Module):
-    def __init__(self, in_c: int, out_c: int, l: int, bias: bool = False):
-        super().__init__()
-        self.l = l
-        self.alpha = 1.0 / math.sqrt(max(in_c, 1))
-        self.weight = nn.Parameter(torch.empty(out_c, in_c))
-        torch.nn.init.uniform_(self.weight, -math.sqrt(3), math.sqrt(3))
-        if bias and l == 0:
-            self.bias = nn.Parameter(torch.zeros(out_c))
-        else:
-            self.register_parameter("bias", None)
-        letters = [c for c in string.ascii_letters[3:] if c not in ("C", "z")]
-        idx = "".join(letters[:l])
-        self.expr = f"Cc,bc{idx}->bC{idx}"
-
-    def forward(self, t: Tensor) -> Tensor:
-        out = torch.einsum(self.expr, self.weight * self.alpha, t)
-        if self.bias is not None:
-            out = out + self.bias
-        return out
-
-
-class ElementRankLinear(nn.Module):
-    def __init__(self, in_c: int, out_c: int, l: int, num_elements: int, bias: bool = False):
-        super().__init__()
-        self.l = l
-        self.alpha = 1.0 / math.sqrt(max(in_c, 1))
-        self.weight = nn.Parameter(torch.empty(num_elements, out_c, in_c))
-        torch.nn.init.uniform_(self.weight, -math.sqrt(3), math.sqrt(3))
-        if bias and l == 0:
-            self.bias = nn.Parameter(torch.zeros(num_elements, out_c))
-        else:
-            self.register_parameter("bias", None)
-        letters = [c for c in string.ascii_letters[3:] if c not in ("C", "z")]
-        idx = "".join(letters[:l])
-        self.expr = f"bz,zCc,bc{idx}->bC{idx}"
-
-    def forward(self, t: Tensor, attrs: Tensor) -> Tensor:
-        out = torch.einsum(self.expr, attrs, self.weight * self.alpha, t)
-        if self.bias is not None:
-            out = out + torch.einsum("bz,zC->bC", attrs, self.bias)
-        return out
-
-
 class SelfInteraction(nn.Module):
     def __init__(
         self,
@@ -97,31 +53,31 @@ class SelfInteraction(nn.Module):
         self.out_c = int(out_c)
         self.element_aware = element_aware
         mods = {}
-        for l in self.ls:
+        for rank in self.ls:
             if element_aware:
-                mods[str(l)] = ElementRankLinear(in_c, out_c, l, num_elements, bias=bias)
+                mods[str(rank)] = ElementRankLinear(in_c, out_c, rank, num_elements, bias=bias)
             else:
-                mods[str(l)] = RankLinear(in_c, out_c, l, bias=bias)
+                mods[str(rank)] = RankLinear(in_c, out_c, rank, bias=bias)
         self.layers = nn.ModuleDict(mods)
 
-    def _missing_rank(self, l: int, ref: Tensor) -> Tensor:
-        shape = (ref.shape[0], self.in_c) + ((3,) * l if l > 0 else ())
+    def _missing_rank(self, rank: int, ref: Tensor) -> Tensor:
+        shape = (ref.shape[0], self.in_c) + ((3,) * rank if rank > 0 else ())
         return ref.new_zeros(shape)
 
     def forward(self, feats: Dict[int, Tensor], attrs: Optional[Tensor] = None) -> Dict[int, Tensor]:
         # Zero-fill missing input ranks so ls_out residual / projection always
-        # emits every requested l (matches DictSkipIdentity / spherical SkipIdentity).
+        # emits every requested rank (matches DictSkipIdentity / spherical SkipIdentity).
         ref = next(iter(feats.values()))
         out: Dict[int, Tensor] = {}
-        for l in self.ls:
-            x = feats[l] if l in feats else self._missing_rank(l, ref)
-            layer = self.layers[str(l)]
-            out[l] = layer(x, attrs) if self.element_aware else layer(x)
+        for rank in self.ls:
+            x = feats[rank] if rank in feats else self._missing_rank(rank, ref)
+            layer = self.layers[str(rank)]
+            out[rank] = layer(x, attrs) if self.element_aware else layer(x)
         return out
 
 
 class DictSkipIdentity(nn.Module):
-    """Cartesian analogue of ``SkipIdentity``: pass matching ranks, zero-pad missing ``l``."""
+    """Cartesian analogue of ``SkipIdentity``: pass matching ranks, zero-pad missing ``rank``."""
 
     def __init__(self, ls_out: List[int], num_channel: int):
         super().__init__()
@@ -136,12 +92,12 @@ class DictSkipIdentity(nn.Module):
         ref = next(iter(feats.values()))
         n, dtype, device = ref.shape[0], ref.dtype, ref.device
         out: Dict[int, Tensor] = {}
-        for l in self.ls_out:
-            if l in feats:
-                out[l] = feats[l]
+        for rank in self.ls_out:
+            if rank in feats:
+                out[rank] = feats[rank]
             else:
-                shape = (n, self.num_channel) + ((3,) * l if l > 0 else ())
-                out[l] = torch.zeros(shape, dtype=dtype, device=device)
+                shape = (n, self.num_channel) + ((3,) * rank if rank > 0 else ())
+                out[rank] = torch.zeros(shape, dtype=dtype, device=device)
         return out
 
 
@@ -169,49 +125,24 @@ def _generate_combs(lmax_in: int, lmax_out: int, l1l2: Optional[str] = None):
     return combs
 
 
-class InterEinsum(nn.Module):
-    """Channel-coupled reducible Cartesian TP + index contraction."""
-
-    def __init__(self, comb: Tuple[int, int, int, int]):
-        super().__init__()
-        l1, l2, l3, k = comb
-        self.comb = comb
-        letters = list(string.ascii_lowercase)
-        # avoid b,c reserved for batch/channel in the left pattern — use from 'd'
-        free = [c for c in letters if c not in ("b", "c")]
-        in1_idx = free[:l1]
-        in2_idx = free[l1 : l1 + l2]
-        for i in range(k):
-            in2_idx[l2 - 1 - i] = in1_idx[l1 - 1 - i]
-        out_idx = in1_idx[: l1 - k] + [in2_idx[i] for i in range(l2 - k)]
-        assert len(out_idx) == l3
-        self.expr = (
-            f"bc{''.join(in1_idx)},bc{''.join(in2_idx)}->bc{''.join(out_idx)}"
-        )
-        self.normalizer = 1.0 / math.sqrt(3**k) if k > 0 else 1.0
-
-    def forward(self, t1: Tensor, t2: Tensor) -> Tensor:
-        return torch.einsum(self.expr, t1, t2) * self.normalizer
-
-
 def _split_cartesian_harmonics(flat: Tensor, lmax: int) -> Dict[int, Tensor]:
     out: Dict[int, Tensor] = {}
     offset = 0
     B = flat.shape[0]
-    for l in range(lmax + 1):
-        dim = 3**l
+    for rank in range(lmax + 1):
+        dim = 3**rank
         chunk = flat[:, offset : offset + dim]
-        if l == 0:
+        if rank == 0:
             out[0] = chunk.reshape(B)  # [E]
         else:
-            out[l] = chunk.reshape((B,) + (3,) * l)
+            out[rank] = chunk.reshape((B,) + (3,) * rank)
         offset += dim
     return out
 
 
-def _expand_edge_to_channels(t: Tensor, l: int, num_channel: int) -> Tensor:
-    """[E] or [E, 3^l] -> [E, C, ...]"""
-    if l == 0:
+def _expand_edge_to_channels(t: Tensor, rank: int, num_channel: int) -> Tensor:
+    """[E] or [E, 3^rank] -> [E, C, ...]"""
+    if rank == 0:
         if t.ndim == 1:
             t = t.unsqueeze(-1)
         return t.unsqueeze(1).expand(-1, num_channel, 1).squeeze(-1)  # [E, C]
@@ -242,11 +173,11 @@ class CartesianContraction(nn.Module):
         self.linear_downs = nn.ModuleDict(
             {str(l3): RankLinear(num_channel * cnt, num_channel, l3) for l3, cnt in counts.items()}
         )
-        for l in range(lmax_out + 1):
-            DS = ICTD(l, l)[1]
-            self.register_buffer(f"D_{l}", DS[0].to(torch.get_default_dtype()))
+        for rank in range(lmax_out + 1):
+            DS = ICTD(rank, rank)[1]
+            self.register_buffer(f"D_{rank}", DS[0].to(torch.get_default_dtype()))
 
-    def D(self, l: int) -> Tensor:
+    def D(self, l: int) -> Tensor:  # noqa: E741 - retain the l= keyword
         return getattr(self, f"D_{l}")
 
     def forward(
@@ -276,7 +207,7 @@ class CartesianContraction(nn.Module):
         out: Dict[int, Tensor] = {}
         for l3, parts in buckets.items():
             cat = torch.cat(parts, dim=1)
-            flat = cat.reshape(cat.shape[0], -1)
+            flat = cat.flatten(1)
             agg = scatter_sum(flat, receiver, dim=0, dim_size=n_nodes)
             rest = cat.shape[2:]
             agg = agg.reshape((n_nodes, cat.shape[1]) + rest)
@@ -284,9 +215,7 @@ class CartesianContraction(nn.Module):
             if l3 == 0:
                 out[l3] = reduced
             else:
-                B, C = reduced.shape[:2]
-                t = reduced.reshape(B, C, -1) @ self.D(l3).to(dtype=reduced.dtype)
-                out[l3] = t.reshape((B, C) + (3,) * l3)
+                out[l3] = project_rank(reduced, self.D(l3))
         return out
 
 
@@ -335,7 +264,7 @@ class CartesianProduct(nn.Module):
             num_channel, num_channel, ls=self.ls_out, bias=bias, element_aware=False
         )
 
-    def D(self, l: int) -> Tensor:
+    def D(self, l: int) -> Tensor:  # noqa: E741 - retain the l= keyword
         return getattr(self, f"D_{l}")
 
     def _contract_dict(self, left, right, ctrs, combs) -> Dict[int, Tensor]:
@@ -353,9 +282,7 @@ class CartesianProduct(nn.Module):
             if l3 == 0:
                 out[l3] = t
             else:
-                B, C = t.shape[:2]
-                proj = t.reshape(B, C, -1) @ self.D(l3).to(dtype=t.dtype)
-                out[l3] = proj.reshape((B, C) + (3,) * l3)
+                out[l3] = project_rank(t, self.D(l3))
         return out
 
     def forward(
@@ -369,20 +296,20 @@ class CartesianProduct(nn.Module):
         ref = next(iter(node_feats.values()))
         n = ref.shape[0]
         dtype, device = ref.dtype, ref.device
-        for l in range(max(max(node_feats.keys()), max(self.ls_out)) + 1):
-            if l in node_feats:
-                base[l] = node_feats[l]
-            elif l in self.ls_out or l <= max(node_feats.keys()):
-                shape = (n, self.num_channel) + ((3,) * l if l > 0 else ())
-                base[l] = torch.zeros(shape, dtype=dtype, device=device)
+        for rank in range(max(max(node_feats.keys()), max(self.ls_out)) + 1):
+            if rank in node_feats:
+                base[rank] = node_feats[rank]
+            elif rank in self.ls_out or rank <= max(node_feats.keys()):
+                shape = (n, self.num_channel) + ((3,) * rank if rank > 0 else ())
+                base[rank] = torch.zeros(shape, dtype=dtype, device=device)
 
-        outs = self.coefs[0]({l: base[l] for l in self.ls_out if l in base}, node_attrs)
+        outs = self.coefs[0]({rank: base[rank] for rank in self.ls_out if rank in base}, node_attrs)
         curr = base
         for nu in range(1, self.correlation):
             curr = self._contract_dict(
                 curr, base, self.pair_ctrs[nu - 1], self._pair_combs[nu - 1]
             )
-            term_in = {l: curr[l] for l in self.ls_out if l in curr}
+            term_in = {rank: curr[rank] for rank in self.ls_out if rank in curr}
             term = self.coefs[nu](term_in, node_attrs)
             outs = add_dict_to_left(outs, term)
         outs = self.out_linear(outs)
@@ -415,6 +342,9 @@ class CartesianTACEHarmonics(nn.Module):
         )
 
     def forward(self, edge_vec):
+        if edge_vec.shape[0] == 0:
+            # The harmonic implementation uses view(E, -1), undefined at E=0.
+            return {rank: edge_vec.new_empty((0,) + (3,) * rank) for rank in range(self.lmax + 1)}
         return _split_cartesian_harmonics(self.harmonics(edge_vec), self.lmax)
 
 
@@ -452,6 +382,7 @@ class CartesianTACEBlock(Block):
             )
         self.scatter_norm = scatter_norm
         self.apply_density_cutoff = scatter_norm != "no_cutoff_density"
+        self.avg_num_neighbors = float(avg_num_neighbors)
         self.register_buffer(
             "_avg", torch.tensor(float(avg_num_neighbors), dtype=torch.get_default_dtype())
         )
@@ -514,6 +445,12 @@ class CartesianTACEBlock(Block):
         )
 
     def forward(self, state, ctx):
+        if hasattr(self, "fn"):
+            from ...mp.recipe.bind_cluster import cartesian_step
+
+            result = cartesian_step(self, state, ctx)
+            if result is not None:
+                return result
         feats = state.equi
         node_attrs, edge_index = state.aux["node_attrs"], state.aux["edge_index"]
         edge_emb, edge_attrs, cutoff = state.edge, state.aux["edge_attrs"], state.aux["cutoff"]
@@ -529,17 +466,13 @@ class CartesianTACEBlock(Block):
         up = self.linear_up(feats)
         msg = self.contraction(up, edge_attrs, ws, edge_index)
         if self.scatter_norm in ("density", "no_cutoff_density"):
-            density = torch.tanh(self.edge_density(edge_feats) ** 2)
-            if cutoff is not None and self.apply_density_cutoff:
-                density = density * cutoff
-            density = scatter_sum(
-                density, edge_index[1], dim=0, dim_size=node_attrs.size(0)
+            density = neighbor_density_divisor(
+                self.edge_density(edge_feats), edge_index[1], node_attrs.size(0),
+                self.density_alpha, self.density_beta, cutoff if self.apply_density_cutoff else None,
             )
-            density = density * self.density_beta + self.density_alpha
-            density = density.masked_fill(density == 0, 1e-9)
-            msg = {l: _broadcast_node_div(t, density) for l, t in msg.items()}
+            msg = {rank: _broadcast_node_div(t, density) for rank, t in msg.items()}
         elif self.scatter_norm == "avg_num_neighbors":
-            msg = {l: t / self._avg for l, t in msg.items()}
+            msg = {rank: t / self._avg for rank, t in msg.items()}
         feats = self.product(msg, node_attrs, sc=sc)
 
         return state._replace(equi=feats)

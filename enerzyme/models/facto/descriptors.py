@@ -25,6 +25,21 @@ from torch import Tensor
 DESCRIPTOR_DIM = 31
 MAX_ATOMIC_NUMBER = 94
 
+
+class DescriptorProjection(torch.nn.Module):
+    """Learn a scalar embedding table from the fixed elemental descriptors."""
+
+    def __init__(self, max_Za: int, scalar_dim: int):
+        super().__init__()
+        self.register_buffer("element_descriptors", elemental_descriptor_table(max_Za), persistent=False)
+        if self.element_descriptors.shape[-1] != DESCRIPTOR_DIM:
+            raise RuntimeError("elemental descriptor width drifted from 31")
+        self.linear = torch.nn.Linear(DESCRIPTOR_DIM, scalar_dim)
+
+    def embedding_table(self):
+        return torch.nn.functional.silu(self.linear(self.element_descriptors.to(self.linear.weight)))
+
+
 DESCRIPTOR_COLUMNS: Tuple[str, ...] = (
     'z/100',
     'period/7',

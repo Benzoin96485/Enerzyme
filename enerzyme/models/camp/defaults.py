@@ -9,6 +9,7 @@ DEFAULT_BUILD_PARAMS = {
 DEFAULT_LAYER_PARAMS = [
     {"name": "RangeSeparation"},
     {"name": "RandomAtomEmbedding"},
+    {"name": "CAMPRadial"},
     {"name": "Core", "params": {"preset": "water"}},
     {"name": "CAMPEnergyReadout"},
     {"name": "EnergyReduce"},

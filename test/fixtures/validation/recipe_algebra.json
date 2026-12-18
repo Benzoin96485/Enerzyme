@@ -1,0 +1,532 @@
+{
+  "scope": "Exploratory training and frozen energy plus force measurements on shared hardware with initialized parameters. Calibrate again on deployment data and weights.",
+  "commands": [
+    "python -m scripts.calibrate_layers --recipe enerzyme/config/recipes/RECIPE --device DEVICE --mode MODE --dtype DTYPE --atoms ATOMS --max-variants LIMIT --expected-calls 10000 --repeats REPEATS --replay --out graph.json",
+    "python -m scripts.calibrate_layers --recipe enerzyme/config/recipes/RECIPE --device DEVICE --mode MODE --dtype DTYPE --atoms ATOMS --max-variants LIMIT --expected-calls 10000 --repeats REPEATS --replay --algebra --out algebra.json",
+    "python -m scripts.bench_recipe_algebra --pair graph.json algebra.json --repeats 16 --out comparison.json"
+  ],
+  "protocol": [
+    "One CPU thread. Random molecules with seed 25 and parameter initialization with seed 241. Train differentiates mean(E²) + mean(Fa²) without optimizer updates. Frozen uses energy and forces. The policy horizon is 10000 calls and the workspace budget is 32 MiB.",
+    "Graph and expanded algebra searches used separate paired measurements. Initial replay times give reference and selected policy on the calibration batch before the search-wide screen was introduced. The original algebra run motivated the screen after weak winners failed to replicate. Initial trials include more expensive record scans. Current calibration also applies the screen on the initial replay.",
+    "The final comparison uses the original paired samples with indexed lookup and the expanded screen. A one-sided fair sign tail times the enumerated graph count must be at most 0.05 for the algebra search. This is a noise filter, not a confidence guarantee under shared host load. The screen was chosen on these pilots. Separate coordinates test replay, not generalization to trained models.",
+    "For the final comparison add [0.0002,-0.0003,0.0001] to the first atom. Reuse one model. Reference is an empty policy, static is the default recipe, graph and algebra are the two profiled policies. Two warmups per arm and 16 synchronized wall-clock samples with alternating order and rotating starting arm. Timings exclude plan construction. Compare medians, especially when the policy keeps the reference and timing differences reflect noise or dispatch overhead.",
+    "All final paths use pointwise absolute error divided by one plus the absolute reference entry for energy, forces and every participating gradient. Tolerance is 1e-4 in FP32 and 1e-8 in FP64. Cases with no selected sites use the reference in policy mode. Static always runs the default rewrites. Sites name their block and output.",
+    "GPU jobs 6492763 and 6492824 produced the two calibration sets. Job 6492830 ran the separate comparison."
+  ],
+  "lookup": {
+    "units": "Microseconds to call FusionPolicy.decide once per graph, median of 11 alternating sets of 100 batches. Paired scans and graph ID lookups gave identical choices on CPU measurements from a 12-atom SO(2) transport pilot. Excludes network execution.",
+    "columns": ["scan", "indexed"],
+    "times": {
+      "4": [12.365, 6.217],
+      "16": [147.672, 21.412],
+      "47": [1160.264, 60.556]
+    }
+  },
+  "targets": {
+    "cpu": {
+      "device": "cpu",
+      "torch": "2.13.0+cu126",
+      "cpu": "Intel(R) Xeon(R) Gold 6130 CPU @ 2.10GHz",
+      "threads": 1,
+      "precision": "highest",
+      "deterministic": false
+    },
+    "cuda": {
+      "device": "cuda",
+      "torch": "2.13.0+cu126",
+      "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+      "threads": 1,
+      "precision": "highest",
+      "deterministic": false,
+      "accelerator": "Tesla V100-PCIE-32GB",
+      "capability": [7, 0],
+      "multiprocessors": 80,
+      "memory": 34072559616,
+      "cuda": "12.6",
+      "hip": null
+    }
+  },
+  "runs": [
+    {
+      "device": "cpu",
+      "recipe": "so2_transport.yaml",
+      "dtype": "float64",
+      "mode": "train",
+      "atoms": 24,
+      "edges": 334,
+      "max_variants": 64,
+      "repeats": 6,
+      "graph": {
+        "candidates": 2,
+        "truncated": false,
+        "timed": 2,
+        "skipped": {},
+        "confirmed_trials": 2,
+        "initial_sites": [["transport.projected:project_before_gather"]],
+        "initial_replay_ms": [105.0339, 94.0088],
+        "paired_savings_ms": [
+          [3.200507, 8.593055, 9.889072, -2.329514, 13.32418, 18.0231],
+          [15.16441, 9.467233, 1.235534, 19.80061, 14.32966, 8.150348]
+        ]
+      },
+      "algebra": {
+        "candidates": 47,
+        "truncated": false,
+        "timed": 47,
+        "skipped": {},
+        "confirmed_trials": 40,
+        "initial_sites": [
+          ["transport.projected:project_before_gather", "transport.local:gather_degree_rotate", "transport.hidden:so2_packed", "transport.delta:weighted_inverse_sum"]
+        ],
+        "initial_replay_ms": [103.1161, 87.96647],
+        "paired_savings_ms": [
+          [13.87845, 17.01617, 16.12319, 9.788448, 7.423522, 15.49628],
+          [17.18428, 15.06633, 16.04843, 17.47468, 1.697817, 18.13028]
+        ],
+        "adjusted_tail": 0.01147461
+      },
+      "displaced": {
+        "selected": {
+          "graph": [["transport.projected:project_before_gather"]],
+          "algebra": [
+            ["transport.projected:project_before_gather", "transport.local:gather_degree_rotate", "transport.hidden:so2_packed", "transport.delta:weighted_inverse_sum"]
+          ]
+        },
+        "decisions": {
+          "inconclusive after graph search": 13,
+          "no consistent saving": 11,
+          "another variant saves more": 22,
+          "measured saving": 1
+        },
+        "median_ms": {
+          "reference": 110.7461,
+          "static": 99.27318,
+          "graph": 99.33277,
+          "algebra": 95.21164
+        },
+        "worst_output_error": 3.463129e-18,
+        "worst_gradient_error": 2.358947e-16,
+        "gradient_tensors": 16,
+        "samples_ms": {
+          "reference": [98.53908, 112.2456, 100.3125, 107.4848, 110.7792, 112.8789, 114.063, 110.7129, 121.0737, 98.84404, 111.5755, 113.0996, 102.5579, 97.52982, 108.0028, 112.9496],
+          "static": [95.97784, 98.35984, 110.7635, 100.082, 94.47647, 97.35523, 103.9712, 96.07754, 108.5573, 98.4644, 93.73774, 101.9168, 97.87523, 100.6265, 100.1725, 104.9179],
+          "graph": [96.38272, 96.32047, 98.12145, 96.04195, 101.0354, 111.0681, 100.004, 105.2494, 101.4657, 100.1602, 92.88498, 102.0319, 97.33801, 103.5442, 96.21395, 98.66157],
+          "algebra": [88.75669, 95.46321, 88.63346, 94.96007, 92.8695, 95.98462, 103.1818, 103.5252, 97.82695, 96.47443, 84.53996, 102.5928, 93.87839, 89.41148, 92.74363, 95.94239]
+        }
+      }
+    },
+    {
+      "device": "cpu",
+      "recipe": "equivariant_attention.yaml",
+      "dtype": "float64",
+      "mode": "train",
+      "atoms": 24,
+      "edges": 334,
+      "max_variants": 24,
+      "repeats": 6,
+      "graph": {
+        "candidates": 23,
+        "truncated": false,
+        "timed": 23,
+        "skipped": {},
+        "confirmed_trials": 3,
+        "initial_sites": [],
+        "initial_replay_ms": [272.287, 254.5946]
+      },
+      "algebra": {
+        "candidates": 24,
+        "truncated": true,
+        "timed": 18,
+        "skipped": {
+          "backend declined": 6
+        },
+        "confirmed_trials": 4,
+        "initial_sites": [
+          ["message.local:gather_degree_rotate", "message.aggregate:rotate_before_weight"]
+        ],
+        "initial_replay_ms": [247.989, 263.9386],
+        "paired_savings_ms": [
+          [6.7853, 2.257106, 1.787258, -7.682178, 1.417598, 4.891766],
+          [-8.871576, 3.247664, 5.438867, 5.69583, -9.991315, 10.03899]
+        ],
+        "adjusted_tail": 1.0
+      },
+      "displaced": {
+        "selected": {
+          "graph": [],
+          "algebra": []
+        },
+        "decisions": {
+          "no consistent saving": 17,
+          "backend declined": 6,
+          "inconclusive after graph search": 1
+        },
+        "median_ms": {
+          "reference": 320.3708,
+          "static": 324.0453,
+          "graph": 319.8661,
+          "algebra": 322.4026
+        },
+        "worst_output_error": 4.030013e-17,
+        "worst_gradient_error": 1.326064e-16,
+        "gradient_tensors": 30,
+        "samples_ms": {
+          "reference": [321.9285, 336.8541, 318.8132, 311.2679, 317.9562, 339.2101, 332.0613, 295.4134, 310.3991, 314.8495, 340.1413, 342.3617, 305.4678, 328.7386, 407.0703, 297.4133],
+          "static": [300.8805, 334.0137, 299.4341, 323.7415, 324.3491, 328.1977, 329.14, 324.8046, 324.9875, 308.1177, 308.2963, 332.7897, 312.0997, 334.4761, 313.1099, 294.8045],
+          "graph": [326.108, 326.9839, 308.4415, 321.9366, 312.6886, 315.6763, 335.1799, 328.4915, 343.8353, 322.3172, 317.0766, 308.8683, 339.7346, 317.7956, 289.4812, 305.7134],
+          "algebra": [320.0719, 327.1236, 315.3036, 322.754, 322.0512, 340.2018, 325.4706, 318.2105, 335.8047, 320.8772, 346.9345, 320.6344, 315.9264, 335.7194, 414.6069, 289.8148]
+        }
+      }
+    },
+    {
+      "device": "cpu",
+      "recipe": "focus_attention.yaml",
+      "dtype": "float32",
+      "mode": "frozen",
+      "atoms": 32,
+      "edges": 504,
+      "max_variants": 24,
+      "repeats": 6,
+      "graph": {
+        "candidates": 7,
+        "truncated": false,
+        "timed": 7,
+        "skipped": {},
+        "confirmed_trials": 0,
+        "initial_sites": [],
+        "initial_replay_ms": [19.75771, 23.53749]
+      },
+      "algebra": {
+        "candidates": 24,
+        "truncated": true,
+        "timed": 19,
+        "skipped": {
+          "backend declined": 5
+        },
+        "confirmed_trials": 2,
+        "initial_sites": [
+          ["focus.dot_score:sparse_head_dot", "focus.local:rotate_before_map"]
+        ],
+        "initial_replay_ms": [18.62282, 23.23945],
+        "paired_savings_ms": [
+          [2.197761, 0.648113, 1.364004, 1.883388, 1.175783, -3.999802],
+          [1.39139, 0.222994, 1.689499, 1.376356, 0.087052, 0.525323]
+        ],
+        "adjusted_tail": 0.07617188
+      },
+      "displaced": {
+        "selected": {
+          "graph": [],
+          "algebra": []
+        },
+        "decisions": {
+          "no consistent saving": 18,
+          "backend declined": 5,
+          "inconclusive after graph search": 1
+        },
+        "median_ms": {
+          "reference": 26.20655,
+          "static": 26.42355,
+          "graph": 26.06776,
+          "algebra": 26.56792
+        },
+        "worst_output_error": 0.0,
+        "worst_gradient_error": 0.0,
+        "gradient_tensors": 0,
+        "samples_ms": {
+          "reference": [25.31464, 34.56477, 28.68897, 29.00491, 26.88153, 27.00822, 26.00335, 25.50326, 26.17093, 26.2763, 26.24217, 26.39322, 26.06884, 24.94843, 22.94833, 24.59567],
+          "static": [24.60487, 31.84706, 26.83193, 27.99963, 26.67084, 26.71985, 25.45685, 26.135, 26.12954, 26.74933, 26.95294, 26.76001, 26.17626, 25.18464, 21.25107, 24.69905],
+          "graph": [24.23142, 29.99494, 31.99766, 28.83218, 27.14582, 26.48057, 25.96401, 25.68859, 26.01573, 26.1198, 25.38664, 26.40329, 26.60755, 20.65465, 21.9078, 21.91723],
+          "algebra": [27.40646, 32.33727, 32.48764, 28.43717, 27.53629, 26.05056, 27.76115, 26.06346, 26.96994, 26.77336, 26.10882, 26.36248, 25.97368, 20.81817, 20.20326, 24.86396]
+        }
+      }
+    },
+    {
+      "device": "cuda",
+      "recipe": "so2_transport.yaml",
+      "dtype": "float64",
+      "mode": "train",
+      "atoms": 24,
+      "edges": 334,
+      "max_variants": 64,
+      "repeats": 6,
+      "graph": {
+        "candidates": 2,
+        "truncated": false,
+        "timed": 2,
+        "skipped": {},
+        "confirmed_trials": 0,
+        "initial_sites": [],
+        "initial_replay_ms": [45.43613, 45.31851]
+      },
+      "algebra": {
+        "candidates": 47,
+        "truncated": false,
+        "timed": 47,
+        "skipped": {},
+        "confirmed_trials": 0,
+        "initial_sites": [],
+        "initial_replay_ms": [45.13109, 46.63804]
+      },
+      "displaced": {
+        "selected": {
+          "graph": [],
+          "algebra": []
+        },
+        "decisions": {
+          "no consistent saving": 47
+        },
+        "median_ms": {
+          "reference": 43.6215,
+          "static": 43.6308,
+          "graph": 43.70979,
+          "algebra": 43.74204
+        },
+        "worst_output_error": 1.621975e-16,
+        "worst_gradient_error": 7.030252e-16,
+        "gradient_tensors": 16,
+        "samples_ms": {
+          "reference": [43.82486, 43.67096, 43.55713, 43.47319, 43.92319, 43.84127, 43.7248, 43.59911, 43.47811, 43.52993, 43.64591, 43.50937, 43.62401, 43.61898, 43.56411, 43.68299],
+          "static": [43.61152, 43.75854, 43.57696, 43.65008, 43.55192, 43.89122, 43.51928, 44.14653, 43.60057, 43.71654, 43.76668, 46.30881, 43.57226, 43.85158, 43.32525, 43.45174],
+          "graph": [43.84253, 43.91227, 43.89518, 44.2428, 44.41734, 43.64967, 43.52949, 44.19834, 43.5597, 43.37895, 43.67815, 43.51996, 44.0705, 43.74142, 43.58103, 43.50551],
+          "algebra": [43.66123, 43.4962, 43.88559, 43.74499, 44.24867, 43.96051, 43.58195, 43.59599, 44.74497, 44.32433, 43.55792, 43.6633, 43.89834, 43.66717, 43.73909, 43.78498]
+        }
+      }
+    },
+    {
+      "device": "cuda",
+      "recipe": "equivariant_attention.yaml",
+      "dtype": "float64",
+      "mode": "train",
+      "atoms": 24,
+      "edges": 334,
+      "max_variants": 24,
+      "repeats": 6,
+      "graph": {
+        "candidates": 23,
+        "truncated": false,
+        "timed": 23,
+        "skipped": {},
+        "confirmed_trials": 3,
+        "initial_sites": [
+          ["message.alpha_dot:activation_head_score", "message.rad_func:species_projection"]
+        ],
+        "initial_replay_ms": [35.07922, 35.07685],
+        "paired_savings_ms": [
+          [0.133323, 0.08049805, 0.06190909, -0.506716, 0.168449, 0.08022401],
+          [-0.002800138, 0.231887, 0.07115596, 0.637704, 0.01073699, 0.2953401]
+        ],
+        "peak_extra_bytes": 0
+      },
+      "algebra": {
+        "candidates": 24,
+        "truncated": true,
+        "timed": 24,
+        "skipped": {},
+        "confirmed_trials": 3,
+        "initial_sites": [
+          ["message.local:gather_degree_rotate", "message.alpha_dot:activation_head_score", "message.aggregate:rotated_sum", "message.rad_func:species_projection", "message.so2_linear_1:so2_packed"]
+        ],
+        "initial_replay_ms": [34.91316, 34.68164],
+        "paired_savings_ms": [
+          [0.06744312, 0.1312561, 0.3987589, 0.4570601, 0.90546, -0.113051],
+          [0.09830098, 0.06701797, 0.2175501, 0.120939, -0.630604, 0.1779529]
+        ],
+        "adjusted_tail": 0.4628906,
+        "peak_extra_bytes": 172544
+      },
+      "displaced": {
+        "selected": {
+          "graph": [
+            ["message.alpha_dot:activation_head_score", "message.rad_func:species_projection"]
+          ],
+          "algebra": []
+        },
+        "decisions": {
+          "no consistent saving": 23,
+          "inconclusive after graph search": 1
+        },
+        "median_ms": {
+          "reference": 35.06198,
+          "static": 34.81689,
+          "graph": 35.08474,
+          "algebra": 34.96992
+        },
+        "worst_output_error": 8.551202e-17,
+        "worst_gradient_error": 3.328418e-16,
+        "gradient_tensors": 30,
+        "samples_ms": {
+          "reference": [36.60561, 35.10631, 35.00328, 35.08914, 37.04559, 35.01924, 34.78116, 35.3554, 35.09667, 34.70354, 34.86872, 35.03483, 35.01395, 35.40941, 34.80782, 35.27733],
+          "static": [35.1916, 34.83785, 34.63259, 34.69383, 34.72587, 34.83705, 34.64899, 34.84042, 34.84734, 34.83052, 34.80327, 34.58174, 34.60256, 35.24724, 35.30935, 34.61666],
+          "graph": [35.06456, 35.30199, 34.8775, 35.3421, 35.22045, 34.90466, 35.31512, 34.91974, 34.84036, 35.00184, 35.11675, 34.94131, 35.10492, 35.40384, 35.13655, 34.79557],
+          "algebra": [35.07756, 34.97746, 35.02293, 34.75814, 34.73201, 34.74908, 34.79067, 35.21841, 34.89186, 34.95346, 36.08235, 34.96238, 35.40874, 35.00265, 34.88694, 35.16242]
+        }
+      }
+    },
+    {
+      "device": "cuda",
+      "recipe": "focus_attention.yaml",
+      "dtype": "float32",
+      "mode": "frozen",
+      "atoms": 32,
+      "edges": 504,
+      "max_variants": 24,
+      "repeats": 6,
+      "graph": {
+        "candidates": 7,
+        "truncated": false,
+        "timed": 7,
+        "skipped": {},
+        "confirmed_trials": 0,
+        "initial_sites": [],
+        "initial_replay_ms": [14.62753, 14.51909]
+      },
+      "algebra": {
+        "candidates": 24,
+        "truncated": true,
+        "timed": 19,
+        "skipped": {
+          "backend declined": 5
+        },
+        "confirmed_trials": 0,
+        "initial_sites": [],
+        "initial_replay_ms": [14.8958, 15.19889]
+      },
+      "displaced": {
+        "selected": {
+          "graph": [],
+          "algebra": []
+        },
+        "decisions": {
+          "no consistent saving": 19,
+          "backend declined": 5
+        },
+        "median_ms": {
+          "reference": 13.78497,
+          "static": 13.78051,
+          "graph": 13.83832,
+          "algebra": 13.78356
+        },
+        "worst_output_error": 2.935721e-07,
+        "worst_gradient_error": 0.0,
+        "gradient_tensors": 0,
+        "samples_ms": {
+          "reference": [13.54629, 13.78543, 13.7845, 13.70703, 13.65628, 13.78717, 14.06259, 13.95635, 14.00791, 14.69293, 13.74525, 13.73467, 13.88539, 13.62967, 13.8471, 13.65102],
+          "static": [13.69241, 14.79184, 13.78408, 13.6364, 13.81129, 13.67993, 13.77853, 14.05431, 13.76798, 13.92867, 13.82157, 13.73256, 13.72799, 13.71812, 13.82243, 13.78249],
+          "graph": [13.67937, 13.775, 13.66771, 13.63615, 13.6411, 13.83423, 15.05621, 13.85577, 13.84242, 14.3598, 13.88739, 13.71536, 13.90294, 13.87147, 13.8118, 13.8456],
+          "algebra": [13.64579, 13.8186, 13.7071, 13.71455, 13.79637, 13.85001, 14.08358, 13.94488, 13.88688, 13.90256, 13.84981, 13.77075, 13.74798, 13.73212, 13.73767, 13.63844]
+        }
+      }
+    },
+    {
+      "device": "cuda",
+      "recipe": "equivariant_attention.yaml",
+      "dtype": "float32",
+      "mode": "frozen",
+      "atoms": 64,
+      "edges": 1306,
+      "max_variants": 24,
+      "repeats": 8,
+      "graph": {
+        "candidates": 23,
+        "truncated": false,
+        "timed": 23,
+        "skipped": {},
+        "confirmed_trials": 0,
+        "initial_sites": [],
+        "initial_replay_ms": [13.95424, 14.04469]
+      },
+      "algebra": {
+        "candidates": 24,
+        "truncated": true,
+        "timed": 20,
+        "skipped": {
+          "backend declined": 4
+        },
+        "confirmed_trials": 0,
+        "initial_sites": [],
+        "initial_replay_ms": [13.91454, 14.45947]
+      },
+      "displaced": {
+        "selected": {
+          "graph": [],
+          "algebra": []
+        },
+        "decisions": {
+          "no consistent saving": 20,
+          "backend declined": 4
+        },
+        "median_ms": {
+          "reference": 13.26779,
+          "static": 13.27397,
+          "graph": 13.3189,
+          "algebra": 13.28723
+        },
+        "worst_output_error": 1.001471e-07,
+        "worst_gradient_error": 0.0,
+        "gradient_tensors": 0,
+        "samples_ms": {
+          "reference": [13.54826, 13.23608, 13.21864, 13.20567, 13.24828, 13.6754, 13.30174, 13.22308, 13.38936, 13.20366, 13.21292, 13.30946, 13.2895, 13.2873, 13.37976, 13.23003],
+          "static": [13.46358, 13.37968, 13.66894, 13.20511, 13.29418, 13.25376, 13.34972, 13.22515, 13.32899, 13.23784, 13.16201, 13.14903, 13.18036, 13.18876, 13.3115, 13.30632],
+          "graph": [13.35539, 13.34755, 13.21373, 13.23466, 13.17884, 13.34723, 13.23792, 13.34178, 13.38364, 13.37324, 13.33387, 13.42127, 13.22528, 13.28325, 13.30392, 13.20653],
+          "algebra": [13.5615, 13.57846, 13.20007, 13.20024, 13.23646, 13.45952, 13.27936, 13.27287, 13.47065, 13.2951, 13.30209, 13.22295, 13.26515, 13.69232, 13.50216, 13.19081]
+        }
+      }
+    },
+    {
+      "device": "cuda",
+      "recipe": "so2_transport.yaml",
+      "dtype": "float32",
+      "mode": "train",
+      "atoms": 64,
+      "edges": 1306,
+      "max_variants": 48,
+      "repeats": 8,
+      "graph": {
+        "candidates": 2,
+        "truncated": false,
+        "timed": 2,
+        "skipped": {},
+        "confirmed_trials": 0,
+        "initial_sites": [],
+        "initial_replay_ms": [44.2465, 44.25483]
+      },
+      "algebra": {
+        "candidates": 47,
+        "truncated": false,
+        "timed": 35,
+        "skipped": {
+          "backend declined": 12
+        },
+        "confirmed_trials": 0,
+        "initial_sites": [],
+        "initial_replay_ms": [44.31042, 44.81102]
+      },
+      "displaced": {
+        "selected": {
+          "graph": [],
+          "algebra": []
+        },
+        "decisions": {
+          "no consistent saving": 35,
+          "backend declined": 12
+        },
+        "median_ms": {
+          "reference": 35.37958,
+          "static": 35.5438,
+          "graph": 35.21908,
+          "algebra": 35.27286
+        },
+        "worst_output_error": 1.18386e-07,
+        "worst_gradient_error": 4.755908e-07,
+        "gradient_tensors": 16,
+        "samples_ms": {
+          "reference": [35.47706, 36.54151, 35.73193, 35.23641, 35.37233, 35.19858, 35.38682, 35.70391, 35.54984, 35.24151, 35.16953, 35.51221, 37.07672, 35.21053, 35.20886, 35.31562],
+          "static": [35.8181, 35.55504, 35.56154, 35.4195, 35.78254, 35.47935, 35.53255, 35.50469, 35.76418, 35.53062, 37.07353, 35.26636, 35.26333, 36.17677, 35.4564, 35.5639],
+          "graph": [35.33542, 35.52342, 35.32285, 36.10487, 35.21086, 35.18634, 35.13043, 35.18179, 35.18987, 35.55271, 36.58085, 35.21342, 35.22474, 35.4214, 35.13504, 35.18937],
+          "algebra": [35.21332, 35.20405, 35.14298, 35.1824, 35.23386, 35.42081, 35.31186, 35.59803, 35.19552, 35.69011, 35.41724, 35.19944, 36.02245, 35.1726, 35.49409, 35.35023]
+        }
+      }
+    }
+  ]
+}

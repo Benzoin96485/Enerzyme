@@ -1,0 +1,61 @@
+# GRACE 1L. Products of orders three and four both reuse the second order.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 128
+        num_rbf: 160
+        max_Za: 94
+        cutoff_sr: 6.0
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          state:
+            densities: {domain: node, irrep: 0e, width: 13}
+          output_state: densities
+          blocks:
+            products:
+              ops:
+                - [chemical, linear_no_bias, x, {width: 32, init: torch}]
+                - [neighbor, sender, chemical]
+                - [harmonics, irreps_harmonics, 4]
+                - [message, degree_modulate, rbf, neighbor, harmonics]
+                - [pooled, sum_receiver, message]
+                - [atomic, divide, pooled, 1.0]
+                - [mix_pair, degree_mix, atomic, {width: 32}]
+                - [pair, sparse_cg, mix_pair, mix_pair, 4]
+                - [mix_triple_left, degree_mix, pair, {width: 32}]
+                - [mix_triple_right, degree_mix, atomic, {width: 32}]
+                - [triple, sparse_cg, mix_triple_left, mix_triple_right, 0]
+                - [mix_quad, degree_mix, pair, {width: 32}]
+                - [quad, sparse_cg, mix_quad, mix_quad, 0]
+                - [order1, degree_scalars, atomic]
+                - [order2, degree_scalars, pair]
+                - [first, concat, order1, order2]
+                - [last, concat, triple, quad]
+                - [invariants, concat, first, last]
+                - [projected, species_linear, invariants, {elements: 95, width: 13, bias: true}]
+              returns: {x: x, densities: projected}
+          schedule: [products]
+      layers:
+        - name: RangeSeparation
+        - name: RandomAtomEmbedding
+        - name: GRACERadial
+          params:
+            basis: chebyshev
+            n_basis: 8
+            widths: [160]
+            cutoff_order: 16
+            hidden: 64
+            activation: silu
+        - name: Core
+        - name: GRACEEnergyReadout
+          params: {head: linear_mlp, hidden: 64, activation: silu}
+        - name: EnergyReduce
+        - name: Force

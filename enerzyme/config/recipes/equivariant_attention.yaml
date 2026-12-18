@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# One graph-attention sublayer of the default EquiformerV3.
+schema: 2
+channels: 64
+num_rbf: 32
+cutoff: 5.0
+edge_convention: swap
+vectors: false
+sphere: {lmax: 2, mmax: 2, edge_sign: -1}
+window_exponent: 5
+blocks:
+  message:
+    ops:
+      - [source_embedding, species, {endpoint: sender, elements: 95, width: C}]
+      - [target_embedding, species, {endpoint: receiver, elements: 95, width: C}]
+      - [elements, concat, source_embedding, target_embedding]
+      - [features, concat, rbf, elements]
+      - [rad_func, radial_mlp, features, [C, C, 6C]]
+      - [src, sender, s]
+      - [dst, receiver, s]
+      - [pair, concat, src, dst]
+      - [gated, degree_gate, pair, rad_func]
+      - [local, rotate, gated]
+      - [[so2_linear_1, alpha, gates], so2_linear, local, {width: 2C, extra: [2C, 3C]}]
+      - [act, s2_swiglu, so2_linear_1, gates, [8, 8]]
+      - [so2_linear_2, so2_linear, act, {width: C}]
+      - [alpha_norm, head_norm, alpha, 4]
+      - [activated, smooth_leaky_relu, alpha_norm]
+      - [alpha_dot, head_score, activated, 4]
+      - [weights, attention, alpha_dot, window, {normalization: graph_softmax, eps: 1.0e-16}]
+      - [weighted, head_mul, weights, so2_linear_2]
+      - [global_value, rotate_inv, weighted]
+      - [aggregate, sum_receiver, global_value]
+      - [proj, so3_linear, aggregate, C]
+      - [scalar, degree, proj, 0]
+    returns: {s: proj, x: scalar}
+schedule: [message]

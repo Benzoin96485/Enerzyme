@@ -1,0 +1,402 @@
+{
+  "device": "Intel(R) Xeon(R) Gold 6130 CPU @ 2.10GHz",
+  "cpu_threads": 1,
+  "min_compact_edges": 1024,
+  "min_fused_edges": 1024,
+  "pytorch": "2.13.0+cu126",
+  "dtype": "float64",
+  "seed": 245,
+  "inputs": "Paired directed COO, mean degree 48, Z in {1,6,7,8,16}, uniform distances 0.6 to 5 Angstrom",
+  "models": "Default parameters, eV, Angstrom. SpookyNet and SO3LR include an external p=5 envelope.",
+  "method": "Median of ABBA groups after 3 warmups, CUDA events or perf_counter, extra peak allocation MiB",
+  "derivatives": "Cumulative radial gradient then random force VJP into distances and all learnable parameters",
+  "error": "Maximum over outputs of max(abs(new-old))/max(1,max(abs(old)))",
+  "repeats": 3,
+  "steps": 5,
+  "measurements": [
+    {
+      "layer": "spooky",
+      "nodes": 16,
+      "edges": 768,
+      "fused": false,
+      "forward": {
+        "previous_ms": 0.70453,
+        "current_ms": 0.59738,
+        "speedup": 1.179,
+        "max_scaled_error": 1.1302152142388213e-16
+      },
+      "forces": {
+        "previous_ms": 1.35621,
+        "current_ms": 1.11791,
+        "speedup": 1.213,
+        "max_scaled_error": 3.7643441232242483e-16
+      },
+      "mixed": {
+        "previous_ms": 3.25785,
+        "current_ms": 2.95521,
+        "speedup": 1.102,
+        "max_scaled_error": 5.652693926646719e-16
+      }
+    },
+    {
+      "layer": "so3lr",
+      "nodes": 16,
+      "edges": 768,
+      "fused": false,
+      "forward": {
+        "previous_ms": 0.88483,
+        "current_ms": 0.796,
+        "speedup": 1.112,
+        "max_scaled_error": 1.1443573151938941e-16
+      },
+      "forces": {
+        "previous_ms": 1.82136,
+        "current_ms": 1.58148,
+        "speedup": 1.152,
+        "max_scaled_error": 4.208195551207851e-16
+      },
+      "mixed": {
+        "previous_ms": 4.23017,
+        "current_ms": 2.76411,
+        "speedup": 1.53,
+        "max_scaled_error": 4.345493641824951e-16
+      }
+    },
+    {
+      "layer": "geodite",
+      "nodes": 16,
+      "edges": 768,
+      "fused": false,
+      "forward": {
+        "previous_ms": 0.55915,
+        "current_ms": 0.5587,
+        "speedup": 1.001,
+        "max_scaled_error": 0.0
+      },
+      "forces": {
+        "previous_ms": 0.90851,
+        "current_ms": 0.8178,
+        "speedup": 1.111,
+        "max_scaled_error": 8.717391198639067e-17
+      },
+      "mixed": {
+        "previous_ms": 2.20781,
+        "current_ms": 2.16787,
+        "speedup": 1.018,
+        "max_scaled_error": 3.3535861859872167e-16
+      }
+    },
+    {
+      "layer": "standard",
+      "nodes": 16,
+      "edges": 768,
+      "fused": false,
+      "forward": {
+        "previous_ms": 0.44553,
+        "current_ms": 0.39074,
+        "speedup": 1.14,
+        "max_scaled_error": 0.0
+      },
+      "forces": {
+        "previous_ms": 1.09663,
+        "current_ms": 1.08338,
+        "speedup": 1.012,
+        "max_scaled_error": 9.354649419790201e-17
+      },
+      "mixed": {
+        "previous_ms": 3.76423,
+        "current_ms": 3.56039,
+        "speedup": 1.057,
+        "max_scaled_error": 1.508660763180902e-16
+      }
+    },
+    {
+      "layer": "spooky",
+      "nodes": 32,
+      "edges": 1536,
+      "fused": false,
+      "forward": {
+        "previous_ms": 0.74099,
+        "current_ms": 0.65144,
+        "speedup": 1.137,
+        "max_scaled_error": 8.076536343717886e-17
+      },
+      "forces": {
+        "previous_ms": 1.50157,
+        "current_ms": 1.31407,
+        "speedup": 1.143,
+        "max_scaled_error": 1.3535699689549943e-16
+      },
+      "mixed": {
+        "previous_ms": 3.28015,
+        "current_ms": 2.83494,
+        "speedup": 1.157,
+        "max_scaled_error": 1.0944239593092505e-15
+      }
+    },
+    {
+      "layer": "so3lr",
+      "nodes": 32,
+      "edges": 1536,
+      "fused": false,
+      "forward": {
+        "previous_ms": 2.03087,
+        "current_ms": 1.6181,
+        "speedup": 1.255,
+        "max_scaled_error": 6.855563009896575e-17
+      },
+      "forces": {
+        "previous_ms": 1.93836,
+        "current_ms": 1.77177,
+        "speedup": 1.094,
+        "max_scaled_error": 2.1450195002637808e-16
+      },
+      "mixed": {
+        "previous_ms": 4.45452,
+        "current_ms": 3.59769,
+        "speedup": 1.238,
+        "max_scaled_error": 1.3869325486679166e-15
+      }
+    },
+    {
+      "layer": "geodite",
+      "nodes": 32,
+      "edges": 1536,
+      "fused": false,
+      "forward": {
+        "previous_ms": 0.67691,
+        "current_ms": 0.58446,
+        "speedup": 1.158,
+        "max_scaled_error": 0.0
+      },
+      "forces": {
+        "previous_ms": 1.44754,
+        "current_ms": 1.18184,
+        "speedup": 1.225,
+        "max_scaled_error": 6.512014428225453e-17
+      },
+      "mixed": {
+        "previous_ms": 2.94838,
+        "current_ms": 2.48607,
+        "speedup": 1.186,
+        "max_scaled_error": 1.4688908864949604e-15
+      }
+    },
+    {
+      "layer": "standard",
+      "nodes": 32,
+      "edges": 1536,
+      "fused": false,
+      "forward": {
+        "previous_ms": 0.67001,
+        "current_ms": 0.56992,
+        "speedup": 1.176,
+        "max_scaled_error": 0.0
+      },
+      "forces": {
+        "previous_ms": 1.29478,
+        "current_ms": 1.11645,
+        "speedup": 1.16,
+        "max_scaled_error": 1.1506812982691347e-16
+      },
+      "mixed": {
+        "previous_ms": 2.30597,
+        "current_ms": 1.97837,
+        "speedup": 1.166,
+        "max_scaled_error": 5.880357110952055e-17
+      }
+    },
+    {
+      "layer": "spooky",
+      "nodes": 512,
+      "edges": 24576,
+      "fused": false,
+      "forward": {
+        "previous_ms": 2.94528,
+        "current_ms": 2.47601,
+        "speedup": 1.19,
+        "max_scaled_error": 2.376160934213484e-16
+      },
+      "forces": {
+        "previous_ms": 5.14628,
+        "current_ms": 3.97377,
+        "speedup": 1.295,
+        "max_scaled_error": 3.988425670122299e-16
+      },
+      "mixed": {
+        "previous_ms": 18.86249,
+        "current_ms": 15.11599,
+        "speedup": 1.248,
+        "max_scaled_error": 9.103322548715184e-15
+      }
+    },
+    {
+      "layer": "so3lr",
+      "nodes": 512,
+      "edges": 24576,
+      "fused": false,
+      "forward": {
+        "previous_ms": 3.96147,
+        "current_ms": 2.39768,
+        "speedup": 1.652,
+        "max_scaled_error": 3.484386029020887e-16
+      },
+      "forces": {
+        "previous_ms": 6.13781,
+        "current_ms": 4.75981,
+        "speedup": 1.29,
+        "max_scaled_error": 5.603487238594352e-16
+      },
+      "mixed": {
+        "previous_ms": 20.68374,
+        "current_ms": 9.78322,
+        "speedup": 2.114,
+        "max_scaled_error": 1.0127104922275839e-14
+      }
+    },
+    {
+      "layer": "geodite",
+      "nodes": 512,
+      "edges": 24576,
+      "fused": false,
+      "forward": {
+        "previous_ms": 3.4424,
+        "current_ms": 1.21809,
+        "speedup": 2.826,
+        "max_scaled_error": 0.0
+      },
+      "forces": {
+        "previous_ms": 5.68785,
+        "current_ms": 2.36184,
+        "speedup": 2.408,
+        "max_scaled_error": 1.2907210425082265e-16
+      },
+      "mixed": {
+        "previous_ms": 19.25444,
+        "current_ms": 4.00203,
+        "speedup": 4.811,
+        "max_scaled_error": 9.27776692530025e-16
+      }
+    },
+    {
+      "layer": "standard",
+      "nodes": 512,
+      "edges": 24576,
+      "fused": false,
+      "forward": {
+        "previous_ms": 3.09766,
+        "current_ms": 1.27902,
+        "speedup": 2.422,
+        "max_scaled_error": 0.0
+      },
+      "forces": {
+        "previous_ms": 5.99211,
+        "current_ms": 2.24147,
+        "speedup": 2.673,
+        "max_scaled_error": 1.1223942609690764e-16
+      },
+      "mixed": {
+        "previous_ms": 19.27861,
+        "current_ms": 4.13289,
+        "speedup": 4.665,
+        "max_scaled_error": 1.236911105138374e-16
+      }
+    },
+    {
+      "layer": "spooky",
+      "nodes": 2048,
+      "edges": 98304,
+      "fused": false,
+      "forward": {
+        "previous_ms": 25.98437,
+        "current_ms": 17.20921,
+        "speedup": 1.51,
+        "max_scaled_error": 1.8178755337768643e-16
+      },
+      "forces": {
+        "previous_ms": 36.45116,
+        "current_ms": 25.33396,
+        "speedup": 1.439,
+        "max_scaled_error": 5.337734231271327e-16
+      },
+      "mixed": {
+        "previous_ms": 72.04286,
+        "current_ms": 60.98924,
+        "speedup": 1.181,
+        "max_scaled_error": 5.9831662837582e-16
+      }
+    },
+    {
+      "layer": "so3lr",
+      "nodes": 2048,
+      "edges": 98304,
+      "fused": false,
+      "forward": {
+        "previous_ms": 34.74854,
+        "current_ms": 7.81222,
+        "speedup": 4.448,
+        "max_scaled_error": 1.7230551041485288e-16
+      },
+      "forces": {
+        "previous_ms": 47.63228,
+        "current_ms": 15.95382,
+        "speedup": 2.986,
+        "max_scaled_error": 4.220572720472522e-16
+      },
+      "mixed": {
+        "previous_ms": 90.82302,
+        "current_ms": 34.66018,
+        "speedup": 2.62,
+        "max_scaled_error": 1.3496739431910027e-15
+      }
+    },
+    {
+      "layer": "geodite",
+      "nodes": 2048,
+      "edges": 98304,
+      "fused": false,
+      "forward": {
+        "previous_ms": 13.97472,
+        "current_ms": 4.07558,
+        "speedup": 3.429,
+        "max_scaled_error": 0.0
+      },
+      "forces": {
+        "previous_ms": 26.01241,
+        "current_ms": 6.53649,
+        "speedup": 3.98,
+        "max_scaled_error": 1.29313661539039e-16
+      },
+      "mixed": {
+        "previous_ms": 73.97326,
+        "current_ms": 11.24033,
+        "speedup": 6.581,
+        "max_scaled_error": 1.8746114474702387e-15
+      }
+    },
+    {
+      "layer": "standard",
+      "nodes": 2048,
+      "edges": 98304,
+      "fused": false,
+      "forward": {
+        "previous_ms": 24.4209,
+        "current_ms": 4.25238,
+        "speedup": 5.743,
+        "max_scaled_error": 0.0
+      },
+      "forces": {
+        "previous_ms": 28.84136,
+        "current_ms": 6.34752,
+        "speedup": 4.544,
+        "max_scaled_error": 1.692295992116498e-16
+      },
+      "mixed": {
+        "previous_ms": 66.78495,
+        "current_ms": 10.86814,
+        "speedup": 6.145,
+        "max_scaled_error": 1.942045579942508e-16
+      }
+    }
+  ]
+}

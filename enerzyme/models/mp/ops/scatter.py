@@ -16,12 +16,21 @@ import torch
 from torch import Tensor
 from torch.fx.experimental.symbolic_shapes import statically_known_true
 
+from ..nn.guards import has_hooks
+
 try:
     import torch_scatter as _torch_scatter
 except ImportError:  # pragma: no cover - optional dependency
     _torch_scatter = None
 
 TORCH_SCATTER_MAX_NUMEL = 4 * 2**20
+
+
+def validate_accumulation_precision(precision: str) -> str:
+    """Local reduction precision, independent of the model parameter dtype."""
+    if precision not in ("native", "float64"):
+        raise ValueError("accumulation_precision must be 'native' or 'float64'")
+    return precision
 
 
 def batch_size_from_counts(counts) -> Optional[int]:
@@ -51,6 +60,25 @@ def _use_torch_scatter(src: Tensor) -> bool:
     if _torch_scatter is None or torch.compiler.is_compiling():
         return False
     return src.numel() <= TORCH_SCATTER_MAX_NUMEL
+
+
+def affine_scatter_sum(layer, src: Tensor, index: Tensor, dim_size: int) -> Tensor:
+    """Sum a biased edge map with exactly one bias contribution per edge.
+
+    CPU Inductor can miscompile the expanded affine followed by index_add_
+    during force training. Reduce the inputs and row counts together there.
+    The original module call remains observable in eager mode and with hooks.
+    """
+    if (torch.compiler.is_compiling() and src.device.type == "cpu"
+            and src.dtype in (torch.float32, torch.float64) and not torch.is_autocast_enabled("cpu")
+            and type(layer) is torch.nn.Linear and layer.bias is not None
+            and not has_hooks(layer) and "forward" not in layer.__dict__
+            and not statically_known_true(index.numel() == 0)):
+        features = torch.cat((src, torch.ones_like(src[:, :1])), dim=-1)
+        pooled = scatter_sum(features, index, dim_size)
+        weight = torch.cat((layer.weight, layer.bias[:, None]), dim=-1)
+        return torch.nn.functional.linear(pooled, weight)
+    return scatter_sum(layer(src), index, dim_size)
 
 
 def scatter_sum(src: Tensor, index: Tensor, dim_size: Optional[int] = None, dim: int = 0) -> Tensor:
@@ -85,6 +113,16 @@ def scatter_sum(src: Tensor, index: Tensor, dim_size: Optional[int] = None, dim:
         else:
             out.index_add_(dim, index, src)
     return out.narrow(dim, 0, size).contiguous() if pad else out
+
+
+def component_sum(message: Tensor, index: Tensor, n: int) -> Tensor:
+    """Sum per-row component arrays without losing their original layout."""
+    # CPU Inductor can give wrong coordinate VJPs for three-axis index_add_
+    # and corrupt the residual when its output also feeds a concatenation.
+    # Keep the components of each edge in one row until after the reduction.
+    if torch.compiler.is_compiling() and message.device.type == "cpu":
+        return scatter_sum(message.flatten(1), index, n).unflatten(1, message.shape[1:])
+    return scatter_sum(message, index, n)
 
 
 def scatter_count(index: Tensor, dim_size: Optional[int] = None, dtype: torch.dtype = torch.float32) -> Tensor:

@@ -4,7 +4,21 @@ import torch
 from torch.nn import Module
 import torch.nn.functional as F
 import numpy as np
+from ..ops import batch_size_from_counts
 
+
+def molecule_mask(ctx, dtype: torch.dtype):
+    """Share the molecule membership mask across Performer calls on this graph."""
+    def build():
+        batch = ctx.batch
+        if batch is None or not batch.numel():
+            return 1, None
+        count = batch_size_from_counts(ctx.inputs.get("N"))
+        if count is None:
+            count = int(batch.max()) + 1
+        return count, (batch[:, None] == batch).to(dtype) if count > 1 else None
+
+    return ctx.cached(("molecule_mask", dtype), build)
 
 
 class Performer(Module):

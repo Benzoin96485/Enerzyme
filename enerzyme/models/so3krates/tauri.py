@@ -241,8 +241,9 @@ class Tauri(nn.Module):
         alpha = 0.5 * (a1[:, None] + a2)
         ca, cb, aa, ab = c1[:, None], c2, a1[:, None], a2
         c6 = 2 * ca * cb * aa * ab / (aa.square() * cb + ab.square() * ca)
-        gamma = TSQDODispersionEnergyLayer._gamma_cubic_fit(alpha)
-        p = 5.08 * alpha.pow(1 / 7)
+        root = alpha.pow(1 / 7)
+        gamma = TSQDODispersionEnergyLayer._gamma_from_root(root)
+        p = 5.08 * root
         R = r / BOHR
         v = (
             -c6 / (R.pow(6) + p.pow(6))

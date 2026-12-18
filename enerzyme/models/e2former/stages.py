@@ -5,6 +5,7 @@ import torch
 from ..mp.block import Block, BlockState
 from ..mp.core import Embed
 from ..mp.message.so2 import SphereHead
+from ..mp.nonlocal_.neighbors import TopKRequest
 from .cluster import FragmentTopology, pool_fragment_irreps, resolve_fragments, select_fragment_neighbors
 from .graph import build_topk_neighborhood, center_positions_by_batch
 from .wigner_otf import build_so2_wigner_frames
@@ -25,7 +26,8 @@ class NeighborhoodEmbed(Embed):
         z = inputs["Za"].long()
         batch = ctx.batch if ctx.batch is not None else z.new_zeros(ctx.num_nodes)
         graph = build_topk_neighborhood(inputs["Ra"].to(node.dtype), ctx.receiver, ctx.sender,
-                                       ctx.vec, ctx.rbf, max_neighbors=self.max_neighbors, batch_seg=batch)
+                                       ctx.vec, ctx.rbf, max_neighbors=self.max_neighbors, batch_seg=batch,
+                                       prepared=ctx.cache.get(TopKRequest(self.max_neighbors).force_cache_key))
         x = node.new_zeros(ctx.num_nodes, (self.lmax + 1) ** 2, self.projection.out_features)
         x[:, 0, :] = self.projection(node)
         x = x + self.degree(z, graph["edge_vec"], graph["attn_mask"], graph["attn_weight"], graph["f_sparse_idx_node"])
@@ -77,6 +79,9 @@ class FragmentGraph(Block):
         ids, centers, neighbors = self._fragments(pos, batch_seg, cluster_ids)
         return FragmentTopology(ids, torch.bincount(ids, minlength=len(centers)), neighbors)
 
+    def _radial_features(self, graph, ctx):
+        return self.radial(graph["edge_dis"]).masked_fill(graph["attn_mask"], 0.0)
+
     def forward(self, state, ctx):
         pos, batch = state.aux["pos"], state.aux["batch"]
         topology = ctx.cache.get("lsr_fragments")
@@ -86,7 +91,7 @@ class FragmentGraph(Block):
         else:
             ids = topology.ids
             centers, graph = topology.geometry(pos)
-        weights = self.radial(graph["edge_dis"]).masked_fill(graph["attn_mask"], 0.0)
+        weights = self._radial_features(graph, ctx)
         if self.use_frames and centers.shape[0]:
             graph.update(build_so2_wigner_frames(pos, centers, self.lmax,
                                                  l3_sequential=self.paths, training=self.training))

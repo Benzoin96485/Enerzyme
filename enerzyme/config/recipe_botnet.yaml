@@ -1,0 +1,67 @@
+# BOTNet with two body-ordered convolutions and a readout on each layer.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 16
+        num_rbf: 8
+        max_Za: 94
+        cutoff_sr: 4.0
+        e3nn_codegen: fx
+        cuda_force_inference: joint
+        recipe:
+          schema: 2
+          # Send from i to j with harmonics of R_j - R_i.
+          edge_convention: swap
+          harmonics_sign: -1
+          vectors: false
+          sphere: {lmax: 2, mmax: 2, edge_sign: -1}
+          element_types: 95
+          output_state: s
+          output_mode: layers
+          blocks:
+            first:
+              ops:
+                - [up, irreps_linear, x, Cx0e]
+                - [weights, radial_mlp, rbf, {widths: [64, 64, 64, 3C], style: e3nn}]
+                - &convolution
+                  sequence:
+                    - [neighbor, sender, up]
+                    - [sh, irreps_harmonics, 2]
+                    - [message, irreps_tp, neighbor, sh, weights, [0e, 1o, 2e]]
+                    - [aggregate, sum_receiver, message]
+                    - [mixed, irreps_linear, aggregate, &tower Cx0e + Cx1o + Cx2e]
+                - [selected, irreps_fc, mixed, attributes, *tower]
+                - [updated, irreps_to_sphere, selected]
+              returns: {x: x, s: updated}
+            residual:
+              ops:
+                - [features, sphere_to_irreps, s]
+                - [up, irreps_linear, features, *tower]
+                # The three input degrees give 3 + 4 + 4 allowed paths.
+                - [weights, radial_mlp, rbf, {widths: [64, 64, 64, 11C], style: e3nn}]
+                - *convolution
+                - [skip, irreps_fc, features, attributes, *tower]
+                - [result, add, mixed, skip]
+                - [updated, irreps_to_sphere, result]
+              returns: {x: x, s: updated}
+          schedule: [first, residual]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: mace, trainable: false, polynomial_p: 6}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: BOTNetEnergyReadout
+          params: {MLP_irreps: 16x0e, gate: silu}
+        - name: AtomicAffine
+          params:
+            shifts: {Ea: {values: 0.0, learnable: true}}
+            scales: {Ea: {values: 1.0, learnable: true}}
+        - name: EnergyReduce
+        - name: Force

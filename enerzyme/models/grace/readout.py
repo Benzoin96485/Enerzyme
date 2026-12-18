@@ -21,6 +21,7 @@ from torch import Tensor
 from torch.nn import Linear, Module, Parameter, Sequential, SiLU, Tanh
 
 from ..layers._base_layer import BaseFFLayer
+from ..mp.repr import FeatureLayout
 
 
 def _power(values: Tensor, exponent: float, epsilon: float) -> Tensor:
@@ -33,7 +34,7 @@ def _power(values: Tensor, exponent: float, epsilon: float) -> Tensor:
 
 
 class GRACEEnergyReadout(BaseFFLayer):
-    """Per-atom energy from GRACE densities."""
+    """Per-atom energy from GRACE densities or explicitly selected scalar features."""
 
     def __init__(
         self,
@@ -42,20 +43,24 @@ class GRACEEnergyReadout(BaseFFLayer):
         hidden: Optional[int] = None,
         activation: Optional[str] = None,
         fs_terms: Optional[Sequence[Sequence[float]]] = None,
+        head: Optional[str] = None,
     ) -> None:
         super().__init__(
             input_fields={"atom_feature", "Za"},
             output_fields={"Ea"},
         )
-        core = _find_grace_core(built_layers)
+        core = _find_grace_core(built_layers, explicit_head=head is not None)
+        if getattr(core, "is_grace_core", False):
+            self.n_densities = int(core.n_densities)
+            head = core.readout_head if head is None else head
+            hidden = core.readout_hidden if hidden is None else hidden
+            activation = core.readout_activation if activation is None else activation
+            fs_terms = core.fs_terms if fs_terms is None else fs_terms
+        else:
+            self.n_densities = int(core.feature_spec.scalar_width)
         self.max_Za = int(max_Za)
-        self.n_densities = int(core.n_densities)
-        self.head = str(core.readout_head)
+        self.head = str(head)
         self.shift = Parameter(torch.zeros(self.max_Za + 1))
-        hidden_width = int(core.readout_hidden if hidden is None else hidden)
-        activation_name = (
-            str(core.readout_activation) if activation is None else str(activation)
-        )
         self.mlp: Optional[Module] = None
         self.coeff: Optional[Parameter] = None
         self.register_buffer("powers", torch.empty(0), persistent=False)
@@ -63,6 +68,9 @@ class GRACEEnergyReadout(BaseFFLayer):
         if self.head == "linear_mlp":
             nonlinear = self.n_densities - 1
             if nonlinear > 0:
+                if hidden is None or activation is None:
+                    raise ValueError("linear_mlp requires hidden and activation for scalar features")
+                hidden_width, activation_name = int(hidden), str(activation)
                 if hidden_width < 1:
                     raise ValueError(
                         f"linear_mlp hidden width must be >= 1, got {hidden_width}"
@@ -78,7 +86,9 @@ class GRACEEnergyReadout(BaseFFLayer):
                     Linear(hidden_width, 1),
                 )
         elif self.head == "finnis_sinclair":
-            terms = tuple(core.fs_terms if fs_terms is None else fs_terms)
+            if fs_terms is None:
+                raise ValueError("finnis_sinclair requires fs_terms for scalar features")
+            terms = tuple(fs_terms)
             if len(terms) != self.n_densities:
                 raise ValueError(
                     f"FS head has {len(terms)} terms but the Core emitted "
@@ -88,6 +98,17 @@ class GRACEEnergyReadout(BaseFFLayer):
             powers = [float(term[1]) for term in terms]
             self.coeff = Parameter(torch.tensor(coefficients))
             self.register_buffer("powers", torch.tensor(powers), persistent=False)
+            # The exponents select fixed formulas. Avoid a device-to-host sync
+            # and data-dependent branching on CUDA in every force evaluation.
+            self._exponents = tuple(self.powers.tolist())
+            # Fractional powers amplify small density roundoff near zero in
+            # the mixed coordinate/weight derivative of a sparse CG ladder.
+            # Keep the restriction specific to that combination and FP32.
+            if isinstance(core, Module) and any(0 < exponent < 1 for exponent in self._exponents):
+                from ..mp.equivariant.product_ladder import SparseCGProduct
+
+                if any(isinstance(module, SparseCGProduct) for module in core.modules()):
+                    self._native_cpu_inductor_forces = torch.float32
         else:
             raise ValueError(f"Unknown GRACE readout head {self.head!r}")
 
@@ -103,15 +124,21 @@ class GRACEEnergyReadout(BaseFFLayer):
                 energy = energy + self.mlp(atom_feature[:, 1:]).squeeze(-1)
         else:
             terms = [
-                self.coeff[index] * _power(atom_feature[:, index], float(power), self.epsilon)
-                for index, power in enumerate(self.powers.tolist())
+                self.coeff[index] * _power(atom_feature[:, index], power, self.epsilon)
+                for index, power in enumerate(self._exponents)
             ]
             energy = torch.stack(terms, dim=-1).sum(dim=-1)
         return energy + self.shift[Za]
 
 
-def _find_grace_core(built_layers: List[Module]) -> Module:
+def _find_grace_core(built_layers: List[Module], *, explicit_head: bool = False) -> Module:
     for layer in reversed(built_layers):
         if getattr(layer, "is_grace_core", False):
             return layer
-    raise TypeError("GRACEEnergyReadout must follow the GRACE preset in the layer list")
+        spec = getattr(layer, "feature_spec", None)
+        if spec is not None:
+            stacked = getattr(getattr(layer, "head", None), "output_mode", None) == "layers"
+            if explicit_head and spec.layout == FeatureLayout.SCALAR and spec.num_taps == 1 and not stacked:
+                return layer
+            break
+    raise TypeError("GRACEEnergyReadout needs the GRACE preset or single-step scalar features and explicit head")

@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# The edge convolution uses twice the state width. The final degree-wise
+# map can reduce the channel count before rotating back to global axes.
+schema: 2
+channels: 32
+num_rbf: 16
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+sphere: {lmax: 2, mmax: 1, edge_sign: 1}
+blocks:
+  transport:
+    ops:
+      - [radial, radial_mlp, rbf, [C, 3C]]
+      - [src, sender, s]
+      - [gated, degree_gate, src, radial]
+      - [wide, so3_linear, gated, 2C]
+      - [local, rotate, wide]
+      - [mixed, so2_linear, local, {width: 2C}]
+      - [world, rotate_inv, mixed]
+      - [value, so3_linear, world, C]
+      - [message, mul, window, value]
+      - [delta, sum_receiver, message]
+      - [next_s, add, s, delta]
+      - [next_x, degree, next_s, 0]
+    returns: {s: next_s, x: next_x}
+schedule: [transport, transport]

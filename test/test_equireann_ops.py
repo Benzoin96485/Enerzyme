@@ -32,10 +32,12 @@ def _rotation(seed: int = 0, improper: bool = False) -> torch.Tensor:
 
 
 def test_packed_orbitals_preserve_recursive_density_and_force_loss_gradients():
+    from enerzyme.models.layers.rbf import SpeciesGaussianRBFLayer
     from enerzyme.models.reann.blocks import OrbitalEmbed, _project_orbitals
 
     torch.manual_seed(560)
-    embed = OrbitalEmbed(4, 3, 5., 3, 2, 5, 0.1)
+    radial = SpeciesGaussianRBFLayer(max_Za=3, num_rbf=2, cutoff_sr=5.).double()
+    embed = OrbitalEmbed(4, 3, 2, 5, 0.1, radial)
     embed.enable_orbital_messages(2)
     embed.double()
     receiver = torch.tensor([0, 0, 1, 1, 2, 2])
@@ -48,14 +50,14 @@ def test_packed_orbitals_preserve_recursive_density_and_force_loss_gradients():
         shell = embed.packed_shells if packed else embed.l_of_channel
         layout = (embed.representatives, embed.multiplicities) if packed else None
         pair, cutoff = pair_gaussian_orbitals(receiver, sender, vec, vec.norm(dim=1), species,
-                                              embed.rs, embed.inta, 3, 5., symmetric_channels=layout)
+                                              radial.rs, radial.inta, 3, 5., symmetric_channels=layout)
         for i in range(3):
             psi = aggregate_weighted_orbitals(pair, coeff, receiver, sender, 3)
             density = _project_orbitals(psi, embed.hyper[i], shell, packed)
             if i < 2:
                 pair = add_neighbor_orbital(pair, psi, sender, cutoff)
         force, = torch.autograd.grad(density.sum(), vec, create_graph=True)
-        gradient = torch.autograd.grad(force.square().sum(), (coeff, embed.rs, embed.inta, embed.hyper))
+        gradient = torch.autograd.grad(force.square().sum(), (coeff, radial.rs, radial.inta, embed.hyper))
         return (density, force, *gradient)
 
     assert embed.representatives.numel() == 20

@@ -19,20 +19,12 @@ import math
 import torch
 import torch.nn.functional as F
 from torch import Tensor
-from torch.nn import Dropout, LayerNorm, Linear, Module, ModuleList, Sequential, SiLU
+from torch.nn import LayerNorm, Linear, Module, ModuleList, Sequential, SiLU
 
+from ..nn.drop import NativeDropout as _FragmentDropout
 from ..nn.field_norm import VecLayerNorm
 from ..nn.mlp import xavier_linear
 from ..ops import scatter_sum
-
-
-class _FragmentDropout(Dropout):
-    def forward(self, values: Tensor) -> Tensor:
-        # Functional dropout queries numel under a coordinate VJP. The native
-        # operator accepts a symbolic fragment count and saves the sampled mask.
-        if torch.compiler.is_compiling() and self.training and 0 < self.p < 1 and not self.inplace:
-            return torch.ops.aten.native_dropout.default(values, self.p, True)[0]
-        return super().forward(values)
 
 
 class FragmentLR(Module):

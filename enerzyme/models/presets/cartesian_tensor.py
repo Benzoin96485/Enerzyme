@@ -22,11 +22,15 @@ def camp(
     avg_num_neighbors: Optional[float] = None,
     output_mlp_hidden_layers: Optional[Sequence[int]] = None,
     atomic_numbers: Optional[Sequence[int]] = None,
+    built_layers=None,
 ) -> ComposableCore:
-    """Atomic moments of species-pair Chebyshev expansions and a tapped scalar head."""
-    from ..camp.moment import CAMPEmbed, CAMPLayer
+    """Atomic and hyper moments of projected edge gates, with scalar taps."""
+    from ..camp.moment import CAMPEmbed, CAMPLayer, channel_mixes
     from ..camp.presets import resolve_camp_preset
-    from ..camp.radial import resolve_hidden_layers, species_lookup
+    from ..camp.radial import legacy_radial_keys
+    from ..camp.rules import atomic_paths
+    from ..layers.camp_radial import CAMPRadialLayer
+    from ..mp.radial_stack import build_radial_stack, producer, register_radial_inputs
 
     spec = resolve_camp_preset(
         preset,
@@ -56,34 +60,60 @@ def camp(
         raise ValueError(
             f"avg_num_neighbors must be positive, got {spec['avg_num_neighbors']}"
         )
-    lookup, n_species = species_lookup(max_Za, atomic_numbers)
     width = int(dim_embedding)
     rank = int(spec["max_v"])
     depth = int(spec["num_layers"])
     degree = int(spec["max_chebyshev_degree"])
-    hidden = resolve_hidden_layers(spec["radial_mlp_hidden_layers"], width)
-    blocks = [
-        CAMPLayer(
-            n_channels=width, n_species=n_species, max_v=rank,
-            max_in_rank=0 if index == 0 else rank,
+    incoming = [0] + [rank] * (depth - 1)
+    counts = tuple(sum(len(atomic_paths(rank, limit, out)) for out in range(rank + 1)) for limit in incoming)
+    num_rbf = width * sum(counts)
+    radial = producer(built_layers, "rbf")
+    if radial is None:
+        radial = CAMPRadialLayer(width, max_Za, cutoff_sr)
+    pair_tables = isinstance(radial, CAMPRadialLayer)
+    if pair_tables:
+        if not radial.banks:
+            radial.bind_paths(
+                counts, degree=degree, envelope_p=spec["envelope_p"],
+                hidden=spec["radial_mlp_hidden_layers"], atomic_numbers=atomic_numbers,
+            )
+        if radial.path_counts != counts or radial.dim_embedding != width or radial.max_Za != max_Za:
+            raise ValueError("CAMPRadial path counts, dim_embedding and max_Za must match the CAMP Core")
+        atomic_numbers = radial.atomic_numbers
+        degree = radial.max_chebyshev_degree
+        spec["envelope_p"] = radial.envelope_p
+    if getattr(radial, "num_rbf", num_rbf) != num_rbf or getattr(radial, "cutoff_sr", cutoff_sr) != cutoff_sr:
+        raise ValueError(f"CAMP needs num_rbf={num_rbf} and cutoff_sr={cutoff_sr} from its radial layer")
+    blocks = []
+    offset = 0
+    for index, count in enumerate(counts):
+        # Preserve the initialization order of older stacks and seeded fits.
+        pre_mix = channel_mixes(width, incoming[index])
+        if pair_tables:
+            radial.add_projection(index)
+        blocks.append(CAMPLayer(
+            n_channels=width, max_v=rank, pre_mix=pre_mix,
+            radial_offset=offset, radial_width=count * width,
             max_out_rank=0 if index == depth - 1 else rank,
             residual=index > 0, avg_num_neighbors=spec["avg_num_neighbors"],
-            degree=degree, cutoff=cutoff_sr, envelope_p=spec["envelope_p"], radial_hidden=hidden,
-        )
-        for index in range(depth)
-    ]
-    return ComposableCore(
-        CAMPEmbed(width, lookup, rank), blocks, FeatureHead("layers"),
-        GraphRequires(rbf=False, optional_cutoff_values=False),
+        ))
+        offset += count * width
+    core = ComposableCore(
+        CAMPEmbed(width, rank, num_rbf), blocks, FeatureHead("layers"),
+        GraphRequires(distances=False, optional_cutoff_values=False),
+        builder=build_radial_stack, num_rbf=num_rbf,
         preset=preset, is_camp_core=True, _cpu_force_training_option="cpp.simdlen",
         dim_embedding=width, max_Za=max_Za,
-        n_species=n_species, cutoff_sr=cutoff_sr, max_v=rank, num_layers=depth,
+        n_species=max_Za + 1 if atomic_numbers is None else len(atomic_numbers),
+        cutoff_sr=cutoff_sr, max_v=rank, num_layers=depth,
         max_chebyshev_degree=degree, envelope_p=spec["envelope_p"], avg_num_neighbors=spec["avg_num_neighbors"],
         output_mlp_hidden_layers=spec["output_mlp_hidden_layers"],
         atomic_numbers=None if atomic_numbers is None else list(atomic_numbers),
         dim_feature_out=width, num_output_blocks=depth, feature_irreps=f"{width}x0e",
-        positional_fields=('atom_embedding', 'Za', 'Dij_sr', 'vij_sr', 'idx_i_sr', 'idx_j_sr'),
+        positional_fields=('atom_embedding', 'Za', 'Dij_sr', 'vij_sr', 'idx_i_sr', 'idx_j_sr', 'rbf'),
     )
+    legacy = legacy_radial_keys(radial.banks, blocks) if pair_tables else {}
+    return register_radial_inputs(core, radial, legacy)
 
 
 def cace(
@@ -178,7 +208,9 @@ def cace(
     return ComposableCore(
         embed, blocks, FeatureHead("concat", include_embedding=True), GraphRequires(),
         # Vectorized CPU kernels can corrupt memory in the density derivatives.
-        is_cace_core=True, _cpu_force_training_option="cpp.simdlen", _cpu_force_inference_option="cpp.simdlen",
+        architecture="cace", is_cace_core=True,
+        _cpu_force_training_option="cpp.simdlen", _cpu_force_inference_option="cpp.simdlen",
+        _joint_cpu_force_inference=True, _joint_cuda_force_inference=True,
         dim_feature_out=width, feature_irreps=f"{width}x0e",
         preset=preset, dim_embedding=dim_embedding, cutoff_sr=cutoff_sr,
         num_rbf=num_rbf, lmax=lmax, max_nu=max_nu,
@@ -197,11 +229,14 @@ def grace(
     preset: Optional[str] = "1L",
     avg_n_neigh: float = 1.0,
     rms_epsilon: float = 1e-6,
+    built_layers=None,
 ) -> ComposableCore:
     """Recursive ACE order blocks with species-dependent density projection."""
     from ..grace.blocks import GRACEBlock, GRACEEmbed, GRACEDensityHead
+    from ..mp.radial_stack import build_radial_stack, producer, register_radial_inputs
     from ..grace.coupling import DensityProjection
     from ..grace.presets import resolve_grace_preset
+    from ..layers.grace_radial import GRACERadialLayer, projection_widths
 
     name, config = resolve_grace_preset(preset)
     if dim_embedding < 1:
@@ -214,11 +249,6 @@ def grace(
     max_Za = int(max_Za)
     dim_embedding = int(dim_embedding)
     cutoff_sr = float(cutoff_sr)
-    basis_type = str(config["basis"])
-    n_rad_base = int(config["n_rad_base"])
-    cutoff_order = int(config["cutoff_order"])
-    radial_hidden = int(config["radial_hidden"])
-    radial_activation = str(config["radial_activation"])
     readout_head = str(config["readout"])
     readout_hidden = int(config["readout_hidden"])
     readout_activation = str(config["radial_activation"])
@@ -246,6 +276,16 @@ def grace(
     dim_feature_out = n_densities
     feature_irreps = f"{n_densities}x0e"
 
+    widths = projection_widths(config)
+    radial = producer(built_layers, "rbf")
+    if radial is None:
+        radial = GRACERadialLayer(cutoff_sr)
+    if isinstance(radial, GRACERadialLayer) and not radial.networks:
+        radial.bind_preset(config)
+    if (getattr(radial, "widths", widths) != widths or getattr(radial, "num_rbf", sum(widths)) != sum(widths)
+            or getattr(radial, "cutoff_sr", cutoff_sr) != cutoff_sr):
+        raise ValueError("GRACERadial projection widths and cutoff must match the GRACE Core")
+    radial_offset = 0
     built = []
     for index, spec in enumerate(layer_specs):
         incoming = None
@@ -265,15 +305,12 @@ def grace(
                 )
             outgoing_lmax = int(spec["indicator_lmax"])
             outgoing_channels = int(layer_specs[index + 1]["orders"][0].channels)
+        if isinstance(radial, GRACERadialLayer):
+            radial.add_projection(index)
         built.append(
             GRACEBlock(
                 spec["orders"],
-                n_basis=n_rad_base,
-                cutoff=cutoff_sr,
-                cutoff_order=cutoff_order,
-                basis=basis_type,
-                radial_hidden=radial_hidden,
-                radial_activation=radial_activation,
+                radial_offset=radial_offset,
                 embedding_dim=dim_embedding,
                 incoming_lmax=incoming,
                 outgoing_lmax=outgoing_lmax,
@@ -283,6 +320,7 @@ def grace(
                 epsilon=rms_epsilon,
             )
         )
+        radial_offset += widths[index]
     flat_channels = [
         channels for layer_channels in order_channels for channels in layer_channels
     ]
@@ -290,21 +328,29 @@ def grace(
         flat_channels, n_densities, max_Za + 1
     )
     max_l = max(layer.lmax for layer in built)
-    return ComposableCore(
-        GRACEEmbed(dim_embedding, avg_n_neigh, max_l), built, GRACEDensityHead(density),
-        GraphRequires(rbf=False, optional_cutoff_values=False, harmonics=(HarmonicsRequest(max_l),)),
+    core = ComposableCore(
+        GRACEEmbed(dim_embedding, avg_n_neigh, max_l, sum(widths)), built, GRACEDensityHead(density),
+        GraphRequires(distances=False, optional_cutoff_values=False, harmonics=(HarmonicsRequest(max_l),)),
+        builder=build_radial_stack, num_rbf=sum(widths),
         is_grace_core=True, num_blocks=1, _cpu_force_training_option="cpp.simdlen",
         _cpu_force_inference_option="cpp.simdlen",
         preset=preset, max_Za=max_Za, dim_embedding=dim_embedding,
-        cutoff_sr=cutoff_sr, basis_type=basis_type, n_rad_base=n_rad_base,
-        cutoff_order=cutoff_order, radial_hidden=radial_hidden, radial_activation=radial_activation,
+        cutoff_sr=cutoff_sr,
+        basis_type=getattr(radial, "basis", type(radial).__name__), n_rad_base=getattr(radial, "n_basis", None),
+        cutoff_order=getattr(radial, "cutoff_order", None), radial_hidden=getattr(radial, "hidden", None),
+        radial_activation=getattr(radial, "activation", None),
         readout_head=readout_head, readout_hidden=readout_hidden, readout_activation=readout_activation,
         recommended_embedding=recommended_embedding, recommended_cutoff=recommended_cutoff, fs_terms=fs_terms,
         rms_epsilon=rms_epsilon, n_densities=n_densities, num_layers=num_layers,
         order_channels=order_channels, order_lmax=order_lmax, indicator_lmax=indicator_lmax,
         dim_feature_out=dim_feature_out, feature_irreps=feature_irreps, max_l=max_l,
-        positional_fields=('atom_embedding', 'Za', 'Dij_sr', 'vij_sr', 'idx_i_sr', 'idx_j_sr'),
+        positional_fields=('atom_embedding', 'Za', 'Dij_sr', 'vij_sr', 'idx_i_sr', 'idx_j_sr', 'rbf'),
     )
+    legacy = {
+        f"blocks.{i}.radial.network.{key}": f"networks.{i}.{key}"
+        for i, network in enumerate(getattr(radial, "networks", ())) for key in network.state_dict()
+    }
+    return register_radial_inputs(core, radial, legacy)
 
 
 def facto(
@@ -320,11 +366,14 @@ def facto(
     tensor_transport: Optional[bool] = None,
     residual_scale: Optional[float] = None,
     rms_epsilon: float = 1e-6,
+    built_layers=None,
 ) -> ComposableCore:
     """Hierarchical atom-centered tensor updates with matching isolated-atom taps."""
     from ..facto.blocks import FACTOBlock, FACTOEmbed, FACTOHead
     from ..facto.defaults import resolve_facto_config, _validate_config
     from ..facto.interaction import RESIDUAL_SCALE
+    from ..layers.gaussian_filters import FACTORadialLayer
+    from ..mp.radial_stack import build_radial_stack, producer, register_radial_inputs
 
     config = resolve_facto_config(
         preset,
@@ -355,7 +404,14 @@ def facto(
     dim_feature_out = scalar_dim
     feature_irreps = f"{scalar_dim}x0e"
 
-    embed = FACTOEmbed(max_Za, scalar_dim, num_radial, tensor_channels, cutoff_sr, r_short)
+    embed = FACTOEmbed(max_Za, scalar_dim, tensor_channels)
+    radial = producer(built_layers, "rbf")
+    if radial is None:
+        radial = FACTORadialLayer(cutoff_sr)
+    if not isinstance(radial, FACTORadialLayer) or radial.cutoff_sr != cutoff_sr:
+        raise ValueError("FACTO needs FACTORadial at the Core cutoff")
+    # Preserve the seeded order of the elemental, radial and block weights.
+    radial.bind(scalar_dim, tensor_channels, num_radial, r_short)
     blocks = [
         FACTOBlock(
             scalar_dim, tensor_channels, num_groups, update_tensors=index + 1 < num_blocks,
@@ -363,8 +419,10 @@ def facto(
         )
         for index in range(num_blocks)
     ]
-    return ComposableCore(
-        embed, blocks, FACTOHead(), GraphRequires(rbf=False, optional_cutoff_values=False),
+    core = ComposableCore(
+        embed, blocks, FACTOHead(),
+        GraphRequires(distances=False, optional_cutoff_values=False, fields=("edge_envelope_weight",)),
+        builder=build_radial_stack, num_rbf=radial.num_rbf,
         node_field="Za", emits_isolated_atom_feature=True,
         max_Za=max_Za, cutoff_sr=cutoff_sr, r_short=r_short,
         preset=preset, scalar_dim=scalar_dim, num_groups=num_groups,
@@ -372,8 +430,10 @@ def facto(
         tensor_transport=tensor_transport, residual_scale=residual_scale, rms_epsilon=rms_epsilon,
         lmax=lmax, num_output_blocks=num_output_blocks, dim_feature_out=dim_feature_out,
         feature_irreps=feature_irreps,
-        positional_fields=('Za', 'Dij_sr', 'vij_sr', 'idx_i_sr', 'idx_j_sr'),
+        positional_fields=('Za', 'Dij_sr', 'vij_sr', 'idx_i_sr', 'idx_j_sr', 'rbf', 'edge_envelope_weight'),
     )
+    legacy = {f"embed.geometry.{k}": f"filters.{k}" for k in radial.filters.state_dict()}
+    return register_radial_inputs(core, radial, legacy, window=radial)
 
 
 def reann(
@@ -381,7 +441,7 @@ def reann(
     max_Za: int = 94,
     cutoff_sr: float = 5.0,
     lmax: int = 2,
-    nwave: int = 8,
+    nwave: Optional[int] = None,
     n_orbit: Optional[int] = None,
     num_iterations: int = 1,
     nblock: int = 1,
@@ -392,11 +452,13 @@ def reann(
     elemental: bool = False,
     atomic_numbers: Optional[Sequence[int]] = None,
     coeff_init: float = 0.1,
+    num_rbf: Optional[int] = None,
+    built_layers=None,
 ) -> ComposableCore:
     return _orbital_core(
         dim_embedding, max_Za, cutoff_sr, lmax, nwave, n_orbit, num_iterations,
         nblock, hidden_dims, activation, layer_norm, dropout, elemental, atomic_numbers, coeff_init,
-        pass_orbitals=False,
+        built_layers=built_layers, num_rbf=num_rbf, pass_orbitals=False,
     )
 
 
@@ -405,7 +467,7 @@ def equireann(
     max_Za: int = 94,
     cutoff_sr: float = 6.0,
     lmax: int = 2,
-    nwave: int = 20,
+    nwave: Optional[int] = None,
     n_orbit: Optional[int] = None,
     num_iterations: int = 2,
     nblock: int = 1,
@@ -416,20 +478,23 @@ def equireann(
     elemental: bool = False,
     atomic_numbers: Optional[Sequence[int]] = None,
     coeff_init: float = 0.1,
+    num_rbf: Optional[int] = None,
+    built_layers=None,
 ) -> ComposableCore:
     return _orbital_core(
         dim_embedding, max_Za, cutoff_sr, lmax, nwave, n_orbit, num_iterations,
         nblock, hidden_dims, activation, layer_norm, dropout, elemental, atomic_numbers, coeff_init,
-        pass_orbitals=True,
+        built_layers=built_layers, num_rbf=num_rbf, pass_orbitals=True,
     )
 
 
 def _orbital_core(
     dim_embedding, max_Za, cutoff_sr, lmax, nwave, n_orbit, num_iterations, nblock, hidden_dims,
-    activation, layer_norm, dropout, elemental, atomic_numbers, coeff_init, *, pass_orbitals,
+    activation, layer_norm, dropout, elemental, atomic_numbers, coeff_init, *, built_layers, num_rbf, pass_orbitals,
 ):
     from functools import partial
-    from ..reann.blocks import OrbitalEmbed, OrbitalUpdate, build_orbital_stack
+    from ..mp.radial_stack import build_radial_stack, register_radial_inputs
+    from ..reann.blocks import OrbitalEmbed, OrbitalUpdate, orbital_inputs
     from ..reann.density import default_n_orbit
     from ..reann.network import REANNMLP, resolve_reann_activation
 
@@ -441,6 +506,10 @@ def _orbital_core(
         raise ValueError(f"cutoff_sr must be positive, got {cutoff_sr}")
     if int(lmax) < 0 or int(lmax) > 6:
         raise ValueError(f"lmax must lie in 0..6, got {lmax}")
+    nwave, radial, window = orbital_inputs(
+        built_layers, int(max_Za), float(cutoff_sr), nwave,
+        num_rbf if num_rbf is not None else (20 if pass_orbitals else 8),
+    )
     if int(nwave) < 1:
         raise ValueError(f"nwave must be >= 1, got {nwave}")
     if int(num_iterations) < 0:
@@ -479,7 +548,7 @@ def _orbital_core(
     coeff_init = float(coeff_init)
     dim_feature_out = n_orbit
     feature_irreps = f"{n_orbit}x0e"
-    embed = OrbitalEmbed(dim_embedding, max_Za, cutoff_sr, lmax, nwave, n_orbit, coeff_init)
+    embed = OrbitalEmbed(dim_embedding, lmax, nwave, n_orbit, coeff_init, radial)
     network = partial(REANNMLP, n_in=n_orbit, n_out=nwave, hidden_dims=hidden_dims,
                       nblock=nblock, activation=activation, layer_norm=layer_norm, dropout=dropout)
     blocks = [
@@ -488,9 +557,9 @@ def _orbital_core(
     ]
     if pass_orbitals:
         embed.enable_orbital_messages(num_iterations)
-    return ComposableCore(
-        embed, blocks, FeatureHead(), GraphRequires(rbf=False, optional_cutoff_values=False),
-        builder=build_orbital_stack,
+    core = ComposableCore(
+        embed, blocks, FeatureHead(), GraphRequires(distances=False, optional_cutoff_values=False),
+        builder=build_radial_stack, num_rbf=nwave,
         dim_embedding=dim_embedding, max_Za=max_Za, cutoff_sr=cutoff_sr,
         lmax=lmax, nwave=nwave, n_orbit=n_orbit,
         num_iterations=num_iterations, nblock=nblock, hidden_dims=hidden_dims,
@@ -499,36 +568,56 @@ def _orbital_core(
         dim_feature_out=dim_feature_out, feature_irreps=feature_irreps,
         positional_fields=('atom_embedding', 'Za', 'idx_i_sr', 'idx_j_sr', 'vij_sr', 'Dij_sr'),
     )
+    legacy = {f"embed.{key}": key for key in ("rs", "inta") if hasattr(radial, key)}
+    return register_radial_inputs(core, radial, legacy, window)
 
 
 def dpa4c(
     dim_embedding: int,
     channels: Optional[int] = None,
     lmax: int = 2,
-    radial_modes: int = 0,
-    n_radial: int = 16,
-    basis_type: str = "bessel",
+    radial_modes: Optional[int] = None,
+    n_radial: Optional[int] = None,
+    basis_type: Optional[str] = None,
     cutoff_sr: float = 6.0,
+    built_layers=None,
 ) -> ComposableCore:
-    from ..dpa4c.blocks import DPA4CBlock, DPA4CHead, build_descriptor_stack
-    from ..mp.core import DelegatingCore, FieldEmbed
+    from ..dpa4c.blocks import DPA4CBlock, DPA4CHead, DescriptorCore, build_descriptor_stack
+    from ..layers.dpa4c_radial import DPA4CRadialLayer
+    from ..mp.core import FieldEmbed
+    from ..mp.radial_stack import producer, register_radial_inputs
 
-    block = DPA4CBlock(dim_embedding, channels, lmax, radial_modes, n_radial, basis_type, cutoff_sr)
+    radial = producer(built_layers, "rbf")
+    if radial is None:
+        radial = DPA4CRadialLayer(dim_embedding, cutoff_sr, n_radial, basis_type, radial_modes)
+    elif not isinstance(radial, DPA4CRadialLayer) or (
+        radial.channels != dim_embedding or abs(radial.cutoff_sr - cutoff_sr) > 1e-8
+    ):
+        raise ValueError("DPA4C requires a DPA4CRadial layer matching the Core radial settings")
+    else:
+        radial.bind(n_radial, basis_type, radial_modes)
+    block = DPA4CBlock(dim_embedding, channels, lmax, radial.radial_modes)
     head = DPA4CHead(block.dim_feature_out, block.channels)
-    return DelegatingCore(
-        FieldEmbed(), [block], head, GraphRequires(distances=False, rbf=False, optional_cutoff_values=False),
-        builder=build_descriptor_stack, dim_embedding=dim_embedding, channels=block.channels, lmax=lmax,
-        radial_modes=radial_modes, n_radial=n_radial, cutoff_sr=cutoff_sr, degree_channels=block.degree_channels,
+    core = DescriptorCore(
+        FieldEmbed(), [block], head,
+        GraphRequires(
+            distances=False, fields=("edge_envelope_weight",), optional_cutoff_values=False,
+            optional_fields=("smooth_edge_direction",),
+        ),
+        builder=build_descriptor_stack, architecture="dpa4c", dim_embedding=dim_embedding, channels=block.channels, lmax=lmax,
+        radial_modes=radial.radial_modes, n_radial=radial.n_radial, num_rbf=radial.num_rbf,
+        cutoff_sr=radial.cutoff_sr, degree_channels=block.degree_channels,
         dim_feature_out=block.dim_feature_out, feature_irreps=block.feature_irreps,
         delegates={
-            "raw_descriptor": "blocks.0.raw_descriptor",
-            "radial": "blocks.0.radial", "pair_film": "blocks.0.pair_film",
+            "pair_film": "blocks.0.pair_film",
             "fit_output_calibration": "head.fit_output_calibration",
             "reset_output_calibration": "head.reset_output_calibration",
             "calib_scale": "head.calib_scale", "calib_mean": "head.calib_mean",
         },
         positional_fields=("atom_embedding", "idx_i_sr", "idx_j_sr", "vij_sr"),
     )
+    legacy = {f"blocks.0.{key}": key for key in radial.state_dict()}
+    return register_radial_inputs(core, radial, legacy, window=radial)
 
 
 def _tensornet(dim_embedding, num_rbf, cutoff_sr, num_interactions, equivariance_group,
@@ -567,7 +656,8 @@ def _tensornet(dim_embedding, num_rbf, cutoff_sr, num_interactions, equivariance
         blocks = [TensorNetBlock(TensorNetInteraction(width, basis_size, group)) for _ in range(depth)]
         head = TensorNetHead(width, charged)
     return DelegatingCore(
-        embed, blocks, head, GraphRequires(optional_fields=("Q", "batch_seg")),
+        embed, blocks, head, GraphRequires(optional_fields=("Q", "batch_seg", "idx_added_self_sr")),
+        architecture="tensornet2" if charged else "tensornet",
         builder=build_tensornet2 if charged else build_tensornet,
         dim_embedding=width, num_rbf=basis_size, cutoff_sr=float(cutoff_sr), num_interactions=depth,
         equivariance_group=group, dim_feature_out=width, feature_irreps=f"{width}x0e",
@@ -695,7 +785,7 @@ def tace(
         feature_irreps = f"{num_channel}x0e"
         head = CartesianTACEHead()
     return ComposableCore(
-        embed, blocks, head, GraphRequires(distances=False), tensor_basis=tensor_basis, max_Za=max_Za,
+        embed, blocks, head, GraphRequires(distances=False), tensor_basis=tensor_basis, max_Za=max_Za, architecture="tace",
         **common, parity=parity, num_rbf=num_rbf, dim_embedding=dim_embedding,
         feature_irreps=feature_irreps, dim_feature_out=scalar_0e_dim(feature_irreps),
         positional_fields=("Za", "vij_sr", "idx_i_sr", "idx_j_sr", "rbf", "atom_embedding",

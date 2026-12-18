@@ -6,11 +6,13 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from ..mp.ops.self_pairs import insert_missing_self_pairs, unit_direction
+from ..mp.ops.self_pairs import SelfPairInput, insert_missing_self_pairs, unit_direction
 from ..mp.basis.envelope import cosine_transition
 from ..mp.block import Block, BlockState
 from ..mp.core import Embed
 from ..mp.head import Head
+from ..mp.nn.guards import can_inline
+from ..mp.nn.radial_projection import cached_projection, projection_key
 from .interaction import TensorNetEmbedding
 from ..mp.equivariant.cartesian import scalar_invariants, skew_tensor_to_vector
 
@@ -27,7 +29,7 @@ def normalize_equivariance_group(value: str) -> str:
     )
 
 
-class TensorNetEmbed(Embed):
+class TensorNetEmbed(SelfPairInput, Embed):
     input_fields = ("atom_embedding",)
 
     def __init__(self, dim_embedding, num_rbf, cutoff_sr, include_self, charge_scale):
@@ -35,6 +37,7 @@ class TensorNetEmbed(Embed):
         self.dim_embedding = int(dim_embedding)
         self.num_rbf = int(num_rbf)
         self.cutoff_sr = float(cutoff_sr)
+        self._self_pair_layer = []
         self.include_self = bool(include_self)
         self.charge_scale = float(charge_scale)
         self.embedding = TensorNetEmbedding(self.dim_embedding, self.num_rbf)
@@ -77,50 +80,11 @@ class TensorNetEmbed(Embed):
             num_rbf=self.num_rbf,
         )
 
-    def resolve_total_charge(
-        self,
-        n_atoms: int,
-        charge: Optional[Tensor],
-        batch_seg: Optional[Tensor],
-        like: Tensor,
-    ) -> Tensor:
-        """Molecular total charge written on every atom. Missing ``Q`` is 0.
+    @staticmethod
+    def resolve_total_charge(n_atoms, charge, batch_seg, like):
+        from ..layers.electrostatics import resolve_total_charge
 
-        A length-``N`` ``Q`` is that total already copied onto each atom. Values
-        inside one molecule have to match; pass one value per molecule with
-        ``batch_seg`` when the molecules differ.
-        """
-        if n_atoms == 0:
-            return like.new_zeros(0)
-        if charge is None:
-            return like.new_zeros(n_atoms)
-        values = charge.to(device=like.device, dtype=like.dtype).reshape(-1)
-        if values.numel() == 1:
-            return values.expand(n_atoms)
-        if values.numel() == n_atoms:
-            from ..layers.electrostatics import require_uniform_molecular_charge
-
-            require_uniform_molecular_charge(values, batch_seg)
-            return values
-        if batch_seg is None:
-            raise ValueError(
-                f"Q has {values.numel()} values for {n_atoms} atoms; pass batch_seg "
-                "when Q is the per-molecule total charge"
-            )
-        index = batch_seg.to(device=like.device).long()
-        if index.numel() != n_atoms:
-            raise ValueError(
-                f"batch_seg length {index.numel()} != number of atoms {n_atoms}"
-            )
-        if torch.compiler.is_compiling():
-            torch._assert_async((index < values.numel()).all(),
-                                "batch_seg indexes outside the supplied molecular charges")
-        elif index.numel() and int(index.max()) >= values.numel():
-            raise ValueError(
-                f"Q has {values.numel()} molecule values but batch_seg "
-                f"indexes {int(index.max())}"
-            )
-        return values[index]
+        return resolve_total_charge(n_atoms, charge, batch_seg, like)
 
     def _charge_scale(
         self,
@@ -144,6 +108,7 @@ class TensorNetEmbed(Embed):
         vij_sr: Tensor,
         Dij_sr: Tensor,
         cutoff_values_sr: Optional[Tensor],
+        completed: bool = False,
     ) -> tuple[int, Tensor, Tensor, Tensor, Tensor, Tensor]:
         """Validate the short-range graph and insert missing self pairs."""
         n_atoms = int(atom_embedding.shape[0])
@@ -181,17 +146,32 @@ class TensorNetEmbed(Embed):
         vij = vij_sr.to(dtype=dtype)
         basis = rbf.to(dtype=dtype)
         window = self._window(dist, cutoff_values_sr)
-        idx_i, idx_j, vij, dist, basis, window = self._augment_self(
-            n_atoms, idx_i_sr.long(), idx_j_sr.long(), vij, dist, basis, window
-        )
+        idx_i, idx_j = idx_i_sr.long(), idx_j_sr.long()
+        if not completed:
+            idx_i, idx_j, vij, dist, basis, window = self._augment_self(
+                n_atoms, idx_i, idx_j, vij, dist, basis, window
+            )
         return n_atoms, idx_i, idx_j, unit_direction(vij, dist), basis, window
+
+    def radial_projections(self):
+        net = self.embedding
+        if type(net) is TensorNetEmbedding and can_inline(net):
+            return net.distance_proj1, net.distance_proj2, net.distance_proj3
+        return ()
 
     def forward(self, inputs, ctx):
         embedding = inputs["atom_embedding"]
         n, receiver, sender, unit, basis, window = self._prepare_graph(
             embedding, ctx.rbf, ctx.receiver, ctx.sender, ctx.vec, ctx.dist, ctx.cutoff_values,
+            completed=inputs.get("idx_added_self_sr") is not None,
         )
-        features = self.embedding(embedding, receiver, sender, unit, basis, window)
+        projections = None
+        if not torch.compiler.is_compiling() and basis is ctx.rbf and "_projection_group" in ctx.cache:
+            layers = self.radial_projections()
+            if layers and all(projection_key(m, "rbf") in ctx.cache for m in layers):
+                projections = tuple(ctx.cache[projection_key(m, "rbf")] for m in layers)
+        args = (embedding, receiver, sender, unit, basis, window)
+        features = self.embedding(*args) if projections is None else self.embedding(*args, projections=projections)
         edges = (receiver, sender, basis, window)
         if self.charge_head is None:
             scale = self._charge_scale(n, inputs.get("Q"), ctx.batch, embedding)
@@ -207,9 +187,17 @@ class TensorNetBlock(Block):
         self.interaction = interaction
         self.charge_head = charge_head
 
+    def radial_projection(self):
+        # The charge-conditioned gate consumes a different tensor at each step.
+        if self.charge_head is None and can_inline(self.interaction) and can_inline(self):
+            return self.interaction.linears_scalar[0]
+        return None
+
     def forward(self, state, ctx):
         if self.charge_head is None:
-            features = self.interaction(state.equi, *state.edge, state.aux["charge_scale"])
+            first = cached_projection(self, ctx) if state.edge[2] is ctx.rbf else None
+            args = (state.equi, *state.edge, state.aux["charge_scale"])
+            features = self.interaction(*args) if first is None else self.interaction(*args, projected=first)
             return state._replace(equi=features)
         features = self.interaction(state.equi, state.scalar, *state.edge)
         charges = self.charge_head(features, state.aux["total_charge"], ctx.batch)
@@ -260,6 +248,9 @@ def build_tensornet(core, built_layers):
                 f"radial num_rbf ({radial_width}) != Core num_rbf ({core.num_rbf})"
             )
     core._radial_holder = [] if radial is None else [radial]
+    # Complete the ordinary radius stack before its single expansion. Keep
+    # direct calls and custom edge transforms on the supplied-basis path.
+    core.embed.bind_self_pairs(core.pre_sequence)
 
 
 def build_tensornet2(core, built_layers):

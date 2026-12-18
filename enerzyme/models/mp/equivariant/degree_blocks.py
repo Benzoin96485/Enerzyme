@@ -67,9 +67,23 @@ def split_spherical_harmonics(harmonics: Tensor, lmax: int) -> List[Tensor]:
     return blocks
 
 
+def modulate_harmonics(
+    radial: Tensor, harmonics: Sequence[Tensor], weights: Optional[Tensor] = None,
+) -> List[Tensor]:
+    """Apply [edge, channel, degree] gates and optional [edge, channel] factors."""
+    result: List[Tensor] = []
+    for degree, block in enumerate(harmonics):
+        gate = radial[:, :, degree].unsqueeze(-1)
+        if weights is not None:
+            gate = gate * weights.unsqueeze(-1)
+        result.append(gate * block.unsqueeze(1))
+    return result
+
+
 def pack_features(blocks: Sequence[Tensor]) -> Tensor:
     """Pack ``[N, C, 2l+1]`` blocks into the e3nn channel-major vector."""
-    return torch.cat([block.reshape(block.shape[0], -1) for block in blocks], dim=-1)
+    # A zero-row edge list cannot infer a width from reshape(0, -1).
+    return torch.cat([block.flatten(1) for block in blocks], dim=-1)
 
 
 def zeros_like_degrees(

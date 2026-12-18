@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# Learn how strongly each channel depends on coordination, then allocate a
+# fixed weight per molecule and channel independently of the batch size.
+schema: 2
+channels: 16
+num_rbf: 8
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+blocks:
+  shell:
+    ops:
+      - [degree, sum_receiver, window]
+      - [environment, coordination, degree, 12]
+      - [gain, coordination_scale, degree, {reference: 12, width: C}]
+      - [context, concat, x, environment]
+      - [logits, linear, context, C]
+      - [allocation, graph_softmax, logits]
+      - [messages, sender, x]
+      - [radial, linear, rbf, C]
+      - [weights, mul, window, radial]
+      - [filtered, mul, messages, weights]
+      - [summed, sum_receiver, filtered]
+      - [scaled, mul, gain, summed]
+      - [compressed, asinh, scaled]
+      - [update, mul, allocation, compressed]
+      # Set a positive probability to sample one residual mask per molecule.
+      - [branch, graph_drop_path, update, 0.0]
+      - [next_x, add, x, branch]
+    returns: {x: next_x}
+schedule: [shell, shell]

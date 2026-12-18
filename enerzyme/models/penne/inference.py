@@ -1,14 +1,14 @@
 """CUDA Graph replay for a frozen, isolated virtual-site force field."""
 
 import copy
-import math
 
 import torch
 
 from .. import layers
+from ..mp.replay import EnergyForceReplay
 
 
-class MolecularReplay:
+class MolecularReplay(EnergyForceReplay):
     """Capture one isolated molecule for repeated energy/force evaluations.
 
     A buffered radius graph is built at capture time. Coordinates are the
@@ -20,7 +20,7 @@ class MolecularReplay:
 
     def __init__(self, model, batch, skin=0.5, scf_steps=4):
         pre = (layers.DistanceLayer, layers.RangeSeparationLayer, layers.RandomAtomEmbedding,
-               layers.VirtualSiteEmbeddingLayer)
+               layers.VirtualSiteEmbeddingLayer, layers.PENNeRadialLayer)
         post = (layers.VirtualSiteReadoutLayer, layers.DrudeEnergyLayer,
                 layers.SoftenedDispersionEnergyLayer, layers.EnergyReduceLayer, layers.ForceLayer)
         if (model.training or getattr(model, "architecture", None) != "penne"
@@ -32,12 +32,10 @@ class MolecularReplay:
         if ((batch.get("cell") is not None and batch.get("pbc") is None)
                 or any(batch.get(k) is not None and batch[k].any() for k in ("pbc", "batch_seg", "offsets"))):
             raise ValueError("MolecularReplay expects one isolated structure")
-        if not 0 < skin < math.inf or scf_steps < 1:
-            raise ValueError("Positive skin and scf_steps required")
+        if scf_steps < 1:
+            raise ValueError("Positive scf_steps required")
+        super().__init__(pos, skin=skin)
         self.model = copy.deepcopy(model).requires_grad_(False)
-        self.skin = skin
-        self.reference = pos.detach().clone()
-        self.positions = self.reference.clone().requires_grad_()
         self.fixed = {k: batch[k].detach().clone() for k in ("Za", "Q", "Q_init_a") if batch.get(k) is not None}
         self.fixed.update(batch_seg=torch.zeros_like(self.fixed["Za"]), N=[len(pos)])
         from ...tasks.md_pairs import MolecularNeighborList
@@ -59,46 +57,30 @@ class MolecularReplay:
             routes = (mask.nonzero().flatten(), (~mask).nonzero().flatten()) if block.routed else mask
             groups[block.cutoff] = indices, routes
         self.done = z.new_ones((), dtype=torch.bool)
-        drude = model.post_sequence[1]
-        original = drude.scf_steps
-        drude.replay_converged = self.done
-        drude.scf_steps = min(steps, original)
+        self._buffers = features, groups
 
         def step():
             geom = model.calculate_distance.get_output(self.positions, self.i, self.j)
             latents = model.get_output(**features, idx_i_sr=self.i, idx_j_sr=self.j, _site_edges=groups,
                                         vij_sr=geom["vij"], Dij_sr=geom["Dij"])
-            out = model.post_sequence(dict(**features, **latents, Ra=self.positions))
-            return out["E"].detach(), out["Fa"].detach()
+            return model.post_sequence(dict(**features, **latents, Ra=self.positions))
 
-        stream = torch.cuda.Stream(device=z.device)
-        current = torch.cuda.current_stream()
-        stream.wait_stream(current)
-        with torch.cuda.stream(stream):
-            for _ in range(3):
-                step()
-        current.wait_stream(stream)
-        self.graph = torch.cuda.CUDAGraph()
-        # Retain all static graph inputs for the lifetime of the recording.
-        self._buffers = features, groups
-        with torch.cuda.graph(self.graph, stream=stream):
-            self.energy, self.forces = step()
-        drude.scf_steps = original
-        drude.replay_converged = None
+        drude = model.post_sequence[1]
+        original, flag = drude.scf_steps, drude.replay_converged
+        try:
+            drude.replay_converged = self.done
+            drude.scf_steps = min(steps, original)
+            self._record(step)
+        finally:
+            drude.scf_steps, drude.replay_converged = original, flag
 
-    def __call__(self, positions):
-        if (positions.shape != self.positions.shape or positions.dtype != self.positions.dtype
-                or positions.device != self.positions.device):
-            raise ValueError("Expected the captured position shape, device and dtype")
-        with torch.cuda.device(positions.device), torch.no_grad():
-            moved = (positions - self.reference).square().sum(-1).amax() >= (0.5 * self.skin)**2
-            self.positions.copy_(positions)
-            self.graph.replay()
-            if self.done & ~moved:
-                return self.energy.clone(), self.forces.clone()
-            i, j = self.i, self.j
-            if moved:
-                i, j = self.neighbors(positions)
-            with torch.enable_grad():
-                out = self.model(dict(**self.fixed, idx_i=i, idx_j=j, Ra=positions.detach().requires_grad_()))
-            return out["E"].detach(), out["Fa"].detach()
+    def _evaluate(self, positions):
+        # Combine both predicates before the first host synchronization.
+        moved = self._skin_expired(positions)
+        self._replay(positions)
+        if self.done & ~moved:
+            return self._outputs()
+        i, j = self.neighbors(positions) if moved else (self.i, self.j)
+        with torch.enable_grad():
+            out = self.model(dict(**self.fixed, idx_i=i, idx_j=j, Ra=positions.detach().requires_grad_()))
+        return out["E"].detach(), out["Fa"].detach()

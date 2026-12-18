@@ -39,6 +39,40 @@ def dense_operator(kernel: Tensor, i: Tensor, j: Tensor, n: int) -> Tensor:
     return pairs.view(n, n, d, d).transpose(1, 2).reshape(n * d, n * d)
 
 
+def prepare_multipoles(i, j, vij, n, dtype, cutoff, charges, backend):
+    """Build a reusable dipole or charge–dipole operator for one geometry."""
+    # The same operator serves all response layers and integration. Bound the
+    # dense workspace and avoid allocating quadratic storage on sparse graphs.
+    # Count diagonal slots when estimating occupancy. For B equal full
+    # molecules the resulting fraction is 1/B, independent of atom count.
+    dense = backend == "dense" or (
+        backend == "auto" and n <= 1024 and i.numel() > 0
+        and n * n <= 8 * (i.numel() + n)
+    )
+    if i.ndim != 1 or j.shape != i.shape or vij.shape != (i.numel(), 3):
+        raise ValueError("PIMA expects matching idx_i, idx_j and [E, 3] vij_lr")
+    i, j, vij = i.long(), j.long(), vij.to(dtype)
+    if not dense:
+        # A full neighbor list can extend far beyond the field radius.
+        # Compact it before any [edges, components, channels] gather.
+        keep = (vij.square().sum(-1) < cutoff ** 2).nonzero().flatten()
+        i, j, vij = i.index_select(0, keep), j.index_select(0, keep), vij.index_select(0, keep)
+    kernel = multipole_kernel(vij, cutoff, charges)
+    operator = dense_operator(kernel, i, j, n) if dense else kernel
+    return operator, i, j
+
+
+def apply_multipoles(source, operator, i, j, *, response=False):
+    """Contract a dense operator or reduce directed interactions onto receivers."""
+    if operator.ndim == 2:
+        field = (operator @ source.flatten(0, 1)).view_as(source)
+    else:
+        rows = operator[:, -3:] if response else operator
+        messages = torch.bmm(rows, source.index_select(0, j))
+        field = scatter_sum(messages, i, source.shape[0])
+    return field
+
+
 def _projection(width, xavier=False):
     net = nn.Sequential(nn.Linear(width, 2 * width), nn.SiLU(), nn.Linear(2 * width, width))
     if xavier:
@@ -66,12 +100,7 @@ class _MultipoleStep(nn.Module):
             q = self.vec_layernorm.normalize_field(charge)
             moments = torch.cat((q, moments), dim=1)
         source = (self.q_proj(norm).unsqueeze(1) if self.q_proj is not None else target) * moments
-        if operator.ndim == 2:
-            field = (operator @ source.flatten(0, 1)).view_as(source)
-        else:
-            rows = operator[:, -3:] if self.q_proj is not None else operator
-            messages = torch.bmm(rows, source.index_select(0, j))
-            field = scatter_sum(messages, i, x.shape[0])
+        field = apply_multipoles(source, operator, i, j, response=self.q_proj is not None)
         if self.q_proj is not None:
             # The bottom three rows are the 3x4 induction operator. q stays fixed.
             return mu + target * field[:, -3:]
@@ -107,24 +136,15 @@ class PIMABlock(Block):
         if i is None or j is None or vij is None:
             raise ValueError("PIMA requires the long-range idx_i, idx_j and vij_lr")
         n = x.shape[0]
-        # The same operator serves all response layers and integration. Bound the
-        # dense workspace and avoid allocating quadratic storage on sparse graphs.
-        # Count diagonal slots when estimating occupancy. For B equal full
-        # molecules the resulting fraction is 1/B, independent of atom count.
-        dense = self.backend == "dense" or (
-            self.backend == "auto" and n <= 1024 and i.numel() > 0
-            and n * n <= 8 * (i.numel() + n)
+        operator, i, j = prepare_multipoles(
+            i, j, vij, n, x.dtype, self.cutoff, self.charge is not None, self.backend
         )
-        if i.ndim != 1 or j.shape != i.shape or vij.shape != (i.numel(), 3):
-            raise ValueError("PIMA expects matching idx_i, idx_j and [E, 3] vij_lr")
-        i, j, vij = i.long(), j.long(), vij.to(x.dtype)
-        if not dense:
-            # A full neighbor list can extend far beyond the field radius.
-            # Compact it before any [edges, components, channels] gather.
-            keep = (vij.square().sum(-1) < self.cutoff ** 2).nonzero().flatten()
-            i, j, vij = i.index_select(0, keep), j.index_select(0, keep), vij.index_select(0, keep)
-        kernel = multipole_kernel(vij, self.cutoff, self.charge is not None)
-        operator = dense_operator(kernel, i, j, n) if dense else kernel
+        if hasattr(self, "fn"):
+            from ..recipe.vector_long import polarization_step
+
+            result = polarization_step(self, state, ctx, operator, i, j)
+            if result is not None:
+                return result
         initial = self.pole(x).unsqueeze(1) * vector
         charge = None if self.charge is None else (self.charge(x) * x).unsqueeze(1)
         mu = initial

@@ -144,7 +144,8 @@ class GroupSparseCG(Module):
     def reset_parameters(self) -> None:
         init.xavier_uniform_(self.tp_weight)
 
-    def forward(self, left: Tensor, right: Tensor) -> Tensor:
+    def contract(self, left: Tensor, right: Tensor) -> Tensor:
+        """Return the channel groups before the optional cyclic shift."""
         expected = (left.shape[0], ANGULAR_DIM, self.channels)
         if left.shape != expected or right.shape != expected:
             raise ValueError(
@@ -154,7 +155,10 @@ class GroupSparseCG(Module):
         packed_left = _pack_groups(left, self.num_groups, self.width)
         packed_right = _pack_groups(right, self.num_groups, self.width)
         mixed = self.tp(packed_left, packed_right, self.tp_weight)
-        mixed = _unpack_groups(mixed, self.num_groups, self.width)
+        return _unpack_groups(mixed, self.num_groups, self.width)
+
+    def forward(self, left: Tensor, right: Tensor) -> Tensor:
+        mixed = self.contract(left, right)
         if self.offset % self.channels == 0:
             return mixed
         return torch.roll(mixed, shifts=self.offset, dims=-1)

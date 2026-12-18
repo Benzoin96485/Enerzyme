@@ -32,6 +32,15 @@ def smooth_norm(x: Tensor, eps: float = 1e-7, *, dim: int = -1, keepdim: bool = 
     return torch.sqrt((x * x).sum(dim=dim, keepdim=keepdim) + eps * eps)
 
 
+def pair_distance(a: Tensor, b: Tensor) -> Tensor:
+    """All channel pairs of two [B, 3, C] point sets, right index varying fastest."""
+    # Avoid an extra singleton pair axis. On dynamic edge counts CPU
+    # Inductor can infer incompatible strides for the saved 4D pullback.
+    if a.shape[-1] == 1 or b.shape[-1] == 1:
+        return safe_norm(a - b, dim=1)
+    return safe_norm(a.unsqueeze(-1) - b.unsqueeze(-2), dim=1).flatten(1)
+
+
 def safe_norm(x: Tensor, dim: int = -1, keepdim: bool = False, eps: float = 1e-12, mode: str = "clamp_zero") -> Tensor:
     if mode == "norm_clamp":
         return torch.linalg.vector_norm(x, dim=dim, keepdim=keepdim).clamp_min(eps)

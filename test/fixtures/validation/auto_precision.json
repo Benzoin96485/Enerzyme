@@ -1,0 +1,715 @@
+{
+  "command": "PYTHONPATH=. PYTHONHASHSEED=0 CUBLAS_WORKSPACE_CONFIG=:4096:8 python scripts/bench_precision.py test/fixtures/main_legacy/{fixture}.pt.gz --device {device} --out report.json --repeats 16",
+  "inputs": {
+    "calibration": "large_2000",
+    "edges": 83828,
+    "holdout": "mol_batch_32x20",
+    "seed": 11,
+    "weights": "trained",
+    "precision": "float32",
+    "reference": "float64",
+    "loss": "sum(E^2) + sum(Fa^2)",
+    "tolerance": 0.0001
+  },
+  "metric": "max(abs(candidate - reference) / (1 + abs(reference))) over individual elements. Worst of first call and two repeats. All FP64 and within-graph controls passed.",
+  "scope": "Each row names local FP64 additions to the native graph. +affine includes the last private AtomicAffine for the named field. +bias+affine retains the final dense bias and its pullback through centering.",
+  "columns": [
+    "output_error",
+    "gradient_error",
+    "gradient_elements_outside",
+    "worst_failing_parameter"
+  ],
+  "timing": "16 alternating pairs after 3 warmups. Forward E and Fa and training backward without optimizer updates. Ratios are the median of paired selected/original times.",
+  "devices": {
+    "cpu": {
+      "device": "cpu",
+      "torch": "2.13.0+cu126",
+      "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+      "threads": 1,
+      "precision": "highest",
+      "deterministic": true
+    },
+    "cuda": {
+      "device": "cuda",
+      "torch": "2.13.0+cu126",
+      "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+      "threads": 1,
+      "precision": "highest",
+      "deterministic": true,
+      "accelerator": "Tesla V100-PCIE-32GB",
+      "capability": [
+        7,
+        0
+      ],
+      "multiprocessors": 80,
+      "memory": 34072559616,
+      "cuda": "12.6",
+      "hip": null
+    }
+  },
+  "results": {
+    "schnet_default": {
+      "cpu": {
+        "config_sha256": "832ecba15c2957b1a5d8af950c29a71cb6b873c02b7dc372b709670bfa872317",
+        "status": "promoted",
+        "selected": [
+          {
+            "path": "post_sequence.1",
+            "layer": "ChargeConservation",
+            "params": {
+              "accumulation_precision": "float64",
+              "include_readout": true
+            },
+            "operations": [
+              "head.readout.2.bias",
+              "post_sequence.0.Qa",
+              "post_sequence.1"
+            ]
+          }
+        ],
+        "measurements": [
+          [
+            5.82291e-06,
+            0.0004732129,
+            1,
+            "head.readout.2.bias"
+          ],
+          [
+            5.82291e-06,
+            0.0004732129,
+            1,
+            "head.readout.2.bias"
+          ],
+          [
+            2.501466e-06,
+            0.005438924,
+            2,
+            "head.readout.2.bias"
+          ],
+          [
+            5.82291e-06,
+            0.0004732129,
+            1,
+            "head.readout.2.bias"
+          ],
+          [
+            2.501466e-06,
+            0.00402015,
+            2,
+            "head.readout.2.bias"
+          ],
+          [
+            1.29015e-06,
+            0.0006505597,
+            2,
+            "head.readout.2.bias"
+          ],
+          [
+            2.501466e-06,
+            0.00402015,
+            2,
+            "head.readout.2.bias"
+          ],
+          [
+            1.29015e-06,
+            0.001005253,
+            2,
+            "head.readout.2.bias"
+          ],
+          [
+            8.496709e-07,
+            7.19247e-05,
+            0,
+            null
+          ],
+          [
+            1.29015e-06,
+            0.001005253,
+            2,
+            "head.readout.2.bias"
+          ],
+          [
+            8.496709e-07,
+            0.0001256123,
+            1,
+            "blocks.0.message.pre.weight"
+          ],
+          [
+            8.496709e-07,
+            0.0001256123,
+            1,
+            "blocks.0.message.pre.weight"
+          ]
+        ],
+        "holdout": [
+          1.926847e-06,
+          9.604118e-06,
+          0,
+          null
+        ],
+        "exact_rebuild": true,
+        "timing": {
+          "original_ms": 342.7181,
+          "selected_ms": 334.1803,
+          "median_ratio": 0.9886327
+        }
+      },
+      "cuda": {
+        "config_sha256": "832ecba15c2957b1a5d8af950c29a71cb6b873c02b7dc372b709670bfa872317",
+        "status": "promoted",
+        "selected": [
+          {
+            "path": "post_sequence.1",
+            "layer": "ChargeConservation",
+            "params": {
+              "accumulation_precision": "float64",
+              "include_readout": true
+            },
+            "operations": [
+              "head.readout.2.bias",
+              "post_sequence.0.Qa",
+              "post_sequence.1"
+            ]
+          }
+        ],
+        "measurements": [
+          [
+            6.611058e-06,
+            0.001477602,
+            1,
+            "head.readout.2.bias"
+          ],
+          [
+            6.611058e-06,
+            0.0001185192,
+            1,
+            "head.readout.2.bias"
+          ],
+          [
+            3.064393e-06,
+            0.001714641,
+            1,
+            "head.readout.2.bias"
+          ],
+          [
+            6.611058e-06,
+            0.0001185192,
+            1,
+            "head.readout.2.bias"
+          ],
+          [
+            3.064393e-06,
+            0.001891988,
+            1,
+            "head.readout.2.bias"
+          ],
+          [
+            1.829337e-06,
+            0.0004135213,
+            1,
+            "head.readout.2.bias"
+          ],
+          [
+            3.064393e-06,
+            0.001891988,
+            1,
+            "head.readout.2.bias"
+          ],
+          [
+            1.829337e-06,
+            0.0004135213,
+            1,
+            "head.readout.2.bias"
+          ],
+          [
+            1.356739e-06,
+            6.641844e-05,
+            0,
+            null
+          ],
+          [
+            1.829337e-06,
+            0.0004135213,
+            1,
+            "head.readout.2.bias"
+          ],
+          [
+            1.356739e-06,
+            7.642505e-05,
+            0,
+            null
+          ],
+          [
+            1.356739e-06,
+            6.39778e-05,
+            0,
+            null
+          ]
+        ],
+        "holdout": [
+          1.643249e-06,
+          1.557728e-05,
+          0,
+          null
+        ],
+        "exact_rebuild": true,
+        "timing": {
+          "original_ms": 26.09037,
+          "selected_ms": 26.57909,
+          "median_ratio": 1.018474
+        }
+      }
+    },
+    "schnet_ff07": {
+      "cpu": {
+        "config_sha256": "6f819cb5d0d991a23f89eef75f16ae097971a794f8785e8d6e933f48349ee0ae",
+        "status": "unresolved",
+        "selected": null,
+        "measurements": [
+          [
+            1.860742e-05,
+            0.003911456,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            1.860742e-05,
+            0.00314362,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            1.002433e-05,
+            0.003029571,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            1.860742e-05,
+            0.005127861,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            1.002433e-05,
+            0.001379851,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            7.519053e-06,
+            0.0001856854,
+            3,
+            "blocks.0.update.net.2.weight"
+          ],
+          [
+            1.002433e-05,
+            0.001379851,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            7.519053e-06,
+            0.001379851,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            8.234846e-06,
+            0.0001984397,
+            3,
+            "blocks.0.update.net.2.weight"
+          ],
+          [
+            7.519053e-06,
+            0.001379851,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            8.234846e-06,
+            0.0001920123,
+            2,
+            "blocks.0.update.net.2.weight"
+          ],
+          [
+            8.234846e-06,
+            0.0001920123,
+            2,
+            "blocks.0.update.net.2.weight"
+          ]
+        ]
+      },
+      "cuda": {
+        "config_sha256": "6f819cb5d0d991a23f89eef75f16ae097971a794f8785e8d6e933f48349ee0ae",
+        "status": "unresolved",
+        "selected": null,
+        "measurements": [
+          [
+            6.892733e-06,
+            0.0003839175,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            6.892733e-06,
+            0.001927215,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            8.771691e-06,
+            0.005454753,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            6.892733e-06,
+            0.003911456,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            8.771691e-06,
+            0.001600323,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            1.074012e-05,
+            0.0003839175,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            8.771691e-06,
+            0.0007184381,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            1.074012e-05,
+            0.0007184381,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            1.145592e-05,
+            0.0002941465,
+            2,
+            "blocks.0.update.net.2.weight"
+          ],
+          [
+            1.074012e-05,
+            0.0003839175,
+            3,
+            "head.readout.2.bias"
+          ],
+          [
+            1.145592e-05,
+            0.0002716509,
+            2,
+            "blocks.0.update.net.2.weight"
+          ],
+          [
+            1.145592e-05,
+            0.0002716509,
+            2,
+            "blocks.0.update.net.2.weight"
+          ]
+        ]
+      }
+    }
+  },
+  "rows": [
+    "baseline",
+    "EnergyReduce",
+    "ChargeConservation",
+    "EnergyReduce+affine",
+    "ChargeConservation & EnergyReduce",
+    "ChargeConservation+affine",
+    "ChargeConservation & EnergyReduce+affine",
+    "ChargeConservation+affine & EnergyReduce",
+    "ChargeConservation+bias+affine",
+    "ChargeConservation+affine & EnergyReduce+affine",
+    "ChargeConservation+bias+affine & EnergyReduce",
+    "ChargeConservation+bias+affine & EnergyReduce+affine"
+  ],
+  "small_cpu_controls": {
+    "probe": "Initialized presets, seed 241, one 8-atom molecule at seeds 25 and 44, FP32 training with mean squared E and Fa, exhaustive=True",
+    "models": {
+      "schnet": {
+        "regions": [
+          [
+            "post_sequence.1"
+          ],
+          [
+            "post_sequence.0.Qa",
+            "post_sequence.1"
+          ],
+          [
+            "head.readout.2.bias",
+            "post_sequence.0.Qa",
+            "post_sequence.1"
+          ],
+          [
+            "post_sequence.5"
+          ],
+          [
+            "post_sequence.0.Ea",
+            "post_sequence.5"
+          ]
+        ],
+        "status": "baseline",
+        "verified": true,
+        "trials": 12,
+        "passed": 12,
+        "reason": null
+      },
+      "painn": {
+        "regions": [
+          [
+            "post_sequence.1"
+          ]
+        ],
+        "status": "baseline",
+        "verified": true,
+        "trials": 2,
+        "passed": 2,
+        "reason": null
+      },
+      "physnet": {
+        "regions": [
+          [
+            "post_sequence.1"
+          ],
+          [
+            "post_sequence.0.Qa",
+            "post_sequence.1"
+          ],
+          [
+            "post_sequence.5"
+          ],
+          [
+            "post_sequence.0.Ea",
+            "post_sequence.5"
+          ]
+        ],
+        "status": "baseline",
+        "verified": true,
+        "trials": 9,
+        "passed": 9,
+        "reason": null
+      },
+      "allegro": {
+        "regions": [
+          [
+            "post_sequence.1"
+          ],
+          [
+            "post_sequence.3"
+          ],
+          [
+            "post_sequence.2.Ea",
+            "post_sequence.3"
+          ]
+        ],
+        "status": "baseline",
+        "verified": true,
+        "trials": 6,
+        "passed": 6,
+        "reason": null
+      },
+      "equiformer": {
+        "regions": [
+          [
+            "post_sequence.2"
+          ],
+          [
+            "post_sequence.1.Qa",
+            "post_sequence.2"
+          ],
+          [
+            "post_sequence.4"
+          ],
+          [
+            "post_sequence.1.Ea",
+            "post_sequence.4"
+          ]
+        ],
+        "status": "baseline",
+        "verified": true,
+        "trials": 9,
+        "passed": 9,
+        "reason": null
+      },
+      "equflash": {
+        "regions": [
+          [
+            "post_sequence.1"
+          ]
+        ],
+        "status": "baseline",
+        "verified": true,
+        "trials": 2,
+        "passed": 2,
+        "reason": null
+      },
+      "tucip": {
+        "regions": [
+          [
+            "post_sequence.0"
+          ]
+        ],
+        "status": "unresolved",
+        "verified": false,
+        "trials": 2,
+        "passed": 0,
+        "reason": "no verified region",
+        "rows": [
+          "baseline",
+          "EnergyReduce"
+        ],
+        "measurements": [
+          [
+            4.162235e-05,
+            0.001555324,
+            3802,
+            "blocks.0.msg_head.weight"
+          ],
+          [
+            4.162235e-05,
+            0.001552365,
+            3780,
+            "blocks.0.msg_head.weight"
+          ]
+        ]
+      },
+      "so3lr": {
+        "regions": [
+          [
+            "post_sequence.2"
+          ],
+          [
+            "post_sequence.1.Qa",
+            "post_sequence.2"
+          ],
+          [
+            "post_sequence.8"
+          ]
+        ],
+        "status": "baseline",
+        "verified": true,
+        "trials": 6,
+        "passed": 6,
+        "reason": null
+      }
+    }
+  },
+  "recipe_replay": {
+    "probe": "Same fixtures and workload with block_backend=recipe, stopping at the first verified region. Candidate measurements and holdouts matched native for each attempted plan.",
+    "runs": {
+      "schnet_default-cpu": {
+        "status": "promoted",
+        "checked": 9
+      },
+      "schnet_default-cuda": {
+        "status": "promoted",
+        "checked": 9
+      },
+      "schnet_ff07-cpu": {
+        "status": "unresolved",
+        "checked": 12
+      },
+      "schnet_ff07-cuda": {
+        "status": "unresolved",
+        "checked": 12
+      }
+    }
+  },
+  "ff07_ablations": {
+    "probe": "Exploratory single training steps for schnet_ff07 with bias through centering. Cast the indicated operations to FP64 and round each result back to FP32. These ablations have no repeat or holdout certification and are excluded from the planner.",
+    "columns": [
+      "gradient_error",
+      "gradient_elements_outside"
+    ],
+    "runs": {
+      "cpu": {
+        "worst_linear": [
+          0.0001556578,
+          2
+        ],
+        "linears_with_failing_gradients": [
+          0.0001759767,
+          2
+        ],
+        "node_updates_and_sender_projections": [
+          8.902454e-05,
+          0
+        ],
+        "all_nn_Linear": [
+          0.0001187007,
+          1
+        ],
+        "receiver_sums": [
+          0.0001662026,
+          2
+        ],
+        "shifted_softplus": [
+          0.0001919119,
+          2
+        ],
+        "pair_distances": [
+          0.0001541443,
+          2
+        ],
+        "gaussian_rbf": [
+          0.0001854846,
+          2
+        ],
+        "electrostatic_energy": [
+          0.0001534484,
+          3
+        ]
+      },
+      "cuda": {
+        "worst_linear": [
+          0.0002724543,
+          3
+        ],
+        "linears_with_failing_gradients": [
+          0.0003269359,
+          2
+        ],
+        "node_updates_and_sender_projections": [
+          0.0002156629,
+          1
+        ],
+        "all_nn_Linear": [
+          0.0002527204,
+          1
+        ],
+        "receiver_sums": [
+          0.0002942469,
+          2
+        ],
+        "shifted_softplus": [
+          0.0002621103,
+          2
+        ],
+        "pair_distances": [
+          0.0002942469,
+          2
+        ],
+        "gaussian_rbf": [
+          0.0003554069,
+          2
+        ],
+        "electrostatic_energy": [
+          0.0002750654,
+          2
+        ]
+      }
+    }
+  }
+}

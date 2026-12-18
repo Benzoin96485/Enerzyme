@@ -18,6 +18,12 @@ from typing import FrozenSet, Iterable, Union
 
 import torch
 from torch import Tensor, nn
+from ..mp.nn.shell import (
+    RadialChannelMix as RadialChannelMix,
+    angular_shells as _angular_shells,
+    decay_shells,
+    scale_shells,
+)
 from ..mp.ops import scatter_sum
 
 
@@ -49,65 +55,11 @@ def parse_messages(spec: MessageSpec) -> FrozenSet[str]:
     for item in spec:
         token = str(item).strip().lower()
         if token not in _MESSAGE_ALIASES:
-            raise ValueError(
-                f"Unknown CACE message {item!r}; expected Bchi, Ar, or M"
-            )
+            raise ValueError(f"Unknown CACE message {item!r}; expected Bchi, Ar, or M")
         kinds.add(_MESSAGE_ALIASES[token])
     if not kinds:
         raise ValueError("CACE message passing needs at least one message")
     return frozenset(kinds)
-
-
-def _angular_shells(shells: Tensor, width: int) -> Tensor:
-    """Map each angular coefficient to its shell without reading device scalars."""
-    counts = shells[:, 1] - shells[:, 0]
-    shell_ids = torch.arange(shells.shape[0], device=shells.device)
-    return torch.repeat_interleave(shell_ids, counts, output_size=width)
-
-
-class RadialChannelMix(nn.Module):
-    """Per-shell map from raw radial channels to the mixed radial basis."""
-
-    def __init__(
-        self,
-        n_raw: int,
-        n_radial: int,
-        n_channels: int,
-        shells: Tensor,
-    ) -> None:
-        super().__init__()
-        self.n_raw = int(n_raw)
-        self.n_radial = int(n_radial)
-        self.n_channels = int(n_channels)
-        self.register_buffer("shells", shells.detach().to(dtype=torch.long).clone())
-        weight = torch.empty(self.shells.shape[0], self.n_raw, self.n_radial * self.n_channels)
-        for shell in range(weight.shape[0]):
-            nn.init.xavier_uniform_(weight[shell])
-        self.weight = nn.Parameter(
-            weight.view(self.shells.shape[0], self.n_raw, self.n_radial, self.n_channels)
-        )
-
-    def forward(self, raw: Tensor) -> Tensor:
-        if raw.shape[1] != self.n_raw or raw.shape[-1] != self.n_channels:
-            raise ValueError(
-                f"raw density must be [N, {self.n_raw}, angular, {self.n_channels}], "
-                f"got {tuple(raw.shape)}"
-            )
-        if torch.compiler.is_compiling():
-            shell = _angular_shells(self.shells, raw.shape[2])
-            weight = self.weight.index_select(0, shell)
-            # The batched product leaves the channel axis outermost, so the
-            # atom count enters the stride of the last axis. A compiled
-            # backward then specializes that stride to the first dynamic
-            # system and rejects the next size. Keep the atom axis outermost.
-            return torch.einsum("irkc,kroc->iokc", raw, weight).contiguous()
-        mixed = raw.new_zeros(raw.shape[0], self.n_radial, raw.shape[2], self.n_channels)
-        for shell, (start, end) in enumerate(self.shells.tolist()):
-            group = raw[:, :, start:end, :]
-            mixed[:, :, start:end, :] = torch.einsum(
-                "irkc,roc->iokc", group, self.weight[shell]
-            )
-        return mixed
 
 
 class _BchiGate(nn.Module):
@@ -189,10 +141,7 @@ class MessagePassing(nn.Module):
             self.memory_coef = nn.Parameter(torch.full((n_shells, n_radial, n_channels), 0.25))
         if "a" in self.kinds:
             self.prefactor = nn.Parameter(torch.rand(n_shells, n_radial, n_channels))
-            self.inv_r0 = nn.Parameter(
-                (1.0 / float(cutoff))
-                * (torch.rand(n_shells, n_radial, n_channels) + 0.5)
-            )
+            self.inv_r0 = nn.Parameter((1.0 / float(cutoff)) * (torch.rand(n_shells, n_radial, n_channels) + 0.5))
         if "b" in self.kinds:
             self.gate = _BchiGate(
                 n_radial * n_invariants * n_channels,
@@ -207,12 +156,10 @@ class MessagePassing(nn.Module):
     def _scale_shells(self, density: Tensor, coefficient: Tensor) -> Tensor:
         if torch.compiler.is_compiling():
             shell = _angular_shells(self.shells, density.shape[2])
-            return density * coefficient.index_select(0, shell).transpose(0, 1)
+            return scale_shells(density, coefficient, shell)
         scaled = torch.empty_like(density)
         for shell, (start, end) in enumerate(self.shells.tolist()):
-            scaled[:, :, start:end, :] = (
-                density[:, :, start:end, :] * coefficient[shell][None, :, None, :]
-            )
+            scaled[:, :, start:end, :] = density[:, :, start:end, :] * coefficient[shell][None, :, None, :]
         return scaled
 
     def forward(
@@ -232,19 +179,13 @@ class MessagePassing(nn.Module):
             sender = mixed.index_select(0, senders)
             if torch.compiler.is_compiling():
                 shell = _angular_shells(self.shells, sender.shape[2])
-                decay = torch.exp(-distance[:, None, None, None] * self.inv_r0)
-                decay = decay * self.prefactor * window[:, None, None, None]
-                filtered = sender * decay.index_select(1, shell).transpose(1, 2)
+                filtered = decay_shells(sender, distance, window, self.inv_r0, self.prefactor, shell)
             else:
                 filtered = torch.empty_like(sender)
                 for shell, (start, end) in enumerate(self.shells.tolist()):
-                    decay = torch.exp(
-                        -distance[:, None, None] * self.inv_r0[shell]
-                    )
+                    decay = torch.exp(-distance[:, None, None] * self.inv_r0[shell])
                     decay = decay * self.prefactor[shell] * window[:, None, None]
-                    filtered[:, :, start:end, :] = (
-                        sender[:, :, start:end, :] * decay[:, :, None, :]
-                    )
+                    filtered[:, :, start:end, :] = sender[:, :, start:end, :] * decay[:, :, None, :]
             updated = updated + scatter_sum(filtered, receivers, n_atoms)
         if "b" in self.kinds and senders.numel():
             weight = self.gate.angular_weight(invariant).index_select(0, senders)

@@ -29,8 +29,8 @@ from torch.nn import Module
 
 from ..mp.ops import scatter_sum
 from ..layers.atom_embedding import BaseAtomEmbedding
-from ..layers.rbf import GaussianRBFLayer, gaussian_expansion
-from .geometry import _SpinFrameSamples, SpinProjectionRequest, sphere_projection
+from ..layers.rbf import GaussianRBFLayer
+from .geometry import SpinProjectionRequest
 
 
 class SpinConvEmbed(Embed):
@@ -44,9 +44,7 @@ class SpinConvEmbed(Embed):
         init_fc1,
         init_fc2,
         init_mix,
-        pair_scale,
-        gaussian_center,
-        gaussian_coeff,
+        scaled_basis,
         cutoff,
         n_lat,
         n_long,
@@ -61,9 +59,20 @@ class SpinConvEmbed(Embed):
         self.init_fc1 = init_fc1
         self.init_fc2 = init_fc2
         self.init_mix = init_mix
-        self.pair_scale = pair_scale
-        self.register_buffer("gaussian_center", gaussian_center)
-        self.register_buffer("gaussian_coeff", gaussian_coeff)
+        # The pre-Core layer owns these parameters. Preserve direct access
+        # through the historical attributes without registering a second copy.
+        object.__setattr__(self, "_scaled_basis", scaled_basis)
+
+    @property
+    def pair_scale(self):
+        return self._scaled_basis.pair_scale if self._scaled_basis is not None else None
+
+    def __getattr__(self, name):
+        if name in ("gaussian_center", "gaussian_coeff"):
+            basis = self.__dict__.get("_scaled_basis")
+            if basis is not None:
+                return getattr(basis, name.removeprefix("gaussian_"))
+        return super().__getattr__(name)
 
     def _check_inputs(
         self,
@@ -109,12 +118,22 @@ class SpinConvEmbed(Embed):
         idx_i, idx_j = edges.receiver, edges.sender
         distance, vij, basis = edges.dist, edges.vec, edges.rbf
 
-        if self.pair_scale is not None:
-            scaled = self.pair_scale(distance, inputs["Za"][idx_j], inputs["Za"][idx_i])
-            basis = gaussian_expansion(scaled, self.gaussian_center, self.gaussian_coeff)
-        distance_embed = self.distance_map(basis)
-        hidden = self.act(self.init_fc2(self.act(self.init_fc1(distance_embed))))
-        messages = self.init_mix(hidden, inputs["atom_embedding"], idx_j, idx_i)
+        if self._scaled_basis is not None:
+            scaled = inputs["scaled_rbf"]
+            if scaled.shape != ctx.rbf.shape:
+                raise ValueError("scaled_rbf must have the same shape as rbf")
+            basis = scaled if selected is None else scaled[selected]
+        bound = None
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_spinconv import initialize
+
+            bound = initialize(self, ctx, inputs["atom_embedding"], basis, idx_i, idx_j)
+        if bound is None:
+            distance_embed = self.distance_map(basis)
+            hidden = self.act(self.init_fc2(self.act(self.init_fc1(distance_embed))))
+            messages = self.init_mix(hidden, inputs["atom_embedding"], idx_j, idx_i)
+        else:
+            distance_embed, messages = bound
         ctx.cache["spin_graph"] = (
             distance_embed,
             inputs["atom_embedding"],
@@ -123,13 +142,18 @@ class SpinConvEmbed(Embed):
             vij,
             distance,
             num_nodes,
-            projection,
         )
+        ctx.cache["spin_frames"] = self.projection, edges, projection
         return BlockState(scalar=inputs["atom_embedding"], edge=messages)
 
 
 def build_stack(core, built_layers: List[Module]) -> None:
-    core.adopt_radius_stack(built_layers)
+    if core.scale_distances:
+        from ..mp.radial_stack import build_radial_stack
+
+        build_radial_stack(core, built_layers)
+    else:
+        core.adopt_radius_stack(built_layers)
     from ..layers.readout import HierachicalNSEReadout, HierachicalReadout
 
     if any(isinstance(layer, (HierachicalReadout, HierachicalNSEReadout)) for layer in built_layers):
@@ -187,16 +211,15 @@ class SpinMessage(Block):
 
     def forward(self, state, ctx):
         graph = ctx.cache["spin_graph"]
-        projection = graph[-1]
-        if isinstance(projection, _SpinFrameSamples):
-            _, _, receiver, sender, vij, distance, num_nodes, _ = graph
-            spin = self.message.spin
-            projection = sphere_projection(
-                vij, receiver, sender, distance, spin.cutoff, num_nodes, spin.n_lat, spin.n_long,
-                pairs=projection.pairs, averaged=projection.receiver_sums[self.index],
-            )
-            graph = (*graph[:-1], projection)
-        messages = self.message(state.edge, *graph)
+        request, edges, frames = ctx.cache["spin_frames"]
+        projection = request.for_step(edges, frames, self.index)
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_spinconv import execute
+
+            result = execute(self, state, ctx, projection)
+            if result is not None:
+                return result
+        messages = self.message(state.edge, *graph, projection)
         if self.residual:
             messages = messages + state.edge
         return BlockState(scalar=state.scalar, edge=messages)

@@ -1,0 +1,110 @@
+# SpookyNet with three independently parameterized interaction modules.
+# The anchors share instructions and initialization settings.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 64
+        num_rbf: 16
+        max_Za: 86
+        cutoff_sr: 5.291772105638412
+        Hartree_in_E: 1
+        Bohr_in_R: 0.5291772108
+        activation_fn: swish
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          state:
+            y: {domain: node, irrep: 0e, width: C}
+          output_state: y
+          readout: {mode: sum_taps, fields: [Ea, Qa], type: linear, bias: false}
+          blocks:
+            layer0: &interaction
+              ops:
+                - [pre, residual_stack, x, &stack {depth: 1, activation: swish, learnable: true}]
+                # The radial basis already includes the bump cutoff.
+                - [radial_s, linear_no_bias, rbf, C]
+                - [radial_p, linear_no_bias, rbf, C]
+                - [radial_d, linear_no_bias, rbf, C]
+                - [xx, residual_mlp, pre,
+                   &local {depth: 1, activation: swish, learnable: true, output_init: orthogonal}]
+                - [xs, residual_mlp, pre, *local]
+                - [xp, residual_mlp, pre, *local]
+                - [xd, residual_mlp, pre, *local]
+                - [xs_j, sender, xs]
+                - [xp_j, sender, xp]
+                - [xd_j, sender, xd]
+                - [s_msg, mul, radial_s, xs_j]
+                - [p_gate, mul, radial_p, xp_j]
+                - [d_gate, mul, radial_d, xd_j]
+                - [d_basis, unit_harmonics, 2]
+                - [p_msg, mul, p_gate, direction]
+                - [d_msg, mul, d_gate, d_basis]
+                - [s_sum, sum_receiver, s_msg]
+                - [p_sum, sum_receiver, p_msg]
+                - [d_sum, sum_receiver, d_msg]
+                # Dot products remove the choice of orthonormal p and d bases.
+                - [s, add, xx, s_sum]
+                - [projection_p, linear_no_bias, p_sum, 2C]
+                - [projection_d, linear_no_bias, d_sum, 2C]
+                - [[pa, pb], split, projection_p]
+                - [[da, db], split, projection_d]
+                - [p, dot, pa, pb]
+                - [d, dot, da, db]
+                - [sp, add, s, p]
+                - [spd, add, sp, d]
+                - [local, residual_mlp, spd, *local]
+                # Random-feature attention is restricted to atoms in the same molecule.
+                - [q, residual_mlp, pre,
+                   &zero {depth: 1, activation: swish, learnable: true, output_init: zero}]
+                - [k, residual_mlp, pre, *zero]
+                - [val, residual_mlp, pre, *zero]
+                - [nl, performer, q, k, val, C]
+                - [short, add, pre, local]
+                - [combined, add, short, nl]
+                - [post, residual_stack, combined, *stack]
+                - [tap, residual_mlp, post, *zero]
+              returns: {x: post, y: tap}
+            layer1: *interaction
+            layer2: *interaction
+          schedule: [layer0, layer1, layer2]
+      layers:
+        - name: RangeSeparation
+          params: {cutoff_fn: bump}
+        - name: ExponentialBernsteinRBF
+          params:
+            no_basis_at_infinity: false
+            init_alpha: 0.944863062918464
+            exp_weighting: false
+            learnable_shape: true
+        - name: NuclearEmbedding
+          params: {zero_init: true, use_electron_config: true}
+        - name: ElectronicEmbedding
+          params: {num_residual: 1, attribute: charge}
+        - name: ElectronicEmbedding
+          params: {num_residual: 1, attribute: spin}
+        - name: GatherAtomEmbedding
+        - name: Core
+        - name: AtomicAffine
+          params:
+            shifts:
+              Ea: {values: 0, learnable: true}
+              Qa: {values: 0, learnable: true}
+            scales:
+              Ea: {values: 1, learnable: true}
+              Qa: {values: 1, learnable: true}
+        - name: ChargeConservation
+        - name: AtomicCharge2Dipole
+        - name: ZBLRepulsionEnergy
+        - name: ElectrostaticEnergy
+          params: {flavor: SpookyNet}
+        - name: GrimmeD4Energy
+          params: {learnable: true}
+        - name: EnergyReduce
+        - name: Force

@@ -7,6 +7,8 @@ import torch.nn as nn
 from e3nn import o3
 from torch import Tensor
 
+from .._e3nn_codegen import traceable_e3nn_kernels
+from ..mp.ops.geometry import zero_safe_norm
 from .nn_utils import get_normalization
 from .types import GraphAttentionData
 
@@ -16,6 +18,14 @@ def _irreps_mid_from_sh(lmax: int, mul_per_l: int) -> o3.Irreps:
     for _, ir in o3.Irreps.spherical_harmonics(lmax):
         pieces.append(f"{mul_per_l}x{ir}")
     return o3.Irreps("+".join(pieces))
+
+
+def angular_product(width: int, lmax: int, copies: int) -> o3.FullyConnectedTensorProduct:
+    # TorchScript tensor products prevent joint coordinate derivatives.
+    with traceable_e3nn_kernels():
+        return o3.FullyConnectedTensorProduct(
+            f"{width}x0e", o3.Irreps.spherical_harmonics(lmax), _irreps_mid_from_sh(lmax, copies)
+        )
 
 
 def scalarize_irreps(x: Tensor, irreps: o3.Irreps) -> Tensor:
@@ -29,7 +39,7 @@ def _scalarize_blocks(x: Tensor, blocks: tuple[tuple[int, int], ...]) -> Tensor:
     for mul, dim in blocks:
         width = mul * dim
         chunk = x[:, i : i + width].reshape(-1, mul, dim)
-        parts.append(chunk.squeeze(-1) if dim == 1 else chunk.norm(dim=-1))
+        parts.append(chunk.squeeze(-1) if dim == 1 else zero_safe_norm(chunk, dim=-1))
         i += width
     return torch.cat(parts, dim=-1)
 
@@ -59,13 +69,7 @@ class EquivariantInputBlock(nn.Module):
         if self.irreps_sh.dim != (lmax_edge + 1) ** 2:
             raise ValueError("unexpected spherical_harmonics dim vs lmax")
         self.irreps_mid = _irreps_mid_from_sh(lmax_edge, tp_mul_per_l)
-        irreps_tp_in = o3.Irreps(f"{tp_hidden}x0e")
-        self.tp = o3.FullyConnectedTensorProduct(
-            irreps_tp_in,
-            self.irreps_sh,
-            self.irreps_mid,
-            internal_weights=True,
-        )
+        self.tp = angular_product(tp_hidden, lmax_edge, tp_mul_per_l)
         self.scalar_blocks = tuple((mul, ir.dim) for mul, ir in self.irreps_mid)
         self.inv_dim = sum(mul for mul, _ in self.irreps_mid)
         self.node_to_tp = nn.Linear(hidden_size, tp_hidden, bias=True)

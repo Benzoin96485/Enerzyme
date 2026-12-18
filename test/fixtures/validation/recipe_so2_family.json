@@ -1,0 +1,438 @@
+{
+  "scope": "Synthetic inputs with initialized weights. Results describe the default recipes and the measured workloads.",
+  "torch": "2.13.0+cu126",
+  "audit": {
+    "command": "python -m scripts.audit_coverage --probe-rbf --probe-forces --out coverage.json",
+    "named": 64,
+    "built": 64,
+    "basis_probes": 53,
+    "native_projection_presets": 20,
+    "ungrouped_basis_reads": {},
+    "standalone": 12,
+    "modelhub": 29,
+    "named_examples": 27,
+    "unassigned": [
+      "recipe_layers_example"
+    ],
+    "without_example": 37,
+    "grammar_ops": 132,
+    "missing_ops": [],
+    "rewrite_rules": 26,
+    "unobserved_rules": [],
+    "botnet": {
+      "parameters": 184270,
+      "greedy": [],
+      "variants": 0,
+      "truncated": false
+    },
+    "equiformer_v2": {
+      "parameters": 960513,
+      "greedy": [
+        "activation_head_score",
+        "rotated_sum",
+        "species_projection",
+        "zonal_inverse"
+      ],
+      "variants": 128,
+      "truncated": true
+    },
+    "equiformer_v3": {
+      "parameters": 1895809,
+      "greedy": [
+        "activation_head_score",
+        "gather_degree_rotate",
+        "rotated_sum",
+        "species_projection",
+        "zonal_inverse"
+      ],
+      "variants": 128,
+      "truncated": true
+    },
+    "e2former_v2": {
+      "parameters": 583971,
+      "greedy": [
+        "neighbor_degree_sum"
+      ],
+      "variants": 7,
+      "truncated": false
+    }
+  },
+  "parity": {
+    "comparison": "Native and recipe FP64 with weights mapped by test/test_recipe_{botnet,equiformer_v2,equiformer_v3,e2former}.py. Maximum absolute errors across batch, sparse, asymmetric and isolated cases, both recipe optimization settings and both layer compilation settings. Gradient participation matched.",
+    "constants": "E2Former-V2 shares the two fixed Clebsch-Gordan tables across blocks as buffers. The QK attention path omits the inactive alpha_dot parameter in each native block.",
+    "botnet": {
+      "native_tensors": 20,
+      "mapped_tensors": 20,
+      "unused_on_isolated": 11,
+      "max_abs": {
+        "cpu": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_feature": 0.0,
+          "Ea": 0.0,
+          "E": 0.0,
+          "Fa": 1.66533e-16,
+          "gradient": 1.04083e-17
+        },
+        "cuda": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_feature": 1.38778e-17,
+          "Ea": 2.77556e-17,
+          "E": 2.77556e-17,
+          "Fa": 2.22045e-16,
+          "gradient": 2.77556e-17
+        }
+      }
+    },
+    "equiformer_v2": {
+      "native_tensors": 89,
+      "mapped_tensors": 89,
+      "unused_on_isolated": 12,
+      "max_abs": {
+        "cpu": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_feature": 2.66454e-15,
+          "atom_sphere_feature": 2.66454e-15,
+          "Ea": 1.77636e-15,
+          "E": 1.77636e-15,
+          "Fa": 1.16573e-15,
+          "gradient": 4.26326e-14
+        },
+        "cuda": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_feature": 1.77636e-15,
+          "atom_sphere_feature": 1.77636e-15,
+          "Ea": 2.66454e-15,
+          "E": 3.55271e-15,
+          "Fa": 9.99201e-16,
+          "gradient": 5.68434e-14
+        }
+      }
+    },
+    "equiformer_v3": {
+      "native_tensors": 97,
+      "mapped_tensors": 97,
+      "unused_on_isolated": 62,
+      "max_abs": {
+        "cpu": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_sphere_feature": 2.89352e-15,
+          "atom_feature": 2.89352e-15,
+          "Ea": 1.11022e-15,
+          "E": 1.77636e-15,
+          "Fa": 1.74166e-15,
+          "gradient": 3.55271e-14
+        },
+        "cuda": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_sphere_feature": 3.10862e-15,
+          "atom_feature": 3.10862e-15,
+          "Ea": 1.9984e-15,
+          "E": 3.55271e-15,
+          "Fa": 2.40953e-15,
+          "gradient": 7.10543e-14
+        }
+      }
+    },
+    "e2former_v2": {
+      "native_tensors": 161,
+      "mapped_tensors": 155,
+      "unused_on_isolated": 2,
+      "max_abs": {
+        "cpu": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_sphere_feature": 1.77636e-15,
+          "atom_feature": 1.77636e-15,
+          "Ea": 1.05471e-15,
+          "E": 1.77636e-15,
+          "Fa": 6.66134e-16,
+          "gradient": 4.26326e-14
+        },
+        "cuda": {
+          "atom_embedding": 0.0,
+          "rbf": 0.0,
+          "atom_sphere_feature": 1.55431e-15,
+          "atom_feature": 1.55431e-15,
+          "Ea": 8.88178e-16,
+          "E": 1.77636e-15,
+          "Fa": 3.88578e-16,
+          "gradient": 4.26326e-14
+        }
+      }
+    }
+  },
+  "cpu_inductor": {
+    "command": "python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_NAME.yaml --mode MODE --dtype DTYPE --atol TOL --rtol TOL",
+    "tolerance": {
+      "float32": 0.0005,
+      "float64": 1e-08
+    },
+    "comparison": "Compiled and eager recipes with the same parameters and random seed. Training compares the energy and force loss gradients. Inference compares two more retained energy gradients. Operations counts refer to the largest captured graph.",
+    "changed_gradient_participation": [],
+    "outside_tolerance": [],
+    "botnet": {
+      "float32_training": {
+        "graphs": 1,
+        "operations": 546,
+        "E_max_abs": 1.23866e-07,
+        "Fa_max_abs": 5.17815e-07,
+        "parameter_gradients": 20,
+        "gradient_max_abs": 5.03846e-07
+      },
+      "float32_inference": {
+        "graphs": 11,
+        "operations": 421,
+        "E_max_abs": 1.23866e-07,
+        "Fa_max_abs": 5.83008e-07,
+        "retained_gradient_max_abs": 5.83008e-07
+      },
+      "float64_training": {
+        "graphs": 2,
+        "operations": 546,
+        "E_max_abs": 1.31839e-16,
+        "Fa_max_abs": 5.75928e-16,
+        "parameter_gradients": 20,
+        "gradient_max_abs": 4.96131e-16
+      },
+      "float64_inference": {
+        "graphs": 12,
+        "operations": 421,
+        "E_max_abs": 1.31839e-16,
+        "Fa_max_abs": 5.82867e-16,
+        "retained_gradient_max_abs": 5.82867e-16
+      }
+    },
+    "equiformer_v2": {
+      "float32_training": {
+        "graphs": 1,
+        "operations": 702,
+        "E_max_abs": 4.76837e-07,
+        "Fa_max_abs": 2.38419e-07,
+        "parameter_gradients": 89,
+        "gradient_max_abs": 1.33514e-05
+      },
+      "float32_inference": {
+        "graphs": 10,
+        "operations": 627,
+        "E_max_abs": 4.76837e-07,
+        "Fa_max_abs": 3.57628e-07,
+        "retained_gradient_max_abs": 3.57628e-07
+      },
+      "float64_training": {
+        "graphs": 2,
+        "operations": 702,
+        "E_max_abs": 1.33227e-15,
+        "Fa_max_abs": 9.99201e-16,
+        "parameter_gradients": 89,
+        "gradient_max_abs": 1.95399e-14
+      },
+      "float64_inference": {
+        "graphs": 10,
+        "operations": 627,
+        "E_max_abs": 2.66454e-15,
+        "Fa_max_abs": 7.77156e-16,
+        "retained_gradient_max_abs": 7.77156e-16
+      }
+    },
+    "equiformer_v3": {
+      "float32_training": {
+        "graphs": 1,
+        "operations": 764,
+        "E_max_abs": 8.34465e-07,
+        "Fa_max_abs": 2.98023e-07,
+        "parameter_gradients": 97,
+        "gradient_max_abs": 3.8147e-05
+      },
+      "float32_inference": {
+        "graphs": 10,
+        "operations": 689,
+        "E_max_abs": 9.53674e-07,
+        "Fa_max_abs": 5.81145e-07,
+        "retained_gradient_max_abs": 5.81145e-07
+      },
+      "float64_training": {
+        "graphs": 2,
+        "operations": 764,
+        "E_max_abs": 1.11022e-15,
+        "Fa_max_abs": 1.38778e-15,
+        "parameter_gradients": 97,
+        "gradient_max_abs": 3.55271e-14
+      },
+      "float64_inference": {
+        "graphs": 10,
+        "operations": 689,
+        "E_max_abs": 1.55431e-15,
+        "Fa_max_abs": 8.88178e-16,
+        "retained_gradient_max_abs": 8.88178e-16
+      }
+    },
+    "e2former_v2": {
+      "float32_training": {
+        "graphs": 1,
+        "operations": 933,
+        "E_max_abs": 1.43051e-06,
+        "Fa_max_abs": 2.34693e-07,
+        "parameter_gradients": 153,
+        "gradient_max_abs": 4.57764e-05
+      },
+      "float32_inference": {
+        "graphs": 1,
+        "operations": 932,
+        "E_max_abs": 9.53674e-07,
+        "Fa_max_abs": 2.38419e-07,
+        "retained_gradient_max_abs": 2.38419e-07
+      },
+      "float64_training": {
+        "graphs": 2,
+        "operations": 933,
+        "E_max_abs": 8.88178e-16,
+        "Fa_max_abs": 7.77156e-16,
+        "parameter_gradients": 153,
+        "gradient_max_abs": 8.52651e-14
+      },
+      "float64_inference": {
+        "graphs": 2,
+        "operations": 932,
+        "E_max_abs": 1.77636e-15,
+        "Fa_max_abs": 9.99201e-16,
+        "retained_gradient_max_abs": 9.99201e-16
+      }
+    }
+  },
+  "calibration": {
+    "command": "python -m scripts.calibrate_layers --recipe enerzyme/config/recipe_NAME.yaml --device DEVICE --atoms N --mode train --dtype float32 --max-variants 16 --algebra --repeats 5 --replay --expected-calls 1000 --out local.json",
+    "settings": "Deterministic algorithms enabled, one CPU thread. Molecule seed 25, initialization seed 241. Elementwise tolerance 1e-4. Timings compare the reference and the selected policy. Declined candidates executed their fallback and were excluded.",
+    "targets": {
+      "cpu": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+      "cuda": "Tesla V100-PCIE-32GB"
+    },
+    "botnet": {
+      "cpu_16": {
+        "verified": 0,
+        "declined": 0,
+        "truncated": false,
+        "selected": []
+      },
+      "cuda_16": {
+        "verified": 0,
+        "declined": 0,
+        "truncated": false,
+        "selected": []
+      }
+    },
+    "equiformer_v2": {
+      "cpu_16": {
+        "verified": 5,
+        "declined": 11,
+        "truncated": true,
+        "worst_gradient_elementwise": 9.48714e-06,
+        "selected": []
+      },
+      "cpu_64": {
+        "verified": 5,
+        "declined": 11,
+        "truncated": true,
+        "worst_gradient_elementwise": 1.7243e-05,
+        "selected": []
+      },
+      "cuda_16": {
+        "verified": 5,
+        "declined": 11,
+        "truncated": true,
+        "worst_gradient_elementwise": 1.20405e-05,
+        "selected": []
+      },
+      "cuda_64": {
+        "verified": 5,
+        "declined": 11,
+        "truncated": true,
+        "worst_gradient_elementwise": 2.38844e-05,
+        "selected": []
+      }
+    },
+    "equiformer_v3": {
+      "cpu_16": {
+        "verified": 7,
+        "declined": 9,
+        "truncated": true,
+        "worst_gradient_elementwise": 7.42135e-06,
+        "selected": []
+      },
+      "cpu_64": {
+        "verified": 7,
+        "declined": 9,
+        "truncated": true,
+        "worst_gradient_elementwise": 4.69228e-05,
+        "selected": []
+      },
+      "cuda_16": {
+        "verified": 7,
+        "declined": 9,
+        "truncated": true,
+        "worst_gradient_elementwise": 5.24185e-06,
+        "selected": []
+      },
+      "cuda_64": {
+        "verified": 7,
+        "declined": 9,
+        "truncated": true,
+        "worst_gradient_elementwise": 4.07932e-05,
+        "selected": []
+      }
+    },
+    "e2former_v2": {
+      "cpu_16": {
+        "verified": 7,
+        "declined": 0,
+        "truncated": false,
+        "worst_gradient_elementwise": 1.85514e-05,
+        "selected": []
+      },
+      "cpu_64": {
+        "verified": 7,
+        "declined": 0,
+        "truncated": false,
+        "worst_gradient_elementwise": 6.17247e-05,
+        "selected": [
+          "neighbor_degree_sum",
+          "neighbor_qk"
+        ],
+        "reference_ms": 345.822,
+        "policy_ms": 315.062
+      },
+      "cpu_repeat64": {
+        "verified": 7,
+        "declined": 0,
+        "truncated": false,
+        "worst_gradient_elementwise": 6.17247e-05,
+        "selected": [
+          "neighbor_degree_sum",
+          "neighbor_qk"
+        ],
+        "reference_ms": 395.29,
+        "policy_ms": 379.833,
+        "repeats": 9
+      },
+      "cuda_16": {
+        "verified": 7,
+        "declined": 0,
+        "truncated": false,
+        "worst_gradient_elementwise": 2.59115e-05,
+        "selected": []
+      },
+      "cuda_64": {
+        "verified": 7,
+        "declined": 0,
+        "truncated": false,
+        "worst_gradient_elementwise": 8.10205e-05,
+        "selected": []
+      }
+    }
+  }
+}

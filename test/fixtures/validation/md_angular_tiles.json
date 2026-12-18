@@ -1,0 +1,306 @@
+{
+  "baseline_commit": "e623e74be49ac693962971dc953a4c65c40e30ee",
+  "script": "scripts/bench_md_angular_tiles.py",
+  "device": "Tesla V100-PCIE-32GB",
+  "pytorch": "2.13.0+cu126",
+  "trajectory": {
+    "file": "hcg_md_frames.npz",
+    "sha256": "49a9696b38bf7cb629e3872129506efb4a84865d244fda4e73b1ed6eec752df7",
+    "source": "Full hcg545 and hcg6000 seven-frame HcgC Velocity Verlet trajectories listed in molecular_md_receiver_tiles.json. The original geometries are reconstructed from the repository PDBs by scripts/hcg_md_frames.py.",
+    "arrays": "Z_545 and Z_5999 are atomic numbers in PDB order. R_545 and R_5999 store all seven frames of coordinates as FP32 in angstrom."
+  },
+  "protocol": {
+    "models": "Untrained default QuinNet and Geodite presets with NumPy and PyTorch seeds 524. CPU initialization in FP32 with four threads, importing PyTorch before NumPy. Set OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 CUBLAS_WORKSPACE_CONFIG=:4096:8. The CPU orthogonal readout initialization can differ in the last bits across numerical libraries. Compare weight hashes before evaluating numerical parity. Identical state_dict digests across implementations, sizes and precisions. Frozen evaluation, eager CUDA MD, highest FP32 matmul precision, no autocast.",
+    "geometry": "The repository PDBs and HcgC frame selections from molecular_md_receiver_tiles.json (structures.hcg545 and structures.hcg6000). Frame zero is the PDB geometry. Coordinates rounded to FP32 then promoted to the requested dtype.",
+    "timing": "Full ASECalculator.calculate energy plus Cartesian forces for seven moving frames. One molecule, no PBC, full neighbor list, 0.6 angstrom skin, charge zero, multiplicity one, explicit CUDA synchronization. Median of the last five frames, including any neighbor updates. No time integration or optimization.",
+    "memory": "torch.cuda.max_memory_allocated over the seven timed frames after resetting peak stats. The forced limit of 8192 edges was checked separately for two frames, including recomputation during the coordinate backward.",
+    "checks": "Nonzero finite outputs are from random initialization and do not measure physical accuracy. Compare the first frame of the 545-atom systems against the baseline for automatic dispatch and forced tiling. For 5999 atoms compare the largest FP64 force component on the first frame with a central difference using zero-based atom and axis indices.",
+    "reproduction": "The script defaults to all seven frames. Use --steps 1 for a capacity check, --dtype float64 --finite-difference for the force check, and --steps 2 --edge-limit 8192 --save-forces forces.npy for the forced parity check."
+  },
+  "quinnet": {
+    "weights_sha256": "52fd3f55151e9b4d184a1f5d478de053fe96860644799c8decfdbf557ae84a79",
+    "float32": {
+      "545": {
+        "baseline": {
+          "median_ms": 192.155,
+          "peak_allocated_GiB": 7.6646,
+          "initial_energy_eV": -5566.77392578125,
+          "initial_max_abs_force_eV_A": 35.41486358642578,
+          "frame_ms": [
+            3477.675,
+            200.247,
+            192.44,
+            192.155,
+            192.073,
+            192.112,
+            193.393
+          ]
+        },
+        "automatic": {
+          "median_ms": 93.987,
+          "peak_allocated_GiB": 5.7535,
+          "initial_energy_eV": -5566.77392578125,
+          "initial_max_abs_force_eV_A": 35.414859771728516,
+          "frame_ms": [
+            1906.831,
+            94.91,
+            93.805,
+            94.089,
+            93.84,
+            93.987,
+            94.088
+          ]
+        },
+        "speedup": 2.044,
+        "first_frame_deltas": {
+          "abs_energy_delta_eV": 0.0,
+          "max_abs_force_delta_eV_A": 2.0503997802734375e-05,
+          "relative_force_l2": 4.182869019949037e-07
+        },
+        "forced_limit_8192": {
+          "peak_allocated_GiB": 1.767,
+          "first_frame_deltas": {
+            "abs_energy_delta_eV": 0.0,
+            "max_abs_force_delta_eV_A": 1.9073486328125e-05,
+            "relative_force_l2": 3.987053341002306e-07
+          }
+        }
+      },
+      "5999": {
+        "baseline": "CUDA out of memory",
+        "automatic": {
+          "median_ms": 3173.129,
+          "peak_allocated_GiB": 12.4047,
+          "initial_energy_eV": -58101.16015625,
+          "initial_max_abs_force_eV_A": 39.180511474609375,
+          "frame_ms": [
+            3176.537,
+            3170.733,
+            3172.619,
+            3173.012,
+            3173.129,
+            3175.345,
+            3175.456
+          ]
+        }
+      }
+    },
+    "float64": {
+      "545": {
+        "baseline": {
+          "median_ms": 361.597,
+          "peak_allocated_GiB": 15.2768,
+          "initial_energy_eV": -5566.771205781188,
+          "initial_max_abs_force_eV_A": 35.414868066766616,
+          "frame_ms": [
+            1811.339,
+            361.759,
+            361.506,
+            361.597,
+            361.536,
+            361.714,
+            362.008
+          ]
+        },
+        "automatic": {
+          "median_ms": 161.615,
+          "peak_allocated_GiB": 11.4569,
+          "initial_energy_eV": -5566.771205781188,
+          "initial_max_abs_force_eV_A": 35.414868066766616,
+          "frame_ms": [
+            2597.974,
+            168.204,
+            162.418,
+            161.566,
+            161.615,
+            161.492,
+            161.818
+          ]
+        },
+        "speedup": 2.237,
+        "first_frame_deltas": {
+          "abs_energy_delta_eV": 0.0,
+          "max_abs_force_delta_eV_A": 3.552713678800501e-14,
+          "relative_force_l2": 7.219607380290979e-16
+        },
+        "forced_limit_8192": {
+          "peak_allocated_GiB": 3.4754,
+          "first_frame_deltas": {
+            "abs_energy_delta_eV": 9.094947017729282e-13,
+            "max_abs_force_delta_eV_A": 4.263256414560601e-14,
+            "relative_force_l2": 7.166015597811262e-16
+          }
+        }
+      },
+      "5999": {
+        "baseline": "CUDA out of memory",
+        "automatic": {
+          "median_ms": 6366.182,
+          "peak_allocated_GiB": 23.0369,
+          "initial_energy_eV": -58101.13711280969,
+          "initial_max_abs_force_eV_A": 39.18052998615125,
+          "frame_ms": [
+            6369.129,
+            6360.022,
+            6360.993,
+            6363.106,
+            6388.145,
+            6366.182,
+            6367.1
+          ]
+        },
+        "central_difference_eV_A": {
+          "atom": 2270,
+          "axis": 0,
+          "step_A": 1e-05,
+          "analytic": -39.18052998615125,
+          "numeric": -39.18053371307906,
+          "abs_difference": 3.7269278081453194e-06
+        }
+      }
+    }
+  },
+  "geodite": {
+    "weights_sha256": "3f325ab13dc1903fdbf83ed391914f9bac3a14d6859ffe2817bc2522f6d469a3",
+    "float32": {
+      "545": {
+        "baseline": {
+          "median_ms": 81.663,
+          "peak_allocated_GiB": 4.4797,
+          "initial_energy_eV": 900.392578125,
+          "initial_max_abs_force_eV_A": 235.23916625976562,
+          "frame_ms": [
+            5048.84,
+            82.165,
+            81.73,
+            81.675,
+            81.621,
+            81.663,
+            81.582
+          ]
+        },
+        "automatic": {
+          "median_ms": 61.74,
+          "peak_allocated_GiB": 3.7177,
+          "initial_energy_eV": 900.3924560546875,
+          "initial_max_abs_force_eV_A": 235.23916625976562,
+          "frame_ms": [
+            1660.009,
+            62.294,
+            61.74,
+            61.857,
+            61.699,
+            61.682,
+            1406.258
+          ]
+        },
+        "speedup": 1.323,
+        "first_frame_deltas": {
+          "abs_energy_delta_eV": 0.0001220703125,
+          "max_abs_force_delta_eV_A": 3.0517578125e-05,
+          "relative_force_l2": 6.995552780269546e-08
+        },
+        "forced_limit_8192": {
+          "peak_allocated_GiB": 0.7172,
+          "first_frame_deltas": {
+            "abs_energy_delta_eV": 0.0,
+            "max_abs_force_delta_eV_A": 3.0517578125e-05,
+            "relative_force_l2": 6.139627764990666e-08
+          }
+        }
+      },
+      "5999": {
+        "baseline": "CUDA out of memory",
+        "automatic": {
+          "median_ms": 2456.227,
+          "peak_allocated_GiB": 5.4788,
+          "initial_energy_eV": 10214.43359375,
+          "initial_max_abs_force_eV_A": 272.19561767578125,
+          "frame_ms": [
+            2462.034,
+            2455.486,
+            2455.856,
+            2456.154,
+            2456.227,
+            2456.896,
+            2457.129
+          ]
+        }
+      }
+    },
+    "float64": {
+      "545": {
+        "baseline": {
+          "median_ms": 147.97,
+          "peak_allocated_GiB": 8.9004,
+          "initial_energy_eV": 900.387126438964,
+          "initial_max_abs_force_eV_A": 235.2407426378102,
+          "frame_ms": [
+            1941.943,
+            148.159,
+            148.012,
+            148.063,
+            147.97,
+            147.961,
+            147.89
+          ]
+        },
+        "automatic": {
+          "median_ms": 108.1,
+          "peak_allocated_GiB": 7.3787,
+          "initial_energy_eV": 900.3871264389636,
+          "initial_max_abs_force_eV_A": 235.2407426378102,
+          "frame_ms": [
+            1612.229,
+            108.623,
+            108.118,
+            108.1,
+            107.967,
+            108.046,
+            1749.658
+          ]
+        },
+        "speedup": 1.369,
+        "first_frame_deltas": {
+          "abs_energy_delta_eV": 3.410605131648481e-13,
+          "max_abs_force_delta_eV_A": 5.684341886080802e-14,
+          "relative_force_l2": 1.2857519460966932e-16
+        },
+        "forced_limit_8192": {
+          "peak_allocated_GiB": 1.3688,
+          "first_frame_deltas": {
+            "abs_energy_delta_eV": 4.547473508864641e-13,
+            "max_abs_force_delta_eV_A": 5.684341886080802e-14,
+            "relative_force_l2": 1.321984374491626e-16
+          }
+        }
+      },
+      "5999": {
+        "baseline": "CUDA out of memory",
+        "automatic": {
+          "median_ms": 4880.579,
+          "peak_allocated_GiB": 10.0462,
+          "initial_energy_eV": 10214.429207415958,
+          "initial_max_abs_force_eV_A": 272.1962631503284,
+          "frame_ms": [
+            4887.884,
+            4873.865,
+            4874.155,
+            4874.343,
+            4905.142,
+            4880.579,
+            4881.235
+          ]
+        },
+        "central_difference_eV_A": {
+          "atom": 692,
+          "axis": 1,
+          "step_A": 1e-05,
+          "analytic": -272.1962631503284,
+          "numeric": -272.1962633586372,
+          "abs_difference": 2.0830884750466794e-07
+        }
+      }
+    }
+  }
+}

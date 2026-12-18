@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# Three independent polar moments give a signed volume. Proper rotations
+# preserve it and a reflection changes its sign.
+schema: 2
+equivariance_group: SO(3)
+channels: 8
+num_rbf: 8
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+blocks:
+  volume:
+    ops:
+      - [radial, radial_mlp, rbf, [C, 3C]]
+      - [weights, mul, radial, window]
+      - [[wa, wb, wc], split, weights]
+      - [da, mul, wa, bond_direction]
+      - [db, mul, wb, bond_direction]
+      - [dc, mul, wc, bond_direction]
+      - [a, sum_receiver, da]
+      - [b, sum_receiver, db]
+      - [c, sum_receiver, dc]
+      - [zero, cartesian_zeros, x, 0]
+      - [empty, cartesian_zeros, x, 2]
+      - [stf, stf_matrix, empty]
+      - [left, matrix_pack, zero, a, stf]
+      - [right, matrix_pack, zero, b, stf]
+      - [ordered, matrix_product, left, right]
+      - [[trace, skew, shape], matrix_split, ordered]
+      - [normal, scale, skew, 2]
+      - [volume, dot, normal, c]
+      - [weighted, mul, x, volume]
+    returns: {x: weighted}
+schedule: [volume]

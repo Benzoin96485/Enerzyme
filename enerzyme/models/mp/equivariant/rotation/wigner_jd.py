@@ -60,11 +60,21 @@ def wigner_D(
     """Single-degree Wigner-D block ``(N, 2l+1, 2l+1)`` from ZYZ Euler angles."""
     _check_lmax(lval)
     alpha, beta, gamma = torch.broadcast_tensors(alpha, beta, gamma)
+    return _wigner_block(lval, alpha, beta, gamma)
+
+
+def _wigner_block(lval, alpha, beta, gamma, swapped=None):
     J = _Jd[lval].to(dtype=alpha.dtype, device=alpha.device)
     Xa = z_rot_mat(alpha, lval)
     Xb = z_rot_mat(beta, lval)
     Xc = z_rot_mat(gamma, lval)
-    return Xa @ J @ Xb @ J @ Xc
+    block = Xa @ J @ Xb @ J @ Xc
+    if swapped is not None:
+        # The chart change is A = -J_1, an involution. Its degree-l
+        # representation includes the parity factor of inversion.
+        restored = J @ block
+        block = torch.where(swapped, -restored if lval % 2 else restored, block)
+    return block
 
 
 def rotation_matrix_to_euler(
@@ -76,9 +86,12 @@ def rotation_matrix_to_euler(
     """
     x = edge_rot_mat[:, :, 1]
     alpha, beta = o3.xyz_to_angles(x)
-    R = o3.angles_to_matrix(alpha, beta, torch.zeros_like(alpha)).transpose(-1, -2)
-    R = torch.bmm(R, edge_rot_mat)
-    gamma = torch.atan2(R[..., 0, 2], R[..., 0, 0])
+    # Only row zero of (Ry(alpha) Rx(beta))^T enters gamma.
+    c, s = alpha.cos(), alpha.sin()
+    gamma = torch.atan2(
+        c * edge_rot_mat[:, 0, 2] - s * edge_rot_mat[:, 2, 2],
+        c * edge_rot_mat[:, 0, 0] - s * edge_rot_mat[:, 2, 0],
+    )
     return alpha, beta, gamma
 
 
@@ -100,18 +113,27 @@ def wigner_from_rotation_matrix(
         )
     _check_lmax(end_lmax)
 
-    alpha, beta, gamma = rotation_matrix_to_euler(edge_rot_mat)
+    # Euler angles lose a derivative at either y pole. Before evaluating any
+    # angles, move those frames into a regular chart with A(x,y,z)=(y,x,-z).
+    # D(R) = D(A) D(AR) restores the original frame with all derivatives.
+    # Choosing a chart per edge needs neither a host read nor a dynamic slice.
+    swapped = edge_rot_mat[:, 1:2, 1:2].abs() > 0.95
+    x, y, z = edge_rot_mat.unbind(1)
+    frame = torch.where(swapped, torch.stack((y, x, -z), dim=1), edge_rot_mat)
+    alpha, beta, gamma = rotation_matrix_to_euler(frame)
     size = (end_lmax + 1) ** 2 - start_lmax**2
-    # Assemble via padded adds (out-of-place) so the edge-frame graph stays connected.
-    wigner = edge_rot_mat.new_zeros(len(alpha), size, size)
+    # Pad columns only. Concatenating rows avoids repeatedly materializing a
+    # full [edges, size, size] matrix for each small degree block.
+    rows = []
     offset = 0
     for lval in range(start_lmax, end_lmax + 1):
-        block = wigner_D(lval, alpha, beta, gamma)
+        if lval == 0 and end_lmax:
+            block = edge_rot_mat.new_ones((len(alpha), 1, 1))
+        else:
+            block = _wigner_block(lval, alpha, beta, gamma, swapped)
         sz = block.shape[-1]
-        pad_before = offset
-        pad_after = size - offset - sz
-        wigner = wigner + torch.nn.functional.pad(
-            block, (pad_before, pad_after, pad_before, pad_after)
-        )
+        rows.append(torch.nn.functional.pad(block, (offset, size - offset - sz)))
         offset += sz
-    return wigner
+    # As with the original addition into edge_rot_mat.new_zeros(), packed
+    # output stays in the frame dtype even when autocast lowers matmuls.
+    return torch.cat(rows, dim=1).to(edge_rot_mat.dtype)

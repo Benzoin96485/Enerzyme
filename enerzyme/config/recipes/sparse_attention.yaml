@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# Multi-head attention on a neighbor graph with independent pair biases.
+schema: 2
+channels: 64
+num_rbf: 32
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+blocks:
+  attention:
+    ops:
+      - [query, linear_no_bias, x, C]
+      - [key, linear_no_bias, x, C]
+      - [value, linear_no_bias, x, C]
+      - [q, receiver, query]
+      - [k, sender, key]
+      - [score, head_dot, q, k, 4]
+      - [bias, radial_mlp, rbf, [C, 4]]
+      - [logits, add, score, bias]
+      - [normalized, attention, logits, window, {normalization: softmax, eps: 1.0e-12}]
+      - [weights, mul, window, normalized]
+      - [v_src, sender, value]
+      - [weighted, head_mul, weights, v_src]
+      - [update, sum_receiver, weighted]
+      - [project, linear_no_bias, update, C]
+      - [out, add, x, project]
+    returns: [out]
+schedule: [attention, attention]

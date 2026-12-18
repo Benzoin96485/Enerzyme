@@ -1,0 +1,58 @@
+# CACE water. Both contractions use one learned radial filter bank.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 3
+        num_rbf: 6
+        max_Za: 94
+        cutoff_sr: 5.5
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          window_exponent: 6
+          window_input: cutoff_values_sr
+          # 2 densities, 12 radial channels, 6 invariants, 3 × 3 chemical channels.
+          state:
+            features: {domain: node, irrep: 0e, width: 1296}
+          output_state: features
+          blocks:
+            density:
+              ops:
+                - [projected, linear_no_bias, x, {width: C, init: identity}]
+                - [left, receiver, projected]
+                - [right, sender, x]
+                - [pair, channel_outer, left, right]
+                - [radial, mul, rbf, window]
+                - [angular, cartesian_basis, bond_direction, 3]
+                - [edge, density_product, radial, angular, pair]
+                - [raw, sum_receiver, edge]
+                - [bank, shell_filter, raw, 12]
+                - [mixed, shell_mix, raw, bank]
+                - [initial, density_invariants, mixed, 3]
+                # Each of the four angular degrees has nine scalar gates.
+                - [gates, linear, initial, {width: 36, init: torch}]
+                - [weights, sender, gates]
+                - [message, shell_gate, edge, weights]
+                - [pooled, sum_receiver, message]
+                - [updated, shell_mix, pooled, bank]
+                - [final, density_invariants, updated, 3]
+                - [out, concat, initial, final]
+              returns: {x: x, features: out}
+          schedule: [density]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: default, trainable: true, apply_cutoff_fn: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: CACEEnergyReadout
+          params: {hidden: [32, 16]}
+        - name: EnergyReduce
+        - name: Force

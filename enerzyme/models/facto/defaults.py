@@ -114,6 +114,7 @@ DEFAULT_BUILD_PARAMS = {
 
 DEFAULT_LAYER_PARAMS = [
     {"name": "RangeSeparation"},
+    {"name": "FACTORadial"},
     {"name": "Core", "params": {"preset": "S"}},
     {"name": "FACTOEnergyReadout"},
     {"name": "ZBLRepulsionEnergy"},

@@ -96,11 +96,11 @@ class CACEEmbed(Embed):
             )
         if vectors.shape[-1] != 3 and n_edges:
             raise ValueError(f"vectors must be [E, 3], got {tuple(vectors.shape)}")
-        receiver = (
-            self.receiver_proj(atom_embedding)
-            if self.receiver_proj is not None
-            else atom_embedding
-        )
+        if n_edges and hasattr(self, "fn"):
+            from ..mp.recipe.bind_density import initial_density
+
+            return initial_density(self, ctx, atom_embedding, self._window(distance, cutoff, n_edges))
+        receiver = self.receiver_proj(atom_embedding) if self.receiver_proj is not None else atom_embedding
         if n_edges == 0:
             mixed = atom_embedding.new_zeros(
                 n_atoms, self.n_radial, self.n_angular, self.n_channels
@@ -110,14 +110,7 @@ class CACEEmbed(Embed):
             )
             window = atom_embedding.new_zeros(0)
         else:
-            if cutoff is None:
-                window = polynomial_envelope(distance, self.cutoff_sr, self.envelope_p)
-            else:
-                window = cutoff.reshape(-1).to(dtype=distance.dtype)
-                if window.shape[0] != n_edges:
-                    raise ValueError(
-                        f"cutoff has {window.shape[0]} values for {n_edges} edges"
-                    )
+            window = self._window(distance, cutoff, n_edges)
             edge = self._edge_basis(
                 atom_embedding,
                 receiver,
@@ -132,6 +125,14 @@ class CACEEmbed(Embed):
         invariant = self.symmetrizer(mixed)
         return BlockState(scalar=invariant.flatten(1), equi=mixed, edge=(edge, window))
 
+    def _window(self, distance, cutoff, n_edges):
+        if cutoff is None:
+            return polynomial_envelope(distance, self.cutoff_sr, self.envelope_p)
+        window = cutoff.reshape(-1).to(dtype=distance.dtype)
+        if window.shape[0] != n_edges:
+            raise ValueError(f"cutoff has {window.shape[0]} values for {n_edges} edges")
+        return window
+
 
 class CACEBlock(MessagePassing):
     """Update the density and reapply the shared contraction after each message."""
@@ -142,6 +143,13 @@ class CACEBlock(MessagePassing):
         self.symmetrizer = symmetrizer
 
     def forward(self, state: BlockState, ctx: GraphContext) -> BlockState:
+        if ctx.num_edges and hasattr(self, "fn"):
+            from ..mp.recipe.bind_density import density_step
+
+            return density_step(self, state, ctx)
+        return self.native_step(state, ctx)
+
+    def native_step(self, state, ctx):
         edge, window = state.edge
         mixed = state.equi
         invariant = state.scalar.view(ctx.num_nodes, mixed.shape[1], self.symmetrizer.n_invariants, mixed.shape[-1])

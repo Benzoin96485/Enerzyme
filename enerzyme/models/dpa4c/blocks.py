@@ -4,31 +4,42 @@ from __future__ import annotations
 
 import torch
 from torch import Tensor
+from torch.fx.experimental.symbolic_shapes import statically_known_true
 
 from ..layers import BaseAtomEmbedding, RangeSeparationLayer
-from ..mp.basis.envelope import C3CutoffEnvelope
-from ..mp.basis.radial import BesselC3RadialBasis
 from ..mp.block import Block, BlockState
+from ..mp.core import DelegatingCore
 from ..mp.head import Head
+from ..mp.nn.descriptor import DescriptorCalibration
 from ..mp.ops import scatter_sum
-from .defaults import CALIBRATION_RMS_FLOOR, DISTANCE_EPS, ENVELOPE_EXPONENT, NORM_FLOOR
+from ..mp.ops.geometry import smooth_norm
+from ..mp.radial_stack import build_radial_stack
+from .defaults import DISTANCE_EPS, NORM_FLOOR
 from .geometry import cartesian_harmonics, derive_degree_channels, invariant_width, require_profile
-from .radial import OrderedPairFiLM, RadialAmplitude
+from .radial import OrderedPairFiLM
 from .readout import InvariantReadout
 
 
-def _nonnegative_int(name: str, value: int) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"{name} must be an integer, got {type(value).__name__}")
-    if int(value) < 0:
-        raise ValueError(f"{name} must be >= 0, got {value}")
-    return int(value)
+class DescriptorCore(DelegatingCore):
+    """Keep the historical calibration and radial accessors on the assembled Core."""
+
+    @property
+    def radial(self):
+        return self.pre_sequence[self._direct_rbf_index].radial
+
+    def raw_descriptor(self, atom_embedding, idx_i_sr, idx_j_sr, vij_sr):
+        layer = self.pre_sequence[self._direct_rbf_index]
+        radial = layer({"vij_sr": vij_sr, "atom_embedding": atom_embedding})
+        return self.blocks[0].raw_descriptor(
+            atom_embedding, idx_i_sr, idx_j_sr, radial["smooth_edge_direction"],
+            radial["rbf"], radial["edge_envelope_weight"]
+        )
 
 
 class DPA4CBlock(Block):
     """Aggregate pair-conditioned Cartesian moments and form polynomial invariants."""
 
-    def __init__(self, dim_embedding, channels, lmax, radial_modes, n_radial, basis_type, cutoff_sr):
+    def __init__(self, dim_embedding, channels, lmax, radial_modes):
         super().__init__()
         if channels is None:
             channels = int(dim_embedding)
@@ -38,34 +49,14 @@ class DPA4CBlock(Block):
                 f"dim_embedding ({dim_embedding}) must equal channels ({channels}); "
                 "the atom embedding is the initial scalar feature"
             )
-        radial_modes = _nonnegative_int("radial_modes", radial_modes)
-        if isinstance(n_radial, bool) or not isinstance(n_radial, int) or n_radial < 1:
-            raise ValueError(f"n_radial must be an integer >= 1, got {n_radial}")
-        if float(cutoff_sr) <= 0.0:
-            raise ValueError(f"cutoff_sr must be positive, got {cutoff_sr}")
-        basis_type = str(basis_type).lower()
-        if basis_type not in ("bessel", "gaussian"):
-            raise ValueError(f"basis_type must be 'bessel' or 'gaussian', got {basis_type!r}")
-
         width = invariant_width(channels, lmax)
         self.dim_embedding = channels
         self.channels = channels
         self.lmax = lmax
         self.radial_modes = radial_modes
-        self.n_radial = int(n_radial)
-        self.cutoff_sr = float(cutoff_sr)
         self.degree_channels = derive_degree_channels(channels, lmax)
         self.dim_feature_out = width
         self.feature_irreps = f"{width}x0e"
-        self.radial_basis = BesselC3RadialBasis(
-            rcut=self.cutoff_sr,
-            n_radial=self.n_radial,
-            basis_type=basis_type,
-            exponent=ENVELOPE_EXPONENT,
-            apply_envelope=False,
-        )
-        self.envelope = C3CutoffEnvelope(rcut=self.cutoff_sr, exponent=ENVELOPE_EXPONENT)
-        self.radial = RadialAmplitude(self.n_radial, channels, radial_modes)
         self.pair_film = OrderedPairFiLM(channels, radial_modes)
         self.readout = InvariantReadout(channels, lmax)
         if self.readout.dim_out + 2 + channels != width:
@@ -74,7 +65,14 @@ class DPA4CBlock(Block):
             )
 
     def forward(self, state, ctx):
-        raw = self.raw_descriptor(state.scalar, ctx.receiver, ctx.sender, ctx.vec)
+        direction = ctx.inputs.get("smooth_edge_direction")
+        if direction is None:
+            # Direct callers may supply both radial tensors without the optional geometry cache.
+            direction = ctx.vec / smooth_norm(ctx.vec, DISTANCE_EPS)
+        raw = self.raw_descriptor(
+            state.scalar, ctx.receiver, ctx.sender, direction, ctx.rbf, ctx.inputs["edge_envelope_weight"],
+            context=ctx,
+        )
         return BlockState(scalar=raw)
 
     def raw_descriptor(
@@ -82,7 +80,11 @@ class DPA4CBlock(Block):
         atom_embedding: Tensor,
         idx_i_sr: Tensor,
         idx_j_sr: Tensor,
-        vij_sr: Tensor,
+        direction: Tensor,
+        rbf: Tensor,
+        edge_envelope_weight: Tensor,
+        *,
+        context=None,
     ) -> Tensor:
         if atom_embedding.ndim != 2 or atom_embedding.shape[-1] != self.channels:
             raise ValueError(
@@ -91,11 +93,16 @@ class DPA4CBlock(Block):
             )
         if idx_i_sr.shape != idx_j_sr.shape or idx_i_sr.ndim != 1:
             raise ValueError("idx_i_sr and idx_j_sr must be 1D and the same length")
-        if vij_sr.ndim != 2 or vij_sr.shape[-1] != 3 or vij_sr.shape[0] != idx_i_sr.shape[0]:
+        if direction.shape != (idx_i_sr.shape[0], 3):
             raise ValueError(
-                "vij_sr must have shape (E, 3) for the same edges as idx_i_sr and idx_j_sr, "
-                f"got {tuple(vij_sr.shape)} and {tuple(idx_i_sr.shape)}"
+                "vij_sr and its smoothed direction must have shape (E, 3) for the same edges as the indices, "
+                f"got {tuple(direction.shape)} and {tuple(idx_i_sr.shape)}"
             )
+        edges = idx_i_sr.shape[0]
+        if rbf.shape != (edges, self.channels + self.radial_modes):
+            raise ValueError("rbf must contain one row of shared amplitudes and mode profiles per edge")
+        if edge_envelope_weight.shape not in ((edges,), (edges, 1)):
+            raise ValueError("edge_envelope_weight must contain one window value per edge")
         nodes = atom_embedding.shape[0]
         center = idx_i_sr.long()
         neighbor = idx_j_sr.long()
@@ -121,7 +128,17 @@ class DPA4CBlock(Block):
                     "has no direction for the Cartesian harmonics"
                 )
 
-        moments, masses = self._moments(atom_embedding, center, neighbor, vij_sr, nodes)
+        if hasattr(self, "fn") and not statically_known_true(center.numel() == 0):
+            from ..mp.recipe.bind_focus import descriptor_step
+
+            raw = descriptor_step(self, context, atom_embedding, center, neighbor, direction, rbf, edge_envelope_weight)
+            if raw is not None:
+                return raw
+
+        moments, masses = self._moments(
+            atom_embedding, center, neighbor, direction.to(atom_embedding), rbf,
+            edge_envelope_weight.reshape(-1).to(atom_embedding),
+        )
         invariants = self.readout(moments)
         return torch.cat((invariants, masses, atom_embedding), dim=-1)
 
@@ -130,24 +147,21 @@ class DPA4CBlock(Block):
         embedding: Tensor,
         center: Tensor,
         neighbor: Tensor,
-        vij: Tensor,
-        nodes: int,
+        direction: Tensor,
+        rbf: Tensor,
+        envelope: Tensor,
     ) -> tuple[Tensor, Tensor]:
-        dtype = embedding.dtype
-        if center.numel() == 0:
+        nodes = embedding.shape[0]
+        if statically_known_true(center.numel() == 0):
             moments = embedding.new_zeros(nodes, self.readout.offsets[-1])
             masses = embedding.new_full((nodes, 2), 0.5)
             return moments, masses
 
-        displacement = vij.to(dtype=dtype)
-        rho = torch.sqrt(torch.sum(displacement * displacement, dim=-1, keepdim=True) + DISTANCE_EPS**2)
-        direction = displacement / rho
-        envelope = self.envelope(rho).reshape(-1)
-        radial_basis = self.radial_basis(rho.reshape(-1))
-        shared, modes = self.radial(radial_basis)
+        shared = rbf[:, :self.channels]
         scale, shift, mixing = self.pair_film(embedding[center], embedding[neighbor])
         amplitude = scale * shared + shift
         if mixing is not None:
+            modes = rbf[:, self.channels:]
             amplitude = amplitude + torch.sum(mixing * modes.unsqueeze(-2), dim=-1)
         enveloped = amplitude * envelope.unsqueeze(-1)
 
@@ -171,75 +185,12 @@ class DPA4CBlock(Block):
         return moments, masses
 
 
-class DPA4CHead(Head):
-    output_fields = ("atom_feature",)
-
-    def __init__(self, width, channels):
-        super().__init__()
-        self.channels = channels
-        self.dim_feature_out = width
-        self.register_buffer("calib_mean", torch.zeros(width))
-        self.register_buffer("calib_scale", torch.ones(width))
-
+class DPA4CHead(DescriptorCalibration, Head):
     def forward(self, state, ctx, taps, inputs):
-        raw = state.scalar
-        return {"atom_feature": (raw - self.calib_mean.to(dtype=raw.dtype)) / self.calib_scale.to(dtype=raw.dtype)}
-
-    def reset_output_calibration(self) -> None:
-        """Restore the identity preconditioner."""
-        self.calib_mean.zero_()
-        self.calib_scale.fill_(1.0)
-
-    @torch.no_grad()
-    def fit_output_calibration(self, raw: Tensor) -> None:
-        """Fix the diagonal preconditioner from uncalibrated descriptor rows.
-
-        Geometric columns with RMS above :data:`CALIBRATION_RMS_FLOOR` are
-        scaled to the root-mean-square of the center embedding and keep a zero
-        stored mean. A column at or below that floor stays at scale 1, so a
-        feature that is zero on this sample is neither rejected nor amplified.
-        The two neighborhood masses are standardized. The center embedding
-        itself is left unchanged. Pass the tensor returned by
-        :meth:`raw_descriptor`.
-        """
-        if raw.ndim != 2 or raw.shape[-1] != self.dim_feature_out:
-            raise ValueError(
-                f"raw descriptor must have shape (N, {self.dim_feature_out}), "
-                f"got {tuple(raw.shape)}"
-            )
-        if raw.shape[0] < 2:
-            raise ValueError("output calibration needs at least two atoms")
-        values = raw.detach().to(dtype=torch.float64)
-        if not torch.isfinite(values).all():
-            raise ValueError("output calibration received a non-finite descriptor")
-        channels = self.channels
-        geometry = values[:, :-channels]
-        tail = values[:, -channels:]
-        target = torch.sqrt(torch.mean(tail * tail))
-        if not torch.isfinite(target) or float(target) <= 0.0:
-            raise ValueError(f"center embedding RMS is degenerate ({float(target)})")
-        rms = torch.sqrt(torch.mean(geometry * geometry, dim=0))
-        if not torch.isfinite(rms).all():
-            raise ValueError("geometric descriptor columns must have a finite RMS")
-        mean = values.new_zeros(self.dim_feature_out)
-        scale = values.new_ones(self.dim_feature_out)
-        alive = rms > CALIBRATION_RMS_FLOOR
-        scale[:-channels] = torch.where(alive, rms / target, torch.ones_like(rms))
-        mass = geometry[:, -2:]
-        mass_mean = mass.mean(dim=0)
-        mass_std = torch.sqrt(torch.mean((mass - mass_mean) ** 2, dim=0))
-        if bool((mass_std <= 1.0e-12).any()):
-            raise ValueError(
-                "neighborhood masses are constant on this calibration sample"
-            )
-        mean[-channels - 2 : -channels] = mass_mean
-        scale[-channels - 2 : -channels] = mass_std / target
-        self.calib_mean.copy_(mean.to(dtype=self.calib_mean.dtype, device=self.calib_mean.device))
-        self.calib_scale.copy_(scale.to(dtype=self.calib_scale.dtype, device=self.calib_scale.device))
+        return {"atom_feature": super().forward(state.scalar)}
 
 
 def build_descriptor_stack(core, built_layers) -> None:
-    core.adopt_radius_stack(built_layers)
     for layer in built_layers:
         if isinstance(layer, BaseAtomEmbedding) and int(layer.dim_embedding) != core.channels:
             raise ValueError(
@@ -253,8 +204,4 @@ def build_descriptor_stack(core, built_layers) -> None:
                     "The neighbor list is a hard ball and the C³ envelope "
                     "is the only smooth cutoff."
                 )
-            if float(layer.cutoff_sr) + 1.0e-8 < core.cutoff_sr:
-                raise ValueError(
-                    f"RangeSeparation cutoff_sr ({layer.cutoff_sr}) must be "
-                    f">= DPA4C cutoff_sr ({core.cutoff_sr})"
-                )
+    build_radial_stack(core, built_layers, allow_larger_cutoff=True)

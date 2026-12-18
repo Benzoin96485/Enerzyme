@@ -28,8 +28,8 @@ class FACTOEdgeGeometry(NamedTuple):
     harmonics: Tuple[Tensor, ...]
 
 
-class FACTOGeometry(nn.Module):
-    """Distance smearing, scalar/tensor filters, and per-degree real harmonics.
+class FACTOFilters(nn.Module):
+    """Distance smearing and scalar/tensor filters.
 
     ``φ = χ u`` already includes the pair window. The scalar filter is
     ``ρ = χ SiLU(W_ρ φ)`` so a bias in ``W_ρ`` cannot leak past the cutoff.
@@ -74,6 +74,18 @@ class FACTOGeometry(nn.Module):
         delta = scaled - centers
         return torch.exp(-0.5 * (delta / self.width) ** 2)
 
+    def forward(self, distance: Tensor):
+        if distance.ndim != 1:
+            raise ValueError(f"distance must be rank 1, got {tuple(distance.shape)}")
+        chi = self.pair_window(distance)
+        phi = chi.unsqueeze(-1) * self.gaussian_basis(distance)
+        rho = chi.unsqueeze(-1) * F.silu(self.scalar_filter(phi))
+        return chi, rho, tuple(layer(phi) for layer in self.tensor_filters)
+
+
+class FACTOGeometry(FACTOFilters):
+    """Standalone combination of the radial and angular maps."""
+
     def forward(self, distance: Tensor, displacement: Tensor) -> FACTOEdgeGeometry:
         """Build filters for one neighbor list.
 
@@ -85,41 +97,36 @@ class FACTOGeometry(nn.Module):
             Vectors from receiver ``i`` to sender ``j``, ``(E, 3)``.
             This is Enerzyme's ``vij = R_j - R_i``.
         """
-        if distance.ndim != 1:
-            raise ValueError(f"distance must be rank 1, got {tuple(distance.shape)}")
+        chi, rho, xi = super().forward(distance)
         if displacement.shape != (distance.shape[0], 3):
             raise ValueError(
                 "displacement must be (E, 3) aligned with distance, "
                 f"got {tuple(displacement.shape)} vs E={distance.shape[0]}"
             )
-        chi = self.pair_window(distance)
-        basis = self.gaussian_basis(distance)
-        phi = chi.unsqueeze(-1) * basis
-        rho = chi.unsqueeze(-1) * F.silu(self.scalar_filter(phi))
-        xi = tuple(layer(phi) for layer in self.tensor_filters)
-        harmonics = self._harmonics(displacement)
+        harmonics = edge_harmonics(displacement, self.degrees)
         return FACTOEdgeGeometry(chi=chi, rho=rho, xi=xi, harmonics=harmonics)
 
-    def _harmonics(self, displacement: Tensor) -> Tuple[Tensor, ...]:
-        n_edge = displacement.shape[0]
-        widths = [2 * degree + 1 for degree in self.degrees]
-        if n_edge == 0:
-            return tuple(
-                displacement.new_zeros((0, width)) for width in widths
-            )
-        length = torch.linalg.vector_norm(displacement, dim=-1, keepdim=True)
-        # A zero-length image has an undefined direction. Those pairs are
-        # excluded by the paper; if one appears, χ is 0 and the direction is
-        # only needed to keep spherical harmonics finite.
-        direction = displacement / length.clamp_min(1e-12)
-        fallback = displacement.new_zeros((n_edge, 3))
-        fallback[:, 2] = 1.0
-        direction = torch.where(length > 0, direction, fallback)
-        packed = spherical_harmonics(
-            direction,
-            self.degrees,
-            layout="e3nn",
-            normalization="integral",
-            normalize_input=False,
+
+def edge_harmonics(displacement: Tensor, degrees) -> Tuple[Tensor, ...]:
+    n_edge = displacement.shape[0]
+    widths = [2 * degree + 1 for degree in degrees]
+    if n_edge == 0:
+        return tuple(
+            displacement.new_zeros((0, width)) for width in widths
         )
-        return tuple(torch.split(packed, widths, dim=-1))
+    length = torch.linalg.vector_norm(displacement, dim=-1, keepdim=True)
+    # A zero-length image has an undefined direction. Those pairs are
+    # excluded by the paper; if one appears, χ is 0 and the direction is
+    # only needed to keep spherical harmonics finite.
+    direction = displacement / length.clamp_min(1e-12)
+    fallback = displacement.new_zeros((n_edge, 3))
+    fallback[:, 2] = 1.0
+    direction = torch.where(length > 0, direction, fallback)
+    packed = spherical_harmonics(
+        direction,
+        degrees,
+        layout="e3nn",
+        normalization="integral",
+        normalize_input=False,
+    )
+    return tuple(torch.split(packed, widths, dim=-1))

@@ -1,0 +1,26 @@
+# Charge conditions the sender. Spin controls how much of the message is accepted.
+schema: 2
+channels: 32
+num_rbf: 16
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+embedding_inputs: {charge_embedding: C, spin_embedding: C}
+blocks:
+  exchange:
+    ops:
+      - [charged, add, x, charge_embedding]
+      - [source, residual_stack, charged, {depth: 1, activation: swish, learnable: true}]
+      - [source_j, sender, source]
+      - [filter, linear_no_bias, rbf, C]
+      - [weighted, mul, window, filter]
+      - [message, mul, weighted, source_j]
+      - [received, sum_receiver, message]
+      - [spin_context, concat, x, spin_embedding]
+      - [logits, linear, spin_context, C]
+      - [gate, sigmoid, logits]
+      - [update, mul, gate, received]
+      - [next_x, add, x, update]
+    returns: [next_x]
+schedule: [exchange, exchange]
+readout: {mode: final, fields: [Ea], type: linear, bias: true}

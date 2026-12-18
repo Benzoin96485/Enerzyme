@@ -135,7 +135,7 @@ def test_short_range_parity(preset):
     }[preset]
     ref = module.build_model(cfg).double().eval()
     model = build_model("hyff", build_params=params, verbose=0).double().eval()
-    embed = model.pre_sequence[-1]
+    embed = model.pre_sequence[2]
     readout = model.post_sequence[0]
     with torch.no_grad():
         if preset == "presto":

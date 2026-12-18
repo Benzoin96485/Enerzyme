@@ -4,17 +4,18 @@ from contextvars import ContextVar
 from functools import lru_cache
 
 import torch
-from torch.nn.modules import module as nn_module
+
+from .guards import can_inline
 
 _nvrtc_unavailable = set()
 _edge_limit = ContextVar("enerzyme_md_edge_limit", default=0)
-_enabled = ContextVar("enerzyme_md_kernels", default=False)
+_enabled = ContextVar("enerzyme_md_kernels", default=None)
 
 
 @contextmanager
 def md_inference_kernels(enabled=True, edge_limit=0):
     """Scope first-coordinate-derivative inference to this calculator call."""
-    token = _enabled.set(enabled)
+    token = _enabled.set(bool(enabled))
     budget = _edge_limit.set(edge_limit)
     try:
         yield
@@ -31,8 +32,13 @@ def md_edge_limit(edge_count):
     return limit if limit and edge_count > limit else 0
 
 
+def allow_eager_kernels():
+    """Respect a calculator's explicit opt-out for kernels also safe in training."""
+    return _enabled.get() is not False
+
+
 def md_cuda_enabled(x):
-    return (_enabled.get() and x.is_cuda and torch.version.cuda is not None
+    return (_enabled.get() is True and x.is_cuda and torch.version.cuda is not None
             and x.dtype in (torch.float32, torch.float64) and not torch.is_autocast_enabled()
             and getattr(torch.autograd.forward_ad, "_current_level", 0) < 0
             and not torch._C._are_functorch_transforms_active())
@@ -41,12 +47,7 @@ def md_cuda_enabled(x):
 def plain_md_tree(module, tensor, classes):
     """Rebatch only standard pointwise modules without observable callbacks."""
     return (not torch.compiler.is_compiling() and md_cuda_enabled(tensor)
-            and not (nn_module._global_forward_hooks or nn_module._global_forward_pre_hooks
-                     or nn_module._global_backward_hooks or nn_module._global_backward_pre_hooks)
-            and all(type(m) in classes and not m.training and m._compiled_call_impl is None
-                    and "forward" not in vars(m)
-                    and not (m._forward_hooks or m._forward_pre_hooks or m._backward_hooks
-                             or m._backward_pre_hooks) for m in module.modules()))
+            and all(type(m) in classes and not m.training and can_inline(m) for m in module.modules()))
 
 
 @lru_cache(maxsize=1)

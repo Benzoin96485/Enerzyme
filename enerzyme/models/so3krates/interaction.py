@@ -9,27 +9,19 @@ GeometricBlock attention with InteractionBlock coupling.
 from __future__ import annotations
 
 import math
-from typing import Callable, List, Optional, Sequence, Tuple, Type, Union
+from typing import Callable, Optional, Sequence, Tuple, Type, Union
 
 import torch
 from torch import Tensor
 from torch.nn import Identity, Module, Sequential, SiLU
 from torch.nn import Linear, LayerNorm
+from ..mp.nn.guards import can_inline
 from ..mp.nn.md_kernels import md_edge_limit
 from ..mp.message.receiver_tiles import receiver_tiles
 from ..mp.ops import scatter_sum
 
 from ..mp.equivariant import L0Contraction
-
-
-def _repeat_degree_weights(value: Tensor, degrees, repeats: Tensor, width: int) -> Tensor:
-    if torch.compiler.is_compiling() and value.device.type == "cpu":
-        # Keep the backward reduction for each angular degree explicit.
-        return torch.cat([
-            value[..., i:i + 1].expand(*value.shape[:-1], 2 * degree + 1)
-            for i, degree in enumerate(degrees)
-        ], dim=-1)
-    return torch.repeat_interleave(value, repeats, dim=-1, output_size=width)
+from ..mp.equivariant.sph.l0_contraction import repeat_degree_weights as _repeat_degree_weights
 
 
 def _lecun_normal_(tensor: Tensor) -> None:
@@ -94,6 +86,20 @@ class FilterNet(Module):
     def reset_parameters(self) -> None:
         self.mlp_rbf.apply(_init_linear_lecun)
         self.mlp_ev.apply(_init_linear_lecun)
+
+    def radial_projection(self):
+        """Only the first affine map is independent of the angular state and nonlinearities."""
+        net = self.mlp_rbf
+        if (type(self) is FilterNet and type(net) is Sequential and len(net) == 3
+                and type(net[0]) is Linear and net[0].bias is not None
+                and type(net[1]) is SiLU and not net[1].inplace
+                and can_inline(self) and all(can_inline(m) for m in net.modules())):
+            return net[0]
+        return None
+
+    def _from_projected(self, projected: Tensor, invariants: Tensor) -> Tensor:
+        radial = self.mlp_rbf[2](self.mlp_rbf[1](projected))
+        return radial + self.mlp_ev(invariants)
 
     def forward(
         self, rbf: Tensor, ev_difference_invariants: Tensor
@@ -236,6 +242,7 @@ class EuclideanAttentionBlock(Module):
         sh_vectors: Tensor,
         cutoffs: Tensor,
         return_att: bool = False,
+        *, projected_rbf: Optional[Tuple[Tensor, Tensor]] = None,
     ):
         limit = md_edge_limit(senders.numel())
         if (limit and not return_att and type(self.qk_non_linearity) is Identity
@@ -249,13 +256,19 @@ class EuclideanAttentionBlock(Module):
                                     (inv_features, ev_features), (rbf, sh_vectors, cutoffs),
                                     edge_limit=limit)
             return output.split((self.inv_features_dim, self.ev_features_dim), dim=-1)
-        return self._messages(inv_features, ev_features, rbf, senders, receivers, sh_vectors, cutoffs, return_att)
+        return self._messages(inv_features, ev_features, rbf, senders, receivers, sh_vectors, cutoffs,
+                              return_att, projected_rbf)
 
-    def _messages(self, inv_features, ev_features, rbf, senders, receivers, sh_vectors, cutoffs, return_att):
+    def _messages(self, inv_features, ev_features, rbf, senders, receivers, sh_vectors, cutoffs, return_att,
+                  projected_rbf=None):
         ev_differences = ev_features[senders] - ev_features[receivers]
         ev_differences_invariants = self.so3_conv_invariants(ev_differences)
-        filter_w_inv = self.filter_net_inv(rbf, ev_differences_invariants)
-        filter_w_ev = self.filter_net_ev(rbf, ev_differences_invariants)
+        if projected_rbf is None:
+            filter_w_inv = self.filter_net_inv(rbf, ev_differences_invariants)
+            filter_w_ev = self.filter_net_ev(rbf, ev_differences_invariants)
+        else:
+            filter_w_inv = self.filter_net_inv._from_projected(projected_rbf[0], ev_differences_invariants)
+            filter_w_ev = self.filter_net_ev._from_projected(projected_rbf[1], ev_differences_invariants)
 
         return self._attend(inv_features, ev_features, filter_w_inv, filter_w_ev, senders,
                             receivers, sh_vectors, cutoffs, return_att)
@@ -447,6 +460,7 @@ class EuclideanTransformer(Module):
         sh_vectors: Tensor,
         cutoffs: Tensor,
         return_att: bool = False,
+        *, projected_rbf: Optional[Tuple[Tensor, Tensor]] = None,
     ):
         att_output = self.euclidean_attention_block(
             inv_features,
@@ -457,6 +471,7 @@ class EuclideanTransformer(Module):
             sh_vectors=sh_vectors,
             cutoffs=cutoffs,
             return_att=return_att,
+            **({"projected_rbf": projected_rbf} if projected_rbf is not None else {}),
         )
         if return_att:
             d_att_inv, d_att_ev, alphas = att_output

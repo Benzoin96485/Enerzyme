@@ -1,0 +1,485 @@
+{
+  "setup": {
+    "scope": "Independent synthetic eager PyTorch operator microbenchmarks. Excludes model construction, graph formation, aggregation, readout and optimizer steps.",
+    "protocol": "Two warmups per method. Interleaved ABBA cycles. Median synchronized wall time in ms. CUDA incremental_peak_bytes gives [reference, candidate] maxima of max_memory_allocated minus resident bytes immediately before each timed step.",
+    "hardware": "One CPU thread on Xeon Gold 6130, or one Tesla V100 PCIe 32GB. Highest float32 matmul precision.",
+    "weights": "Default torch linear initialization in float32, shared by both methods and cast to the requested dtype. Each order-linear input has matching input and output channel widths, plus 16 extra order-zero outputs.",
+    "reference": "OrderLinear(optimize=False) uses narrow slices. OrderLinear(optimize=True) splits order blocks and unbinds real and imaginary terms.",
+    "forward": "Order-major outputs, with weights and inputs frozen.",
+    "input_vjp": "Forward and input gradient of the squared output norm, including order-zero extras.",
+    "mixed": "Forward, differentiable input gradient, and all parameter gradients of the mean squared input gradient.",
+    "layout_input_vjp": "Degree-to-order permutation and input VJP, dense one-hot einsum versus index_select. Measured separately from the order-major linear.",
+    "regular_wigner_input_vjp": "Packed Wigner-D and frame VJP. Original Euler decomposition and padded sums versus stable two-chart decomposition and row concatenation. Beta in [0.4, 2.7] radians keeps every input in the original chart.",
+    "error": "Maximum absolute reference-candidate difference over all returned tensors for each operation. Pole derivatives and full-model force loss on the unrotated doublet are tested in test/test_wigner_poles.py."
+  },
+  "commands": [
+    "taskset -c 14 python -m scripts.bench_so2_program --device cpu --cycles 15",
+    "CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m scripts.bench_so2_program --device cuda --dtype float32 --cycles 5",
+    "CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m scripts.bench_so2_program --device cuda --dtype float64 --cycles 5"
+  ],
+  "results": [
+    {
+      "torch": "2.13.0+cu126",
+      "device": "cpu",
+      "dtype": "float32",
+      "cycles": 15,
+      "seed": 275,
+      "results": [
+        {
+          "edges": 64,
+          "lmax": 2,
+          "mmax": 2,
+          "channels": 16,
+          "forward": {
+            "reference_ms": 0.4070894792675972,
+            "candidate_ms": 0.3886439953930676,
+            "speedup": 1.0474611317637217,
+            "max_abs_delta": 0.0
+          },
+          "input_vjp": {
+            "reference_ms": 1.4534544898197055,
+            "candidate_ms": 1.2068210053257644,
+            "speedup": 1.2043662510061846,
+            "max_abs_delta": 0.0
+          },
+          "mixed": {
+            "reference_ms": 3.0235315207391977,
+            "candidate_ms": 2.5404674815945327,
+            "speedup": 1.1901476962977964,
+            "max_abs_delta": 0.0
+          },
+          "layout_input_vjp": {
+            "reference_ms": 0.28107553953304887,
+            "candidate_ms": 0.10890397243201733,
+            "speedup": 2.5809484562972087,
+            "max_abs_delta": 0.0
+          }
+        },
+        {
+          "edges": 2048,
+          "lmax": 2,
+          "mmax": 2,
+          "channels": 64,
+          "forward": {
+            "reference_ms": 19.268138508778065,
+            "candidate_ms": 19.508394470904022,
+            "speedup": 0.9876844830832036,
+            "max_abs_delta": 0.0
+          },
+          "input_vjp": {
+            "reference_ms": 48.613232967909425,
+            "candidate_ms": 38.28941145911813,
+            "speedup": 1.2696260170991167,
+            "max_abs_delta": 0.0
+          },
+          "mixed": {
+            "reference_ms": 73.83263699011877,
+            "candidate_ms": 59.22254896722734,
+            "speedup": 1.246698061425495,
+            "max_abs_delta": 0.0
+          },
+          "layout_input_vjp": {
+            "reference_ms": 7.094240980222821,
+            "candidate_ms": 2.844267524778843,
+            "speedup": 2.4942242311663128,
+            "max_abs_delta": 0.0
+          }
+        },
+        {
+          "edges": 1024,
+          "lmax": 6,
+          "mmax": 3,
+          "channels": 32,
+          "forward": {
+            "reference_ms": 25.10193147463724,
+            "candidate_ms": 25.119246973190457,
+            "speedup": 0.9993106680876342,
+            "max_abs_delta": 0.0
+          },
+          "input_vjp": {
+            "reference_ms": 49.96472148923203,
+            "candidate_ms": 41.12428304506466,
+            "speedup": 1.21496881622179,
+            "max_abs_delta": 0.0
+          },
+          "mixed": {
+            "reference_ms": 86.01703948806971,
+            "candidate_ms": 68.75687645515427,
+            "speedup": 1.2510318083482623,
+            "max_abs_delta": 0.0
+          },
+          "layout_input_vjp": {
+            "reference_ms": 6.486673024483025,
+            "candidate_ms": 3.0417140224017203,
+            "speedup": 2.1325716279406124,
+            "max_abs_delta": 0.0
+          }
+        }
+      ],
+      "regular_wigner_input_vjp": [
+        {
+          "edges": 2048,
+          "lmax": 2,
+          "reference_ms": 18.49081297405064,
+          "candidate_ms": 17.605546512641013,
+          "speedup": 1.050283384317209,
+          "max_abs_delta": 3.0994415283203125e-06
+        },
+        {
+          "edges": 2048,
+          "lmax": 4,
+          "reference_ms": 51.35508946841583,
+          "candidate_ms": 48.65085904020816,
+          "speedup": 1.0555844332773798,
+          "max_abs_delta": 1.6927719116210938e-05
+        }
+      ]
+    },
+    {
+      "torch": "2.13.0+cu126",
+      "device": "Tesla V100-PCIE-32GB",
+      "dtype": "float32",
+      "cycles": 5,
+      "seed": 275,
+      "results": [
+        {
+          "edges": 64,
+          "lmax": 2,
+          "mmax": 2,
+          "channels": 16,
+          "forward": {
+            "reference_ms": 0.354539486579597,
+            "candidate_ms": 0.3401015419512987,
+            "speedup": 1.0424518646562495,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              77824,
+              77824
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 1.305668498389423,
+            "candidate_ms": 0.9909225045703351,
+            "speedup": 1.3176292720847649,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              214016,
+              168960
+            ]
+          },
+          "mixed": {
+            "reference_ms": 2.853005542419851,
+            "candidate_ms": 2.147444523870945,
+            "speedup": 1.3285584380438729,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              329728,
+              329728
+            ]
+          },
+          "layout_input_vjp": {
+            "reference_ms": 0.3162489738315344,
+            "candidate_ms": 0.13105053221806884,
+            "speedup": 2.4131834375559365,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              110592,
+              73728
+            ]
+          }
+        },
+        {
+          "edges": 2048,
+          "lmax": 2,
+          "mmax": 2,
+          "channels": 64,
+          "forward": {
+            "reference_ms": 0.557938008569181,
+            "candidate_ms": 0.5537614924833179,
+            "speedup": 1.0075420847107546,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              9568256,
+              9568256
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 1.3104265090078115,
+            "candidate_ms": 1.0263574658893049,
+            "speedup": 1.2767739823204485,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              27395072,
+              21103616
+            ]
+          },
+          "mixed": {
+            "reference_ms": 3.026010061148554,
+            "candidate_ms": 2.2771850344724953,
+            "speedup": 1.3288380238497055,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              43124736,
+              41158656
+            ]
+          },
+          "layout_input_vjp": {
+            "reference_ms": 0.30846300069242716,
+            "candidate_ms": 0.13330142246559262,
+            "speedup": 2.3140263246031507,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              14155776,
+              9437184
+            ]
+          }
+        },
+        {
+          "edges": 1024,
+          "lmax": 6,
+          "mmax": 3,
+          "channels": 32,
+          "forward": {
+            "reference_ms": 0.7655075169168413,
+            "candidate_ms": 0.7613569614477456,
+            "speedup": 1.0054515236338069,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              9764864,
+              9764864
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 1.7123074503615499,
+            "candidate_ms": 1.301198499277234,
+            "speedup": 1.3159463766002428,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              23593984,
+              20448256
+            ]
+          },
+          "mixed": {
+            "reference_ms": 3.9159070001915097,
+            "candidate_ms": 2.974288014229387,
+            "speedup": 1.3165863498952668,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              43911168,
+              42993664
+            ]
+          },
+          "layout_input_vjp": {
+            "reference_ms": 0.320898019708693,
+            "candidate_ms": 0.14690554235130548,
+            "speedup": 2.184383343014433,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              14548992,
+              9699328
+            ]
+          }
+        }
+      ],
+      "regular_wigner_input_vjp": [
+        {
+          "edges": 2048,
+          "lmax": 2,
+          "reference_ms": 6.961200502701104,
+          "candidate_ms": 5.122950999066234,
+          "speedup": 1.358826290544245,
+          "max_abs_delta": 3.337860107421875e-06,
+          "incremental_peak_bytes": [
+            4258816,
+            3248128
+          ]
+        },
+        {
+          "edges": 2048,
+          "lmax": 4,
+          "reference_ms": 9.841444029007107,
+          "candidate_ms": 8.458047057501972,
+          "speedup": 1.1635598575061266,
+          "max_abs_delta": 1.811981201171875e-05,
+          "incremental_peak_bytes": [
+            23634944,
+            17676288
+          ]
+        }
+      ]
+    },
+    {
+      "torch": "2.13.0+cu126",
+      "device": "Tesla V100-PCIE-32GB",
+      "dtype": "float64",
+      "cycles": 5,
+      "seed": 275,
+      "results": [
+        {
+          "edges": 64,
+          "lmax": 2,
+          "mmax": 2,
+          "channels": 16,
+          "forward": {
+            "reference_ms": 0.3420074936002493,
+            "candidate_ms": 0.3286859719082713,
+            "speedup": 1.0405296326296996,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              155648,
+              155648
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 1.3076694449409842,
+            "candidate_ms": 0.9908759966492653,
+            "speedup": 1.3197104878541654,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              427008,
+              336896
+            ]
+          },
+          "mixed": {
+            "reference_ms": 2.8646079590544105,
+            "candidate_ms": 2.2074219887144864,
+            "speedup": 1.2977165098924481,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              657408,
+              657408
+            ]
+          },
+          "layout_input_vjp": {
+            "reference_ms": 0.31432555988430977,
+            "candidate_ms": 0.13785151531919837,
+            "speedup": 2.2801748617451296,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              221184,
+              147456
+            ]
+          }
+        },
+        {
+          "edges": 2048,
+          "lmax": 2,
+          "mmax": 2,
+          "channels": 64,
+          "forward": {
+            "reference_ms": 0.7251620409078896,
+            "candidate_ms": 0.7268449990078807,
+            "speedup": 0.9976845708475833,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              19136512,
+              19136512
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 2.957973047159612,
+            "candidate_ms": 2.5597905041649938,
+            "speedup": 1.155552785412221,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              52954112,
+              41419776
+            ]
+          },
+          "mixed": {
+            "reference_ms": 3.0767120770178735,
+            "candidate_ms": 2.467615995556116,
+            "speedup": 1.2468358458360893,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              83888128,
+              83363840
+            ]
+          },
+          "layout_input_vjp": {
+            "reference_ms": 0.31410803785547614,
+            "candidate_ms": 0.1430835109204054,
+            "speedup": 2.195277679691606,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              28311552,
+              18874368
+            ]
+          }
+        },
+        {
+          "edges": 1024,
+          "lmax": 6,
+          "mmax": 3,
+          "channels": 32,
+          "forward": {
+            "reference_ms": 2.9983834829181433,
+            "candidate_ms": 2.9900919762440026,
+            "speedup": 1.002772993854375,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              19660800,
+              19660800
+            ]
+          },
+          "input_vjp": {
+            "reference_ms": 7.172285986598581,
+            "candidate_ms": 6.71220850199461,
+            "speedup": 1.068543383964794,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              46924800,
+              40895488
+            ]
+          },
+          "mixed": {
+            "reference_ms": 3.963087045121938,
+            "candidate_ms": 3.0042690341360867,
+            "speedup": 1.3191518469522057,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              87296000,
+              87033856
+            ]
+          },
+          "layout_input_vjp": {
+            "reference_ms": 0.317077967338264,
+            "candidate_ms": 0.1551979803480208,
+            "speedup": 2.0430547267898618,
+            "max_abs_delta": 0.0,
+            "incremental_peak_bytes": [
+              29097984,
+              19398656
+            ]
+          }
+        }
+      ],
+      "regular_wigner_input_vjp": [
+        {
+          "edges": 2048,
+          "lmax": 2,
+          "reference_ms": 6.858097563963383,
+          "candidate_ms": 5.057351489085704,
+          "speedup": 1.3560650428912997,
+          "max_abs_delta": 6.217248937900877e-15,
+          "incremental_peak_bytes": [
+            8502272,
+            6483968
+          ]
+        },
+        {
+          "edges": 2048,
+          "lmax": 4,
+          "reference_ms": 9.82381502399221,
+          "candidate_ms": 8.312382036820054,
+          "speedup": 1.1818291051201928,
+          "max_abs_delta": 2.220446049250313e-14,
+          "incremental_peak_bytes": [
+            46753280,
+            36346368
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -6,6 +6,9 @@ from ...data.transform import PERIODIC_TABLE
 
 
 class AtomicAffineLayer(BaseFFLayer):
+    _wide_charge = False
+    _wide_fields = ()
+
     def __init__(
         self,
         max_Za: int,
@@ -71,6 +74,9 @@ class AtomicAffineLayer(BaseFFLayer):
             if values is None:
                 continue
 
+            if name in self._wide_fields:
+                values = values.double()
+
             shift = self.shifts[name].gather(0, Za)
             scale = self.scales[name].gather(0, Za)
 
@@ -86,6 +92,8 @@ class AtomicAffineLayer(BaseFFLayer):
                 output[name] = values * scale + shift
             else:
                 output[name] = (values + shift) * scale
+            if self._wide_charge and name != "Qa" and name not in self._wide_fields:
+                output[name] = output[name].to(scale.dtype)
         return output
 
     def _load_from_state_dict(self, state_dict: Dict[str, Tensor], *args, **kwargs):

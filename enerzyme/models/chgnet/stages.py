@@ -112,6 +112,16 @@ class CHGNetEmbed(Embed):
                     f"{name} must be (E, {self.num_rbf}), got {tuple(basis.shape)} " f"for {n_edges} edges"
                 )
         bonds, angles = BondGraphRequest(self.bond_cutoff).prepare(ctx)
+        directed = bonds.directed_to_undirected
+        rows = None
+        if angles.idx_ij.numel():
+            rows = idx_i_sr[angles.idx_ij], directed[angles.idx_ij], directed[angles.idx_ik]
+        if hasattr(self, "fn") and rows is not None:
+            from ..mp.recipe.bind_line import chgnet_initial
+
+            theta = directed_bond_angle(vij_sr, angles.idx_ij, angles.idx_ik)
+            features = chgnet_initial(self, ctx, rbf_bg, bonds, rows, theta)
+            return atom_embedding, *features, directed, rows
         if bonds.representative.numel() == 0:
             bond = self.bond_embed(rbf.new_zeros(0, self.num_rbf))
             atom_weight = self.atom_weight(rbf.new_zeros(0, self.num_rbf))
@@ -120,7 +130,7 @@ class CHGNetEmbed(Embed):
             bond = self.bond_embed(rbf.index_select(0, bonds.representative))
             atom_weight = self.atom_weight(rbf.index_select(0, bonds.representative))
             bond_weight = self.bond_weight(rbf_bg.index_select(0, bonds.representative))
-        if angles.idx_ij.numel() == 0:
+        if rows is None:
             angle = self.angle_embed(rbf.new_zeros(0, self.num_angular))
         else:
             theta = directed_bond_angle(vij_sr, angles.idx_ij, angles.idx_ik)
@@ -131,12 +141,12 @@ class CHGNetEmbed(Embed):
             atom_weight,
             bond_weight,
             angle,
-            bonds.directed_to_undirected,
-            angles,
+            directed,
+            rows,
         )
 
     def forward(self, inputs, ctx):
-        node, bond, atom_weight, bond_weight, angle, directed, angles = self._initial_state(
+        node, bond, atom_weight, bond_weight, angle, directed, rows = self._initial_state(
             inputs["atom_embedding"],
             ctx.rbf,
             inputs["rbf_bg"],
@@ -147,13 +157,8 @@ class CHGNetEmbed(Embed):
             ctx,
         )
         ctx.cache["atom_graph"] = atom_weight, directed
-        if angle.shape[0]:
-            ctx.cache["bond_graph"] = (
-                bond_weight,
-                ctx.receiver[angles.idx_ij],
-                directed[angles.idx_ij],
-                directed[angles.idx_ik],
-            )
+        if rows is not None:
+            ctx.cache["bond_graph"] = (bond_weight, *rows)
         return BlockState(scalar=node, equi=angle, edge=bond)
 
 
@@ -243,6 +248,12 @@ class BondGraphBlock(Block):
         self.last = last
 
     def forward(self, state, ctx):
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_line import chgnet_update
+
+            bound = chgnet_update(self, state, ctx)
+            if bound is not None:
+                return bound
         atom_weight, directed = ctx.cache["atom_graph"]
         atom = self.atom(state.scalar, state.edge, atom_weight, ctx.receiver, ctx.sender, directed)
         bond, angle = state.edge, state.equi
@@ -308,13 +319,14 @@ def train_with_magnetic_readout(core, inputs, edges, topology, post_pairs):
 
     if has_module_hooks(core.post_sequence):
         return native_forces(core, inputs)
-    cutoff = getattr(core.embed, "bond_cutoff", None)
-    if isinstance(topology, PreparedTopology) and cutoff is not None:
-        bond_graph = topology.root.get(BondGraphRequest(cutoff).force_cache_key)
-        if bond_graph is not None and bond_graph[1].idx_ij.numel() == 0:
-            # Without angles, auxiliary radial bases receive no energy gradient.
-            # AOT can give these weights a zero gradient and trigger weight decay.
-            return native_forces(core, inputs)
+    if isinstance(topology, PreparedTopology):
+        for request in core.requires.topology:
+            if isinstance(request, BondGraphRequest):
+                bond_graph = topology.root.get(request.force_cache_key)
+                if bond_graph is not None and bond_graph[1].idx_ij.numel() == 0:
+                    # Without angles, auxiliary radial bases receive no energy gradient.
+                    # AOT can give these weights a zero gradient and trigger weight decay.
+                    return native_forces(core, inputs)
     moment = independent_magnetic_readout(core)
     if moment is None:
         return forward_with_coordinate_gradients(core, inputs, edges, topology, post_pairs)

@@ -84,10 +84,12 @@ def test_registration_presets_and_example_yaml():
         core_cls, build_params, layers = get_ff_core(name)
         assert core_cls.__name__ == "equireann"
         assert build_params["cutoff_sr"] == 6.0
-        assert layers[2]["params"]["nwave"] == 20
-        assert layers[2]["params"]["num_iterations"] == 2
-        assert layers[2]["params"]["activation"] == "tanh_like"
-        assert layers[2]["params"]["layer_norm"] is False
+        assert build_params["num_rbf"] == 20
+        assert [layer["name"] for layer in layers[2:5]] == ["SpeciesGaussianRBF", "EdgeEnvelope", "Core"]
+        config = {layer["name"]: layer.get("params", {}) for layer in layers}
+        assert config["Core"]["num_iterations"] == 2
+        assert config["Core"]["activation"] == "tanh_like"
+        assert config["Core"]["layer_norm"] is False
 
     assert PUBLISHED_CUMULENE_CORE_PARAMS["n_orbit"] == 8
     assert PUBLISHED_CUMULENE_CORE_PARAMS["num_iterations"] == 2

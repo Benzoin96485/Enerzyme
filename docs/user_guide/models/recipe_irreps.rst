@@ -1,0 +1,392 @@
+Direct sums and angular coupling paths
+======================================
+
+Start with a :ref:`direct sum <eq-ir-layout>` when different degrees need
+different channel counts. First choose the :ref:`allowed degrees <eq-cg>`,
+then the :ref:`channel connections <eq-ir-path>`. See :doc:`math/irreps`
+and :doc:`math/sphere` for the packed and spherical layouts.
+
+Direct sums and tensor products
+-------------------------------
+
+An ordered layout such as ``2Cx0e + Cx1o`` describes two banks of even
+scalars and one bank of polar vectors. Within a block the compiler
+preserves the layout including parity, even for two arrays of equal total
+width. Packed arrays use e3nn's flat channel-major order. You can unpack
+them with a gate or keep a direct sum in ``x`` across multiple blocks.
+
+.. code-block:: yaml
+
+   - [sh, irreps_harmonics, 1]
+   - [mix, irreps_linear, x, Cx0e]
+   - [source, sender, mix]
+   - [weights, linear_no_bias, rbf, 2C]
+   - [messages, irreps_tp, source, sh, weights, [0e, 1o]]
+   - [pooled, sum_receiver, messages]
+   - [conv, irreps_linear, pooled, 2Cx0e + Cx1o]
+   - [[scalar, polar], irreps_gate, conv, Cx0e + Cx1o]
+
+* ``irreps_harmonics`` reads component-normalized spherical harmonics
+  from degree zero through the requested maximum (1 to 5). Blocks on
+  the same graph can reuse the cached array.
+* ``irreps_pack`` joins two fields on one domain. Chain it to build longer
+  layouts. ``irreps_linear`` mixes channels of matching degree and parity.
+* ``irreps_tp`` keeps the first input's channel index on each allowed
+  tensor-product path. Supply one scalar weight per channel pair on each
+  path. Construction rejects unreachable types and incorrect weight counts.
+* ``[skip, irreps_fc, atoms, atom_embedding, 3Cx0e + Cx1o + Cx1e]``
+  learns a fully connected tensor product. A partially reachable layout
+  yields zero in the missing paths, allowing addition to a convolution.
+* ``irreps_gate`` declares its output layout, with scalars first. Supply
+  one additional even gate channel per nonscalar copy in the sorted input
+  layout. The gate applies normalized SiLU to even scalars and gates and
+  normalized tanh to odd scalars. Output names follow the declared order.
+  Use the object form below to keep a single flat tensor. A packed state
+  can supply ``output_state`` in ``feature`` or ``layers`` mode. A downstream
+  equivariant readout receives the full layout through ``feature_irreps``.
+
+.. code-block:: yaml
+
+   schema: 2
+   channels: 16
+   num_rbf: 8
+   cutoff: 5.0
+   edge_convention: receiver_i
+   vectors: false
+   state:
+     features: {domain: node, irreps: Cx0e + Cx1o}
+   output_state: features
+   output_mode: feature
+   blocks:
+     step:
+       ops:
+         - [source, sender, x]
+         - [sh, irreps_harmonics, 1]
+         - [weights, linear_no_bias, rbf, 2C]
+         - [msg, irreps_tp, source, sh, weights, [0e, 1o]]
+         - [pooled, sum_receiver, msg]
+         - [mixed, irreps_linear, pooled, 2Cx0e + Cx1o]
+         - [activated, irreps_gate, mixed, {out: Cx0e + Cx1o, even: silu, gate: sigmoid}]
+       returns: {x: x, features: activated}
+   schedule: [step]
+
+For a norm activation use ``{out: Cx0e + Cx1o, mode: norm, even: silu}``.
+Its input already has the output layout and needs no additional gate
+channels. The gate form accepts ``odd: tanh`` for odd scalars.
+
+The ``irreps_tp`` option ``{out: [0e, 1o], order: input}`` fixes the radial
+weight order by input path. Set ``merge: false`` when a later operation
+needs separate copies of identical output types. The default orders paths
+by output and merges matching types. For ``irreps_rms_norm``, choose
+``balance: block`` for Nequix or ``balance: channel`` for EQNorm.
+``irreps_linear`` accepts an ``out`` layout and optional ``bias: true``
+for the even scalars. Set ``allow_missing: true`` on a skip projection
+to fill unreachable types with zeros.
+
+By default the recipe evaluates spherical harmonics on unit edge
+directions. Set ``normalize_harmonics: false`` at the top level of a
+schema 2 recipe to evaluate them on the full displacement. Each
+degree then carries the corresponding power of the edge length.
+``harmonics_sign`` still selects the orientation of the displacement.
+
+.. _recipe-weighted-paths:
+
+Choosing individual weighted paths
+----------------------------------
+
+Use the short ``irreps_tp`` form above for all allowed paths. To choose
+a sparse subset or tie several contributions to one output, specify
+``paths``. Each triple gives the zero-based left, right and output
+slots. ``out`` declares the output slots in order.
+
+In :download:`weighted_paths.yaml <../../../enerzyme/config/recipes/weighted_paths.yaml>`,
+the sender carries eight scalar channels and eight vector channels.
+The filter carries two of each. A radial network predicts five
+independent blocks of ``8 × 2`` weights for each edge.
+
+.. code-block:: yaml
+
+   - [radial, radial_mlp, rbf, [C, 10C]]
+   - [weights, mul, radial, window]
+   - [messages, irreps_tp, source, filter, weights, {
+       out: [0e, 1o, 2e],
+       paths: [[1, 1, 2], [0, 0, 0], [1, 1, 0], [1, 0, 1], [0, 1, 1]]
+     }]
+
+The first path projects two vectors to a quadrupole. The third
+projects the same vectors to a scalar and adds it to the second
+path's scalar. The two vector products read weight offsets 0 and 32.
+Sharing their angular projection leaves both weight blocks trainable.
+The last two paths add a vector–scalar and a scalar–vector term.
+
+.. code-block:: bash
+
+   spec=enerzyme/config/recipes/weighted_paths.yaml
+   python -m enerzyme.models.mp.recipe "$spec" --contractions
+   python -m enerzyme.models.mp.recipe "$spec" --variants --algebra
+
+Each path consumes the product of its two input multiplicities in
+scalars. The output keeps the left multiplicity, so all contributions
+to one slot must agree on that width. The checker validates the total
+weight width, angular momentum and parity, rejects duplicate triples
+and requires every output slot to receive a contribution. To keep
+adjacent copies of one type separate for later operations, set
+``merge: false``. Explicit paths already determine the order and
+selection, so omit ``order`` and ``l1l2``.
+
+.. _recipe-full-channels:
+
+Mixing all channels
+-------------------
+
+Use ``irreps_fc`` for a full channel product (``uvw``). Its output
+width ``w`` can differ from both input widths. The two-input form
+learns one shared bank for all rows, as in a species-dependent skip.
+With a third input the program supplies the weights. A radial network
+can then predict different matrices on each edge.
+
+.. code-block:: yaml
+
+   - [radial, radial_mlp, rbf, [4C, 64]]
+   - [weights, mul, radial, window]
+   - [message, irreps_fc, source, filter, weights, {
+       out: "3x0e + 2x2e",
+       paths: [[1, 1, 1], [0, 0, 0], [1, 1, 0]]
+     }]
+   - [pooled, sum_receiver, message]
+
+In :download:`channel_mixing.yaml <../../../enerzyme/config/recipes/channel_mixing.yaml>`
+the source has four copies of each input type, and the filter has
+two. Each path consumes ``u × v × w`` numbers. The vector–vector
+path to the quadrupole needs 16, then the two paths to the scalar
+need 24 each. The starting offsets are 0, 16 and 40. The checker
+rejects a bank whose row width differs from 64. All three paths
+keep their own coefficients even when two write to one slot.
+
+To use shared parameters, omit ``weights`` from the product and
+remove the two unused lines that compute them. To include all
+symmetry-allowed paths, replace the options mapping with the output
+layout string and adjust the weight count for the new paths.
+The implicit form permits unreachable zero slots in a residual
+projection. An explicit path list must populate every declared slot.
+
+.. code-block:: bash
+
+   spec=enerzyme/config/recipes/channel_mixing.yaml
+   python -m enerzyme.models.mp.recipe "$spec" --contractions
+   python -m enerzyme.models.mp.recipe "$spec" --variants --algebra
+   python -m scripts.calibrate_layers --recipe "$spec" --device cpu --atoms 32 \
+       --algebra --repeats 8 --expected-calls 500 --replay --holdout-seeds 295 81 \
+       --out local.json
+
+Read ``weight_axes`` for the weight dimensions and ``channel_mix``
+for the source of the channel map. See
+:ref:`Full channel products and neighbor sums <recipe-full-projection>`
+for the contraction order and conditions for moving a map past a sum.
+
+Packed states and original edges
+--------------------------------
+
+A named state can retain mixed degrees between blocks. For example,
+xPaiNN uses 480 components but needs only 224 scalar gates per atom.
+The same layout can be supplied by an embedding on edges.
+
+.. code-block:: yaml
+
+   edge_set: lr
+   window_input: edge_envelope_weight
+   embedding_inputs:
+     edge_harmonics: {irreps: &layout "128x0e + 64x1o + 32x2e"}
+   state:
+     moments: {domain: node, irreps: *layout}
+
+``edge_set: lr`` reads the original indices and distances, including
+periodic image offsets. Keep all edge features in this order. The
+short-range field ``cutoff_values_sr`` belongs to a different index set.
+XequiNet evaluates its cosine on every supplied edge, so truncating the
+list can change predictions. Install XequiNet to use ``XPaiNNEmbedding``.
+Its ``edge_irreps`` parameter selects the emitted harmonic layout.
+
+* ``irreps_scale`` accepts one weight per row or one per irrep copy.
+* ``irreps_dot`` contracts matching copies from two identical layouts.
+  ``irreps_norm`` returns the length of each copy. Its optional
+  ``component_shift`` precedes the norm and ``offset`` follows it.
+  The xPaiNN example reproduces its small component shift. Omit the
+  shift for a strictly invariant norm.
+* ``irreps_batch_norm`` applies e3nn batch normalization to packed features.
+  ``irreps_shifted_layer_norm`` centers even scalars, normalizes each row by
+  the root mean square of its irrep lengths and learns one weight per copy.
+  It accepts the same two shifts as ``irreps_norm``. Use ``{}`` for zero shifts.
+* ``index_add_receiver`` preserves the autograd path on an empty graph.
+  An optimizer can treat a zero gradient differently from a missing one.
+  In ``[atoms, index_add_receiver, scalar, x]``, accumulation starts from
+  ``x`` and leaves it unchanged. Omitting the last input starts from zero.
+* Scalar projections also accept ``relu``, ``leaky_relu`` (slope 0.01),
+  ``mish`` and ``softplus``.
+
+Neighbor slots and spherical grids
+-----------------------------------
+
+A ``biknn`` declaration prepares the two neighbor orderings and their
+validity mask before the Core. The node at slot zero is the center.
+Use ``mask_neighbors`` with ``slot_valid`` to zero padding.
+``slot_reverse`` changes the direction for ``slot_attention``.
+``slot_split`` and ``slot_join`` separate or recombine the node and
+neighbor channels. The all-pairs distance bias is only needed by
+``sinc_attention``. The shipped AllScAIP example follows the default
+model's use of laboratory-frame harmonics. Its outputs can change under
+rotation when ``edge_lmax`` is positive.
+
+The :download:`invariant slot example <../../../enerzyme/config/recipes/slot_invariants.yaml>`
+uses ``slot_invariants`` to couple scalar channels to the angular basis.
+It preserves the signed scalar channels and uses norms for higher
+degrees. ``slot_mean`` averages only the valid slots. Set
+``use_freq_mask: false`` to omit directional frequency modulation.
+The two neighbor orderings share the same geometry. CUDA FP32 force
+inference with ``slot_invariants`` uses ``force_pointwise_cat=True``
+to preserve the coordinate derivative. Ordinary ``torch.compile``
+applies this automatically. For full-graph Inductor compilation pass
+``options={"force_pointwise_cat": True}``.
+
+Use ``biknn.radial_width`` when the slot expansion width differs from
+the outer RBF width. With ``distance_function: silu``, the geometry layer
+owns the learned distance projection. Older version 1 checkpoints
+omitted its weights. Loading such a checkpoint with version metadata
+issues a warning and keeps the new projection's initial values.
+
+For fixed capacity, set both ``biknn.max_atoms`` and
+``biknn.max_batch_size``. The limits count atoms and molecules in the
+whole batch. This mode supports slot state with a scalar feature head.
+``single_system_no_padding`` accepts a single unpadded system.
+
+For a bond-centered grid, declare ``spin_grid`` with ``latitude``,
+``longitude`` and ``max_neighbors``. The symmetric cap retains both
+directions if either endpoint selects a pair. The resulting ordered
+edges are the domain of the bond state, including its radial input.
+The ``spin_frame`` table holds the detached interpolation weights and
+indices for one update. For example, with 32 input channels this
+convolution uses four groups.
+
+.. code-block:: yaml
+
+   - [spin, spin_convolution, bond, spin_frame, {width: 256, group_channels: 8}]
+   - [gate, species_gates, x, {domain: edge, hidden: C, experts: 8}]
+   - [expanded, linear, spin, 2048]
+   - [activated, silu, expanded]
+   - [mixed, expert_sum, activated, gate]
+
+``species_gates`` learns separate maps of the sender and receiver and
+normalizes expert weights with softmax. Use ``domain: node`` to evaluate
+both maps at one atom. ``expert_sum`` treats the final dimension as
+contiguous expert vectors, so the example returns 256 channels.
+These two operations also work without a spherical grid.
+The :download:`degree-normalized example <../../../enerzyme/config/recipes/degree_normalized.yaml>`
+mixes four radial experts, divides by the square root of each receiver's
+degree and clamps the degree to at least one for isolated atoms.
+
+Channelwise products and bilinear gates
+----------------------------------------
+
+In the EquFlashV2 example, the first convolution maps an even scalar
+embedding and degree-zero through degree-two harmonics to a direct sum.
+Each output has ``C`` channels. The radial MLP supplies ``3C`` weights.
+
+.. code-block:: yaml
+
+   - [message, irreps_channelwise, src, sh, weights, {out: Cx0e + Cx1o + Cx2e, mode: uvu}]
+   - [pooled, sum_receiver, message]
+   - [conv, divide, pooled, 1.0]
+   - [mid, irreps_linear, conv, 6Cx0e + Cx1o + Cx2e + Cx1o + Cx2e]
+   - [[raw, gates, left, right], irreps_bilinear_split, mid, {out: Cx0e + Cx1o + Cx2e, copy_major: true}]
+   - [act, silu, raw]
+   - [coeff, silu, gates]
+   - [higher, irreps_channelwise, left, right, coeff, {out: Cx1o + Cx2e, mode: uuu, min_dim: true}]
+   - [joint, irreps_pack, act, higher]
+
+* ``uvu`` preserves the left channel and sums over the right channels.
+  ``uuu`` combines matching channels of the two inputs. Both sum paths
+  directly into the declared output terms. The compiler checks the path
+  multiplicities and the required weight count. In ``uuu`` mode,
+  ``min_dim: true`` keeps only paths with left degree at least the right
+  degree. This example needs five scalar gates per channel.
+* ``irreps_bilinear_split`` reads the gate weights first, then the scalar
+  activation inputs and two copies of the higher degrees. It returns the
+  activation inputs, gate weights and two factors. The right factor starts
+  with unit scalars. The activation and the product remain separate.
+* ``irreps_rms_norm`` centers even scalars and balances the contribution
+  of each degree to a shared RMS. ``irreps_embed`` copies terms of equal
+  multiplicity and type, drops unused terms and zero-fills new ones.
+  ``irreps_unpack`` gives one output per packed term, with the magnetic
+  axis before channels for nonzero degrees.
+
+Keep ``copy_major: true`` for new networks. It reads one complete copy
+of the higher degrees at a time. The native EquFlashV2 preset retains its
+historical split for checkpoint compatibility. To match that layout,
+set ``copy_major: false`` in the shared ``&split`` mapping. With several
+higher degrees, the historical split mixes components across degrees
+and can change the energy under rotation. To match the recipe from the
+native Core, set ``copy_major: true`` in both ``nonlinear_kwargs`` and
+``ff_nonlinear_kwargs``.
+
+Spherical cluster expansions
+-----------------------------
+
+In TACE the radial network supplies one weight per allowed angular
+coupling and channel. The first block takes a scalar input and uses four
+paths, one per harmonic degree from zero to three. The second takes three
+degrees of node features and uses 17 paths. When changing the allowed
+degrees, adjust the width of ``radial_weights`` in each block to match.
+The checker validates the number of paths in ``irreps_tp``.
+
+Both blocks share an instruction sequence for the expansion. After gating,
+``irreps_conditioned`` mixes the projected features directly and also mixes
+their ``irreps_square`` products. The two maps have separate parameters.
+The shipped TACE example uses the default spherical basis. To export the
+Cartesian program, build the named TACE model with ``tensor_basis: cartesian``
+and ``block_backend: recipe``, then read ``model.block_recipe["template"]``.
+``cartesian_project`` removes traces and symmetrizes a dyad.
+``cartesian_couple`` selects an output rank from two Cartesian inputs.
+``cartesian_linear`` and ``cartesian_conditioned`` mix channels at fixed
+rank. Only scalar outputs allow a bias. ``cartesian_zeros`` initializes
+an empty rank channel using the input's domain and width.
+
+Symmetric products and pair environments
+----------------------------------------
+
+MACE keeps a direct sum of density coefficients on each atom. The
+following instructions contract each channel with itself, mix the
+channels and add a residual connection. The skip branch must have the
+same output types in the same order.
+
+.. code-block:: yaml
+
+   - [contracted, irreps_symmetric, density, attributes, {out: Cx0e + Cx1o, correlation: 2}]
+   - [projected, irreps_linear, contracted, Cx0e + Cx1o]
+   - [result, add, projected, skip]
+
+``correlation`` includes orders one through the specified integer, up to
+four. The input must contain a scalar and higher degrees with equal
+multiplicity. Select output types from that input with the same channel
+count. ``attributes`` comes from ``element_types``. A learned scalar array
+can take its place. The one-hot optimization below then stays off.
+
+Allegro builds local environments from spherical harmonics. Here the
+scalar and vector terms of ``sh`` each have multiplicity one.
+
+.. code-block:: yaml
+
+   - [sh, irreps_harmonics, 1]
+   - [initial, weighted_channels, sh, tensor_weight, 32]
+   - [env0, weighted_channels, sh, w0, 32]
+   - [sum0, sum_receiver, env0]
+   - [local0, receiver, sum0]
+   - [tensor1, channel_product, initial, local0, [0e, 1o]]
+   - [[s1, v1], irreps_unpack, tensor1]
+
+With 32 output channels, supply 32 shared weights per edge or 64
+weights in channel-major order for two distinct terms. Each
+``channel_product`` couples matching channels of its operands with a
+learned weight per path and channel. Its output follows the requested
+type order. A single ``0e`` output can feed a scalar map directly.
+Use ``{out: [0e, 1o], path_channel_coupling: false}`` in place of the
+list to share each path weight across its channels.

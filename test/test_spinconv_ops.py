@@ -376,13 +376,14 @@ def test_tiled_longitude_splat_matches_convolution_and_vjp(longitude):
 
 
 def test_md_longitude_tiles_preserve_hooks_and_reduced_precision_policy(monkeypatch):
+    from enerzyme.models.mp.nn import md_kernels
     from enerzyme.models.spinconv import md
     from enerzyme.models.spinconv.geometry import splat_sphere
     from enerzyme.models.spinconv.interaction import SpinConvolution
 
     block = SpinConvolution(4, 8, n_lat=3, n_long=6, group_channels=2, cutoff=6).eval()
     messages = torch.randn(2048, 4)
-    monkeypatch.setattr(md, "md_cuda_enabled", lambda x: True)
+    monkeypatch.setattr(md_kernels, "md_cuda_enabled", lambda x: True)
     assert md.use_spin_tiles(block, messages)
     handle = block.conv.register_forward_hook(lambda *args: None)
     assert not md.use_spin_tiles(block, messages)

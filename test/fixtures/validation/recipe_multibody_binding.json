@@ -1,0 +1,1168 @@
+{
+  "torch": "2.13.0+cu126",
+  "devices": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8260 CPU @ 2.40GHz",
+    "cuda": "Tesla V100-PCIE-32GB"
+  },
+  "force_training": {
+    "command": "python -m scripts.audit_recipe_migration cace m3gnet --probe-device cpu --probe-device cuda",
+    "reference": "Native eager versus compile_layers on bound blocks, with strict checkpoint loading in both directions. Molecular sizes [5, 4, 1] from seed 107 include an isolated atom.",
+    "runs": {
+      "cace": {
+        "cpu_torch.float64": {
+          "atol_rtol": 1e-08,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 8.326672684688674e-17,
+          "gradient_max_abs": 7.105427357601002e-15,
+          "parameter_gradients": 14,
+          "unused_parameters": []
+        },
+        "cpu_torch.float32": {
+          "atol_rtol": 0.0005,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 7.450580596923828e-08,
+          "gradient_max_abs": 7.62939453125e-06,
+          "parameter_gradients": 14,
+          "unused_parameters": []
+        },
+        "cuda_torch.float64": {
+          "atol_rtol": 1e-08,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 1.942890293094024e-16,
+          "gradient_max_abs": 2.1316282072803006e-14,
+          "parameter_gradients": 14,
+          "unused_parameters": []
+        },
+        "cuda_torch.float32": {
+          "atol_rtol": 0.0005,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 4.6566128730773926e-08,
+          "gradient_max_abs": 2.86102294921875e-06,
+          "parameter_gradients": 14,
+          "unused_parameters": []
+        }
+      },
+      "m3gnet": {
+        "cpu_torch.float64": {
+          "atol_rtol": 1e-08,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 6.505213034913027e-19,
+          "gradient_max_abs": 8.673617379884035e-19,
+          "parameter_gradients": 105,
+          "unused_parameters": []
+        },
+        "cpu_torch.float32": {
+          "atol_rtol": 0.0005,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 3.4924596548080444e-10,
+          "gradient_max_abs": 9.313225746154785e-10,
+          "parameter_gradients": 105,
+          "unused_parameters": []
+        },
+        "cuda_torch.float64": {
+          "atol_rtol": 1e-08,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 1.8973538018496328e-19,
+          "gradient_max_abs": 4.336808689942018e-19,
+          "parameter_gradients": 105,
+          "unused_parameters": []
+        },
+        "cuda_torch.float32": {
+          "atol_rtol": 0.0005,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 1.964508555829525e-10,
+          "gradient_max_abs": 3.725290298461914e-09,
+          "parameter_gradients": 105,
+          "unused_parameters": []
+        }
+      }
+    }
+  },
+  "inductor_cpu": {
+    "command": "python -m scripts.check_compiled_forces <preset> --block-backend <backend> --mode <mode> --dtype <dtype> --atol <tol> --rtol <tol> --require-projection",
+    "standalone": "python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_<name>.yaml --mode inference --dtype <dtype> --atol <tol> --rtol <tol> --require-projection",
+    "tol": {
+      "float32": 0.0005,
+      "float64": 1e-08
+    },
+    "reference": "Native eager for both preset backends, own eager implementation for standalone recipes. Training compares every participating parameter gradient. Inference includes two additional coordinate derivatives of the returned energy. All comparisons passed with identical gradient participation.",
+    "graphs": "Successful backend returns. A retrace requested during lowering adds a compile attempt. Projection graphs contain embedding or dense arithmetic.",
+    "runs": {
+      "recipe-cace-float32-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.1175870895385742e-08,
+        "parameter_gradients": 14,
+        "gradient_max_abs": 3.5762786865234375e-07
+      },
+      "native-cace-float32-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.1175870895385742e-08,
+        "parameter_gradients": 14,
+        "gradient_max_abs": 3.5762786865234375e-07
+      },
+      "recipe-cace-float32-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.1175870895385742e-08,
+        "coordinate_gradients_max_abs": [
+          1.1175870895385742e-08,
+          1.1175870895385742e-08
+        ]
+      },
+      "native-cace-float32-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.1175870895385742e-08,
+        "coordinate_gradients_max_abs": [
+          1.1175870895385742e-08,
+          1.1175870895385742e-08
+        ]
+      },
+      "recipe-cace-float64-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 3.122502256758253e-17,
+        "parameter_gradients": 14,
+        "gradient_max_abs": 1.7763568394002505e-15
+      },
+      "native-cace-float64-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 2.7755575615628914e-17,
+        "parameter_gradients": 14,
+        "gradient_max_abs": 1.7763568394002505e-15
+      },
+      "recipe-cace-float64-inference": {
+        "compile_attempts": 2,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 3.122502256758253e-17,
+        "coordinate_gradients_max_abs": [
+          2.7755575615628914e-17,
+          2.7755575615628914e-17
+        ]
+      },
+      "native-cace-float64-inference": {
+        "compile_attempts": 2,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 2.7755575615628914e-17,
+        "coordinate_gradients_max_abs": [
+          2.7755575615628914e-17,
+          2.7755575615628914e-17
+        ]
+      },
+      "recipe-m3gnet-float32-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.382431946694851e-10,
+        "parameter_gradients": 105,
+        "gradient_max_abs": 1.4901161193847656e-08
+      },
+      "native-m3gnet-float32-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.382431946694851e-10,
+        "parameter_gradients": 105,
+        "gradient_max_abs": 1.4901161193847656e-08
+      },
+      "recipe-m3gnet-float32-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.0186340659856796e-10,
+        "coordinate_gradients_max_abs": [
+          1.0186340659856796e-10,
+          1.0186340659856796e-10
+        ]
+      },
+      "native-m3gnet-float32-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.0186340659856796e-10,
+        "coordinate_gradients_max_abs": [
+          1.0186340659856796e-10,
+          1.0186340659856796e-10
+        ]
+      },
+      "recipe-m3gnet-float64-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 4.336808689942018e-19,
+        "parameter_gradients": 105,
+        "gradient_max_abs": 2.7755575615628914e-17
+      },
+      "native-m3gnet-float64-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 4.336808689942018e-19,
+        "parameter_gradients": 105,
+        "gradient_max_abs": 2.7755575615628914e-17
+      },
+      "recipe-m3gnet-float64-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 3.2526065174565133e-19,
+        "coordinate_gradients_max_abs": [
+          3.2526065174565133e-19,
+          3.2526065174565133e-19
+        ]
+      },
+      "native-m3gnet-float64-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 3.2526065174565133e-19,
+        "coordinate_gradients_max_abs": [
+          3.2526065174565133e-19,
+          3.2526065174565133e-19
+        ]
+      },
+      "standalone-cace-float32-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.862645149230957e-08,
+        "coordinate_gradients_max_abs": [
+          1.862645149230957e-08,
+          1.862645149230957e-08
+        ]
+      },
+      "standalone-cace-float64-inference": {
+        "compile_attempts": 2,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 2.7755575615628914e-17,
+        "coordinate_gradients_max_abs": [
+          2.7755575615628914e-17,
+          2.7755575615628914e-17
+        ]
+      },
+      "standalone-cace_ethanol-float32-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 2.9802322387695312e-08,
+        "forces_max_abs": 5.21540641784668e-08,
+        "coordinate_gradients_max_abs": [
+          5.21540641784668e-08,
+          5.21540641784668e-08
+        ]
+      },
+      "standalone-cace_ethanol-float64-inference": {
+        "compile_attempts": 2,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 5.551115123125783e-17,
+        "forces_max_abs": 1.1102230246251565e-16,
+        "coordinate_gradients_max_abs": [
+          1.249000902703301e-16,
+          1.249000902703301e-16
+        ]
+      },
+      "standalone-m3gnet-float32-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 1.4901161193847656e-08,
+        "forces_max_abs": 2.0372681319713593e-10,
+        "coordinate_gradients_max_abs": [
+          2.0372681319713593e-10,
+          2.0372681319713593e-10
+        ]
+      },
+      "standalone-m3gnet-float64-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.8973538018496328e-19,
+        "coordinate_gradients_max_abs": [
+          1.8973538018496328e-19,
+          1.8973538018496328e-19
+        ]
+      },
+      "standalone-mattersim-float32-inference": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 2.9802322387695312e-08,
+        "forces_max_abs": 2.60770320892334e-08,
+        "coordinate_gradients_max_abs": [
+          2.60770320892334e-08,
+          2.60770320892334e-08
+        ]
+      },
+      "standalone-mattersim-float64-inference": {
+        "compile_attempts": 2,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 5.551115123125783e-17,
+        "forces_max_abs": 5.204170427930421e-17,
+        "coordinate_gradients_max_abs": [
+          5.204170427930421e-17,
+          5.204170427930421e-17
+        ]
+      }
+    }
+  },
+  "timing": {
+    "method": "FP32 full-model energies and forces. One host thread, three warmups, alternating paired calls, median elapsed milliseconds excluding compilation. Training includes energy and force loss backward. All timed paths passed a native eager comparison at atol=rtol=5e-4.",
+    "sizes": {
+      "32": [
+        16,
+        16
+      ],
+      "96": [
+        48,
+        48
+      ],
+      "512": [
+        256,
+        256
+      ]
+    },
+    "layers": {
+      "command": "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m scripts.bench_recipe_binding <preset> --device <device> --sizes <sizes> [--training]",
+      "reference": "compile_layers on each backend. Speedup is native_ms / recipe_ms for 10 pairs.",
+      "runs": [
+        {
+          "preset": "cace",
+          "device": "cpu",
+          "nodes": 32,
+          "training": false,
+          "native_ms": 27.2674,
+          "recipe_ms": 27.0798,
+          "speedup": 1.0069
+        },
+        {
+          "preset": "cace",
+          "device": "cpu",
+          "nodes": 32,
+          "training": true,
+          "native_ms": 63.5408,
+          "recipe_ms": 62.3024,
+          "speedup": 1.0199
+        },
+        {
+          "preset": "cace",
+          "device": "cpu",
+          "nodes": 96,
+          "training": false,
+          "native_ms": 83.1391,
+          "recipe_ms": 85.6808,
+          "speedup": 0.9703
+        },
+        {
+          "preset": "cace",
+          "device": "cpu",
+          "nodes": 96,
+          "training": true,
+          "native_ms": 211.0652,
+          "recipe_ms": 210.7807,
+          "speedup": 1.0013
+        },
+        {
+          "preset": "m3gnet",
+          "device": "cpu",
+          "nodes": 32,
+          "training": false,
+          "native_ms": 21.6437,
+          "recipe_ms": 21.4474,
+          "speedup": 1.0092
+        },
+        {
+          "preset": "m3gnet",
+          "device": "cpu",
+          "nodes": 32,
+          "training": true,
+          "native_ms": 66.7185,
+          "recipe_ms": 66.5143,
+          "speedup": 1.0031
+        },
+        {
+          "preset": "m3gnet",
+          "device": "cpu",
+          "nodes": 96,
+          "training": false,
+          "native_ms": 90.1876,
+          "recipe_ms": 88.47,
+          "speedup": 1.0194
+        },
+        {
+          "preset": "m3gnet",
+          "device": "cpu",
+          "nodes": 96,
+          "training": true,
+          "native_ms": 254.4554,
+          "recipe_ms": 249.6111,
+          "speedup": 1.0194
+        },
+        {
+          "preset": "m3gnet",
+          "device": "cuda",
+          "nodes": 32,
+          "training": false,
+          "native_ms": 12.1741,
+          "recipe_ms": 11.5425,
+          "speedup": 1.0547
+        },
+        {
+          "preset": "m3gnet",
+          "device": "cuda",
+          "nodes": 32,
+          "training": true,
+          "native_ms": 38.0489,
+          "recipe_ms": 36.3051,
+          "speedup": 1.048
+        },
+        {
+          "preset": "m3gnet",
+          "device": "cuda",
+          "nodes": 96,
+          "training": false,
+          "native_ms": 12.6334,
+          "recipe_ms": 11.9743,
+          "speedup": 1.055
+        },
+        {
+          "preset": "m3gnet",
+          "device": "cuda",
+          "nodes": 96,
+          "training": true,
+          "native_ms": 39.1595,
+          "recipe_ms": 37.3653,
+          "speedup": 1.048
+        },
+        {
+          "preset": "cace",
+          "device": "cuda",
+          "nodes": 32,
+          "training": false,
+          "native_ms": 8.0339,
+          "recipe_ms": 8.1185,
+          "speedup": 0.9896
+        },
+        {
+          "preset": "cace",
+          "device": "cuda",
+          "nodes": 32,
+          "training": true,
+          "native_ms": 20.6813,
+          "recipe_ms": 20.8363,
+          "speedup": 0.9926
+        },
+        {
+          "preset": "cace",
+          "device": "cuda",
+          "nodes": 96,
+          "training": false,
+          "native_ms": 8.1151,
+          "recipe_ms": 8.1852,
+          "speedup": 0.9914
+        },
+        {
+          "preset": "cace",
+          "device": "cuda",
+          "nodes": 96,
+          "training": true,
+          "native_ms": 21.0131,
+          "recipe_ms": 21.7296,
+          "speedup": 0.967
+        }
+      ]
+    },
+    "cpu_inference": {
+      "command": "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m scripts.bench_recipe_binding <preset> --cpu-inference <backend> --sizes <sizes> [--repeats 12]",
+      "reference": "Fixed block backend. Speedup is split_ms / joint_ms for CPU Inductor. The initial 10 pairs and both sets of 12 confirmation pairs ran in separate processes. Graph counts come from the final measurement.",
+      "runs": [
+        {
+          "preset": "cace",
+          "nodes": 32,
+          "backend": "native",
+          "initial": {
+            "split_ms": 22.7966,
+            "joint_ms": 15.9225,
+            "speedup": 1.4317
+          },
+          "repeat": {
+            "split_ms": 21.9406,
+            "joint_ms": 15.3024,
+            "speedup": 1.4338
+          },
+          "confirmation": {
+            "split_ms": 22.3145,
+            "joint_ms": 15.5445,
+            "speedup": 1.4355,
+            "split_graphs": 10,
+            "joint_graphs": 1,
+            "split_attempts": 10,
+            "joint_attempts": 1
+          }
+        },
+        {
+          "preset": "cace",
+          "nodes": 32,
+          "backend": "recipe",
+          "initial": {
+            "split_ms": 21.2962,
+            "joint_ms": 14.7942,
+            "speedup": 1.4395
+          },
+          "repeat": {
+            "split_ms": 22.8491,
+            "joint_ms": 15.9335,
+            "speedup": 1.434
+          },
+          "confirmation": {
+            "split_ms": 22.5848,
+            "joint_ms": 15.8631,
+            "speedup": 1.4237,
+            "split_graphs": 10,
+            "joint_graphs": 1,
+            "split_attempts": 10,
+            "joint_attempts": 1
+          }
+        },
+        {
+          "preset": "cace",
+          "nodes": 96,
+          "backend": "native",
+          "initial": {
+            "split_ms": 60.3498,
+            "joint_ms": 47.7984,
+            "speedup": 1.2626
+          },
+          "repeat": {
+            "split_ms": 63.3969,
+            "joint_ms": 51.0644,
+            "speedup": 1.2415
+          },
+          "confirmation": {
+            "split_ms": 57.3608,
+            "joint_ms": 44.3862,
+            "speedup": 1.2923,
+            "split_graphs": 10,
+            "joint_graphs": 1,
+            "split_attempts": 10,
+            "joint_attempts": 1
+          }
+        },
+        {
+          "preset": "cace",
+          "nodes": 96,
+          "backend": "recipe",
+          "initial": {
+            "split_ms": 59.8636,
+            "joint_ms": 45.1439,
+            "speedup": 1.3261
+          },
+          "repeat": {
+            "split_ms": 58.9708,
+            "joint_ms": 45.3066,
+            "speedup": 1.3016
+          },
+          "confirmation": {
+            "split_ms": 59.1321,
+            "joint_ms": 44.9815,
+            "speedup": 1.3146,
+            "split_graphs": 10,
+            "joint_graphs": 1,
+            "split_attempts": 10,
+            "joint_attempts": 1
+          }
+        },
+        {
+          "preset": "m3gnet",
+          "nodes": 32,
+          "backend": "native",
+          "initial": {
+            "split_ms": 20.2323,
+            "joint_ms": 15.3718,
+            "speedup": 1.3162
+          },
+          "repeat": {
+            "split_ms": 18.0634,
+            "joint_ms": 13.6056,
+            "speedup": 1.3276
+          },
+          "confirmation": {
+            "split_ms": 19.7337,
+            "joint_ms": 15.3515,
+            "speedup": 1.2855,
+            "split_graphs": 18,
+            "joint_graphs": 1,
+            "split_attempts": 18,
+            "joint_attempts": 1
+          }
+        },
+        {
+          "preset": "m3gnet",
+          "nodes": 32,
+          "backend": "recipe",
+          "initial": {
+            "split_ms": 20.467,
+            "joint_ms": 16.0957,
+            "speedup": 1.2716
+          },
+          "repeat": {
+            "split_ms": 18.0048,
+            "joint_ms": 14.2485,
+            "speedup": 1.2636
+          },
+          "confirmation": {
+            "split_ms": 21.8749,
+            "joint_ms": 16.9966,
+            "speedup": 1.287,
+            "split_graphs": 18,
+            "joint_graphs": 1,
+            "split_attempts": 18,
+            "joint_attempts": 1
+          }
+        },
+        {
+          "preset": "m3gnet",
+          "nodes": 96,
+          "backend": "native",
+          "initial": {
+            "split_ms": 96.2579,
+            "joint_ms": 85.6146,
+            "speedup": 1.1243
+          },
+          "repeat": {
+            "split_ms": 73.259,
+            "joint_ms": 61.1259,
+            "speedup": 1.1985
+          },
+          "confirmation": {
+            "split_ms": 74.4004,
+            "joint_ms": 61.8739,
+            "speedup": 1.2025,
+            "split_graphs": 18,
+            "joint_graphs": 1,
+            "split_attempts": 18,
+            "joint_attempts": 1
+          }
+        },
+        {
+          "preset": "m3gnet",
+          "nodes": 96,
+          "backend": "recipe",
+          "initial": {
+            "split_ms": 106.5467,
+            "joint_ms": 92.5427,
+            "speedup": 1.1513
+          },
+          "repeat": {
+            "split_ms": 105.561,
+            "joint_ms": 90.917,
+            "speedup": 1.1611
+          },
+          "confirmation": {
+            "split_ms": 106.2685,
+            "joint_ms": 91.8877,
+            "speedup": 1.1565,
+            "split_graphs": 18,
+            "joint_graphs": 1,
+            "split_attempts": 18,
+            "joint_attempts": 1
+          }
+        }
+      ]
+    },
+    "cuda_inference": {
+      "command": "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m scripts.bench_recipe_binding <preset> --cuda-inference <backend> --device cuda --sizes <sizes> --repeats <pairs>",
+      "reference": "Fixed block backend on one V100. Speedup is split_ms / joint_ms for CUDA Inductor with device synchronization after each call. Results cover only this GPU and these shapes.",
+      "runs": [
+        {
+          "preset": "cace",
+          "nodes": 32,
+          "backend": "native",
+          "pairs": 12,
+          "split_ms": 4.3074,
+          "joint_ms": 3.0283,
+          "speedup": 1.4224,
+          "split_graphs": 10,
+          "joint_graphs": 1,
+          "split_attempts": 10,
+          "joint_attempts": 1,
+          "energy_max_abs": 0.0,
+          "forces_max_abs": 3.650784492492676e-07
+        },
+        {
+          "preset": "cace",
+          "nodes": 32,
+          "backend": "recipe",
+          "pairs": 12,
+          "split_ms": 4.2959,
+          "joint_ms": 2.7819,
+          "speedup": 1.5442,
+          "split_graphs": 10,
+          "joint_graphs": 1,
+          "split_attempts": 10,
+          "joint_attempts": 1,
+          "energy_max_abs": 7.152557373046875e-07,
+          "forces_max_abs": 3.427267074584961e-07
+        },
+        {
+          "preset": "cace",
+          "nodes": 96,
+          "backend": "native",
+          "pairs": 12,
+          "split_ms": 4.4508,
+          "joint_ms": 2.9662,
+          "speedup": 1.5005,
+          "split_graphs": 10,
+          "joint_graphs": 1,
+          "split_attempts": 10,
+          "joint_attempts": 1,
+          "energy_max_abs": 1.9073486328125e-06,
+          "forces_max_abs": 6.556510925292969e-07
+        },
+        {
+          "preset": "cace",
+          "nodes": 96,
+          "backend": "recipe",
+          "pairs": 12,
+          "split_ms": 4.4923,
+          "joint_ms": 3.0853,
+          "speedup": 1.456,
+          "split_graphs": 10,
+          "joint_graphs": 1,
+          "split_attempts": 10,
+          "joint_attempts": 1,
+          "energy_max_abs": 1.9073486328125e-06,
+          "forces_max_abs": 6.407499313354492e-07
+        },
+        {
+          "preset": "cace",
+          "nodes": 512,
+          "backend": "native",
+          "pairs": 16,
+          "split_ms": 5.468,
+          "joint_ms": 4.7278,
+          "speedup": 1.1565,
+          "split_graphs": 10,
+          "joint_graphs": 1,
+          "split_attempts": 10,
+          "joint_attempts": 1,
+          "energy_max_abs": 3.814697265625e-06,
+          "forces_max_abs": 1.2218952178955078e-06
+        },
+        {
+          "preset": "cace",
+          "nodes": 512,
+          "backend": "recipe",
+          "pairs": 16,
+          "split_ms": 6.0095,
+          "joint_ms": 4.8858,
+          "speedup": 1.23,
+          "split_graphs": 10,
+          "joint_graphs": 1,
+          "split_attempts": 10,
+          "joint_attempts": 1,
+          "energy_max_abs": 3.814697265625e-06,
+          "forces_max_abs": 1.1026859283447266e-06
+        },
+        {
+          "preset": "m3gnet",
+          "nodes": 32,
+          "backend": "native",
+          "pairs": 12,
+          "split_ms": 10.475,
+          "joint_ms": 7.4019,
+          "speedup": 1.4152,
+          "split_graphs": 18,
+          "joint_graphs": 1,
+          "split_attempts": 18,
+          "joint_attempts": 1,
+          "energy_max_abs": 5.960464477539063e-08,
+          "forces_max_abs": 5.238689482212067e-10
+        },
+        {
+          "preset": "m3gnet",
+          "nodes": 32,
+          "backend": "recipe",
+          "pairs": 12,
+          "split_ms": 8.4122,
+          "joint_ms": 6.0089,
+          "speedup": 1.3999,
+          "split_graphs": 18,
+          "joint_graphs": 1,
+          "split_attempts": 18,
+          "joint_attempts": 1,
+          "energy_max_abs": 2.9802322387695312e-08,
+          "forces_max_abs": 6.984919309616089e-10
+        },
+        {
+          "preset": "m3gnet",
+          "nodes": 96,
+          "backend": "native",
+          "pairs": 12,
+          "split_ms": 8.7512,
+          "joint_ms": 6.1094,
+          "speedup": 1.4324,
+          "split_graphs": 18,
+          "joint_graphs": 1,
+          "split_attempts": 18,
+          "joint_attempts": 1,
+          "energy_max_abs": 1.1920928955078125e-07,
+          "forces_max_abs": 9.313225746154785e-10
+        },
+        {
+          "preset": "m3gnet",
+          "nodes": 96,
+          "backend": "recipe",
+          "pairs": 12,
+          "split_ms": 8.9292,
+          "joint_ms": 6.1498,
+          "speedup": 1.4519,
+          "split_graphs": 18,
+          "joint_graphs": 1,
+          "split_attempts": 18,
+          "joint_attempts": 1,
+          "energy_max_abs": 1.1920928955078125e-07,
+          "forces_max_abs": 9.313225746154785e-10
+        },
+        {
+          "preset": "m3gnet",
+          "nodes": 512,
+          "backend": "native",
+          "pairs": 16,
+          "split_ms": 15.0897,
+          "joint_ms": 13.6964,
+          "speedup": 1.1017,
+          "split_graphs": 18,
+          "joint_graphs": 1,
+          "split_attempts": 18,
+          "joint_attempts": 1,
+          "energy_max_abs": 7.62939453125e-06,
+          "forces_max_abs": 1.0477378964424133e-09
+        },
+        {
+          "preset": "m3gnet",
+          "nodes": 512,
+          "backend": "recipe",
+          "pairs": 16,
+          "split_ms": 14.2404,
+          "joint_ms": 12.5137,
+          "speedup": 1.138,
+          "split_graphs": 18,
+          "joint_graphs": 1,
+          "split_attempts": 18,
+          "joint_attempts": 1,
+          "energy_max_abs": 7.62939453125e-06,
+          "forces_max_abs": 1.0477378964424133e-09
+        }
+      ]
+    }
+  },
+  "inductor_cuda": {
+    "command": "python -m scripts.check_compiled_forces <preset> --block-backend <backend> --device cuda --mode inference --inference-path <path> --dtype <dtype> --atol <tol> --rtol <tol> --require-projection",
+    "standalone": "python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_<name>.yaml --device cuda --mode inference --inference-path joint --dtype <dtype> --atol <tol> --rtol <tol> --require-projection",
+    "training": "Use --mode training on the recipe backend and omit --inference-path. Training already computes a joint derivative.",
+    "tol": {
+      "float32": 0.0005,
+      "float64": 1e-08
+    },
+    "reference": "Native eager for both preset backends, own eager implementation for standalone recipes. Training compares every participating parameter gradient. Inference includes two additional coordinate derivatives of the returned energy. All comparisons passed with identical gradient participation.",
+    "runs": {
+      "recipe-cace-float32-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.862645149230957e-08,
+        "parameter_gradients": 14,
+        "gradient_max_abs": 9.5367431640625e-07
+      },
+      "recipe-cace-float32-split": {
+        "compile_attempts": 10,
+        "graphs": 10,
+        "projection_graphs": 3,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 1.3969838619232178e-08,
+        "coordinate_gradients_max_abs": [
+          1.3969838619232178e-08,
+          1.3969838619232178e-08
+        ]
+      },
+      "native-cace-float32-joint": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 5.960464477539063e-08,
+        "forces_max_abs": 1.4901161193847656e-08,
+        "coordinate_gradients_max_abs": [
+          3.3527612686157227e-08,
+          2.9802322387695312e-08
+        ]
+      },
+      "recipe-cace-float32-joint": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 5.960464477539063e-08,
+        "forces_max_abs": 2.2351741790771484e-08,
+        "coordinate_gradients_max_abs": [
+          1.6123522073030472e-08,
+          2.2351741790771484e-08
+        ]
+      },
+      "recipe-cace-float64-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 5.551115123125783e-17,
+        "parameter_gradients": 14,
+        "gradient_max_abs": 1.7763568394002505e-15
+      },
+      "recipe-cace-float64-split": {
+        "compile_attempts": 10,
+        "graphs": 10,
+        "projection_graphs": 3,
+        "energy_max_abs": 1.1102230246251565e-16,
+        "forces_max_abs": 4.163336342344337e-17,
+        "coordinate_gradients_max_abs": [
+          4.163336342344337e-17,
+          4.163336342344337e-17
+        ]
+      },
+      "native-cace-float64-joint": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 4.85722573273506e-17,
+        "coordinate_gradients_max_abs": [
+          4.163336342344337e-17,
+          5.551115123125783e-17
+        ]
+      },
+      "recipe-cace-float64-joint": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 4.163336342344337e-17,
+        "coordinate_gradients_max_abs": [
+          4.163336342344337e-17,
+          4.163336342344337e-17
+        ]
+      },
+      "recipe-m3gnet-float32-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 1.4901161193847656e-08,
+        "forces_max_abs": 2.6193447411060333e-10,
+        "parameter_gradients": 105,
+        "gradient_max_abs": 2.9802322387695312e-08
+      },
+      "recipe-m3gnet-float32-split": {
+        "compile_attempts": 18,
+        "graphs": 18,
+        "projection_graphs": 3,
+        "energy_max_abs": 1.4901161193847656e-08,
+        "forces_max_abs": 3.4924596548080444e-10,
+        "coordinate_gradients_max_abs": [
+          3.4924596548080444e-10,
+          3.4924596548080444e-10
+        ]
+      },
+      "native-m3gnet-float32-joint": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 1.4901161193847656e-08,
+        "forces_max_abs": 3.2014213502407074e-10,
+        "coordinate_gradients_max_abs": [
+          3.4924596548080444e-10,
+          3.4924596548080444e-10
+        ]
+      },
+      "recipe-m3gnet-float32-joint": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 1.4901161193847656e-08,
+        "forces_max_abs": 2.6193447411060333e-10,
+        "coordinate_gradients_max_abs": [
+          2.9103830456733704e-10,
+          2.9103830456733704e-10
+        ]
+      },
+      "recipe-m3gnet-float64-training": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 5.551115123125783e-17,
+        "forces_max_abs": 2.168404344971009e-19,
+        "parameter_gradients": 105,
+        "gradient_max_abs": 2.220446049250313e-16
+      },
+      "recipe-m3gnet-float64-split": {
+        "compile_attempts": 18,
+        "graphs": 18,
+        "projection_graphs": 3,
+        "energy_max_abs": 5.551115123125783e-17,
+        "forces_max_abs": 4.87890977618477e-19,
+        "coordinate_gradients_max_abs": [
+          4.336808689942018e-19,
+          4.336808689942018e-19
+        ]
+      },
+      "native-m3gnet-float64-joint": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 5.551115123125783e-17,
+        "forces_max_abs": 5.421010862427522e-19,
+        "coordinate_gradients_max_abs": [
+          5.421010862427522e-19,
+          5.421010862427522e-19
+        ]
+      },
+      "recipe-m3gnet-float64-joint": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 5.551115123125783e-17,
+        "forces_max_abs": 4.336808689942018e-19,
+        "coordinate_gradients_max_abs": [
+          4.336808689942018e-19,
+          4.336808689942018e-19
+        ]
+      },
+      "standalone-m3gnet-float32-joint": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 7.450580596923828e-09,
+        "forces_max_abs": 1.4551915228366852e-10,
+        "coordinate_gradients_max_abs": [
+          1.4551915228366852e-10,
+          1.4551915228366852e-10
+        ]
+      },
+      "standalone-m3gnet-float64-joint": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 2.7755575615628914e-17,
+        "forces_max_abs": 2.439454888092385e-19,
+        "coordinate_gradients_max_abs": [
+          1.8973538018496328e-19,
+          1.8973538018496328e-19
+        ]
+      },
+      "standalone-cace-float32-joint": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 2.2351741790771484e-08,
+        "coordinate_gradients_max_abs": [
+          2.2351741790771484e-08,
+          2.2351741790771484e-08
+        ]
+      },
+      "standalone-cace-float64-joint": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 0.0,
+        "forces_max_abs": 5.551115123125783e-17,
+        "coordinate_gradients_max_abs": [
+          5.551115123125783e-17,
+          4.85722573273506e-17
+        ]
+      },
+      "standalone-cace_ethanol-float32-joint": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 2.9802322387695312e-08,
+        "forces_max_abs": 3.725290298461914e-08,
+        "coordinate_gradients_max_abs": [
+          3.725290298461914e-08,
+          4.470348358154297e-08
+        ]
+      },
+      "standalone-cace_ethanol-float64-joint": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 5.551115123125783e-17,
+        "forces_max_abs": 8.326672684688674e-17,
+        "coordinate_gradients_max_abs": [
+          1.0408340855860843e-16,
+          8.326672684688674e-17
+        ]
+      },
+      "standalone-mattersim-float32-joint": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 1.4901161193847656e-08,
+        "forces_max_abs": 4.842877388000488e-08,
+        "coordinate_gradients_max_abs": [
+          4.470348358154297e-08,
+          5.774199962615967e-08
+        ]
+      },
+      "standalone-mattersim-float64-joint": {
+        "compile_attempts": 1,
+        "graphs": 1,
+        "projection_graphs": 1,
+        "energy_max_abs": 2.7755575615628914e-17,
+        "forces_max_abs": 5.898059818321144e-17,
+        "coordinate_gradients_max_abs": [
+          5.551115123125783e-17,
+          5.377642775528102e-17
+        ]
+      }
+    },
+    "default_confirmation": {
+      "command": "Repeat every native, recipe and standalone joint inference run without --inference-path.",
+      "cases": 16,
+      "successful_graphs_per_case": 1,
+      "energy_max_abs": 5.960464477539063e-08,
+      "forces_max_abs": 4.0978193283081055e-08,
+      "coordinate_gradient_max_abs": 4.0978193283081055e-08
+    }
+  }
+}

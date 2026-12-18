@@ -42,8 +42,8 @@ class FACTOEnergyReadout(BaseFFLayer):
             output_fields={"Ea"},
         )
         core = _find_facto_core(built_layers)
-        self.scalar_dim = int(core.scalar_dim)
-        self.num_blocks = int(core.num_blocks)
+        self.scalar_dim = int(core.dim_feature_out)
+        self.num_blocks = int(core.num_output_blocks)
         self.max_Za = int(max_Za)
         self.projection = Linear(
             self.scalar_dim * self.num_blocks, 1, bias=False
@@ -77,5 +77,5 @@ def _find_facto_core(built_layers: List[Module]) -> Module:
         if getattr(layer, "emits_isolated_atom_feature", False):
             return layer
     raise TypeError(
-        "FACTOEnergyReadout must follow the FACTO preset in the layer list"
+        "FACTOEnergyReadout needs a core emitting isolated_atom_feature"
     )

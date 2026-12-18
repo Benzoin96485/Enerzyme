@@ -1,0 +1,70 @@
+# Add this Modelhub section to a training or prediction configuration.
+# The YAML anchor copies instructions. Each distinct block name owns its weights.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 128
+        num_rbf: 128
+        max_Za: 94
+        cutoff_sr: 5.0
+        Hartree_in_E: 1
+        Bohr_in_R: 0.5291772108
+        recipe:
+          schema: 1
+          edge_convention: swap
+          vectors: false
+          blocks:
+            layer0: &interaction
+              ops:
+                - [w0, linear, rbf, C]
+                - [w1, shifted_softplus, w0]
+                - [w2, linear, w1, C]
+                - [w, mul, w2, window]
+                - [h, linear_no_bias, x, C]
+                - [h_j, sender, h]
+                - [m, mul, h_j, w]
+                - [s, sum_receiver, m]
+                - [s1, linear, s, C]
+                - [s2, shifted_softplus, s1]
+                - [delta, linear, s2, C]
+                - [x_out, add, x, delta]
+              returns: [x_out]
+            layer1: *interaction
+            layer2: *interaction
+            layer3: *interaction
+          schedule: [layer0, layer1, layer2, layer3]
+      layers:
+        - name: RangeSeparation
+        - name: GaussianRBF
+          params: {flavor: SchNet, apply_cutoff_fn: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea, Qa]
+            head_type: two_layer
+            pyramidal: true
+            activation_fn: shifted_softplus
+            activation_params: {dim_feature: 1, initial_alpha: 1, initial_beta: 1, learnable: false}
+        - name: AtomicAffine
+          params:
+            shifts:
+              Ea: {values: 0, learnable: true}
+              Qa: {values: 0, learnable: true}
+            scales:
+              Ea: {values: 1, learnable: true}
+              Qa: {values: 1, learnable: true}
+        - name: ChargeConservation
+        - name: AtomicCharge2Dipole
+        - name: ElectrostaticEnergy
+          params: {cutoff_lr: null, flavor: PhysNet}
+        - name: GrimmeD3Energy
+          params: {learnable: true}
+        - name: EnergyReduce
+        - name: Force

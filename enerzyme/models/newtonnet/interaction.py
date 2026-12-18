@@ -26,9 +26,11 @@ import torch
 from torch import Tensor, nn
 
 from ..mp.basis.envelope import polynomial_envelope
-from ..mp.block import BlockState
+from ..mp.block import Block, BlockState
 from ..mp.core import FieldEmbed
 from ..mp.head import Head
+from ..mp.nn.guards import can_inline
+from ..mp.nn.radial_projection import cached_projection
 from ..mp.ops import scatter_sum
 
 
@@ -102,8 +104,9 @@ class NewtonNetPaperInteraction(nn.Module):
         idx_i: Tensor,
         idx_j: Tensor,
         n_atoms: int,
+        radial: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-        edge = self.phi_rbf(rbf) * envelope
+        edge = (self.phi_rbf(rbf) if radial is None else radial) * envelope
         projected = self.phi_a(atom)
         message = edge * projected[idx_i] * projected[idx_j]
         atom = atom + scatter_sum(message, idx_i, n_atoms)
@@ -150,8 +153,9 @@ class NewtonNetRepoInteraction(nn.Module):
         idx_i: Tensor,
         idx_j: Tensor,
         n_atoms: int,
+        radial: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
-        edge = self.phi_rbf(rbf) * envelope
+        edge = (self.phi_rbf(rbf) if radial is None else radial) * envelope
         projected = self.phi_a(atom)
         message = edge * projected[idx_i] * projected[idx_j]
         atom = atom + scatter_sum(message, idx_i, n_atoms)
@@ -199,18 +203,37 @@ class NewtonEmbed(FieldEmbed):
         return BlockState(state.scalar, state.equi, window, {"displacement": displacement, "latent": latent})
 
 
-def newton_paper_step(message, state, ctx):
-    atom, force, displacement, latent = message(
-        state.scalar, state.equi, state.aux["displacement"], state.aux["latent"],
-        ctx.rbf, state.edge, ctx.unit(), ctx.receiver, ctx.sender, ctx.num_nodes,
-    )
-    return BlockState(atom, force, state.edge, {"displacement": displacement, "latent": latent})
+class NewtonBlock(Block):
+    """Apply the envelope after the optional joint RBF projection, including its bias."""
 
+    def __init__(self, module):
+        super().__init__()
+        self.module = module
+        self.paper = isinstance(module, NewtonNetPaperInteraction)
 
-def newton_repo_step(message, state, ctx):
-    atom, force = message(state.scalar, state.equi, ctx.rbf, state.edge, ctx.unit(),
-                          ctx.receiver, ctx.sender, ctx.num_nodes)
-    return BlockState(atom, force, state.edge)
+    def radial_projection(self):
+        if type(self) is not NewtonBlock or type(self.module) not in (
+            NewtonNetPaperInteraction,
+            NewtonNetRepoInteraction,
+        ):
+            return None
+        layer = self.module.phi_rbf
+        if type(layer) is nn.Linear and all(can_inline(m) for m in (self, self.module, layer)):
+            return layer
+        return None
+
+    def forward(self, state, ctx):
+        args = ctx.rbf, state.edge, ctx.unit(), ctx.receiver, ctx.sender, ctx.num_nodes
+        radial = cached_projection(self, ctx)
+        if radial is not None:
+            args += (radial,)
+        if self.paper:
+            atom, force, displacement, latent = self.module(
+                state.scalar, state.equi, state.aux["displacement"], state.aux["latent"], *args
+            )
+            return BlockState(atom, force, state.edge, {"displacement": displacement, "latent": latent})
+        atom, force = self.module(state.scalar, state.equi, *args)
+        return BlockState(atom, force, state.edge)
 
 
 class NewtonHead(Head):

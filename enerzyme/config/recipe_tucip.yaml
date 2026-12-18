@@ -1,0 +1,77 @@
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 196
+        num_rbf: 32
+        max_Za: 99
+        cutoff_sr: 5.5
+        Hartree_in_E: 27.211386245988
+        Bohr_in_R: 0.529177210903
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: true
+          clouds:
+            k_bond_splats: 1
+            max_z: 100
+            num_vec_channels: 72
+            num_quad_channels: 32
+            num_heads: 4
+            d_edge: 64
+            d_bond_vec: 16
+            d_edge_vec: 24
+            d_edge_quad: 16
+            d_ffn: 201
+            num_fourier_shells: 8
+            num_torsion: 16
+            max_shift: 0.5
+            s_min: 0.2
+            r0: 0.06
+            r0_intra: 0.25
+            anisotropic: true
+            overlap_features: true
+            use_edge_8shell: true
+            use_4body_triple: true
+            long_range: true
+            num_lr_channels: 16
+            exclude_intra_atom_lr: true
+            covalent_core: true
+          blocks:
+            first: &interaction
+              ops:
+                - [[h, vn, qn], cloud_norm, x, v, q]
+                - [[pairs, we, be, delta, r2, soft, dist, u, t2], cloud_pairs, graph, mu, r0, w, b]
+                - [[radial, env], cloud_radial, r2]
+                - [[prec, si, sj, trace, overlap], gaussian_overlap, pairs, sigma, delta, u]
+                - [[angular, moments, bi, bj, qi_u, qj_u, vj, qj], cloud_moments, pairs, vn, qn, u, t2, be]
+                - [shells, gaussian_shells, moments, si, sj, trace, r2, soft]
+                - [geometry, cloud_features, overlap, radial, shells, angular]
+                - [[ws, edge], scalar_memory, pairs, h, we, geometry, env]
+                - [bond_gate, bond_projection, edge]
+                - [bias, attention_projection, edge]
+                - [message_gate, message_projection, edge]
+                - [bs, vector_memory, be, bond_gate, env, u, bi, bj, qi_u, qj_u]
+                - [[w_next, b_next], restore_edges, pairs, w, b, ws, bs]
+                - [[attn, qk, values], anchor_attention, pairs, h, bias, env, dist]
+                - [[gs, gv, gq], cloud_filters, attn, qk, values, message_gate]
+                - [[dx, dv, dq], cloud_sum, pairs, gs, gv, gq, u, prec, vj, qj_u, bs, t2, qj]
+                - [xs, add, x, dx]
+                - [vs, add, v, dv]
+                - [qs, add, q, dq]
+                - [[x_next, v_next, q_next, vcov, shift], intra_cloud, xs, vs, qs]
+                - [center, move_cloud, mu0, mu, movable, shift]
+                - [shape, cloud_shape, x_next, vcov, q_next]
+              returns: {x: x_next, v: v_next, q: q_next, mu: center, sigma: shape, w: w_next, b: b_next}
+            # Different names create independent weights. Repeat a schedule key to tie them.
+            second: *interaction
+            third: *interaction
+            fourth: *interaction
+            fifth: *interaction
+            sixth: *interaction
+          schedule: [first, second, third, fourth, fifth, sixth]

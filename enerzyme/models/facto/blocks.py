@@ -4,46 +4,53 @@ from __future__ import annotations
 
 import torch
 import torch.nn.functional as F
-from torch import nn
 
 from ..mp.block import BlockState
 from ..mp.core import Embed
 from ..mp.head import Head
-from .descriptors import DESCRIPTOR_DIM, elemental_descriptor_table
-from .geometry import FACTOGeometry
+from .descriptors import DescriptorProjection
+from .geometry import FACTOEdgeGeometry, edge_harmonics
 from .interaction import FACTOInteraction
 
 
-class FACTOEmbed(Embed):
+class FACTOEmbed(DescriptorProjection, Embed):
     input_fields = ("Za",)
 
-    def __init__(self, max_Za, scalar_dim, num_radial, tensor_channels, cutoff_sr, r_short):
-        super().__init__()
+    def __init__(self, max_Za, scalar_dim, tensor_channels):
+        super().__init__(max_Za, scalar_dim)
         self.tensor_channels = tensor_channels
-        self.register_buffer("element_descriptors", elemental_descriptor_table(max_Za), persistent=False)
-        if self.element_descriptors.shape[-1] != DESCRIPTOR_DIM:
-            raise RuntimeError("elemental descriptor width drifted from 31")
-        self.linear = nn.Linear(DESCRIPTOR_DIM, scalar_dim)
-        self.geometry = FACTOGeometry(
-            scalar_dim=scalar_dim, n_radial=num_radial, channels=tensor_channels, cutoff=cutoff_sr, r_short=r_short,
-        )
+        self.widths = (scalar_dim, *tensor_channels)
+        self.degrees = tuple(range(1, len(self.widths)))
 
     def _zero_moments(self, scalars):
         return [scalars.new_zeros(scalars.shape[0], 2 * ell + 1, width)
                 for ell, width in enumerate(self.tensor_channels, start=1)]
 
     def forward(self, inputs, ctx):
-        isolated = F.silu(self.linear(self.element_descriptors.to(self.linear.weight)))
+        isolated = self.embedding_table()
         scalars = isolated[inputs["Za"]]
+        rho, *xi = ctx.rbf.split(self.widths, dim=-1)
+        chi = inputs["edge_envelope_weight"].reshape(-1).to(ctx.rbf)
+        if chi.shape[0] != ctx.num_edges or rho.shape[0] != ctx.num_edges:
+            raise ValueError("FACTO needs one radial projection and window per edge")
+        edge = FACTOEdgeGeometry(chi, rho, tuple(xi), edge_harmonics(ctx.vec, self.degrees))
         return BlockState(
-            scalar=scalars, equi=self._zero_moments(scalars), edge=self.geometry(ctx.dist, ctx.vec),
+            scalar=scalars, equi=self._zero_moments(scalars), edge=edge,
             aux={"isolated": isolated},
         )
 
 
 class FACTOBlock(FACTOInteraction):
     def forward(self, state, ctx):
-        scalars, tensors = super().forward(state.scalar, state.equi, state.edge, ctx.receiver, ctx.sender)
+        result = None
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_facto import execute
+
+            result = execute(self, state, ctx)
+        if result is None:
+            scalars, tensors = super().forward(state.scalar, state.equi, state.edge, ctx.receiver, ctx.sender)
+        else:
+            scalars, *tensors = result
         # Without neighbors every tensor rank and the aggregated scalar message
         # stay zero. The remaining affine bias terms give the same increment to
         # every isolated species. Keep Linear calls for the parameter and AMP dtypes.

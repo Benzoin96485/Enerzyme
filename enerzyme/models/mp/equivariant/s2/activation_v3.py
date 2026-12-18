@@ -7,6 +7,8 @@ and related nonlinearities from Liao et al. (2026).
 import torch
 import copy
 from .grid import SO3Grid
+from .product import gate_merge, grid_product
+from ...nn.guards import can_inline
 from ...nn.activation import SmoothLeakyReLU, SwiGLU as ChannelSwiGLU
 from ...nn.activation import swiglu as swiglu_torch  # noqa: F401
 from ..s2grid import S2Activation, SeparableS2Activation, SphericalGate, activate_separable_grid
@@ -309,6 +311,8 @@ class SeparableGateS2Activation_SwiGLU_Merge(GateActivation):
         self.scalar_act = SwiGLU(backend)
         del self.expand_index
         self.grid_drop = torch.nn.Identity()
+        self.optimize_grid = False
+        self.packed_orders = False
 
 
     def forward(self, inputs, scalars):
@@ -319,20 +323,30 @@ class SeparableGateS2Activation_SwiGLU_Merge(GateActivation):
         ``[N, 3 * C]`` or ``[N, 1, 3 * C]``.
         """
         scalars = scalars.view(scalars.shape[0], 1, scalars.shape[-1])
+        use_grid = (getattr(self, "optimize_grid", False) and type(self.grid_drop) is torch.nn.Identity
+                    and can_inline(self.grid_drop))
+        # The merge emits contiguous coefficients. A subsequent frozen FP64
+        # SO(2) projection needs compact sign pairs to avoid two-row BMMs.
+        merge_layout = (inputs.dtype != torch.float64 or self.training
+                        or (getattr(self, "packed_orders", False) and inputs.shape[0] >= 512))
+        if (use_grid and merge_layout and inputs.is_cuda and scalars.shape[-1] * 2 == inputs.shape[-1] * 3
+                and type(self.scalar_act) is SwiGLU and self.scalar_act.gate_first
+                and type(self.gate_act) is torch.nn.Sigmoid and can_inline(self.scalar_act) and can_inline(self.gate_act)):
+            return gate_merge(grid_product(inputs, self.so3_grid), scalars)
         # 3. SwiGLU to type-0 path
-        output_scalars = scalars.narrow(2, 0, inputs.shape[2])
-        gate_scalars = scalars.narrow(2, output_scalars.shape[2], (scalars.shape[2] - output_scalars.shape[2]))
+        output_scalars, gate_scalars = scalars.split((inputs.shape[2], scalars.shape[2] - inputs.shape[2]), dim=2)
         output_scalars = self.scalar_act(output_scalars)    # [N, 1, num_channels]
         # 4. Sigmoid for gating
         gate_scalars = self.gate_act(gate_scalars)          # [N, 1, num_channels]
         # 5. Project to S2 grid signals, perform nonlinear gating, perform elementwise multiplication, 
         #    optionally perform dropout, and project back
-        x_grid = self.so3_grid.to_grid(inputs)
-        x_grid_1, x_grid_2 = torch.chunk(x_grid, chunks=2, dim=-1)
-        #x_grid_1 = x_grid_1 * gate_scalars
-        x_grid = x_grid_1 * x_grid_2
-        x_grid = self.grid_drop(x_grid)
-        output_vectors = self.so3_grid.from_grid(x_grid)
+        if use_grid:
+            output_vectors = grid_product(inputs, self.so3_grid)
+        else:
+            x_grid = self.so3_grid.to_grid(inputs)
+            x_grid_1, x_grid_2 = torch.chunk(x_grid, chunks=2, dim=-1)
+            x_grid = self.grid_drop(x_grid_1 * x_grid_2)
+            output_vectors = self.so3_grid.from_grid(x_grid)
         output_vectors = output_vectors * gate_scalars
         # 6. Merge
         outputs = output_vectors

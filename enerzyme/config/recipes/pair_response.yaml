@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=./recipe.schema.json
+# Choose a radial response from the two atoms' initial chemical features.
+# The routing decision is independent of positions in this one-step model.
+schema: 2
+channels: 16
+num_rbf: 12
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+blocks:
+  exchange:
+    ops:
+      - [source, sender, x]
+      - [target, receiver, x]
+      - [difference, sub, source, target]
+      - [contrast, abs, difference]
+      - [score, linear, contrast, 1]
+      - [low, linear_no_bias, rbf, C]
+      - [high, linear_no_bias, rbf, C]
+      - [route, where_lt, score, low, high, 0.0]
+      - [filter, silut, route, 2.5]
+      - [magnitude, sigmoid, score]
+      - [weighted, mul, magnitude, filter]
+      - [message, mul, source, weighted]
+      - [environment, sum_receiver, message]
+      - [delta, channel_scale, environment, {std: 0.1}]
+      - [updated, add, x, delta]
+    returns: {x: updated}
+schedule: [exchange]

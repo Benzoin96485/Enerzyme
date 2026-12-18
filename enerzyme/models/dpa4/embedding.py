@@ -21,10 +21,10 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
-from ..layers import (
-    BaseRBF,
-)
 from ..mp.equivariant.indexing import build_gie_zonal_index, get_so3_dim
+from ..mp.nn.guards import can_inline
+from ..mp.nn.radial_projection import linear_prefix, projected_tail
+from ..mp.radial_stack import build_radial_stack
 from .so2 import EdgeCache, build_edge_cache
 
 
@@ -136,7 +136,7 @@ class EnvironmentInitialEmbedding(nn.Module):
         self.output_proj = nn.Linear(embed_dim * axis_dim, 2 * channels, bias=False)
         nn.init.zeros_(self.output_proj.weight)
 
-    def forward(self, edge_cache: EdgeCache, atype: Tensor, n_nodes: int) -> Tensor:
+    def forward(self, edge_cache: EdgeCache, atype: Tensor, n_nodes: int, projected=None) -> Tensor:
         """Returns FiLM logits (N, 2*C)."""
         src, dst = edge_cache.src, edge_cache.dst
         edge_vec = edge_cache.edge_vec
@@ -155,7 +155,7 @@ class EnvironmentInitialEmbedding(nn.Module):
         type_src = self.env_type_embed(atype_src)
         type_dst = self.env_type_embed(atype_dst)
 
-        rbf_proj = self.rbf_proj(edge_rbf)
+        rbf_proj = self.rbf_proj(edge_rbf) if projected is None else projected_tail(self.rbf_proj, projected)
         g_input = torch.cat([rbf_proj, type_src, type_dst], dim=-1)
         g = self.g_net(g_input)  # (E, embed_dim)
 
@@ -179,30 +179,46 @@ class EnvironmentInitialEmbedding(nn.Module):
 
 
 class FocusEmbed(Embed):
-    def __init__(self, radial_basis, envelope, wigner_calc, sphere_proj, radial_feat_mlp, gie, env_embed, lmax, channels):
+    def __init__(self, wigner_calc, sphere_proj, gie, env_embed, lmax, channels, n_radial):
         super().__init__()
-        self.radial_basis = radial_basis
-        self.envelope = envelope
+        self.n_radial = n_radial
         self.wigner_calc = wigner_calc
         self.sphere_proj = sphere_proj
-        self.radial_feat_mlp = radial_feat_mlp
         self.gie = gie
         self.env_embed = env_embed
         self.lmax = lmax
         self.channels = channels
 
+    def boundary_radial_projection(self):
+        if (type(self) is FocusEmbed and type(self.env_embed) is EnvironmentInitialEmbedding and can_inline(self.env_embed)
+                and can_inline(self) and can_inline(self.gie) and can_inline(self.sphere_proj)):
+            return linear_prefix(self.env_embed.rbf_proj)
+
     def forward(self, inputs, ctx):
         node = inputs["atom_embedding"]
+        radial = inputs["edge_radial_features"]
+        envelope = inputs["edge_envelope_weight"]
+        vector = inputs.get("edge_frame_vector")
+        if vector is None:
+            vector = -ctx.vec
+        if ctx.rbf.shape != (ctx.num_edges, self.n_radial):
+            raise ValueError(f"DPA4 rbf must have shape [edges, {self.n_radial}]")
+        if envelope.shape not in ((ctx.num_edges,), (ctx.num_edges, 1)):
+            raise ValueError("edge_envelope_weight requires one scalar per edge")
+        if radial.shape != (ctx.num_edges, self.lmax + 1, self.channels):
+            raise ValueError(f"edge_radial_features must have shape [edges, {self.lmax + 1}, {self.channels}]")
         cache = build_edge_cache(
-            idx_i=ctx.sender, idx_j=ctx.receiver, vij=-ctx.vec, n_nodes=ctx.num_nodes,
-            radial_basis=self.radial_basis, envelope=self.envelope,
+            idx_i=ctx.sender, idx_j=ctx.receiver, vij=vector, n_nodes=ctx.num_nodes,
+            edge_rbf=ctx.rbf, edge_env=envelope.reshape(-1, 1).to(vector),
+            edge_len=inputs.get("smooth_edge_length"),
             wigner_calc=self.wigner_calc, random_gamma=self.training,
         )
-        radial = self.radial_feat_mlp(cache.edge_rbf).reshape(-1, self.lmax + 1, self.channels)
         x = self.gie(ctx.num_nodes, cache, radial[:, 1:, :])
         scalar = self.sphere_proj(node)
         if self.env_embed is not None:
-            logits = self.env_embed(cache, inputs["Za"].long(), ctx.num_nodes)
+            prefix = inputs.get("_embed_projection")
+            args = () if prefix is None else (prefix,)
+            logits = self.env_embed(cache, inputs["Za"].long(), ctx.num_nodes, *args)
             scale, shift = logits.split(self.channels, dim=-1)
             scalar = scalar * (1.0 + torch.tanh(scale)) + shift
         x = torch.cat((scalar.unsqueeze(1), x[:, 1:, :]), dim=1)
@@ -214,6 +230,19 @@ def focus_update(layer, state, ctx):
     return state._replace(equi=x)
 
 
-def internal_radial_stack(core, layers):
-    index = layers.index(core)
-    core.adopt_radius_stack([layer for layer in layers[:index] if not isinstance(layer, BaseRBF)] + layers[index:])
+def focus_radial_stack(core, built_layers):
+    from ..layers.rbf import BaseRBF
+
+    # The old stack discarded generic RBF entries. Do not silently reinterpret
+    # those entries as DPA4's two different C³ windows when loading old YAML.
+    basis = core.pre_sequence[core._direct_inputs["rbf"]]
+    projection = core.pre_sequence[core._direct_inputs["edge_radial_features"]]
+    index = built_layers.index(core)
+    layers = [m for m in built_layers[:index] if m is basis or not isinstance(m, BaseRBF)]
+    layers.extend(built_layers[index:])
+    if projection in layers:
+        if basis not in layers:
+            layers.insert(layers.index(projection), basis)
+        elif layers.index(projection) < layers.index(basis):
+            raise ValueError("DPA4Radial must precede DPA4Projection")
+    build_radial_stack(core, layers, allow_larger_cutoff=True)

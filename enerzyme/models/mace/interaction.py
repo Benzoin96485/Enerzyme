@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import Optional, List, Tuple, Dict, Union, Callable
+from typing import Optional, List, Tuple, Callable
 import numpy as np
 import torch
 from torch import nn, Tensor
@@ -659,6 +659,12 @@ class MACEBlock(Module):
                                     (node_feats, node_attrs, ctx.inputs["Za"]), (edge_attrs, ctx.rbf),
                                     edge_limit=limit)
             return state._replace(equi=output)
+        if hasattr(self, "fn"):
+            from ..mp.recipe.bind_irreps import mace_step
+
+            result = mace_step(self, state, ctx, node_attrs, edge_attrs)
+            if result is not None:
+                return result
         node_feats, sc = self.interaction(
             node_attrs=node_attrs, node_feats=node_feats, edge_attrs=edge_attrs,
             edge_feats=ctx.rbf, sender=ctx.sender, receiver=ctx.receiver,

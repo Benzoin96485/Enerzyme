@@ -28,6 +28,12 @@ class GemNetBlock(Block):
 
     def forward(self, state, ctx):
         args, extra = ctx.cache["gemnet_interaction"]
+        if hasattr(self, "fn"):
+            from ..recipe.bind_gemnet import execute
+
+            result = execute(self, state, ctx, args, extra)
+            if result is not None:
+                return result
         if state.edge.shape[0] >= 65536 and (
             extra.get("oc_triplets") is not None
             or (extra.get("packed_triplets") is not None and self.interaction.quad is None)

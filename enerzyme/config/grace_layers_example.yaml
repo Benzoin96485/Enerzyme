@@ -1,6 +1,7 @@
 # GRACE (Lysogorskiy, Bochkarev, Drautz, 2025). The Core is the recursive
-# ACE map from a chemical embedding to invariant densities. RandomAtomEmbedding
-# is the embedding. GRACEEnergyReadout is the foundation head (first density
+# ACE map from chemical embeddings and radial gates to invariant densities.
+# GRACERadial uses the Core preset to project one distance basis for all blocks.
+# GRACEEnergyReadout is the foundation head (first density
 # plus an MLP of the rest). ZBL, electrostatics, and dispersion stay optional
 # post-core layers. Enerzymette only needs architecture: grace in the resolved
 # config.
@@ -19,10 +20,10 @@ Modelhub:
         max_Za: 94
         dim_embedding: 8
         cutoff_sr: 5.0
-        cutoff_fn: cosine
       layers:
         - name: RangeSeparation
         - name: RandomAtomEmbedding
+        - name: GRACERadial
         - name: Core
           params:
             preset: custom

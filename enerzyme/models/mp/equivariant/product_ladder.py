@@ -22,11 +22,10 @@ import torch
 from torch import Tensor
 from torch.nn import Linear, Module, ModuleList, Parameter
 
-from .cg import coupling_paths, wigner_3j
+from .cg import exchange_groups, pair_groups, tower_paths, wigner_3j
 from .degree_blocks import (
     cg_scale,
     clip_lmax,
-    natural_parity,
     rms_norm,
     truncate_features,
 )
@@ -135,8 +134,7 @@ class SparseCGProduct(Module):
         self.lmax_left = int(lmax_left)
         self.lmax_right = int(lmax_right)
         self.Lmax = int(Lmax)
-        degrees = tuple((l, natural_parity(l)) for l in range(max(lmax_left, lmax_right, Lmax) + 1))
-        paths = list(coupling_paths(degrees[: lmax_left + 1], degrees[: lmax_right + 1], degrees[: Lmax + 1]))
+        paths = list(tower_paths(lmax_left, lmax_right, Lmax))
         counts = [0] * (self.Lmax + 1)
         for _, _, out in paths:
             counts[out] += 1
@@ -160,7 +158,28 @@ class SparseCGProduct(Module):
                 )
             self.register_buffer(f"cg_{index}", coefficients)
 
-    def forward(self, left: Sequence[Tensor], right: Sequence[Tensor]) -> List[Tensor]:
+        direct = tuple((i, None) for i in range(len(paths)))
+        exchange = exchange_groups(paths) if lmax_left == lmax_right else direct
+        self._direct = tuple((entry,) for entry in direct)
+        self._exchange = tuple((entry,) for entry in exchange)
+        self._shared = pair_groups(paths, direct)
+        self._shared_exchange = pair_groups(paths, exchange)
+
+    def _coefficients(self, index, partner, reference, weight):
+        coefficients = getattr(self, f"cg_{index}").to(reference)
+        if partner is None:
+            return coefficients
+        # Fold the two small tensors before expanding over rows and
+        # channels. Both coefficient banks remain live after a load.
+        reverse = getattr(self, f"cg_{partner}").to(coefficients).transpose(0, 1)
+        return torch.addcmul(
+            coefficients * weight[index].to(coefficients), reverse, weight[partner].to(coefficients)
+        )
+
+    def forward(
+        self, left: Sequence[Tensor], right: Sequence[Tensor],
+        fold_exchange: bool = False, share_pairs: bool = False,
+    ) -> List[Tensor]:
         if len(left) < self.lmax_left + 1 or len(right) < self.lmax_right + 1:
             raise ValueError("CG product received fewer degrees than it was built for")
         n_atoms = left[0].shape[0]
@@ -178,18 +197,34 @@ class SparseCGProduct(Module):
         joint_contraction = (
             torch.compiler.is_compiling() and left[0].is_cuda and not self.training
         )
-        for index, (l1, l2, out) in enumerate(self.paths):
-            coefficients = getattr(self, f"cg_{index}").to(
-                dtype=left[l1].dtype, device=left[l1].device
-            )
-            coupled = _couple_channels(
-                left[l1], right[l2], coefficients, joint_contraction=joint_contraction
-            )
-            coupled = coupled * weight[index].to(dtype=coupled.dtype)
-            if accumulated[out] is None:
-                accumulated[out] = coupled
+        if fold_exchange and (len(left) != len(right) or any(a is not b for a, b in zip(left, right))):
+            raise ValueError("exchange contraction requires one shared input")
+        if share_pairs:
+            groups = self._shared_exchange if fold_exchange else self._shared
+        else:
+            groups = self._exchange if fold_exchange else self._direct
+        for group in groups:
+            index, partner = group[0]
+            l1, l2, _ = self.paths[index]
+            x, y = left[l1], right[l2]
+            if len(group) == 1:
+                coeff = self._coefficients(index, partner, x, weight)
+                values = (_couple_channels(x, y, coeff, joint_contraction=joint_contraction),)
             else:
-                accumulated[out] = accumulated[out] + coupled
+                # Flatten the common magnetic pair once, then project to
+                # all its output slots in one matrix multiplication.
+                banks = [self._coefficients(i, j, x, weight) for i, j in group]
+                pairs = (x.unsqueeze(-1) * y.unsqueeze(-2)).flatten(-2)
+                projected = pairs @ torch.cat(banks, -1).flatten(0, 1)
+                values = projected.split([bank.size(-1) for bank in banks], -1)
+            for (index, partner), coupled in zip(group, values):
+                out = self.paths[index][2]
+                if partner is None:
+                    coupled = coupled * weight[index].to(dtype=coupled.dtype)
+                if accumulated[out] is None:
+                    accumulated[out] = coupled
+                else:
+                    accumulated[out] = accumulated[out] + coupled
         output: List[Tensor] = []
         for degree, block in enumerate(accumulated):
             if block is None:

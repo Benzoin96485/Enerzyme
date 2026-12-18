@@ -1,0 +1,1395 @@
+{
+  "description": "Evidence for Clebsch-Gordan pair reuse and transfer across neighbor counts. These summaries cannot be installed as fusion profiles.",
+  "software": "2.13.0+cu126",
+  "targets": {
+    "cpu": {
+      "device": "cpu",
+      "torch": "2.13.0+cu126",
+      "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+      "threads": 1,
+      "precision": "highest",
+      "deterministic": false
+    },
+    "cuda": {
+      "device": "cuda",
+      "torch": "2.13.0+cu126",
+      "cpu": "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz",
+      "threads": 1,
+      "precision": "highest",
+      "deterministic": false,
+      "accelerator": "Tesla V100-PCIE-32GB",
+      "capability": [
+        7,
+        0
+      ],
+      "multiprocessors": 80,
+      "memory": 34072559616,
+      "cuda": "12.6",
+      "hip": null
+    }
+  },
+  "audit": {
+    "built": 65,
+    "contraction_probes": 65,
+    "coupling_paths": 502,
+    "repeated_cg_inputs": {
+      "irreps_tp": 68,
+      "irreps_depthwise": 18,
+      "irreps_depthwise_shared": 4,
+      "sparse_cg": 17,
+      "irreps_square": 10
+    },
+    "presets": {
+      "botnet": {
+        "irreps_tp": 2
+      },
+      "equflash": {
+        "irreps_tp": 56
+      },
+      "equiformer": {
+        "irreps_depthwise": 18,
+        "irreps_depthwise_shared": 4
+      },
+      "grace": {
+        "sparse_cg": 17
+      },
+      "mace": {
+        "irreps_tp": 1
+      },
+      "mace_polar": {
+        "irreps_tp": 1
+      },
+      "nequip": {
+        "irreps_tp": 3
+      },
+      "tace": {
+        "irreps_square": 6,
+        "irreps_tp": 5
+      },
+      "tece": {
+        "irreps_square": 4
+      }
+    },
+    "meaning": "Each path after the first with the same ordered pair of input slots in one product. Only sparse_cg currently has the shared_cg execution rule.",
+    "e3nn": "0.5.6",
+    "inspection": "On the eight other presets, inspect each o3.TensorProduct with repeated slot pairs. Count outer-product einsums with two direct users in the non-inlined TorchScript graph or FX graph of _compiled_main_left_right. All 47 observed instances use edb,eca->ecdab. Other paths can use specialized formulas.",
+    "outer_products_already_shared": {
+      "equflash": 32,
+      "equiformer": 12,
+      "tace": 3,
+      "tece": 0,
+      "mace": 0,
+      "mace_polar": 0,
+      "nequip": 0,
+      "botnet": 0
+    }
+  },
+  "incremental": {
+    "method": "Named GRACE, recipe backend. Compare exchange_cg against exchange_cg + shared_cg on the same model. Force each candidate for this isolated test only. Three warmups per arm, 16 alternating pairs with CUDA synchronization. Times and additional peak bytes are ordered baseline then candidate. The speedup is the median of paired ratios.",
+    "inputs": "Initialized defaults, torch seed 42. Randomize SparseCGProduct path_weight uniformly in [-1.5, 1.5]. One random_molecules(107, [n], density=0.08) input per size. Frozen energy and forces or backward of mean(E^2) + mean((F - cos(R))^2) without updates.",
+    "validation": "All energies, forces and participating parameter gradients pass torch.testing.assert_close. Equal absolute and relative tolerances of 2e-4 for FP32 and 1e-8 for FP64.",
+    "observations": [
+      {
+        "model": "grace",
+        "device": "cpu",
+        "dtype": "torch.float64",
+        "n": 32,
+        "train": false,
+        "params": 0,
+        "max_abs_E_F": [
+          8.881784197001252e-16,
+          4.85722573273506e-17
+        ],
+        "max_abs_grad": null,
+        "paired_speedup": 1.1596582319568267,
+        "wins": 16,
+        "median_ms": [
+          29.730358452070504,
+          25.633371027652174
+        ],
+        "peak_bytes": []
+      },
+      {
+        "model": "grace",
+        "device": "cpu",
+        "dtype": "torch.float64",
+        "n": 32,
+        "train": true,
+        "params": 38,
+        "max_abs_E_F": [
+          0.0,
+          3.8163916471489756e-17
+        ],
+        "max_abs_grad": 1.1368683772161603e-13,
+        "paired_speedup": 1.1542990061512215,
+        "wins": 16,
+        "median_ms": [
+          92.38841850310564,
+          79.96200351044536
+        ],
+        "peak_bytes": []
+      },
+      {
+        "model": "grace",
+        "device": "cpu",
+        "dtype": "torch.float64",
+        "n": 128,
+        "train": false,
+        "params": 0,
+        "max_abs_E_F": [
+          0.0,
+          4.163336342344337e-17
+        ],
+        "max_abs_grad": null,
+        "paired_speedup": 1.1006626890679332,
+        "wins": 16,
+        "median_ms": [
+          135.76061255298555,
+          123.38174454635009
+        ],
+        "peak_bytes": []
+      },
+      {
+        "model": "grace",
+        "device": "cpu",
+        "dtype": "torch.float64",
+        "n": 128,
+        "train": true,
+        "params": 38,
+        "max_abs_E_F": [
+          0.0,
+          4.163336342344337e-17
+        ],
+        "max_abs_grad": 1.8189894035458565e-12,
+        "paired_speedup": 1.1039727642478194,
+        "wins": 16,
+        "median_ms": [
+          400.85908450419083,
+          357.32255392940715
+        ],
+        "peak_bytes": []
+      },
+      {
+        "model": "grace",
+        "device": "cuda",
+        "dtype": "torch.float32",
+        "n": 32,
+        "train": false,
+        "params": 0,
+        "max_abs_E_F": [
+          0.0,
+          2.60770320892334e-08
+        ],
+        "max_abs_grad": null,
+        "paired_speedup": 1.2003177204287852,
+        "wins": 16,
+        "median_ms": [
+          27.078916551545262,
+          22.547784552443773
+        ],
+        "peak_bytes": [
+          8418304,
+          7264256
+        ]
+      },
+      {
+        "model": "grace",
+        "device": "cuda",
+        "dtype": "torch.float32",
+        "n": 32,
+        "train": true,
+        "params": 38,
+        "max_abs_E_F": [
+          0.0,
+          2.7939677238464355e-08
+        ],
+        "max_abs_grad": 0.0001220703125,
+        "paired_speedup": 1.2109242513959257,
+        "wins": 16,
+        "median_ms": [
+          74.18526202673092,
+          61.31913646822795
+        ],
+        "peak_bytes": [
+          18608640,
+          17073664
+        ]
+      },
+      {
+        "model": "grace",
+        "device": "cuda",
+        "dtype": "torch.float32",
+        "n": 128,
+        "train": false,
+        "params": 0,
+        "max_abs_E_F": [
+          9.5367431640625e-07,
+          3.725290298461914e-08
+        ],
+        "max_abs_grad": null,
+        "paired_speedup": 1.2027604899519917,
+        "wins": 16,
+        "median_ms": [
+          27.39755652146414,
+          22.769228962715715
+        ],
+        "peak_bytes": [
+          48998912,
+          44355072
+        ]
+      },
+      {
+        "model": "grace",
+        "device": "cuda",
+        "dtype": "torch.float32",
+        "n": 128,
+        "train": true,
+        "params": 38,
+        "max_abs_E_F": [
+          0.0,
+          4.842877388000488e-08
+        ],
+        "max_abs_grad": 0.0009765625,
+        "paired_speedup": 1.2043428776091238,
+        "wins": 16,
+        "median_ms": [
+          74.67051700223237,
+          61.951002455316484
+        ],
+        "peak_bytes": [
+          100134400,
+          93966848
+        ]
+      }
+    ]
+  },
+  "projection_probe": {
+    "scope": "Isolated scripted FP32 step for the two-consumer patterns in EquFlash. This probe is neither a full-model speedup nor an installed rewrite.",
+    "method": "Form one edb,eca->ecdab pair of 256 left and one right channels. Use torch.tensordot over the two magnetic axes with component-normalized e3nn Wigner tensors for output degrees 1 and 3. Compare separate calls with one call after concatenating columns, followed by split. Both variants apply independent per-row channel weights after projection.",
+    "validation": "Random normal inputs, weights and upstream derivatives, torch seed 13. The vjp case includes gradients with respect to both inputs and both weight arrays. Values and VJPs agree at atol and rtol 3e-5. Five warmups per arm, 16 alternating pairs. Ratio is the median of separate over grouped time. Milliseconds are separate then grouped.",
+    "observations": [
+      {
+        "device": "cuda",
+        "edges": 128,
+        "angular": [
+          1,
+          2
+        ],
+        "vjp": false,
+        "ratio": 0.9873,
+        "wins": 3,
+        "ms": [
+          0.136313,
+          0.138041
+        ]
+      },
+      {
+        "device": "cuda",
+        "edges": 128,
+        "angular": [
+          1,
+          2
+        ],
+        "vjp": true,
+        "ratio": 1.0577,
+        "wins": 16,
+        "ms": [
+          0.595027,
+          0.564168
+        ]
+      },
+      {
+        "device": "cuda",
+        "edges": 128,
+        "angular": [
+          2,
+          3
+        ],
+        "vjp": false,
+        "ratio": 0.9892,
+        "wins": 1,
+        "ms": [
+          0.135364,
+          0.137389
+        ]
+      },
+      {
+        "device": "cuda",
+        "edges": 128,
+        "angular": [
+          2,
+          3
+        ],
+        "vjp": true,
+        "ratio": 1.0636,
+        "wins": 16,
+        "ms": [
+          0.585459,
+          0.552644
+        ]
+      },
+      {
+        "device": "cuda",
+        "edges": 1024,
+        "angular": [
+          1,
+          2
+        ],
+        "vjp": false,
+        "ratio": 0.9376,
+        "wins": 0,
+        "ms": [
+          0.224375,
+          0.23929
+        ]
+      },
+      {
+        "device": "cuda",
+        "edges": 1024,
+        "angular": [
+          1,
+          2
+        ],
+        "vjp": true,
+        "ratio": 1.0986,
+        "wins": 16,
+        "ms": [
+          0.862492,
+          0.781257
+        ]
+      },
+      {
+        "device": "cuda",
+        "edges": 1024,
+        "angular": [
+          2,
+          3
+        ],
+        "vjp": false,
+        "ratio": 1.2526,
+        "wins": 16,
+        "ms": [
+          0.339948,
+          0.270788
+        ]
+      },
+      {
+        "device": "cuda",
+        "edges": 1024,
+        "angular": [
+          2,
+          3
+        ],
+        "vjp": true,
+        "ratio": 1.0653,
+        "wins": 16,
+        "ms": [
+          1.133365,
+          1.062435
+        ]
+      },
+      {
+        "device": "cpu",
+        "edges": 128,
+        "angular": [
+          1,
+          2
+        ],
+        "vjp": false,
+        "ratio": 1.106,
+        "wins": 16,
+        "ms": [
+          1.223156,
+          1.103135
+        ]
+      },
+      {
+        "device": "cpu",
+        "edges": 128,
+        "angular": [
+          1,
+          2
+        ],
+        "vjp": true,
+        "ratio": 1.0289,
+        "wins": 13,
+        "ms": [
+          5.24759,
+          5.08887
+        ]
+      },
+      {
+        "device": "cpu",
+        "edges": 128,
+        "angular": [
+          2,
+          3
+        ],
+        "vjp": false,
+        "ratio": 1.1633,
+        "wins": 16,
+        "ms": [
+          2.020618,
+          1.741095
+        ]
+      },
+      {
+        "device": "cpu",
+        "edges": 128,
+        "angular": [
+          2,
+          3
+        ],
+        "vjp": true,
+        "ratio": 1.099,
+        "wins": 13,
+        "ms": [
+          11.948,
+          10.992282
+        ]
+      },
+      {
+        "device": "cpu",
+        "edges": 1024,
+        "angular": [
+          1,
+          2
+        ],
+        "vjp": false,
+        "ratio": 1.123,
+        "wins": 16,
+        "ms": [
+          11.34077,
+          10.208162
+        ]
+      },
+      {
+        "device": "cpu",
+        "edges": 1024,
+        "angular": [
+          1,
+          2
+        ],
+        "vjp": true,
+        "ratio": 1.0906,
+        "wins": 16,
+        "ms": [
+          56.720484,
+          52.149235
+        ]
+      },
+      {
+        "device": "cpu",
+        "edges": 1024,
+        "angular": [
+          2,
+          3
+        ],
+        "vjp": false,
+        "ratio": 1.1727,
+        "wins": 16,
+        "ms": [
+          26.919332,
+          23.043883
+        ]
+      },
+      {
+        "device": "cpu",
+        "edges": 1024,
+        "angular": [
+          2,
+          3
+        ],
+        "vjp": true,
+        "ratio": 1.1908,
+        "wins": 16,
+        "ms": [
+          118.918616,
+          100.818086
+        ]
+      }
+    ]
+  },
+  "replay_method": "Initialized weights (seed 241), frozen energy and forces. One independent calibration per model and device. DEVICE DTYPE are cpu float64 and cuda float32. Measurements compare the unmodified recipe to automatic selection. The replay row reuses the calibration input. Other row labels are molecule seeds or HcgC frame indices. No holdout enters the search. Ratios compare separate runs and include dispatch. Per-element limits are 1e-8 in FP64 and 1e-4 in FP32 after division by 1 + abs(reference). Reported errors are absolute.",
+  "experiments": {
+    "calibrate": {
+      "command": "python -m scripts.calibrate_layers --only grace --block-backend recipe --device DEVICE --dtype DTYPE --atoms 64 --holdout-seeds 81 102 41 63 73 113 941 1016 --replay --algebra --expected-calls 500 --repeats 10 --out profile.json",
+      "cpu": {
+        "graphs": 7,
+        "skipped": 0,
+        "source_edges": 1958,
+        "summary": {
+          "geometries": 8,
+          "transfers": 6,
+          "verified": 8,
+          "median_transfer_ratio": 1.34632
+        },
+        "selected_graphs": {
+          "degree_modulate_sum + exchange_cg + shared_cg": {
+            "sites": [
+              "layer0.pooled:degree_modulate_sum",
+              "layer0.pair:exchange_cg",
+              "layer0.pair:shared_cg"
+            ],
+            "workspace_bytes": 10395384,
+            "break_even_calls": 1,
+            "adjusted_tail": 6.67572021484375e-06
+          },
+          "exchange_cg + shared_cg": {
+            "sites": [
+              "layer0.pair:exchange_cg",
+              "layer0.pair:shared_cg"
+            ],
+            "workspace_bytes": 7479544,
+            "break_even_calls": 1,
+            "adjusted_tail": 6.67572021484375e-06
+          }
+        },
+        "measurements": {
+          "replay": {
+            "edges": 1958,
+            "selected": "degree_modulate_sum + exchange_cg + shared_cg",
+            "match": "measured saving",
+            "plain_ms": 73.47757,
+            "policy_ms": 51.62689,
+            "ratio": 1.42324,
+            "max_abs": {
+              "E": 8.881784197001252e-16,
+              "Fa": 6.245004513516506e-17
+            }
+          },
+          "81": {
+            "edges": 1720,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 69.74603,
+            "policy_ms": 51.86849,
+            "ratio": 1.34467,
+            "max_abs": {
+              "E": 1.7763568394002505e-15,
+              "Fa": 6.245004513516506e-17
+            }
+          },
+          "102": {
+            "edges": 2012,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 79.12063,
+            "policy_ms": 56.86549,
+            "ratio": 1.39136,
+            "max_abs": {
+              "E": 8.881784197001252e-16,
+              "Fa": 6.418476861114186e-17
+            }
+          },
+          "41": {
+            "edges": 2094,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 80.5459,
+            "policy_ms": 58.05101,
+            "ratio": 1.3875,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 5.551115123125783e-17
+            }
+          },
+          "63": {
+            "edges": 1866,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 72.25521,
+            "policy_ms": 54.84367,
+            "ratio": 1.31748,
+            "max_abs": {
+              "E": 1.7763568394002505e-15,
+              "Fa": 5.551115123125783e-17
+            }
+          },
+          "73": {
+            "edges": 1652,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 69.16965,
+            "policy_ms": 51.31351,
+            "ratio": 1.34798,
+            "max_abs": {
+              "E": 1.7763568394002505e-15,
+              "Fa": 5.898059818321144e-17
+            }
+          },
+          "113": {
+            "edges": 1954,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 73.58256,
+            "policy_ms": 56.19045,
+            "ratio": 1.30952,
+            "max_abs": {
+              "E": 8.881784197001252e-16,
+              "Fa": 5.551115123125783e-17
+            }
+          },
+          "941": {
+            "edges": 1958,
+            "selected": "degree_modulate_sum + exchange_cg + shared_cg",
+            "match": "measured saving",
+            "plain_ms": 73.58792,
+            "policy_ms": 51.33302,
+            "ratio": 1.43354,
+            "max_abs": {
+              "E": 8.881784197001252e-16,
+              "Fa": 7.28583859910259e-17
+            }
+          },
+          "1016": {
+            "edges": 1958,
+            "selected": "degree_modulate_sum + exchange_cg + shared_cg",
+            "match": "measured saving",
+            "plain_ms": 73.76987,
+            "policy_ms": 51.38206,
+            "ratio": 1.43571,
+            "max_abs": {
+              "E": 8.881784197001252e-16,
+              "Fa": 6.591949208711867e-17
+            }
+          }
+        }
+      },
+      "cuda": {
+        "graphs": 7,
+        "skipped": 0,
+        "source_edges": 1958,
+        "summary": {
+          "geometries": 8,
+          "transfers": 6,
+          "verified": 8,
+          "median_transfer_ratio": 1.44343
+        },
+        "selected_graphs": {
+          "exchange_cg + shared_cg": {
+            "sites": [
+              "layer0.pair:exchange_cg",
+              "layer0.pair:shared_cg"
+            ],
+            "workspace_bytes": 3739772,
+            "break_even_calls": 1,
+            "adjusted_tail": 6.67572021484375e-06
+          }
+        },
+        "measurements": {
+          "replay": {
+            "edges": 1958,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured saving",
+            "plain_ms": 39.74157,
+            "policy_ms": 27.53116,
+            "ratio": 1.44351,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 3.725290298461914e-08
+            },
+            "plain_peak_mib": 87.88623,
+            "policy_peak_mib": 84.02637
+          },
+          "81": {
+            "edges": 1720,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 39.51068,
+            "policy_ms": 27.51196,
+            "ratio": 1.43613,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 5.029141902923584e-08
+            },
+            "plain_peak_mib": 85.95752,
+            "policy_peak_mib": 82.09766
+          },
+          "102": {
+            "edges": 2012,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 39.46807,
+            "policy_ms": 27.34708,
+            "ratio": 1.44323,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 4.284083843231201e-08
+            },
+            "plain_peak_mib": 88.38623,
+            "policy_peak_mib": 84.52637
+          },
+          "41": {
+            "edges": 2094,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 39.52906,
+            "policy_ms": 27.36486,
+            "ratio": 1.44452,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 3.725290298461914e-08
+            },
+            "plain_peak_mib": 89.08447,
+            "policy_peak_mib": 85.22461
+          },
+          "63": {
+            "edges": 1866,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 39.55152,
+            "policy_ms": 27.39724,
+            "ratio": 1.44363,
+            "max_abs": {
+              "E": 9.5367431640625e-07,
+              "Fa": 4.0978193283081055e-08
+            },
+            "plain_peak_mib": 87.17578,
+            "policy_peak_mib": 83.31592
+          },
+          "73": {
+            "edges": 1652,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 39.55577,
+            "policy_ms": 27.52046,
+            "ratio": 1.43732,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 4.7730281949043274e-08
+            },
+            "plain_peak_mib": 85.37646,
+            "policy_peak_mib": 81.5166
+          },
+          "113": {
+            "edges": 1954,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 39.57281,
+            "policy_ms": 27.38207,
+            "ratio": 1.44521,
+            "max_abs": {
+              "E": 4.76837158203125e-07,
+              "Fa": 3.725290298461914e-08
+            },
+            "plain_peak_mib": 87.91846,
+            "policy_peak_mib": 84.05859
+          },
+          "941": {
+            "edges": 1958,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured saving",
+            "plain_ms": 39.37796,
+            "policy_ms": 27.43681,
+            "ratio": 1.43522,
+            "max_abs": {
+              "E": 4.76837158203125e-07,
+              "Fa": 4.470348358154297e-08
+            },
+            "plain_peak_mib": 87.95068,
+            "policy_peak_mib": 84.09082
+          },
+          "1016": {
+            "edges": 1958,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured saving",
+            "plain_ms": 39.44778,
+            "policy_ms": 27.31424,
+            "ratio": 1.44422,
+            "max_abs": {
+              "E": 4.76837158203125e-07,
+              "Fa": 3.725290298461914e-08
+            },
+            "plain_peak_mib": 87.95068,
+            "policy_peak_mib": 84.09082
+          }
+        }
+      }
+    },
+    "two": {
+      "command": "python -m scripts.calibrate_layers --only grace --block-backend recipe --device DEVICE --dtype DTYPE --core-params '{\"preset\":\"2L\"}' --atoms 32 --holdout-seeds 81 102 41 --replay --algebra --expected-calls 500 --repeats 10 --out profile.json",
+      "cpu": {
+        "graphs": 11,
+        "skipped": 0,
+        "source_edges": 710,
+        "summary": {
+          "geometries": 3,
+          "transfers": 3,
+          "verified": 3,
+          "median_transfer_ratio": 1.15801
+        },
+        "selected_graphs": {
+          "exchange_cg + exchange_cg + shared_cg + shared_cg + shared_cg": {
+            "sites": [
+              "layer0.layer0_pair:exchange_cg",
+              "layer1.layer1_pair:exchange_cg",
+              "layer0.layer0_pair:shared_cg",
+              "layer1.layer1_coupled:shared_cg",
+              "layer1.layer1_pair:shared_cg"
+            ],
+            "workspace_bytes": 21189504,
+            "break_even_calls": 1,
+            "adjusted_tail": 1.049041748046875e-05
+          },
+          "exchange_cg + exchange_cg + shared_cg + shared_cg": {
+            "sites": [
+              "layer0.layer0_pair:exchange_cg",
+              "layer1.layer1_pair:exchange_cg",
+              "layer0.layer0_pair:shared_cg",
+              "layer1.layer1_pair:shared_cg"
+            ],
+            "workspace_bytes": 7553520,
+            "break_even_calls": 1,
+            "adjusted_tail": 1.049041748046875e-05
+          }
+        },
+        "measurements": {
+          "replay": {
+            "edges": 710,
+            "selected": "exchange_cg + exchange_cg + shared_cg + shared_cg + shared_cg",
+            "match": "measured saving",
+            "plain_ms": 160.53921,
+            "policy_ms": 130.16124,
+            "ratio": 1.23339,
+            "max_abs": {
+              "E": 4.440892098500626e-16,
+              "Fa": 5.898059818321144e-17
+            }
+          },
+          "81": {
+            "edges": 656,
+            "selected": "exchange_cg + exchange_cg + shared_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 152.15561,
+            "policy_ms": 131.39444,
+            "ratio": 1.15801,
+            "max_abs": {
+              "E": 4.440892098500626e-16,
+              "Fa": 5.551115123125783e-17
+            }
+          },
+          "102": {
+            "edges": 654,
+            "selected": "exchange_cg + exchange_cg + shared_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 156.75812,
+            "policy_ms": 135.25863,
+            "ratio": 1.15895,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 5.0306980803327406e-17
+            }
+          },
+          "41": {
+            "edges": 732,
+            "selected": "exchange_cg + exchange_cg + shared_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 169.68182,
+            "policy_ms": 147.44906,
+            "ratio": 1.15078,
+            "max_abs": {
+              "E": 1.3322676295501878e-15,
+              "Fa": 1.1102230246251565e-16
+            }
+          }
+        }
+      },
+      "cuda": {
+        "graphs": 11,
+        "skipped": 0,
+        "source_edges": 710,
+        "summary": {
+          "geometries": 3,
+          "transfers": 3,
+          "verified": 3,
+          "median_transfer_ratio": 1.39729
+        },
+        "selected_graphs": {
+          "exchange_cg + exchange_cg + shared_cg + shared_cg + shared_cg": {
+            "sites": [
+              "layer0.layer0_pair:exchange_cg",
+              "layer1.layer1_pair:exchange_cg",
+              "layer0.layer0_pair:shared_cg",
+              "layer1.layer1_coupled:shared_cg",
+              "layer1.layer1_pair:shared_cg"
+            ],
+            "workspace_bytes": 10594752,
+            "break_even_calls": 1,
+            "adjusted_tail": 1.049041748046875e-05
+          },
+          "exchange_cg + exchange_cg + shared_cg + shared_cg": {
+            "sites": [
+              "layer0.layer0_pair:exchange_cg",
+              "layer1.layer1_pair:exchange_cg",
+              "layer0.layer0_pair:shared_cg",
+              "layer1.layer1_pair:shared_cg"
+            ],
+            "workspace_bytes": 3776760,
+            "break_even_calls": 1,
+            "adjusted_tail": 1.049041748046875e-05
+          }
+        },
+        "measurements": {
+          "replay": {
+            "edges": 710,
+            "selected": "exchange_cg + exchange_cg + shared_cg + shared_cg + shared_cg",
+            "match": "measured saving",
+            "plain_ms": 85.71295,
+            "policy_ms": 59.57948,
+            "ratio": 1.43863,
+            "max_abs": {
+              "E": 2.384185791015625e-07,
+              "Fa": 5.4016709327697754e-08
+            },
+            "plain_peak_mib": 98.14014,
+            "policy_peak_mib": 92.39062
+          },
+          "81": {
+            "edges": 656,
+            "selected": "exchange_cg + exchange_cg + shared_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 86.10489,
+            "policy_ms": 64.17377,
+            "ratio": 1.34175,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 4.6566128730773926e-08
+            },
+            "plain_peak_mib": 96.37402,
+            "policy_peak_mib": 92.5293
+          },
+          "102": {
+            "edges": 654,
+            "selected": "exchange_cg + exchange_cg + shared_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 90.40831,
+            "policy_ms": 64.57107,
+            "ratio": 1.40014,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 3.91155481338501e-08
+            },
+            "plain_peak_mib": 96.31787,
+            "policy_peak_mib": 92.47314
+          },
+          "41": {
+            "edges": 732,
+            "selected": "exchange_cg + exchange_cg + shared_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 90.73955,
+            "policy_ms": 64.9395,
+            "ratio": 1.39729,
+            "max_abs": {
+              "E": 2.384185791015625e-07,
+              "Fa": 3.166496753692627e-08
+            },
+            "plain_peak_mib": 98.87109,
+            "policy_peak_mib": 95.02637
+          }
+        }
+      }
+    },
+    "mace": {
+      "command": "python -m scripts.calibrate_layers --recipe enerzyme/config/recipe_mace.yaml --device DEVICE --dtype DTYPE --atoms 64 --holdout-seeds 81 102 41 --replay --algebra --expected-calls 500 --repeats 10 --out profile.json",
+      "cpu": {
+        "graphs": 3,
+        "skipped": 0,
+        "source_edges": 1306,
+        "summary": {
+          "geometries": 3,
+          "transfers": 0,
+          "verified": 3,
+          "median_transfer_ratio": null,
+          "holdout_reasons": {
+            "scalar_tp_sum": "unmeasured workload",
+            "indexed_contraction + indexed_contraction": "no consistent saving",
+            "scalar_tp_sum + indexed_contraction + indexed_contraction": "unmeasured workload"
+          },
+          "node_break_even_calls": null
+        },
+        "selected_graphs": {},
+        "measurements": {
+          "replay": {
+            "edges": 1306,
+            "selected": "reference",
+            "match": "fallback",
+            "plain_ms": 59.7241,
+            "policy_ms": 62.12202,
+            "ratio": 0.9614,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 0.0
+            }
+          },
+          "81": {
+            "edges": 1184,
+            "selected": "reference",
+            "match": "fallback",
+            "plain_ms": 57.81527,
+            "policy_ms": 56.77516,
+            "ratio": 1.01832,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 0.0
+            }
+          },
+          "102": {
+            "edges": 1368,
+            "selected": "reference",
+            "match": "fallback",
+            "plain_ms": 62.79165,
+            "policy_ms": 62.52406,
+            "ratio": 1.00428,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 0.0
+            }
+          },
+          "41": {
+            "edges": 1462,
+            "selected": "reference",
+            "match": "fallback",
+            "plain_ms": 65.77892,
+            "policy_ms": 68.32588,
+            "ratio": 0.96272,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 0.0
+            }
+          }
+        }
+      },
+      "cuda": {
+        "graphs": 3,
+        "skipped": 0,
+        "source_edges": 1306,
+        "summary": {
+          "geometries": 3,
+          "transfers": 0,
+          "verified": 3,
+          "median_transfer_ratio": null,
+          "holdout_reasons": {
+            "scalar_tp_sum": "unmeasured workload",
+            "indexed_contraction + indexed_contraction": "startup cost",
+            "scalar_tp_sum + indexed_contraction + indexed_contraction": "unmeasured workload"
+          },
+          "node_break_even_calls": 1273
+        },
+        "selected_graphs": {
+          "scalar_tp_sum + indexed_contraction + indexed_contraction": {
+            "sites": [
+              "first.aggregate:scalar_tp_sum",
+              "first.contracted:indexed_contraction",
+              "second.contracted:indexed_contraction"
+            ],
+            "workspace_bytes": 575232,
+            "break_even_calls": 3,
+            "adjusted_tail": 0.0006036758422851562
+          }
+        },
+        "measurements": {
+          "replay": {
+            "edges": 1306,
+            "selected": "scalar_tp_sum + indexed_contraction + indexed_contraction",
+            "match": "measured saving",
+            "plain_ms": 18.36667,
+            "policy_ms": 17.72789,
+            "ratio": 1.03603,
+            "max_abs": {
+              "E": 5.960464477539063e-08,
+              "Fa": 2.9802322387695312e-08
+            },
+            "plain_peak_mib": 82.27441,
+            "policy_peak_mib": 82.26465
+          },
+          "81": {
+            "edges": 1184,
+            "selected": "reference",
+            "match": "fallback",
+            "plain_ms": 18.33354,
+            "policy_ms": 18.73406,
+            "ratio": 0.97862,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 2.60770320892334e-08
+            },
+            "plain_peak_mib": 81.09473,
+            "policy_peak_mib": 81.09473
+          },
+          "102": {
+            "edges": 1368,
+            "selected": "reference",
+            "match": "fallback",
+            "plain_ms": 18.28632,
+            "policy_ms": 18.70294,
+            "ratio": 0.97772,
+            "max_abs": {
+              "E": 5.960464477539063e-08,
+              "Fa": 2.60770320892334e-08
+            },
+            "plain_peak_mib": 82.96289,
+            "policy_peak_mib": 82.96289
+          },
+          "41": {
+            "edges": 1462,
+            "selected": "reference",
+            "match": "fallback",
+            "plain_ms": 18.16712,
+            "policy_ms": 18.69804,
+            "ratio": 0.97161,
+            "max_abs": {
+              "E": 5.960464477539063e-08,
+              "Fa": 2.7939677238464355e-08
+            },
+            "plain_peak_mib": 83.92139,
+            "policy_peak_mib": 83.92139
+          }
+        }
+      }
+    },
+    "hcg": {
+      "command": "python -m scripts.calibrate_layers --only grace --block-backend recipe --device DEVICE --dtype DTYPE --hcg-frame 0 --holdout 1 2 3 4 5 6 --workspace-mib 128 --replay --algebra --expected-calls 500 --repeats 10 --out profile.json",
+      "cpu": {
+        "graphs": 7,
+        "skipped": 1,
+        "source_edges": 31082,
+        "summary": {
+          "geometries": 6,
+          "transfers": 6,
+          "verified": 6,
+          "median_transfer_ratio": 1.1523
+        },
+        "selected_graphs": {
+          "degree_modulate_sum + exchange_cg + shared_cg": {
+            "sites": [
+              "layer0.pooled:degree_modulate_sum",
+              "layer0.pair:exchange_cg",
+              "layer0.pair:shared_cg"
+            ],
+            "workspace_bytes": 106409976,
+            "break_even_calls": 1,
+            "adjusted_tail": 6.67572021484375e-06
+          },
+          "exchange_cg + shared_cg": {
+            "sites": [
+              "layer0.pair:exchange_cg",
+              "layer0.pair:shared_cg"
+            ],
+            "workspace_bytes": 63137016,
+            "break_even_calls": 1,
+            "adjusted_tail": 6.67572021484375e-06
+          }
+        },
+        "measurements": {
+          "replay": {
+            "edges": 31082,
+            "selected": "degree_modulate_sum + exchange_cg + shared_cg",
+            "match": "measured saving",
+            "plain_ms": 1072.29705,
+            "policy_ms": 760.21881,
+            "ratio": 1.41051,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 1.0234868508263162e-16
+            }
+          },
+          "1": {
+            "edges": 31090,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 1039.23729,
+            "policy_ms": 904.97599,
+            "ratio": 1.14836,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 9.71445146547012e-17
+            }
+          },
+          "2": {
+            "edges": 31096,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 1031.43502,
+            "policy_ms": 892.97428,
+            "ratio": 1.15506,
+            "max_abs": {
+              "E": 7.105427357601002e-15,
+              "Fa": 9.8879238130678e-17
+            }
+          },
+          "3": {
+            "edges": 31098,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 1039.61236,
+            "policy_ms": 903.41818,
+            "ratio": 1.15075,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 9.71445146547012e-17
+            }
+          },
+          "4": {
+            "edges": 31096,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 1047.11697,
+            "policy_ms": 903.05615,
+            "ratio": 1.15953,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 9.020562075079397e-17
+            }
+          },
+          "5": {
+            "edges": 31100,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 1043.64428,
+            "policy_ms": 909.13613,
+            "ratio": 1.14795,
+            "max_abs": {
+              "E": 7.105427357601002e-15,
+              "Fa": 8.326672684688674e-17
+            }
+          },
+          "6": {
+            "edges": 31104,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 1034.73689,
+            "policy_ms": 896.76984,
+            "ratio": 1.15385,
+            "max_abs": {
+              "E": 7.105427357601002e-15,
+              "Fa": 1.1102230246251565e-16
+            }
+          }
+        }
+      },
+      "cuda": {
+        "graphs": 7,
+        "skipped": 0,
+        "source_edges": 31082,
+        "summary": {
+          "geometries": 6,
+          "transfers": 6,
+          "verified": 6,
+          "median_transfer_ratio": 1.44202
+        },
+        "selected_graphs": {
+          "exchange_cg + shared_cg": {
+            "sites": [
+              "layer0.pair:exchange_cg",
+              "layer0.pair:shared_cg"
+            ],
+            "workspace_bytes": 31568508,
+            "break_even_calls": 1,
+            "adjusted_tail": 6.67572021484375e-06
+          }
+        },
+        "measurements": {
+          "replay": {
+            "edges": 31082,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured saving",
+            "plain_ms": 41.79692,
+            "policy_ms": 29.28191,
+            "ratio": 1.4274,
+            "max_abs": {
+              "E": 3.814697265625e-06,
+              "Fa": 9.220093488693237e-08
+            },
+            "plain_peak_mib": 394.36621,
+            "policy_peak_mib": 360.57568
+          },
+          "1": {
+            "edges": 31090,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 41.49791,
+            "policy_ms": 28.3885,
+            "ratio": 1.46179,
+            "max_abs": {
+              "E": 3.814697265625e-06,
+              "Fa": 6.798654794692993e-08
+            },
+            "plain_peak_mib": 397.8457,
+            "policy_peak_mib": 364.11914
+          },
+          "2": {
+            "edges": 31096,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 40.94709,
+            "policy_ms": 28.79799,
+            "ratio": 1.42187,
+            "max_abs": {
+              "E": 3.814697265625e-06,
+              "Fa": 8.940696716308594e-08
+            },
+            "plain_peak_mib": 397.88965,
+            "policy_peak_mib": 364.1626
+          },
+          "3": {
+            "edges": 31098,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 40.84992,
+            "policy_ms": 28.23855,
+            "ratio": 1.4466,
+            "max_abs": {
+              "E": 1.1444091796875e-05,
+              "Fa": 6.705522537231445e-08
+            },
+            "plain_peak_mib": 399.69922,
+            "policy_peak_mib": 364.86914
+          },
+          "4": {
+            "edges": 31096,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 40.77006,
+            "policy_ms": 28.36287,
+            "ratio": 1.43744,
+            "max_abs": {
+              "E": 1.1444091796875e-05,
+              "Fa": 6.705522537231445e-08
+            },
+            "plain_peak_mib": 397.88965,
+            "policy_peak_mib": 364.1626
+          },
+          "5": {
+            "edges": 31100,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 40.95022,
+            "policy_ms": 28.25034,
+            "ratio": 1.44955,
+            "max_abs": {
+              "E": 0.0,
+              "Fa": 6.51925802230835e-08
+            },
+            "plain_peak_mib": 399.22656,
+            "policy_peak_mib": 365.76514
+          },
+          "6": {
+            "edges": 31104,
+            "selected": "exchange_cg + shared_cg",
+            "match": "measured node saving",
+            "plain_ms": 41.44329,
+            "policy_ms": 28.96957,
+            "ratio": 1.43058,
+            "max_abs": {
+              "E": 7.62939453125e-06,
+              "Fa": 6.705522537231445e-08
+            },
+            "plain_peak_mib": 397.93506,
+            "policy_peak_mib": 364.20703
+          }
+        }
+      }
+    }
+  }
+}
