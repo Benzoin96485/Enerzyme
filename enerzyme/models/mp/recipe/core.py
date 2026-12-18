@@ -911,8 +911,13 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
         or any(op.kind in ("mps_phase", "gated_mlp", "residual_stack", "residual_mlp") and op.literal.get("dropout")
                for op in operations),
         **guards,
-        is_parity=sphere is None and "irreps_so3_harmonics" not in kinds and not legacy_split
-        and not (directional_slots or component_norm),
+        # A scalar channel in an SO(3) program can carry a signed volume.
+        is_parity=(
+            spec.get("equivariance_group", "O(3)") == "O(3)"
+            and sphere is None
+            and "irreps_so3_harmonics" not in kinds
+            and not (legacy_split or directional_slots or component_norm)
+        ),
         dim_embedding=spec["channels"],
         **({"dim_edge": _width(edge_width, spec["channels"])} if edge_width is not None else {}),
         **({"shallow_ensemble_size": head.ensemble_size, "output_mode": "direct"} if readout else {}),
