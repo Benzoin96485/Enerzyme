@@ -8,7 +8,7 @@ Use :code:`available_architectures()` to list canonical names and
 :code:`get_architecture(name)` to resolve an alias. The factory combines
 an embedding, message-passing blocks, and a head. Architecture packages
 contain their default pipeline parameters and specialized operations.
-See :doc:`/developer_guide` for a complete preset construction example.
+See :doc:`/developer_architecture` for a complete preset construction example.
 
 See :doc:`tucip` for the molecular Gaussian cloud model and its two YAML entry points.
 
@@ -51,7 +51,7 @@ The native DPA3 preset limits kernel fusion for CPU force training.
 The Drude layer in PENNe applies the same limits for CPU force training
 and inference, including in custom recipes. These settings leave CUDA
 kernel selection unchanged.
-See the :doc:`/developer_guide` for per-preset validation results.
+See :doc:`/developer_binding` for per-preset validation results.
 
 Internal architectures
 ----------------------

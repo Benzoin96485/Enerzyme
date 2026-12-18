@@ -3,6 +3,12 @@ User Guide
 
 This guide is the in-depth reference for Enerzyme. It explains configuration schemas, model design, workflow mechanics, and operational practices. For a linear first-run tutorial, start with :doc:`getting_started`.
 
+For model design, choose the starting point that fits your goal.
+Use :doc:`user_guide/models/named_models` to tune a preset or follow
+:doc:`user_guide/models/recipe_tutorial` to write your own network.
+The :doc:`user_guide/models/recipe_operators` index links each instruction
+to its equation and a complete configuration.
+
 .. toctree::
    :maxdepth: 2
    :caption: Concepts
@@ -24,12 +30,11 @@ This guide is the in-depth reference for Enerzyme. It explains configuration sch
    :maxdepth: 2
    :caption: Models
 
-   user_guide/models/architecture_catalog
    user_guide/models/modelhub_reference
    user_guide/models/layer_stack
    user_guide/models/named_models
-   user_guide/models/recipe_tutorial
    user_guide/models/recipe
+   user_guide/models/architecture_catalog
    user_guide/models/tucip
    user_guide/models/loss_metrics_uncertainty
    user_guide/models/checkpoints_resume

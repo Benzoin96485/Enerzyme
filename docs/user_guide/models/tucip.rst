@@ -9,6 +9,10 @@ For the equations see section 3 and Appendix A of Polat et al., *Tunable Unbound
 Clouds for Interatomic Potentials* (2026). The implementation follows
 `the authors' reference code <https://github.com/KurbanIntelligenceLab/TUCIP/tree/2a088b80ee6b1692becbdaee377770d931b6c274>`_.
 
+For the YAML instructions, follow :doc:`math/cloud` from pair selection
+to the covariance update. See :doc:`recipe_states` to use bounded sites
+in a different architecture.
+
 Choosing the named preset
 -------------------------
 

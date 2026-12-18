@@ -620,8 +620,9 @@ normalization once across all slices before updating the edges. The two rows
 use :file:`test/fixtures/validation/md_angular_tiles.json`. Run
 ``python -m scripts.bench_md_angular_tiles quinnet --atoms 5999 --dtype float64``
 to repeat the seven-frame measurement. Substitute ``geodite`` to run the second
-model. See :doc:`/developer_guide` for the shared gated reductions, graph replay
-and :doc:`/user_guide/models/recipe` execution plans.
+model. See :doc:`/developer_fusion` for the shared gated reductions,
+:doc:`/user_guide/models/recipe_inference` for graph replay and
+:doc:`/user_guide/models/recipe_inspection` for execution plans.
 
 For DPA4, EquiformerV2 and EquiformerV3, ``use_fused_edges: true`` enables
 shared spherical message operations in the Core. DPA4 can project both

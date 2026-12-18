@@ -3,6 +3,10 @@ Layer Stack
 
 Enerzyme builds models as ordered **layers** rather than monolithic classes. The :code:`architecture` name selects a :code:`Core`; pre- and post-core layers handle geometry, embeddings, physics, and output reductions.
 
+See :doc:`math/layers` for the equations behind geometry, embeddings,
+radial functions, energy corrections and derivatives. The
+:doc:`recipe_operators` index covers instructions inside a Core.
+
 Registered layers
 -----------------
 

@@ -22,6 +22,7 @@ from scripts.core_harness import forward, make_batch, random_molecules
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "example/L3-COMT-aselmdb-smoke/config/train_otf_batch_painn.yaml"
 RECIPES = ROOT / "enerzyme/config/recipes"
+FIRST_NETWORK = ROOT / "example/compiler/first_network.yaml"
 
 
 @pytest.mark.parametrize("settings", [
@@ -160,6 +161,56 @@ def test_calibrate_user_stack(monkeypatch, tmp_path):
     model = build_model(entry.architecture, entry.layers, entry.build_params, verbose=0)
     assert model.schedule == [0, 1] and model.layer_plan.policy.algebra
     assert model.layer_plan.recipe_search.describe()["candidates"] == profile["search"]["candidates"]
+
+
+@pytest.mark.parametrize("reduction, first_value", [("sum_receiver", 4.5), ("mean_receiver", 3.25)])
+def test_first_network_by_hand(reduction, first_value):
+    spec = load_recipe(FIRST_NETWORK)
+    spec["blocks"]["exchange"]["ops"][-2][1] = reduction
+    core = build_recipe(spec).double()
+    # Force the pre-window filter to one. These distances give cosine
+    # weights 0.5, 0.2, 0.5 on 1->0, 2->0, 0->1, with no incoming edge for atom 2.
+    params = core.recipe_plan["blocks"]["exchange"]["parameters"]
+    with torch.no_grad():
+        core.get_parameter(params["filter.weight"]).zero_()
+        core.get_parameter(params["filter.bias"]).fill_(1)
+    weights = torch.tensor([0.5, 0.2, 0.5], dtype=torch.double)
+    distances = (2 * weights - 1).acos() * (spec["cutoff"] / torch.pi)
+    vectors = torch.diag(distances)
+    vectors[2] = -vectors[0]
+    output = core.get_output(
+        atom_embedding=weights.new_tensor([[2], [3], [5]]).expand(-1, 8),
+        idx_i_sr=torch.tensor([0, 0, 1]), idx_j_sr=torch.tensor([1, 2, 0]),
+        vij_sr=vectors, Dij_sr=distances, rbf=weights.new_zeros(3, 4),
+    )
+    expected = weights.new_tensor([first_value, 4, 5])
+    torch.testing.assert_close(output["atom_feature"], expected[:, None].expand(-1, 8))
+
+
+def test_first_network_and_tutorial_edits(tmp_path):
+    path = FIRST_NETWORK
+    verify(path)
+    spec = load_recipe(path)
+    core = build_recipe(spec)
+    assert sum(p.numel() for p in core.parameters()) == 40
+    assert core.recipe_plan["blocks"]["exchange"]["rewrites"] == ["gather_weighted_sum total"]
+
+    spec["schedule"].append("exchange")
+    shared = build_recipe(spec)
+    assert shared.recipe_plan["schedule"] == [0, 0]
+    assert sum(p.numel() for p in shared.parameters()) == 40
+    edited = tmp_path / "two_hops.yaml"
+    edited.write_text(yaml.safe_dump(spec))
+    verify(edited)
+
+    spec = load_recipe(path)
+    spec["schema"] = 2
+    ops = spec["blocks"]["exchange"]["ops"]
+    ops[1:2] = [["gate", "sigmoid", "filter"], ["weight", "mul", "gate", "window"]]
+    ops[-2][1] = "mean_receiver"
+    edited = tmp_path / "gated_mean.yaml"
+    edited.write_text(yaml.safe_dump(spec))
+    verify(edited)
 
 
 def test_tutorial_rewrite_needs_private_messages():
