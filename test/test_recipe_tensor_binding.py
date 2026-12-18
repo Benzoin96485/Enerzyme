@@ -47,6 +47,7 @@ def _standalone(native, model):
     [
         ("tensornet", {}),
         ("tensornet", dict(num_interactions=0)),
+        ("tensornet", dict(num_interactions=0, equivariance_group="SO(3)")),
         ("tensornet", dict(num_interactions=1, charge_scale=0.0, include_self=False)),
         ("tensornet", dict(num_interactions=4, charge_scale=-0.25)),
         ("tensornet", dict(equivariance_group="SO(3)", charge_scale=0.2)),
@@ -66,6 +67,7 @@ def test_bound_and_exported_tensor_program(name, options):
     assert all(isinstance(block.fn, torch.fx.GraphModule) and not block.fn.state_dict() for block in model.blocks)
     pairs = list(zip(native.parameters(), model.parameters(), strict=True))
     standalone = _standalone(native, model)
+    assert standalone[0].is_parity == (native.equivariance_group == "O(3)")
     data = _batch()
     keep = data["idx_i"] < data["idx_j"]
     for key in ("idx_i", "idx_j"):
@@ -157,12 +159,14 @@ def test_ordered_matrix_products_require_an_explicit_rotation_group(group):
             check_recipe(spec)
 
 
-def test_signed_volume_preserves_rotations_and_detects_reflections():
+@pytest.mark.parametrize("optimize", [False, True])
+def test_signed_volume_preserves_rotations_and_detects_reflections(optimize):
     spec = load_recipe(CONFIG / "recipes/chiral_moment.yaml")
     schema("tensornet")[0].validate(spec)
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(12)
-        core = build_recipe(spec).double()
+        core = build_recipe(spec, optimize=optimize).double()
+        assert core.is_parity is False
         x = torch.randn(5, spec["channels"], dtype=torch.double)
         basis = torch.randn(4, spec["num_rbf"], dtype=torch.double)
         vectors = torch.randn(4, 3, dtype=torch.double)
