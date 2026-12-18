@@ -18,6 +18,19 @@ From :code:`enerzyme/models/layers/`:
 **Radial basis**
     :code:`GaussianRBFLayer` (``flavor``: PhysNet / SchNet / esen / alignn / spinconv / gemnet-oc; optional ``apply_cutoff_fn``; ``basis_width_scalar`` for spinconv; ``envelope_exponent`` for gemnet-oc), :code:`ExponentialGaussianRBFLayer`, :code:`ExponentialBernsteinRBFLayer`, :code:`BesselRBFLayer` (``flavor``: default / dimenet / painn / equflash / nequip / esen / gemnet), :code:`SphericalBesselRBFLayer` (M3GNet ``j_l`` stack, width ``max_l * num_rbf``, no envelope), :code:`BernsteinRBFLayer`, :code:`SincRBFLayer`. Cutoff key :code:`nequip` is the polynomial envelope (``p = 6``) that Nequix and EQNorm multiply onto the equflash Bessel basis. Bessel flavor :code:`nequip` is the separate mir-group basis, with that envelope already inside the layer.
 
+    :code:`HybridExpSincRBFLayer` learns exponential and sinc channels on
+    softened distances. For example, replace the Gaussian RBF entry
+    in the SchNet layer list with this entry and retrain the model.
+
+    .. code-block:: yaml
+
+       - name: HybridExpSincRBF
+         params: {r0: 0.12}
+
+    The layer inherits ``cutoff_sr`` and ``num_rbf`` from the model.
+    Use an even width of at least four. The layer applies its own C3
+    envelope. The same basis operates on moving centers in :doc:`tucip`.
+
 **Embeddings**
     :code:`RandomAtomEmbedding`, :code:`OneHotAtomEmbedding` (Nequix and EQNorm species vocabulary), :code:`NuclearEmbedding`, :code:`ElectronicEmbedding`, :code:`ChargeSpinEmbedding` (SO3LR-style), :code:`ScalarDenseEmbedding`, :code:`GatherAtomEmbedding` (optional :code:`scale_by_sqrt_count` for SO3LR)
 

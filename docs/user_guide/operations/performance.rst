@@ -37,6 +37,142 @@ Training
     Select the Lightning trainer. Native multi-GPU training uses PyTorch DDP.
     See :doc:`../workflows/distributed_training` for launch and batch-size settings.
 
+Local precision
+~~~~~~~~~~~~~~~
+
+**Choose a region from data**
+
+Keep the named Core and ordinary layer list. For an FP32 model with
+trained weights, run this offline before constructing the optimizer or
+installing a fusion profile. Use the same mode, device and loss reduction
+as your workload. Supply independent geometries for validation.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.precision import compile_precision
+
+   prepared, evidence = compile_precision(
+       model, batch, holdouts=[other_batch], loss_reduction="mean"
+   )
+   print(evidence["status"], evidence["selected"])
+   if evidence["verified"]:
+       model = prepared
+
+The returned model is an unfused copy with new parameter objects.
+``baseline`` means the original settings passed. ``promoted`` lists
+the first verified extension in search order.
+``unresolved`` leaves the precision unchanged. Inspect ``reason`` and
+``candidates`` before using the model. A failed validation batch vetoes
+the selection. Changing the checkpoint, geometry distribution or training
+objective calls for another check.
+
+If several batches should influence the choice, pass them as
+``calibration_batches=[second_batch, third_batch]``. The search can try
+another region when one of these fails. Keep ``holdouts`` separate.
+The compiler tries reductions first, then supported parts of the
+embedding and interaction stack. Set ``search_core=False`` to limit
+selection to the readout and reductions. The ordinary build and training
+paths perform no precision search unless requested.
+
+To preview a preset on initialized weights, run
+
+.. code-block:: bash
+
+   python -m scripts.calibrate_layers --only schnet --mode train \
+       --auto-precision --atoms 8 --calibration-seeds 2 --holdout-seeds 44 \
+       --out profile.json
+
+The command records the decision in ``precision.schnet``. For a promoted
+model, copy each selected ``params`` mapping into the corresponding layer
+before using the fusion profile. A ``post_sequence.i`` path counts layers
+after the Core, starting at zero. An empty path with ``layer="Core"``
+means merge ``precision_spans`` into your existing Core parameters. Keep
+its other parameters and the order of the layers. Loading the profile
+alone leaves precision unchanged.
+See :ref:`the search and checkpoint example <local-precision-search>`
+for the checked quantities and limits.
+
+**Replay a Core selection**
+
+Each inner list in ``precision_spans`` is one interval. For example,
+a trained SchNet checkpoint needed the following Core parameter on
+one CPU, along with the charge readout setting below.
+
+.. code-block:: yaml
+
+   precision_spans:
+     - [steps.0.message.pre]
+
+The same weights on a V100 needed ``[[embed, steps.0]]`` instead.
+This keeps the cutoff envelope and first interaction together in FP64.
+The second interaction still runs in FP32. The parameters and the
+optimizer keep their original precision. These choices depend on
+the model and the workload. Check ``evidence["selected"]`` on your target
+before using a measured example. Use FP32 without autocast for replay.
+
+**Set a reduction explicitly**
+
+In an existing layer list, set ``accumulation_precision`` on a reduction
+to sum in double precision. Keep the other layers in their original
+order. For example, a model with a charge readout can use
+
+.. code-block:: yaml
+
+   - name: ChargeConservation
+     params:
+       accumulation_precision: float64
+
+When the gradient of a charge bias is sensitive to cancellation,
+the correction can also retain precision through the readout. For
+example, in the default SchNet layer stack keep ``AtomicAffine`` in
+place and replace the charge entry with
+
+.. code-block:: yaml
+
+   - name: ChargeConservation
+     params:
+       accumulation_precision: float64
+       include_readout: true
+
+This option requires a direct final readout ending in a biased
+``DenseLayer`` without an activation, immediately followed by an
+``AtomicAffine`` covering the output fields. Further private affine
+adjustments of ``Qa`` may precede ``ChargeConservation``. An unrelated
+layer can intervene if it declares its reads and leaves the charge
+untouched. Unsupported stacks raise a configuration error. The matrix multiplication stays in model precision. Bias
+addition and the atomic affine transform run in FP64. The affine
+layer restores the other fields and the charge layer restores the
+public charge dtype after centering. Checkpoint keys stay the same.
+Improving a particular bias gradient does not guarantee that all
+gradients meet tolerance.
+
+For a model that adds atomic energies and physical terms, edit its
+existing energy reduction entry.
+
+.. code-block:: yaml
+
+   - name: EnergyReduce
+     params:
+       accumulation_precision: float64
+
+When a preceding affine adjustment loses significant digits, add
+``include_affines: 1`` alongside ``accumulation_precision: float64``
+on ``EnergyReduce`` or ``ChargeConservation``. The count selects
+consecutive private producers of the matching field, ``Ea`` or ``Qa``.
+Use ``include_readout`` separately as it already covers its affine step.
+``EdgeEnergyReduce`` accepts ``accumulation_precision: float64`` for
+the edge-to-atom sum and normalization.
+
+All three reductions default to ``native``. ``ChargeConservation`` accumulates
+each structure's raw charge, forms the correction and adds it to each
+atom in FP64. ``EnergyReduce`` adds the per-atom terms and reduces by
+structure before rounding. Public outputs retain their usual dtypes.
+The total energy can therefore differ slightly from a fresh FP32 sum
+of the returned atomic energies. Rounding the corrected atomic charges
+can also leave a small residual. A wider sum cannot recover digits lost
+upstream. Measure time and precision on representative systems, including
+forces and parameter gradients. Recalibrate after changing these settings.
+
 Single-device Muon
 ~~~~~~~~~~~~~~~~~~
 
@@ -176,7 +312,18 @@ largest absolute reference value. The default bounds are ``1e-4`` in FP32
 and ``1e-8`` in FP64. The default reference is the original precision.
 To investigate cancellation, ``reference="float64"`` checks against the
 unfused model with its weights and inputs promoted to double precision.
-It also reports the original path's errors against that reference.
+This option checks every entry of both paths against that reference
+and still requires agreement with the original path.
+
+The first evaluation and two subsequent evaluations on the same input
+are checked separately from timing. Inspect ``reference_controls`` for the
+original and ``candidate_controls`` and ``warm_comparison`` for each trial.
+With the double reference, ``float64_controls`` measures its repeatability
+and ``native_vs_float64`` checks the original precision. Failed comparisons
+include the failing count, worst entry and relative L2 difference where
+the tensors are comparable. An unstable or inaccurate trial is excluded
+even if its first comparison passes. The periodic calibration command
+also accepts ``--reference float64``.
 
 For a reproducible experiment with initialized weights, run the following
 from the checkout. The two holdout frames are timed after selection.
@@ -220,6 +367,13 @@ calibration after changing the model, compiler cache or operating conditions.
 The profile omits weight values. Validate representative geometries and
 SCF convergence with the weights you intend to use.
 
+An exception for :ref:`changing neighbor lists <recipe-neighbor-replay>`
+applies when the compiler proves every edit in a candidate is local to
+atom rows. Exact matches have priority. Look for ``measured node saving``
+and ``source_edges`` in the trace to distinguish this case. The device,
+atom count, precision, strides, training and gradient settings still
+have to match.
+
 For :doc:`recipe programs </user_guide/models/recipe>`, calibration tests
 whole graphs. It divides the absolute error of **each entry** by one plus
 the absolute reference entry. This catches cancellation in small entries
@@ -228,6 +382,40 @@ of a large embedding gradient. Use ``--tolerance`` to set the limit.
 When this check fails the recipe keeps the reference graph. With
 ``--reference float64``, candidates must also pass a comparison to
 the promoted graph.
+
+To investigate a failed check, see :ref:`Diagnosing numerical differences <numerical-diagnosis>`.
+The diagnostic runs one rewrite at a time and can compare both paths
+to the same weights and inputs promoted to FP64. It leaves the active
+profile unchanged. To measure how a small coordinate change propagates,
+see :ref:`the sensitivity probe <conditioning-probe>`.
+
+Use ``--holdout-seeds`` with synthetic inputs or ``--holdout`` with
+HcgC to check other geometries. Check ``choices`` to see whether the
+candidate ran on each input. A different edge count may exercise only
+the reference. If an active recipe graph fails verification during
+replay or a holdout, the calibration command marks that model's
+recipe records ``verified: false`` and lists the failed checks under
+``failed_replays``. This keeps the timing evidence and avoids selecting
+an unchecked runner-up.
+
+For :ref:`weighted angular projections <recipe-uvu-projection>`, the
+named architecture and Core parameters can stay in place. Select
+``block_backend: recipe`` in the build parameters, calibrate with
+``--algebra`` and load the resulting profile with ``fuse_layers``.
+For example, to test Equiformer with a 64 MiB workspace budget, run
+
+.. code-block:: bash
+
+   python -m scripts.calibrate_layers --only equiformer --block-backend recipe \
+       --device cuda --dtype float32 --atoms 36 --algebra --max-variants 12 \
+       --workspace-mib 64 --expected-calls 500 --repeats 8 --replay \
+       --holdout-seeds 245 81 --out local.json
+
+Set ``workspace_bytes: 67108864`` and ``expected_calls: 500`` under
+``fuse_layers`` to replay with the same budget and call horizon.
+EquFlash can require more workspace. Its eight-site projection at
+128 edges exceeded the default 32 MiB estimate. Measure on the actual
+target with a budget that leaves room for the full model.
 
 Candidates with a positive estimated saving get a second numerical check
 and an independent round of paired timings. The policy uses the smaller

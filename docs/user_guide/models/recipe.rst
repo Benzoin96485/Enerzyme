@@ -30,11 +30,13 @@ force differentiation. To change the outer layers, supply the usual
 ``layers`` list. The recipe may also be passed as ``Core.params.recipe``.
 An explicit layer parameter takes precedence over the matching build parameter.
 
-The Modelhub examples cover all 64 named architectures, including two variants
+The Modelhub examples cover all 65 named architectures, including two variants
 each of NewtonNet, CACE and GRACE. YAML anchors reuse the instructions. Distinct
 block names create independent parameters. Repeat a name in the schedule
 to share its weights.
 
+* :download:`TUCIP <../../../enerzyme/config/recipe_tucip.yaml>` uses the
+  :doc:`cloud state and edge memory <tucip>` of a mobile Gaussian graph.
 * :download:`SchNet <../../../enerzyme/config/recipe_schnet.yaml>` runs
   four independent blocks and predicts both energy and charge before the
   physical corrections.
@@ -299,7 +301,7 @@ The Python interface exposes the same objects.
 Using a recipe with an existing checkpoint
 ------------------------------------------
 
-All 64 named presets can run a declarative Core on the original parameters
+All 65 named presets can run a declarative Core on the original parameters
 with their default configurations. Set
 ``block_backend: recipe`` in the existing ``build_params`` and keep the
 preset name and layer list. A value in ``Core.params`` takes precedence.
@@ -345,7 +347,7 @@ use the same layer fusion plan as the native blocks.
 Searching a bound preset
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
-All 64 default presets have candidates with algebra search enabled.
+All 65 default presets have candidates with algebra search enabled.
 Inspect the bound model to see the operations that can actually change
 on its parameter tree. For example, PaiNN supplies the windowed filters
 as inputs to each interaction. Sharing an interaction reuses its selected
@@ -381,6 +383,122 @@ and 1,000 paths, three FP64 blocks require an estimated 26.1 MiB and
 all six require 52.2 MiB. Raising ``--workspace-mib`` to 96 admits both
 choices. Compare ``replay`` and ``skipped`` in the two profiles. A candidate
 can pass the numerical checks and still lose on time or memory.
+
+.. _recipe-fixed-graph:
+
+Reusing a neighbor graph for force inference
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+If the same atoms stay within the cutoff over many evaluations, the
+compiler can reuse their sparse indices and pack frozen weights once.
+Start with a standalone recipe or a named model with recipe blocks.
+Load the checkpoint and select the device and precision before freezing.
+This example computes energy and conservative forces on CUDA.
+
+.. code-block:: python
+
+   import torch
+   from enerzyme.models.ff import build_model
+   from enerzyme.models.mp.recipe import freeze_recipe
+
+   model = build_model("visnet", build_params={"block_backend": "recipe"},
+                       verbose=0).cuda().eval()
+   i, j = torch.where(~torch.eye(4, device="cuda", dtype=torch.bool))
+   batch = dict(Ra=torch.tensor([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.],
+                                 [0., 0., 1.]], device="cuda", requires_grad=True),
+                Za=torch.tensor([6, 1, 1, 1], device="cuda"),
+                idx_i=i, idx_j=j, N=[4], batch_seg=torch.zeros_like(i[:4]))
+   snapshot = freeze_recipe(model, batch, triton=True)
+   print(snapshot.blocks[0].fn.fixed_ops)
+   out = snapshot(dict(batch))
+   print(out["E"], out["Fa"])
+
+The snapshot owns a copy of the weights. Rebuild it after a checkpoint,
+device or precision change. Keep gradients enabled for coordinates.
+The default ``triton=False`` uses PyTorch and also runs on CPU. The
+Triton path targets FP32 CUDA inference with a single coordinate
+derivative. Use the ordinary model for training with a force loss.
+
+The ``fixed_ops`` list shows what the compiler selected for each block.
+
+* ``parallel_linear`` packs independent projections of the same tensor.
+  For example, moving a value projection after the score calculation
+  still lets it share a matrix multiply with the query and key.
+* ``filtered_head_dot`` reads the two node banks and a channel filter
+  directly. ET and ViSNet both use this form. The unfiltered
+  ``head_dot`` and ``weighted_sum`` also apply to the standalone
+  :download:`sparse attention example <../../../enerzyme/config/recipes/sparse_attention.yaml>`.
+* ``sum`` reduces incoming edge values. The sparse index handles
+  unsorted receivers without changing the order of the edge features.
+
+The sparse calls compare the live endpoints with the saved indices.
+A changed cutoff list uses the original sparse math for that call.
+The optimized path becomes available again when the endpoints and
+their order match. Checking fresh CUDA indices can synchronize the
+device. The snapshot skips the layer calibration plan and raises an
+error if no block exposes compatible operations. The default named
+model keeps its usual execution plan.
+
+Time both paths with the same weights and positions. The benchmark
+checks energy and forces against the native model and reports extra
+peak CUDA allocation above resident weights and caches.
+
+.. code-block:: bash
+
+   python -m scripts.bench_recipe_binding visnet --device cuda --sizes 216 \
+       --fixed triton --warmup 3 --repeats 20
+
+Two V100 trials in :file:`test/fixtures/validation/fixed_recipe.json`
+compared a frozen recipe with its optimized copy. Each trial used
+20 alternating pairs after warmup. The ratio below is the median
+of paired times, ordinary divided by optimized. A ratio below 1
+means the optimized path took longer. Snapshot setup and resident
+allocations are excluded.
+
+.. list-table:: Energy and force inference with random FP32 weights
+   :header-rows: 1
+
+   * - Model
+     - Atoms
+     - Trial 1
+     - Trial 2
+     - Extra peak memory saved
+   * - ET
+     - 64
+     - 0.964
+     - 0.962
+     - 10.8%
+   * - ET
+     - 216
+     - 0.978
+     - 0.967
+     - 11.1%
+   * - ET
+     - 384
+     - 1.015
+     - 1.017
+     - 11.2%
+   * - ViSNet
+     - 64
+     - 1.014
+     - 1.003
+     - 3.1%
+   * - ViSNet
+     - 216
+     - 1.030
+     - 1.029
+     - 4.0%
+   * - ViSNet
+     - 384
+     - 1.026
+     - 1.029
+     - 4.0%
+
+For training, ``explain_rewrites(model, algebra=True)`` can offer
+``parallel_linear`` separately on live matrix projections. Calibrate
+that candidate on your own batch using :ref:`recipe-bound-search`.
+This version reads the current weights on every call and preserves
+which branches receive a gradient.
 
 Other binding options
 ^^^^^^^^^^^^^^^^^^^^^
@@ -916,6 +1034,12 @@ Standalone examples
 * :download:`cartesian_correlation.yaml <../../../enerzyme/config/recipes/cartesian_correlation.yaml>`
   projects a rank-two dyad, mixes its channels and contracts it to
   a scalar with an element-dependent output map.
+* :download:`channel_mixing.yaml <../../../enerzyme/config/recipes/channel_mixing.yaml>`
+  maps four input channels to three scalar channels and two quadrupole
+  channels with a separate matrix for each edge and path.
+* :download:`weighted_paths.yaml <../../../enerzyme/config/recipes/weighted_paths.yaml>`
+  gives each angular path its own block of edge weights. Several paths
+  can feed the same output slot.
 * :download:`cluster_correlation.yaml <../../../enerzyme/config/recipes/cluster_correlation.yaml>`
   builds an invariant of order three from scalar, vector and quadrupole
   moments. It uses the same tensor products as the cluster bindings.
@@ -1056,6 +1180,8 @@ Operations
      - Divide the channels evenly among two or more named outputs.
    * - ``mul, gate, x``
      - Multiply by an invariant scalar with matching domain. Channel widths must match or one must be 1.
+   * - ``contract, x, ..., {equation: 'ic,ic->c'}``
+     - Give spatial and channel indices explicitly. See :ref:`recipe-indexed-contractions` for complete schema 2 examples.
    * - ``dot, x, y`` or ``norm, x, eps``
      - Contract matching non-scalar irreps, or compute the square root of the squared norm plus a positive epsilon.
        For a polar vector only, ``norm, x, l1`` sums absolute Cartesian components and disables the parity claim.
@@ -1077,6 +1203,180 @@ Operations
      - Channel-wise Clebsch–Gordan product with orthonormal columns. The triangle rule limits the degree. Output parity is the product of input parities.
    * - ``axial_linear, x, width``
      - Rotate an edge irrep into the bond frame, apply one bias-free channel map per absolute magnetic order and rotate back. The degree is preserved and opposite orders share weights.
+
+.. _recipe-indexed-contractions:
+
+Writing an indexed contraction
+------------------------------
+
+Schema 2 accepts a ``contract`` instruction with one to three input
+fields and an explicit output. It uses Einstein notation with an
+implicit leading axis for the current atoms, edges, triplets or
+clouds. Every operand must already be on that same row domain.
+Use ``sender``, ``receiver`` or a triplet gather to change domains.
+Use a separate sum to reduce rows.
+
+For example, if ``direction`` has shape ``[edges, 3, 1]`` and
+``gate`` has shape ``[edges, C]``, these lines construct an
+attention-independent polar moment at each atom.
+
+.. code-block:: yaml
+
+   - [ray, contract, direction, gate, {equation: 'ic,c->ic'}]
+   - [moment, sum_receiver, ray]
+
+The letter ``i`` is a spatial coordinate. It survives into the result.
+The trailing ``c`` is a channel axis. A singleton channel broadcasts
+to match the other operands. The next four lines build a local second
+moment and evaluate a quadratic form for each channel of ``moment``.
+
+.. code-block:: yaml
+
+   - [outer, contract, direction, direction, {equation: 'ic,jc->ijc'}]
+   - [metric_edge, mul, window, outer]
+   - [metric, sum_receiver, metric_edge]
+   - [response, contract, moment, metric, moment, {equation: 'ic,ijc,jc->c'}]
+
+The final expression computes :math:`v_c^\mathsf{T} M v_c`.
+Both spatial indices occur twice in the inputs, so the compiler sums
+them. It keeps the channel index. The same equation works with a
+learned covariance in a :doc:`cloud block <tucip>`.
+
+.. list-table:: Building other products from the same notation
+   :header-rows: 1
+
+   * - Equation
+     - Result for each row
+   * - ``ic,ic->c``
+     - Inner product of matching vectors, or of two copies of the same SO(2) order.
+   * - ``iic->c``
+     - Trace of a Cartesian matrix.
+   * - ``ijc->jic``
+     - Transpose of a Cartesian matrix.
+   * - ``ic,ijc->jc``
+     - Project the first matrix axis onto the vector.
+   * - ``hd,hd->h``
+     - Dot product within each head. Supply ``heads`` explicitly.
+   * - ``ihd,ihd->h``
+     - Sum over spatial components and channels within each head.
+   * - ``h,ihd->ihd``
+     - Weight every component in a head by the same scalar.
+
+Use ``hd`` in place of ``c`` to split contiguous channels into
+heads. An input ending in ``h`` supplies the head count. Otherwise
+set ``heads`` to a positive divisor of the channel width.
+All other lower-case letters except ``z`` are available for spatial
+indices. Enerzyme reserves ``z`` for the implicit row. A free spatial
+index must occur once among the inputs and once in the output. A
+contracted spatial index must occur twice in the inputs and have
+matching representations. These rules reject an elementwise vector
+product ``ic,ic->ic`` and the inner product of orders 1 and 2 even
+though each order has two real components. Ordered Cartesian results
+can have up to six spatial axes. Mixed-parity matrix channels, grids
+and packed direct sums require their dedicated operators.
+
+The :download:`indexed attention block <../../../enerzyme/config/recipes/indexed_attention.yaml>`
+combines the quadratic form above with ordinary multi-head attention.
+The residual branch divides by a learned affine function of the sum of
+cutoff weights. At initialization the divisor is one plus this smooth
+neighbor count. This limits the growth of repeated sums in dense regions.
+The :download:`SO(2) attention block <../../../enerzyme/config/recipes/order_attention.yaml>`
+uses a separate squared norm for each nonzero order. A roll of the
+bond frame rotates the two real components of each order together,
+leaving their joint squared norm unchanged.
+
+.. code-block:: yaml
+
+   - [power1, contract, m1, m1, {equation: 'ihd,ihd->h', heads: 4}]
+   - [power2, contract, m2, m2, {equation: 'ihd,ihd->h', heads: 4}]
+   - [power, add, power1, power2]
+
+Inspect the equations, then compare the available execution plans.
+
+.. code-block:: bash
+
+   spec=enerzyme/config/recipes/indexed_attention.yaml
+   python -m enerzyme.models.mp.recipe "$spec" --contractions
+   python -m enerzyme.models.mp.recipe "$spec" --variants --algebra
+   python -m scripts.bench_recipe "$spec" --device cpu --atoms 128 --degree 24 --reps 10
+   python -m scripts.check_compiled_forces recipe --recipe-config "$spec" \
+       --mode training --backend aot_eager --dtype float64
+
+In Python, ``explain_contractions(core)`` in ``enerzyme.models.mp.recipe``
+also works on named presets with ``block_backend="recipe"``. The report
+lists supported products before fusion. Rows in the ``local`` family
+show the normalized equation, input reads, reference contraction steps,
+local kernel and direct sum consumers. An empty list means no supported
+product was exposed in that block. Use the normal execution plan to
+inspect later fusions such as ``sparse_head_dot``.
+
+.. _recipe-composite-products:
+
+Reading a composite product
+----------------------------
+
+A packed tensor may contain several copies of one angular momentum.
+The position of a copy determines which radial weight and output
+channel it uses. To see the actual coupling paths, run
+
+.. code-block:: bash
+
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipes/cluster_correlation.yaml --contractions
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_grace.yaml --contractions
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_tucip.yaml --contractions
+
+The first example starts with a scalar–harmonic product and then
+builds a second and a third order correlation. Inspect the three
+``cg`` records in the ``correlation`` block. The ``layouts`` field gives the
+left, right and output representations. Each entry of ``paths`` contains
+three zero-based term indices in that order. A weight offset counts
+scalar entries from the start of the weight bank. Its order can differ
+from the output order.
+
+For example, the formula ``ui,vj,ijk,uv->uk`` contracts the magnetic
+indices ``i,j`` with the normalized Clebsch–Gordan tensor ``ijk``.
+The weights mix the right multiplicity ``v`` into the left multiplicity
+``u``. The result keeps ``u`` and the output magnetic index ``k``.
+In ``ui,uj,ijk->uk``, both inputs use the same channel. A scalar path
+weight, when present, multiplies the entire term.
+
+In the GRACE example, find the ``pair`` product. Its ``paths`` array
+contains 42 entries. Each list in ``shared_pairs`` indexes paths that
+read the same ordered pair of input slots. For example, the two
+degree-two inputs feed degrees zero, two and four. Their common outer
+product can be computed once. Each output still has its own coefficients
+and weight. The ``exchange_pairs`` field identifies a different opportunity
+when the same operand occurs on both sides and the two paths write to
+the same output slot. Both fields use zero-based path indices.
+
+For a channel-preserving product (``uvu``), ``weight_axes`` tells you
+whether each row supplies a new matrix (``row, u, v``) or the same
+matrix is shared (``u, v``). Check ``projection_groups`` to see which
+paths read the same ordered pair of input slots. The report keeps
+the original path number, output slot, magnetic dimension and scalar
+offset of each weight block. See :ref:`recipe-weighted-paths` for a
+worked example.
+
+These equations in the report describe the internals of checked
+operators. Use ``irreps_tp``, ``irreps_uuu`` or ``sparse_cg`` to supply
+their coefficient tensors and layout rules. The ``contract`` syntax
+above takes fields already available in the program.
+
+* A ``symmetric`` record gives one polynomial order for one output
+  irrep. For a scalar output at order two the equation is
+  ``ijp,epc,e,ci,cj->c``. The first tensor contains the angular basis,
+  the second the weights, and ``e`` the element attributes. The last
+  two operands are copies of the same density. With one-hot attributes,
+  selecting a weight row by species gives the same result.
+* A ``cartesian`` record includes the scale for the contracted axes.
+  For two rank-two fields coupled to a scalar, use ``ijc,ijc->c``
+  with scale ``1/3``.
+* A ``gaussian`` record describes one of the two directional variances,
+  the trace, the squared Mahalanobis distance or the Frobenius product
+  of the endpoint covariances. The report shows the actual input
+  labels, including the side of the pair used to read the covariance.
+  The determinant, precision solve and nonlinear functions remain in
+  the overlap operator.
 
 Triplets and additional radial inputs
 --------------------------------------
@@ -1505,17 +1805,45 @@ count divides the total width of the charge history.
 Moving sites and polarization
 -----------------------------
 
-In PENNe the nuclear basis comes from ``PENNeRadial``. Five modes at each
+The :download:`mobile-site example <../../../enerzyme/config/recipes/mobile_sites.yaml>`
+builds an interaction on two moving points per atom. It uses the ordinary
+schema 2 atom graph. Three steps share the same weights.
+
+.. literalinclude:: ../../../enerzyme/config/recipes/mobile_sites.yaml
+   :language: yaml
+
+Each auxiliary polar state in ``site_bounds`` starts at zero. ``site_step``
+adds the update to ``memory`` times the old offset, then squashes the
+length of each vector to at most ``radius``. The offset stays relative
+to the original nucleus at every step. ``memory`` ranges from zero to one.
+The checker verifies the bound on every return, including shared blocks.
+
+``site_neighbors`` crosses the two banks of offsets on each supplied
+``receiver_i`` edge, including the image in ``bond_vector``. The sender
+channel varies fastest. For each pair it returns the vector from the
+sender site to the receiver site, its distance and a smooth C3 envelope
+that vanishes at the site cutoff. Multiply the message by this envelope
+before reducing. A biased projection after masking can reintroduce a
+contribution from a distant pair.
+
+Supply all desired owner edges. The operation cannot create missing
+edges, including on-site edges. The checker requires a parent cutoff
+of at least the site cutoff plus both motion bounds. Here a 4 Å
+interaction needs a 5 Å graph because each site can move 0.5 Å.
+For an explicit graph of independently evolving Gaussian centers with
+persistent edge memory, see :doc:`tucip`.
+
+PENNe selects edges by nuclear distance. ``site_vectors`` computes the
+receiver sites relative to the sender nucleus directly on that graph
+and needs no displacement bound. In PENNe the nuclear basis comes from ``PENNeRadial``. Five modes at each
 of two distinct cutoffs give ``num_rbf: 10``. The moving sites depend on
 the current vector state. To compute their distances, keep the following
 instructions inside a block.
 
 .. code-block:: yaml
 
-   - [vi, receiver, v]
+   - [[rv, nv], site_vectors, v, bond_vector]
    - [vj, sender, v]
-   - [rv, sub, vi, bond_vector]
-   - [nv, pair_distance, vi, bond_vector]
    - [modes, windowed_sine, nv, {cutoff: 4.0, modes: 5}]
    - [vv, pair_distance, rv, vj]
    - [shift, sub, vv, bond_length]
@@ -1638,6 +1966,101 @@ directions. Set ``normalize_harmonics: false`` at the top level of a
 schema 2 recipe to evaluate them on the full displacement. Each
 degree then carries the corresponding power of the edge length.
 ``harmonics_sign`` still selects the orientation of the displacement.
+
+.. _recipe-weighted-paths:
+
+Choosing individual weighted paths
+----------------------------------
+
+Use the short ``irreps_tp`` form above for all allowed paths. To choose
+a sparse subset or tie several contributions to one output, specify
+``paths``. Each triple gives the zero-based left, right and output
+slots. ``out`` declares the output slots in order.
+
+In :download:`weighted_paths.yaml <../../../enerzyme/config/recipes/weighted_paths.yaml>`,
+the sender carries eight scalar channels and eight vector channels.
+The filter carries two of each. A radial network predicts five
+independent blocks of ``8 × 2`` weights for each edge.
+
+.. code-block:: yaml
+
+   - [radial, radial_mlp, rbf, [C, 10C]]
+   - [weights, mul, radial, window]
+   - [messages, irreps_tp, source, filter, weights, {
+       out: [0e, 1o, 2e],
+       paths: [[1, 1, 2], [0, 0, 0], [1, 1, 0], [1, 0, 1], [0, 1, 1]]
+     }]
+
+The first path projects two vectors to a quadrupole. The third
+projects the same vectors to a scalar and adds it to the second
+path's scalar. The two vector products read weight offsets 0 and 32.
+Sharing their angular projection leaves both weight blocks trainable.
+The last two paths add a vector–scalar and a scalar–vector term.
+
+.. code-block:: bash
+
+   spec=enerzyme/config/recipes/weighted_paths.yaml
+   python -m enerzyme.models.mp.recipe "$spec" --contractions
+   python -m enerzyme.models.mp.recipe "$spec" --variants --algebra
+
+Each path consumes the product of its two input multiplicities in
+scalars. The output keeps the left multiplicity, so all contributions
+to one slot must agree on that width. The checker validates the total
+weight width, angular momentum and parity, rejects duplicate triples
+and requires every output slot to receive a contribution. To keep
+adjacent copies of one type separate for later operations, set
+``merge: false``. Explicit paths already determine the order and
+selection, so omit ``order`` and ``l1l2``.
+
+.. _recipe-full-channels:
+
+Mixing all channels
+-------------------
+
+Use ``irreps_fc`` for a full channel product (``uvw``). Its output
+width ``w`` can differ from both input widths. The two-input form
+learns one shared bank for all rows, as in a species-dependent skip.
+With a third input the program supplies the weights. A radial network
+can then predict different matrices on each edge.
+
+.. code-block:: yaml
+
+   - [radial, radial_mlp, rbf, [4C, 64]]
+   - [weights, mul, radial, window]
+   - [message, irreps_fc, source, filter, weights, {
+       out: "3x0e + 2x2e",
+       paths: [[1, 1, 1], [0, 0, 0], [1, 1, 0]]
+     }]
+   - [pooled, sum_receiver, message]
+
+In :download:`channel_mixing.yaml <../../../enerzyme/config/recipes/channel_mixing.yaml>`
+the source has four copies of each input type, and the filter has
+two. Each path consumes ``u × v × w`` numbers. The vector–vector
+path to the quadrupole needs 16, then the two paths to the scalar
+need 24 each. The starting offsets are 0, 16 and 40. The checker
+rejects a bank whose row width differs from 64. All three paths
+keep their own coefficients even when two write to one slot.
+
+To use shared parameters, omit ``weights`` from the product and
+remove the two unused lines that compute them. To include all
+symmetry-allowed paths, replace the options mapping with the output
+layout string and adjust the weight count for the new paths.
+The implicit form permits unreachable zero slots in a residual
+projection. An explicit path list must populate every declared slot.
+
+.. code-block:: bash
+
+   spec=enerzyme/config/recipes/channel_mixing.yaml
+   python -m enerzyme.models.mp.recipe "$spec" --contractions
+   python -m enerzyme.models.mp.recipe "$spec" --variants --algebra
+   python -m scripts.calibrate_layers --recipe "$spec" --device cpu --atoms 32 \
+       --algebra --repeats 8 --expected-calls 500 --replay --holdout-seeds 295 81 \
+       --out local.json
+
+Read ``weight_axes`` for the weight dimensions and ``channel_mix``
+for the source of the channel map. See
+:ref:`Full channel products and neighbor sums <recipe-full-projection>`
+for the contraction order and conditions for moving a map past a sum.
 
 Packed states and original edges
 --------------------------------
@@ -2964,6 +3387,52 @@ measures the calibration geometry. The ``holdout`` section reports decisions
 on separate frames. Changing the edge or triplet count of even one block
 can trigger fallback.
 
+.. _recipe-neighbor-replay:
+
+Reusing a profile across neighbor lists
+----------------------------------------
+
+A molecular dynamics trajectory usually keeps the number of atoms
+constant while the number of neighbors changes. A rewrite confined to
+atom rows can still be useful when the edge count differs. Try this
+with the named GRACE preset and its usual parameters.
+
+.. code-block:: bash
+
+   python -m scripts.calibrate_layers --only grace --block-backend recipe \
+       --device cpu --dtype float64 --atoms 64 --algebra --repeats 10 \
+       --expected-calls 500 --replay --holdout-seeds 81 102 941 --out grace.json
+
+.. code-block:: python
+
+   import json
+   from pathlib import Path
+
+   data = json.loads(Path("grace.json").read_text())
+   for seed, trial in data["holdout_seeds"]["grace"].items():
+       choice = next((c for c in trial["choices"] if c["selected"]), None)
+       if choice:
+           print(seed, choice["operations"], choice["reason"],
+                 choice["layout"], choice["source_edges"], trial["verified"])
+       else:
+           print(seed, "reference", [c["reason"] for c in trial["choices"]])
+
+``layout`` lists the live edge and triplet counts in each block.
+``measured saving`` denotes a direct match. ``measured node saving``
+means the compiler verified that the changes are confined to nodes
+and the profile supports reuse from the counts in ``source_edges``.
+For instance, a profile measured on 1,958 edges can select the
+combination of ``exchange_cg`` and ``shared_cg`` on 1,720 edges.
+Any combination that also changes the edge reduction needs its own
+matching measurements. The compiler never removes a rule from a
+measured combination and assumes the remainder will be fast.
+
+Inspect ``verified`` and both step times before deploying the profile.
+A change in atom count, a graph with no edges or a layout with triplets
+still needs separate measurements. Exact matches take priority.
+A short run or a tight memory budget can leave the reference selected
+even when a reusable candidate exists.
+
 Exploring equivalent contractions
 ----------------------------------
 
@@ -3014,7 +3483,38 @@ can use them without naming an architecture.
   M3GNet and MatterSim can use this rule on nonempty triplet sets.
 * ``scalar_tp_sum`` reduces a scalar times weighted spherical harmonics
   by degree in the first convolutions of MACE, BOTNet, NequIP, TACE
-  and TECE. A second consumer of the edge product prevents this rewrite.
+  and TECE. It reads the radial slots in output order, including when
+  the layout puts degree two before degree zero. A second consumer of
+  the edge product prevents this rewrite.
+* ``exchange_cg`` combines two paths with exchanged input terms when a
+  single field is coupled to itself and both contributions accumulate
+  into the same output slot. Both learned path weights remain active.
+* ``shared_cg`` projects an ordered pair of input slots to several
+  output slots in one matrix multiplication. The current implementation
+  supports ``sparse_cg`` on atom and edge rows. It can also run after
+  ``exchange_cg``. The search can try just the node sites in a mixed
+  program, so they remain eligible on a changing neighbor list.
+* ``project_uvu`` and ``factor_uvu`` share a projection across paths
+  of ``irreps_tp``, ``irreps_channelwise``, ``irreps_depthwise`` and
+  ``irreps_depthwise_shared`` when the coupling preserves the left
+  channels. The first builds a common outer product and the second
+  contracts the right input with the angular matrices first. Each
+  path still consumes its original weights. Use ``--algebra`` with
+  ``--block-backend recipe`` for a named EquFlash or Equiformer model.
+  Calibration compares complete graphs and enforces the workspace
+  budget. A change in the edge count requires a matching measurement.
+* ``project_uvw`` mixes channels in a full tensor product. A fixed
+  element table permits integer indexing. A trainable scalar embedding
+  retains its complete projection and gradient.
+* ``reduce_product`` combines a private product with its receiver,
+  sender or triplet sum. Shared full channel maps can run after the sum.
+  With dynamic weights the compiler reduces the weighted contributions
+  from each left input slot before packing the output. An additional
+  consumer of the edge message prevents this rewrite.
+* ``share_outer`` constructs one dyad for multiple quadratic forms
+  with the same ordered vector operands. Each matrix can arrive at a
+  different point in the block. The rule also applies to the two
+  directional variances in Gaussian overlap.
 * ``indexed_contraction`` selects symmetric-product weights by atomic
   number when the conditioning input is the fixed element table.
 * ``weighted_channels_sum`` reduces each term in a weighted environment
@@ -3122,15 +3622,16 @@ value projection, both input factors contain only even types. The
 16 copies of ``1o`` are therefore zero. The reduction packs 72 of 120
 components per edge, then restores the declared layout on the nodes.
 This changes only the reduction width. The policy measures the whole
-step and can keep the original program. Inspect and time all 17 variants
-with a search budget above the default limit.
+step and can keep the original program. The 17 reduction and radial
+alternatives can now combine with both weighted projection orders.
+Inspect the full search before choosing a calibration budget.
 
 .. code-block:: bash
 
    spec=enerzyme/config/recipe_equiformer.yaml
-   python -m enerzyme.models.mp.recipe "$spec" --variants --algebra --max-variants 64
+   python -m enerzyme.models.mp.recipe "$spec" --variants --algebra --max-variants 128
    python -m scripts.calibrate_layers --recipe "$spec" --atoms 32 --mode train \
-       --max-variants 64 --algebra --repeats 5 --replay --out local.json
+       --max-variants 16 --algebra --repeats 5 --replay --out local.json
 
 The ``scaled_transport_sum`` alternative recognizes a uniformly scaled
 sum of two gated vectors, one gathered from a sender and one supplied

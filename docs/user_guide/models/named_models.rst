@@ -85,7 +85,7 @@ Keep ``fuse_layers`` in ``build_params``.
 
 **Using a checkpoint.** Keep the same architecture spelling, suffix, widths,
 weight sharing, layer order and readouts. Switching the execution backend
-retains the named parameter tree. All 64 built-in named defaults have a
+retains the named parameter tree. All 65 built-in named defaults have a
 binding. Custom choices can have narrower support and fail at construction.
 In that case set the effective backend back to ``native`` and try layer
 fusion independently. An independent ``architecture: recipe`` model can

@@ -925,10 +925,10 @@ The generic layer template appears in ``recipes.unassigned``. This index
 tracks which examples ship with the project. Equivalence tests cover
 specific options and depths.
 
-The 68 Modelhub files cover all 64 named presets. They include one
+The 69 Modelhub files cover all 65 named presets. They include one
 generic template and two pipelines each for NewtonNet, CACE and GRACE.
-Together with 25 standalone programs the scan exercises all 263 operation
-names and finds all 46 rewrite rules. A matching rule establishes eligibility.
+Together with 30 standalone programs the scan exercises all 286 operation
+names and finds all 57 rewrite rules. A matching rule establishes eligibility.
 Use the calibration reports to determine which candidates actually ran
 and whether their speed justified replay.
 
@@ -965,6 +965,541 @@ configuration on both sides of a comparison. For example, run
    python -m scripts.check_compiled_forces tensornet2 --block-backend recipe --core-params '{"equivariance_group":"SO(3)"}' --probe-charge-spin
 
 The migration command accepts one preset when overriding Core options.
+The separate :file:`test/fixtures/validation/tucip.json` records the
+cloud model. Its named, bound and YAML forms use the same checkpoint
+keys and optimizer order. See :doc:`user_guide/models/tucip` for
+topology preparation and measured CPU and GPU results.
+
+**Choosing a moving-site representation**
+
+Use ``site_vectors`` when the nuclear graph itself defines the support,
+as in PENNe. Use ``site_neighbors`` when the displacements change which
+pairs interact. The latter keeps site pairs in the channel dimension.
+The static proof in ``mp.recipe.sites.check_bounds`` starts from
+zero-initialized auxiliary states and checks each block's output bound.
+The :doc:`recipe guide <user_guide/models/recipe>` contains a complete
+example independent of PENNe and TUCIP.
+
+For a lifted graph, ``mp.ops.sites.SitePairs`` carries an explicit row
+index through compaction. Restore omitted rows before a recurrent edge
+state leaves the block. A pair can re-enter later with the same memory
+and gradient path. During frozen replay ``split_support`` takes the union
+over calls to each shared block. The runtime must recheck every omitted
+pair before trusting the results. The fixed graph compiler runs during
+snapshot creation. Calibration can also group live projections without
+freezing their parameters.
+
+**Reusing the cloud operators**
+
+The graph operations accept ordinary node and edge tensors. For example,
+the following calculation sums incoming edge scores for each of three heads.
+The fourth node has no incoming edges and gets a zero row.
+
+.. code-block:: python
+
+   import torch
+   from enerzyme.models.mp.ops.csr import FrozenCSR
+
+   i = torch.tensor([0, 0, 1, 2])  # receivers, sorted
+   j = torch.tensor([1, 2, 3, 1])  # senders in matching edge order
+   graph = FrozenCSR(i, j, size=4)
+   query, key = torch.randn(2, 4, 12)
+   scores = graph.head_dot(query, key, heads=3)
+   totals = graph.sum(scores)
+   assert totals.shape == (4, 3) and totals[3].eq(0).all()
+
+Keep edge state aligned with this order. With unsorted receivers, pass
+``allow_unsorted=True``. The layout stores the permutation for reduction
+and keeps every edge feature in its original row. Build both index
+orientations once per fixed topology. ``anchored_weights`` normalizes edge scores with
+a learned mass on the receiver. ``HeadBanks`` restarts the head ordering
+inside each packed feature bank.
+
+* ``mp.basis.hybrid`` evaluates a radial basis on squared distances. Its
+  ``pairs`` method also produces softened directions on a fixed graph.
+* ``mp.nn.field_norm`` provides ``BiasFreeRMSNorm`` and ``PerIrrepO3RMSNorm``.
+  The latter normalizes scalar, vector and rank-two fields separately.
+* ``mp.ops.gaussian`` computes overlap and shell features from covariances.
+* ``mp.ops.cartesian_messages`` builds pair invariants, updates polar edge
+  memory and reduces scalar-weighted Cartesian moments.
+
+Use the default PyTorch operations for training with force losses. With
+frozen weights and FP32 CUDA tensors, pass ``triton=True`` to ``FrozenCSR``
+to enable local kernels for a single coordinate derivative. The model
+chooses the grouping of projection weights and how to evolve the sites.
+None of these operators imports the upstream model.
+
+In the TUCIP preset, ``models/tucip/kernels.py`` connects these operations
+to the learned projections. The order of feature banks, the coupling of
+the seven state fields and the energy readouts belong to the preset.
+Reusing one operator in another network does not require adopting this
+state layout.
+
+**Choosing a contraction path**
+
+See :ref:`recipe-indexed-contractions` for the syntax. The typed
+representation in ``mp.recipe.contractions`` keeps the row domain
+separate from the spatial and channel axes. ``check`` validates the
+index incidence and canonicalizes spatial names. ``from_op`` exposes
+compatible existing gates, dot products and Cartesian contractions.
+The generic executable path reshapes each row to its logical axes.
+For three factors it selects the smallest intermediate by element
+count, accounting for singleton channels. This local estimate excludes
+strides and kernel launch costs.
+
+The static ``contract_kernel`` rule recovers scalar gates, Cartesian
+products and head operations. Ordinary downstream rewrites can then
+eliminate private gathers. The quadratic form implementation locates
+the two vector factors by their row and column indices. It also
+serves Gaussian directional variances. The SO(2) component norm
+uses the same component reduction as the sparse attention backward.
+
+A reduction can move inside a bilinear product when one input is
+constant within each destination row. For example,
+:math:`\sum_{e:i(e)=n} x_n^\mathsf{T} y_e = x_n^\mathsf{T}\sum_{e:i(e)=n} y_e`.
+The row proof requires a private product and a private gather indexed
+by the reduction target. The scalar gate rules reuse that proof.
+For ``sum_triplets`` the target is the outgoing edge. Reassociation can
+change rounding and require a wider accumulator, so ``factor_contraction``
+is an algebra search candidate with a workspace estimate. A free index
+retains its position even when the result is a vector or a dyad. An
+empty scatter must retain absent parameter gradients. The regression tests
+in :file:`test/test_recipe_indexed.py` cover both operand positions,
+multi-user barriers, rotations, force training and policy replay.
+
+During search, the local kernel substitutions form a single choice.
+The planner checks the type and layout of each product separately
+but skips arbitrary subsets of those substitutions. Downstream
+gather and reduction rules can still compete. With algebra enabled,
+the two examples above used to exhaust a budget of 128 alternatives.
+Grouping the local choices left 27 alternatives for ``indexed_attention``
+and 23 for ``order_attention``. Each retained the six rewrite families
+seen in its original search.
+
+To inspect mathematical coverage, run the preset audit.
+
+.. code-block:: bash
+
+   python -m scripts.audit_coverage --contractions --out coverage.json
+
+The audit counts products once per checked block definition, before
+fusion. Look up the equations in ``presets.<name>.contractions``, or in
+``recipes.examples.<example>.contractions`` for a standalone program.
+For instance the two ``ihd,ihd->h`` sites in ``order_attention`` measure
+different orders. Scheduling that block twice still yields two sites.
+
+Of 65 default presets built with the recipe backend, 55 expose a
+supported product. The 1,052 reported equations include 946 local
+products, 60 Clebsch–Gordan products, 16 terms of symmetric
+polynomials and 30 contractions inside Gaussian overlaps. See
+``contraction_families`` in the summary. The 502 angular coupling
+paths are counted separately in ``coupling_paths``. Several paths
+can contribute to a single output term. ``repeated_cg_inputs`` counts
+additional paths reading an already used ordered pair of input slots
+within one operator, broken down by operation. This describes potential
+reuse even for weight layouts without an executable sharing rule.
+The default presets have 117 such repeated reads across nine architectures.
+Of these, 17 occur in ``sparse_cg``. Inspection of generated e3nn 0.5.6
+graphs shows that 47 other outer products already feed two projections
+each (32 in EquFlash, 12 in Equiformer and three in TACE). Specialized
+paths can also avoid forming a full outer product. Inspect the lowered
+graph before assigning a cost to a repeated read.
+
+``weighted_projection_groups`` counts pairs of input slots with more
+than one output path and a channel-preserving weight matrix. The 65
+presets contain 80 such pairs with dynamic weights and four with shared
+weights. EquFlash has 56 dynamic pairs. Equiformer has 12 dynamic and
+four shared pairs. The remaining 12 dynamic pairs occur in BOTNet,
+MACE, MACE-Polar, NequIP and TACE. Counting pairs here differs from
+counting extra reads because one pair may have three or more outputs.
+
+**Lowering composite products**
+
+The :ref:`composite product report <recipe-composite-products>` and
+the planner use ``mp.recipe.products.Coupling``. The ordered paths
+come from the instruction generators used by the native modules.
+Keep the slots separate until all offsets are assigned. For example,
+``scalar_harmonics()`` pairs the output degree with its radial slot.
+The lowering permutes views of the weights and skips the full angular
+edge message. It requires a unique normalized scalar path for every
+output slot.
+
+For a square, two paths with inputs in opposite order and the same
+accumulator contribute a single effective coefficient tensor
+
+.. math::
+
+   D_{ijk} = w_a C^{(a)}_{ijk} + w_b C^{(b)}_{jik}.
+
+The ``exchange_cg`` candidate forms this tensor before contracting
+over nodes and channels. Both normalized weights and both saved
+coefficient tensors take part in the calculation. This preserves
+the sign of a reversed angular coupling and works with independently
+loaded buffers. Shared storage of the two inputs must follow from
+the same graph definition. Matching dimensions or equal output
+degrees in separate slots do not justify a merge.
+
+The ``shared_cg`` rule eliminates a different common subexpression.
+Let :math:`u` be a channel and :math:`a,b` the ordered input slots.
+For every group of paths reading this pair, form
+
+.. math::
+
+   P_{nu,ij} = x^{(a)}_{nui} y^{(b)}_{nuj}, \qquad
+   [Z^{(1)}\,\ldots\,Z^{(s)}] =
+      P [C^{(1)}\,\ldots\,C^{(s)}].
+
+Flatten the magnetic pair :math:`ij` into the contraction axis. Split
+the projected columns at the original output widths, apply each path
+weight and add to the corresponding accumulator. If exchange was folded
+first, use :math:`D` for those paths with both weights already included.
+The schedule stores only indices. Every invocation reads the current
+buffers and parameters. Groups with one path retain their original
+contraction order.
+
+In the first GRACE tower the 42 paths use 25 ordered slot pairs.
+After exchange folding there are 27 contributions and 15 pairs.
+``pair_groups`` in ``mp.equivariant.cg`` supplies the same grouping
+for reporting, workspace accounting and execution. Charge the concatenated
+coefficient bank once and the outer product and projected columns
+per channel per row. The row domain determines whether to multiply by
+the number of nodes or the block's edge count.
+
+For repeated bilinear forms, ``share_outer`` identifies the ordered
+pair of vector operands from their index incidence. It inserts one
+dyad before the first use and leaves each matrix read in place. In
+Gaussian overlap the dyad stays inside the pair operator. The existing
+specialized fixed-graph kernel retains priority when available.
+These algebraic choices account for temporary storage and require
+calibration for replay.
+
+:file:`test/fixtures/validation/composite_products.json` records the
+initial numerical checks and timings for exchange folding alone.
+The expanded comparison in
+:file:`test/fixtures/validation/shared_cg_replay.json` also tests
+shared projections. To run the named preset on independent molecules
+and on successive molecular dynamics frames, use
+
+.. code-block:: bash
+
+   python -m scripts.calibrate_layers --only grace --block-backend recipe \
+     --device cuda --dtype float32 --atoms 64 --holdout-seeds 81 102 41 63 73 113 941 1016 \
+     --algebra --expected-calls 500 --repeats 10 --replay --out grace.json
+   python -m scripts.calibrate_layers --only grace --block-backend recipe \
+     --device cuda --dtype float32 --hcg-frame 0 --holdout 1 2 3 4 5 6 \
+     --workspace-mib 128 --algebra --expected-calls 500 --repeats 10 --replay --out md.json
+
+Seeds 941 and 1016 have the same edge count as calibration seed 25.
+All six other seeds changed it. On these six molecules the policy
+selected the independently measured combination of ``exchange_cg``
+and ``shared_cg``. The edge reduction remained unchanged. End-to-end
+energy and force speedups over the unmodified graph ranged from 1.31
+to 1.39 on a single CPU thread in FP64 and from 1.44 to 1.45 on a
+V100 in FP32. In a separate test against exchange folding alone,
+shared projection improved the paired median by factors of 1.10 to
+1.16 on CPU and 1.20 to 1.21 on CUDA. That comparison used 32 and
+128 atoms, both frozen inference and backpropagation through forces.
+
+In the two-layer GRACE preset, one additional product operates on
+edges. ``Rule.node_subset`` lets the search rematch only node sites
+when a group spans both domains. The 32-atom search measured 11 graphs.
+Both devices selected the mixed group at 710 edges and the node group
+at 654, 656 and 732 edges. In a separate MACE recipe run, changing the
+edge count left no eligible graph. On CUDA its node candidate needed
+1,273 calls to recover the startup cost, beyond the 500-call horizon.
+
+On the 545-atom HcgC trajectory, frame zero had 31,082 directed edges.
+All six held-out frames had different counts from frame zero. On the
+V100 they passed verification and replayed both node rules. The median
+frame time fell from 40.95 to 28.38 ms and the median CUDA peak fell
+from 397.91 to 364.18 MiB. On one CPU thread with FP64 inputs the
+median fell from 1,039.42 to 903.24 ms. The CPU calibration skipped
+one mixed candidate that exceeded 128 MiB of estimated workspace.
+These measurements use initialized weights. They check numerical
+agreement and execution cost. No profile is installed by these experiments.
+
+The ``projection_probe`` section of the same fixture asks whether two
+projections of an outer product already shared by e3nn can also share
+a matrix multiplication. It tests the 256-channel shapes observed in
+EquFlash, with separate row weights applied after projection. On the
+V100 the FP32 forward speed ratio ranged from 0.94 to 1.25. Including
+the vector-Jacobian product gave 1.06 to 1.10. These are isolated
+operator timings. The following measurements exercise the complete
+energy and force pipeline.
+
+.. _recipe-uvu-projection:
+
+**Multi-output projections with independent weights**
+
+The ``uvu`` channel mode keeps the left channel ``u`` and sums over the
+right channel ``v``. Write ``e`` for an edge, ``p`` for an instruction
+and :math:`s(p)` for its destination slot. For a fixed pair of input
+slots, the contribution to that slot is
+
+.. math::
+
+   Z^{s(p)}_{euk} \mathrel{+}=
+       \sum_{vij} X_{eui} Y_{evj} C^p_{ijk} W^p_{euv}.
+
+The coefficient includes the path normalization. Shared weights omit
+the ``e`` axis. Each instruction keeps its own contiguous block of
+:math:`u\times v` weights even when another instruction writes the
+same slot. ``Coupling.weighted_groups()`` groups by ordered input slots
+and carries the path number, weight offset, output slot and magnetic
+dimension. Matching degrees alone do not establish that two slots
+hold the same data. See :ref:`recipe-weighted-paths` for a sparse
+example in which radial order and output order differ.
+
+Concatenate the columns of :math:`C^p` across paths, then compare two
+orders of evaluation for each group.
+
+* ``project_uvu`` forms :math:`X_{eui}Y_{evj}` once and projects the
+  flattened :math:`ij` axis to all magnetic columns together.
+* ``factor_uvu`` first contracts :math:`Y_{evj}` with the concatenated
+  matrix along :math:`j`. A batched matrix product then contracts
+  :math:`X_{eui}` along :math:`i`. This avoids the full outer product.
+
+Both split the result into path views, apply the independent weights
+and accumulate in instruction order. The schedule contains indices
+and sizes. The code reads the live coefficients, normalization and
+shared weights on each call, including after a checkpoint reload.
+Specialized scalar paths use the corresponding scalar product or
+normalized identity. The Equiformer binding adds its separately owned
+radial offset before either schedule. An incompatible instruction
+layout or missing coefficient buffer declines the candidate and runs
+the original module.
+
+Search offers each order on all matching blocks and on a prefix to
+bound temporary storage. A second order can cover the remaining
+blocks. To bound the search, prefixes and mixed schedules are tried
+on the original and greedy graphs. Full schedules can combine with
+other rewrites throughout the search. The estimate counts packed
+coefficients and row-dependent
+intermediates, including the extra weight reduction for multiple
+right channels. Runtime measurements also check peak allocation.
+Edge schedules require a matching neighbor count.
+
+.. code-block:: bash
+
+   python -m scripts.calibrate_layers --only equiformer --block-backend recipe \
+       --device cuda --dtype float32 --atoms 36 --mode frozen --algebra \
+       --max-variants 12 --workspace-mib 64 --expected-calls 500 \
+       --repeats 8 --holdout-seeds 245 81 --replay --out local.json
+
+See :file:`test/fixtures/validation/weighted_projections.json` for the
+per-case settings, verification errors and independent geometries.
+The table uses independent geometries with the same edge counts as
+calibration. It compares median FP32 step times in milliseconds before
+and after applying the saved policy. Frozen steps include energy and
+forces. Training steps also backpropagate the energy and force loss.
+The CPU used one Xeon Gold 6248 thread. CUDA used a V100. Weights
+were initialized with seed 241.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Preset
+     - Device and mode
+     - Atoms / edges
+     - Schedule
+     - Plain ms
+     - Replay ms
+     - Budget MiB
+   * - EquFlash
+     - CPU frozen
+     - 8 / 56
+     - ``factor_uvu``
+     - 503.89
+     - 317.94
+     - 512
+   * - EquFlash
+     - CUDA frozen
+     - 12 / 128
+     - ``project_uvu``
+     - 143.15
+     - 134.39
+     - 512
+   * - EquFlash
+     - CUDA train
+     - 8 / 56
+     - ``project_uvu``
+     - 413.48
+     - 366.87
+     - 256
+   * - Equiformer
+     - CPU frozen
+     - 36 / 608
+     - Reference
+     - 84.91
+     - 86.47
+     - 64
+   * - Equiformer
+     - CUDA frozen
+     - 36 / 608
+     - ``project_uvu``
+     - 51.90
+     - 47.59
+     - 64
+   * - Equiformer
+     - CUDA train
+     - 8 / 52
+     - ``project_uvu``
+     - 138.81
+     - 131.39
+     - 256
+
+EquFlash used the same projection order in eight blocks. At 128 edges
+the compiler estimated 324.1 MiB of workspace. CUDA peak allocation rose
+from 349.32 to 377.47 MiB. Equiformer projected five sites, including
+the degree embedding and two shared value products. The CPU policy
+kept the reference for Equiformer.
+
+A separate 32-atom EquFlash case at 710 edges failed verification on
+seed 207. The largest absolute FP64 force component on that geometry
+was about 8,732. Across eight FP32 evaluations even the unmodified
+graph varied by up to 0.000270 in the elementwise metric, above the
+0.0001 tolerance. The corresponding variation on calibration seed 25
+was 0.00000573. Replaying with ``--holdout-seeds 207 81`` disabled
+all five candidates in that profile. The failure is included in the
+fixture and excluded from the timing table.
+
+.. _recipe-full-projection:
+
+**Full channel products and neighbor sums**
+
+For ``uvw``, the output has an independent multiplicity ``w``.
+Let :math:`A^p_{euvk}=\sum_{ij}X_{eui}Y_{evj} C^p_{ijk}`.
+For receiver :math:`n`, a shared map can move outside the sum,
+
+.. math::
+
+   Z^{s(p)}_{nwk} \mathrel{+}=
+   \sum_{uv} W^p_{uvw}\left(\sum_{e\to n} A^p_{euvk}\right).
+
+``reduce_product`` pools the concatenated angular columns of an
+ordered pair before applying these shared channel maps. For a dynamic
+map :math:`W^p_{euvw}`, the channel contraction must stay inside the
+edge sum. The compiler groups paths by their left input slot, weights
+them, pools one group at a time and restores the declared output order
+on the destination rows. This also works for multi-output ``uvu``
+products. A scalar envelope can multiply the narrower input before
+projection. The choice preserves a shared weight bank and avoids
+allocating an edge copy of every weight. ``Dataflow.private`` guards
+both the product and any absorbed envelope. Source- and destination-row
+workspace estimates use their respective domains.
+
+``project_uvw`` also handles products without a sum. The report field
+``channel_mix`` and the audit's ``full_channel_products`` distinguish
+the following cases.
+
+* ``species`` uses integer labels only for the one-hot table supplied
+  by the graph. This selects a matrix per atom for MACE and BOTNet.
+* ``unit`` eliminates a single scalar generated by ``ones``, as in
+  the standalone Equiformer recipe.
+* ``scalar`` multiplies by a supplied scalar before applying the
+  shared channel matrix. The Equiformer binding reads the live
+  attribute, applies the original biases and keeps the gate separate.
+* ``dense`` contracts all scalar attributes with the weight bank
+  before acting on the left features. This keeps derivatives with
+  respect to learned embeddings such as those in NequIP.
+* ``shared`` and ``row`` retain general angular coupling. See
+  :ref:`recipe-full-channels` for a complete dynamic example.
+
+The two orders have different costs. On a V100 with 12 atoms and 128
+edges, EquFlash selected ``project_uvu``. With 64 atoms and 1,958 edges
+it selected ``reduce_product`` during calibration. On holdout seed
+941, frozen FP32 energy and force time fell from 210.44 to 199.65 ms,
+and CUDA peak allocation fell from 2,634.41 to 2,615.80 MiB. The search
+used a 6,144 MiB workspace budget. At 1,720 edges the policy reverted
+to the reference, whose repeated evaluation exceeded the tolerance.
+Seed 1016 at 1,958 edges also failed verification with the selected
+graph, so replay rejected the entire 64-atom FP32 inference profile.
+At 64 atoms the FP32 training reference failed the gradient repeat
+check. Treat training and inference as separate workloads.
+
+On the same 1,958-edge holdout in FP64, EquFlash training took
+1,293.98 ms per step with the original graph and 993.60 ms with
+``reduce_product`` at eight sites. This includes backpropagation
+through both energies and forces. CUDA peak allocation fell by
+811 MiB. The largest elementwise error across 66 parameter gradients
+on seed 941 was :math:`3.33 \times 10^{-13}`, below the FP64
+tolerance of :math:`10^{-8}`. A second holdout with the same number
+of edges (seed 1016) failed the gradient check at
+:math:`6.08 \times 10^{-5}`. The replay guard therefore rejects
+this training profile. The initialized model produces a maximum
+absolute force component above 3.6 million on seed 1016. Across
+eight FP64 reference evaluations, the largest elementwise gradient
+variation reached :math:`1.10 \times 10^{-4}`. PyTorch deterministic
+mode made four reference evaluations agree exactly. Even in that mode,
+the fused graph differed from the reference by
+:math:`8.11 \times 10^{-5}`. Reproducible execution alone cannot
+guarantee that a reordered contraction passes the gradient check.
+To include both holdouts, run
+
+.. code-block:: bash
+
+   python -m scripts.calibrate_layers --only equflash --block-backend recipe \
+       --mode train --device cuda --dtype float64 --atoms 64 --holdout-seeds 941 1016 81 \
+       --replay --algebra --max-variants 7 --workspace-mib 11500 \
+       --expected-calls 500 --repeats 8 --out local.json
+
+On one CPU thread the MACE policy combined ``project_uvw`` with
+``factor_uvu``. The 32-atom holdout fell from 18.15 to 17.26 ms.
+NequIP kept its original graph. Transferring a BOTNet node projection
+to a different edge count slowed one run from 12.83 to 13.63 ms.
+On the GPU, the dynamic example combined ``degree_modulate_sum``
+and ``project_uvw`` at 504 edges (6.19 to 5.73 ms). Its CPU search
+kept the reference. The models used initialized weights. See
+:file:`test/fixtures/validation/channel_mixing.json` for controls,
+error checks and the cost of competing schedules.
+
+:file:`test/fixtures/validation/indexed_contractions.json` records two
+paired FP32 energy and force benchmarks on a V100 at 64, 216 and 384
+atoms. The static plan includes all enabled recipe rewrites. Relative
+to unoptimized execution, the median paired speedups ranged from
+1.16 to 1.18 across the two examples. Selecting just the new
+``factor_contraction`` in the indexed example reduced the extra peak
+allocation by 6.5–7.1% and took about 1% longer. Calibrate on the
+intended device before selecting it.
+
+**Extending fixed graph execution**
+
+Start with :ref:`recipe-fixed-graph`. For a single functional FX block
+that owns its parameters, call ``mp.recipe.freeze_block(block.fn, graph)``.
+The returned module takes the original arguments. Its ``fixed_ops``
+attribute records the selected operations. Freeze only uninstrumented
+evaluation code with immutable inputs and no side effects.
+
+* Expose ordinary matrix projections as ``nn.Linear`` calls. The FX pass
+  groups reads of one definition with compatible device, dtype and
+  input width. A chain of groups reads the newly produced slices.
+  The algebra search records live parameter paths on the checked program
+  so the same grouping can run during training. A bound activation,
+  an existing radial cache or a distinct input can prevent a match.
+* Emit ``sparse_head_dot``, ``sparse_weighted_sum`` or ``scatter_sum``
+  from the standard graph operators. A dot of two endpoint gathers
+  multiplied together and a full-width edge filter also qualifies.
+  The pass keeps any gathers used by other branches. The backward of a
+  weighted sum uses the same edge dot and a sum on the reverse graph.
+* For a distinct graph domain, extend ``mp.recipe.fixed.FixedLowering``
+  and bind its fields to that domain. Emit an optimized call only when
+  the actual input definitions prove its assumptions. Returning
+  ``None`` keeps the ordinary operation. For example, the Cartesian sum
+  needs a harmonic of the same direction and sender-side values. The
+  live graph can contain a second attention branch or a new residual.
+  Only unused values disappear after all consumers have been emitted.
+
+Exercise rewiring and the coordinate derivative with
+:file:`test/test_fixed_recipe.py`, :file:`test/test_graph_primitives.py`
+and :file:`test/test_recipe_tucip.py`. Check the force-loss backward
+of live projections with :file:`test/test_recipe_algebra.py`.
+
+To check the independent site recipe and its force-loss gradients, run
+
+.. code-block:: shell
+
+   python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipes/mobile_sites.yaml --mode training --require-projection --dtype float64
+
 The results in :file:`test/fixtures/validation/recipe_migration.json`
 cover 67 named examples. The ``unbound`` and ``missing`` lists are both empty.
 The former checks for a live preset binding and the latter for a shipped
@@ -1003,7 +1538,7 @@ continuation, layer fusion, isolated atoms and strict loads in both
 directions. The two NewtonNet variants use different templates and share
 their native embedding and head conventions.
 
-All 64 named defaults pass strict checkpoint loading in both directions
+All 65 named defaults pass strict checkpoint loading in both directions
 with ``block_backend: recipe``. The CPU migration probe checks energy,
 forces, parameter gradients and gradient participation in FP32 and FP64.
 
@@ -1014,7 +1549,7 @@ programs for which the search found no alternate execution. Each
 ``bound.rewrite_search`` records the operations encountered and whether
 the algebra search reached its limit of 128 variants. These counts
 describe the actual program after cutting the native embedding and head
-boundaries. All 64 defaults have at least one candidate. Twelve hit the
+boundaries. All 64 defaults in that report have at least one candidate. Twelve hit the
 limit. Use calibration on the target device before enabling an alternative.
 
 **Multiple calls per interaction**
@@ -1908,8 +2443,9 @@ following commands to check a different workload.
    OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding alignn \
        --device cuda --cuda-inference native --sizes 32 32 --repeats 12
 
-The radial probe now observes a pre-Core ``rbf`` producer in each of
-the 64 named default stacks with optional dependencies installed.
+The radial probe observed a pre-Core ``rbf`` producer in each of
+the 64 named default stacks in this audit. The later :doc:`TUCIP <user_guide/models/tucip>`
+preset also exposes its initial cloud basis in a pre-Core layer.
 This counts providers, including the original-edge XequiNet embedding.
 It does not imply that every interaction has static geometry.
 PENNe still expands distances to moving sites in each interaction and
@@ -2255,6 +2791,448 @@ tests apply per candidate. Combined effects, total peak memory and the
 cost of compiling again for another specialization require a full replay.
 No forward invokes a timer or fits a device-specific curve.
 
+.. _numerical-diagnosis:
+
+**Diagnosing numerical differences**
+
+Use ``scripts.diagnose_numerics`` to investigate a rejected rule without
+writing a profile. It selects the isolated candidate with the most sites
+for that rule within the search budget. A tie between different plans,
+a missing candidate or a fallback raises an error. The rest of the model
+uses the same calibration baseline on both sides. For example, run
+
+.. code-block:: bash
+
+   python -m scripts.diagnose_numerics --mesh-side 3 --dtype float32 \
+       --operation drude_mesh_field --fp64-anchor --out mesh.json
+   CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m scripts.diagnose_numerics \
+       --only equflash --device cuda --dtype float64 --deterministic \
+       --atoms 64 --seed 1016 --operation reduce_product --max-variants 7 \
+       --workspace-mib 11500 --loss forces --out force.json
+
+The first command runs periodic PENNe on CPU. The second runs a large
+synthetic training example that can require several GiB of device memory.
+For an existing checkpoint, use the Python interface on a representative
+batch, with autograd enabled and the model in its intended mode.
+
+.. code-block:: python
+
+   from scripts.diagnose_numerics import diagnose
+
+   report = diagnose(model, batch, "project_uvu", repeats=4, fp64_anchor=True)
+   print(report["comparison"]["gradients"])
+   print(report["against_fp64"]["reference"]["errors"])
+
+Read the results in this order.
+
+#. **Check the control.** Compare the original graph with itself and the
+   candidate with itself. Each run resets the Torch RNG on a private model
+   copy. Two warmup pairs keep startup effects visible in ``first_to_warm``.
+   Check ``reference_repeats``, ``candidate_repeats`` and ``paired_repeats``
+   for later variation. Stateful layers, stochastic forwards and different
+   reduction schedules can complicate these comparisons.
+#. **Locate the difference.** ``comparison`` describes the first warm pair.
+   A missing gradient, a nonfinite entry or a layout change invalidates it.
+   For a reference entry :math:`x` and a candidate :math:`y`, the check is
+   :math:`|y-x|/(1+|x|)` at every entry, with limits of ``1e-4`` for FP32 and
+   ``1e-8`` for FP64. Each section reports the failing count, strict sign
+   reversals among those failures, the worst tensor and flat index, and
+   the relative L2 difference over the concatenated section. A small L2
+   difference alone cannot certify small components. It is undefined for
+   a zero reference norm.
+#. **Check precision separately.** ``--fp64-anchor`` promotes the same FP32
+   inputs and weights and runs the original graph in double precision.
+   Compare both arms to this control. It still uses the model's cutoffs,
+   regularization and discretization. It cannot validate these modeling
+   choices or recover information already lost when storing the inputs.
+#. **Separate loss terms.** For training use ``--loss energy``, ``forces``
+   or, on the mesh, ``stress``. The joint loss adds mean squared energy,
+   mean squared force and, where enabled, squared Frobenius stress.
+   Frozen inference still computes forces. Compare several geometries
+   with the same edge count, then exercise changed neighbor lists.
+
+The initialized examples in
+:file:`test/fixtures/validation/numerical_diagnosis.json` show why these
+controls matter.
+
+* On one 64-atom EquFlash geometry, recomputing each of eight reduced
+  products with identical operands gave a maximum local relative L2
+  difference of ``1.65e-16`` or less in FP64. Peak input magnitudes grew
+  from 4 to nearly 5,000. The final gradient differed by ``1.06e-11`` in
+  relative L2, yet 9,908 entries exceeded the pointwise limit. Scaling
+  the convolutions by the square root of the mean degree suppressed this
+  amplification. Changing ``conv_denominator`` changes the model and
+  requires separate model validation.
+* In periodic PENNe on CPU, the FP32 energy-only comparison failed for 85
+  gradient entries. The separate force and stress checks passed. Both
+  FP32 paths differed more from the promoted graph than from each other.
+  In TUCIP, deterministic FP32 sharing of the outer product passed against
+  the original, yet both paths failed the FP64 control.
+* At the same precision, the five-site Equiformer ``project_uvu``
+  candidate passed every check on two eight-atom inputs. Both paths
+  also passed against their FP64 control. This evidence is specific to
+  the sampled weights and geometries.
+* An approximation can be more accurate than the direct expression.
+  In the earlier TUCIP kernel, the small-distance series
+  kept the FP32 radial second derivative within ``1e-7`` of a longer
+  double-precision series for unit scale. Just beyond the series branch,
+  the direct expression lost about ``1e-3`` in that derivative. None of
+  the 792 cloud pairs evaluated in the three 12-atom controls fell in
+  the tested interval, so this local hazard cannot explain those runs.
+* Even exact algebraic identities can lose precision. With real input
+  1, imaginary input 0 and weights 1 and :math:`2^{24}`, the three-product
+  SO(2) algorithm rounds the sum of the weights to :math:`2^{24}` in FP32.
+  Subtracting the imaginary weight loses the entire real component.
+  Test imbalanced channels and the actual weight distribution before
+  selecting a contraction.
+* Check analytic invariants independently. Expanded polynomial windows
+  can turn negative just inside the cutoff. Use a factored polynomial
+  and its derivatives as a control. The DPA3 exponential switch guards
+  the inner exponent where the outer gate and its first two derivatives
+  already round to zero, avoiding nonfinite derivatives on the tail.
+
+.. _conditioning-probe:
+
+**Measuring sensitivity without a rewrite**
+
+Use ``--conditioning`` in place of ``--operation``. This mode uses the
+named model's ordinary backend, disables optional layer plans and
+runs both sides in double precision. For example, run
+
+.. code-block:: bash
+
+   CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m scripts.diagnose_numerics \
+       --only equflash --atoms 64 --seed 1016 --dtype float32 \
+       --device cuda --deterministic --conditioning --direction-seed 0 \
+       --out response.json
+
+The probe rounds the input coordinates to FP32 once, moves each component
+to an adjacent FP32 number in a seeded random direction, then promotes
+both coordinate sets to FP64. Parameters and other inputs stay fixed.
+Block hooks compare sender and receiver indices where available and
+reject a changed observed neighbor list. ``blocks`` tracks scalar and
+equivariant node states in execution order. The response for a quantity
+:math:`f` is
+
+.. math::
+
+   A_f = \frac{\lVert f(R+\delta R)-f(R)\rVert_2 / \lVert f(R)\rVert_2}
+              {\lVert\delta R\rVert_2 / \lVert R\rVert_2}.
+
+A zero reference norm gives an undefined relative change. Check
+``repeat_gradients`` and ``repeat_outputs`` on the identical input before
+interpreting the perturbation. This finite difference measures a single
+direction. It depends on the coordinate origin, weights, batch and loss.
+It does not estimate a worst-case bound. Keep the probe separate from timing.
+
+In three directions on the initialized 64-atom EquFlash example above,
+the joint gradient amplification ranged from 159,942 to 183,713.
+With ``--core-params '{"conv_denominator":5.531161722459396}'`` the
+same three probes ranged from 0.57 to 1.08. This ablation changes the
+model. The default denominator and checkpoint convention are unchanged.
+See :file:`test/fixtures/validation/stability_controls.json` for the
+per-block results and comparisons with Equiformer, TUCIP and SchNet.
+
+**Validating stable primitives**
+
+For the polynomial windows, evaluate the factored form that vanishes
+at the closer endpoint. If :math:`x=r/r_c`, the outer form is
+:math:`(1-x)^q \sum_{i=0}^{p-1}\binom{q+i-1}{i}x^i`.
+Near the origin exchange :math:`p,q` and :math:`x,1-x` and take the
+complement. The covalent ZBL CUDA path uses the corresponding factored
+first and second derivatives. Check both signs, the values outside
+support and mixed derivatives with respect to distances and radii.
+
+For the Gaussian Coulomb potential shared by TUCIP and SO3LR, use
+:math:`u=(ar)^2` and expand :math:`\mathrm{erf}(\sqrt{u})/\sqrt{u}`
+through degree 7 in FP32 and degree 12 in FP64 for :math:`u\leq 1/4`.
+Feed safe arguments to *both* branches before selecting a value. Check
+the analytic limit at coincidence and the derivative used in the
+force shift. ``VecLayerNorm`` evaluates FP16 and BF16 inputs in FP32
+before casting back, retaining its existing normalization floor.
+The independent boundary tests are in :file:`test/test_stable_numerics.py`.
+
+A charge correction has a subtraction in its backward as well as in
+its forward pass. Rounding before summing the shared bias gradient
+can undo a more accurate mean. The optional ``include_readout`` path
+uses the layer stack at construction to keep this reduction in FP64.
+Its nonpersistent dtype buffer follows ``model.to(...)``. In the
+two trained SchNet fixtures the extended path reduced charge bias
+gradient errors on CPU and V100. Interaction parameters on FF07
+still exceeded the pointwise limit with this change alone. See the local accumulation examples
+in :doc:`/user_guide/operations/performance`.
+
+.. _local-precision-search:
+
+**Inferring local precision before fusion**
+
+Start with the trained module in its intended mode. Use an FP32 batch and
+provide one or more separate validation batches. Run offline with autograd
+enabled and autocast disabled, before wrapping the model in a compiler or
+creating an optimizer. A static inspection does not need a batch.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.fusion import explain_layers
+   from enerzyme.models.mp.precision import compile_precision
+
+   choices = explain_layers(model)
+   for key in ("precision_regions", "core_precision_regions"):
+       for region in choices[key]:
+           print(region["operations"], region["params"])
+
+   prepared, evidence = compile_precision(
+       model, batch,
+       calibration_batches=[second_training_batch],
+       holdouts=[validation_batch],
+       loss_reduction="sum",
+       tolerance=1e-4,
+       max_variants=16,
+       exhaustive=True,
+   )
+   for row in evidence["candidates"]:
+       print(row["regions"], row["verified"], row.get("accuracy"))
+   if evidence["verified"]:
+       model = prepared
+
+The first group, also returned by ``precision_regions(model)`` in
+``mp.precision``, ends at reductions with known rounding boundaries. ``EdgeEnergyReduce`` can widen its sum and normalization.
+For ``EnergyReduce`` and ``ChargeConservation`` the compiler walks
+the specific versions of ``Ea`` or ``Qa`` consumed by the reduction.
+It can keep an arbitrary number of preceding ``AtomicAffine`` operations
+in FP64 while an unrelated layer uses other fields. It stops at an
+additional reader, field alias, conditional producer, shared producer,
+hook or opaque access to the input dictionary. A compatible final dense
+readout can also retain its bias through centering. This path leaves the
+matrix product in FP32 and rounds the other channels after the affine.
+The compiler evaluates the original settings first. Each expansion adds
+one reduction or one private producer. The queue visits combinations in
+order of the number of added operations, breaking ties by layer indices.
+``max_variants`` counts alternatives beyond the baseline. The first
+passing configuration wins. ``exhaustive=True`` continues collecting
+evidence within the same budget. A wider candidate may fail after a
+narrower one passes. The ordering minimizes scope and makes no assumption
+about which GPU runs an FP64 operation fastest.
+
+**Following a gradient error into the Core**
+
+If the first group fails, the remaining budget covers the second group,
+``core_precision_regions``. Set ``search_core=False`` to disable this phase.
+Read ``evidence["core_search"]`` to find the following information.
+
+* ``anchor`` indexes the candidate whose postprocessing is retained.
+  When the worst original gradient belongs to the head, prefer a
+  measured correction covering that parameter over an unrelated
+  reduction that happens to bring its error below the limit.
+* ``residual_parameter`` identifies the worst remaining gradient above
+  the bound. The compiler locates each execution of its block on the
+  schedule. A parameter can have several uses.
+* ``boundaries`` records the largest scaled discrepancy in each observed
+  state and, in training, in its loss derivative. Register the gradient
+  probes after computing forces and stress so they see the training
+  backward pass. Reject a trace that disagrees with unobserved execution.
+  In evaluation only the forward states guide selection.
+
+Try the failing block, its immediate producers and intervals covering
+them before distant operations. Prefer short spans and standalone
+projections, then larger loss-derivative discrepancies. These signals
+rank trials. Every trial must still pass the end-to-end checks below.
+The search has a finite budget and does not prove global minimality or
+select the fastest passing configuration.
+
+Inside one span, use differentiable FP64 views of the current weights
+and cast declared floating inputs at entry. Round the state on exit
+and round side outputs tapped by a head. Preserve checkpoint keys,
+integer indices and the optimizer's FP32 parameters. The index in
+``steps.i`` is the zero-based execution position. A tied block can run
+at different precisions on different steps. A private linear projection
+can also form its own closed span. Disable cross-layer reuse of projections
+and windows that would hand an already rounded value to a wider step.
+
+For example, the following TUCIP Core parameters keep precision through
+the subtraction of neighboring cloud centers and the initial radial
+basis. A second span widens the embedding. The public output of the
+preprocessor is rounded between the two spans. The centers used for
+discrete neighbor selection keep their original precision.
+
+.. code-block:: yaml
+
+   precision_spans:
+     - [pre_sequence.0.centers, pre_sequence.0.displacement, pre_sequence.0.radial]
+     - [embed]
+
+To expose a new stateless stage, declare ``precision_fields`` as a tuple
+of the floating ``GraphContext`` fields it reads, possibly empty.
+Embedding data fields come from ``input_fields``. A message can declare
+``precision_projections`` for private linear submodules. A preprocessor
+can implement ``precision_paths()`` and ``bind_precision_path(path)`` to
+own its rounding boundaries. Implementations must preserve the public
+layout and discrete topology. Avoid mutable state and hidden tensor
+inputs. Hooked stages, scripted modules and batch normalization prevent
+a span from crossing that stage. The builder checks a requested list
+against the supported paths, including order and contiguity.
+
+**Calibration and independent validation**
+
+The reference promotes the same weights and floating inputs to FP64 in
+an unfused copy. Check first and repeated calls under the same torch RNG.
+Reference repetitions must agree within the tighter of the requested
+tolerance and ``1e-8``. For every candidate compare each element to the
+reference using ``abs(candidate - reference) / (1 + abs(reference))``.
+Validate energy, forces, atomic energies, charges, dipole and the available
+physical terms. Training adds every participating parameter gradient of
+the squared energies and forces with ``mean`` (default) or ``sum``
+reduction. ``stress=True`` also checks a single periodic system's stress
+and adds its squared Frobenius norm to the loss. Preserve the public
+tensor layouts, gradient participation and dtypes. Compare repeat calls
+at candidate precision as well. An unstable reference, failed search or
+failed holdout leaves the original precision settings in place.
+The primary batch and optional ``calibration_batches`` all participate
+in selection. The first failing baseline input guides the search.
+For multiple inputs, ``calibration_focus`` identifies that batch (zero
+is the primary input). Each candidate records the checks it ran under
+``calibration``. Stop on a failing input to avoid redundant probes.
+Only after selection do holdouts check the winner. They can veto it
+and never select a replacement.
+
+The return value is a clean copy without a fusion plan. Build the optimizer
+on that copy, or merge the selected layer arguments into the original
+configuration and reload the same checkpoint. A precision change changes
+the program signature. Calibrate fusions again on the accepted baseline.
+``scripts.calibrate_layers --auto-precision`` performs these two phases
+in order with initialized parameters and the mean training loss. The
+second phase still checks both its baseline and the FP64 reference.
+An unverified precision result produces no fusion records for that model.
+The decision is specific to the inputs, loss, weights and device tested.
+
+**Reproducing the trained checkpoint comparison**
+
+.. code-block:: bash
+
+   PYTHONPATH=. PYTHONHASHSEED=0 CUBLAS_WORKSPACE_CONFIG=:4096:8 \
+     python scripts/bench_precision.py test/fixtures/main_legacy/schnet_default.pt.gz \
+       --device cuda --repeats 16 --out precision.json
+
+Repeat with ``--device cpu`` and ``schnet_ff07.pt.gz``. The benchmark
+uses a 2,000-atom synthetic geometry with 83,828 directed edges and a
+held-out batch of 32 molecules with 20 atoms each. It evaluates all
+12 combinations, including the original, under the sum objective.
+The entries below are the largest scaled gradient errors on the large
+geometry for the default checkpoint.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Scope
+     - CPU
+     - V100
+   * - Original
+     - 4.73e-4
+     - 1.48e-3
+   * - Charge centering
+     - 5.44e-3
+     - 1.71e-3
+   * - Affine through centering
+     - 6.51e-4
+     - 4.14e-4
+   * - Bias through centering
+     - 7.19e-5
+     - 6.64e-5
+   * - Bias through centering plus energy sum
+     - 1.26e-4
+     - 7.64e-5
+
+Both devices selected the bias-through-centering region at ``1e-4``.
+Holdout gradient errors were 9.60e-6 and 1.56e-5 respectively.
+Rebuilding from ordinary layer arguments reproduced the selected
+outputs and gradients exactly. The median selected/original time ratios
+over 16 alternating pairs were 0.989 on CPU and 1.018 on V100.
+The FF07 checkpoint had no passing combination of these postprocessing
+regions on either device. See :file:`test/fixtures/validation/auto_precision.json`
+for the original comparison and initialized-model controls.
+
+**Measuring Core precision on SchNet and TUCIP**
+
+The trained SchNet FF07 fixture uses the same systems and sum objective
+as above. The TUCIP preset uses initialized weights (seed 241), eight
+atoms, mean reduction, calibration seed 25 and validation seed 44.
+Repeat with ``--device cpu`` and with ``--block-backend recipe``.
+Run the audit on the native model to measure transfer after selection.
+
+.. code-block:: bash
+
+   export PYTHONPATH=. PYTHONHASHSEED=0 CUBLAS_WORKSPACE_CONFIG=:4096:8
+   python scripts/bench_precision.py test/fixtures/main_legacy/schnet_ff07.pt.gz \
+       --block-backend native --first --device cuda --out ff07.json
+   python scripts/bench_precision.py --preset tucip --block-backend native \
+       --first --device cuda --audit --out clouds.json
+
+Both implementations chose the same regions and rebuilt exactly from
+the reported layer parameters. The table gives the largest scaled
+gradient error and the median ratio of selected to original training
+time over 12 alternating pairs on the native path.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Workload
+     - Original
+     - Selected
+     - Holdout
+     - Time ratio
+   * - FF07 CPU
+     - 3.91e-3
+     - 6.30e-5
+     - 1.60e-5
+     - 1.004
+   * - FF07 V100
+     - 3.84e-4
+     - 1.81e-5
+     - 9.65e-6
+     - 1.089
+   * - TUCIP CPU
+     - 1.56e-3
+     - 6.19e-5
+     - 1.87e-5
+     - 1.005
+   * - TUCIP V100
+     - 1.58e-3
+     - 8.42e-5
+     - 2.04e-5
+     - 1.001
+
+Both SchNet runs retained the bias through charge centering. The CPU
+added only ``steps.0.message.pre``. The V100 needed ``embed`` through
+``steps.0``. TUCIP initially exceeded the bound in thousands of gradient
+elements despite small output errors. The V100 selected the first
+geometry span shown above. The CPU also selected the embedding.
+
+On 16 additional TUCIP geometries (8 and 16 atoms, seeds 1 through 8),
+the selected plan passed all 16 on CPU and 15 on V100. One V100
+gradient error reached 1.35e-4. To include that difficult input in
+a separate search and test the resulting plan on new molecules, run
+
+.. code-block:: bash
+
+   python scripts/bench_precision.py --preset tucip --block-backend native \
+       --first --device cuda --calibration-seeds 2 --max-variants 32 \
+       --audit --audit-start 101 --out clouds-multiple.json
+
+The CPU kept the same spans. The V100 kept the center and displacement
+calculations wide, rounded at the geometry boundary, then widened the
+embedding through the third interaction. Each device passed the two
+calibration inputs and the holdout. In an independent single-step audit on seeds
+101 through 108, each passed 15 of 16 geometries. The remaining case
+exceeded the bound for the gradient of ``blocks.2.cov_mlp.2.weight``
+on the 16-atom input with seed 103. Its largest scaled gradient error was 5.53e-4 on CPU and 1.43e-4
+on V100. The original V100 path passed that case. Increasing precision
+over a larger subgraph can change cancellation elsewhere. Include
+representative sizes in the holdouts before deploying a plan. The audit
+reports transfer after selection and cannot change the winner.
+See :file:`test/fixtures/validation/core_precision.json` for the measurements.
+
+**Contraction rules and replay**
+
 The recipe contraction pass lowers a private concatenation tree to
 an ordered set of column slices of the original affine map. Preserve
 the declaration order of embedding modules separately from the column
@@ -2322,9 +3300,33 @@ For ordinary replay, index verified graphs by program signature. Skip
 workspace estimation for graphs with no potentially profitable record
 at the current horizon and memory budget. First resolve duplicate paths
 on dormant stages, then filter candidates in their original order.
-Every remaining record still needs a full target and workload match.
 ``trace_fusions()`` reports the full set of active choices and rejection
-reasons. A timed calibration trial only needs its requested graph.
+reasons. A timed calibration trial only runs its exact requested graph.
+
+**Matching a changed neighbor list**
+
+An exact match has priority, including a rejected or ambiguous record
+for that graph. For :ref:`replay across edge counts <recipe-neighbor-replay>`,
+``mp.recipe.execution._node_local`` compares the live candidate with the
+reference. It checks both sides of the diff, including deleted producers,
+inserted intermediates and all changed input and output ports. Every
+changed operation must be a known row-local computation on node tensors.
+A reduction that returns nodes still reads edges and fails this check.
+Grouped radial projections, staged bindings and edge, triplet or slot
+workspace also exclude this fallback. The proof comes from the live
+program. A saved profile cannot grant this permission.
+
+For such a candidate, ``_node_workload`` removes just the common positive
+edge count from the leading input axis and each block's edge count.
+All blocks must use that edge count and zero triplets. The number of
+blocks, node count, strides, remaining dimensions, gradient flags, target
+and graph identity must match. Each source count needs one verified
+record with confirmation and the search-wide timing screen. A skipped,
+ambiguous or unprofitable source vetoes transfer. After checking both
+memory budgets and the call horizon, rank by the smallest net saving
+over all matching source counts. Exact eligible candidates rank ahead
+of transferred ones. The trace preserves the actual workload and reports
+the supporting counts separately in ``source_edges``.
 
 Calibration checks that the reference reproduces its own outputs and
 gradients within tolerance. If this fails, the recipe stays on the
@@ -2466,7 +3468,8 @@ multiplied by :math:`G`, exceeds 0.05. Extend short confirmations enough
 that winning all pairs could pass. This is a conservative screen for
 timing noise. Shared host load can correlate trials, so an independent
 replay is still important. The profile indexes records by graph ID and
-then checks the full workload and target. Duplicate matches still fail.
+then checks the target and workload under the matching rules above.
+Duplicate measurements at a single shape still fail.
 
 For a single periodic system, ``mp.calibration`` treats positions, cell
 and Cartesian image offsets as independent variables. Their three

@@ -10,13 +10,15 @@ an embedding, message-passing blocks, and a head. Architecture packages
 contain their default pipeline parameters and specialized operations.
 See :doc:`/developer_guide` for a complete preset construction example.
 
+See :doc:`tucip` for the molecular Gaussian cloud model and its two YAML entry points.
+
 See :doc:`named_models` to inspect the resolved model, enable compiler
 optimizations and keep using the same layer list and checkpoints.
 
 The :doc:`recipe` preset exposes the operations inside the Core to YAML.
 It supports named state, repeated blocks, several interaction radii and
 scalar or equivariant features with a checked execution plan.
-All 64 named presets support :code:`block_backend: recipe` with
+All 65 named presets support :code:`block_backend: recipe` with
 their default configurations. The checked program reads the preset's
 parameters and accepts its original checkpoints. For custom options
 and independent exports see :ref:`recipe-checkpoints`.
@@ -70,6 +72,9 @@ Internal architectures
 +----------------+----------+--------+--------+-------------+------------------+
 | ViSNet         | via      | tensor | yes    | via         | runtime geometry |
 |                | readout  | head   |        | readout     | on scalar+vector |
++----------------+----------+--------+--------+-------------+------------------+
+| TUCIP          | latent   | no     | yes    | no          | Moving Gaussian  |
+|                |          |        |        |             | clouds           |
 +----------------+----------+--------+--------+-------------+------------------+
 | PENNe          | yes      | sites  | yes    | no          | Drude response   |
 +----------------+----------+--------+--------+-------------+------------------+
