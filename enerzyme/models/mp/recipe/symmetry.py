@@ -12,6 +12,7 @@ from math import isqrt
 import re
 
 from . import graph_symmetry as rows
+from . import spherical_symmetry as grids
 from .contractions import REDUCTIONS
 from .geometry import triplet_request
 from .ir import Port, _instructions, check_recipe, modelhub_entry
@@ -36,6 +37,7 @@ ASSUMPTIONS = (
 # parity constraints. These lemmas apply only to the layouts checked below.
 _RULES = {
     **rows.RULES,
+    **grids.RULES,
     "route": "Partition by fixed labels. Gather the corresponding query and source rows, update the selected "
              "banks, then invert the partition. Degree zero and zero padding commute with these row actions.",
     "spin": "Circular convolution is equivariant to discrete longitude shifts on the sampled frame.",
@@ -84,8 +86,8 @@ _RULES = {
     "l1": "Absolute component sums are invariant under inversion but depend on the coordinate axes.",
     "dot": "The inner product pairs two copies of the same orthogonal representation.",
     "contract": "Each summed spatial index pairs identical orthogonal actions. Free axes retain their actions.",
-    "spherical_activation": "Assume the entire coefficient-to-coefficient activation intertwines the "
-                            "declared spatial actions, including independent changes of local edge frame.",
+    "spherical_activation": "Assume the listed unproved actions of each complete spherical activation, "
+                            "including independent changes of local edge frame for a local grid.",
     "density": "Divide all components by the same scalar function of the invariant local density.",
     "site_update": "Multiply the polar update plus the old offset by a scalar function of its squared norm.",
     "site_pairs": "Subtract polar offsets and the parent bond. Lengths and radial masks are invariant.",
@@ -201,9 +203,6 @@ _OPERATIONS = {
 _DOMAINS = {"node", "edge", "triplet", "fragment", "fragment_edge", "neighbor", "fragment_neighbor",
             "slot", "slot_tail", "reverse_slot", "high", "low", "source", "joint"}
 _FRAME_OPS = {"rotate", "rotate_inv", "rotate_transpose"}
-_GRIDS = {"s2_grid", "s2_project", "s2_swiglu"}
-_GRID_NONLINEAR = {"silu", "shifted_softplus", "sigmoid", "gelu"}
-_GRID_MAPS = _GRID_NONLINEAR | {"linear", "linear_no_bias", "mul", "add", "split", "concat"}
 _ROW_MAPS = {
     **{op: [index] for op, index in REDUCTIONS.items()},
     "mean_receiver": ["receiver"],
@@ -281,7 +280,7 @@ def _representations(values, spec=None):
 
 
 def _local(op, ports, sphere, output, *, stochastic=True):
-    if op.kind in _GRIDS or (op.kind in _GRID_MAPS and any(p.irrep.startswith("grid:") for p in ports)):
+    if op.kind in grids.GRIDS or (op.kind in grids.GRID_MAPS and any(p.irrep.startswith("grid:") for p in ports)):
         return None, ("unknown", ("rotation", "inversion"),
                       "Finite spherical sampling needs a quadrature and aliasing bound for this action.")
     rule = _OPERATIONS.get(op.kind)
@@ -536,7 +535,7 @@ def _record(values, key, port, inputs, location, operation, rule, issue, literal
     if premises is not None:
         node["premises"] = premises
     node["checks"] = _checks(values, _premises(node), issue)
-    if (rule or operation in _GRIDS) and literal is not None:
+    if (rule or operation in grids.GRIDS) and literal is not None:
         node["literal"] = _literal(literal)
     if rule == "gather":
         node["row_maps"] = [operation]
@@ -551,52 +550,7 @@ def _record(values, key, port, inputs, location, operation, rule, issue, literal
     return key
 
 
-def _activation(values, op, inputs, output):
-    """Recognize a complete typed activation, never an arbitrary grid-valued subgraph."""
-    if op.kind == "s2_swiglu":
-        return inputs, []
-    if op.kind != "s2_project":
-        return None
-    layout = values[inputs[0]]["port"]["irrep"]
-    if not layout.startswith(f"grid:{output.irrep}:"):
-        return None
-    pending, members, boundary = deque(inputs), {}, {}
-    nonlinear = sampled = False
-    while pending:
-        key = pending.popleft()
-        if key in members:
-            continue
-        node = values[key]
-        port, kind = node["port"], node["operation"]
-        if port["domain"] != output.domain:
-            return None
-        if port["irrep"] == "0e":
-            # Scalar gates on a grid still need their own proof.
-            boundary[key] = None
-            continue
-        if port["irrep"] != layout:
-            return None
-        members[key] = None
-        if kind == "s2_grid":
-            source, = node["inputs"]
-            if values[source]["port"]["irrep"] != output.irrep:
-                return None
-            boundary[source] = None
-            sampled = True
-        elif kind in _GRID_MAPS:
-            # Multiplying by an external scalar alone is a linear grid map.
-            nonlinear |= kind in _GRID_NONLINEAR or (
-                kind == "mul" and all(values[k]["port"]["irrep"] == layout for k in node["inputs"])
-            )
-            pending.extend(node["inputs"])
-        else:
-            return None
-    if sampled and nonlinear:
-        return list(boundary), list(members)
-    return None
-
-
-def _trace(spec, state, programs, values, pipeline=None, *, sites=None):
+def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=None):
     def source(name, port, initial=False):
         rule, issue = _input(spec, name, port, initial=initial)
         inputs = []
@@ -692,7 +646,7 @@ def _trace(spec, state, programs, values, pipeline=None, *, sites=None):
                 rule, issue = _local(op, ports, program.sphere, program.ports[out], stochastic=stochastic)
                 if op.kind in ("wigner_sum", "neighbor_value_sum") and not values[inputs[-2]].get("zero_on_padding"):
                     rule, issue = None, ("unknown", ACTIONS, "Neighbor weights must vanish on padded slots.")
-                activation = _activation(values, op, inputs, program.ports[out]) if sites is not None else None
+                site = grids.quadrature(values, op, inputs, program.ports[out], program.sphere)
                 premises = None
                 if op.kind == "row_gather" and op.inputs[1] == "bond_representative" and rule == "rows":
                     # A raw index into the first directed row need not co-transform.
@@ -702,10 +656,9 @@ def _trace(spec, state, programs, values, pipeline=None, *, sites=None):
                     if even and values[index]["rule"] == "bond":
                         rule = "representative"
                         premises = [radial, *values[index]["inputs"]]
-                if activation is not None:
-                    rule = "spherical_activation"
-                    issue = ("assumed", ("rotation", "inversion"), _RULES[rule])
-                    premises, members = activation
+                if site is not None:
+                    rule, issue = grids.decision(site, assume=sites is not None)
+                    premises = site["inputs"]
                 if op.kind in _FRAME_OPS:
                     backend = spec.get("sphere_backend", "fused")
                     if backend in ("recursive", "quaternion"):
@@ -718,9 +671,15 @@ def _trace(spec, state, programs, values, pipeline=None, *, sites=None):
                                    f"blocks.{name}.{position}", op.kind, rule, issue, op.literal, premises=premises)
                 if rows.padding(op, values, inputs):
                     values[env[out]]["zero_on_padding"] = True
-                if activation is not None:
-                    sites[env[out]] = dict(frame=program.ports[out].irrep, location=values[env[out]]["location"],
-                                           operation=op.kind, inputs=premises, grid_values=members)
+                if site is not None:
+                    key = env[out]
+                    site["location"] = values[key]["location"]
+                    if pipeline is not None:
+                        pipeline.check_product(site, name, out, program.sphere)
+                    quadrature[key] = site
+                    if rule == "spherical_activation":
+                        sites[key] = {k: site[k] for k in ("frame", "location", "operation", "inputs", "grid_values")}
+                        sites[key]["actions"] = list(issue[1])
         # Rebind all carried states at once, even if the block swaps them.
         if banks:
             current = banks.update(prefix, current, target, read(program.returns[1]))
@@ -781,7 +740,7 @@ def _frame_evidence(report):
     for key, node in values.items():
         irrep = node["port"]["irrep"]
         source = next((blocked[k] for k in _premises(node) if k in blocked), None)
-        world_grid = (node["operation"] in _GRID_MAPS | _GRIDS and
+        world_grid = (node["operation"] in grids.GRID_MAPS | grids.GRIDS and
                       any(values[k]["port"]["irrep"].startswith("grid:sphere:") for k in [key, *node["inputs"]]))
         if source is None and (node["rule"] == "external" or (node["rule"] is None and not world_grid)):
             source = key
@@ -802,14 +761,21 @@ def _frame_evidence(report):
 
 def _activation_evidence(report, sites):
     """Attribute assumptions to live outputs, even when another obligation still fails."""
-    report["spherical_activation_assumptions"] = sites
-    if not sites:
+    quadrature = report.get("spherical_quadrature", {})
+    if sites is not None:
+        report["spherical_activation_assumptions"] = sites
+    if not quadrature:
         return
-    report["assumptions"].append(_RULES["spherical_activation"])
+    report["assumptions"].append(grids.ASSUMPTION)
+    if sites:
+        report["assumptions"].append(_RULES["spherical_activation"])
     for outputs in (report.get("core_outputs", {}), report["outputs"]):
         for result in outputs.values():
             live = _paths(report["values"], result["inputs"])
-            deps = [key for key in sites if key in live]
+            projections = [key for key in quadrature if key in live]
+            if projections:
+                result["quadrature_sites"] = projections
+            deps = [key for key in projections if sites and key in sites]
             if not deps:
                 continue
             result["assumption_sites"] = deps
@@ -817,32 +783,38 @@ def _activation_evidence(report, sites):
                 result["gauge"] = "assumed"
 
 
-def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activation=False):
+def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activation=False,
+                     bound_spherical_products=False):
     """Check a standalone or inline recipe Core, or a built force field.
 
     Source documents check the Core alone. A built model checks the layer stack
     in its current mode and reports energy and force obligations. Both scopes
     reason about the mathematical program, assuming faithful code generation.
-    With the explicit activation hypothesis, dependent actions are marked
-    "assumed". All other obligations still require their usual proofs.
+    Spherical quadrature uses ideal tables. The explicit activation hypothesis
+    applies only to actions left open by the quadrature rules. Dependent
+    actions are marked "assumed". On a built model, bound_spherical_products
+    also bounds isolated bilinear products using the stored table entries.
     """
     from ...layers import BaseFFCore
 
     if type(assume_spherical_activation) is not bool:
         raise ValueError("assume_spherical_activation must be a boolean")
+    if type(bound_spherical_products) is not bool:
+        raise ValueError("bound_spherical_products must be a boolean")
     sites = {} if assume_spherical_activation else None
     if isinstance(spec, BaseFFCore):
         from .model_symmetry import analyze_model
 
-        report = analyze_model(spec, stress=stress, sites=sites)
+        report = analyze_model(spec, stress=stress, sites=sites, bound_spherical_products=bound_spherical_products)
     else:
+        if bound_spherical_products:
+            raise ValueError("bound_spherical_products requires a built model with stored tables")
         if stress:
             raise ValueError("stress requires a built model and a single periodic energy")
         report = _analyze_source(_source(spec, ff_id), sites=sites)
     rows.graph_assumptions(report)
     _frame_evidence(report)
-    if sites is not None:
-        _activation_evidence(report, sites if report["outputs"] else {})
+    _activation_evidence(report, {} if sites is not None and not report["outputs"] else sites)
     return report
 
 
@@ -860,7 +832,10 @@ def _analyze_source(spec, pipeline=None, *, sites=None):
         return trace_clouds(spec, state, programs, report, pipeline)
     if pipeline is not None:
         pipeline.check_programs(programs)
-    steps = report["steps"] = _trace(spec, state, programs, values, pipeline, sites=sites)
+    quadrature = {}
+    steps = report["steps"] = _trace(spec, state, programs, values, pipeline, quadrature=quadrature, sites=sites)
+    if quadrature:
+        report["spherical_quadrature"] = quadrature
     report["graph"] = dict(edge_convention=spec["edge_convention"], edge_set=spec.get("edge_set", "sr"))
     if "spin_grid" in spec:
         report["graph"]["spin_grid"] = dict(spec["spin_grid"])

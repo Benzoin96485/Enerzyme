@@ -421,9 +421,11 @@ def _layer_rule(layer):
 
 
 class _Pipeline:
-    def __init__(self, core, spec, *, stress=False):
+    def __init__(self, core, spec, *, stress=False, bound_spherical_products=False):
         self.core, self.spec = core, spec
         self.stress = stress
+        self.bound_spherical_products = bound_spherical_products
+        self.product_tables, self.product_bounds = {}, {}
         self.values, self.fields, self.layers = {}, {}, []
         inputs = {k: _port(None, k) for k in _RAW}
         if spec.get("fragments", {}).get("mode") == "precomputed":
@@ -722,10 +724,12 @@ class _Pipeline:
 
     def check_programs(self, programs):
         """Reject stale public recipe metadata without rebuilding trainable modules."""
+        from .spherical_symmetry import GRIDS, checked_tables
+
         if not hasattr(self.core, "recipe_spec"):
             return
         saved = self.core.recipe_plan
-        for name, program in programs.items():
+        for index, (name, program) in enumerate(programs.items()):
             expected = saved["blocks"].get(name)
             lowered, _ = plan(program, saved["optimize"], fuse_edges=saved["fuse_edges"])
             description = asdict(lowered)
@@ -733,6 +737,26 @@ class _Pipeline:
                 description.pop("fixed_inputs")
             _expect(expected is not None and description == expected["program"],
                     f"Source block {name} differs from the program used to build this Core.")
+            if any(op.kind in GRIDS for op in lowered.ops):
+                try:
+                    self.product_tables[name] = checked_tables(lowered, self.core.blocks[index].fn)
+                except ValueError as error:
+                    raise _Unsupported(f"Block {name} — {error}") from error
+
+    def check_product(self, site, name, out, sphere):
+        """Only the isolated angular product has this bound, even inside a longer grid MLP."""
+        if not self.bound_spherical_products or not site["nonlinear"]:
+            return
+        if not site["projection_band"] or site["grid_band"] != 2 * site["projection_band"]:
+            return
+        from .spherical_bounds import product_bound
+
+        tables = self.product_tables[name].get(out)
+        _expect(tables is not None, f"Missing stored spherical product tables for {name}.{out}.")
+        if (name, out) not in self.product_bounds:
+            order = sphere.mmax if site["frame"] == "local" else None
+            self.product_bounds[name, out] = product_bound(*tables, sphere.lmax, order)
+        site["product_bound"] = self.product_bounds[name, out]
 
     def run(self, *, sites=None):
         core = self.core
@@ -811,7 +835,7 @@ class _Pipeline:
         return source
 
 
-def analyze_model(core, *, stress=False, sites=None):
+def analyze_model(core, *, stress=False, sites=None, bound_spherical_products=False):
     """Inspect an already assembled pipeline in its current mode, without a forward."""
     from ...tucip import CloudCore
 
@@ -822,7 +846,8 @@ def analyze_model(core, *, stress=False, sites=None):
             _expect(not stress, "Cloud lift supports nonperiodic molecules only.")
             report = analyze_cloud_model(core)
         else:
-            report = _Pipeline(core, _core_source(core), stress=stress).run(sites=sites)
+            report = _Pipeline(core, _core_source(core), stress=stress,
+                               bound_spherical_products=bound_spherical_products).run(sites=sites)
     except _Unsupported as error:
         report = dict(version=1, outputs={}, unsupported=str(error))
     assumptions = report.get("assumptions", []) if type(core) is CloudCore else list(_ASSUMPTIONS)

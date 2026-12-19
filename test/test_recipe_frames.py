@@ -105,7 +105,7 @@ def test_world_grid_has_no_independent_frame_obligation():
         require_symmetry(analyze_symmetry(spec, assume_spherical_activation=True), "gauge")
 
 
-@pytest.mark.parametrize("name", ["equiformer_v2", "equiformer_v3", "escn"])
+@pytest.mark.parametrize("name", ["equiformer_v2", "escn"])
 def test_only_activation_is_assumed_in_the_full_energy_and_force_paths(name):
     model = _model(name)
     for mode in (True, False):
@@ -125,8 +125,6 @@ def test_only_activation_is_assumed_in_the_full_energy_and_force_paths(name):
             assert result["checks"]["rotation"] == result["gauge"] == "assumed"
             assert result["checks"]["permutation"] == result["checks"]["translation"] == "certified"
             assert set(result["assumption_sites"]) == set(sites)
-        if name == "equiformer_v3":
-            assert any(any(k.endswith(".gate_act") for k in v["inputs"]) for v in sites.values())
         if name == "escn":
             assert any(len(v["inputs"]) == 2 for v in sites.values())
 
@@ -140,7 +138,7 @@ def test_finite_grid_precision_is_independent_of_proof_status():
         require_symmetry(report, "translation", "permutation")
         with pytest.raises(ValueError, match="unknown.*Finite"):
             require_symmetry(report, "rotation")
-        with pytest.raises(ValueError, match="gauge unknown.*s2_grid"):
+        with pytest.raises(ValueError, match="gauge unknown.*s2_project"):
             require_symmetry(report, "gauge")
     residual = errors(default, data)
     assert residual["atom_sphere_feature"] > 1e-9 and residual["angle_derivative"] > 1e-12

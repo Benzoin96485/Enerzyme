@@ -222,30 +222,32 @@ def test_spherical_activation_cannot_hide_an_external_obligation_or_broken_scala
 
 
 def test_spherical_activation_does_not_waive_an_arbitrary_grid_program():
-    for spec in (_grid_recipe(), _grid_recipe(["edge", "sender", "grid"], ["act", "silu", "edge"],
-                                              ["back", "sum_receiver", "act"])):
-        report = analyze_symmetry(spec, assume_spherical_activation=True)
-        assert not report["spherical_activation_assumptions"]
-        with pytest.raises(ValueError, match="unknown.*s2_grid"):
-            require_symmetry(report, "rotation")
+    spec = _grid_recipe(["edge", "sender", "grid"], ["act", "silu", "edge"], ["back", "sum_receiver", "act"])
+    report = analyze_symmetry(spec, assume_spherical_activation=True)
+    assert not report["spherical_activation_assumptions"]
+    assert "spherical_quadrature" not in report
+    with pytest.raises(ValueError, match="unknown.*s2_grid"):
+        require_symmetry(report, "rotation")
 
 
-def test_conditional_activation_cli_prints_the_premise_and_still_refuses_inversion(monkeypatch, capsys):
-    args = ["recipe", str(CONFIG / "recipe_equiformer_v3.yaml"), "--assume-spherical-activation",
-            "--require-symmetry", "SE(3)", "--require-symmetry", "gauge"]
+def test_quadrature_cli_proves_products_and_still_refuses_inversion(monkeypatch, capsys):
+    args = ["recipe", str(CONFIG / "recipe_equiformer_v3.yaml"), "--require-symmetry", "SE(3)",
+            "--require-symmetry", "gauge"]
     monkeypatch.setattr("sys.argv", args)
     # The Core cannot supply the external radial window's contract by itself.
     with pytest.raises(SystemExit):
         main()
     assert "conditional" in capsys.readouterr().err
-    args += ["--model-symmetry", "--require-rewrites"]
+    args += ["--model-symmetry", "--require-rewrites", "--bound-spherical-products"]
     monkeypatch.setattr("sys.argv", args)
     main()
     report = json.loads(capsys.readouterr().out)
-    assert report["outputs"]["Fa"]["checks"]["rotation"] == "assumed"
+    assert report["outputs"]["Fa"]["checks"]["rotation"] == "certified"
     assert report["preservation"]["status"] == "certified"
-    assert {s["operation"] for s in report["spherical_activation_assumptions"].values()} == {
-        "s2_swiglu", "s2_project"}
+    assert "spherical_activation_assumptions" not in report
+    sites = report["spherical_quadrature"]
+    assert {s["operation"] for s in sites.values()} == {"s2_swiglu", "s2_project"}
+    assert all(s["product_bound"]["group"] == s["group"] for s in sites.values())
     monkeypatch.setattr("sys.argv", args + ["--require-symmetry", "inversion"])
     with pytest.raises(SystemExit) as exc:
         main()
