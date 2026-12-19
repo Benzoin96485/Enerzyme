@@ -7,6 +7,7 @@ import yaml
 
 from . import build_recipe, explain_contractions, explain_rewrites
 from .ir import load_model_document
+from .preservation import analyze_rewrites, require_rewrites
 from .symmetry import ACTIONS, GROUPS, analyze_symmetry, require_symmetry
 from ..fusion_cost import DEFAULT_MAX_VARIANTS, SEARCH_STRATEGIES
 
@@ -74,18 +75,31 @@ def main():
         "--max-variants", type=int, default=DEFAULT_MAX_VARIANTS, help="maximum candidates excluding the reference"
     )
     parser.add_argument("--contractions", action="store_true", help="show typed index equations and row maps")
+    parser.add_argument("--verify-rewrites", action="store_true",
+                        help="check static IR equivalence or annotate each candidate with --variants")
+    parser.add_argument("--require-rewrites", action="store_true",
+                        help="require equivalence of every static recipe block to its source")
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--symmetry", action="store_true", help="inspect the source recipe Core without building it")
     scope.add_argument("--model-symmetry", action="store_true",
                        help="build a Modelhub force field and check its energy and force paths")
     parser.add_argument("--eval", action="store_true", help="inspect --model-symmetry in evaluation mode")
+    parser.add_argument("--stress", action="store_true",
+                        help="also check derived single-cell calibration stress with --model-symmetry")
     parser.add_argument("--require-symmetry", action="append", choices=(*ACTIONS, *GROUPS, "gauge"),
                         help="require a certified action or group, repeatable (default scope is the Core)")
     parser.add_argument("--symmetry-output", help="apply --require-symmetry to just this output")
     args = parser.parse_args()
     symmetry = args.symmetry or args.model_symmetry or args.require_symmetry
+    verify = args.verify_rewrites or args.require_rewrites
+    if verify and (args.contractions or args.modelhub or (symmetry and not args.model_symmetry)):
+        parser.error("combine rewrite validation with --model-symmetry, --variants or the static plan")
+    if args.require_rewrites and args.variants:
+        parser.error("--require-rewrites applies to the static plan. Use --variants --verify-rewrites for candidates")
     if args.eval and not args.model_symmetry:
         parser.error("--eval requires --model-symmetry")
+    if args.stress and not args.model_symmetry:
+        parser.error("--stress requires --model-symmetry")
     if args.symmetry_output is not None and not args.require_symmetry:
         parser.error("--symmetry-output requires --require-symmetry")
     if symmetry and (args.contractions or args.variants or args.modelhub or args.reference
@@ -112,8 +126,12 @@ def main():
                     spec.eval()
             elif entry is not None and entry["architecture"] != "recipe":
                 parser.error("use --model-symmetry for a named model or export its recipe first")
-            report = analyze_symmetry(spec, ff_id=args.ff or "FF01")
+            report = analyze_symmetry(spec, ff_id=args.ff or "FF01", stress=args.stress)
+            if verify:
+                report["preservation"] = analyze_rewrites(spec)
             print(json.dumps(report, indent=2))
+            if args.require_rewrites:
+                require_rewrites(report["preservation"])
             if args.require_symmetry:
                 require_symmetry(report, *args.require_symmetry, output=args.symmetry_output)
             return
@@ -124,7 +142,7 @@ def main():
         else:
             core = _build_pipeline(entry, args)
             if entry["architecture"] != "recipe":
-                if not (args.variants or args.contractions):
+                if not (args.variants or args.contractions or verify):
                     print(json.dumps(_named_plan(core, entry, args.ff or "FF01"), indent=2))
                     return
                 if not hasattr(core, "block_recipe"):
@@ -135,8 +153,15 @@ def main():
         if args.variants:
             search = explain_rewrites(
                 core, max_variants=args.max_variants, algebra=args.algebra, search_strategy=args.search_strategy,
+                verify=verify,
             )
             print(json.dumps(search, indent=2))
+            return
+        if verify:
+            report = analyze_rewrites(core)
+            print(json.dumps(report, indent=2))
+            if args.require_rewrites:
+                require_rewrites(report)
             return
     except (OSError, ValueError, TypeError, NotImplementedError, yaml.YAMLError) as error:
         parser.error(f"{args.path} — {error}" if symmetry else str(error))

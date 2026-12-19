@@ -254,7 +254,7 @@ def search_inputs(core):
     return core.recipe_spec, programs, core.recipe_plan["fuse_edges"]
 
 
-def explain_rewrites(core, *, max_variants=DEFAULT_MAX_VARIANTS, algebra=False, search_strategy=None):
+def explain_rewrites(core, *, max_variants=DEFAULT_MAX_VARIANTS, algebra=False, search_strategy=None, verify=False):
     """Inspect a built recipe without lowering, timing or installing alternatives."""
     from ..fusion import plan_layers
 
@@ -269,9 +269,15 @@ def explain_rewrites(core, *, max_variants=DEFAULT_MAX_VARIANTS, algebra=False, 
         algebra=algebra,
         search_strategy=strategy,
     )
+    descriptions = [candidate.describe() for candidate in candidates]
+    if verify:
+        from .preservation import verify_alternative
+
+        for description, candidate in zip(descriptions, candidates):
+            description["preservation"] = verify_alternative(reference, candidate)
     return dict(
         strategy=strategy,
         reference=reference.describe(),
-        candidates=[candidate.describe() for candidate in candidates],
+        candidates=descriptions,
         truncated=truncated,
     )

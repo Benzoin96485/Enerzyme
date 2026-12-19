@@ -48,6 +48,10 @@ _RULES = {
     "norm": "Orthogonal transformations preserve the squared norm and the scalar regularizer.",
     "l1": "Absolute component sums are invariant under inversion but depend on the coordinate axes.",
     "dot": "The inner product pairs two copies of the same orthogonal representation.",
+    "contract": "Each summed spatial index pairs identical orthogonal actions. Free axes retain their actions.",
+    "density": "Divide all components by the same scalar function of the invariant local density.",
+    "site_update": "Multiply the polar update plus the old offset by a scalar function of its squared norm.",
+    "site_pairs": "Subtract polar offsets and the parent bond. Lengths and radial masks are invariant.",
     "harmonics": "Real harmonics of degree l rotate by D^l and have inversion sign (-1)^l.",
     "couple": "Clebsch-Gordan projection intertwines rotations. Input inversion signs multiply.",
     "transport": "Sum invariant-gated polar directions and transported polar vectors.",
@@ -82,7 +86,8 @@ _OPERATIONS = {
     **dict.fromkeys(("linear", "linear_no_bias"), "linear"),
     **dict.fromkeys(("add", "sub", "concat", "split"), "channels"),
     "bilinear": "bilinear",
-    **dict.fromkeys(("silu", "shifted_softplus", "radial_mlp"), "scalar"),
+    **dict.fromkeys(("silu", "shifted_softplus", "radial_mlp", "power_window", "windowed_sine"), "scalar"),
+    "site_step": "site_update", "site_vectors": "site_pairs", "site_neighbors": "site_pairs",
     **dict.fromkeys(("matrix_pack", "matrix_split", "stf_matrix"), "matrix"),
     **dict.fromkeys(("matrix_square", "anticommutator"), "symmetric_product"),
     "mul": "gate",
@@ -92,6 +97,8 @@ _OPERATIONS = {
     "harmonics": "harmonics",
     "couple": "couple",
     "dot": "dot",
+    "contract": "contract",
+    "density_normalize": "density",
     "scale": "scale",
     "cartesian_zeros": "zero",
     "matrix_product": "product",
@@ -149,8 +156,10 @@ def _representations(values):
         if re.fullmatch("[0-6][eo]", irrep):
             actions[irrep] = dict(rotation="wigner_d", degree=int(irrep[0]),
                                   inversion=1 if irrep[1] == "e" else -1)
-        elif irrep in ("matrix", "stf_matrix", "cartesian:2"):
+        elif irrep in ("matrix", "stf_matrix", "cartesian:2", "stress"):
             actions[irrep] = dict(rotation="conjugation", inversion="transpose" if irrep == "matrix" else 1)
+        elif irrep == "lattice":
+            actions[irrep] = dict(rotation="polar_rows", inversion=-1)
         elif irrep.startswith("cartesian:"):
             rank = int(irrep.split(":")[1])
             actions[irrep] = dict(rotation="tensor_power", rank=rank, inversion=(-1)**rank)
@@ -424,7 +433,7 @@ def _frame_evidence(report):
                 result["gauge_blocker"] = source
 
 
-def analyze_symmetry(spec, *, ff_id="FF01"):
+def analyze_symmetry(spec, *, ff_id="FF01", stress=False):
     """Check a standalone or inline recipe Core, or a built force field.
 
     Source documents check the Core alone. A built model checks the layer stack
@@ -436,8 +445,10 @@ def analyze_symmetry(spec, *, ff_id="FF01"):
     if isinstance(spec, BaseFFCore):
         from .model_symmetry import analyze_model
 
-        report = analyze_model(spec)
+        report = analyze_model(spec, stress=stress)
     else:
+        if stress:
+            raise ValueError("stress requires a built model and a single periodic energy")
         report = _analyze_source(_source(spec, ff_id))
     _frame_evidence(report)
     return report
@@ -451,7 +462,11 @@ def _analyze_source(spec, pipeline=None):
                   assumptions=list(ASSUMPTIONS), representations={}, rules={}, steps=[], values=values, outputs=outputs)
     # These heads or schedules have their own state transitions. Do not
     # substitute the ordinary node/edge state machine for them.
-    for key in ("clouds", "roles", "readout", "biknn", "spin_grid", "isolated_references"):
+    if "clouds" in spec:
+        from .cloud_symmetry import trace_clouds
+
+        return trace_clouds(spec, state, programs, report, pipeline)
+    for key in ("roles", "readout", "biknn", "spin_grid", "isolated_references"):
         if key in spec and (key != "isolated_references" or spec[key]):
             report["unsupported"] = f"No symmetry rule for the {key} execution path."
             return report

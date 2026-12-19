@@ -64,6 +64,10 @@ _RULES = {
     "dipole": "Sum positions weighted by scalar charges. Translation adds total charge times the translation.",
     "coulomb": "Sum scalar pair kernels of charges and distances over the reindexed edges.",
     "weighted_coulomb": "Sum invariant charge products over channels and corresponding molecular pairs.",
+    "ewald": "Real distances, reciprocal lengths, structure-factor magnitudes, absolute volume and "
+             "scalar self and background terms are invariant. Opposite modes have equal magnitudes.",
+    "stress": "Differentiate the final energy under a common right deformation of positions, lattice and "
+              "image vectors. Divide by absolute volume. The derivative transforms by conjugation.",
     "dispersion": "Coordination numbers and D3 pair energies depend only on species and invariant distances.",
     "energy": "Add all active atomic energy terms, then sum over each molecule by reindexing.",
     "force": "The negative coordinate gradient of invariant energy transforms by the orthogonal action and atom permutation.",
@@ -73,6 +77,7 @@ _RULES = {
 _RAW = {"Ra": ("node", "point"), "Za": ("node", "0e"), "idx_i": ("edge", "index"),
         "idx_j": ("edge", "index"), "offsets": ("edge", "1o"), "N": ("graph", "0e"),
         "batch_seg": ("node", "index"), "Q": ("graph", "0e")}
+_PERIODIC = {"cell": Port("graph", "lattice", 1, 9), "pbc": Port("graph", "mask", 1, 3)}
 _SCALAR_MODULES = (nn.Sequential, nn.ModuleList, nn.Linear, DenseLayer, Swish, ShiftedSoftplus, nn.SiLU)
 _LAYER_RULE = {
     L.DistanceLayer: "distance", L.RangeSeparationLayer: "range",
@@ -83,6 +88,7 @@ _LAYER_RULE = {
     L.SimpleReadout: "readout", L.HierachicalReadout: "readout",
     L.CAMPEnergyReadout: "readout", L.MACEEnergyReadout: "irrep_readout", L.BOTNetEnergyReadout: "irrep_readout",
     L.WeightedCoulombEnergyLayer: "weighted_coulomb",
+    L.EwaldElectrostaticEnergyLayer: "ewald",
     L.AtomicAffineLayer: "affine", L.ChargeConservationLayer: "charge",
     L.AtomicCharge2DipoleLayer: "dipole", L.ElectrostaticEnergyLayer: "coulomb",
     L.GrimmeD3EnergyLayer: "dispersion", L.EnergyReduceLayer: "energy", L.ForceLayer: "force",
@@ -246,6 +252,8 @@ def _layer_rule(layer):
         return None
     if rule == "force" and layer._input_fields != {"E", "Ra"}:
         return None
+    if rule == "ewald" and any(k in vars(layer) for k in ("_lattices", "_sites_and_modes", "_reciprocal_graph")):
+        return None
     if type(layer) is L.RandomAtomEmbedding and type(layer.embedding) is not nn.Embedding:
         return None
     if rule == "irrep_embedding":
@@ -270,11 +278,15 @@ def _layer_rule(layer):
 
 
 class _Pipeline:
-    def __init__(self, core, spec):
+    def __init__(self, core, spec, *, stress=False):
         self.core, self.spec = core, spec
+        self.stress = stress
         self.values, self.fields, self.layers = {}, {}, []
-        for field in _RAW:
-            key = _record(self.values, f"input.{field}", _port(None, field), [], f"inputs.{field}",
+        inputs = {k: _port(None, k) for k in _RAW}
+        if stress or any(type(m) is L.EwaldElectrostaticEnergyLayer for m in core.post_sequence):
+            inputs.update(_PERIODIC)
+        for field, port in inputs.items():
+            key = _record(self.values, f"input.{field}", port, [], f"inputs.{field}",
                           "model_input", "raw", None)
             self.fields[field] = (field, key)
 
@@ -322,6 +334,10 @@ class _Pipeline:
                 if layer._name_mapping.get(key, key) not in self.fields:
                     reads.discard(key)
         inputs = {k: self.read(layer, k, location) for k in sorted(reads)}
+        if rule == "ewald":
+            _expect(all(inputs.get(k) == "input." + k for k in ("Ra", "cell", "pbc", "batch_seg", "idx_i", "idx_j")),
+                    "Ewald needs the original coordinates, lattice and directed image graph.")
+            info["reciprocal_modes"] = "conjugate_pairs" if layer.use_fused_ewald else "full"
         writes = set(layer._output_fields)
         if rule == "distance" and not layer._with_vector:
             writes.discard("vij")
@@ -417,7 +433,7 @@ class _Pipeline:
         if rule in ("rotate", "lift"):
             _expect(self.core._name_mapping.get("edge_rot_mat", "edge_rot_mat") not in self.fields,
                     "An external edge frame needs an alignment and coordinate derivative contract.")
-        if rule in ("gather", "reduce", "softmax", "transport", "attention"):
+        if rule in ("gather", "reduce", "softmax", "transport", "attention", "site_pairs"):
             return self.topology
         return []
 
@@ -470,7 +486,10 @@ class _Pipeline:
                 key = _record(self.values, f"Core.{field}", _port(core.head, field), ["Core.atom_feature"],
                               "Core.head", "ReadoutHead", "readout", None)
                 self.fields[core._name_mapping[field]] = field, key
-        for position, layer in enumerate(core.post_sequence):
+        return self.finish(source, features)
+
+    def finish(self, source, features):
+        for position, layer in enumerate(self.core.post_sequence):
             self.layer(layer, f"post_sequence[{position}]")
         outputs = {}
         for field in ("E", "Fa"):
@@ -490,6 +509,18 @@ class _Pipeline:
                 node = self.values[key]
             outputs[field] = dict(inputs=[key], source_port=node["port"], checks=node["checks"],
                                   diagnostics=list(_diagnostics(self.values, [key])))
+        if self.stress:
+            _expect("E" in outputs and "Fa" in outputs, "Stress requires a final energy and its force layer.")
+            roots = [outputs[name]["inputs"][0] for name in ("E", "Fa")]
+            roots.extend(("input.Ra", "input.cell", "input.offsets"))
+            port = Port("graph", "stress", 1, 9)
+            key = _record(self.values, "derived.stress", port, roots, "calibration._stress",
+                          "right_deformation", "stress", None)
+            outputs["stress"] = dict(inputs=[key], source_port=asdict(port), checks=self.values[key]["checks"],
+                                     diagnostics=list(_diagnostics(self.values, [key])), derived=True)
+        if "input.cell" in self.values:
+            source["periodic"] = dict(cell="row_vectors", boundary="3D", stress=self.stress,
+                                      fixed_membership=["real_images", "reciprocal_shell"])
         rules = {**source["rules"], **_RULES}
         source.update(outputs=outputs, core_outputs=features, layers=self.layers,
                       representations=_representations(self.values),
@@ -497,12 +528,32 @@ class _Pipeline:
         return source
 
 
-def analyze_model(core):
+def analyze_model(core, *, stress=False):
     """Inspect an already assembled pipeline in its current mode, without a forward."""
+    from ...tucip import CloudCore
+
     try:
-        report = _Pipeline(core, _core_source(core)).run()
+        if type(core) is CloudCore:
+            from .cloud_symmetry import analyze_cloud_model
+
+            _expect(not stress, "Cloud lift supports nonperiodic molecules only.")
+            report = analyze_cloud_model(core)
+        else:
+            report = _Pipeline(core, _core_source(core), stress=stress).run()
     except _Unsupported as error:
         report = dict(version=1, outputs={}, unsupported=str(error))
-    report.update(scope="model_source", assumptions=list(_ASSUMPTIONS), training=core.training,
+    assumptions = report.get("assumptions", []) if type(core) is CloudCore else list(_ASSUMPTIONS)
+    report.update(scope="model_source", assumptions=assumptions, training=core.training,
                   test_mode=core.test_mode, architecture=getattr(core, "architecture", None))
+    if "periodic" in report:
+        report["assumptions"][1] = (
+            "Ordinary dictionary inputs Ra, Za, idx_i, idx_j and nonsingular cell with optional offsets, "
+            "batch_seg, N, Q and fully periodic pbc. Co-transform lattice rows and image offsets. Use a "
+            "complete directed real-space image list. Keep image and reciprocal shell memberships fixed."
+        )
+        if stress:
+            report["assumptions"].append(
+                "For calibration stress use one scalar energy in one cell. Cell and Cartesian image offsets "
+                "are independent gradient leaves before applying the common deformation."
+            )
     return report

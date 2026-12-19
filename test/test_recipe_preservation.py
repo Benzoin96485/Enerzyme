@@ -1,0 +1,249 @@
+"""IR equivalence is checked on actual operands, independently of the proposed rule labels."""
+
+from dataclasses import replace
+import json
+from pathlib import Path
+
+import pytest
+import torch
+
+from enerzyme.models.mp.recipe import (
+    analyze_rewrites, analyze_symmetry, check_recipe, explain_rewrites, load_recipe,
+    require_rewrites, require_symmetry, verify_rewrite,
+)
+from enerzyme.models.mp.recipe.__main__ import main
+from enerzyme.models.mp.recipe.optimize import plan
+from enerzyme.models.mp.recipe.search import enumerate_rewrites, search_inputs
+from enerzyme.models.mp.recipe.preservation import verify_alternative
+from enerzyme.models.mp.recipe.symmetry import _source
+from test_model_symmetry import _entry, _model
+from test_recipe_algebra import batch, model_for, spec_for, step
+from test_recipe_tucip import tiny
+
+
+ATTENTION = Path(__file__).parents[1] / "example/compiler/attention_so2.yaml"
+
+
+def _edit(program, kind, change):
+    index = next(i for i, op in enumerate(program.ops) if op.kind == kind)
+    ops = program.ops.copy()
+    ops[index] = change(ops[index])
+    return replace(program, ops=ops)
+
+
+def _unknown(src, other):
+    with pytest.raises(ValueError, match="preservation unknown"):
+        require_rewrites(verify_rewrite(src, other))
+
+
+def test_static_plans_for_all_inline_and_standalone_programs():
+    root = Path(__file__).parents[1] / "enerzyme/config"
+    for path in sorted(root.glob("recipe_*.yaml")) + sorted((root / "recipes").glob("*.yaml")):
+        if path.stem == "recipe_layers_example":
+            continue
+        for block, src in check_recipe(_source(load_recipe(path), "FF01"))[1].items():
+            for fuse in (False, True):
+                dst, edits = plan(src, True, fuse_edges=fuse)
+                result = verify_rewrite(src, dst)
+                assert result["status"] == "certified", (path, block, fuse, result)
+                assert bool(result["steps"]) == bool(edits), path
+
+
+@pytest.mark.parametrize("name,group,kind", [
+    ("indexed_attention", "E(3)", "sparse_head_dot"),
+    ("order_attention", "SE(3)", "component_head_dot"),
+])
+def test_composition_preserves_axis_incidence_and_heads(name, group, kind):
+    spec = load_recipe(Path(__file__).parents[1] / f"enerzyme/config/recipes/{name}.yaml")
+    report = analyze_symmetry(spec)
+    require_symmetry(report, group, "permutation")
+    if name == "order_attention":
+        require_symmetry(report, "gauge")
+        with pytest.raises(ValueError, match="inversion"):
+            require_symmetry(report, "E(3)")
+    src, = check_recipe(spec)[1].values()
+    dst, _ = plan(src, True)
+    result = verify_rewrite(src, dst)
+    require_rewrites(result)
+    assert "contract_kernel" in {step["law"] for step in result["steps"]}
+    _unknown(src, _edit(dst, kind, lambda op: replace(op, literal=2)))
+    _unknown(src, _edit(dst, "head_mul" if name == "order_attention" else "sparse_head_dot",
+                        lambda op: replace(op, inputs=op.inputs[::-1])))
+
+
+@pytest.mark.parametrize("name,laws", [
+    ("equiformer_v2", {"rotated_sum", "activation_head_score", "zonal_inverse", "species_projection"}),
+    ("equiformer", {"irreps_weighted_sum"}),
+    ("esen", {"rotated_sum", "zonal_inverse"}),
+    ("schnet", {"gather_weighted_sum"}),
+])
+def test_ir_equivalence_is_independent_of_source_symmetry(name, laws):
+    model = _model(name)
+    rng = torch.get_rng_state()
+    report = analyze_rewrites(model)
+    assert torch.equal(rng, torch.get_rng_state())
+    assert json.loads(json.dumps(report)) == report
+    require_rewrites(report)
+    assert laws <= report["laws"].keys()
+    if name == "equiformer_v2":
+        with pytest.raises(ValueError, match="s2_grid"):
+            require_symmetry(analyze_symmetry(model), "rotation")
+    entry = next(iter(model.recipe_plan["blocks"].values()))
+    entry["rewrites"].clear()
+    require_rewrites(analyze_rewrites(model))
+    entry["program"]["ops"][0]["kind"] = "other"
+    with pytest.raises(ValueError, match="Saved block"):
+        require_rewrites(analyze_rewrites(model))
+
+
+@pytest.mark.parametrize("fuse", [True, False])
+def test_bond_frame_order_and_reduction_guards(fuse):
+    spec = load_recipe(ATTENTION)
+    if not fuse:
+        spec["sphere"]["mmax"] = 2
+    source = check_recipe(spec)[1]["exchange"]
+    target, _ = plan(source, True, fuse_edges=fuse)
+    result = verify_rewrite(source, target)
+    require_rewrites(result)
+    law = "rotated_sum" if fuse else "rotate_before_weight"
+    assert law in [w["law"] for w in result["steps"]]
+    _unknown(source, replace(target, sphere=replace(target.sphere, edge_sign=-1)))
+    _unknown(source, replace(target, returns=target.returns[::-1]))
+    _unknown(source, _edit(target, "sparse_head_dot", lambda op: replace(op, inputs=op.inputs[::-1])))
+    _unknown(source, _edit(target, "sparse_head_dot", lambda op: replace(op, literal=True)))
+    if fuse:
+        _unknown(source, _edit(target, "rotated_sum", lambda op: replace(op, literal="index_add_receiver")))
+        _unknown(source, _edit(target, "rotated_sum", lambda op: replace(op, inputs=("prob", "values"))))
+        _unknown(source, _edit(target, "gather_degree_rotate", lambda op: replace(
+            op, literal=dict(op.literal, endpoints=["receiver"]))))
+    else:
+        _unknown(source, _edit(target, "rotate_inv", lambda op: replace(op, inputs=("local",))))
+
+
+def test_sparse_and_parallel_replay_include_mixed_derivatives():
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(8)
+        spec = spec_for("sparse_attention")
+        model = model_for(spec)
+        data = batch()
+    proof = analyze_rewrites(model)
+    require_rewrites(proof)
+    assert {"sparse_head_dot", "sparse_weighted_sum"} <= proof["laws"].keys()
+    src = check_recipe(spec)[1]["attention"]
+    dst, _ = plan(src, True)
+    _unknown(src, _edit(dst, "sparse_weighted_sum", lambda op: replace(op, inputs=("weights", "query"))))
+    # Repeated and shuffled edges exercise incidence, including the softmax denominator.
+    idx = torch.cat((torch.arange(len(data["idx_i"])).flip(0), torch.tensor([0, 1, 0])))
+    data.update(idx_i=data["idx_i"][idx], idx_j=data["idx_j"][idx])
+    from enerzyme.models.ff import build_model
+    args = dict(recipe=spec, dim_embedding=4, num_rbf=5, cutoff_sr=5., max_Za=94, optimize=False)
+    reference = build_model("recipe", build_params=args, verbose=0).double()
+    reference.load_state_dict(model.state_dict(), strict=True)
+    torch.testing.assert_close(step(reference, data)[0], step(model, data)[0], atol=1e-10, rtol=1e-9)
+    model.schedule[1] = 1
+    with pytest.raises(ValueError, match="schedule"):
+        require_rewrites(analyze_rewrites(model))
+
+
+@pytest.mark.parametrize("cloud", [False, True])
+def test_verify_search_uses_paths_and_graph_identity(cloud):
+    model = tiny() if cloud else model_for(spec_for("sparse_attention"))
+    _, programs, fuse = search_inputs(model)
+    ref, variants, _ = enumerate_rewrites(programs, fuse_edges=fuse, projections=False, algebra=True, max_variants=24)
+    variant = next(v for v in variants if any(k == "parallel_linear" for _, k in v.sites))
+    result = verify_alternative(ref, replace(variant, sites=()))
+    require_rewrites(result)
+    assert "parallel_linear" in result["laws"]
+    name = next(iter(programs))
+    bad = _edit(variant.blocks[name], "parallel_linear", lambda op: replace(op, literal=op.literal[::-1]))
+    with pytest.raises(ValueError, match="parameter owner"):
+        require_rewrites(verify_alternative(ref, replace(variant, blocks={**variant.blocks, name: bad})))
+    with pytest.raises(ValueError, match="grouping"):
+        require_rewrites(verify_alternative(ref, variant.group()))
+    report = explain_rewrites(model, algebra=True, verify=True, max_variants=24)
+    assert any(c["preservation"]["status"] == "certified" and "parallel_linear" in c["operations"]
+               for c in report["candidates"])
+
+
+def test_removed_pairs_have_zero_contribution_and_unchanged_memory():
+    model = tiny()
+    report = explain_rewrites(model, algebra=True, verify=True)
+    assert len(report["candidates"]) == 7
+    for variant in report["candidates"]:
+        require_rewrites(variant["preservation"])
+    compact = next(c for c in report["candidates"] if "compact_cloud_pairs" in c["operations"])
+    proof = compact["preservation"]["blocks"]["layer0"]
+    facts = next(w for w in proof["steps"] if w["law"] == "compact_cloud_pairs")
+    assert {"attn", "gs", "gv", "gq"} <= set(facts["zero"])
+    assert facts["restored"] == {"ws": "w", "bs": "b"}
+    for source in (tiny(dropout=.1), tiny(max_shift=0.)):
+        src = check_recipe(source.recipe_spec)[1]["layer0"]
+        _unknown(src, _edit(src, "cloud_pairs", lambda op: replace(op, kind="compact_cloud_pairs")))
+
+
+@pytest.mark.parametrize("name,kind", [
+    ("dimenet", "concat_many"), ("newtonnet_repo", "transport_sum"), ("e2former", "neighbor_degree_sum"),
+])
+def test_layout_and_direction_sensitive_rewrites(name, kind):
+    doc = {"Modelhub": {"internal_FFs": {"FF01": _entry(name)}}}
+    programs = check_recipe(_source(doc, "FF01"))[1]
+    for src in programs.values():
+        dst, _ = plan(src, True)
+        if not any(op.kind == kind for op in dst.ops):
+            continue
+        require_rewrites(verify_rewrite(src, dst))
+        _unknown(src, _edit(dst, kind, lambda op: replace(op, inputs=op.inputs[::-1])))
+        break
+    else:
+        pytest.fail(f"missing {kind}")
+
+
+@pytest.mark.parametrize("name", [
+    "so2_transport", "so2_bottleneck", "order_attention", "indexed_attention",
+    "equivariant_attention", "sparse_attention",
+])
+def test_algebraic_search_composes_proofs_on_the_actual_graphs(name):
+    model = model_for(spec_for(name))
+    report = explain_rewrites(model, algebra=True, max_variants=128, verify=True)
+    assert report["candidates"]
+    for variant in report["candidates"]:
+        require_rewrites(variant["preservation"])
+
+
+def test_retyped_frame_values_and_zero_order_bias_are_checked():
+    programs = check_recipe(spec_for("so2_bottleneck"))[1]
+    _, variants, _ = enumerate_rewrites(programs, fuse_edges=True, projections=False, algebra=True, max_variants=128)
+    dst = next(v.blocks["transport"] for v in variants
+               if {"map_before_inverse", "rotate_before_map", "so2_gauss"} <= set(v.describe()["operations"]))
+    src = programs["transport"]
+    proof = verify_rewrite(src, dst)
+    require_rewrites(proof)
+    assert {"map_before_inverse", "rotate_before_map", "so2_contraction"} <= {s["law"] for s in proof["steps"]}
+    _unknown(src, replace(dst, ports={**dst.ports, "wide": src.ports["wide"]}))
+    _unknown(src, _edit(dst, "local_so3_linear", lambda op: replace(op, literal=dict(op.literal, bias=False))))
+    _unknown(src, _edit(dst, "so2_linear", lambda op: replace(op, literal=dict(op.literal, contraction="other"))))
+    _unknown(src, _edit(dst, "so2_linear", lambda op: replace(op, literal=dict(op.literal, extra=[1]))))
+
+
+def test_cannot_factor_a_different_row_or_index():
+    programs = check_recipe(spec_for("indexed_attention"))[1]
+    _, variants, _ = enumerate_rewrites(programs, fuse_edges=True, projections=False, algebra=True, max_variants=128)
+    dst = next(v.blocks["update"] for v in variants if "factor_contraction" in v.describe()["operations"])
+    src = programs["update"]
+    require_rewrites(verify_rewrite(src, dst))
+    _unknown(src, _edit(dst, "factored_contraction", lambda op: replace(
+        op, literal=dict(op.literal, position=1 - op.literal["position"]))))
+    _unknown(src, _edit(dst, "factored_contraction", lambda op: replace(
+        op, literal=dict(op.literal, reduce="sum_sender"))))
+
+
+def test_cli_verification(monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["recipe", str(ATTENTION), "--require-rewrites"])
+    main()
+    report = json.loads(capsys.readouterr().out)
+    require_rewrites(report)
+    assert "rotated_sum" in report["laws"]
+    monkeypatch.setattr("sys.argv", ["recipe", str(ATTENTION), "--variants", "--verify-rewrites", "--algebra"])
+    main()
+    report = json.loads(capsys.readouterr().out)
+    assert all("preservation" in c for c in report["candidates"])

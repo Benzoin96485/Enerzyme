@@ -195,14 +195,19 @@ def test_type_errors_precede_analysis_and_missing_rules_are_never_certificates()
 
 
 @pytest.mark.parametrize("defaults", [False, True])
-def test_special_execution_paths_never_use_ordinary_state_transitions(defaults):
+def test_cloud_program_uses_seven_lifted_state_transitions(defaults):
     doc = load_recipe(CONFIG / "recipe_tucip.yaml")
     if defaults:
         doc["Modelhub"]["internal_FFs"]["FF01"]["build_params"]["recipe"]["clouds"] = {}
     report = analyze_symmetry(doc)
-    assert not report["outputs"]
-    with pytest.raises(ValueError, match="clouds"):
-        require_symmetry(report, "O(3)")
+    assert set(report["outputs"]) == {"x", "v", "q", "mu", "sigma", "w", "b"}
+    assert report["values"]["initial.mu"]["action"] == "point"
+    assert report["values"]["0.first.center"]["action"] == "point"
+    assert report["values"]["0.first.shift"]["action"] == "1o"
+    assert report["values"]["0.first.shape"]["action"] == "cartesian:2"
+    assert report["values"]["0.first.we"]["action"] == "0e"
+    assert report["values"]["0.first.be"]["action"] == "1o"
+    require_symmetry(report, "E(3)", "permutation")
 
 
 def test_modelhub_overrides_and_strict_cli(tmp_path, monkeypatch, capsys):
