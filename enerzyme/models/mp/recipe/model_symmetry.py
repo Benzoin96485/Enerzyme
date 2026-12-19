@@ -451,14 +451,14 @@ class _Pipeline:
             _expect(expected is not None and description == expected["program"],
                     f"Source block {name} differs from the program used to build this Core.")
 
-    def run(self):
+    def run(self, *, sites=None):
         core = self.core
         for position, layer in enumerate(core.pre_sequence):
             self.layer(layer, f"pre_sequence[{position}]")
         self.topology = [self.read(core, k, "Core") for k in ("idx_i_sr", "idx_j_sr")]
         if any("cutoff" in block for block in self.spec["blocks"].values()) or "triplets" in self.spec:
             self.topology.append(self.read(core, "Dij_sr", "Core"))
-        source = _analyze_source(self.spec, self)
+        source = _analyze_source(self.spec, self, sites=sites)
         _expect("unsupported" not in source, source.get("unsupported"))
         for step, index in zip(source["steps"], core.schedule, strict=True):
             step["module"] = f"blocks.{index}"
@@ -528,7 +528,7 @@ class _Pipeline:
         return source
 
 
-def analyze_model(core, *, stress=False):
+def analyze_model(core, *, stress=False, sites=None):
     """Inspect an already assembled pipeline in its current mode, without a forward."""
     from ...tucip import CloudCore
 
@@ -539,7 +539,7 @@ def analyze_model(core, *, stress=False):
             _expect(not stress, "Cloud lift supports nonperiodic molecules only.")
             report = analyze_cloud_model(core)
         else:
-            report = _Pipeline(core, _core_source(core), stress=stress).run()
+            report = _Pipeline(core, _core_source(core), stress=stress).run(sites=sites)
     except _Unsupported as error:
         report = dict(version=1, outputs={}, unsupported=str(error))
     assumptions = report.get("assumptions", []) if type(core) is CloudCore else list(_ASSUMPTIONS)

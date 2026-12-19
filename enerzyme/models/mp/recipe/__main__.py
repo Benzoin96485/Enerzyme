@@ -86,11 +86,13 @@ def main():
     parser.add_argument("--eval", action="store_true", help="inspect --model-symmetry in evaluation mode")
     parser.add_argument("--stress", action="store_true",
                         help="also check derived single-cell calibration stress with --model-symmetry")
+    parser.add_argument("--assume-spherical-activation", action="store_true",
+                        help="assume complete spherical activations are equivariant and check all other steps")
     parser.add_argument("--require-symmetry", action="append", choices=(*ACTIONS, *GROUPS, "gauge"),
-                        help="require a certified action or group, repeatable (default scope is the Core)")
+                        help="require an action or group under the selected assumptions, repeatable (default Core)")
     parser.add_argument("--symmetry-output", help="apply --require-symmetry to just this output")
     args = parser.parse_args()
-    symmetry = args.symmetry or args.model_symmetry or args.require_symmetry
+    symmetry = args.symmetry or args.model_symmetry or args.require_symmetry or args.assume_spherical_activation
     verify = args.verify_rewrites or args.require_rewrites
     if verify and (args.contractions or args.modelhub or (symmetry and not args.model_symmetry)):
         parser.error("combine rewrite validation with --model-symmetry, --variants or the static plan")
@@ -126,7 +128,8 @@ def main():
                     spec.eval()
             elif entry is not None and entry["architecture"] != "recipe":
                 parser.error("use --model-symmetry for a named model or export its recipe first")
-            report = analyze_symmetry(spec, ff_id=args.ff or "FF01", stress=args.stress)
+            report = analyze_symmetry(spec, ff_id=args.ff or "FF01", stress=args.stress,
+                                      assume_spherical_activation=args.assume_spherical_activation)
             if verify:
                 report["preservation"] = analyze_rewrites(spec)
             print(json.dumps(report, indent=2))
