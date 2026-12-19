@@ -993,6 +993,7 @@
             {"type": "object", "required": ["normalization"], "additionalProperties": false,
              "properties": {"normalization": {"enum": ["component", "integral"]},
                "rescale_by_mmax": {"type": "boolean"},
+               "table_dtype": {"const": "float64"},
                "resolution": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/count"}}}}
           ]
         },
