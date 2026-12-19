@@ -33,7 +33,9 @@ _GRID = {"normalization": "integral"}
         (["bad", "so3_linear", "s", {"width": "C", "scalar_gain": True}], "scalar_gain"),
         (["bad", "radial_mlp", "rbf", {"widths": ["C"], "output_gain": -1}], "output_gain"),
         (["bad", "s2_grid", "s", dict(_GRID, rescale_by_mmax=True)], "rescale_by_mmax"),
+        (["bad", "s2_grid", "s", dict(_GRID, table_dtype="half")], "table_dtype"),
         (["bad", "mul", "plain", "rescaled"], "identical grids"),
+        (["bad", "mul", "plain", "precise"], "identical grids"),
     ],
 )
 def test_local_layout_and_initialization_contracts(line, error):
@@ -41,10 +43,37 @@ def test_local_layout_and_initialization_contracts(line, error):
         *_ROTATE,
         ["plain", "s2_grid", "local", _GRID],
         ["rescaled", "s2_grid", "local", dict(_GRID, rescale_by_mmax=True)],
+        ["precise", "s2_grid", "local", dict(_GRID, table_dtype="float64")],
         line,
     ]
     with pytest.raises(ValueError, match=error):
         check_recipe(_spec(ops, 1))
+
+
+@pytest.mark.parametrize("norm", ["component", "integral"])
+@pytest.mark.parametrize("mmax,rescale", [(0, False), (1, True), (2, False)])
+def test_precise_pair_matches_independently_built_double_quadrature(norm, mmax, rescale):
+    options = dict(normalization=norm, resolution=[10, 2*mmax+1], rescale_by_mmax=rescale)
+    spec = _spec([*_ROTATE, ["grid", "s2_grid", "local", dict(options, table_dtype="float64")],
+                  ["projected", "s2_project", "grid"], ["world", "rotate_inv", "projected"],
+                  ["out", "sum_receiver", "world"]], mmax)
+    default = torch.get_default_dtype()
+    fn = build_recipe(spec, optimize=False).blocks[0].fn
+    assert torch.get_default_dtype() == default
+    assert fn.op_grid.matrix.dtype == fn.op_projected.matrix.dtype == torch.float64
+    # e3nn's reference quadrature performs some work in the default dtype.
+    try:
+        torch.set_default_dtype(torch.float64)
+        ref = SO3Grid(2, mmax, normalization=norm, resolution_list=options["resolution"],
+                      use_m_primary=True, rescale_by_mmax=rescale)
+    finally:
+        torch.set_default_dtype(default)
+    torch.testing.assert_close(fn.op_grid.matrix, ref.to_grid_mat, rtol=1e-13, atol=1e-14)
+    torch.testing.assert_close(fn.op_projected.matrix, ref.from_grid_mat, rtol=1e-13, atol=1e-14)
+    if not rescale:
+        identity = fn.op_projected.matrix @ fn.op_grid.matrix
+        torch.testing.assert_close(identity, torch.eye(len(identity), dtype=torch.double), rtol=0, atol=1e-14)
+    assert not any("matrix" in key for key in fn.state_dict())
 
 
 def test_shared_zonal_seed_cannot_be_eliminated():

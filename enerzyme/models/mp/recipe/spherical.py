@@ -44,11 +44,13 @@ def infer(kind, args, opt, sphere):
             return [replace(a, irrep="grid:sphere:lebedev", coefficients=size)], dict(opt)
         _require(
             isinstance(opt, dict)
-            and set(opt) <= {"normalization", "resolution", "rescale_by_mmax"}
+            and set(opt) <= {"normalization", "resolution", "rescale_by_mmax", "table_dtype"}
             and opt.get("normalization") in ("component", "integral"),
             "s2_grid needs normalization component or integral and optional resolution",
         )
         rescale = opt.get("rescale_by_mmax", False)
+        _require("table_dtype" not in opt or opt["table_dtype"] == "float64",
+                 "s2_grid table_dtype must be float64 when specified")
         _require(
             type(rescale) is bool and (not rescale or a.irrep == "local"),
             "rescale_by_mmax requires a boolean and local coefficients",
@@ -69,18 +71,23 @@ def infer(kind, args, opt, sphere):
         # whole layout in the port so concat/add cannot mix incompatible grids.
         norm = opt["normalization"]
         layout = f"grid:{a.irrep}:{norm}:{shape[0]}:{shape[1]}" + (":rescaled" if rescale else "")
+        precise = "table_dtype" in opt
+        if precise:
+            layout += ":float64"
         return [replace(a, irrep=layout, coefficients=shape[0] * shape[1])], dict(
-            local=a.irrep == "local", normalization=norm, resolution=shape, rescale_by_mmax=rescale
+            local=a.irrep == "local", normalization=norm, resolution=shape, rescale_by_mmax=rescale,
+            **({"table_dtype": "float64"} if precise else {}),
         )
     if kind == "s2_project":
         _require(a.irrep.startswith("grid:"), "s2_project requires grid samples")
         if a.irrep == "grid:sphere:lebedev":
             return [replace(a, irrep="sphere", coefficients=sphere.global_size)], dict(quadrature="lebedev")
-        _, source, norm, lat, lon, *scale = a.irrep.split(":")
+        _, source, norm, lat, lon, *flags = a.irrep.split(":")
         local = source == "local"
         size = sphere.local_size if local else sphere.global_size
         return [replace(a, irrep=source, coefficients=size)], dict(
-            local=local, normalization=norm, resolution=[int(lat), int(lon)], rescale_by_mmax=bool(scale)
+            local=local, normalization=norm, resolution=[int(lat), int(lon)], rescale_by_mmax="rescaled" in flags,
+            **({"table_dtype": "float64"} if "float64" in flags else {}),
         )
     raise AssertionError(kind)
 
@@ -105,6 +112,7 @@ class _GridMap(nn.Module):
                 resolution_list=options["resolution"],
                 rescale_by_mmax=options["rescale_by_mmax"],
                 use_m_primary=options["local"],
+                table_dtype=torch.float64 if options.get("table_dtype") == "float64" else None,
             )
         self.register_buffer("matrix", grid.to_grid_mat if to_grid else grid.from_grid_mat, persistent=False)
 

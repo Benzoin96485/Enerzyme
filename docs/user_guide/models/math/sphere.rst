@@ -248,6 +248,45 @@ The first two equations define ``s2_grid`` and ``s2_project``.
 and exploiting even and odd parity. Grid resolution and the retained
 band limit determine what survives projection.
 
+For a double-precision test of a latitude–longitude grid, request
+``table_dtype: float64`` on ``s2_grid``. The port carries the choice to
+``s2_project``. For example, insert the following operations after a
+global or local spherical field ``v`` with ``lmax: 2``.
+
+.. code-block:: yaml
+
+   - [samples, s2_grid, v, {normalization: component, resolution: [16, 17], table_dtype: float64}]
+   - [activated, silu, samples]
+   - [result, s2_project, activated]
+
+Let :math:`B` be the even latitude count, :math:`A` the longitude count,
+:math:`\beta_j=\pi(j+1/2)/B` and :math:`g=(j,a)`. Require
+:math:`B\ge 2(\ell_{\max}+1)` and :math:`A>2m_{\max}`. A global sphere
+uses :math:`m_{\max}=\ell_{\max}`. For the retained columns of the
+sampling matrix, the double-precision path computes
+
+.. math::
+
+   w_j=\sin\beta_j
+        \sum_{k=1,3,\ldots,B-1}\frac{\sin(k\beta_j)}{k},\qquad
+   P_{i,(j,a)}=
+        \frac{w_j T_{(j,a),i}}
+             {\sum_{j',a'} w_{j'}T_{(j',a'),i}^{\,2}} .
+
+The common quadrature constant cancels. The denominator accounts for
+the chosen harmonic normalization. When ``rescale_by_mmax`` is enabled
+on a local grid, multiply both tables at degrees :math:`\ell>m_{\max}`
+by :math:`\sqrt{(2\ell+1)/(2m_{\max}+1)}` after this step.
+
+Omitting ``table_dtype`` keeps the default table construction. Calling
+``model.double()`` cannot recover information rounded away when a table
+was built or explicitly cast to single precision. With the option set,
+both transforms are built in double precision and cast to the activation
+dtype for execution. Model parameters keep their usual dtype. Increasing
+resolution can reduce aliasing from ``silu``, which creates modes beyond
+the input band limit. See :ref:`recipe-frame-symmetry` for a test that
+separates finite-grid error from an exact symmetry requirement.
+
 ``s2_swiglu`` uses a grid product of two halves and three scalar banks
 :math:`a,b,c`. Only the degree-zero row receives the additive term.
 

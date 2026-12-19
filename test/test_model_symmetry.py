@@ -55,6 +55,8 @@ def _forward(model, data):
     ("painn", "inline"), ("painn", "native"), ("painn", "recipe"),
     ("schnet", "inline"), ("schnet", "native"), ("schnet", "recipe"),
     ("dimenetpp", "inline"), ("newtonnet_repo", "inline"), ("dimenet", "inline"), ("newtonnet", "inline"),
+    ("tensornet", "inline"), ("tensornet2", "inline"), ("camp", "inline"),
+    ("mace", "inline"), ("botnet", "inline"), ("nequip", "inline"), ("equflash", "inline"),
 ])
 def test_end_to_end_energy_force_and_gradient(name, backend):
     # DimeNet's semi-orthogonal readout also draws from NumPy.
@@ -94,6 +96,16 @@ def test_end_to_end_energy_force_and_gradient(name, backend):
         assert nodes["1.layer0.paths"]["rule"] == "bilinear"
     if name == "newtonnet":
         assert nodes["0.layer0.next_atom"]["operation"] == "sub"
+    if name in ("tensornet", "tensornet2"):
+        assert report["representations"]["matrix"]["inversion"] == "transpose"
+        assert report["representations"]["cartesian:2"]["inversion"] == 1
+        if name == "tensornet2":
+            assert "E_coul_a" in report["layers"][-2]["inputs"]
+            assert "input.batch_seg" in nodes["0.seed.corrected"]["inputs"]
+    if name in ("mace", "botnet"):
+        assert nodes["Core.atom_feature"]["port"]["irrep"] == "irreps:" + str(model.post_sequence[0].feature_irreps)
+        assert nodes["post_sequence[0].Ea"]["rule"] == "irrep_readout"
+        assert "input.Za" in nodes["0.first.input.attributes"]["inputs"]
 
     data = _batch()
     coords = data["Ra"]
@@ -118,6 +130,16 @@ def test_end_to_end_energy_force_and_gradient(name, backend):
         result = _forward(model, transformed)
         torch.testing.assert_close(result["E"], ref["E"], atol=1e-9, rtol=1e-8)
         torch.testing.assert_close(result["Fa"], ref["Fa"][perm] @ matrix, atol=1e-9, rtol=1e-8)
+        if name in ("tensornet", "tensornet2"):
+            tensor = ref["atom_tensor_feature"][perm]
+            if sign < 0:
+                tensor = tensor.transpose(1, 2)
+            expected_tensor = torch.einsum("ai,nabc,bj->nijc", matrix, tensor, matrix)
+            torch.testing.assert_close(result["atom_tensor_feature"], expected_tensor, atol=1e-10, rtol=1e-9)
+        if name == "mace":
+            sphere = ref["atom_sphere_feature"][perm]
+            expected_vector = torch.einsum("nic,ij->njc", sphere[:, 1:4], matrix)
+            torch.testing.assert_close(result["atom_sphere_feature"][:, 1:4], expected_vector, atol=1e-9, rtol=1e-8)
         # Compare every parameter tensor at its own scale. In the untrained
         # DimeNet stack the force-loss gradient reaches 1e9 on this geometry.
         for actual, expected in zip(gradients(result), grads, strict=True):

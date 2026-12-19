@@ -19,6 +19,20 @@ from ..so2.coefficient_mapping import CoefficientMapping
 from ..rotation.fused import CoefficientMappingModule
 
 
+def _weighted_dual(samples: Tensor, beta: Tensor) -> Tensor:
+    """Analysis table on an even equiangular latitude grid, before order rescaling.
+
+    The latitude quadrature diagonalizes the sampled harmonics' Gram
+    matrix. Normalizing each column cancels the common integration
+    constant and accommodates both integral and component normalization.
+    Keep the trigonometric sums in the table dtype, including the odd modes.
+    """
+    odd = torch.arange(1, len(beta), 2, device=beta.device, dtype=beta.dtype)
+    weights = beta.sin() * ((beta[:, None] * odd).sin() / odd).sum(-1)
+    weighted = samples * weights[:, None, None]
+    return weighted / (samples * weighted).sum(dim=(0, 1))
+
+
 class SO3Grid(nn.Module):
     """Project between SH coeffs and an e3nn lat–long S² grid (flat).
 
@@ -41,6 +55,9 @@ class SO3Grid(nn.Module):
         Remap the coefficient axis with EquiformerV3's ``to_m`` ordering.
     persistent : bool
         Include the fixed quadrature matrices in the checkpoint.
+    table_dtype : torch.dtype, optional
+        Pass torch.float64 to construct both transforms in double precision
+        independently of the default parameter dtype.
     """
 
     def __init__(
@@ -54,6 +71,7 @@ class SO3Grid(nn.Module):
         rescale_by_mmax: bool | None = None,
         use_m_primary: bool = False,
         persistent: bool = True,
+        table_dtype: torch.dtype | None = None,
     ) -> None:
         super().__init__()
         self.lmax = int(lmax)
@@ -81,6 +99,13 @@ class SO3Grid(nn.Module):
             self.lat_resolution = int(resolution_list[0])
             self.long_resolution = int(resolution_list[1])
 
+        if table_dtype is not None:
+            if table_dtype != torch.float64:
+                raise ValueError("table_dtype must be torch.float64 or None")
+            if (self.lat_resolution % 2 or self.lat_resolution < 2 * (self.lmax + 1)
+                    or self.long_resolution <= 2 * self.mmax):
+                raise ValueError("double tables need even latitude >= 2(lmax+1) and longitude > 2*mmax")
+
         # Used by multi-resolution embedding.to_grid / _from_grid coeff slicing.
         self.mapping = CoefficientMapping(
             [self.lmax], [self.lmax], torch.device("cpu")
@@ -93,51 +118,44 @@ class SO3Grid(nn.Module):
             self.lmax,
             (self.lat_resolution, self.long_resolution),
             normalization=normalization,
+            dtype=table_dtype,
             device="cpu",
         )
         to_grid_mat = torch.einsum(
             "mbi,am->bai", to_grid.shb, to_grid.sha
         ).detach()
+        kept = mapping.coefficient_idx(self.lmax, self.mmax)
+        if table_dtype == torch.float64:
+            # Drop unresolved orders before normalizing columns. At small
+            # mmax the longitude grid need only resolve the retained pairs.
+            to_grid_mat = to_grid_mat[:, :, kept]
+            from_grid_mat = _weighted_dual(to_grid_mat, to_grid.betas)
+        else:
+            from_grid = FromS2Grid(
+                (self.lat_resolution, self.long_resolution),
+                self.lmax,
+                normalization=normalization,
+                device="cpu",
+            )
+            from_grid_mat = torch.einsum("am,mbi->bai", from_grid.sha, from_grid.shb).detach()
+            to_grid_mat = to_grid_mat[:, :, kept]
+            from_grid_mat = from_grid_mat[:, :, kept]
         if self.rescale_by_mmax and self.lmax != self.mmax:
-            for lval in range(self.lmax + 1):
-                if lval <= self.mmax:
-                    continue
-                start_idx = lval**2
-                length = 2 * lval + 1
-                rescale_factor = math.sqrt(length / (2 * self.mmax + 1))
-                to_grid_mat[:, :, start_idx : start_idx + length] *= rescale_factor
-        to_grid_mat = to_grid_mat[
-            :, :, mapping.coefficient_idx(self.lmax, self.mmax)
-        ]
-
-        from_grid = FromS2Grid(
-            (self.lat_resolution, self.long_resolution),
-            self.lmax,
-            normalization=normalization,
-            device="cpu",
-        )
-        from_grid_mat = torch.einsum(
-            "am,mbi->bai", from_grid.sha, from_grid.shb
-        ).detach()
-        if self.rescale_by_mmax and self.lmax != self.mmax:
-            for lval in range(self.lmax + 1):
-                if lval <= self.mmax:
-                    continue
-                start_idx = lval**2
-                length = 2 * lval + 1
-                rescale_factor = math.sqrt(length / (2 * self.mmax + 1))
-                from_grid_mat[:, :, start_idx : start_idx + length] *= rescale_factor
-        from_grid_mat = from_grid_mat[
-            :, :, mapping.coefficient_idx(self.lmax, self.mmax)
-        ]
+            start = (self.mmax + 1) ** 2
+            width = 2 * self.mmax + 1
+            for degree in range(self.mmax + 1, self.lmax + 1):
+                factor = math.sqrt((2 * degree + 1) / width)
+                to_grid_mat[:, :, start : start + width] *= factor
+                from_grid_mat[:, :, start : start + width] *= factor
+                start += width
 
         to_grid_mat = to_grid_mat.flatten(0, 1)
         from_grid_mat = from_grid_mat.flatten(0, 1).permute(1, 0)
 
         if self.use_m_primary:
-            temp = CoefficientMappingModule(self.lmax, self.mmax, False)
-            to_grid_mat = torch.einsum("ai,ji->aj", to_grid_mat, temp.to_m)
-            from_grid_mat = torch.einsum("ia,ji->ja", from_grid_mat, temp.to_m)
+            to_m = CoefficientMappingModule(self.lmax, self.mmax, False).to_m.to(to_grid_mat)
+            to_grid_mat = torch.einsum("ai,ji->aj", to_grid_mat, to_m)
+            from_grid_mat = torch.einsum("ia,ji->ja", from_grid_mat, to_m)
 
         self.register_buffer("to_grid_mat", to_grid_mat, persistent=persistent)
         self.register_buffer("from_grid_mat", from_grid_mat, persistent=persistent)
