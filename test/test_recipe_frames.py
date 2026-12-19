@@ -97,6 +97,38 @@ def test_world_grid_has_no_independent_frame_obligation():
     require_symmetry(report, "permutation", "translation", "gauge")
     with pytest.raises(ValueError, match="rotation unknown.*s2_grid"):
         require_symmetry(report, "rotation")
+    report = analyze_symmetry(spec, assume_spherical_activation=True)
+    require_symmetry(report, "SE(3)", "gauge")
+    assert report["outputs"]["atom_sphere_feature"]["gauge"] == "certified"
+    spec["sphere_backend"] = "polar"
+    with pytest.raises(ValueError, match="gauge unknown.*rotate"):
+        require_symmetry(analyze_symmetry(spec, assume_spherical_activation=True), "gauge")
+
+
+@pytest.mark.parametrize("name", ["equiformer_v2", "equiformer_v3", "escn"])
+def test_only_activation_is_assumed_in_the_full_energy_and_force_paths(name):
+    model = _model(name)
+    for mode in (True, False):
+        model.train(mode)
+        strict = analyze_symmetry(model)
+        report = analyze_symmetry(model, assume_spherical_activation=True)
+        assert analyze_symmetry(model) == strict
+        require_symmetry(report, "SE(3)", "permutation", "gauge")
+        with pytest.raises(ValueError, match="inversion unknown.*so2_"):
+            require_symmetry(report, "E(3)")
+        sites = report["spherical_activation_assumptions"]
+        assert len(sites) == 4
+        assert {v["frame"] for v in sites.values()} == {"sphere", "local"}
+        for field in ("E", "Fa"):
+            assert strict["outputs"][field]["checks"]["rotation"] == "unknown"
+            result = report["outputs"][field]
+            assert result["checks"]["rotation"] == result["gauge"] == "assumed"
+            assert result["checks"]["permutation"] == result["checks"]["translation"] == "certified"
+            assert set(result["assumption_sites"]) == set(sites)
+        if name == "equiformer_v3":
+            assert any(any(k.endswith(".gate_act") for k in v["inputs"]) for v in sites.values())
+        if name == "escn":
+            assert any(len(v["inputs"]) == 2 for v in sites.values())
 
 
 def test_finite_grid_precision_is_independent_of_proof_status():

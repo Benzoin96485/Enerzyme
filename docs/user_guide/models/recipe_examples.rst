@@ -104,6 +104,9 @@ See :doc:`recipe_states`.
 * :download:`xPaiNN <../../../enerzyme/config/recipe_xpainn.yaml>` uses
   XequiNet's optional embedding on the original edge list. Its three
   message and update pairs are specified independently of XequiNet's Core.
+  Source inspection of the recipe needs no XequiNet installation. Building
+  the full stack imports ``XEmbedding`` for ``XPaiNNEmbedding``. The
+  named ``xpainn`` preset also uses XequiNet interaction modules.
 * :download:`NewtonNet (paper) <../../../enerzyme/config/recipe_newtonnet.yaml>`
   evolves force and displacement features and accumulates a latent force.
   The :download:`repository variant <../../../enerzyme/config/recipe_newtonnet_repo.yaml>`

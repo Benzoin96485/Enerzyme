@@ -49,6 +49,8 @@ _RULES = {
     "l1": "Absolute component sums are invariant under inversion but depend on the coordinate axes.",
     "dot": "The inner product pairs two copies of the same orthogonal representation.",
     "contract": "Each summed spatial index pairs identical orthogonal actions. Free axes retain their actions.",
+    "spherical_activation": "Assume the entire coefficient-to-coefficient activation intertwines the "
+                            "declared spatial actions, including independent changes of local edge frame.",
     "density": "Divide all components by the same scalar function of the invariant local density.",
     "site_update": "Multiply the polar update plus the old offset by a scalar function of its squared norm.",
     "site_pairs": "Subtract polar offsets and the parent bond. Lengths and radial masks are invariant.",
@@ -129,7 +131,8 @@ _OPERATIONS = {
 _DOMAINS = {"node", "edge", "triplet"}
 _FRAME_OPS = {"rotate", "rotate_inv", "rotate_transpose"}
 _GRIDS = {"s2_grid", "s2_project", "s2_swiglu"}
-_GRID_MAPS = {"silu", "sigmoid", "gelu", "linear", "linear_no_bias", "mul", "add", "split", "concat"}
+_GRID_NONLINEAR = {"silu", "shifted_softplus", "sigmoid", "gelu"}
+_GRID_MAPS = _GRID_NONLINEAR | {"linear", "linear_no_bias", "mul", "add", "split", "concat"}
 _ROW_MAPS = {
     **{op: [index] for op, index in REDUCTIONS.items()},
     "mean_receiver": ["receiver"],
@@ -138,7 +141,7 @@ _ROW_MAPS = {
     "index_add_receiver": ["receiver"],
     "transport_sum": ["sender", "receiver"],
 }
-_PRIORITY = ("certified", "conditional", "unknown", "violated")
+_PRIORITY = ("certified", "assumed", "conditional", "unknown", "violated")
 
 
 def _global_layout(irrep):
@@ -271,16 +274,28 @@ def _checks(values, inputs, issue=None):
     return checks
 
 
-def _diagnostics(values, roots):
-    """Explain the first failure of each kind on a shortest path to the output."""
+def _premises(node):
+    # A composite proof refers to its external inputs. Keep the actual
+    # instruction operands and their strict local issues in the graph.
+    return node.get("premises", node["inputs"])
+
+
+def _paths(values, roots):
+    """Index the live proof premises and one shortest path from each to a root."""
     successor = dict.fromkeys(roots)
     pending = deque(successor)
     while pending:
         key = pending.popleft()
-        for source in values[key]["inputs"]:
+        for source in _premises(values[key]):
             if source not in successor:
                 successor[source] = key
                 pending.append(source)
+    return successor
+
+
+def _diagnostics(values, roots):
+    """Explain the first failure of each kind on a shortest path to the output."""
+    successor = _paths(values, roots)
     explained = set()
     # Values are inserted in execution order. Keep all local issues in the
     # proof graph, but avoid expanding a path for every use in a long schedule.
@@ -299,9 +314,12 @@ def _diagnostics(values, roots):
         yield {**issue, "location": value["location"], "operation": value["operation"], "trace": path}
 
 
-def _record(values, key, port, inputs, location, operation, rule, issue, literal=None):
+def _record(values, key, port, inputs, location, operation, rule, issue, literal=None, *, premises=None):
     node = dict(port=asdict(port), inputs=inputs, location=location, operation=operation,
-                rule=rule, checks=_checks(values, inputs, issue))
+                rule=rule)
+    if premises is not None:
+        node["premises"] = premises
+    node["checks"] = _checks(values, _premises(node), issue)
     if (rule or operation in _GRIDS) and literal is not None:
         node["literal"] = list(literal) if isinstance(literal, tuple) else literal
     if rule == "gather":
@@ -317,7 +335,52 @@ def _record(values, key, port, inputs, location, operation, rule, issue, literal
     return key
 
 
-def _trace(spec, state, programs, values, pipeline=None):
+def _activation(values, op, inputs, output):
+    """Recognize a complete typed activation, never an arbitrary grid-valued subgraph."""
+    if op.kind == "s2_swiglu":
+        return inputs, []
+    if op.kind != "s2_project":
+        return None
+    layout = values[inputs[0]]["port"]["irrep"]
+    if not layout.startswith(f"grid:{output.irrep}:"):
+        return None
+    pending, members, boundary = deque(inputs), {}, {}
+    nonlinear = sampled = False
+    while pending:
+        key = pending.popleft()
+        if key in members:
+            continue
+        node = values[key]
+        port, kind = node["port"], node["operation"]
+        if port["domain"] != output.domain:
+            return None
+        if port["irrep"] == "0e":
+            # Scalar gates on a grid still need their own proof.
+            boundary[key] = None
+            continue
+        if port["irrep"] != layout:
+            return None
+        members[key] = None
+        if kind == "s2_grid":
+            source, = node["inputs"]
+            if values[source]["port"]["irrep"] != output.irrep:
+                return None
+            boundary[source] = None
+            sampled = True
+        elif kind in _GRID_MAPS:
+            # Multiplying by an external scalar alone is a linear grid map.
+            nonlinear |= kind in _GRID_NONLINEAR or (
+                kind == "mul" and all(values[k]["port"]["irrep"] == layout for k in node["inputs"])
+            )
+            pending.extend(node["inputs"])
+        else:
+            return None
+    if sampled and nonlinear:
+        return list(boundary), list(members)
+    return None
+
+
+def _trace(spec, state, programs, values, pipeline=None, *, sites=None):
     def source(name, port, initial=False):
         rule, issue = _input(spec, name, port, initial=initial)
         if pipeline is None:
@@ -360,10 +423,19 @@ def _trace(spec, state, programs, values, pipeline=None):
                 inputs.extend(pipeline.implicit_inputs(op, _OPERATIONS.get(op.kind)))
             for out in op.outputs:
                 rule, issue = _local(op, ports, program.sphere, program.ports[out])
+                activation = _activation(values, op, inputs, program.ports[out]) if sites is not None else None
+                premises = None
+                if activation is not None:
+                    rule = "spherical_activation"
+                    issue = ("assumed", ("rotation", "inversion"), _RULES[rule])
+                    premises, members = activation
                 if op.kind in _FRAME_OPS and spec.get("sphere_backend", "fused") not in ("fused", "cg", "jd"):
                     rule, issue = None, ("unknown", ACTIONS, "Unverified edge frame convention.")
                 env[out] = _record(values, f"{prefix}.{out}", program.ports[out], inputs,
-                                   f"blocks.{name}.{position}", op.kind, rule, issue, op.literal)
+                                   f"blocks.{name}.{position}", op.kind, rule, issue, op.literal, premises=premises)
+                if activation is not None:
+                    sites[env[out]] = dict(frame=program.ports[out].irrep, location=values[env[out]]["location"],
+                                           operation=op.kind, inputs=premises, grid_values=members)
         # Rebind all carried states at once, even if the block swaps them.
         current = {k: read(v) for k, v in zip(state, program.returns, strict=True)}
         steps.append(dict(step=step, block=name, cutoff=program.cutoff or spec["cutoff"], returns=current))
@@ -413,7 +485,7 @@ def _frame_evidence(report):
     blocked = {}
     for key, node in values.items():
         irrep = node["port"]["irrep"]
-        source = next((blocked[k] for k in node["inputs"] if k in blocked), None)
+        source = next((blocked[k] for k in _premises(node) if k in blocked), None)
         world_grid = (node["operation"] in _GRID_MAPS | _GRIDS and
                       any(values[k]["port"]["irrep"].startswith("grid:sphere:") for k in [key, *node["inputs"]]))
         if source is None and (node["rule"] == "external" or (node["rule"] is None and not world_grid)):
@@ -433,28 +505,52 @@ def _frame_evidence(report):
                 result["gauge_blocker"] = source
 
 
-def analyze_symmetry(spec, *, ff_id="FF01", stress=False):
+def _activation_evidence(report, sites):
+    """Attribute assumptions to live outputs, even when another obligation still fails."""
+    report["spherical_activation_assumptions"] = sites
+    if not sites:
+        return
+    report["assumptions"].append(_RULES["spherical_activation"])
+    for outputs in (report.get("core_outputs", {}), report["outputs"]):
+        for result in outputs.values():
+            live = _paths(report["values"], result["inputs"])
+            deps = [key for key in sites if key in live]
+            if not deps:
+                continue
+            result["assumption_sites"] = deps
+            if result.get("gauge") == "certified" and any(sites[k]["frame"] == "local" for k in deps):
+                result["gauge"] = "assumed"
+
+
+def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activation=False):
     """Check a standalone or inline recipe Core, or a built force field.
 
     Source documents check the Core alone. A built model checks the layer stack
     in its current mode and reports energy and force obligations. Both scopes
     reason about the mathematical program, assuming faithful code generation.
+    With the explicit activation hypothesis, dependent actions are marked
+    "assumed". All other obligations still require their usual proofs.
     """
     from ...layers import BaseFFCore
 
+    if type(assume_spherical_activation) is not bool:
+        raise ValueError("assume_spherical_activation must be a boolean")
+    sites = {} if assume_spherical_activation else None
     if isinstance(spec, BaseFFCore):
         from .model_symmetry import analyze_model
 
-        report = analyze_model(spec, stress=stress)
+        report = analyze_model(spec, stress=stress, sites=sites)
     else:
         if stress:
             raise ValueError("stress requires a built model and a single periodic energy")
-        report = _analyze_source(_source(spec, ff_id))
+        report = _analyze_source(_source(spec, ff_id), sites=sites)
     _frame_evidence(report)
+    if sites is not None:
+        _activation_evidence(report, sites if report["outputs"] else {})
     return report
 
 
-def _analyze_source(spec, pipeline=None):
+def _analyze_source(spec, pipeline=None, *, sites=None):
     state, programs = check_recipe(spec)
     values = {} if pipeline is None else pipeline.values
     outputs = {}
@@ -472,7 +568,7 @@ def _analyze_source(spec, pipeline=None):
             return report
     if pipeline is not None:
         pipeline.check_programs(programs)
-    steps = report["steps"] = _trace(spec, state, programs, values, pipeline)
+    steps = report["steps"] = _trace(spec, state, programs, values, pipeline, sites=sites)
     report["graph"] = dict(edge_convention=spec["edge_convention"], edge_set=spec.get("edge_set", "sr"))
     if "sphere" in spec:
         report["graph"]["sphere"] = dict(spec["sphere"])
@@ -484,7 +580,7 @@ def _analyze_source(spec, pipeline=None):
     for field, name, roots, mode in _outputs(spec, state, steps):
         checks = _checks(values, roots)
         diagnostics = list(_diagnostics(values, roots))
-        if spec.get("equivariance_group") == "SO(3)" and checks["inversion"] == "certified":
+        if spec.get("equivariance_group") == "SO(3)" and checks["inversion"] in ("certified", "assumed"):
             # Respect the stated contract without inventing a counterexample.
             checks["inversion"] = "unknown"
             diagnostics.append(dict(status="unknown", actions=["inversion"], location="equivariance_group",
@@ -495,7 +591,7 @@ def _analyze_source(spec, pipeline=None):
 
 
 def require_symmetry(report, *requirements, output=None):
-    """Raise ValueError unless all requested actions are certified on the chosen outputs."""
+    """Require each action under exactly the hypotheses selected in analyze_symmetry."""
     if not requirements:
         raise ValueError("select at least one symmetry requirement")
     actions = []
@@ -511,17 +607,23 @@ def require_symmetry(report, *requirements, output=None):
         raise ValueError(f"unknown {scope} output {output!r}, available fields are {', '.join(outputs)}")
     for field in outputs if output is None else [output]:
         result = outputs[field]
+        accepted = {"certified"}
+        sites = report.get("spherical_activation_assumptions", {})
+        if result.get("assumption_sites") and all(k in sites for k in result["assumption_sites"]):
+            accepted.add("assumed")
         for action in actions:
             if action == "gauge":
                 if "gauge" not in result:
                     raise ValueError("no edge frame contract on this program")
-                if result["gauge"] != "certified":
+                if result["gauge"] not in accepted:
+                    if result["gauge"] == "assumed":
+                        raise ValueError(f"{field} gauge requires an explicit spherical activation assumption")
                     key = result["gauge_blocker"]
                     node = report["values"][key]
                     raise ValueError(f"{field} gauge unknown at {key} ({node['operation']})")
                 continue
             status = result["checks"][action]
-            if status != "certified":
+            if status not in accepted:
                 cause = next(d for d in result["diagnostics"] if action in d["actions"] and d["status"] == status)
                 trace = " -> ".join([*cause["trace"], field])
                 raise ValueError(f"{field} {action} {status} at {cause['location']} "

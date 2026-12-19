@@ -176,6 +176,83 @@ def test_grid_activation_never_borrows_the_scalar_rule():
         require_symmetry(report, "rotation")
 
 
+def _grid_recipe(*middle):
+    ops = [["grid", "s2_grid", "s", {"normalization": "component"}], *middle,
+           ["coeff", "s2_project", middle[-1][0] if middle else "grid"]]
+    return _recipe(ops, {"x": "x", "s": "coeff"}, sphere={"lmax": 1, "mmax": 1, "edge_sign": 1})
+
+
+@pytest.mark.parametrize("activation", ["silu", "shifted_softplus", "sigmoid", "gelu"])
+def test_activation_assumption_only_reaches_live_outputs_and_keeps_the_strict_local_grid(activation):
+    spec = _grid_recipe(["activated", activation, "grid"])
+    strict = analyze_symmetry(spec)
+    with pytest.raises(ValueError, match="s2_grid"):
+        require_symmetry(strict, "O(3)")
+    require_symmetry(strict, "translation", "permutation")
+    report = analyze_symmetry(spec, assume_spherical_activation=True)
+    require_symmetry(report, "E(3)", "permutation")
+    assert report["outputs"]["atom_feature"] == strict["outputs"]["atom_feature"]
+    sphere = report["outputs"]["atom_sphere_feature"]
+    assert sphere["assumption_sites"] == ["0.demo.coeff"]
+    assert sphere["checks"] == dict(rotation="assumed", inversion="assumed",
+                                    translation="certified", permutation="certified")
+    assert report["values"]["0.demo.activated"]["checks"]["rotation"] == "unknown"
+    assert report["values"]["0.demo.coeff"]["premises"] == ["initial.s"]
+    assert report["values"]["0.demo.coeff"]["inputs"] == ["0.demo.activated"]
+    assert analyze_symmetry(spec) == strict
+    spec["equivariance_group"] = "SO(3)"
+    with pytest.raises(ValueError, match="Only SO"):
+        require_symmetry(analyze_symmetry(spec, assume_spherical_activation=True), "inversion")
+    with pytest.raises(ValueError, match="boolean"):
+        analyze_symmetry(spec, assume_spherical_activation="false")
+
+
+def test_spherical_activation_cannot_hide_an_external_obligation_or_broken_scalar_gate():
+    spec = _grid_recipe(["act", "gelu", "grid"], ["length", "norm", "direction", "l1"],
+                        ["gate", "sum_receiver", "length"], ["product", "mul", "gate", "act"])
+    report = analyze_symmetry(spec, assume_spherical_activation=True)
+    assert "0.demo.gate" in report["values"]["0.demo.coeff"]["premises"]
+    with pytest.raises(ValueError, match="rotation violated.*norm"):
+        require_symmetry(report, "rotation")
+    spec = _grid_recipe(["activated", "silu", "grid"])
+    spec["add_embeddings"] = ["charge_embedding"]
+    with pytest.raises(ValueError, match="conditional.*charge_embedding"):
+        require_symmetry(analyze_symmetry(spec, assume_spherical_activation=True), "rotation",
+                         output="atom_sphere_feature")
+
+
+def test_spherical_activation_does_not_waive_an_arbitrary_grid_program():
+    for spec in (_grid_recipe(), _grid_recipe(["edge", "sender", "grid"], ["act", "silu", "edge"],
+                                              ["back", "sum_receiver", "act"])):
+        report = analyze_symmetry(spec, assume_spherical_activation=True)
+        assert not report["spherical_activation_assumptions"]
+        with pytest.raises(ValueError, match="unknown.*s2_grid"):
+            require_symmetry(report, "rotation")
+
+
+def test_conditional_activation_cli_prints_the_premise_and_still_refuses_inversion(monkeypatch, capsys):
+    args = ["recipe", str(CONFIG / "recipe_equiformer_v3.yaml"), "--assume-spherical-activation",
+            "--require-symmetry", "SE(3)", "--require-symmetry", "gauge"]
+    monkeypatch.setattr("sys.argv", args)
+    # The Core cannot supply the external radial window's contract by itself.
+    with pytest.raises(SystemExit):
+        main()
+    assert "conditional" in capsys.readouterr().err
+    args += ["--model-symmetry", "--require-rewrites"]
+    monkeypatch.setattr("sys.argv", args)
+    main()
+    report = json.loads(capsys.readouterr().out)
+    assert report["outputs"]["Fa"]["checks"]["rotation"] == "assumed"
+    assert report["preservation"]["status"] == "certified"
+    assert {s["operation"] for s in report["spherical_activation_assumptions"].values()} == {
+        "s2_swiglu", "s2_project"}
+    monkeypatch.setattr("sys.argv", args + ["--require-symmetry", "inversion"])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    assert "inversion unknown" in capsys.readouterr().err
+
+
 def test_type_errors_precede_analysis_and_missing_rules_are_never_certificates():
     spec = _recipe([["axial", "couple", "direction", "direction", 1],
                     ["pseudo", "couple", "axial", "direction", 0],

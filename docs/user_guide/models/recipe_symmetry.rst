@@ -95,6 +95,8 @@ value can therefore affect one output and disappear from another.
      - Meaning for a requested action
    * - ``certified``
      - All live premises and local rules hold under the report's input assumptions.
+   * - ``assumed``
+     - The action follows if the complete spherical activations listed for this output are equivariant. Only the explicit :ref:`activation hypothesis <spherical-activation-hypothesis>` can produce this status.
    * - ``conditional``
      - An additional external producer must supply the declared transformation, for example a vector embedding or a custom window.
    * - ``unknown``
@@ -102,8 +104,9 @@ value can therefore affect one output and disappear from another.
    * - ``violated``
      - A required local identity has a counterexample. Downstream cancellation or special weights can still hide the error in a particular output.
 
-For each action, the last applicable status in this table wins. Strict
-checks accept only ``certified``. Diagnostics include a shortest path
+For each action, the last applicable status in this table wins. Default
+checks accept only ``certified``. A check with the activation hypothesis
+also accepts ``assumed``. Diagnostics include a shortest path
 from the first issue of each kind to a live root. The full list of local
 issues stays in ``values``. Specialized schedules and heads without a
 state transition rule return ``unsupported`` and no outputs. A strict
@@ -433,6 +436,89 @@ frame alone introduces no dependence on the transverse axes. The
 ``gated`` control replaces the grid nonlinearities by multiplication
 with invariant scalars. It changes the model and serves as a positive
 control for the algebraic rules. All variants load the same weights.
+
+.. _spherical-activation-hypothesis:
+
+Check the rest of a network with ideal spherical activations
+------------------------------------------------------------
+
+To isolate the effect of finite sampling, ask whether the other
+operations would satisfy the requested symmetries if every complete
+spherical activation were exactly equivariant. For example, inspect the
+assembled EquiformerV3 recipe with
+
+.. code-block:: bash
+
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_equiformer_v3.yaml \
+       --model-symmetry --assume-spherical-activation \
+       --require-symmetry 'SE(3)' --require-symmetry permutation --require-symmetry gauge
+
+Here ``--model-symmetry`` also checks the producer of the external
+radial window. The Core alone has a ``conditional`` obligation for that
+input. In the assembled recipe both ``E`` and ``Fa`` have the following
+results.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Action
+     - Default
+     - With the hypothesis
+   * - Rotation and independent edge-frame changes
+     - ``unknown``
+     - ``assumed``
+   * - Translation and permutation
+     - ``certified``
+     - ``certified``
+   * - Inversion
+     - ``unknown``
+     - ``unknown``
+
+Requiring ``E(3)`` still fails on the unconstrained imaginary weights
+in ``so2_linear``. The hypothesis only changes the proof. It leaves the
+weights, grid, activation, numerical outputs and optimization plan intact.
+
+For an already built recipe model, request the same check in Python.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.recipe import analyze_symmetry, require_symmetry
+
+   report = analyze_symmetry(model, assume_spherical_activation=True)
+   require_symmetry(report, "SE(3)", "permutation", "gauge")
+   force = report["outputs"]["Fa"]
+   print(force["checks"], force["gauge"])
+   for key in force.get("assumption_sites", []):
+       print(key, report["spherical_activation_assumptions"][key])
+
+For coefficients :math:`c`, invariant auxiliary inputs :math:`u`,
+sampling map :math:`S`, pointwise network :math:`f` and projection
+:math:`P`, the additional premise concerns the composite map
+
+.. math::
+
+   A(c,u)=P f(Sc,u),\qquad
+   A(\rho_{\rm in}(g)c,u)=\rho_{\rm out}(g)A(c,u).
+
+For a world grid the representations are the declared spherical actions.
+For a local grid they include the induced change of transverse frame.
+The equality is assumed as a function of the inputs at differentiable
+points for the force check. It gives no bound on the residual of the
+sampled implementation.
+
+The checker recognizes ``s2_swiglu`` and complete paths from ``s2_grid``
+through a shared pointwise nonlinearity to ``s2_project``. These paths may
+include channel mixing, splits, concatenations and products on a common
+grid. Each coefficient input and each scalar gate keeps its own proof
+obligation. A bare sampling round trip, a change of graph domain inside
+the grid computation, and unrelated unknown operators keep their original
+obligations. A world grid alone needs no edge-frame assumption.
+
+In ``values``, ``inputs`` retains the actual operands. At an assumed
+activation, ``premises`` lists the external inputs to the composite proof.
+Intermediate samples retain their finite-grid diagnostics. Each output
+lists only its own live ``assumption_sites``. To obtain the strict result
+on the same model, call ``analyze_symmetry(model)`` again.
 
 Mobile sites and cloud states
 -----------------------------
