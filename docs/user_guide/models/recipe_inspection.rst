@@ -5,7 +5,8 @@ This walkthrough uses the five programs from :doc:`recipe_design`.
 Check the plan first, compare outputs and derivatives next, then measure
 performance on your workload. Run the commands in the repository root.
 To check how each Core output transforms before allocating weights, see
-:doc:`recipe_symmetry`.
+:doc:`recipe_symmetry`. To check that a static plan or search candidate
+computes the same function as the source, see :doc:`recipe_preservation`.
 
 .. code-block:: bash
 

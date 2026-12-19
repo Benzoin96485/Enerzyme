@@ -379,9 +379,9 @@ def build(spec, programs, optimize, fuse_edges):
     return _attach(core, spec, programs, optimize, fuse_edges)
 
 
-def bind(core):
+def native_spec(core):
+    """Specialize the native interaction template without mutating the Core."""
     from .bind import _template
-    from .ir import check_recipe
 
     spec = _template("tucip")
     p = core.options
@@ -394,5 +394,12 @@ def bind(core):
     body = spec["blocks"]["first"]
     spec["blocks"] = {f"layer{i}": deepcopy(body) for i in range(len(core.blocks))}
     spec["schedule"] = [f"layer{i}" for i in core.schedule]
+    return spec
+
+
+def bind(core):
+    from .ir import check_recipe
+
+    spec = native_spec(core)
     _, programs = check_recipe(spec)
     _attach(core, spec, programs, True, True)
