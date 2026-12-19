@@ -24,6 +24,7 @@ Use :doc:`recipe_language` for state, sharing, dimensions and Modelhub. The :doc
    :maxdepth: 1
 
    recipe_language
+   recipe_symmetry
    recipe_math
    recipe_operators
 
