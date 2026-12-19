@@ -7,6 +7,7 @@ import yaml
 
 from . import build_recipe, explain_contractions, explain_rewrites
 from .ir import load_model_document
+from .symmetry import ACTIONS, GROUPS, analyze_symmetry, require_symmetry
 from ..fusion_cost import DEFAULT_MAX_VARIANTS, SEARCH_STRATEGIES
 
 
@@ -73,7 +74,17 @@ def main():
         "--max-variants", type=int, default=DEFAULT_MAX_VARIANTS, help="maximum candidates excluding the reference"
     )
     parser.add_argument("--contractions", action="store_true", help="show typed index equations and row maps")
+    parser.add_argument("--symmetry", action="store_true", help="inspect the source recipe Core without building it")
+    parser.add_argument("--require-symmetry", action="append", choices=(*ACTIONS, *GROUPS),
+                        help="require a certified action or group, repeatable (implies --symmetry)")
+    parser.add_argument("--symmetry-output", help="apply --require-symmetry to just this Core output")
     args = parser.parse_args()
+    symmetry = args.symmetry or args.require_symmetry
+    if args.symmetry_output is not None and not args.require_symmetry:
+        parser.error("--symmetry-output requires --require-symmetry")
+    if symmetry and (args.contractions or args.variants or args.modelhub or args.reference
+                     or args.no_edge_fusion or args.cartesian):
+        parser.error("symmetry checks apply to the recipe source and require separate JSON output")
     if args.contractions and (args.modelhub or args.variants or args.reference):
         parser.error("--contractions requires an optimized plan and separate JSON output")
     if args.variants and (args.modelhub or args.reference):
@@ -84,9 +95,17 @@ def main():
         parser.error("--search-strategy requires --variants")
     try:
         spec, entry = load_model_document(args.path, args.ff or "FF01")
+        if entry is None and args.ff:
+            parser.error("--ff requires a Modelhub document")
+        if symmetry:
+            if entry is not None and entry["architecture"] != "recipe":
+                parser.error("symmetry checks require a standalone or inline recipe. Export the named template first.")
+            report = analyze_symmetry(spec, ff_id=args.ff or "FF01")
+            print(json.dumps(report, indent=2))
+            if args.require_symmetry:
+                require_symmetry(report, *args.require_symmetry, output=args.symmetry_output)
+            return
         if entry is None:
-            if args.ff:
-                parser.error("--ff requires a Modelhub document")
             core = build_recipe(
                 spec, optimize=not args.reference, fuse_edges=not args.no_edge_fusion, use_cartesian=args.cartesian
             )
@@ -108,7 +127,7 @@ def main():
             print(json.dumps(search, indent=2))
             return
     except (OSError, ValueError, TypeError, NotImplementedError, yaml.YAMLError) as error:
-        parser.error(str(error))
+        parser.error(f"{args.path} — {error}" if symmetry else str(error))
     if args.modelhub and entry is None:
         params = dict(
             dim_embedding=spec["channels"],

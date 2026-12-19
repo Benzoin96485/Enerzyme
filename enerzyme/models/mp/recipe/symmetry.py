@@ -1,0 +1,350 @@
+"""Compositional symmetry checks on the typed recipe source, before optimization.
+
+The proof is relative to the graph and input actions in ASSUMPTIONS. Each value
+records the local rule, its premises and the status of their conjunction. A
+failed local identity is a counterexample to that rule, even if a particular
+choice of weights or a later cancellation hides it at the output.
+"""
+
+from collections import deque
+from dataclasses import asdict
+import re
+
+from .contractions import REDUCTIONS
+from .geometry import triplet_request
+from .ir import _instructions, check_recipe, modelhub_entry
+
+
+ACTIONS = ("rotation", "inversion", "translation", "permutation")
+GROUPS = {
+    "SO(3)": ("rotation",),
+    "O(3)": ("rotation", "inversion"),
+    "SE(3)": ("rotation", "translation"),
+    "E(3)": ("rotation", "inversion", "translation"),
+}
+ASSUMPTIONS = (
+    "Real arithmetic on defined inputs. This check covers the source Core only.",
+    "The default atom embedding, species attributes and total charge are invariant scalars. "
+    "Radial features and windows depend on distances, triplet bases on lengths and angles. "
+    "Displacements and directions are polar vectors.",
+    "Graph rows, indices and masks transform together, including under cutoffs and ties. "
+    "Periodic images and the cell co-transform with the atoms.",
+)
+# check_recipe has already checked the arity, domains, widths, degree and
+# parity constraints. These lemmas apply only to the layouts checked below.
+_RULES = {
+    "atom_embedding": "The default atom embedding has the input scalar action.",
+    "geometry": "Use the stipulated scalar or polar action of a graph input.",
+    "external": "The producer must establish the declared port action.",
+    "gather": "Reindexing commutes with the row permutation and preserves the spatial action.",
+    "reduce": "Reindex the incident rows in the sum or mean. Its count is invariant.",
+    "linear": "A shared channel matrix commutes with the spatial action. Bias requires 0e.",
+    "channels": "Add, concatenate or split multiplicities with the same spatial action.",
+    "gate": "Multiplying a representation by an invariant scalar preserves its action.",
+    "scalar": "A row-wise function of invariant scalars is invariant.",
+    "softmax": "Scalar scores normalize over a permuted receiver segment.",
+    "norm": "Orthogonal transformations preserve the squared norm and the scalar regularizer.",
+    "l1": "Absolute component sums are invariant under inversion but depend on the coordinate axes.",
+    "dot": "The inner product pairs two copies of the same orthogonal representation.",
+    "harmonics": "Real harmonics of degree l rotate by D^l and have inversion sign (-1)^l.",
+    "couple": "Clebsch-Gordan projection intertwines rotations. Input inversion signs multiply.",
+    "transport": "Sum invariant-gated polar directions and transported polar vectors.",
+    "scale": "Multiply by a fixed real constant.",
+    "zero": "The zero tensor is fixed by every linear action.",
+    "matrix": "Under inversion a mixed matrix transposes. Its skew part represents a polar vector.",
+    "symmetric_product": "Transposition preserves a square or a sum of both product orders.",
+    "product": "An ordered product commutes with rotation by conjugation. Transposition reverses order.",
+}
+_OPERATIONS = {
+    **dict.fromkeys(("sender", "receiver", "incoming", "outgoing"), "gather"),
+    **dict.fromkeys(("sum_sender", "sum_receiver", "sum_triplets", "mean_receiver"), "reduce"),
+    **dict.fromkeys(("linear", "linear_no_bias"), "linear"),
+    **dict.fromkeys(("add", "concat", "split"), "channels"),
+    **dict.fromkeys(("silu", "shifted_softplus", "radial_mlp"), "scalar"),
+    **dict.fromkeys(("matrix_pack", "matrix_split", "stf_matrix"), "matrix"),
+    **dict.fromkeys(("matrix_square", "anticommutator"), "symmetric_product"),
+    "mul": "gate",
+    "softmax_receiver": "softmax",
+    "transport_sum": "transport",
+    "norm": "norm",
+    "harmonics": "harmonics",
+    "couple": "couple",
+    "dot": "dot",
+    "scale": "scale",
+    "cartesian_zeros": "zero",
+    "matrix_product": "product",
+}
+# In particular a finite grid is not a collection of independent 0e values.
+_DOMAINS = {"node", "edge", "triplet"}
+_MATRIX_RULES = {"matrix", "product", "symmetric_product", "zero", "channels"}
+_ROW_MAPS = {
+    **{op: [index] for op, index in REDUCTIONS.items()},
+    "mean_receiver": ["receiver"],
+    "softmax_receiver": ["receiver"],
+    "transport_sum": ["sender", "receiver"],
+}
+_PRIORITY = ("certified", "conditional", "unknown", "violated")
+
+
+def _representations(values):
+    """Record the intended global action separately from its proof status."""
+    actions = {}
+    for value in values.values():
+        irrep = value["port"]["irrep"]
+        if irrep in actions:
+            continue
+        if re.fullmatch("[0-6][eo]", irrep):
+            actions[irrep] = dict(rotation="wigner_d", degree=int(irrep[0]),
+                                  inversion=1 if irrep[1] == "e" else -1)
+        elif irrep in ("matrix", "stf_matrix", "cartesian:2"):
+            actions[irrep] = dict(rotation="conjugation", inversion="transpose" if irrep == "matrix" else 1)
+    return actions
+
+
+def _local(op, ports):
+    rule = _OPERATIONS.get(op.kind)
+    if rule is None:
+        return None, ("unknown", ACTIONS, f"No symmetry rule for {op.kind}.")
+    for port in ports:
+        if port.domain not in _DOMAINS or not (
+            re.fullmatch("[0-6][eo]", port.irrep)
+            or (rule in _MATRIX_RULES and port.irrep in ("matrix", "stf_matrix", "cartesian:2"))
+        ):
+            return None, ("unknown", ACTIONS, f"Unsupported {op.kind} layout {port.domain}/{port.irrep}.")
+    if op.kind == "norm" and op.literal == "l1":
+        return "l1", ("violated", ("rotation",),
+                      "Rotating (1,0,0) by 45 degrees changes its L1 norm from 1 to sqrt(2). "
+                      "Use norm with a positive squared epsilon for a rotation-invariant length.")
+    if rule == "product":
+        if op.inputs[0] == op.inputs[1]:
+            return "symmetric_product", None
+        return rule, ("violated", ("inversion",),
+                      "For noncommuting A, B, (AB)^T differs from A^T B^T. "
+                      "Use an anticommutator for a reflection-compatible update or require only SO(3).")
+    return rule, None
+
+
+def _source(document, ff_id):
+    """Apply the same Core overrides and dimensional defaults as Modelhub."""
+    entry = modelhub_entry(document, ff_id)
+    if entry is None:
+        return document
+    from ...presets.recipe import resolve_recipe
+
+    params = entry["build_params"]
+    if entry.get("layers") is not None:
+        layers = entry["layers"]
+        if not isinstance(layers, list) or not all(isinstance(layer, dict) for layer in layers):
+            raise ValueError("expected a list of Modelhub layers")
+        cores = [layer.get("params", {}) for layer in layers if layer.get("name") == "Core"]
+        if len(cores) != 1 or not isinstance(cores[0], dict):
+            raise ValueError("symmetry inspection needs exactly one Core with mapping parameters")
+        params = {**params, **cores[0]}
+    for field in ("dim_embedding", "num_rbf", "cutoff_sr"):
+        if field not in params:
+            raise ValueError(f"missing Core parameter {field}")
+    return resolve_recipe(params["dim_embedding"], params["num_rbf"], params["cutoff_sr"],
+                          params.get("recipe"), params.get("shallow_ensemble_size"))
+
+
+def _input(spec, name, port, *, initial=False):
+    """Discharge intrinsic inputs and retain external obligations at their point of use."""
+    if port.domain not in _DOMAINS or not re.fullmatch("[0-6][eo]", port.irrep):
+        return None, ("unknown", ACTIONS, f"No input action for {port.domain}/{port.irrep}.")
+    external = set(spec.get("embedding_inputs", ()))
+    if initial:
+        if name != "x" or ("edge_embedding" in external and "atom_embedding" not in external):
+            return "zero", None
+        fields = list(spec.get("add_embeddings", ()))
+        if "atom_embedding" in external:
+            fields.append("atom_embedding")
+        if not fields:
+            return "atom_embedding", None
+        name = ", ".join(fields)
+    elif name == "window" and spec.get("window_input"):
+        name = spec["window_input"]
+    elif name not in external and not any(entry["name"] == name for entry in spec.get("radial_inputs", ())):
+        if name in ("rbf", "direction", "window", "angular", "triplet_window", "bond_length",
+                    "bond_vector", "bond_direction", "total_charge", "attributes"):
+            return "geometry", None
+        return None, ("unknown", ACTIONS, f"No symmetry contract for input {name}.")
+    return "external", ("conditional", ACTIONS,
+                        f"Verify the producer of {name} supplies {port.domain} rows transforming as {port.irrep}.")
+
+
+def _checks(values, inputs, issue=None):
+    checks = {}
+    for action in ACTIONS:
+        premises = [values[key]["checks"][action] for key in inputs]
+        if issue and action in issue[1]:
+            premises.append(issue[0])
+        checks[action] = max(premises, default="certified", key=_PRIORITY.index)
+    return checks
+
+
+def _diagnostics(values, roots):
+    """Explain the first failure of each kind on a shortest path to the output."""
+    successor = dict.fromkeys(roots)
+    pending = deque(successor)
+    while pending:
+        key = pending.popleft()
+        for source in values[key]["inputs"]:
+            if source not in successor:
+                successor[source] = key
+                pending.append(source)
+    explained = set()
+    # Values are inserted in execution order. Keep all local issues in the
+    # proof graph, but avoid expanding a path for every use in a long schedule.
+    for key, value in values.items():
+        if key not in successor or "issue" not in value:
+            continue
+        issue = value["issue"]
+        failures = {(action, issue["status"]) for action in issue["actions"]}
+        if failures <= explained:
+            continue
+        explained.update(failures)
+        path = []
+        while key is not None:
+            path.append(key)
+            key = successor[key]
+        yield {**issue, "location": value["location"], "operation": value["operation"], "trace": path}
+
+
+def _record(values, key, port, inputs, location, operation, rule, issue, literal=None):
+    node = dict(port=asdict(port), inputs=inputs, location=location, operation=operation,
+                rule=rule, checks=_checks(values, inputs, issue))
+    if rule and literal is not None:
+        node["literal"] = literal
+    if rule == "gather":
+        node["row_maps"] = [operation]
+    elif operation in _ROW_MAPS:
+        node["row_maps"] = list(_ROW_MAPS[operation])
+    if issue:
+        status, actions, reason = issue
+        node["issue"] = dict(status=status, actions=list(actions), reason=reason)
+    values[key] = node
+    return key
+
+
+def _trace(spec, state, programs, values):
+    current = {}
+    for name, port in state.items():
+        current[name] = _record(values, f"initial.{name}", port, [], f"state.{name}", "initial",
+                                *_input(spec, name, port, initial=True))
+
+    steps = []
+    for step, name in enumerate(spec["schedule"]):
+        program = programs[name]
+        prefix = f"{step}.{name}"
+        env = current.copy()
+
+        def read(key):
+            # A returns binding may point directly to an external input.
+            if key not in env:
+                port = program.ports[key]
+                env[key] = _record(values, f"{prefix}.input.{key}", port, [], f"inputs.{key}",
+                                   "input", *_input(spec, key, port))
+            return env[key]
+
+        lines = _instructions(spec["blocks"][name]["ops"], spec["schema"])
+        for (position, _), op in zip(lines, program.ops, strict=True):
+            keys = list(op.inputs)
+            # These operations also read a direction from the geometry provider.
+            if op.kind in ("harmonics", "transport_sum"):
+                keys.append("direction")
+            inputs = [read(k) for k in keys]
+            ports = [program.ports[k] for k in (*keys, *op.outputs)]
+            rule, issue = _local(op, ports)
+            for out in op.outputs:
+                env[out] = _record(values, f"{prefix}.{out}", program.ports[out], inputs,
+                                   f"blocks.{name}.{position}", op.kind, rule, issue, op.literal)
+        # Rebind all carried states at once, even if the block swaps them.
+        current = {k: read(v) for k, v in zip(state, program.returns, strict=True)}
+        steps.append(dict(step=step, block=name, cutoff=program.cutoff or spec["cutoff"], returns=current))
+    return steps
+
+
+def _outputs(spec, state, steps):
+    """Mirror the feature head's taps. Auxiliary fields always use the final state."""
+    final = steps[-1]["returns"]
+    source = spec.get("output_state", "x")
+    if spec.get("output_field") == "edge_feature":
+        yield "edge_feature", source, [final[source]], "feature"
+        return
+    mode = spec.get("output_mode", "feature")
+    taps = steps[-1:] if mode == "feature" else steps
+    yield "atom_feature", source, [step["returns"][source] for step in taps], mode
+    extra = dict(spec.get("output_features", {}))
+    if spec["vectors"]:
+        extra.setdefault("atom_vector_feature", "v")
+    if "sphere" in spec or "sphc" in spec:
+        extra["atom_sphere_feature"] = "s" if "sphere" in spec else "chi"
+    for field, key in extra.items():
+        reduce = isinstance(key, dict)
+        name = key["state"] if reduce else key
+        if field == "atom_vector_feature" and state[name].irrep == "polynomial:2":
+            yield "atom_l2_feature", name, [final[name]], "split"
+        yield field, name, [final[name]], "channel_sum" if reduce else "feature"
+
+
+def analyze_symmetry(spec, *, ff_id="FF01"):
+    """Return a JSON-safe proof report for a standalone or inline recipe Core.
+
+    Each output checks the conjunction of the local rules in its own dependency
+    graph. A violated rule need not produce a numerical error for every input.
+    This analysis makes no claims about the surrounding layers or generated code.
+    """
+    spec = _source(spec, ff_id)
+    state, programs = check_recipe(spec)
+    values, outputs = {}, {}
+    report = dict(version=1, scope="recipe_core", schema=spec["schema"], declared_group=spec.get("equivariance_group"),
+                  assumptions=list(ASSUMPTIONS), representations={}, rules={}, steps=[], values=values, outputs=outputs)
+    # These heads or schedules have their own state transitions. Do not
+    # substitute the ordinary node/edge state machine for them.
+    for key in ("clouds", "roles", "readout", "biknn", "spin_grid", "isolated_references"):
+        if key in spec and (key != "isolated_references" or spec[key]):
+            report["unsupported"] = f"No symmetry rule for the {key} execution path."
+            return report
+    steps = report["steps"] = _trace(spec, state, programs, values)
+    report["graph"] = dict(edge_convention=spec["edge_convention"], edge_set=spec.get("edge_set", "sr"))
+    if any(v["port"]["domain"] == "triplet" for v in values.values()):
+        report["graph"]["triplets"] = asdict(triplet_request(spec))
+    report["representations"] = _representations(values)
+    used = {v["rule"] for v in values.values()}
+    report["rules"] = {key: text for key, text in _RULES.items() if key in used}
+    for field, name, roots, mode in _outputs(spec, state, steps):
+        checks = _checks(values, roots)
+        diagnostics = list(_diagnostics(values, roots))
+        if spec.get("equivariance_group") == "SO(3)" and checks["inversion"] == "certified":
+            # Respect the stated contract without inventing a counterexample.
+            checks["inversion"] = "unknown"
+            diagnostics.append(dict(status="unknown", actions=["inversion"], location="equivariance_group",
+                                    operation="declaration", trace=[], reason="Only SO(3) was declared."))
+        outputs[field] = dict(state=name, source_port=asdict(state[name]), mode=mode,
+                              inputs=roots, checks=checks, diagnostics=diagnostics)
+    return report
+
+
+def require_symmetry(report, *requirements, output=None):
+    """Raise ValueError unless all requested actions are certified on the chosen outputs."""
+    if not requirements:
+        raise ValueError("select at least one symmetry requirement")
+    actions = []
+    for requirement in requirements:
+        if requirement not in ACTIONS and requirement not in GROUPS:
+            raise ValueError(f"unknown symmetry requirement {requirement!r}")
+        actions.extend(GROUPS.get(requirement, (requirement,)))
+    outputs = report["outputs"]
+    if not outputs:
+        raise ValueError(report.get("unsupported", "no checked outputs"))
+    if output is not None and output not in outputs:
+        raise ValueError(f"unknown Core output {output!r}, available fields are {', '.join(outputs)}")
+    for field in outputs if output is None else [output]:
+        result = outputs[field]
+        for action in actions:
+            status = result["checks"][action]
+            if status != "certified":
+                cause = next(d for d in result["diagnostics"] if action in d["actions"] and d["status"] == status)
+                trace = " -> ".join([*cause["trace"], field])
+                raise ValueError(f"{field} {action} {status} at {cause['location']} "
+                                 f"({cause['operation']}) — {cause['reason']} Path: {trace}")

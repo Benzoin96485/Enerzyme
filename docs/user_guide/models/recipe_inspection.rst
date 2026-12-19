@@ -4,6 +4,8 @@ Inspect rewrites and test derivatives
 This walkthrough uses the five programs from :doc:`recipe_design`.
 Check the plan first, compare outputs and derivatives next, then measure
 performance on your workload. Run the commands in the repository root.
+To check how each Core output transforms before allocating weights, see
+:doc:`recipe_symmetry`.
 
 .. code-block:: bash
 
