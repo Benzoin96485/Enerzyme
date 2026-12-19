@@ -45,7 +45,7 @@ def test_dense_tail_matches_explicit_pairs_and_charge_derivatives(device, dtype,
 
     def evaluate(limit, md):
         i, j = MolecularNeighborList(limit)(xyz)
-        d = torch.nn.functional.pairwise_distance(xyz[i], xyz[j], eps=1e-15)
+        d = ((xyz[i] - xyz[j]).square().sum(-1) + 3e-30).sqrt()
         energy = layer.get_E_ele_a(d, q, i, j, xyz, md)
         dr, dq = torch.autograd.grad((energy * scale).sum(), (xyz, q))
         return energy, dr, dq

@@ -5,6 +5,7 @@ import torch
 from torch.autograd.function import once_differentiable
 
 from ...mp.nn.md_kernels import md_cuda_enabled
+from ..geometry import radial_distance
 from ..molecular_blocks import molecular_block_rows
 from .molecular_cuda import fused_bj, fused_d4_cn
 
@@ -19,8 +20,8 @@ def _matmul(left, right):
 
 
 def _row_sum(layer, start, end, positions, atomic, features, parameters, fused=False):
-    diff = positions[start:end, None] - positions[None, :] + 1e-15
-    distance = torch.linalg.vector_norm(diff, dim=-1) / layer.Bohr_in_R
+    diff = positions[start:end, None] - positions[None, :]
+    distance = radial_distance(diff) / layer.Bohr_in_R
     if features is None:
         rcov, en = atomic.unbind(1)
         species_data = (rcov[start:end, None], rcov, en[start:end, None], en)
@@ -35,8 +36,7 @@ def _row_sum(layer, start, end, positions, atomic, features, parameters, fused=F
             kernel = fused_bj(distance, radii, (s6, s8, a1, a2), d3=False, derivative=False)
         if kernel is None:
             kernel = layer._damping(distance, radii, parameters)
-    # Drop self pairs before reducing over senders. The original distance
-    # convention is directed, so both endpoints participate in the VJP.
+    # Drop self pairs before reducing over senders.
     kernel[:, start:end].diagonal().zero_()
     return kernel.sum(1) if features is None else _matmul(kernel, features)
 
@@ -106,8 +106,8 @@ def _bj_kernel_slope(layer, distance, radii, parameters, fused):
 
 def _accumulate_radial_block(layer, start, end, positions, atomic, features, parameters,
                              upstream, grad_r, grad_features, fused):
-    diff = (positions[start:end, None] - positions[None, :]).add_(1e-15)
-    dist = torch.linalg.vector_norm(diff, dim=-1).div_(layer.Bohr_in_R)
+    diff = positions[start:end, None] - positions[None, :]
+    dist = radial_distance(diff).div_(layer.Bohr_in_R)
     if features is None:
         slope = _coordination_slope(layer, dist, atomic, start, end, fused)
         factor = slope.div_(torch.where(dist == 0, 1, dist)).mul_(upstream[:, None])

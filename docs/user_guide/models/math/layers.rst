@@ -17,8 +17,15 @@ view, the geometry is
 
 .. math::
 
-   v_{ij}=R_j+o_{ij}-R_i,\quad r_{ij}=\|v_{ij}\|,\qquad
+   v_{ij}=R_j+o_{ij}-R_i,\quad r_{ij}=\sqrt{v_{ij}^{\mathsf T}v_{ij}+3\epsilon^2},\qquad
    \mathcal E_{\rm sr}=\{(j\to i)\in\mathcal E:r_{ij}<r_c\}.
+
+The scalar regularizer :math:`\epsilon=10^{-15}` preserves the contact
+length and gives zero distance gradient at contact. This replaces a fixed
+offset on each Cartesian component, which could put reverse edges on
+opposite sides of a strict cutoff. The blocked molecular Coulomb, D3 and
+D4 paths use the same length. Floating-point rounding near the cutoff
+can still change graph membership.
 
 ``RadiusGraphLayer`` constructs a list from the positions.
 ``RangeSeparationLayer`` selects the short-range rows and retains long-range

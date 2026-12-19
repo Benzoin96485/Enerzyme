@@ -49,7 +49,7 @@ def unit_direction(vij: Tensor, dist: Tensor, *, eps: float = 1e-12) -> Tensor:
     does not send a gradient through a zero-length edge.
     """
     length = dist.reshape(-1)
-    # DistanceLayer adds an epsilon before taking the norm, so an explicit
+    # DistanceLayer regularizes the squared length, so an explicit
     # on-site pair can have positive length. Its spurious direction Jacobian
     # otherwise swamps ordinary forces before the two gathers cancel.
     positive = (length > 0) & (vij != 0).any(dim=-1)

@@ -1,7 +1,6 @@
 """Per-atom D4 energies and first derivatives on a short-range ASE graph."""
 import pytest
 import torch
-from torch.nn import functional as F
 
 from enerzyme.models.layers.dispersion import GrimmeD4EnergyLayer
 from enerzyme.models.layers.dispersion import molecular_d4
@@ -19,7 +18,7 @@ def test_molecular_d4_matches_directed_pairs_and_member_charges(cutoff, shape, m
     z = torch.tensor([1, 6, 7, 8, 16, 1, 8, 6])
     q = (torch.randn(n, *shape, dtype=torch.float64) * .2).requires_grad_()
     i, j = torch.where(~torch.eye(n, dtype=torch.bool))
-    distance = F.pairwise_distance(r[i], r[j], eps=1e-15)
+    distance = ((r[i] - r[j]).square().sum(-1) + 3e-30).sqrt()
     empty = i[:0]
     actual = layer.get_E_disp_a(z, q, distance[:0], empty, empty, r, True)
     explicit = layer.get_E_disp_a(z, q, distance, i, j)
@@ -62,7 +61,7 @@ def test_molecular_d4_fp32_pair_contractions(monkeypatch, device):
     r = torch.randn(len(z), 3, generator=gen, device=device, requires_grad=True)
     q = torch.randn(len(z), generator=gen, device=device, requires_grad=True)
     i, j = torch.where(~torch.eye(len(z), device=device, dtype=torch.bool))
-    d = F.pairwise_distance(r[i], r[j], eps=1e-15)
+    d = ((r[i] - r[j]).square().sum(-1) + 3e-30).sqrt()
     reference = layer.get_E_disp_a(z, q, d, i, j)
     old = torch.get_float32_matmul_precision()
     try:
@@ -102,7 +101,7 @@ def test_d4_frozen_radial_coordinate_and_charge_derivatives(cutoff, device, dtyp
     gen = torch.Generator(device=device).manual_seed(915)
     q = (torch.randn(len(z), 3, generator=gen, device=device, dtype=r.dtype) * 0.2).requires_grad_()
     i, j = torch.where(~torch.eye(len(z), device=device, dtype=torch.bool))
-    d = F.pairwise_distance(r[i], r[j], eps=1e-15)
+    d = ((r[i] - r[j]).square().sum(-1) + 3e-30).sqrt()
     original = layer.get_E_disp_a(z, q, d, i, j)
     with md_inference_kernels():
         tiled = layer.get_E_disp_a(z, q, d[:0], i[:0], j[:0], r, True)

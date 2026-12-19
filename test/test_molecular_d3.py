@@ -20,7 +20,7 @@ def test_molecular_d3_matches_full_pairs_including_coordination(monkeypatch, dev
     coords = torch.randn(11, 3, dtype=dtype, generator=generator).to(device).requires_grad_()
     numbers = torch.tensor([8, 6, 6, 1, 1, 7, 16, 1, 8, 1, 6], device=device)
     rows, cols = (~torch.eye(len(numbers), dtype=torch.bool, device=device)).nonzero(as_tuple=True)
-    distance = torch.nn.functional.pairwise_distance(coords[rows], coords[cols], eps=1e-15)
+    distance = ((coords[rows] - coords[cols]).square().sum(-1) + 3e-30).sqrt()
     weights = torch.randn(11, dtype=dtype, generator=generator).to(device)
     explicit = layer.get_E_disp_a(numbers, distance, rows, cols)
     molecular = layer.get_E_disp_a(numbers, distance[:0], rows[:0], cols[:0], coords, True)
@@ -62,7 +62,7 @@ def test_frozen_d3_uses_table_structure_and_keeps_trained_values(monkeypatch, de
     coords = (2 * torch.randn(7, 3, dtype=dtype, generator=generator)).to(device).requires_grad_()
     numbers = torch.tensor([6, 8, 1, 6, 1, 6, 8], device=device)
     i, j = (~torch.eye(len(numbers), dtype=torch.bool, device=device)).nonzero(as_tuple=True)
-    r = torch.nn.functional.pairwise_distance(coords[i], coords[j], eps=1e-15)
+    r = ((coords[i] - coords[j]).square().sum(-1) + 3e-30).sqrt()
     cn = grimme_d3._ncoord(numbers[i], numbers[j], r / layer.Bohr_in_R, i, len(numbers),
                           cutoff=None if cutoff is None else cutoff / layer.Bohr_in_R, rcov=layer.d3_rcov)
     assert (grimme_d3._atomic_interpolation(cn, numbers, table) is None) == deform_reference
@@ -83,7 +83,7 @@ def test_frozen_d3_preserves_fp32_under_autocast(device):
     z = torch.tensor([8, 1, 1, 6, 7, 16], device=device)
     coords = torch.randn(len(z), 3, generator=torch.Generator().manual_seed(93)).to(device).requires_grad_()
     i, j = torch.where(~torch.eye(len(z), dtype=torch.bool, device=device))
-    r = torch.nn.functional.pairwise_distance(coords[i], coords[j], eps=1e-15)
+    r = ((coords[i] - coords[j]).square().sum(-1) + 3e-30).sqrt()
     expected = layer.get_E_disp_a(z, r, i, j)
     with torch.autocast(device_type=device):
         actual = layer.get_E_disp_a(z, r[:0], i[:0], j[:0], coords, True)
@@ -116,7 +116,7 @@ def test_molecular_d3_weighted_hessian(monkeypatch, device, cutoff):
                           device=device, dtype=torch.float64, requires_grad=True)
     weights = torch.linspace(-0.8, 1.1, len(z), device=device, dtype=coords.dtype, requires_grad=True)
     i, j = torch.where(~torch.eye(len(z), device=device, dtype=torch.bool))
-    dij = torch.nn.functional.pairwise_distance(coords[i], coords[j], eps=1e-15)
+    dij = ((coords[i] - coords[j]).square().sum(-1) + 3e-30).sqrt()
     full = layer.get_E_disp_a(z, dij, i, j)
     with md_inference_kernels():
         fast = layer.get_E_disp_a(z, dij[:0], i[:0], j[:0], coords, True)

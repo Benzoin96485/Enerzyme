@@ -7,6 +7,7 @@ from torch.nn import Parameter
 from torch.nn.functional import softmax
 from torch.utils.checkpoint import checkpoint
 from .. import BaseFFLayer
+from ..geometry import radial_distance
 from ..molecular_blocks import molecular_block_rows
 from .molecular_d3 import D3Coordination, D3Potential
 from .interpolation import pair_coefficients, project_species, species_groups
@@ -282,18 +283,17 @@ def _pair_energy(c6, Dij, Rab2, cutoff, s6, s8, a1, a2):
 
 
 def _distance_rows(positions, start, stop, bohr):
-    # Match DistanceLayer, including its directed epsilon. Skip the diagonal
-    # when forming column indices so self distances never enter the D3 formula.
+    # Skip the diagonal so self distances never enter the D3 formula.
     rows = torch.arange(start, stop, device=positions.device)
     columns = torch.arange(len(positions) - 1, device=positions.device)[None, :]
     neighbors = columns + (columns >= rows[:, None])
-    diff = positions[start:stop, None] - positions[neighbors] + 1e-15
-    return neighbors, torch.linalg.vector_norm(diff, dim=-1) / bohr
+    diff = positions[start:stop, None] - positions[neighbors]
+    return neighbors, radial_distance(diff) / bohr
 
 
 def _dense_distance_rows(positions, start, stop, bohr):
-    diff = positions[start:stop, None] - positions[None, :] + 1e-15
-    distances = torch.linalg.vector_norm(diff, dim=-1) / bohr
+    diff = positions[start:stop, None] - positions[None, :]
+    distances = radial_distance(diff) / bohr
     # Keep the diagonal finite throughout the reciprocal and its derivative.
     distances[:, start:stop].diagonal().fill_(1)
     return distances

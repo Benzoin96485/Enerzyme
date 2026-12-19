@@ -2,6 +2,7 @@
 import torch
 from torch.autograd.function import once_differentiable
 
+from .geometry import radial_distance
 from .molecular_blocks import molecular_block_rows
 
 
@@ -32,9 +33,8 @@ class MolecularCoulombTail(torch.autograd.Function):
 
     @staticmethod
     def _block(positions, start, end, radius):
-        # Match DistanceLayer's directed pairwise-distance epsilon.
-        diff = positions[start:end, None] - positions[None, :] + 1e-15
-        dist = torch.linalg.vector_norm(diff, dim=-1)
+        diff = positions[start:end, None] - positions[None, :]
+        dist = radial_distance(diff)
         inverse = dist.clamp_min(radius).reciprocal_().masked_fill_(dist < radius, 0)
         inverse[:, start:end].diagonal().zero_()
         return inverse, diff
