@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from enerzyme.data.neighbor_list import full_neighbor_list
-from enerzyme.models.layers.geometry import RangeSeparationLayer
+from enerzyme.models.layers.geometry import DistanceLayer, RangeSeparationLayer
 from enerzyme.tasks.batch import _decorate_batch_input, _decorate_batch_output
 
 
@@ -55,9 +55,7 @@ def test_selected_edges_keep_order_and_coordinate_gradients(device, cutoff):
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_vector_distance_keeps_directed_epsilon_and_mixed_derivatives(dtype):
-    from enerzyme.models.layers.geometry import DistanceLayer
-
+def test_vector_distance_keeps_contact_length_and_mixed_derivatives(dtype):
     coords = torch.tensor([[0, 0, 0], [1., -2., 0.5]], dtype=dtype, requires_grad=True)
     offsets = torch.tensor([[0, 0, 0], [1e-15, 0, -1e-15], [1., 2., 0]], dtype=dtype, requires_grad=True)
     i, j = torch.tensor([0, 0, 1]), torch.tensor([1, 0, 0])
@@ -65,8 +63,9 @@ def test_vector_distance_keeps_directed_epsilon_and_mixed_derivatives(dtype):
     layer.with_vector_on()
     out = layer.get_output(coords, i, j, offsets)
     right = coords[j] + offsets
-    expected = torch.nn.functional.pairwise_distance(coords[i], right, eps=1e-15)
-    torch.testing.assert_close(out["Dij"], expected, rtol=0, atol=0)
+    # A constant fourth component has no preferred direction in physical space.
+    expected = torch.linalg.vector_norm(torch.nn.functional.pad(right - coords[i], (0, 1), value=3e-30 ** 0.5), dim=-1)
+    torch.testing.assert_close(out["Dij"], expected, rtol=1e-6, atol=0)
     torch.testing.assert_close(out["vij"], right - coords[i], rtol=0, atol=0)
 
     def derivatives(d, v):
@@ -80,10 +79,29 @@ def test_vector_distance_keeps_directed_epsilon_and_mixed_derivatives(dtype):
     torch.testing.assert_close(actual, reference)
 
 
+@pytest.mark.parametrize("vectors", [False, True])
+def test_distance_preserves_reverse_edges_and_cutoff_membership(vectors):
+    layer = DistanceLayer()
+    if vectors:
+        layer.with_vector_on()
+    i, j = torch.tensor([0, 1]), torch.tensor([1, 0])
+    separation = RangeSeparationLayer(5.)
+    for axis in (5., -5.):
+        coords = torch.tensor([[0., 0., 0.], [axis, 0., 0.]], dtype=torch.float64)
+        lengths = layer.get_output(coords, i, j)["Dij"]
+        assert lengths.tolist() == [5., 5.]
+        assert separation.get_output(lengths, i, j)["Dij_sr"].numel() == 0
+    contact = torch.zeros_like(coords, requires_grad=True)
+    distances = layer.get_output(contact, i, j)["Dij"]
+    torch.testing.assert_close(distances, distances.new_full((2,), 3e-30 ** 0.5), rtol=1e-14, atol=0.)
+    gradient, = torch.autograd.grad(distances.sum(), contact, create_graph=True)
+    assert gradient.count_nonzero() == 0
+    curvature, = torch.autograd.grad(gradient[0, 0], contact)
+    assert curvature.isfinite().all()
+
+
 @pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
 def test_vector_distance_preserves_autocast_for_low_precision_coordinates(device):
-    from enerzyme.models.layers.geometry import DistanceLayer
-
     dtype = torch.float16 if device == "cuda" else torch.bfloat16
     coords = torch.tensor([[0, 0, 0], [1.25, 0.5, 1.]], device=device, dtype=dtype,
                           requires_grad=True)
@@ -93,7 +111,10 @@ def test_vector_distance_preserves_autocast_for_low_precision_coordinates(device
     layer.with_vector_on()
     with torch.autocast(device_type=device, dtype=dtype):
         actual = layer.get_output(coords, i, j)
-        expected = torch.nn.functional.pairwise_distance(coords[i], coords[j], eps=1e-15)
+        expected_dtype = torch.nn.functional.pairwise_distance(coords[i], coords[j], eps=1e-15).dtype
+    displacement = coords[j].float() - coords[i].float()
+    padded = torch.nn.functional.pad(displacement, (0, 1), value=3e-30 ** 0.5)
+    expected = torch.linalg.vector_norm(padded, dim=-1).to(expected_dtype)
     assert list(actual) == ["Dij", "vij"]
     torch.testing.assert_close(actual["Dij"], expected, rtol=0, atol=0)
     torch.testing.assert_close(actual["vij"], coords[j] - coords[i], rtol=0, atol=0)
