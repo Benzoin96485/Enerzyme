@@ -111,8 +111,10 @@ def test_vector_distance_preserves_autocast_for_low_precision_coordinates(device
     layer.with_vector_on()
     with torch.autocast(device_type=device, dtype=dtype):
         actual = layer.get_output(coords, i, j)
-        expected = torch.nn.functional.pairwise_distance(coords[i], coords[j], eps=1e-15)
+        expected_dtype = torch.nn.functional.pairwise_distance(coords[i], coords[j], eps=1e-15).dtype
+    displacement = coords[j].float() - coords[i].float()
+    padded = torch.nn.functional.pad(displacement, (0, 1), value=3e-30 ** 0.5)
+    expected = torch.linalg.vector_norm(padded, dim=-1).to(expected_dtype)
     assert list(actual) == ["Dij", "vij"]
-    assert actual["Dij"].dtype == expected.dtype
-    torch.testing.assert_close(actual["Dij"], expected)
+    torch.testing.assert_close(actual["Dij"], expected, rtol=0, atol=0)
     torch.testing.assert_close(actual["vij"], coords[j] - coords[i], rtol=0, atol=0)
