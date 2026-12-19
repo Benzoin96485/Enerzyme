@@ -98,7 +98,7 @@ value can therefore affect one output and disappear from another.
    * - ``assumed``
      - The action follows if the complete spherical activations listed for this output are equivariant. Only the explicit :ref:`activation hypothesis <spherical-activation-hypothesis>` can produce this status.
    * - ``conditional``
-     - An additional external producer must supply the declared transformation, for example a vector embedding or a custom window.
+     - A premise remains open, such as an external embedding, reverse-complete edge selection or a fixed fragment partition.
    * - ``unknown``
      - A rule or representation is missing, or the declaration limits the guarantee to proper rotations.
    * - ``violated``
@@ -111,6 +111,26 @@ from the first issue of each kind to a live root. The full list of local
 issues stays in ``values``. Specialized schedules and heads without a
 state transition rule return ``unsupported`` and no outputs. A strict
 check always fails in that case.
+
+After building a model as shown in :ref:`model-symmetry`, inspect
+every distinct cause on the force path with
+
+.. code-block:: python
+
+   from enerzyme.models.mp.recipe import analyze_symmetry, symmetry_obligations
+
+   report = analyze_symmetry(model, assume_spherical_activation=True)
+   for issue in symmetry_obligations(report, output="Fa"):
+       print(issue["status"], issue["actions"], issue["reason"])
+       print(issue["occurrences"], "values", " -> ".join(issue["trace"]))
+
+Each entry groups values with the same operation, status, actions and
+reason. It gives one example path to the output. A shared intermediate
+counts once even if several paths use it. The list includes explicit
+assumptions. It follows the premises of each composite rule, so a grid
+inside an assumed activation does not appear again as an independent
+failure. An unsupported program raises ``ValueError``. Use
+``require_symmetry`` for a pass or fail decision on a group.
 
 What the rules establish
 ------------------------
@@ -239,6 +259,93 @@ use a separate triplet radial provider and hierarchical readout. The two
 NewtonNet recipes expose different state updates. The paper variant also
 emits a latent vector field. The energy gradient supplies ``Fa`` in both.
 
+How the model rules compose
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* **Inputs and readouts.** A sum of scalar embeddings
+  :math:`x_i=\sum_a e_a(Z_i,q,S)` has one common action. An absent optional
+  vector input initialized to zero satisfies :math:`Q0=0` for every
+  orthogonal matrix :math:`Q`. A standalone Core still needs the contract
+  of any external vector producer. For scalar taps :math:`x_i^t`,
+  :math:`\sum_t h_t(x_i^t)` is invariant when every head is shared
+  over atoms. Vector readouts use bias-free maps :math:`V_i W`, invariant
+  norms and scalar gates. Packed readouts must select even scalars in
+  the actual storage order.
+* **Bonds and neighbors.** Reversing an image edge changes
+  :math:`r_{ij}` to :math:`-r_{ij}`. A first-row representative is safe
+  for :math:`b(\|r_{ij}\|)` if both orientations have the same length.
+  The raw representative index retains its orientation requirement.
+  A neighbor cap followed by mirroring can discard one-way edges in a
+  label-dependent way. With positions 0, 1 and 3 on a line and one
+  nearest neighbor per atom, reversing the numbering changes the
+  mirrored edge count from four to two. For a padded moment
+  :math:`M_i=\sum_s a_{is} C(x_i,x_{j_s})`, the checker traces whether
+  :math:`a_{is}=0` on every padded slot, including through radial gates.
+* **Partitions.** Let :math:`P` put high and low atoms in contiguous
+  groups. For an atom permutation :math:`\pi`, the new partition satisfies
+  :math:`P'\pi=(\pi_H\oplus\pi_L)P`. Each routed update changes only
+  its target bank. The scalar heads restore atom order with
+  :math:`P^{-1}\operatorname{concat}(h_H(X_H^0),h_L(X_L^0))`. Supply a
+  co-permuted ``hoh_o_mask`` when water is part of the partition.
+  For fragment models the weighted center
+  :math:`c_f=\sum_{i\in f}w_i r_i / \sum_{i\in f}w_i` transforms as
+  a point for invariant weights and fixed membership. A fixed K-means
+  seed can choose different physical atoms after relabeling. With
+  ``fragments.mode: precomputed``, supply corresponding ``cluster_ids``
+  and keep them fixed during differentiation.
+* **Open-boundary fields.** The derivatives of a radial Gaussian kernel
+  obey :math:`\nabla^k G(Qr)=Q^{\otimes k}\nabla^k G(r)`. Contracting
+  these tensors with matching moments preserves the action when the
+  gains agree within each magnetic multiplet. MACE-Polar's analytic
+  backend uses this rule. Fixed displacements along laboratory axes
+  require a separate error analysis. In the molecular Drude iteration,
+  :math:`d\mapsto d/\sqrt{1+\|d\|^2}` commutes with rotations. Residual
+  inner products and the maximum squared residual determine mixing
+  and stopping. The force check covers the implemented partial gradient
+  with the solved displacements detached. It does not establish exact
+  stationarity, an implicit Hessian or the periodic mesh case.
+
+Limits of sampled and local operations
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A scalar Euclidean attention score can isolate a single frequency
+:math:`\omega` and contain the term
+
+.. math::
+
+   K(r)=\sum_j w_j \cos(\omega u_j^\top r),\qquad r=r_i-r_k.
+
+At nonzero frequency the Fourier support is a finite set of nonzero
+wave vectors. Full rotational invariance would require a whole sphere
+of rotated copies. A short-distance numerical check can therefore
+miss a local counterexample. Antipodal pairs with equal weights also
+cancel the sine term for inversion. Setting ``max_frequency: 0``
+removes the positional phase and changes the model.
+
+Raw degree-one harmonics transform as polar vectors, so feeding their
+individual components to scalar channels breaks that local contract.
+The operation ``slot_attention`` contracts complete degrees via
+:math:`q_\ell k_\ell\sum_m Y_{\ell m}(u)Y_{\ell m}(v)`. The addition
+theorem makes this a function of :math:`u^\top v` for unit directions.
+The example ``recipes/slot_invariants.yaml`` also takes norms before
+passing higher degrees to scalar maps. Slot ordering, ties and padding
+retain their separate permutation requirements.
+
+A SpinConv frame co-rotates when its bond and weighted neighbor sum
+define a nondegenerate plane. A parallel sum triggers a laboratory-axis
+fallback. The resulting longitude shift can be a fraction of one sample,
+while circular convolution and pooling handle whole bins. Reversing
+longitude under reflection adds an independent kernel constraint. The
+implemented force holds bilinear interpolation weights fixed.
+
+A smooth
+quaternion normalization
+:math:`q/\sqrt{\|q\|^2+\epsilon^2}` has norm below one for positive
+:math:`\epsilon`, leaving exact frame orthogonality to be justified.
+The spherical activation hypothesis covers none of these operations.
+Training masks also require a joint action on samples and atoms.
+Inspect the model in the intended training or evaluation mode.
+
 Why the gradient transforms correctly
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -286,7 +393,7 @@ Scope and assumptions
 ~~~~~~~~~~~~~~~~~~~~~
 
 The ordinary dictionary input supplies ``Ra``, ``Za``, ``idx_i`` and
-``idx_j``, optionally ``offsets``, ``batch_seg``, ``N`` and ``Q``.
+``idx_j``, optionally ``offsets``, ``batch_seg``, ``N``, ``Q`` and scalar ``S``.
 Use gradients with respect to ``Ra``, consistent graph membership, and
 inputs away from contacts, angular singularities and cutoff transitions.
 Each report lists its assumptions. Supplying additional external fields

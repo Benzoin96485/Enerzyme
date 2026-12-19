@@ -11,9 +11,10 @@ from dataclasses import asdict
 from math import isqrt
 import re
 
+from . import graph_symmetry as rows
 from .contractions import REDUCTIONS
 from .geometry import triplet_request
-from .ir import _instructions, check_recipe, modelhub_entry
+from .ir import Port, _instructions, check_recipe, modelhub_entry
 
 
 ACTIONS = ("rotation", "inversion", "translation", "permutation")
@@ -34,11 +35,45 @@ ASSUMPTIONS = (
 # check_recipe has already checked the arity, domains, widths, degree and
 # parity constraints. These lemmas apply only to the layouts checked below.
 _RULES = {
+    **rows.RULES,
+    "route": "Partition by fixed labels. Gather the corresponding query and source rows, update the selected "
+             "banks, then invert the partition. Degree zero and zero padding commute with these row actions.",
+    "spin": "Circular convolution is equivariant to discrete longitude shifts on the sampled frame.",
+    "spin_frame": "The bond and weighted neighbor sum co-rotate. Their cross product is an axial normal.",
+    "spin_cap": "Retain an unordered atom pair if either direction survives a distance-ranked neighbor cap.",
+    "slots": "Gather, reverse and join corresponding slots, preserving the distinguished self slot.",
+    "slot_norms": "Couple scalar channels with complete harmonic degrees, then take norms of all non-scalar blocks.",
+    "slot_dot": "For each degree, Q and K multiply complete harmonics by scalar channels. The full dot product "
+                "is invariant. Padding the contracted axis with zeros leaves the result unchanged.",
+    "radial_attention": "Bias scalar attention scores by a shared function of pair distances and molecule masks.",
     "atom_embedding": "The default atom embedding has the input scalar action.",
     "geometry": "Use the stipulated scalar or polar action of a graph input.",
     "external": "The producer must establish the declared port action.",
     "gather": "Reindexing commutes with the row permutation and preserves the spatial action.",
     "reduce": "Reindex the incident rows in the sum or mean. Its count is invariant.",
+    "other": "Equality of the two endpoint indices is invariant under a common relabeling. Sum the remaining edges.",
+    "edge_residual": "The existence of edges is invariant, so both branches use the same residual update.",
+    "feature_norm": "Scalar row statistics and symmetric batch statistics commute with row permutation.",
+    "rejection": "Subtract a scalar inner product times its direction. Both residuals retain the orthogonal action.",
+    "degree_norm": "Norms of complete degree blocks are invariant. Rescale each block by invariant channel gains.",
+    "gaunt": "The Gaunt integral contracts three complete harmonic degrees of even total parity to a scalar.",
+    "multipoles": "Each kernel block transforms by conjugation on polar dipoles and optional even charges.",
+    "field": "Apply each conjugated block to a matching source moment and sum at its receiver.",
+    "phase_product": "Multiplication adds signed orders. Complex conjugation negates the second order.",
+    "rotary": "The per-head phase commutes with common SO(2) rotations before the real inner product.",
+    "degree_mix": "Mix channels with one matrix per degree, shared across orders. Optional RMS uses the whole block.",
+    "degree_sum": "Sum window-weighted harmonics at the receiver, separately for every declared degree.",
+    "power_filter": "Each parameter matrix acts on channels and is shared by all Cartesian components of its degree.",
+    "power_norm": "Contract each ordered tensor power with itself over every Cartesian axis, then sum degrees.",
+    "direct": "Project even scalar taps independently and sum, or sum the taps before a shared scalar projection.",
+    "isolated": "The isolated copy follows the same node maps and empty incident sums under the same permutation.",
+    "shell": "Apply the same radial map or scalar gain to every monomial of each symmetric tensor degree.",
+    "monomial": "Use independent components of symmetric tensor powers, with multiplicities in the metric.",
+    "shell_invariants": "Multinomial weights reconstruct full contractions of the symmetric Cartesian tensors.",
+    "edge_frame": "Center coordinates on the molecule or neighborhood. The two cross products give axial and polar axes.",
+    "frame_pair": "Project each polar endpoint on polar, axial and polar axes. Take the absolute axial component.",
+    "performer": "Project scalar features with a shared fixed matrix and use symmetric within-molecule reductions.",
+    "nonlocal": "A shared phase shift cancels in query-key products. Molecular sums commute with reindexing.",
     "linear": "A shared channel matrix commutes with the spatial action. Bias requires 0e.",
     "channels": "Add, subtract, concatenate or split multiplicities with the same spatial action.",
     "bilinear": "A shared bilinear form on two sets of invariant scalar channels preserves the row action.",
@@ -83,12 +118,27 @@ _RULES = {
     "attention": "An invariant edge score and radial window give scalar weights under receiver reindexing.",
 }
 _OPERATIONS = {
+    **rows.OPERATIONS,
+    "bank_join": "route", "pair_radial_mlp": "scalar", "normalize_receiver": "scalar", "degree_dot": "dot",
+    "spin_convolution": "spin", "species_gates": "scalar", "expert_sum": "scalar", "learned_scale": "scale",
+    **dict.fromkeys(("slot_gather", "slot_reverse", "slot_split", "slot_join", "slot_mean"), "slots"),
+    "slot_attention": "slot_dot", "sinc_attention": "radial_attention", "slot_invariants": "slot_norms",
     **dict.fromkeys(("sender", "receiver", "incoming", "outgoing"), "gather"),
     **dict.fromkeys(("sum_sender", "sum_receiver", "sum_triplets", "mean_receiver"), "reduce"),
-    **dict.fromkeys(("linear", "linear_no_bias"), "linear"),
+    "sum_other_receiver": "other", "edge_residual": "edge_residual", "feature_norm": "feature_norm",
+    **dict.fromkeys(("linear", "linear_no_bias", "zero_linear", "zero_linear_no_bias", "species_linear"), "linear"),
     **dict.fromkeys(("add", "sub", "concat", "split"), "channels"),
     "bilinear": "bilinear",
-    **dict.fromkeys(("silu", "shifted_softplus", "radial_mlp", "power_window", "windowed_sine"), "scalar"),
+    **dict.fromkeys(("silu", "shifted_softplus", "radial_mlp", "power_window", "windowed_sine",
+                     "clamp", "tanh", "gelu", "relu", "leaky_relu", "softplus", "normalized_silu", "tempered",
+                     "sqrt", "sqrt_offset", "rsqrt_offset", "switch_window", "divide_offset", "gated_mlp",
+                     "residual_stack", "residual_mlp", "species_mlp", "learned_sum", "repeat_channels"), "scalar"),
+    "euclidean_attention": "nonlocal", "performer": "performer",
+    "channel_outer": "bilinear", "cartesian_basis": "monomial", "density_product": "gate",
+    **dict.fromkeys(("shell_filter", "shell_mix", "shell_gate", "shell_scale", "shell_decay"), "shell"),
+    "density_invariants": "shell_invariants",
+    "frame_pair": "frame_pair", "rotary": "scalar", "mps_phase": "scalar", "complex_contract": "scalar",
+    "pair_distance": "norm", "species_select": "species",
     "site_step": "site_update", "site_vectors": "site_pairs", "site_neighbors": "site_pairs",
     **dict.fromkeys(("matrix_pack", "matrix_split", "stf_matrix"), "matrix"),
     **dict.fromkeys(("matrix_square", "anticommutator"), "symmetric_product"),
@@ -99,9 +149,24 @@ _OPERATIONS = {
     "harmonics": "harmonics",
     "couple": "couple",
     "dot": "dot",
+    "cross_gram": "dot", "scalar_vector_gram": "dot", "channel_gram": "dot",
+    "cartesian_harmonics": "harmonics", "orthonormal_probe": "projection",
+    "vector_tensor_invariants": "cartesian", "gaunt_bispectrum": "gaunt", "descriptor_calibration": "scalar",
+    "multipole_field": "field", "degree_rms": "degree_norm", "focus_gate": "gate",
+    "focus_so3_linear": "projection", "focus_so2_linear": "complex", "dynamic_degree_mix": "orders",
+    "so2_uv": "complex", "so2_product": "phase_product", "rotary_dot": "rotary", "so2_gate": "gate",
+    "scaled_activation": "scalar", "bounded_scale": "scale",
+    "vector_rejection": "rejection", "rejection_inner": "rejection",
+    **dict.fromkeys(("vector_norm", "tensor_rms", "coupled_rms", "sphc_invariants"), "degree_norm"),
+    "roll_channels": "channels", "split_degrees": "layout",
+    "polynomial_harmonics": "harmonics", "group_sparse_cg": "tensor_product",
     "contract": "contract",
     "density_normalize": "density",
     "scale": "scale",
+    "channel_scale": "scale", "tanh_channel_scale": "scale",
+    "cartesian_powers": "dyad", "power_filter": "power_filter", "power_mix": "power_filter",
+    "power_norm": "power_norm",
+    "stf_outer": "cartesian", "stf_apply": "cartesian", "stf_trace_cube": "cartesian",
     "cartesian_zeros": "zero",
     "matrix_product": "product",
     "cartesian_dyad": "dyad",
@@ -114,11 +179,16 @@ _OPERATIONS = {
                      "head_linear", "smooth_leaky_relu", "normalized_smooth_leaky_relu"), "scalar"),
     **dict.fromkeys(("unit_harmonics", "irreps_harmonics", "irreps_so3_harmonics"), "harmonics"),
     **dict.fromkeys(("irreps_pack", "irreps_unpack", "irreps_to_sphere", "sphere_to_irreps", "degree"), "layout"),
-    **dict.fromkeys(("irreps_linear", "irreps_linear_rs", "so3_linear"), "projection"),
+    "irreps_embed": "layout", "irreps_bilinear_split": "layout",
+    **dict.fromkeys(("irreps_linear", "irreps_linear_rs", "so3_linear", "irreps_affine",
+                     "irreps_conditioned"), "projection"),
     **dict.fromkeys(("irreps_fc", "irreps_fc_rs", "irreps_tp", "irreps_square", "irreps_uuu",
                      "irreps_depthwise", "irreps_depthwise_shared"), "tensor_product"),
     "irreps_gate": "irrep_gate", "irreps_sigmoid_gate": "irrep_gate", "irreps_symmetric": "symmetric",
-    "irreps_layer_norm": "sphere_norm",
+    "irreps_layer_norm": "sphere_norm", "irreps_rms_norm": "sphere_norm",
+    "degree_modulate": "gate", "degree_mix": "degree_mix", "degree_scalars": "layout",
+    "weighted_channels": "gate", "channel_product": "tensor_product", "sphc_gate": "gate",
+    "sparse_cg": "tensor_product", "irreps_channelwise": "tensor_product",
     "sphere_seed": "sphere_seed", "sphere_norm": "sphere_norm", "zonal_seed": "zonal",
     "rotate": "rotate", "rotate_inv": "lift", "rotate_transpose": "lift",
     **dict.fromkeys(("so2_split", "so2_merge", "so2_modulate"), "orders"),
@@ -128,7 +198,8 @@ _OPERATIONS = {
     "attention": "attention",
 }
 # In particular a finite grid is not a collection of independent 0e values.
-_DOMAINS = {"node", "edge", "triplet"}
+_DOMAINS = {"node", "edge", "triplet", "fragment", "fragment_edge", "neighbor", "fragment_neighbor",
+            "slot", "slot_tail", "reverse_slot", "high", "low", "source", "joint"}
 _FRAME_OPS = {"rotate", "rotate_inv", "rotate_transpose"}
 _GRIDS = {"s2_grid", "s2_project", "s2_swiglu"}
 _GRID_NONLINEAR = {"silu", "shifted_softplus", "sigmoid", "gelu"}
@@ -136,6 +207,8 @@ _GRID_MAPS = _GRID_NONLINEAR | {"linear", "linear_no_bias", "mul", "add", "split
 _ROW_MAPS = {
     **{op: [index] for op, index in REDUCTIONS.items()},
     "mean_receiver": ["receiver"],
+    "sum_other_receiver": ["sender", "receiver"],
+    "edge_residual": ["receiver"],
     "softmax_receiver": ["receiver"],
     "attention": ["receiver"],
     "index_add_receiver": ["receiver"],
@@ -145,11 +218,11 @@ _PRIORITY = ("certified", "assumed", "conditional", "unknown", "violated")
 
 
 def _global_layout(irrep):
-    return (irrep in ("matrix", "stf_matrix", "sphere") or irrep.startswith("irreps:")
-            or re.fullmatch(r"[0-6][eo]|cartesian:[2-6]", irrep))
+    return (irrep in ("matrix", "stf_matrix", "sphere", "sphc", "stf:2") or irrep.startswith("irreps:")
+            or re.fullmatch(r"[0-6][eo]|cartesian:[2-6]|stf:[34]|powers:[0-6]|polynomial:[12]|polynomial_degree:2", irrep))
 
 
-def _representations(values):
+def _representations(values, spec=None):
     """Record the intended global action separately from its proof status."""
     actions = {}
     for value in values.values():
@@ -166,6 +239,28 @@ def _representations(values):
         elif irrep.startswith("cartesian:"):
             rank = int(irrep.split(":")[1])
             actions[irrep] = dict(rotation="tensor_power", rank=rank, inversion=(-1)**rank)
+        elif irrep.startswith("rows:"):
+            actions[irrep] = dict(rotation="identity", inversion=1, target=irrep.removeprefix("rows:"))
+        elif irrep == "frame":
+            actions[irrep] = dict(rotation="columns", inversion=[-1, 1, -1])
+        elif irrep.startswith(("monomials:", "density:")):
+            actions[irrep] = dict(rotation="symmetric_powers", metric="multinomial",
+                                  max_rank=int(irrep.split(":")[1]))
+        elif irrep.startswith("powers:"):
+            actions[irrep] = dict(rotation="tensor_powers", terms=[
+                dict(rank=r, inversion=(-1)**r) for r in range(int(irrep.split(":")[1]) + 1)
+            ])
+        elif irrep == "axial_paths":
+            actions[irrep] = dict(rotation="direct_sum", basis="coupled_paths", inversion="mixed")
+        elif irrep.startswith("multipole:"):
+            actions[irrep] = dict(rotation="conjugation", moments=["0e", "1o"] if irrep == "multipole:4" else ["1o"])
+        elif irrep.startswith("stf:") or irrep == "polynomial_degree:2":
+            degree = int(irrep.split(":")[1])
+            actions[irrep] = dict(rotation="wigner_d", degree=degree, inversion=(-1)**degree, basis=irrep)
+        elif irrep.startswith("polynomial:") or (irrep == "sphc" and spec):
+            degrees = spec["sphc"]["degrees"] if irrep == "sphc" else range(1, int(irrep.split(":")[1]) + 1)
+            actions[irrep] = dict(rotation="direct_sum", basis="so3krates" if irrep == "sphc" else "polynomial",
+                                  terms=[dict(degree=d, inversion=(-1)**d) for d in degrees])
         elif irrep.startswith("irreps:"):
             from e3nn.o3 import Irreps
 
@@ -177,7 +272,7 @@ def _representations(values):
             actions[irrep] = dict(rotation="direct_sum", terms=[
                 dict(degree=ell, inversion=(-1)**ell) for ell in range(isqrt(value["port"]["coefficients"]))
             ])
-        elif irrep == "local" or irrep.startswith("order:"):
+        elif irrep in ("local", "local_uniform") or irrep.startswith("order:"):
             actions[irrep] = dict(rotation="edge_frame", gauge="so2",
                                   order=int(irrep.split(":")[1]) if ":" in irrep else "all_retained")
         elif irrep == "point":
@@ -185,7 +280,7 @@ def _representations(values):
     return actions
 
 
-def _local(op, ports, sphere, output):
+def _local(op, ports, sphere, output, *, stochastic=True):
     if op.kind in _GRIDS or (op.kind in _GRID_MAPS and any(p.irrep.startswith("grid:") for p in ports)):
         return None, ("unknown", ("rotation", "inversion"),
                       "Finite spherical sampling needs a quadrature and aliasing bound for this action.")
@@ -193,12 +288,70 @@ def _local(op, ports, sphere, output):
     if rule is None:
         return None, ("unknown", ACTIONS, f"No symmetry rule for {op.kind}.")
     for port in ports:
-        local = port.domain == "edge" and (port.irrep == "local" or port.irrep.startswith("order:"))
-        if port.domain not in _DOMAINS or not (local or _global_layout(port.irrep)):
+        if rule == "spin" and port.domain == "operator" and port.irrep == "spin":
+            continue
+        if (rule in ("slots", "slot_dot", "radial_attention", "slot_norms")
+                and port.domain == "operator" and port.irrep.startswith("biknn:")):
+            continue
+        if rule in ("slots", "neighbors") and port.domain == "slot" and port.irrep == "mask":
+            continue
+        if rule == "field" and port.domain == "operator" and port.irrep in ("multipole:3", "multipole:4"):
+            continue
+        if rule == "frame_pair" and port.domain == "edge" and port.irrep == "frame":
+            continue
+        if port.domain in ("edge", "node") and port.irrep.startswith(("density:", "monomials:")):
+            if rule in ("monomial", "shell", "shell_invariants", "gate", "gather", "reduce", "scale", "channels"):
+                continue
+        if rule == "shell" and port.domain == "parameter" and port.irrep.startswith("shell_filter:"):
+            continue
+        if rule == "power_filter" and port.domain == "parameter" and port.irrep.startswith("power_filter:"):
+            continue
+        local = port.domain == "edge" and (port.irrep in ("local", "local_uniform") or port.irrep.startswith("order:"))
+        if port.irrep == "axial_paths" and op.kind in ("axial_product", "neighbor_value_sum", "sub", "path_mix"):
+            continue
+        if (port.domain in ("neighbor", "fragment_neighbor") and port.irrep in ("index", "mask")
+                and rule in ("neighbors", "wigner_sum")):
+            continue
+        row_map = rule in ("rows", "angular_sum", "edge_residual") and port.irrep.startswith("rows:")
+        if not (port.domain in _DOMAINS or rows.domain(port.domain)) or not (row_map or local or _global_layout(port.irrep)):
             return None, ("unknown", ACTIONS, f"Unsupported {op.kind} layout {port.domain}/{port.irrep}.")
+    if stochastic and (
+        (op.kind in ("slot_attention", "sinc_attention") and op.literal["atten_dropout"])
+        or (op.kind in ("gated_mlp", "residual_stack", "residual_mlp", "mps_phase") and op.literal.get("dropout"))
+        or (op.kind == "species_mlp" and any(line[1] == "dropout" for line in op.literal.get("ops", ())))
+    ):
+        return None, ("unknown", ACTIONS, f"{op.kind} requires a contract for the stochastic masks.")
+    if op.kind == "channel_scale" and output.irrep.startswith("irreps:"):
+        return None, ("unknown", ACTIONS, "Independent gains on flat magnetic components need not agree.")
+    if op.kind == "irreps_bilinear_split" and not op.literal.get("copy_major", True):
+        from e3nn.o3 import Irreps
+
+        if len(Irreps(op.literal["out"])[1:]) > 1 and output.irrep != "0e":
+            return None, ("unknown", ("rotation", "inversion"),
+                          "Degree-major slicing can split complete irreps in the copy-major source.")
+    if op.kind in ("wigner_sum", "path_mix"):
+        return rule, ("unknown", ("inversion",),
+                      "The SO(3) coupling paths can mix opposite inversion parities at the same output degree.")
+    if op.kind == "spin_convolution":
+        return rule, ("unknown", ("inversion",),
+                      "A reflection reverses the longitude orientation. A learned circular kernel "
+                      "followed by a nonlinear pool need not respect that reversal.")
+    if op.kind == "axial_product":
+        return rule, ("conditional", ("rotation",),
+                      "The axial frame needs centered lengths above the short-vector threshold "
+                      "and force derivatives away from the detached polar charts.")
+    if op.kind == "euclidean_attention" and op.literal.get("max_frequency") != 0:
+        return rule, ("violated", ("rotation",),
+                      "At a nonzero frequency the finite Lebedev sum of plane waves is not radial. "
+                      "A finite set of nonzero wave vectors cannot be invariant under every rotation.")
     if op.kind == "irreps_so3_harmonics":
         return rule, ("violated", ("inversion",),
                       "The odd degrees of harmonics of a polar vector change sign, contrary to all-even labels.")
+    if rule == "rotary" and sphere.mmax:
+        return rule, ("unknown", ("inversion",),
+                      "Conjugation reverses the rotary phase. An invariant scalar angle does not change sign.")
+    if op.kind == "so2_uv" and op.literal["weight_type"] == "w1":
+        return "orders", None
     if rule == "complex" and sphere.mmax > 0 and output.irrep != "0e":
         return rule, ("unknown", ("inversion",),
                       "A transverse reflection conjugates the order pair. An unrestricted imaginary weight "
@@ -241,7 +394,28 @@ def _source(document, ff_id):
 
 def _input(spec, name, port, *, initial=False):
     """Discharge intrinsic inputs and retain external obligations at their point of use."""
-    if port.domain not in _DOMAINS or not _global_layout(port.irrep):
+    if not initial and "spin_grid" in spec and name == "spin_frame":
+        return "spin_frame", ("conditional", ("rotation",),
+                              "A degenerate neighbor sum fixes longitude using a laboratory axis. "
+                              "The spin grid needs a co-rotating frame or invariance to fractional bin shifts.")
+    if not initial and "biknn" in spec and name in (
+            "slot_graph", "slot_rbf", "slot_harmonics", "slot_valid", "node_direction"):
+        if name == "slot_harmonics" and spec["biknn"]["edge_lmax"] > 0:
+            return None, ("violated", ("rotation", "inversion"),
+                          "Raw degree-one harmonics rotate as a polar vector and change sign under inversion. "
+                          "Their components do not have the declared scalar action.")
+        return "slots", ("conditional", ("permutation",), "BiKNN selection, ties and padding must reindex consistently.")
+    if not initial and name == "node_position" and ("neighbors" in spec or "fragments" in spec):
+        return "center", None
+    if not initial and port.domain in ("neighbor", "fragment_neighbor", "fragment", "fragment_edge"):
+        return "neighborhood" if port.domain == "neighbor" else "fragment", None
+    if not initial and name == "field_operator" and "multipoles" in spec:
+        return "multipoles", None
+    if not initial and "local_frame" in spec and name in ("edge_frame", "frame_direction"):
+        return "edge_frame", None
+    if not initial and (rows.domain(port.domain) or port.irrep.startswith("rows:")):
+        return rows.graph_input(spec, name, port)
+    if not (port.domain in _DOMAINS or rows.domain(port.domain)) or not _global_layout(port.irrep):
         return None, ("unknown", ACTIONS, f"No input action for {port.domain}/{port.irrep}.")
     external = set(spec.get("embedding_inputs", ()))
     if initial:
@@ -257,7 +431,7 @@ def _input(spec, name, port, *, initial=False):
         name = spec["window_input"]
     elif name not in external and not any(entry["name"] == name for entry in spec.get("radial_inputs", ())):
         if name in ("rbf", "direction", "window", "angular", "triplet_window", "bond_length",
-                    "bond_vector", "bond_direction", "total_charge", "attributes"):
+                    "bond_vector", "bond_direction", "total_charge", "attributes", "sh"):
             return "geometry", None
         return None, ("unknown", ACTIONS, f"No symmetry contract for input {name}.")
     return "external", ("conditional", ACTIONS,
@@ -293,10 +467,11 @@ def _paths(values, roots):
     return successor
 
 
-def _diagnostics(values, roots):
-    """Explain the first failure of each kind on a shortest path to the output."""
+def _diagnostics(values, roots, *, all_causes=False):
+    """Explain the first failure of each kind, or group every distinct live local issue."""
     successor = _paths(values, roots)
     explained = set()
+    groups = {}
     # Values are inserted in execution order. Keep all local issues in the
     # proof graph, but avoid expanding a path for every use in a long schedule.
     for key, value in values.items():
@@ -304,14 +479,55 @@ def _diagnostics(values, roots):
             continue
         issue = value["issue"]
         failures = {(action, issue["status"]) for action in issue["actions"]}
-        if failures <= explained:
+        if all_causes:
+            cause = (value["operation"], issue["status"], tuple(issue["actions"]), issue["reason"])
+            if cause in groups:
+                groups[cause]["occurrences"] += 1
+                continue
+        elif failures <= explained:
             continue
         explained.update(failures)
         path = []
         while key is not None:
             path.append(key)
             key = successor[key]
-        yield {**issue, "location": value["location"], "operation": value["operation"], "trace": path}
+        evidence = {**issue, "location": value["location"], "operation": value["operation"], "trace": path}
+        if all_causes:
+            groups[cause] = dict(evidence, occurrences=1)
+        else:
+            yield evidence
+    yield from groups.values()
+
+
+def symmetry_obligations(report, *, output=None):
+    """List every distinct live premise per output, including explicitly assumed sites.
+
+    Group repeated operations by status, affected actions and reason. Each entry
+    includes one example path and counts values, not paths through shared nodes.
+    An unsupported program raises instead of returning a misleading empty list.
+    """
+    outputs = report["outputs"]
+    if not outputs:
+        raise ValueError(report.get("unsupported", "no checked outputs"))
+    if output is not None and output not in outputs:
+        raise ValueError(f"unknown output {output!r}, available fields are {', '.join(outputs)}")
+    result = []
+    for field in outputs if output is None else [output]:
+        item = outputs[field]
+        for cause in _diagnostics(report["values"], item["inputs"], all_causes=True):
+            result.append(dict(cause, output=field))
+        for cause in item["diagnostics"]:
+            if cause["operation"] == "declaration":
+                result.append(dict(cause, output=field, occurrences=1))
+    return result
+
+
+def _literal(value):
+    if isinstance(value, (list, tuple)):
+        return [_literal(x) for x in value]
+    if isinstance(value, dict):
+        return {k: _literal(v) for k, v in value.items()}
+    return value
 
 
 def _record(values, key, port, inputs, location, operation, rule, issue, literal=None, *, premises=None):
@@ -321,7 +537,7 @@ def _record(values, key, port, inputs, location, operation, rule, issue, literal
         node["premises"] = premises
     node["checks"] = _checks(values, _premises(node), issue)
     if (rule or operation in _GRIDS) and literal is not None:
-        node["literal"] = list(literal) if isinstance(literal, tuple) else literal
+        node["literal"] = _literal(literal)
     if rule == "gather":
         node["row_maps"] = [operation]
     elif rule == "species" and literal["endpoint"] != "node":
@@ -383,30 +599,73 @@ def _activation(values, op, inputs, output):
 def _trace(spec, state, programs, values, pipeline=None, *, sites=None):
     def source(name, port, initial=False):
         rule, issue = _input(spec, name, port, initial=initial)
-        if pipeline is None:
-            return [], rule, issue
-        return pipeline.bind_input(name, port, initial, rule, issue)
+        inputs = []
+        if pipeline is not None:
+            inputs, rule, issue = pipeline.bind_input(name, port, initial, rule, issue)
+        if "spin_grid" in spec and not initial and (port.domain == "edge" or name == "spin_frame"):
+            inputs = [*inputs, "topology.spin"]
+        return inputs, rule, issue
 
+    if "spin_grid" in spec:
+        keys = [] if pipeline is None else [*pipeline.topology, pipeline.read(pipeline.core, "Dij_sr", "Core")]
+        reason = "The symmetric cap breaks ties by edge order. Corresponding pairs must survive reindexing."
+        _record(values, "topology.spin", Port("edge", "index", 1), keys, "spin_grid", "selection", "spin_cap",
+                ("conditional", ("permutation",), reason))
+
+    if "fragments" in spec:
+        mode = spec["fragments"]["mode"]
+        keys = [] if pipeline is None else pipeline.fragment_inputs()
+        issue = None
+        if mode != "precomputed":
+            actions = ("permutation",) if mode == "kmeans" else ACTIONS
+            reason = (f"{mode} must preserve cluster membership up to relabeling. A fixed random seed "
+                      "can select different physical atoms after permutation. Check co-permuted cluster_ids.")
+            issue = ("conditional", actions, reason)
+        _record(values, "topology.fragments", Port("node", "index", 1), keys, "fragments", "membership",
+                "fragment", issue)
     current = {}
+    banks = None
+    if "roles" in spec:
+        from .role_symmetry import Banks
+
+        banks = Banks(spec, state, values, pipeline)
+        current.update(banks.initial())
     for name, port in state.items():
+        if banks and name == "s":
+            continue
         inputs, rule, issue = source(name, port, initial=True)
         # _RecipeEmbed pads x into the degree-zero slot only at this width.
         if name == "s" and port.irrep == "sphere" and port.width == state["x"].width:
             inputs = [current["x"]]
             rule, issue = "sphere_seed", None
+        if port.irrep == "sphc" and spec["sphc"]["init"] == "weighted_sum":
+            inputs = []
+            for field, p in (("sh", Port("edge", "sphc", port.width)), ("window", Port("edge", "0e", 1))):
+                keys, lemma, problem = source(field, p)
+                inputs.append(_record(values, f"initial.input.{field}", p, keys, f"inputs.{field}",
+                                      "input", lemma, problem))
+            if pipeline is not None:
+                inputs.extend(pipeline.topology)
+            rule, issue = "degree_sum", None
         current[name] = _record(values, f"initial.{name}", port, inputs, f"state.{name}", "initial", rule, issue)
 
     steps = []
     for step, name in enumerate(spec["schedule"]):
         program = programs[name]
         prefix = f"{step}.{name}"
-        env = current.copy()
+        if banks:
+            env, target = banks.bind(prefix, program, current, spec["blocks"][name]["route"])
+        else:
+            env = current.copy()
+        stochastic = pipeline is None or pipeline.stochastic(step)
 
         def read(key):
             # A returns binding may point directly to an external input.
             if key not in env:
                 port = program.ports[key]
                 inputs, rule, issue = source(key, port)
+                if rule == "fragment":
+                    inputs.append("topology.fragments")
                 env[key] = _record(values, f"{prefix}.input.{key}", port, inputs, f"inputs.{key}",
                                    "input", rule, issue)
             return env[key]
@@ -415,29 +674,58 @@ def _trace(spec, state, programs, values, pipeline=None, *, sites=None):
         for (position, _), op in zip(lines, program.ops, strict=True):
             keys = list(op.inputs)
             # These operations also read a direction from the geometry provider.
-            if op.kind in _FRAME_OPS or _OPERATIONS.get(op.kind) in ("harmonics", "transport"):
+            if op.kind in _FRAME_OPS or op.kind in ("harmonics", "unit_harmonics", "irreps_harmonics",
+                                                    "irreps_so3_harmonics", "transport_sum"):
                 keys.append("direction")
             inputs = [read(k) for k in keys]
             ports = [program.ports[k] for k in (*keys, *op.outputs)]
             if pipeline is not None:
                 inputs.extend(pipeline.implicit_inputs(op, _OPERATIONS.get(op.kind)))
+            if _OPERATIONS.get(op.kind) == "fragment":
+                inputs.append("topology.fragments")
+            if op.kind == "euclidean_attention" and op.literal.get("max_frequency") != 0:
+                issue = ("conditional", ("inversion",),
+                         "The sampled directions require equal-weight antipodal pairs for exact inversion.")
+                inputs.append(_record(values, f"{prefix}.{op.outputs[0]}.grid", Port("operator", "lebedev", 1),
+                                      [], f"blocks.{name}.{position}", "quadrature", "nonlocal", issue))
             for out in op.outputs:
-                rule, issue = _local(op, ports, program.sphere, program.ports[out])
+                rule, issue = _local(op, ports, program.sphere, program.ports[out], stochastic=stochastic)
+                if op.kind in ("wigner_sum", "neighbor_value_sum") and not values[inputs[-2]].get("zero_on_padding"):
+                    rule, issue = None, ("unknown", ACTIONS, "Neighbor weights must vanish on padded slots.")
                 activation = _activation(values, op, inputs, program.ports[out]) if sites is not None else None
                 premises = None
+                if op.kind == "row_gather" and op.inputs[1] == "bond_representative" and rule == "rows":
+                    # A raw index into the first directed row need not co-transform.
+                    # Erase that obligation only for orientation-independent distances.
+                    radial, index = inputs[:2]
+                    even = (op.inputs[0] == "rbf" if pipeline is None else pipeline.distance_only(values[radial]))
+                    if even and values[index]["rule"] == "bond":
+                        rule = "representative"
+                        premises = [radial, *values[index]["inputs"]]
                 if activation is not None:
                     rule = "spherical_activation"
                     issue = ("assumed", ("rotation", "inversion"), _RULES[rule])
                     premises, members = activation
-                if op.kind in _FRAME_OPS and spec.get("sphere_backend", "fused") not in ("fused", "cg", "jd"):
-                    rule, issue = None, ("unknown", ACTIONS, "Unverified edge frame convention.")
+                if op.kind in _FRAME_OPS:
+                    backend = spec.get("sphere_backend", "fused")
+                    if backend in ("recursive", "quaternion"):
+                        issue = ("conditional", ("rotation", "inversion"),
+                                 "Smooth quaternion normalization needs exact axis alignment and orthogonality. "
+                                 "A positive epsilon perturbs both identities.")
+                    elif backend != "fused":
+                        rule, issue = None, ("unknown", ACTIONS, "Unverified edge frame convention.")
                 env[out] = _record(values, f"{prefix}.{out}", program.ports[out], inputs,
                                    f"blocks.{name}.{position}", op.kind, rule, issue, op.literal, premises=premises)
+                if rows.padding(op, values, inputs):
+                    values[env[out]]["zero_on_padding"] = True
                 if activation is not None:
                     sites[env[out]] = dict(frame=program.ports[out].irrep, location=values[env[out]]["location"],
                                            operation=op.kind, inputs=premises, grid_values=members)
         # Rebind all carried states at once, even if the block swaps them.
-        current = {k: read(v) for k, v in zip(state, program.returns, strict=True)}
+        if banks:
+            current = banks.update(prefix, current, target, read(program.returns[1]))
+        else:
+            current = {k: read(v) for k, v in zip(state, program.returns, strict=True)}
         steps.append(dict(step=step, block=name, cutoff=program.cutoff or spec["cutoff"], returns=current))
     return steps
 
@@ -446,12 +734,19 @@ def _outputs(spec, state, steps):
     """Mirror the feature head's taps. Auxiliary fields always use the final state."""
     final = steps[-1]["returns"]
     source = spec.get("output_state", "x")
+    if head := spec.get("readout"):
+        taps = steps[-1:] if head["mode"] == "final" else steps
+        for field in head["fields"]:
+            yield field, source, [step["returns"][source] for step in taps], head["mode"]
+        return
     if spec.get("output_field") == "edge_feature":
         yield "edge_feature", source, [final[source]], "feature"
         return
     mode = spec.get("output_mode", "feature")
     taps = steps[-1:] if mode == "feature" else steps
     yield "atom_feature", source, [step["returns"][source] for step in taps], mode
+    if spec.get("isolated_references"):
+        yield "isolated_atom_feature", source, [step["returns"][source] for step in taps], mode
     extra = dict(spec.get("output_features", {}))
     if spec["vectors"]:
         extra.setdefault("atom_vector_feature", "v")
@@ -493,7 +788,7 @@ def _frame_evidence(report):
         if source is not None:
             blocked[key] = source
             node["gauge"] = "unknown"
-        elif irrep == "local" or irrep.startswith("order:"):
+        elif irrep in ("local", "local_uniform") or irrep.startswith("order:"):
             node["gauge"] = "covariant"
         else:
             node["gauge"] = "invariant"
@@ -544,6 +839,7 @@ def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activ
         if stress:
             raise ValueError("stress requires a built model and a single periodic energy")
         report = _analyze_source(_source(spec, ff_id), sites=sites)
+    rows.graph_assumptions(report)
     _frame_evidence(report)
     if sites is not None:
         _activation_evidence(report, sites if report["outputs"] else {})
@@ -562,22 +858,44 @@ def _analyze_source(spec, pipeline=None, *, sites=None):
         from .cloud_symmetry import trace_clouds
 
         return trace_clouds(spec, state, programs, report, pipeline)
-    for key in ("roles", "readout", "biknn", "spin_grid", "isolated_references"):
-        if key in spec and (key != "isolated_references" or spec[key]):
-            report["unsupported"] = f"No symmetry rule for the {key} execution path."
-            return report
     if pipeline is not None:
         pipeline.check_programs(programs)
     steps = report["steps"] = _trace(spec, state, programs, values, pipeline, sites=sites)
     report["graph"] = dict(edge_convention=spec["edge_convention"], edge_set=spec.get("edge_set", "sr"))
+    if "spin_grid" in spec:
+        report["graph"]["spin_grid"] = dict(spec["spin_grid"])
+    if "fragments" in spec:
+        report["graph"]["fragments"] = spec["fragments"]["mode"]
+    if "neighbors" in spec:
+        report["graph"]["neighbors"] = spec["neighbors"]["max_neighbors"]
+    if ("bond_graph" in spec or "edge_views" in spec or any(v["rule"] == "reverse" for v in values.values())):
+        report["graph"]["image_matching"] = True
     if "sphere" in spec:
         report["graph"]["sphere"] = dict(spec["sphere"])
     if any(v["port"]["domain"] == "triplet" for v in values.values()):
         report["graph"]["triplets"] = asdict(triplet_request(spec))
-    report["representations"] = _representations(values)
-    used = {v["rule"] for v in values.values()}
-    report["rules"] = {key: text for key, text in _RULES.items() if key in used}
-    for field, name, roots, mode in _outputs(spec, state, steps):
+    if "roles" in spec:
+        from .role_symmetry import outputs as role_outputs
+
+        report["graph"]["water"] = spec["roles"]["water"]
+        fields = role_outputs(values, steps[-1]["returns"])
+    else:
+        fields = ((field, name, roots, mode, state[name]) for field, name, roots, mode in _outputs(spec, state, steps))
+    for field, name, roots, mode, port in fields:
+        if head := spec.get("readout"):
+            issue = None
+            if (head.get("dropout") or head.get("block_keep_prob", 1) < 1) and (
+                    pipeline is None or any(m.training for m in pipeline.core.head.modules())):
+                issue = ("unknown", ACTIONS, "Direct readout needs a contract for the stochastic masks.")
+            port = Port("node", "0e", head.get("ensemble_size", 1))
+            roots = [_record(values, f"head.{field}", port, roots, "readout", mode, "direct", issue)]
+        elif field in ("atom_vector_feature", "atom_l2_feature") and port.irrep == "polynomial:2":
+            irrep = "1o" if field == "atom_vector_feature" else "polynomial_degree:2"
+            port = Port(port.domain, irrep, port.width, 5 if field == "atom_l2_feature" else None)
+            roots = [_record(values, f"head.{field}", port, roots, "output_features", "split", "layout", None)]
+        elif field == "isolated_atom_feature":
+            roots = [_record(values, f"head.{field}", port, roots, "isolated_references",
+                             "isolated_copy", "isolated", None)]
         checks = _checks(values, roots)
         diagnostics = list(_diagnostics(values, roots))
         if spec.get("equivariance_group") == "SO(3)" and checks["inversion"] in ("certified", "assumed"):
@@ -585,8 +903,11 @@ def _analyze_source(spec, pipeline=None, *, sites=None):
             checks["inversion"] = "unknown"
             diagnostics.append(dict(status="unknown", actions=["inversion"], location="equivariance_group",
                                     operation="declaration", trace=[], reason="Only SO(3) was declared."))
-        outputs[field] = dict(state=name, source_port=asdict(state[name]), mode=mode,
+        outputs[field] = dict(state=name, source_port=asdict(port), mode=mode,
                               inputs=roots, checks=checks, diagnostics=diagnostics)
+    report["representations"] = _representations(values, spec)
+    used = {v["rule"] for v in values.values()}
+    report["rules"] = {key: text for key, text in _RULES.items() if key in used}
     return report
 
 

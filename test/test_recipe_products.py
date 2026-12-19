@@ -247,6 +247,17 @@ def test_coupling_report_agrees_with_native_instruction_slots():
     assert rows["third"]["mode"] == "uuu"
 
 
+def test_widening_sparse_cg_restores_canonical_banks_and_keeps_custom_tables():
+    layer = SparseCGProduct(2, 2, 2, 2).float()
+    with torch.no_grad():
+        layer.cg_0.fill_(0.25)
+    layer.double()
+    assert torch.all(layer.cg_0 == 0.25)
+    for index, path in enumerate(layer.paths[1:], 1):
+        expected = o3.wigner_3j(*path, dtype=torch.double)
+        torch.testing.assert_close(getattr(layer, f"cg_{index}"), expected, rtol=0, atol=0)
+
+
 def test_pair_sharing_uses_ordered_slots_and_live_banks():
     layer = SparseCGProduct(2, 2, 3, 4).double()
     x, y = [

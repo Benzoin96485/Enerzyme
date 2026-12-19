@@ -11,9 +11,11 @@ from e3nn import o3
 from torch import nn
 
 from ... import layers as L
+from ...allscaip.geometry import BiKNNGeometryLayer
 from ...botnet.readout import _ScalarLinear, _ScalarMLP
 from ...equiformer.embedding import NodeEmbeddingNetwork
 from ...layers.rbf import PathRadialLayer
+from ...layers.readout import _IdentityResidual
 from ...mace.blocks import GatedIrrepsMLP
 from ...painn.interaction import PaiNNBlock, PaiNNEmbed, PaiNNInteraction, PaiNNMixing
 from ...presets.scalar import _SchNetEmbed
@@ -25,12 +27,17 @@ from ..core import ComposableCore
 from ..equivariant.e3nn import LinearRS
 from ..head import FeatureHead, ReadoutHead
 from ..message import FilterMessage
-from ..nn.activation import ShiftedSoftplus, Swish
+from ..nn.activation import ReluLike, ShiftedSoftplus, Swish, TanhLike
+from ..nn.gate import GatedEquivariantBlock
 from ..nn.guards import can_inline
-from ..nn.mlp import DenseLayer
+from ..nn.mlp import DenseLayer, GatedMLP, ResidualLayer, ResidualMLP, ResidualStack, VariancePreservingMLP
 from ..update import ResidualUpdate
 from .bind import _scalar_source, _ScalarStep, _vector_source, _VectorStep
-from .core import RecipeBlock, _FeatureOutputs, _RecipeEmbed
+from . import neighbors, physical_symmetry
+from .core import (RecipeBlock, _EdgeOutput, _ElementEmbed, _FeatureOutputs, _FragmentEmbed,
+                   _NeighborhoodEmbed, _RecipeEmbed, _ReferenceHead, _SpinBlock, _SpinEmbed,
+                   _RoutedBlock, _BiKNNEmbed)
+from .geometry import _radial_width
 from .ir import Port
 from .irreps import _FlatLayout, _packed
 from .optimize import plan
@@ -39,18 +46,31 @@ from .symmetry import ACTIONS, _analyze_source, _diagnostics, _record, _represen
 _ASSUMPTIONS = [
     "Real arithmetic on defined inputs. The source program and standard layers are unchanged after construction. "
     "Faithful lowering is assumed. Compiler rewrites and floating-point behavior are outside this check.",
-    "Ordinary dictionary forward with only Ra, Za, idx_i, idx_j and optional offsets, batch_seg, N and Q. "
+    "Ordinary dictionary forward with only Ra, Za, idx_i, idx_j and optional offsets, batch_seg, N, Q and scalar S. "
     "The parent graph, indices, species, molecule membership and periodic images co-transform with the atoms.",
     "Offsets are fixed for coordinate differentiation. Species, counts, charges and graph indices are independent "
     "of Ra. Gradients are enabled and Ra requires grad. Force conclusions hold at differentiable points "
     "on a locally fixed graph, away from contacts, angular singularities and cutoff transitions.",
 ]
 _RULES = {
+    **physical_symmetry.RULES,
+    "role_readout": "Apply separate scalar heads within each partition, then restore the original atom order.",
+    "biknn": "Select neighbors by scalar distance. The resulting table contains both scalar and angular features.",
     "raw": "Coordinates transform as points. Offsets are polar vectors. Labels and row maps reindex.",
     "distance": "Subtract points with a co-transformed offset. The regularized squared length is a scalar.",
     "range": "A threshold on an invariant length selects corresponding rows. A radial window is scalar.",
     "radial": "Evaluate a shared scalar function of each edge length.",
+    "edge_readout": "Apply a shared scalar readout to each edge feature.",
+    "edge_energy": "Sum scalar edge energies at the corresponding endpoint of each directed edge.",
+    "reference": "Subtract corresponding isolated and interacting scalar taps, preserving the node action.",
+    "repulsion": "Pairwise repulsion depends on species and scalar distances. Sum it at the corresponding atom.",
     "pair_radial": "Species-conditioned channel maps of a scalar distance basis preserve the edge action.",
+    "electronic": "Broadcast scalar electronic state by molecule and combine with invariant species features.",
+    "embedding_sum": "Sum all active embeddings with the same scalar layout. Their count is invariant.",
+    "vector_readout": "Bias-free vector projections supply invariant norms and are gated by scalar channels.",
+    "smooth_radial": "Smooth lengths and radial features are scalar. A displacement divided by a length remains polar.",
+    "scalar_projection": "Select exactly the even scalars in storage order before applying the scalar head.",
+    "hirshfeld": "Compute an atomic volume from scalar features and species.",
     "species_embedding": "Lookup by atomic number commutes with relabeling and has no spatial index.",
     "irrep_embedding": "Project one-hot scalar species into even scalar slots. Other summands start at zero.",
     "provider": "Read the declared representation from the last active producer.",
@@ -68,7 +88,7 @@ _RULES = {
              "scalar self and background terms are invariant. Opposite modes have equal magnitudes.",
     "stress": "Differentiate the final energy under a common right deformation of positions, lattice and "
               "image vectors. Divide by absolute volume. The derivative transforms by conjugation.",
-    "dispersion": "Coordination numbers and D3 pair energies depend only on species and invariant distances.",
+    "dispersion": "Scalar pair kernels of distances, species and optional scalar charges or volumes reindex.",
     "energy": "Add all active atomic energy terms, then sum over each molecule by reindexing.",
     "force": "The negative coordinate gradient of invariant energy transforms by the orthogonal action and atom permutation.",
 }
@@ -76,13 +96,33 @@ _RULES = {
 # Only these inputs can discharge a premise without a writer.
 _RAW = {"Ra": ("node", "point"), "Za": ("node", "0e"), "idx_i": ("edge", "index"),
         "idx_j": ("edge", "index"), "offsets": ("edge", "1o"), "N": ("graph", "0e"),
-        "batch_seg": ("node", "index"), "Q": ("graph", "0e")}
+        "batch_seg": ("node", "index"), "Q": ("graph", "0e"), "S": ("graph", "0e")}
 _PERIODIC = {"cell": Port("graph", "lattice", 1, 9), "pbc": Port("graph", "mask", 1, 3)}
-_SCALAR_MODULES = (nn.Sequential, nn.ModuleList, nn.Linear, DenseLayer, Swish, ShiftedSoftplus, nn.SiLU)
+_SCALAR_MODULES = (nn.Sequential, nn.ModuleList, nn.Linear, DenseLayer, Swish, ShiftedSoftplus, nn.SiLU,
+                   ReluLike, TanhLike, nn.Sigmoid, GatedMLP, VariancePreservingMLP,
+                   ResidualLayer, ResidualMLP, ResidualStack, nn.Dropout, _IdentityResidual)
 _LAYER_RULE = {
+    **physical_symmetry.LAYERS, L.PENNeRadialLayer: "radial",
+    L.PairGaussianRBFLayer: "pair_radial", L.RoleReadout: "role_readout", BiKNNGeometryLayer: "biknn",
     L.DistanceLayer: "distance", L.RangeSeparationLayer: "range",
     L.GaussianRBFLayer: "radial", L.BesselRBFLayer: "radial", PathRadialLayer: "radial",
     L.ExpNormalSmearing: "radial", L.CAMPRadialLayer: "pair_radial",
+    L.BernsteinRBFLayer: "radial", L.SphericalBesselRBFLayer: "radial", L.SphericalBesselRadialLayer: "radial",
+    L.ExponentialGaussianRBFLayer: "radial", L.ExponentialBernsteinRBFLayer: "radial",
+    L.EdgeEnvelopeLayer: "radial", L.GRACERadialLayer: "radial", L.DPA3RadialLayer: "radial",
+    L.FACTORadialLayer: "radial", L.HyFFRadialLayer: "radial",
+    L.RadialWindowLayer: "pair_radial", L.SpeciesGaussianRBFLayer: "pair_radial",
+    L.PairChemicalRadialLayer: "pair_radial", L.EdgeReadout: "edge_readout", L.EdgeEnergyReduceLayer: "edge_energy",
+    L.EquivariantScalarLayer: "vector_readout", L.DPA4RadialLayer: "smooth_radial",
+    L.DPA4CRadialLayer: "smooth_radial", L.DPA4ProjectionLayer: "radial",
+    L.ChargeSpinEmbeddingLayer: "electronic", L.ElectronicEmbedding: "electronic",
+    L.AtomicStateEmbeddingLayer: "electronic", L.GatherAtomEmbedding: "embedding_sum",
+    L.HirshfeldReadout: "hirshfeld", L.TSQDODispersionEnergyLayer: "dispersion",
+    L.GrimmeD4EnergyLayer: "dispersion", L.CACEEnergyReadout: "readout",
+    L.NuclearEmbedding: "species_embedding", L.FACTOAtomEmbedding: "species_embedding",
+    L.IsolatedAtomResidualLayer: "reference", L.FACTOEnergyReadout: "readout",
+    L.GRACEEnergyReadout: "readout", L.NormalizedEnergyReadout: "readout",
+    L.ZBLRepulsionEnergyLayer: "repulsion", L.ScreenedZBLRepulsionEnergyLayer: "repulsion",
     L.RandomAtomEmbedding: "species_embedding", L.OneHotAtomEmbedding: "species_embedding",
     L.EquiformerNodeEmbedding: "irrep_embedding",
     L.SimpleReadout: "readout", L.HierachicalReadout: "readout",
@@ -114,7 +154,8 @@ def _standard(module):
 
 
 def _scalar_maps(module):
-    return all(type(m) in _SCALAR_MODULES for m in module.modules())
+    return all(type(m) in _SCALAR_MODULES and not (type(m) is nn.Dropout and m.training and m.p)
+               for m in module.modules())
 
 
 def _named_source(core):
@@ -171,13 +212,76 @@ def _core_source(core):
                                    for m in parent.modules()), "A Core hook or call override needs its own rule.")
     if hasattr(core, "recipe_spec"):
         spec = core.recipe_spec
-        _expect(type(core.embed) is _RecipeEmbed and all(type(b) is RecipeBlock for b in core.blocks)
-                and type(core.head) in (FeatureHead, _FeatureOutputs), "Unsupported recipe embedding, blocks or head.")
         names = list(dict.fromkeys(spec["schedule"]))
+        block_type = RecipeBlock
+        if "roles" in spec:
+            from ...e2former.roles import BankTopology, RoleFeatures
+            from .roles import BankEmbedding, widths
+
+            block_type = _RoutedBlock
+            routes = [spec["blocks"][name]["route"] for name in names]
+            partition = BankTopology(spec["roles"]["water"], tuple(dict.fromkeys(routes)),
+                                     spec["roles"].get("source_union_ratio", 0))
+            _expect(type(core.embed) is BankEmbedding and type(core.head) is RoleFeatures
+                    and core.role_widths == core.embed.widths == widths(spec)
+                    and core.embed.coefficients == (spec["sphere"]["lmax"] + 1)**2
+                    and partition in core.requires.topology
+                    and [getattr(b, "route", None) for b in core.blocks] == routes,
+                    "Role partition, widths or routing differ from the recipe.")
+        elif "spin_grid" in spec:
+            from .spin import request
+
+            block_type = _SpinBlock
+            steps = sum("spin_frame" in core.blocks[i].fixed_inputs for i in core.schedule)
+            _expect(type(core.embed) is _SpinEmbed and core.embed.spin == request(spec, steps)
+                    and core.embed.spin in core.requires.topology, "Unexpected spin grid or sampling schedule.")
+        elif "biknn" in spec:
+            from .biknn import graph_params
+
+            _expect(type(core.embed) is _BiKNNEmbed and core.embed.graph_params == graph_params(spec)
+                    and not core.embed.graph_params.use_padding, "Expected an unpadded BiKNN embedding.")
+        elif "fragments" in spec or "neighbors" in spec:
+            expected = _FragmentEmbed if "fragments" in spec else _NeighborhoodEmbed
+            _expect(type(core.embed) is expected and core.embed.limit == spec.get("neighbors", {}).get("max_neighbors")
+                    and core.embed.bounded == neighbors.bounded(spec)
+                    and getattr(core.embed, "fragments", None) == spec.get("fragments"),
+                    "Neighborhood selection differs from the Core specification.")
+        else:
+            _expect(type(core.embed) in (_RecipeEmbed, _ElementEmbed),
+                    f"Unsupported recipe embedding {type(core.embed).__name__}.")
+        _expect(all(type(b) is block_type for b in core.blocks), "Unexpected block type in the recipe schedule.")
         source = spec.get("output_state", "x")
+        head = core.head
+        if direct := spec.get("readout"):
+            _expect(type(head) is ReadoutHead and head.mode == direct["mode"]
+                    and head.fields == tuple(direct["fields"]) and set(head.fields) <= {"Ea", "Qa"}
+                    and head.ensemble_size == direct.get("ensemble_size", 1)
+                    and head.block_keep_prob == direct.get("block_keep_prob", 1)
+                    and (len(head.readouts) == len(core.schedule) and _scalar_maps(head.readouts)
+                         if head.mode == "per_block" else _scalar_maps(head.readout)),
+                    "Unverified direct scalar readout or tap count.")
+        elif spec.get("output_field") == "edge_feature":
+            _expect(type(head) is _EdgeOutput, "Expected a final edge feature head.")
+        elif "roles" not in spec:
+            heads = (_ReferenceHead,) if spec.get("isolated_references") else (FeatureHead, _FeatureOutputs)
+            _expect(type(head) in heads and head.output_mode == spec.get("output_mode", "feature")
+                    and head.scalar_field == "atom_feature" and not head.include_embedding,
+                    "Unverified feature or isolated reference head.")
+            extra = dict(spec.get("output_features", {}))
+            if not spec.get("isolated_references") and ("sphere" in spec or "sphc" in spec):
+                extra["atom_sphere_feature"] = "s" if "sphere" in spec else "chi"
+            outputs = tuple((name, value["state"], True) if isinstance(value, dict) else (name, value, False)
+                            for name, value in extra.items())
+            emit = spec["vectors"] and "atom_vector_feature" not in extra
+            _expect(getattr(head, "outputs", ()) == outputs
+                    and head.equi_field == ("atom_vector_feature" if emit else None),
+                    "The feature bindings differ from the recipe.")
         _expect(len(names) == len(core.blocks) and [names[i] for i in core.schedule] == spec["schedule"]
-                and core.head.output_mode == spec.get("output_mode", "feature")
-                and core.head.source == ("scalar" if source == "x" else source)
+                and core.embed.isolated_references == spec.get("isolated_references", False)
+                and ("roles" in spec or (
+                    (core.embed.window is not None) == (spec.get("sphc", {}).get("init") == "weighted_sum")
+                    and core.embed.window_input == spec.get("window_input")
+                    and core.head.source == ("scalar" if source == "x" else source)))
                 and tuple(spec.get("add_embeddings", ())) == core.embed.add_fields
                 and all(block.window_input == spec.get("window_input") and type(block.window) is Envelope
                         for block in core.blocks),
@@ -204,10 +308,27 @@ def _port(layer, field):
         return Port("edge", "index", 1)
     if field in ("vij", "vij_sr"):
         return Port("edge", "1o", 1)
+    if field == "biknn_graph":
+        return Port("operator", "biknn", 1)
     if field == "triplet_rbf":
         return Port("edge", "0e", layer.basis.out_dim)
+    if field == "edge_embedding":
+        return Port("edge", "0e", layer.dim_edge)
+    if field == "edge_radial_features":
+        return Port("edge", "0e", (layer.lmax + 1) * layer.channels)
+    if field in ("edge_frame_vector", "smooth_edge_direction"):
+        return Port("edge", "1o", 1)
+    if field in ("edge_envelope_weight", "smooth_edge_length", "Eij"):
+        return Port("edge", "0e", 1)
     if field in ("Dij", "Dij_sr", "cutoff_values_sr", "rbf"):
-        return Port("edge", "0e", getattr(layer, "num_rbf", 1))
+        return Port("edge", "0e", _radial_width(layer) if field == "rbf" else 1)
+    if type(layer) is L.AtomicStateEmbeddingLayer:
+        if field == "graph_state":
+            return Port("graph", "0e", 3)
+        return Port("node", "0e", {"atom_embedding": layer.condition.out_features,
+                                   "element_embedding": layer.element.embedding_dim, "electronic_state": 4}[field])
+    if field in ("electron_embedding", "spin_embedding", "charge_embedding"):
+        return Port("node", "0e", layer.dim_embedding)
     if field == "atom_embedding":
         if type(layer) is L.EquiformerNodeEmbedding:
             return _packed("node", layer.embed.irreps_node_embedding)
@@ -239,13 +360,31 @@ def _scalar_projection(head, source):
 
 def _layer_rule(layer):
     rule = _LAYER_RULE.get(type(layer))
+    if not physical_symmetry.verified(layer, rule):
+        return None
     if not all(_standard(m) for m in layer.modules()):
         return None
-    if rule == "readout":
-        head = layer.head if type(layer) is L.SimpleReadout else layer.heads
+    if rule == "role_readout" and not (
+        len(layer.heads) == 2 and layer._output_fields <= {"Ea", "Qa"}
+        and all(type(h) is L.SimpleReadout and _scalar_maps(h.head) for h in layer.heads)
+    ):
+        return None
+    if rule in ("readout", "edge_readout"):
+        if type(layer) in (L.GRACEEnergyReadout, L.CACEEnergyReadout):
+            head = layer.mlp
+        elif type(layer) is L.FACTOEnergyReadout:
+            head = layer.projection
+        else:
+            head = layer.head if type(layer) in (L.SimpleReadout, L.EdgeReadout) else layer.heads
         fields = getattr(layer, "ordered_output_fields", layer._output_fields)
-        if not _scalar_maps(head) or not set(fields) <= {"Ea", "Qa"}:
+        allowed = {"Eij"} if rule == "edge_readout" else {"Ea", "Qa"}
+        if (head is not None and not _scalar_maps(head)) or not set(fields) <= allowed:
             return None
+    if rule == "vector_readout" and (type(layer.outnet) is not nn.Sequential or not all(
+            type(block) is GatedEquivariantBlock and type(block.mix_vectors) is DenseLayer
+            and block.mix_vectors.bias is None and block.mix_vectors.activation_fn is None
+            and _scalar_maps(block.scalar_net) for block in layer.outnet)):
+        return None
     if rule == "irrep_readout" and not all(_scalar_projection(h, layer.feature_irreps) for h in layer.heads):
         return None
     if rule == "affine" and not layer._output_fields <= {"Ea", "Qa"}:
@@ -253,6 +392,10 @@ def _layer_rule(layer):
     if rule == "force" and layer._input_fields != {"E", "Ra"}:
         return None
     if rule == "ewald" and any(k in vars(layer) for k in ("_lattices", "_sites_and_modes", "_reciprocal_graph")):
+        return None
+    if type(layer) is L.ElectronicEmbedding and not _scalar_maps(layer.resblock):
+        return None
+    if type(layer) is L.EdgeEnvelopeLayer and type(layer.window) is not Envelope:
         return None
     if type(layer) is L.RandomAtomEmbedding and type(layer.embedding) is not nn.Embedding:
         return None
@@ -283,6 +426,12 @@ class _Pipeline:
         self.stress = stress
         self.values, self.fields, self.layers = {}, {}, []
         inputs = {k: _port(None, k) for k in _RAW}
+        if spec.get("fragments", {}).get("mode") == "precomputed":
+            inputs["cluster_ids"] = Port("node", "index", 1)
+        if spec.get("roles", {}).get("water"):
+            inputs["hoh_o_mask"] = Port("node", "mask", 1)
+        if any(type(m) is L.VirtualSiteEmbeddingLayer for m in core.pre_sequence):
+            inputs["Q_init_a"] = Port("node", "0e", 1)
         if stress or any(type(m) is L.EwaldElectrostaticEnergyLayer for m in core.post_sequence):
             inputs.update(_PERIODIC)
         for field, port in inputs.items():
@@ -316,9 +465,17 @@ class _Pipeline:
             return
         rule = _layer_rule(layer)
         reads = set(layer._input_fields)
-        if rule == "energy" and not layer.adapted_relevant_fields:
+        if rule in ("energy", "embedding_sum") and not layer.adapted_relevant_fields:
             # Match the first forward without freezing its dynamic schema.
             reads.update(layer.get_relevant_input_fields(self.fields.keys()))
+        if rule == "biknn":
+            _expect(layer.params == getattr(self.core.embed, "graph_params", None)
+                    and layer._name_mapping["cell"] not in self.fields, "Expected the open BiKNN geometry.")
+            reads.discard("cell")
+        if type(layer) in physical_symmetry.LAYERS:
+            reads -= {k for k in ("cell", "pbc") if layer._name_mapping.get(k, k) not in self.fields}
+            if "cell" not in reads:
+                reads -= {"idx_i", "idx_j", "vij_lr"}
         if rule in ("dispersion", "coulomb"):
             # The public graph contract excludes the private dense MD inputs.
             for key in reads & {"_md_dense_coulomb", "_md_dense_dispersion"}:
@@ -333,12 +490,27 @@ class _Pipeline:
             for key in ("vij_lr", "cutoff_values_sr"):
                 if layer._name_mapping.get(key, key) not in self.fields:
                     reads.discard(key)
-        inputs = {k: self.read(layer, k, location) for k in sorted(reads)}
+        inputs = {}
+        for k in sorted(reads):
+            # ElectronicEmbedding renames its output to charge_embedding or spin_embedding.
+            expected = None
+            if rule == "embedding_sum" and k in ("charge_embedding", "spin_embedding"):
+                role = self.fields.get(layer._name_mapping.get(k, k), (None,))[0]
+                if role == "electron_embedding":
+                    expected = role
+            inputs[k] = self.read(layer, k, location, expected=expected)
+        if rule == "readout" and type(layer) is L.SimpleReadout and layer.feature_irreps is not None:
+            supplied = self.values[inputs["atom_feature"]]["port"]
+            layout = o3.Irreps(layer.feature_irreps)
+            if supplied == asdict(_packed("node", layout)) and any(ir.is_scalar() for _, ir in layout):
+                rule = "scalar_projection"
         if rule == "ewald":
             _expect(all(inputs.get(k) == "input." + k for k in ("Ra", "cell", "pbc", "batch_seg", "idx_i", "idx_j")),
                     "Ewald needs the original coordinates, lattice and directed image graph.")
             info["reciprocal_modes"] = "conjugate_pairs" if layer.use_fused_ewald else "full"
         writes = set(layer._output_fields)
+        if type(layer) is L.DPA4CRadialLayer and not layer.cache_direction:
+            writes.discard("smooth_edge_direction")
         if rule == "distance" and not layer._with_vector:
             writes.discard("vij")
         if rule == "range":
@@ -346,8 +518,13 @@ class _Pipeline:
                 writes.discard("vij_sr")
             if layer.cutoff_fn is None:
                 writes.discard("cutoff_values_sr")
-        if rule == "readout" and hasattr(layer, "ordered_output_fields"):
+        if rule in ("readout", "scalar_projection") and hasattr(layer, "ordered_output_fields"):
             writes = set(layer.ordered_output_fields)
+        physical = rule in physical_symmetry.RULES
+        if physical:
+            ports = {k: Port(**self.values[key]["port"]) for k, key in inputs.items()}
+            taps = len(self.values[inputs["atom_feature"]]["inputs"]) if rule == "polar" else 0
+            problem = physical_symmetry.check(layer, rule, ports, taps, "cell" in inputs or "pbc" in inputs)
         info.update(inputs=inputs, outputs={})
         for field in sorted(writes):
             target = layer._name_mapping[field]
@@ -355,21 +532,48 @@ class _Pipeline:
             issue = None
             if rule is None:
                 issue = ("unknown", ACTIONS, f"No verified layer contract for {info['operation']} producing {target}.")
+            elif physical:
+                issue = problem
+                if issue is None and field == "dipole":
+                    issue = ("conditional", ("translation",), "The dipole translates with the net charge.")
+            elif rule == "role_readout":
+                expected = {f"{side}_atom_feature": Port(side, "0e", head.dim_feature_in)
+                            for side, head in zip(("high", "low"), layer.heads)}
+                expected["atom_restore_index"] = Port("node", "rows:joint", 1)
+                if any(self.values[inputs[k]]["port"] != asdict(p) for k, p in expected.items()):
+                    issue = ("unknown", ACTIONS, "Role readout requires matching bank widths and inverse partition.")
+            elif rule == "vector_readout":
+                for k, irrep in (("atom_feature", "0e"), ("atom_vector_feature", "1o")):
+                    if self.values[inputs[k]]["port"] != asdict(Port("node", irrep, layer.n_in)):
+                        issue = ("unknown", ACTIONS, f"Expected {irrep} node channels for {k}.")
             elif rule == "irrep_readout":
                 source = self.values[inputs["atom_feature"]]
                 taps = len(source["inputs"]) if self.spec.get("output_mode") == "layers" else 1
                 if (source["port"] != asdict(_packed("node", layer.feature_irreps))
                         or taps != layer.num_output_blocks or taps != len(layer.heads)):
                     issue = ("unknown", ACTIONS, "Readout irreps or tap count disagree with the Core layout.")
-            elif rule in ("readout", "weighted_coulomb"):
-                feature = "charge_channels" if rule == "weighted_coulomb" else "atom_feature"
-                if self.values[inputs[feature]]["port"]["irrep"] != "0e":
-                    issue = ("unknown", ACTIONS, f"{info['operation']} requires even scalars for {feature}.")
+            elif rule in ("readout", "reference", "edge_readout", "weighted_coulomb", "hirshfeld", "electronic"):
+                for feature in sorted(inputs.keys() & {"charge_channels", "atom_feature", "isolated_atom_feature",
+                                                       "edge_feature", "atom_embedding"}):
+                    if self.values[inputs[feature]]["port"]["irrep"] != "0e":
+                        issue = ("unknown", ACTIONS, f"{info['operation']} requires even scalars for {feature}.")
             elif rule == "dipole":
                 issue = ("conditional", ("translation",), "The dipole is translation invariant only for zero total charge.")
             elif rule == "force" and inputs.get("Ra") != "input.Ra":
                 issue = ("unknown", ACTIONS, "Force requires the original coordinates.")
-            port = _port(layer, field) if rule else Port("unknown", "unknown", 1)
+            if physical:
+                port = physical_symmetry.output_port(layer, field, ports)
+            elif rule == "embedding_sum":
+                ports = [self.values[key]["port"] for key in inputs.values()]
+                if not ports or any(p != ports[0] or p["irrep"] != "0e" or p["domain"] != "node" for p in ports):
+                    issue = ("unknown", ACTIONS, "GatherAtomEmbedding needs matching scalar node embeddings.")
+                port = Port(**ports[0]) if ports else Port("unknown", "unknown", 1)
+            elif type(layer) is L.RadialWindowLayer and rule:
+                port = Port(**self.values[inputs["rbf"]]["port"])
+            elif rule == "reference":
+                port = Port(**self.values[inputs["atom_feature"]]["port"])
+            else:
+                port = _port(layer, field) if rule else Port("unknown", "unknown", 1)
             dependencies = [inputs["Za"], inputs[field]] if rule == "affine" else list(inputs.values())
             key = _record(self.values, f"{location}.{field}", port, dependencies, location,
                           info["operation"], rule, issue)
@@ -390,15 +594,64 @@ class _Pipeline:
                     return keys, None, ("unknown", ACTIONS, reason)
             return keys, "provider", None
 
+        if name == "slot_harmonics" and "biknn" in self.spec:
+            return [read("biknn_graph")], rule, issue
         if rule is None or rule == "zero":
             return [], rule, issue
         if initial:
             # FieldEmbed skips optional additions absent from the input dictionary.
             fields = ["atom_embedding"] + [f for f in self.core.embed.add_fields
                                           if self.core._name_mapping.get(f, f) in self.fields]
-            return provider([read(f) for f in fields])
-        if name in ("rbf", "atom_embedding"):
+            keys = []
+            for field in fields:
+                role = self.fields.get(self.core._name_mapping.get(field, field), (None,))[0]
+                expected = "electron_embedding" if (
+                    field in ("charge_embedding", "spin_embedding") and role == "electron_embedding") else field
+                keys.append(self.read(self.core, field, "Core", expected=expected))
+            return provider(keys)
+        if rule == "spin_frame":
+            return [read("vij_sr")], rule, issue
+        if rule == "slots":
+            return [read("biknn_graph")], rule, issue
+        if rule == "center":
+            return [read("Ra"), read("batch_seg")], rule, None
+        if rule == "fragment":
+            return [], rule, None
+        if rule == "neighborhood":
+            keys = [*self.topology, read("vij_sr")]
+            if name == "neighbor_rbf":
+                key = read("rbf")
+                if self.values[key]["port"] != asdict(Port("edge", "0e", port.width)):
+                    issue = ("unknown", ACTIONS, "Neighbor radial channels disagree with the edge basis.")
+                keys.append(key)
+            return keys, rule, issue
+        if rule == "multipoles":
+            return [read("idx_i"), read("idx_j"), read("vij_lr")], rule, None
+        if name in ("rbf", "atom_embedding", "edge_embedding", "edge_radial_features", "charge_embedding"):
             return provider([read(name)])
+        if name == "atom_vector_embedding":
+            if self.core._name_mapping.get(name, name) not in self.fields:
+                # initial_angular_features creates a zero tensor on this path.
+                return [], "zero", None
+            return provider([read(name)])
+        if rule in ("bond", "views", "rows"):
+            keys = [*self.topology, read("Dij_sr"), read("vij_sr")]
+            if rule == "views" and name.endswith("_rbf"):
+                view = self.spec["edge_views"][port.domain.removeprefix("edges:")]
+                basis = view.get("radial", "rbf")
+                field = basis if basis == "rbf" else "recipe_" + basis
+                key = self.read(self.core, field, "Core", expected="rbf")
+                actual = self.values[key]["port"]
+                if actual != asdict(Port("edge", "0e", port.width)):
+                    issue = ("unknown", ACTIONS, f"Radial provider {key} disagrees with {name}.")
+                keys.append(key)
+            return list(dict.fromkeys(keys)), rule, issue
+        if rule == "edge_frame":
+            return [*self.topology, read("vij_sr"), read("Ra"), read("batch_seg"), read("N")], rule, None
+        if name == "sh":
+            return [read("vij_sr")], "harmonics", None
+        if name == "bond_vector" and self.spec.get("sphere_backend") == "quaternion" and "edge_frame_vector" in self.fields:
+            return provider([read("edge_frame_vector")])
         if name in ("direction", "bond_direction"):
             return [read("vij_sr"), read("Dij_sr")], "direction", None
         if name in ("angular", "triplet_window"):
@@ -424,7 +677,35 @@ class _Pipeline:
             return [], rule, issue
         return [read(field)], "provider", None
 
+    def partition_inputs(self):
+        fields = ["Za", "hoh_o_mask"] if self.spec["roles"]["water"] else ["Za"]
+        return [*self.topology, *(self.read(self.core, k, "Core") for k in fields)]
+
+    def fragment_inputs(self):
+        fields = ["Ra", "Za", "batch_seg"]
+        if self.spec["fragments"]["mode"] == "precomputed":
+            fields.append("cluster_ids")
+        return [self.read(self.core, k, "Core") for k in fields]
+
+    def distance_only(self, node):
+        return (node["operation"] == "input" and node["rule"] == "provider" and len(node["inputs"]) == 1
+                and self.values[node["inputs"][0]]["rule"] == "radial")
+
+    def stochastic(self, step):
+        block = self.core.blocks[self.core.schedule[step]]
+        return any(module.training for module in block.modules())
+
     def implicit_inputs(self, op, rule):
+        if op.kind in ("species_gates", "pair_radial_mlp", "normalize_receiver"):
+            return self.topology
+        if op.kind in ("species_linear", "species_mlp"):
+            return [self.read(self.core, "Za", "Core")]
+        if op.kind == "edge_reverse":
+            return [*self.topology, self.read(self.core, "vij_sr", "Core")]
+        if op.kind == "performer":
+            return [self.read(self.core, "batch_seg", "Core")]
+        if op.kind == "euclidean_attention":
+            return [self.read(self.core, k, "Core") for k in ("Ra", "batch_seg")]
         if rule == "species":
             rows = [] if op.literal["endpoint"] == "node" else self.topology
             return [self.read(self.core, "Za", "Core"), *rows]
@@ -433,7 +714,9 @@ class _Pipeline:
         if rule in ("rotate", "lift"):
             _expect(self.core._name_mapping.get("edge_rot_mat", "edge_rot_mat") not in self.fields,
                     "An external edge frame needs an alignment and coordinate derivative contract.")
-        if rule in ("gather", "reduce", "softmax", "transport", "attention", "site_pairs"):
+            if self.spec.get("sphere_backend") == "quaternion" and "edge_frame_vector" in self.fields:
+                return [self.read(self.core, k, "Core") for k in ("edge_frame_vector", "smooth_edge_length")]
+        if rule in ("gather", "reduce", "other", "edge_residual", "frame_pair", "softmax", "transport", "attention", "site_pairs"):
             return self.topology
         return []
 
@@ -481,7 +764,7 @@ class _Pipeline:
                           "Core.head", "feature", "feature", issue)
             if field in core._output_fields:
                 self.fields[core._name_mapping[field]] = field, key
-        if type(core.head) is ReadoutHead:
+        if type(core.head) is ReadoutHead and "readout" not in self.spec:
             for field in core.head.fields:
                 key = _record(self.values, f"Core.{field}", _port(core.head, field), ["Core.atom_feature"],
                               "Core.head", "ReadoutHead", "readout", None)
@@ -523,7 +806,7 @@ class _Pipeline:
                                       fixed_membership=["real_images", "reciprocal_shell"])
         rules = {**source["rules"], **_RULES}
         source.update(outputs=outputs, core_outputs=features, layers=self.layers,
-                      representations=_representations(self.values),
+                      representations=_representations(self.values, self.spec),
                       rules={v["rule"]: rules[v["rule"]] for v in self.values.values() if v["rule"]})
         return source
 
@@ -545,6 +828,12 @@ def analyze_model(core, *, stress=False, sites=None):
     assumptions = report.get("assumptions", []) if type(core) is CloudCore else list(_ASSUMPTIONS)
     report.update(scope="model_source", assumptions=assumptions, training=core.training,
                   test_mode=core.test_mode, architecture=getattr(core, "architecture", None))
+    if "input.Q_init_a" in report.get("values", {}):
+        report["assumptions"].append(
+            "Q_init_a, when supplied, is a coordinate-independent scalar per atom. Require converged molecular "
+            "Drude iterations. Force denotes the implemented partial coordinate gradient at co-transformed, "
+            "detached displacements, without a claim of exact stationarity or an exact SCF Hessian."
+        )
     if "periodic" in report:
         report["assumptions"][1] = (
             "Ordinary dictionary inputs Ra, Za, idx_i, idx_j and nonsingular cell with optional offsets, "

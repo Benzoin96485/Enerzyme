@@ -5,7 +5,7 @@ from .ir import check_recipe, load_recipe
 from .search import explain_rewrites
 from .fixed import freeze_block, freeze_recipe
 from .contractions import explain_contractions
-from .symmetry import analyze_symmetry, require_symmetry
+from .symmetry import analyze_symmetry, require_symmetry, symmetry_obligations
 from .preservation import analyze_rewrites, require_rewrites, verify_rewrite
 
 __all__ = [
@@ -19,6 +19,7 @@ __all__ = [
     "explain_contractions",
     "load_recipe",
     "require_symmetry",
+    "symmetry_obligations",
     "freeze_block",
     "freeze_recipe",
 ]
