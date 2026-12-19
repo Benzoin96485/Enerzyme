@@ -184,8 +184,9 @@ def test_type_errors_precede_analysis_and_missing_rules_are_never_certificates()
         analyze_symmetry(spec)
     with pytest.raises(ValueError, match="needs edge"):
         analyze_symmetry(_recipe([["out", "sum_receiver", "x"]]))
-    report = analyze_symmetry(_recipe([["out", "sigmoid", "x"]]))
-    with pytest.raises(ValueError, match="unknown.*sigmoid"):
+    report = analyze_symmetry(_recipe([["out", "gated_mlp", "x",
+                                        dict(widths=[1], bias=True, activate_last=True, dropout=0.5)]]))
+    with pytest.raises(ValueError, match="unknown.*gated_mlp"):
         require_symmetry(report, "rotation")
     with pytest.raises(ValueError, match="unknown symmetry"):
         require_symmetry(report, "any")

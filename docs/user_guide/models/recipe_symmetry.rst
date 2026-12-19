@@ -295,3 +295,140 @@ unchanged. Unknown layer implementations and custom hooks can prevent
 certification. Layer fusion plans, precision spans, specialized MD
 execution, stress and floating-point accuracy need separate validation.
 The checker leaves the layer stack and optimizer settings untouched.
+
+Cartesian tensors and packed representations
+---------------------------------------------
+
+The report's ``representations`` table distinguishes three ways of
+storing tensors. This matters even when two fields have identical shapes.
+
+* A rank-:math:`r` Cartesian moment transforms by :math:`Q^{\otimes r}`.
+  For example, a dyad transforms as :math:`(Qu)(Qv)^\top=Q(uv^\top)Q^\top`.
+  Contracting two axes removes two factors of :math:`Q` because
+  :math:`\sum_i Q_{ia}Q_{ib}=\delta_{ab}`. Symmetrization and removal
+  of traces commute with this action. Inversion contributes
+  :math:`(-1)^r`. These rules cover the moments in the CAMP example.
+* A TensorNet mixed matrix includes a polar vector in the skew part.
+  Its inversion is the transpose described above. A full rank-two
+  Cartesian moment is even under inversion.
+* A packed field carries a direct sum
+  :math:`\bigoplus_k\mathbb R^{n_k}\otimes V_{\ell_k,p_k}` in storage
+  order. A linear projection mixes copies of the same type with
+  :math:`W_k\otimes I_{2\ell_k+1}`. Scalar edge weights may vary from
+  edge to edge in a tensor product. Each path still needs
+  :math:`|\ell_1-\ell_2|\le L\le\ell_1+\ell_2` and :math:`p=p_1p_2`.
+  Iterating this rule and summing paths with invariant species weights
+  covers symmetric products. Scalar activations on an odd scalar must
+  obey :math:`f(-x)=-f(x)` if the output keeps odd parity.
+
+The MACE and BOTNet readouts check the number of taps, the ordered
+representations and the actual projections to even scalars. Replacing a
+``1o`` by a ``1e`` keeps the number of components but changes the
+required inversion law. Conversely, an ordinary scalar readout cannot
+consume a packed tensor just because its flattened width matches.
+
+In the original Equiformer example, the species embedding projects
+one-hot inputs into the even scalar slots. Higher degrees start at zero.
+The layer normalization uses a blockwise scale proportional to
+:math:`(\varepsilon+\operatorname{mean}_{c,m} x_{cm}^2)^{-1/2}` and
+centers and shifts only even scalars. These operations preserve the
+declared actions. However, ``irreps_so3_harmonics`` assigns even labels
+to every degree. The bond direction :math:`u` is polar, so
+:math:`Y_1(-u)=-Y_1(u)` violates the local even label. You can require
+``SE(3)`` and ``permutation`` on this example. Requesting ``E(3)``
+also checks the failed inversion premise.
+
+.. _recipe-frame-symmetry:
+
+Check SO(2) attention in a bond frame
+-------------------------------------
+
+Each directed bond fixes one axis. Rotating the two transverse axes
+independently on every edge should leave global predictions unchanged.
+Request ``gauge`` to check this freedom in the choice of local frames.
+Use it alongside ``SE(3)`` for changes of world coordinates.
+
+.. code-block:: bash
+
+   python -m enerzyme.models.mp.recipe example/compiler/attention_so2.yaml \
+       --require-symmetry 'SE(3)' --require-symmetry gauge --require-symmetry permutation
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_esen.yaml \
+       --model-symmetry --require-symmetry 'SE(3)' --require-symmetry gauge --symmetry-output Fa
+
+Inspect ``frames`` for the axis convention and the maximum retained
+order. In the first recipe, ``0.exchange.local`` is ``covariant``
+under a frame change, ``0.exchange.world`` is ``invariant`` and the
+output's ``gauge`` is ``certified``. An unresolved premise gives
+``unknown`` and a ``gauge_blocker`` pointing into ``values``. A program
+without a frame contract rejects a strict ``gauge`` request.
+
+Why a change of axes cancels
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Write :math:`F_e\in SO(3)` for the world-to-local frame whose second
+row is the signed unit bond direction. For a proper rotation :math:`Q`
+and a reindexing of edges, any consistent frames satisfy
+
+.. math::
+
+   F'_{\pi(e)} = H_e F_e Q^\top,\qquad H_e\in SO(2).
+
+Here :math:`H_e` fixes the second axis. Let :math:`D` collect the degree
+matrices and :math:`P` retain complete signed-order pairs through
+:math:`m_{\max}`. Then :math:`z_e=P D(F_e)x_{s(e)}` transforms by the
+retained blocks of :math:`D(H_e)`. In a complex basis each order
+:math:`m>0` acquires a phase :math:`e^{im\theta_e}`.
+An order-preserving map :math:`A_m+iB_m` commutes with this phase.
+The :math:`m=0` rows, including extra scalar gates from ``so2_linear``,
+carry the trivial action. A reduction over edges requires lifting the
+local values to a common frame first.
+
+For example, let :math:`a_{eh}` be receiver softmax of a scalar dot
+product plus a radial bias, optionally weighted by a scalar window.
+Reindexing the edges permutes these scores and their normalization
+groups together. For a local map :math:`M` as above, one attention
+head can return
+
+.. math::
+
+   u_{ih}=\sum_{e:\,r(e)=i}D(F_e)^\top P^\top S\,
+                 a_{eh}\, M(z_e)_h .
+
+The optional degree scale :math:`S` commutes with the retained order
+action. The two occurrences of :math:`H_e` cancel on each edge, giving
+:math:`u'_{\pi(i)h}=D(Q)u_{ih}`. This argument requires the same frame
+on both paths and differentiable coordinate dependence for forces,
+away from zero-length edges and frame singularities.
+
+Under an improper world transformation the transverse change can
+include complex conjugation. In general
+:math:`\overline{(A+iB)z}=(A-iB)\bar z\ne(A+iB)\bar z`.
+Unrestricted imaginary weights therefore leave inversion unresolved
+for nonzero orders. A successful ``gauge`` check alone gives no
+reflection guarantee. The checker tracks outputs separately so that
+the extra scalar gates need only their own premises.
+
+Run a numerical control
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Run :download:`verify_frames.py <../../../example/compiler/verify_frames.py>`
+from the repository root.
+
+.. code-block:: bash
+
+   PYTHONPATH=. python example/compiler/verify_frames.py
+
+The example changes each transverse angle independently, including a
+coordinate-dependent term. It compares energies, forces, global sphere
+features, the parameter gradient of :math:`\sum_b E_b+\mathrm{mean}(F^2)`
+and the derivative of that loss with respect to each angle. Supplying
+frames here is an experimental intervention outside the ordinary model
+input contract.
+
+The default and denser EquiformerV2 variants both apply a nonlinearity on
+a :ref:`finite grid <eq-s2>`. Even a tiny residual on this batch leaves
+the exact rotation and local grid obligations open. A grid in the world
+frame alone introduces no dependence on the transverse axes. The
+``gated`` control replaces the grid nonlinearities by multiplication
+with invariant scalars. It changes the model and serves as a positive
+control for the algebraic rules. All variants load the same weights.

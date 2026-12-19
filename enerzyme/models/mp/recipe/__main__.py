@@ -79,7 +79,7 @@ def main():
     scope.add_argument("--model-symmetry", action="store_true",
                        help="build a Modelhub force field and check its energy and force paths")
     parser.add_argument("--eval", action="store_true", help="inspect --model-symmetry in evaluation mode")
-    parser.add_argument("--require-symmetry", action="append", choices=(*ACTIONS, *GROUPS),
+    parser.add_argument("--require-symmetry", action="append", choices=(*ACTIONS, *GROUPS, "gauge"),
                         help="require a certified action or group, repeatable (default scope is the Core)")
     parser.add_argument("--symmetry-output", help="apply --require-symmetry to just this output")
     args = parser.parse_args()
