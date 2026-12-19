@@ -6,6 +6,7 @@ For example, a vector's length and the sum of its absolute components
 both fit in a scalar port. Only the length stays fixed under every
 rotation. The source checker follows the computations that produce each
 field and tests the required transformation laws separately.
+For an assembled force field, go to :ref:`model-symmetry`.
 
 Inspect a recipe
 ----------------
@@ -140,9 +141,14 @@ where :math:`T` includes both the row and spatial actions.
   means and the denominator of scalar receiver softmax.
 * **Channels.** A shared channel map obeys
   :math:`(\rho X)W=\rho(XW)`. A bias requires a fixed subspace.
-  Addition, splitting and concatenating matching representations preserve
-  the action. Scalar nonlinearities and gates use invariant scalars,
-  so :math:`a(\rho v)=\rho(av)`.
+  Matching representations obey
+  :math:`\rho(u\pm v)=\rho u\pm\rho v`. A singleton multiplicity can
+  repeat across channels. Splitting and concatenation preserve the action.
+  Scalar gates use :math:`a(\rho v)=\rho(av)`.
+* **Scalar bilinear contraction.** The two inputs of ``bilinear`` are
+  invariant channels on the same rows. At row :math:`r`, the learned
+  form :math:`z_{rk}=\sum_{a,b} W_{kab}x_{ra}y_{rb}` is invariant, and
+  sharing :math:`W` across all rows preserves permutations.
 * **Geometry.** Orthogonality gives
   :math:`(\rho u)^\top(\rho v)=u^\top v`. The smoothed norm follows
   by taking :math:`u=v`. The two contributions to
@@ -167,9 +173,125 @@ inputs, invariant default atom and radial features, covariant bond
 vectors and consistent row maps, including at cutoff ties. Transform
 periodic images and the cell with the system.
 
-The report covers the source Core. It leaves the actual input producers,
+The default report covers the source Core. It leaves the actual input producers,
 readout, energy differentiation, optimized kernels and floating-point
 error to separate checks. Finite spherical grids need their own action
 and approximation analysis. A pointwise activation there cannot inherit
 the scalar rule. Use :doc:`recipe_inspection` to test the executed model
 and its derivatives.
+
+.. _model-symmetry:
+
+Check a built model through energy and forces
+---------------------------------------------
+
+Use ``--model-symmetry`` on a Modelhub document to build the model and
+inspect the active layer stack. The default checks training mode. Add
+``--eval`` to inspect the inference path. Use ``--symmetry-output Fa``
+to require the presence of a certified force field specifically.
+
+.. code-block:: bash
+
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_painn.yaml \
+       --model-symmetry --require-symmetry 'E(3)' --require-symmetry permutation
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_schnet.yaml \
+       --model-symmetry --eval --require-symmetry 'E(3)' --symmetry-output Fa
+
+For an ordinary named model, the same Python call takes an assembled
+model. Inspection leaves the model in its current mode, without a forward
+pass or parameter initialization.
+
+.. code-block:: python
+
+   from enerzyme.models.ff import build_model
+   from enerzyme.models.mp.recipe import analyze_symmetry, require_symmetry
+
+   model = build_model("painn", verbose=0).double().eval()
+   report = analyze_symmetry(model)
+   require_symmetry(report, "E(3)", "permutation", output="Fa")
+   print(report["scope"])                      # model_source
+   print(report["layers"][-2]["inputs"])       # terms read by EnergyReduce
+   print(report["outputs"]["Fa"]["checks"])
+   print(report["core_outputs"]["atom_vector_feature"]["checks"])
+
+The model report targets the active ``E`` and ``Fa`` fields. A model
+without a force layer may expose only ``E``. Each entry in ``layers``
+records activation in the selected mode. The trace uses the latest writer
+of each mapped name. In particular, ``EnergyReduce`` discovers atomic
+terms named ``E…a`` on its first call. The checker predicts those names
+before that call and uses the saved input fields afterwards. A new,
+unverified energy contribution blocks both energy and force certification.
+An unrelated diagnostic field can remain outside both dependency paths.
+The checker also compares the widths of the active atom embeddings and
+radial expansions with their Core ports. An absent optional embedding
+contributes nothing to the initial scalar state.
+
+The supported named paths include PaiNN and SchNet with native blocks or
+``block_backend: recipe``. The analysis specializes the shared templates
+with the live module options, applies the actual schedule, and checks the
+binding metadata. In PaiNN, ``module`` and ``filter_slice`` identify which
+interaction and radial projection each invocation uses. Sharing one does
+not imply sharing the other. The DimeNet and DimeNet++ inline examples
+use a separate triplet radial provider and hierarchical readout. The two
+NewtonNet recipes expose different state updates. The paper variant also
+emits a latent vector field. The energy gradient supplies ``Fa`` in both.
+
+Why the gradient transforms correctly
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For atom positions :math:`R` stored by row, a permutation matrix
+:math:`P`, orthogonal :math:`Q` and translation :math:`t`, set
+:math:`R'=PRQ^{\mathsf{T}}+\mathbf{1}t^{\mathsf{T}}`. Reindex species, batch
+membership and the parent graph consistently, and rotate each Cartesian
+image offset by the same :math:`Q`. The :ref:`distance and range rules
+<eq-layer-distance>` give polar displacements and invariant lengths on
+the corresponding edges. Species lookup, radial expansions and angular
+bases supply the input actions required by the Core proof.
+
+A scalar readout applied to each atom yields invariant atomic contributions.
+Species-dependent affine maps, :ref:`charge correction <eq-layer-charge>`,
+distance-based Coulomb terms and :ref:`D3 dispersion <eq-layer-dispersion>`
+also preserve the action. For molecule :math:`b` and active terms
+:math:`a_{ik}`,
+
+.. math::
+
+   E_b=\sum_{i\in b}\sum_k a_{ik},\qquad
+   E_b(R',PZ)=E_b(R,Z).
+
+For a charge-weighted molecular dipole the corresponding law is
+:math:`\mu'_b=Q\mu_b+q_b t`. Translation invariance requires zero
+net charge :math:`q_b`. The dipole carries this condition in ``values``
+even when only the energies and forces are requested.
+
+Let :math:`U=\sum_b E_b`. At differentiable points, vary the coordinates
+by :math:`\delta R` at fixed offsets and graph membership. Using the
+Frobenius inner product gives
+
+.. math::
+
+   \langle \nabla_{R'}U,P\,\delta R\,Q^{\mathsf{T}}\rangle
+      = \langle\nabla_R U,\delta R\rangle,\qquad
+   F(R',PZ)=P F(R,Z)Q^{\mathsf{T}},\quad F=-\nabla_R U.
+
+The checker requires ``Force`` to differentiate the final reported energy
+with respect to the original coordinates. An energy replaced after the
+force calculation loses this connection. For an ensemble the argument
+applies to each energy column separately.
+
+Scope and assumptions
+~~~~~~~~~~~~~~~~~~~~~
+
+The ordinary dictionary input supplies ``Ra``, ``Za``, ``idx_i`` and
+``idx_j``, optionally ``offsets``, ``batch_seg``, ``N`` and ``Q``.
+Use gradients with respect to ``Ra``, consistent graph membership, and
+inputs away from contacts, angular singularities and cutoff transitions.
+Each report lists its assumptions. Supplying additional external fields
+or changing modules calls for a new check of the relevant contracts.
+
+This proof concerns the mathematical source program under faithful
+compilation. It assumes the captured modules and lowered graphs are
+unchanged. Unknown layer implementations and custom hooks can prevent
+certification. Layer fusion plans, precision spans, specialized MD
+execution, stress and floating-point accuracy need separate validation.
+The checker leaves the layer stack and optimizer settings untouched.

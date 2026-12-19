@@ -82,6 +82,8 @@ as before. An explicit ``layers`` list replaces the entire stack. To change
 a single interaction count, edit the existing ``Core.params`` in that list.
 A setting in ``Core.params.block_backend`` wins over the shared setting.
 Keep ``fuse_layers`` in ``build_params``.
+For a source-level check of energy and force symmetry in a built PaiNN
+or SchNet stack, see :ref:`model-symmetry`.
 
 **Using a checkpoint.** Keep the same architecture spelling, suffix, widths,
 weight sharing, layer order and readouts. Switching the execution backend

@@ -74,12 +74,18 @@ def main():
         "--max-variants", type=int, default=DEFAULT_MAX_VARIANTS, help="maximum candidates excluding the reference"
     )
     parser.add_argument("--contractions", action="store_true", help="show typed index equations and row maps")
-    parser.add_argument("--symmetry", action="store_true", help="inspect the source recipe Core without building it")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--symmetry", action="store_true", help="inspect the source recipe Core without building it")
+    scope.add_argument("--model-symmetry", action="store_true",
+                       help="build a Modelhub force field and check its energy and force paths")
+    parser.add_argument("--eval", action="store_true", help="inspect --model-symmetry in evaluation mode")
     parser.add_argument("--require-symmetry", action="append", choices=(*ACTIONS, *GROUPS),
-                        help="require a certified action or group, repeatable (implies --symmetry)")
-    parser.add_argument("--symmetry-output", help="apply --require-symmetry to just this Core output")
+                        help="require a certified action or group, repeatable (default scope is the Core)")
+    parser.add_argument("--symmetry-output", help="apply --require-symmetry to just this output")
     args = parser.parse_args()
-    symmetry = args.symmetry or args.require_symmetry
+    symmetry = args.symmetry or args.model_symmetry or args.require_symmetry
+    if args.eval and not args.model_symmetry:
+        parser.error("--eval requires --model-symmetry")
     if args.symmetry_output is not None and not args.require_symmetry:
         parser.error("--symmetry-output requires --require-symmetry")
     if symmetry and (args.contractions or args.variants or args.modelhub or args.reference
@@ -98,8 +104,14 @@ def main():
         if entry is None and args.ff:
             parser.error("--ff requires a Modelhub document")
         if symmetry:
-            if entry is not None and entry["architecture"] != "recipe":
-                parser.error("symmetry checks require a standalone or inline recipe. Export the named template first.")
+            if args.model_symmetry:
+                if entry is None:
+                    parser.error("--model-symmetry needs a Modelhub document with a layer stack")
+                spec = _build_pipeline(entry, args)
+                if args.eval:
+                    spec.eval()
+            elif entry is not None and entry["architecture"] != "recipe":
+                parser.error("use --model-symmetry for a named model or export its recipe first")
             report = analyze_symmetry(spec, ff_id=args.ff or "FF01")
             print(json.dumps(report, indent=2))
             if args.require_symmetry:

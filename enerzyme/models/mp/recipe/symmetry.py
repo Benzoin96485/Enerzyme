@@ -39,7 +39,8 @@ _RULES = {
     "gather": "Reindexing commutes with the row permutation and preserves the spatial action.",
     "reduce": "Reindex the incident rows in the sum or mean. Its count is invariant.",
     "linear": "A shared channel matrix commutes with the spatial action. Bias requires 0e.",
-    "channels": "Add, concatenate or split multiplicities with the same spatial action.",
+    "channels": "Add, subtract, concatenate or split multiplicities with the same spatial action.",
+    "bilinear": "A shared bilinear form on two sets of invariant scalar channels preserves the row action.",
     "gate": "Multiplying a representation by an invariant scalar preserves its action.",
     "scalar": "A row-wise function of invariant scalars is invariant.",
     "softmax": "Scalar scores normalize over a permuted receiver segment.",
@@ -59,7 +60,8 @@ _OPERATIONS = {
     **dict.fromkeys(("sender", "receiver", "incoming", "outgoing"), "gather"),
     **dict.fromkeys(("sum_sender", "sum_receiver", "sum_triplets", "mean_receiver"), "reduce"),
     **dict.fromkeys(("linear", "linear_no_bias"), "linear"),
-    **dict.fromkeys(("add", "concat", "split"), "channels"),
+    **dict.fromkeys(("add", "sub", "concat", "split"), "channels"),
+    "bilinear": "bilinear",
     **dict.fromkeys(("silu", "shifted_softplus", "radial_mlp"), "scalar"),
     **dict.fromkeys(("matrix_pack", "matrix_split", "stf_matrix"), "matrix"),
     **dict.fromkeys(("matrix_square", "anticommutator"), "symmetric_product"),
@@ -98,6 +100,8 @@ def _representations(values):
                                   inversion=1 if irrep[1] == "e" else -1)
         elif irrep in ("matrix", "stf_matrix", "cartesian:2"):
             actions[irrep] = dict(rotation="conjugation", inversion="transpose" if irrep == "matrix" else 1)
+        elif irrep == "point":
+            actions[irrep] = dict(rotation="wigner_d", degree=1, inversion=-1, translation="add")
     return actions
 
 
@@ -214,7 +218,7 @@ def _record(values, key, port, inputs, location, operation, rule, issue, literal
     node = dict(port=asdict(port), inputs=inputs, location=location, operation=operation,
                 rule=rule, checks=_checks(values, inputs, issue))
     if rule and literal is not None:
-        node["literal"] = literal
+        node["literal"] = list(literal) if isinstance(literal, tuple) else literal
     if rule == "gather":
         node["row_maps"] = [operation]
     elif operation in _ROW_MAPS:
@@ -226,11 +230,17 @@ def _record(values, key, port, inputs, location, operation, rule, issue, literal
     return key
 
 
-def _trace(spec, state, programs, values):
+def _trace(spec, state, programs, values, pipeline=None):
+    def source(name, port, initial=False):
+        rule, issue = _input(spec, name, port, initial=initial)
+        if pipeline is None:
+            return [], rule, issue
+        return pipeline.bind_input(name, port, initial, rule, issue)
+
     current = {}
     for name, port in state.items():
-        current[name] = _record(values, f"initial.{name}", port, [], f"state.{name}", "initial",
-                                *_input(spec, name, port, initial=True))
+        inputs, rule, issue = source(name, port, initial=True)
+        current[name] = _record(values, f"initial.{name}", port, inputs, f"state.{name}", "initial", rule, issue)
 
     steps = []
     for step, name in enumerate(spec["schedule"]):
@@ -242,8 +252,9 @@ def _trace(spec, state, programs, values):
             # A returns binding may point directly to an external input.
             if key not in env:
                 port = program.ports[key]
-                env[key] = _record(values, f"{prefix}.input.{key}", port, [], f"inputs.{key}",
-                                   "input", *_input(spec, key, port))
+                inputs, rule, issue = source(key, port)
+                env[key] = _record(values, f"{prefix}.input.{key}", port, inputs, f"inputs.{key}",
+                                   "input", rule, issue)
             return env[key]
 
         lines = _instructions(spec["blocks"][name]["ops"], spec["schema"])
@@ -255,6 +266,8 @@ def _trace(spec, state, programs, values):
             inputs = [read(k) for k in keys]
             ports = [program.ports[k] for k in (*keys, *op.outputs)]
             rule, issue = _local(op, ports)
+            if pipeline is not None and rule in ("gather", "reduce", "softmax", "transport"):
+                inputs.extend(pipeline.topology)
             for out in op.outputs:
                 env[out] = _record(values, f"{prefix}.{out}", program.ports[out], inputs,
                                    f"blocks.{name}.{position}", op.kind, rule, issue, op.literal)
@@ -288,15 +301,25 @@ def _outputs(spec, state, steps):
 
 
 def analyze_symmetry(spec, *, ff_id="FF01"):
-    """Return a JSON-safe proof report for a standalone or inline recipe Core.
+    """Check a standalone or inline recipe Core, or a built force field.
 
-    Each output checks the conjunction of the local rules in its own dependency
-    graph. A violated rule need not produce a numerical error for every input.
-    This analysis makes no claims about the surrounding layers or generated code.
+    Source documents check the Core alone. A built model checks the layer stack
+    in its current mode and reports energy and force obligations. Both scopes
+    reason about the mathematical program, assuming faithful code generation.
     """
-    spec = _source(spec, ff_id)
+    from ...layers import BaseFFCore
+
+    if isinstance(spec, BaseFFCore):
+        from .model_symmetry import analyze_model
+
+        return analyze_model(spec)
+    return _analyze_source(_source(spec, ff_id))
+
+
+def _analyze_source(spec, pipeline=None):
     state, programs = check_recipe(spec)
-    values, outputs = {}, {}
+    values = {} if pipeline is None else pipeline.values
+    outputs = {}
     report = dict(version=1, scope="recipe_core", schema=spec["schema"], declared_group=spec.get("equivariance_group"),
                   assumptions=list(ASSUMPTIONS), representations={}, rules={}, steps=[], values=values, outputs=outputs)
     # These heads or schedules have their own state transitions. Do not
@@ -305,7 +328,9 @@ def analyze_symmetry(spec, *, ff_id="FF01"):
         if key in spec and (key != "isolated_references" or spec[key]):
             report["unsupported"] = f"No symmetry rule for the {key} execution path."
             return report
-    steps = report["steps"] = _trace(spec, state, programs, values)
+    if pipeline is not None:
+        pipeline.check_programs(programs)
+    steps = report["steps"] = _trace(spec, state, programs, values, pipeline)
     report["graph"] = dict(edge_convention=spec["edge_convention"], edge_set=spec.get("edge_set", "sr"))
     if any(v["port"]["domain"] == "triplet" for v in values.values()):
         report["graph"]["triplets"] = asdict(triplet_request(spec))
@@ -338,7 +363,8 @@ def require_symmetry(report, *requirements, output=None):
     if not outputs:
         raise ValueError(report.get("unsupported", "no checked outputs"))
     if output is not None and output not in outputs:
-        raise ValueError(f"unknown Core output {output!r}, available fields are {', '.join(outputs)}")
+        scope = "Core" if report["scope"] == "recipe_core" else "model"
+        raise ValueError(f"unknown {scope} output {output!r}, available fields are {', '.join(outputs)}")
     for field in outputs if output is None else [output]:
         result = outputs[field]
         for action in actions:
