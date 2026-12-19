@@ -165,6 +165,21 @@ class SparseCGProduct(Module):
         self._shared = pair_groups(paths, direct)
         self._shared_exchange = pair_groups(paths, exchange)
 
+    def _apply(self, fn, recurse=True):
+        # Widening rounded 3j tables leaves a component-dependent error even
+        # in double precision. Restore only canonical tables. Checkpoints can
+        # supply custom banks, including for a single exchange partner.
+        previous = self.cg_0.dtype
+        result = super()._apply(fn, recurse)
+        if torch.finfo(self.cg_0.dtype).bits > torch.finfo(previous).bits:
+            for index, path in enumerate(self.paths):
+                name = f"cg_{index}"
+                current = getattr(self, name)
+                exact = wigner_3j(*path, dtype=current.dtype, device=current.device)
+                canonical = (current == exact.to(previous).to(current.dtype)).all()
+                setattr(self, name, torch.where(canonical, exact, current))
+        return result
+
     def _coefficients(self, index, partner, reference, weight):
         coefficients = getattr(self, f"cg_{index}").to(reference)
         if partner is None:

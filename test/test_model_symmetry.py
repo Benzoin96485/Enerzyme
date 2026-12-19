@@ -57,6 +57,15 @@ def _forward(model, data):
     ("dimenetpp", "inline"), ("newtonnet_repo", "inline"), ("dimenet", "inline"), ("newtonnet", "inline"),
     ("tensornet", "inline"), ("tensornet2", "inline"), ("camp", "inline"),
     ("mace", "inline"), ("botnet", "inline"), ("nequip", "inline"), ("equflash", "inline"),
+    ("alignn", "inline"), ("allegro", "inline"), ("dpa3", "inline"), ("et", "inline"),
+    ("visnet", "inline"), ("quinnet", "inline"), ("freecg", "inline"), ("reann", "inline"),
+    ("equireann", "inline"), ("so3krates", "inline"), ("eqnorm", "inline"), ("nequix", "inline"),
+    ("m3gnet", "inline"), ("mattersim", "inline"), ("physnet", "inline"), ("geodite", "inline"),
+    ("facto", "inline"), ("tace", "inline"), ("grace", "inline"), ("grace_fs", "inline"),
+    ("equflashv2", "inline"), ("hyff", "inline"), ("cace", "inline"), ("cace_ethanol", "inline"),
+    ("leftnet", "inline"), ("so3lr", "inline"), ("spookynet", "inline"),
+    ("chgnet", "inline"), ("gemnet", "inline"), ("gemnet_q", "inline"),
+    ("dpa4c", "inline"), ("visnet_pima", "inline"),
 ])
 def test_end_to_end_energy_force_and_gradient(name, backend):
     # DimeNet's semi-orthogonal readout also draws from NumPy.
@@ -108,10 +117,18 @@ def test_end_to_end_energy_force_and_gradient(name, backend):
         assert "input.Za" in nodes["0.first.input.attributes"]["inputs"]
 
     data = _batch()
+    if name == "leftnet":
+        # Centering a two-atom molecule makes the frame's cross axis zero.
+        # Test the force-loss derivative away from this singularity.
+        data["batch_seg"] = torch.tensor([0, 0, 0, 1, 1, 1])
+        data["N"] = [3, 3]
+        data["idx_i"], data["idx_j"] = torch.where(
+            (data["batch_seg"][:, None] == data["batch_seg"]) & ~torch.eye(6, dtype=torch.bool))
+        data["offsets"] = data["offsets"].new_zeros((12, 3))
     coords = data["Ra"]
     rotation = coords.new_tensor([[2, -1, 2], [2, 2, -1], [-1, 2, 2]]) / 3
     translation = coords.new_tensor([[.15, 1., -.75], [-2., 1., .62]])
-    perm = torch.tensor([3, 1, 0, 2, 5, 4])
+    perm = torch.tensor([1, 2, 0, 3, 5, 4] if name == "leftnet" else [3, 1, 0, 2, 5, 4])
     inverse = torch.argsort(perm)
     ref = _forward(model, data)
     assert ref["Fa"].norm() > 1e-8
