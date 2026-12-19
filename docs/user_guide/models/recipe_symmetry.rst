@@ -198,9 +198,9 @@ periodic images and the cell with the system.
 
 The default report covers the source Core. It leaves the actual input producers,
 readout, energy differentiation, optimized kernels and floating-point
-error to separate checks. Finite spherical grids need their own action
-and approximation analysis. A pointwise activation there cannot inherit
-the scalar rule. Use :doc:`recipe_inspection` to test the executed model
+error to separate checks. A finite grid uses a
+:ref:`composite quadrature rule <spherical-quadrature-proof>`. A
+pointwise activation there cannot inherit the scalar rule. Use :doc:`recipe_inspection` to test the executed model
 and its derivatives.
 
 .. _model-symmetry:
@@ -544,6 +544,164 @@ frame alone introduces no dependence on the transverse axes. The
 with invariant scalars. It changes the model and serves as a positive
 control for the algebraic rules. All variants load the same weights.
 
+.. _spherical-quadrature-proof:
+
+Prove a sampled spherical product
+---------------------------------
+
+Start with the shipped EquiformerV3 recipe. Check its ideal source and
+request separate bounds for its stored product tables.
+
+.. code-block:: bash
+
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_equiformer_v3.yaml \
+       --model-symmetry --require-symmetry 'SE(3)' --require-symmetry gauge \
+       --require-symmetry permutation --bound-spherical-products
+
+The built source check includes the producer of the external radial
+window, which the Core alone leaves conditional. It proves rotation,
+translation, permutation and independent frame changes on both energy
+and force paths. The unrestricted complex weights in ``so2_linear``
+leave inversion open. The usual force premises
+include differentiability and fixed graph membership. At a frame switch,
+a small difference between two sampled outputs still allows a jump in
+energy or in its derivative.
+
+Read the evidence for the force alone
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: python
+
+   from enerzyme.models.mp.recipe import analyze_symmetry
+
+   report = analyze_symmetry(model, bound_spherical_products=True)
+   for key in report["outputs"]["Fa"].get("quadrature_sites", []):
+       site = report["spherical_quadrature"][key]
+       print(key, site["group"], site["integrand_band"], site["exact_through"])
+       print(site["exact_actions"], site.get("product_bound"))
+
+The two local sites have group ``SO(2)`` and the two world sites have
+group ``SO(3)``. Each has integrand band 6 and a guaranteed order of 7.
+``exact_actions`` describes the local projection under its input premises.
+Inspect ``outputs`` for the result after combining all premises. This
+distinction matters when a scalar gate has an unresolved producer.
+
+How the checker derives the required order
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Trace each complete path from ``s2_grid`` to ``s2_project``. On a
+world grid the input band is the largest spherical degree :math:`L`.
+In an edge frame it is the largest absolute order :math:`M`. An
+angularly constant gate has band zero. For grid expressions :math:`u,v`,
+a shared channel matrix :math:`W` and constant bias :math:`b`, use
+
+.. math::
+
+   B(Wu+b) \le B(u),\quad B(u+v)\le\max(B(u),B(v)),\quad
+   B(uv)\le B(u)+B(v).
+
+Splitting channels preserves an upper bound. Concatenation takes the
+maximum. A general pointwise SiLU on a nonconstant angular signal leaves
+the band unknown. A SiLU acting only on scalar gates adds no angular
+frequencies. For instance, the angular path of ``s2_swiglu`` multiplies
+two sampled halves. Its gate and its separate scalar update consume
+angularly constant inputs.
+
+Include the output basis in the integrand. On the checked equiangular
+grid with even latitude count :math:`n` and longitude count :math:`m`,
+the sufficient conditions are
+
+.. math::
+
+   \begin{aligned}
+   B_{\rm grid}+L_{\rm out} &< \min(n,m) &&\text{world sphere},\\
+   B_{\rm grid}+M_{\rm out} &< m &&\text{edge frame}.
+   \end{aligned}
+
+The longitude sum annihilates nonzero Fourier modes with absolute
+frequency below :math:`m`. In the world case the remaining azimuthal
+average is a polynomial in the polar coordinate. The midpoint latitude
+rule integrates all such polynomials of degree below :math:`n`.
+In the local case exact longitude integration at each latitude suffices
+for rotations and transverse reflections. An ideal Lebedev world rule
+of precision :math:`p` instead accepts :math:`B_{\rm grid}+L_{\rm out}
+\le p`. The packaged precision is selected from :math:`L`. This
+polynomial criterion does not apply to finite-frequency plane waves in
+Euclidean attention.
+
+For :math:`L=M=2` a quadratic product needs order :math:`2+2+2=6`.
+A :math:`6\times7` grid meets the local condition. Its latitude order
+leaves the world case open. The :math:`8\times8` grid meets both.
+When the band is unknown or too large, a world grid with equal-weight
+antipodes can still prove inversion. Inversion permutes the samples,
+shared pointwise functions commute with that permutation and the
+projection recovers the sign :math:`(-1)^\ell`. Even longitude gives this
+pairing on the ideal equiangular grid. The ideal packaged Lebedev rules
+also have it. On a local grid the transverse reflection may involve an
+arbitrary angle, so this shortcut only applies to world grids.
+
+Interpret the optional numerical bound
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Source proofs use ideal harmonics and weights. For a built recipe the
+checker compares the live tables to the declared constructors, including
+the table precision and the local order layout. Modified tables or a
+substituted grid dropout leave this model unsupported. For default
+precision tables, inspect under the same PyTorch default dtype used at
+construction. A conversion such as ``model.double()`` widens existing
+entries and retains their original construction error.
+
+The opt-in ``product_bound`` uses the stored entries as exact constants.
+It covers the following **one-channel bilinear primitive**, before
+learned maps, scalar gates or sums over atoms.
+
+.. math::
+
+   A(x,y)=P[(Sx)\odot(Sy)],\qquad
+   A_{abc}=\sum_g P_{ag} S_{gb} S_{gc}.
+
+Here :math:`S,P` are the synthesis and projection tables. Let :math:`J_i`
+be the skew rotation generators in the coefficient basis. Take all three
+world axes or just the bond axis. Let :math:`G_i` apply :math:`J_i`
+to each of the three tensor indices and sum the results. Orthogonality
+identifies dual and ordinary indices. The Casimir operator
+:math:`K=-\sum_i G_i^2` vanishes precisely on invariant tensors. On
+the other components it has eigenvalues :math:`\lambda_j=j(j+1)` for
+the sphere or :math:`\lambda_j=j^2` for the circle. The largest angular
+index is at most three times the coefficient band :math:`b`. Thus
+
+.. math::
+
+   \Pi A=\prod_{j=1}^{3b}(I-K/\lambda_j)A
+        =\int_G D(g)^{\otimes 3} A\,d\mu(g).
+
+Each factor removes one nontrivial component while keeping the invariant
+part fixed. This evaluates the orthogonal projection onto equivariant
+bilinear maps without sampling any group elements. Compare the original
+and transformed products to the same reference :math:`\Pi A`. For
+:math:`D=D(g)` this yields
+
+.. math::
+
+   C=2\|A-\Pi A\|_F,\qquad
+   \|A(Dx,Dy)-D A(x,y)\|_2 \le C\|x\|_2\|y\|_2.
+
+The derivative of this difference with respect to the pair :math:`(x,y)`
+has operator norm at most :math:`C\sqrt{\|x\|_2^2+\|y\|_2^2}`. The
+reported ``unit_value_bound`` and ``unit_jacobian_bound`` cover two
+unit balls. World inversion uses the same argument with
+:math:`C=2\|A_{\ell_a+\ell_b+\ell_c\ {\rm odd}}\|_F`, retaining only
+entries of odd total degree. Its fields are ``unit_inversion_bound`` and
+``unit_inversion_jacobian_bound``.
+
+The calculation uses integers for the table products and outward
+bounds on square roots and divisions during the projection. It takes
+:math:`O((N_{\rm grid}+b)d^3)` arithmetic operations for :math:`d` coefficients and requires
+a built model. These numbers exclude kernel rounding, position-dependent
+frame derivatives, learned weights and downstream amplification.
+No model-level energy or force tolerance is inferred from these numbers.
+A missing bound means the site is outside this calculation.
+
 .. _spherical-activation-hypothesis:
 
 Check the rest of a network with ideal spherical activations
@@ -552,18 +710,15 @@ Check the rest of a network with ideal spherical activations
 To isolate the effect of finite sampling, ask whether the other
 operations would satisfy the requested symmetries if every complete
 spherical activation were exactly equivariant. For example, inspect the
-assembled EquiformerV3 recipe with
+assembled EquiformerV2 recipe with
 
 .. code-block:: bash
 
-   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_equiformer_v3.yaml \
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_equiformer_v2.yaml \
        --model-symmetry --assume-spherical-activation \
        --require-symmetry 'SE(3)' --require-symmetry permutation --require-symmetry gauge
 
-Here ``--model-symmetry`` also checks the producer of the external
-radial window. The Core alone has a ``conditional`` obligation for that
-input. In the assembled recipe both ``E`` and ``Fa`` have the following
-results.
+In this assembled recipe both ``E`` and ``Fa`` have the following results.
 
 .. list-table::
    :header-rows: 1
@@ -581,8 +736,8 @@ results.
      - ``unknown``
      - ``unknown``
 
-Requiring ``E(3)`` still fails on the unconstrained imaginary weights
-in ``so2_linear``. The hypothesis only changes the proof. It leaves the
+Requiring ``E(3)`` still fails on unconstrained imaginary weights in
+the order projections. The hypothesis only changes the proof. It leaves the
 weights, grid, activation, numerical outputs and optimization plan intact.
 
 For an already built recipe model, request the same check in Python.
@@ -613,13 +768,13 @@ The equality is assumed as a function of the inputs at differentiable
 points for the force check. It gives no bound on the residual of the
 sampled implementation.
 
-The checker recognizes ``s2_swiglu`` and complete paths from ``s2_grid``
-through a shared pointwise nonlinearity to ``s2_project``. These paths may
-include channel mixing, splits, concatenations and products on a common
-grid. Each coefficient input and each scalar gate keeps its own proof
-obligation. A bare sampling round trip, a change of graph domain inside
-the grid computation, and unrelated unknown operators keep their original
-obligations. A world grid alone needs no edge-frame assumption.
+The hypothesis covers only unresolved actions on complete nonlinear
+paths. For instance, the E2Former-V3 world grid needs the hypothesis
+for rotation while antipodal pairing proves inversion. A bare sampling
+round trip follows from the quadrature rule directly. A change of graph
+domain inside the grid computation, unrelated unknown operators, input
+coefficients and scalar gates keep their own obligations. A world grid
+alone needs no edge-frame assumption.
 
 In ``values``, ``inputs`` retains the actual operands. At an assumed
 activation, ``premises`` lists the external inputs to the composite proof.

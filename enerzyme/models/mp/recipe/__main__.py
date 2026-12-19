@@ -87,7 +87,9 @@ def main():
     parser.add_argument("--stress", action="store_true",
                         help="also check derived single-cell calibration stress with --model-symmetry")
     parser.add_argument("--assume-spherical-activation", action="store_true",
-                        help="assume complete spherical activations are equivariant and check all other steps")
+                        help="assume only unresolved actions of complete spherical activations")
+    parser.add_argument("--bound-spherical-products", action="store_true",
+                        help="bound the isolated bilinear products of stored spherical tables with --model-symmetry")
     parser.add_argument("--require-symmetry", action="append", choices=(*ACTIONS, *GROUPS, "gauge"),
                         help="require an action or group under the selected assumptions, repeatable (default Core)")
     parser.add_argument("--symmetry-output", help="apply --require-symmetry to just this output")
@@ -102,6 +104,8 @@ def main():
         parser.error("--eval requires --model-symmetry")
     if args.stress and not args.model_symmetry:
         parser.error("--stress requires --model-symmetry")
+    if args.bound_spherical_products and not args.model_symmetry:
+        parser.error("--bound-spherical-products requires --model-symmetry")
     if args.symmetry_output is not None and not args.require_symmetry:
         parser.error("--symmetry-output requires --require-symmetry")
     if symmetry and (args.contractions or args.variants or args.modelhub or args.reference
@@ -129,7 +133,8 @@ def main():
             elif entry is not None and entry["architecture"] != "recipe":
                 parser.error("use --model-symmetry for a named model or export its recipe first")
             report = analyze_symmetry(spec, ff_id=args.ff or "FF01", stress=args.stress,
-                                      assume_spherical_activation=args.assume_spherical_activation)
+                                      assume_spherical_activation=args.assume_spherical_activation,
+                                      bound_spherical_products=args.bound_spherical_products)
             if verify:
                 report["preservation"] = analyze_rewrites(spec)
             print(json.dumps(report, indent=2))
