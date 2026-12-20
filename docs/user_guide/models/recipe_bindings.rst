@@ -120,7 +120,11 @@ TensorNet2 records every intermediate charge for the native readout.
 The default O(3) update uses the anticommutator. With
 ``equivariance_group: SO(3)`` the ordered ``matrix_product`` can distinguish
 a structure from its mirror image. Standalone recipes using this
-operation must declare the group explicitly.
+operation must declare the group explicitly. When a recipe declares
+``SO(3)``, ``build_recipe`` sets ``core.is_parity`` to ``False`` even if
+the output has a scalar layout. For example, the signed volume in
+:download:`chiral_moment.yaml <../../../enerzyme/config/recipes/chiral_moment.yaml>`
+changes sign under a reflection. The flag describes the Core only.
 
 E2Former checkpoint options
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
