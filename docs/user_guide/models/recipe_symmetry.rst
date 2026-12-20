@@ -694,11 +694,60 @@ unit balls. World inversion uses the same argument with
 entries of odd total degree. Its fields are ``unit_inversion_bound`` and
 ``unit_inversion_jacobian_bound``.
 
+An edge frame also changes when the atoms move. In the local SO(2)
+case write :math:`A_\theta=D_\theta^T A(D_\theta\cdot,D_\theta\cdot)`
+for the product pulled back to a common transverse basis. The field
+``unit_twist_bound`` bounds the extra derivative per radian, with both
+arguments held fixed. Orthogonality makes the speed constant along
+the orbit. With the three-leg circle generator :math:`G`,
+
+.. math::
+
+   \|\partial_\theta A_\theta\|_F=\|G A\|_F,\qquad
+   \|(\partial_\theta A_\theta)(x,y)\,\nabla_R\theta\|_F
+   \le \|GA\|_F\|x\|_2\|y\|_2\|\nabla_R\theta\|_2.
+
+For a bond of length :math:`r>10^{-8}` the least-aligned Cartesian helper
+has absolute axial component at most :math:`1/\sqrt{3}`. Its angular velocity
+about the bond is bounded by :math:`1/(\sqrt{2}r)` per unit displacement.
+The two endpoint derivatives give a factor :math:`\sqrt{2}`, and comparing
+two poses yields :math:`\|\nabla_R\theta\|_2\le 2/r`. These statements
+hold within each smooth branch. At a tie they apply to the derivatives
+of the individual branches and give no guarantee of differentiability.
+
+For a tighter bound pass two actual grid matrices to the Python helper.
+Use ``mmax=None`` for a world basis or the retained maximum order for
+a local order-major basis.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.equivariant.s2.grid import SO3Grid
+   from enerzyme.models.mp.recipe.spherical_bounds import product_bound
+
+   grid = SO3Grid(2, 2, resolution=8, use_m_primary=True)
+   bound = product_bound(grid.to_grid_mat, grid.from_grid_mat, 2, 2, by_band=True)
+   print(bound["band_sizes"], bound["value_by_band"], bound["twist_by_band"])
+
+The blocks group degrees in the world basis and absolute orders in the
+local basis. Each block is invariant under its group action. If
+:math:`C_{ijk}` is the entry of ``value_by_band`` with output block
+:math:`i` and input blocks :math:`j,k`, the output defect satisfies
+
+.. math::
+
+   \|\Delta_i\|_2\le \sum_{j,k} C_{ijk}\|x_j\|_2\|y_k\|_2.
+
+Combine the output blocks in quadrature. For a local product the same
+inequality applies to the angular derivative using ``twist_by_band``.
+See the :download:`rotation experiment <../../../scripts/rotation_orbit/README.md>`
+for a worked example that propagates the errors to energy and forces
+for two fixed geometries. It requires the optional ``python-flint`` package.
+
 The calculation uses integers for the table products and outward
 bounds on square roots and divisions during the projection. It takes
 :math:`O((N_{\rm grid}+b)d^3)` arithmetic operations for :math:`d` coefficients and requires
-a built model. These numbers exclude kernel rounding, position-dependent
-frame derivatives, learned weights and downstream amplification.
+a built model. These local coefficients exclude kernel rounding, the
+conversion from radians to coordinates, learned weights and downstream amplification.
 No model-level energy or force tolerance is inferred from these numbers.
 A missing bound means the site is outside this calculation.
 

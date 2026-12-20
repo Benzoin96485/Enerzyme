@@ -91,7 +91,7 @@ def _generator(tensor, radii, axis):
     return centers, errors
 
 
-def _residual_squared(tensor, axes, degree):
+def _residual_squares(tensor, axes, degree):
     """Enclose the distance to the invariant subspace by a Casimir polynomial.
 
     On each nontrivial frequency j, -sum_i G_i^2 has eigenvalue j^2 on
@@ -113,7 +113,7 @@ def _residual_squared(tensor, axes, degree):
             center, remainder = divmod(total[k], eigenvalue)
             current[k] += center
             radii[k] += (errors[k] + remainder + eigenvalue - 1) // eigenvalue
-    return sum((abs(x - y) + e)**2 for x, y, e in zip(start, current, radii, strict=True))
+    return [(abs(x - y) + e)**2 for x, y, e in zip(start, current, radii, strict=True)]
 
 
 def _upper(numerator, denominator):
@@ -124,13 +124,25 @@ def _upper(numerator, denominator):
     return nextafter(f, inf) if f < x else f
 
 
-def product_bound(sampling, projection, lmax, mmax=None):
+def _block_norms(squares, scale, sizes):
+    # Each group is invariant under the action. Restricting the three legs
+    # therefore commutes with Haar projection and with differentiation.
+    groups = [k for k, n in enumerate(sizes) for _ in range(n)]
+    indices = range(len(sizes))
+    out = [[[0 for _ in indices] for _ in indices] for _ in indices]
+    for (i, j, k), value in zip(product(groups, repeat=3), squares, strict=True):
+        out[i][j][k] += value
+    return [[[_upper(v*_SCALE**2, scale*_SCALE) for v in row] for row in plane] for plane in out]
+
+
+def product_bound(sampling, projection, lmax, mmax=None, *, by_band=False):
     """Bound P((Sx)*(Sy)) for ||x||, ||y|| <= 1, before any learned channel maps."""
     axes = _generators(lmax, mmax)
     if sampling.ndim != 2 or projection.shape != sampling.T.shape or sampling.size(1) != len(axes[0]):
         raise ValueError("spherical product tables do not match the coefficient layout")
     tensor, denominator = _product(sampling, projection)
-    error2 = _residual_squared(tensor, axes, lmax if mmax is None else mmax)
+    errors = _residual_squares(tensor, axes, lmax if mmax is None else mmax)
+    error2 = sum(errors)
     # Compare both orientations to the same exactly intertwining product.
     scale = denominator * _SCALE
     result = dict(scope="bilinear_product", group="SO(3)" if mmax is None else "SO(2)",
@@ -143,4 +155,19 @@ def product_bound(sampling, projection, lmax, mmax=None):
         odd2 = sum(v*v for v, p in zip(tensor, product(parity, repeat=3), strict=True) if sum(p) % 2)
         result.update(unit_inversion_bound=_upper(4 * odd2, denominator),
                       unit_inversion_jacobian_bound=_upper(8 * odd2, denominator))
+    else:
+        # In a moving edge frame the relative SO(2) angle also depends on
+        # positions. The speed of the tensor orbit is constant along the
+        # circle. All order generators are integral, so this step is exact.
+        tangent, _ = _generator(tensor, [0] * len(tensor), axes[0])
+        speed2 = sum(v * v for v in tangent)
+        result.update(unit_twist_bound=_upper(speed2 * _SCALE**2, scale))
+    if by_band:
+        if mmax is None:
+            sizes = [2*i+1 for i in range(lmax+1)]
+        else:
+            sizes = [lmax+1] + [2*(lmax+1-i) for i in range(1, mmax+1)]
+            result["twist_by_band"] = _block_norms([v*v for v in tangent], denominator, sizes)
+        result["band_sizes"] = sizes
+        result["value_by_band"] = _block_norms([4*v for v in errors], scale, sizes)
     return result

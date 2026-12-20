@@ -218,7 +218,7 @@ def test_stored_product_bound_against_independent_value_and_jacobian(order):
     assert product_bound(s, p, 2, order)["unit_value_bound"] < 1e-12
     s[1, 2] += 0.1
     p[2, 6] -= 0.2
-    bound = product_bound(s, p, 2, order)
+    bound = product_bound(s, p, 2, order, by_band=True)
     angle = torch.tensor([0.37, 0.84, 0.23] if order is None else [0.65, 0., 0.], dtype=torch.double)
     d = torch.block_diag(*(o3.wigner_D(ell, *angle) for ell in range(3)))
     if order is not None:
@@ -235,19 +235,31 @@ def test_stored_product_bound_against_independent_value_and_jacobian(order):
     error = defect(x, y).norm()
     jac = torch.cat(torch.autograd.functional.jacobian(defect, (x, y)), dim=1)
     assert 1e-6 < error <= bound["unit_value_bound"]
+    # The mixed-band estimate must also hold separately on every output band.
+    sizes = bound["band_sizes"]
+    envelope = torch.tensor(bound["value_by_band"], dtype=torch.double)
+    radii = [torch.stack([a.norm() for a in v.split(sizes)]) for v in (x, y)]
+    limit = torch.einsum("ijk,j,k->i", envelope, *radii)
+    for block, upper in zip(defect(x, y).split(sizes), limit, strict=True):
+        assert block.norm() <= upper
     assert 1e-6 < torch.linalg.matrix_norm(jac, ord=2) <= bound["unit_jacobian_bound"]
     if order is None:
+        assert "unit_twist_bound" not in bound
         d = torch.diag(x.new_tensor([1] + [-1]*3 + [1]*5))
         jac = torch.cat(torch.autograd.functional.jacobian(defect, (x, y)), dim=1)
         assert 1e-6 < defect(x, y).norm() <= bound["unit_inversion_bound"]
         assert 1e-6 < torch.linalg.matrix_norm(jac, ord=2) <= bound["unit_inversion_jacobian_bound"]
     else:
         assert "unit_inversion_bound" not in bound
+        assert torch.tensor(bound["twist_by_band"], dtype=torch.double).norm().item() == pytest.approx(
+            bound["unit_twist_bound"], rel=1e-13
+        )
 
 
 def test_zero_residual_and_aliasing_controls():
     s = torch.ones(1, 1)
     assert product_bound(s, s.T, 0)["unit_value_bound"] == 0
+    assert product_bound(s, s.T, 0, 0)["unit_twist_bound"] == 0
     grid = SO3Grid(2, 2, resolution_list=[6, 7], table_dtype=torch.double)
     assert product_bound(grid.to_grid_mat, grid.from_grid_mat, 2)["unit_value_bound"] > 0.009
 
@@ -259,6 +271,9 @@ def test_outward_bounds_against_the_known_haar_projection(order, dim):
     s, p = torch.zeros(1, 9), torch.zeros(9, 1)
     s[0, 7], p[0, 0] = 1, 1
     result = product_bound(s, p, 2, order)
+    if order is not None:
+        # A square of order two has two orthogonal differentiated legs.
+        assert 8 <= Fraction(result["unit_twist_bound"])**2 < 8 + Fraction(1, 10**13)
     for key, factor in [("unit_value_bound", 4), ("unit_jacobian_bound", 8)]:
         square = Fraction(result[key])**2
         expected = factor * Fraction(dim - 1, dim)
@@ -279,3 +294,16 @@ def test_circle_projection_agrees_with_independent_finite_fourier_average():
     mean = torch.einsum("kai,kbj,kcl,ijl->abc", action, action, action, tensor)/len(angles)
     expected = 2 * (tensor - mean).norm().item()
     assert product_bound(s, p, 2, 2)["unit_value_bound"] == pytest.approx(expected, rel=1e-13)
+    # Differentiate the pulled-back product at a nonzero relative frame angle.
+    def orbit(t):
+        blocks = [torch.eye(3, dtype=t.dtype)]
+        for m, width in ((1, 2), (2, 1)):
+            c, v = (m*t).cos(), (m*t).sin()
+            pair = torch.stack([c, -v, v, c]).reshape(2, 2)
+            blocks.append(torch.kron(pair, torch.eye(width, dtype=t.dtype)))
+        d = torch.block_diag(*blocks)
+        return torch.einsum("ai,bj,ck,abc->ijk", d, d, d, tensor)
+
+    angle = torch.tensor(0.731, dtype=torch.double)
+    _, speed = torch.autograd.functional.jvp(orbit, angle, torch.ones_like(angle))
+    assert product_bound(s, p, 2, 2)["unit_twist_bound"] == pytest.approx(speed.norm().item(), rel=1e-13)
