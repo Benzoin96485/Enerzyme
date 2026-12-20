@@ -91,8 +91,8 @@ pairwise bounds double the radii by the triangle inequality.
   perturbation is at most $\sqrt2\,r_\ell$. Softmax has spectral gain at most
   $1/2$ by the absolute row sums of its Jacobian. With the maximum detached
   the derivative on the real edges uses $J(p)=\mathrm{diag}(p)-pp^\top$.
-  Its change has operator norm at most $3\|\Delta p\|$. Include the known
-  window derivatives in $J_z$ and multiply by $w_i$ again after normalization.
+  Include the known window derivatives in $J_z$ and multiply by $w_i$ again
+  after normalization. The joint bounds below retain the centered derivatives.
 
 ## Moving frames
 
@@ -180,6 +180,73 @@ in the value and Jacobian. The scalar SwiGLU branch likewise composes the
 full first variation with its output matrix and bounds the remainder using
 $|\mathrm{SiLU}''|\le 1$.
 
+## Joint bounds for attention
+
+The $m=0$ projection packs scores, scalar gates and spherical values. Bound
+each output slice with its own rows. The radial gate $d$ is constant across
+orders within each degree and channel, so it commutes with the ideal and
+stored Wigner blocks. On the value and scalar-gate paths we apply it before
+rotation to evaluate the frame error on the modulated features. For scores
+we move it after rotation, keeping its factors in the score derivative.
+
+Let $x$ be the local $m=0$ inputs, $D=\mathrm{diag}(d)$ and $a=WDx+b_0$
+the projection for all heads. On one head of width $n$, suppress the head
+index and write $P=I-\mathbf 1\mathbf 1^\top/n$. The head computes
+
+$$
+s=\sqrt{\|Pa\|^2/n+\epsilon},\qquad z=Pa/s,\qquad
+v=\gamma\odot z+\beta,\qquad f=w^\top\phi(v).
+$$
+
+Here $\phi(t)=\lambda t+c\,t\sigma(t)$ uses the stored coefficient
+$c=\mathrm{fl}(1-\lambda)$ and satisfies $|\phi''|\le c$. With
+$b=w\odot\gamma\odot\phi'(v)$, the gradient with respect to $a$ is
+$(Pb-z(z^\top b)/n)/s$. Stack the transposed gradients in a block diagonal
+matrix $B$. This preserves the cancellation inside $BWD$.
+
+Write $q=\max_i\|\nabla_R d_i\|$, $u=\|WD\|$, $k=\|BWD\|$ and
+$k_d=\|BW\|q$ using operator norms. Rotation invariance of $d$ gives
+$r_a=u r_x$ and $g_a=u g_x+\|W\|q r_x$ as valid radii. Even a zero gate
+can have a nonzero Cartesian derivative. On each head use
+
+$$
+L=\max(\sqrt\epsilon,s-r_a/\sqrt n),\qquad
+h=c\max_i|w_i\gamma_i^2|,\qquad
+H_{\rm head}=\frac{h+3(\|b\|+h r_a/L)/\sqrt n}{L^2}.
+$$
+
+The normalization has derivative norm at most $1/L$ and second derivative
+norm at most $3/(\sqrt n L^2)$. The score gradient with respect to $z$
+varies by at most $h r_a/L$. Combining these estimates bounds the Hessian
+with respect to $a$ by $H_{\rm head}$. With $H=\max_{\rm heads}H_{\rm head}$,
+Taylor expansion and the chain rule give the following valid radii across
+the disjoint head slices.
+
+$$
+r_f=k r_x+\tfrac12 H r_a^2,\qquad
+g_f=k g_x+k_d r_x+H r_a\bigl(g_a+\max_{\rm heads}\|J_a\|_F\bigr).
+$$
+
+### Receiver normalization
+
+For real-edge probabilities $p$, let $\nu=\epsilon/\min_i w_i$ bound
+the null probability, where $w_i$ now denotes the positive edge window.
+The maximum of the scores shifts only the null logit. Its softmax column
+restricted to the real edges has norm at most $\nu$ along the entire line
+between score vectors, including a change of maximizer. Together with
+the augmented-logit estimate this gives
+$r_p=\min(1/\sqrt2,1/2+\nu)r_\ell$.
+
+For $\delta=p'-p$ the exact change in the detached-shift Jacobian is
+$\Delta J=\mathrm{diag}(\delta)-\delta p^\top-(p+\delta)\delta^\top$.
+Applying this difference to $T=J_z$ for $z_i=\ell_i+\log w_i$ gives
+
+$$
+g_p=\tfrac12 g_\ell+r_p\left[
+\max_i\|T_i-p^\top T\|+\min(1,\|p\|+r_p)\|T\|_F\right].
+$$
+
+Use separate maxima over heads for the row, probability and tangent norms.
 Finally, inside one receiver group let $p_i$ be the edge probabilities and
 $u_i$ the messages with the second window already applied. For their reference
 mean $\bar u$ and the additional null probability $p_0$,

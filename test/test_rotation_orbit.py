@@ -60,9 +60,80 @@ def test_detached_maximum_survives_a_tie_and_nonzero_epsilon(count):
         np.testing.assert_allclose(
             output.a.astype(float), np.stack([value.numpy(), tangent.numpy()]), atol=1e-14
         )
+
+        # Change the maximizing edge on a tied head. The window is fixed.
+        def perturb(rows):
+            moved = []
+            for row in rows:
+                delta = 1e-4 * rng.normal(size=row.a.shape)
+                row.r = arb(1.01 * np.linalg.norm(delta[0]))
+                row.g = arb(1.01 * np.linalg.norm(delta[1:]))
+                moved.append(Jet(row.a + balls(delta)))
+            return moved
+
+        shifted = graph_attention(perturb(logits), windows, arb(0.3), perturb(messages))
+        bounded = graph_attention(logits, windows, arb(0.3), messages)
+        assert np.linalg.norm((shifted.v - bounded.v).astype(float)) <= float(bounded.r)
+        assert np.linalg.norm((shifted.j - bounded.j).astype(float)) <= float(bounded.g)
         windows[0].v[0] = arb(0)
         with pytest.raises(ValueError, match="positive"):
             graph_attention(logits, windows, arb(0.3), messages)
+
+
+@pytest.mark.parametrize("zero_radial", [False, True])
+def test_joint_score_includes_radial_tangent_and_head_centering(zero_radial):
+    from scripts.rotation_orbit.jets import Jet, Linear, balls, normalized_scores
+
+    gen = torch.Generator().manual_seed(27)
+
+    def rand(*shape):
+        return torch.randn(*shape, generator=gen, dtype=torch.double)
+
+    x, gate = rand(4, 7), rand(4, 7)
+    if zero_radial:
+        gate[0].zero_()
+    weight, offset = rand(12, 7), rand(12)
+    gain, bias, score = rand(4), rand(4), rand(3, 4)
+    delta = rand(*x.shape) * 1e-5
+
+    def logits(v, w):
+        a = torch.nn.functional.linear(v * w, weight, offset).view(3, 4)
+        z = torch.nn.functional.layer_norm(a, (4,), gain, bias, 1e-5)
+        return ((0.2 * z + 0.8 * torch.nn.functional.silu(z)) * score).sum(-1)
+
+    def reference(v):
+        rows = [logits(v[0], gate[0])]
+        for dv, dr in zip(v[1:], gate[1:], strict=True):
+            rows.append(torch.autograd.functional.jvp(logits, (v[0], gate[0]), (dv, dr))[1])
+        return torch.stack(rows).numpy()
+
+    with ctx.workprec(160):
+
+        def convert(t):
+            return balls(t.numpy())
+
+        features = Jet(convert(x), arb(1.01 * delta[0].norm().item()), arb(1.01 * delta[1:].norm().item()))
+        radial = Jet(convert(gate))
+        args = (
+            Linear(convert(weight), convert(offset)),
+            convert(gain),
+            convert(bias),
+            1e-5,
+            arb(0.2),
+            convert(score),
+        )
+        actual = normalized_scores(features, radial, *args)
+        before = reference(x)
+        np.testing.assert_allclose(actual.a.astype(float), before, atol=1e-13, rtol=1e-13)
+        change = reference(x + delta) - before
+        assert np.linalg.norm(change[0]) <= float(actual.r)
+        assert 0 < np.linalg.norm(change[1:]) <= float(actual.g)
+        if zero_radial:
+            # A zero gate can have a nonzero Cartesian derivative.
+            assert actual.r == 0
+        radial.g = arb(1)
+        with pytest.raises(ValueError, match="invariant radial gates"):
+            normalized_scores(features, radial, *args)
 
 
 def test_weighted_normalization_encloses_value_and_jacobian_perturbations():

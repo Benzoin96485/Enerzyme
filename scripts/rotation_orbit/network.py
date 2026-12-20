@@ -25,11 +25,11 @@ from .jets import (
     constant,
     graph_attention,
     groups,
-    hypot,
     matrix,
     maximum,
     multiply,
     normalize,
+    normalized_scores,
     spectral,
     zeros,
 )
@@ -61,7 +61,9 @@ def degree_linear(x, mod, layers=None):
 
 @lru_cache(maxsize=8)
 def order_maps(mod):
-    layers = [linear(mod.fc_m0)]
+    extra = mod.extra_m0_out_channels or 0
+    weight, bias = array(mod.fc_m0.weight), array(mod.fc_m0.bias)
+    layers = [Linear(weight[extra:], bias[extra:])]
     for pair in mod.so2_m_linear:
         u, v = np.split(array(pair.fc.weight), 2)
         layers.append(Linear(np.block([[u, -v], [v, u]])))
@@ -70,17 +72,22 @@ def order_maps(mod):
 
 def order_linear(x, mod):
     layers = order_maps(mod)
-    extra = mod.extra_m0_out_channels or 0
     n = len(x.a)
-    a = layers[0].apply(x.a[:, :3].reshape(n, -1))
-    parts = [a[:, extra:]]
+    parts = [layers[0].apply(x.a[:, :3].reshape(n, -1))]
     for layer, row in zip(layers[1:], (slice(3, 7), slice(7, 9)), strict=True):
         parts.append(layer.apply(x.a[:, row].reshape(n, -1)))
     gain = maximum(layer.gain for layer in layers)
-    value = Jet(np.concatenate(parts, 1).reshape(n, 9, -1), gain * x.r, gain * x.g)
-    if not extra:
-        return value
-    return value, Jet(a[:, :extra], layers[0].gain * x.r, layers[0].gain * x.g)
+    return Jet(np.concatenate(parts, 1).reshape(n, 9, -1), gain * x.r, gain * x.g)
+
+
+@lru_cache(maxsize=4)
+def extra_maps(block):
+    # The zero-order map packs scores, scalar gates and spherical features.
+    layer = block.op_so2_linear_1
+    stop = layer.extra_m0_out_channels
+    split = block.op_alpha_dot.weight.numel()
+    w, b = array(layer.fc_m0.weight), array(layer.fc_m0.bias)
+    return Linear(w[:split], b[:split]), Linear(w[split:stop], b[split:stop])
 
 
 def layer_norm(x, mod):
@@ -111,20 +118,6 @@ def scalar(x):
 
 def swiglu(x, width):
     return multiply(activate(x.part(slice(width))), x.part(slice(width, 2 * width)))
-
-
-def scores(x, block):
-    weight = array(block.op_alpha_dot.weight)
-    heads, width = weight.shape
-    parts = [layer_norm(x.part(slice(k * width, (k + 1) * width)), block.op_alpha_norm) for k in range(heads)]
-    # The first derivative is block diagonal across heads.
-    merged = Jet(
-        np.concatenate([p.a for p in parts], 1), maximum(p.r for p in parts), hypot(p.g for p in parts)
-    )
-    act = activate(merged, slope=arb(block.op_activated.alpha))
-    a = (act.a.reshape(len(x.a), heads, width) * weight).sum(-1)
-    gain = maximum(sum(w * w).sqrt() for w in weight)
-    return Jet(a, act.r * gain, act.g * gain)
 
 
 def geometry(pos, offset, i, j, basis, jd):
@@ -173,16 +166,33 @@ def edge(block, pair, rad, frame, local):
     if rad.r != 0 or rad.g != 0:
         raise ValueError("unexpected orientation dependence of radial features")
     k = len(pair.a)
+    # Apply the gate first to charge the frame error on the actual
+    # modulated features in the value and scalar-gate branches.
     gates = rad.a.reshape(k, 3, -1)[:, [0, 1, 1, 1, 2, 2, 2, 2, 2]]
-    g = multiply(pair.view(-1), Jet(gates.reshape(k, -1))).view(9, -1)
-    a, extra = order_linear(frame.apply(g), block.op_so2_linear_1)
+    gated = frame.apply(multiply(pair.view(-1), Jet(gates.reshape(k, -1))).view(9, -1))
+    a = order_linear(gated, block.op_so2_linear_1)
     width = a.v.shape[-1] // 2
-    alpha = extra.part(slice(2 * width))
-    scalar_gates = extra.part(slice(2 * width, None))
+    projection, gate_map = extra_maps(block)
+    scalar_gates = gate_map(Jet(gated.a[:, :3].reshape(k, -1), gated.r, gated.g))
+    # For scores, commute the degree-wise gate through the Wigner blocks
+    # to contract it with the full score derivative on the m=0 rows.
+    rotated = frame.apply(pair)
+    zonal = Jet(rotated.a[:, :3].reshape(k, -1), rotated.r, rotated.g)
+    norm = block.op_alpha_norm
+    scores = normalized_scores(
+        zonal,
+        rad,
+        projection,
+        array(norm.weight),
+        array(norm.bias),
+        norm.eps,
+        arb(block.op_activated.alpha),
+        array(block.op_alpha_dot.weight),
+    )
     beta = activate(scalar_gates.part(slice(2 * width, None)), sigmoid=True)
     z = local(a.part(slice(width)), a.part(slice(width, None)), frame.twist)
     act = multiply(z, beta) + seed(swiglu(scalar_gates, width))
-    return scores(alpha, block), order_linear(act, block.op_so2_linear_2)
+    return scores, order_linear(act, block.op_so2_linear_2)
 
 
 @lru_cache(maxsize=4)

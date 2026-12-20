@@ -110,8 +110,8 @@ class Linear:
         return Jet(self.apply(x.a), self.gain * x.r, self.gain * x.g)
 
 
-def activate(x, *, sigmoid=False, slope=0):
-    s = np.array([1 / (1 + (-v).exp()) for v in x.v.flat], dtype=object).reshape(x.v.shape)
+def _activation(v, *, sigmoid, slope):
+    s = np.array([1 / (1 + (-a).exp()) for a in v.flat], dtype=object).reshape(v.shape)
     ds = s * (1 - s)
     if sigmoid:
         y, dy, h = s, ds, arb(1) / 4
@@ -121,10 +121,58 @@ def activate(x, *, sigmoid=False, slope=0):
             raise ValueError("expected a convex blend")
         # addcmul receives the already rounded Python coefficient.
         h = arb(1 - float(slope))
-        y = x.v * (slope + h * s)
-        dy = slope + h * (s + x.v * ds)
+        y = v * (slope + h * s)
+        dy = slope + h * (s + v * ds)
+    return y, dy, h
+
+
+def activate(x, *, sigmoid=False, slope=0):
+    y, dy, h = _activation(x.v, sigmoid=sigmoid, slope=slope)
     lip = maximum(dy.flat) + h * x.r
     return Jet(np.concatenate([y[None], dy * x.j]), lip * x.r, lip * x.g + h * x.r * groups(x.j, dy.size))
+
+
+def normalized_scores(x, radial, projection, gain, bias, eps, slope, weights):
+    """One edge. Compose the radial gate, projection, head norms and scores.
+
+    The radial values are invariant but their Cartesian derivatives enter
+    the first variation. The head gradients act on disjoint input slices.
+    """
+    if radial.r != 0 or radial.g != 0 or eps <= 0 or radial.a.shape != x.a.shape:
+        raise ValueError("expected matching invariant radial gates and positive epsilon")
+    heads, width = weights.shape
+    a = projection.apply(multiply(x, radial).a).reshape(len(x.a), heads, width)
+    centered = a[0] - a[0].sum(-1, keepdims=True) / width
+    scale = np.array([((v @ v) / width + eps).sqrt() for v in centered], dtype=object)
+    z = centered / scale[:, None]
+    phi, dphi, curvature = _activation(gain * z + bias, sigmoid=False, slope=slope)
+    # Pull the scalar score derivative through LayerNorm analytically.
+    b = weights * gain * dphi
+    gradient = (b - b.sum(-1, keepdims=True) / width - z * (z * b).sum(-1, keepdims=True) / width) / scale[
+        :, None
+    ]
+    value = (weights * phi).sum(-1)
+    jac = (a[1:] * gradient).sum(-1)
+
+    raw = np.asarray(projection.w.tolist(), dtype=object)
+    effective = (raw.reshape(x.v.size, heads, width) * gradient).sum(-1)
+    k = spectral(matrix(effective * radial.v[:, None]))
+    dk = spectral(matrix(effective)) * groups(radial.j, radial.v.size)
+    # Bound the nonlinear remainder in pre-normalization coordinates.
+    u = spectral(matrix(raw * radial.v[:, None]))
+    ra = u * x.r
+    ga = u * x.g + projection.gain * groups(radial.j, radial.v.size) * x.r
+    root = arb(width).sqrt()
+    hessians = []
+    for i in range(heads):
+        floor = max(arb(eps).sqrt().lower(), (scale[i] - ra / root).lower())
+        h = curvature * maximum(weights[i] * gain**2)
+        grad_bound = norm(b[i]) + h * ra / floor
+        hessians.append((h + 3 * grad_bound / root) / floor**2)
+    hessian = maximum(hessians)
+    r = k * x.r + hessian * ra**2 / 2
+    g = k * x.g + dk * x.r + hessian * ra * (ga + groups(a[1:].reshape(len(x.j), -1), heads))
+    return Jet(np.vstack([value, jac]), r, g)
 
 
 def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
@@ -186,17 +234,22 @@ def graph_attention(logits, windows, eps, values):
     out = sum(multiply(u, Jet(weights[:, i])).a for i, u in enumerate(us))
     rz, gz = hypot(z.r for z in logits), hypot(z.g for z in logits)
     # Add a null entry with logit log(eps)+max(z). Softmax has gain <= 1/2.
-    # Its restricted Jacobian J=diag(p)-pp^T has Lipschitz constant <= 3 in p.
     if len(logits) == 1:
         # The primal is independent of the logit. The detached shift in
         # the backward program leaves a small epsilon-dependent factor.
         return multiply(us[0], Jet(weights[:, 0], arb(0), maximum((p * (1 - p)).flat) * gz))
-    dr = rz / arb(2).sqrt()
+    # The maximum shifts only the null logit. Its softmax column has
+    # gain <= p_null on the real edges, even if the maximizer changes.
+    null = eps / min(win.v[0].lower() for win in windows)
+    dr = rz * min((1 / arb(2).sqrt()).upper(), (arb(1) / 2 + null).upper())
     tangent = groups(dz, heads)
-    dg = gz / 2 + 3 * dr * tangent
+    # Delta J = diag(delta) - delta p^T - (p+delta) delta^T.
+    centered = dz - (p * dz).sum(axis=1, keepdims=True)
+    row = groups(centered.reshape(len(dz), -1), p.size)
+    probability = min(arb(1), (groups(p, heads) + dr).upper())
+    dg = gz / 2 + dr * (row + probability * tangent)
     # Sum the probability perturbations against centered messages. Their
     # sum over real edges is minus the variation of the tiny null mass.
-    null = eps / min(win.v[0].lower() for win in windows)
     dr0 = 2 * null * rz
     dg0 = dr0 * tangent + null * (dr * tangent + gz)
     u = np.stack([v.a for v in us])
