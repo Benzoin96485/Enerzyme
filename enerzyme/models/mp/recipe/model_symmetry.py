@@ -189,6 +189,11 @@ def _embedding_contract(layer):
 
 
 def _pair_contract(layer):
+    if type(layer) in (L.GRACERadialLayer, L.PairChemicalRadialLayer, L.EdgeEnergyReduceLayer,
+                       L.EdgeReadout, L.GRACEEnergyReadout):
+        from .sparse_symmetry import layer_contract
+
+        return layer_contract(layer)
     if type(layer) in (L.DPA3RadialLayer, L.DPA4RadialLayer, L.DPA4ProjectionLayer,
                         L.DPA4CRadialLayer, L.HyFFRadialLayer):
         from .moment_symmetry import radial_contract
@@ -711,6 +716,17 @@ class _Pipeline:
                                layer_weights=layer.layer_weights)
             if rule and type(layer) is L.CAMPRadialLayer:
                 literal = dict(cutoff=layer.cutoff_sr, path_counts=layer.path_counts, window_before_projection=True)
+            if rule and type(layer) is L.EdgeEnergyReduceLayer:
+                literal = dict(center="idx_i_sr", average=layer.avg_num_neighbors, pair_symmetry=layer.pair_symmetry,
+                               accumulation_precision=layer.accumulation_precision)
+                dependencies = [inputs["Eij"], inputs["idx_i_sr"]]
+            if rule and type(layer) is L.GRACERadialLayer:
+                literal = dict(cutoff=layer.cutoff_sr, basis=layer.basis, count=layer.n_basis,
+                               window_order=layer.cutoff_order, widths=list(layer.widths))
+            if rule and type(layer) is L.GRACEEnergyReadout:
+                literal = dict(head=layer.head, densities=layer.n_densities)
+                if layer.head == "finnis_sinclair":
+                    literal.update(exponents=list(layer._exponents), epsilon=layer.epsilon)
             if rule and type(layer) in (L.DPA3RadialLayer, L.DPA4RadialLayer, L.DPA4CRadialLayer, L.HyFFRadialLayer):
                 from .moment_symmetry import radial_options
 
@@ -734,6 +750,8 @@ class _Pipeline:
                           info["operation"], rule, issue, literal)
             if rule and type(layer) in (L.DPA3RadialLayer, L.DPA4RadialLayer, L.DPA4CRadialLayer):
                 self.values[key]["layout_inputs"] = [inputs["atom_embedding"]]
+            if rule and type(layer) is L.EdgeEnergyReduceLayer:
+                self.values[key]["layout_inputs"] = [inputs["Za"]]
             role = {"Dij": "Dij_lr", "vij": "vij_lr"}.get(field, field)
             self.fields[target] = role, key
             info["outputs"][target] = key
@@ -966,7 +984,7 @@ class _Pipeline:
 
     def check_programs(self, programs):
         """Reject stale public recipe metadata without rebuilding trainable modules."""
-        from . import cartesian_symmetry, focus_symmetry, moment_symmetry
+        from . import cartesian_symmetry, focus_symmetry, moment_symmetry, sparse_symmetry
         from .coupling_symmetry import PRODUCTS, check_products
         from .spherical_symmetry import TABLE_OPS, checked_tables
 
@@ -993,6 +1011,11 @@ class _Pipeline:
                         "The multipole response needs matching pair inputs and kernel options.")
         cache = {}
         for index, (name, program) in enumerate(programs.items()):
+            try:
+                with torch.device("cpu"):
+                    sparse_symmetry.check(program, self, name, index)
+            except (ValueError, AttributeError, KeyError, TypeError, IndexError) as error:
+                raise _Unsupported(f"Block {name} — {error}") from error
             if any(op.kind == "axial_product" for op in program.ops):
                 self.check_axial_tables(name, program)
             if any(op.kind in PRODUCTS for op in program.ops):

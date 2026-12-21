@@ -36,6 +36,49 @@ def _unknown(src, other):
         require_rewrites(verify_rewrite(src, other))
 
 
+@pytest.mark.parametrize("name,expected", [
+    ("allegro", {"weighted_channels_sum"}),
+    ("grace", {"degree_modulate_sum", "exchange_cg", "shared_cg"}),
+    ("grace_fs", {"degree_modulate_sum", "exchange_cg", "shared_cg"}),
+])
+def test_sparse_rewrites_keep_lift_owner_and_aliases(name, expected):
+    _, programs, fuse = search_inputs(_model(name))
+    ref, variants, _ = enumerate_rewrites(programs, fuse_edges=fuse, projections=False, algebra=True, max_variants=64)
+    seen = set()
+    for alt in variants:
+        result = verify_alternative(ref, replace(alt, sites=()))
+        require_rewrites(result)
+        for key, dst in alt.blocks.items():
+            src = programs[key]
+            for kind in expected.intersection(op.kind for op in dst.ops) - seen:
+                seen.add(kind)
+                assert kind in result["laws"]
+                _unknown(src, _edit(dst, kind, lambda op: replace(op, literal=None)))
+                if kind == "weighted_channels_sum":
+                    _unknown(src, _edit(dst, kind, lambda op: replace(op, literal=dict(op.literal, name="initial"))))
+                elif kind == "shared_cg":
+                    _unknown(src, _edit(dst, kind, lambda op: replace(op, literal=dict(op.literal, exchange=1))))
+                elif kind == "degree_modulate_sum":
+                    _unknown(src, _edit(dst, kind, lambda op: replace(op, inputs=op.inputs[::-1])))
+    assert seen == expected
+
+
+def test_exchange_requires_the_same_value_even_after_combining_rules():
+    _, programs, _ = search_inputs(_model("grace"))
+    src, = programs.values()
+    # Same domain, width and irreps, but two independent input values.
+    assert src.ports["mix_pair"] == src.ports["atomic"]
+    src = _edit(src, "sparse_cg", lambda op: replace(op, inputs=("mix_pair", "atomic")))
+    _unknown(src, _edit(src, "sparse_cg", lambda op: replace(op, kind="exchange_cg")))
+
+    def shared(exchange):
+        return _edit(src, "sparse_cg", lambda op: replace(
+            op, kind="shared_cg", literal=dict(lmax=op.literal, exchange=exchange)))
+
+    require_rewrites(verify_rewrite(src, shared(False)))
+    _unknown(src, shared(True))
+
+
 def test_static_plans_for_all_inline_and_standalone_programs():
     root = Path(__file__).parents[1] / "enerzyme/config"
     for path in sorted(root.glob("recipe_*.yaml")) + sorted((root / "recipes").glob("*.yaml")):

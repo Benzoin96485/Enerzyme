@@ -13,6 +13,9 @@ from .symmetry import ACTIONS
 # by name, including the standard layer implementations checked by _Pipeline.
 # The calculus is local to a smooth branch (fixed indices, masks and charts).
 _CHAIN = frozenset("""
+    PairChemicalRadialLayer EdgeReadout EdgeEnergyReduceLayer GRACERadialLayer GRACEEnergyReadout
+    weighted_channels channel_product degree_mix degree_modulate degree_scalars species_linear sparse_cg
+    group_sparse_cg roll_channels
     model_input initial input feature ReadoutHead RandomAtomEmbedding OneHotAtomEmbedding
     NuclearEmbedding ElectronicEmbedding AtomicStateEmbeddingLayer ChargeSpinEmbeddingLayer GatherAtomEmbedding
     ZBLRepulsionEnergyLayer ScreenedZBLRepulsionEnergyLayer StandardZBLRepulsionEnergyLayer
@@ -185,11 +188,14 @@ def analyze_derivatives(report):
         node = values[key]
         extrema = node["operation"] == "vector_norm" and node.get("literal", {}).get("norm_type") == "max_min"
         selection = node["operation"] == "selection" and node["rule"] in ("views", "multipoles", "triplets")
+        fractional = (node["operation"] == "GRACEEnergyReadout"
+                      and (node.get("literal") or {}).get("head") == "finnis_sinclair")
         focus = node["operation"] == "attention" and (node.get("literal") or {}).get("normalization") == "dpa4"
         if focus or node["operation"] == "degree_rms":
             result["fp32_reductions"].append(key)
         if (node["rule"] in _SWITCHES or extrema or selection
-                or focus or node["operation"] in (
+                or focus or fractional or node["operation"] in (
+                    "GRACERadialLayer",
                     "channel_max", "SubgraphRadialLayer", "CAMPRadialLayer", "cartesian_dyad",
                     "DPA3RadialLayer", "DPA4RadialLayer", "DPA4CRadialLayer", "HyFFRadialLayer",
                     "clamp", "where_lt", "switch_window", "degree_rms")):

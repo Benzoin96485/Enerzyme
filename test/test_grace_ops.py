@@ -47,6 +47,21 @@ def test_chebyshev_matches_the_closed_form_and_the_window_closes():
     assert torch.isfinite(bessel).all()
 
 
+def test_spherical_bessel_response_at_small_distance():
+    from enerzyme.models.grace.radial import spherical_bessel_basis
+
+    for dtype in (torch.float32, torch.float64):
+        r = torch.tensor([0., 1.e-9, 1.e-7, 1.e-5], dtype=dtype, requires_grad=True)
+        values = spherical_bessel_basis(r, 3, 5.)
+        for n in (1, 2, 3):
+            omega = math.pi * n / 5
+            d1, = torch.autograd.grad(values[:, n - 1].sum(), r, create_graph=True)
+            d2, = torch.autograd.grad(d1.sum(), r, retain_graph=True)
+            curvature = -math.sqrt(2. / 5) * omega**3 / 3
+            torch.testing.assert_close(d1, r * curvature, rtol=1.e-6, atol=0.)
+            torch.testing.assert_close(d2, torch.full_like(r, curvature), rtol=1.e-6, atol=0.)
+
+
 def test_radial_functions_vanish_at_the_cutoff():
     from enerzyme.models.grace.radial import RadialEmbedding
 

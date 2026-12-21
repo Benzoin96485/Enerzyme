@@ -39,6 +39,10 @@ _LAWS = {
     "species_projection": "Partition the first affine by input columns, look up endpoint terms and add bias once.",
     "concat_many": "Flatten the private concatenations without permuting or duplicating feature columns.",
     "neighbor_degree_sum": "Move a scalar presence mask to the gates and contract each complete degree.",
+    "weighted_channels_sum": "Reduce each weighted irrep over the same receivers before concatenating.",
+    "degree_modulate_sum": "Sum each sender channel times its radial gate and harmonic over the same receivers.",
+    "exchange_cg": "For the same input twice, add the weighted transposed reverse bank to the forward bank.",
+    "shared_cg": "Reuse an ordered outer product across output banks, preserving all path weights and slots.",
     "transport_sum": "Sum the directional and sender contributions with their respective scalar gates.",
     "share_outer": "Use the same dyad for both contractions u^T A u and u^T B u.",
     "compact_cloud_pairs": "Removed pairs have zero envelope, zero attention mass and zero messages. "
@@ -370,6 +374,37 @@ class _Check:
                  and _same(moved.literal, dict(name=layer.name, **options)), "Different inverse or channel map.")
         return moved
 
+    def lift_sum(self, op):
+        root = self.original(op.name, "sum_receiver")
+        _require(len(root.inputs) == 1 and root.literal is None, "Changed receiver reduction.")
+        lift = self.consume(root.inputs[0], op.kind.removesuffix("_sum"))
+        options = (dict(name=lift.name, width=lift.literal) if op.kind == "weighted_channels_sum"
+                   else lift.literal)
+        _require(op.inputs == lift.inputs and _same(op.literal, options),
+                 "Different lift inputs, owner or degree layout.")
+        self.outputs(op, op.kind, lift=lift.name, reduction=root.kind)
+
+    def sparse_product(self, op):
+        from .products import coupling, exchange, shared_pairs
+
+        src = self.original(op.name, "sparse_cg", "exchange_cg")
+        _require(op.inputs == src.inputs, "Changed ordered product inputs.")
+        product = coupling(src, self.source.ports)
+        if op.kind == "shared_cg":
+            folded = op.literal["exchange"]
+            _require(type(folded) is bool and _same(op.literal, dict(lmax=src.literal, exchange=folded))
+                     and (folded or src.kind == "sparse_cg"), "Changed shared product options.")
+        else:
+            _require(src.kind == "sparse_cg" and _same(op.literal, src.literal), "Changed exchange layout.")
+            folded = True
+        # Search may apply both transformations to one instruction. Validate
+        # the alias requirement even when the intermediate op has disappeared.
+        pairs = exchange(src, product) if folded else ()
+        _require(not folded or pairs, "Exchange requires a repeated input and reversed paths.")
+        groups = shared_pairs(product, folded=folded) if op.kind == "shared_cg" else ()
+        _require(op.kind != "shared_cg" or groups, "No common ordered pair to share.")
+        self.outputs(op, op.kind, exchanged=len(pairs), shared=len(groups))
+
     def local(self, op):
         if op.kind == "so2_linear":
             src = self.old.producer(op.name, "so2_linear")
@@ -385,6 +420,10 @@ class _Check:
         if op.kind in ("compact_cloud_pairs", "gaussian_overlap"):
             return self.cloud(op)
         _require(len(op.outputs) == 1, f"Unverified multi-output {op.kind}.")
+        if op.kind in ("exchange_cg", "shared_cg"):
+            return self.sparse_product(op)
+        if op.kind in ("weighted_channels_sum", "degree_modulate_sum"):
+            return self.lift_sum(op)
         if op.kind in ("head_dot", "component_head_dot", "head_mul", "mul"):
             return self.contraction(op)
         if op.kind == "factored_contraction":
