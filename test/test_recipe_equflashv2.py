@@ -56,10 +56,11 @@ def _models(device, copy_major=True):
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(24)
         params, layers = default_params("equflashv2")
-        if copy_major:
-            core = next(layer["params"] for layer in layers if layer["name"] == "Core")
-            for key in ("nonlinear_kwargs", "ff_nonlinear_kwargs"):
-                core[key] = {"copy_major": True}
+        core = next(layer["params"] for layer in layers if layer["name"] == "Core")
+        for key in ("nonlinear_kwargs", "ff_nonlinear_kwargs"):
+            assert core[key] == {"copy_major": True}
+            if not copy_major:
+                del core[key]
         native = build("equflashv2", layers, params).double().to(device)
         variants = []
         for optimize in (False, True):

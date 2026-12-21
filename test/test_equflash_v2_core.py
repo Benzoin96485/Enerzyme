@@ -394,8 +394,18 @@ def test_nequip_interaction_honors_after_nonlinear():
     assert isinstance(identity.project, nn.Identity)
 
 
+def test_two_copy_reproducer_has_a_single_degree_control():
+    from scripts.check_equflashv2_gate import run
+
+    for row in run():
+        assert row["angular_norm"] > 0
+        if row["implementation"] == "legacy" and "2e" in row["target"]:
+            assert row["relative_error"] > .1 and row["split_max_error"] > .1
+        else:
+            assert row["relative_error"] < 3.e-6 and row["split_max_error"] == 0.
+
+
 def test_copy_major_bilinear_gate_preserves_wigner_action_across_degrees():
-    from e3nn import o3
     from enerzyme.models.equflash.interaction_v2 import BiLinearGate
 
     torch.manual_seed(73)

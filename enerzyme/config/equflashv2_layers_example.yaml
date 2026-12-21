@@ -41,10 +41,12 @@ Modelhub:
             conv_type: full
             sc_type: identity
             nonlinear_type: bilinear_gate
+            nonlinear_kwargs: {copy_major: true}
             nonlinear_scale: 1.0
             after_nonlinear: linear
             feedforward_type: feedforward
             ff_nonlinear_type: bilinear_gate
+            ff_nonlinear_kwargs: {copy_major: true}
             radial_hidden: [32, 32]
             denominator: 1.0
             train_denominator: false

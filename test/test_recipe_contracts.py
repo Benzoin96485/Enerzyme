@@ -135,11 +135,26 @@ def test_legacy_split_checks_both_factors_independently(higher, broken):
     assert all("issue" not in v for v in analyze_symmetry(spec)["values"].values())
 
 
-def test_legacy_named_layout_is_a_counterexample_with_a_consistent_gradient():
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_legacy_named_layout_is_a_counterexample_with_a_consistent_gradient(backend):
     from enerzyme.models.ff import build_model
     from enerzyme.models.mp.recipe import require_gradient_consistency
+    from enerzyme.models.presets import default_params
 
-    model = build_model("equflashv2", build_params=dict(block_backend="recipe"), verbose=0)
+    params, layers = default_params("equflashv2")
+    params["block_backend"] = backend
+    current = build_model("equflashv2", build_params=params, verbose=0)
+    require_symmetry(analyze_symmetry(current), "E(3)", "permutation")
+    core = next(layer["params"] for layer in layers if layer["name"] == "Core")
+    for key in ("nonlinear_kwargs", "ff_nonlinear_kwargs"):
+        del core[key]
+    model = build_model("equflashv2", layers, params, verbose=0)
+    with pytest.warns(UserWarning, match="uses copy_major=False"):
+        current.load_state_dict(model.state_dict(), strict=True)
+    with pytest.warns(UserWarning, match="no layout metadata"):
+        current.load_state_dict(dict(model.state_dict()), strict=True)
+    with pytest.warns(UserWarning, match="uses copy_major=True"):
+        model.load_state_dict(current.state_dict(), strict=True)
     report = analyze_symmetry(model)
     require_gradient_consistency(report)
     with pytest.raises(ValueError, match="rotation violated.*copy_major"):

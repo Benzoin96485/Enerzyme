@@ -8,6 +8,7 @@ interaction and feed-forward blocks. Radial weights use the shared
 
 from __future__ import annotations
 
+import warnings
 from typing import Optional, Sequence
 
 import torch
@@ -179,6 +180,25 @@ class BiLinearGate(nn.Module):
         self.irreps_in = (gate + self.scalar + doubled).simplify()
         self.irreps_out = (self.scalar + self.produced).simplify()
         self._higher_layout = tuple((mul, ir.dim) for mul, ir in self.higher)
+
+    def _save_to_state_dict(self, destination, prefix, keep_vars):
+        super()._save_to_state_dict(destination, prefix, keep_vars)
+        # The gate owns no layout-dependent parameters. Record the split
+        # alongside the PyTorch module version without adding tensor keys.
+        if hasattr(destination, "_metadata"):
+            destination._metadata[prefix[:-1]]["copy_major"] = self.copy_major
+
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, *args, **kwargs):
+        saved = local_metadata.get("copy_major")
+        if len(self.higher) > 1 and saved != self.copy_major:
+            description = "has no layout metadata" if saved is None else f"uses copy_major={saved}"
+            warnings.warn(
+                f"EquFlashV2 gate checkpoint {description}. The configured copy_major={self.copy_major} "
+                "will be used. Check nonlinear_kwargs and ff_nonlinear_kwargs against the training "
+                "configuration. A different split changes energies and forces.",
+                UserWarning, stacklevel=3,
+            )
+        super()._load_from_state_dict(state_dict, prefix, local_metadata, *args, **kwargs)
 
     def forward(self, features: Tensor) -> Tensor:
         gate_dim = self.weight_numel
