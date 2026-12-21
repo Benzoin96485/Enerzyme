@@ -9,12 +9,14 @@ Unchanged operations retain their original inputs, options, names and order.
 from dataclasses import asdict, is_dataclass, replace
 
 from ..dataflow import Dataflow
+from . import boundary_preservation
 from .contractions import REDUCTIONS, from_op
 from .ir import check_recipe
 from .optimize import greedy, plan
 
 
 _LAWS = {
+    **boundary_preservation.LAWS,
     "contract_kernel": "The same axes, channel partition and named factors define the same contraction.",
     "so2_contraction": "Keep order zero unchanged. Each signed pair maps to (Ax - By, Bx + Ay).",
     "rotate_before_map": "An order-independent channel map commutes with rotation and order selection "
@@ -577,6 +579,55 @@ def _regions(binding):
         yield name, source, f"blocks.{i}", "fn", binding["bindings"][name]
 
 
+def _bound_proof(source, target, core, owner, name, paths, fn):
+    # subprogram retains the parent symbol table. Two identical regions
+    # can come from different parent blocks. Preserve every port used on
+    # either side, including eliminated intermediates.
+    used = set()
+    for program in (source, target):
+        used.update(program.returns)
+        used.update(program.fixed_inputs)
+        for op in program.ops:
+            used.update(op.inputs)
+            used.update(op.outputs)
+
+    def region(program):
+        return replace(program, ports={k: v for k, v in program.ports.items() if k in used})
+
+    if "boundary" not in core.block_recipe:
+        return verify_rewrite(region(source), region(target))
+    try:
+        # The planner proposes an intermediate, never a certificate. Verify
+        # its input, the native substitutions, and the saved endpoint in turn.
+        middle, _ = plan(source, True)
+        steps = _prove(source, middle)
+        supplied, facts = boundary_preservation.specialize(middle, core, owner, name, paths, fn)
+        steps.extend(facts)
+        steps.extend(_prove(region(supplied), region(target)))
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+        return dict(status="unknown", reason=str(exc))
+    return dict(status="certified", steps=steps)
+
+
+def _bound_paths(source, target, paths, actual):
+    if paths == actual:
+        return True
+    # Only a concat of two projections onto the same native grid may
+    # discharge a binding by keeping its sibling's projector.
+    expected = paths.copy()
+    for op in target.ops:
+        if op.kind != "s2_grid" or "projector" not in op.literal:
+            continue
+        concat = next((s for s in source.ops if s.outputs == op.outputs and s.kind == "concat"), None)
+        if concat is None or len(concat.inputs) != 2:
+            continue
+        left, right = concat.inputs
+        if (left == op.literal["projector"] and left in actual and paths.get(right) == actual[left]
+                and sum(s.kind == "s2_grid" and s.name in (left, right) for s in source.ops) == 2):
+            expected.pop(right, None)
+    return expected == actual
+
+
 def _bound_blocks(core):
     from ...preset_source import checked_source
     from .bind import _check_paths
@@ -591,27 +642,11 @@ def _bound_blocks(core):
         fn = getattr(owner, attr)
         _check_paths(owner, paths, name)
         target, actual, code = fn.meta["enerzyme_bound_ir"]
-        # A shared projector can eliminate a second use of the same table.
-        valid = (all(paths.get(k) == v for k, v in actual.items())
-                 and set(actual.values()) == set(paths.values()))
+        valid = _bound_paths(source, target, paths, actual)
         if not valid or fn.code != code:
             proof = dict(status="unknown", reason="Different parameter paths or stale lowering metadata.")
         else:
-            # subprogram retains the parent symbol table. Two identical
-            # regions can come from different parent blocks. Preserve every
-            # port used on either side, including eliminated intermediates.
-            used = set()
-            for program in (source, target):
-                used.update(program.returns)
-                used.update(program.fixed_inputs)
-                for op in program.ops:
-                    used.update(op.inputs)
-                    used.update(op.outputs)
-
-            def region(program):
-                return replace(program, ports={k: v for k, v in program.ports.items() if k in used})
-
-            proof = verify_rewrite(region(source), region(target))
+            proof = _bound_proof(source, target, core, owner, name, paths, fn)
         blocks[name] = dict(proof, owner=path, attribute=attr)
     return dict(_report(blocks), schedule=list(core.schedule))
 

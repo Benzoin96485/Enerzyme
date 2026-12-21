@@ -101,7 +101,8 @@ def bind(core, cutoff, name):
         return _FocusStep(block.module, block._fn) if isinstance(block, FnBlock) else block
 
     bindings = {key: paths.copy() for key in ports}
-    bind_interactions(core, name, spec, ports, bindings, seed=seed, head=head, prepare=prepare)
+    boundary = dict(smooth_direction="smooth_edge_direction", gram_tables="readout") if name == "dpa4c" else None
+    bind_interactions(core, name, spec, ports, bindings, seed=seed, head=head, prepare=prepare, boundary=boundary)
     core._joint_cpu_force_inference = True
     core._joint_cuda_force_inference = True
     if name == "dpa4":

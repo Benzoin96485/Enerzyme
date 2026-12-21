@@ -74,6 +74,38 @@ the adapter's specialization, transfers between regions, fallback paths
 and faithful generation of executable code. Missing evidence or changed
 bindings leave the check unresolved.
 
+How native inputs replace expressions
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For a region with a declared boundary, the planner proposes an
+intermediate block :math:`M`. The checker verifies the rewrite from the
+source to :math:`M`, checks the substitutions below against the live
+modules, then compares the substituted block to the recorded target.
+All three checks must succeed. The names in the report describe which
+identities were used.
+
+* **buffer_scale** checks a positive, fixed scalar :math:`s` against
+  the literal in the source. The caller supplies :math:`s` for
+  :math:`sx` and :math:`1/s` for :math:`x/s`. Changing the embedding buffer
+  requires a new proof.
+* **dense_activation** identifies :math:`\sigma(Wx+b)` with the call to
+  its original dense module. The affine result must have a single
+  consumer. The checker inspects the weights, bias, activation and hooks.
+* **cached_dyad** replaces :math:`\hat r^{\otimes k}` by the corresponding
+  embedding output. Both sides use the same zero-vector convention.
+  Ranks must be consecutive and the flattened Cartesian axes retain
+  their order in the :math:`3^k` rows of each edge.
+* **smooth_direction** checks the provider and the mapped displacement
+  for :math:`r/\sqrt{r^\top r+\epsilon^2}`. The guard must agree exactly.
+  Other consumers of the raw vector would invalidate the substitution.
+* **packed_gram** takes the upper triangle of :math:`G=X^\top X` in
+  row order, storing :math:`G_{ii}` and :math:`\sqrt 2\,G_{ij}` for
+  :math:`i<j`. The degree offsets, column indices and off-diagonal mask
+  are checked against the live tables.
+* **unused_views** records removal of unread split selections,
+  transposes and unflatten operations before saving the executable graph.
+  No value reaching the returned tuple may be removed.
+
 Check the proof obligations
 ----------------------------
 

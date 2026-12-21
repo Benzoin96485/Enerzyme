@@ -135,7 +135,8 @@ def bind(core, cutoff, name):
     ops.append(["projected", "species_linear", invariants,
                 dict(elements=core.max_Za + 1, width=core.n_densities, bias=True)])
     bind_interactions(core, name, spec, ports, bindings, seed=dict(neighbor_scale="avg_n_neigh"),
-                      head=dict(projected="density.linear"), interaction_program="products")
+                      head=dict(projected="density.linear"), interaction_program="products",
+                      boundary=dict(neighbor_scale="divide"))
     # Splitting the CPU coordinate derivative is faster for the tested
     # product ladders. Keep the native CPU path and the CUDA override.
     core._joint_cuda_force_inference = True

@@ -209,9 +209,27 @@ _FUNCTIONAL = {
 }
 
 
+def _prune_unused_views(graph):
+    """Remove only unread tensor views, before recording the lowered graph."""
+    removed = []
+    for node in reversed(list(graph.nodes)):
+        if node.users:
+            continue
+        if node.op == "call_method" and node.target in {"transpose", "unflatten"}:
+            removed.append(node.target)
+        elif (node.op == "call_function" and node.target is operator.getitem
+              and isinstance(node.args[0], fx.Node) and node.args[0].target is torch.split
+              and type(node.args[1]) is int):
+            removed.append("split_item")
+        else:
+            continue
+        graph.erase_node(node)
+    return tuple(removed)
+
+
 def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_edges=True, borrowed=False,
           bindings=None, radial_sources=None, functional_activations=False, emit_bound_module=None,
-          return_degrees=False, prune_inputs=False, emit_bound_op=None, mapping_paths=()):
+          return_degrees=False, prune_inputs=False, emit_bound_op=None, mapping_paths=(), prune_views=False):
     # A preset can lend its own module tree instead of the op_* namespace.
     # Resolve paths on each call so assign=True loads and device moves work.
     used = set()
@@ -241,6 +259,7 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
     reads = {key for op in program.ops for key in op.inputs}.union(program.returns)
     if "direction" in reads:
         values["direction"] = graph.call_method("unsqueeze", (unit, -1))
+    extra_names = tuple(extra_names)
     for idx, name in enumerate(extra_names):
         values[name] = call(operator.getitem, (extra, idx))
     gathers = {"sender": j, "receiver": i, "incoming": incoming, "outgoing": outgoing}
@@ -579,10 +598,14 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
     for node in graph.nodes:
         if node.op == "call_function" and getattr(node.target, "__module__", "").startswith("enerzyme."):
             node.meta["is_wrapped"] = True
+    removed = _prune_unused_views(graph) if prune_views else ()
     graph.lint()
     fn = fx.GraphModule(modules, graph)
     if bindings is not None:
         # Retain the actual typed target and borrowed paths. Re-running plan()
         # on the template can select different rewrites or stage boundaries.
         fn.meta["enerzyme_bound_ir"] = (program, dict(bindings), fn.code)
+        fn.meta["enerzyme_extra_inputs"] = extra_names
+        if removed:
+            fn.meta["enerzyme_unused_views"] = removed
     return fn

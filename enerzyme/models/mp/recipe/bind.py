@@ -465,7 +465,7 @@ def interaction_adapter(name):
 
 
 def bind_interactions(core, name, spec, ports, bindings, *, seed, head=None, prepare=None,
-                      interaction_program=None, embedding_program=None, embedding_ports=None):
+                      interaction_program=None, embedding_program=None, embedding_ports=None, boundary=None):
     """Resolve the declared boundary once for execution, rewriting and calibration."""
     _check_paths(core.embed, seed, "embedding")
     if len(ports) != len(core.blocks) or ports.keys() != bindings.keys():
@@ -484,6 +484,10 @@ def bind_interactions(core, name, spec, ports, bindings, *, seed, head=None, pre
         # Slices of a single checked program can have different state types
         # at each boundary (e.g. a growing history or changing irreps).
         info["interaction_program"] = interaction_program
+    if boundary:
+        # These declarations describe native inputs and parameter owners.
+        # The checker must still verify the IR and live providers separately.
+        info["boundary"] = boundary
     if head is not None:
         _check_paths(core.head, head, "head")
         info["head_bindings"] = head
