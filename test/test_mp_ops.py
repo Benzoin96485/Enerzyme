@@ -26,6 +26,33 @@ def _edges(n_nodes=7, n_edges=40, width=5, dtype=torch.float64, seed=0):
     return src, index
 
 
+@pytest.mark.parametrize("reduce, sign", [("amax", 1.), ("amin", -1.)])
+@pytest.mark.parametrize("fill", [0., 2.])
+def test_scatter_extrema_exclude_initial_from_tie_count(dtype, reduce, sign, fill):
+    index = torch.tensor([0, 0, 2, 2])
+    offsets = torch.tensor([[0., -1., 0., 0.], [-1., -2., 1., 0.]], dtype=dtype)
+    src = (fill + sign * offsets).requires_grad_()
+    out = scatter_mod.scatter_reduce(src, index, 3, dim=-1, reduce=reduce, fill=fill)
+    torch.testing.assert_close(out, fill + sign * src.new_tensor([[0., 0., 0.], [-1., 0., 1.]]))
+    grad, = torch.autograd.grad(out.sum(), src)
+    torch.testing.assert_close(grad, src.new_tensor([[1., 0., .5, .5], [1., 0., 1., 0.]]))
+
+    # An explicitly included floor is a real competitor.
+    out = scatter_mod.scatter_reduce(src, index, 3, dim=-1, reduce=reduce, fill=fill, include_self=True)
+    grad, = torch.autograd.grad(out.sum(), src)
+    torch.testing.assert_close(grad, src.new_tensor([[.5, 0., 1/3, 1/3], [0., 0., 1., 0.]]))
+
+
+def test_scatter_extrema_masked_segments_and_double_backward():
+    index = torch.tensor([0, 0, 2])
+    x = torch.tensor([0., -1., -torch.inf], dtype=torch.double, requires_grad=True)
+    y = scatter_max(x, index, 3)
+    torch.testing.assert_close(y, x.new_tensor([0., 0., -torch.inf]))
+    grad, = torch.autograd.grad(y[0].square(), x, create_graph=True)
+    hess, = torch.autograd.grad(grad.sum(), x)
+    torch.testing.assert_close(hess, x.new_tensor([2., 0., 0.]))
+
+
 @pytest.mark.parametrize("with_null", [False, True])
 def test_segment_softmax_with_envelope_matches_dense_values_and_gradients(with_null):
     logits = torch.tensor([[5., -2., 1., 3.], [-4., 2., 1., 1.]], dtype=torch.float64, requires_grad=True)
