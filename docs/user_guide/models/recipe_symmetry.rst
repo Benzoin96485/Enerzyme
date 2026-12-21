@@ -560,6 +560,88 @@ as every edge cancels the common shift. A small stabilizer can have
 an undetectable effect in a particular floating-point experiment.
 The symbolic condition still applies.
 
+How small is the missing maximum response?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Each ``detached_max`` diagnostic includes a ``max_response`` record.
+On a smooth branch let :math:`D` be the sum of the shifted, nonnegative
+masses **before** adding :math:`\epsilon`, including a shifted null
+alternative if present. Let :math:`a` be the vector of returned edge
+probabilities of a single receiver and head before the final window
+or weight dropout. The missing Jacobian is the outer product
+
+.. math::
+
+   J_{\rm total}-J_{\rm AD}
+   =-\frac{\epsilon}{D+\epsilon} a\,D_Rm .
+
+Since :math:`\|a\|_1\le D/(D+\epsilon)`, a certified lower bound
+:math:`L\le D` gives a coefficient per unit maximum derivative of
+
+.. math::
+
+   \|\partial_m a\|_1\le\sup_{D\ge L}\frac{\epsilon D}{(D+\epsilon)^2}
+   =\frac{\epsilon t}{(t+\epsilon)^2},\qquad
+   t=\max(\epsilon,L),\qquad \epsilon>0 .
+
+The derivative of the rational function changes sign at
+:math:`D=\epsilon`. The checker evaluates this upper bound with rational
+arithmetic and rounds upward. Use a stronger proven mass floor with
+
+.. code-block:: python
+
+   from enerzyme.models.mp.recipe import softmax_shift_bound
+
+   print(softmax_shift_bound(1e-16, mass_lower=0.0))  # 0.25
+   print(softmax_shift_bound(1e-16, mass_lower=0.1))  # about 1e-15
+
+For ``softmax_receiver`` at least one term is one in a nonempty
+segment. The same lower bound holds for ``attention`` with
+``normalization: softmax`` because its maximum includes log window
+weights on active edges and any null logit. Account for
+:math:`D_R\log w` if an active window sets the maximum.
+A hard denominator floor below one on the unweighted receiver cannot
+activate. With a higher floor use one as a response bound on smooth
+branches. Ties and clamp boundaries require separate treatment.
+
+In ``graph_softmax`` the maximum precedes exponential rescaling.
+For logits :math:`(0,\log\epsilon)`, windows :math:`(0,1)` and
+:math:`0<\epsilon<1`, the first edge sets the maximum, the second
+supplies :math:`D=\epsilon` and the response magnitude is
+:math:`1/4`, even after the final window. This is a worst-case local
+example. To estimate a force error use reachable logits and windows,
+propagate :math:`D_Rm`, and include later maps. For arbitrary final
+window or dropout gains multiply by the largest absolute gain.
+
+Testing the restored maximum derivative
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+When validating the correction, check that the reference differentiates
+the maximum itself correctly. For :math:`z=(0,-1)` the unique maximizer
+has derivative one. On PyTorch 2.13.0 CPU in double precision we found
+that a zero-initialized raw scatter maximum with
+``include_self=False`` assigned it one half. The excluded initial value
+entered the backward tie count. See
+`PyTorch issue 209400 <https://github.com/pytorch/pytorch/issues/209400>`_.
+The standalone :download:`verify_scatter_extrema.py <../../../example/compiler/verify_scatter_extrema.py>`
+only requires PyTorch. Run it on each target device from the repository
+root, replacing ``cpu`` with ``cuda`` for a GPU.
+
+.. code-block:: bash
+
+   python example/compiler/verify_scatter_extrema.py --device cpu
+
+The probe checks both extrema, nonzero fills and real ties. Translating
+all sources together gives slope one even at a tie. For tracked extrema
+with an excluded destination, Enerzyme uses a neutral infinity so no
+finite winner can equal the initializer. An occupancy mask restores the
+requested fill for empty segments. Explicitly included floors and
+detached maxima keep their original evaluation. The probe concerns
+automatic differentiation and does not measure rotational error.
+
+TECE phases and the preset audit
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 For TECE positive order :math:`m`, denote each signed pair by
 :math:`z_m=x_m+i y_m`. A shared scalar gate multiplies both components.
 Products of orders :math:`p,q` give :math:`z_p z_q` at :math:`p+q`
@@ -1445,8 +1527,26 @@ under a frame change, ``0.exchange.world`` is ``invariant`` and the
 output's ``gauge`` is ``certified``. An unresolved premise gives
 ``unknown`` and a ``gauge_blocker`` pointing into ``values``. A program
 without a frame contract rejects a strict ``gauge`` request.
-The polar backend keeps its signed-order cancellation as an open
-premise even on a branch with a differentiable frame.
+
+For a deterministic polar chart you can also run
+
+.. code-block:: bash
+
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipes/polar_quadrature.yaml \
+       --require-symmetry 'E(3)' --require-symmetry gauge
+
+The chart uses the unit bond :math:`u` above the length clamp,
+a least-aligned Cartesian axis :math:`h` and
+:math:`x=(u\times h)/\|u\times h\|`. Its rows
+:math:`(x,u,x\times u)` form a proper orthogonal frame.
+Every choice at a tie differs by a transverse roll. The selected rows
+are :math:`\ell(\ell+1)+m` followed at each positive order by
+:math:`\ell(\ell+1)-m`, each in increasing degree. The radial map
+shares a factor across both signs, and the real channel projections
+act on both signs identically. The unscaled inverse is the adjoint.
+These facts give the cancellation below with ideal coefficients.
+The built-model check also inspects the actual row indices. Derivative
+claims are restricted to smooth branches.
 
 Why a change of axes cancels
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1504,6 +1604,39 @@ both inputs while the invariant angle stays fixed. At :math:`m=1`,
 :math:`|q|^2\cos(m\alpha)` and pass the local rule. A local violation
 does not predict the size of a discrepancy after the readout.
 
+Check the parity of a coupled path
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The global sphere uses parity :math:`(-1)^\ell` at degree :math:`\ell`.
+For a degree-:math:`k` solid harmonic coupled to a degree-one input,
+the :math:`1\otimes k\to k` path has parity :math:`(-1)^{k+1}`.
+This path is allowed in ``wigner_sum``. Select one neighbor and a
+vector perpendicular to the displacement. The coupling is proportional
+to the infinitesimal rotation of the harmonic about that vector and is
+nonzero. For ``path_mix`` at :math:`k=1` this is a cross product of
+two polar vectors, which is axial. A linear map selecting the path gives
+the wrong sign in a polar output. Keeping only natural-parity paths
+removes this particular obstruction.
+
+In ``spin_convolution`` inversion reverses longitude up to a cyclic
+shift on an even grid. Cyclic pooling can still distinguish the two
+orientations. Put :math:`(1,2,0,\ldots)` on one latitude and use
+the same sequence as one kernel, with all other kernels and biases zero.
+The nonzero convolution entries are :math:`(5,2,2)` in one orientation
+and :math:`(4,4,1)` in the other. For :math:`s(t)=t/(1+e^{-t})`,
+
+.. math::
+
+   s(5)+2s(2)\simeq8.490 \ne 2s(4)+s(1)\simeq8.587 .
+
+After averaging, a group of :math:`g>1` channels with a single
+positive entry :math:`t` normalizes that entry to
+:math:`(g-1)t/\sqrt{(g-1)t^2+g^2\epsilon}` at unit gain and zero
+bias. This is strictly increasing for positive epsilon. A symmetric
+kernel such as :math:`(1,1,0,\ldots)` gives a control. Each witness
+concerns the local rule with unrestricted parameters. An eventual energy
+can lose sensitivity to the affected component.
+
 Bound the regularized Cartesian frame
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -1539,8 +1672,9 @@ For the Cartesian matrix :math:`Q` the helper bounds
 
 Use Euclidean vector norms and spectral matrix norms. Each derivative
 bound is for a unit input direction. These estimates leave the
-Wigner lift, gauge cancellation, chart switches and arithmetic roundoff
-open. They do not upgrade the model's categorical checks.
+degree matrices to :doc:`recipe_wigner_bounds`. Chart switches and
+arithmetic roundoff remain separate. A numerical bound does not
+upgrade the model's categorical checks.
 
 **Derivation.** For a quaternion :math:`q` set
 :math:`H(q)=q(0,u)-(0,a)q`. Both unnormalized chart quaternions

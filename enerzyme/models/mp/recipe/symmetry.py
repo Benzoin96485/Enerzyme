@@ -409,10 +409,25 @@ def _local(op, ports, sphere, output, *, stochastic=True):
     if op.kind == "axial_linear":
         return rule, ("conditional", ("rotation", "inversion"),
                       "The regularized quaternion must align the bond exactly and define an orthogonal frame.")
-    if op.kind in ("wigner_sum", "path_mix"):
-        return rule, ("unknown", ("inversion",),
-                      "The SO(3) coupling paths can mix opposite inversion parities at the same output degree.")
+    if op.kind == "path_mix" and sphere.lmax >= 1:
+        return rule, ("violated", ("inversion",),
+                      "The 1 x 1 -> 1 axial path is even, but the output vector is odd. "
+                      "Select just that path on two perpendicular vectors. "
+                      "Restrict mixing to paths of the requested parity to remove this obstruction.")
+    if op.kind == "wigner_sum":
+        return rule, ("violated", ("inversion",),
+                      "For harmonic order k the 1 x k -> k path has the opposite parity to the output. "
+                      "One neighbor and a vector transverse to the displacement give a nonzero generator "
+                      "acting on the harmonic. Natural parity would exclude this path.")
     if op.kind == "spin_convolution":
+        groups = ports[0].width // op.literal["group_channels"]
+        # Inversion reflects the longitude about a half turn. On an even
+        # grid this differs from reversing the samples by a cyclic shift.
+        if ports[1].coefficients >= 4 and ports[1].coefficients % 2 == 0 and output.width > groups:
+            return rule, ("violated", ("inversion",),
+                          "One latitude with samples (1,2,0,...) and kernel (1,2,0,...) gives "
+                          "(5,2,2) versus (4,4,1) up to zeros and permutations under longitude reversal. "
+                          "SiLU sums differ. With other channels zero, GroupNorm preserves the difference.")
         return rule, ("unknown", ("inversion",),
                       "A reflection reverses the longitude orientation. A learned circular kernel "
                       "followed by a nonlinear pool need not respect that reversal.")
@@ -829,14 +844,7 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
                                      "The retained-row inverse gain scales only part of a global degree. "
                                      "It does not commute with rotations mixing retained and omitted orders. "
                                      "Use inverse_rescale=degree for a uniform gain within every degree.")
-                    elif backend == "polar":
-                        # On a fixed argmin chart the frame is a composition
-                        # of cross products, normalization and Wigner maps.
-                        # Retain the outstanding signed-order gauge premise.
-                        issue = ("conditional", ("rotation", "inversion"),
-                                 "The polar chart requires a unit bond, a fixed least-aligned axis "
-                                 "and cancellation of the induced signed-order gauge.")
-                    elif backend != "fused":
+                    elif backend not in ("polar", "fused"):
                         rule, issue = None, ("unknown", ACTIONS, "Unverified edge frame convention.")
                 literal = op.literal
                 if op.kind == "rotate_inv" and spec.get("sphere_backend") == "quaternion":
@@ -914,6 +922,16 @@ def _frame_evidence(report):
         "forces must track the coordinates differentiably, away from chart singularities and clamps."
     )
     report["frames"] = dict(group="SO(2)", independent_per_edge=True, **report["graph"]["sphere"])
+    if any(v.get("frame_backend") == "polar" for v in values.values()):
+        report["frames"]["polar"] = dict(
+            axis="y", order_pairs=["+m", "-m"], inverse="adjoint",
+            proof="The least-aligned helper gives a proper frame. Any other choice differs by a roll. "
+                  "Selecting whole signed pairs and applying the adjoint intertwine this action.",
+        )
+        report["assumptions"].append(
+            "Polar frames require bond lengths above the 1e-12 unit-direction clamp and ideal CG tables. "
+            "Both signed rows of each retained order use the same frame. Derivatives are branchwise."
+        )
     # Keep the first missing premise on each live path, without tainting
     # unrelated outputs. A fixed world grid is independent of edge frames.
     blocked = {}
@@ -922,10 +940,7 @@ def _frame_evidence(report):
         source = next((blocked[k] for k in _premises(node) if k in blocked), None)
         world_grid = (node["operation"] in grids.GRID_MAPS | grids.GRIDS and
                       any(values[k]["port"]["irrep"].startswith("grid:sphere:") for k in [key, *node["inputs"]]))
-        # The polar chart has a smooth-branch rule, but cancellation of
-        # its signed-order action remains an independent premise.
-        if source is None and (node.get("frame_backend") == "polar" or node["rule"] == "external"
-                               or (node["rule"] is None and not world_grid)):
+        if source is None and (node["rule"] == "external" or (node["rule"] is None and not world_grid)):
             source = key
         if source is not None:
             blocked[key] = source
@@ -967,7 +982,7 @@ def _activation_evidence(report, sites):
 
 
 def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activation=False,
-                     bound_spherical_products=False, spherical_radius=None):
+                     bound_spherical_products=False, spherical_radius=None, frame_min_length=None):
     """Check a standalone or inline recipe Core, or a built force field.
 
     Source documents check the Core alone. A built model checks the layer stack
@@ -978,7 +993,8 @@ def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activ
     actions are marked "assumed". On a built model, bound_spherical_products
     also bounds isolated bilinear products using the stored table entries.
     spherical_radius requests local SiLU bounds on an assumed coefficient
-    ball. Neither numerical option changes the strict checks.
+    ball. frame_min_length bounds Wigner matrices given a lower bound
+    on chart input lengths. Numerical options leave strict checks intact.
     """
     from ...layers import BaseFFCore
 
@@ -986,6 +1002,11 @@ def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activ
         raise ValueError("assume_spherical_activation must be a boolean")
     if type(bound_spherical_products) is not bool:
         raise ValueError("bound_spherical_products must be a boolean")
+    if frame_min_length is not None:
+        if type(frame_min_length) not in (float, int) or not 0 < frame_min_length <= sys.float_info.max:
+            raise ValueError("frame_min_length must be finite and positive")
+        if not isinstance(spec, BaseFFCore):
+            raise ValueError("frame_min_length requires a built model with stored tables")
     if spherical_radius is not None:
         if (type(spherical_radius) not in (int, float) or not 0 <= spherical_radius <= sys.float_info.max):
             raise ValueError("spherical_radius must be finite and nonnegative")
@@ -1005,6 +1026,10 @@ def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activ
         report = _analyze_source(_source(spec, ff_id), sites=sites)
     rows.graph_assumptions(report)
     _frame_evidence(report)
+    if frame_min_length is not None:
+        from .frame_bounds import model_frame_bounds
+
+        report["frame_bounds"] = model_frame_bounds(spec, report, frame_min_length)
     _activation_evidence(report, {} if sites is not None and not report["outputs"] else sites)
     if isinstance(spec, BaseFFCore):
         from .derivatives import analyze_derivatives

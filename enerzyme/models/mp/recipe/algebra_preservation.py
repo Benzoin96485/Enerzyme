@@ -159,6 +159,10 @@ def _powers(check, op):
     _require(live.isdisjoint(check.source.returns), "Packed components escape the block.")
     for key in live:
         expected = replace(ports[key], irrep=f"symmetric:{d}", coefficients=comb(d + 3, 3))
+        # A private mix eliminated by a proved power_density before
+        # compression leaves only its original, unused port declaration.
+        if key in check.elided_power_mixes and _same(check.target.ports[key], ports[key]):
+            continue
         _require(ports[key].irrep == ports[op.name].irrep and _same(check.target.ports[key], expected),
                  f"Missing or inconsistent compressed layout at {key}.")
     check.retyped.difference_update(live)
@@ -170,6 +174,7 @@ def _density(check, op):
         root = check.original(op.name, "power_norm")
         mix = check.consume(root.inputs[0], "power_mix")
         _require(op.inputs == mix.inputs and _same(op.literal, mix.literal), "Different power filter slot.")
+        check.elided_power_mixes.add(mix.name)
         check.outputs(op, op.kind, bank=mix.inputs[1], slot=mix.literal)
         return
     if op.kind == "density_sum":

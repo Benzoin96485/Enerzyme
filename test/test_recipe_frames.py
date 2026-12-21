@@ -35,8 +35,7 @@ def test_attention_preserves_independent_transverse_rotations():
         require_symmetry(analyze_symmetry(spec), "rotation", output="atom_sphere_feature")
     del spec["add_embeddings"]
     spec["sphere_backend"] = "polar"
-    with pytest.raises(ValueError, match="gauge unknown"):
-        require_symmetry(analyze_symmetry(spec), "gauge")
+    require_symmetry(analyze_symmetry(spec), "E(3)", "gauge")
     with pytest.raises(ValueError, match="no edge frame"):
         require_symmetry(analyze_symmetry(_model()), "gauge")
 
@@ -101,8 +100,10 @@ def test_world_grid_has_no_independent_frame_obligation():
     require_symmetry(report, "SE(3)", "gauge")
     assert report["outputs"]["atom_sphere_feature"]["gauge"] == "certified"
     spec["sphere_backend"] = "polar"
-    with pytest.raises(ValueError, match="gauge unknown.*rotate"):
-        require_symmetry(analyze_symmetry(spec, assume_spherical_activation=True), "gauge")
+    report = analyze_symmetry(spec, assume_spherical_activation=True)
+    require_symmetry(report, "SE(3)", "gauge")
+    with pytest.raises(ValueError, match="imaginary"):
+        require_symmetry(report, "inversion")
 
 
 @pytest.mark.parametrize("name", ["equiformer_v2", "escn"])
@@ -254,3 +255,72 @@ def test_quaternion_frame_residuals_on_smooth_charts(backend):
     for invalid in (0., -1., float("nan"), float("inf"), True, 1e-320):
         with pytest.raises(ValueError):
             quaternion_frame_bound(invalid)
+
+
+@pytest.mark.parametrize("degree", [1, 2])
+def test_wigner_sum_axial_output_has_opposite_parity(degree):
+    from enerzyme.models.mp.recipe.recouple import _product
+
+    product = _product(2, 1, 1, 1, degree).double()
+    with torch.no_grad():
+        for weight in product.parameters():
+            weight.fill_(1)
+    direction = torch.tensor([[1., 0., 0.]], dtype=torch.double)
+    feature = direction.new_zeros(1, 9, 1)
+    feature[:, 2] = 1  # vector along y
+    selection = torch.zeros(1, 1, dtype=torch.long)
+
+    def apply(sign):
+        return product(direction*sign, direction*0, feature*sign, direction.new_ones(1, 1, 1), selection)
+
+    # The two allowed parities occur side by side on this same input.
+    block = slice(degree**2, (degree+1)**2)
+    a, b = apply(1), apply(-1)
+    assert a[:, block].norm() > .1
+    torch.testing.assert_close(b[:, block], (-1)**(degree+1)*a[:, block])
+    control = slice(4, 9) if degree == 1 else slice(1, 4)
+    assert a[:, control].norm() > .1
+    torch.testing.assert_close(b[:, control], (-1)**(degree+1)*a[:, control])
+
+
+def test_path_mix_selects_opposite_parities():
+    from enerzyme.models.mp.equivariant.so2.paths import SO2PathMix
+    from enerzyme.models.mp.recipe.axial import AxialFrame, _product
+
+    frame = AxialFrame(2).double().eval()
+    maps = SO2PathMix(frame.groups, 1, 1).double()
+    h = torch.zeros(1, 9, 1, dtype=torch.double)
+    h[:, 2] = 1
+    p = h.new_tensor([[1., 0., 0.]])
+
+    def apply(sign):
+        return maps(_product(sign*p[:, :, None], sign*h, frame(sign*p[:, :, None])))
+
+    with torch.no_grad():
+        for layer in maps.out_linear:
+            layer.weight.zero_()
+        # Inputs of degree one are the second path at l_out=1
+        # and the first at l_out=2.
+        maps.out_linear[1].weight[0, 1] = 1
+        maps.out_linear[2].weight[0, 0] = 1
+    a, b = apply(1), apply(-1)
+    assert a[:, 1:4].norm() > .1 and a[:, 4:].norm() > .1
+    torch.testing.assert_close(a, b, atol=1e-8, rtol=1e-8)
+
+
+def test_spin_pool_distinguishes_reversal_from_cyclic_shifts():
+    from enerzyme.models.spinconv.interaction import ProjectedSpinConvolution
+
+    layer = ProjectedSpinConvolution(1, 2, 2, 12, 1).double()
+    x = torch.zeros(1, 1, 2, 12, dtype=torch.double)
+    x[0, 0, 0, :2] = x.new_tensor([1., 2.])
+    with torch.no_grad():
+        layer.conv.bias.zero_()
+        layer.conv.weight.zero_()
+        layer.conv.weight[0, 0, :2] = x[0, 0, 0, :2]
+    y = layer.pool_grid(x)
+    torch.testing.assert_close(y, layer.pool_grid(x.roll(5, -1)))
+    assert (y - layer.pool_grid(x.flip(-1))).abs().max() > 1e-8
+    with torch.no_grad():
+        layer.conv.weight[0, 0, 1] = 1  # reflection-symmetric kernel up to a shift
+    torch.testing.assert_close(layer.pool_grid(x), layer.pool_grid(x.flip(-1)))

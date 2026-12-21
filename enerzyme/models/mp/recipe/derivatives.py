@@ -5,6 +5,9 @@ assumption as the symmetry checker. A primal symmetry proof can erase internal
 grid nodes. A derivative audit must visit the actual operands of those nodes.
 """
 
+from fractions import Fraction
+from math import inf, nextafter
+
 from .spherical_symmetry import GRID_MAPS, GRIDS
 from .symmetry import ACTIONS
 
@@ -89,6 +92,46 @@ _SWITCHES = {
 }
 
 
+def softmax_shift_bound(epsilon, *, mass_lower):
+    """Bound the omitted derivative per unit change in a segment maximum.
+
+    Assume nonnegative shifted masses with sum D >= mass_lower. The
+    edge L1 response is at most epsilon D / (D + epsilon)^2 before
+    any post-normalization gains. A shifted null term counts toward D.
+    """
+    if any(type(x) not in (float, int) or not 0 <= x < inf for x in (epsilon, mass_lower)):
+        raise ValueError("Expected finite nonnegative epsilon and shifted mass floor.")
+    if epsilon == 0:
+        return 0.0  # On the defined branch the shift cancels.
+    eps = Fraction(epsilon)
+    mass = max(eps, Fraction(mass_lower))
+    bound = eps*mass / (eps + mass)**2
+    value = float(bound)
+    return nextafter(value, inf) if value < bound else value
+
+
+def maximum_response(node):
+    """Local rank-one correction for a detached_max diagnostic."""
+    options = node["literal"]
+    mode = options.get("normalization", "softmax_receiver")
+    graph = mode == "graph_softmax"
+    # In ordinary softmax the maximizing active numerator is 1.
+    # In graph softmax the maximum precedes exponential rescaling,
+    # so its edge may carry zero weight or be dropped altogether.
+    floor = 0 if graph else 1
+    clamp = options.get("clamp_min")
+    eps = options.get("eps", 1e-16 if graph else 0)
+    if clamp is not None:
+        bound = float(clamp >= floor)
+    else:
+        bound = softmax_shift_bound(eps, mass_lower=floor)
+    return dict(scope="receiver_head", normalization=mode, epsilon=eps, clamp_min=clamp,
+                maximum="active_logits_plus_log_window" if mode == "softmax" else "logits",
+                shifted_null="null_mass" in options, mass_lower=floor, shift_l1_bound=bound,
+                post_window=graph, assumptions="Nonnegative masses on a smooth branch. Per unit maximum "
+                "derivative, before any final window or weight dropout. Empty or fully masked rows contribute zero.")
+
+
 def _contract(node):
     op, rule = node["operation"], node["rule"]
     options = node.get("literal") or {}
@@ -115,6 +158,9 @@ def _contract(node):
             return
         detached = options.get("detach_max", op == "attention")
         eps = options.get("eps", 1e-16 if graph else 0)
+        if op == "softmax_receiver" and options.get("clamp_min", 1) < 1 and not eps:
+            # Every nonempty unweighted segment contains exp(max-max)=1.
+            return
         if detached and (eps or options.get("clamp_min")):
             return "detached_max", (
                 "A detached segment maximum co-transforms as a scalar. Its shift need not cancel with "
@@ -213,8 +259,11 @@ def analyze_derivatives(report):
         issue = _contract(node)
         if issue:
             kind, reason = issue
-            problems.append(dict(value=key, location=node["location"], operation=node["operation"],
-                                 kind=kind, reason=reason))
+            diagnostic = dict(value=key, location=node["location"], operation=node["operation"],
+                              kind=kind, reason=reason)
+            if kind == "detached_max":
+                diagnostic["max_response"] = maximum_response(node)
+            problems.append(diagnostic)
 
     kinds = {issue["kind"] for issue in problems}
     if not kinds:

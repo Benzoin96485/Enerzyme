@@ -478,6 +478,66 @@ these breadth-first successors were exhausted. Coordinated coverage
 probes are separate. The command has no candidate cap and leaves
 production search limits unchanged.
 
+Check the whole search space by block
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+When a search reaches the candidate limit, you can still check
+preservation across its entire family of rewrites.
+
+.. code-block:: bash
+
+   python -m scripts.audit_recipe_rewrites --family named --block-closure 2048 equiformer_v3
+
+.. code-block:: python
+
+   from enerzyme.models.mp.recipe import analyze_search_space, require_rewrites
+
+   proof = analyze_search_space(model, max_states_per_block=2048)
+   require_rewrites(proof)
+   print(proof["lower"], proof["upper"])
+
+This is an offline proof on the current typed blocks and live projection
+plan. For each block :math:`i` start with its source program and close
+the set :math:`S_i` under each individual match, rebuilding def-use
+information after the edit. Include every member of a grouped edit
+separately. Track the complete typed state, including the ports of
+eliminated values. Check every state directly against its source, including
+frozen operands in the reverse pass. An unverified state or an unexplored
+successor at the per-block limit gives ``unknown``.
+
+**Why this covers the search.** A single match reads and writes just one
+program. Edits on distinct blocks therefore commute when their selection
+is independent. Greedy planning is a sequence of these edits. A grouped
+successor rematches after each site, and a partial schedule selects a
+prefix or a subset of these updates. By induction each resulting block
+belongs to :math:`S_i`, including when a later rule becomes applicable
+only after a previous change. The argument allows combinations that
+grouping, liveness across a schedule or the tuning policy may never
+select. It preserves every grouped candidate in the proof. The checker
+verifies the optional radial projection against the reference and the
+live layer plan separately, as in the individual candidate check.
+
+Count distinct graph identities inside each block. Let :math:`s_i` count
+all such identities, :math:`a_i` those reached using only independent
+single-site edits, and :math:`p\in\{1,2\}` the number of projection
+choices. For the uncapped rewrite relation, excluding the unchanged
+reference, the count :math:`N` satisfies
+
+.. math::
+
+   p\prod_i a_i-1 \le N \le p\prod_i s_i-1.
+
+The lower bound follows by concatenating the independent paths.
+Only report an upper bound once the local sets are closed. Equal
+bounds give an exact graph count. For the named EquiformerV3 example
+the two blocks have 576 identities each, yielding 331,775 alternatives
+from 1,152 local checks. This proof covers the algebra and the
+fixed-branch reverse program. A deployed graph still needs its own
+lowering, numerical and performance checks.
+
+Check a rewrite with several consumers
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 Cloud pair compaction provides a useful example of a proof involving
 several consumers. For squared separation :math:`d_e^2`, softening
 radius :math:`r_0` and cutoff :math:`R`, the window argument is

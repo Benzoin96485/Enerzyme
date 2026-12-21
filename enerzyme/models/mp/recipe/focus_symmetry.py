@@ -36,6 +36,22 @@ def _order_tables(module, sphere, mode, actual):
 
 def check_frame(pipeline, programs):
     embed = pipeline.core.embed
+    if pipeline.spec.get("sphere_backend") == "polar":
+        from .polar import PolarRequest
+
+        frames = [getattr(block, "frame", None)
+                  for program, block in zip(programs.values(), pipeline.core.blocks, strict=True)
+                  if any(op.kind in ("rotate", "rotate_inv", "rotate_transpose") for op in program.ops)]
+        if not frames:
+            return
+        sphere = next(p.sphere for p in programs.values() if p.sphere is not None)
+        frame = PolarRequest(sphere.lmax, embed.rotation, sphere.mmax, sphere.edge_sign)
+        if any(type(r) is not PolarRequest or r != frame for r in frames):
+            raise ValueError("Inconsistent polar frame or signed bond convention.")
+        rows = [degree * (degree + 1) + k for m in range(sphere.mmax + 1)
+                for k in ((m, -m) if m else (0,)) for degree in range(m, sphere.lmax + 1)]
+        _table(frame.backend.rows, torch.tensor(rows), "polar signed orders")
+        return
     if pipeline.spec.get("sphere_backend") != "quaternion":
         _check(not isinstance(getattr(embed, "rotation", None), WignerDCalculator), "quaternion backend")
         return

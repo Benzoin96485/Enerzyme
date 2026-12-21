@@ -345,3 +345,86 @@ def test_two_step_audit_tracks_frontier_and_unique_graphs(name, frontier):
         complete = list(audit("standalone", 128, [name], strategy="breadth_first"))
         assert all(not r["truncated"] for r in complete)
         assert set(candidates) == {r["graph_id"] for r in complete[1:]}
+
+
+@pytest.mark.parametrize("name", ["e2former_v3_flash", "allegro", "tensornet"])
+def test_closed_block_product_includes_uncapped_grouped_search(name):
+    from enerzyme.models.mp.fusion import plan_layers
+    from enerzyme.models.mp.recipe import analyze_search_space
+    from enerzyme.models.mp.recipe.search import _endpoints
+
+    core = _model(name)
+    result = analyze_search_space(core)
+    require_rewrites(result)
+    assert all(b["states"] == b["reverse"] for b in result["blocks"].values())
+    _, programs, edges = search_inputs(core)
+    layers = plan_layers(core)
+    projections = bool(layers.projections) and not layers.boundary_projection
+    roots = _endpoints(programs, edges, projections)
+    queue = list(roots)
+    seen = {a.identity() for a in queue}
+    for parent in queue:
+        for child in parent.successors(edges, projections, True, root=any(parent is root for root in roots)):
+            if child.identity() not in seen:
+                queue.append(child)
+                seen.add(child.identity())
+    count = len(seen)-1
+    assert result["lower"] <= count <= result["upper"]
+    if name == "allegro":
+        assert any(b["grouped"] for b in result["blocks"].values())
+    else:
+        assert result["lower"] == result["upper"] == count > 128
+        assert result["projection"] == (name == "tensornet")
+    capped = analyze_search_space(core, max_states_per_block=1)
+    assert capped["upper"] is None
+    with pytest.raises(ValueError, match="limit reached"):
+        require_rewrites(capped)
+
+
+def test_block_closure_requires_proofs_even_for_partial_group_edits(monkeypatch):
+    from enerzyme.models.mp.recipe import analyze_search_space, search_preservation
+    from enerzyme.models.mp.recipe.rules import Edit
+
+    core = _model("allegro")
+
+    def broken(program, *args, **kwargs):
+        op = program.ops[0]
+        yield None, Edit(replace(op, literal="unreviewed"), group_by_rule=True)
+
+    monkeypatch.setattr(search_preservation, "matches", broken)
+    result = analyze_search_space(core)
+    assert any(b["states"] > b["reverse"] for b in result["blocks"].values())
+    with pytest.raises(ValueError, match="preservation unknown"):
+        require_rewrites(result)
+    with pytest.raises(ValueError, match="positive"):
+        analyze_search_space(core, max_states_per_block=0)
+
+
+def _apply_one(program, kind, output):
+    from enerzyme.models.mp.recipe.rules import matches
+
+    return next(edit.apply(program) for rule, edit in matches(program, True, algebra=True)
+                if rule.name == kind and edit.replacement.name == output)
+
+
+def test_partial_density_before_compression_checks_live_ports_and_slots():
+    _, programs, _ = search_inputs(_model("equireann"))
+    source = programs["orbital"]
+    density = _apply_one(source, "power_density", "density0")
+    packed = _apply_one(density, "symmetric_powers", "powers")
+    assert packed.ports["mixed0"] == source.ports["mixed0"]
+    assert packed.ports["mixed1"] != source.ports["mixed1"]
+    require_rewrites(verify_rewrite(source, packed))
+    _unknown(source, _edit(packed, "power_density", lambda op: replace(op, literal=1)))
+    _unknown(source, replace(packed, ports={**packed.ports, "mixed1": source.ports["mixed1"]}))
+    _unknown(source, replace(packed, ports={**packed.ports, "mixed0": source.ports["x"]}))
+
+
+def test_direct_contract_to_sparse_reduction_checks_equation_and_sender():
+    src, = check_recipe(spec_for("indexed_attention"))[1].values()
+    weighted = _apply_one(src, "contract_kernel", "weighted")
+    dst = _apply_one(weighted, "sparse_weighted_sum", "message")
+    steps = verify_rewrite(src, dst)["steps"]
+    assert {"contract_kernel", "sparse_weighted_sum"} == {s["law"] for s in steps}
+    _unknown(src, _edit(dst, "sparse_weighted_sum", lambda op: replace(op, inputs=("weight", "query"))))
+    _unknown(src, _edit(dst, "sparse_weighted_sum", lambda op: replace(op, inputs=("prob", "value"))))

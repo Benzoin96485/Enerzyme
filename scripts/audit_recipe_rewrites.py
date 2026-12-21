@@ -15,7 +15,7 @@ import torch
 from enerzyme.models.ff import build_model
 from enerzyme.models.mp.fusion import plan_layers
 from enerzyme.models.mp.fusion_cost import SEARCH_STRATEGIES
-from enerzyme.models.mp.recipe import analyze_rewrites, build_recipe, explain_rewrites, load_recipe
+from enerzyme.models.mp.recipe import analyze_rewrites, analyze_search_space, build_recipe, explain_rewrites, load_recipe
 from enerzyme.models.presets import available_architectures, default_params, get_architecture
 from scripts.audit_recipe_contracts import CONFIG
 
@@ -93,6 +93,26 @@ def two_steps(core, layers):
                    edits=" ".join(f"{s}:{r}" for s, r in edits), open_witness=witness)
 
 
+def audit_closure(family, names, limit):
+    for name, path in sources(family):
+        if names and name not in names:
+            continue
+        core = _build(name, path, family).eval()
+        rng, keys = torch.get_rng_state(), list(core.state_dict())
+        proof = analyze_search_space(core, max_states_per_block=limit)
+        blocks = proof["blocks"]
+        result = dict(blocks=len(blocks), states=sum(b["states"] for b in blocks.values()),
+                      reverse=sum(b["reverse"] for b in blocks.values()), projection=proof["projection"],
+                      grouped=sum(b["grouped"] for b in blocks.values()),
+                      capped=" ".join(k for k, b in blocks.items() if b["capped"]),
+                      lower=proof["lower"], upper=proof["upper"], status=proof["status"], reason=proof["reason"])
+        if not torch.equal(rng, torch.get_rng_state()) or list(core.state_dict()) != keys:
+            raise RuntimeError(f"Inspection changed RNG state or checkpoint keys for {name}")
+        yield dict(family=family, model=name, **result)
+        del core
+        gc.collect()
+
+
 def audit(family, limit, names=(), *, strategy=None, pairs=False):
     for name, path in sources(family):
         if names and name not in names:
@@ -128,17 +148,24 @@ def main():
     parser.add_argument("--max-variants", type=int, help="candidate cap (default 128)")
     parser.add_argument("--two-steps", action="store_true",
                         help="audit two breadth-first levels without a candidate cap, then probe the frontier")
+    parser.add_argument("--block-closure", type=int, metavar="MAX_STATES",
+                        help="check a superset of all rewrites using at most MAX_STATES per block")
     parser.add_argument("--search-strategy", choices=SEARCH_STRATEGIES,
                         help="Audit a second traversal at the same cap. Compare graph_id within family and model.")
     parser.add_argument("names", nargs="*")
     args = parser.parse_args()
+    if args.block_closure is not None and (args.block_closure < 1 or args.two_steps or args.max_variants is not None
+                                           or args.search_strategy is not None):
+        parser.error("--block-closure takes a positive per-block budget and no other traversal options")
     if args.two_steps and (args.max_variants is not None or args.search_strategy is not None):
         parser.error("--two-steps has its own depth budget and traversal")
     torch.set_num_threads(1)
     writer, failed = None, False
     for family in [args.family] if args.family else ("inline", "standalone", "named"):
         limit = 128 if args.max_variants is None else args.max_variants
-        for row in audit(family, limit, args.names, strategy=args.search_strategy, pairs=args.two_steps):
+        rows = (audit_closure(family, args.names, args.block_closure) if args.block_closure is not None else
+                audit(family, limit, args.names, strategy=args.search_strategy, pairs=args.two_steps))
+        for row in rows:
             if writer is None:
                 writer = csv.DictWriter(sys.stdout, list(row))
                 writer.writeheader()

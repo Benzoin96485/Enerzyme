@@ -14,7 +14,7 @@ from pathlib import Path
 import sys
 
 from enerzyme.models.mp.recipe import analyze_symmetry, load_recipe
-from enerzyme.models.mp.recipe.derivatives import _contract
+from enerzyme.models.mp.recipe.derivatives import _contract, maximum_response
 from enerzyme.models.mp.recipe.ir import _instructions, check_recipe
 from enerzyme.models.mp.recipe.symmetry import ACTIONS, _source
 
@@ -63,6 +63,8 @@ def _outcome(node):
     # Only the local obligations. Inherited failures have their own source
     # locations and must not be counted against every downstream operator.
     result = {a: issue["status"] if a in issue.get("actions", ()) else "certified" for a in ACTIONS}
+    if ad and ad[0] == "detached_max":
+        result["max_response"] = maximum_response(node)
     return dict(rule=node["rule"], **result, reason=issue.get("reason", ""),
                 derivative=ad[0] if ad else "reviewed", derivative_reason=ad[1] if ad else "")
 

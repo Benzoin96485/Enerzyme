@@ -65,6 +65,7 @@ class _Check:
         self.covered = set()
         self.handled = set()
         self.retyped = set()
+        self.elided_power_mixes = set()
         self.steps = []
 
     def boundary(self):
@@ -169,7 +170,15 @@ class _Check:
             facts.update(frame=asdict(self.source.sphere))
         else:
             kind = "irreps_head_mul" if op.kind == "irreps_weighted_sum" else "head_mul"
-            pair = self.consume(value, kind)
+            if kind == "head_mul" and self.old.producer(value, "contract"):
+                # Reconstruct only this missing link. Other contractions
+                # need not have been specialized in the greedy order.
+                source = self.consume(value, "contract")
+                pair = from_op(source, self.source).specialize(source)
+                _require(pair is not None and pair.kind == kind, "Expected a head-wise product.")
+                self.contraction(pair)
+            else:
+                pair = self.consume(value, kind)
             expected = pair.inputs
             if op.kind == "sparse_weighted_sum":
                 gather = self.consume(pair.inputs[1], "sender")
