@@ -1,0 +1,158 @@
+# 训练后的模型在截断面上发生了什么
+
+在 [101 份配置的静态检查](audit_topology_catalog.py)中，径向投影的偏置和注意力分母都可能破坏连续性。这里分别在有标签的分子构型和公开材料模型的短程 NVE 轨迹上量化影响。所有结论限于列出的权重、几何和轨迹。
+
+- **本地 EquFlashV2 示例。** 训练后，径向投影仍能在截断处产生有限跳变。四种初态均能复现。投影后乘窗并重训使能量偏移随步长减半约缩至四分之一。留出集力 MAE 从 4.162 升到 4.439 kcal/(mol·Å)。
+- **公开 EquFlashV2-OAM。** 作者的径向网络无偏置。周期硅和 LiF 的 16 个定点复算没有检出超出舍入量级的跳变。MgO 在测试时段内没有切换。
+- **公开 EquiformerV3 MPTrj。** 退出或进入的边确实能改变分段最大值。在 505 次切换上，估计的最大值平移影响很小。20 个定点复算的保留边权重差均小于 3e-16。保留结构警告，报告实际影响时同时给出分数差和分母。
+
+## 编译器如何给出建议
+
+对 101 份配置执行一阶静态诊断，54 份达到局部充分条件，26 份存在结构风险，21 份仍缺少证据。启用建议模式后，EquFlashV2、eSCN、FreeCG、M3GNet 和 ViSNet 的五份配置得到可构建的候选。它们均通过同一阶次和层栈的复查。对每份候选都严格加载原始参数，比较三原子探针。这里只验证结构、权重兼容性和局部行为。只有 EquFlashV2 的短程对照另外进行了下文的成对训练。
+
+- eSCN 的独立偏置分支在归约前汇合。给最终球谐消息乘窗后，固定种子 2026、两侧位移各 1e-5 Å 的功残差从 1.84e-4 降至 2.56e-20，单位为模型能量。
+- ViSNet-PiMA 的 5 Å 局部消息与 15 Å 多极场共用同一份外部邻居表。用 5 Å 截断整张表会在内边界制造假的场跳变。保留完整列表后，四原子对照在内边界的细探针残差约为 1.12e-15，在外边界仍为 1.63e-5。两种探针尺度都复现了外边界台阶。编译器单列外边界，拒绝只保护短程分支的候选。
+- 这些探针使用固定种子的初始化权重。完整的回归和结构对照见[测试程序](../test/test_continuity_calibration.py)。静态诊断的 `guarded` 范围仅为已识别的局部路径。缺少邻居切换或无法隔离事件时，校准记录会明确给出覆盖状态。
+
+```bash
+python -m scripts.audit_topology_catalog results/contacts --suggest
+python -m scripts.audit_topology_limits results/contacts/limits.json
+```
+
+## 分子实验
+
+### 对照如何配对
+
+使用 [MD17 aspirin](https://www.sgdml.org/#datasets) 的 21 个原子和原始单位。保留帧 0–255，随机从帧号至少 4096 的部分无放回抽取 950 个训练和 50 个验证构型。只用训练集计算能量均值和标准差。两个模型均从种子 2026 开始，AdamW、批量 8、3000 步，每 200 步检查验证力 MAE。两者都选中了第 3000 步。训练用 V100 和 FP32。重放与 NVE 使用 CPU FP64。一个训练种子无法估计跨训练运行的方差。
+
+[两层 32 通道示例](../enerzyme/config/recipe_equflashv2.yaml)的径向输入已经带有 5.5–6 Å 的 XPLOR 窗 $w$。记该输入为 $b$，三次带偏置仿射映射及中间的 SiLU 为 $g$。当 $r$ 趋近 6 Å 时，$b$ 趋近零，$g(0)$ 仍可非零。第二种设计在两个块内都把张量积的逐边权重从 $g(b)$ 改为 $w g(b)$。此举也改变了过渡区内的函数值。
+
+[重放程序](audit_aspirin_contacts.py)在相同的 256 帧上比较三种情形。每行都探测了全部 50 个切换。能量单位为 kcal/mol，力单位为 kcal/(mol·Å)。最后两列使用下文的细探针。
+
+| 径向权重与训练方式 | 能量 MAE | 力 MAE | 最大绝对跳变 | 最大力分量差 |
+| --- | ---: | ---: | ---: | ---: |
+| 原配置，独立训练 | 1.846 | 4.162 | 2.926 | 9.060 |
+| 原权重，推理时直接乘窗 | 2.245 | 4.767 | 1.98e-13 | 4.70e-5 |
+| 从初始化开始乘窗，独立训练 | 3.023 | 4.439 | 1.78e-13 | 5.35e-5 |
+
+固定原权重只改窗后，能量与力相对原预测的平均绝对差分别为 2.069 和 2.096。后者和相对标签的 MAE 衡量不同问题。因此没有给已有模型自动加窗。力分量差也含跨越一小段平滑位移的贡献。探针缩短 1000 倍，重训版最大力差由 0.0535 降至 0.0000535，原配置则从 9.075 变到 9.060。
+
+### 编译前后
+
+在这 256 帧上固定权重，比较显式计算图以及打开 recipe 优化和静态层融合的计算图。两种执行方式均把原配置判为 `risk`，把投影后乘窗的配置判为 `guarded`。FP64 下逐帧能量一致，力分量最大差 1.12e-13，50 个探针的跳变变化至多 2.44e-21。FP32 下两种执行方式逐帧能量也一致，力分量最大差 7.63e-5。编译没有制造或掩盖这里观察到的台阶。这是固定帧的数值核查，未测量吞吐或校准搜索。
+
+### 轨迹中的有符号跳变
+
+取帧 0、64、128、192，分别配初速度种子 2026–2029。每个起点对两种训练配置、两种步长共用。初速度去除质心平动并重标至 300 K，使用无约束、无热浴的 velocity Verlet 独立演化 200 fs。只让按自身结构训练的两种模型传播。共 16 条轨迹，4 个起点来自同一分子轨迹，不能视作 4 个独立训练重复。
+
+对每一步的直线插值，解 $|v_0+t(v_1-v_0)|^2=r_c^2$。一个无向接触包含两个有向边。即使步首尾的邻居数相同，也保留所有穿越，包括同一接触的两次穿越。令 $R_*$ 为交点，$d$ 为这一整步的构型位移。在 $R_\pm=R_*\pm h d$ 处重建实际邻居表。剔除两侧还有其他边改变的探针。用梯形功扣除平滑变化，并按时间方向保留符号。
+
+$$
+J_h=U(R_+)-U(R_-)+h(F(R_+)+F(R_-))\cdot d,\qquad h\in\{10^{-3},10^{-6}\}.
+$$
+
+令 $H=U+K$，单条轨迹的指标为 $\max_t|H(t)-H(0)|/N$。下表列出四组起点的中位数和范围，单位 kcal/(mol·atom)。切换数为四组之和。1,171 次事件的细探针均满足隔离条件。
+
+| 配置 | 步长 fs | 切换数 | 中位数 | 范围 |
+| --- | ---: | ---: | ---: | ---: |
+| 原配置 | 0.5 | 294 | 0.19811 | 0.13618–0.51453 |
+| 原配置 | 0.25 | 288 | 0.20530 | 0.14082–0.51867 |
+| 乘窗重训 | 0.5 | 294 | 0.004792 | 0.003127–0.006244 |
+| 乘窗重训 | 0.25 | 295 | 0.001144 | 0.000768–0.001594 |
+
+在原配置的 8 条轨迹上，令 $D(t)=H(t)-H(0)$，计算 $D(t)-\sum_{t_i\le t}J_i$。剩余量的 RMS 为原 $D(t)$ 的 0.42%–5.56%。例如帧 0、0.5 fs 的 74 次切换累加为 +3.137 kcal/mol，终点总能量变化为 +3.127 kcal/mol。帧 64 同步长的累加值则为 −1.336 kcal/mol。单看终点可能受正负抵消影响。
+
+## 两个公开检查点的周期实验
+
+### 权重与实现的边界
+
+[适配器](uno_crystal_models.py)核对原始文件 SHA-256，再用 `weights_only=True` 读取有名字的 `state_dict`，不按顺序替换 EMA。两套权重都以能量求导得到力。未在这里运行作者发布的完整训练环境，也没有给 Enerzyme 添加依赖。
+
+| 模型 | 权重 | SHA-256 |
+| --- | --- | --- |
+| [EquiformerV3](https://github.com/atomicarchitects/equiformer_v3) | [MPTrj gradient](https://huggingface.co/mirror-physics/equiformer_v3/tree/main/checkpoint) | `59c6c23573a3b05b347662f473209d1bb1ccb5b85f6624a8f87072e7c397addf` |
+| [EquFlashV2](https://github.com/SamsungDS/GGNN#checkpoints) | [OAM](https://ndownloader.figshare.com/files/65435007) | `068ce25767d5064fae41ffac352484ae59a8544ee671607a09dffdc6d62402a2` |
+
+- EquiformerV3 使用 7 层、8 个头、最大阶 4、磁量子数上限 2，保留训练时的径向宽度、能量缩放和元素参考能。用确定性横轴建立边局部坐标系，避免删除一行后给其他边重新抽样。与[固定的上游模块](../test/fixtures/equiformer_v3_upstream)使用相同的坐标系，在三种受扰动的 8 原子晶胞上比较。固定晶胞下自镜像位移恒定，参考实现对这些位移停止坐标梯度，避免极轴方位角导数未定义。总能量一致，最大力分量差 1.38e-14 eV/Å。
+- EquFlashV2-OAM 使用 10 层、128 通道、最大阶 4。[作者的卷积](https://github.com/SamsungDS/GGNN/blob/main/GGNN/model/EquFlashV2/nn/convolution.py)以无偏置网络生成张量积权重，隐藏层保留各条耦合路径直至线性混合。[双线性门控](https://github.com/SamsungDS/GGNN/blob/main/GGNN/model/EquFlashV2/nn/nonlinears.py)的权重顺序与输出顺序不同。适配器在 e3nn 中显式保留这两个顺序。[独立核对](check_crystal_models.py)在三种受扰动的 2 原子原胞上，用另一种分量布局和逐路径 Clebsch–Gordan 收缩实现，最大总能量差 2.74e-9 eV，最大力分量差 1.39e-10 eV/Å。两者共用球谐与径向激活库。这里未直接核对作者的 cuEquivariance CUDA 执行器。
+
+### 周期镜像和定点复算
+
+用 ASE 构造金刚石 Si、岩盐 MgO 和岩盐 LiF 的常规立方胞，各 8 个原子。晶格常数分别取 5.43、4.21 和 4.027 Å，给坐标添加标准差 0.025 Å 的高斯扰动，种子 42。每个体系使用种子 2026 的 300 K 初速，固定晶胞、无热浴，FP64 在 V100 上传播 100 fs。实际均温约 172–201 K。小晶胞重复的镜像彼此相关，不能把事件数当成独立样本数。
+
+[事件程序](audit_real_contacts.py)以原子对和整数晶格位移标识接触，保留 6 Å 内所有镜像。以 2 Å 余量构造候选边，若原子位移超过余量的一半或触发作者邻居上限则停止。下表的每一格依次给出 1 fs 和 0.5 fs 的值。最大偏移采用与分子相同的定义，单位 meV/atom。
+
+| 权重 | 晶体 | 无向切换数 | 最大能量偏移 |
+| --- | --- | ---: | ---: |
+| MPTrj | Si | 32 / 32 | 0.04086 / 0.01019 |
+| MPTrj | MgO | 0 / 0 | 0.03339 / 0.00833 |
+| MPTrj | LiF | 221 / 220 | 0.04010 / 0.01001 |
+| OAM | Si | 30 / 30 | 0.03883 / 0.00971 |
+| OAM | MgO | 0 / 0 | 0.03307 / 0.00825 |
+| OAM | LiF | 219 / 219 | 0.03956 / 0.00988 |
+
+共 1,003 次切换。对每条有切换的 1 fs 轨迹按事件顺序均匀抽取 8 次，MPTrj 额外选取每条有切换轨迹上分数差最大的事件，含两条 0.5 fs 轨迹。共 36 次。在完全相同的交点坐标保留或删除这一对有向边，其他边保持一致。最大总能量差 1.43e-14 eV，最大力差 1.00e-15 eV/Å。再以 $h=10^{-2},10^{-3}$ 复算两侧，1 fs 轨迹的最大力差由 0.00285 降至 0.000285 eV/Å。步长实验符合二阶积分误差的尺度。有限观测不能证明所有几何下都连续，也不能推出长期 NVE 或应力表现。
+
+### 最大值平移的实测尺度
+
+在 MPTrj 的每次切换中，取接触存在一侧的相邻保存帧，对两个方向、七层、每层八头逐一测量。共 56,560 个方向、层、头组合，其中 5,896 个由切换边严格取到最大值。设保留边的最高分数为 $m$，切换边的领先量为 $g=\max(0,s_{\rm exit}-m)$。把切换边的窗降为零，保持其他分数不变。令 $D=\sum_{j\in S}w_j\exp(s_j-m)+\epsilon$，$\epsilon=10^{-16}$。仅由最大值平移导致的保留边有效权重变化为
+
+$$
+|\Delta a_j|=\frac{w_j^2\exp(s_j-m)}{D}
+\frac{\epsilon (\exp(g)-1)}{D+\epsilon (\exp(g)-1)}.
+$$
+
+这里保留了归一化前后两次窗。相邻帧的最大 $g$ 为 2.220，最大估计变化为 6.71e-17，两个最大值来自不同事件。LiF 的最大分差事件在交点处 $g=2.243$，估计变化 6.87e-18，完整重算对应的保留边最大权重差 2.50e-16。所有 20 个 MPTrj 定点重算的最大权重差为 2.78e-16。直接相减在这一尺度受舍入影响，不能用它精确验证更小的解析值。[分数差 40 的压力实验](audit_topology_limits.py)解释了风险来源，本组轨迹没有达到该条件。
+
+## 复现与输出
+
+从仓库根目录使用现有开发环境。分子训练和下方周期 MD 命令使用 CUDA，参考核对使用 CPU。训练的 GPU 归约顺序可能带来微小差异。示例用独立输出目录。若已保留同一数据切分和模型权重，可跳过下载或训练。
+
+```bash
+D=paper/enerzyme-uno/p0/md-public
+A="$D/topology-real"
+mkdir -p "$A"
+python -m scripts.contact_md "$D"
+for m in equflashv2 equflashv2_tapered; do
+    python -m scripts.train_aspirin_contacts "$D/aspirin.npz" "$A/$m.pt" --model "$m"
+done
+python -m scripts.audit_aspirin_contacts "$D" "$A"
+for frame in 64 128 192; do
+    python -m scripts.audit_aspirin_contacts "$D" "$A" --replica "$frame"
+done
+python -m scripts.audit_aspirin_contacts "$D" "$A" --check-routes
+python -m enerzyme.models.mp.recipe enerzyme/config/recipe_equflashv2.yaml \
+    --continuity --suggest --trajectory "$A/aspirin-raw-0.5fs.npz" \
+    --checkpoint "$A/equflashv2.pt" --energy-scale std --energy-balance \
+    --energy-tolerance 1e-5 > "$A/diagnosis.json"
+```
+
+两份本地权重的 SHA-256 分别为 `f33cf8fd23373c145db4944c204a61dd23f0f3b4ebd25c698c67ede602a1e05c` 和 `b4c84379c1f09d8888b40a885c751052f8059aeaaa7b0fc67789ee9afc243197`。核对后可直接复用。公开材料权重较大，下例只在临时目录中保留一份。实际集群运行将通过校验的张量和配置复制到计算节点可读的临时目录，跳过优化器和重复的编译模型副本。
+
+```bash
+scratch=$(mktemp -d)
+curl -fL --retry 3 https://huggingface.co/mirror-physics/equiformer_v3/resolve/main/checkpoint/mptrj_gradient.pt -o "$scratch/mptrj.pt"
+curl -fL --retry 3 https://ndownloader.figshare.com/files/65435007 -o "$scratch/flash.pt"
+for m in mptrj flash; do
+    python -m scripts.check_crystal_models "$m" "$scratch/$m.pt" "$A/$m-parity.json"
+    python -m scripts.audit_real_contacts "$m" "$scratch/$m.pt" "$A"
+done
+python -m scripts.audit_real_contacts mptrj "$scratch/mptrj.pt" "$A" --replay-peaks --device cpu
+rm -- "$scratch/mptrj.pt" "$scratch/flash.pt"
+rmdir "$scratch"
+python -m scripts.report_real_contacts "$A" --plot
+python -m pytest -q test/test_continuity_calibration.py test/test_real_contacts.py test/test_recipe_continuity.py
+```
+
+[汇总程序](report_real_contacts.py)从 NPZ 独立重算最大能量偏移，还按逐步切换数核对每条轨迹的有向边数。去掉 `--plot` 可仅生成 CSV。可选绘图使用 Matplotlib。
+
+| 文件 | 用途 |
+| --- | --- |
+| `aspirin.csv`、`crystals.csv` | 按轨迹汇总，空白表示没有对应探针 |
+| `contact-balance.png` | 帧 0 的总能量变化与跳变累加，四组起点对步长减半的响应 |
+| `*-replay.json`、`*-routes.json` | 留出构型、逐次跳变、编译前后比较和静态诊断 |
+| `*fs.npz`、`*fs.json` | 坐标、速度、同步的势能与动能、温度、边数及有方向的切换记录 |
+| `*-contacts.json`、`*-peak.json` | 同坐标双拓扑复算及两侧位移探针 |
+| `*-parity.json` | 两种实现的初始能量和最大力分量差 |
+
+目前应优先让新设计在训练阶段明确选择径向投影后的窗，保留已有权重的计算语义。若评估注意力归一化的风险，应先收集目标分布的分数差和分母，再决定是否需要额外的数值实验。发生接近空邻域、邻居数上限导致替换或晶胞变化时，这组固定密度结果不提供保证。
