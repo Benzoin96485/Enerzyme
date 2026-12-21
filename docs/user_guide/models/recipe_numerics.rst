@@ -186,15 +186,21 @@ format. The converted values enter the reference exactly. Mixed arithmetic
 on parameters, coordinates or live intermediates still stops the analysis.
 
 An interval for :math:`\operatorname{atan2}(y,x)` may straddle the
-:math:`\pm\pi` cut when :math:`x<0` and :math:`0\in Y`. The real
-reference can then use :math:`\pi+\arctan(y/x)` modulo :math:`2\pi`
+:math:`\pm\pi` cut when :math:`x<0` and :math:`0\in Y`. Both passes
+can then use :math:`\pi+\arctan(y/x)` modulo :math:`2\pi`
 if **every** value consumer is periodic. The check follows singleton
 dimensions and multiplication by an unmodified integer range to sine
 and cosine. For integer :math:`m`, replacing :math:`\theta` by
 :math:`\theta+2\pi k` preserves both :math:`\sin(m\theta)` and
 :math:`\cos(m\theta)`. An exposed angle or fractional frequency blocks
 the substitution. See ``real_reference.periodic_angles`` for eligible
-sites. The conditional rounding model retains the original angle ranges.
+sites. In the conditional pass the lifted interval contains :math:`\pi`
+and therefore has an absolute upper endpoint at least as large as
+any original angle magnitude. If the rounding radius is :math:`e`,
+the enlarged interval reaches at least :math:`\pi+e`. Multiplication
+by an exact integer preserves this domination of absolute magnitudes.
+Charge each rounding radius before using periodicity. The rounded
+trigonometric result receives its own error budget.
 See :doc:`recipe_checkpoint_audit` for a trained example.
 
 **Read the interval first.** For reference components :math:`I_i` and
@@ -265,6 +271,22 @@ consumers, including the operations of the VJP.
   :math:`g` after the affine gain, its input derivative uses
   :math:`s(g-\bar g-z\,\overline{gz})`.
 
+For a nonnegative second moment :math:`v` and positive representable
+:math:`\epsilon`, the correctly rounded sum is at least :math:`\epsilon`.
+The interpreter tracks squares through reshapes, means and contractions
+with nonnegative weights. It evaluates the inverse square root at the
+monotone endpoints before forming an interval. This retains the floor
+even when the radius of a very wide symmetric ball would swallow it.
+The sigmoid likewise uses monotone endpoints with nonpositive exponents.
+
+For a receiver maximum computed by scatter and gathered using the
+same indices, the compiler checks that every score participates in the
+maximum subtracted from its row. It can then impose
+:math:`z_{ih}-\max_{j:r_j=r_i}z_{jh}\le 0` before bounding the exponential.
+An initial value in the maximum reduction also preserves this inequality.
+The bound retains the elementary-function rounding term. A shorter
+scatter index, different gather or mutable score prevents this step.
+
 These formulas assume working-format accumulation and reassociation only
 within reductions. A fused library routine with a different evaluation
 scheme requires independent validation. An ambiguous guard, possible
@@ -297,6 +319,8 @@ through the saved value. The reverse arithmetic contributes zero.
 ``conditional_on_saved_forward`` uses the actual saved tensors as
 boundary conditions. It cannot certify a future forward evaluation.
 Dependency loss can make either bound too loose for a precision
-decision. For example, the FP64 EquiformerV3 control loses a positive
-lower bound at an inverse square root. The observed comparison remains
-available while the full propagation reports ``unknown``.
+decision. For example, with four elementary units the pinned FP64
+EquiformerV3 control has a conditional force bound of about
+:math:`1.12\,10^{31}` in model units. The FP32 SchNet control still has
+an undecided softplus branch. Keep a wide finite bound and an
+``unknown`` result distinct in reports.

@@ -10,6 +10,18 @@ It covers data checks, fitting, rotation certificates, table precision,
 CPU rounding, coupled dropout masks and CPU or CUDA mixed derivatives.
 The dataset and checkpoint stay outside the source distribution.
 
+For [EquiformerV2 and EFA](../../docs/user_guide/models/recipe_nonpolynomial.rst)
+the same interpreter reads the explicit grid activation or plane-wave rule.
+The following controls vary the local and world resolutions together
+or activate the two initially zero residual exits with a scaled identity.
+
+```bash
+python -m scripts.rotation_orbit.resolution --fp64-tables --local 24 --world 24 --max-response
+python -m scripts.rotation_orbit.directions --directions 146 --residual 0.01
+```
+
+For the original EquiformerV3 cross-check run
+
 ```bash
 python -m scripts.rotation_orbit --case image molecule --table default fp64 --rotations 64 --check-ir
 ```
@@ -59,10 +71,11 @@ the graph domain.
 The current interpreter requires an uninstrumented CPU double model in
 evaluation mode, a single graph with nonempty receiver neighborhoods,
 distinct endpoints and interior distances outside the frame clamp.
-It supports swapped edges with sign −1, full degree-two JD frames,
-a polynomial envelope, a SchNet Gaussian basis, random atom embeddings,
-one affine scalar readout, atom sum and coordinate forces. Use the two
-examples above for the supported message operations. An unsupported
+The frame path uses swapped edges with sign −1, full degree-two JD frames,
+a SchNet Gaussian basis and an optional polynomial window. The spherical
+coordinate path uses receiver-first edges, degrees one through three,
+a cosine window and a Bernstein basis. Both use random atom embeddings,
+one affine scalar readout, atom sum and coordinate forces. An unsupported
 operation, extra consumer within a joint transfer or incompatible
 argument stops the check. External windows and frame overrides are excluded.
 

@@ -2054,10 +2054,13 @@ schedule on two inputs and two sets of stored spherical tables, run
 The ``ir_check`` section lists the seed, four residuals and energy.
 The two schedules share local bounds. The driver checks all Cartesian
 reference entries for overlapping intervals and compares the reported
-radii row by row. The current interpreter accepts full degree-two
-frames, the Gaussian and polynomial geometry path in the example,
-an affine readout, and single graphs with interior edges in CPU
-double precision. Unsupported operations raise an error.
+radii row by row. This example uses full degree-two frames, a Gaussian
+basis, a polynomial window and an affine readout. The interpreter
+requires single graphs with interior edges in CPU double precision.
+See :doc:`recipe_nonpolynomial` for whole-network examples with
+EquiformerV2 and EFA, including independent local and world grid
+changes and a control for a zero-initialized nonlocal branch.
+Unsupported operations raise an error.
 
 Compare two force programs
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~

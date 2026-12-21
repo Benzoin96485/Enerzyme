@@ -143,9 +143,13 @@ For CPU roundoff see :doc:`recipe_numerics`. Each format has its own
 reference with the same quantized inputs and operands. Multiply the
 normalized error by :math:`\sigma` to recover physical units. On validation
 structure 1091 the observed force discrepancy was 8.31e-5 in FP32 and
-2.33e-13 in FP64. The conditional propagation in both cases returned
-``unknown`` at layer normalization. A small observed discrepancy gives no
-guarantee for all rounding choices.
+2.33e-13 in FP64. With four elementary units the conditional propagation
+in FP32 reports ``unknown`` at the second attention division. The
+denominator includes a positive epsilon. The interval has lost the
+correlation between each numerator and its receiver sum and no longer
+excludes zero. The FP64 pass completes with a force bound of about
+:math:`1.64\,10^{12}` in normalized units. This is too wide for
+precision selection. Both observed executions returned finite values.
 
 ``compare`` aligns the native, plain recipe and optimized recipe
 parameters by name. Training checks separate parameter gradients of
@@ -192,8 +196,8 @@ the molecular force field.
 
 **Check precision on the intended workload.** In the V100 sweep over 50
 frames and 16 rotations per frame, the largest stored-grid force gaps
-were 2.22e-5 in FP64, 4.81e-4 in FP32 and 0.302 with FP16 autocast.
-The corresponding rebuilt-grid gaps were 1.12e-12, 5.03e-4 and 0.291.
+were 2.22e-5 in FP64, 4.81e-4 in FP32 and 0.298 with FP16 autocast.
+The corresponding rebuilt-grid gaps were 1.12e-12, 5.03e-4 and 0.278.
 These samples include coordinate quantization, arithmetic and reduction
 order. The last two formats show why a more accurate table alone may
 have little effect. The autocast run uses FP32 weights, without loss
@@ -228,6 +232,68 @@ reproduced the mixed-input error on CPU and V100. Its
 initializes the spherical state in the position dtype, which can keep
 the residual in FP32. The isolated result only applies when the layer
 actually receives half-precision features.
+
+Locate autocast sensitivity
+---------------------------
+
+Start with the controls on CUDA. The first command compares three
+repeats of selected policies with the two ordinary executions. The
+second evaluates every subset of eight regions on the same 12 frames
+and 16 rotations. Both use FP32 parameters and FP16 autocast.
+
+.. code-block:: bash
+
+   export CUBLAS_WORKSPACE_CONFIG=:4096:8
+   python -m scripts.rotation_orbit.precision ethanol.pt model.pt --frames --coordinate --deterministic --controls 3
+   python -m scripts.rotation_orbit.precision ethanol.pt model.pt --frames --coordinate --deterministic
+   python -m scripts.rotation_orbit.upstream_wigner ethanol.pt model.pt --device cuda
+
+The three graph calls, dense readout, Wigner construction, order
+projection, coordinate derivative and remaining outer scope can be
+switched independently. A disabled graph region promotes its incoming
+half-precision tensors to FP32. This cannot recover lost bits.
+The measurement checks the number of calls at each boundary.
+
+**The force layer runs a backward pass inside forward.** Ambient
+autocast can lower the precision of that backward pass even when a
+projection ran in FP32. ``ForceLayer`` disables autocast while requesting
+the coordinate derivative. This preserves the dtypes recorded in
+forward. The ``coordinate`` switch deliberately re-enables the old
+behavior for diagnosis. In this experiment, the usual autocast
+endpoint has every region except ``coordinate`` enabled.
+
+For a subset :math:`S` the force cost :math:`C(S)` is the mean squared
+norm of the rotation differences. For a training derivative it is
+the mean squared component change relative to the FP32 training step.
+With region set :math:`N`, :math:`n=|N|`, the reported marginal for
+region :math:`i` averages over all insertion orders,
+
+.. math::
+
+   \phi_i=\sum_{S\subseteq N\setminus\{i\}}
+        \frac{C(S\cup\{i\})-C(S)}{n\binom{n-1}{|S|}} .
+
+These signed contributions sum to :math:`C(N)-C(\varnothing)`.
+Interactions can make them negative. A share of the measured cost
+is specific to this checkpoint, workload, metric and execution mode.
+
+On one V100 the coordinate derivative alone changed the maximum force
+rotation discrepancy from 0.000474 to 0.0993 kcal/mol/Å at unchanged
+energies. Wigner construction alone gave 0.250. It accounted for about
+56% of the increase in mean squared force discrepancy, compared with
+8% for the force-loss parameter gradient. With all other regions in
+autocast, protecting just the coordinate derivative changed the force
+maximum from 0.2748 to 0.2750. Protecting Wigner construction as well
+gave 0.1828. The force-loss parameter gradient error norm in the
+same three runs was 0.00911, 0.00789 and 0.00798.
+
+The last command checks :math:`\max_e\|W_e^\top W_e-I\|_F` on 864
+identical frames against the pinned
+`upstream rotation routine <https://github.com/atomicarchitects/equiformer_v3/blob/a7300c58df683dc99cb48027d5bfd4c887486c48/experimental/models/equiformer_v3/so3.py#L373-L430>`_.
+Both unmasked routines went from about :math:`6\,10^{-7}` in FP32 to
+roughly :math:`3\,10^{-3}` under FP16 autocast. The upstream unmasked
+routine detaches its result. The test compares one forward matrix,
+and makes no claim about upstream force or training errors.
 
 Check stochastic symmetry separately
 -------------------------------------
