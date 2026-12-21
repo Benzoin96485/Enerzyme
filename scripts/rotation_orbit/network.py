@@ -1,9 +1,6 @@
-"""Arb replay of the shipped two-block EquiformerV3 source program.
+"""Handwritten replay of the two-block EquiformerV3 source and shared local bounds."""
 
-Only the fixed recipe loaded by the driver is in scope. There is no
-inference-time dispatch or architecture matching here.
-"""
-
+from contextlib import contextmanager
 from functools import lru_cache
 
 import numpy as np
@@ -49,11 +46,11 @@ def degree_maps(mod):
     return [Linear(w) for w in array(mod.weight)]
 
 
-def degree_linear(x, mod, layers=None):
+def degree_linear(x, mod, layers=None, *, folded_bias=False):
     if layers is None:
         layers = degree_maps(mod)
     a = np.concatenate([layer.apply(x.a[:, k * k : (k + 1) ** 2]) for k, layer in enumerate(layers)], 1)
-    if mod.bias is not None and mod.bias.count_nonzero().item():
+    if not folded_bias and mod.bias is not None and mod.bias.count_nonzero().item():
         a[0, 0] += array(mod.bias).flatten()
     gain = maximum(layer.gain for layer in layers)
     return Jet(a, gain * x.r, gain * x.g)
@@ -80,14 +77,18 @@ def order_linear(x, mod):
     return Jet(np.concatenate(parts, 1).reshape(n, 9, -1), gain * x.r, gain * x.g)
 
 
-@lru_cache(maxsize=4)
-def extra_maps(block):
+@lru_cache(maxsize=8)
+def extra_maps(layer, widths):
     # The zero-order map packs scores, scalar gates and spherical features.
-    layer = block.op_so2_linear_1
-    stop = layer.extra_m0_out_channels
-    split = block.op_alpha_dot.weight.numel()
-    w, b = array(layer.fc_m0.weight), array(layer.fc_m0.bias)
-    return Linear(w[:split], b[:split]), Linear(w[split:stop], b[split:stop])
+    if sum(widths) != (layer.extra_m0_out_channels or 0):
+        raise ValueError("inconsistent zero-order slices")
+    rows = []
+    start = 0
+    for width in widths:
+        span = slice(start, start + width)
+        rows.append(Linear(array(layer.fc_m0.weight[span]), array(layer.fc_m0.bias[span])))
+        start += width
+    return rows
 
 
 def layer_norm(x, mod):
@@ -120,23 +121,24 @@ def swiglu(x, width):
     return multiply(activate(x.part(slice(width))), x.part(slice(width, 2 * width)))
 
 
-def geometry(pos, offset, i, j, basis, jd):
+def geometry(pos, offset, i, j, basis, jd, *, cutoff=5, power=5):
     n = pos.size
     vec = zeros((n + 1, 3))
     vec[0] = pos[j] + offset - pos[i]
     vec[1 + 3 * i : 4 + 3 * i] = -balls(np.eye(3))
     vec[1 + 3 * j : 4 + 3 * j] = balls(np.eye(3))
     r = (vec[0] @ vec[0] + arb(3e-30)).sqrt()
-    if not r < 5:
+    if not r < cutoff:
         raise ValueError("expected an interior short-range edge")
     dr = vec[1:] @ (vec[0] / r)
     dx = r - array(basis.center)
     c = arb(basis.coeff.item())
     rb = np.array([(c * z * z).exp() for z in dx], dtype=object)
     rbf = Jet(np.vstack([rb, dr[:, None] * (2 * c * dx * rb)]))
-    t = r / 5
-    w = 1 - t**5 * (21 - 35 * t + 15 * t * t)
-    dw = -21 * t**4 * (1 - t) ** 2 * dr
+    t = r / cutoff
+    a, b, c = (power + 1) * (power + 2) // 2, power * (power + 2), power * (power + 1) // 2
+    w = 1 - t**power * (a - b * t + c * t * t)
+    dw = -(arb(power * a) / cutoff) * t**(power - 1) * (1 - t) ** 2 * dr
     return Frame(vec, jd), Jet(np.hstack(([w], dw)).reshape(n + 1, 1)), rbf
 
 
@@ -172,7 +174,8 @@ def edge(block, pair, rad, frame, local):
     gated = frame.apply(multiply(pair.view(-1), Jet(gates.reshape(k, -1))).view(9, -1))
     a = order_linear(gated, block.op_so2_linear_1)
     width = a.v.shape[-1] // 2
-    projection, gate_map = extra_maps(block)
+    split = block.op_alpha_dot.weight.numel()
+    projection, gate_map = extra_maps(block.op_so2_linear_1, (split, 3 * width))
     scalar_gates = gate_map(Jet(gated.a[:, :3].reshape(k, -1), gated.r, gated.g))
     # For scores, commute the degree-wise gate through the Wigner blocks
     # to contract it with the full score derivative on the m=0 rows.
@@ -196,27 +199,29 @@ def edge(block, pair, rad, frame, local):
 
 
 @lru_cache(maxsize=4)
-def grid_maps(block):
-    if block.op_grid_linear_1.bias is not None or block.op_grid_linear_2.bias is not None:
+def grid_maps(expansion, contraction, grid_in, grid_out):
+    if grid_in.bias is not None or grid_out.bias is not None:
         raise ValueError("grid maps must be homogeneous")
-    if block.op_up.bias.count_nonzero().item():
-        raise ValueError("expected zero scalar up bias")
-    left = matrix(array(block.op_grid_linear_1.weight))
-    right = matrix(array(block.op_grid_linear_2.weight))
+    left = matrix(array(grid_in.weight))
+    right = matrix(array(grid_out.weight))
 
-    def joined(a, b):
-        return Linear(np.array((a * b).tolist(), dtype=object))
+    def joined(a, b, bias=None):
+        return Linear(np.array((a * b).tolist(), dtype=object), bias)
 
-    up = [joined(left, matrix(w)) for w in array(block.op_up.weight)]
-    down = [joined(matrix(w), right) for w in array(block.op_down.weight)]
+    # A trained expansion bias belongs to degree zero. Transform it by
+    # the input channel map before sampling. The output bias is added once.
+    bias = None
+    if expansion.bias is not None and expansion.bias.count_nonzero().item():
+        bias = np.asarray((left * matrix(array(expansion.bias).reshape(-1, 1))).entries(), dtype=object)
+    up = [joined(left, matrix(w), bias if k == 0 else None) for k, w in enumerate(array(expansion.weight))]
+    down = [joined(matrix(w), right) for w in array(contraction.weight)]
     return up, down
 
 
-def scalar_branch(block, x):
+def scalar_branch(layer, contraction, x):
     # Contract the complete first variation of D (SiLU(Ux+a) * (Vx+b)).
     # Independent bounds on the two paths lose the signs of the weights.
-    layer = block.op_scalar_mlp
-    down = degree_maps(block.op_down)[0]
+    down = degree_maps(contraction)[0]
     z = linear(layer)(x)
     u, v = np.split(z.a, 2, axis=1)
     s = np.array([1 / (1 + (-a).exp()) for a in u[0]], dtype=object)
@@ -238,8 +243,8 @@ def scalar_branch(block, x):
 
 def ffn(block, residual, world):
     x = sphere_norm(residual, block.op_norm_2)
-    up, down = grid_maps(block)
-    split = degree_linear(x, block.op_up, up)
+    up, down = grid_maps(block.op_up, block.op_down, block.op_grid_linear_1, block.op_grid_linear_2)
+    split = degree_linear(x, block.op_up, up, folded_bias=True)
     width = split.v.shape[-1] // 2
     left, right = split.part(slice(width)), split.part(slice(width, None))
     a = world(left, right)
@@ -248,13 +253,27 @@ def ffn(block, residual, world):
     gate = activate(raw, sigmoid=True)
     grid = degree_linear(multiply(a, gate), block.op_down, down)
     grid = gated_grid(x, gate_map, up, down, left, right, gate, raw, world, a, grid)
-    return residual + grid + seed(scalar_branch(block, scalar(x)))
+    return residual + grid + seed(scalar_branch(block.op_scalar_mlp, block.op_down, scalar(x)))
 
 
 def total(xs):
     return sum(xs[1:], xs[0])
 
 
+@contextmanager
+def fresh_maps():
+    """Do not reuse a module's converted weights after a checkpoint or precision change."""
+    caches = linear, degree_maps, order_maps, extra_maps, grid_maps
+    for cache in caches:
+        cache.cache_clear()
+    try:
+        yield
+    finally:
+        for cache in caches:
+            cache.cache_clear()
+
+
+@fresh_maps()
 def evaluate(model, data, record):
     """One connected graph. Source endpoints are swapped, then edge_sign=-1."""
     pos, species = array(data["Ra"]), data["Za"].tolist()

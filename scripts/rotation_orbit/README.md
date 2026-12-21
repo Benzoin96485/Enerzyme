@@ -1,11 +1,11 @@
-# Rotation bounds for one fixed force field
+# Compiling rotation bounds for a fixed geometry
 
 The experiment replays the shipped two-block EquiformerV3 recipe with seed 105.
 Run from the checkout in the development environment with the optional
 [python-flint](https://pypi.org/project/python-flint/) package (tested with 0.9.0).
 
 ```bash
-python -m scripts.rotation_orbit --case image molecule --table default fp64 --rotations 32
+python -m scripts.rotation_orbit --case image molecule --table default fp64 --rotations 64 --check-ir
 ```
 
 Each JSON line covers one fixed geometry and one set of weights and constants.
@@ -18,6 +18,48 @@ The driver checks a reference value and a coordinate directional derivative
 at the seed and four residuals, then checks energy and all force components
 against PyTorch. A mismatch stops the experiment.
 
+## Two ways to run the propagation
+
+With `--check-ir` the driver compares the handwritten schedule against
+`compile_rotation_bounds(model)` on the seed, both attention residuals,
+both feed-forward residuals and the scalar energy. At each row every Arb
+reference value and every Cartesian derivative must overlap. The two radii
+after doubling and rounding upward to binary64 must agree. The schedules
+share local mathematical routines. The separate PyTorch checks exercise
+the actual model. Omitting the flag runs the original handwritten schedule.
+
+To compile a different inline recipe, run
+
+```bash
+python -m scripts.rotation_orbit --recipe example/compiler/rotation_bounds.yaml --case molecule --rotations 64
+```
+
+This example has one block called twice with shared weights, four channels
+and a fourth-power window. The `--recipe` path reads FF01 and uses its own
+tables. It uses the IR interpreter directly and needs no handwritten
+schedule. The entries under `bounds` use call index, block and output name.
+An external checkpoint can be loaded in Python before calling
+`scripts.rotation_orbit.compiled.evaluate(model, data)` under
+`flint.ctx.workprec(160)`. Each execution reads the live weights anew.
+
+The compiler traces producers from each typed output, including the
+specific zero-order projection slice that feeds each head. It combines
+the score path, receiver attention sum and gated grid product whenever
+their internal values have no additional readers. The remaining
+instructions propagate separately. Compilation checks the saved IR and
+live FX wiring. Interpretation checks owners, layouts, field routing and
+the graph domain.
+
+The current interpreter requires an uninstrumented CPU double model in
+evaluation mode, a single graph with nonempty receiver neighborhoods,
+distinct endpoints and interior distances outside the frame clamp.
+It supports swapped edges with sign −1, full degree-two JD frames,
+a polynomial envelope, a SchNet Gaussian basis, random atom embeddings,
+one affine scalar readout, atom sum and coordinate forces. Use the two
+examples above for the supported message operations. An unsupported
+operation, extra consumer within a joint transfer or incompatible
+argument stops the check. External windows and frame overrides are excluded.
+
 ## Reading the result
 
 For any two proper rotations $Q_1,Q_2$, express both outputs in the original
@@ -29,7 +71,7 @@ $$
 $$
 
 Use `bounds.energy.value` for $B_E$ and `bounds.energy.jacobian` for $B_F$.
-Earlier rows are maxima over atoms, with the hidden irreps pulled back by the
+Earlier rows are maxima over atoms or edges, with the hidden irreps pulled back by the
 corresponding Wigner rotation. The Jacobian includes **all** Cartesian inputs.
 The `probe` fields report finite samples from PyTorch in FP64. Sampling
 only provides witnesses. The bounds use real arithmetic with stored dyadic
@@ -40,11 +82,11 @@ of the selected smooth branches. Differentiability at the switch remains open.
 The energy reduction and its force program include the implementation's
 stop-gradient on the maximum logit.
 
-This is an independent mathematical replay with a pinned recipe and numerical
-cross-checks. Its conclusions depend on the correspondence between the replay
-and that source. It covers the initialized parameters and input graphs in the
-driver. New checkpoints, compiled kernels and changes of graph need separate
-validation.
+The conclusions depend on the interpreted rules matching the primitive
+implementations. Each result covers its own parameters and input graph.
+The force bound concerns the executed reverse program on a smooth branch.
+Testing a few rotations cannot establish a rounding bound or certify
+continuity at graph changes.
 
 ## Propagation
 

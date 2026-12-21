@@ -1,0 +1,124 @@
+"""Check the fixed branch and construct node and edge jets for interpreted recipes."""
+
+import torch
+from torch import nn
+
+from enerzyme.models.layers.atom_embedding import RandomAtomEmbedding
+from enerzyme.models.layers.geometry import DistanceLayer, RangeSeparationLayer
+from enerzyme.models.layers.gradient import ForceLayer
+from enerzyme.models.layers.rbf import GaussianRBFLayer
+from enerzyme.models.layers.readout import SimpleReadout
+from enerzyme.models.layers.reduce import EnergyReduceLayer
+from enerzyme.models.mp.basis.envelope import Envelope
+from enerzyme.models.mp.equivariant.rotation import SO3RotationFused
+from enerzyme.models.mp.equivariant.rotation.wigner_jd import _Jd
+from enerzyme.models.mp.nn.guards import can_inline
+from enerzyme.models.mp.nn.mlp import DenseLayer
+from enerzyme.models.mp.recipe.core import _FeatureOutputs, _RecipeEmbed
+
+from .frames import jd_residual
+from .jets import constant, zeros
+from .network import array, geometry, seed
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def _layers(model):
+    pre = tuple(model.pre_sequence)
+    post = tuple(model.post_sequence)
+    require(tuple(map(type, pre)) == (DistanceLayer, RangeSeparationLayer, GaussianRBFLayer, RandomAtomEmbedding)
+            and tuple(map(type, post)) == (SimpleReadout, EnergyReduceLayer, ForceLayer),
+            "Expected distances, range, Gaussian basis, embeddings, dense energies, sum and forces.")
+    distance, select, basis, atoms = pre
+    readout, reduce, _ = post
+    for layer in (model, *pre, *post):
+        rename = {k: v for k, v in layer._name_mapping.items() if k != v}
+        expected = {}
+        if layer is distance:
+            expected = dict(Dij="Dij_lr", vij="vij_lr")
+        elif layer is select:
+            expected = dict(idx_i_lr="idx_i", idx_j_lr="idx_j")
+        require(rename == expected, f"Unverified field mapping for {type(layer).__name__}.")
+    spec = model.recipe_spec
+    require(not model.training and all(can_inline(m) for m in model.modules()), "Use an uninstrumented eval model.")
+    require(all(t.device.type == "cpu" and (not t.is_floating_point() or
+                (t.dtype == torch.float64 and torch.isfinite(t).all()))
+                for t in (*model.parameters(), *model.buffers())), "Expected finite CPU double constants.")
+    require(distance._with_vector and not select.include_self and select.cutoff_sr == spec["cutoff"]
+            and basis.flavor == "SchNet" and not basis.apply_cutoff_fn and not basis.use_fused_rbf
+            and basis.basis_width_scalar is None and type(atoms.embedding) is nn.Embedding
+            and atoms.embedding.max_norm is None, "Unexpected radial or embedding conventions.")
+    require(type(model.embed) is _RecipeEmbed and model.embed.field == "atom_embedding"
+            and not model.embed.add_fields and not model.embed.isolated_references
+            and type(model.head) is _FeatureOutputs and model.head.source == "scalar"
+            and model.head.output_mode == "feature", "Expected a direct embedding and final scalar feature.")
+    require(readout.head_type == "dense" and readout.ordered_output_fields == ["Ea"]
+            and type(readout.head) is DenseLayer and readout.head.activation_fn is None
+            and readout.head.shallow_ensemble_size == 1 and not reduce.include_affines
+            and reduce.accumulation_precision == "native", "Expected one affine readout and plain atom sum.")
+    return basis, atoms, readout.head
+
+
+def _frame(model):
+    spec = model.recipe_spec
+    require(spec["edge_convention"] == "swap" and spec["sphere"]["edge_sign"] == -1,
+            "Expected swapped endpoints and negative edge sign.")
+    frame, = model.requires.rotations
+    backend = frame.backend
+    require(type(backend) is SO3RotationFused and frame.edge_sign == -1 and frame.lmax == frame.mmax == 2
+            and backend.cartesian is None and not backend.use_rotation_mask
+            and torch.equal(backend.wigner_index_to_m_array, torch.eye(9)[[0, 2, 6, 3, 7, 1, 5, 8, 4]])
+            and torch.all(backend.wigner_inv_rescale == 1), "Different Wigner chart, layout or inverse gain.")
+    for block in model.blocks:
+        w = block.window
+        require((block.frame is None or block.frame == frame)
+                and type(w) is Envelope and w.kind == "polynomial_p" and w.c3 is None
+                and w.exponent == spec.get("window_exponent") and w.cutoff == spec["cutoff"],
+                "Inconsistent moving frame or radial window.")
+    return jd_residual(_Jd[1].numpy(), _Jd[2].numpy())
+
+
+class Graph:
+    """One fixed set of directed edges. Offsets rotate with the geometry."""
+
+    def __init__(self, model, data):
+        basis, atoms, self.readout = _layers(model)
+        jd = _frame(model)
+        require(set(data) == {"Ra", "Za", "idx_i", "idx_j", "offsets", "batch_seg", "N"},
+                "Unsupported input fields or external frame/window override.")
+        species, pos, offsets = data["Za"], data["Ra"], data["offsets"]
+        src, dst = data["idx_i"], data["idx_j"]
+        n = species.numel()
+        require(n > 1 and data["N"] == [n] and data["batch_seg"].shape == (n,) and not data["batch_seg"].any()
+                and species.shape == (n,) and src.ndim == 1 and src.shape == dst.shape
+                and all(t.dtype == torch.long for t in (species, src, dst, data["batch_seg"]))
+                and 0 <= species.min() and species.max() < atoms.embedding.num_embeddings
+                and all(0 <= k < n for k in (*src.tolist(), *dst.tolist())), "Invalid single-graph indices.")
+        require(pos.shape == (n, 3) and offsets.shape == (len(src), 3)
+                and all(t.dtype == torch.double and t.device.type == "cpu" and torch.isfinite(t).all()
+                        for t in (pos, offsets)), "Invalid positions or image offsets.")
+        self.species = species.tolist()
+        self.senders, self.receivers = src.tolist(), dst.tolist()
+        self.incoming = [[] for _ in range(n)]
+        self.frames, self.windows, self.rbfs = [], [], []
+        xyz = array(pos)
+        self.dim = xyz.size
+        for k, (i, j, off) in enumerate(zip(self.senders, self.receivers, array(offsets), strict=True)):
+            require(i != j, "Self edges are outside the frame domain.")
+            frame, window, rbf = geometry(xyz, off, i, j, basis, jd, cutoff=model.recipe_spec["cutoff"],
+                                          power=model.recipe_spec["window_exponent"])
+            self.incoming[j].append(k)
+            self.frames.append(frame)
+            self.windows.append(window)
+            self.rbfs.append(rbf)
+        require(all(self.incoming), "Each receiver must have a nonempty neighborhood.")
+        x = [constant(array(atoms.weight[z]), self.dim) for z in self.species]
+        sphere = model.embed.extra["s"]
+        # _RecipeEmbed copies equal-width scalar features into degree zero.
+        # A different width needs an explicit projection in the source.
+        s = ([seed(v) for v in x] if sphere.width == x[0].v.size
+             else [constant(zeros(sphere.shape), self.dim) for _ in x])
+        self.initial = dict(x=x, s=s)

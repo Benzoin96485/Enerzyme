@@ -453,7 +453,11 @@ checks the proposed algebraic rewrites, including any cross-layer
 projection plan. The ``reverse`` column counts checked reverse
 interfaces. The ``frozen`` column lists their stop types.
 A true ``truncated`` flag means the search hit its configured limit.
-The count covers the emitted graphs only. The audit excludes wrappers,
+To inspect a different traversal at the same limit, add
+``--search-strategy breadth_first``. Compare ``graph_id`` within each
+family and model, counting a repeated graph once. Even if two bounded
+traversals emit identical sets, the frontier may still contain new
+graphs. The count covers the emitted graphs only. The audit excludes wrappers,
 the external XPaiNN implementation and the incomplete Modelhub example.
 
 Cloud pair compaction provides a useful example of a proof involving

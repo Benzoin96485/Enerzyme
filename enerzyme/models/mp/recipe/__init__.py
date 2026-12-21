@@ -8,6 +8,7 @@ from .contractions import explain_contractions
 from .symmetry import analyze_symmetry, require_symmetry, symmetry_obligations
 from .derivatives import require_gradient_consistency
 from .preservation import analyze_rewrites, require_rewrites, verify_rewrite
+from .rotation_bounds import compile_rotation_bounds
 
 __all__ = [
     "analyze_symmetry",
@@ -16,6 +17,7 @@ __all__ = [
     "verify_rewrite",
     "build_recipe",
     "check_recipe",
+    "compile_rotation_bounds",
     "explain_rewrites",
     "explain_contractions",
     "load_recipe",

@@ -14,6 +14,7 @@ import torch
 
 from enerzyme.models.ff import build_model
 from enerzyme.models.mp.fusion import plan_layers
+from enerzyme.models.mp.fusion_cost import SEARCH_STRATEGIES
 from enerzyme.models.mp.recipe import analyze_rewrites, build_recipe, explain_rewrites, load_recipe
 from enerzyme.models.presets import available_architectures, default_params, get_architecture
 from scripts.audit_recipe_contracts import CONFIG
@@ -55,7 +56,7 @@ def _row(family, name, proof, *, graph_id="", truncated=False):
                 status=proof["status"], reason=proof.get("reason", " | ".join(problems)))
 
 
-def audit(family, limit, names=()):
+def audit(family, limit, names=(), *, strategy=None):
     for name, path in sources(family):
         if names and name not in names:
             continue
@@ -64,7 +65,7 @@ def audit(family, limit, names=()):
         keys = list(core.state_dict())
         proof = analyze_rewrites(core, layers=plan_layers(core))
         yield _row(family, name, proof)
-        search = explain_rewrites(core, max_variants=limit, algebra=True, verify=True)
+        search = explain_rewrites(core, max_variants=limit, algebra=True, verify=True, search_strategy=strategy)
         for candidate in search["candidates"]:
             yield _row(family, name, candidate["preservation"], graph_id=candidate["graph_id"],
                        truncated=search["truncated"])
@@ -78,12 +79,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--family", choices=("inline", "standalone", "named"))
     parser.add_argument("--max-variants", type=int, default=128)
+    parser.add_argument("--search-strategy", choices=SEARCH_STRATEGIES,
+                        help="Audit a second traversal at the same cap. Compare graph_id within family and model.")
     parser.add_argument("names", nargs="*")
     args = parser.parse_args()
     torch.set_num_threads(1)
     writer, failed = None, False
     for family in [args.family] if args.family else ("inline", "standalone", "named"):
-        for row in audit(family, args.max_variants, args.names):
+        for row in audit(family, args.max_variants, args.names, strategy=args.search_strategy):
             if writer is None:
                 writer = csv.DictWriter(sys.stdout, list(row))
                 writer.writeheader()

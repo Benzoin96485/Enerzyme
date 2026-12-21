@@ -1,0 +1,45 @@
+# A tied spherical block. Each call uses both scalar and spherical state.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      build_params:
+        dim_embedding: 4
+        num_rbf: 4
+        max_Za: 94
+        cutoff_sr: 6.0
+        cutoff_fn: polynomial
+        recipe:
+          schema: 2
+          edge_convention: swap
+          vectors: false
+          sphere: {lmax: 2, mmax: 2, edge_sign: -1}
+          window_exponent: 4
+          blocks:
+            mix:
+              ops:
+                - [embedding, sphere_seed, x]
+                - [before, add, embedding, s]
+                - [read, sender, before]
+                - [filter_rows, linear, rbf, {width: 3C, init: torch}]
+                - [masked, mul, filter_rows, window]
+                - [modulated, degree_gate, read, masked]
+                - [local_value, rotate, modulated]
+                - [[channels, scalar_gates], so2_linear, local_value, {width: 2C, extra: [3C]}]
+                - [nonlinear, s2_swiglu, channels, scalar_gates, [8, 8]]
+                - [message, rotate_inv, nonlinear]
+                - [accum, sum_receiver, message]
+                - [mix_out, add, s, accum]
+                - [scalar_out, degree, mix_out, 0]
+              returns: {x: scalar_out, s: mix_out}
+          schedule: [mix, mix]
+      layers:
+        - name: RangeSeparation
+        - name: GaussianRBF
+          params: {flavor: SchNet, apply_cutoff_fn: false}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params: {output_fields: [Ea], head_type: dense, keep_feature: false}
+        - name: EnergyReduce
+        - name: Force

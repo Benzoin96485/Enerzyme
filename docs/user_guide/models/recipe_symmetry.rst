@@ -1709,6 +1709,94 @@ conversion from radians to coordinates, learned weights and downstream amplifica
 No model-level energy or force tolerance is inferred from these numbers.
 A missing bound means the site is outside this calculation.
 
+Compile a bound for a whole recipe
+----------------------------------
+
+For an executable example, open the
+:download:`shared spherical block <../../../example/compiler/rotation_bounds.yaml>`.
+It reads atom embeddings and distances, applies one spherical message
+block twice with shared weights and sums scalar atomic energies.
+Run this from the checkout with the optional Python package
+``python-flint`` installed.
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit --recipe example/compiler/rotation_bounds.yaml \
+       --case molecule --rotations 64
+
+Each output has a reference value :math:`x`, a coordinate response
+:math:`J_x` and two radii :math:`r_x,g_x`. For an affine map with
+weight :math:`W`, a certified gain :math:`L\geq\|W\|_2` gives
+
+.. math::
+
+   r_{Wx+b}=L r_x,\qquad g_{Wx+b}=L g_x .
+
+For an elementwise smooth map with first and second derivative bounds
+:math:`L,H` on the input ball, the chain rule gives
+
+.. math::
+
+   r_{f(x)}=Lr_x,\qquad
+   g_{f(x)}=Lg_x+H r_x\|J_x\|_F .
+
+Residual addition adds the two radii separately. A joint transfer
+can retain cancellations across paths sharing a common input.
+For example, the compiler follows the selected projection rows
+through head normalization and scoring. It checks that every
+intermediate it removes has no other consumer. A changed connection
+can therefore invalidate a transfer even if all tensor shapes match.
+
+Use the following Python code to inspect the static transfers.
+This step only needs the standard model dependencies.
+
+.. code-block:: python
+
+   from enerzyme.models.ff import build_model
+   from enerzyme.models.mp.recipe import compile_rotation_bounds, load_recipe
+
+   config = load_recipe("example/compiler/rotation_bounds.yaml")
+   entry = config["Modelhub"]["internal_FFs"]["FF01"]
+   model = build_model("recipe", entry["layers"], entry["build_params"], verbose=0)
+   plan = compile_rotation_bounds(model)
+   for call, index in enumerate(plan.schedule):
+       block = plan.blocks[index]
+       for step in block.steps:
+           print(call, block.name, step.rule, step.inputs, step.root.outputs)
+
+The two calls use the same block index. The numeric interpreter
+rechecks the current weights, layer stack and input graph.
+For a fixed geometry and any two proper rotations :math:`Q_1,Q_2`,
+the reported energy and force bounds are
+
+.. math::
+
+   |E(Q_1 R)-E(Q_2 R)| &\leq 2r_E, \\
+   \|Q_1^\top F(Q_1 R)-Q_2^\top F(Q_2 R)\|_F &\leq 2g_E .
+
+Read ``bounds.energy.value`` and ``bounds.energy.jacobian`` directly.
+They already include the factor of two. The force uses the executed
+reverse program with the same stopped operands. The
+``probe`` section reports sampled floating-point differences.
+These samples and the real-arithmetic bounds answer different questions.
+Kernel rounding, force consistency with the total energy derivative,
+switching surfaces and nearby geometries each need separate checks.
+
+To compare the generated schedule with the handwritten EquiformerV3
+schedule on two inputs and two sets of stored spherical tables, run
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit --check-ir --case image molecule --table default fp64
+
+The ``ir_check`` section lists the seed, four residuals and energy.
+The two schedules share local bounds. The driver checks all Cartesian
+reference entries for overlapping intervals and compares the reported
+radii row by row. The current interpreter accepts full degree-two
+frames, the Gaussian and polynomial geometry path in the example,
+an affine readout, and single graphs with interior edges in CPU
+double precision. Unsupported operations raise an error.
+
 .. _spherical-activation-hypothesis:
 
 Check the rest of a network with ideal spherical activations

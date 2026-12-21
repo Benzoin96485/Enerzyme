@@ -1,0 +1,176 @@
+"""A typed rotation program must follow dataflow, live weights and the block schedule."""
+
+from pathlib import Path
+
+import pytest
+import torch
+
+from enerzyme.models.ff import build_model
+from enerzyme.models.mp.recipe import check_recipe, compile_rotation_bounds, load_recipe
+from enerzyme.models.mp.recipe.ir import modelhub_entry
+
+ROOT = Path(__file__).resolve().parents[1]
+V3 = ROOT / "enerzyme/config/recipe_equiformer_v3.yaml"
+TIED = ROOT / "example/compiler/rotation_bounds.yaml"
+
+
+def build(path=V3, edit=None):
+    entry = modelhub_entry(load_recipe(path))
+    params = entry["build_params"]
+    params.update(dim_embedding=4, num_rbf=4)
+    if edit:
+        edit(params["recipe"])
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(105)
+        return build_model("recipe", entry["layers"], params, verbose=0).double().eval()
+
+
+def rename(spec):
+    replacements = dict(first="step", final="last", so2_linear_1="packed", grid="samples",
+                        alpha_dot="dots", scalar_mlp="hidden", proj="channel_map", residual="skip")
+
+    def visit(value):
+        if isinstance(value, list):
+            return [visit(v) for v in value]
+        if isinstance(value, dict):
+            return {visit(k): visit(v) for k, v in value.items()}
+        return replacements.get(value, value)
+
+    spec.update(visit(spec))
+
+
+@pytest.mark.parametrize("edit", [None, rename])
+def test_plan_covers_source_exactly_once(edit):
+    model = build(edit=edit)
+    state, programs = check_recipe(model.recipe_spec)
+    rng = torch.get_rng_state()
+    plan = compile_rotation_bounds(model)
+    assert torch.equal(rng, torch.get_rng_state())
+    assert plan.state == tuple(state)
+    assert plan.schedule == (0, 1, 2)
+    for block, (name, source) in zip(plan.blocks, programs.items(), strict=True):
+        assert (block.name, block.returns) == (name, source.returns)
+        assert sorted(k for step in block.steps for k in step.sources) == sorted(op.name for op in source.ops)
+        seen = {*state, "window", "rbf"}
+        for step in block.steps:
+            assert seen.issuperset(step.inputs)
+            seen.update(step.root.outputs)
+        assert seen.issuperset(block.returns)
+    rules = [s.rule for b in plan.blocks for s in b.steps]
+    assert len(rules) == 59
+    for joint in ("normalized_scores", "graph_attention", "gated_grid"):
+        assert rules.count(joint) == 2
+    if edit:
+        assert plan.blocks[1].name == "step"
+        score = next(s for s in plan.blocks[1].steps if s.rule == "normalized_scores")
+        assert score.operands["projection"].name == "packed" and score.root.name == "dots"
+
+
+def test_reject_shared_internal_slot():
+    def export(spec):
+        body = spec["blocks"]["first"]
+        body["ops"] += [["tap", "degree", "coefficients", 0], ["read_tap", "linear", "tap", "C"]]
+        body["returns"]["x"] = "read_tap"
+
+    with pytest.raises(ValueError, match="coefficients escapes"):
+        compile_rotation_bounds(build(edit=export))
+
+
+def test_reject_unreviewed_gate_and_stale_binding():
+    def change(spec):
+        body = spec["blocks"]["first"]
+        for group in body["ops"]:
+            if isinstance(group, dict):
+                for line in group["sequence"]:
+                    if line[1] == "sigmoid":
+                        line[1] = "silu"
+
+    with pytest.raises(ValueError, match="Expected sigmoid"):
+        compile_rotation_bounds(build(edit=change))
+    model = build(TIED)
+    model.schedule.pop()
+    with pytest.raises(ValueError, match="IR preservation"):
+        compile_rotation_bounds(model)
+
+
+def test_check_all_coordinate_entries_and_pairwise_radii():
+    ctx = pytest.importorskip("flint").ctx
+    from scripts.rotation_orbit.__main__ import example, probe, reference
+
+    model = build()
+    data, report, checked = example("image"), {}, {}
+    with ctx.workprec(160):
+        center = reference(model, data, report, ir=checked)
+    assert len(checked) == len(report) == 6
+    assert sum(v["entries"] for v in checked.values()) == 5 * 2 * 9 * 4 * 7 + 7
+    sampled = probe(model, data, center, 3)
+    assert sampled["max_energy"] <= report["energy"]["value"]
+    assert sampled["max_force"] <= report["energy"]["jacobian"]
+
+
+def test_interpreter_uses_renamed_owners_and_live_epsilon():
+    ctx = pytest.importorskip("flint").ctx
+    from scripts.rotation_orbit.__main__ import compiled_reference, example, probe
+
+    def modify(spec):
+        rename(spec)
+        for group in spec["blocks"]["step"]["ops"]:
+            if isinstance(group, dict):
+                for line in group["sequence"]:
+                    if line[1] == "attention":
+                        line[-1]["eps"] = .125
+
+    model, report, data = build(edit=modify), {}, example("image")
+    with torch.no_grad():
+        model.blocks[1].fn.op_up.bias.fill_(.05)
+        model.blocks[1].fn.op_down.bias.fill_(-.1)
+    with ctx.workprec(160):
+        center = compiled_reference(model, data, report)
+    probe(model, data, center, 2)
+    assert report["1.step.dots"]["rule"] == "normalized_scores"
+
+
+def test_tied_calls_read_embedding_and_refresh_loaded_weights():
+    ctx = pytest.importorskip("flint").ctx
+    from scripts.rotation_orbit.__main__ import compiled_reference, example, probe
+
+    model, data = build(TIED), example("molecule")
+    assert compile_rotation_bounds(model).schedule == (0, 0)
+    assert model.blocks[0].radial is not None
+    energies = []
+    for scale in (1., 1.2):
+        with torch.no_grad():
+            model.blocks[0].radial.op_filter_rows.weight.mul_(scale)
+        report = {}
+        with ctx.workprec(160):
+            center = compiled_reference(model, data, report)
+        result = probe(model, data, center, 4)
+        assert 0 < result["max_energy"] <= report["energy"]["value"]
+        assert 0 < result["max_force"] <= report["energy"]["jacobian"]
+        assert report["0.mix.mix_out"] != report["1.mix.mix_out"]
+        energies.append(center[0])
+    assert abs(energies[0] - energies[1]) > 1e-6
+
+
+def test_reject_bad_chart_external_fields_and_unsupported_inputs(monkeypatch):
+    ctx = pytest.importorskip("flint").ctx
+    from scripts.rotation_orbit.__main__ import example
+    from scripts.rotation_orbit.compiled import evaluate
+
+    model, data = build(TIED), example("image")
+    with ctx.workprec(160):
+        with pytest.raises(ValueError, match="external"):
+            evaluate(model, dict(data, edge_rot_mat=torch.eye(3)))
+        with pytest.raises(ValueError, match="Self edges"):
+            evaluate(model, dict(data, idx_j=data["idx_i"]))
+        with pytest.raises(ValueError, match="interior"):
+            evaluate(model, dict(data, Ra=data["Ra"] * 30))
+        with monkeypatch.context() as patch:
+            rotation = model.embed.rotation
+            patch.setattr(rotation, "use_rotation_mask", True)
+            with pytest.raises(ValueError, match="Wigner"):
+                evaluate(model, data)
+        layer = model.blocks[0].fn.op_modulated
+        monkeypatch.setattr(layer, "expand_index", layer.expand_index.roll(1))
+        with pytest.raises(ValueError, match="degree layout"):
+            evaluate(model, data)
