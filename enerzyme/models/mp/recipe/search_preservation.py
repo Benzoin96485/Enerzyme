@@ -9,7 +9,7 @@ from .rules import matches
 from .search import Alternative, search_inputs
 
 
-def _block_closure(source, edges, limit):
+def _block_closure(source, edges, limit, catalog=None):
     """Overapproximate grouped searches by allowing every single matched edit.
 
     First exhaust ordinary single edits. These are independently reachable
@@ -40,9 +40,15 @@ def _block_closure(source, edges, limit):
             reverse += 1
         elif not failure:
             failure = f"{graph} {proof.get('reason', 'Missing reverse proof.')}"
-        for _, edit in matches(state, edges, algebra=True):
+        if catalog is not None:
+            transitions = []
+            catalog[pickle.dumps(state)] = graph, transitions
+        for rule, edit in matches(state, edges, algebra=True):
             child = edit.apply(state)
             key = pickle.dumps(child)
+            if catalog is not None:
+                node = rule.node_subset and state.ports[edit.replacement.name].domain == "node"
+                transitions.append((rule, edit.group_by_rule, node, key))
             if key in seen:
                 continue
             if len(seen) == limit:
@@ -57,13 +63,15 @@ def _block_closure(source, edges, limit):
                 reverse=reverse, capped=capped)
 
 
-def analyze_search_space(core, *, max_states_per_block=2048):
+def analyze_search_space(core, *, max_states_per_block=2048, count_reachable=False):
     """Cover all algebraic successors under the current rules and live layer plan.
 
     This includes the greedy endpoint, grouped edits and coverage probes.
     The upper bound counts a superset of graph identities. Only the
     independent single edits contribute to the lower bound. Neither
-    count includes the reference. No alternatives are timed or installed.
+    count includes the reference. Optionally count the union of legal
+    paths before graph-only traversal pruning, with the same budget for
+    synchronized states. No alternatives are timed or installed.
     """
     from ..fusion import plan_layers
 
@@ -73,7 +81,8 @@ def analyze_search_space(core, *, max_states_per_block=2048):
     _, programs, edges = search_inputs(core)
     projection = bool(layers.projections) and not layers.boundary_projection
     reference = Alternative(programs)
-    blocks = {k: _block_closure(p, edges, max_states_per_block) for k, p in programs.items()}
+    catalogs = {k: {} if count_reachable else None for k in programs}
+    blocks = {k: _block_closure(p, edges, max_states_per_block, catalogs[k]) for k, p in programs.items()}
     capped = any(b["capped"] for b in blocks.values())
     problems = [f"{k} {b['reason']}" for k, b in blocks.items() if b["reason"]]
     if not blocks:
@@ -86,6 +95,19 @@ def analyze_search_space(core, *, max_states_per_block=2048):
             problems.append(proof.get("reason", "Unverified radial projection."))
     lower = (1 + int(projection))*prod(b["independent"] for b in blocks.values()) - 1
     upper = (1 + int(projection))*prod(b["graphs"] for b in blocks.values()) - 1
-    return dict(scope="search_ir", blocks=blocks, projection=projection, max_states_per_block=max_states_per_block,
-                lower=lower, upper=None if capped else upper,
-                status="unknown" if problems else "certified", reason=" | ".join(problems))
+    result = dict(scope="search_ir", blocks=blocks, projection=projection, max_states_per_block=max_states_per_block,
+                  lower=lower, upper=None if capped else upper,
+                  status="unknown" if problems else "certified", reason=" | ".join(problems))
+    if count_reachable:
+        from .search_counts import count_reachable as count
+
+        try:
+            if problems:
+                raise ValueError("Incomplete preservation proof.")
+            reachable = count(programs, edges, projection, catalogs, max_states_per_block)
+            if not lower <= reachable["graphs"] <= upper:
+                raise ValueError("Count outside the independent block bounds.")
+            result["reachable"] = reachable
+        except ValueError as exc:
+            result["reachable"] = dict(status="unknown", reason=str(exc))
+    return result

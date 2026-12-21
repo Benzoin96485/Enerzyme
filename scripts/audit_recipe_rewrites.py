@@ -93,19 +93,23 @@ def two_steps(core, layers):
                    edits=" ".join(f"{s}:{r}" for s, r in edits), open_witness=witness)
 
 
-def audit_closure(family, names, limit):
+def audit_closure(family, names, limit, count=False):
     for name, path in sources(family):
         if names and name not in names:
             continue
         core = _build(name, path, family).eval()
         rng, keys = torch.get_rng_state(), list(core.state_dict())
-        proof = analyze_search_space(core, max_states_per_block=limit)
+        proof = analyze_search_space(core, max_states_per_block=limit, count_reachable=count)
         blocks = proof["blocks"]
         result = dict(blocks=len(blocks), states=sum(b["states"] for b in blocks.values()),
                       reverse=sum(b["reverse"] for b in blocks.values()), projection=proof["projection"],
                       grouped=sum(b["grouped"] for b in blocks.values()),
                       capped=" ".join(k for k, b in blocks.items() if b["capped"]),
                       lower=proof["lower"], upper=proof["upper"], status=proof["status"], reason=proof["reason"])
+        if count:
+            info = proof["reachable"]
+            result.update(reachable=info.get("graphs"), products=info.get("products"),
+                          count_status=info["status"], count_reason=info.get("reason", ""))
         if not torch.equal(rng, torch.get_rng_state()) or list(core.state_dict()) != keys:
             raise RuntimeError(f"Inspection changed RNG state or checkpoint keys for {name}")
         yield dict(family=family, model=name, **result)
@@ -150,10 +154,14 @@ def main():
                         help="audit two breadth-first levels without a candidate cap, then probe the frontier")
     parser.add_argument("--block-closure", type=int, metavar="MAX_STATES",
                         help="check a superset of all rewrites using at most MAX_STATES per block")
+    parser.add_argument("--count-reachable", action="store_true",
+                        help="count graph identities across synchronized rewrite paths with --block-closure")
     parser.add_argument("--search-strategy", choices=SEARCH_STRATEGIES,
                         help="Audit a second traversal at the same cap. Compare graph_id within family and model.")
     parser.add_argument("names", nargs="*")
     args = parser.parse_args()
+    if args.count_reachable and args.block_closure is None:
+        parser.error("--count-reachable requires --block-closure")
     if args.block_closure is not None and (args.block_closure < 1 or args.two_steps or args.max_variants is not None
                                            or args.search_strategy is not None):
         parser.error("--block-closure takes a positive per-block budget and no other traversal options")
@@ -163,14 +171,15 @@ def main():
     writer, failed = None, False
     for family in [args.family] if args.family else ("inline", "standalone", "named"):
         limit = 128 if args.max_variants is None else args.max_variants
-        rows = (audit_closure(family, args.names, args.block_closure) if args.block_closure is not None else
+        rows = (audit_closure(family, args.names, args.block_closure, args.count_reachable)
+                if args.block_closure is not None else
                 audit(family, limit, args.names, strategy=args.search_strategy, pairs=args.two_steps))
         for row in rows:
             if writer is None:
                 writer = csv.DictWriter(sys.stdout, list(row))
                 writer.writeheader()
             writer.writerow(row)
-            failed |= row["status"] != "certified"
+            failed |= row["status"] != "certified" or row.get("count_status") == "unknown"
     if writer is None:
         parser.error("no matching models")
     return int(failed)

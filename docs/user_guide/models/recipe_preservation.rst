@@ -535,6 +535,52 @@ from 1,152 local checks. This proof covers the algebra and the
 fixed-branch reverse program. A deployed graph still needs its own
 lowering, numerical and performance checks.
 
+Count synchronized alternatives
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+When the two bounds differ, request the number of distinct graphs reachable
+by legal paths in the current catalog.
+
+.. code-block:: bash
+
+   python -m scripts.audit_recipe_rewrites --block-closure 2048 --count-reachable
+
+.. code-block:: python
+
+   proof = analyze_search_space(model, count_reachable=True)
+   print(proof["reachable"])  # inspect status before reading graphs
+
+An ordinary single-site change in one block leaves every other block
+available. Closing these changes independently gives a Cartesian product
+of typed states. A synchronized rule acts on each coordinate of that
+product in production match order. For a prefix schedule, first partition
+each coordinate by whether the rule would change the block. Within a
+partition the list of changed blocks is fixed, so the first half can
+be updated exactly. Retain the previously used split rules and handle
+competing contraction orders separately at the two allowed endpoints.
+The radial projection flag forms another coordinate.
+
+These operations preserve every legal path by induction. Conversely each
+element of an image has a predecessor in its input product and a legal
+sequence of edits. Identity images add no graphs. Include coverage probes
+as individual points, without inventing successors for those probes.
+Project each coordinate onto graph identities only at counting time.
+For overlapping products :math:`B_j=H_j\times T_j`, partition by the
+first coordinate and recurse on the distinct tails
+
+.. math::
+
+   \left|\bigcup_j B_j\right|
+   =\sum_{h\in\bigcup_j H_j}\left|\bigcup_{j:h\in H_j}T_j\right|.
+
+Subtract the untouched reference once. For example the inline MatterSim
+recipe has 143 reachable alternatives between its bounds of 71 and 575.
+Counts describe the path relation before traversal prunes repeated graph
+identities. A bounded search can emit fewer candidates. The production
+search budget is unchanged. Failed proofs, unhandled rule combinations
+and exhausted state or prefix budgets give an unknown count and a nonzero
+audit exit code. A separate successful block proof remains valid.
+
 Check a rewrite with several consumers
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

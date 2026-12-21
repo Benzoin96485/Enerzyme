@@ -347,38 +347,53 @@ def test_two_step_audit_tracks_frontier_and_unique_graphs(name, frontier):
         assert set(candidates) == {r["graph_id"] for r in complete[1:]}
 
 
-@pytest.mark.parametrize("name", ["e2former_v3_flash", "allegro", "tensornet"])
+@pytest.mark.parametrize("name", ["e2former_v3_flash", "allegro", "tensornet", "mattersim", "facto"])
 def test_closed_block_product_includes_uncapped_grouped_search(name):
     from enerzyme.models.mp.fusion import plan_layers
     from enerzyme.models.mp.recipe import analyze_search_space
-    from enerzyme.models.mp.recipe.search import _endpoints
+    from enerzyme.models.mp.recipe.search import _coverage, _endpoints
 
     core = _model(name)
-    result = analyze_search_space(core)
+    result = analyze_search_space(core, count_reachable=True)
     require_rewrites(result)
     assert all(b["states"] == b["reverse"] for b in result["blocks"].values())
     _, programs, edges = search_inputs(core)
     layers = plan_layers(core)
     projections = bool(layers.projections) and not layers.boundary_projection
-    roots = _endpoints(programs, edges, projections)
-    queue = list(roots)
+    ref, default = _endpoints(programs, edges, projections)
+    roots = [ref, default] if default.sites else [ref]
+    queue = roots.copy()
     seen = {a.identity() for a in queue}
     for parent in queue:
         for child in parent.successors(edges, projections, True, root=any(parent is root for root in roots)):
             if child.identity() not in seen:
                 queue.append(child)
                 seen.add(child.identity())
-    count = len(seen)-1
+    seen.update(a.identity() for a in _coverage(roots, default, edges, True))
+    count = len(seen) - 1
+    assert result["reachable"]["graphs"] == count
     assert result["lower"] <= count <= result["upper"]
-    if name == "allegro":
+    if name in ("allegro", "mattersim", "facto"):
         assert any(b["grouped"] for b in result["blocks"].values())
     else:
         assert result["lower"] == result["upper"] == count > 128
         assert result["projection"] == (name == "tensornet")
-    capped = analyze_search_space(core, max_states_per_block=1)
+    capped = analyze_search_space(core, max_states_per_block=1, count_reachable=True)
+    assert capped["reachable"]["status"] == "unknown"
     assert capped["upper"] is None
     with pytest.raises(ValueError, match="limit reached"):
         require_rewrites(capped)
+
+
+def test_overlapping_products_and_prefix_budgets():
+    from itertools import product
+    from enerzyme.models.mp.recipe.search_counts import _prefix, _union_size
+
+    a, b = frozenset("abc"), frozenset("bcd")
+    boxes = [(a, b), (b, a), (a, a), (a, b)]
+    assert _union_size(boxes) == len({key for box in boxes for key in product(*box)}) == 15
+    with pytest.raises(ValueError, match="partition limit"):
+        list(_prefix((a, a), [dict(a="a", b="c", c="c")] * 2, 3))
 
 
 def test_block_closure_requires_proofs_even_for_partial_group_edits(monkeypatch):
