@@ -27,6 +27,29 @@ def test_nuclear_table_reloads_in_eval(device, electron_config, assign):
 
 
 @pytest.mark.parametrize("electron_config", [False, True])
+def test_nuclear_eval_tracks_live_weights_without_a_second_eval(electron_config):
+    model = NuclearEmbedding(8, 4, use_electron_config=electron_config).eval().double()
+    species = torch.tensor([1, 6, 8])
+    compiled = torch.compile(model.get_embedding, fullgraph=True, backend="eager")
+    for i in range(3):
+        with torch.no_grad():
+            model.element_embedding.add_(.125)
+            if electron_config:
+                model.config_linear.weight.add_(.01)
+                model.electron_config.add_(.05)
+        expected = model._table()[species].detach()
+        torch.testing.assert_close(compiled(species), expected)
+        observed = model.get_embedding(species)
+        assert not observed.requires_grad
+        torch.testing.assert_close(observed, expected)
+        cached = model.embedding
+        model.get_embedding(species)
+        assert model.embedding is cached
+        if i == 0:
+            model.element_embedding = torch.nn.Parameter(model.element_embedding.detach() + 1.)
+
+
+@pytest.mark.parametrize("electron_config", [False, True])
 def test_nuclear_table_training_and_eval(device, electron_config):
     layer = NuclearEmbedding(8, 4, zero_init=False, use_electron_config=electron_config).double().to(device)
     expected_keys = set(layer.state_dict())
