@@ -47,10 +47,10 @@ def test_moment_paths(name, backend):
         assert radial["layout_inputs"][0].endswith(".atom_embedding")
         assert set(radial["inputs"]).isdisjoint(radial["layout_inputs"])
     if name == "dpa4":
-        assert report["outputs"]["E"]["checks"]["rotation"] == "violated"
+        assert report["outputs"]["E"]["checks"]["rotation"] == "unknown"
         assumed = analyze_symmetry(model, assume_spherical_activation=True)
         checks = assumed["outputs"]["E"]["checks"]
-        assert checks["rotation"] == "violated" and checks["inversion"] == "unknown"
+        assert checks["rotation"] == "conditional" and checks["inversion"] == "unknown"
         assert set(ad["fp32_reductions"]) == set(nodes("degree_rms") + nodes("attention"))
         assert set(ad["fp32_reductions"]) <= set(sites)
         for key in nodes("dynamic_degree_mix"):

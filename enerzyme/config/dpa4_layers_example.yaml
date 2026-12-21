@@ -25,9 +25,8 @@ Modelhub:
             channels: 32
             lmax: 2
             mmax: 1
-            # For new models, uncomment the next line for rotation-compatible scaling.
-            # inverse_rescale: degree
-            # Omission preserves the original retained-row scaling.
+            # Use retained only to reproduce historical Enerzyme models.
+            inverse_rescale: degree
             n_blocks: 2
             mixing_layers: 3
             n_focus: 1

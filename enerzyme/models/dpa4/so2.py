@@ -5,6 +5,7 @@ The quaternion frame and degree mixer are shared with spherical recipes.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from typing import Optional
 
@@ -132,14 +133,9 @@ class SO2Convolution(nn.Module):
         coeff_idx_m = build_m_major_index(lmax, mmax)
         self.register_buffer("coeff_index_m", torch.from_numpy(coeff_idx_m).long())
         self.register_buffer("degree_index_m", torch.from_numpy(degree_idx_m).long())
-        full_rescale = torch.tensor(build_full_inv_rescale(lmax, mmax), dtype=torch.get_default_dtype())
-        self.register_buffer("inv_rescale_full", full_rescale)
-        # Keep the historical state_dict key. Loading an existing checkpoint
-        # must not overwrite an explicitly selected degree-wise gain.
         self.inverse_rescale = inverse_rescale
-        if inverse_rescale != "retained":
-            gain = torch.tensor(build_full_inv_rescale(lmax, mmax, inverse_rescale), dtype=full_rescale.dtype)
-            self.register_buffer("degree_gain", gain, persistent=False)
+        gain = build_full_inv_rescale(lmax, mmax, inverse_rescale)
+        self.register_buffer("inv_rescale_full", torch.tensor(gain, dtype=torch.get_default_dtype()))
         self.D_m_trunc = int(coeff_idx_m.shape[0])
 
         H = n_focus * self.Cf
@@ -195,7 +191,28 @@ class SO2Convolution(nn.Module):
 
     @property
     def inverse_gain(self) -> Tensor:
-        return self.inv_rescale_full if self.inverse_rescale == "retained" else self.degree_gain
+        return self.inv_rescale_full
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        # The historical state key is part of the public checkpoint format.
+        # Only translate an identifiable gain from the opposite convention.
+        key = prefix + "inv_rescale_full"
+        table = state_dict.get(key)
+        if (self.mmax < self.lmax and isinstance(table, Tensor) and table.is_floating_point()
+                and not table.is_meta and table.shape == self.inv_rescale_full.shape):
+            other = "degree" if self.inverse_rescale == "retained" else "retained"
+            reference = torch.from_numpy(build_full_inv_rescale(self.lmax, self.mmax, other))
+            saved = table.detach().cpu()
+            rounded = torch.equal(saved, reference.float().to(saved.dtype))
+            if rounded or torch.equal(saved, reference.to(saved.dtype)):
+                warnings.warn(
+                    f"DPA4 checkpoint contains a {other} inverse gain. Using configured "
+                    f"inverse_rescale={self.inverse_rescale}, which can change energies and forces. "
+                    f"Set inverse_rescale={other} to reproduce that gain.", UserWarning, stacklevel=3,
+                )
+                current = torch.from_numpy(build_full_inv_rescale(self.lmax, self.mmax, self.inverse_rescale))
+                state_dict[key] = (current.float() if rounded else current).to(table)
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def _can_fuse_edges(self, x: Tensor) -> bool:
         score = self.attn_radial_bias

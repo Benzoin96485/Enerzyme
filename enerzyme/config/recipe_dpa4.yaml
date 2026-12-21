@@ -16,9 +16,8 @@ Modelhub:
           vectors: false
           sphere: {lmax: 2, mmax: 1, edge_sign: -1}
           sphere_backend: quaternion
-          # For new models, uncomment the next line for rotation-compatible scaling.
-          # inverse_rescale: degree
-          # Omission matches the original DPA4 retained-row scaling.
+          # Use retained only to reproduce historical Enerzyme models.
+          inverse_rescale: degree
           window_input: edge_envelope_weight
           # Width per degree, supplied by the projection before Core.
           embedding_inputs: {edge_radial_features: C}

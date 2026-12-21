@@ -142,8 +142,8 @@ def _focus_step(layer):
 
 def _focus(core, spec):
     spec["sphere"].update(lmax=core.lmax, mmax=core.mmax)
-    if core.inverse_rescale != "retained":
-        spec["inverse_rescale"] = core.inverse_rescale
+    # A legacy Core can differ from the current shipped example.
+    spec["inverse_rescale"] = core.inverse_rescale
     spec["embedding_inputs"]["edge_radial_features"] = core.channels
     blocks = spec["blocks"]
     seed, head = blocks["seed"], blocks["output"]
