@@ -613,6 +613,10 @@ example. To estimate a force error use reachable logits and windows,
 propagate :math:`D_Rm`, and include later maps. For arbitrary final
 window or dropout gains multiply by the largest absolute gain.
 
+See :doc:`recipe_numerics` to follow the omitted coordinate response
+through the complete potential, check a directional derivative and
+measure the separate effects of floating-point execution.
+
 Testing the restored maximum derivative
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

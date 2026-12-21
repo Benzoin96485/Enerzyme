@@ -18,6 +18,7 @@ from torch import Tensor
 
 from ..mp.basis.envelope import cosine_transition
 from ..mp.graph import EdgePairs, path_pairs, receiver_csr, receiver_rank
+from ..mp.ops.response import response_recorder
 
 
 def symmetric_neighbor_mask(
@@ -223,6 +224,14 @@ def bilinear_sphere_index(
     wrap with modulo, matching the released indexer. Index shape is
     ``(4, P)`` and the four weights sum to 1.
     """
+    index, weight = _bilinear(local, query_edge, n_lat, n_long)
+    # The bond partner lies on the pole. asin(±1) and atan2(0, 0) have no
+    # finite derivative there. The released grad estimator drops this
+    # Jacobian and retains the distance and message derivatives.
+    return index, weight.detach()
+
+
+def _bilinear(local, query_edge, n_lat, n_long):
     if int(n_lat) < 2 or int(n_long) < 2:
         raise ValueError(f"sphere grid must be at least 2x2, got {n_lat} x {n_long}")
     longitude = torch.atan2(local[:, 1], local[:, 2])
@@ -257,13 +266,7 @@ def bilinear_sphere_index(
             x_del * y_del,
         )
     )
-    # The bond partner lies on the pole. ``asin(±1)`` and ``atan2(0, 0)`` have
-    # no finite derivative there, and a longitude chart is discontinuous under
-    # an infinitesimal bend. The released model drops this Jacobian when
-    # ``force_estimator`` is ``grad`` (``with torch.no_grad()`` around the
-    # bilinear weights). The resulting force is a partial derivative at
-    # fixed weights. It retains the distance and message derivatives.
-    return index, weight.detach()
+    return index, weight
 
 
 def _projection_table(vij, receiver, distance, cutoff, num_nodes, n_lat, n_long,
@@ -303,6 +306,11 @@ def sphere_projection(vij, receiver, sender, distance, cutoff, num_nodes, n_lat,
     else:
         index, weight = _projection_table(vij, receiver, distance, cutoff, num_nodes, n_lat, n_long,
                                           source, query, averaged)
+    if not torch.compiler.is_compiling() and (recorder := response_recorder.get()) is not None:
+        with torch.enable_grad():
+            frames = edge_spin_frames(vij, receiver, distance, cutoff, num_nodes)
+            local = project_neighbors(vij, frames, source, query)
+            index, weight = recorder.interpolation(index, weight, local, source, query, n_lat, n_long, _bilinear)
     return index, weight, source
 
 

@@ -1,0 +1,284 @@
+Measure force consistency and floating-point error
+===================================================
+
+A rotated force, an energy derivative and a floating-point result answer
+different questions. A force can transform as a vector even if its
+implementation drops a coordinate derivative. Conversely, an exactly
+differentiated energy can depend on orientation. Start with
+:doc:`recipe_symmetry` for the source contracts. The two diagnostics below
+leave those verdicts unchanged.
+
+Replay a missing coordinate derivative
+---------------------------------------
+
+Use one isolated molecule in eager CPU FP64 evaluation with gradients
+enabled. The model must return one scalar energy and its coordinate force.
+For a supported model whose derivative contract is conditional, try
+
+.. code-block:: python
+
+   import torch
+   from enerzyme.models.mp.recipe import measure_force_response
+
+   result = measure_force_response(model, data, direction=torch.randn_like(data["Ra"]))
+   print(result["force_gap"], result["slope"])
+   for site in result["sites"]:
+       print(site["kind"], site["force_term"], site["product_envelope"])
+
+The diagnostic checks that the instrumented energy and force equal the
+ordinary outputs. It also checks the partial derivative against the
+returned force. The force with the measured response restored is
+``executed + correction``, in the model's force units. The optional
+slope compares both negative force projections along the unit direction
+:math:`u` to
+:math:`[E(R+hu)-E(R-hu)]/(2h)`. Vary :math:`h` to check truncation and
+cancellation. A small slope residual along one direction cannot certify
+all coordinates.
+
+How several stopped derivatives compose
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Order the stopped quantities as :math:`z_i=f_i(R,z_{<i})` and write the
+resulting energy as :math:`H(R,z)`. Treat each stop as an independent
+variable. Start with :math:`b_i=\partial_{z_i} H` and visit sites in
+reverse order. At site :math:`i` apply
+
+.. math::
+
+   \Delta F_i=-(\partial_R f_i)^\mathsf{T}b_i,\qquad
+   b_j\gets b_j+(\partial_{z_j}f_i)^\mathsf{T}b_i\quad(j<i).
+
+The second update includes paths through multiple stops. Induction on
+the reverse schedule gives the missing force
+:math:`\Delta F=\sum_i\Delta F_i` on a smooth branch. Each local
+coordinate Jacobian holds previous stops fixed. Its columns are obtained
+by differentiating the coordinate pullback with respect to its cotangent.
+Cauchy–Schwarz gives
+
+.. math::
+
+   \|\Delta F\|_2\le
+   \sum_i\|\partial_R f_i\|_{\mathrm F}\,\|b_i\|_2 .
+
+``product_envelope`` evaluates this expression using measured Jacobians
+and measured or bounded cotangents. It can exceed the norm of the summed
+correction because directions cancel. These FP64 measurements lack
+outward rounding and apply only at the inspected point.
+
+**Attention.** For probabilities :math:`a`, detached maximum :math:`m`,
+shifted mass :math:`D` and additive stabilizer :math:`\epsilon>0`, contract
+the probability cotangent :math:`g` directly with the omitted derivative
+
+.. math::
+
+   b_m=-\frac{\epsilon}{D+\epsilon}\langle g,a\rangle,\qquad
+   |b_m|\le \|g\|_\infty\frac{\epsilon t}{(t+\epsilon)^2},
+   \qquad t=\max(\epsilon,L),\quad L\le D.
+
+This avoids subtracting nearly equal forces. In a nonempty unweighted
+segment the winner contributes one. For rescaling after exponentiation
+use the largest nonnegative window among winning edges as the lower
+bound. The derivative of a log window inside the maximum enters
+:math:`\partial_R m`. Null alternatives participate in the maximum
+and denominator. A denominator clamped at :math:`c` without an additive
+stabilizer has :math:`\partial_m a=-a` below the clamp and zero above it.
+Inspect ties and clamp contacts separately. The slope control rejects a
+change of winner, active support or clamp branch.
+
+**SpinConv.** For a unit local direction :math:`(p,q,r)` the grid coordinates
+on a regular chart are
+
+.. math::
+
+   X=\frac{n_{\rm lon}}{2\pi}(\operatorname{atan2}(q,r)+\pi),\qquad
+   Y=(n_{\rm lat}-1)\left[0.99\frac{\arcsin p+\pi/2}{\pi}+0.005\right].
+
+With :math:`x=X-\lfloor X\rfloor` and :math:`y=Y-\lfloor Y\rfloor` the
+four coefficients are
+:math:`((1-x)(1-y),x(1-y),(1-x)y,xy)`. Within a cell,
+
+.. math::
+
+   dx=\frac{n_{\rm lon}}{2\pi}\frac{r\,dq-q\,dr}{q^2+r^2},
+   \qquad dy=\frac{0.99(n_{\rm lat}-1)}{\pi\sqrt{1-p^2}}\,dp .
+
+The replay differentiates the moving frame and the regular rows. It
+holds both indices and weights fixed for :math:`\sqrt{q^2+r^2}\le10^{-10}`
+or :math:`|p|\ge1`, including in the slope check. A changed regular
+stencil invalidates the control. Inspect ``held_poles`` and
+``grid_contacts``. The polar response and derivatives across cell or
+frame changes remain unresolved.
+
+**PENNe.** The isolated Drude diagnostic differentiates the finite
+Anderson sequence up to its actual stopping iteration. For residual
+rows :math:`B`, prediction rows :math:`P` and regularized Gram matrix
+:math:`G=BB^\mathsf T+\lambda I` the mixing step uses
+
+.. math::
+
+   \lambda=10^{-6}\max(10^{-24},\max_i(BB^\mathsf T)_{ii}),\qquad
+   Gv=\mathbf 1,\qquad z_{\rm next}=P^\mathsf T v/(\mathbf 1^\mathsf T v).
+
+The replay includes :math:`dv=-G^{-1}(dG)v` and the derivatives of the
+regularizer and normalization. It checks the final displacement against
+the actual solve and rejects a change in iteration count during the
+slope control. This measures the coordinate response of the finite
+algorithm. An exact implicit solution, singular systems, changes in the
+stopping decision and periodic solves need separate arguments.
+
+Reproduce the controls
+^^^^^^^^^^^^^^^^^^^^^^
+
+.. code-block:: bash
+
+   python -m scripts.audit_force_response
+   python -m scripts.audit_force_response spinconv penne
+
+This script loads identical state into the native and recipe backends,
+activates initially zero matrix weights, and uses an untrained five-atom
+fixture. Each JSON line gives the response, three directional checks and
+one rotation test. ``executed_rotation`` and ``restored_rotation`` measure
+:math:`\|F(QR)-QF(R)\|_{\mathrm F}` for a single :math:`Q`. In the
+SpinConv fixture 20 of 80 rows are held. In the PENNe fixture tightening
+the residual tolerance from :math:`10^{-4}` to :math:`10^{-11}` changes
+the response norm from about :math:`6.0\,10^{-7}` to
+:math:`5.5\,10^{-14}`. Recheck the effect for your own weights and
+geometry.
+
+Compare a CPU evaluation with a real reference
+----------------------------------------------
+
+Install the optional ``python-flint`` package. From the checkout, start
+with the small network in :doc:`recipe_tutorial`. The first command
+compares the plain and optimized schedules with identical parameters.
+The second includes a larger SchNet control and the pinned EquiformerV3
+example, which can take several minutes on one CPU core.
+
+.. code-block:: bash
+
+   python -m scripts.audit_recipe_roundoff --dtype float32
+   python -m scripts.audit_recipe_roundoff --models first schnet v3 --elementary-units 4 --split-vjp
+
+For your own model use an eager, deterministic evaluation with gradients
+enabled, all floating inputs and tensors in the same CPU FP32 or FP64
+format, and no autocast.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.recipe import analyze_roundoff
+
+   report = analyze_roundoff(model.eval(), data, bits=320, split_vjp=True)
+   print(report["observed"]["Fa"])
+   print(report["saved_forward"]["reverse"])
+
+The interpreter captures the ATen energy and executed coordinate
+vector–Jacobian product (VJP). It verifies that replay returns identical
+outputs. An unknown instruction in the real reference stops the analysis.
+The graph fixes the input, Python branches, neighborhood and charts.
+Stored tensors and scalar operands in their working format enter as
+exact binary rationals. Arb encloses the corresponding real formulas.
+The real VJP retains all source stop gradients.
+
+**Read the interval first.** For reference components :math:`I_i` and
+observed outputs :math:`y_i` the Euclidean error lies in
+
+.. math::
+
+   \left[
+     \sqrt{\sum_i\inf_{t\in I_i}|t-y_i|^2},\
+     \sqrt{\sum_i\sup_{t\in I_i}|t-y_i|^2}
+   \right].
+
+Read ``frobenius_lower`` and ``frobenius`` together. The maximum component
+fields follow the same convention. ``reference_radius`` is the norm of
+the reference radii. Increase ``bits`` if this uncertainty dominates
+the observed discrepancy. A wider working precision in Arb does not
+change the model's arithmetic.
+
+**Keep the comparisons separate.** Changing a stored grid or checkpoint
+changes the input to this analysis. To study table construction, hold the
+weights fixed and compare the two real programs. Use
+:doc:`recipe_spherical_bounds` and :doc:`recipe_wigner_bounds` for geometric
+defects. Compare separately captured graphs to measure a change of
+execution order. ``observed_order_difference`` compares the two measured
+outputs. See :doc:`recipe_preservation` for the algebraic prerequisite.
+
+Conditional rounding model
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Pass a positive integer ``elementary_units`` to request an additional
+propagation. The CLI value four illustrates a hypothesis about elementary
+functions. It has no status as a measured library guarantee.
+Let :math:`u=2^{-24}` or :math:`2^{-53}` and let :math:`\eta` be
+:math:`u` times the smallest positive normal number. Assume round to
+nearest with gradual underflow and no overflow. For a sum of exact terms
+with absolute sum :math:`S`, maximum arithmetic path length :math:`d` and
+:math:`m` rounded operations, expand the rounding factors along each
+path. For :math:`du<1` a sufficient local radius is
+
+.. math::
+
+   \rho(S,d,m)=\frac{duS+m\eta}{1-du} .
+
+Each term accumulates at most :math:`du/(1-du)` relative error, and
+each additive underflow contribution is amplified by at most
+:math:`1/(1-du)`. Evaluate :math:`S` over input intervals. Add this
+radius to the interval image of each operation before visiting its
+consumers, including the operations of the VJP.
+
+* An elementary arithmetic step uses :math:`d=m=1`. A reduction of
+  :math:`n` terms permits any binary tree with :math:`d=m=n-1`.
+  A scatter sum includes the initial value of its destination.
+* For :math:`b+\sum_i w_i x_i` use
+  :math:`S=|b|+\sum_i|w_i x_i|`, :math:`d=n+1` and :math:`m=2n`.
+  Without bias subtract one from each count. These cover optional
+  multiply-add contraction within the dot product. Other pointwise
+  products and sums use the stated graph order.
+* Division, reciprocal and square root assume a rounded result.
+  Exponentials, trigonometric functions, reciprocal square root,
+  softplus on its nonlinear branch and sigmoid use
+  :math:`d=m=k` for the supplied budget :math:`k` with the absolute
+  function value as :math:`S`. Small integer powers use repeated multiplication.
+* Softmax uses shifted exponentials, a sum and a reciprocal. With output
+  :math:`p` and incoming derivative :math:`g` its reverse expression is
+  :math:`p\odot(g-\langle g,p\rangle)`. One-axis layer normalization
+  uses centered squares, mean, and reciprocal square root. For normalized
+  values :math:`z`, inverse deviation :math:`s` and incoming derivative
+  :math:`g` after the affine gain, its input derivative uses
+  :math:`s(g-\bar g-z\,\overline{gz})`.
+
+These formulas assume working-format accumulation and reassociation only
+within reductions. A fused library routine with a different evaluation
+scheme requires independent validation. An ambiguous guard, possible
+overflow, invalid denominator or observed output outside the predicted
+interval yields ``unknown`` in ``propagated``. A successful check remains
+conditional on the listed arithmetic assumptions. GPU dispatch, reduced
+precision accumulation, flush-to-zero and training derivatives are
+outside this CPU diagnostic.
+
+Split the forward and reverse contributions
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+With ``split_vjp=True`` the analysis locates the unit seed on the summed
+energy and saves the live forward operands. Let :math:`V` include the
+negative sign of the force, :math:`s` denote real saved values,
+:math:`\widehat s` their measured counterparts and :math:`\widehat V`
+the executed reverse implementation. Then
+
+.. math::
+
+   \widehat V(\widehat s)-V(s)
+   =\underbrace{V(\widehat s)-V(s)}_{\text{saved forward values}}
+   +\underbrace{\widehat V(\widehat s)-V(\widehat s)}_{\text{reverse arithmetic}}.
+
+The two norms can cancel in the vector sum. A simple FP64 example is
+:math:`E(x)=((x+2^{54})-2^{54})^2` at :math:`x=1`. Rounding the inner
+sum removes the unit increment. The force changes by two entirely
+through the saved value. The reverse arithmetic contributes zero.
+
+``conditional_on_saved_forward`` uses the actual saved tensors as
+boundary conditions. It cannot certify a future forward evaluation.
+Dependency loss can make either bound too loose for a precision
+decision. For example, the FP64 EquiformerV3 control loses a positive
+lower bound at an inverse square root. The observed comparison remains
+available while the full propagation reports ``unknown``.

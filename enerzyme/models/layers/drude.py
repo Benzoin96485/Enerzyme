@@ -9,7 +9,7 @@ from torch.utils.checkpoint import checkpoint
 from ._base_layer import BaseFFLayer
 from ..mp.fusion_cost import planned_kernel
 from ..mp.ops.response import SCFConvergenceError as _SCFConvergenceError
-from ..mp.ops.response import local_spring_correction, solve_scf, validate_scf
+from ..mp.ops.response import local_spring_correction, response_recorder, solve_scf, validate_scf
 from .u_series import USeriesMesh, soft_kernel
 from .molecular_blocks import periodic_pairs, unique_pair_tiles, split_pair_energy, molecular_systems, prepare_molecules
 
@@ -61,7 +61,7 @@ def _pair_width(wi, wj, sites):
     return torch.cat((first[:, None], rest[:, None].expand(-1, k, -1)), 1)
 
 
-def _solve(field, offset, charge, alpha, depth, tol, steps, replay=None):
+def _solve(field, offset, charge, alpha, depth, tol, steps, replay=None, *, residual_history=None):
     """Anderson mixing of the analytic inverse QMPFF spring response."""
     k = offset.shape[1]
     active = charge.abs() > 1.e-12
@@ -72,7 +72,8 @@ def _solve(field, offset, charge, alpha, depth, tol, steps, replay=None):
         drive = response[:, None, None] * field(offset + displacement)
         return drive * torch.rsqrt(1 + drive.square().sum(-1, keepdim=True))
 
-    return solve_scf(update, delta, depth=depth, tol=tol, steps=steps, replay=replay, name="Drude SCF")
+    return solve_scf(update, delta, depth=depth, tol=tol, steps=steps, replay=replay, name="Drude SCF",
+                     residual_history=residual_history)
 
 
 def _spring_energy(displacement, spring):
@@ -273,6 +274,12 @@ class DrudeEnergyLayer(BaseFFLayer):
                     delta = _solve(reference_field, *solver)
                 if analytic and plan is not None:
                     plan.used = True
+        if not torch.compiler.is_compiling() and (recorder := response_recorder.get()) is not None:
+            if lattice is not None or self.replay_converged is not None:
+                raise ValueError("Response replay requires an isolated, non-captured Drude solve.")
+            history = []
+            tracked = _solve(field, *solver, residual_history=history)
+            delta = recorder.solved(delta, tracked, history, self.scf_tol)
         adjoint = self.training and torch.is_grad_enabled() and self.adjoint == "local_spring"
         spring = k * q.square() / alpha
         if functional and adjoint:

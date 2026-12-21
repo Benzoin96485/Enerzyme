@@ -136,11 +136,17 @@ def _valid(layer, op, program, named):
     if kind == "so2_product":
         expected = ComplexProductBasis(order, degree, opt["width"], opt["order"]).tp
         tp = layer.tp
+        # A model initialized in FP32 may subsequently be evaluated in
+        # FP64. Do not rebuild its table at the ambient default dtype.
+        scales = torch.tensor([1.0 / math.sqrt(len(paths))
+                               for m, paths in enumerate(expected.instructions)
+                               for _ in range((degree+1) * (2 if m else 1))], dtype=torch.float64, device="cpu")
         return (type(layer) is ComplexProductBasis and type(tp) is type(expected)
                 and not {"cmul", "rmul", "to_list"}.intersection(vars(tp))
                 and (tp.mmax, tp.lmax, tp.num_channels) == (order, degree, opt["width"]) and not tp.internal_weights
                 and tp.instructions == expected.instructions and tp.weight_numel == expected.weight_numel
-                and torch.equal(tp.output_scales.cpu(), expected.output_scales.to(tp.output_scales.dtype)))
+                and any(torch.equal(tp.output_scales.cpu(), table.to(tp.output_scales.dtype))
+                        for table in (scales, scales.float())))
     return False
 
 

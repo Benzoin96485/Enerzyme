@@ -1,0 +1,264 @@
+"""Interpret the forward and coordinate VJP in one captured ATen graph."""
+
+import operator
+
+from flint import arb
+import numpy as np
+import torch
+
+from .roundoff_arithmetic import Arithmetic, _max, array, balls, definite, elementwise
+
+
+def _along(axis, indices, ndim):
+    return (slice(None),) * (axis % ndim) + (indices,)
+
+
+def _key(indices):
+    return tuple(slice(None) if i is None else i for i in indices)
+
+
+def _scatter(x, axis, indices):
+    grid = list(np.indices(indices.shape, sparse=True))
+    grid[axis] = indices
+    return tuple(grid)
+
+
+def _argmin(x, axis):
+    y = x.swapaxes(axis, -1)
+    idx = np.argmin(y, axis=-1)
+    for row, i in zip(y.reshape(-1, y.shape[-1]), idx.flat, strict=True):
+        if any(not (row[i] < z or (j > i and row[i] == z))
+               for j, z in enumerate(row) if j != i):
+            raise ValueError("Ambiguous helper axis.")
+    return idx
+
+
+class Interpreter(torch.fx.Interpreter, Arithmetic):
+    """Track balls, tensor aliases and exact discrete indices independently."""
+
+    def __init__(self, graph, dtype, units):
+        torch.fx.Interpreter.__init__(self, graph)
+        Arithmetic.__init__(self, dtype, units)
+        # A different temporary layout can cause NumPy to copy a read-only
+        # reshape. A view that shares storage with a write must stay a view.
+        aliases, writes = {}, set()
+        for node in graph.graph.nodes:
+            op = node.target
+            base = node
+            if node.op == "call_function":
+                if op is operator.getitem or (hasattr(op, "_schema") and
+                        any(r.alias_info is not None for r in op._schema.returns)):
+                    base = aliases[node.args[0]]
+                if hasattr(op, "_schema") and op._schema.is_mutable:
+                    writes.add(aliases[node.args[0]])
+            aliases[node] = base
+        self.mutated = {n for n, base in aliases.items() if base in writes}
+
+    def get_attr(self, target, args, kwargs):
+        return balls(super().get_attr(target, args, kwargs))
+
+    def run_node(self, n):
+        self.written = n in self.mutated
+        try:
+            for t in torch.utils._pytree.tree_leaves(n.meta.get("val")):
+                if torch.is_tensor(t) and (t.is_complex() or (t.is_floating_point() and t.dtype != self.dtype)):
+                    raise ValueError("Mixed or complex intermediate precision.")
+            result = super().run_node(n)
+            if n.op == "call_function" and isinstance(result, arb):
+                result = array(result)
+            expected = n.meta.get("val")
+            if torch.is_tensor(expected) and np.shape(result) != tuple(expected.shape):
+                raise ValueError("The interpreted shape differs from the captured trace.")
+            return result
+        except (ArithmeticError, IndexError, TypeError, ValueError) as exc:
+            raise ValueError(f"{n.name} ({n.target}): {exc}") from exc
+
+    def call_function(self, target, args, kwargs):
+        if target is operator.getitem:
+            return operator.getitem(*args)
+        if not isinstance(target, torch._ops.OpOverload) or target.namespace != "aten":
+            raise ValueError("Unverified kernel.")
+        op = target._schema.name.split("::")[1]
+        if target._schema.is_mutable and not op.endswith("_"):
+            raise ValueError("Explicit output buffers are unsupported.")
+        if kwargs.get("alpha", 1) != 1 or kwargs.get("beta", 1) != 1:
+            raise ValueError("Unsupported scaled arithmetic.")
+        x = args[0]
+        a = args[1] if len(args) > 1 else None
+        b = args[2] if len(args) > 2 else None
+        if op in ("alias", "detach"):
+            return x
+        if op in ("clone", "lift_fresh_copy"):
+            return x.copy(order="C" if kwargs.get("memory_format") == torch.contiguous_format else "K")
+        if op in ("view", "_unsafe_view"):
+            y = x.reshape(tuple(a))
+            if self.written and x.size and not np.shares_memory(x, y):
+                raise ValueError("Reshape lost storage aliasing.")
+            return y
+        if op == "as_strided":
+            # A leading slice of the dense temporary used by CopySlices.
+            if (len(args) < 4 or args[3] != 0 or len(a) != x.ndim or
+                    any(k > n or (k != 1 and s*x.itemsize != t)
+                        for k, n, s, t in zip(a, x.shape, b, x.strides, strict=True))):
+                raise ValueError("Unverified strided alias.")
+            return x[tuple(slice(k) for k in a)]
+        if op == "new_empty_strided":
+            order = np.argsort(b)[::-1]
+            temp = np.empty(tuple(a[i] for i in order), dtype=object).transpose(np.argsort(order))
+            if any(n > 1 and s*temp.itemsize != t for n, s, t in zip(a, b, temp.strides, strict=True)):
+                raise ValueError("Expected a dense temporary.")
+            return temp
+        if op == "copy_":
+            x[...] = a
+            return x
+        if op == "t":
+            return x.T
+        if op == "transpose":
+            return x.swapaxes(a, b)
+        if op == "permute":
+            return x.transpose(tuple(a))
+        if op == "expand":
+            return np.broadcast_to(x, tuple(x.shape[i-len(a)] if s == -1 else s for i, s in enumerate(a)))
+        if op == "unsqueeze":
+            return np.expand_dims(x, a)
+        if op == "squeeze":
+            return np.squeeze(x, axis=a) if a is None or x.shape[a] == 1 else x
+        if op in ("cat", "stack"):
+            return (np.concatenate if op == "cat" else np.stack)(x, axis=a or 0)
+        if op in ("split", "split_with_sizes"):
+            dim = b or 0
+            cuts = range(a, x.shape[dim], a) if op == "split" else np.cumsum(a)[:-1]
+            return np.split(x, list(cuts), axis=dim)
+        if op == "unbind":
+            return tuple(np.moveaxis(x, a or 0, 0))
+        if op == "nonzero":
+            return np.argwhere(x)
+        if op == "argmin":
+            if a is None or b:
+                raise ValueError("Expected argmin along one axis without keepdim.")
+            return _argmin(x, a)
+        if op == "arange":
+            if not all(type(k) is int and abs(k) <= 2**24 for k in args):
+                raise ValueError("Expected an exactly representable integer range.")
+            if kwargs.get("dtype") not in (None, torch.int32, torch.int64, self.dtype):
+                raise ValueError("Unexpected index type.")
+            return balls(torch.arange(*args, **kwargs))
+        if op in ("zeros", "ones", "new_zeros", "new_ones", "new_full", "full", "full_like",
+                  "zeros_like", "ones_like", "scalar_tensor"):
+            shape = () if op == "scalar_tensor" else (x.shape if op.endswith("like") else
+                                                      a if op.startswith("new") else x)
+            val = (x if op == "scalar_tensor" else b if op == "new_full" else a if "full" in op
+                   else int("ones" in op))
+            return np.full(shape, self.scalar(val), dtype=object)
+        if op == "constant_pad_nd":
+            pads = [(0, 0)] * x.ndim
+            for i in range(len(a)//2):
+                pads[-1-i] = tuple(a[i*2:i*2+2])
+            crop = tuple(slice(max(0, -lo), min(hi, 0) or None) for lo, hi in pads)
+            pad = [(max(0, lo), max(0, hi)) for lo, hi in pads]
+            return np.pad(x[crop], pad, constant_values=self.scalar(b or 0))
+        if op in ("index", "embedding", "index_select", "gather"):
+            if op == "index":
+                return x[_key(a)]
+            if op == "embedding":
+                return x[a]
+            return np.take(x, b, axis=a) if op == "index_select" else np.take_along_axis(x, b, axis=a)
+        if op == "slice":
+            return x[_along(a, slice(*args[2:]), x.ndim)]
+        if op == "select":
+            return x[_along(a, b, x.ndim)]
+        if op in ("slice_backward", "select_backward"):
+            out = np.full(a, arb(0), dtype=object)
+            index = slice(*args[3:]) if op == "slice_backward" else args[3]
+            out[_along(b, index, len(a))] = x
+            return out
+        if op in ("index_put", "index_put_"):
+            out = x if op.endswith("_") else x.copy()
+            if len(args) > 3 and args[3]:
+                return self.accumulate(out, _key(a), b)
+            out[_key(a)] = b
+            return out
+        if op == "index_add":
+            return self.accumulate(x.copy(), _along(a, b, x.ndim), args[3])
+        if op in ("scatter_", "scatter_add_", "scatter_reduce"):
+            idx = _scatter(x, a, b)
+            if op == "scatter_":
+                if not isinstance(args[3], (int, float)):
+                    raise ValueError("Expected a scalar scatter fill.")
+                x[idx] = self.scalar(args[3])
+                return x
+            if op == "scatter_add_":
+                return self.accumulate(x, idx, args[3])
+            if args[4] != "amax":
+                raise ValueError("Expected a maximum.")
+            out = x.copy()
+            if not kwargs.get("include_self", True):
+                out[idx] = None
+            np.frompyfunc(lambda u, v: v if u is None else u.max(v), 2, 1).at(out, idx, args[3])
+            return out
+        if op == "where":
+            return np.where(x, a, b)
+        if op in ("masked_fill", "masked_fill_"):
+            y = x if op.endswith("_") else x.copy()
+            np.copyto(y, self.scalar(b), where=a)
+            return y
+        if op in ("lt", "le", "ge", "gt", "eq"):
+            return definite(x, self.scalar(a), getattr(operator, op))
+        if op == "logical_and_":
+            x &= a
+            return x
+        if op in ("clamp", "clamp_min"):
+            y = x if a is None else _max(x, self.scalar(a))
+            return y if b is None else elementwise(arb.min, y, self.scalar(b))
+        if op in ("mm", "bmm", "addmm"):
+            return self.matmul(a, b, bias=x) if op == "addmm" else self.matmul(x, a)
+        if op in ("add", "sub", "rsub", "mul", "div"):
+            if kwargs.get("rounding_mode") is not None:
+                raise ValueError("Unsupported division mode.")
+            value = self.scalar(a)
+            if op == "rsub":
+                return self.rounded(value - x)
+            return self.rounded(getattr(operator, "truediv" if op == "div" else op)(x, value))
+        if op == "addcmul":
+            factor = self.scalar(kwargs.get("value", 1))
+            return self.rounded(x + self.mul(self.mul(factor, a), b))
+        if op == "neg":
+            return -x
+        if op == "abs":
+            return abs(x)
+        if op in ("sum", "mean"):
+            return self.reduce(x, a, b or False, mean=op == "mean")
+        if op == "pow":
+            if a not in (1, 2, 3, 4, 5, 6):
+                raise ValueError("Expected a small positive integer exponent.")
+            y = x
+            for _ in range(int(a)-1):
+                y = self.mul(y, x)
+            return y
+        if op in ("exp", "cos", "sin", "acos", "tanh", "log"):
+            return self.fn(x, getattr(arb, op))
+        if op == "atan2":
+            return self.rounded(elementwise(arb.atan2, x, a), depth=self.units or 1)
+        if op == "sqrt":
+            return self.rounded(elementwise(arb.sqrt, x))
+        if op == "rsqrt":
+            if any(not z > 0 for z in x.flat):
+                raise ValueError("Inverse square root needs a strictly positive interval.")
+            return self.fn(x, lambda t: 1 / t.sqrt())
+        if op == "reciprocal":
+            return self.divide(arb(1), x)
+        if op in ("sigmoid", "silu", "softplus", "silu_backward", "softplus_backward", "sigmoid_backward"):
+            return self.activate(op, args)
+        if op in ("_softmax", "_softmax_backward_data"):
+            return self.softmax(op, args)
+        if op in ("native_layer_norm", "native_layer_norm_backward"):
+            return self.normalize(op, args)
+        if op == "linalg_vector_norm" and a == 2:
+            norm2 = self.reduce(self.mul(x, x), b, len(args) > 3 and args[3])
+            return self.rounded(elementwise(arb.sqrt, norm2))
+        if op == "linalg_cross":
+            axis = kwargs.get("dim", -1)
+            def pair(q, v):
+                return self.mul(np.roll(q, -1, axis=axis), np.roll(v, -2, axis=axis))
+            return self.rounded(pair(x, a) - pair(a, x))
+        raise ValueError("No real-arithmetic rule for this operation.")

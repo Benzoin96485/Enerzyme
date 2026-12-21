@@ -1,8 +1,14 @@
 """Fixed points and the local inverse response of a saturating vector spring."""
 
+from contextvars import ContextVar
 import math
 
 import torch
+
+
+# An eager, task-local diagnostic can connect independent variables at the
+# three stop-gradient sites. Compiled paths never consult the recorder.
+response_recorder = ContextVar("response_recorder", default=None)
 
 
 class SCFConvergenceError(RuntimeError):
@@ -16,7 +22,7 @@ def validate_scf(depth, tol, steps):
         raise ValueError("scf_tol must be finite and positive")
 
 
-def solve_scf(update, initial, *, depth, tol, steps, replay=None, name="SCF"):
+def solve_scf(update, initial, *, depth, tol, steps, replay=None, name="SCF", residual_history=None):
     """Anderson mixing with a maximum vector-residual norm stopping rule.
 
     The last axis holds vector components. Depth one gives simple fixed
@@ -33,6 +39,8 @@ def solve_scf(update, initial, *, depth, tol, steps, replay=None, name="SCF"):
     for step in range(steps):
         prediction = update(delta)
         residual = prediction - delta
+        if residual_history is not None:
+            residual_history.append(float(residual.detach().square().sum(-1).amax()))
         converged = residual.square().sum(-1).amax() <= tol**2
         if replay is None:
             if converged:
@@ -55,7 +63,11 @@ def solve_scf(update, initial, *, depth, tol, steps, replay=None, name="SCF"):
         errors = torch.stack(residuals)
         gram = errors @ errors.T
         # Minimize ||sum c_i residual_i|| subject to sum c_i = 1.
-        gram.diagonal().add_(gram.diagonal().max().clamp_min(1.e-24) * 1.e-6)
+        diagonal = gram.diagonal()
+        # The diagnostic differentiates the finite Anderson sequence.
+        # Keep the pre-regularization maximum available for its pullback.
+        before = diagonal.clone() if gram.requires_grad else diagonal
+        diagonal.add_(before.max().clamp_min(1.e-24) * 1.e-6)
         weights = torch.linalg.solve_ex(gram, gram.new_ones(len(errors))).result
         delta = ((weights / weights.sum()) @ torch.stack(predictions)).view_as(initial)
     raise SCFConvergenceError(f"{name} did not converge within {steps} iterations (tol={tol})")
