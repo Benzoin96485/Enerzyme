@@ -17,6 +17,7 @@ from ...functional import softplus_inverse
 from ..nn.md_kernels import allow_eager_kernels
 from .envelope import C3CutoffEnvelope, CUTOFF_KEY_TYPE, CUTOFF_REGISTER, polynomial_envelope
 from .fourier_bessel import spherical_bessel_expansion, register_bessel_tables
+from .hybrid import safe_sinc
 
 
 class DistanceBasis(nn.Module):
@@ -1203,13 +1204,9 @@ class BesselC3RadialBasis(nn.Module):
             r = r.unsqueeze(-1)
         freqs = self.freqs.to(dtype=r.dtype, device=r.device)
         if self.basis_type == "bessel":
-            x = r * freqs
-            z = x / math.pi
-            pz = math.pi * z
-            sinc = torch.where(
-                z == 0, torch.ones_like(pz), torch.sin(pz) / pz.clamp_min(1e-12)
-            )
-            raw = freqs * sinc
+            # Frequencies are unconstrained parameters. The quotient is
+            # even in its argument, including after a frequency crosses zero.
+            raw = freqs * safe_sinc(r * freqs / math.pi)
         else:
             dr = r - freqs
             raw = torch.exp(dr * dr * self.gaussian_coeff)
