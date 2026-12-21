@@ -1,0 +1,360 @@
+"""Observe radius crossings on an unwrapped trajectory at fixed cell.
+
+A contact includes both directed edges and the lattice image. Energies and
+forces must be in consistent units. The caller owns the model and its graph.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from .continuity import explain_continuity
+
+
+class Pairs:
+    """Track each undirected contact by atom numbers AND lattice shift."""
+
+    def __init__(self, atoms, cutoff=6.0, skin=2.0, *, outer=None):
+        self.cutoff = cutoff
+        self.initial = atoms.positions.copy()
+        self.periodic = bool(atoms.pbc.any())
+        self.skin = skin if self.periodic else np.inf
+        if self.periodic:
+            from ase.neighborlist import neighbor_list
+
+            i, j, s = neighbor_list("ijS", atoms, max(cutoff, outer or cutoff) + skin)
+            # Self images have constant length in the fixed cell. Keep one
+            # member of every reciprocal pair and expand it below.
+            keep = (i < j) | ((i == j) & (s[np.arange(len(s)), np.argmax(s != 0, axis=1)] > 0))
+            i, j, s = i[keep], j[keep], s[keep]
+            order = np.lexsort((s[:, 2], s[:, 1], s[:, 0], j, i))
+            self.i, self.j, self.shifts = i[order], j[order], s[order]
+        else:
+            self.i, self.j = np.triu_indices(len(atoms), 1)
+            self.shifts = np.zeros((len(self.i), 3), int)
+        self.offsets = self.shifts @ atoms.cell.array
+
+    def vectors(self, pos):
+        if 2 * np.linalg.norm(pos - self.initial, axis=1).max() >= self.skin:
+            raise ValueError("trajectory exceeded the candidate list skin")
+        return pos[self.j] - pos[self.i] + self.offsets
+
+    def active(self, pos, radius=None):
+        return np.flatnonzero(
+            np.linalg.norm(self.vectors(pos), axis=1) < (self.cutoff if radius is None else radius)
+        )
+
+    def directed(self, ids):
+        i, j = self.i[ids], self.j[ids]
+        return np.stack([np.r_[j, i], np.r_[i, j]]), np.vstack([self.offsets[ids], -self.offsets[ids]])
+
+    def events(self, frames, radius=None):
+        """Find both simple roots of |d + t v|² = rc², including short reentries."""
+
+        def dot(u, w):
+            return np.einsum("ij,ij->i", u, w)
+
+        radius = self.cutoff if radius is None else radius
+        a = self.vectors(frames[0])
+        for step, pos in enumerate(frames[1:], 1):
+            b = self.vectors(pos)
+            v = b - a
+
+            aa = dot(v, v)
+            av = dot(a, v)
+            c = dot(a, a) - radius**2
+            disc = av * av - aa * c
+            ids = np.flatnonzero((aa > 0) & (disc > 0))
+            switches = []
+            for sign in (-1, 1):
+                alpha = (-av[ids] + sign * np.sqrt(disc[ids])) / aa[ids]
+                for k, t in zip(ids, alpha):
+                    if (sign < 0 and 0 <= t < 1) or (sign > 0 and 0 < t <= 1):
+                        switches.append((float(t), int(k), sign > 0))
+            for t, k, leaving in sorted(switches):
+                yield dict(
+                    step=step,
+                    alpha=t,
+                    pair=k,
+                    leaving=leaving,
+                    i=int(self.i[k]),
+                    j=int(self.j[k]),
+                    shift=self.shifts[k].tolist(),
+                )
+            a = b
+
+
+def epsilon_effect(scores, weights, row, eps=1e-16):
+    """Hold survivor logits fixed, take the vanishing window to zero exactly.
+
+    Return the maximum logit advantage, winning head count and maximum induced
+    change in any surviving post-window weight. Avoid subtracting near-equals.
+    """
+    keep = np.arange(len(scores)) != row
+    if not keep.any():
+        raise ValueError("last-neighbor removal has no surviving rows")
+    live = scores[keep]
+    w = weights[keep].reshape(-1, *([1] * (live.ndim - 1)))
+    peak = live.max(axis=0)
+    gap = scores[row] - peak
+    values = w * np.exp(live - peak)
+    denom = values.sum(axis=0) + eps
+    if eps < 0 or np.any(denom <= 0):
+        raise ValueError("undefined normalization")
+    # Scale both terms by exp(-advantage) to handle very large logit gaps.
+    advantage = np.maximum(gap, 0)
+    extra = -eps * np.expm1(-advantage)
+    fraction = extra / (denom * np.exp(-advantage) + extra) if eps else 0.0
+    change = (values * w).max(axis=0) / denom * fraction
+    return dict(
+        gap=float(gap.max()),
+        winners=int(np.count_nonzero(gap > 0)),
+        heads=int(gap.size),
+        max_delta_weight=float(change.max()),
+    )
+
+
+def probe_events(pairs, frames, evaluate, *, other_radii=()):
+    events = list(pairs.events(frames))
+    for event in events:
+        event["probes"] = []
+    # Bound the coordinate batch even for trajectories with many switches.
+    for start in range(0, len(events), 32):
+        for eps in (1e-3, 1e-6):
+            samples = []
+            for event in events[start : start + 32]:
+                t = event["step"]
+                d = frames[t] - frames[t - 1]
+                r = frames[t - 1] + event["alpha"] * d
+                x, y = r - eps * d, r + eps * d
+                diff = np.setxor1d(pairs.active(x), pairs.active(y))
+                # A second pair could enter and leave within the probe, so
+                # comparing only the endpoint masks does not establish isolation.
+                if (
+                    not np.array_equal(diff, [event["pair"]])
+                    or sum(1 for _ in pairs.events((x, y))) != 1
+                    or any(next(pairs.events((x, y), radius), None) is not None for radius in other_radii)
+                ):
+                    event["probes"].append(dict(eps=eps, isolated=False))
+                    continue
+                samples.append((event, x, y, d))
+            if not samples:
+                continue
+            rows, x, y, d = zip(*samples)
+            positions = np.concatenate((x, y))
+            energy, force = (np.asarray(v, dtype=float) for v in evaluate(positions))
+            if energy.shape != (len(positions),) or force.shape != positions.shape:
+                raise ValueError("expected one energy and one force array per input frame")
+            if not np.isfinite(energy).all() or not np.isfinite(force).all():
+                raise ValueError("nonfinite energy or force")
+            e0, e1 = np.split(energy, 2)
+            f0, f1 = np.split(force, 2)
+            jump = e1 - e0 + eps * np.sum((f0 + f1) * d, axis=(1, 2))
+            for row, j, df in zip(rows, jump, np.abs(f0 - f1).max(axis=(1, 2))):
+                row["probes"].append(dict(eps=eps, isolated=True, jump=float(j), max_dF=float(df)))
+    return events
+
+
+def balance(data, events):
+    total = data["K"] + data["U"]
+    series = np.zeros(len(total))
+    for event in events:
+        fine = event["probes"][-1]
+        if not fine["isolated"]:
+            return None
+        series[event["step"]] += fine["jump"]
+    delta = total - total[0]
+    residual = delta - np.cumsum(series)
+    return dict(
+        net_jump=float(series.sum()),
+        end_delta=float(delta[-1]),
+        end_residual=float(residual[-1]),
+        rms_delta=float(np.sqrt(np.mean(delta**2))),
+        rms_residual=float(np.sqrt(np.mean(residual**2))),
+        max_abs_residual=float(np.abs(residual).max()),
+    )
+
+
+def _pipeline_evaluator(model, numbers, pairs, radius, scale):
+    """Isolate training state, precision, mode and gradients from probing."""
+    import torch
+    from ..calibration import _copy_model
+
+    if isinstance(model, dict) or not getattr(model, "pre_sequence", None):
+        raise ValueError("provide a built layer pipeline or an evaluate callback")
+    probe = _copy_model(model).double().eval().requires_grad_(False)
+    device = next(probe.parameters(), torch.empty(0)).device
+    z = torch.tensor(numbers, device=device, dtype=torch.long)
+
+    def evaluate(frames):
+        energies, forces = [], []
+        for frame in frames:
+            edges, offsets = pairs.directed(pairs.active(frame, radius))
+            source, target = edges
+            order = np.lexsort((source, target))
+            x = torch.tensor(frame, device=device, dtype=torch.float64, requires_grad=True)
+            data = dict(
+                Ra=x,
+                Za=z,
+                N=[len(z)],
+                batch_seg=torch.zeros_like(z),
+                idx_i=torch.as_tensor(target[order], device=device),
+                idx_j=torch.as_tensor(source[order], device=device),
+            )
+            if pairs.periodic:
+                data["offsets"] = torch.as_tensor(offsets[order], device=device)
+            with torch.enable_grad():
+                result = probe(data)
+                value = result.get("E")
+                if value is None or value.numel() != 1:
+                    raise ValueError("expected a single total energy E, or provide an evaluate callback")
+                force = result.get("Fa")
+                if force is None:
+                    force = -torch.autograd.grad(value, x)[0]
+            if force.shape != x.shape:
+                raise ValueError("expected a single force vector per atom")
+            energies.append(value.detach().item() * scale)
+            forces.append(force.detach().cpu().numpy() * scale)
+        return energies, forces
+
+    return evaluate
+
+
+def calibrate_continuity(
+    model,
+    frames,
+    *,
+    atomic_numbers=None,
+    cell=None,
+    cutoff=None,
+    evaluate=None,
+    energy_scale=1.0,
+    energy_tolerance=None,
+    force_tolerance=None,
+    total_energy=None,
+    order=1,
+    max_neighbors=None,
+    suggest=False,
+):
+    """Measure isolated radius crossings without changing the static verdict.
+
+    Supply unwrapped [frame, atom, 3] coordinates, and optionally a fixed
+    periodic [3,3] row-vector cell. The default evaluator uses a private
+    FP64 copy of an atomic layer pipeline and requires atomic_numbers.
+    A custom evaluate(batch) must return energies [B] and forces [B,N,3]
+    in mutually consistent units, rebuilding its own graph for each frame.
+    total_energy, when supplied, includes kinetic energy. Its units and those
+    of the optional absolute tolerances must match the returned predictions.
+
+    Scores are for the entire model at a radius, not for individual paths.
+    A zero event count carries no evidence. Hessian continuity is static only.
+    """
+    from ase import Atoms
+
+    report = explain_continuity(model, order=order, max_neighbors=max_neighbors, suggest=suggest)
+    x = np.asarray(frames, dtype=np.float64)
+    if x.ndim != 3 or x.shape[0] < 2 or not x.shape[1] or x.shape[2] != 3 or not np.isfinite(x).all():
+        raise ValueError("expected finite [frames, atoms, 3] positions and at least two frames")
+    if cell is not None:
+        cell = np.asarray(cell, dtype=np.float64)
+        if cell.shape != (3, 3) or not np.isfinite(cell).all() or np.linalg.matrix_rank(cell) != 3:
+            raise ValueError("expected one nonsingular fixed 3x3 cell")
+    for tolerance in (energy_tolerance, force_tolerance):
+        if tolerance is not None and (not np.isfinite(tolerance) or tolerance < 0):
+            raise ValueError("tolerances must be finite and non-negative")
+    if not np.isfinite(energy_scale) or energy_scale <= 0:
+        raise ValueError("energy_scale must be finite and positive")
+    if total_energy is not None:
+        total_energy = np.asarray(total_energy, dtype=float)
+        if total_energy.shape != (len(x),) or not np.isfinite(total_energy).all():
+            raise ValueError("expected finite total energy for every frame")
+    if atomic_numbers is None:
+        if evaluate is None:
+            raise ValueError("atomic_numbers are required for built-in evaluation")
+        atomic_numbers = np.ones(x.shape[1], dtype=int)
+    z = np.asarray(atomic_numbers)
+    if z.shape != (x.shape[1],) or not np.issubdtype(z.dtype, np.integer) or np.any(z <= 0):
+        raise ValueError("expected positive integer atomic numbers for each atom")
+    atomic = {
+        i: c
+        for i, c in enumerate(report["checks"])
+        if c["graph"] == "short" or c["reason"] == "hard_multipole_cutoff"
+    }
+    cutoffs = {c["cutoff"] for c in atomic.values() if c["cutoff"] is not None}
+    if cutoff is None:
+        if len(cutoffs) != 1:
+            raise ValueError("choose one atomic cutoff explicitly")
+        cutoff = next(iter(cutoffs))
+    if cutoff not in cutoffs or not np.isfinite(cutoff) or cutoff <= 0:
+        raise ValueError("cutoff must identify a reported atomic boundary")
+    atoms = Atoms(numbers=z, positions=x[0], cell=cell, pbc=cell is not None)
+    radius = max(cutoffs)
+    if evaluate is None:
+        if len(atomic) != len(report["checks"]) or any(
+            c["reason"] == "neighbor_cap" for c in atomic.values()
+        ):
+            raise ValueError("capped or additional graphs require a graph-aware evaluate callback")
+        # An inner block can disappear while the outer graph still needs edges.
+        radius = max(radius, (getattr(model, "recipe_spec", None) or {}).get("cutoff", 0.0))
+        pairs = Pairs(atoms, cutoff, outer=radius)
+        evaluate = _pipeline_evaluator(model, z, pairs, radius, energy_scale)
+    else:
+        if energy_scale != 1.0:
+            raise ValueError("scale predictions in the evaluate callback")
+        pairs = Pairs(atoms, cutoff, outer=radius)
+    events = probe_events(pairs, x, evaluate, other_radii=cutoffs - {cutoff})
+    fine = [row["probes"][-1] for row in events if row["probes"][-1]["isolated"]]
+    exceed = sum(
+        (energy_tolerance is not None and abs(p["jump"]) > energy_tolerance)
+        or (force_tolerance is not None and p["max_dF"] > force_tolerance)
+        for p in fine
+    )
+    summary = []
+    for index in range(len(events[0]["probes"]) if events else 0):
+        probes = [r["probes"][index] for r in events if r["probes"][index]["isolated"]]
+        if probes:
+            jumps = [abs(p["jump"]) for p in probes]
+            summary.append(
+                dict(
+                    eps=probes[0]["eps"],
+                    isolated=len(probes),
+                    max_jump=max(jumps),
+                    median_jump=float(np.median(jumps)),
+                    max_dF=max(p["max_dF"] for p in probes),
+                )
+            )
+    complete = len(fine) == len(events) and bool(fine)
+    related = [i for i, c in atomic.items() if c["cutoff"] == cutoff]
+    graphs = sorted({atomic[i]["graph"] for i in related})
+    if suggest and exceed:
+        # Evidence ranks a boundary. Multiple paths can contribute, cancel,
+        # or amplify each other. Never assign a measured jump to one row.
+        report["design"]["actions"].insert(
+            0,
+            dict(
+                action="review_boundary",
+                checks=related,
+                advice="Probe the flagged radius with smaller displacements and compare a separately trained candidate.",
+            ),
+        )
+    report["calibration"] = dict(
+        graph=graphs[0] if len(graphs) == 1 else "shared",
+        cutoff=cutoff,
+        frames=len(x),
+        events=len(events),
+        isolated=len(fine),
+        coverage="complete" if complete else "partial" if fine else "unresolved" if events else "no_events",
+        energy_tolerance=energy_tolerance,
+        force_tolerance=force_tolerance,
+        above_tolerance=exceed
+        if fine and (energy_tolerance is not None or force_tolerance is not None)
+        else None,
+        checks=related,
+        summary=summary,
+        measurements=events,
+        net_jump=sum(p["jump"] for p in fine) if complete else None,
+        balance=balance({"U": total_energy, "K": 0.0}, events)
+        if total_energy is not None and complete
+        else None,
+    )
+    return report

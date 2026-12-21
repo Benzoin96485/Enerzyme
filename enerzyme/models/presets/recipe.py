@@ -101,6 +101,12 @@ def recipe(
     shallow_ensemble_size=None,
 ):
     """Inline recipes inherit dimensions from the surrounding layer stack."""
+    spec = resolve_recipe(dim_embedding, num_rbf, cutoff_sr, recipe, shallow_ensemble_size)
+    return build_recipe(spec, optimize=optimize, fuse_edges=fuse_edges, use_cartesian=use_cartesian)
+
+
+def resolve_recipe(dim_embedding, num_rbf, cutoff_sr, recipe=None, shallow_ensemble_size=None):
+    """Resolve the Core source without allocating weights or compiling a graph."""
     sizes = {"channels": dim_embedding, "num_rbf": num_rbf, "cutoff": cutoff_sr}
     if recipe is None:
         example = Path(__file__).parents[2] / "config" / "recipes" / "hybrid.yaml"
@@ -115,4 +121,4 @@ def recipe(
         if head.get("ensemble_size", shallow_ensemble_size) != shallow_ensemble_size:
             raise ValueError("recipe readout ensemble_size disagrees with shallow_ensemble_size")
         recipe = {**recipe, "readout": {**head, "ensemble_size": shallow_ensemble_size}}
-    return build_recipe({**sizes, **recipe}, optimize=optimize, fuse_edges=fuse_edges, use_cartesian=use_cartesian)
+    return {**sizes, **recipe}

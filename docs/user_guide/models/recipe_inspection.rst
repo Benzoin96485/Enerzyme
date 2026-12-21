@@ -127,7 +127,346 @@ A search result describes graph legality. A profile records measurements
 under specific conditions. Keep both with the model definition when
 reporting performance.
 
-3. Extend the compiler
+3. Check what happens when neighbors change
+-------------------------------------------
+
+A derivative check on one list of neighbors can miss a jump in energy
+when the next step changes the list. Inspect the **source** program before
+fusion. The same command accepts a standalone recipe, an inline Modelhub
+pipeline, or a named model with a recipe adapter.
+
+.. code-block:: bash
+
+   python -m enerzyme.models.mp.recipe example/compiler/first_network.yaml --continuity
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_esen.yaml --continuity --continuity-order 2
+   python -m enerzyme.models.mp.recipe enerzyme/config/train.yaml --ff FF10 --continuity --max-neighbors 20
+
+Use the last flag only when an upstream graph builder imposes that limit.
+The compiler already checks caps declared in the pipeline or recipe.
+A named native model is inspected through its adapter on an isolated
+copy. The report calls this source ``native_template``. When an optional
+layer cannot be imported for an inline recipe, ``recipe_only`` identifies
+the partial result and ``unavailable_pipeline`` explains the missing layer.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.recipe import explain_continuity, load_recipe
+
+   spec = load_recipe("example/compiler/first_network.yaml")
+   report = explain_continuity(spec, order=2)
+   for row in report["checks"]:
+       if row["status"] != "guarded":
+           print(row["graph"], row["reason"], " -> ".join(row["path"]))
+   # short insufficient_order window -> weight -> message -> total
+
+Pass a built model in place of ``spec`` to include recognized radial bases
+and the actual range and envelope layers. Supply ``max_neighbors=K`` if
+the cap is imposed outside the model. No weights or execution settings change.
+
+What the reported power means
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Let :math:`t=r_c-r_{ij}` and write an edge contribution inside the cutoff as
+:math:`m_{ij}=t^p g_{ij}`. Outside, the edge is absent and its contribution
+is zero. If the remaining factors are smooth with bounded derivatives on
+the fixed graph, the derivatives through order :math:`k` tend to zero
+when :math:`p>k`. Choose 0 for energy, 1 for forces (the default) or 2
+for the Hessian. The reported ``power`` is a lower bound for this local test.
+
+.. math::
+
+   p(xy) \ge p(x)+p(y),\qquad
+   p(x+y) \ge \min\{p(x),p(y)\},\qquad
+   p(Wx+b) \ge 0.
+
+A bias-free linear map preserves a known factor. A free bias can erase it.
+For example, ``linear(rbf) * window`` retains the window. In
+``linear(rbf * window)`` a trained offset can remain when the edge
+disappears. Rotations preserve a common scalar factor. The cosine window
+has a double zero, which explains the Hessian warning above. The seventh-degree
+polynomial used in the eSEN example has a triple zero.
+
+.. math::
+
+   w_{\cos}(x)=\frac{1+\cos(\pi x)}{2},\qquad
+   w_5(x)=1-21x^5+35x^6-15x^7,\qquad x=r/r_c.
+
+For a degree-wise tensor product with external weights,
+
+.. math::
+
+   m_{ij} = \sum_\alpha W_{ij,\alpha}
+           \mathcal C_\alpha(x_j,Y(\hat r_{ij})),\qquad
+   p(m) \ge p(W)+p(x)+p(Y),
+
+each path is linear in the weights and bilinear in the two features.
+In ``recipe_equflashv2.yaml`` the window is applied to the radial input
+before biased projections. The compiler traces the resulting
+``affine_bias`` through ``weights``, ``message`` and ``pooled``.
+A developer building a new network can multiply the projected weights
+by the window before the product. This changes the learned function.
+
+.. code-block:: yaml
+
+   # With window_input set to cutoff_values_sr in the recipe
+   - [tapered, mul, weights, window]
+   - [message, irreps_channelwise, src, sh, tapered, {out: "Cx0e + Cx1o + Cx2e", mode: uvu}]
+   - [pooled, sum_receiver, message]
+
+The distinction also matters for ``GRACERadial``. Its window multiplies
+the projected channels and takes the form
+:math:`w(x)=(1+\cos(\pi x^q))/2`. For :math:`q>0` the expansion at
+:math:`x=1` starts with :math:`(\pi q)^2(1-x)^2/4`. Increasing the
+exponent changes the prefactor while the order stays two.
+
+Normalization needs a separate check
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Removing a neighbor can change *all* the other weights. Consider
+
+.. math::
+
+   a_{ij}=\frac{w_{ij}\exp(s_{ij})}
+                 {c+\sum_{k\in\mathcal N_i} w_{ik}\exp(s_{ik})}.
+
+For a positive null mass :math:`c`, both the disappearing numerator and
+its contribution to the denominator contain the window. With :math:`c=0`,
+the last neighbor has weight one until it disappears. A small epsilon
+after maximum subtraction cannot replace the null mass. In
+``example/compiler/attention_so2.yaml`` a second window on the normalized
+weight protects this case. With plain ``softmax_receiver``, a window
+applied only after normalization leaves the denominator exposed.
+Likewise, ``mean_receiver`` divides by the changing integer degree.
+
+Several neighbors can approach the cutoff together. With no null mass,
+two equal logits, window values :math:`t_1^p,t_2^p` and fixed scalar
+values :math:`v_1,v_2`, the limiting behavior follows from
+
+.. math::
+
+   y=\frac{v_1 t_1^p+v_2 t_2^p}{t_1^p+t_2^p},\qquad
+   \partial_{t_1} y =
+   \frac{p(v_1-v_2)t_1^{p-1}t_2^p}{(t_1^p+t_2^p)^2}.
+
+At :math:`(t_1,t_2)=(\delta,2\delta)` the value stays constant along the
+ray while the partial derivative grows as :math:`1/\delta` for distinct
+values. Measure the individual force components even if the energy looks
+flat along a particular path. The ``dpa4`` normalization uses
+:math:`w^2 \exp(s)` and a positive null mass
+:math:`\mathrm{softplus}(z)+\epsilon`. The reported power for its
+denominator contributions is twice the window power.
+
+For ``graph_softmax``, the maximum :math:`M=\max_k s_{ik}` is computed
+before applying the window. With dropout disabled, the effective weight is
+
+.. math::
+
+   a_{ij}=\frac{w_{ij}^2 \exp(s_{ij})}
+                  {\sum_k w_{ik}\exp(s_{ik})+\epsilon\exp(M)}.
+
+If the departing edge supplied the maximum, the extra term can change
+abruptly. The ``max_rescale_epsilon`` finding identifies this dependence.
+Its size depends on the logit gap and can be negligible. The report
+uses ``role`` to separate the segment maximum from the windowed denominator.
+
+To estimate its size for a contact in an MD trajectory, let :math:`S`
+contain the surviving edges of one receiver and head. Hold their scores
+fixed and take the departing window to zero. Define
+
+.. math::
+
+   m=\max_{k\in S} s_k, \quad g=\max(0,s_{\rm exit}-m), \quad
+   D=\sum_{k\in S} w_k\exp(s_k-m)+\epsilon .
+
+The absolute change of a surviving weight is
+
+.. math::
+
+   |\Delta a_j|=\frac{w_j^2\exp(s_j-m)}{D}
+   \frac{\epsilon(\exp(g)-1)}{D+\epsilon(\exp(g)-1)} .
+
+This comparison requires a surviving neighbor and a positive denominator.
+It isolates the effect of maximum subtraction. A second forward pass at
+the same coordinates with both directed edges removed measures the net
+effect through subsequent layers. In periodic systems, identify each
+contact by its atom indices and lattice shift. The example in
+``scripts/audit_real_contacts.py`` records both quantities. Inspect the
+unmodified checkpoint before testing a different window. A new window
+can change predictions throughout the transition region.
+
+Triplet messages and pair energies
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For a sum into a target edge :math:`b`, let :math:`a` denote an incoming
+edge and :math:`\mathcal T` the set of triplets. A common construction is
+
+.. math::
+
+   h_b = \sum_{a:(a,b)\in\mathcal T}
+         w_3(r_a) w_3(r_b) f_{ab},\qquad
+   m_b=w_2(r_b)h_b.
+
+When :math:`a` disappears, :math:`b` may remain. A gate on :math:`b`
+alone cannot prevent a jump in :math:`h_b`. Look for ``graph=triplet``
+and ``leg=incoming``. At a shared cutoff a later gate on :math:`m_b`
+can protect the target. If the triplet cutoff is smaller, the target can
+lose all its triplets inside the pair graph. The compiler also checks
+``leg=outgoing`` at that inner radius. The ``triplet_window`` input
+supplies a polynomial factor on each leg.
+
+.. code-block:: console
+
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_m3gnet.yaml --continuity
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_allegro.yaml --continuity
+
+The first example has a triple zero on each leg at 4 Å. Its outer radial
+basis :math:`j_\ell(z_{\ell n}r/r_c)` has a simple zero at 5 Å. A simple
+zero suffices for the energy and leaves the force unprotected. The power
+uses analytic Bessel roots. Finite tables and floating point arithmetic
+can leave small residuals.
+
+The second example exposes ``edge_feature`` to ``EdgeReadout`` and
+``EdgeEnergyReduce``. For :math:`E_i=C\sum_j H(x_{ij})` with fixed
+:math:`C`, a smooth head with :math:`H(0)=0` preserves the order of a
+vanishing feature. A trainable bias can violate that condition even when
+initialized to zero. Inspect the built pipeline to include this path.
+A standalone recipe cannot establish the behavior of an external head.
+
+Reading the result
+^^^^^^^^^^^^^^^^^^
+
+* ``guarded`` means the exposed reductions meet the requested local
+  condition. This assumes smooth fixed-graph operations, the specified
+  graph builder, and fixed fragment labels when supplied.
+* ``risk`` identifies a missing structural guarantee. Look at ``step``,
+  ``block``, ``operation``, ``path`` and ``cutoff`` to find the affected
+  branch. Tied blocks are visited on every scheduled use. A trained
+  parameter or cancellation can still make a specific jump zero.
+* ``unknown`` identifies a missing contract, such as an external window,
+  opaque row mixing or a custom incidence map. A report with both
+  risks and unknowns retains both in ``checks`` and reports ``risk`` overall.
+
+The ``neighbor_cap`` finding is independent of the radial window. Two edges
+can exchange rank :math:`K` strictly inside the cutoff, where both weights
+are finite. The original `eSCN setup <https://proceedings.mlr.press/v202/passaro23a/passaro23a.pdf#page=5>`_
+used a cap of 20. `eSEN section 5.3 <https://arxiv.org/pdf/2502.12147#page=5>`_
+studies this switch and the cutoff envelope separately. A paper's cap is
+never inferred from a model name.
+
+This audit covers local topology changes visible in the recipe. It cannot
+certify the entire potential, arbitrary preprocessing or readouts, the
+smoothness of a local frame, or stability of a trajectory. Validate flagged
+contacts by rebuilding both graphs in double precision. Changing a gate or
+removing a bias changes the model and requires a fresh accuracy check.
+
+Measure a trained model
+^^^^^^^^^^^^^^^^^^^^^^^
+
+A static report identifies a vulnerable path. To estimate its impact, run
+the same pipeline and weights on both sides of actual contacts. For example,
+after running the MD17 aspirin experiment in ``scripts/uno_real_contacts.md``,
+set ``A`` to its output directory and run
+
+.. code-block:: bash
+
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_equflashv2.yaml \
+       --continuity --suggest --checkpoint "$A/equflashv2.pt" \
+       --trajectory "$A/aspirin-raw-0.5fs.npz" --energy-scale std \
+       --energy-balance --energy-tolerance 1e-5 > contacts.json
+
+Use a trusted PyTorch state dictionary, either directly or under
+``state_dict`` or ``model``. Keys must match the selected Modelhub pipeline.
+The CLI loads tensor weights on CPU and performs the probes in double
+precision. The NPZ contains unwrapped ``R[frame, atom, 3]`` and integer
+``z[atom]``. Supply ``cell[3, 3]`` with lattice vectors as rows for a fully
+periodic fixed cell. Coordinates and cutoffs must use the same length unit.
+A periodic candidate list uses a skin of two length units. Split a long
+trajectory into overlapping segments if any displacement reaches one unit
+from its initial position. Include a shared endpoint to retain crossings.
+
+Predictions use model units by default. ``--energy-scale std`` multiplies
+energy and forces by the checkpoint's training standard deviation. A numeric
+factor also works. Energy offsets cancel. Use ``--energy-balance`` only if
+``U`` and ``K`` are synchronized potential and kinetic energies from this
+same model in the scaled units. Set ``--probe-cutoff`` when the report lists
+multiple atomic radii. For instance, the ViSNet-PiMA recipe uses
+5 Å for local messages and 15 Å for its dipole field. The evaluator
+retains the larger list when probing either boundary. Otherwise a disappearing
+local contact would incorrectly remove the field interaction as well.
+The inverse powers in the multipole kernel still have a finite limit at
+15 Å, which is reported separately as ``hard_multipole_cutoff``.
+
+Between frames, solve :math:`|v_0+t(v_1-v_0)|^2=r_c^2` for each pair
+and lattice shift. A passage counts once for both directed edges. For an
+isolated crossing at :math:`R_*`, define :math:`d=R_{n+1}-R_n` and
+:math:`R_\pm=R_*\pm h d`. Remove the smooth work estimated from the forces,
+
+.. math::
+
+   J_h = E(R_+)-E(R_-)+h\,(F(R_+)+F(R_-))\cdot d,
+   \qquad h \in \{10^{-3},10^{-6}\}.
+
+Inspect ``calibration.summary`` at both scales. A persistent residual can
+indicate a step. The force difference also includes ordinary smooth
+variation. The optional absolute energy and force tolerances count fine
+probes exceeding either requested threshold. Choose them for the target
+units and application. Dynamic probes measure energy and forces only,
+including when the static order is two.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.recipe import calibrate_continuity
+
+   result = calibrate_continuity(
+       model, positions, atomic_numbers=z, energy_scale=scale,
+       energy_tolerance=1e-5, suggest=True,
+   )
+   observed = result["calibration"]
+   print(result["status"], observed["coverage"], observed["above_tolerance"])
+
+A ``complete`` measurement covers all detected crossings at this radius.
+``no_events``, ``unresolved`` and ``partial`` distinguish absent, coincident
+and partially isolated events. Cumulative jumps are withheld for incomplete
+coverage. The measured effect belongs to the whole model at that radius.
+``calibration.checks`` indexes the corresponding static paths. The static
+verdict stays unchanged. The default evaluator uses a private copy of
+an atomic pipeline. For capped graphs or other topologies pass
+``evaluate(batch)`` in Python to rebuild the actual model inputs for
+each frame. Return energies of shape ``[B]`` and forces of shape
+``[B, N, 3]``. This still probes atomic radius crossings. Neighbor swaps
+inside the cutoff and changes of fragment membership require separate tests.
+
+Consider an alternative design
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Pass ``suggest=True`` to ``explain_continuity`` or use
+``--continuity --suggest`` without a trajectory. Read ``design.actions``
+alongside the indexed checks. For a supported sum, the compiler tries a
+window after a biased projection or immediately before aggregation.
+It checks the edited source against the same stack and requested order.
+Only a locally guarded result produces ``design.candidate``. Native templates,
+unresolved topologies and unsupported edits retain advice alone.
+
+.. code-block:: python
+
+   from copy import deepcopy
+   from enerzyme.models.mp.recipe import explain_continuity
+
+   report = explain_continuity(model, suggest=True)
+   candidate = report["design"]["candidate"]
+   if candidate is not None:
+       trial = deepcopy(build_params)
+       trial["recipe"] = candidate["recipe"]
+       print(candidate["edits"])
+
+Use ``trial`` with the original recipe layer stack for a separate training
+run. For a standalone recipe, use the returned recipe directly. A
+post-projection window changes predictions in the switching region.
+The compiler never installs the candidate or migrates weights. Compare
+accuracy on identical held-out frames and energy conservation on paired
+initial conditions before choosing a design.
+
+4. Extend the compiler
 -----------------------
 
 YAML composes a fixed vocabulary. Arbitrary Python, new geometric layouts

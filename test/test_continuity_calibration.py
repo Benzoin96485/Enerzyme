@@ -1,0 +1,250 @@
+"""Offline end-to-end topology calibration and architecture suggestions."""
+
+from copy import deepcopy
+import json
+from pathlib import Path
+import sys
+
+import numpy as np
+import pytest
+import torch
+
+from enerzyme.models.mp.recipe import build_recipe, calibrate_continuity, explain_continuity, load_recipe
+from enerzyme.models.mp.recipe.__main__ import main
+from scripts.audit_topology_limits import equflash_model, pipeline
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = ROOT / "enerzyme/config/recipe_equflashv2.yaml"
+
+
+def scalar():
+    return load_recipe(ROOT / "example/compiler/first_network.yaml")
+
+
+def frames(*distances):
+    return np.array([[[0.0, 0.0, 0.0], [d, 0.0, 0.0]] for d in distances])
+
+
+def biased_step(x):
+    r2 = (x**2).sum(axis=(1, 2))
+    return r2 + 2 * (r2 < 25.0), -2 * x
+
+
+def test_measure_radius_and_keep_static_status():
+    result = calibrate_continuity(
+        scalar(),
+        frames(4.0, 6.0, 4.0),
+        evaluate=biased_step,
+        suggest=True,
+        energy_tolerance=0.01,
+        force_tolerance=0.1,
+        total_energy=[4.0, 2.0, 4.0],
+    )
+    assert result["status"] == "guarded"
+    data = result["calibration"]
+    assert data["coverage"] == "complete" and data["checks"] == [0]
+    assert data["above_tolerance"] == 2
+    assert result["design"]["actions"][0]["action"] == "review_boundary"
+    assert [e["probes"][-1]["jump"] for e in data["measurements"]] == pytest.approx([-2.0, 2.0])
+    assert data["net_jump"] == pytest.approx(0.0, abs=1e-12)
+    assert data["balance"]["rms_residual"] < 1e-12
+    assert data["summary"][-1]["max_jump"] == pytest.approx(2.0)
+    assert data["summary"][-1]["max_dF"] < 1e-5
+    json.dumps(result, allow_nan=False)
+
+
+def test_missing_data_is_not_a_pass():
+    def unexpected(_):
+        pytest.fail("no isolated events")
+
+    for positions, coverage in [
+        (frames(1.0, 2.0), "no_events"),
+        (np.concatenate((frames(4.0, 6.0), -frames(4.0, 6.0)[:, 1:]), axis=1), "unresolved"),
+    ]:
+        result = calibrate_continuity(
+            scalar(), positions, evaluate=unexpected, energy_tolerance=0.01, total_energy=[0.0, 1.0]
+        )
+        data = result["calibration"]
+        assert data["coverage"] == coverage and data["net_jump"] is None
+        assert not data["summary"] and data["balance"] is None and data["above_tolerance"] is None
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"energy_tolerance": -1.0},
+        {"force_tolerance": float("inf")},
+        {"cutoff": 3.0},
+        {"atomic_numbers": [1]},
+        {"cell": np.zeros((2, 3, 3))},
+        {"total_energy": [1.0]},
+        {"energy_scale": 2.0},
+        {"energy_scale": 0.0},
+    ],
+)
+def test_invalid_probe_inputs(options):
+    with pytest.raises(ValueError):
+        calibrate_continuity(scalar(), frames(4.0, 6.0), evaluate=biased_step, **options)
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+def test_nonfinite_predictions(value):
+    with pytest.raises(ValueError, match="nonfinite"):
+        calibrate_continuity(scalar(), frames(4.0, 6.0), evaluate=lambda x: (np.full(len(x), value), x))
+
+
+def test_periodic_crossing_keeps_a_specific_shift():
+    # Only the image at x-8 reaches a distance of 5. The base pair stays inside.
+    result = calibrate_continuity(
+        scalar(),
+        frames(2.8, 3.2),
+        cell=np.diag([8.0, 20.0, 20.0]),
+        evaluate=lambda x: (np.zeros(len(x)), 0 * x),
+    )
+    events = result["calibration"]["measurements"]
+    assert len(events) == 1 and events[0]["shift"] == [-1, 0, 0]
+    assert not events[0]["leaving"]
+
+
+def test_projected_gate_repeated_block_is_checked_once_and_original_is_unchanged():
+    spec = scalar()
+    del spec["blocks"]["exchange"]["ops"][1]
+    spec["blocks"]["exchange"]["ops"][2][2] = "filter"
+    spec["schedule"] *= 2
+    original = deepcopy(spec)
+    result = explain_continuity(spec, suggest=True)
+    assert result["status"] == "risk" and len(result["design"]["actions"]) == 2
+    candidate = result["design"]["candidate"]
+    assert candidate["changes_function"] and candidate["requires_retraining"] and not candidate["applied"]
+    assert len(candidate["edits"]) == 1
+    assert explain_continuity(build_recipe(candidate["recipe"]))["status"] == "guarded"
+    assert spec == original
+    cap = explain_continuity(spec, max_neighbors=4, suggest=True)
+    assert cap["design"]["candidate"] is None
+    assert "check_replacements" in [x["action"] for x in cap["design"]["actions"]]
+
+
+def test_higher_order_candidate_and_unnamed_window():
+    source = scalar()
+    assert explain_continuity(source, suggest=True)["design"]["candidate"] is None
+    result = explain_continuity(source, order=2, suggest=True)
+    assert result["design"]["actions"][0]["action"] == "increase_order"
+    proposal = result["design"]["candidate"]
+    assert explain_continuity(proposal["recipe"], order=2)["checks"][0]["power"] == 4
+    source.update(schema=2, window_input="cutoff_values_sr")
+    assert explain_continuity(source, suggest=True)["design"]["candidate"] is None
+
+
+def test_local_cartesian_and_density_ops():
+    hyff = explain_continuity(pipeline("hyff"), order=2)
+    assert hyff["status"] == "guarded"
+    assert {c["cutoff"] for c in hyff["checks"]} == {3.5, 4.5}
+    for name in ("cace", "cace_ethanol"):
+        model = pipeline(name)
+        audit = explain_continuity(model)
+        assert audit["status"] == "unknown"
+        assert not any(c["reason"] == "unknown_row_coupling" for c in audit["checks"])
+        spec = deepcopy(model.recipe_spec)
+        spec.pop("window_input")
+        assert explain_continuity(spec, order=2)["status"] == "guarded"
+
+
+def dimer_path(radius=6.0):
+    axis = np.array([2.0, 3.0, 6.0]) / 7
+    return np.array(
+        [
+            [[0.0, 0.0, 0.0], [-1.35, -0.52, -0.34], r * axis, r * axis + [1.1, 0.7, 0.43]]
+            for r in (radius - 0.01, radius + 0.01)
+        ]
+    )
+
+
+def test_pipeline_read_only_and_candidate_matches_independent_edit():
+    model = equflash_model().train()
+    state = {k: t.clone() for k, t in model.state_dict().items()}
+    before = torch.random.get_rng_state()
+    result = calibrate_continuity(model, dimer_path(), atomic_numbers=[6, 1, 8, 1], suggest=True)
+    assert model.training and torch.equal(torch.random.get_rng_state(), before)
+    for k, t in model.state_dict().items():
+        torch.testing.assert_close(t, state[k], rtol=0, atol=0)
+    assert all(p.grad is None and p.dtype == torch.float32 for p in model.parameters())
+    assert result["calibration"]["events"] == 1
+    candidate = result["design"]["candidate"]
+    assert candidate["recipe"]["window_input"] == "cutoff_values_sr"
+    assert {e["block"] for e in candidate["edits"]} == {"hidden", "final"}
+    for block in candidate["recipe"]["blocks"].values():
+        gate = next(row for row in block["ops"] if row[0] == "weights_tapered")
+        assert gate[1:] == ["mul", "weights", "window"]
+        assert "weights_tapered" in next(row for row in block["ops"] if row[0] == "message")
+    with pytest.raises(ValueError, match="graph-aware"):
+        calibrate_continuity(model, dimer_path(), atomic_numbers=[6, 1, 8, 1], max_neighbors=2)
+
+
+def test_modelhub_cli(tmp_path, monkeypatch, capsys):
+    np.savez(tmp_path / "trajectory.npz", R=dimer_path(), z=[6, 1, 8, 1], U=[1.0, 2.0], K=[1.0, 1.0])
+    net = equflash_model()
+    torch.save(dict(model=net.state_dict(), std=2.0), tmp_path / "model.pt")
+    base = [
+        "recipe",
+        str(CONFIG),
+        "--continuity",
+        "--suggest",
+        "--trajectory",
+        str(tmp_path / "trajectory.npz"),
+    ]
+    monkeypatch.setattr(sys, "argv", base)
+    with pytest.raises(SystemExit):
+        main()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        base + ["--checkpoint", str(tmp_path / "model.pt"), "--energy-scale", "std", "--energy-balance"],
+    )
+    main()
+    r = json.loads(capsys.readouterr().out)
+    assert r["status"] == "risk" and r["design"]["candidate"]["status"] == "guarded"
+    assert r["calibration"]["balance"]["end_delta"] == 1.0
+    torch.save({"model": {}}, tmp_path / "model.pt")
+    with pytest.raises(SystemExit):
+        main()
+
+
+def test_long_range_field_requires_its_own_boundary():
+    model = pipeline("visnet_pima")
+    z = [6, 1, 8, 1]
+    with pytest.raises(ValueError, match="choose one atomic cutoff"):
+        calibrate_continuity(model, dimer_path(5.0), atomic_numbers=z)
+    short = calibrate_continuity(model, dimer_path(5.0), atomic_numbers=z, cutoff=5.0, suggest=True)
+    long = calibrate_continuity(model, dimer_path(15.0), atomic_numbers=z, cutoff=15.0, suggest=True)
+    assert short["calibration"]["graph"] == "short"
+    assert short["calibration"]["summary"][-1]["max_jump"] < 1e-10
+    assert long["calibration"]["graph"] == "long"
+    assert {long["checks"][i]["reason"] for i in long["calibration"]["checks"]} == {"hard_multipole_cutoff"}
+    assert long["design"]["candidate"] is None
+    low, high = long["calibration"]["summary"]
+    assert high["max_jump"] > 1e-8
+    assert low["max_jump"] == pytest.approx(high["max_jump"], rel=1e-5)
+
+
+@pytest.mark.parametrize("name", ["escn", "freecg", "visnet", "m3gnet"])
+def test_shared_sequence_edits_round_trip_the_pipeline(name):
+    from enerzyme.models.ff import build_model
+    from enerzyme.models.mp.recipe.ir import load_model_document
+    from scripts.audit_topology_limits import contact_scan
+
+    model = pipeline(name)
+    before = deepcopy(model.recipe_spec)
+    design = explain_continuity(model, suggest=True)["design"]
+    assert model.recipe_spec == before
+    candidate = design["candidate"]
+    edits = candidate["edits"]
+    assert len(edits) == len({edit["block"] for edit in edits}) >= 2
+    _, entry = load_model_document(CONFIG.with_name(f"recipe_{name}.yaml"))
+    entry["build_params"]["recipe"] = candidate["recipe"]
+    trial = build_model("recipe", entry["layers"], entry["build_params"], verbose=0).double().eval()
+    trial.load_state_dict(model.state_dict(), strict=True)
+    assert explain_continuity(trial)["status"] == "guarded"
+    if name == "escn":
+        assert all(e["insert"][2:] == ["window", "global_update"] for e in edits)
+        assert contact_scan(model, 6.0)["curves"][-1]["work_residual"] > 1e-6
+        assert contact_scan(trial, 6.0)["curves"][-1]["work_residual"] < 1e-10
