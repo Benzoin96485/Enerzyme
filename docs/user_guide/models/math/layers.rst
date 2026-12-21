@@ -235,6 +235,35 @@ SO3LR uses :math:`K_{\rm G}`, with :math:`K_{\rm G}(0)=2/(\sigma\sqrt\pi)`.
 A force-shifted branch uses :math:`K(r)-K(R)-(r-R)K'(R)` below long-range
 cutoff :math:`R`. The chosen flavor determines the switch and any shifts.
 
+``WeightedCoulombEnergy`` averages *products* of charges over channels.
+The normalized weights :math:`\lambda_c` sum to one after repeating each
+stage weight across its channels. For the all-to-all path the sum runs
+over unordered pairs in each molecule,
+
+.. math::
+
+   E=k_e\sum_{i<j} D(r_{ij})K(r_{ij})
+   \sum_c\lambda_c q_{ic}q_{jc},\qquad
+   D(r)=-\operatorname{expm1}\left(-\frac{t}{1-t}\right),\quad
+   t=\min(r/r_d,1-10^{-6})^2.
+
+The directed path assigns half the pair contribution to each receiver.
+In vacuum :math:`K(r)=1/r` above the distance floor :math:`10^{-12}`.
+For :math:`10^{-12}\ll r\ll r_d`, :math:`D(r)/r\simeq r/r_d^2`.
+Using ``expm1`` preserves the leading term at small arguments.
+With reaction field, solvent permittivity :math:`\epsilon` and cutoff
+:math:`R`, pairs with :math:`r<R` use
+
+.. math::
+
+   K(r)=\frac{1}{\max(r,10^{-12})}
+      +\frac{(\epsilon-1)r^2}{(2\epsilon+1)R^3}
+      -\frac{3\epsilon}{(2\epsilon+1)R}.
+
+For :math:`R>10^{-12}` the kernel vanishes at :math:`R` and has
+left derivative :math:`-3/[(2\epsilon+1)R^2]`. A hard pair cutoff
+can therefore leave a force jump.
+
 ``ZBLRepulsionEnergy`` screens the nuclear repulsion with normalized
 exponential coefficients and the supplied short-range window.
 

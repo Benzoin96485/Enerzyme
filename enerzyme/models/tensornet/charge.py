@@ -1,7 +1,8 @@
 """Charge channels that condition TensorNet2 message passing.
 
 The head reads the Cartesian invariants ``(I, ||A||², ||S||²)``. Neutral charge
-equilibration then makes every channel sum to the molecular total charge.
+equilibration shifts each channel toward the molecular total charge.
+For a positive weight sum S it retains eps/(S+eps) of the charge deficit.
 The Coulomb energy that consumes the concatenated channels lives in
 :class:`~enerzyme.models.layers.electrostatics.WeightedCoulombEnergyLayer`.
 """

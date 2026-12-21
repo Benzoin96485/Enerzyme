@@ -122,6 +122,8 @@ remain separate.
 ``total_charge`` broadcasts molecular ``Q`` to the atoms and defaults to zero.
 ``[q, equilibrate_charge, raw, weights, total_charge]`` redistributes the
 charge residual within each molecule and channel. Supply nonnegative weights.
+With sum :math:`S>0` the update leaves a :ref:`residual fraction <eq-field>`
+of :math:`10^{-6}/(S+10^{-6})`. At zero it divides the deficit evenly.
 TensorNet2 squares the predicted weights and concatenates the charge states
 from the embedding and both updates. The output mapping
 ``charge_channels: history`` feeds ``WeightedCoulombEnergy``. Supply one

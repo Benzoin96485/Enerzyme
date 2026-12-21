@@ -426,14 +426,17 @@ def resolve_total_charge(
     return values[index]
 
 
+CHARGE_BALANCE_EPS = 1e-6
+
+
 def neutral_charge_equilibration(
     charges: Tensor,
     weights: Tensor,
     total_charge: Tensor,
     batch_seg: Optional[Tensor] = None,
-    eps: float = 1e-6,
+    eps: float = CHARGE_BALANCE_EPS,
 ) -> Tensor:
-    """Shift each channel so it sums to the molecular total charge.
+    """Shift each channel toward the molecular total charge.
 
     ``charges`` and ``weights`` have shape ``[N, C]`` (a 1-D input is treated
     as one channel). ``weights`` are the non-negative redistribution weights;
@@ -441,6 +444,7 @@ def neutral_charge_equilibration(
     the molecular total already written on every atom, shape ``[N]`` or
     ``[N, 1]``, and it must be the same value on every atom of a molecule.
     ``eps`` is added to a positive weight sum, matching TorchMD-Net. A channel
+    with positive sum S retains eps/(S+eps) of the original deficit. A channel
     whose weights sum to zero inside a molecule is shifted uniformly, because
     the published ratio is otherwise undefined and the charges would not move.
     """
@@ -493,9 +497,15 @@ def aimnet_charge_damping(distance: Tensor, damping_cutoff: float = 4.6) -> Tens
     """
     if float(damping_cutoff) <= 0:
         raise ValueError(f"damping_cutoff must be positive, got {damping_cutoff}")
-    reduced = (distance / float(damping_cutoff)).clamp(0, 1.0 - 1e-6)
-    screen = torch.exp(-1.0 / (1.0 - reduced.square())) / math.exp(-1.0)
-    return 1.0 - screen
+    # Combine the exp(-1) normalization before exponentiation. Subtracting
+    # two nearly equal values loses the leading r^2 term and changes the
+    # derivative of the screened 1/r kernel. Keep the upper clamp below
+    # one even when the input dtype cannot represent 1 - 1e-6.
+    promote = distance.dtype in (torch.float16, torch.bfloat16)
+    r = distance.float() if promote else distance
+    q = (r / float(damping_cutoff)).clamp(0, 1.0 - 1e-6).square()
+    result = -torch.expm1(-q / (1.0 - q))
+    return result.to(distance.dtype) if promote else result
 
 
 def coulomb_kernel(

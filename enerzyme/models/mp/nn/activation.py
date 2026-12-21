@@ -137,11 +137,16 @@ class ShiftedSoftplus(BaseScaledTemperedActivation):
         return F.softplus(x) - self.log2
 
     def activation_fn(self, x: Tensor) -> Tensor:
-        return self.alpha * torch.where(
-            self.beta != 0,
-            (F.softplus(self.beta * x) - self.log2) / self.beta,
-            0.5 * x
-        )
+        # softplus(u) - log(2) = u/2 + log(cosh(u/2)). Expand the
+        # quotient near zero, retaining d/dbeta = alpha*x^2/8 even at
+        # beta=0. Mask before division so the inactive VJP stays finite.
+        u = self.beta * x
+        small = u.abs() < 0.0625
+        t = u.masked_fill(~small, 0.)
+        t2 = t.square()
+        ratio = 0.5 + t * (1/8 + t2 * (-1/192 + t2 * (1/2880 - t2 * (17/645120))))
+        regular = (F.softplus(u) - self.log2) / torch.where(small, 1., self.beta)
+        return self.alpha * torch.where(small, x * ratio, regular)
 
 
 class ReluLike(BaseScaledTemperedActivation):
