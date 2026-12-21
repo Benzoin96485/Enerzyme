@@ -189,6 +189,11 @@ def _embedding_contract(layer):
 
 
 def _pair_contract(layer):
+    if type(layer) in (L.ExponentialGaussianRBFLayer, L.ExponentialBernsteinRBFLayer,
+                       L.BernsteinRBFLayer, L.GrimmeD4EnergyLayer):
+        from .residual_symmetry import layer_contract
+
+        return layer_contract(layer)
     if type(layer) in (L.GRACERadialLayer, L.PairChemicalRadialLayer, L.EdgeEnergyReduceLayer,
                        L.EdgeReadout, L.GRACEEnergyReadout):
         from .sparse_symmetry import layer_contract
@@ -568,8 +573,11 @@ class _Pipeline:
             # Match the first forward without freezing its dynamic schema.
             reads.update(layer.get_relevant_input_fields(self.fields.keys()))
         if rule == "biknn":
+            from .slot_symmetry import geometry_contract
+
             _expect(layer.params == getattr(self.core.embed, "graph_params", None)
-                    and layer._name_mapping["cell"] not in self.fields, "Expected the open BiKNN geometry.")
+                    and layer._name_mapping["cell"] not in self.fields and geometry_contract(layer),
+                    "Expected the open BiKNN geometry.")
             reads.discard("cell")
         if type(layer) in physical_symmetry.LAYERS:
             reads -= {k for k in ("cell", "pbc") if layer._name_mapping.get(k, k) not in self.fields}
@@ -716,6 +724,9 @@ class _Pipeline:
                                layer_weights=layer.layer_weights)
             if rule and type(layer) is L.CAMPRadialLayer:
                 literal = dict(cutoff=layer.cutoff_sr, path_counts=layer.path_counts, window_before_projection=True)
+            if rule and type(layer) is L.GrimmeD4EnergyLayer:
+                literal = dict(cutoff_bohr=layer.cutoff, cuton_bohr=layer.cuton, bohr_in_R=layer.Bohr_in_R,
+                               hartree_in_E=layer.Hartree_in_E, coordination_floor=1.e-8, charge_floor=1.e-8)
             if rule and type(layer) is L.EdgeEnergyReduceLayer:
                 literal = dict(center="idx_i_sr", average=layer.avg_num_neighbors, pair_symmetry=layer.pair_symmetry,
                                accumulation_precision=layer.accumulation_precision)
@@ -750,6 +761,9 @@ class _Pipeline:
                           info["operation"], rule, issue, literal)
             if rule and type(layer) in (L.DPA3RadialLayer, L.DPA4RadialLayer, L.DPA4CRadialLayer):
                 self.values[key]["layout_inputs"] = [inputs["atom_embedding"]]
+            if rule and type(layer) is L.GrimmeD4EnergyLayer:
+                literal = dict(cutoff_bohr=layer.cutoff, cuton_bohr=layer.cuton, bohr_in_R=layer.Bohr_in_R,
+                               hartree_in_E=layer.Hartree_in_E, coordination_floor=1.e-8, charge_floor=1.e-8)
             if rule and type(layer) is L.EdgeEnergyReduceLayer:
                 self.values[key]["layout_inputs"] = [inputs["Za"]]
             role = {"Dij": "Dij_lr", "vij": "vij_lr"}.get(field, field)
@@ -982,15 +996,40 @@ class _Pipeline:
                 _expect(type(table) is SO2_TP_givenl2 and table.l3_sequential == groups, reason)
                 check(table.selected_idx, table.CG_weight)
 
+    def bound_operand(self, name, index, op, *, parameter=False):
+        """Look up a reviewed instruction on its live inline or native owner."""
+        if self.named is None:
+            return self.core.blocks[index].fn.get_submodule("op_" + op.name.lstrip("_"))
+        core, binding = self.core, self.binding
+        if binding.get("interaction_program") == name:
+            # A single program can span multiple native blocks.
+            owners = [(core.blocks[i], binding["bindings"][key])
+                      for i, key in zip(binding["bound_blocks"], binding["interaction_ports"], strict=True)]
+            owners.extend([(core.embed, binding.get("embedding_bindings", {})),
+                           (core.head, binding.get("head_bindings", {}))])
+        elif binding.get("embedding_program") == name:
+            owners = [(core.embed, binding["embedding_bindings"])]
+        else:
+            paths = dict.fromkeys(path for step, group in zip(self.spec["schedule"], self.owners, strict=True)
+                                  if step == name for path in group)
+            owners = [(core.get_submodule(path), binding["bindings"][name]) for path in paths]
+        matches = [(owner, keys[op.name]) for owner, keys in owners if op.name in keys]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one binding for {op.name}.")
+        owner, path = matches[0]
+        return owner.get_parameter(path) if parameter else owner.get_submodule(path)
+
     def check_programs(self, programs):
         """Reject stale public recipe metadata without rebuilding trainable modules."""
-        from . import cartesian_symmetry, focus_symmetry, moment_symmetry, sparse_symmetry
+        from . import (cartesian_symmetry, focus_symmetry, moment_symmetry, phase_symmetry,
+                       residual_symmetry, slot_symmetry, sparse_symmetry)
         from .coupling_symmetry import PRODUCTS, check_products
         from .spherical_symmetry import TABLE_OPS, checked_tables
 
         try:
             with torch.device("cpu"):
                 focus_symmetry.check_frame(self, programs)
+                residual_symmetry.check_head(self)
         except (ValueError, AttributeError, KeyError, TypeError) as error:
             raise _Unsupported(str(error)) from error
 
@@ -1014,6 +1053,9 @@ class _Pipeline:
             try:
                 with torch.device("cpu"):
                     sparse_symmetry.check(program, self, name, index)
+                    residual_symmetry.check(program, self, name, index)
+                    slot_symmetry.check(program, self, name, index)
+                    phase_symmetry.check(program, self, name, index)
             except (ValueError, AttributeError, KeyError, TypeError, IndexError) as error:
                 raise _Unsupported(f"Block {name} — {error}") from error
             if any(op.kind == "axial_product" for op in program.ops):

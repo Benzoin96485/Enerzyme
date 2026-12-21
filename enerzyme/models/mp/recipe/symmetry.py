@@ -44,6 +44,10 @@ _RULES = {
     "spin_frame": "The bond and weighted neighbor sum co-rotate. Their cross product is an axial normal.",
     "spin_cap": "Retain an unordered atom pair if either direction survives a distance-ranked neighbor cap.",
     "slots": "Gather, reverse and join corresponding slots, preserving the distinguished self slot.",
+    "slot_components": "The directional components have a coordinate pullback on fixed slots. "
+                       "Their scalar interpretation violates the rotation and inversion rules.",
+    "fixed_phase_masks": "Condition the phase pullback on the two realized scalar dropout masks. "
+                         "Comparing different inputs still requires a coupling of the masks.",
     "slot_norms": "Couple scalar channels with complete harmonic degrees, then take norms of all non-scalar blocks.",
     "slot_dot": "For each degree, Q and K multiply complete harmonics by scalar channels. The full dot product "
                 "is invariant. Padding the contracted axis with zeros leaves the result unchanged.",
@@ -371,9 +375,11 @@ def _local(op, ports, sphere, output, *, stochastic=True):
         row_map = rule in ("rows", "angular_sum", "edge_residual") and port.irrep.startswith("rows:")
         if not (port.domain in _DOMAINS or rows.domain(port.domain)) or not (row_map or local or _global_layout(port.irrep)):
             return None, ("unknown", ACTIONS, f"Unsupported {op.kind} layout {port.domain}/{port.irrep}.")
+    if stochastic and op.kind == "mps_phase" and op.literal["dropout"]:
+        return "fixed_phase_masks", ("unknown", ACTIONS, "mps_phase requires a contract for the stochastic masks.")
     if stochastic and (
         (op.kind in ("slot_attention", "sinc_attention") and op.literal["atten_dropout"])
-        or (op.kind in ("gated_mlp", "residual_stack", "residual_mlp", "mps_phase") and op.literal.get("dropout"))
+        or (op.kind in ("gated_mlp", "residual_stack", "residual_mlp") and op.literal.get("dropout"))
         or (op.kind == "species_mlp" and any(line[1] == "dropout" for line in op.literal.get("ops", ())))
     ):
         return None, ("unknown", ACTIONS, f"{op.kind} requires a contract for the stochastic masks.")
@@ -467,7 +473,7 @@ def _input(spec, name, port, *, initial=False):
     if not initial and "biknn" in spec and name in (
             "slot_graph", "slot_rbf", "slot_harmonics", "slot_valid", "node_direction"):
         if name == "slot_harmonics" and spec["biknn"]["edge_lmax"] > 0:
-            return None, ("violated", ("rotation", "inversion"),
+            return "slot_components", ("violated", ("rotation", "inversion"),
                           "Raw degree-one harmonics rotate as a polar vector and change sign under inversion. "
                           "Their components do not have the declared scalar action.")
         return "slots", ("conditional", ("permutation",), "BiKNN selection, ties and padding must reindex consistently.")

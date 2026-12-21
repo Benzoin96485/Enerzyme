@@ -22,7 +22,10 @@ _CHAIN = frozenset("""
     HirshfeldReadout TSQDODispersionEnergyLayer FACTORadialLayer FACTOEnergyReadout
     IsolatedAtomResidualLayer RadialWindowLayer RoleReadout
     DistanceLayer RangeSeparationLayer GaussianRBFLayer BesselRBFLayer EdgeEnvelopeLayer ExpNormalSmearing
-    BernsteinRBFLayer SphericalBesselRBFLayer
+    BernsteinRBFLayer SphericalBesselRBFLayer ExponentialGaussianRBFLayer ExponentialBernsteinRBFLayer
+    residual_stack residual_mlp per_block sum_taps learned_sum vector_rejection performer GrimmeD4EnergyLayer
+    BiKNNGeometryLayer slot_gather slot_split slot_join slot_mean slot_reverse slot_invariants
+    slot_attention sinc_attention learned_scale mps_phase complex_contract rotary
     AtomicAffineLayer ChargeConservationLayer ElectrostaticEnergyLayer GrimmeD3EnergyLayer
     SimpleReadout EnergyReduceLayer PENNeRadialLayer VirtualSiteEmbeddingLayer
     VirtualSiteReadoutLayer SoftenedDispersionEnergyLayer
@@ -195,7 +198,8 @@ def analyze_derivatives(report):
             result["fp32_reductions"].append(key)
         if (node["rule"] in _SWITCHES or extrema or selection
                 or focus or fractional or node["operation"] in (
-                    "GRACERadialLayer",
+                    "GRACERadialLayer", "performer", "GrimmeD4EnergyLayer",
+                    "slot_invariants", "mps_phase", "complex_contract",
                     "channel_max", "SubgraphRadialLayer", "CAMPRadialLayer", "cartesian_dyad",
                     "DPA3RadialLayer", "DPA4RadialLayer", "DPA4CRadialLayer", "HyFFRadialLayer",
                     "clamp", "where_lt", "switch_window", "degree_rms")):

@@ -182,22 +182,5 @@ def check(program, pipeline, name, index):
     ops = [op for op in program.ops if op.kind in _BOUND]
     if not ops:
         return
-    if pipeline.named is None:
-        fn = pipeline.core.blocks[index].fn
-        for op in ops:
-            _verify(program, op, fn.get_submodule("op_" + op.name.lstrip("_")), True)
-        return
-
-    core, binding = pipeline.core, pipeline.binding
-    # One logical program can span several native interaction blocks.
-    if binding.get("interaction_program") == name:
-        owners = [(core.blocks[i], binding["bindings"][key])
-                  for i, key in zip(binding["bound_blocks"], binding["interaction_ports"], strict=True)]
-        owners.extend([(core.embed, binding.get("embedding_bindings", {})),
-                       (core.head, binding.get("head_bindings", {}))])
-    else:
-        owners = [(core.get_submodule(path), binding["bindings"][name]) for path in pipeline.owners[index]]
     for op in ops:
-        matches = [owner.get_submodule(paths[op.name]) for owner, paths in owners if op.name in paths]
-        _check(len(matches) == 1, op.name + " binding")
-        _verify(program, op, matches[0], False)
+        _verify(program, op, pipeline.bound_operand(name, index, op), pipeline.named is None)
