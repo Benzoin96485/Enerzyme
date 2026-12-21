@@ -44,6 +44,9 @@ _LAWS = {
     "exchange_cg": "For the same input twice, add the weighted transposed reverse bank to the forward bank.",
     "shared_cg": "Reuse an ordered outer product across output banks, preserving all path weights and slots.",
     "transport_sum": "Sum the directional and sender contributions with their respective scalar gates.",
+    "scaled_transport_sum": "Move the common scalar factor across the receiver sum of the two transport terms.",
+    "gather_concat_projection": "Split the affine map at the original column boundary, gather the same rows "
+                                "and add the bias once.",
     "share_outer": "Use the same dyad for both contractions u^T A u and u^T B u.",
     "compact_cloud_pairs": "Removed pairs have zero envelope, zero attention mass and zero messages. "
                            "Restoring the previous memories preserves their value and derivative.",
@@ -231,20 +234,68 @@ class _Check:
 
     def transport(self, op):
         root = self.original(op.name, "sum_receiver")
-        pair = self.consume(root.inputs[0], "add")
+        value = root.inputs[0]
+        if op.kind == "scaled_transport_sum":
+            scale = self.consume(value, "scale")
+            _require(len(op.inputs) == 4 and type(scale.literal) in (int, float)
+                     and _same(scale.literal, op.literal), "Different transport scale or missing explicit axis.")
+            value = scale.inputs[0]
+        else:
+            _require(op.literal is None, "Unexpected transport options.")
+        pair = self.consume(value, "add")
         terms = [self.consume(k, "mul").inputs for k in pair.inputs]
         vector, inject, carry, *extra = op.inputs
         axis = extra[0] if extra else "direction"
-        _require(len(extra) <= 1 and (inject, axis) in terms and op.literal is None,
+        _require(len(extra) <= 1 and (inject, axis) in terms,
                  "The injection gate or transport axis differs.")
         terms.remove((inject, axis))
         gate, src = terms[0]
         gather = self.consume(src, "sender")
         ports = self.source.ports
         _require(gate == carry and gather.inputs == (vector,) and ports[axis].width == 1
+                 and ports[axis].domain == "edge" and ports[vector].domain == "node"
+                 and ports[axis].irrep == ports[vector].irrep
+                 and (ports[axis].irrep == "1o" or ports[axis].irrep.startswith("polynomial:"))
+                 and ports[inject].irrep == ports[carry].irrep == "0e"
                  and ports[inject].width == ports[carry].width == ports[vector].width,
                  "Transport needs the original sender and matching gates.")
-        self.outputs(op, op.kind, axis=axis, endpoint="sender", reduction="sum_receiver")
+        self.outputs(op, op.kind, axis=axis, endpoint="sender", reduction="sum_receiver", scale=op.literal)
+
+    def gather_projection(self, op):
+        root = self.original(op.name, "linear", "linear_no_bias")
+        cat = self.consume(root.inputs[0], "concat")
+        ports = self.source.ports
+        domain = ports[root.name].domain
+        _require(domain in ("edge", "slot") and len(cat.inputs) == 2, "Expected two edge or slot columns.")
+        sources, gathers, widths = [], [], []
+        graph = ()
+        for key in cat.inputs:
+            col = ports[key]
+            _require(col.domain == domain and col.irrep == "0e" and col.coefficients is None,
+                     "Only flat scalar columns may be split.")
+            widths.append(col.width)
+            read = self.old.producer(key, "sender", "receiver", "slot_gather")
+            if read is None:
+                sources.append(key)
+                gathers.append(None)
+                continue
+            value = read.inputs[0]
+            _require(ports[value] == replace(col, domain="node"), "Expected a node gather with unchanged columns.")
+            if read.kind == "slot_gather":
+                _require(domain == "slot" and len(read.inputs) == 2 and (not graph or graph == read.inputs[1:]),
+                         "Slot gathers require one common graph.")
+                graph = read.inputs[1:]
+            else:
+                _require(domain == "edge" and len(read.inputs) == 1, "Expected a single endpoint gather.")
+            # A shared gather can remain live. Its target definition is
+            # checked separately even when this use has been absorbed.
+            self.covered.add(key)
+            sources.append(value)
+            gathers.append(read.kind)
+        options = dict(gathers=gathers, bias=root.kind == "linear", linear=root.literal)
+        _require(any(gathers) and op.inputs == (*sources, *graph) and _same(op.literal, options),
+                 "Changed projection, bias, endpoint, graph or column order.")
+        self.outputs(op, op.kind, owner=root.name, widths=widths, gathers=gathers, bias=options["bias"])
 
     def cloud(self, op):
         src = self.old.producer(op.name)
@@ -441,8 +492,10 @@ class _Check:
             return self.species(op)
         if op.kind in ("factor_sum", "gather_weighted_sum"):
             return self.gated(op)
-        if op.kind == "transport_sum":
+        if op.kind in ("transport_sum", "scaled_transport_sum"):
             return self.transport(op)
+        if op.kind == "gather_concat_projection":
+            return self.gather_projection(op)
         if op.kind == "concat_many":
             src = self.original(op.name, "concat")
             cols = self.columns(src.inputs[0]) + self.columns(src.inputs[1])

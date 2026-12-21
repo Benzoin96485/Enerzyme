@@ -595,6 +595,15 @@ For AllScAIP training that requires rotational invariance of the energy, set
 :code:`equivariant_mode: true` on the Core. This selects the equivariant
 input block and disables the direction-dependent attention mask. The default
 input block has a different parameter layout.
+See :ref:`slot-phase-response` for the two-atom test, the corresponding
+fairchem operation and the separate AlphaNet scalarization test.
+
+.. note::
+
+   For SpookyNet, the attention shift now uses only atoms of the same
+   molecule. Older batched predictions can change with the same weights.
+   See :ref:`spookynet-isolation` for an isolated check and
+   :ref:`residual-response` for the Bernstein distance derivatives.
 
 Selection guidelines
 --------------------

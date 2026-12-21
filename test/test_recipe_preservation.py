@@ -253,6 +253,40 @@ def test_algebraic_search_composes_proofs_on_the_actual_graphs(name):
         require_rewrites(variant["preservation"])
 
 
+@pytest.mark.parametrize("name,kind", [
+    ("alphanet", "scaled_transport_sum"), ("allscaip", "gather_concat_projection"),
+])
+def test_transport_and_gather_preserve_roles_and_owners(name, kind):
+    _, programs, fuse = search_inputs(_model(name))
+    ref, variants, _ = enumerate_rewrites(programs, fuse_edges=fuse, projections=False, algebra=True, max_variants=64)
+    hits = 0
+    for variant in variants:
+        if variant.grouped:
+            continue
+        proof = verify_alternative(ref, replace(variant, sites=()))
+        require_rewrites(proof)
+        for key, dst in variant.blocks.items():
+            if not any(op.kind == kind for op in dst.ops):
+                continue
+            hits += 1
+            assert kind in proof["laws"]
+            src = programs[key]
+            if kind == "scaled_transport_sum":
+                _unknown(src, _edit(dst, kind, lambda op: replace(op, literal=2 * op.literal)))
+                _unknown(src, _edit(dst, kind, lambda op: replace(op, inputs=op.inputs[:3])))
+                _unknown(src, _edit(dst, kind, lambda op: replace(
+                    op, inputs=(op.inputs[0], op.inputs[2], op.inputs[1], op.inputs[3]))))
+            else:
+                _unknown(src, _edit(dst, kind, lambda op: replace(op, inputs=op.inputs[:2])))
+                _unknown(src, _edit(dst, kind, lambda op: replace(op, literal=dict(
+                    op.literal, bias=not op.literal["bias"]))))
+                _unknown(src, _edit(dst, kind, lambda op: replace(op, literal=dict(
+                    op.literal, gathers=op.literal["gathers"][::-1]))))
+                _unknown(src, _edit(dst, kind, lambda op: replace(op, inputs=(
+                    op.inputs[1], op.inputs[0], op.inputs[2]))))
+    assert hits
+
+
 def test_retyped_frame_values_and_zero_order_bias_are_checked():
     programs = check_recipe(spec_for("so2_bottleneck"))[1]
     _, variants, _ = enumerate_rewrites(programs, fuse_edges=True, projections=False, algebra=True, max_variants=128)

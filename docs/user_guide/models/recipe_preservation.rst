@@ -229,6 +229,36 @@ A bias-free branch contributes a fixed zero bias. The proof checks the
 parameter path for each branch and records its split width. Two matrices
 of equal shape can belong to different trainable layers.
 
+Projection after gathering rows
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Let :math:`G_L,G_R` select node rows or act as the identity on local
+columns. For the ordered concatenation ``gather_concat_projection`` uses
+
+.. math::
+
+   [W_L\; W_R]\begin{bmatrix}G_Lx\\G_Ry\end{bmatrix}+b
+      =G_L(W_Lx)+G_R(W_Ry)+b.
+
+The notation applies each matrix to the channel dimension. The two
+weight views belong to the original projection. Its bias appears once.
+The validator checks the split widths, endpoint of each gather, graph
+identity for padded slots, ordered inputs and projection options.
+Repeated rows pull back by summing their contributions.
+
+For ``scaled_transport_sum`` a single scalar :math:`c` can move past
+the sum
+
+.. math::
+
+   \sum_{e:\,i(e)=i} c(a_e d_e+b_e v_{j(e)})
+   = c\sum_{e:\,i(e)=i}(a_e d_e+b_e v_{j(e)}).
+
+The supplied direction :math:`d_e` can include frame damping. Replacing
+it with a unit vector would change both the value and its derivative.
+The validator checks the axis, sender, gate roles and exact scale literal.
+The identity allows floating-point rounding to change.
+
 Receiver sums and sparse couplings
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
