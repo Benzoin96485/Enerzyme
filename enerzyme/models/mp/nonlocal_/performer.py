@@ -2,9 +2,9 @@ import math
 from typing import Optional
 import torch
 from torch.nn import Module
-import torch.nn.functional as F
 import numpy as np
 from ..ops import batch_size_from_counts
+from ..ops.scatter import scatter_reduce
 
 
 def molecule_mask(ctx, dtype: torch.dtype):
@@ -21,6 +21,17 @@ def molecule_mask(ctx, dtype: torch.dtype):
     return ctx.cached(("molecule_mask", dtype), build)
 
 
+def _molecule_max(scores: torch.Tensor, batch: torch.Tensor, count: int) -> torch.Tensor:
+    """Reduce all columns of all member rows, keeping the maximum in AD.
+
+    The additive epsilons make this shift observable. A flat reduction also
+    shares the subgradient equally between tied entries as in torch.max.
+    """
+    labels = batch[:, None].expand_as(scores).reshape(-1)
+    maxima = scatter_reduce(scores.reshape(-1), labels, count, fill=-torch.inf, include_self=True)
+    return maxima.index_select(0, batch).unsqueeze(1)
+
+
 class Performer(Module):
     """
     Efficient (linear scaling) approximation for attention described in
@@ -31,9 +42,9 @@ class Performer(Module):
             Dimension of query/key vectors.
         dim_v (int):
             Dimension of value vectors.
-        num_random_featues (int):
+        num_random_features (int):
             Number of random features for approximating attention matrix. If
-            this is 0, the exact attention matrix is computed.
+            this is None, the exact attention matrix is computed.
     """
 
     def __init__(
@@ -82,28 +93,10 @@ class Performer(Module):
         # determine maximum (is subtracted to prevent numerical overflow)
         if is_query:
             maximum, _ = torch.max(U, dim=-1, keepdim=True)
+        elif num_batch > 1:
+            maximum = _molecule_max(U, batch_seg, num_batch)
         else:
-            if num_batch > 1:
-                brow = batch_seg.view(1, -1, 1).expand(num_batch, -1, U.shape[-1])
-                bcol = (
-                    torch.arange(
-                        num_batch, dtype=batch_seg.dtype, device=batch_seg.device
-                    )
-                    .view(-1, 1, 1)
-                    .expand(-1, U.shape[-2], U.shape[-1])
-                )
-                mask = torch.where(
-                    brow == bcol, torch.ones_like(U), torch.zeros_like(U)
-                )
-                tmp = U.unsqueeze(0).expand(num_batch, -1, -1)
-                tmp, _ = torch.max(mask * tmp, dim=-1)
-                tmp, _ = torch.max(tmp, dim=-1)
-                if tmp.device.type == "cpu":  # indexing faster on CPU
-                    maximum = tmp[batch_seg].unsqueeze(-1)
-                else:  # gathering is faster on GPUs
-                    maximum = torch.gather(tmp, 0, batch_seg).unsqueeze(-1)
-            else:
-                maximum = torch.max(U)
+            maximum = torch.max(U)
         return (torch.exp(U - h - maximum) + eps) / math.sqrt(m)
 
     def _exact_attention(
@@ -118,12 +111,13 @@ class Performer(Module):
         """ Compute exact attention. """
         d = Q.shape[-1]
         dot = Q @ K.T  # dot product
-        A = torch.exp((dot - torch.max(dot)) / d ** 0.5)  # attention matrix
-        if num_batch > 1:  # mask out entries of different batches
-            brow = batch_seg.view(1, -1).expand(A.shape[-2], -1)
-            bcol = batch_seg.view(-1, 1).expand(-1, A.shape[-1])
-            mask = torch.where(brow == bcol, torch.ones_like(A), torch.zeros_like(A))
-            A = A * mask
+        if num_batch > 1:
+            # A cross-molecule dot must never enter the shift or exponential.
+            dot = dot.masked_fill(batch_seg[:, None] != batch_seg[None, :], -torch.inf)
+            maximum = _molecule_max(dot, batch_seg, num_batch)
+        else:
+            maximum = torch.max(dot)
+        A = torch.exp((dot - maximum) / d ** 0.5)
         norm = torch.sum(A, -1, keepdim=True) + eps
         return (A / norm) @ V
 
@@ -148,15 +142,8 @@ class Performer(Module):
             tmp = K.new_zeros(num_batch, d).scatter_add_(0, idx, K)
             norm = torch.gather(Q @ tmp.T, -1, batch_seg.unsqueeze(-1)) + eps
 
-            # the ops below are equivalent to this loop (but more efficient):
-            # return torch.cat([Q[b==batch_seg]@(
-            #    K[b==batch_seg].transpose(-1,-2)@V[b==batch_seg])
-            #    for b in range(num_batch)])/norm
-            if mask is None:  # mask can be shared across multiple attentions
-                one_hot = F.one_hot(batch_seg).to(
-                    dtype=V.dtype, device=V.device
-                )
-                mask = one_hot @ one_hot.transpose(-1, -2)
+            if mask is None:
+                mask = batch_seg[:, None] == batch_seg[None, :]
             return ((mask * (K @ Q.transpose(-1, -2))).transpose(-1, -2) @ V) / norm
         else:
             norm = Q @ torch.sum(K, 0, keepdim=True).T + eps
