@@ -284,6 +284,10 @@ def _local(op, ports, sphere, output, *, stochastic=True):
         return None, ("unknown", ("rotation", "inversion"),
                       "Finite spherical sampling needs a quadrature and aliasing bound for this action.")
     rule = _OPERATIONS.get(op.kind)
+    if op.kind == "dropout":
+        if stochastic and 0 < op.literal["p"] < 1:
+            return None, ("unknown", ACTIONS, "Dropout requires corresponding masks across transformed inputs.")
+        rule = "channels"
     if rule is None:
         return None, ("unknown", ACTIONS, f"No symmetry rule for {op.kind}.")
     for port in ports:
@@ -815,6 +819,10 @@ def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activ
     rows.graph_assumptions(report)
     _frame_evidence(report)
     _activation_evidence(report, {} if sites is not None and not report["outputs"] else sites)
+    if isinstance(spec, BaseFFCore):
+        from .derivatives import analyze_derivatives
+
+        report["derivatives"] = analyze_derivatives(report)
     return report
 
 

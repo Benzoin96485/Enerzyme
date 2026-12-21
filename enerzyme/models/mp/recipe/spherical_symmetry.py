@@ -126,7 +126,7 @@ def decision(site, assume):
     return rule, ("unknown", missing, "Finite spherical sampling via s2_grid and projection: " + reason)
 
 
-def checked_tables(program, fn):
+def checked_tables(program, fn, *, paths=None):
     """Check the live lowered bindings, including fused sample-after-concat ownership.
 
     Return the stored tables for each complete projection. Never infer a
@@ -136,12 +136,24 @@ def checked_tables(program, fn):
 
     from ..equivariant.s2.activation_v3 import SeparableGateS2Activation_SwiGLU_Merge, SwiGLU
     from ..equivariant.s2.grid import SO3Grid
+    from ..equivariant.s2.lebedev import S2LebedevProjector
     from ..nn.activation import ShiftedSoftplus
     from .lower_v2 import _ScalarDivisor
     from .spherical import _GridMap
 
     pointwise = dict(linear=torch.nn.Linear, linear_no_bias=torch.nn.Linear, silu=torch.nn.SiLU,
                      sigmoid=torch.nn.Sigmoid, gelu=torch.nn.GELU, shifted_softplus=ShiftedSoftplus)
+
+    def resolve(name):
+        if paths is None:
+            return getattr(fn, "op_" + name.lstrip("_"), None)
+        path = paths.get(name)
+        if isinstance(path, str):
+            try:
+                return fn.get_submodule(path)
+            except AttributeError:
+                pass
+        return None
 
     def check(matrix, expected):
         if (not isinstance(matrix, torch.Tensor) or not matrix.is_floating_point()
@@ -158,12 +170,16 @@ def checked_tables(program, fn):
                 kind = pointwise.get(op.kind)
                 if op.kind == "divide" and isinstance(op.literal, dict):
                     kind = _ScalarDivisor
-                if kind and type(getattr(fn, "op_" + op.name.lstrip("_"), None)) is not kind:
+                # Bound programs can implement scalar activations as functions.
+                if paths is not None and op.name not in paths and op.kind in _NONLINEAR | {"divide"}:
+                    continue
+                if kind and type(resolve(op.name)) is not kind:
                     raise ValueError(f"Unverified spherical pointwise map at {op.name}.")
             continue
         opt = dict(op.literal)
-        key = "op_" + opt.pop("projector", op.name).lstrip("_")
-        layer = getattr(fn, key, None)
+        name = opt.pop("projector", op.name)
+        key = "op_" + name.lstrip("_") if paths is None else paths.get(name, name)
+        layer = resolve(name)
         if op.kind == "s2_swiglu":
             if (type(layer) is not SeparableGateS2Activation_SwiGLU_Merge
                     or type(layer.grid_drop) is not torch.nn.Identity or type(layer.so3_grid) is not SO3Grid
@@ -176,16 +192,36 @@ def checked_tables(program, fn):
             pairs[op.name] = (grid.to_grid_mat, grid.from_grid_mat)
         else:
             forward = op.kind == "s2_grid"
-            if type(layer) is not _GridMap or layer.lebedev != (opt.get("quadrature") == "lebedev"):
+            if paths is not None and type(layer) is SO3Grid and opt.get("quadrature") != "lebedev":
+                matrix = layer.to_grid_mat if forward else layer.from_grid_mat
+                if opt["local"]:
+                    # bind_so2._grid changes degree-major native columns to
+                    # the order-major representation used in the typed IR.
+                    from ..equivariant.so2.program import OrderLayout
+
+                    order = OrderLayout(sphere.lmax, sphere.mmax).order_index
+                    layout = getattr(fn, "layout", None)
+                    if not isinstance(matrix, torch.Tensor) or matrix.ndim != 2 or (
+                            matrix.shape[int(forward)] != order.numel()):
+                        raise ValueError(f"Noncanonical spherical table at {key}.")
+                    if layout is not None and (type(layout) is not OrderLayout
+                                               or not torch.equal(order, layout.order_index.cpu())):
+                        raise ValueError(f"Noncanonical order mapping at {key}.")
+                    matrix = matrix.index_select(int(forward), order.to(matrix.device))
+            elif paths is not None and type(layer) is S2LebedevProjector and opt.get("quadrature") == "lebedev":
+                matrix = layer.to_grid_mat if forward else layer.from_grid_mat
+            elif type(layer) is _GridMap and layer.lebedev == (opt.get("quadrature") == "lebedev"):
+                matrix = layer.matrix
+            else:
                 raise ValueError(f"Unverified spherical projector at {key}.")
-            check(layer.matrix, _GridMap(sphere, forward, **opt).matrix)
+            check(matrix, _GridMap(sphere, forward, **opt).matrix)
             if forward:
                 layout = program.ports[op.name].irrep
-                if layout in samples and samples[layout].dtype != layer.matrix.dtype:
+                if layout in samples and samples[layout].dtype != matrix.dtype:
                     raise ValueError(f"Mixed sampling table precisions for {layout}.")
-                samples[layout] = layer.matrix
+                samples[layout] = matrix
             else:
                 layout = program.ports[op.inputs[0]].irrep
                 if layout in samples:
-                    pairs[op.name] = (samples[layout], layer.matrix)
+                    pairs[op.name] = (samples[layout], matrix)
     return pairs

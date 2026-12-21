@@ -261,8 +261,8 @@ def bilinear_sphere_index(
     # no finite derivative there, and a longitude chart is discontinuous under
     # an infinitesimal bend. The released model drops this Jacobian when
     # ``force_estimator`` is ``grad`` (``with torch.no_grad()`` around the
-    # bilinear weights). Holding the weights fixed keeps ``Fa = -∇E`` finite:
-    # positions still enter through the distances and the message values.
+    # bilinear weights). The resulting force is a partial derivative at
+    # fixed weights. It retains the distance and message derivatives.
     return index, weight.detach()
 
 

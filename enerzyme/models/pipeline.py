@@ -65,10 +65,20 @@ def build_model(
     codegen = build_params.get("e3nn_codegen", "default")
     if codegen not in ("default", "dual", "fx"):
         raise ValueError("e3nn_codegen must be 'default', 'dual' or 'fx'")
+
+    def finish(core):
+        if preset != "recipe" and hasattr(core, "schedule") and hasattr(core, "blocks"):
+            # Record the public preset after the kernel modules are installed.
+            # Multiple presets can use the same Core class and architecture.
+            from .preset_source import record_source
+
+            record_source(core, preset, build_params.get("cutoff_sr"))
+        return core
+
     with construction_lock:
         if codegen == "default":
             if preset not in DEFAULT_DUAL_PRESETS:
-                return _build_layers(Core, layer_params, build_params, verbose, preset)
+                return finish(_build_layers(Core, layer_params, build_params, verbose, preset))
             import e3nn
             # Respect a caller who selected FX process-wide. Keep the CPU
             # force guards below even when no scripted kernel is needed.
@@ -95,7 +105,7 @@ def build_model(
         import torch
         core._cpu_force_training_option = "cpp.simdlen"
         core._cpu_force_training_option_dtype = torch.float32
-    return core
+    return finish(core)
 
 
 def _build_layers(Core, layer_params, build_params, verbose, preset=None):

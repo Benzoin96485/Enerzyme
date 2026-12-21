@@ -14,14 +14,14 @@ from ... import layers as L
 from ...allscaip.geometry import BiKNNGeometryLayer
 from ...botnet.readout import _ScalarLinear, _ScalarMLP
 from ...equiformer.embedding import NodeEmbeddingNetwork
-from ...layers.rbf import PathRadialLayer
+from ...layers.rbf import PathRadialLayer, SubgraphRadialLayer
 from ...layers.readout import _IdentityResidual
 from ...mace.blocks import GatedIrrepsMLP
 from ...painn.interaction import PaiNNBlock, PaiNNEmbed, PaiNNInteraction, PaiNNMixing
 from ...presets.scalar import _SchNetEmbed
 from ..aggregate import Aggregate
 from ..basis.envelope import CUTOFF_REGISTER, Envelope
-from ..basis.fourier_bessel import SphericalFourierBesselBasis
+from ..basis.fourier_bessel import SphericalBesselRadial, SphericalFourierBesselBasis
 from ..block import InteractionBlock
 from ..core import ComposableCore
 from ..equivariant.e3nn import LinearRS
@@ -106,6 +106,7 @@ _LAYER_RULE = {
     L.PairGaussianRBFLayer: "pair_radial", L.RoleReadout: "role_readout", BiKNNGeometryLayer: "biknn",
     L.DistanceLayer: "distance", L.RangeSeparationLayer: "range",
     L.GaussianRBFLayer: "radial", L.BesselRBFLayer: "radial", PathRadialLayer: "radial",
+    SubgraphRadialLayer: "radial",
     L.ExpNormalSmearing: "radial", L.CAMPRadialLayer: "pair_radial",
     L.BernsteinRBFLayer: "radial", L.SphericalBesselRBFLayer: "radial", L.SphericalBesselRadialLayer: "radial",
     L.ExponentialGaussianRBFLayer: "radial", L.ExponentialBernsteinRBFLayer: "radial",
@@ -310,6 +311,10 @@ def _port(layer, field):
         return Port("edge", "1o", 1)
     if field == "biknn_graph":
         return Port("operator", "biknn", 1)
+    if type(layer) is SubgraphRadialLayer:
+        basis = layer.basis
+        width = basis.num_radial * basis.num_spherical ** (2 if basis.repeat_m else 1)
+        return Port("edge", "0e", width)
     if field == "triplet_rbf":
         return Port("edge", "0e", layer.basis.out_dim)
     if field == "edge_embedding":
@@ -414,6 +419,9 @@ def _layer_rule(layer):
             return None
     if type(layer) is PathRadialLayer and type(layer.basis) is not SphericalFourierBesselBasis:
         return None
+    if type(layer) is SubgraphRadialLayer and (
+            type(layer.basis) is not SphericalBesselRadial or layer._output_fields != {layer.field}):
+        return None
     cutoff = getattr(layer, "cutoff_fn", None)
     if cutoff is not None and cutoff not in CUTOFF_REGISTER.values():
         return None
@@ -421,8 +429,14 @@ def _layer_rule(layer):
 
 
 class _Pipeline:
-    def __init__(self, core, spec, *, stress=False, bound_spherical_products=False):
+    def __init__(self, core, spec, *, stress=False, bound_spherical_products=False, named=None, binding=None):
         self.core, self.spec = core, spec
+        self.named = named
+        self.binding = binding
+        if named is not None:
+            from .named_symmetry import owners
+
+            self.owners = owners(binding, spec)
         self.stress = stress
         self.bound_spherical_products = bound_spherical_products
         self.product_tables, self.product_bounds = {}, {}
@@ -577,8 +591,9 @@ class _Pipeline:
             else:
                 port = _port(layer, field) if rule else Port("unknown", "unknown", 1)
             dependencies = [inputs["Za"], inputs[field]] if rule == "affine" else list(inputs.values())
+            literal = dict(polarization=layer.polarization) if rule == "drude" else None
             key = _record(self.values, f"{location}.{field}", port, dependencies, location,
-                          info["operation"], rule, issue)
+                          info["operation"], rule, issue, literal)
             role = {"Dij": "Dij_lr", "vij": "vij_lr"}.get(field, field)
             self.fields[target] = role, key
             info["outputs"][target] = key
@@ -587,6 +602,18 @@ class _Pipeline:
         """Replace the standalone Core assumptions by actual pipeline dependencies."""
         def read(field):
             return self.read(self.core, field, "Core")
+
+        def radial(basis):
+            field = "recipe_" + basis
+            if self.binding is not None:
+                if self.named["preset"] in ("gemnet", "gemnet-q"):
+                    # These providers have distinct native output roles.
+                    subgraph = {"circular_radial": "triplet_rbf", "central_radial": "central_rbf",
+                                "spherical_radial": "spherical_rbf"}
+                    if basis in subgraph:
+                        return read(subgraph[basis])
+                field = self.binding.get("radial_sources", {}).get(field, field)
+            return self.read(self.core, field, "Core", expected="rbf")
 
         def provider(keys):
             for key in keys:
@@ -601,8 +628,10 @@ class _Pipeline:
         if rule is None or rule == "zero":
             return [], rule, issue
         if initial:
+            if self.named and self.named["preset"] == "facto":
+                return [read("Za")], "species_embedding", None
             # FieldEmbed skips optional additions absent from the input dictionary.
-            fields = ["atom_embedding"] + [f for f in self.core.embed.add_fields
+            fields = ["atom_embedding"] + [f for f in self.spec.get("add_embeddings", ())
                                           if self.core._name_mapping.get(f, f) in self.fields]
             keys = []
             for field in fields:
@@ -629,6 +658,12 @@ class _Pipeline:
             return keys, rule, issue
         if rule == "multipoles":
             return [read("idx_i"), read("idx_j"), read("vij_lr")], rule, None
+        if name == "charge_embedding" and self.named and self.named["preset"] == "penne":
+            keys = [read("initial_charge"), read("initial_core")]
+            if port == Port("node", "0e", 2) and all(
+                    self.values[k]["port"] == asdict(Port("node", "0e", 1)) for k in keys):
+                return keys, "channels", None
+            return keys, None, ("unknown", ACTIONS, "Expected two scalar virtual-site inputs.")
         if name in ("rbf", "atom_embedding", "edge_embedding", "edge_radial_features", "charge_embedding"):
             return provider([read(name)])
         if name == "atom_vector_embedding":
@@ -641,8 +676,7 @@ class _Pipeline:
             if rule == "views" and name.endswith("_rbf"):
                 view = self.spec["edge_views"][port.domain.removeprefix("edges:")]
                 basis = view.get("radial", "rbf")
-                field = basis if basis == "rbf" else "recipe_" + basis
-                key = self.read(self.core, field, "Core", expected="rbf")
+                key = read("rbf") if basis == "rbf" else radial(basis)
                 actual = self.values[key]["port"]
                 if actual != asdict(Port("edge", "0e", port.width)):
                     issue = ("unknown", ACTIONS, f"Radial provider {key} disagrees with {name}.")
@@ -671,7 +705,7 @@ class _Pipeline:
                 return [read(external)], "provider", None
             return [read("Dij_sr")], "radial", None
         if any(entry["name"] == name for entry in self.spec.get("radial_inputs", ())):
-            return provider([self.read(self.core, "recipe_" + name, "Core", expected="rbf")])
+            return provider([radial(name)])
         if name == "total_charge":
             return [read("Q"), read("batch_seg")], "provider", None
         field = {"attributes": "Za", "bond_length": "Dij_sr", "bond_vector": "vij_sr"}.get(name, name)
@@ -694,6 +728,9 @@ class _Pipeline:
                 and self.values[node["inputs"][0]]["rule"] == "radial")
 
     def stochastic(self, step):
+        if self.named is not None:
+            paths = self.owners[step]
+            return any(m.training for path in (paths or [""]) for m in self.core.get_submodule(path).modules())
         block = self.core.blocks[self.core.schedule[step]]
         return any(module.training for module in block.modules())
 
@@ -726,6 +763,20 @@ class _Pipeline:
         """Reject stale public recipe metadata without rebuilding trainable modules."""
         from .spherical_symmetry import GRIDS, checked_tables
 
+        if self.named is not None:
+            for name, program in programs.items():
+                if not any(op.kind in GRIDS for op in program.ops):
+                    continue
+                index = self.spec["schedule"].index(name)
+                paths = self.binding["bindings"].get(name)
+                _expect(paths is not None and len(self.owners[index]) == 1,
+                        f"Block {name} needs a unique spherical table owner.")
+                owner = self.core.get_submodule(self.owners[index][0])
+                try:
+                    self.product_tables[name] = checked_tables(program, owner, paths=paths)
+                except ValueError as error:
+                    raise _Unsupported(f"Block {name} — {error}") from error
+            return
         if not hasattr(self.core, "recipe_spec"):
             return
         saved = self.core.recipe_plan
@@ -751,7 +802,7 @@ class _Pipeline:
             return
         from .spherical_bounds import product_bound
 
-        tables = self.product_tables[name].get(out)
+        tables = self.product_tables.get(name, {}).get(out)
         _expect(tables is not None, f"Missing stored spherical product tables for {name}.{out}.")
         if (name, out) not in self.product_bounds:
             order = sphere.mmax if site["frame"] == "local" else None
@@ -767,10 +818,15 @@ class _Pipeline:
             self.topology.append(self.read(core, "Dij_sr", "Core"))
         source = _analyze_source(self.spec, self, sites=sites)
         _expect("unsupported" not in source, source.get("unsupported"))
-        for step, index in zip(source["steps"], core.schedule, strict=True):
-            step["module"] = f"blocks.{index}"
-            if type(core.embed) is PaiNNEmbed:
-                step["filter_slice"] = 0 if core.embed.shared_filters else step["step"]
+        if self.named is not None:
+            source["binding"] = self.named
+            for step, owners in zip(source["steps"], self.owners, strict=True):
+                step["modules"] = owners
+        else:
+            for step, index in zip(source["steps"], core.schedule, strict=True):
+                step["module"] = f"blocks.{index}"
+                if type(core.embed) is PaiNNEmbed:
+                    step["filter_slice"] = 0 if core.embed.shared_filters else step["step"]
         features = source.pop("outputs")
         for field, result in features.items():
             issue = None
@@ -835,6 +891,22 @@ class _Pipeline:
         return source
 
 
+def _named_pipeline(core, **options):
+    from .named_symmetry import specialize
+
+    _expect(getattr(core, "layer_plan", None) is None and not getattr(core, "_precision_steps", None),
+            "Layer execution plans and precision spans need separate rules.")
+    _expect(_standard(core) and all(_standard(m) for parent in (core.embed, core.blocks, core.head)
+                                   for m in parent.modules()), "A Core hook or call override needs its own rule.")
+    _expect(len({core._name_mapping[k] for k in core._output_fields}) == len(core._output_fields),
+            "Multiple Core outputs write the same field.")
+    try:
+        binding, spec, info = specialize(core)
+        return _Pipeline(core, spec, named=info, binding=binding, **options)
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, NotImplementedError) as exc:
+        raise _Unsupported(f"Cannot specialize the named source: {exc}") from exc
+
+
 def analyze_model(core, *, stress=False, sites=None, bound_spherical_products=False):
     """Inspect an already assembled pipeline in its current mode, without a forward."""
     from ...tucip import CloudCore
@@ -845,6 +917,9 @@ def analyze_model(core, *, stress=False, sites=None, bound_spherical_products=Fa
 
             _expect(not stress, "Cloud lift supports nonperiodic molecules only.")
             report = analyze_cloud_model(core)
+        elif hasattr(core, "_preset_source") and type(core.embed) not in (PaiNNEmbed, _SchNetEmbed):
+            pipeline = _named_pipeline(core, stress=stress, bound_spherical_products=bound_spherical_products)
+            report = pipeline.run(sites=sites)
         else:
             report = _Pipeline(core, _core_source(core), stress=stress,
                                bound_spherical_products=bound_spherical_products).run(sites=sites)
@@ -853,6 +928,10 @@ def analyze_model(core, *, stress=False, sites=None, bound_spherical_products=Fa
     assumptions = report.get("assumptions", []) if type(core) is CloudCore else list(_ASSUMPTIONS)
     report.update(scope="model_source", assumptions=assumptions, training=core.training,
                   test_mode=core.test_mode, architecture=getattr(core, "architecture", None))
+    if "binding" in report:
+        report["architecture"] = report["binding"]["preset"]
+        assumptions.append("The registered preset adapter describes the native embedding, interactions, "
+                           "state transfers and feature head. Lowering and runtime kernels are separate obligations.")
     if "input.Q_init_a" in report.get("values", {}):
         report["assumptions"].append(
             "Q_init_a, when supplied, is a coordinate-independent scalar per atom. Require converged molecular "

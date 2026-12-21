@@ -29,9 +29,10 @@ for a valid source. A type error stops analysis before a report is created.
 Both commands accept a standalone schema 1 or 2 program or a Modelhub
 document with ``architecture: recipe``. Use ``--ff`` to select another
 entry in ``internal_FFs``. Explicit ``Core.params`` take precedence over
-``build_params``. For a named architecture, inspect an exported recipe
-with matching dimensions. See :doc:`recipe_bindings` for the differences
-between a template and a bound model.
+``build_params``. For a named architecture use :ref:`model-symmetry`
+to check the actual layer stack. An exported recipe with matching
+dimensions can also be checked independently. See :doc:`recipe_bindings`
+for the relation between a template and a bound model.
 
 .. code-block:: python
 
@@ -211,18 +212,21 @@ Check a built model through energy and forces
 Use ``--model-symmetry`` on a Modelhub document to build the model and
 inspect the active layer stack. The default checks training mode. Add
 ``--eval`` to inspect the inference path. Use ``--symmetry-output Fa``
-to require the presence of a certified force field specifically.
+with a symmetry requirement to check the source force transformation.
+Add ``--require-gradient-consistency`` to check the coordinate derivative
+of the final energy independently.
 
 .. code-block:: bash
 
    python -m enerzyme.models.mp.recipe enerzyme/config/recipe_painn.yaml \
        --model-symmetry --require-symmetry 'E(3)' --require-symmetry permutation
    python -m enerzyme.models.mp.recipe enerzyme/config/recipe_schnet.yaml \
-       --model-symmetry --eval --require-symmetry 'E(3)' --symmetry-output Fa
+       --model-symmetry --eval --require-symmetry 'E(3)' --symmetry-output Fa \
+       --require-gradient-consistency
 
 For an ordinary named model, the same Python call takes an assembled
-model. Inspection leaves the model in its current mode, without a forward
-pass or parameter initialization.
+model. Inspection preserves the model's mode and parameters and requires
+no forward pass.
 
 .. code-block:: python
 
@@ -249,10 +253,19 @@ The checker also compares the widths of the active atom embeddings and
 radial expansions with their Core ports. An absent optional embedding
 contributes nothing to the initial scalar state.
 
-The supported named paths include PaiNN and SchNet with native blocks or
-``block_backend: recipe``. The analysis specializes the shared templates
-with the live module options, applies the actual schedule, and checks the
-binding metadata. In PaiNN, ``module`` and ``filter_slice`` identify which
+Named presets and inline recipes have separate input contracts. Build
+the named model with its usual options, including ``block_backend: recipe``
+when desired. For presets with a registered adapter the checker uses the
+actual binding or specializes it on an isolated copy of the native module
+tree. It checks the schedule and records the adapter as a trusted premise.
+The template may have multiple steps per block. For example, EFA can
+run a local update and a nonlocal update in one native layer. Inspect
+``binding`` and the list of ``modules`` on each step on these paths.
+The checker follows the actual radial providers, including the separate
+subgraphs in GemNet and the second radial basis in CHGNet.
+
+SchNet, PaiNN and TUCIP have dedicated source checks. In PaiNN,
+``module`` and ``filter_slice`` identify which
 interaction and radial projection each invocation uses. Sharing one does
 not imply sharing the other. The DimeNet and DimeNet++ inline examples
 use a separate triplet radial provider and hierarchical readout. The two
@@ -336,7 +349,17 @@ define a nondegenerate plane. A parallel sum triggers a laboratory-axis
 fallback. The resulting longitude shift can be a fraction of one sample,
 while circular convolution and pooling handle whole bins. Reversing
 longitude under reflection adds an independent kernel constraint. The
-implemented force holds bilinear interpolation weights fixed.
+implemented force holds bilinear interpolation weights fixed. Even away
+from the poles, let :math:`w(R)` collect the interpolation weights on a
+fixed set of corners and :math:`E(R)=H(R,w(R))`. The missing response is
+
+.. math::
+
+   F_{\mathrm{AD}}+\nabla_R E = (D_R w)^{\mathsf T}\partial_w H.
+
+To isolate this term in a finite difference, first hold the ambiguous
+polar rows fixed, then hold every row fixed. The second comparison tests
+the partial derivative computed by the force layer.
 
 A smooth
 quaternion normalization
@@ -388,6 +411,72 @@ The checker requires ``Force`` to differentiate the final reported energy
 with respect to the original coordinates. An energy replaced after the
 force calculation loses this connection. For an ensemble the argument
 applies to each energy column separately.
+
+What the reverse program computes
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The ``derivatives`` section of a built-model report separates four questions.
+
+* ``force_binding`` checks whether the active force layer reads the
+  final ``E`` and original ``Ra``. A direct force head needs another contract.
+* ``force_equivariance`` checks each action for the source reverse program.
+  ``outputs.Fa.checks`` describes the source symmetry implication under
+  the mathematical gradient premise. The reverse program can have
+  additional unresolved obligations.
+* ``gradient_consistency`` checks equality with the first coordinate
+  derivative on a smooth branch. The audit visits the actual operands
+  of live instructions, including grid operations inside a composite proof.
+* ``continuity`` records possible switching sites. This local analysis
+  leaves matching across switches ``unknown``. Equality of the limiting
+  energy and force would require matching both values and first derivatives.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.recipe import require_gradient_consistency
+
+   require_gradient_consistency(report)
+   model = build_model("equiformer_v3", verbose=0).eval()
+   evidence = analyze_symmetry(model)["derivatives"]
+   print(evidence["force_equivariance"]["rotation"])
+   print(evidence["gradient_consistency"], evidence["diagnostics"][0])
+
+For example, freeze a segment maximum :math:`m` as an independent scalar
+and write the energy as :math:`H(R,m)`. If the joint action on coordinates
+and frozen scalars preserves :math:`H`, the partial gradient transforms
+correctly after substituting :math:`m=m(R)`. To recover the true gradient
+one must also establish that the omitted term vanishes,
+
+.. math::
+
+   \nabla_R E = \partial_R H + (D_R m)^{\mathsf T}\partial_m H.
+
+Consider one incoming edge with logit :math:`z`, fixed positive window
+:math:`w`, denominator stabilizer :math:`\epsilon>0` and
+:math:`m=\operatorname{stopgrad}(z)`. The graph softmax weight includes
+the window twice. Its forward value and reverse derivative are
+
+.. math::
+
+   a(z,m)=\frac{w^2 e^{z-m}}{w e^{z-m}+\epsilon},\qquad
+   a(z,z)=\frac{w^2}{w+\epsilon},\qquad
+   \left.\partial_z a\right|_{m=z}
+      =\frac{w^2\epsilon}{(w+\epsilon)^2}.
+
+The forward function is constant, yet the partial derivative is positive.
+This gives a local counterexample to inferring AD consistency from the
+forward value alone. The force discrepancy of a whole network also depends
+on the other derivatives. In particular, the source rotation check for
+EquiformerV3 can succeed while gradient consistency remains ``conditional``.
+SpinConv's detached interpolation and PENNe's solved displacements raise
+separate response terms. An unreviewed operation gives ``unknown``.
+
+To reproduce the audit from the repository root, run
+``python -m scripts.audit_model_symmetry > audit.csv``. The default selection
+covers native presets with in-tree implementations, excluding wrappers and
+the external XPaiNN dependency. Each row describes one backend and mode.
+``source`` requires both energy and force and includes atom permutations.
+``with_spherical_assumption`` records a separate opt-in result. The script
+performs static checks and leaves measured force errors to numerical tests.
 
 Scope and assumptions
 ~~~~~~~~~~~~~~~~~~~~~

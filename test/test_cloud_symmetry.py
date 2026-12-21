@@ -5,7 +5,7 @@ import json
 import pytest
 import torch
 
-from enerzyme.models.mp.recipe import analyze_symmetry, require_symmetry
+from enerzyme.models.mp.recipe import analyze_symmetry, require_gradient_consistency, require_symmetry
 from enerzyme.models.mp.recipe.clouds import lower_clouds
 from enerzyme.models.mp.recipe.ir import check_recipe
 from test_recipe_algebra import spec_for
@@ -105,8 +105,11 @@ def test_cloud_checks_reject_unverified_variants():
     with pytest.raises(ValueError, match="conditional.*dropout"):
         require_symmetry(analyze_symmetry(model), "permutation")
     require_symmetry(analyze_symmetry(model.eval()), "E(3)", "permutation")
+    direct = analyze_symmetry(tiny(direct_forces=True))
     with pytest.raises(ValueError, match="direct cloud force"):
-        require_symmetry(analyze_symmetry(tiny(direct_forces=True)), "rotation")
+        require_symmetry(direct, "rotation")
+    with pytest.raises(ValueError, match="direct cloud force"):
+        require_gradient_consistency(direct)
     with pytest.raises(ValueError, match="nonperiodic"):
         require_symmetry(analyze_symmetry(model, stress=True), "rotation")
     model.blocks[0].v_msg_out.bias = torch.nn.Parameter(torch.zeros(model.blocks[0].d_v))

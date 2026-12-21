@@ -580,4 +580,9 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
         if node.op == "call_function" and getattr(node.target, "__module__", "").startswith("enerzyme."):
             node.meta["is_wrapped"] = True
     graph.lint()
-    return fx.GraphModule(modules, graph)
+    fn = fx.GraphModule(modules, graph)
+    if bindings is not None:
+        # Retain the actual typed target and borrowed paths. Re-running plan()
+        # on the template can select different rewrites or stage boundaries.
+        fn.meta["enerzyme_bound_ir"] = (program, dict(bindings), fn.code)
+    return fn

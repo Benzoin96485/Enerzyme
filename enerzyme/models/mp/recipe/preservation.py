@@ -535,12 +535,85 @@ def analyze_rewrites(core):
         "are used in both programs. Execution kernels and floating-point error require separate checks.",
     ])
     spec, saved = getattr(core, "recipe_spec", None), getattr(core, "recipe_plan", None)
-    if not spec or not saved:
-        return dict(result, reason="Expected a built recipe with source and static block IR.")
     try:
+        if not spec or not saved:
+            if hasattr(core, "block_recipe") and hasattr(core, "_preset_source"):
+                result["scope"] = "bound_recipe_ir"
+                result["assumptions"].append(
+                    "Compare each registered region after native port extraction and adapter specialization. "
+                    "Assume the adapter, transfers between stages, native fallbacks and IR-to-FX lowering."
+                )
+                return dict(result, **_bound_blocks(core))
+            return dict(result, reason="Expected a built recipe with source and static block IR.")
         return dict(result, **_static_blocks(core, spec, saved))
     except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
         return dict(result, reason=f"Invalid source or static plan: {exc}")
+
+
+def _regions(binding):
+    """Use the same typed cuts as the adapters, before static optimization."""
+    from .bind import interactions, stage_programs
+
+    if "stages" in binding:
+        for key, source in stage_programs(binding).items():
+            stage = binding["stages"][key]
+            yield key, source, stage["owner"], stage["attr"], stage["paths"]
+        return
+    if "irreps_ports" in binding:
+        from .bind_irreps import _extract
+        from .optimize import subprogram
+
+        _, programs = check_recipe(binding["template"])
+        if "embedding_bindings" in binding:
+            seed = subprogram(programs["layer0"], ("species",))
+            yield "embedding", seed, "embed", "fn", binding["embedding_bindings"]
+        programs = {name: _extract(programs[name], *ports) for name, ports in binding["irreps_ports"].items()}
+    else:
+        programs = interactions(binding, include_embedding=True)
+        if "embedding_program" in binding:
+            name = binding["embedding_program"]
+            yield name, programs.pop(name), "embed", "fn", binding["embedding_bindings"]
+    for i, (name, source) in zip(binding["bound_blocks"], programs.items(), strict=True):
+        yield name, source, f"blocks.{i}", "fn", binding["bindings"][name]
+
+
+def _bound_blocks(core):
+    from ...preset_source import checked_source
+    from .bind import _check_paths
+
+    preset, backend, _ = checked_source(core)
+    binding = core.block_recipe
+    _require(backend == "recipe" and binding["preset"] == preset and _same(core.schedule, binding["schedule"]),
+             "Preset, backend or schedule differs from the binding.")
+    blocks = {}
+    for name, source, path, attr, paths in _regions(binding):
+        owner = core.get_submodule(path)
+        fn = getattr(owner, attr)
+        _check_paths(owner, paths, name)
+        target, actual, code = fn.meta["enerzyme_bound_ir"]
+        # A shared projector can eliminate a second use of the same table.
+        valid = (all(paths.get(k) == v for k, v in actual.items())
+                 and set(actual.values()) == set(paths.values()))
+        if not valid or fn.code != code:
+            proof = dict(status="unknown", reason="Different parameter paths or stale lowering metadata.")
+        else:
+            # subprogram retains the parent symbol table. Two identical
+            # regions can come from different parent blocks. Preserve every
+            # port used on either side, including eliminated intermediates.
+            used = set()
+            for program in (source, target):
+                used.update(program.returns)
+                used.update(program.fixed_inputs)
+                for op in program.ops:
+                    used.update(op.inputs)
+                    used.update(op.outputs)
+
+            def region(program):
+                return replace(program, ports={k: v for k, v in program.ports.items() if k in used})
+
+            proof = verify_rewrite(region(source), region(target))
+        blocks[name] = dict(proof, owner=path, attribute=attr)
+    return dict(_report(blocks), schedule=list(core.schedule))
 
 
 def _static_blocks(core, spec, saved):

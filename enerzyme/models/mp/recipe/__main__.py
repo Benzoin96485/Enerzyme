@@ -8,6 +8,7 @@ import yaml
 from . import build_recipe, explain_contractions, explain_rewrites
 from .ir import load_model_document
 from .preservation import analyze_rewrites, require_rewrites
+from .derivatives import require_gradient_consistency
 from .symmetry import ACTIONS, GROUPS, analyze_symmetry, require_symmetry
 from ..fusion_cost import DEFAULT_MAX_VARIANTS, SEARCH_STRATEGIES
 
@@ -93,6 +94,8 @@ def main():
     parser.add_argument("--require-symmetry", action="append", choices=(*ACTIONS, *GROUPS, "gauge"),
                         help="require an action or group under the selected assumptions, repeatable (default Core)")
     parser.add_argument("--symmetry-output", help="apply --require-symmetry to just this output")
+    parser.add_argument("--require-gradient-consistency", action="store_true",
+                        help="require the source coordinate AD to differentiate the final energy on a smooth branch")
     args = parser.parse_args()
     symmetry = args.symmetry or args.model_symmetry or args.require_symmetry or args.assume_spherical_activation
     verify = args.verify_rewrites or args.require_rewrites
@@ -102,6 +105,8 @@ def main():
         parser.error("--require-rewrites applies to the static plan. Use --variants --verify-rewrites for candidates")
     if args.eval and not args.model_symmetry:
         parser.error("--eval requires --model-symmetry")
+    if args.require_gradient_consistency and not args.model_symmetry:
+        parser.error("--require-gradient-consistency requires --model-symmetry")
     if args.stress and not args.model_symmetry:
         parser.error("--stress requires --model-symmetry")
     if args.bound_spherical_products and not args.model_symmetry:
@@ -142,6 +147,8 @@ def main():
                 require_rewrites(report["preservation"])
             if args.require_symmetry:
                 require_symmetry(report, *args.require_symmetry, output=args.symmetry_output)
+            if args.require_gradient_consistency:
+                require_gradient_consistency(report)
             return
         if entry is None:
             core = build_recipe(

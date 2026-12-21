@@ -52,6 +52,28 @@ For a built recipe named ``model``, the equivalent Python checks are
        for step in block["steps"]:
            print(name, step["law"], step["inputs"], step["outputs"])
 
+For a named model with ``block_backend: recipe``, the report can also
+have scope ``bound_recipe_ir``. Inspect the actual target recorded at
+lowering, together with its registered owner and borrowed parameter paths.
+
+.. code-block:: python
+
+   from enerzyme.models.ff import build_model
+   from enerzyme.models.mp.recipe import analyze_rewrites, require_rewrites
+
+   model = build_model("efa", build_params={"block_backend": "recipe"}, verbose=0)
+   proof = analyze_rewrites(model)
+   require_rewrites(proof)
+   for name, region in proof["blocks"].items():
+       print(name, region["owner"], region["attribute"], region["status"])
+
+The entry point reconstructs the typed source at each registered boundary,
+including native inputs and supplied taps. It checks every region against
+the saved target. A claim about the entire execution still depends on
+the adapter's specialization, transfers between regions, fallback paths
+and faithful generation of executable code. Missing evidence or changed
+bindings leave the check unresolved.
+
 Check the proof obligations
 ----------------------------
 
@@ -67,7 +89,10 @@ bindings :math:`\theta`, the obligation is
 The equality covers the entire tuple of returned states. Induction over
 the schedule gives equality at every tap, including repeated calls to a
 shared block. The same differentiable readout then gives equal energy,
-forces and mixed derivatives wherever those derivatives exist locally.
+true forces and mixed derivatives wherever the equality holds on an open
+neighborhood and the required derivatives exist. When a program uses
+detached inputs or a custom backward, equality of the reverse programs
+is a separate obligation. See :ref:`model-symmetry` for an example.
 
 * ``verify_rewrite(source, target)`` starts from a trusted ``Program``
   returned by ``check_recipe``. It checks the ports, binding table,
@@ -215,7 +240,7 @@ Scope of the guarantee
 
 These checks concern real arithmetic with identical external inputs,
 faithful primitives and unchanged bindings. Static validation requires
-the source and saved recipe plan. Grouped layer alternatives and kernels
+the source and saved target IR. Grouped layer alternatives and kernels
 without a checked identity remain unresolved. The proof does not inspect
 generated machine code, runtime caches, floating-point reassociation or
 precision policies. Compare forwards and derivatives using
