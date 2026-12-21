@@ -6,44 +6,18 @@ from pathlib import Path
 import pytest
 import torch
 
-from enerzyme.models.equiformer_v3.recipe import RecipeAttention
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.utils.config_handler import YamlHandler
 from scripts.core_harness import build, forward, make_batch, random_molecules
+from scripts.rotation_orbit.weights import native_name
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config" / "recipe_equiformer_v3.yaml"
-
-
-def _native_name(name):
-    if not name.startswith("blocks."):
-        return name
-    _, index, local = name.split(".", 2)
-    op, key = local.removeprefix("fn.op_").split(".", 1)
-    if index == "0":
-        prefix = "embed" if op == "projection" else "embed.degree"
-        return f"{prefix}.{op}.{key}"
-    if op == "norm":
-        return f"head.norm.{key}"
-    block = f"blocks.{int(index) - 1}.module"
-    if op in ("norm_1", "norm_2"):
-        return f"{block}.{op}.{key}"
-    ffn = {
-        "up": "so3_linear_1",
-        "scalar_mlp": "scalar_mlp.0.linear",
-        "gate": "grid_mlp.gating_linear",
-        "grid_linear_1": "grid_mlp.grid_linear_1",
-        "grid_linear_2": "grid_mlp.grid_linear_2",
-        "down": "so3_linear_2",
-    }
-    if op in ffn:
-        return f"{block}.ffn.{ffn[op]}.{key}"
-    return f"{block}.ga.{RecipeAttention.native_name(local)}"
 
 
 @torch.no_grad()
 def _match(native, recipe):
     state = native.state_dict()
-    mapping = {key: _native_name(key) for key in recipe.state_dict()}
+    mapping = {key: native_name(key) for key in recipe.state_dict()}
     # The two fixed S² transforms live in separate, nonpersistent recipe buffers.
     for i, block in enumerate(recipe.blocks[1:]):
         for op, key in ((block.fn.op_grid, "to_grid_mat"), (block.fn.op_coefficients, "from_grid_mat")):

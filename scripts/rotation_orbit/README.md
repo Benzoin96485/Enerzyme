@@ -4,6 +4,12 @@ The experiment replays the shipped two-block EquiformerV3 recipe with seed 105.
 Run from the checkout in the development environment with the optional
 [python-flint](https://pypi.org/project/python-flint/) package (tested with 0.9.0).
 
+For a reproducible trained checkpoint, see the
+[rMD17 walkthrough](../../docs/user_guide/models/recipe_checkpoint_audit.rst).
+It covers data checks, fitting, rotation certificates, table precision,
+CPU rounding, coupled dropout masks and CPU or CUDA mixed derivatives.
+The dataset and checkpoint stay outside the source distribution.
+
 ```bash
 python -m scripts.rotation_orbit --case image molecule --table default fp64 --rotations 64 --check-ir
 ```

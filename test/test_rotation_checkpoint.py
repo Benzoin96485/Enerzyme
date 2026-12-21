@@ -1,0 +1,126 @@
+"""Offline development audits use a tiny synthetic graph in CI."""
+
+import numpy as np
+import pytest
+import torch
+
+from scripts.rotation_orbit import backend, compare, ethanol, masks
+
+
+@pytest.fixture
+def example():
+    gen = torch.Generator().manual_seed(28)
+    coords = torch.rand((1, 9, 3), dtype=torch.double, generator=gen)*2.4
+    data = dict(z=torch.tensor([6, 6, 8, 1, 1, 1, 1, 1, 1]), coords=coords,
+                energies=torch.tensor([3.]), forces=torch.zeros_like(coords), mean=2., scale=5.)
+    return ethanol.batch(data, [0])
+
+
+def test_holdout_stays_in_training_pool():
+    pool = np.arange(1000)
+    test = pool + 3000
+    train, validation = ethanol.partition(pool, test)
+    assert (len(train), len(validation)) == (250, 50)
+    assert not np.intersect1d(train, validation).size
+    assert np.isin(np.r_[train, validation], pool).all()
+    assert np.array_equal(validation, ethanol.partition(pool, test[::-1])[1])
+    with pytest.raises(ValueError, match="overlap"):
+        ethanol.partition(pool, pool+500)
+    for bad in (np.zeros_like(pool), pool-1, pool[:999], pool.astype(float)):
+        with pytest.raises(ValueError, match="Invalid"):
+            ethanol.partition(bad, test)
+
+
+def test_batch_rejects_noninterior_pairs():
+    for a in (0., 5., float("nan")):
+        with pytest.raises(ValueError, match="interior"):
+            ethanol.batch(dict(coords=torch.tensor([[[0., 0., 0.], [a, 0., 0.]]]),
+                               z=torch.ones(2, dtype=torch.long)), [0])
+
+
+def test_identical_weights_and_mixed_gradients(example):
+    inputs, labels = example
+    assert inputs["idx_i"].shape == (72,)
+    assert labels["E"].item() == pytest.approx(.2)
+    source = ethanol.recipe()
+    # Perturb two nonpersistent grid buffers. Parameter alignment alone
+    # would leave the native and recipe models with different functions.
+    source.blocks[1].fn.op_grid.matrix.mul_(1.01)
+    source.blocks[2].fn.op_coefficients.matrix.mul_(.98)
+    models = compare.variants(source)
+    results = {}
+    for key, m in models.items():
+        params = compare.ordered_parameters(m, key)
+        values = compare.run_step(m.train(), params, inputs, labels, True)
+        assert values["grad_force_loss"].norm() > 0
+        torch.testing.assert_close(values["grad_force_loss"] + ethanol.ENERGY_WEIGHT*values["grad_energy_loss"],
+                                   values["grad_joint"], rtol=1.e-10, atol=1.e-10)
+        results[key] = values
+    for name in ("plain", "optimized"):
+        report = compare.metrics(results["native"], results[name], 5.)
+        assert max(row["scaled_max"] for row in report.values()) < 1.e-9
+
+
+def test_validation_preserves_frame_identity_and_compares_both_grids(example):
+    pytest.importorskip("flint")
+    from scripts.rotation_orbit.validation import validation_rows
+
+    inputs, _ = example
+    count = ethanol.TRAIN + ethanol.VALIDATION
+    coords = inputs["Ra"].expand(count, 9, 3)
+    ids = torch.arange(count)
+    data = dict(z=inputs["Za"], coords=coords, forces=torch.zeros_like(coords), ids=ids,
+                old_indices=ids+100, energies=torch.zeros(count), mean=0., scale=2.)
+    row = next(validation_rows(data, ethanol.recipe(), 2, dtype=torch.float32, size=1))
+    assert row["index"] == ethanol.TRAIN and row["original_index"] == ethanol.TRAIN+100
+    for key in ("stored", "fp64"):
+        assert row[key]["max_E_rotation"] >= 0 and row[key]["max_Fa_rotation"] >= 0
+    assert row["E_change"] == abs(row["stored"]["nominal_E"] - row["fp64"]["nominal_E"])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_cuda_autocast_on_matching_native_and_recipe_weights(example):
+    inputs, labels = example
+    inputs = {k: (v.float() if v.is_floating_point() else v).cuda() if torch.is_tensor(v) else v
+              for k, v in inputs.items()}
+    labels = {k: v.cuda().float() for k, v in labels.items()}
+    for key, m in compare.variants(ethanol.recipe()).items():
+        model = m.cuda().float().train()
+        values = compare.run_step(model, compare.ordered_parameters(model, key), inputs, labels, True,
+                                  autocast=True)
+        assert all(t.isfinite().all() for t in values.values())
+        assert values["grad_force_loss"].norm() > 0
+
+
+def test_screen_includes_units_and_unused_parameter_checks():
+    zero = torch.zeros(2)
+    ref = dict(E=zero, grad_joint=zero, grad_joint_used=zero.bool())
+    obs = dict(ref, E=zero + .5e-4, grad_joint=zero + .5e-4)
+    measured = compare.metrics(ref, obs, 5.)
+    assert measured["E"]["above_screen"] == 2 and measured["grad_joint"]["above_screen"] == 0
+    with pytest.raises(ValueError, match="unused"):
+        compare.metrics(ref, dict(obs, grad_joint_used=~zero.bool()), 5.)
+    with pytest.raises(ValueError, match="Nonfinite"):
+        compare.metrics(ref, dict(obs, E=zero/zero), 5.)
+
+
+@pytest.mark.parametrize("optimized", [False, True])
+def test_exact_polynomial_and_second_derivative(optimized):
+    result = backend.analytic(torch.device("cpu"), torch.double, optimized, edges=32, repeats=2)
+    assert set(result["errors"]) == {"E", "F", "grad_E", "grad_force_loss"}
+    assert all(r["max_abs"] == 0 for r in result["errors"].values())
+    assert not any(result["repeat_delta"].values())
+    assert result["dispatch"]["events"]["op.rotated_sum"] == 1
+    assert result["dispatch"]["events"].get("op.weighted_sum", 0) == int(optimized)
+
+
+@pytest.mark.parametrize("recipe", ["alphanet", "windowed"])
+def test_mask_transport_on_the_full_graph(example, recipe):
+    inputs, _ = example
+    state = torch.random.get_rng_state()
+    result = masks.check(recipe, inputs)
+    assert torch.equal(state, torch.random.get_rng_state())
+    for field in ("coupled", "eval"):
+        assert max(result[field].values()) < 1.e-10
+    for field in ("same_seed", "different_seed"):
+        assert result[field]["Fa"] > 1.e-6

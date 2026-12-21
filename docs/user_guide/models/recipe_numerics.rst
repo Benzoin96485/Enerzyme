@@ -179,6 +179,24 @@ Stored tensors and scalar operands in their working format enter as
 exact binary rationals. Arb encloses the corresponding real formulas.
 The real VJP retains all source stop gradients.
 
+Two details matter for spherical models. The interpreter records direct
+CPU casts of fixed floating constants in ``real_reference.stored_casts``.
+All uses of such a constant must immediately convert to the working
+format. The converted values enter the reference exactly. Mixed arithmetic
+on parameters, coordinates or live intermediates still stops the analysis.
+
+An interval for :math:`\operatorname{atan2}(y,x)` may straddle the
+:math:`\pm\pi` cut when :math:`x<0` and :math:`0\in Y`. The real
+reference can then use :math:`\pi+\arctan(y/x)` modulo :math:`2\pi`
+if **every** value consumer is periodic. The check follows singleton
+dimensions and multiplication by an unmodified integer range to sine
+and cosine. For integer :math:`m`, replacing :math:`\theta` by
+:math:`\theta+2\pi k` preserves both :math:`\sin(m\theta)` and
+:math:`\cos(m\theta)`. An exposed angle or fractional frequency blocks
+the substitution. See ``real_reference.periodic_angles`` for eligible
+sites. The conditional rounding model retains the original angle ranges.
+See :doc:`recipe_checkpoint_audit` for a trained example.
+
 **Read the interval first.** For reference components :math:`I_i` and
 observed outputs :math:`y_i` the Euclidean error lies in
 

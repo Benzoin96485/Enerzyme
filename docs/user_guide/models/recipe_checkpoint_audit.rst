@@ -1,0 +1,247 @@
+Audit a trained potential
+=========================
+
+A small development run answers three different questions. How close are
+the predictions to the labels? How much can rotating these same atoms
+change a prediction in real arithmetic? What changes when a device
+executes the model? Keep the weights, geometry, units and atom order
+fixed across the last two comparisons.
+
+Prepare a development checkpoint
+--------------------------------
+
+Start in the checkout with the development dependencies and
+``python-flint`` installed. Extract ``rmd17.tar.bz2`` from the
+`rMD17 dataset <https://archive.materialscloud.org/record/2020.82>`_.
+The script verifies the SHA-256 digests of the ethanol archive member
+and both split-01 index files. It checks the official test indices for
+overlap. All selected structures come from the 1,000 training indices.
+A NumPy permutation with seed 105 supplies the first 250 structures for
+fitting and the last 50 for validation. The other 700 are unused.
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit.ethanol prepare /path/to/rmd17 ethanol.pt > split.json
+   python -m scripts.rotation_orbit.ethanol train ethanol.pt model.pt > training.jsonl
+
+The checkpoint contains parameters, buffers, normalization constants
+and hashes of the recipe and data pack. Keep the two files together.
+This experiment narrows ``recipe_equiformer_v3.yaml`` to 16 channels,
+retains two blocks and uses all 72 directed non-self edges of each
+ethanol molecule. Coincident atoms and distances of 5 Å or more stop
+the run. Initialization uses FP32, followed by CPU FP64 training.
+The stored grid coefficients retain their initialization precision.
+
+For :math:`n` training structures of :math:`A=9` atoms, define
+
+.. math::
+
+   \mu=\frac1n\sum_s E_s,\qquad
+   \sigma=\sqrt{\frac{1}{3An}\sum_{s,i,k} F_{sik}^2} .
+
+Coordinates are numerical values in Å. Energies use kcal/mol and
+forces use kcal/mol/Å. With the length unit fixed to one Å, the
+dimensionless targets are :math:`e_s=(E_s-\mu)/\sigma` and
+:math:`f_s=F_s/\sigma`. For a batch :math:`B`, use
+
+.. math::
+
+   \widehat f_s=-\mathrm{AD}_{R_s}\widehat e_s,\qquad
+   L_F=\frac{\sum_{s\in B}\|\widehat f_s-f_s\|_F^2}{3A|B|},\qquad
+   L_E=\frac{\sum_{s\in B}(\widehat e_s-e_s)^2}{|B|},\qquad
+   L=L_F+0.05 L_E .
+
+Here AD follows the executed coordinate derivative, including the
+detached maximum in attention. Adam runs for 1,000 steps, with batch
+size four, gradient norm clipping at ten and cosine decay from 0.002
+to 0.0001. The final weights are used without validation selection.
+One run gave validation MAEs of 0.629 kcal/mol per molecule and
+1.327 kcal/mol/Å per force component. This short fit exercises trained
+derivatives. Reserve the official test set for a separate evaluation.
+
+Compare rotations and table construction
+----------------------------------------
+
+First check the initial model and the trained checkpoint on validation
+offset zero. Then expand ``--validation`` to any subset of 0 through 49.
+The optional maximum-response check repeats the full propagation.
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit.trained ethanol.pt --validation 0
+   python -m scripts.rotation_orbit.trained ethanol.pt --checkpoint model.pt --validation 0 --max-response
+   python -m scripts.rotation_orbit.trained ethanol.pt --checkpoint model.pt --table fp64 --validation 0 1 2
+   python -m scripts.rotation_orbit.validation ethanol.pt model.pt
+   python -m scripts.rotation_orbit.validation ethanol.pt model.pt --mode response
+
+``stored`` uses the original grid coefficients. ``fp64`` rebuilds the
+local and global spherical transforms in FP64. This changes the stored
+function slightly. In a lower-precision execution the rebuilt tables
+are converted to the chosen working format before the forward pass.
+
+For any two proper rotations :math:`Q_1,Q_2`, write
+:math:`E_j=E(Q_jR)` and :math:`G_j=Q_j^\top F(Q_jR)` in column notation.
+Given the propagated energy and Jacobian radii :math:`r,g`, the
+``real_bound`` entries in physical units enclose
+
+.. math::
+
+   |E_1-E_2|\le 2\sigma r,\qquad
+   \|G_1-G_2\|_F\le 2\sigma g .
+
+The fixed graph includes all 27 coordinate derivatives. The force
+comparison uses the selected smooth branch on each side. Differentiability
+on a switching surface and device roundoff are outside this statement.
+``normalized_stages`` and ``normalized_response`` remain in model units.
+See :doc:`recipe_wigner_bounds` and :doc:`recipe_spherical_bounds` for
+the geometric assumptions.
+
+The following results cover 50 fixed validation geometries. Each
+``observed`` maximum compares the original orientation with 64 sampled
+rotations in CPU FP64. The proof columns use 256-bit Arb arithmetic.
+The runtime of one propagation was about 104 seconds per CPU core at
+the median, excluding the rotation probes and optional second pass.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Grid
+     - Median energy bound
+     - Median force bound
+     - Largest observed energy gap
+     - Largest observed force gap
+   * - Stored
+     - 3.87
+     - 407
+     - 3.22e-6
+     - 2.22e-5
+   * - Rebuilt
+     - 4.25e-7
+     - 6.21e-5
+     - 1.57e-13
+     - 1.52e-12
+
+The stored-grid force bound is too loose to estimate typical errors.
+At the original orientations, rebuilding the grids changed the predictions
+by at most 6.47e-6 kcal/mol and 1.66e-5 kcal/mol/Å in CPU FP64.
+The force metric here is the norm over all atoms and components.
+
+Check the arithmetic and the selected kernels
+---------------------------------------------
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit.validation ethanol.pt model.pt --mode roundoff --dtype float32 --elementary-units 4
+   python -m scripts.rotation_orbit.backend --device cpu
+   python -m scripts.rotation_orbit.compare ethanol.pt model.pt --device cpu
+   python -m scripts.rotation_orbit.backend --device cuda
+   python -m scripts.rotation_orbit.compare ethanol.pt model.pt --device cuda
+   python -m scripts.rotation_orbit.compare ethanol.pt model.pt --device cuda --autocast
+   python -m scripts.rotation_orbit.validation ethanol.pt model.pt --device cuda --size 12 --dtype float32 --autocast
+
+For CPU roundoff see :doc:`recipe_numerics`. Each format has its own
+reference with the same quantized inputs and operands. Multiply the
+normalized error by :math:`\sigma` to recover physical units. On validation
+structure 1091 the observed force discrepancy was 8.31e-5 in FP32 and
+2.33e-13 in FP64. The conditional propagation in both cases returned
+``unknown`` at layer normalization. A small observed discrepancy gives no
+guarantee for all rounding choices.
+
+``compare`` aligns the native, plain recipe and optimized recipe
+parameters by name. Training checks separate parameter gradients of
+:math:`L_E,L_F,L`. The force-loss gradient contains the mixed derivative
+
+.. math::
+
+   \nabla_\theta L_F=
+   \frac{2}{3A|B|}\sum_{s\in B}
+   (\partial_\theta\widehat f_s)^\top(\widehat f_s-f_s).
+
+Unused parameters have an explicit mask. The baseline is native CPU
+FP64. A second comparison uses the plain recipe on the same device.
+The exploratory screen counts entries with
+:math:`|y-y_0|/(1+|y_0|)>10^{-4}`. It uses centered energy and forces
+in physical units and gradients of the normalized objectives. The
+threshold depends on this choice of scales.
+
+``dispatch.events`` counts Python wrapper calls and returns during a
+separate diagnostic execution with autograd callbacks on the profiling
+thread. An accepted fusion, a declined specialization and a generic
+execution have different records. Timing includes synchronization,
+five warm repeats and a separately reported first call. The training
+timing includes all three gradient queries and excludes optimizer updates.
+The 16-channel checkpoint exercised fused radial rotation, grid product,
+gate merge and attention score on a V100 in FP32. The specialized
+``rotated_sum`` required 64 channels and declined this shape.
+
+``backend`` separately tests that shape using dyadic edge coordinates
+:math:`x_i`, four head weights :math:`\theta_h` and
+:math:`c=(1,-2,3,-4)`. It uses a scaled permutation matrix as a
+linear map. With :math:`a=9c/16`, :math:`p(x)=x^2+x^3/2` and
+:math:`b=a^\top\theta` the rational reference is
+
+.. math::
+
+   E=b\sum_i p(x_i),\qquad F_i=-b p'(x_i),\qquad
+   \nabla_\theta E=a\sum_i p(x_i),\qquad
+   \nabla_\theta\frac{\|F\|^2}{2}=ab\sum_i p'(x_i)^2 .
+
+This checks a mixed derivative even when the first derivative matches
+exactly. The scalar polynomial is an arithmetic control, separate from
+the molecular force field.
+
+**Check precision on the intended workload.** In the V100 sweep over 50
+frames and 16 rotations per frame, the largest stored-grid force gaps
+were 2.22e-5 in FP64, 4.81e-4 in FP32 and 0.302 with FP16 autocast.
+The corresponding rebuilt-grid gaps were 1.12e-12, 5.03e-4 and 0.291.
+These samples include coordinate quantization, arithmetic and reduction
+order. The last two formats show why a more accurate table alone may
+have little effect. The autocast run uses FP32 weights, without loss
+scaling. No device-independent tolerance follows from these measurements.
+
+In the shared degree normalization, a projection can produce FP16
+features while the degree weights stay in FP32. Disabling autocast
+inside the norm still leaves those input types unchanged. Enerzyme
+promotes both operands before squaring and contracting. This also avoids
+overflowing a half-precision square such as :math:`512^2`. To isolate
+the original mismatch, run this control from the checkout.
+
+.. code-block:: python
+
+   import runpy
+   import torch
+   from enerzyme.models.mp.equivariant.sph.layer_norm import EquivariantMergeLayerNorm
+
+   source = runpy.run_path("test/fixtures/equiformer_v3_upstream/layer_norm.py")
+   x = torch.randn(2, 9, 16).half()
+   for layer in (EquivariantMergeLayerNorm, source["EquivariantMergeLayerNorm"]):
+       module = layer(2, 16).float()
+       print(module(x.float()).dtype)
+       try:
+           print(module(x).dtype)
+       except RuntimeError as error:
+           print(error)
+
+The pinned `upstream layer <https://github.com/atomicarchitects/equiformer_v3/blob/a7300c58df683dc99cb48027d5bfd4c887486c48/experimental/models/equiformer_v3/layer_norm.py#L246-L265>`_
+reproduced the mixed-input error on CPU and V100. Its
+`model caller <https://github.com/atomicarchitects/equiformer_v3/blob/a7300c58df683dc99cb48027d5bfd4c887486c48/experimental/models/equiformer_v3/equiformer_v3.py#L409-L441>`_
+initializes the spherical state in the position dtype, which can keep
+the residual in FP32. The isolated result only applies when the layer
+actually receives half-precision features.
+
+Check stochastic symmetry separately
+-------------------------------------
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit.masks ethanol.pt
+
+This control uses two separately initialized recipes on the first
+validation frame. With permutation :math:`P` of the mask domain and
+dropout :math:`D_m(x)=m\odot x/(1-p)`, the samplewise relation is
+:math:`D_{Pm}(Px)=P D_m(x)`. The windowed recipe uses node rows.
+AlphaNet uses the induced permutation of directed edges. Reusing the
+same seed preserves array positions and can change the masks assigned
+to individual atoms. The command compares transported masks, same and
+different seeds, and evaluation mode. Independent exchangeable masks
+give a distributional statement under the corresponding permutation.
