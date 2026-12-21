@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from enerzyme.models.mp.equivariant.sph import layer_norm
-from enerzyme.models.mp.nn.norm import EquivariantNorm
+from enerzyme.models.mp.nn.norm import EquivariantNorm, balanced_degree_moment
 
 
 def upstream(version):
@@ -21,6 +21,20 @@ def upstream(version):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("channels_first", [True, False])
+def test_mixed_degree_weights_promote_before_squaring(dtype, channels_first):
+    x = torch.tensor([[[512., -64.], [8., 256.], [-16., 32.]]], dtype=dtype, requires_grad=True)
+    w = torch.tensor([.5, .25, .25], dtype=torch.float32)
+    moment = balanced_degree_moment(x, w, channels_first)
+    expected = (x.float().square().mean(-1) * w).sum().reshape(1, 1, 1)
+    torch.testing.assert_close(moment, expected)
+    dx, = torch.autograd.grad(moment.sum(), x, create_graph=True)
+    second, = torch.autograd.grad(dx.sum(), x)
+    torch.testing.assert_close(dx, x * w.to(x)[:, None])
+    torch.testing.assert_close(second, w.to(x)[:, None].expand_as(x))
 
 
 @pytest.mark.parametrize(
