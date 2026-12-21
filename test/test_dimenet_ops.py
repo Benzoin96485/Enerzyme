@@ -27,6 +27,27 @@ def test_spherical_bessel_j0_zeros_are_n_pi():
         assert_allclose(scipy_jn(ell, zeros[ell]), 0.0, atol=1e-10)
 
 
+def test_spherical_bessel_values_and_responses_across_the_turning_point():
+    from scipy.special import spherical_jn as reference
+
+    for dtype, atol in ((torch.float32, 4e-7), (torch.float64, 8e-15)):
+        for ell in (*range(10), 12, 32, 64):
+            r = max(1, ell)
+            x = torch.tensor([0., 1e-12, 1e-8, 1e-5, .01, .5, math.pi, r - 1e-5, r, r + 1e-5, 25.],
+                             dtype=dtype)
+            x = torch.cat((x, -x[1:])).requires_grad_()
+            y = spherical_jn(ell, x)
+            dy, = torch.autograd.grad(y.sum(), x, create_graph=True)
+            ddy, = torch.autograd.grad(dy.sum(), x)
+            z = x.detach().double().numpy()
+            sign = 1 - 2 * (z < 0)
+            assert_allclose(y.detach().numpy(), sign**ell * reference(ell, abs(z)), atol=atol, rtol=0)
+            expected = sign**(ell + 1) * reference(ell, abs(z), derivative=True)
+            assert_allclose(dy.detach().numpy(), expected, atol=atol, rtol=0)
+            assert torch.isfinite(ddy).all()
+            assert_allclose(ddy[0].item(), {0: -1/3, 2: 2/15}.get(ell, 0.), atol=atol, rtol=0)
+
+
 def test_dimenet_envelope_matches_closed_form():
     env = DimeNetEnvelope(exponent=5)
     x = torch.tensor([0.1, 0.5, 0.9, 1.0, 1.2])
