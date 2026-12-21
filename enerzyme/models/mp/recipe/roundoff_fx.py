@@ -70,6 +70,41 @@ def _periodic_angle(y, x):
     return arb.atan2(y, x)
 
 
+def _maximum_shift(node, mutated):
+    """Prove that each row subtracts a maximum containing that same row."""
+    aten = torch.ops.aten
+
+    def match(n, op):
+        return isinstance(n, torch.fx.Node) and n not in mutated and n.target == op
+
+    if not match(node, aten.sub.Tensor) or node.kwargs.get("alpha", 1) != 1:
+        return False
+    scores, gather = node.args
+    if not match(gather, aten.index_select.default) or gather.args[1] != 0:
+        return False
+    maximum, _, ids = gather.args
+    if not match(maximum, aten.scatter_reduce.two) or maximum.args[1] != 0 or maximum.args[4] != "amax":
+        return False
+    index, src = maximum.args[2:4]
+    if match(src, aten.detach.default):
+        src = src.args[0]
+    if src is not scores or src in mutated or ids in mutated or not match(index, aten.expand.default):
+        return False
+    column = index.args[0]
+    if not match(column, aten.view.default) or column.args[0] is not ids or list(column.args[1]) != [-1, 1]:
+        return False
+    # Require full coverage. A shorter scatter index only reads a prefix.
+    shapes = [n.meta.get("val") for n in (scores, index, ids)]
+    return (all(torch.is_tensor(t) for t in shapes) and shapes[0].ndim == 2 and shapes[2].ndim == 1
+            and shapes[0].shape == shapes[1].shape and shapes[0].shape[0] == shapes[2].numel())
+
+
+def _shifted_exp(t):
+    if not t.is_finite() or t > 0:
+        raise ValueError("Invalid maximum-shifted interval.")
+    return t.lower().exp().union(t.upper().min(arb(0)).exp())
+
+
 class Interpreter(torch.fx.Interpreter, Arithmetic):
     """Track balls, tensor aliases and exact discrete indices independently."""
 
@@ -90,7 +125,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                     writes.add(aliases[node.args[0]])
             aliases[node] = base
         self.mutated = {n for n, base in aliases.items() if base in writes}
-        self.periodic = {n for n in aliases if units is None and n.target == torch.ops.aten.atan2.default
+        self.periodic = {n for n in aliases if n.target == torch.ops.aten.atan2.default
                          and _periodic_uses(n, self.mutated)}
         self.tables = {}
         for n in aliases:
@@ -106,8 +141,35 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                 # These are fixed stored operands, e.g. constant Wigner tables.
                 self.tables[n] = balls(t.to(dtype))
 
+    def run(self, *args, **kwargs):
+        self.nonnegative = set()
+        self.floors = {}
+        return super().run(*args, **kwargs)
+
     def get_attr(self, target, args, kwargs):
         return balls(super().get_attr(target, args, kwargs))
+
+    def _moment(self, node):
+        """Track signs of squares through views, means and positive weighted sums."""
+        if node in self.mutated or node.op != "call_function":
+            return
+        aten = torch.ops.aten
+        op, args = node.target, node.args
+        if op == aten.pow.Tensor_Scalar and args[1] == 2:
+            self.nonnegative.add(node)
+        elif op in (aten.unsqueeze.default, aten.permute.default, aten.view.default,
+                    aten._unsafe_view.default, aten.mean.dim, aten.sum.dim_IntList):
+            if args[0] in self.nonnegative:
+                self.nonnegative.add(node)
+        elif op in (aten.bmm.default, aten.mm.default) and any(a in self.nonnegative for a in args):
+            if all(a in self.nonnegative or all(v >= 0 for v in self.env[a].flat) for a in args):
+                self.nonnegative.add(node)
+        elif (op == aten.add.Tensor and args[0] in self.nonnegative and type(args[1]) in (float, int)
+              and node.kwargs.get("alpha", 1) == 1):
+            # The actual products and reductions of nonnegative terms
+            # stay nonnegative under round-to-nearest, including underflow.
+            # Adding a representable epsilon can never round below it.
+            self.floors[node] = self.scalar(args[1])
 
     def run_node(self, n):
         self.written = n in self.mutated
@@ -116,6 +178,8 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                 for t in torch.utils._pytree.tree_leaves(n.meta.get("val")):
                     if torch.is_tensor(t) and (t.is_complex() or (t.is_floating_point() and t.dtype != self.dtype)):
                         raise ValueError("Mixed or complex intermediate precision.")
+            if self.units:
+                self._moment(n)
             if n in self.tables:
                 result = self.tables[n]
             elif n.target == torch.ops.aten._to_copy.default and n.args[0] in self.tables:
@@ -123,7 +187,16 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                 result = self.tables[n.args[0]].copy()
             elif n in self.periodic:
                 args, _ = self.fetch_args_kwargs_from_env(n)
-                result = elementwise(_periodic_angle, *args)
+                # Carry each error on the lifted representative. At a cut
+                # its interval contains pi, hence its peak dominates every
+                # unlifted magnitude. Symmetric rounding inflation and exact
+                # integer factors preserve this property until sin or cos.
+                result = self.rounded(elementwise(_periodic_angle, *args), depth=self.units or 1)
+            elif n.target == torch.ops.aten.rsqrt.default and n.args[0] in self.floors:
+                result = self.inverse_deviation(self.env[n.args[0]], self.floors[n.args[0]])
+            elif (self.units and n.target == torch.ops.aten.exp.default
+                  and _maximum_shift(n.args[0], self.mutated)):
+                result = self.fn(self.env[n.args[0]], _shifted_exp)
             else:
                 result = super().run_node(n)
             if n.op == "call_function" and isinstance(result, arb):
@@ -304,9 +377,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
         if op == "sqrt":
             return self.rounded(elementwise(arb.sqrt, x))
         if op == "rsqrt":
-            if any(not z > 0 for z in x.flat):
-                raise ValueError("Inverse square root needs a strictly positive interval.")
-            return self.fn(x, lambda t: 1 / t.sqrt())
+            return self.inverse_deviation(x)
         if op == "reciprocal":
             return self.divide(arb(1), x)
         if op in ("sigmoid", "silu", "softplus", "silu_backward", "softplus_backward", "sigmoid_backward"):

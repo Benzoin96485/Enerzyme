@@ -105,11 +105,21 @@ def test_branch_cut_lift_only_for_verified_periodic_observers():
         sine, cosine, _ = run.run(y, x)
         assert sine[0].contains(0) and sine[0].rad() < 2.e-16
         assert all(v.contains((-1)**k) and v.rad() < 1.e-14 for k, v in enumerate(cosine.flat))
-        assert not engine(harmonics, units=4).periodic
+        bounded = engine(harmonics, units=4)
+        assert len(bounded.periodic) == 1
+        s, c, _ = bounded.run(y, x)
+        assert 1.e-15 < s[0].rad() < 1.e-14
+        assert all(v.contains((-1)**k) and v.rad() < 1.e-14 for k, v in enumerate(c.flat))
+        for sign in (1., -1.):
+            t = torch.tensor([sign*1e-16], dtype=torch.double)
+            observed, observed_c, _ = harmonics(t, -torch.ones_like(t))
+            assert s[0].contains(observed.item())
+            assert all(v.contains(w.item()) for v, w in zip(c.flat, observed_c.flatten(), strict=True))
         raw = engine(lambda a, b: (torch.atan2(a, b), torch.atan2(a, b).sin()))
         assert raw.run(y, x)[0].item().rad() > 3
         half = engine(lambda a, b: (torch.atan2(a, b) * .5).sin())
         assert not half.periodic
+        assert not engine(lambda a, b: (torch.atan2(a, b)*.5).sin(), units=4).periodic
         assert half.run(y, x).item().rad() >= 1
 
         def extra_reader(a, b):
@@ -117,6 +127,55 @@ def test_branch_cut_lift_only_for_verified_periodic_observers():
             return angle.cos(), angle.unsqueeze(0)
 
         assert not engine(extra_reader).periodic
+
+
+def test_inverse_deviation_recovers_only_proved_nonnegative_moments():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+
+    def weighted(x, w):
+        m = x.square().mean(-1).view(1, 2)
+        return torch.rsqrt(m @ w + 1.e-5)
+
+    w = torch.ones(2, 1, dtype=torch.double)
+    x = torch.ones(2, 2, dtype=torch.double)
+    with flint.ctx.workprec(160):
+        engine = Interpreter(make_fx(weighted)(x, w), x.dtype, 4)
+        uncertain = array([[flint.arb(0, 1.e5)]*2]*2)
+        out = engine.run(uncertain, balls(w)).item()
+        assert out.is_finite() and out.contains(1.e-5**(-.5)) and out.contains((2.e10+1.e-5)**(-.5))
+        with pytest.raises(ValueError, match="strictly positive"):
+            engine.run(uncertain, balls(-w))
+
+
+def test_sigmoid_is_finite_across_a_wide_ball():
+    from enerzyme.models.mp.recipe.roundoff_arithmetic import _sigmoid
+
+    s = _sigmoid(flint.arb(0, 1.e9))
+    assert s.is_finite() and s.contains(.5) and s.lower() > -.001 and s.upper() < 1.001
+    assert _sigmoid(flint.arb(-1000)).is_finite()
+
+
+def test_shifted_exp_needs_identical_rows_and_receivers():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+
+    def attention(scores, i, j):
+        index = i.view(-1, 1).expand(3, 2)
+        m = scores.new_zeros((2, 2)).scatter_reduce(0, index, scores.detach(), "amax")
+        return (scores - m.index_select(0, j)).exp()
+
+    x = torch.ones(3, 2)
+    ids = torch.tensor([0, 1, 1])
+    with flint.ctx.workprec(160):
+        wide = array([[flint.arb(0, 200)]*2]*3)
+        paired = make_fx(lambda a, b: attention(a, b, b))(x, ids)
+        out = Interpreter(paired, x.dtype, 4).run(wide, balls(ids))
+        assert all(t.contains(1) and t.upper() < 1.001 for t in out.flat)
+        rev = ids.flip(0)
+        different = make_fx(attention)(x, ids, rev)
+        with pytest.raises(ValueError, match="overflow"):
+            Interpreter(different, x.dtype, 4).run(wide, balls(ids), balls(rev))
 
 
 def test_interval_overlap_is_not_a_tie_and_subnormal_error_is_charged():

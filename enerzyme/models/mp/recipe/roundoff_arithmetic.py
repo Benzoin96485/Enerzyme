@@ -39,7 +39,15 @@ def _max(a, b):
 
 
 def _sigmoid(x):
-    return 1 / (1 + (-x).exp())
+    # A wide exponential hull can include -1 despite strict positivity.
+    # Evaluate the monotone endpoints with nonpositive exponents.
+    def endpoint(t):
+        if t < 0:
+            e = t.exp()
+            return e / (1 + e)
+        return 1 / (1 + (-t).exp())
+
+    return endpoint(x.lower()).union(endpoint(x.upper()))
 
 
 class Arithmetic:
@@ -88,6 +96,23 @@ class Arithmetic:
     def fn(self, x, function):
         # Explicitly charge a user-supplied elementary-function error.
         return self.rounded(elementwise(function, x), depth=self.units or 1)
+
+    def inverse_deviation(self, x, floor=None):
+        """A separately proved floor can be lost in a wide symmetric Arb ball."""
+        def inverse(t):
+            if floor is None or not floor > 0:
+                if not t > 0:
+                    raise ValueError("Inverse square root needs a strictly positive interval.")
+                return 1 / t.sqrt()
+            # Evaluate monotone endpoints before forming the output hull.
+            # A hull of [eps, 1e9] may itself contain zero.
+            if not t.is_finite() or t.upper() < floor:
+                raise ValueError("Invalid second moment enclosure.")
+            if t > floor:
+                return 1 / t.sqrt()
+            return (1 / t.upper().sqrt()).union(1 / floor.sqrt())
+
+        return self.fn(x, inverse)
 
     def mul(self, x, y):
         return self.rounded(np.multiply(x, y))
@@ -184,7 +209,8 @@ class Arithmetic:
         mean = self.reduce(x, [-1], True, mean=True)
         centered = self.rounded(x - mean)
         variance = self.reduce(self.mul(centered, centered), [-1], True, mean=True)
-        inv = self.fn(self.rounded(variance + self.scalar(eps)), lambda t: 1 / t.sqrt())
+        eps = self.scalar(eps)
+        inv = self.inverse_deviation(self.rounded(variance + eps), eps)
         y = self.mul(centered, inv)
         if weight is not None:
             y = self.mul(y, weight)
