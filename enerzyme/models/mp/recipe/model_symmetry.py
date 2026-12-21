@@ -189,6 +189,11 @@ def _embedding_contract(layer):
 
 
 def _pair_contract(layer):
+    if type(layer) in (L.DPA3RadialLayer, L.DPA4RadialLayer, L.DPA4ProjectionLayer,
+                        L.DPA4CRadialLayer, L.HyFFRadialLayer):
+        from .moment_symmetry import radial_contract
+
+        return radial_contract(layer)
     if type(layer) is L.SpeciesGaussianRBFLayer:
         return (layer.num_rbf is not None and layer.rs.shape == layer.inta.shape == (layer.max_Za + 1, layer.num_rbf)
                 and layer._input_fields == {"Za", "idx_j_sr", "Dij_sr"})
@@ -442,6 +447,11 @@ def _layer_rule(layer):
             return None
         if type(layer) is L.CAMPEnergyReadout and len(layer.heads) != layer.num_layers:
             return None
+        if type(layer) is L.NormalizedEnergyReadout and not (
+                len(layer.heads) == len(layer.norms) > 0
+                and all(type(norm) is nn.LayerNorm and norm.normalized_shape == (layer.width,)
+                        and 0 < norm.eps < math.inf for norm in layer.norms)):
+            return None
         if type(layer) in (L.GRACEEnergyReadout, L.CACEEnergyReadout):
             head = layer.mlp
         elif type(layer) is L.FACTOEnergyReadout:
@@ -600,6 +610,14 @@ class _Pipeline:
                     and (weights is None or (weights and port["width"] % len(weights) == 0
                                              and math.isfinite(sum(weights)) and sum(weights) != 0)),
                     "Weighted Coulomb requires compatible scalar charge channels and a nonzero weight sum.")
+        if rule == "readout" and type(layer) is L.NormalizedEnergyReadout:
+            source = self.values[inputs["atom_feature"]]
+            width = source["port"]["width"]
+            _expect(source["port"] == asdict(Port("node", "0e", width)) and width >= layer.width
+                    and len(source["inputs"]) == len(layer.heads)
+                    and all(type(h) is nn.Sequential and len(h) and type(h[0]) is nn.Linear
+                            and h[0].in_features == width for h in layer.heads),
+                    "Normalized energy readout needs matching scalar taps and channels.")
         if rule == "readout" and type(layer) in (L.CAMPEnergyReadout, L.CACEEnergyReadout):
             source = self.values[inputs["atom_feature"]]
             width = layer.n_channels if type(layer) is L.CAMPEnergyReadout else layer.dim_feature_in
@@ -693,6 +711,13 @@ class _Pipeline:
                                layer_weights=layer.layer_weights)
             if rule and type(layer) is L.CAMPRadialLayer:
                 literal = dict(cutoff=layer.cutoff_sr, path_counts=layer.path_counts, window_before_projection=True)
+            if rule and type(layer) in (L.DPA3RadialLayer, L.DPA4RadialLayer, L.DPA4CRadialLayer, L.HyFFRadialLayer):
+                from .moment_symmetry import radial_options
+
+                literal = radial_options(layer)
+                # atom_embedding supplies a dtype only. Its values never
+                # participate in these distance or displacement maps.
+                dependencies = [v for k, v in inputs.items() if k != "atom_embedding"]
             if rule == "polar":
                 dependencies = polar[field]
                 literal = dict(backend=layer.electrostatics_backend, updates=layer.num_update,
@@ -707,6 +732,8 @@ class _Pipeline:
                     literal = dict(window="covalent", exponent=layer.envelope_p)
             key = _record(self.values, f"{location}.{field}", port, dependencies, location,
                           info["operation"], rule, issue, literal)
+            if rule and type(layer) in (L.DPA3RadialLayer, L.DPA4RadialLayer, L.DPA4CRadialLayer):
+                self.values[key]["layout_inputs"] = [inputs["atom_embedding"]]
             role = {"Dij": "Dij_lr", "vij": "vij_lr"}.get(field, field)
             self.fields[target] = role, key
             info["outputs"][target] = key
@@ -856,6 +883,17 @@ class _Pipeline:
         return (node["operation"] == "input" and node["rule"] == "provider" and len(node["inputs"]) == 1
                 and self.values[node["inputs"][0]]["rule"] == "radial")
 
+    def harmonic_inputs(self, op, inputs):
+        field = "smooth_edge_direction"
+        if self.named is None or self.core._name_mapping.get(field, field) not in self.fields:
+            return inputs
+        key = self.read(self.core, field, "Core")
+        node = self.values[key]
+        _expect(node["operation"] == "DPA4CRadialLayer" and node["rule"] == "smooth_radial"
+                and node["literal"]["epsilon"] == op.literal["epsilon"] and op.inputs == ("bond_vector",),
+                "The cached Cartesian direction must use the declared displacement and smoothing radius.")
+        return [key]
+
     def stochastic(self, step):
         if self.named is not None:
             paths = self.owners[step]
@@ -928,9 +966,15 @@ class _Pipeline:
 
     def check_programs(self, programs):
         """Reject stale public recipe metadata without rebuilding trainable modules."""
-        from . import cartesian_symmetry
+        from . import cartesian_symmetry, focus_symmetry, moment_symmetry
         from .coupling_symmetry import PRODUCTS, check_products
         from .spherical_symmetry import TABLE_OPS, checked_tables
+
+        try:
+            with torch.device("cpu"):
+                focus_symmetry.check_frame(self, programs)
+        except (ValueError, AttributeError, KeyError, TypeError) as error:
+            raise _Unsupported(str(error)) from error
 
         if any("field_operator" in program.fixed_inputs for program in programs.values()):
             from ..nonlocal_.pima import PIMABlock
@@ -973,6 +1017,8 @@ class _Pipeline:
                 try:
                     with torch.device("cpu"):
                         cartesian_symmetry.check_named(program, self, name)
+                        focus_symmetry.check_named(program, self, name)
+                        moment_symmetry.check_named(program, self, name)
                 except (ValueError, AttributeError, KeyError, TypeError) as error:
                     raise _Unsupported(f"Block {name} — {error}") from error
                 if not any(op.kind in TABLE_OPS for op in program.ops):
@@ -1001,6 +1047,8 @@ class _Pipeline:
             try:
                 with torch.device("cpu"):
                     cartesian_symmetry.check_inline(lowered, self.core.blocks[index].fn)
+                    focus_symmetry.check(lowered, self.core.blocks[index].fn)
+                    moment_symmetry.check_inline(lowered, self.core.blocks[index].fn)
             except (ValueError, AttributeError, KeyError, TypeError) as error:
                 raise _Unsupported(f"Block {name} — {error}") from error
             if any(op.kind in TABLE_OPS for op in lowered.ops):
@@ -1029,7 +1077,7 @@ class _Pipeline:
         for position, layer in enumerate(core.pre_sequence):
             self.layer(layer, f"pre_sequence[{position}]")
         self.topology = [self.read(core, k, "Core") for k in ("idx_i_sr", "idx_j_sr")]
-        if any("cutoff" in block for block in self.spec["blocks"].values()) or "triplets" in self.spec:
+        if any("cutoff" in block for block in self.spec["blocks"].values()):
             self.topology.append(self.read(core, "Dij_sr", "Core"))
         source = _analyze_source(self.spec, self, sites=sites)
         _expect("unsupported" not in source, source.get("unsupported"))

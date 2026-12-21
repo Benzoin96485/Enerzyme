@@ -853,6 +853,121 @@ when several iterations share one operator. Detaching the operator
 preserves the field value and loses the first term in the differential.
 The hard truncation permits a jump at the cutoff.
 
+Differentiate triplets, local orders and Cartesian moments
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Selected rows.** In DPA3 the edge and angle windows depend on
+distance. The receiver pairs also depend on distance through a strict
+angle cutoff. Let :math:`G(R)` be a row selection matrix on a fixed
+branch. Then
+
+.. math::
+
+   Y=G(R)X(R),\qquad \mathrm dY=G\,\mathrm dX,\qquad
+   \bar X=G^\top\bar Y .
+
+Repeated indices add their adjoints. A species-only input remains
+fixed, whereas a gathered displacement carries a coordinate response.
+The trace records the incidence as ``selection`` with rule ``triplets``.
+The window values have separate paths. The switching surface remains
+open even if a smooth window happens to vanish there. The
+``layout_inputs`` entry lists inputs used only to choose a dtype.
+
+**Signed radial frequencies.** DPA4 and DPA4C use a trainable
+frequency :math:`w`. The Bessel branch before windowing satisfies
+
+.. math::
+
+   B(r,w)=w\,\operatorname{sinc}(wr/\pi)=\frac{\sin(wr)}{r},
+   \qquad B(0,w)=w,\qquad \partial_w B=\cos(wr),\qquad
+   \partial_{rr}B(0,w)=-w^3/3 .
+
+Here sinc uses a normalized argument. Near zero the implementation
+uses :math:`1-t^2/6+t^4/120-t^6/5040` for :math:`t=wr` with
+:math:`|t|<10^{-2}`. The absolute truncation error in the sinc factor
+is at most :math:`|t|^8/9!` before rounding. A positive floor on the
+signed denominator would destroy the even symmetry of the sinc factor.
+Checkpoints with negative frequencies can therefore give different
+predictions after this fix. DPA4 windows the basis. DPA4C applies its
+window after forming the radial and chemical amplitudes.
+
+**Local orders.** For each retained order :math:`m` the DPA4 mixer
+generates a kernel from the radial rows of order zero. In the
+factorized channel case, with the edge index suppressed,
+
+.. math::
+
+   K_{mioc}=\sum_a [\operatorname{vec}(R_0)W]_{mioa} U_{ac},
+   \qquad
+   \mathrm dY_{\pm m,oc}=\sum_i
+   \left(K_{mioc}\,\mathrm dX_{\pm m,ic}
+        +X_{\pm m,ic}\,\mathrm dK_{mioc}\right).
+
+Both signs share a kernel. Only one block is present at zero order.
+The audit checks the live scatter indices, degree tables and focus
+layouts. For ``degree_rms`` the scalar channels are centered before
+forming the degree-balanced mean square :math:`\nu`. The response of
+:math:`\max(\nu,\epsilon)^{-1/2}` vanishes below the floor and equals
+:math:`-\mathrm d\nu/(2\nu^{3/2})` above it.
+
+**Returning to global coordinates.** With truncated orders, the
+historical quaternion ``rotate_inv`` gain violates the local rotation
+contract even under the ideal spherical activation assumption.
+See :ref:`eq-rotation` for an explicit counterexample.
+The ``inverse_rescale: degree`` option removes this obstruction.
+It changes the mathematical model. A local failure can be masked
+by zero projections, so test with active weights.
+
+**Attention with a null mass.** For a receiver, focus and head, let
+:math:`f_e` denote the envelope, :math:`s_e` a score and
+:math:`u_e` a positive source weight (one by default). On active rows,
+
+.. math::
+
+   a_e=e^{s_e} f_e^2 u_e,\qquad b_0=\operatorname{softplus}(b)+\epsilon,
+   \qquad Z=b_0+\sum_j a_j,\qquad
+   \mathrm d\alpha_e=\frac{\mathrm da_e-\alpha_e\,\mathrm dZ}{Z},
+   \qquad \alpha_e=a_e/Z .
+
+Masked rows have zero mass. The stabilizing shift multiplies all
+masses including :math:`b_0` by the same factor. Its differential
+cancels. The optional source factor uses
+:math:`e^{\log \hat u_e}u_e/\hat u_e` with
+:math:`\hat u_e=\operatorname{stopgrad}(u_e)>0`. The live ratio
+restores the source derivative. DPA4 averages heads and multiplies by
+the envelope once more, so the message also receives the outer
+window derivative. A denominator epsilon added *after* shifting would
+require a separate proof.
+
+The ``derivatives.fp32_reductions`` list identifies live DPA4
+attention and degree normalization sites which reduce in FP32 even
+when the model uses double inputs. It covers these two operations
+only. Sweep the finite-difference step and inspect the two reductions
+independently. Agreement with an energy derivative leaves rotation
+accuracy unresolved. The finite spherical activation and the smoothed
+quaternion frame require separate symmetry premises.
+
+**Cartesian moments.** The named DPA4C path reads the cached direction
+:math:`v/\sqrt{v^\top v+\epsilon^2}` when available. Inline harmonics
+compute it from their displacement input. For degree-one probes
+:math:`v_i` and symmetric traceless matrices :math:`Q_k` the two
+outputs of the specialized contraction before packing are
+
+.. math::
+
+   C_{ijk}=-v_i^\top Q_k v_j/\sqrt5,\qquad
+   P_{kj}=\|Q_k v_j\|^2,\qquad
+   \mathrm dP_{kj}=2(Q_k v_j)^\top[(\mathrm dQ_k)v_j+Q_k\,\mathrm dv_j].
+
+Each occurrence of a repeated vector contributes to the derivative of
+:math:`C`. The remaining cubic contractions check their live Gaunt
+tables and packing offsets. A fixed calibration divides each response
+by a finite nonzero channel scale. HyFF uses an orthonormal basis of
+symmetric traceless matrices. The identities
+:math:`\operatorname{tr}(Q^3)=3\det Q` and
+:math:`\mathrm d\operatorname{tr}(Q^3)=3\operatorname{tr}(Q^2\,\mathrm dQ)`
+hold even at singular matrices.
+
 Audit one instruction at a time
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

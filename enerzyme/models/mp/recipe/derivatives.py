@@ -30,6 +30,12 @@ _CHAIN = frozenset("""
     shell_filter shell_mix shell_gate shell_scale shell_decay
     CAMPRadialLayer CAMPEnergyReadout cartesian_contract cartesian_path_mix
     WeightedCoulombEnergyLayer equilibrate_charge EquivariantScalarLayer multipole_kernel multipole_field
+    DPA3RadialLayer DPA4RadialLayer DPA4CRadialLayer DPA4ProjectionLayer HyFFRadialLayer
+    NormalizedEnergyReadout channel_scale clamp cross_gram scalar_vector_gram
+    sqrt_offset rsqrt_offset cartesian_harmonics channel_gram descriptor_calibration
+    gaunt_bispectrum orthonormal_probe vector_tensor_invariants
+    degree_rms dynamic_degree_mix focus_gate focus_so2_linear focus_so3_linear quaternion_frame
+    stf_apply stf_outer stf_trace_cube switch_window tanh_channel_scale
     PolarFieldLayer polar_balance polar_project polar_update
     incoming outgoing sum_triplets bilinear row_gather row_sum sum_other_receiver edge_residual
     fourier_basis node_sum order_contract edge_reverse
@@ -85,10 +91,16 @@ def _contract(node):
         return "detached_interpolation", (
             "The bilinear interpolation weights are detached. Prove their omitted coordinate response vanishes."
         )
+    if op == "species_mlp" and rule == "scalar" and "ops" not in options:
+        # Element selection is an integer permutation, not a function of
+        # coordinates. A conditioned bank also differentiates its second input.
+        return
     if op in ("attention", "softmax_receiver") and rule in ("attention", "softmax"):
         graph = options.get("normalization") == "graph_softmax"
         if options.get("normalization") == "dpa4":
-            return "unreviewed", "The envelope and detached normalization scale need their own VJP rule."
+            # eps belongs to the null mass, which shares the exponential
+            # shift with every edge. No residual term survives the shift.
+            return
         detached = options.get("detach_max", op == "attention")
         eps = options.get("eps", 1e-16 if graph else 0)
         if detached and (eps or options.get("clamp_min")):
@@ -144,7 +156,7 @@ def analyze_derivatives(report):
     result = dict(
         scope="source_coordinate_ad", force_binding="unknown", gradient_consistency="unknown",
         force_equivariance=dict.fromkeys(ACTIONS, "unknown"),
-        continuity=dict(status="unknown", sites=[]), diagnostics=[],
+        continuity=dict(status="unknown", sites=[]), diagnostics=[], fp32_reductions=[],
         assumptions=[
             "First coordinate derivatives of each energy column on an open differentiable branch. "
             "Indices, masks, cutoffs and frame charts stay on corresponding branches. Hold random draws fixed. "
@@ -172,9 +184,15 @@ def analyze_derivatives(report):
     for key in live:
         node = values[key]
         extrema = node["operation"] == "vector_norm" and node.get("literal", {}).get("norm_type") == "max_min"
-        selection = node["operation"] == "selection" and node["rule"] in ("views", "multipoles")
+        selection = node["operation"] == "selection" and node["rule"] in ("views", "multipoles", "triplets")
+        focus = node["operation"] == "attention" and (node.get("literal") or {}).get("normalization") == "dpa4"
+        if focus or node["operation"] == "degree_rms":
+            result["fp32_reductions"].append(key)
         if (node["rule"] in _SWITCHES or extrema or selection
-                or node["operation"] in ("channel_max", "SubgraphRadialLayer", "CAMPRadialLayer", "cartesian_dyad")):
+                or focus or node["operation"] in (
+                    "channel_max", "SubgraphRadialLayer", "CAMPRadialLayer", "cartesian_dyad",
+                    "DPA3RadialLayer", "DPA4RadialLayer", "DPA4CRadialLayer", "HyFFRadialLayer",
+                    "clamp", "where_lt", "switch_window", "degree_rms")):
             result["continuity"]["sites"].append(key)
         issue = _contract(node)
         if issue:

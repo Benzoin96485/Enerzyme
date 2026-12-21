@@ -52,6 +52,8 @@ def _signature(spec, program, op):
         outputs=[asdict(program.ports[k]) for k in op.outputs],
         sphere=asdict(program.sphere) if program.sphere else None,
         backend=spec.get("sphere_backend", "fused"), convention=spec["edge_convention"],
+        **({"inverse_rescale": spec.get("inverse_rescale", "retained")}
+           if op.kind == "rotate_inv" and spec.get("sphere_backend") == "quaternion" else {}),
     ))
 
 

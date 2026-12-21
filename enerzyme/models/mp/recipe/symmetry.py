@@ -52,6 +52,8 @@ _RULES = {
     "geometry": "Use the stipulated scalar or polar action of a graph input.",
     "external": "The producer must establish the declared port action.",
     "gather": "Reindexing commutes with the row permutation and preserves the spatial action.",
+    "triplets": "Distance tests and shared endpoints select corresponding incidence rows on a fixed graph.",
+    "quaternion_frame": "The smoothed quaternion is assumed to define an orthogonal, bond-aligned frame.",
     "reduce": "Reindex the incident rows in the sum or mean. Its count is invariant.",
     "other": "Equality of the two endpoint indices is invariant under a common relabeling. Sum the remaining edges.",
     "edge_residual": "The existence of edges is invariant, so both branches use the same residual update.",
@@ -721,6 +723,16 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
         else:
             env = current.copy()
         stochastic = pipeline is None or pipeline.stochastic(step)
+        triplets = None
+        if any(op.kind in ("incoming", "outgoing", "sum_triplets") for op in program.ops):
+            request = triplet_request(spec, spec["blocks"][name].get("cutoff"))
+            parents = [] if pipeline is None else list(pipeline.topology)
+            if pipeline is not None and request.cutoff is not None:
+                length = pipeline.read(pipeline.core, "Dij_sr", "Core")
+                if length not in parents:
+                    parents.append(length)
+            triplets = _record(values, f"{prefix}.topology.triplets", Port("triplet", "index", 1),
+                               parents, "triplets", "selection", "triplets", None, asdict(request))
 
         def read(key):
             # A returns binding may point directly to an external input.
@@ -742,7 +754,11 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
                 keys.append("direction")
             inputs = [read(k) for k in keys]
             ports = [program.ports[k] for k in (*keys, *op.outputs)]
-            if pipeline is not None:
+            if op.kind in ("incoming", "outgoing", "sum_triplets"):
+                inputs.append(triplets)
+            elif pipeline is not None:
+                if op.kind == "cartesian_harmonics":
+                    inputs = pipeline.harmonic_inputs(op, inputs)
                 inputs.extend(pipeline.implicit_inputs(op, _OPERATIONS.get(op.kind)))
             if _OPERATIONS.get(op.kind) == "fragment":
                 inputs.append("topology.fragments")
@@ -774,9 +790,24 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
                         issue = ("conditional", ("rotation", "inversion"),
                                  "Smooth quaternion normalization needs exact axis alignment and orthogonality. "
                                  "A positive epsilon perturbs both identities.")
+                        if (backend == "quaternion" and op.kind == "rotate_inv"
+                                and program.sphere.mmax < program.sphere.lmax
+                                and spec.get("inverse_rescale", "retained") == "retained"):
+                            # The frame premise and the defect in the diagonal
+                            # map are independent, including under inversion.
+                            frame = _record(values, f"{prefix}.{out}.frame", Port("edge", "frame", 1),
+                                            inputs[1:], f"blocks.{name}.{position}", "quaternion_frame",
+                                            "quaternion_frame", issue)
+                            inputs = [inputs[0], frame]
+                            issue = ("violated", ("rotation",),
+                                     "The retained-row inverse gain scales only part of a global degree. "
+                                     "It does not commute with rotations mixing retained and omitted orders. "
+                                     "Use inverse_rescale=degree for a uniform gain within every degree.")
                     elif backend != "fused":
                         rule, issue = None, ("unknown", ACTIONS, "Unverified edge frame convention.")
                 literal = op.literal
+                if op.kind == "rotate_inv" and spec.get("sphere_backend") == "quaternion":
+                    literal = dict(inverse_rescale=spec.get("inverse_rescale", "retained"))
                 if op.kind == "equilibrate_charge":
                     from ...layers.electrostatics import CHARGE_BALANCE_EPS
 
