@@ -135,6 +135,9 @@ def geometry(pos, offset, i, j, basis, jd, *, cutoff=5, power=5):
     c = arb(basis.coeff.item())
     rb = np.array([(c * z * z).exp() for z in dx], dtype=object)
     rbf = Jet(np.vstack([rb, dr[:, None] * (2 * c * dx * rb)]))
+    if power is None:
+        # The source program does not consume a radial window.
+        return Frame(vec, jd), None, rbf
     t = r / cutoff
     a, b, c = (power + 1) * (power + 2) // 2, power * (power + 2), power * (power + 1) // 2
     w = 1 - t**power * (a - b * t + c * t * t)

@@ -132,7 +132,9 @@ def _activation(v, *, sigmoid, slope):
 
 def activate(x, *, sigmoid=False, slope=0):
     y, dy, h = _activation(x.v, sigmoid=sigmoid, slope=slope)
-    lip = maximum(dy.flat) + h * x.r
+    # A global slope cap stays useful when the input enclosure is wide.
+    cap = arb(1)/4 if sigmoid else arb(11)/8
+    lip = cap.min(maximum(dy.flat) + h * x.r)
     return Jet(np.concatenate([y[None], dy * x.j]), lip * x.r,
                lip * x.g + h * x.r * groups(x.j, dy.size), lip * x.gap)
 
@@ -177,7 +179,13 @@ def normalized_scores(x, radial, projection, gain, bias, eps, slope, weights):
     hessian = maximum(hessians)
     r = k * x.r + hessian * ra**2 / 2
     g = k * x.g + dk * x.r + hessian * ra * (ga + groups(a[1:].reshape(len(x.j), -1), heads))
-    return Jet(np.vstack([value, jac]), r, g, (k + hessian * ra * u) * x.gap)
+    # A normalized head lies in the ball of radius sqrt(width) even
+    # when the input ball meets the constant-vector subspace.
+    slopes = [norm(row * gain) * 11 / 8 for row in weights]
+    limit = maximum(slopes) / arb(eps).sqrt()
+    r = r.min(2 * root * hypot(slopes))
+    g = g.min(norm(jac) + limit * (norm(a[1:]) + ga))
+    return Jet(np.vstack([value, jac]), r, g, (k + hessian * ra * u).min(limit*u) * x.gap)
 
 
 def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
@@ -200,7 +208,9 @@ def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
     scale = maximum(gain.flat) / floor
     lip = scale * (hi + lo) / (2 * (hi * lo).sqrt())
     curvature = 3 * scale * (hi / lo).sqrt() * hi.sqrt() / floor
-    return Jet(a, lip * x.r, lip * x.g + curvature * x.r * norm(x.j), lip * x.gap)
+    r = (lip*x.r).min(norm(a[0] - bias) + maximum(gain.flat) / lo.sqrt())
+    g = (lip*x.g + curvature*x.r*norm(x.j)).min(norm(a[1:]) + lip*(norm(x.j) + x.g))
+    return Jet(a, r, g, lip * x.gap)
 
 
 def bilinear_errors(x, y, xv, xj, yv, yj):
@@ -279,12 +289,13 @@ def graph_attention(logits, windows, eps, values, *, max_response=None):
     # The maximum shifts only the null logit. Its softmax column has
     # gain <= p_null on the real edges, even if the maximizer changes.
     dr = rz * min((1 / arb(2).sqrt()).upper(), (arb(1) / 2 + null).upper())
+    dr = dr.min(arb(2*p.shape[-1]).sqrt())
     tangent = groups(dz, heads)
     # Delta J = diag(delta) - delta p^T - (p+delta) delta^T.
     centered = dz - (p * dz).sum(axis=1, keepdims=True)
     row = groups(centered.reshape(len(dz), -1), p.size)
     probability = min(arb(1), (groups(p, heads) + dr).upper())
-    dg = gz / 2 + dr * (row + probability * tangent)
+    dg = gz / 2 + (dr * (row + probability * tangent)).min(norm(dz))
     # Sum the probability perturbations against centered messages. Their
     # sum over real edges is minus the variation of the tiny null mass.
     dr0 = 2 * null * rz

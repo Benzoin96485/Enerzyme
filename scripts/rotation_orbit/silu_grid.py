@@ -1,0 +1,113 @@
+"""Transfer an actual synthesis -> SiLU -> analysis path through a moving frame."""
+
+from flint import arb
+import numpy as np
+
+from enerzyme.models.mp.recipe.spherical_silu import _derivatives, _quadratic_alias, _tables, _terms
+from .jets import Jet, balls, groups, hypot, matrix, maximum, norm
+
+
+def _apply(w, a):
+    # Use one Arb multiplication for the value and all Cartesian tangents.
+    length, rows, channels = a.shape
+    out = w * matrix(a.transpose(1, 0, 2).reshape(rows, -1))
+    return np.array(out.entries(), dtype=object).reshape(-1, length, channels).transpose(1, 0, 2)
+
+
+class GridSiLU:
+    """The reference retains the stored table. Defects compare two group actions."""
+
+    def __init__(self, sampling, projection, options):
+        n, m = options["resolution"]
+        self.local = options["local"]
+        self.normalization = options["normalization"]
+        if (n < 6 or n % 2 or m < 5 or self.normalization not in ("component", "integral")
+                or sampling.shape != (n*m, 9) or projection.shape != (9, n*m)):
+            raise ValueError("Expected a full, degree-two equiangular transform pair.")
+        grid = dict(family="equiangular", resolution=[n, m])
+        self.site = dict(grid=grid, frame="local" if self.local else "sphere",
+                         exact_through=(m if self.local else min(n, m)) - 1)
+        self.scales = _tables(sampling, projection, grid, self.normalization, self.local)
+        self.alias = _quadratic_alias(self.site, self.normalization)
+        self.s, self.p = (matrix(balls(t.detach().numpy())) for t in (sampling, projection))
+
+    def _envelope(self, x, error):
+        """Sup and weighted L2 of the moving part at any pose in the input ball."""
+        _, a, _, _, _ = self.scales
+        one, two = (x[[3, 5]], x[[4, 6, 7, 8]]) if self.local else (x[1:4], x[4:])
+        u, v = norm(one), norm(two)
+        if self.normalization == "component":
+            # Sum of squares of the degree-l rows is 1/3 in this convention.
+            point = (u+v)/arb(3).sqrt() + (arb(2)/3).sqrt()*error
+            rms = hypot([u/3, v/arb(15).sqrt()]) + a*error
+        else:
+            point = (arb(3).sqrt()*u + arb(5).sqrt()*v + arb(8).sqrt()*error) * a
+            rms = (hypot([u, v]) + error)*a
+        return point, rms, v+error
+
+    def _defects(self, x, error=arb(0)):
+        radius = norm(x) + error
+        v, j = _terms(self.site, self.normalization, self.scales, radius, "channel", [None])
+        # Expand about the invariant field, constant on the sphere or
+        # constant per latitude in the local frame. The linearized map
+        # uses the same frozen center for an arbitrary input tangent.
+        point, rms, degree_two = self._envelope(x, error)
+        degree = (self.site["exact_through"] - 2) // 2
+        if self.alias is not None:
+            degree = max(2, degree)
+        _, a, p, _, _ = self.scales
+        # |SiLU^(k)|/k! <= pi^(2-k)/4 for k >= 2. Use a smaller
+        # comparator when the geometric coefficient would increase.
+        degree = min(degree, 32) if point < arb.pi() else 1
+        factor = p*point*(point/arb.pi())**(degree-1)/2
+        value = factor*rms
+        jac = (degree+1)*factor*a
+        if degree == 2 and self.alias is not None:
+            # On six latitudes only the three degree-two legs can alias.
+            value += self.alias*degree_two**2/4
+            jac += self.alias*degree_two/2
+        return ((v[2] + (v[0]+v[1]).min(value)).upper(),
+                (j[2] + (j[0]+j[1]).min(jac)).upper())
+
+    def _gain(self, x, gain, first):
+        # Separate the derivative at the scalar mode times the identity.
+        # Only its variation and the stored Gram error pay the full gain.
+        s, b, p, ds, dp = self.scales
+        scalar = 1/arb(3).sqrt() if self.normalization == "component" else b
+        nonscalar = (s*s - scalar*scalar).sqrt()
+        limits = []
+        for col in x.v.T:
+            z = scalar*col[0]
+            q = 1/(1+(-z).exp())
+            slope = abs(q + z*q*(1-q))
+            deviation = nonscalar*norm(col[1:]) + ds*norm(col) + (s+ds)*x.r
+            limits.append(slope*(1+p*ds+dp*(s+ds)) + gain*deviation/2)
+        return maximum(limits).min(first*gain)
+
+    def __call__(self, x, twist=None):
+        if self.local != (twist is not None):
+            raise ValueError("A relative frame speed is required exactly for local inputs.")
+        u = _apply(self.s, x.a)
+        s = np.array([1/(1 + (-v).exp()) for v in u[0].flat], dtype=object).reshape(u[0].shape)
+        u[1:] *= s + u[0]*s*(1-s)
+        u[0] *= s
+        a = _apply(self.p, u)
+        radii = [norm(col) for col in x.v.T]
+        defects = [self._defects(col) for col in x.v.T]
+        dr = hypot(v for v, _ in defects)
+        dg = hypot(j*norm(x.j[..., k]) for k, (_, j) in enumerate(defects))
+        # Exact projection uses weighted L2. For its table error only a
+        # max-row bound on the synthesized input is needed.
+        s, b, p, ds, dp = self.scales
+        radius = maximum(radii) + x.r
+        first, second, _ = _derivatives([None], (s+ds)*radius, False)
+        gain = p*(b+ds) + dp*(s+ds)
+        lip, curve = self._gain(x, gain, first), second*gain*(s+ds)
+        if self.local:
+            # Subtract the Haar average before differentiating the pulled-back
+            # action. Its commutator vanishes. The generator has norm two
+            # on both the output and the input of this degree-two map.
+            perturbed = [self._defects(col, x.r) for col in x.v.T]
+            angular = hypot(2*(v + (r+x.r)*j) for r, (v, j) in zip(radii, perturbed, strict=True))
+            dg += twist*angular
+        return Jet(a, dr + lip*x.r, dg + lip*x.g + curve*x.r*groups(x.j, len(radii)), lip*x.gap)

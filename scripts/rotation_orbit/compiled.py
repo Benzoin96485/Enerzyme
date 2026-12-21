@@ -7,17 +7,25 @@ from enerzyme.models.mp.equivariant.s2.activation_v3 import SeparableGateS2Activ
 from enerzyme.models.mp.equivariant.s2.grid import SO3Grid
 from enerzyme.models.mp.equivariant.so2.ops import SO2MLinear
 from enerzyme.models.mp.equivariant.so2.program import OrderLinear
-from enerzyme.models.mp.equivariant.sph.layer_norm import EquivariantMergeLayerNorm
+from enerzyme.models.mp.equivariant.sph.layer_norm import (
+    EquivariantMergeLayerNorm, EquivariantRMSNormArraySphericalHarmonicsV2,
+)
 from enerzyme.models.mp.equivariant.sph.linear import SO3Linear
+from enerzyme.models.mp.equivariant.sph.l0_contraction import L0Contraction
 from enerzyme.models.mp.nn.activation import SmoothLeakyReLU
 from enerzyme.models.mp.nn.radial_mlp import RadialMLP
+from enerzyme.models.mp.nonlocal_.attention import EuclideanAttentionAggregate
 from enerzyme.models.mp.recipe import compile_rotation_bounds
-from enerzyme.models.mp.recipe.lower_v2 import _DegreeGate, _Score
+from enerzyme.models.mp.recipe.lower_v2 import _CoordinateGate, _DegreeGate, _HeadLinear, _Score
+from enerzyme.models.mp.recipe.rotary import _OrderModulation
 from enerzyme.models.mp.recipe.spherical import _GridMap
 
 from .ffn_grid import gated_grid
 from .inputs import Graph, require
-from .jets import Jet, activate, cat, constant, graph_attention, multiply, normalized_scores, zeros
+from .jets import Jet, activate, cat, constant, graph_attention, hypot, multiply, normalized_scores, zeros
+from .plane_wave import PlaneWaves, head_dot
+from .silu_grid import GridSiLU
+from .sphc import SIZES, gate as coordinate_gate, head_maps, invariants
 from .network import (
     array, degree_linear, extra_maps, fresh_maps, grid_maps, layer_norm, linear, order_linear,
     product, scalar, scalar_branch, seed, sphere_norm, swiglu, total,
@@ -25,6 +33,8 @@ from .network import (
 
 
 _DEGREES = [0, 1, 1, 1, 2, 2, 2, 2, 2]
+_ORDERS = [0, 1, 2, 3, 4, 3, 4, 5, 5]
+_NORMS = {"merge_layer_norm": EquivariantMergeLayerNorm, "rms_norm_sh": EquivariantRMSNormArraySphericalHarmonicsV2}
 
 
 def _owner(block, op, cls):
@@ -32,7 +42,7 @@ def _owner(block, op, cls):
     matches = [m.get_submodule(key) for m in (block.fn, block.radial) if m is not None and key in m._modules]
     require(len(matches) == 1 and type(matches[0]) is cls, f"Missing or replaced {cls.__name__} at {key}.")
     layer = matches[0]
-    if cls in (SO3Linear, EquivariantMergeLayerNorm, _DegreeGate):
+    if cls in (SO3Linear, *_NORMS.values(), _DegreeGate):
         require(layer.expand_index.tolist() == _DEGREES, f"Anisotropic degree layout at {key}.")
     if cls is nn.Linear:
         require((layer.bias is None) == (op.kind == "linear_no_bias"), f"Different affine layout at {key}.")
@@ -69,6 +79,9 @@ def _scores(block, step, graph, inputs):
     require(norm.normalized_shape == (score.dim,) and score.heads == step.root.literal
             and score.weight.shape == (score.heads, score.dim), "Unverified head widths.")
     args = (affine, array(norm.weight), array(norm.bias), norm.eps, arb(activation.alpha), array(score.weight))
+    if "modulation" in ops:
+        return [normalized_scores(_zonal(x), _zonal(rad.view(6, -1)), *args)
+                for x, rad in zip(*inputs, strict=True)]
     return [normalized_scores(_zonal(frame.apply(x)), rad, *args)
             for frame, x, rad in zip(graph.frames, *inputs, strict=True)]
 
@@ -140,8 +153,14 @@ def _single(block, step, graph, inputs, max_response):
     if rule == "sum_receiver":
         return [total([rows[i] for i in ids]) for ids in graph.incoming]
     if rule == "graph_attention":
-        logits, windows, messages = inputs
-        eps = arb(step.operands["attention"].literal.get("eps", 1e-16))
+        attn = step.operands["attention"]
+        if attn.kind == "softmax_receiver":
+            logits, messages = inputs
+            one = constant(zeros((1,)) + 1, graph.dim)
+            windows = [one] * len(logits)
+        else:
+            logits, windows, messages = inputs
+        eps = arb(attn.literal.get("eps", 1e-16))
         world = [f.apply(x, inverse=True) for f, x in zip(graph.frames, messages, strict=True)]
         return [graph_attention([logits[i] for i in ids], [windows[i] for i in ids], eps,
                                 [world[i] for i in ids], max_response=max_response) for ids in graph.incoming]
@@ -151,19 +170,53 @@ def _single(block, step, graph, inputs, max_response):
         return _grid(block, step, inputs)
     if rule == "s2_swiglu":
         return _local(_owner(block, op, SeparableGateS2Activation_SwiGLU_Merge), graph, inputs)
+    if rule == "s2_silu":
+        _owner(block, step.operands["activation"], nn.SiLU)
+        sample = _owner(block, step.operands["sample"], _GridMap)
+        project = _owner(block, op, _GridMap)
+        require(not sample.lebedev and not project.lebedev, "Expected equiangular grid maps.")
+        transform = GridSiLU(sample.matrix, project.matrix, op.literal)
+        twists = [frame.twist for frame in graph.frames] if transform.local else [None] * len(rows)
+        return [transform(x, twist) for x, twist in zip(rows, twists, strict=True)]
+    if rule == "replace_scalar":
+        output = []
+        for x, y in zip(*inputs, strict=True):
+            a = x.a.copy()
+            a[:, 0] = y.a
+            output.append(Jet(a, hypot([x.r, y.r]), hypot([x.g, y.g]), hypot([x.gap, y.gap])))
+        return output
     if rule == "radial_mlp":
         return _radial(_owner(block, op, RadialMLP), rows)
     if rule in ("silu", "sigmoid"):
         _owner(block, op, nn.SiLU if rule == "silu" else nn.Sigmoid)
         return [activate(x, sigmoid=rule == "sigmoid") for x in rows]
-    if rule in ("linear", "linear_no_bias"):
+    if rule in ("linear", "linear_no_bias", "zero_linear"):
         affine = linear(_owner(block, op, nn.Linear))
         return [affine(x) for x in rows]
+    if rule == "head_linear":
+        layer = _owner(block, op, _HeadLinear)
+        require(layer.heads == op.literal, "Different number of heads.")
+        return head_maps(layer, rows)
+    if rule == "head_dot":
+        return [head_dot(q, k, op.literal) for q, k in zip(*inputs, strict=True)]
+    if rule == "head_mul":
+        return [multiply(v, w) for w, v in zip(*inputs, strict=True)]
+    if rule == "sphc_gate":
+        layer = _owner(block, op, _CoordinateGate)
+        require(tuple(layer.degrees) == (1, 2, 3) and tuple(layer.repeats.tolist()) == SIZES and layer.width == 15,
+                "Different spherical coordinate partition.")
+        return [coordinate_gate(x, g) for x, g in zip(*inputs, strict=True)]
+    if rule == "sphc_invariants":
+        return invariants(_owner(block, op, L0Contraction), rows)
+    if rule == "euclidean_attention":
+        layer = _owner(block, op, EuclideanAttentionAggregate)
+        require(block.needs_positions, "Missing ERoPE positions.")
+        return PlaneWaves(graph.pos, layer)(*inputs)
     if rule == "so3_linear":
         layer = _owner(block, op, SO3Linear)
         return [degree_linear(x, layer) for x in rows]
     if rule == "sphere_norm":
-        layer = _owner(block, op, EquivariantMergeLayerNorm)
+        layer = _owner(block, op, _NORMS[op.literal["norm_type"]])
         require(layer.centering and layer.std_balance_degrees and layer.normalization == "component"
                 and layer.eps_mode == "inside" and layer.affine and layer.scope == "merged"
                 and layer.num_channels == rows[0].v.shape[-1], "Unexpected normalization convention.")
@@ -185,6 +238,16 @@ def _single(block, step, graph, inputs, max_response):
         for x, rad in zip(*inputs, strict=True):
             require(rad.r == 0 and rad.g == 0 and rad.gap == 0, "Expected invariant degree gates.")
             gates = rad.a.reshape(len(x.a), 3, -1)[:, _DEGREES]
+            output.append(multiply(x.view(-1), Jet(gates.reshape(len(x.a), -1))).view(9, -1))
+        return output
+    if rule == "so2_modulate":
+        mod = _owner(block, op, _OrderModulation)
+        require(mod.rows == 6 and mod.width == op.literal and mod.index.tolist() == _ORDERS,
+                "Expected shared radial weights on each signed order pair.")
+        output = []
+        for x, rad in zip(*inputs, strict=True):
+            require(rad.r == 0 and rad.g == 0 and rad.gap == 0, "Expected invariant order gates.")
+            gates = rad.a.reshape(len(x.a), mod.rows, mod.width)[:, _ORDERS]
             output.append(multiply(x.view(-1), Jet(gates.reshape(len(x.a), -1))).view(9, -1))
         return output
     if rule in ("rotate", "rotate_inv"):
@@ -214,18 +277,23 @@ def evaluate(model, data, record=None, *, max_response=None):
     state = graph.initial
     for call, index in enumerate(plan.schedule):
         program, block = plan.blocks[index], model.blocks[index]
-        values = dict(state, window=graph.windows, rbf=graph.rbfs)
+        values = dict(state, window=graph.windows, rbf=graph.rbfs, **graph.fixed)
         for step in program.steps:
             op = step.root
             try:
                 inputs = [values[k] for k in step.inputs]
                 if step.rule == "so2_linear":
                     results = _project(_owner(block, op, OrderLinear), op, inputs[0])
+                elif step.rule == "split_widths":
+                    results, start = [], 0
+                    for width in op.literal:
+                        results.append([x.part(slice(start, start+width)) for x in inputs[0]])
+                        start += width
                 else:
                     results = (_single(block, step, graph, inputs, max_response),)
                 for name, rows in zip(op.outputs, results, strict=True):
                     port = program.ports[name]
-                    count = len(graph.frames) if port.domain == "edge" else len(graph.species)
+                    count = len(graph.senders) if port.domain == "edge" else len(graph.species)
                     require(len(rows) == count and all(x.v.shape == port.shape for x in rows),
                             f"Invalid transfer result for {name}.")
                     values[name] = rows

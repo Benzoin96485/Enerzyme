@@ -217,10 +217,9 @@ def _pointwise(values, key, weights):
     return ("channel" if len(chain) == 1 else "joint"), chain[::-1]
 
 
-def _bound(site, sampling, projection, normalization, radius, scope, chain):
-    local = site["frame"] == "local"
-    s, a, p, ds, dp = _tables(sampling, projection, site["grid"], normalization, local)
-    r = arb(radius)
+def _terms(site, normalization, scales, r, scope, chain):
+    """Keep Arb endpoints and reuse checked table errors across input channels."""
+    s, a, p, ds, dp = scales
     b = s*r
     limit = site["exact_through"]
     gated = scope == "channel_pair"
@@ -246,6 +245,16 @@ def _bound(site, sampling, projection, normalization, radius, scope, chain):
     gain = lip.min(arb(1)) if scope == "channel" else lip
     table_v = 2*r*(dp*gain*(s + ds) + p*lip*ds)
     table_j = 2*(dp*lip*(s + ds) + p*ds*(lip + a*h*r))
+    return (alias_v, rem_v, table_v, dv), (alias_j, rem_j, table_j, dj)
+
+
+def _bound(site, sampling, projection, normalization, radius, scope, chain):
+    local = site["frame"] == "local"
+    scales = _tables(sampling, projection, site["grid"], normalization, local)
+    ds, dp = scales[-2:]
+    r = arb(radius)
+    (alias_v, rem_v, table_v, dv), (alias_j, rem_j, table_j, dj) = _terms(
+        site, normalization, scales, r, scope, chain)
     value, jac = alias_v + rem_v + table_v, alias_j + rem_j + table_j
     result = dict(status="bounded", group=site["group"], scope=scope, radius=radius,
                   sampling_dtype=str(sampling.dtype), projection_dtype=str(projection.dtype),
