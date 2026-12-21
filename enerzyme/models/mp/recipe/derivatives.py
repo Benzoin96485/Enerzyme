@@ -23,7 +23,9 @@ _CHAIN = frozenset("""
     AtomicAffineLayer ChargeConservationLayer ElectrostaticEnergyLayer GrimmeD3EnergyLayer
     SimpleReadout EnergyReduceLayer PENNeRadialLayer VirtualSiteEmbeddingLayer
     VirtualSiteReadoutLayer SoftenedDispersionEnergyLayer
-    PathRadialLayer HierachicalReadout BOTNetEnergyReadout
+    PathRadialLayer SubgraphRadialLayer HierachicalReadout BOTNetEnergyReadout MACEEnergyReadout
+    variance_scale basis_projection angular_bilinear channel_outer irreps_symmetric
+    PolarFieldLayer polar_balance polar_project polar_update
     incoming outgoing sum_triplets bilinear row_gather row_sum sum_other_receiver edge_residual
     fourier_basis node_sum order_contract edge_reverse
     head_dot head_linear head_split degree_bilinear rejection_inner
@@ -58,6 +60,7 @@ _CHAIN = frozenset("""
 """.split())
 _SWITCHES = {
     "range", "spin_cap", "spin_frame", "biknn", "fragment", "cloud_pairs",
+    "polar_balance", "polar_project",
     "rotate", "lift", "edge_frame", "ewald", "drude", "neighborhood", "axial", "repulsion",
 }
 
@@ -163,7 +166,9 @@ def analyze_derivatives(report):
     for key in live:
         node = values[key]
         extrema = node["operation"] == "vector_norm" and node.get("literal", {}).get("norm_type") == "max_min"
-        if node["rule"] in _SWITCHES or extrema or node["operation"] == "channel_max":
+        selection = node["operation"] == "selection" and node["rule"] == "views"
+        if (node["rule"] in _SWITCHES or extrema or selection
+                or node["operation"] in ("channel_max", "SubgraphRadialLayer")):
             result["continuity"]["sites"].append(key)
         issue = _contract(node)
         if issue:

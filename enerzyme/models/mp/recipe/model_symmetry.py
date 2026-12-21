@@ -18,7 +18,6 @@ from ...equiformer.embedding import NodeEmbeddingNetwork
 from ...facto.geometry import FACTOFilters
 from ...layers.rbf import PathRadialLayer, SubgraphRadialLayer
 from ...layers.readout import _IdentityResidual
-from ...mace.blocks import GatedIrrepsMLP
 from ...painn.interaction import PaiNNBlock, PaiNNEmbed, PaiNNInteraction, PaiNNMixing
 from ...presets.scalar import _SchNetEmbed
 from ..aggregate import Aggregate
@@ -388,23 +387,18 @@ def _port(layer, field):
     return Port("graph" if field == "E" else "node", "0e", 1)
 
 
-def _scalar_projection(head, source):
+def _scalar_projection(head, layer):
     """Check the actual input order of each projection, not only its dimension."""
-    def linear(module, left, right):
-        return type(module) is o3.Linear and module.irreps_in == left and module.irreps_out == right
-
+    source = layer.feature_irreps
+    if type(layer) is L.MACEEnergyReadout:
+        return physical_symmetry.gated_projection(head, source, o3.Irreps(f"{layer.shallow_ensemble_size}x0e"))
+    linear = physical_symmetry.linear_projection
     if type(head) is _ScalarLinear:
         return linear(head.linear, source, o3.Irreps("0e"))
     if type(head) is _ScalarMLP:
         hidden = head.mlp_irreps
         return (all(ir.is_scalar() for _, ir in hidden) and linear(head.linear_1, source, hidden)
                 and linear(head.linear_2, hidden, o3.Irreps("0e")))
-    if type(head) is GatedIrrepsMLP:
-        hidden = head.hidden_irreps
-        return (head.gate is None and all(ir.is_scalar() for _, ir in hidden)
-                and all(ir.is_scalar() for _, ir in head.irreps_out)
-                and linear(head.linear_1, source, hidden) and linear(head.linear_mid, hidden, hidden)
-                and linear(head.linear_2, hidden, head.irreps_out))
     return False
 
 
@@ -435,7 +429,7 @@ def _layer_rule(layer):
             and block.mix_vectors.bias is None and block.mix_vectors.activation_fn is None
             and _scalar_maps(block.scalar_net) for block in layer.outnet)):
         return None
-    if rule == "irrep_readout" and not all(_scalar_projection(h, layer.feature_irreps) for h in layer.heads):
+    if rule == "irrep_readout" and not all(_scalar_projection(h, layer) for h in layer.heads):
         return None
     if rule == "affine" and not layer._output_fields <= {"Ea", "Qa"}:
         return None
@@ -593,6 +587,10 @@ class _Pipeline:
             ports = {k: Port(**self.values[key]["port"]) for k, key in inputs.items()}
             taps = len(self.values[inputs["atom_feature"]]["inputs"]) if rule == "polar" else 0
             problem = physical_symmetry.check(layer, rule, ports, taps, "cell" in inputs or "pbc" in inputs)
+            if rule == "polar":
+                if problem and problem[1] == ACTIONS:
+                    raise _Unsupported(problem[2])
+                polar = physical_symmetry.polar_inputs(layer, self.values, location, inputs, problem)
         info.update(inputs=inputs, outputs={})
         for field in sorted(writes):
             target = layer._name_mapping[field]
@@ -644,6 +642,12 @@ class _Pipeline:
                 port = _port(layer, field) if rule else Port("unknown", "unknown", 1)
             dependencies = [inputs["Za"], inputs[field]] if rule == "affine" else list(inputs.values())
             literal = dict(polarization=layer.polarization) if rule == "drude" else None
+            if rule == "polar":
+                dependencies = polar[field]
+                literal = dict(backend=layer.electrostatics_backend, updates=layer.num_update,
+                               published_s=layer.published_s_readout, nonlocal_energy=layer.add_nonlocal_energy)
+            if type(layer) is SubgraphRadialLayer and rule:
+                literal = dict(cutoff=layer.basis.cutoff, repeat_m=layer.basis.repeat_m)
             if rule == "repulsion":
                 if type(layer) is L.ZBLRepulsionEnergyLayer:
                     window = "input" if "cutoff_values_sr" in inputs else "radial"
@@ -669,7 +673,13 @@ class _Pipeline:
                     subgraph = {"circular_radial": "triplet_rbf", "central_radial": "central_rbf",
                                 "spherical_radial": "spherical_rbf"}
                     if basis in subgraph:
-                        return read(subgraph[basis])
+                        key = read(subgraph[basis])
+                        view = "bridge" if basis == "central_radial" else "main"
+                        options = self.values[key].get("literal", {})
+                        _expect(options.get("cutoff") == self.spec["edge_views"][view]["cutoff"]
+                                and options.get("repeat_m") == (basis == "spherical_radial"),
+                                f"{basis} must follow the strict {view} cutoff and magnetic layout.")
+                        return key
                 field = self.binding.get("radial_sources", {}).get(field, field)
             return self.read(self.core, field, "Core", expected="rbf")
 
@@ -738,17 +748,20 @@ class _Pipeline:
                 # initial_angular_features creates a zero tensor on this path.
                 return [], "zero", None
             return provider([read(name)])
-        if rule in ("bond", "views", "rows"):
-            keys = [*self.topology, read("Dij_sr"), read("vij_sr")]
-            if rule == "views" and name.endswith("_rbf"):
+        if rule in ("bond", "rows"):
+            return [*self.topology, read("Dij_sr"), read("vij_sr")], rule, issue
+        if rule == "views":
+            # Selection and incidence maps are discrete. The continuous
+            # operands of a gather or an angle must remain on the AD path.
+            if name.endswith("_rbf"):
                 view = self.spec["edge_views"][port.domain.removeprefix("edges:")]
                 basis = view.get("radial", "rbf")
                 key = read("rbf") if basis == "rbf" else radial(basis)
                 actual = self.values[key]["port"]
                 if actual != asdict(Port("edge", "0e", port.width)):
-                    issue = ("unknown", ACTIONS, f"Radial provider {key} disagrees with {name}.")
-                keys.append(key)
-            return list(dict.fromkeys(keys)), rule, issue
+                    return [key], None, ("unknown", ACTIONS, f"Radial provider {key} disagrees with {name}.")
+                return [key], rule, issue
+            return [read("vij_sr")] if port.irrep == "0e" else [], rule, issue
         if rule == "edge_frame":
             return [*self.topology, read("vij_sr"), read("Ra"), read("batch_seg"), read("N")], rule, issue
         if name == "sh":
@@ -867,11 +880,30 @@ class _Pipeline:
 
     def check_programs(self, programs):
         """Reject stale public recipe metadata without rebuilding trainable modules."""
+        from .coupling_symmetry import PRODUCTS, check_products
         from .spherical_symmetry import TABLE_OPS, checked_tables
 
-        for name, program in programs.items():
+        cache = {}
+        for index, (name, program) in enumerate(programs.items()):
             if any(op.kind == "axial_product" for op in program.ops):
                 self.check_axial_tables(name, program)
+            if any(op.kind in PRODUCTS for op in program.ops):
+                try:
+                    if self.named is None:
+                        check_products(program, self.core.blocks[index].fn, cache)
+                    else:
+                        owners = dict.fromkeys(path for step, group in zip(self.spec["schedule"], self.owners)
+                                               if step == name for path in group)
+                        _expect(owners, f"Block {name} has no product owner.")
+                        taps = {key.removeprefix(name + "."): v for key, v in self.binding.get("head_bindings", {}).items()
+                                if key.startswith(name + ".")}
+                        for path in owners:
+                            bindings = (self.binding["embedding_bindings"] if path == "embed"
+                                        else self.binding["bindings"][name])
+                            check_products(program, self.core.get_submodule(path), cache, bindings,
+                                           head=self.core.head, taps=taps)
+                except (ValueError, AttributeError, KeyError, TypeError) as error:
+                    raise _Unsupported(f"Block {name} — {error}") from error
         if self.named is not None:
             for name, program in programs.items():
                 if not any(op.kind in TABLE_OPS for op in program.ops):

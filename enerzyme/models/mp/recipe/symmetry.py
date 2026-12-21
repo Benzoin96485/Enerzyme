@@ -480,7 +480,7 @@ def _input(spec, name, port, *, initial=False):
     if not initial and "local_frame" in spec and name in ("edge_frame", "frame_direction"):
         return "edge_frame", None
     if not initial and (rows.domain(port.domain) or port.irrep.startswith("rows:")):
-        return rows.graph_input(spec, name, port)
+        return rows.graph_input(name, port)
     if not (port.domain in _DOMAINS or rows.domain(port.domain)) or not _global_layout(port.irrep):
         return None, ("unknown", ACTIONS, f"No input action for {port.domain}/{port.irrep}.")
     external = set(spec.get("embedding_inputs", ()))
@@ -627,6 +627,8 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
             inputs = [*inputs, "topology.spin"]
         if rule == "neighborhood":
             inputs.append("topology.neighbors")
+        if rule == "views":
+            inputs.extend(f"topology.views.{edge}" for edge in dict.fromkeys(rows.view_edges(spec, port)))
         if rule == "fragment" and port.domain == "fragment_neighbor":
             inputs.append("topology.fragment_neighbors")
         return inputs, rule, issue
@@ -642,6 +644,11 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
     cap = ("conditional", ("permutation",),
            "A distance tie across the neighbor cap can select different sources after reindexing. "
            "Require a strict gap at the cap or corresponding selected rows.")
+    for edge, config in spec.get("edge_views", {}).items():
+        keys = [] if pipeline is None else [*pipeline.topology, pipeline.read(pipeline.core, "Dij_sr", "Core"),
+                                           pipeline.read(pipeline.core, "vij_sr", "Core")]
+        _record(values, f"topology.views.{edge}", Port(f"edges:{edge}", "index", 1), keys,
+                f"edge_views.{edge}", "selection", "views", rows.view_issue(edge, config, cap), config)
     if "neighbors" in spec:
         keys = [] if pipeline is None else [*pipeline.topology, pipeline.read(pipeline.core, "vij_sr", "Core")]
         _record(values, "topology.neighbors", Port("neighbor", "index", 1),

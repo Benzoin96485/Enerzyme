@@ -47,7 +47,18 @@ def view_edges(spec, port):
     return [cfg["edge"], cfg["bridge"]]
 
 
-def graph_input(spec, name, port):
+def view_issue(edge, config, cap):
+    if config.get("mirror"):
+        return "conditional", ("rotation", "inversion", "permutation"), (
+            f"Mirrored view {edge} requires reverse-complete selected edges and identical "
+            "radial features in both directions. A per-receiver cap can leave one-way edges "
+            "or break distance ties by row order. Atom labels and the sign of a periodic "
+            "self-image select the retained orientation."
+        )
+    return cap if config.get("limit") else None
+
+
+def graph_input(name, port):
     if port.domain in _DOMAINS or name == "edge_bond":
         if name == "bond_representative":
             return "bond", ("conditional", ("permutation",),
@@ -55,12 +66,6 @@ def graph_input(spec, name, port):
         return "bond", None
     if name == "triplet_target" and port.domain == "triplet":
         return "rows", None
-    for edge in view_edges(spec, port):
-        if spec["edge_views"][edge].get("mirror"):
-            return "views", ("conditional", ("rotation", "inversion", "permutation"),
-                             f"Mirrored view {edge} requires reverse-complete selected edges and identical "
-                             "radial features in both directions. A per-receiver cap can leave one-way edges. "
-                             "Atom labels and the sign of a periodic self-image select the retained orientation.")
     return "views", None
 
 
