@@ -250,9 +250,11 @@ the following operations.
 ``axial_product`` aligns the spherical array with the centered atom
 position, applies the degree-one Clebsch–Gordan coefficients and the
 radius, then rotates each output path back. All blocks use the same
-atom frames within a forward call. The roll is random in training and
-zero in evaluation. Paths remain separate until ``path_mix`` applies a
-learned channel map for each output degree.
+atom frames within a forward call. At nonzero positions the roll in
+the selected chart is random in training and zero in evaluation. At
+the origin a shifted frame with fixed roll gives the linear extension
+described in :doc:`recipe_symmetry`. Paths remain separate until
+``path_mix`` applies a learned channel map for each output degree.
 
 ``neighbor_value_sum`` reads a spherical array or separate axial paths
 with channels interleaved as ``[channels_per_head, heads]``. Supply one

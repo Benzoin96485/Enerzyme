@@ -81,6 +81,7 @@ _RULES = {
     "degree_projection": "The RMS over a complete degree and all channels is invariant. Apply the same "
                          "channel projection and optional gain at every magnetic order of that degree.",
     "graph_softmax": "Normalized exponentials commute with a permutation within each molecular segment.",
+    "dropout": "A fixed mask acts diagonally. Its action must intertwine the two transformed programs.",
     "graph_drop_path": "A single scalar mask per molecule commutes with every spatial representation.",
     "performer": "Project scalar features with a shared fixed matrix and use symmetric within-molecule reductions.",
     "nonlocal": "A shared phase shift cancels in query-key products. Molecular sums commute with reindexing.",
@@ -335,7 +336,7 @@ def _local(op, ports, sphere, output, *, stochastic=True):
     rule = _OPERATIONS.get(op.kind)
     if op.kind == "dropout":
         if stochastic and 0 < op.literal["p"] < 1:
-            return None, ("unknown", ACTIONS, "Dropout requires corresponding masks across transformed inputs.")
+            return "dropout", ("unknown", ACTIONS, "Dropout requires corresponding masks across transformed inputs.")
         rule = "channels"
     if rule is None:
         return None, ("unknown", ACTIONS, f"No symmetry rule for {op.kind}.")
@@ -402,10 +403,6 @@ def _local(op, ports, sphere, output, *, stochastic=True):
         return rule, ("unknown", ("inversion",),
                       "A reflection reverses the longitude orientation. A learned circular kernel "
                       "followed by a nonlinear pool need not respect that reversal.")
-    if op.kind == "axial_product":
-        return rule, ("conditional", ("rotation",),
-                      "The axial frame needs centered lengths above the short-vector threshold "
-                      "and force derivatives away from the detached polar charts.")
     if op.kind == "euclidean_attention" and op.literal.get("max_frequency") != 0:
         return rule, ("violated", ("rotation",),
                       "At a nonzero frequency the finite Lebedev sum of plane waves is not radial. "
@@ -628,6 +625,10 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
             inputs, rule, issue = pipeline.bind_input(name, port, initial, rule, issue)
         if "spin_grid" in spec and not initial and (port.domain == "edge" or name == "spin_frame"):
             inputs = [*inputs, "topology.spin"]
+        if rule == "neighborhood":
+            inputs.append("topology.neighbors")
+        if rule == "fragment" and port.domain == "fragment_neighbor":
+            inputs.append("topology.fragment_neighbors")
         return inputs, rule, issue
 
     if "spin_grid" in spec:
@@ -636,6 +637,15 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
         _record(values, "topology.spin", Port("edge", "index", 1), keys, "spin_grid", "selection", "spin_cap",
                 ("conditional", ("permutation",), reason))
 
+    # Distance sorting is intrinsic to the program. Reordering a parent
+    # graph can change the selected subset at a tie across the cap.
+    cap = ("conditional", ("permutation",),
+           "A distance tie across the neighbor cap can select different sources after reindexing. "
+           "Require a strict gap at the cap or corresponding selected rows.")
+    if "neighbors" in spec:
+        keys = [] if pipeline is None else [*pipeline.topology, pipeline.read(pipeline.core, "vij_sr", "Core")]
+        _record(values, "topology.neighbors", Port("neighbor", "index", 1),
+                keys, "neighbors", "selection", "neighborhood", cap, spec["neighbors"])
     if "fragments" in spec:
         mode = spec["fragments"]["mode"]
         keys = [] if pipeline is None else pipeline.fragment_inputs()
@@ -647,6 +657,9 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
             issue = ("conditional", actions, reason)
         _record(values, "topology.fragments", Port("node", "index", 1), keys, "fragments", "membership",
                 "fragment", issue)
+        if "max_neighbors" in spec["fragments"]:
+            _record(values, "topology.fragment_neighbors", Port("fragment_neighbor", "index", 1),
+                    ["topology.fragments", *keys], "fragments", "selection", "neighborhood", cap, spec["fragments"])
     current = {}
     banks = None
     if "roles" in spec:

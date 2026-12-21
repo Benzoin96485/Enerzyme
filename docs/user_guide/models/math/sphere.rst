@@ -204,6 +204,12 @@ concatenated paths for each output degree.
    T_p=\|r\|D_{\rm out}^{-1} C_p D_{\rm in}X,\qquad
    Y_{LMd}=\frac{\sum_{p\to L,c}W^L_{dpc}T_{pMc}}{\sqrt{|P_L|}}.
 
+Here the rotations use the direction of :math:`r\ne0`. For a degree-one
+position the Cartesian expression is bilinear,
+:math:`T_{pMc}(r,X)=\sum_{m,a} C^{LM}_{\ell m,1a} X_{\ell mc} r_a`.
+At the origin evaluate :math:`T_p(r+e_y,X)-T_p(e_y,X)` so the position
+derivative still equals the Cartesian contraction with the displacement.
+
 .. _eq-wigner:
 
 Recouple a relative solid harmonic

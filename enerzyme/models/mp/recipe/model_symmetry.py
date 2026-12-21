@@ -6,6 +6,7 @@ of EnergyReduce, refer to the previous versions even across an in-place name.
 """
 
 from dataclasses import asdict
+import math
 
 from e3nn import o3
 from torch import nn
@@ -14,6 +15,7 @@ from ... import layers as L
 from ...allscaip.geometry import BiKNNGeometryLayer
 from ...botnet.readout import _ScalarLinear, _ScalarMLP
 from ...equiformer.embedding import NodeEmbeddingNetwork
+from ...facto.geometry import FACTOFilters
 from ...layers.rbf import PathRadialLayer, SubgraphRadialLayer
 from ...layers.readout import _IdentityResidual
 from ...mace.blocks import GatedIrrepsMLP
@@ -124,6 +126,7 @@ _LAYER_RULE = {
     L.IsolatedAtomResidualLayer: "reference", L.FACTOEnergyReadout: "readout",
     L.GRACEEnergyReadout: "readout", L.NormalizedEnergyReadout: "readout",
     L.ZBLRepulsionEnergyLayer: "repulsion", L.ScreenedZBLRepulsionEnergyLayer: "repulsion",
+    L.StandardZBLRepulsionEnergyLayer: "repulsion",
     L.RandomAtomEmbedding: "species_embedding", L.OneHotAtomEmbedding: "species_embedding",
     L.EquiformerNodeEmbedding: "irrep_embedding",
     L.SimpleReadout: "readout", L.HierachicalReadout: "readout",
@@ -157,6 +160,48 @@ def _standard(module):
 def _scalar_maps(module):
     return all(type(m) in _SCALAR_MODULES and not (type(m) is nn.Dropout and m.training and m.p)
                for m in module.modules())
+
+
+def _embedding_contract(layer):
+    """Check the live scalar paths, including user-selectable activation factories."""
+    if type(layer) is L.NuclearEmbedding:
+        return ("_table" not in vars(layer) and
+                (not layer.use_electron_config or type(layer.config_linear) is nn.Linear))
+    if type(layer) is L.ElectronicEmbedding:
+        return (layer.attribute in ("charge", "spin") and _scalar_maps(layer.resblock)
+                and all(type(m) is nn.Linear for m in (layer.linear_q, layer.linear_k, layer.linear_v)))
+    if type(layer) is L.ChargeSpinEmbeddingLayer:
+        return (layer.attribute in ("charge", "spin") and "_embed" not in vars(layer)
+                and type(layer.Wq) is nn.Linear and type(layer.mlp) is nn.Sequential
+                and all(type(m) in (nn.Identity, nn.Linear, nn.SiLU, nn.ReLU, nn.Tanh, nn.Sigmoid, nn.GELU)
+                        for m in layer.mlp))
+    if type(layer) is L.AtomicStateEmbeddingLayer:
+        return (type(layer.element) is nn.Embedding and type(layer.project) in (nn.Linear, nn.Identity)
+                and type(layer.condition) is nn.Linear)
+    return True
+
+
+def _pair_contract(layer):
+    if type(layer) is L.ZBLRepulsionEnergyLayer and layer.switch_off is not None:
+        return (type(layer.switch_off) in (float, int) and math.isfinite(layer.switch_off)
+                and layer.switch_off > 0 and layer._switch is CUTOFF_REGISTER["smooth"])
+    if type(layer) in (L.ScreenedZBLRepulsionEnergyLayer, L.StandardZBLRepulsionEnergyLayer):
+        return layer.covalent_radii.ndim == 1 and type(layer.envelope_p) is int and layer.envelope_p >= 2
+    if type(layer) is L.RadialWindowLayer:
+        return (layer.envelope in ("none", "polynomial") and layer.attenuation in ("none", "covalent")
+                and "exponents" not in vars(layer) and math.isfinite(layer.cutoff_sr) and layer.cutoff_sr > 0)
+    if type(layer) is L.TSQDODispersionEnergyLayer:
+        return (not any(k in vars(layer) for k in ("_atomic_parameters", "_mixing", "_pair_energy", "_gamma_from_root"))
+                and (layer.cutoff_lr is None or layer._switch is CUTOFF_REGISTER["smooth"]))
+    if type(layer) is L.HirshfeldReadout:
+        return (type(layer.v_shift_embedding) is type(layer.q_embedding) is nn.Embedding
+                and all(type(m) in (nn.Sequential, nn.Identity, nn.Linear, nn.SiLU, nn.ReLU, nn.Tanh)
+                        for m in layer.transform.modules()))
+    if type(layer) is L.FACTORadialLayer:
+        return (type(layer.filters) is FACTOFilters and type(layer.filters.scalar_filter) is nn.Linear
+                and all(type(m) is nn.Linear for m in layer.filters.tensor_filters)
+                and not any(k in vars(layer.filters) for k in ("gaussian_basis", "pair_window")))
+    return True
 
 
 def _named_source(core):
@@ -398,7 +443,7 @@ def _layer_rule(layer):
         return None
     if rule == "ewald" and any(k in vars(layer) for k in ("_lattices", "_sites_and_modes", "_reciprocal_graph")):
         return None
-    if type(layer) is L.ElectronicEmbedding and not _scalar_maps(layer.resblock):
+    if not _embedding_contract(layer) or not _pair_contract(layer):
         return None
     if type(layer) is L.EdgeEnvelopeLayer and type(layer.window) is not Envelope:
         return None
@@ -506,6 +551,13 @@ class _Pipeline:
             for key in ("vij_lr", "cutoff_values_sr"):
                 if layer._name_mapping.get(key, key) not in self.fields:
                     reads.discard(key)
+        if type(layer) is L.ZBLRepulsionEnergyLayer and rule == "repulsion":
+            # The SpookyNet form consumes the upstream window if supplied.
+            # Otherwise it differentiates its own registered radial window.
+            if (layer._name_mapping["cutoff_values_sr"] not in self.fields
+                    and getattr(layer, "cutoff_fn", None) is not None
+                    and type(layer.cutoff_sr) in (float, int) and 0 < layer.cutoff_sr < math.inf):
+                reads.discard("cutoff_values_sr")
         inputs = {}
         for k in sorted(reads):
             # ElectronicEmbedding renames its output to charge_embedding or spin_embedding.
@@ -592,6 +644,12 @@ class _Pipeline:
                 port = _port(layer, field) if rule else Port("unknown", "unknown", 1)
             dependencies = [inputs["Za"], inputs[field]] if rule == "affine" else list(inputs.values())
             literal = dict(polarization=layer.polarization) if rule == "drude" else None
+            if rule == "repulsion":
+                if type(layer) is L.ZBLRepulsionEnergyLayer:
+                    window = "input" if "cutoff_values_sr" in inputs else "radial"
+                    literal = dict(window=window, switch_off=layer.switch_off)
+                else:
+                    literal = dict(window="covalent", exponent=layer.envelope_p)
             key = _record(self.values, f"{location}.{field}", port, dependencies, location,
                           info["operation"], rule, issue, literal)
             role = {"Dij": "Dij_lr", "vij": "vij_lr"}.get(field, field)
@@ -647,14 +705,23 @@ class _Pipeline:
         if rule == "center":
             return [read("Ra"), read("batch_seg")], rule, None
         if rule == "fragment":
-            return [], rule, None
+            # Membership and edge selection are locally fixed. The center,
+            # displacements and distances are recomputed from live coordinates.
+            if port.irrep in ("index", "mask"):
+                return [], rule, None
+            keys = [read("Ra"), read("batch_seg")]
+            if self.spec["fragments"]["center"] == "atomic_number":
+                keys.append(read("Za"))
+            return keys, rule, None
         if rule == "neighborhood":
-            keys = [*self.topology, read("vij_sr")]
+            keys = []
             if name == "neighbor_rbf":
                 key = read("rbf")
                 if self.values[key]["port"] != asdict(Port("edge", "0e", port.width)):
                     issue = ("unknown", ACTIONS, "Neighbor radial channels disagree with the edge basis.")
                 keys.append(key)
+            elif port.irrep not in ("index", "mask"):
+                keys.append(read("vij_sr"))
             return keys, rule, issue
         if rule == "multipoles":
             return [read("idx_i"), read("idx_j"), read("vij_lr")], rule, None
@@ -759,10 +826,52 @@ class _Pipeline:
             return self.topology
         return []
 
+    def check_axial_tables(self, name, program):
+        """The linear extension through zero requires the actual degree-one coupling."""
+        import torch
+        from ..equivariant.so2.paths import SO2_TP_givenl2, sparse_coefficients
+        from .axial import AxialFrame, _layout
+
+        lmax = program.sphere.lmax
+        paths, groups = _layout(lmax)
+        index, weight = sparse_coefficients(paths)
+        reason = f"Block {name} needs canonical axial frame and Clebsch-Gordan tables."
+
+        def check(indices, coefficients):
+            _expect(indices.device.type != "meta" and coefficients.device.type != "meta"
+                    and indices.dtype == torch.long and coefficients.is_floating_point()
+                    and not coefficients.requires_grad and torch.equal(indices.cpu(), index)
+                    and torch.equal(coefficients.cpu(), weight.to(dtype=coefficients.dtype)), reason)
+
+        if self.named is None:
+            frame = getattr(self.core.embed, "axial", None)
+            _expect(type(frame) is AxialFrame and frame.lmax == lmax and frame.groups == groups, reason)
+            check(frame.index, frame.weight)
+            return
+        embed = self.core.embed
+        _expect(embed.use_frames and embed.lmax == lmax and embed.paths == groups, reason)
+        owners = self.owners[self.spec["schedule"].index(name)]
+        bindings = self.binding["bindings"][name]
+        products = [op.outputs[0] for op in program.ops if op.kind == "path_mix"]
+        _expect(owners and products, reason)
+        for path in owners:
+            owner = self.core.get_submodule(path)
+            for key in products:
+                _expect(isinstance(bindings.get(key), str), reason)
+                try:
+                    table = owner.get_submodule(bindings[key])
+                except AttributeError as error:
+                    raise _Unsupported(reason) from error
+                _expect(type(table) is SO2_TP_givenl2 and table.l3_sequential == groups, reason)
+                check(table.selected_idx, table.CG_weight)
+
     def check_programs(self, programs):
         """Reject stale public recipe metadata without rebuilding trainable modules."""
         from .spherical_symmetry import TABLE_OPS, checked_tables
 
+        for name, program in programs.items():
+            if any(op.kind == "axial_product" for op in program.ops):
+                self.check_axial_tables(name, program)
         if self.named is not None:
             for name, program in programs.items():
                 if not any(op.kind in TABLE_OPS for op in program.ops):

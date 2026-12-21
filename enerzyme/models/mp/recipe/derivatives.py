@@ -14,6 +14,10 @@ from .symmetry import ACTIONS
 # The calculus is local to a smooth branch (fixed indices, masks and charts).
 _CHAIN = frozenset("""
     model_input initial input feature ReadoutHead RandomAtomEmbedding OneHotAtomEmbedding
+    NuclearEmbedding ElectronicEmbedding AtomicStateEmbeddingLayer ChargeSpinEmbeddingLayer GatherAtomEmbedding
+    ZBLRepulsionEnergyLayer ScreenedZBLRepulsionEnergyLayer StandardZBLRepulsionEnergyLayer
+    HirshfeldReadout TSQDODispersionEnergyLayer FACTORadialLayer FACTOEnergyReadout
+    IsolatedAtomResidualLayer RadialWindowLayer RoleReadout
     DistanceLayer RangeSeparationLayer GaussianRBFLayer BesselRBFLayer EdgeEnvelopeLayer ExpNormalSmearing
     BernsteinRBFLayer SphericalBesselRBFLayer
     AtomicAffineLayer ChargeConservationLayer ElectrostaticEnergyLayer GrimmeD3EnergyLayer
@@ -32,6 +36,13 @@ _CHAIN = frozenset("""
     irreps_harmonics irreps_linear irreps_tp irreps_fc irreps_gate irreps_rms_norm
     irreps_norm irreps_shifted_layer_norm irreps_dot irreps_scale irreps_batch_norm
     irreps_pack irreps_unpack irreps_embed irreps_bilinear_split irreps_channelwise
+    irreps_to_sphere sphere_to_irreps irreps_affine irreps_conditioned irreps_sigmoid_gate
+    irreps_square irreps_uuu normalized_silu euclidean_attention quadrature
+    harmonics unit_harmonics coupled_rms tensor_rms split_degrees isolated_copy dropout
+    neighbor_sender neighbor_receiver neighbor_harmonics neighbor_softmax mask_neighbors sum_neighbors
+    distance_divide gaussian_grid wigner_sum neighbor_value_sum axial_product path_mix
+    membership fragment_mean fragment_receiver fragment_sender sum_fragment_edges fragment_residual exp_normal
+    partition A2H A2L H2A bank_join write_bank restore degree_zero degree_dot normalize_receiver pair_radial_mlp
     add sub mul divide scale split split_widths concat norm dot linear linear_no_bias
     silu tanh gelu sigmoid shifted_softplus smooth_leaky_relu power_window windowed_sine
     sender receiver sum_receiver sum_sender mean_receiver transport_sum repeat_channels
@@ -47,7 +58,7 @@ _CHAIN = frozenset("""
 """.split())
 _SWITCHES = {
     "range", "spin_cap", "spin_frame", "biknn", "fragment", "cloud_pairs",
-    "rotate", "lift", "edge_frame", "ewald", "drude",
+    "rotate", "lift", "edge_frame", "ewald", "drude", "neighborhood", "axial", "repulsion",
 }
 
 
@@ -94,6 +105,30 @@ def _live(values, roots):
     return sorted(seen)
 
 
+def _coordinate_activity(values, live):
+    """Structural paths from Ra on the fixed branch, independent of AD approval."""
+    active = {}
+    needed = set(live)
+    for key, node in values.items():
+        if key not in needed:
+            continue
+        irrep = node["port"]["irrep"]
+        if key == "input.Ra":
+            state = "tracked"
+        elif node["operation"] == "model_input":
+            state = "fixed"
+        elif irrep in ("index", "mask") or irrep.startswith("rows:"):
+            state = "discrete"
+        else:
+            sources = {active.get(k, "unknown") for k in node["inputs"]}
+            if "unknown" in sources or (node["rule"] is None and _contract(node)):
+                state = "unknown"
+            else:
+                state = "tracked" if "tracked" in sources else "fixed"
+        active[key] = state
+    return active
+
+
 def analyze_derivatives(report):
     """Separate final wiring, source reverse-mode covariance and true gradients."""
     outputs = report["outputs"]
@@ -103,7 +138,7 @@ def analyze_derivatives(report):
         continuity=dict(status="unknown", sites=[]), diagnostics=[],
         assumptions=[
             "First coordinate derivatives of each energy column on an open differentiable branch. "
-            "Indices, masks, cutoffs and frame charts stay on corresponding branches. No detached polar charts. "
+            "Indices, masks, cutoffs and frame charts stay on corresponding branches. Hold random draws fixed. "
             "One forward call with fixed incoming state. Differentiate current batch statistics in training, "
             "holding saved statistics fixed in evaluation.",
             "Use ordinary chain rules for the listed operations. Excludes floating point, custom execution "
@@ -123,10 +158,12 @@ def analyze_derivatives(report):
     result["force_binding"] = "certified"
     live = _live(values, [energy])
     result["energy_inputs_checked"] = len(live)
+    result["coordinate_activity"] = _coordinate_activity(values, live)
     problems = result["diagnostics"]
     for key in live:
         node = values[key]
-        if node["rule"] in _SWITCHES:
+        extrema = node["operation"] == "vector_norm" and node.get("literal", {}).get("norm_type") == "max_min"
+        if node["rule"] in _SWITCHES or extrema or node["operation"] == "channel_max":
             result["continuity"]["sites"].append(key)
         issue = _contract(node)
         if issue:

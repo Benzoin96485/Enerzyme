@@ -9,7 +9,9 @@ import torch
 from enerzyme.models import layers as L
 from enerzyme.models.mp.graph import GraphContext
 from enerzyme.models.mp.nonlocal_.attention import EuclideanAttentionAggregate
-from enerzyme.models.mp.recipe import analyze_symmetry, load_recipe, require_symmetry, symmetry_obligations
+from enerzyme.models.mp.recipe import (
+    analyze_symmetry, load_recipe, require_gradient_consistency, require_symmetry, symmetry_obligations,
+)
 from enerzyme.models.mp.recipe.views import Views
 from test_model_symmetry import CONFIG, _batch, _entry, _forward, _model
 
@@ -89,7 +91,9 @@ def test_fragment_membership_and_precomputed_control():
 def test_unmasked_neighbor_coefficients_block_the_sum():
     spec = _model("e2former").recipe_spec
     report = analyze_symmetry(spec, assume_spherical_activation=True)
-    require_symmetry(report, "SE(3)", "permutation")
+    require_symmetry(report, "SE(3)")
+    with pytest.raises(ValueError, match="distance tie"):
+        require_symmetry(report, "permutation")
     lines = spec["blocks"]["short1"]["ops"]
     sequence = next(line["sequence"] for line in lines if isinstance(line, dict)
                     and line["sequence"][-1][1] == "wigner_sum")
@@ -98,6 +102,23 @@ def test_unmasked_neighbor_coefficients_block_the_sum():
     report = analyze_symmetry(spec, assume_spherical_activation=True)
     with pytest.raises(ValueError, match="padded slots"):
         require_symmetry(report, "rotation")
+
+
+def test_axial_product_uses_the_direction_which_created_the_frame():
+    model = _model("e2former_v2")
+    require_gradient_consistency(analyze_symmetry(model))
+    model.embed.axial.index[0] += 1
+    with pytest.raises(ValueError, match="canonical axial"):
+        require_gradient_consistency(analyze_symmetry(model))
+    spec = deepcopy(model.recipe_spec)
+    lines = spec["blocks"]["short1"]["ops"]
+    seq = next(line["sequence"] for line in lines if isinstance(line, dict)
+               and line["sequence"][-1][1] == "path_mix")
+    row = next(i for i, op in enumerate(seq) if op[1] == "axial_product")
+    seq[row][2] = "other"
+    seq.insert(row, ["other", "sub", "node_position", "node_position"])
+    with pytest.raises(ValueError, match="shared node_position frame"):
+        analyze_symmetry(spec)
 
 
 @pytest.mark.parametrize("name", ["e2former_v3", "e2former_v3_flash"])
@@ -127,7 +148,7 @@ def test_partition_routes_and_live_assumptions(name):
 
 @pytest.mark.parametrize("name,reason", [
     ("allscaip", "Raw degree-one"), ("spinconv", "spin grid"),
-    ("dpa4", "positive epsilon"), ("tece", "positive epsilon"), ("e2former_v2", "axial frame"),
+    ("dpa4", "positive epsilon"), ("tece", "positive epsilon"),
 ])
 def test_ideal_activation_cannot_discharge_other_obligations(name, reason):
     report = analyze_symmetry(_model(name), assume_spherical_activation=True)

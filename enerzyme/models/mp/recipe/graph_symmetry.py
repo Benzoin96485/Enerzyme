@@ -6,7 +6,8 @@ RULES = {
     "neighbors": "Reindex the valid neighbor slots and their sources. Masking, softmax and sums respect this action.",
     "fragment": "With co-transformed membership, means, weighted centers and bipartite incidences reindex.",
     "wigner_sum": "Couple centered solid harmonics by Clebsch-Gordan maps, then sum using scalar head weights.",
-    "axial": "In a bond-aligned basis the polar factor has order zero. Couple each order then rotate back.",
+    "axial": "Align a centered vector, couple order zero and rotate back. Canonical first-order "
+             "Clebsch-Gordan paths cancel roll and give T(p+h)-T(h)=T(p), including at p=0.",
     "rows": "The index map reindexes on both its source and target domains. Gather or scatter along that map.",
     "reverse": "The unique reversed endpoint pair and opposite image displacement identify the same reverse edge.",
     "views": "Select corresponding edges by distance. Angles and unsigned dihedrals use inner products and norms.",

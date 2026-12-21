@@ -478,6 +478,123 @@ the external XPaiNN dependency. Each row describes one backend and mode.
 ``with_spherical_assumption`` records a separate opt-in result. The script
 performs static checks and leaves measured force errors to numerical tests.
 
+Trace a coordinate derivative
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Start with the energy operands. For example, the following query separates
+the discrete assignment of atoms to fragments from the coordinates that
+determine a fragment distance.
+
+.. code-block:: python
+
+   from enerzyme.models.ff import build_model
+   from enerzyme.models.mp.recipe import analyze_symmetry
+
+   report = analyze_symmetry(build_model("visnet_lsrm", verbose=0).eval())
+   ad = report["derivatives"]
+   for key, state in ad["coordinate_activity"].items():
+       node = report["values"][key]
+       if node["rule"] == "fragment" and node["operation"] in ("membership", "input"):
+           print(key, state, node["inputs"])
+
+``tracked`` means that a continuous input path from ``Ra`` exists in
+the source graph. Its derivative can still vanish. ``fixed`` covers
+external data held constant and quantities computed from those data alone.
+``discrete`` marks derived indices and masks held fixed on the current
+branch. ``unknown`` flags missing information. Every live operand still
+needs its own derivative contract. The labels describe structural dependence
+even when a reverse rule drops a term.
+
+**Embedding and readout.** A species table and the totals :math:`Q_b,S_b`
+are fixed under coordinate differentiation. With fixed keys and values,
+an electronic embedding can still depend on an incoming feature :math:`h_i`.
+For queries :math:`q_i=W_q h_i+b_q` and molecular keys :math:`k_b`, the
+softplus variant uses
+
+.. math::
+
+   a_i=\operatorname{softplus}(q_i^\mathsf{T}k_b/\sqrt d),\qquad
+   t_i=\frac{a_i}{\epsilon+\sum_{j\in b}a_j}\,v_b .
+
+Both occurrences of :math:`a` contribute to the derivative. A molecule's
+row is selected by its label, even when atoms from different molecules
+are interleaved. In SO3LR the learned Hirshfeld volumes :math:`h` feed the
+dispersion term. Its gradient includes
+:math:`(D_R h)^\mathsf{T}\partial_h E_{\rm disp}` in addition to the
+direct distance response.
+
+**Fragments and neighbor caps.** For a fixed assignment :math:`g(i)`,
+let :math:`w_i` be one or the atomic number. In uncentered coordinates
+
+.. math::
+
+   c_g=\frac{\sum_{i:g(i)=g} w_i R_i}{W_g},\qquad
+   W_g=\sum_{i:g(i)=g}w_i,\qquad
+   \frac{\partial c_g}{\partial R_i}=
+      \mathbf{1}_{g(i)=g}\frac{w_i}{W_g}I_3 .
+
+If the input is centered first, subtract the derivative of the molecular
+mean. This cancels in :math:`c_g-R_j` when both points belong to the same
+molecule. Cached membership and edge indices are safe to reuse on this
+branch only if the centers and offsets are recomputed from live positions.
+When the closest :math:`K` sources are kept, a strict gap
+:math:`r_{(K)}<r_{(K+1)}` suffices for a unique retained subset. At a tie,
+reordering can exchange two sources with different features. The checker
+requires corresponding selected rows for atom permutation, even under the
+exact spherical activation hypothesis.
+
+For a fixed padding mask let :math:`p` be the softmax over logits with
+invalid entries replaced by a constant. The reduction uses
+:math:`y=\sum_{j\ {\rm valid}}p_j v_j`. For valid :math:`i`,
+:math:`\partial y/\partial z_i=p_i(v_i-y)`. Invalid logits and values
+have zero response, including on an entirely padded row.
+
+**Screened repulsion.** A directed ZBL contribution with fixed species
+and distance :math:`r` has a constant prefactor :math:`C`, a screened
+sum :math:`\Phi(r)=\sum_k c_k\exp(-b_k r/a)`, a clamped denominator
+:math:`s=\max(r,\delta)` and window :math:`w`. On a smooth branch,
+
+.. math::
+
+   U=C\frac{w\Phi}{s},\qquad
+   U'=C\left(\frac{w'\Phi+w\Phi'}{s}-\frac{w\Phi s'}{s^2}\right).
+
+The report records an upstream window, an internal radial window or a
+covalent-radius envelope. With a second smooth switch the product rule
+applies to both factors. Omitting a silent pair preserves the first
+derivative where both its window and window derivative vanish.
+
+**Axial charts and switching surfaces.** In E2Former-V2, rotate a
+nonzero centered vector :math:`p` to the central axis, couple its order-zero
+component and undo the rotation. Near either pole first apply the proper
+rotation :math:`A(x,y,z)=(y,x,-z)`. If :math:`R` aligns :math:`Ap`, the
+input action is :math:`D^\ell(R)D^\ell(A)`. Any residual roll cancels
+through the order-preserving coupling. This avoids differentiating a
+singular Euler angle at a nonzero pole.
+
+At the origin differentiating the norm alone would give zero. For
+canonical degree-one Clebsch–Gordan paths, the full product :math:`T(p,h)`
+is bilinear in the position and the feature :math:`h`. The implementation
+uses the identity
+
+.. math::
+
+   T(p,h)=T(p+e_y,h)-T(e_y,h),\qquad
+   \mathrm{d} T(0,h)[u,v]=T(u,h).
+
+The shifted frame stays regular. The second term is the unrotated sparse
+order-zero coupling, with the same feature dependence as the first term
+at zero. Both terms participate in AD. The checker compares the live path
+indices, multiplicities and frozen coefficients with the canonical tables
+before using this argument. As elsewhere, this proof treats the standard
+tables as ideal mathematical coefficients. It gives no rounding error bound.
+
+Check ``continuity.sites`` before interpreting a finite difference.
+For example, ``vector_norm`` in ``max_min`` mode depends on the smallest
+and largest channel norms. A change of extremal channel can change the
+slope even when every neighbor and fragment stays fixed. Compare successively
+smaller steps on the same branch before attributing a discrepancy to AD.
+
 Audit one instruction at a time
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
