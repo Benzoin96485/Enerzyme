@@ -152,8 +152,28 @@ Dot and length return one scalar per copy. Optional component shift
    D_c=\sum_m X_{mc}Y_{mc},\qquad
    r_c=\sqrt{\sum_m(X_{mc}+\delta)^2}+b .
 
-A nonzero component shift on a non-scalar field changes exact rotational
-symmetry. Preserve it only when that convention is intended.
+For a single copy of dimension :math:`d=2\ell+1`, let
+:math:`u=\delta\mathbf 1_d`. A nonzero :math:`u` selects a direction
+when :math:`\ell>0` and breaks inversion on odd copies, including
+:math:`0o`. The scalar offset :math:`b` cancels. For an orthogonal
+action :math:`T` the reverse triangle inequality gives
+
+.. math::
+
+   |r(Tx)-r(x)|\le\|T^\top u-u\|_2\le 2\sqrt d\,|\delta|.
+
+Small value errors alone give little control over forces. For odd
+parity, take :math:`T=-I` and :math:`\delta\ne0`. At :math:`x=0`
+the value difference vanishes, yet
+
+.. math::
+
+   \left.\nabla_x\big[r(-x)-r(x)\big]\right|_{x=0}
+       =-2u/\|u\|_2 .
+
+The norm of this local derivative defect is two for every nonzero
+shift. The coordinate derivative of a full energy also depends on
+the surrounding layers.
 
 Write :math:`U` for the field after any even-scalar centering. A shared
 denominator per normalization group gives

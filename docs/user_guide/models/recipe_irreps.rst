@@ -211,8 +211,12 @@ Its ``edge_irreps`` parameter selects the emitted harmonic layout.
 * ``irreps_dot`` contracts matching copies from two identical layouts.
   ``irreps_norm`` returns the length of each copy. Its optional
   ``component_shift`` precedes the norm and ``offset`` follows it.
-  The xPaiNN example reproduces its small component shift. Omit the
-  shift for a strictly invariant norm.
+  The XPaiNN example reproduces its small component shift. See the
+  :ref:`value bound and derivative counterexample <eq-ir-norm>`.
+  For a strictly invariant gate, see
+  :download:`moment_normalization.yaml <../../../enerzyme/config/recipes/moment_normalization.yaml>`.
+  It applies a sigmoid to the unshifted lengths and scales each complete
+  copy before taking a dot product.
 * ``irreps_batch_norm`` applies e3nn batch normalization to packed features.
   ``irreps_shifted_layer_norm`` centers even scalars, normalizes each row by
   the root mean square of its irrep lengths and learns one weight per copy.
@@ -327,6 +331,16 @@ higher degrees, the historical split mixes components across degrees
 and can change the energy under rotation. To match the recipe from the
 native Core, set ``copy_major: true`` in both ``nonlinear_kwargs`` and
 ``ff_nonlinear_kwargs``.
+
+The checker traces each output separately. For higher blocks of
+flattened widths :math:`w_j`, write :math:`s_j=\sum_{i<j}w_i` and
+:math:`W=\sum_i w_i`. After removing scalars, factor
+:math:`k\in\{0,1\}` starts block :math:`j` at
+:math:`kW+s_j` in copy-major order. The legacy start is
+:math:`2s_j+kw_j`. A change in degree or magnetic index violates the
+rotation rule. A parity mismatch violates inversion. The leading scalar
+outputs are independent of this choice. Switching layouts can change
+predictions even with identical parameter tensors.
 
 Spherical cluster expansions
 -----------------------------

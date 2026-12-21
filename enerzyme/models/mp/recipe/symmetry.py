@@ -74,6 +74,14 @@ _RULES = {
     "shell_invariants": "Multinomial weights reconstruct full contractions of the symmetric Cartesian tensors.",
     "edge_frame": "Center coordinates on the molecule or neighborhood. The two cross products give axial and polar axes.",
     "frame_pair": "Project each polar endpoint on polar, axial and polar axes. Take the absolute axial component.",
+    "frame_reduce": "The central projection on the axial axis changes sign under inversion. Its absolute "
+                    "value and both polar projections are scalars in a co-transforming node frame.",
+    "axial_linear": "In a bond frame, a shared real map on each signed order pair commutes with changes "
+                    "of transverse axes. Conjugate the result back to the global frame.",
+    "degree_projection": "The RMS over a complete degree and all channels is invariant. Apply the same "
+                         "channel projection and optional gain at every magnetic order of that degree.",
+    "graph_softmax": "Normalized exponentials commute with a permutation within each molecular segment.",
+    "graph_drop_path": "A single scalar mask per molecule commutes with every spatial representation.",
     "performer": "Project scalar features with a shared fixed matrix and use symmetric within-molecule reductions.",
     "nonlocal": "A shared phase shift cancels in query-key products. Molecular sums commute with reindexing.",
     "linear": "A shared channel matrix commutes with the spatial action. Bias requires 0e.",
@@ -83,6 +91,12 @@ _RULES = {
     "scalar": "A row-wise function of invariant scalars is invariant.",
     "softmax": "Scalar scores normalize over a permuted receiver segment.",
     "norm": "Orthogonal transformations preserve the squared norm and the scalar regularizer.",
+    "copy_norm": "Each complete copy has an invariant length. A shift before the norm must be fixed "
+                 "by the action. A scalar offset after the norm is invariant.",
+    "copy_normalization": "Center and bias only even scalars. Normalize using invariant copy lengths "
+                          "and scale entire irreps, including in the zero branch.",
+    "batch_normalization": "Batch statistics reduce over corresponding rows. Means and biases affect "
+                           "only even scalars. Each variance and gain acts on a complete copy.",
     "l1": "Absolute component sums are invariant under inversion but depend on the coordinate axes.",
     "dot": "The inner product pairs two copies of the same orthogonal representation.",
     "contract": "Each summed spatial index pairs identical orthogonal actions. Free axes retain their actions.",
@@ -131,6 +145,11 @@ _OPERATIONS = {
     **dict.fromkeys(("linear", "linear_no_bias", "zero_linear", "zero_linear_no_bias", "species_linear"), "linear"),
     **dict.fromkeys(("add", "sub", "concat", "split"), "channels"),
     "bilinear": "bilinear",
+    "frame_reduce": "frame_reduce", "axial_linear": "axial_linear", "degree_projection": "degree_projection",
+    "graph_softmax": "graph_softmax", "graph_drop_path": "graph_drop_path",
+    "lebedev_product": "spherical_quadrature",
+    **dict.fromkeys(("abs", "asinh", "channel_bias", "channel_max", "coordination", "coordination_scale",
+                     "mish", "mix_modes", "silut", "where_lt"), "scalar"),
     **dict.fromkeys(("silu", "shifted_softplus", "radial_mlp", "power_window", "windowed_sine",
                      "clamp", "tanh", "gelu", "relu", "leaky_relu", "softplus", "normalized_silu", "tempered",
                      "sqrt", "sqrt_offset", "rsqrt_offset", "switch_window", "divide_offset", "gated_mlp",
@@ -188,6 +207,8 @@ _OPERATIONS = {
                      "irreps_depthwise", "irreps_depthwise_shared"), "tensor_product"),
     "irreps_gate": "irrep_gate", "irreps_sigmoid_gate": "irrep_gate", "irreps_symmetric": "symmetric",
     "irreps_layer_norm": "sphere_norm", "irreps_rms_norm": "sphere_norm",
+    "irreps_norm": "copy_norm", "irreps_shifted_layer_norm": "copy_normalization",
+    "irreps_batch_norm": "batch_normalization", "irreps_scale": "gate", "irreps_dot": "dot",
     "degree_modulate": "gate", "degree_mix": "degree_mix", "degree_scalars": "layout",
     "weighted_channels": "gate", "channel_product": "tensor_product", "sphc_gate": "gate",
     "sparse_cg": "tensor_product", "irreps_channelwise": "tensor_product",
@@ -279,6 +300,34 @@ def _representations(values, spec=None):
     return actions
 
 
+def _split_issue(options, right):
+    """Test the actual slices against the two copies of the source layout."""
+    from e3nn.o3 import Irreps
+
+    higher = Irreps(options["out"])[1:]
+    source = higher + higher
+    failures = {}
+    for (_, target), block in zip(higher, higher.slices()):
+        width = block.stop - block.start
+        start = 2 * block.start + int(right) * width
+        for (_, actual), part in zip(source, source.slices()):
+            offset = max(start, part.start)
+            if offset >= min(start + width, part.stop):
+                continue
+            # A component selection between irreps intertwines rotations
+            # only when it copies whole multiplets with matching m indices.
+            if actual.l != target.l or (start - part.start) % target.dim:
+                failures.setdefault("rotation", offset)
+            if actual.p != target.p:
+                failures.setdefault("inversion", offset)
+    if failures:
+        side = "right" if right else "left"
+        details = ", ".join(f"{a} at component {i}" for a, i in failures.items())
+        return ("violated", tuple(failures),
+                f"Degree-major slicing of the two higher-degree copies breaks {details} in the {side} "
+                "factor (zero-based, excluding scalars). Use copy_major: true for new weights.")
+
+
 def _local(op, ports, sphere, output, *, stochastic=True):
     if op.kind in grids.GRIDS or (op.kind in grids.GRID_MAPS and any(p.irrep.startswith("grid:") for p in ports)):
         return None, ("unknown", ("rotation", "inversion"),
@@ -300,7 +349,7 @@ def _local(op, ports, sphere, output, *, stochastic=True):
             continue
         if rule == "field" and port.domain == "operator" and port.irrep in ("multipole:3", "multipole:4"):
             continue
-        if rule == "frame_pair" and port.domain == "edge" and port.irrep == "frame":
+        if rule in ("frame_pair", "frame_reduce") and port.irrep == "frame":
             continue
         if port.domain in ("edge", "node") and port.irrep.startswith(("density:", "monomials:")):
             if rule in ("monomial", "shell", "shell_invariants", "gate", "gather", "reduce", "scale", "channels"):
@@ -326,12 +375,26 @@ def _local(op, ports, sphere, output, *, stochastic=True):
         return None, ("unknown", ACTIONS, f"{op.kind} requires a contract for the stochastic masks.")
     if op.kind == "channel_scale" and output.irrep.startswith("irreps:"):
         return None, ("unknown", ACTIONS, "Independent gains on flat magnetic components need not agree.")
-    if op.kind == "irreps_bilinear_split" and not op.literal.get("copy_major", True):
-        from e3nn.o3 import Irreps
+    if op.kind in ("irreps_norm", "irreps_shifted_layer_norm") and op.literal.get("component_shift", 0):
+        from .irreps import _layout
 
-        if len(Irreps(op.literal["out"])[1:]) > 1 and output.irrep != "0e":
-            return None, ("unknown", ("rotation", "inversion"),
-                          "Degree-major slicing can split complete irreps in the copy-major source.")
+        layout = _layout(ports[0])
+        broken = []
+        if any(m and ir.l for m, ir in layout):
+            broken.append("rotation")
+        if any(m and ir.p == -1 for m, ir in layout):
+            broken.append("inversion")
+        if broken:
+            return rule, ("violated", tuple(broken),
+                          "A nonzero component_shift before taking lengths picks a direction for l > 0 "
+                          "and changes the length under inversion for odd parity. Use a post-norm offset.")
+    if op.kind == "irreps_bilinear_split" and output.irrep != "0e" and not op.literal.get("copy_major", True):
+        return rule, _split_issue(op.literal, output == ports[-1])
+    if op.kind == "graph_drop_path" and stochastic and op.literal:
+        return rule, ("conditional", ACTIONS, "The same graph mask must be used on each transformed molecule.")
+    if op.kind == "axial_linear":
+        return rule, ("conditional", ("rotation", "inversion"),
+                      "The regularized quaternion must align the bond exactly and define an orthogonal frame.")
     if op.kind in ("wigner_sum", "path_mix"):
         return rule, ("unknown", ("inversion",),
                       "The SO(3) coupling paths can mix opposite inversion parities at the same output degree.")
@@ -414,6 +477,9 @@ def _input(spec, name, port, *, initial=False):
         return "neighborhood" if port.domain == "neighbor" else "fragment", None
     if not initial and name == "field_operator" and "multipoles" in spec:
         return "multipoles", None
+    if not initial and "local_frame" in spec and name == "node_frame":
+        return "edge_frame", ("conditional", ("rotation", "inversion"),
+                              "An empty neighborhood or centroid distance below 1e-6 selects fixed world axes.")
     if not initial and "local_frame" in spec and name in ("edge_frame", "frame_direction"):
         return "edge_frame", None
     if not initial and (rows.domain(port.domain) or port.irrep.startswith("rows:")):
@@ -633,7 +699,7 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
             keys = list(op.inputs)
             # These operations also read a direction from the geometry provider.
             if op.kind in _FRAME_OPS or op.kind in ("harmonics", "unit_harmonics", "irreps_harmonics",
-                                                    "irreps_so3_harmonics", "transport_sum"):
+                                                    "irreps_so3_harmonics", "transport_sum", "axial_linear"):
                 keys.append("direction")
             inputs = [read(k) for k in keys]
             ports = [program.ports[k] for k in (*keys, *op.outputs)]

@@ -6,6 +6,7 @@ All coefficient inputs and angularly constant gates remain proof premises.
 """
 
 GRIDS = {"s2_grid", "s2_project", "s2_swiglu"}
+TABLE_OPS = GRIDS | {"lebedev_product"}
 _NONLINEAR = {"silu", "shifted_softplus", "sigmoid", "gelu"}
 GRID_MAPS = _NONLINEAR | {
     "linear", "linear_no_bias", "mul", "add", "sub", "split", "split_widths", "concat", "scale", "divide",
@@ -70,12 +71,12 @@ def _grid_path(values, root, output, degree):
 
 def quadrature(values, op, inputs, output, sphere):
     """Return the local proof, including failed sufficient conditions, for a complete projection."""
-    if op.kind not in ("s2_project", "s2_swiglu"):
+    if op.kind not in ("s2_project", "s2_swiglu", "lebedev_product"):
         return None
     local = output.irrep == "local"
     degree = sphere.mmax if local else sphere.lmax
-    if op.kind == "s2_swiglu":
-        # The SiLU and sigmoid consume angularly constant channels. Only the
+    if op.kind in ("s2_swiglu", "lebedev_product"):
+        # Gates and additive shifts are angularly constant. Only the
         # product of the two sampled halves contributes to the angular band.
         boundary, bands, nonlinear = inputs, {}, True
         band = 2 * degree
@@ -86,11 +87,12 @@ def quadrature(values, op, inputs, output, sphere):
         boundary, bands, nonlinear = path
         band = bands[inputs[0]]
 
-    if op.literal.get("quadrature") == "lebedev":
-        from ..equivariant.s2.lebedev import resolve_lebedev_precision
+    if op.kind == "lebedev_product" or op.literal.get("quadrature") == "lebedev":
+        from ..equivariant.s2.lebedev import LEBEDEV_PRECISION_TO_NPOINTS, resolve_lebedev_precision
 
         limit = resolve_lebedev_precision(sphere.lmax)
-        grid = dict(family="lebedev", points=values[inputs[0]]["port"]["coefficients"], table_dtype="float32")
+        grid = dict(family="lebedev", points=LEBEDEV_PRECISION_TO_NPOINTS[limit],
+                    table_dtype="float64" if op.kind == "lebedev_product" else "float32")
         antipodes = True
     else:
         n, m = op.literal["grid" if op.kind == "s2_swiglu" else "resolution"]
@@ -165,6 +167,30 @@ def checked_tables(program, fn, *, paths=None):
     sphere = program.sphere
     samples, pairs = {}, {}
     for op in program.ops:
+        if op.kind == "lebedev_product":
+            from .polar import _LebedevProduct
+
+            key = op.name
+            layer = resolve(key)
+            if type(layer) is not _LebedevProduct:
+                raise ValueError(f"Unverified antipodal product at {key}.")
+            expected = _LebedevProduct(sphere.lmax)
+            for name in ("even", "odd", "weights"):
+                check(getattr(layer, name), getattr(expected, name))
+            for name in ("order", "restore"):
+                index = getattr(layer, name)
+                if (index.dtype != torch.long or index.device.type == "meta"
+                        or not torch.equal(index.cpu(), getattr(expected, name))):
+                    raise ValueError(f"Noncanonical antipodal indices at {key}.")
+            # Expand the compressed pairs only for certification. Use the
+            # same weighted transpose as grid_product before halving each
+            # pair weight in double precision. Bound the bilinear part.
+            even, odd, weights = (t.detach().cpu() for t in (layer.even, layer.odd, layer.weights))
+            restore = layer.restore.cpu()
+            sample = torch.cat((torch.cat((even, odd), 1), torch.cat((even, -odd), 1)), 0)[:, restore]
+            project = (sample.T * weights.repeat(2)).double() * 0.5
+            pairs[key] = sample, project
+            continue
         if op.kind not in GRIDS:
             if op.kind in GRID_MAPS and program.ports[op.name].irrep.startswith("grid:"):
                 kind = pointwise.get(op.kind)

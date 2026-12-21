@@ -170,6 +170,28 @@ def test_nonpolynomial_antipodal_maps_only_need_rotation_assumption(name):
     assert all(s["actions"] == ["rotation"] for s in report["spherical_activation_assumptions"].values())
 
 
+def test_antipodal_product_has_exact_degree_and_checked_compressed_tables():
+    from test_recipe import full_model
+
+    spec = _recipe([["fields", "degree_projection", "s", {"width": "2C", "eps": 0.1}],
+                    ["product", "lebedev_product", "fields", "x"],
+                    ["scalar", "degree", "product", 0]], {"x": "scalar", "s": "product"},
+                   sphere=dict(lmax=2, mmax=1, edge_sign=1))
+    model = full_model(spec, True).double()
+    report = analyze_symmetry(model, bound_spherical_products=True)
+    require_symmetry(report, "E(3)", "permutation")
+    site = report["spherical_quadrature"]["0.demo.product"]
+    assert site["integrand_band"] == 6 <= site["exact_through"]
+    assert site["product_bound"]["unit_value_bound"] < 1e-10
+    layer = model.blocks[0].fn.op_product
+    for table in (layer.even, layer.odd, layer.weights, layer.order, layer.restore):
+        before = table.clone()
+        table[0] += 1
+        with pytest.raises(ValueError, match="Noncanonical"):
+            require_symmetry(analyze_symmetry(model), "rotation")
+        table.copy_(before)
+
+
 def test_changed_live_projector_and_masks_cannot_borrow_the_ideal_proof():
     model = _model("equiformer_v3")
     fn = model.blocks[1].fn

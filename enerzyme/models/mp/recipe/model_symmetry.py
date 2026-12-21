@@ -683,7 +683,7 @@ class _Pipeline:
                 keys.append(key)
             return list(dict.fromkeys(keys)), rule, issue
         if rule == "edge_frame":
-            return [*self.topology, read("vij_sr"), read("Ra"), read("batch_seg"), read("N")], rule, None
+            return [*self.topology, read("vij_sr"), read("Ra"), read("batch_seg"), read("N")], rule, issue
         if name == "sh":
             return [read("vij_sr")], "harmonics", None
         if name == "bond_vector" and self.spec.get("sphere_backend") == "quaternion" and "edge_frame_vector" in self.fields:
@@ -741,7 +741,7 @@ class _Pipeline:
             return [self.read(self.core, "Za", "Core")]
         if op.kind == "edge_reverse":
             return [*self.topology, self.read(self.core, "vij_sr", "Core")]
-        if op.kind == "performer":
+        if op.kind in ("performer", "graph_softmax", "graph_drop_path"):
             return [self.read(self.core, "batch_seg", "Core")]
         if op.kind == "euclidean_attention":
             return [self.read(self.core, k, "Core") for k in ("Ra", "batch_seg")]
@@ -750,7 +750,7 @@ class _Pipeline:
             return [self.read(self.core, "Za", "Core"), *rows]
         if rule == "balance":
             return [self.read(self.core, "batch_seg", "Core")]
-        if rule in ("rotate", "lift"):
+        if rule in ("rotate", "lift", "axial_linear"):
             _expect(self.core._name_mapping.get("edge_rot_mat", "edge_rot_mat") not in self.fields,
                     "An external edge frame needs an alignment and coordinate derivative contract.")
             if self.spec.get("sphere_backend") == "quaternion" and "edge_frame_vector" in self.fields:
@@ -761,11 +761,11 @@ class _Pipeline:
 
     def check_programs(self, programs):
         """Reject stale public recipe metadata without rebuilding trainable modules."""
-        from .spherical_symmetry import GRIDS, checked_tables
+        from .spherical_symmetry import TABLE_OPS, checked_tables
 
         if self.named is not None:
             for name, program in programs.items():
-                if not any(op.kind in GRIDS for op in program.ops):
+                if not any(op.kind in TABLE_OPS for op in program.ops):
                     continue
                 index = self.spec["schedule"].index(name)
                 paths = self.binding["bindings"].get(name)
@@ -788,7 +788,7 @@ class _Pipeline:
                 description.pop("fixed_inputs")
             _expect(expected is not None and description == expected["program"],
                     f"Source block {name} differs from the program used to build this Core.")
-            if any(op.kind in GRIDS for op in lowered.ops):
+            if any(op.kind in TABLE_OPS for op in lowered.ops):
                 try:
                     self.product_tables[name] = checked_tables(lowered, self.core.blocks[index].fn)
                 except ValueError as error:

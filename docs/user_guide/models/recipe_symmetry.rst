@@ -478,6 +478,49 @@ the external XPaiNN dependency. Each row describes one backend and mode.
 ``with_spherical_assumption`` records a separate opt-in result. The script
 performs static checks and leaves measured force errors to numerical tests.
 
+Audit one instruction at a time
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To find a missing rule, start with a public instruction name. From the
+repository root, run
+
+.. code-block:: bash
+
+   python -m scripts.audit_recipe_contracts --cases cases.csv > contracts.csv
+
+``contracts.csv`` lists each spelling in the JSON schema. The first
+three counts separate inline recipes, standalone examples and the
+external XPaiNN recipe. Reading the last one requires only its YAML.
+Each block declaration counts once, even if it runs at multiple steps.
+The partial Modelhub example is excluded.
+
+``cases.csv`` gives a file, step and source location for each distinct
+case. The signature includes the normalized instruction, literal,
+typed inputs and outputs, repeated operands, sphere and edge convention.
+Different local outcomes of the same signature have separate witnesses.
+The inventory measures options exercised by these documents. Further
+widths, layouts, parameter combinations and compiled specializations may
+need additional checks.
+
+* ``local_pass`` requires all outputs to pass all four local actions.
+  ``unknown``, ``conditional`` and ``violated`` count cases with at least
+  one such obligation. These columns can overlap. A downstream operator
+  can pass locally even when an input has an unresolved premise.
+* ``ad_reviewed`` counts cases where each output has a first-derivative
+  contract on the smooth branch. The per-output ``contracts`` field
+  records the reason for each gap. A consistent derivative can coexist
+  with a symmetry violation. For instance, the historical EquFlashV2
+  split differentiates the slices it actually took.
+* When evaluating a single energy, hold the incoming module state fixed.
+  Differentiate batch means and variances computed from the current
+  training batch. Evaluation uses fixed saved statistics. Effects of an
+  update on the next batch lie outside this derivative.
+
+For a structural negative control, ``test/test_recipe_contracts.py``
+changes a literal in one checked program for every public spelling.
+Additional tests exercise well-typed counterexamples including unequal
+parities and a component shift before a norm.
+
 Scope and assumptions
 ~~~~~~~~~~~~~~~~~~~~~
 
@@ -717,6 +760,16 @@ of precision :math:`p` instead accepts :math:`B_{\rm grid}+L_{\rm out}
 \le p`. The packaged precision is selected from :math:`L`. This
 polynomial criterion does not apply to finite-frequency plane waves in
 Euclidean attention.
+
+``lebedev_product`` computes the projection of :math:`a(b+s)` for two
+fields of degree at most :math:`L` and a scalar shift :math:`s`.
+Each output coefficient integrates a polynomial of degree at most
+:math:`3L`. The checker records the selected precision and checks both
+parity tables, the doubled pair weights and both column permutations
+against the packaged rule. The optional bound covers the bilinear
+product of the two fields with zero shift. It expands each stored
+antipodal pair with opposite signs on the odd columns and half of the
+weighted transpose on each point.
 
 For :math:`L=M=2` a quadratic product needs order :math:`2+2+2=6`.
 A :math:`6\times7` grid meets the local condition. Its latitude order

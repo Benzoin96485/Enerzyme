@@ -14,13 +14,24 @@ from .symmetry import ACTIONS
 # The calculus is local to a smooth branch (fixed indices, masks and charts).
 _CHAIN = frozenset("""
     model_input initial input feature ReadoutHead RandomAtomEmbedding OneHotAtomEmbedding
-    DistanceLayer RangeSeparationLayer GaussianRBFLayer BesselRBFLayer EdgeEnvelopeLayer
+    DistanceLayer RangeSeparationLayer GaussianRBFLayer BesselRBFLayer EdgeEnvelopeLayer ExpNormalSmearing
+    BernsteinRBFLayer SphericalBesselRBFLayer
     AtomicAffineLayer ChargeConservationLayer ElectrostaticEnergyLayer GrimmeD3EnergyLayer
     SimpleReadout EnergyReduceLayer PENNeRadialLayer VirtualSiteEmbeddingLayer
     VirtualSiteReadoutLayer SoftenedDispersionEnergyLayer
     PathRadialLayer HierachicalReadout BOTNetEnergyReadout
-    incoming outgoing sum_triplets bilinear
+    incoming outgoing sum_triplets bilinear row_gather row_sum sum_other_receiver edge_residual
+    fourier_basis node_sum order_contract edge_reverse
+    head_dot head_linear head_split degree_bilinear rejection_inner
+    feature_norm layer_norm normalize_moment divide_offset ones_like zero_linear zero_linear_no_bias
+    leaky_relu relu softplus row_residual gated_mlp
+    abs asinh channel_bias channel_max coordination coordination_scale mish mix_modes silut where_lt
+    graph_drop_path graph_softmax axial_linear frame_reduce degree_projection lebedev_product
+    frame_pair polynomial_harmonics vector_norm sphc_invariants sphc_gate
+    matrix_pack matrix_split stf_matrix matrix_product matrix_square anticommutator cartesian_dyad
     irreps_harmonics irreps_linear irreps_tp irreps_fc irreps_gate irreps_rms_norm
+    irreps_norm irreps_shifted_layer_norm irreps_dot irreps_scale irreps_batch_norm
+    irreps_pack irreps_unpack irreps_embed irreps_bilinear_split irreps_channelwise
     add sub mul divide scale split split_widths concat norm dot linear linear_no_bias
     silu tanh gelu sigmoid shifted_softplus smooth_leaky_relu power_window windowed_sine
     sender receiver sum_receiver sum_sender mean_receiver transport_sum repeat_channels
@@ -92,7 +103,9 @@ def analyze_derivatives(report):
         continuity=dict(status="unknown", sites=[]), diagnostics=[],
         assumptions=[
             "First coordinate derivatives of each energy column on an open differentiable branch. "
-            "Indices, masks, cutoffs and frame charts stay on corresponding branches. No detached polar charts.",
+            "Indices, masks, cutoffs and frame charts stay on corresponding branches. No detached polar charts. "
+            "One forward call with fixed incoming state. Differentiate current batch statistics in training, "
+            "holding saved statistics fixed in evaluation.",
             "Use ordinary chain rules for the listed operations. Excludes floating point, custom execution "
             "kernels, mixed training derivatives and matching across switching surfaces.",
         ],

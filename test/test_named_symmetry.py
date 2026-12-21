@@ -144,7 +144,9 @@ def test_spin_interpolation_omits_a_response_even_inside_one_regular_cell():
     assert (slope - partial).item() == pytest.approx(angle.item() * 8 / (2 * pi), abs=1e-10)
 
 
-@pytest.mark.parametrize("name", ["painn", "schnet", "tucip", "dimenet++", "nequip"])
+@pytest.mark.parametrize("name", ["painn", "schnet", "tucip", "dimenet++", "nequip",
+                                   "alignn", "chgnet", "et", "eqnorm", "leftnet", "m3gnet",
+                                   "mattersim", "so3krates", "tensornet", "visnet"])
 def test_smooth_branch_consistency_and_final_wiring(name):
     model = _model(name)
     report = analyze_symmetry(model)
