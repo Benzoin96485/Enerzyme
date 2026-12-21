@@ -91,6 +91,8 @@ def main():
                         help="assume only unresolved actions of complete spherical activations")
     parser.add_argument("--bound-spherical-products", action="store_true",
                         help="bound the isolated bilinear products of stored spherical tables with --model-symmetry")
+    parser.add_argument("--spherical-radius", type=float,
+                        help="bound stored spherical SiLU paths on a coefficient ball (requires python-flint)")
     parser.add_argument("--require-symmetry", action="append", choices=(*ACTIONS, *GROUPS, "gauge"),
                         help="require an action or group under the selected assumptions, repeatable (default Core)")
     parser.add_argument("--symmetry-output", help="apply --require-symmetry to just this output")
@@ -111,6 +113,8 @@ def main():
         parser.error("--stress requires --model-symmetry")
     if args.bound_spherical_products and not args.model_symmetry:
         parser.error("--bound-spherical-products requires --model-symmetry")
+    if args.spherical_radius is not None and not args.model_symmetry:
+        parser.error("--spherical-radius requires --model-symmetry")
     if args.symmetry_output is not None and not args.require_symmetry:
         parser.error("--symmetry-output requires --require-symmetry")
     if symmetry and (args.contractions or args.variants or args.modelhub or args.reference
@@ -139,7 +143,8 @@ def main():
                 parser.error("use --model-symmetry for a named model or export its recipe first")
             report = analyze_symmetry(spec, ff_id=args.ff or "FF01", stress=args.stress,
                                       assume_spherical_activation=args.assume_spherical_activation,
-                                      bound_spherical_products=args.bound_spherical_products)
+                                      bound_spherical_products=args.bound_spherical_products,
+                                      spherical_radius=args.spherical_radius)
             if verify:
                 report["preservation"] = analyze_rewrites(spec)
             print(json.dumps(report, indent=2))

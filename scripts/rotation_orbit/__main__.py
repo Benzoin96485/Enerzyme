@@ -104,7 +104,28 @@ def radii(rows):
     return dict(value=upward(2 * maximum(x.r for x in rows)), jacobian=upward(2 * maximum(x.g for x in rows)))
 
 
-def compiled_reference(model, data, report):
+def max_response(model, data, frozen):
+    """Enclose the base force gap separately from the two rotation defects."""
+    from .compiled import evaluate as execute
+    from .jets import norm
+
+    branches = []
+    total = execute(model, data, max_response=branches)
+    if not total.v[0].overlaps(frozen.v[0]):
+        raise ValueError("Restoring maximum responses changed the reference energy.")
+    delta = total.j - frozen.j
+    lo = sum((v.abs_lower() ** 2 for v in delta.flat), arb(0)).sqrt().lower()
+    lower = float(lo)
+    if arb(lower) > lo:
+        lower = math.nextafter(lower, 0.)
+    ambiguous = sum(n > 1 for n in branches)
+    return dict(status="branch_envelope" if ambiguous else "smooth_branch", heads=len(branches),
+                ambiguous=ambiguous, base_force_gap=[lower, upward(norm(delta))],
+                uniform_force_gap=upward(total.gap), executed_rotation=upward(2*frozen.g),
+                total_rotation=upward(2*total.g))
+
+
+def compiled_reference(model, data, report, *, response=None):
     from .compiled import evaluate as execute
 
     def record(call, block, step, key, rows):
@@ -112,6 +133,8 @@ def compiled_reference(model, data, report):
 
     result = execute(model, data, record)
     report["energy"] = radii([result])
+    if response is not None:
+        response.update(max_response(model, data, result))
     return float(result.v[0]), -torch.tensor(result.j.astype(float).reshape(data["Ra"].shape))
 
 
@@ -144,7 +167,7 @@ def cross_check(model, data, stages):
     return matches
 
 
-def reference(model, data, report, *, ir=None):
+def reference(model, data, report, *, ir=None, response=None):
     # Compare one deterministic directional derivative of every residual as
     # well as the complete force. Hooks on the next normalization see the skip.
     layers = [model.blocks[i].fn for i in (1, 2)]
@@ -189,6 +212,8 @@ def reference(model, data, report, *, ir=None):
     out = evaluate(model, data, record)
     if ir is not None:
         ir.update(cross_check(model, data, stages))
+    if response is not None:
+        response.update(max_response(model, data, out))
     return float(out.v[0]), -torch.tensor(out.j.astype(float).reshape(x.shape))
 
 
@@ -225,6 +250,8 @@ def main():
     parser.add_argument("--recipe", type=Path, help="Compile an inline Modelhub recipe with its own stored tables.")
     parser.add_argument("--rotations", type=int, default=32)
     parser.add_argument("--check-ir", action="store_true", help="Cross-check every residual against the IR program.")
+    parser.add_argument("--max-response", action="store_true",
+                        help="Also propagate the omitted derivative of each detached receiver maximum.")
     args = parser.parse_args()
     if args.rotations < 1:
         parser.error("at least one rotation is required")
@@ -238,16 +265,19 @@ def main():
             for table in (["stored"] if args.recipe else args.table or ["default", "fp64"]):
                 report = {}
                 ir = {} if args.check_ir else None
+                response = {} if args.max_response else None
                 if args.recipe:
-                    center = compiled_reference(model, data, report)
+                    center = compiled_reference(model, data, report, response=response)
                 else:
                     tables(model, table == "fp64")
-                    center = reference(model, data, report, ir=ir)
+                    center = reference(model, data, report, ir=ir, response=response)
                 result = dict(
                     case=key, table=table, bounds=report, probe=probe(model, data, center, args.rotations)
                 )
                 if ir is not None:
                     result["ir_check"] = ir
+                if response is not None:
+                    result["max_response"] = response
                 if args.recipe:
                     result["recipe"] = str(args.recipe)
                 print(json.dumps(result, allow_nan=False), flush=True)

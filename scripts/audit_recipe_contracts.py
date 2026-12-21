@@ -67,7 +67,7 @@ def _outcome(node):
                 derivative=ad[0] if ad else "reviewed", derivative_reason=ad[1] if ad else "")
 
 
-def audit():
+def audit(*, spherical_paths=None):
     """Return one summary row per public spelling and one witness per observed case."""
     names = vocabulary()
     counts = defaultdict(Counter)
@@ -75,7 +75,9 @@ def audit():
     for path, spec, blocks in programs():
         category = ("standalone" if path.parent.name == "recipes" else
                     "external" if path.stem == "recipe_xpainn" else "inline")
-        values = analyze_symmetry(spec)["values"]
+        report = analyze_symmetry(spec)
+        values = report["values"]
+        traced = {}
         for name, program in blocks.items():
             calls = [i for i, block in enumerate(spec["schedule"]) if block == name]
             if not calls:
@@ -90,17 +92,31 @@ def audit():
                 for step in calls:
                     outcomes = [_outcome(values[f"{step}.{name}.{out}"]) for out in op.outputs]
                     key = signature, _json(outcomes)
+                    if spherical_paths is not None:
+                        for out in op.outputs:
+                            traced[f"{step}.{name}.{out}"] = spelling, key
                     cases[spelling].setdefault(key, dict(
                         operation=spelling, file=str(path.relative_to(CONFIG)), step=step,
                         location=f"blocks.{name}.{position}", outputs=_json(op.outputs),
                         signature=signature, contracts=key[1],
                     ))
 
-    summary, witnesses = [], []
+        if spherical_paths is not None:
+            for key, site in report.get("spherical_quadrature", {}).items():
+                path_keys = [*site["grid_values"], key]
+                spherical_paths.append(dict(
+                    file=str(path.relative_to(CONFIG)), projection=key, frame=site["frame"],
+                    grid=_json(site["grid"]), integrand_band=site["integrand_band"],
+                    exact_through=site["exact_through"], exact_actions=" ".join(site["exact_actions"]),
+                    values=_json(path_keys), cases=[traced[k] for k in path_keys],
+                ))
+
+    summary, witnesses, numbers = [], [], {}
     for op in sorted(names):
         counter = Counter()
-        for case in cases[op].values():
+        for key, case in cases[op].items():
             witnesses.append(case)
+            numbers[op, key] = len(witnesses)
             outcomes = json.loads(case["contracts"])
             statuses = {entry[a] for entry in outcomes for a in ACTIONS}
             # Unknown and violated can occur on different outputs of one op.
@@ -117,6 +133,9 @@ def audit():
             conditional=counter["conditional"], ad_reviewed=counter["ad_reviewed"],
             ad_conditional=counter["ad_conditional"], ad_unknown=counter["ad_unknown"],
         ))
+    if spherical_paths is not None:
+        for row in spherical_paths:
+            row["cases"] = _json([numbers[k] for k in row["cases"]])
     return summary, witnesses
 
 
@@ -129,12 +148,18 @@ def _write(handle, rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", type=Path, help="Save normalized signatures and per-output obligations.")
+    parser.add_argument("--spherical-paths", type=Path,
+                        help="Map every grid value to its 1-based --cases row at each complete projection.")
     args = parser.parse_args()
-    summary, cases = audit()
+    paths = [] if args.spherical_paths else None
+    summary, cases = audit(spherical_paths=paths)
     _write(sys.stdout, summary)
     if args.cases:
         with args.cases.open("w", newline="", encoding="utf8") as handle:
             _write(handle, cases)
+    if args.spherical_paths:
+        with args.spherical_paths.open("w", newline="", encoding="utf8") as handle:
+            _write(handle, paths)
 
 
 if __name__ == "__main__":

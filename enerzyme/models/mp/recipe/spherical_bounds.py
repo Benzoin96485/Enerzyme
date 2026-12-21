@@ -1,4 +1,4 @@
-"""Deterministic coefficient and Jacobian bounds for a stored spherical product.
+"""Deterministic bounds for spherical products and quaternion frames.
 
 Treat the stored dyadics as exact constants, independent of any ideal
 quadrature rule. No bound here includes arithmetic in a forward or backward
@@ -7,7 +7,41 @@ kernel. See the recipe symmetry guide for the generator argument.
 
 from fractions import Fraction
 from itertools import product
-from math import inf, isqrt, nextafter
+from math import inf, isfinite, isqrt, nextafter
+
+
+def quaternion_frame_bound(min_length):
+    """Cartesian frame residuals before the Wigner lift on one smooth branch.
+
+    For either shipped quaternion chart with epsilon 1e-7, one or two
+    squared length guards, and at most two quaternion normalizations after
+    blending. The optional axial roll is fixed. Derivatives are with
+    respect to the chart's input vector. See the guide for the proof.
+    """
+    if type(min_length) not in (float, int) or not 0 < min_length < inf:
+        raise ValueError("Expected a finite positive minimum quaternion input length.")
+    r = Fraction(min_length)
+    e2 = Fraction(1, 10**14)  # also bounds the squared binary64 literal
+    delta = min(1, e2 / r**2)
+
+    def upward(x):
+        try:
+            value = float(x)
+        except OverflowError as error:
+            raise ValueError("Quaternion bound exceeds binary64 range.") from error
+        if value < x:
+            value = nextafter(value, inf)
+        if not isfinite(value):
+            raise ValueError("Quaternion bound exceeds binary64 range.")
+        return value
+
+    # The aligned blend has norm >= 1/3. For its normalized quaternion
+    # q the axis intertwining residual is <= 30 delta, its scaled
+    # derivative <= 2691 delta and 1-|q|^2 <= 10 epsilon^2.
+    return dict(scope="cartesian_frame", min_length=min_length, epsilon=1e-7,
+                alignment=upward(min(2, 30*delta + 20*e2)), orthogonality=upward(40*e2),
+                alignment_jacobian=upward((4000*delta + 1500*e2)/r),
+                orthogonality_jacobian=upward(10000*e2/r), frame_speed=upward(79/r))
 
 
 def _integers(matrix):

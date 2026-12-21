@@ -142,7 +142,7 @@ def test_full_model_gates_and_products_keep_inversion_obligation(optimize):
         assert not report["spherical_activation_assumptions"]
         for r in (strict, report):
             require_symmetry(r, "SE(3)", "permutation", "gauge")
-            with pytest.raises(ValueError, match="inversion unknown.*so2_"):
+            with pytest.raises(ValueError, match="inversion violated.*so2_"):
                 require_symmetry(r, "inversion")
             for field in ("E", "Fa"):
                 assert len(r["outputs"][field]["quadrature_sites"]) == 4

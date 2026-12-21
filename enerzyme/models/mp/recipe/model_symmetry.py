@@ -517,7 +517,8 @@ def _layer_rule(layer):
 
 
 class _Pipeline:
-    def __init__(self, core, spec, *, stress=False, bound_spherical_products=False, named=None, binding=None):
+    def __init__(self, core, spec, *, stress=False, bound_spherical_products=False, spherical_radius=None,
+                 named=None, binding=None):
         self.core, self.spec = core, spec
         self.named = named
         self.binding = binding
@@ -527,6 +528,8 @@ class _Pipeline:
             self.owners = owners(binding, spec)
         self.stress = stress
         self.bound_spherical_products = bound_spherical_products
+        self.spherical_radius = spherical_radius
+        self.grid_weights = {}
         self.product_tables, self.product_bounds = {}, {}
         self.values, self.fields, self.layers = {}, {}, []
         inputs = {k: _port(None, k) for k in _RAW}
@@ -1093,13 +1096,15 @@ class _Pipeline:
                     raise _Unsupported(f"Block {name} — {error}") from error
                 if not any(op.kind in TABLE_OPS for op in program.ops):
                     continue
-                index = self.spec["schedule"].index(name)
+                owners = {path for called, group in zip(self.spec["schedule"], self.owners, strict=True)
+                          if called == name for path in group}
                 paths = self.binding["bindings"].get(name)
-                _expect(paths is not None and len(self.owners[index]) == 1,
+                _expect(paths is not None and len(owners) == 1,
                         f"Block {name} needs a unique spherical table owner.")
-                owner = self.core.get_submodule(self.owners[index][0])
+                owner = self.core.get_submodule(next(iter(owners)))
                 try:
-                    self.product_tables[name] = checked_tables(program, owner, paths=paths)
+                    weights = self.grid_weights.setdefault(name, {}) if self.spherical_radius is not None else None
+                    self.product_tables[name] = checked_tables(program, owner, paths=paths, weights=weights)
                 except ValueError as error:
                     raise _Unsupported(f"Block {name} — {error}") from error
             return
@@ -1123,19 +1128,32 @@ class _Pipeline:
                 raise _Unsupported(f"Block {name} — {error}") from error
             if any(op.kind in TABLE_OPS for op in lowered.ops):
                 try:
-                    self.product_tables[name] = checked_tables(lowered, self.core.blocks[index].fn)
+                    weights = self.grid_weights.setdefault(name, {}) if self.spherical_radius is not None else None
+                    self.product_tables[name] = checked_tables(lowered, self.core.blocks[index].fn, weights=weights)
                 except ValueError as error:
                     raise _Unsupported(f"Block {name} — {error}") from error
 
-    def check_product(self, site, name, out, sphere):
-        """Only the isolated angular product has this bound, even inside a longer grid MLP."""
+    def check_grid(self, site, key, name, out, sphere):
+        tables = self.product_tables.get(name, {}).get(out)
+        if self.spherical_radius is not None and site["grid_band"] is None:
+            try:
+                from .spherical_silu import silu_bound
+            except ModuleNotFoundError as error:
+                if error.name != "flint":
+                    raise
+                raise ValueError("spherical_radius requires the optional python-flint package") from error
+            try:
+                site["silu_bound"] = silu_bound(site, self.values, key, sphere, tables,
+                                                self.grid_weights.get(name, {}), self.spherical_radius)
+            except ValueError as error:
+                site["silu_bound"] = dict(status="unsupported", reason=str(error))
+        # Product bounds cover only the isolated angular product even in a longer grid MLP.
         if not self.bound_spherical_products or not site["nonlinear"]:
             return
         if not site["projection_band"] or site["grid_band"] != 2 * site["projection_band"]:
             return
         from .spherical_bounds import product_bound
 
-        tables = self.product_tables.get(name, {}).get(out)
         _expect(tables is not None, f"Missing stored spherical product tables for {name}.{out}.")
         if (name, out) not in self.product_bounds:
             order = sphere.mmax if site["frame"] == "local" else None
@@ -1240,7 +1258,7 @@ def _named_pipeline(core, **options):
         raise _Unsupported(f"Cannot specialize the named source: {exc}") from exc
 
 
-def analyze_model(core, *, stress=False, sites=None, bound_spherical_products=False):
+def analyze_model(core, *, stress=False, sites=None, bound_spherical_products=False, spherical_radius=None):
     """Inspect an already assembled pipeline in its current mode, without a forward."""
     from ...tucip import CloudCore
 
@@ -1251,10 +1269,11 @@ def analyze_model(core, *, stress=False, sites=None, bound_spherical_products=Fa
             _expect(not stress, "Cloud lift supports nonperiodic molecules only.")
             report = analyze_cloud_model(core)
         elif hasattr(core, "_preset_source") and type(core.embed) not in (PaiNNEmbed, _SchNetEmbed):
-            pipeline = _named_pipeline(core, stress=stress, bound_spherical_products=bound_spherical_products)
+            pipeline = _named_pipeline(core, stress=stress, bound_spherical_products=bound_spherical_products,
+                                       spherical_radius=spherical_radius)
             report = pipeline.run(sites=sites)
         else:
-            report = _Pipeline(core, _core_source(core), stress=stress,
+            report = _Pipeline(core, _core_source(core), stress=stress, spherical_radius=spherical_radius,
                                bound_spherical_products=bound_spherical_products).run(sites=sites)
     except _Unsupported as error:
         report = dict(version=1, outputs={}, unsupported=str(error))

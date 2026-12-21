@@ -324,3 +324,24 @@ def test_cli_verification(monkeypatch, capsys):
     main()
     report = json.loads(capsys.readouterr().out)
     assert all("preservation" in c for c in report["candidates"])
+
+
+@pytest.mark.parametrize("name,frontier", [("coordination_attention", False), ("equivariant_attention", True)])
+def test_two_step_audit_tracks_frontier_and_unique_graphs(name, frontier):
+    from scripts.audit_recipe_rewrites import audit
+
+    rows = list(audit("standalone", None, [name], pairs=True))
+    assert rows[0]["kind"] == "static" and all(r["status"] == "certified" for r in rows)
+    candidates = {r["graph_id"]: r for r in rows[1:]}
+    assert len(candidates) == len(rows) - 1 > 0
+    for row in candidates.values():
+        assert row["reverse"] == row["regions"]
+        assert row["truncated"] == frontier == bool(row["open_witness"])
+        assert row["open_witness"] not in candidates
+        if row["depth"] == 2:
+            assert candidates[row["parent"]]["depth"] == 1
+        assert row["edits"]
+    if not frontier:
+        complete = list(audit("standalone", 128, [name], strategy="breadth_first"))
+        assert all(not r["truncated"] for r in complete)
+        assert set(candidates) == {r["graph_id"] for r in complete[1:]}

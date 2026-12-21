@@ -460,6 +460,24 @@ traversals emit identical sets, the frontier may still contain new
 graphs. The count covers the emitted graphs only. The audit excludes wrappers,
 the external XPaiNN implementation and the incomplete Modelhub example.
 
+To inspect interactions that a candidate cap may miss, choose a depth
+budget in the offline audit.
+
+.. code-block:: bash
+
+   python -m scripts.audit_recipe_rewrites --family named --two-steps equiformer_v3 > pairs.csv
+
+The search starts from the source and the greedy plan. A nonempty
+greedy plan appears at depth zero. Each subsequent step calls the
+breadth-first successor rule, which can apply a whole group in one
+step. The audit retains one path per graph with its ``parent`` identifier
+and newly applied ``edits``. The reference itself has no candidate row.
+A nonempty ``open_witness`` identifies a distinct successor beyond
+depth two. Its proof is outside this traversal. An empty field means
+these breadth-first successors were exhausted. Coordinated coverage
+probes are separate. The command has no candidate cap and leaves
+production search limits unchanged.
+
 Cloud pair compaction provides a useful example of a proof involving
 several consumers. For squared separation :math:`d_e^2`, softening
 radius :math:`r_0` and cutoff :math:`R`, the window argument is

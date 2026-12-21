@@ -430,6 +430,22 @@ The spherical activation hypothesis covers none of these operations.
 Training masks also require a joint action on samples and atoms.
 Inspect the model in the intended training or evaluation mode.
 
+For scalar ``dropout`` and the two masks of ``mps_phase`` the training
+report records a ``mask_contract`` on the affected value. For a row
+permutation :math:`P` and realized mask :math:`M` the pathwise law is
+
+.. math::
+
+   (PM)\odot(PX)=P(M\odot X).
+
+Hold each mask fixed under a spatial rotation and reindex it with its
+rows for a permutation. Replaying the seed after reordering can assign
+the same draw to a different atom. A joint mask law invariant under
+row permutations, such as independent Bernoulli draws with a common
+probability, gives equality in distribution locally. Two independent
+executions can still differ. The checker records ``conditional`` in
+training. Evaluation with dropout disabled removes this premise.
+
 Why the gradient transforms correctly
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -1270,7 +1286,8 @@ Above the floor, differentiate the denominator using
 :math:`\mathrm d|u|=\operatorname{Re}(\bar u\,\mathrm du)/|u|`.
 Below the floor the denominator is constant. The real and imaginary
 dropout masks in the phase block are fixed separately for the pullback.
-The checker leaves symmetry across random draws unresolved.
+The pathwise comparison must transport each of them to the corresponding
+edge in the transformed graph.
 
 The `reference FTE <https://github.com/zmyybc/AlphaNet/blob/621bc5f38e92e73f3c018f428841af43b778e3c8/alphanet/models/alphanet.py#L379-L405>`_ and the compatibility setting
 ``fte_scalarization: l1`` use :math:`\sum_a |v_a|`. A 45-degree rotation
@@ -1299,7 +1316,8 @@ repository root, run
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_contracts --cases cases.csv > contracts.csv
+   python -m scripts.audit_recipe_contracts --cases cases.csv \
+       --spherical-paths paths.csv > contracts.csv
 
 ``contracts.csv`` lists each spelling in the JSON schema. The first
 three counts separate inline recipes, standalone examples and the
@@ -1314,6 +1332,13 @@ Different local outcomes of the same signature have separate witnesses.
 The inventory measures options exercised by these documents. Further
 widths, layouts, parameter combinations and compiled specializations may
 need additional checks.
+
+``paths.csv`` keeps a separate record for each call of a complete
+sampling path. Zip the two JSON arrays ``values`` and ``cases`` to look
+up each value's one-based data row in ``cases.csv`` from the same run.
+The last entry is the projection. Both halves of a split can point
+to one case. A composite quadrature proof can succeed while individual
+grid values retain their local diagnostics.
 
 * ``local_pass`` requires all outputs to pass all four local actions.
   ``unknown``, ``conditional`` and ``violated`` count cases with at least
@@ -1420,6 +1445,8 @@ under a frame change, ``0.exchange.world`` is ``invariant`` and the
 output's ``gauge`` is ``certified``. An unresolved premise gives
 ``unknown`` and a ``gauge_blocker`` pointing into ``values``. A program
 without a frame contract rejects a strict ``gauge`` request.
+The polar backend keeps its signed-order cancellation as an open
+premise even on a branch with a differentiable frame.
 
 Why a change of axes cancels
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1462,10 +1489,103 @@ away from zero-length edges and frame singularities.
 Under an improper world transformation the transverse change can
 include complex conjugation. In general
 :math:`\overline{(A+iB)z}=(A-iB)\bar z\ne(A+iB)\bar z`.
-Unrestricted imaginary weights therefore leave inversion unresolved
-for nonzero orders. A successful ``gauge`` check alone gives no
-reflection guarantee. The checker tracks outputs separately so that
-the extra scalar gates need only their own premises.
+For ``so2_linear``, ``focus_so2_linear`` and ``so2_complex``, choose
+:math:`A=0,B=1,z=1`. The two sides are :math:`-i` and :math:`i`.
+The checker reports ``violated`` on nonzero orders. Restricting the map
+to real weights would remove this obstruction. Additional scalar gates
+retain their own premises. A proper rotation or a change of transverse
+axes still commutes with the complex map.
+
+Similarly a term of ``rotary_dot`` is
+:math:`\operatorname{Re}(\bar q k e^{im\alpha})`. Reflection conjugates
+both inputs while the invariant angle stays fixed. At :math:`m=1`,
+:math:`q=1,k=i,\alpha=\pi/2` the score changes from :math:`-1` to
+:math:`1` before scaling. A tied query and key give
+:math:`|q|^2\cos(m\alpha)` and pass the local rule. A local violation
+does not predict the size of a discrepancy after the readout.
+
+Bound the regularized Cartesian frame
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For the two quaternion constructions the length entering the chart
+matters. To bound the Cartesian part before lifting to Wigner matrices,
+pass a verified positive lower bound for the norm of the vector
+**entering the quaternion routine**. If the caller already normalized
+it, include that caller's Jacobian separately.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.recipe.spherical_bounds import quaternion_frame_bound
+
+   print(quaternion_frame_bound(min_length=1.0))
+
+Let :math:`r=\|v\|\ge d>0`, :math:`u=v/r` and :math:`a` be the target
+unit axis. Work in the chart basis, including the signed permutation
+on both sides for DPA4. The recipe constructors use the guard
+:math:`e=10^{-7}` and :math:`\lambda=r/\sqrt{r^2+k e^2}` with
+:math:`k=1` or :math:`2`. Thus :math:`1-\lambda\le\delta=
+\min(1,e^2/d^2)`. Use a fixed roll, a fixed sign branch and a smooth
+piece of the blend with clamp threshold at most :math:`2e`. Arbitrary
+external lengths and independent random rolls need a separate argument.
+For the Cartesian matrix :math:`Q` the helper bounds
+
+.. math::
+
+   \|Qu-a\| &\le \min(2,30\delta+20e^2), &
+   \|Q^\top Q-I\| &\le 40e^2,\\
+   \|D_v(Qu-a)\| &\le (4000\delta+1500e^2)/d, &
+   \|D_v(Q^\top Q-I)\| &\le 10000e^2/d,\\
+   \|D_v Q\| &\le 79/d.
+
+Use Euclidean vector norms and spectral matrix norms. Each derivative
+bound is for a unit input direction. These estimates leave the
+Wigner lift, gauge cancellation, chart switches and arithmetic roundoff
+open. They do not upgrade the model's categorical checks.
+
+**Derivation.** For a quaternion :math:`q` set
+:math:`H(q)=q(0,u)-(0,a)q`. Both unnormalized chart quaternions
+:math:`b_i` solve :math:`H(b_i)=0` at unit input by substitution.
+Replacing :math:`u` by :math:`\lambda u` inside their affine formulas
+perturbs each by at most :math:`\delta` and its derivative by at most
+:math:`3\delta/r`. Consequently :math:`\|H(b_i)\|\le2\delta` and
+:math:`r\|D H(b_i)\|\le7\delta`.
+
+Let :math:`n_i=\sqrt{\|b_i\|^2+e^2}`. Write the aligned blend as
+:math:`B=\sum_i \pm w_i b_i/n_i`. The major chart has
+:math:`n_i\ge1` and weight at least one half. For the minor chart put
+:math:`x=(1-|\lambda u\cdot a|)/2` and :math:`t` equal to the larger
+of :math:`x` and the clamp threshold. Then
+:math:`n_i\ge\max(2x,e)` and :math:`t/n_i\le2`.
+The minor smooth-step weight is at most
+:math:`\exp(2-1/t)\le4t^2`. Its absolute derivative with respect to
+:math:`x` is at most :math:`2\exp(2-1/t)/t^2\le\min(8,20t)`.
+These bounds give :math:`\sum w_i/n_i\le5`,
+:math:`\sum w_i/n_i^2\le17` and :math:`r\|DB\|\le5+8=13`.
+Applying the product rule to :math:`H(B)` gives
+
+.. math::
+
+   \|H(B)\|\le10\delta,\qquad
+   r\|D H(B)\|\le(7\cdot5+2\cdot17+8+40)\delta=117\delta.
+
+Sign alignment gives :math:`\|B\|\ge1/3`. After either one or two
+normalizations, :math:`q=B/N` with :math:`N^2=\alpha\|B\|^2+\beta`,
+where :math:`(\alpha,\beta)=(1,e^2)` or :math:`(1+e^2,e^4)`.
+A fixed axial roll preserves all these norms. Thus
+:math:`r\|DN\|\le26`, :math:`r\|Dq\|\le39`,
+:math:`\|H(q)\|\le30\delta` and
+:math:`r\|DH(q)\|\le(3\cdot117+9\cdot26\cdot10)\delta`.
+For :math:`\eta=1-\|q\|^2` we get
+:math:`0\le\eta\le10e^2` and
+:math:`r\|D\eta\|\le 2\beta\cdot13/N^3\le702e^2`.
+Writing :math:`b` for the vector part of :math:`q` and identifying
+pure quaternions with vectors yields the claimed bounds by differentiation
+of
+
+.. math::
+
+   Qu-a &= H(q)\bar q+\eta(u-a),\\
+   Q^\top Q-I &= -4\eta(\|b\|^2 I-bb^\top).
 
 Run a numerical control
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -1510,7 +1630,7 @@ The built source check includes the producer of the external radial
 window, which the Core alone leaves conditional. It proves rotation,
 translation, permutation and independent frame changes on both energy
 and force paths. The unrestricted complex weights in ``so2_linear``
-leave inversion open. The usual force premises
+admit a local inversion counterexample. The usual force premises
 include differentiability and fixed graph membership. At a frame switch,
 a small difference between two sampled outputs still allows a jump in
 energy or in its derivative.
@@ -1709,6 +1829,10 @@ conversion from radians to coordinates, learned weights and downstream amplifica
 No model-level energy or force tolerance is inferred from these numbers.
 A missing bound means the site is outside this calculation.
 
+For SiLU, split gates and bias-free channel networks, use
+:doc:`recipe_spherical_bounds`. It gives separate bounds for polynomial
+aliasing, the nonlinear remainder and the stored matrices.
+
 Compile a bound for a whole recipe
 ----------------------------------
 
@@ -1797,6 +1921,45 @@ frames, the Gaussian and polynomial geometry path in the example,
 an affine readout, and single graphs with interior edges in CPU
 double precision. Unsupported operations raise an error.
 
+Compare two force programs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For a fixed pose, enable a second IR pass with the maximum's derivative
+restored. This requires a supported recipe with positive windows.
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit --case image --table default \
+       --rotations 4 --max-response
+
+For one receiver and head put :math:`m=\max_i z_i`,
+:math:`a_i=w_i\exp(z_i-m)`, :math:`D=\epsilon+\sum_i a_i` and
+:math:`y=\sum_i (a_i/D)w_i v_i`. Holding all other inputs fixed gives
+
+.. math::
+
+   \partial_m y=-\frac{\epsilon}{D}y,\qquad
+   J_{\rm total}y=J_{\rm frozen}y-\frac{\epsilon}{D}y\,D_Rm .
+
+Here the local frozen term takes the incoming total derivatives.
+The second pass restores this term at every occurrence, so earlier
+corrections also flow through later attention layers. Within
+``max_response`` read three quantities separately.
+
+* ``base_force_gap`` encloses the norm of the difference at the reference
+  pose with the stored grid and ideal Cartesian Wigner action. With
+  overlapping maximizer intervals, ``branch_envelope`` covers all possible
+  winning branches. Differentiability at the tie remains open.
+* ``uniform_force_gap`` bounds the same-pose force difference over all
+  proper rotations with the stored JD constants. Both programs use the
+  same primal values. For each operation propagate the incoming differences
+  by its derivative norm, and at a maximum add at most
+  :math:`(\epsilon/\min_i w_i)\|y\|_F\max_i\|D_R z_i\|_F`
+  using bounds valid over the orbit. A maximizer may change.
+* ``executed_rotation`` and ``total_rotation`` compare two poses
+  within each program. They quantify equivariance on smooth branches.
+  All these bounds use real arithmetic and exclude runtime roundoff.
+
 .. _spherical-activation-hypothesis:
 
 Check the rest of a network with ideal spherical activations
@@ -1828,8 +1991,8 @@ In this assembled recipe both ``E`` and ``Fa`` have the following results.
      - ``certified``
      - ``certified``
    * - Inversion
-     - ``unknown``
-     - ``unknown``
+     - ``violated``
+     - ``violated``
 
 Requiring ``E(3)`` still fails on unconstrained imaginary weights in
 the order projections. The hypothesis only changes the proof. It leaves the

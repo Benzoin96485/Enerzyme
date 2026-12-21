@@ -81,4 +81,5 @@ class Frame:
         a[1:] += w[1:] @ x.v
         r = x.r + self.error * (norm(x.v) + x.r)
         g = x.g + self.speed * x.r + self.error * (norm(x.j) + x.g) + self.d_error * (norm(x.v) + x.r)
-        return Jet(a, r, g)
+        # Frame derivatives cancel between programs at a common pose.
+        return Jet(a, r, g, (1 + self.error) * x.gap)

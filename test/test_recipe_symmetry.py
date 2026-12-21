@@ -252,7 +252,7 @@ def test_quadrature_cli_proves_products_and_still_refuses_inversion(monkeypatch,
     with pytest.raises(SystemExit) as exc:
         main()
     assert exc.value.code == 2
-    assert "inversion unknown" in capsys.readouterr().err
+    assert "inversion violated" in capsys.readouterr().err
 
 
 def test_type_errors_precede_analysis_and_missing_rules_are_never_certificates():

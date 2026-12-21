@@ -47,7 +47,7 @@ def test_esen_gauge_does_not_imply_inversion():
         report = analyze_symmetry(model.train(mode))
         require_symmetry(report, "SE(3)", "permutation", "gauge")
         assert report["values"]["1.first.gates"]["checks"]["inversion"] == "certified"
-        assert report["values"]["1.first.so2_conv_1"]["checks"]["inversion"] == "unknown"
+        assert report["values"]["1.first.so2_conv_1"]["checks"]["inversion"] == "violated"
     assert max(errors(model, data).values()) < 1e-11
     out = _forward(model, data)
     inverted = _forward(model, dict(data, Ra=-data["Ra"], offsets=-data["offsets"]))
@@ -114,7 +114,7 @@ def test_only_activation_is_assumed_in_the_full_energy_and_force_paths(name):
         report = analyze_symmetry(model, assume_spherical_activation=True)
         assert analyze_symmetry(model) == strict
         require_symmetry(report, "SE(3)", "permutation", "gauge")
-        with pytest.raises(ValueError, match="inversion unknown.*so2_"):
+        with pytest.raises(ValueError, match="inversion violated.*so2_"):
             require_symmetry(report, "E(3)")
         sites = report["spherical_activation_assumptions"]
         assert len(sites) == 4
@@ -151,7 +151,7 @@ def test_gated_control_with_and_without_rotated_reduction():
     for model in (optimized, reference):
         report = analyze_symmetry(model)
         require_symmetry(report, "SE(3)", "permutation", "gauge")
-        with pytest.raises(ValueError, match="inversion unknown"):
+        with pytest.raises(ValueError, match="inversion violated"):
             require_symmetry(report, "inversion")
         changes = model.recipe_plan["blocks"]["first"]["rewrites"]
         assert ("rotated_sum aggregate" in changes) == (model is optimized)
@@ -171,3 +171,86 @@ def test_gated_control_with_and_without_rotated_reduction():
     original = _forward(optimized, data)
     for key in ("E", "Fa"):
         torch.testing.assert_close(wrapped[key], original[key], atol=1e-12, rtol=1e-10)
+
+
+@torch.no_grad()
+@pytest.mark.parametrize("imaginary", [False, True])
+def test_transverse_reflection_witnesses_and_real_controls(imaginary):
+    from enerzyme.models.mp.equivariant.so2.focus import FocusSO2Linear
+    from enerzyme.models.mp.equivariant.so2.program import OrderLinear
+    from enerzyme.models.mp.equivariant.so2.utils import combine_complex_pair
+
+    # m=0 rows followed by a single complex m=1 pair. Conjugation
+    # fixes this input and negates the imaginary part of its image.
+    linear = OrderLinear(1, 1, 1, 1)
+    focus = FocusSO2Linear(1, 1, 1, 1)
+    for module in (focus, linear):
+        for param in module.parameters():
+            param.zero_()
+    linear.so2_m_linear[0].fc.weight[int(imaginary), 0] = 1
+    focus.weight_m[0][0, 0, int(imaginary)] = 1
+    x = torch.tensor([0., 0., 1., 0.]).reshape(1, 4, 1)
+    pair = x[:, 2:]
+    result = combine_complex_pair(pair * (not imaginary), pair * imaginary)
+    for y in (linear(x)[:, 2:], focus(x[None])[0, :, 2:], result):
+        assert torch.equal(y, pair.flip(1) if imaginary else pair)
+        assert 2 * y[:, 1].item() == (2 if imaginary else 0)
+
+
+def test_rotary_reflection_distinct_and_tied_ports():
+    from enerzyme.models.mp.equivariant.so2.rotary import rotary_score
+    from enerzyme.models.mp.recipe.symmetry import _source
+
+    q = torch.tensor([0., 0., 1., 0.]).reshape(1, 4, 1)
+    k = q.roll(1, 1)
+    angle = torch.full((1, 1), torch.pi / 2)
+    assert rotary_score(q, k, angle, 1, 1, 1).item() == pytest.approx(-1)
+    assert rotary_score(q, -k, angle, 1, 1, 1).item() == pytest.approx(1)
+    assert rotary_score(q, k, None, 1, 1, 1).equal(rotary_score(q, -k, None, 1, 1, 1))
+    spec = _source(load_recipe(Path(__file__).resolve().parents[1] / "enerzyme/config/recipe_tece.yaml"), "FF01")
+    ops = spec["blocks"]["first"]["ops"][0]["sequence"]
+    score = next(op for op in ops if op[1] == "rotary_dot")
+    assert analyze_symmetry(spec)["values"]["1.first.score"]["issue"]["status"] == "violated"
+    ops.insert(ops.index(score), ["tied", "add", score[2], score[3]])
+    score[2] = score[3] = "tied"
+    assert "issue" not in analyze_symmetry(spec)["values"]["1.first.score"]
+
+
+@pytest.mark.parametrize("backend", ["recursive", "quaternion"])
+def test_quaternion_frame_residuals_on_smooth_charts(backend):
+    from enerzyme.models.mp.equivariant.rotation.wigner_cg import init_edge_rot_mat_quaternion
+    from enerzyme.models.mp.equivariant.rotation.wigner_quaternion import (
+        WignerDCalculator, build_edge_quaternion, quaternion_multiply, quaternion_z_rotation, safe_norm,
+    )
+    from enerzyme.models.mp.recipe.spherical_bounds import quaternion_frame_bound
+
+    calc = WignerDCalculator(2).double()
+    eye = torch.eye(3, dtype=torch.double)
+
+    def residuals(v):
+        u = v / v.norm(dim=1, keepdim=True)
+        if backend == "recursive":
+            frame = init_edge_rot_mat_quaternion(v)
+            direction, target = u, eye[1]
+        else:
+            q = build_edge_quaternion(v, safe_norm(v))
+            roll = quaternion_z_rotation(torch.full_like(v[:, 0], .73))
+            frame = calc.cartesian_frame(quaternion_multiply(roll, q))
+            direction, target = u @ calc._basis_A.T, calc._basis_A[:, 2]
+        return frame, (frame @ direction.unsqueeze(2)).squeeze(2) - target, frame.mT @ frame - eye
+
+    raw = torch.tensor([[.31, -.65, .72], [-.1, .8, -.23], [.001, .002, -.99], [.002, -.99, .001]],
+                       dtype=torch.double)
+    for length in (.9, 1e-3, 1e-6):
+        bounds = quaternion_frame_bound(length)
+        v = 1.01 * length * torch.nn.functional.normalize(raw, dim=1)
+        for t in eye:
+            (_, a, b), (df, da, db) = torch.autograd.functional.jvp(residuals, v, t.expand_as(v))
+            assert 0 < a.norm(dim=1).max() <= bounds["alignment"]
+            assert 0 < torch.linalg.matrix_norm(b, 2).max() <= bounds["orthogonality"]
+            assert da.norm(dim=1).max() <= bounds["alignment_jacobian"]
+            assert torch.linalg.matrix_norm(db, 2).max() <= bounds["orthogonality_jacobian"]
+            assert torch.linalg.matrix_norm(df, 2).max() <= bounds["frame_speed"]
+    for invalid in (0., -1., float("nan"), float("inf"), True, 1e-320):
+        with pytest.raises(ValueError):
+            quaternion_frame_bound(invalid)

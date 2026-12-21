@@ -10,6 +10,7 @@ from collections import deque
 from dataclasses import asdict
 from math import isqrt
 import re
+import sys
 
 from . import graph_symmetry as rows
 from . import spherical_symmetry as grids
@@ -46,8 +47,8 @@ _RULES = {
     "slots": "Gather, reverse and join corresponding slots, preserving the distinguished self slot.",
     "slot_components": "The directional components have a coordinate pullback on fixed slots. "
                        "Their scalar interpretation violates the rotation and inversion rules.",
-    "fixed_phase_masks": "Condition the phase pullback on the two realized scalar dropout masks. "
-                         "Comparing different inputs still requires a coupling of the masks.",
+    "fixed_phase_masks": "Real and imaginary channels are scalars. Reindexing both masks commutes with the "
+                         "rowwise phase map and its fixed-mask pullback on a smooth branch.",
     "slot_norms": "Couple scalar channels with complete harmonic degrees, then take norms of all non-scalar blocks.",
     "slot_dot": "For each degree, Q and K multiply complete harmonics by scalar channels. The full dot product "
                 "is invariant. Padding the contracted axis with zeros leaves the result unchanged.",
@@ -87,7 +88,8 @@ _RULES = {
     "degree_projection": "The RMS over a complete degree and all channels is invariant. Apply the same "
                          "channel projection and optional gain at every magnetic order of that degree.",
     "graph_softmax": "Normalized exponentials commute with a permutation within each molecular segment.",
-    "dropout": "A fixed mask acts diagonally. Its action must intertwine the two transformed programs.",
+    "dropout": "Elementwise multiplication of scalar rows commutes with simultaneous reindexing of "
+               "the features and the realized mask.",
     "graph_drop_path": "A single scalar mask per molecule commutes with every spatial representation.",
     "performer": "Project scalar features with a shared fixed matrix and use symmetric within-molecule reductions.",
     "nonlocal": "A shared phase shift cancels in query-key products. Molecular sums commute with reindexing.",
@@ -343,7 +345,8 @@ def _local(op, ports, sphere, output, *, stochastic=True):
     rule = _OPERATIONS.get(op.kind)
     if op.kind == "dropout":
         if stochastic and 0 < op.literal["p"] < 1:
-            return "dropout", ("unknown", ACTIONS, "Dropout requires corresponding masks across transformed inputs.")
+            return "dropout", ("conditional", ACTIONS,
+                               "Reuse the scalar dropout mask and permute its rows with the input.")
         rule = "channels"
     if rule is None:
         return None, ("unknown", ACTIONS, f"No symmetry rule for {op.kind}.")
@@ -376,7 +379,8 @@ def _local(op, ports, sphere, output, *, stochastic=True):
         if not (port.domain in _DOMAINS or rows.domain(port.domain)) or not (row_map or local or _global_layout(port.irrep)):
             return None, ("unknown", ACTIONS, f"Unsupported {op.kind} layout {port.domain}/{port.irrep}.")
     if stochastic and op.kind == "mps_phase" and op.literal["dropout"]:
-        return "fixed_phase_masks", ("unknown", ACTIONS, "mps_phase requires a contract for the stochastic masks.")
+        return "fixed_phase_masks", ("conditional", ACTIONS,
+                                     "Reuse both stochastic masks of mps_phase and permute each with its input rows.")
     if stochastic and (
         (op.kind in ("slot_attention", "sinc_attention") and op.literal["atten_dropout"])
         or (op.kind in ("gated_mlp", "residual_stack", "residual_mlp") and op.literal.get("dropout"))
@@ -420,11 +424,20 @@ def _local(op, ports, sphere, output, *, stochastic=True):
         return rule, ("violated", ("inversion",),
                       "The odd degrees of harmonics of a polar vector change sign, contrary to all-even labels.")
     if rule == "rotary" and sphere.mmax:
-        return rule, ("unknown", ("inversion",),
-                      "Conjugation reverses the rotary phase. An invariant scalar angle does not change sign.")
+        if op.inputs[0] == op.inputs[1]:
+            # Per order the self-score is cos(m phase) times the squared norm.
+            return rule, None
+        return rule, ("violated", ("inversion",),
+                      "Conjugation reverses the rotary phase. At order one, query 1, key i and an invariant "
+                      "angle pi/2 give -1 before and +1 after reflection, before head scaling.")
     if op.kind == "so2_uv" and op.literal["weight_type"] == "w1":
         return "orders", None
     if rule == "complex" and sphere.mmax > 0 and output.irrep != "0e":
+        if op.kind in ("so2_linear", "focus_so2_linear", "so2_complex"):
+            return rule, ("violated", ("inversion",),
+                          "A transverse reflection conjugates each order pair. For a unit imaginary path "
+                          "and real input 1, conjugating the result gives -i while reflecting first gives i. "
+                          "Real weights commute with conjugation. Proper rotations are unaffected.")
         return rule, ("unknown", ("inversion",),
                       "A transverse reflection conjugates the order pair. An unrestricted imaginary weight "
                       "commutes with SO(2) phases but need not commute with conjugation.")
@@ -614,6 +627,13 @@ def _record(values, key, port, inputs, location, operation, rule, issue, literal
         node["layout_inputs"], node["inputs"] = inputs, []
     if premises is not None:
         node["premises"] = premises
+    if rule in ("dropout", "fixed_phase_masks"):
+        node["mask_contract"] = dict(
+            domain=port.domain, masks=["real", "imaginary"] if rule == "fixed_phase_masks" else ["features"],
+            pathwise="Reuse each realized mask on corresponding rows at the same call.",
+            in_distribution="The joint law of masks must be invariant under the row permutation. "
+                            "Independent Bernoulli draws with shared probability suffice locally.",
+        )
     node["checks"] = _checks(values, _premises(node), issue)
     if (rule or operation in grids.GRIDS) and literal is not None:
         node["literal"] = _literal(literal)
@@ -827,13 +847,15 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
                     literal = dict(epsilon=CHARGE_BALANCE_EPS, fallback="uniform")
                 env[out] = _record(values, f"{prefix}.{out}", program.ports[out], inputs,
                                    f"blocks.{name}.{position}", op.kind, rule, issue, literal, premises=premises)
+                if op.kind in _FRAME_OPS:
+                    values[env[out]]["frame_backend"] = backend
                 if rows.padding(op, values, inputs):
                     values[env[out]]["zero_on_padding"] = True
                 if site is not None:
                     key = env[out]
                     site["location"] = values[key]["location"]
                     if pipeline is not None:
-                        pipeline.check_product(site, name, out, program.sphere)
+                        pipeline.check_grid(site, key, name, out, program.sphere)
                     quadrature[key] = site
                     if rule == "spherical_activation":
                         sites[key] = {k: site[k] for k in ("frame", "location", "operation", "inputs", "grid_values")}
@@ -900,7 +922,10 @@ def _frame_evidence(report):
         source = next((blocked[k] for k in _premises(node) if k in blocked), None)
         world_grid = (node["operation"] in grids.GRID_MAPS | grids.GRIDS and
                       any(values[k]["port"]["irrep"].startswith("grid:sphere:") for k in [key, *node["inputs"]]))
-        if source is None and (node["rule"] == "external" or (node["rule"] is None and not world_grid)):
+        # The polar chart has a smooth-branch rule, but cancellation of
+        # its signed-order action remains an independent premise.
+        if source is None and (node.get("frame_backend") == "polar" or node["rule"] == "external"
+                               or (node["rule"] is None and not world_grid)):
             source = key
         if source is not None:
             blocked[key] = source
@@ -942,7 +967,7 @@ def _activation_evidence(report, sites):
 
 
 def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activation=False,
-                     bound_spherical_products=False):
+                     bound_spherical_products=False, spherical_radius=None):
     """Check a standalone or inline recipe Core, or a built force field.
 
     Source documents check the Core alone. A built model checks the layer stack
@@ -952,6 +977,8 @@ def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activ
     applies only to actions left open by the quadrature rules. Dependent
     actions are marked "assumed". On a built model, bound_spherical_products
     also bounds isolated bilinear products using the stored table entries.
+    spherical_radius requests local SiLU bounds on an assumed coefficient
+    ball. Neither numerical option changes the strict checks.
     """
     from ...layers import BaseFFCore
 
@@ -959,11 +986,17 @@ def analyze_symmetry(spec, *, ff_id="FF01", stress=False, assume_spherical_activ
         raise ValueError("assume_spherical_activation must be a boolean")
     if type(bound_spherical_products) is not bool:
         raise ValueError("bound_spherical_products must be a boolean")
+    if spherical_radius is not None:
+        if (type(spherical_radius) not in (int, float) or not 0 <= spherical_radius <= sys.float_info.max):
+            raise ValueError("spherical_radius must be finite and nonnegative")
+        if not isinstance(spec, BaseFFCore):
+            raise ValueError("spherical_radius requires a built model with stored tables")
     sites = {} if assume_spherical_activation else None
     if isinstance(spec, BaseFFCore):
         from .model_symmetry import analyze_model
 
-        report = analyze_model(spec, stress=stress, sites=sites, bound_spherical_products=bound_spherical_products)
+        report = analyze_model(spec, stress=stress, sites=sites, bound_spherical_products=bound_spherical_products,
+                               spherical_radius=spherical_radius)
     else:
         if bound_spherical_products:
             raise ValueError("bound_spherical_products requires a built model with stored tables")

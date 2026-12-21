@@ -25,6 +25,7 @@ Use :doc:`recipe_language` for state, sharing, dimensions and Modelhub. The :doc
 
    recipe_language
    recipe_symmetry
+   recipe_spherical_bounds
    recipe_preservation
    recipe_math
    recipe_operators

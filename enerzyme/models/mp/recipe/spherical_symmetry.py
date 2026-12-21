@@ -128,7 +128,7 @@ def decision(site, assume):
     return rule, ("unknown", missing, "Finite spherical sampling via s2_grid and projection: " + reason)
 
 
-def checked_tables(program, fn, *, paths=None):
+def checked_tables(program, fn, *, paths=None, weights=None):
     """Check the live lowered bindings, including fused sample-after-concat ownership.
 
     Return the stored tables for each complete projection. Never infer a
@@ -201,6 +201,12 @@ def checked_tables(program, fn, *, paths=None):
                     continue
                 if kind and type(resolve(op.name)) is not kind:
                     raise ValueError(f"Unverified spherical pointwise map at {op.name}.")
+                if weights is not None and op.kind == "linear_no_bias":
+                    layer = resolve(op.name)
+                    expected = (program.ports[op.name].width, program.ports[op.inputs[0]].width)
+                    if (layer.bias is None and layer.weight.shape == expected and layer.weight.is_floating_point()
+                            and layer.weight.device.type != "meta" and torch.isfinite(layer.weight).all()):
+                        weights[op.name] = layer.weight
             continue
         opt = dict(op.literal)
         name = opt.pop("projector", op.name)

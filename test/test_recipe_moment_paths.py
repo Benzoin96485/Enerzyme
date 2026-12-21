@@ -50,7 +50,7 @@ def test_moment_paths(name, backend):
         assert report["outputs"]["E"]["checks"]["rotation"] == "unknown"
         assumed = analyze_symmetry(model, assume_spherical_activation=True)
         checks = assumed["outputs"]["E"]["checks"]
-        assert checks["rotation"] == "conditional" and checks["inversion"] == "unknown"
+        assert checks["rotation"] == "conditional" and checks["inversion"] == "violated"
         assert set(ad["fp32_reductions"]) == set(nodes("degree_rms") + nodes("attention"))
         assert set(ad["fp32_reductions"]) <= set(sites)
         for key in nodes("dynamic_degree_mix"):

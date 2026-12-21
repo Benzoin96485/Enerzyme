@@ -56,37 +56,89 @@ def _row(family, name, proof, *, graph_id="", truncated=False):
                 status=proof["status"], reason=proof.get("reason", " | ".join(problems)))
 
 
-def audit(family, limit, names=(), *, strategy=None):
+def two_steps(core, layers):
+    """Traverse two BFS levels from both production endpoints, including grouped edits."""
+    from enerzyme.models.mp.recipe.preservation import verify_alternatives
+    from enerzyme.models.mp.recipe.search import _endpoints, search_inputs
+
+    _, programs, edges = search_inputs(core)
+    projections = bool(layers.projections) and not layers.boundary_projection
+    reference, default = _endpoints(programs, edges, projections)
+    start = reference.identity()
+    seen = {start: reference}
+    paths = {}
+    if default.sites:
+        key = default.identity()
+        seen[key] = default
+        paths[key] = (0, "", default.sites)
+    level = list(seen.items())
+    for depth in (1, 2):
+        following = []
+        for parent_id, parent in level:
+            for child in parent.successors(edges, projections, True, root=depth == 1):
+                key = child.identity()
+                if key in seen:
+                    continue
+                seen[key] = child
+                paths[key] = (depth, parent_id, child.sites[len(parent.sites):])
+                following.append((key, child))
+        level = following
+    witness = next((key for _, parent in level for child in parent.successors(edges, projections, True)
+                    if (key := child.identity()) not in seen), "")
+    del seen[start]
+    proofs = verify_alternatives(reference, list(seen.values()), core=core, layers=layers)
+    for key, proof in zip(seen, proofs, strict=True):
+        depth, parent, edits = paths[key]
+        yield dict(graph_id=key, preservation=proof, depth=depth, parent=parent,
+                   edits=" ".join(f"{s}:{r}" for s, r in edits), open_witness=witness)
+
+
+def audit(family, limit, names=(), *, strategy=None, pairs=False):
     for name, path in sources(family):
         if names and name not in names:
             continue
         core = _build(name, path, family).eval()
         rng = torch.get_rng_state()
         keys = list(core.state_dict())
-        proof = analyze_rewrites(core, layers=plan_layers(core))
-        yield _row(family, name, proof)
-        search = explain_rewrites(core, max_variants=limit, algebra=True, verify=True, search_strategy=strategy)
-        for candidate in search["candidates"]:
-            yield _row(family, name, candidate["preservation"], graph_id=candidate["graph_id"],
-                       truncated=search["truncated"])
+        layers = plan_layers(core)
+        proof = analyze_rewrites(core, layers=layers)
+        static = _row(family, name, proof)
+        if pairs:
+            yield dict(static, depth="", parent="", edits="", open_witness="")
+            for candidate in two_steps(core, layers):
+                row = _row(family, name, candidate.pop("preservation"), graph_id=candidate.pop("graph_id"),
+                           truncated=bool(candidate["open_witness"]))
+                yield {**row, **candidate}
+        else:
+            yield static
+            search = explain_rewrites(core, max_variants=limit, algebra=True, verify=True, search_strategy=strategy)
+            for candidate in search["candidates"]:
+                yield _row(family, name, candidate["preservation"], graph_id=candidate["graph_id"],
+                           truncated=search["truncated"])
+            del search
         if not torch.equal(rng, torch.get_rng_state()) or list(core.state_dict()) != keys:
             raise RuntimeError(f"Inspection changed RNG state or checkpoint keys for {name}")
-        del core, search, proof
+        del core, proof
         gc.collect()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--family", choices=("inline", "standalone", "named"))
-    parser.add_argument("--max-variants", type=int, default=128)
+    parser.add_argument("--max-variants", type=int, help="candidate cap (default 128)")
+    parser.add_argument("--two-steps", action="store_true",
+                        help="audit two breadth-first levels without a candidate cap, then probe the frontier")
     parser.add_argument("--search-strategy", choices=SEARCH_STRATEGIES,
                         help="Audit a second traversal at the same cap. Compare graph_id within family and model.")
     parser.add_argument("names", nargs="*")
     args = parser.parse_args()
+    if args.two_steps and (args.max_variants is not None or args.search_strategy is not None):
+        parser.error("--two-steps has its own depth budget and traversal")
     torch.set_num_threads(1)
     writer, failed = None, False
     for family in [args.family] if args.family else ("inline", "standalone", "named"):
-        for row in audit(family, args.max_variants, args.names, strategy=args.search_strategy):
+        limit = 128 if args.max_variants is None else args.max_variants
+        for row in audit(family, limit, args.names, strategy=args.search_strategy, pairs=args.two_steps):
             if writer is None:
                 writer = csv.DictWriter(sys.stdout, list(row))
                 writer.writeheader()

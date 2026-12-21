@@ -13,7 +13,8 @@ from scripts.audit_recipe_contracts import CONFIG, audit, programs, vocabulary
 
 
 def test_every_instruction_has_a_local_contract_record():
-    summary, cases = audit()
+    paths = []
+    summary, cases = audit(spherical_paths=paths)
     assert {r["operation"] for r in summary} == vocabulary()
     assert all(r["inline_rows"] + r["standalone_rows"] and r["cases"] for r in summary)
     assert sum(r["cases"] for r in summary) == len(cases)
@@ -31,6 +32,16 @@ def test_every_instruction_has_a_local_contract_record():
     norms = [json.loads(r["contracts"])[0] for r in cases if r["operation"] == "irreps_norm"]
     assert {r["rotation"] for r in norms} == {"certified", "violated"}
     assert {r["derivative"] for r in norms} == {"reviewed"}
+    mapped = set()
+    for path in paths:
+        slots, numbers = json.loads(path["values"]), json.loads(path["cases"])
+        assert len(numbers) == len(slots) and slots[-1] == path["projection"]
+        assert cases[numbers[-1] - 1]["operation"] in ("s2_project", "s2_swiglu", "lebedev_product")
+        mapped.update(numbers)
+    unresolved = {i for i, row in enumerate(cases, 1)
+                  if any("Finite spherical sampling" in item["reason"] for item in json.loads(row["contracts"]))}
+    assert unresolved and unresolved <= mapped
+    assert len({p["projection"] for p in paths if p["file"] == "recipe_e2former_lsr.yaml"}) == 6
 
 
 def test_one_unlicensed_literal_change_per_public_instruction():

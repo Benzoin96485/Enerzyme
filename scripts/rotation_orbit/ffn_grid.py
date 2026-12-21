@@ -90,4 +90,4 @@ def gated_grid(x, linear, expand, contract, left, right, gate, raw, world, produ
         + down
         * (h * mixed + p * rem_j + hj * product.r + dh * (pj + product.g) + (w * x.g / 4 + rem_j) * product.r)
     )
-    return Jet(out.a, r, g)
+    return Jet(out.a, r, g, out.gap)

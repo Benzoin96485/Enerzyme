@@ -82,7 +82,7 @@ def test_local_grid_and_lebedev_bindings_are_checked():
 def test_live_training_mode_and_changed_native_schedule():
     core = _model("geodite")
     require_symmetry(analyze_symmetry(core), "rotation")
-    with pytest.raises(ValueError, match="Dropout"):
+    with pytest.raises(ValueError, match="conditional.*scalar dropout mask"):
         require_symmetry(analyze_symmetry(core.train()), "rotation")
     core.eval()
     with core.blocks[0].register_forward_hook(lambda *args: None):

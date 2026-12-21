@@ -40,7 +40,7 @@ def _owner(block, op, cls):
 
 
 def _zonal(x):
-    return Jet(x.a[:, :3].reshape(len(x.a), -1), x.r, x.g)
+    return Jet(x.a[:, :3].reshape(len(x.a), -1), x.r, x.g, x.gap)
 
 
 def _project(layer, op, rows):
@@ -127,7 +127,7 @@ def _radial(layer, rows):
     return rows
 
 
-def _single(block, step, graph, inputs):
+def _single(block, step, graph, inputs, max_response):
     op, rule = step.root, step.rule
     if rule == "species":
         layer = _owner(block, op, nn.Embedding)
@@ -144,7 +144,7 @@ def _single(block, step, graph, inputs):
         eps = arb(step.operands["attention"].literal.get("eps", 1e-16))
         world = [f.apply(x, inverse=True) for f, x in zip(graph.frames, messages, strict=True)]
         return [graph_attention([logits[i] for i in ids], [windows[i] for i in ids], eps,
-                                [world[i] for i in ids]) for ids in graph.incoming]
+                                [world[i] for i in ids], max_response=max_response) for ids in graph.incoming]
     if rule == "normalized_scores":
         return _scores(block, step, graph, inputs)
     if rule == "gated_grid":
@@ -177,13 +177,13 @@ def _single(block, step, graph, inputs):
         for x in rows:
             a = zeros((len(x.a), 9, op.literal))
             a[:, :3] = x.a.reshape(len(x.a), 3, -1)
-            result.append(Jet(a, x.r, x.g))
+            result.append(Jet(a, x.r, x.g, x.gap))
         return result
     if rule == "degree_gate":
         _owner(block, op, _DegreeGate)
         output = []
         for x, rad in zip(*inputs, strict=True):
-            require(rad.r == 0 and rad.g == 0, "Expected invariant degree gates.")
+            require(rad.r == 0 and rad.g == 0 and rad.gap == 0, "Expected invariant degree gates.")
             gates = rad.a.reshape(len(x.a), 3, -1)[:, _DEGREES]
             output.append(multiply(x.view(-1), Jet(gates.reshape(len(x.a), -1))).view(9, -1))
         return output
@@ -203,8 +203,12 @@ def _single(block, step, graph, inputs):
 
 
 @fresh_maps()
-def evaluate(model, data, record=None):
-    """Validate and execute a fresh plan. Record each operation's outputs in source coordinates."""
+def evaluate(model, data, record=None, *, max_response=None):
+    """Execute the AD program by default. A list requests full maximum derivatives.
+
+    Append the number of possible base maximizers per receiver/head.
+    Overlapping intervals give a branch envelope, not differentiability.
+    """
     plan = compile_rotation_bounds(model)
     graph = Graph(model, data)
     state = graph.initial
@@ -218,7 +222,7 @@ def evaluate(model, data, record=None):
                 if step.rule == "so2_linear":
                     results = _project(_owner(block, op, OrderLinear), op, inputs[0])
                 else:
-                    results = (_single(block, step, graph, inputs),)
+                    results = (_single(block, step, graph, inputs, max_response),)
                 for name, rows in zip(op.outputs, results, strict=True):
                     port = program.ports[name]
                     count = len(graph.frames) if port.domain == "edge" else len(graph.species)
@@ -232,5 +236,6 @@ def evaluate(model, data, record=None):
         state = {k: values[v] for k, v in zip(plan.state, program.returns, strict=True)}
     result = total([linear(graph.readout)(x) for x in state["x"]])
     require(result.v.shape == (1,) and all(v.is_finite() for v in result.a.flat)
-            and result.r.is_finite() and result.g.is_finite(), "Missing finite energy or force enclosure.")
+            and result.r.is_finite() and result.g.is_finite() and result.gap.is_finite(),
+            "Missing finite energy or force enclosure.")
     return result

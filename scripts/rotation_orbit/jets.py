@@ -55,6 +55,9 @@ class Jet:
     a: np.ndarray
     r: arb = arb(0)
     g: arb = arb(0)
+    # Same orientation, different reverse programs. Populated on the
+    # total-derivative pass. Their primal values coincide everywhere.
+    gap: arb = arb(0)
 
     @property
     def v(self):
@@ -65,18 +68,18 @@ class Jet:
         return self.a[1:]
 
     def view(self, *shape):
-        return Jet(self.a.reshape(len(self.a), *shape), self.r, self.g)
+        return Jet(self.a.reshape(len(self.a), *shape), self.r, self.g, self.gap)
 
     def part(self, key):
-        return Jet(self.a[..., key], self.r, self.g)
+        return Jet(self.a[..., key], self.r, self.g, self.gap)
 
     def __add__(self, other):
         if self.a.shape != other.a.shape:
             raise ValueError("residual shape mismatch")
-        return Jet(self.a + other.a, self.r + other.r, self.g + other.g)
+        return Jet(self.a + other.a, self.r + other.r, self.g + other.g, self.gap + other.gap)
 
     def scale(self, factor):
-        return Jet(self.a * factor, self.r * abs(factor), self.g * abs(factor))
+        return Jet(self.a * factor, self.r * abs(factor), self.g * abs(factor), self.gap * abs(factor))
 
 
 def constant(value, dim):
@@ -86,7 +89,8 @@ def constant(value, dim):
 
 
 def cat(xs, axis=-1):
-    return Jet(np.concatenate([x.a for x in xs], axis), hypot(x.r for x in xs), hypot(x.g for x in xs))
+    return Jet(np.concatenate([x.a for x in xs], axis), hypot(x.r for x in xs),
+               hypot(x.g for x in xs), hypot(x.gap for x in xs))
 
 
 class Linear:
@@ -107,7 +111,7 @@ class Linear:
         return b
 
     def __call__(self, x):
-        return Jet(self.apply(x.a), self.gain * x.r, self.gain * x.g)
+        return Jet(self.apply(x.a), self.gain * x.r, self.gain * x.g, self.gain * x.gap)
 
 
 def _activation(v, *, sigmoid, slope):
@@ -129,7 +133,8 @@ def _activation(v, *, sigmoid, slope):
 def activate(x, *, sigmoid=False, slope=0):
     y, dy, h = _activation(x.v, sigmoid=sigmoid, slope=slope)
     lip = maximum(dy.flat) + h * x.r
-    return Jet(np.concatenate([y[None], dy * x.j]), lip * x.r, lip * x.g + h * x.r * groups(x.j, dy.size))
+    return Jet(np.concatenate([y[None], dy * x.j]), lip * x.r,
+               lip * x.g + h * x.r * groups(x.j, dy.size), lip * x.gap)
 
 
 def normalized_scores(x, radial, projection, gain, bias, eps, slope, weights):
@@ -138,7 +143,7 @@ def normalized_scores(x, radial, projection, gain, bias, eps, slope, weights):
     The radial values are invariant but their Cartesian derivatives enter
     the first variation. The head gradients act on disjoint input slices.
     """
-    if radial.r != 0 or radial.g != 0 or eps <= 0 or radial.a.shape != x.a.shape:
+    if radial.r != 0 or radial.g != 0 or radial.gap != 0 or eps <= 0 or radial.a.shape != x.a.shape:
         raise ValueError("expected matching invariant radial gates and positive epsilon")
     heads, width = weights.shape
     a = projection.apply(multiply(x, radial).a).reshape(len(x.a), heads, width)
@@ -172,7 +177,7 @@ def normalized_scores(x, radial, projection, gain, bias, eps, slope, weights):
     hessian = maximum(hessians)
     r = k * x.r + hessian * ra**2 / 2
     g = k * x.g + dk * x.r + hessian * ra * (ga + groups(a[1:].reshape(len(x.j), -1), heads))
-    return Jet(np.vstack([value, jac]), r, g)
+    return Jet(np.vstack([value, jac]), r, g, (k + hessian * ra * u) * x.gap)
 
 
 def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
@@ -195,7 +200,7 @@ def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
     scale = maximum(gain.flat) / floor
     lip = scale * (hi + lo) / (2 * (hi * lo).sqrt())
     curvature = 3 * scale * (hi / lo).sqrt() * hi.sqrt() / floor
-    return Jet(a, lip * x.r, lip * x.g + curvature * x.r * norm(x.j))
+    return Jet(a, lip * x.r, lip * x.g + curvature * x.r * norm(x.j), lip * x.gap)
 
 
 def bilinear_errors(x, y, xv, xj, yv, yj):
@@ -212,20 +217,45 @@ def multiply(x, y):
     u, v = x.a.reshape(shape), y.a.reshape(len(y.a), 1, n, 1)
     a = u * v[:1]
     a[1:] += u[:1] * v[1:]
-    r, g = bilinear_errors(x, y, groups(x.v, n), groups(x.j, n), maximum(y.v.flat), groups(y.j, n))
-    return Jet(a.reshape(x.a.shape), r, g)
+    xv, yv = groups(x.v, n), maximum(y.v.flat)
+    r, g = bilinear_errors(x, y, xv, groups(x.j, n), yv, groups(y.j, n))
+    return Jet(a.reshape(x.a.shape), r, g, (xv + x.r) * y.gap + (yv + y.r) * x.gap)
 
 
-def graph_attention(logits, windows, eps, values):
-    """One receiver. Match both windows, the epsilon and the detached maximum."""
-    if any(w.r != 0 or w.g != 0 or not w.v[0] > 0 for w in windows) or eps <= 0:
+def _restore_maximum(result, z, m, p0, null, gz, branches):
+    """Add the omitted chain term for each possible maximizing branch."""
+    dim, edges, heads = z.shape
+    dm = zeros((dim, heads))
+    for h, peak in enumerate(m):
+        possible = [i for i in range(edges) if z[0, i, h].upper() >= peak.lower()]
+        branches.append(len(possible))
+        for j in range(1, dim):
+            v = z[j, possible[0], h]
+            for i in possible[1:]:
+                v = v.union(z[j, i, h])
+            dm[j, h] = v
+    # dy_total = dy_frozen - y * p_null * dm, sharing one factor
+    # across all value channels of a head. Never subtract 1-sum(p).
+    correction = multiply(result, Jet(dm * p0)).j
+    # Bound the correction at either orientation independently. Maximizers
+    # can change after rotation even when the base winner is unique.
+    slope = max(norm(z[1:, i, h]) for i in range(edges) for h in range(heads))
+    moved = null * (slope + gz) * (norm(result.v) + result.r)
+    result.a[1:] -= correction
+    return Jet(result.a, result.r, result.g + norm(correction) + moved, result.gap + moved)
+
+
+def graph_attention(logits, windows, eps, values, *, max_response=None):
+    """One receiver. Pass a list to restore and record the maximum's response."""
+    if any(w.r != 0 or w.g != 0 or w.gap != 0 or not w.v[0] > 0 for w in windows) or eps <= 0:
         raise ValueError("need strictly positive rotation-invariant windows and epsilon")
     z = np.stack([x.a for x in logits], 1)
     w = np.stack([x.a for x in windows], 1)
     # Enclose max even at ties. The backward program treats it as constant.
     m = [max(v.lower() for v in col).union(max(v.upper() for v in col)) for col in z[0].T]
     a = np.array([[v.exp() for v in row] for row in z[0] - m], dtype=object) * w[0]
-    p = a / (a.sum(axis=0) + eps)
+    denominator = a.sum(axis=0) + eps
+    p = a / denominator
     dz = z[1:] + w[1:] / w[:1]
     dp = p * (dz - (p * dz).sum(axis=1, keepdims=True))
     heads = p.shape[-1]
@@ -234,13 +264,20 @@ def graph_attention(logits, windows, eps, values):
     out = sum(multiply(u, Jet(weights[:, i])).a for i, u in enumerate(us))
     rz, gz = hypot(z.r for z in logits), hypot(z.g for z in logits)
     # Add a null entry with logit log(eps)+max(z). Softmax has gain <= 1/2.
+    null = eps / min(win.v[0].lower() for win in windows)
+
+    def finish(result):
+        if max_response is None:
+            return result
+        return _restore_maximum(result, z, m, eps / denominator, null, gz, max_response)
+
     if len(logits) == 1:
         # The primal is independent of the logit. The detached shift in
         # the backward program leaves a small epsilon-dependent factor.
-        return multiply(us[0], Jet(weights[:, 0], arb(0), maximum((p * (1 - p)).flat) * gz))
+        gain = maximum((p * (1 - p)).flat)
+        return finish(multiply(us[0], Jet(weights[:, 0], arb(0), gain * gz, gain * logits[0].gap)))
     # The maximum shifts only the null logit. Its softmax column has
     # gain <= p_null on the real edges, even if the maximizer changes.
-    null = eps / min(win.v[0].lower() for win in windows)
     dr = rz * min((1 / arb(2).sqrt()).upper(), (arb(1) / 2 + null).upper())
     tangent = groups(dz, heads)
     # Delta J = diag(delta) - delta p^T - (p+delta) delta^T.
@@ -266,4 +303,7 @@ def graph_attention(logits, windows, eps, values):
         r += maximum(p[i]) * v.r
         g += maximum(p[i]) * v.g + groups(dp[:, i], heads) * v.r
     ru, gu = hypot(v.r for v in us), hypot(v.g for v in us)
-    return Jet(out, r + dr * ru, g + dr * gu + dg * ru)
+    # Same probabilities in both passes. Each head's sum over edges
+    # has norm <= 1, and the fixed-shift softmax Jacobian has norm <= 1/2.
+    gap = hypot(v.gap for v in us) + (groups(u[:, 0], heads) + ru) * hypot(x.gap for x in logits) / 2
+    return finish(Jet(out, r + dr * ru, g + dr * gu + dg * ru, gap))

@@ -42,9 +42,10 @@ def test_detached_maximum_survives_a_tie_and_nonzero_epsilon(count):
     window = rng.uniform(0.1, 0.8, size=(2, count, 1))
     values = rng.normal(size=(2, count, 2, 8))
 
-    def attention(t, w, v):
+    def attention(t, w, v, *, detach=True):
         p = attention_weights(
-            t, torch.zeros(count, dtype=torch.long), 1, normalization="graph_softmax", cutoff=w, eps=0.3
+            t, torch.zeros(count, dtype=torch.long), 1, normalization="graph_softmax", cutoff=w, eps=0.3,
+            detach_max=detach,
         )
         return (p[:, None, :, None] * v.reshape(count, 2, 4, 2)).reshape(count, 2, 8).sum(0)
 
@@ -60,6 +61,16 @@ def test_detached_maximum_survives_a_tie_and_nonzero_epsilon(count):
         np.testing.assert_allclose(
             output.a.astype(float), np.stack([value.numpy(), tangent.numpy()]), atol=1e-14
         )
+        branches = []
+        total = graph_attention(logits, windows, arb(0.3), messages, max_response=branches)
+        assert branches == [count, 1, 1, 1]
+        _, true_jvp = torch.autograd.functional.jvp(
+            lambda *x: attention(*x, detach=False), tuple(a[0] for a in tensors), tuple(a[1] for a in tensors)
+        )
+        # At a tie torch uses one convex combination of maximizing branches.
+        for ball, ref in zip(total.j.flat, true_jvp.numpy().flat, strict=True):
+            assert float(ball.lower()) - 1e-14 <= ref <= float(ball.upper()) + 1e-14
+        assert 1e-4 < np.linalg.norm(true_jvp.numpy() - tangent.numpy()) <= float(total.gap)
 
         # Change the maximizing edge on a tied head. The window is fixed.
         def perturb(rows):
@@ -71,10 +82,15 @@ def test_detached_maximum_survives_a_tie_and_nonzero_epsilon(count):
                 moved.append(Jet(row.a + balls(delta)))
             return moved
 
-        shifted = graph_attention(perturb(logits), windows, arb(0.3), perturb(messages))
+        moved_logits, moved_messages = perturb(logits), perturb(messages)
+        shifted = graph_attention(moved_logits, windows, arb(0.3), moved_messages)
         bounded = graph_attention(logits, windows, arb(0.3), messages)
         assert np.linalg.norm((shifted.v - bounded.v).astype(float)) <= float(bounded.r)
         assert np.linalg.norm((shifted.j - bounded.j).astype(float)) <= float(bounded.g)
+        restored = graph_attention(logits, windows, arb(.3), messages, max_response=[])
+        moved = graph_attention(moved_logits, windows, arb(.3), moved_messages, max_response=[])
+        assert np.linalg.norm((moved.j - restored.j).astype(float)) <= float(restored.g)
+        assert np.linalg.norm((moved.j - shifted.j).astype(float)) <= float(restored.gap)
         windows[0].v[0] = arb(0)
         with pytest.raises(ValueError, match="positive"):
             graph_attention(logits, windows, arb(0.3), messages)

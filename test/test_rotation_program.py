@@ -124,10 +124,26 @@ def test_interpreter_uses_renamed_owners_and_live_epsilon():
     with torch.no_grad():
         model.blocks[1].fn.op_up.bias.fill_(.05)
         model.blocks[1].fn.op_down.bias.fill_(-.1)
+    response = {}
     with ctx.workprec(160):
-        center = compiled_reference(model, data, report)
+        center = compiled_reference(model, data, report, response=response)
     probe(model, data, center, 2)
     assert report["1.step.dots"]["rule"] == "normalized_scores"
+    assert response["status"] == "smooth_branch" and response["heads"] > 0
+    assert response["executed_rotation"] == report["energy"]["jacobian"]
+    # One incoming edge per atom. Differentiate the actual forward energy
+    # independently of both the model pullback and the interval interpreter.
+    h = 1e-5
+    force = torch.empty_like(data["Ra"])
+    for j, direction in enumerate(torch.eye(force.numel(), dtype=force.dtype)):
+        shift = h * direction.view_as(force)
+        plus, minus = (model(dict(data, Ra=(data["Ra"] + d).requires_grad_()))["E"].item()
+                       for d in (shift, -shift))
+        force.view(-1)[j] = (minus - plus)/(2*h)
+    lower, upper = response["base_force_gap"]
+    assert 0 < lower <= upper
+    assert upper <= response["uniform_force_gap"]
+    assert (force - center[1]).norm().item() == pytest.approx(upper, rel=5e-6, abs=1e-9)
 
 
 def test_tied_calls_read_embedding_and_refresh_loaded_weights():

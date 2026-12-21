@@ -88,6 +88,56 @@ The force bound concerns the executed reverse program on a smooth branch.
 Testing a few rotations cannot establish a rounding bound or certify
 continuity at graph changes.
 
+## Measuring the effect of a detached maximum
+
+Add `--max-response` to either command to run the IR a second time.
+The original `bounds` and `probe` still describe the executed pullback.
+For each head write $a_i=w_i\exp(z_i-m)$, $m=\max_i z_i$,
+$D=\epsilon+\sum_i a_i$, and $y=\sum_i a_i w_i v_i/D$. The added term
+in the coordinate derivative is
+
+$$
+-y\,\frac{\epsilon}{D} D_Rm .
+$$
+
+The interpreter evaluates the fraction directly even when subtracting
+the sum of the probabilities from one would lose it. It carries the
+restored derivatives into later layers. The intervals for competing
+maximizers are compared per receiver and head. If they overlap, the
+response covers every possible winning derivative. `branch_envelope`
+does not assert a derivative at a tie.
+
+The fields of `max_response` have different scopes.
+
+* `base_force_gap` is an outward interval for the norm of the difference
+  at the reference pose using ideal Cartesian Wigner actions and the
+  stored sampling and projection tables.
+* `uniform_force_gap` bounds the difference between the two derivatives
+  at the **same** orientation, uniformly over rotations with stored JD
+  constants. For an ordinary operation the primal values coincide, so
+  the incoming gap is multiplied by an upper bound on the derivative
+  over the orbit. A moving frame multiplies the gap by at most one plus
+  its JD residual. The derivative of the frame itself cancels.
+* `executed_rotation` and `total_rotation` each compare **two**
+  orientations for one of the derivative programs. They include the
+  frame error. The second allows different winners at the two poses.
+
+For one receiver let $d_z,d_u$ be the root sums of squared incoming
+logit and message gaps, with $u_i=w_i v_i$. For multiple edges a
+bound on the outgoing gap is
+
+$$
+d_u + \tfrac12\max_h\|u_h\|_F d_z
++ \frac{\epsilon}{\min_i w_i}\|y\|_F\max_{ih}\|D_R z_{ih}\|_2.
+$$
+
+The first term uses the norm of each probability vector, at most one.
+The second uses the softmax Jacobian bound. The last uses the restored
+logit response. Bound all norms over the orbit by the reference norms
+plus their radii. To bound the change in this last term between poses,
+add the norm of the reference correction and its uniform upper bound.
+The regularity assumptions of the force calculation still apply.
+
 ## Propagation
 
 A reference jet stores $x$ and $J_x=\partial_R x$. Two nonnegative numbers

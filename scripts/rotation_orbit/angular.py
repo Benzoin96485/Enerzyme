@@ -111,4 +111,5 @@ class Product:
         else:
             delta = envelope(x.v, y.v, self.blocks, self.sizes)
             extra = envelope(x.j, y.v, self.blocks, self.sizes) + envelope(x.v, y.j, self.blocks, self.sizes)
-        return Jet(transform(self.p, a), r + delta, g + extra)
+        gap = (u0 + self.gain * x.r) * y.gap + (v0 + self.gain * y.r) * x.gap
+        return Jet(transform(self.p, a), r + delta, g + extra, gap)

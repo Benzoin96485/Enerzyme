@@ -53,7 +53,7 @@ def degree_linear(x, mod, layers=None, *, folded_bias=False):
     if not folded_bias and mod.bias is not None and mod.bias.count_nonzero().item():
         a[0, 0] += array(mod.bias).flatten()
     gain = maximum(layer.gain for layer in layers)
-    return Jet(a, gain * x.r, gain * x.g)
+    return Jet(a, gain * x.r, gain * x.g, gain * x.gap)
 
 
 @lru_cache(maxsize=8)
@@ -74,7 +74,7 @@ def order_linear(x, mod):
     for layer, row in zip(layers[1:], (slice(3, 7), slice(7, 9)), strict=True):
         parts.append(layer.apply(x.a[:, row].reshape(n, -1)))
     gain = maximum(layer.gain for layer in layers)
-    return Jet(np.concatenate(parts, 1).reshape(n, 9, -1), gain * x.r, gain * x.g)
+    return Jet(np.concatenate(parts, 1).reshape(n, 9, -1), gain * x.r, gain * x.g, gain * x.gap)
 
 
 @lru_cache(maxsize=8)
@@ -110,11 +110,11 @@ def sphere_norm(x, mod):
 def seed(x):
     a = zeros((len(x.a), 9, x.v.size))
     a[:, 0] = x.a
-    return Jet(a, x.r, x.g)
+    return Jet(a, x.r, x.g, x.gap)
 
 
 def scalar(x):
-    return Jet(x.a[:, 0], x.r, x.g)
+    return Jet(x.a[:, 0], x.r, x.g, x.gap)
 
 
 def swiglu(x, width):
@@ -176,11 +176,11 @@ def edge(block, pair, rad, frame, local):
     width = a.v.shape[-1] // 2
     split = block.op_alpha_dot.weight.numel()
     projection, gate_map = extra_maps(block.op_so2_linear_1, (split, 3 * width))
-    scalar_gates = gate_map(Jet(gated.a[:, :3].reshape(k, -1), gated.r, gated.g))
+    scalar_gates = gate_map(Jet(gated.a[:, :3].reshape(k, -1), gated.r, gated.g, gated.gap))
     # For scores, commute the degree-wise gate through the Wigner blocks
     # to contract it with the full score derivative on the m=0 rows.
     rotated = frame.apply(pair)
-    zonal = Jet(rotated.a[:, :3].reshape(k, -1), rotated.r, rotated.g)
+    zonal = Jet(rotated.a[:, :3].reshape(k, -1), rotated.r, rotated.g, rotated.gap)
     norm = block.op_alpha_norm
     scores = normalized_scores(
         zonal,
@@ -238,7 +238,8 @@ def scalar_branch(layer, contraction, x):
     dmax = maximum(slope) + z.r
     variation = down.gain * gain * z.r * (vmax + dmax)
     tangent = down.gain * z.r * ((vmax + dmax) * groups(u[1:], len(s)) + dmax * groups(v[1:], len(s)))
-    return Jet(down.apply(out), (lip + variation / 2) * x.r, (lip + variation) * x.g + tangent)
+    return Jet(down.apply(out), (lip + variation / 2) * x.r, (lip + variation) * x.g + tangent,
+               (lip + variation) * x.gap)
 
 
 def ffn(block, residual, world):

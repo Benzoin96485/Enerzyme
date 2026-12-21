@@ -48,9 +48,60 @@ def test_taps_and_output_bindings_are_checked():
 def test_dropout_requires_a_training_mask_contract():
     model = _model("alphanet")
     training = analyze_symmetry(model)
-    with pytest.raises(ValueError, match="stochastic masks"):
+    with pytest.raises(ValueError, match="conditional.*stochastic masks"):
         require_symmetry(training, "permutation")
+    masks = [v["mask_contract"] for v in training["values"].values() if v["operation"] == "mps_phase"]
+    assert masks and all(m["domain"] == "edge" and m["masks"] == ["real", "imaginary"] for m in masks)
     require_symmetry(analyze_symmetry(model.eval()), "E(3)", "permutation")
+    spec = load_recipe(CONFIG / "recipes/windowed_attention.yaml")
+    sample = analyze_symmetry(spec)["values"]["0.attention.sampled"]
+    assert sample["issue"]["status"] == "conditional"
+    assert sample["mask_contract"]["masks"] == ["features"]
+
+
+@pytest.mark.parametrize("phase", [False, True])
+def test_scalar_mask_coupling_needs_row_correspondence(phase):
+    from enerzyme.models.mp.message.frame.message import MPSPhase
+    from enerzyme.models.mp.nn.drop import NativeDropout
+
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(15)
+        layer = (MPSPhase(8, 4, hidden=8, heads=2, channels=4, rank=3, dropout=True)
+                 if phase else NativeDropout(.15)).double()
+        dropout = layer.dropout if phase else layer
+        x = torch.randn(11, 8, dtype=torch.double, requires_grad=True)
+        gate = torch.randn(11, 4, dtype=torch.double)
+        perm = torch.arange(10, -1, -1)
+
+        def run(rows, seed, masks=None):
+            torch.random.default_generator.manual_seed(seed)
+            inputs = []
+
+            def capture(module, args, out):
+                index = len(inputs)
+                inputs.append(args[0])
+                if masks is not None:
+                    return args[0] * masks[index][rows]
+
+            handle = dropout.register_forward_hook(capture)
+            try:
+                y = layer(x[rows], gate[rows]) if phase else layer(x[rows])
+            finally:
+                handle.remove()
+            grad, = torch.autograd.grad(y.square().sum(), x)
+            return y.detach(), grad, inputs
+
+        ref, jac, inputs = run(torch.arange(11), 8)
+        assert len(inputs) == (2 if phase else 1)
+        torch.random.default_generator.manual_seed(8)
+        masks = [dropout(torch.ones_like(v)) for v in inputs]
+        y, grad, _ = run(perm, 9, masks)
+        torch.testing.assert_close(y, ref[perm])
+        torch.testing.assert_close(grad, jac)
+        for seed in (8, 9):
+            assert not torch.allclose(run(perm, seed)[0], ref[perm])
+        layer.eval()
+        torch.testing.assert_close(run(perm, 9)[0], run(torch.arange(11), 8)[0][perm])
 
 
 def test_orientation_independent_gather_and_asymmetric_cap():

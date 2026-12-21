@@ -131,6 +131,18 @@ def _coverage(roots, default, fuse_edges, algebra):
                 yield from bare._group_sites(rule, fuse_edges, algebra, grouped=grouped, split=False)
 
 
+def _endpoints(programs, fuse_edges, projections):
+    reference = Alternative(programs)
+    blocks, sites = {}, []
+    for name, p in programs.items():
+        blocks[name], steps = greedy(p, fuse_edges)
+        sites.extend((f"{name}.{edit.replacement.name}", rule.name) for rule, edit in steps)
+    default = Alternative(blocks, tuple(sites))
+    if projections:
+        default = default.group()
+    return reference, default
+
+
 def enumerate_rewrites(programs, *, fuse_edges, projections, max_variants, algebra=False, search_strategy=None):
     """Include the static plan first, then explore distinct legal alternatives.
 
@@ -140,14 +152,7 @@ def enumerate_rewrites(programs, *, fuse_edges, projections, max_variants, algeb
     """
     max_variants = variant_limit(max_variants)
     strategy = resolve_search_strategy(search_strategy, algebra)
-    reference = Alternative(programs)
-    blocks, sites = {}, []
-    for name, p in programs.items():
-        blocks[name], steps = greedy(p, fuse_edges)
-        sites.extend((f"{name}.{edit.replacement.name}", rule.name) for rule, edit in steps)
-    default = Alternative(blocks, tuple(sites))
-    if projections:
-        default = default.group()
+    reference, default = _endpoints(programs, fuse_edges, projections)
     roots = [reference]
     seen = {reference.identity()}
     emitted = seen.copy()
