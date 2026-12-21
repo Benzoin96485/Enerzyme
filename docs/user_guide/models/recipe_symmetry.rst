@@ -133,6 +133,67 @@ inside an assumed activation does not appear again as an independent
 failure. An unsupported program raises ``ValueError``. Use
 ``require_symmetry`` for a pass or fail decision on a group.
 
+Investigate a large symmetry residual
+-------------------------------------
+
+1. Identify the **first** failing value and its expected action. Record
+   the versions, backend, dtype, mode, weights, geometry, transformed
+   graph and randomness. Report absolute errors and the reference norm.
+   Check the same realization in double precision with optimizations off.
+2. Before assigning a cause to the architecture, pin the official source
+   and run its corresponding operation with matched conventions. Check
+   basis order, parity, edge direction, truncation and normalization.
+   An adapted port can have no exact counterpart. Record that limitation.
+3. Minimize the input. Prove the suspect branch is live by perturbing it.
+   Include a passing control and an active output. Distinguish an exact
+   identity failure from controlled quadrature error and roundoff.
+4. Preserve the standalone command, raw measurements, scope and source
+   links. When both implementations fail, isolate the upstream reproduction
+   so its maintainers can run it independently. Include the expected law,
+   affected versions, user impact, a regression test and a proposed fix
+   in any upstream report. If only the port fails, document the local
+   migration. An untested reference implementation remains unverified.
+
+.. _dpa4-gain-witness:
+
+DPA4 example with one bond
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+From the repository root, run
+
+.. code-block:: console
+
+   python -m scripts.check_dpa4_inverse_gain
+   python -m scripts.check_dpa4_inverse_gain --implementation deepmd
+
+The second command needs the DeePMD-kit PyTorch and ``dpmodel`` modules.
+It can also run as a standalone file in that environment without importing
+Enerzyme. Use ``--implementation all`` to compare both in one environment.
+The script targets the SeZM namespace at commit
+`55ad04c <https://github.com/deepmodeling/deepmd-kit/blob/55ad04c71e172cdc7b6fe2997e26e6c500cdfc5b/deepmd/pt/model/descriptor/sezm_nn/so2.py#L2877-L2886>`_.
+Both the PyTorch implementation and the
+`dpmodel implementation <https://github.com/deepmodeling/deepmd-kit/blob/55ad04c71e172cdc7b6fe2997e26e6c500cdfc5b/deepmd/dpmodel/descriptor/dpa4_nn/so2.py#L2930-L2939>`_
+build gains for the full global degree.
+
+The source is a unit axial quadrupole in each of four channels.
+Rotate both the source and the bond by a quarter turn about the
+:math:`x` axis. The local frame changes from :math:`I` to :math:`D(Q)^\top`.
+One residual layer with zero learned update keeps the rotation path
+active. A zero-depth stack can bypass it entirely. All channel maps
+average the four channels. Zeroing the live degree-two gain must remove
+the rotated degree-two output. Frames are supplied directly, with no
+sampling on a spherical grid.
+
+For the receiver message :math:`y` the test computes
+:math:`\|y'-D(Q)y\|_F/\|y\|_F`. In a CPU double-precision run with
+:math:`\ell_{\max}=2, m_{\max}=1` the historical Enerzyme gain gave
+:math:`0.195205`. Both upstream implementations and the new Enerzyme
+preset gave less than :math:`3\times 10^{-15}`. At full order all
+four paths passed the same tolerance. See :ref:`eq-rotation` for the
+commutator. These are local messages. The result gives no error estimate
+for a trained energy or force. Finite spherical sampling still requires
+an independent argument.
+
 What the rules establish
 ------------------------
 
@@ -967,6 +1028,52 @@ symmetric traceless matrices. The identities
 :math:`\operatorname{tr}(Q^3)=3\det Q` and
 :math:`\mathrm d\operatorname{tr}(Q^3)=3\operatorname{tr}(Q^2\,\mathrm dQ)`
 hold even at singular matrices.
+
+**Sparse couplings.** For a pair of input slots and a fixed coupling
+tensor :math:`C`, write :math:`B_C(x,y)_k=\sum_{ij}C_{ijk}x_i y_j`.
+The response of a weighted path is
+
+.. math::
+
+   \mathrm d(w B_C)=B_C(x,y)\,\mathrm dw
+    + w B_C(\mathrm dx,y)+w B_C(x,\mathrm dy).
+
+An input used twice contributes both terms. The source checker inspects
+the live degree layouts, channel groups, coupling tables, path order and
+channel roll. For grouped products, the cyclic permutation acts only on
+channels. The pullback applies its inverse. A linear map conditioned on
+species :math:`z` has coordinate response :math:`W_z\,\mathrm dx` at
+fixed species. For directed edge energies the receiver reduction is
+
+.. math::
+
+   E_i = \frac{\sum_{e:\,i(e)=i} E_e}{\sqrt{a\,s}},
+   \qquad s=\begin{cases}2 & \text{pair symmetry enabled},\\
+                          1 & \text{otherwise}.\end{cases}
+
+Here :math:`a` is the configured average neighbor count. Atomic numbers
+supply the output length at this step. Each incoming edge receives the
+same scaled adjoint for its center. See :doc:`recipe_preservation` for
+the separate checks of optimized contractions.
+
+**GRACE radial and density branches.** The optional spherical Bessel
+basis uses :math:`a=\sqrt{2/r_c}` and :math:`k=n\pi/r_c`. Near zero,
+
+.. math::
+
+   a\frac{\sin kr}{r}
+      =ak\left(1-\frac{(kr)^2}{6}+\frac{(kr)^4}{120}
+                -\frac{(kr)^6}{5040}+O((kr)^8)\right),
+   \qquad b_n''(0)=-ak^3/3.
+
+Using the common sinc expansion avoids cancellation of the first
+derivative and preserves curvature at zero. The optional Finnis–Sinclair
+head uses :math:`h(x)=\operatorname{sign}(x)\max(|x|,\epsilon)^p`
+for fractional powers. Its derivative is zero for
+:math:`0<|x|<\epsilon` and :math:`p|x|^{p-1}` outside the floor.
+The one-sided limits at zero are :math:`\pm\epsilon^p`. A nonzero
+coefficient can therefore produce a jump. The gradient certificate
+covers open branches and leaves continuity across these sites unresolved.
 
 Audit one instruction at a time
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

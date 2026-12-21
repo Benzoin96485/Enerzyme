@@ -102,9 +102,9 @@ and in the message weights. The spherical feed-forward step uses
 ``s2_grid`` with ``quadrature: lebedev``, an explicit gated activation
 and ``s2_project``.
 
-For a new DPA4 model with truncated orders, set ``inverse_rescale: degree``
-under the named Core's ``params``. In an inline recipe the same option
-goes next to ``sphere_backend``.
+The DPA4 preset and both supplied examples select ``inverse_rescale: degree``.
+For a custom layer list, set this under the named Core's ``params``.
+In an inline recipe the same option goes next to ``sphere_backend``.
 
 .. code-block:: yaml
 
@@ -112,12 +112,19 @@ goes next to ``sphere_backend``.
    sphere_backend: quaternion
    inverse_rescale: degree
 
-The default ``retained`` mode reproduces the historical inverse scaling.
-Only ``degree`` applies the same multiplier to every global order
-within a degree when ``mmax < lmax``. See :ref:`eq-rotation` for the
-commutator test. Keep the configuration alongside the weights. A strict
-checkpoint load preserves the configured mode. Changing the mode can
-change energies and forces, so validate the resulting model separately.
+.. warning::
+
+   For ``mmax < lmax``, historical ``retained`` scaling breaks the rotation
+   law after lifting. Only ``degree`` applies the same multiplier to
+   every global order within a degree. See :ref:`dpa4-gain-witness`.
+
+   Reproduce an old model with its original resolved layers or set
+   ``inverse_rescale: retained`` explicitly. Omission in a custom Core
+   or inline recipe preserves the historical behavior. A named checkpoint
+   with a recognizable gain from the other convention emits a warning
+   and uses the configured mode, even with strict loading. Inline recipes
+   reconstruct the gain from configuration. Keep that file with the weights.
+   Revalidate energies and forces after changing modes.
 
 For E2Former-V3, ``roles`` divides the atoms into high and low groups.
 Hydrogens belong to the low group. With ``water: true``, supply a binary

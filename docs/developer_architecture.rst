@@ -36,14 +36,13 @@ same Cartesian frame to all backends. Existing presets select their upstream
 frame convention explicitly. The measurements in :code:`test/fixtures/bench_rotations.json`
 can be reproduced with :code:`scripts/bench_rotations.py`.
 
-The registry retains the original checkpoint-compatible defaults. The rotation
-tests select :code:`equivariant_mode=True`
-for AllScAIP, :code:`copy_major=True` in both EquFlashV2 nonlinearities, and
-the analytic electrostatics backend for MACE-Polar. The default EquFlashV2
-and MACE-Polar configurations reproduce rotation residuals present in the
-pre-refactor models.
+The rotation tests select :code:`equivariant_mode=True` for AllScAIP and
+the analytic electrostatics backend for MACE-Polar. EquFlashV2 runs with
+its preset settings. See :ref:`equflashv2-gate-witness` and
+:ref:`dpa4-gain-witness` for reproducible comparisons with the original
+implementations, including controls that activate the affected paths.
 
-The EquFlashV2 recipe selects the copy-major order explicitly. In a
+The EquFlashV2 preset and recipe select the copy-major order explicitly. In a
 seeded FP64 check, rotating the same ten atoms changed the historical
 model's energy by up to 0.00937. With both gates in copy-major order the
 maximum difference was below 9 × 10⁻¹². Both recipe layouts reproduce

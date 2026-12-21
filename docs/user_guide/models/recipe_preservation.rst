@@ -229,6 +229,41 @@ A bias-free branch contributes a fixed zero bias. The proof checks the
 parameter path for each branch and records its split width. Two matrices
 of equal shape can belong to different trainable layers.
 
+Receiver sums and sparse couplings
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For receiver :math:`i`, channel :math:`c` and harmonic :math:`Y_{\ell m}`,
+``weighted_channels_sum`` and ``degree_modulate_sum`` compute
+
+.. math::
+
+   u_{i,\ell cm}=\sum_{e:\,i(e)=i} w_{e,c,\ell} f_{e,c} Y_{e,\ell m}.
+
+For the first law :math:`f=1` and the gate can be shared across degrees.
+The other law uses sender features and channel-major radial gates.
+Concatenating degree blocks commutes with this sum. Both laws require a
+private lift feeding exactly the same reduction, with the same input
+order and layout. The first also preserves the bound lift name.
+
+For ``exchange_cg`` let :math:`A_{ijk}` and :math:`B_{jik}` be the
+weighted forward and reverse coupling tables into one output slot.
+With one repeated input the two contributions are
+
+.. math::
+
+   \sum_{ij} A_{ijk}x_{a,i}x_{b,j}+
+   \sum_{ji} B_{jik}x_{b,j}x_{a,i}
+   =\sum_{ij}(A_{ijk}+B_{jik})x_{a,i}x_{b,j}.
+
+The reversed bank must be transposed. Different inputs can have
+identical types, so the verifier checks the value names even when
+``shared_cg`` absorbs the exchange. Sharing alone needs only the same
+ordered pair. With :math:`z=\operatorname{vec}(x_a y_b^\top)`,
+:math:`z^\top[C_1\;C_2]=[z^\top C_1\;z^\top C_2]` keeps both output
+banks and their individual weights. Differentiation includes both
+factors and both weights. Cross-layer radial projection grouping is
+outside these four identities.
+
 Inspect alternatives before benchmarking
 ----------------------------------------
 

@@ -323,14 +323,48 @@ Each output has ``C`` channels. The radial MLP supplies ``3C`` weights.
   ``irreps_unpack`` gives one output per packed term, with the magnetic
   axis before channels for nonzero degrees.
 
+.. _equflashv2-gate-witness:
+
+EquFlashV2 layouts and checkpoints
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 Keep ``copy_major: true`` for new networks. It reads one complete copy
-of the higher degrees at a time. The native EquFlashV2 preset retains its
-historical split for checkpoint compatibility. To match that layout,
-set ``copy_major: false`` in the shared ``&split`` mapping. With several
-higher degrees, the historical split mixes components across degrees
-and can change the energy under rotation. To match the recipe from the
-native Core, set ``copy_major: true`` in both ``nonlinear_kwargs`` and
-``ff_nonlinear_kwargs``.
+of the higher degrees at a time. The EquFlashV2 preset enables this in
+both ``nonlinear_kwargs`` and ``ff_nonlinear_kwargs``.
+
+.. warning::
+
+   The historical split mixes components across degrees and can change
+   the energy under rotation. To reproduce old weights, use the settings
+   from training. A custom Core with these options omitted uses the
+   historical split. Select ``copy_major: false`` in the shared ``&split``
+   mapping for the corresponding inline recipe. A named gate spanning
+   multiple higher degrees warns on missing or mismatched layout metadata.
+   Loading weights uses the configured split. Recheck energies and forces
+   when switching layouts.
+
+Compare the two factorizations with a single-degree control
+
+.. code-block:: console
+
+   python -m scripts.check_equflashv2_gate
+   python -m scripts.check_equflashv2_gate --ggnn /path/to/GGNN
+
+Use a trusted checkout of
+`SamsungDS/GGNN at a25dfa4 <https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/nonlinears.py#L217-L266>`_
+with its e3nn and cuEquivariance dependencies for the second command.
+The script loads the upstream gate directly. The official linear layer
+targets a degree-sorted input and the gate splits the multiplicity axis
+of each degree. Enerzyme emits two consecutive copies. The two correct
+splits recover both input factors exactly. The test records them at the
+tensor product and measures each gate's relative equivariance residual
+using its own output representation. The product output widths can differ.
+
+With two channels each of ``0e``, ``1o`` and ``2e``, the relative rotation
+residual was :math:`1.04` for the historical Enerzyme split and below
+:math:`2\times10^{-15}` for the official CPU reference gate and the
+corrected split in double precision. Removing ``2e`` makes both layouts
+agree. This experiment tests the gate in isolation.
 
 The checker traces each output separately. For higher blocks of
 flattened widths :math:`w_j`, write :math:`s_j=\sum_{i<j}w_i` and

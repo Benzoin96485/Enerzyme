@@ -75,7 +75,8 @@ orders with different gains. For example, at :math:`\ell=2,M=1`,
 turning an axial quadrupole through a right angle produces components
 of order two. Their gain is one while the axial gain is :math:`\sqrt{5/3}`.
 Both modes coincide at full order. The unscaled ``rotate_transpose``
-has no such gain.
+has no such gain. For an executable comparison with DeePMD-kit and a
+check that the gain actually participates, see :ref:`dpa4-gain-witness`.
 
 ``axial_linear`` works within a single degree, sharing the real matrix
 between signs and rotating back.
