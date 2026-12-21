@@ -9,6 +9,7 @@ from dataclasses import asdict
 import math
 
 from e3nn import o3
+import torch
 from torch import nn
 
 from ... import layers as L
@@ -38,7 +39,7 @@ from . import neighbors, physical_symmetry
 from .core import (RecipeBlock, _EdgeOutput, _ElementEmbed, _FeatureOutputs, _FragmentEmbed,
                    _NeighborhoodEmbed, _RecipeEmbed, _ReferenceHead, _SpinBlock, _SpinEmbed,
                    _RoutedBlock, _BiKNNEmbed)
-from .geometry import _radial_width
+from .geometry import Geometry, _radial_width
 from .ir import Port
 from .irreps import _FlatLayout, _packed
 from .optimize import plan
@@ -148,6 +149,13 @@ def _expect(condition, reason):
 
 
 def _standard(module):
+    if type(module) in (ReluLike, TanhLike, ShiftedSoftplus, Swish):
+        # These modules cache a bound method. Replacing the cached function
+        # bypasses checks of the public forward method.
+        expected = type(module).simple_activation_fn if module.simple else type(module).activation_fn
+        if (getattr(module._activation_fn, "__func__", None) is not expected
+                or module._activation_fn.__self__ is not module):
+            return False
     return can_inline(module) and not any(
         callable(value) and (name.startswith("get_") or name in (
             "_forward", "_get_rbf", "_neg_coordinate_grad", "_run_layers", "_execute_layers", "context"
@@ -181,6 +189,20 @@ def _embedding_contract(layer):
 
 
 def _pair_contract(layer):
+    if type(layer) is L.SpeciesGaussianRBFLayer:
+        return (layer.num_rbf is not None and layer.rs.shape == layer.inta.shape == (layer.max_Za + 1, layer.num_rbf)
+                and layer._input_fields == {"Za", "idx_j_sr", "Dij_sr"})
+    if type(layer) is L.CAMPRadialLayer:
+        from .cartesian_symmetry import camp_radial
+
+        return camp_radial(layer)
+    if type(layer) is L.WeightedCoulombEnergyLayer:
+        return (layer.pairs in ("directed", "all_to_all") and 0 < layer.damping_cutoff < math.inf
+                and 0 < layer.kehalf < math.inf
+                and (layer.cutoff is None or 0 < layer.cutoff < math.inf)
+                and (not layer.reaction_field or (layer.cutoff is not None and 0 < layer.epsilon_solvent < math.inf))
+                and layer._input_fields == {"Ra", "charge_channels", "batch_seg", "idx_i", "idx_j", "Dij_lr",
+                                            "_md_weighted_coulomb"})
     if type(layer) is L.ZBLRepulsionEnergyLayer and layer.switch_off is not None:
         return (type(layer.switch_off) in (float, int) and math.isfinite(layer.switch_off)
                 and layer.switch_off > 0 and layer._switch is CUTOFF_REGISTER["smooth"])
@@ -414,6 +436,12 @@ def _layer_rule(layer):
     ):
         return None
     if rule in ("readout", "edge_readout"):
+        if type(layer) is L.CACEEnergyReadout and (
+                (layer.linear is not None and type(layer.linear) is not nn.Linear)
+                or (layer.linear is None and layer.mlp is None)):
+            return None
+        if type(layer) is L.CAMPEnergyReadout and len(layer.heads) != layer.num_layers:
+            return None
         if type(layer) in (L.GRACEEnergyReadout, L.CACEEnergyReadout):
             head = layer.mlp
         elif type(layer) is L.FACTOEnergyReadout:
@@ -427,6 +455,7 @@ def _layer_rule(layer):
     if rule == "vector_readout" and (type(layer.outnet) is not nn.Sequential or not all(
             type(block) is GatedEquivariantBlock and type(block.mix_vectors) is DenseLayer
             and block.mix_vectors.bias is None and block.mix_vectors.activation_fn is None
+            and (block.sactivation is None or type(block.sactivation) is nn.SiLU)
             and _scalar_maps(block.scalar_net) for block in layer.outnet)):
         return None
     if rule == "irrep_readout" and not all(_scalar_projection(h, layer) for h in layer.heads):
@@ -541,6 +570,9 @@ class _Pipeline:
             reads.discard("_md_weighted_coulomb")
             if layer.pairs == "all_to_all":
                 reads -= {"idx_i", "idx_j", "Dij_lr"}
+            else:
+                # The directed path uses Ra only for shape, dtype and device.
+                reads -= {"Ra", "batch_seg"}
         if rule in ("range", "radial"):
             for key in ("vij_lr", "cutoff_values_sr"):
                 if layer._name_mapping.get(key, key) not in self.fields:
@@ -561,6 +593,19 @@ class _Pipeline:
                 if role == "electron_embedding":
                     expected = role
             inputs[k] = self.read(layer, k, location, expected=expected)
+        if rule == "weighted_coulomb":
+            port = self.values[inputs["charge_channels"]]["port"]
+            weights = layer.layer_weights
+            _expect(port["domain"] == "node" and port["irrep"] == "0e"
+                    and (weights is None or (weights and port["width"] % len(weights) == 0
+                                             and math.isfinite(sum(weights)) and sum(weights) != 0)),
+                    "Weighted Coulomb requires compatible scalar charge channels and a nonzero weight sum.")
+        if rule == "readout" and type(layer) in (L.CAMPEnergyReadout, L.CACEEnergyReadout):
+            source = self.values[inputs["atom_feature"]]
+            width = layer.n_channels if type(layer) is L.CAMPEnergyReadout else layer.dim_feature_in
+            _expect(source["port"] == asdict(Port("node", "0e", width))
+                    and (type(layer) is L.CACEEnergyReadout or len(source["inputs"]) == layer.num_layers),
+                    "Cartesian readout requires the declared scalar taps and channel width.")
         if rule == "readout" and type(layer) is L.SimpleReadout and layer.feature_irreps is not None:
             supplied = self.values[inputs["atom_feature"]]["port"]
             layout = o3.Irreps(layer.feature_irreps)
@@ -642,6 +687,12 @@ class _Pipeline:
                 port = _port(layer, field) if rule else Port("unknown", "unknown", 1)
             dependencies = [inputs["Za"], inputs[field]] if rule == "affine" else list(inputs.values())
             literal = dict(polarization=layer.polarization) if rule == "drude" else None
+            if rule == "weighted_coulomb":
+                literal = dict(pairs=layer.pairs, cutoff=layer.cutoff, damping_cutoff=layer.damping_cutoff,
+                               reaction_field=layer.reaction_field, epsilon_solvent=layer.epsilon_solvent,
+                               layer_weights=layer.layer_weights)
+            if rule and type(layer) is L.CAMPRadialLayer:
+                literal = dict(cutoff=layer.cutoff_sr, path_counts=layer.path_counts, window_before_projection=True)
             if rule == "polar":
                 dependencies = polar[field]
                 literal = dict(backend=layer.electrostatics_backend, updates=layer.num_update,
@@ -733,8 +784,6 @@ class _Pipeline:
             elif port.irrep not in ("index", "mask"):
                 keys.append(read("vij_sr"))
             return keys, rule, issue
-        if rule == "multipoles":
-            return [read("idx_i"), read("idx_j"), read("vij_lr")], rule, None
         if name == "charge_embedding" and self.named and self.named["preset"] == "penne":
             keys = [read("initial_charge"), read("initial_core")]
             if port == Port("node", "0e", 2) and all(
@@ -841,7 +890,6 @@ class _Pipeline:
 
     def check_axial_tables(self, name, program):
         """The linear extension through zero requires the actual degree-one coupling."""
-        import torch
         from ..equivariant.so2.paths import SO2_TP_givenl2, sparse_coefficients
         from .axial import AxialFrame, _layout
 
@@ -880,9 +928,25 @@ class _Pipeline:
 
     def check_programs(self, programs):
         """Reject stale public recipe metadata without rebuilding trainable modules."""
+        from . import cartesian_symmetry
         from .coupling_symmetry import PRODUCTS, check_products
         from .spherical_symmetry import TABLE_OPS, checked_tables
 
+        if any("field_operator" in program.fixed_inputs for program in programs.values()):
+            from ..nonlocal_.pima import PIMABlock
+
+            options = self.spec.get("multipoles")
+            if self.named is None:
+                geometry = getattr(self.core.embed, "geometry", None)
+                _expect(type(geometry) is Geometry and geometry.multipoles == options
+                        and geometry.swap == (self.spec["edge_convention"] == "swap"),
+                        "The multipole geometry differs from the source.")
+            else:
+                block = self.core.blocks[-1]
+                _expect(type(block) is PIMABlock and block.input_fields == ("idx_i", "idx_j", "vij_lr")
+                        and options == dict(cutoff=block.cutoff, backend=block.backend,
+                                            charges=block.charge is not None),
+                        "The multipole response needs matching pair inputs and kernel options.")
         cache = {}
         for index, (name, program) in enumerate(programs.items()):
             if any(op.kind == "axial_product" for op in program.ops):
@@ -906,6 +970,11 @@ class _Pipeline:
                     raise _Unsupported(f"Block {name} — {error}") from error
         if self.named is not None:
             for name, program in programs.items():
+                try:
+                    with torch.device("cpu"):
+                        cartesian_symmetry.check_named(program, self, name)
+                except (ValueError, AttributeError, KeyError, TypeError) as error:
+                    raise _Unsupported(f"Block {name} — {error}") from error
                 if not any(op.kind in TABLE_OPS for op in program.ops):
                     continue
                 index = self.spec["schedule"].index(name)
@@ -929,6 +998,11 @@ class _Pipeline:
                 description.pop("fixed_inputs")
             _expect(expected is not None and description == expected["program"],
                     f"Source block {name} differs from the program used to build this Core.")
+            try:
+                with torch.device("cpu"):
+                    cartesian_symmetry.check_inline(lowered, self.core.blocks[index].fn)
+            except (ValueError, AttributeError, KeyError, TypeError) as error:
+                raise _Unsupported(f"Block {name} — {error}") from error
             if any(op.kind in TABLE_OPS for op in lowered.ops):
                 try:
                     self.product_tables[name] = checked_tables(lowered, self.core.blocks[index].fn)

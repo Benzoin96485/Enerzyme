@@ -729,6 +729,130 @@ can have a consistent gradient while the rotation check returns
 matching multipoles and equal gains within each magnetic multiplet.
 Changing the kernel can change checkpoint predictions.
 
+Differentiate Cartesian densities and nonlocal fields
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The table used by a contraction matters as much as its tensor shape.
+The model checker compares the live Cartesian powers, shell indices,
+multiplicities and invariant contraction tables with their canonical
+values. It checks the paths, channel widths and scalar readouts used by
+the corresponding source program. These checks assume a faithful
+lowering and fixed parameters for coordinate differentiation.
+
+**Which inputs carry a derivative?** In REANN, write :math:`v_{ij}`
+for the edge vector, :math:`r` for its length, :math:`f` for the edge
+window and :math:`k` for a radial channel. The species of sender
+:math:`j` selects the Gaussian center and exponent. On the first step,
+
+.. math::
+
+   P_{ij\ell k}=f(r)e^{a_{Z_jk}(r-b_{Z_jk})^2}v_{ij}^{\otimes\ell},
+   \qquad \psi_{i\ell k}=\sum_j c_{jk}P_{ij\ell k},
+   \qquad z_{i\ell t}=\sum_k W_{\ell kt}\psi_{i\ell k}.
+
+The invariant density :math:`\rho_{it}=\sum_\ell\|z_{i\ell t}\|_F^2`
+has differential :math:`2\sum_\ell\langle z_{i\ell t},\mathrm d z_{i\ell t}\rangle_F`.
+EquiREANN updates :math:`P_{ij}\leftarrow P_{ij}+f(r)\psi_j`. Both
+the window and the sender orbital contribute to the response. If a
+power with axis counts :math:`(a,b,c)` occurs
+:math:`m=\ell!/(a!b!c!)` times, retaining one copy scaled by
+:math:`\sqrt m` preserves the norm and its derivative through shared
+linear maps. The ordered implementation needs no multiplicity table.
+
+``power_filter`` and ``shell_filter`` use a typed operand only to
+construct a parameter bank. That edge appears under ``layout_inputs``.
+The numerical density reaches the contraction separately. Inspect the
+two paths with
+
+.. code-block:: python
+
+   from enerzyme.models.ff import build_model
+   from enerzyme.models.mp.recipe import analyze_symmetry
+
+   report = analyze_symmetry(build_model("cace", verbose=0).eval())
+   activity = report["derivatives"]["coordinate_activity"]
+   for key, node in report["values"].items():
+       if key in activity and node["operation"] in {"shell_filter", "shell_mix"}:
+           print(key, activity[key], node["inputs"], node.get("layout_inputs", []))
+
+**CACE and CAMP.** In CACE the shell map acts on radial indices.
+For a Cartesian multi-index :math:`m` and channel :math:`c`,
+:math:`B_{umc}=\sum_k W_{|m|kuc} A_{kmc}`.
+Each invariant is a polynomial in the mixed density. Differentiate
+every occurrence, including repeated factors. For example,
+
+.. math::
+
+   I=\sum_{abc} B^{(1)}_a B^{(2)}_{bc} B^{(3)}_{abc},
+   \qquad
+   \mathrm d I=\sum_{abc}\big[
+   (\mathrm dB^{(1)}_a) B^{(2)}_{bc} B^{(3)}_{abc}
+   +B^{(1)}_a(\mathrm dB^{(2)}_{bc}) B^{(3)}_{abc}
+   +B^{(1)}_a B^{(2)}_{bc}(\mathrm dB^{(3)}_{abc})\big].
+
+Likewise, a shell gate :math:`gA` contributes
+:math:`g\,\mathrm dA+A\,\mathrm dg`, even for a distance-dependent
+decay :math:`g=p f(r)e^{-sr}`. The separate ``density_normalize``
+instruction divides by :math:`\alpha+\beta d` and replaces an exact
+zero divisor by :math:`10^{-9}`. This gives no neighborhood bound.
+
+CAMP contracts all indices of a lower-rank feature with the leading
+indices of another tensor. For contracted indices :math:`a` and free
+indices :math:`b`, a path sum has response
+
+.. math::
+
+   \mathrm dY_{bc}=\sum_{p,a}w_{pc}
+       \left[(\mathrm dA_{pac})B_{pabc}+A_{pac}(\mathrm dB_{pabc})\right].
+
+All uses of a shared partial contraction contribute to its adjoint.
+The radial gate has the form
+:math:`g_p(r)=h_p(\sum_n C_{Z_iZ_jn} f(r) T_n(r/r_c))`.
+At the cutoff the input to the biased MLP :math:`h_p` vanishes.
+Its output :math:`h_p(0)` can be nonzero. Dropping that edge can
+therefore change the energy even when the one-sided forces vanish.
+
+**TensorNet2.** For the :ref:`charge update <eq-field>`, let
+:math:`D=Q-\sum_j q_j` and :math:`S=\sum_j w_j>0`. With fixed
+:math:`Q` and :math:`\epsilon=10^{-6}`,
+
+.. math::
+
+   \mathrm dq'_i=\mathrm dq_i+
+     \frac{D\,\mathrm dw_i-w_i\sum_j\mathrm dq_j}{S+\epsilon}
+     -\frac{w_i D\sum_j\mathrm dw_j}{(S+\epsilon)^2},
+   \qquad Q-\sum_i q'_i=\frac{\epsilon D}{S+\epsilon}.
+
+For :math:`Q=1`, two zero input charges and weights :math:`(s,0)`,
+the output sum is :math:`s/(s+\epsilon)` for :math:`s>0`. At zero
+the uniform fallback gives one. The fixed-branch check does not
+certify conservation or continuity across this switch.
+``WeightedCoulombEnergy`` depends on both charge channels and distances.
+The all-to-all path differentiates positions within each molecule.
+The directed path reads the supplied long-range distances, including
+image shifts.
+
+**ViSNet-PiMA.** The discrete edge selection and the continuous
+kernel are separate nodes in the report. For :math:`0<r<r_c`,
+:math:`u=v/r`, the charge–dipole operator and field differential are
+
+.. math::
+
+   K(v)=\begin{pmatrix}
+   1/r & u^\top/r^2\\
+   -u/r^2 & (I-3uu^\top)/r^3
+   \end{pmatrix},
+   \qquad
+   \mathrm dF_i=\sum_j[(\mathrm dK_{ij})M_j+K_{ij}\,\mathrm dM_j].
+
+The dipole-only path keeps the lower right block. The kernel is zero
+at a self pair and outside the open radial interval. Dense storage
+sums repeated images into a block. Sparse storage sums their messages.
+Both need the displacement response for every active image, even
+when several iterations share one operator. Detaching the operator
+preserves the field value and loses the first term in the differential.
+The hard truncation permits a jump at the cutoff.
+
 Audit one instruction at a time
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from itertools import combinations_with_replacement
-
 import torch
 from torch import nn
 
@@ -16,6 +14,7 @@ from .density import (
     angular_momentum_index,
     invariant_orbital_density,
     lift_orbitals,
+    packed_power_tables,
 )
 from .network import SpeciesMLP
 
@@ -55,24 +54,10 @@ class OrbitalEmbed(Embed):
 
     def enable_orbital_messages(self, iterations):
         """EquiREANN uses a separately learned contraction at every iteration."""
-        from ..mp.equivariant.body_order import multinomial
-
-        # Products differing only by an axis permutation transform together and
-        # all subsequent orbital messages are linear in those products. Keep
-        # one representative, scaled by sqrt(multiplicity) before the final norm.
-        representatives, multiplicities, shells = [], [], []
-        for degree in range(self.lmax + 1):
-            offset = (3 ** degree - 1) // 2
-            for axes in combinations_with_replacement(range(3), degree):
-                index = 0
-                for axis in axes:
-                    index = 3 * index + axis
-                representatives.append(offset + index)
-                multiplicities.append(multinomial(axes.count(0), axes.count(1), axes.count(2)))
-                shells.append(degree)
-        self.register_buffer("representatives", torch.tensor(representatives), persistent=False)
-        self.register_buffer("multiplicities", torch.tensor(multiplicities), persistent=False)
-        self.register_buffer("packed_shells", torch.tensor(shells), persistent=False)
+        representatives, multiplicities, shells = packed_power_tables(self.lmax)
+        self.register_buffer("representatives", representatives, persistent=False)
+        self.register_buffer("multiplicities", multiplicities, persistent=False)
+        self.register_buffer("packed_shells", shells, persistent=False)
         base = torch.empty(self.nwave, self.n_orbit)
         nn.init.xavier_uniform_(base)
         self.hyper = nn.Parameter(

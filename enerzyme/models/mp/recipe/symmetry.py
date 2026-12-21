@@ -118,7 +118,8 @@ _RULES = {
     "dyad": "An r-fold tensor power of a polar vector carries r copies of the orthogonal action.",
     "cartesian": "Contract paired indices by the invariant metric. Symmetrization and trace removal commute with O(3).",
     "normalize": "Divide each tensor channel by an invariant nonzero scalar.",
-    "balance": "Redistribute a scalar charge residual using invariant weights and a permutation-invariant sum.",
+    "balance": "Redistribute a scalar charge residual with invariant weights. For a positive sum S the remaining "
+               "fraction is epsilon/(S+epsilon). Nonpositive sums select a uniform shift.",
     "species": "Lookup on the corresponding atom at each endpoint commutes with relabeling.",
     "layout": "Reorder the same direct summands, retaining degree, multiplicity and inversion sign.",
     "projection": "Mix only copies of identical degree and parity. A constant bias belongs to 0e.",
@@ -599,6 +600,10 @@ def _literal(value):
 def _record(values, key, port, inputs, location, operation, rule, issue, literal=None, *, premises=None):
     node = dict(port=asdict(port), inputs=inputs, location=location, operation=operation,
                 rule=rule)
+    # Both parameter factories borrow a layout from a typed operand. The
+    # numerical tensor itself never reaches the factory or its pullback.
+    if operation in ("power_filter", "shell_filter"):
+        node["layout_inputs"], node["inputs"] = inputs, []
     if premises is not None:
         node["premises"] = premises
     node["checks"] = _checks(values, _premises(node), issue)
@@ -621,7 +626,9 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
     def source(name, port, initial=False):
         rule, issue = _input(spec, name, port, initial=initial)
         inputs = []
-        if pipeline is not None:
+        if rule == "multipoles":
+            inputs = ["geometry.multipoles"]
+        elif pipeline is not None:
             inputs, rule, issue = pipeline.bind_input(name, port, initial, rule, issue)
         if "spin_grid" in spec and not initial and (port.domain == "edge" or name == "spin_frame"):
             inputs = [*inputs, "topology.spin"]
@@ -633,6 +640,18 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
             inputs.append("topology.fragment_neighbors")
         return inputs, rule, issue
 
+    if "multipoles" in spec and any("field_operator" in program.fixed_inputs for program in programs.values()):
+        options = dict(charges=False, backend="auto")
+        options.update(spec["multipoles"])
+        keys = [] if pipeline is None else [pipeline.read(pipeline.core, k, "Core")
+                                            for k in ("idx_i", "idx_j", "vij_lr")]
+        selected = _record(values, "topology.multipoles", Port("edge", "index", 1), keys, "multipoles",
+                           "selection", "multipoles", None, options)
+        # Dense storage zeros inactive pairs. Sparse storage compacts them.
+        # Both representations need the live displacement in the kernel.
+        layout = "multipole:4" if options["charges"] else "multipole:3"
+        _record(values, "geometry.multipoles", Port("operator", layout, 1), [selected, *keys[2:]],
+                "multipoles", "multipole_kernel", "multipoles", None, options)
     if "spin_grid" in spec:
         keys = [] if pipeline is None else [*pipeline.topology, pipeline.read(pipeline.core, "Dij_sr", "Core")]
         reason = "The symmetric cap breaks ties by edge order. Corresponding pairs must survive reindexing."
@@ -757,8 +776,13 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
                                  "A positive epsilon perturbs both identities.")
                     elif backend != "fused":
                         rule, issue = None, ("unknown", ACTIONS, "Unverified edge frame convention.")
+                literal = op.literal
+                if op.kind == "equilibrate_charge":
+                    from ...layers.electrostatics import CHARGE_BALANCE_EPS
+
+                    literal = dict(epsilon=CHARGE_BALANCE_EPS, fallback="uniform")
                 env[out] = _record(values, f"{prefix}.{out}", program.ports[out], inputs,
-                                   f"blocks.{name}.{position}", op.kind, rule, issue, op.literal, premises=premises)
+                                   f"blocks.{name}.{position}", op.kind, rule, issue, literal, premises=premises)
                 if rows.padding(op, values, inputs):
                     values[env[out]]["zero_on_padding"] = True
                 if site is not None:

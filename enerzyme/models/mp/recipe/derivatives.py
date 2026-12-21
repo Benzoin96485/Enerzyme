@@ -25,6 +25,11 @@ _CHAIN = frozenset("""
     VirtualSiteReadoutLayer SoftenedDispersionEnergyLayer
     PathRadialLayer SubgraphRadialLayer HierachicalReadout BOTNetEnergyReadout MACEEnergyReadout
     variance_scale basis_projection angular_bilinear channel_outer irreps_symmetric
+    SpeciesGaussianRBFLayer cartesian_powers power_filter power_mix power_norm tempered
+    CACEEnergyReadout cartesian_basis density_product density_invariants density_normalize
+    shell_filter shell_mix shell_gate shell_scale shell_decay
+    CAMPRadialLayer CAMPEnergyReadout cartesian_contract cartesian_path_mix
+    WeightedCoulombEnergyLayer equilibrate_charge EquivariantScalarLayer multipole_kernel multipole_field
     PolarFieldLayer polar_balance polar_project polar_update
     incoming outgoing sum_triplets bilinear row_gather row_sum sum_other_receiver edge_residual
     fourier_basis node_sum order_contract edge_reverse
@@ -61,6 +66,7 @@ _CHAIN = frozenset("""
 _SWITCHES = {
     "range", "spin_cap", "spin_frame", "biknn", "fragment", "cloud_pairs",
     "polar_balance", "polar_project",
+    "balance", "weighted_coulomb", "density", "vector_readout",
     "rotate", "lift", "edge_frame", "ewald", "drude", "neighborhood", "axial", "repulsion",
 }
 
@@ -166,9 +172,9 @@ def analyze_derivatives(report):
     for key in live:
         node = values[key]
         extrema = node["operation"] == "vector_norm" and node.get("literal", {}).get("norm_type") == "max_min"
-        selection = node["operation"] == "selection" and node["rule"] == "views"
+        selection = node["operation"] == "selection" and node["rule"] in ("views", "multipoles")
         if (node["rule"] in _SWITCHES or extrema or selection
-                or node["operation"] in ("channel_max", "SubgraphRadialLayer")):
+                or node["operation"] in ("channel_max", "SubgraphRadialLayer", "CAMPRadialLayer", "cartesian_dyad")):
             result["continuity"]["sites"].append(key)
         issue = _contract(node)
         if issue:
