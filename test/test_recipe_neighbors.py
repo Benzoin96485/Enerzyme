@@ -174,22 +174,23 @@ def test_joint_axial_value_replay(device, dtype):
     assert expected[-1]["blocks.0.fn.op_logits.weight"].norm() > 0
 
 
-def test_axial_frame_reuses_each_degree_and_its_derivatives(monkeypatch):
+@pytest.mark.parametrize("y,swapped", [(-.4, False), (4., True)])
+def test_axial_frame_reuses_each_degree_and_its_derivatives(monkeypatch, y, swapped):
     from enerzyme.models.mp.equivariant.rotation import axial
     from enerzyme.models.mp.recipe.axial import AxialFrame
 
     original = axial.wigner_D
     calls = []
 
-    def counted(degree, *angles):
-        calls.append(degree)
-        return original(degree, *angles)
+    def counted(degree, *angles, input_swapped):
+        calls.append((degree, input_swapped.item()))
+        return original(degree, *angles, input_swapped=input_swapped)
 
     monkeypatch.setattr(axial, "wigner_D", counted)
     frame = AxialFrame(2).double().eval()
-    pos = torch.tensor([[[0.3], [-0.4], [0.8]]], dtype=torch.double, requires_grad=True)
+    pos = torch.tensor([[[0.3], [y], [0.8]]], dtype=torch.double, requires_grad=True)
     rotation, inverse, *_ = frame(pos)
-    assert calls == [0, 1, 2]
+    assert calls == [(degree, swapped) for degree in range(3)]
     pieces = []
     for degree, count in frame.groups:
         rows = slice(degree**2, (degree + 1) ** 2)

@@ -68,11 +68,61 @@ lowering, together with its registered owner and borrowed parameter paths.
        print(name, region["owner"], region["attribute"], region["status"])
 
 The entry point reconstructs the typed source at each registered boundary,
-including native inputs and supplied taps. It checks every region against
-the saved target. A claim about the entire execution still depends on
-the adapter's specialization, transfers between regions, fallback paths
-and faithful generation of executable code. Missing evidence or changed
-bindings leave the check unresolved.
+including native inputs and supplied taps. It checks each region against
+the saved target. The ``fx`` entry gives the input order, auxiliary slots,
+return names and node count. For inline blocks it also describes the
+optional radial subgraph. The checker regenerates the calls with the live
+owners, compares the ordered operands and outputs of the live FX graph,
+and compares the generated forward code. This catches both an edited
+graph awaiting recompilation and stale executable code after an edit
+has been undone.
+
+For a repeated block, write its state update as
+:math:`s_{t+1}=D(s_t,b,R(b))`. Reusing :math:`R(b)` requires fixed edge
+data :math:`b` over all calls. Every operation in the radial part reads
+fixed inputs or earlier radial values. Its returned tuple must contain
+exactly the values consumed by the dynamic part or exported by the
+original block, in definition order. The checker compares that tuple,
+its positions after the state and fixed inputs, and the block cache key.
+The cache lives for one forward call and preserves the gradient graph.
+
+Check a proposed layer plan
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The following check also covers declared transfers before and after the
+Core. It can be run before installing an execution policy.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.fusion import plan_layers
+
+   layers = plan_layers(model)
+   proof = analyze_rewrites(model, layers=layers)
+   require_rewrites(proof)
+   print(proof["layer_transfers"])
+
+Each entry has a specific interpretation.
+
+* ``window`` identifies a distance and its last matching cutoff value.
+  A consumer of :math:`w(r;r_{\rm on},r_{\rm cut})` must use the same
+  transition, interval and edge set. Recomputing a new distance or
+  overwriting its window invalidates reuse.
+* ``projections`` records row slices for grouped affine maps. The
+  ``prefix`` case moves the first embedding map across the final
+  pre-Core projection. Both read the same field and each tail resumes
+  with its own slice. In DPA4 this keeps the two nonlinear tails separate.
+* ``pairs`` records which two physical laws use the same directed rows.
+  For independent energies :math:`U,V` and output cotangents
+  :math:`a,b` the shared reverse pass computes
+  :math:`(DU)^\top a+(DV)^\top b`. A stage in between must neither
+  provide an input for the later law nor observe its output early.
+  If the CPU path removes rows, only the common zero tail
+  :math:`r\ge\max(r_U,r_V)` can be deleted. Derivative statements hold
+  on an open branch away from switching surfaces.
+
+The result is conditional on the executor's input, effect and device
+guards. The audit covers the registered moves, with the proposed
+groups checked separately from which ones a timing policy selects.
 
 How native inputs replace expressions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -124,7 +174,17 @@ shared block. The same differentiable readout then gives equal energy,
 true forces and mixed derivatives wherever the equality holds on an open
 neighborhood and the required derivatives exist. When a program uses
 detached inputs or a custom backward, equality of the reverse programs
-is a separate obligation. See :ref:`model-symmetry` for an example.
+is a separate obligation.
+
+Read ``reverse.frozen`` to locate the tracked stops, including segment
+maxima and the interpolation supplied to a spin convolution. Write the
+two blocks as :math:`H(x,m)` and :math:`H'(x,m)` with the stopped input
+:math:`m` independent. The checker requires the same stopped operands and
+options in the same order. An identity for every admissible :math:`(x,m)`
+then implies :math:`\partial_x H=\partial_x H'` on a smooth branch.
+Both implementations substitute the same :math:`m(x)` after taking the
+partial derivative. Whether that derivative equals the total derivative
+of the energy remains a separate question for :ref:`model-symmetry`.
 
 * ``verify_rewrite(source, target)`` starts from a trusted ``Program``
   returned by ``check_recipe``. It checks the ports, binding table,
@@ -291,8 +351,82 @@ identical types, so the verifier checks the value names even when
 ordered pair. With :math:`z=\operatorname{vec}(x_a y_b^\top)`,
 :math:`z^\top[C_1\;C_2]=[z^\top C_1\;z^\top C_2]` keeps both output
 banks and their individual weights. Differentiation includes both
-factors and both weights. Cross-layer radial projection grouping is
-outside these four identities.
+factors and both weights.
+
+Weight slots and compressed moments
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Let one angular path couple terms :math:`i,j` into term :math:`k`.
+For input multiplicities :math:`u,v` and output multiplicity :math:`w`,
+
+.. math::
+
+   z_{wc} \mathrel{+}=
+   \sum_{u,v,a,b} W_{uvw} C_{abc} x_{ua} y_{vb} .
+
+In a channel-preserving path the third index of :math:`W` is identified
+with the first, so the sum over :math:`u` disappears. A path consumes
+:math:`UV` or :math:`UVW` consecutive weights for channel counts
+:math:`U,V,W`. The checker reconstructs each interval from the typed
+path list. It requires a bijection to the scheduled products, the same
+angular tensor and exactly the original list of summands in every
+output slot. A per-edge bank remains per edge. A scalar window may
+multiply either operand before the row sum. A fixed one-hot attribute
+selects a single species slice. A learned species mixture requires the
+entire contraction. Pruning a slot requires absence of both contributing
+paths and a scalar bias.
+
+For a Cartesian power of degree :math:`d`, the monomial with exponents
+:math:`a+b+c=d` occurs :math:`M=d!/(a!b!c!)` times in the ordered tensor.
+Keeping one copy multiplied by :math:`\sqrt M` preserves inner products,
+
+.. math::
+
+   \sum_{j=1}^{3^d} x_j y_j =
+   \sum_{a+b+c=d} (\sqrt M x_{abc})(\sqrt M y_{abc}).
+
+This applies on the symmetric subspace. Each intermediate map must
+preserve that subspace and commute with compression. The checker
+follows all uses up to squared norms, rejecting a mixed layout or an
+exported packed tensor. For a dyad the corresponding factorization is
+:math:`T : r^{\otimes(p+q)}=(T:r^{\otimes p})r^{\otimes q}` for a
+rank-:math:`p` tensor. Both factors must use the same displacement.
+
+A shell-wise scalar :math:`g_{ed}` can enter the density product before
+the receiver sum, giving
+:math:`D_{id}=\sum_{e:r(e)=i} g_{ed}\,R_e\otimes Y_{ed}\otimes P_e`.
+The ungated product may still have other readers. For two neighbor
+banks :math:`X,Y` a common gather and weighted sum satisfies
+:math:`A[X\;Y]=[AX\;AY]` only with the same neighbor map and head
+partition. The two outputs retain their individual names and uses.
+
+Cross-layer radial projections
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+With the same edge rows :math:`B` at every reader, stacking affine
+weights gives
+
+.. math::
+
+   Y_i = B W_i^\top + \mathbf 1 b_i^\top,\qquad
+   [Y_1\;\cdots\;Y_k] = B [W_1^\top\;\cdots\;W_k^\top]
+       + \mathbf 1 [b_1^\top\;\cdots\;b_k^\top].
+
+For cotangents :math:`G_i` and live slots :math:`I`,
+
+.. math::
+
+   \bar B = \sum_{i\in I} G_i W_i,\qquad
+   \bar W_i = G_i^\top B,\qquad \bar b_i = G_i^\top \mathbf 1
+   \quad(i\in I).
+
+Unused outputs leave their parameters disconnected. Optimizers can
+treat an absent gradient differently from a tensor of zeros. The
+checker matches each affine owner, field, cache lookup and contiguous
+output slice. Native embedding readers that complete self pairs can
+use the cache only while the basis still has its original rows.
+A bare grouped candidate without the corresponding live model and
+plan has status ``unknown``.
 
 Inspect alternatives before benchmarking
 ----------------------------------------
@@ -306,6 +440,21 @@ In Python use ``explain_rewrites(model, algebra=True, verify=True)``.
 Read ``preservation`` separately on each candidate. A recipe can have
 an unchanged static plan and several nontrivial search alternatives.
 The report does not select or time a candidate.
+
+For a reproducible inventory of the built-in examples, run
+
+.. code-block:: bash
+
+   python -m scripts.audit_recipe_rewrites --max-variants 128 > rewrites.csv
+
+Use ``--family named schnet equiformer tece`` for a smaller audit.
+A ``static`` row compares actual FX functions. A ``candidate`` row
+checks the proposed algebraic rewrites, including any cross-layer
+projection plan. The ``reverse`` column counts checked reverse
+interfaces. The ``frozen`` column lists their stop types.
+A true ``truncated`` flag means the search hit its configured limit.
+The count covers the emitted graphs only. The audit excludes wrappers,
+the external XPaiNN implementation and the incomplete Modelhub example.
 
 Cloud pair compaction provides a useful example of a proof involving
 several consumers. For squared separation :math:`d_e^2`, softening
@@ -336,9 +485,12 @@ Scope of the guarantee
 -----------------------
 
 These checks concern real arithmetic with identical external inputs,
-faithful primitives and unchanged bindings. Static validation requires
-the source and saved target IR. Grouped layer alternatives and kernels
-without a checked identity remain unresolved. The proof does not inspect
-generated machine code, runtime caches, floating-point reassociation or
-precision policies. Compare forwards and derivatives using
+faithful primitives and unchanged bindings. Static validation replays
+the emitter at registered interfaces. It trusts the implementation of
+each elementary lowering, the native caller supplying each input, the
+runtime, and fallback paths. Agreement with replay cannot detect a bug
+shared by both copies of the emitter. Search reports concern the
+proposed block IR and eligible projection groups. They make no claim
+about an installed kernel, runtime cache contents, floating-point
+reassociation or precision policies. Compare forwards and derivatives using
 :doc:`recipe_inspection` before relying on a particular backend.

@@ -229,7 +229,8 @@ def _prune_unused_views(graph):
 
 def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_edges=True, borrowed=False,
           bindings=None, radial_sources=None, functional_activations=False, emit_bound_module=None,
-          return_degrees=False, prune_inputs=False, emit_bound_op=None, mapping_paths=(), prune_views=False):
+          return_degrees=False, prune_inputs=False, emit_bound_op=None, mapping_paths=(), prune_views=False,
+          replay_owner=None):
     # A preset can lend its own module tree instead of the op_* namespace.
     # Resolve paths on each call so assign=True loads and device moves work.
     used = set()
@@ -317,7 +318,9 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
                 return layer if attribute else graph.call_method("__call__", (layer, *nodes))
             if not (kind in ("tempered", "layer_norm") and isinstance(literal, dict)
                     and "share" in literal and hasattr(modules, key)):
-                modules.add_module(key, factory())
+                # Inspection regenerates the wiring without reinitializing
+                # weights, advancing RNG state or replacing live modules.
+                modules.add_module(key, factory() if replay_owner is None else replay_owner.get_submodule(key))
             return graph.get_attr(key) if attribute else graph.call_module(key, nodes)
 
         if bindings is not None and emit_bound_op is not None:

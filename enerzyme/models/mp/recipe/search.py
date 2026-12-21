@@ -271,10 +271,11 @@ def explain_rewrites(core, *, max_variants=DEFAULT_MAX_VARIANTS, algebra=False, 
     )
     descriptions = [candidate.describe() for candidate in candidates]
     if verify:
-        from .preservation import verify_alternative
+        from .preservation import verify_alternatives
 
-        for description, candidate in zip(descriptions, candidates):
-            description["preservation"] = verify_alternative(reference, candidate)
+        proofs = verify_alternatives(reference, candidates, core=core, layers=layers)
+        for description, proof in zip(descriptions, proofs, strict=True):
+            description["preservation"] = proof
     return dict(
         strategy=strategy,
         reference=reference.describe(),

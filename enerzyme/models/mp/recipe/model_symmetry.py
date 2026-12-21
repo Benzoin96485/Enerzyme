@@ -996,7 +996,7 @@ class _Pipeline:
                 _expect(type(table) is SO2_TP_givenl2 and table.l3_sequential == groups, reason)
                 check(table.selected_idx, table.CG_weight)
 
-    def bound_operand(self, name, index, op, *, parameter=False):
+    def bound_operand(self, name, index, op, *, parameter=False, buffer=False):
         """Look up a reviewed instruction on its live inline or native owner."""
         if self.named is None:
             return self.core.blocks[index].fn.get_submodule("op_" + op.name.lstrip("_"))
@@ -1013,15 +1013,19 @@ class _Pipeline:
             paths = dict.fromkeys(path for step, group in zip(self.spec["schedule"], self.owners, strict=True)
                                   if step == name for path in group)
             owners = [(core.get_submodule(path), binding["bindings"][name]) for path in paths]
+            if name == self.spec["schedule"][-1] and binding.get("head_bindings"):
+                owners.append((core.head, binding["head_bindings"]))
         matches = [(owner, keys[op.name]) for owner, keys in owners if op.name in keys]
         if len(matches) != 1:
             raise ValueError(f"Expected one binding for {op.name}.")
         owner, path = matches[0]
+        if buffer:
+            return owner.get_buffer(path)
         return owner.get_parameter(path) if parameter else owner.get_submodule(path)
 
     def check_programs(self, programs):
         """Reject stale public recipe metadata without rebuilding trainable modules."""
-        from . import (cartesian_symmetry, focus_symmetry, moment_symmetry, phase_symmetry,
+        from . import (attention_symmetry, cartesian_symmetry, focus_symmetry, moment_symmetry, phase_symmetry,
                        residual_symmetry, slot_symmetry, sparse_symmetry)
         from .coupling_symmetry import PRODUCTS, check_products
         from .spherical_symmetry import TABLE_OPS, checked_tables
@@ -1052,6 +1056,7 @@ class _Pipeline:
         for index, (name, program) in enumerate(programs.items()):
             try:
                 with torch.device("cpu"):
+                    attention_symmetry.check(program, self, name, index)
                     sparse_symmetry.check(program, self, name, index)
                     residual_symmetry.check(program, self, name, index)
                     slot_symmetry.check(program, self, name, index)

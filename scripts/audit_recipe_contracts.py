@@ -107,12 +107,15 @@ def audit():
             counter["local_pass"] += statuses == {"certified"}
             for status in ("unknown", "violated", "conditional"):
                 counter[status] += status in statuses
-            counter["ad_reviewed"] += all(o["derivative"] == "reviewed" for o in outcomes)
+            ad = {o["derivative"] for o in outcomes}
+            counter["ad_reviewed" if ad == {"reviewed"} else
+                    "ad_unknown" if "unreviewed" in ad else "ad_conditional"] += 1
         summary.append(dict(
             operation=op, inline_rows=counts[op]["inline"], standalone_rows=counts[op]["standalone"],
             external_rows=counts[op]["external"], cases=len(cases[op]),
             local_pass=counter["local_pass"], unknown=counter["unknown"], violated=counter["violated"],
             conditional=counter["conditional"], ad_reviewed=counter["ad_reviewed"],
+            ad_conditional=counter["ad_conditional"], ad_unknown=counter["ad_unknown"],
         ))
     return summary, witnesses
 

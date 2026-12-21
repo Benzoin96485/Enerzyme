@@ -531,6 +531,32 @@ EquiformerV3 can succeed while gradient consistency remains ``conditional``.
 SpinConv's detached interpolation and PENNe's solved displacements raise
 separate response terms. An unreviewed operation gives ``unknown``.
 
+The same issue applies to Equiformer, EquiformerV2 and TECE when
+their receiver normalization uses a detached maximum and a positive
+denominator stabilizer. With independent shift :math:`m`, write
+:math:`n_j=w_j e^{z_j-m}`, :math:`D=\sum_j n_j` and
+:math:`a_j=n_j/(D+\epsilon)`. Then
+:math:`\partial_m a_j=-\epsilon a_j/(D+\epsilon)`. With a hard
+denominator floor and no additive stabilizer the derivative is
+:math:`-a_j` on the strictly clamped branch and zero on the other
+open branch. A null mass shifted by the same exponential
+as every edge cancels the common shift. A small stabilizer can have
+an undetectable effect in a particular floating-point experiment.
+The symbolic condition still applies.
+
+For TECE positive order :math:`m`, denote each signed pair by
+:math:`z_m=x_m+i y_m`. A shared scalar gate multiplies both components.
+Products of orders :math:`p,q` give :math:`z_p z_q` at :math:`p+q`
+and :math:`z_p\overline{z_q}` at :math:`p-q`, conjugating the latter
+when storing a negative difference at positive order. The rotary
+score contains terms
+:math:`\operatorname{Re}(\overline{Q_m}K_m e^{im\phi})`.
+Differentiating with respect to :math:`\phi` multiplies the complex
+factor by :math:`im`. The audit checks the live signed-order tables,
+the positive-order linear maps, product paths and gate expansion.
+This phase calculation concerns proper rotations in the local frame.
+An inversion claim needs its own parity argument.
+
 To reproduce the audit from the repository root, run
 ``python -m scripts.audit_model_symmetry > audit.csv``. The default selection
 covers native presets with in-tree implementations, excluding wrappers and
@@ -1294,8 +1320,11 @@ need additional checks.
   one such obligation. These columns can overlap. A downstream operator
   can pass locally even when an input has an unresolved premise.
 * ``ad_reviewed`` counts cases where each output has a first-derivative
-  contract on the smooth branch. The per-output ``contracts`` field
-  records the reason for each gap. A consistent derivative can coexist
+  contract on the smooth branch. ``ad_conditional`` records cases with a
+  specified additional premise. ``ad_unknown`` counts cases missing a
+  derivative rule for at least one output. These three counts partition
+  the cases. The per-output ``contracts`` field records the reason for
+  each gap. A consistent derivative can coexist
   with a symmetry violation. For instance, the historical EquFlashV2
   split differentiates the slices it actually took.
 * When evaluating a single energy, hold the incoming module state fixed.
@@ -1837,6 +1866,26 @@ and uniform background terms are scalars,
 
    E_{\rm self}=-\frac{\alpha}{\sqrt{\pi}}\sum_j q_j^2,\qquad
    E_{\rm bg}=-\frac{\pi}{2 V \alpha^2}\left(\sum_j q_j\right)^2 .
+
+Within a fixed list of integer modes the derivatives include
+
+.. math::
+
+   dV=V\,\mathrm{tr}(A^{-1}dA),\qquad
+   dB=-B(dA)^\top A^{-\top},\qquad dk=n\,dB,
+
+.. math::
+
+   dS=\sum_j e^{i k r_j^\top}
+      \left[dq_j + i q_j\left(dk\,r_j^\top+k\,dr_j^\top\right)\right],
+   \qquad d|S|^2=2\operatorname{Re}(\overline S\,dS).
+
+The conjugate partner contributes the same differential. Reusing a
+half shell preserves the derivative provided that the integer selection
+is fixed and the reciprocal vectors are recomputed from the live cell.
+The report records these assumptions in ``derivatives``. The stress
+entry tracks the position, cell and offset paths together. Changes
+of real images and reciprocal membership remain continuity obligations.
 
 To check the stress used by calibration, call
 ``analyze_symmetry(model, stress=True)`` and then

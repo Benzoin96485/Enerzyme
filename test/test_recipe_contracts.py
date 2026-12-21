@@ -17,6 +17,11 @@ def test_every_instruction_has_a_local_contract_record():
     assert {r["operation"] for r in summary} == vocabulary()
     assert all(r["inline_rows"] + r["standalone_rows"] and r["cases"] for r in summary)
     assert sum(r["cases"] for r in summary) == len(cases)
+    assert all(r["ad_unknown"] == 0 and r["ad_reviewed"] + r["ad_conditional"] == r["cases"]
+               for r in summary)
+    assert {r["operation"] for r in summary if r["ad_conditional"]} == {
+        "attention", "softmax_receiver", "spin_convolution"
+    }
     for row in cases:
         contracts = json.loads(row["contracts"])
         assert len(contracts) == len(json.loads(row["outputs"]))

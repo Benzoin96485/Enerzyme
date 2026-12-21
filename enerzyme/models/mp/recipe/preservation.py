@@ -6,10 +6,11 @@ Never use a rule's name, match result or list of edits as proof of equality.
 Unchanged operations retain their original inputs, options, names and order.
 """
 
-from dataclasses import asdict, is_dataclass, replace
+from dataclasses import asdict, replace
 
 from ..dataflow import Dataflow
-from . import boundary_preservation
+from . import algebra_preservation, boundary_preservation, lowering_preservation
+from .algebra_preservation import _require, _same
 from .contractions import REDUCTIONS, from_op
 from .ir import check_recipe
 from .optimize import greedy, plan
@@ -17,6 +18,9 @@ from .optimize import greedy, plan
 
 _LAWS = {
     **boundary_preservation.LAWS,
+    **algebra_preservation.LAWS,
+    "radial_projection": "Split the stacked affine rows by owner. Reverse mode sums live input cotangents "
+                         "and splits parameter cotangents, leaving unused branches disconnected.",
     "contract_kernel": "The same axes, channel partition and named factors define the same contraction.",
     "so2_contraction": "Keep order zero unchanged. Each signed pair maps to (Ax - By, Bx + Ay).",
     "rotate_before_map": "An order-independent channel map commutes with rotation and order selection "
@@ -51,25 +55,6 @@ _LAWS = {
     "compact_cloud_pairs": "Removed pairs have zero envelope, zero attention mass and zero messages. "
                            "Restoring the previous memories preserves their value and derivative.",
 }
-
-
-def _require(ok, message):
-    if not ok:
-        raise ValueError(message)
-
-
-def _same(left, right):
-    # Python equality identifies True with 1 and 1.0. Compiler literals need
-    # to retain types, including in nested option dictionaries.
-    if type(left) is not type(right):
-        return False
-    if is_dataclass(left):
-        return left == right and _same(vars(left), vars(right))
-    if isinstance(left, dict):
-        return left.keys() == right.keys() and all(_same(left[k], right[k]) for k in left)
-    if isinstance(left, (tuple, list)):
-        return len(left) == len(right) and all(_same(a, b) for a, b in zip(left, right))
-    return left == right
 
 
 class _Check:
@@ -134,6 +119,17 @@ class _Check:
         self.outputs(op, op.kind, paths=list(op.literal), widths=widths)
 
     def reduction(self, op):
+        if op.kind == "irreps_weighted_sum" and op.literal is not None:
+            from .irreps import active_terms
+
+            producer = self.original(op.inputs[1], "irreps_linear_rs", "irreps_fc_rs", "irreps_fc")
+            mask = active_terms(producer, self.source.ports)
+            _require(_same(mask, op.literal) and any(mask) and not all(mask), "Unproved zero terms.")
+            plain = replace(op, literal=None)
+            if not _same(self.old.producer(op.name), plain):
+                self.reduction(plain)
+            self.outputs(op, "prune_irreps_sum", mask=list(mask))
+            return
         root = self.original(op.name, "sum_receiver", "index_add_receiver")
         _require(len(root.inputs) == 1, "A reduction with an initial value cannot discard it.")
         mode = "index_add_receiver" if op.literal == "index_add_receiver" else "sum_receiver"
@@ -233,6 +229,13 @@ class _Check:
         self.outputs(op, op.kind, endpoint=gather.kind, reduction=root.kind)
 
     def transport(self, op):
+        if op.kind == "addcmul_transport_sum":
+            plain = replace(op, kind="transport_sum")
+            _require(len(op.inputs) == 3 and op.literal is None, "Unexpected fused transport options.")
+            if not _same(plain, self.old.producer(op.name)):
+                self.transport(plain)
+            self.outputs(op, op.kind, axis="direction")
+            return
         root = self.original(op.name, "sum_receiver")
         value = root.inputs[0]
         if op.kind == "scaled_transport_sum":
@@ -470,7 +473,8 @@ class _Check:
             return self.parallel(op)
         if op.kind in ("compact_cloud_pairs", "gaussian_overlap"):
             return self.cloud(op)
-        _require(len(op.outputs) == 1, f"Unverified multi-output {op.kind}.")
+        if algebra_preservation.validate(self, op):
+            return
         if op.kind in ("exchange_cg", "shared_cg"):
             return self.sparse_product(op)
         if op.kind in ("weighted_channels_sum", "degree_modulate_sum"):
@@ -492,7 +496,7 @@ class _Check:
             return self.species(op)
         if op.kind in ("factor_sum", "gather_weighted_sum"):
             return self.gated(op)
-        if op.kind in ("transport_sum", "scaled_transport_sum"):
+        if op.kind in ("transport_sum", "scaled_transport_sum", "addcmul_transport_sum"):
             return self.transport(op)
         if op.kind == "gather_concat_projection":
             return self.gather_projection(op)
@@ -599,13 +603,44 @@ def _prove(source, target):
         raise
 
 
+def _reverse_sites(program):
+    """Expose nonstandard pullbacks as independent, fixed inputs. A primal
+    identity may be differentiated only with the same stop sites on both sides.
+    """
+    sites = []
+    for op in program.ops:
+        if op.kind in ("spin_convolution", "spin_fft"):
+            # Both schedules consume precisely the supplied interpolation.
+            kind = "detached_interpolation"
+        elif op.kind in ("softmax_receiver", "attention", "graph_softmax"):
+            options = op.literal or {}
+            if options.get("normalization") == "dpa4":
+                kind = "source_scale"
+            elif options.get("normalization") == "softplus" or not options.get(
+                    "detach_max", op.kind != "softmax_receiver"):
+                continue
+            else:
+                kind = "detached_max"
+        else:
+            continue
+        sites.append((kind, op.outputs, op.inputs, op.literal))
+    return sites
+
+
+def _proved(source, target, steps):
+    frozen = _reverse_sites(source)
+    _require(_same(frozen, _reverse_sites(target)), "Different frozen operands or stop-gradient sites.")
+    return dict(status="certified", steps=steps,
+                reverse=dict(scope="fixed_branch", frozen=[dict(kind=k, outputs=list(y), inputs=list(x))
+                                                           for k, y, x, _ in frozen]))
+
+
 def verify_rewrite(source, target):
     """Validate a candidate against a trusted, type-checked source block."""
     try:
-        steps = _prove(source, target)
+        return _proved(source, target, _prove(source, target))
     except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
         return dict(status="unknown", reason=str(exc))
-    return dict(status="certified", steps=steps)
 
 
 def _report(blocks):
@@ -615,15 +650,34 @@ def _report(blocks):
                 laws={k: v for k, v in _LAWS.items() if k in used})
 
 
-def verify_alternative(reference, candidate):
+def verify_alternatives(reference, candidates, *, core=None, layers=None):
+    """Share one live cache check across candidates from a single search."""
+    groups, reason = None, "Projection grouping requires a live Core and its layer plan."
+    if core is not None and layers is not None and any(c.grouped for c in candidates):
+        try:
+            groups = lowering_preservation.projection_groups(core, reference, layers, analyze_rewrites(core))
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
+            reason = str(error)
+    for candidate in candidates:
+        if reference.grouped or list(candidate.blocks) != list(reference.blocks):
+            yield dict(status="unknown", reason="Different block order or grouped reference.")
+        elif candidate.grouped and not groups:
+            yield dict(status="unknown", reason=reason)
+        else:
+            report = _report({k: verify_rewrite(src, candidate.blocks[k]) for k, src in reference.blocks.items()})
+            if candidate.grouped:
+                report["projection_groups"] = groups
+                report["laws"]["radial_projection"] = _LAWS["radial_projection"]
+            yield report
+
+
+def verify_alternative(reference, candidate, *, core=None, layers=None):
     """Compare the actual search graphs, independent of the proposed edit labels."""
-    if candidate.grouped or reference.grouped or candidate.blocks.keys() != reference.blocks.keys():
-        return dict(status="unknown", reason="Layer grouping or different block sets require another proof.")
-    return _report({k: verify_rewrite(src, candidate.blocks[k]) for k, src in reference.blocks.items()})
+    return next(verify_alternatives(reference, [candidate], core=core, layers=layers))
 
 
-def analyze_rewrites(core):
-    """Check the saved static block IR against the source of a built recipe."""
+def analyze_rewrites(core, *, layers=None):
+    """Check the static program and optionally the proposed LayerPlan."""
     result = dict(scope="recipe_ir", status="unknown", assumptions=[
         "Real arithmetic on defined inputs and differentiable points. The same graph and module owners "
         "are used in both programs. Execution kernels and floating-point error require separate checks.",
@@ -635,13 +689,21 @@ def analyze_rewrites(core):
                 result["scope"] = "bound_recipe_ir"
                 result["assumptions"].append(
                     "Compare each registered region after native port extraction and adapter specialization. "
-                    "Assume the adapter, transfers between stages, native fallbacks and IR-to-FX lowering."
+                    "Check registered interfaces and replay the FX emitter. Trust adapter extraction, "
+                    "native callers and fallbacks, the emitter's primitive semantics and the FX runtime."
                 )
-                return dict(result, **_bound_blocks(core))
-            return dict(result, reason="Expected a built recipe with source and static block IR.")
-        return dict(result, **_static_blocks(core, spec, saved))
-    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
-        return dict(result, reason=f"Invalid source or static plan: {exc}")
+                result.update(_bound_blocks(core))
+            else:
+                return dict(result, reason="Expected a built recipe with source and static block IR.")
+        else:
+            result.update(_static_blocks(core, spec, saved))
+        if layers is not None and result["status"] == "certified":
+            from .layer_preservation import validate
+
+            result["layer_transfers"] = validate(core, layers, result)
+        return result
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, RuntimeError) as exc:
+        return dict(result, status="unknown", reason=f"Invalid source or static plan: {exc}")
 
 
 def _regions(binding):
@@ -696,9 +758,9 @@ def _bound_proof(source, target, core, owner, name, paths, fn):
         supplied, facts = boundary_preservation.specialize(middle, core, owner, name, paths, fn)
         steps.extend(facts)
         steps.extend(_prove(region(supplied), region(target)))
+        return _proved(supplied, target, steps)
     except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
         return dict(status="unknown", reason=str(exc))
-    return dict(status="certified", steps=steps)
 
 
 def _bound_paths(source, target, paths, actual):
@@ -739,12 +801,14 @@ def _bound_blocks(core):
             proof = dict(status="unknown", reason="Different parameter paths or stale lowering metadata.")
         else:
             proof = _bound_proof(source, target, core, owner, name, paths, fn)
+            if proof["status"] == "certified":
+                proof["fx"] = lowering_preservation.bound(core, name, source, target, paths, fn)
         blocks[name] = dict(proof, owner=path, attribute=attr)
     return dict(_report(blocks), schedule=list(core.schedule))
 
 
 def _static_blocks(core, spec, saved):
-    _, programs = check_recipe(spec)
+    state, programs = check_recipe(spec)
     names = list(programs)
     if "clouds" not in spec and core.requires.edge_convention != spec["edge_convention"]:
         return dict(status="unknown", reason="The endpoint convention differs from the source.")
@@ -763,6 +827,8 @@ def _static_blocks(core, spec, saved):
             blocks[name] = dict(status="unknown", reason="Saved block or parameter owner differs from the plan.")
         else:
             blocks[name] = verify_rewrite(src, target)
+            if blocks[name]["status"] == "certified":
+                blocks[name]["fx"] = lowering_preservation.inline(core, spec, state, saved, name, target, i)
     return _report(blocks)
 
 

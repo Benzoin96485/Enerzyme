@@ -27,6 +27,7 @@ _CHAIN = frozenset("""
     BiKNNGeometryLayer slot_gather slot_split slot_join slot_mean slot_reverse slot_invariants
     slot_attention sinc_attention learned_scale mps_phase complex_contract rotary
     AtomicAffineLayer ChargeConservationLayer ElectrostaticEnergyLayer GrimmeD3EnergyLayer
+    EwaldElectrostaticEnergyLayer
     SimpleReadout EnergyReduceLayer PENNeRadialLayer VirtualSiteEmbeddingLayer
     VirtualSiteReadoutLayer SoftenedDispersionEnergyLayer
     PathRadialLayer SubgraphRadialLayer HierachicalReadout BOTNetEnergyReadout MACEEnergyReadout
@@ -47,6 +48,11 @@ _CHAIN = frozenset("""
     fourier_basis node_sum order_contract edge_reverse
     head_dot head_linear head_split degree_bilinear rejection_inner
     feature_norm layer_norm normalize_moment divide_offset ones_like zero_linear zero_linear_no_bias
+    EquiformerNodeEmbedding irreps_linear_rs irreps_depthwise irreps_depthwise_shared irreps_fc_rs
+    irreps_layer_norm irreps_head_mul irreps_so3_harmonics normalized_smooth_leaky_relu
+    bounded_scale scaled_activation so2_gate so2_product so2_uv rotary_dot
+    cartesian_conditioned cartesian_couple cartesian_linear cartesian_project cartesian_zeros
+    contract couple site_neighbors site_step ones sqrt
     leaky_relu relu softplus row_residual gated_mlp
     abs asinh channel_bias channel_max coordination coordination_scale mish mix_modes silut where_lt
     graph_drop_path graph_softmax axial_linear frame_reduce degree_projection lebedev_product
@@ -132,7 +138,7 @@ def _live(values, roots):
     return sorted(seen)
 
 
-def _coordinate_activity(values, live):
+def _coordinate_activity(values, live, leaves=("input.Ra",)):
     """Structural paths from Ra on the fixed branch, independent of AD approval."""
     active = {}
     needed = set(live)
@@ -140,7 +146,7 @@ def _coordinate_activity(values, live):
         if key not in needed:
             continue
         irrep = node["port"]["irrep"]
-        if key == "input.Ra":
+        if key in leaves:
             state = "tracked"
         elif node["operation"] == "model_input":
             state = "fixed"
@@ -220,6 +226,19 @@ def analyze_derivatives(report):
         # treated as an independent, reindexed scalar. Substitute the actual
         # maxima after taking the partial. This does not prove a total gradient.
         result["force_equivariance"] = dict(outputs["Fa"]["checks"])
+    if report.get("periodic"):
+        result["assumptions"].append(
+            "Keep the directed real images and integer reciprocal modes fixed in a nonsingular cell. "
+            "Differentiate the reciprocal vectors, absolute volume, phases, charge response and image distances."
+        )
+        if report["periodic"]["stress"] and "stress" in outputs:
+            leaves = ("input.Ra", "input.cell", "input.offsets")
+            stress = values[outputs["stress"]["inputs"][0]]
+            if stress["rule"] == "stress" and stress["inputs"] == [energy, force, *leaves]:
+                result["stress"] = dict(
+                    deformation="right", leaves=list(leaves), gradient_consistency=result["gradient_consistency"],
+                    activity=_coordinate_activity(values, live, leaves),
+                )
     return result
 
 

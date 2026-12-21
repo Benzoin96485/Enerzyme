@@ -41,6 +41,12 @@ def test_ewald_and_all_stress_components(models):
         assert report["values"][layer["outputs"]["E_ele_a"]]["rule"] == "ewald"
         assert report["representations"]["stress"]["rotation"] == "conjugation"
         assert report["outputs"]["stress"]["derived"]
+        ad = report["derivatives"]
+        assert ad["gradient_consistency"] == ad["stress"]["gradient_consistency"] == "certified"
+        assert ad["stress"]["leaves"] == ["input.Ra", "input.cell", "input.offsets"]
+        assert {ad["stress"]["activity"][key] for key in ad["stress"]["leaves"]} == {"tracked"}
+        assert ad["coordinate_activity"]["input.cell"] == "fixed"
+        assert layer["outputs"]["E_ele_a"] in ad["continuity"]["sites"]
         values = _step(model, data)
         stress = values[2]
         torch.testing.assert_close(stress, stress.T, rtol=1e-10, atol=1e-12)

@@ -809,6 +809,13 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
                                      "The retained-row inverse gain scales only part of a global degree. "
                                      "It does not commute with rotations mixing retained and omitted orders. "
                                      "Use inverse_rescale=degree for a uniform gain within every degree.")
+                    elif backend == "polar":
+                        # On a fixed argmin chart the frame is a composition
+                        # of cross products, normalization and Wigner maps.
+                        # Retain the outstanding signed-order gauge premise.
+                        issue = ("conditional", ("rotation", "inversion"),
+                                 "The polar chart requires a unit bond, a fixed least-aligned axis "
+                                 "and cancellation of the induced signed-order gauge.")
                     elif backend != "fused":
                         rule, issue = None, ("unknown", ACTIONS, "Unverified edge frame convention.")
                 literal = op.literal
