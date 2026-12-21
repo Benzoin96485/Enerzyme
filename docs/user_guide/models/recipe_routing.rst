@@ -102,6 +102,23 @@ and in the message weights. The spherical feed-forward step uses
 ``s2_grid`` with ``quadrature: lebedev``, an explicit gated activation
 and ``s2_project``.
 
+For a new DPA4 model with truncated orders, set ``inverse_rescale: degree``
+under the named Core's ``params``. In an inline recipe the same option
+goes next to ``sphere_backend``.
+
+.. code-block:: yaml
+
+   sphere: {lmax: 2, mmax: 1, edge_sign: -1}
+   sphere_backend: quaternion
+   inverse_rescale: degree
+
+The default ``retained`` mode reproduces the historical inverse scaling.
+Only ``degree`` applies the same multiplier to every global order
+within a degree when ``mmax < lmax``. See :ref:`eq-rotation` for the
+commutator test. Keep the configuration alongside the weights. A strict
+checkpoint load preserves the configured mode. Changing the mode can
+change energies and forces, so validate the resulting model separately.
+
 For E2Former-V3, ``roles`` divides the atoms into high and low groups.
 Hydrogens belong to the low group. With ``water: true``, supply a binary
 ``hoh_o_mask`` of the same shape as ``Za`` to include water oxygens there.

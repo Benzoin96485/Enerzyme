@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from typing import Optional
 
-import torch
 import torch.nn as nn
 from torch import Tensor
 
@@ -115,6 +114,7 @@ class SeZMInteractionBlock(nn.Module):
         activation: str = "silu",
         sandwich_norm: Optional[list] = None,
         message_node_so3: bool = False,
+        inverse_rescale: str = "retained",
     ) -> None:
         super().__init__()
         self.lmax = lmax
@@ -149,6 +149,7 @@ class SeZMInteractionBlock(nn.Module):
             glu_activation=glu_activation,
             activation=activation,
             message_node_so3=message_node_so3,
+            inverse_rescale=inverse_rescale,
         )
 
         self.pre_ffn_norms = nn.ModuleList()

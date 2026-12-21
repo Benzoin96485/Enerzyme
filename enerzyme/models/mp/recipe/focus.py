@@ -123,8 +123,8 @@ class QuaternionRequest(RotationRequest):
             vector, length = frame_inputs(ctx, self.swap)
             vector = -vector if self.edge_sign == -1 else vector
             rotation, _, _ = quaternion_edge_frame(vector, length, self.backend, random_gamma=True)
-            # Focus maps consume (-m,+m) pairs. Rescale only retained output
-            # rows of the truncated inverse. The unscaled transpose seeds GIE.
+            # Focus maps consume (-m,+m) pairs. The selected gain acts
+            # in global coordinates. The unscaled transpose seeds GIE.
             local = rotation.index_select(1, self.backend.coeff_index_m)
             return local, local.transpose(1, 2) * self.backend.inv_rescale_full[None, :, None]
 
@@ -139,13 +139,13 @@ def frame_inputs(ctx, swap):
     return ctx.vec, None
 
 
-def quaternion_request(sphere, swap):
+def quaternion_request(sphere, swap, inverse_rescale="retained"):
     from ..equivariant.indexing import build_full_inv_rescale, build_m_major_index
     from ..equivariant.rotation.wigner_quaternion import WignerDCalculator
 
     lmax, mmax = sphere.lmax, sphere.mmax
     calc = WignerDCalculator(lmax)
     calc.register_buffer("coeff_index_m", torch.from_numpy(build_m_major_index(lmax, mmax)), persistent=False)
-    gain = torch.tensor(build_full_inv_rescale(lmax, mmax), dtype=torch.get_default_dtype())
+    gain = torch.tensor(build_full_inv_rescale(lmax, mmax, inverse_rescale), dtype=torch.get_default_dtype())
     calc.register_buffer("inv_rescale_full", gain, persistent=False)
     return QuaternionRequest(lmax, calc, mmax, sphere.edge_sign, swap=swap)

@@ -635,7 +635,8 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
         elif backend == "quaternion":
             from .focus import quaternion_request
 
-            frame = quaternion_request(sphere, spec["edge_convention"] == "swap")
+            frame = quaternion_request(sphere, spec["edge_convention"] == "swap",
+                                       spec.get("inverse_rescale", "retained"))
             rotation = frame.backend
         else:
             from ..equivariant import WignerD
@@ -948,6 +949,7 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
                     "multipoles",
                     "sphc",
                     "sphere_backend",
+                    "inverse_rescale",
                     "sphere_channels",
                     "harmonics_sign",
                     "normalize_harmonics",

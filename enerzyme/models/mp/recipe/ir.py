@@ -516,6 +516,7 @@ def check_recipe(spec):
             "roles",
             "sphere",
             "sphere_backend",
+            "inverse_rescale",
             "harmonics_sign",
             "normalize_harmonics",
             "element_types",

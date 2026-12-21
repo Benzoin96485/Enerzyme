@@ -135,7 +135,7 @@ class _FocusStep(FnBlock):
         cache = state.aux["edge_cache"]
         conv = self.module.so2_conv
         rotation = cache.D_full.index_select(1, conv.coeff_index_m)
-        inverse = cache.Dt_full.index_select(2, conv.coeff_index_m) * conv.inv_rescale_full[None, :, None]
+        inverse = cache.Dt_full.index_select(2, conv.coeff_index_m) * conv.inverse_gain[None, :, None]
         (value,) = _fn(self, ctx)(
             self,
             extra=(state.equi.squeeze(2), state.edge),

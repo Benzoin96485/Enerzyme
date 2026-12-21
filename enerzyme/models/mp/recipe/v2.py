@@ -179,6 +179,9 @@ def check_options(spec):
     if "harmonics_sign" in spec:
         sign = spec["harmonics_sign"]
         _require(type(sign) is int and sign in (-1, 1), "harmonics_sign must be +1 or -1")
+    if "inverse_rescale" in spec:
+        _require(spec.get("sphere_backend") == "quaternion" and spec["inverse_rescale"] in ("retained", "degree"),
+                 "inverse_rescale requires a quaternion sphere and either retained or degree")
     if "sphere_backend" in spec:
         _require(
             "sphere" in spec and spec["sphere_backend"] in ("fused", "recursive", "direct", "quaternion", "polar"),

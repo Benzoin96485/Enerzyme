@@ -6,6 +6,9 @@
   "required": ["schema", "channels", "num_rbf", "cutoff", "edge_convention", "vectors", "blocks", "schedule"],
   "dependentRequired": {"sphere_backend": ["sphere"], "sphere_channels": ["sphere"]},
   "dependentSchemas": {
+    "inverse_rescale": {"required": ["sphere_backend"], "properties": {
+      "schema": {"const": 2}, "sphere_backend": {"const": "quaternion"}
+    }},
     "site_bounds": {"properties": {"schema": {"const": 2}, "clouds": false}},
     "clouds": {"properties": {
       "schema": {"const": 2}, "vectors": {"const": true}, "edge_convention": {"const": "receiver_i"},
@@ -81,6 +84,7 @@
         "max_neighbors": {"$ref": "#/$defs/count"}
       }
     },
+    "inverse_rescale": {"enum": ["retained", "degree"]},
     "sphere_backend": {"enum": ["fused", "recursive", "direct", "quaternion", "polar"]},
     "harmonics_sign": {"enum": [-1, 1]},
     "normalize_harmonics": {"type": "boolean"},

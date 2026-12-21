@@ -534,6 +534,7 @@ def dpa4(
     envelope_exponent: Optional[int] = None,
     use_fused_edges: bool = False,
     built_layers=None,
+    inverse_rescale: str = "retained",
 ) -> ComposableCore:
     """Combine radial focus channels with geometric and environment node embeddings."""
     from ..dpa4.embedding import (EnvironmentInitialEmbedding, FocusEmbed, GeometricInitialEmbedding,
@@ -589,6 +590,7 @@ def dpa4(
     blocks = []
     for _ in range(n_blocks):
         blocks.append(SeZMInteractionBlock(
+            inverse_rescale=inverse_rescale,
             lmax=lmax,
             mmax=mmax,
             channels=channels,
@@ -622,6 +624,7 @@ def dpa4(
                       optional_fields=("batch_seg", "smooth_edge_length", "edge_frame_vector"), edge_convention="swap"),
         positional_fields=("atom_embedding", "Za", "idx_i_sr", "idx_j_sr", "vij_sr", "batch_seg"),
         architecture="dpa4", builder=focus_radial_stack,
+        inverse_rescale=inverse_rescale,
         _calibrate_fp32_projections=True,
         _partitioned_norm_force_dtype=torch.float64,
         lmax=lmax, mmax=mmax, channels=channels,

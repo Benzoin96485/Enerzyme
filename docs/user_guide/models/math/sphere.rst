@@ -52,6 +52,31 @@ degree rescaling. ``rotate_transpose`` uses the literal transpose.
 For an orthogonal full basis :math:`R_e^\top R_e=I`. With order truncation
 the transpose reconstructs only the retained subspace.
 
+With ``sphere_backend: quaternion`` the return map is
+:math:`I_e=G R_e^\top`. Write :math:`M=m_{\max}` and
+
+.. math::
+
+   g_\ell=\sqrt{\frac{2\ell+1}{2\min(\ell,M)+1}},\qquad
+   G^{\mathrm{degree}}_{\ell m}=g_\ell,\qquad
+   G^{\mathrm{retained}}_{\ell m}=
+     \begin{cases}g_\ell&|m|\leq M,\\1&|m|>M.\end{cases}
+
+These are diagonal entries in **global** coordinates after lifting.
+For a rotation :math:`Q` and a degree block :math:`D^\ell(Q)`,
+
+.. math::
+
+   [G,D^\ell(Q)]_{mn}=(G_{\ell m}-G_{\ell n})D^\ell_{mn}(Q).
+
+The degree-wise map commutes with every rotation. The retained-row
+map fails this test for :math:`M<\ell` whenever a rotation mixes
+orders with different gains. For example, at :math:`\ell=2,M=1`,
+turning an axial quadrupole through a right angle produces components
+of order two. Their gain is one while the axial gain is :math:`\sqrt{5/3}`.
+Both modes coincide at full order. The unscaled ``rotate_transpose``
+has no such gain.
+
 ``axial_linear`` works within a single degree, sharing the real matrix
 between signs and rotating back.
 

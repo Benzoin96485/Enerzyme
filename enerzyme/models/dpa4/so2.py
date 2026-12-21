@@ -109,6 +109,7 @@ class SO2Convolution(nn.Module):
         activation: str = "silu",
         eps: float = 1e-7,
         message_node_so3: bool = False,
+        inverse_rescale: str = "retained",
     ) -> None:
         super().__init__()
         self.lmax = lmax
@@ -133,6 +134,12 @@ class SO2Convolution(nn.Module):
         self.register_buffer("degree_index_m", torch.from_numpy(degree_idx_m).long())
         full_rescale = torch.tensor(build_full_inv_rescale(lmax, mmax), dtype=torch.get_default_dtype())
         self.register_buffer("inv_rescale_full", full_rescale)
+        # Keep the historical state_dict key. Loading an existing checkpoint
+        # must not overwrite an explicitly selected degree-wise gain.
+        self.inverse_rescale = inverse_rescale
+        if inverse_rescale != "retained":
+            gain = torch.tensor(build_full_inv_rescale(lmax, mmax, inverse_rescale), dtype=full_rescale.dtype)
+            self.register_buffer("degree_gain", gain, persistent=False)
         self.D_m_trunc = int(coeff_idx_m.shape[0])
 
         H = n_focus * self.Cf
@@ -185,6 +192,10 @@ class SO2Convolution(nn.Module):
             self.z_bias = nn.Parameter(torch.zeros(n_focus, n_atten_head))
         else:
             self.attn_radial_bias = None
+
+    @property
+    def inverse_gain(self) -> Tensor:
+        return self.inv_rescale_full if self.inverse_rescale == "retained" else self.degree_gain
 
     def _can_fuse_edges(self, x: Tensor) -> bool:
         score = self.attn_radial_bias
@@ -281,7 +292,7 @@ class SO2Convolution(nn.Module):
         envelope = edge_cache.edge_env
         if (
             fused
-            and x_local_flat.dtype == Dt_from_m.dtype == envelope.dtype == self.inv_rescale_full.dtype
+            and x_local_flat.dtype == Dt_from_m.dtype == envelope.dtype == self.inverse_gain.dtype
             and (not use_attention or (
                 type(self.aggregate) is EnvelopeGated
                 and can_inline(self.aggregate)
@@ -296,10 +307,10 @@ class SO2Convolution(nn.Module):
                 logits = self.attn_radial_bias(rad_m[:, 0, :]).reshape(E, self.n_focus, self.n_atten_head)
                 weights = envelope * self.aggregate.weights(logits, envelope, dst, N, self.z_bias, self.eps)
             out = rotated_sum(weights, x_local_flat, Dt_from_m[:, :D, :], dst, N)
-            return self.post_mix(out * self.inv_rescale_full[:D].view(1, D, 1))
+            return self.post_mix(out * self.inverse_gain[:D].view(1, D, 1))
 
         x_global = torch.einsum("edm,emh->edh", Dt_from_m[:, :D, :], x_local_flat)
-        x_global = x_global * self.inv_rescale_full[:D].view(1, D, 1)
+        x_global = x_global * self.inverse_gain[:D].view(1, D, 1)
         x_global = x_global.reshape(E, D, self.n_focus, self.Cf)
 
         # Step 7: Envelope + optional attention aggregation
