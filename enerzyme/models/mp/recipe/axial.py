@@ -7,7 +7,7 @@ import torch
 from torch import nn
 
 from ..equivariant.kernels import sparse_v_agg
-from ..equivariant.rotation.axial import build_so2_wigner_frames
+from ..equivariant.rotation.axial import build_so2_wigner_frames, finish_axial_product
 from ..equivariant.so2.paths import SO2PathMix, path_layout, sparse_coefficients
 from .ir import Port, _require, _width
 
@@ -70,7 +70,7 @@ def _product(positions, value, frame):
     rotation, inverse, index, weight = frame
     local = torch.bmm(rotation, value)
     expanded = local[:, index] * weight.reshape(1, -1, 1)
-    return torch.bmm(inverse, expanded * torch.norm(positions, dim=1, keepdim=True))
+    return finish_axial_product(positions.squeeze(-1), value, expanded, inverse, index, weight)
 
 
 def _sum(value, weights, index, n, use_triton=False):
