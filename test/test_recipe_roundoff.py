@@ -74,6 +74,51 @@ def test_unknown_guard_and_unverified_kernel_are_never_zero():
     assert "propagated" not in _report(torch.exp, [1.])
 
 
+def test_fixed_cast_table_is_the_operand_but_live_mixed_precision_is_rejected():
+    table = torch.tensor([1 + 2.**-30], dtype=torch.double)
+    data = {"Ra": torch.ones((1, 1))}
+    report = analyze_roundoff(_Energy(lambda x: x * table.float()).eval(), data, split_vjp=True)
+    assert len(report["real_reference"]["stored_casts"]) == 1
+    assert report["observed"]["E"]["max_abs"] == report["observed"]["Fa"]["max_abs"] == 0
+    table.requires_grad_()
+    with pytest.raises(ValueError, match="Mixed"):
+        analyze_roundoff(_Energy(lambda x: x * table.float()).eval(), data)
+
+
+def test_branch_cut_lift_only_for_verified_periodic_observers():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array
+
+    def harmonics(y, x):
+        a = torch.atan2(y, x)
+        m = torch.arange(2, -3, -1, dtype=x.dtype)
+        return a.sin(), (m * a.unsqueeze(1)).cos(), a.new_zeros((1,))
+
+    def engine(fn, units=None):
+        x = torch.ones(1, dtype=torch.double)
+        return Interpreter(make_fx(fn)(x, -x), x.dtype, units)
+
+    with flint.ctx.workprec(180):
+        y, x = array([flint.arb(0, 1.e-16)]), array([flint.arb(-1)])
+        run = engine(harmonics)
+        assert len(run.periodic) == 1
+        sine, cosine, _ = run.run(y, x)
+        assert sine[0].contains(0) and sine[0].rad() < 2.e-16
+        assert all(v.contains((-1)**k) and v.rad() < 1.e-14 for k, v in enumerate(cosine.flat))
+        assert not engine(harmonics, units=4).periodic
+        raw = engine(lambda a, b: (torch.atan2(a, b), torch.atan2(a, b).sin()))
+        assert raw.run(y, x)[0].item().rad() > 3
+        half = engine(lambda a, b: (torch.atan2(a, b) * .5).sin())
+        assert not half.periodic
+        assert half.run(y, x).item().rad() >= 1
+
+        def extra_reader(a, b):
+            angle = torch.atan2(a, b)
+            return angle.cos(), angle.unsqueeze(0)
+
+        assert not engine(extra_reader).periodic
+
+
 def test_interval_overlap_is_not_a_tie_and_subnormal_error_is_charged():
     import numpy as np
     from enerzyme.models.mp.recipe.roundoff import _check_observation, _compare

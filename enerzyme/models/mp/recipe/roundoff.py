@@ -151,7 +151,12 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
                                   subnormals="gradual", elementary_units=elementary_units))
     with ctx.workprec(bits):
         inputs = balls(x)
-        reference = Interpreter(graph, x.dtype, None).run(inputs.copy())
+        exact = Interpreter(graph, x.dtype, None)
+        reference = exact.run(inputs.copy())
+        report["real_reference"] = dict(
+            periodic_angles=sorted(n.name for n in exact.periodic),
+            stored_casts=sorted(n.name for n in exact.tables),
+        )
         report["observed"] = {k: _compare(y, balls(z), observed=True)
                               for k, y, z in zip(("E", "Fa"), reference, actual, strict=True)}
         if elementary_units is not None:

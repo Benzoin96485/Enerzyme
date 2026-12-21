@@ -33,6 +33,43 @@ def _argmin(x, axis):
     return idx
 
 
+def _periodic_uses(angle, mutated):
+    """Prove each value use factors through an integer harmonic."""
+    aten = torch.ops.aten
+    pending, seen = [angle], set()
+    while pending:
+        value = pending.pop()
+        if value in seen:
+            continue
+        seen.add(value)
+        if value in mutated:
+            return False
+        for user in value.users:
+            if user.target in (aten.cos.default, aten.sin.default, aten.new_zeros.default):
+                continue
+            if user.target == aten.unsqueeze.default:
+                pending.append(user)
+                continue
+            if user.target == aten.mul.Tensor:
+                left, right = user.args
+                factor = right if left is value else left
+                # The arange rule separately checks the integer arguments.
+                if (isinstance(factor, torch.fx.Node) and factor.target == aten.arange.start_step
+                        and factor not in mutated):
+                    pending.append(user)
+                    continue
+            return False
+    return True
+
+
+def _periodic_angle(y, x):
+    # A ball straddling the cut can have an atan2 hull of [-pi, pi].
+    # Choose one continuous representative modulo 2*pi on this half-plane.
+    if x < 0 and y.contains(0):
+        return arb.pi() + (y / x).atan()
+    return arb.atan2(y, x)
+
+
 class Interpreter(torch.fx.Interpreter, Arithmetic):
     """Track balls, tensor aliases and exact discrete indices independently."""
 
@@ -53,6 +90,21 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                     writes.add(aliases[node.args[0]])
             aliases[node] = base
         self.mutated = {n for n, base in aliases.items() if base in writes}
+        self.periodic = {n for n in aliases if units is None and n.target == torch.ops.aten.atan2.default
+                         and _periodic_uses(n, self.mutated)}
+        self.tables = {}
+        for n in aliases:
+            if n.op != "get_attr" or n in self.mutated or not n.users:
+                continue
+            if not all(u.target == torch.ops.aten._to_copy.default and u.kwargs.get("dtype") == dtype
+                       and set(u.kwargs) <= {"device", "dtype"}
+                       and u.kwargs.get("device") in (None, torch.device("cpu")) for u in n.users):
+                continue
+            t = self.fetch_attr(n.target)
+            if (torch.is_tensor(t) and t.dtype in (torch.float32, torch.float64)
+                    and t.device.type == "cpu" and not t.requires_grad and not isinstance(t, torch.nn.Parameter)):
+                # These are fixed stored operands, e.g. constant Wigner tables.
+                self.tables[n] = balls(t.to(dtype))
 
     def get_attr(self, target, args, kwargs):
         return balls(super().get_attr(target, args, kwargs))
@@ -60,10 +112,20 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
     def run_node(self, n):
         self.written = n in self.mutated
         try:
-            for t in torch.utils._pytree.tree_leaves(n.meta.get("val")):
-                if torch.is_tensor(t) and (t.is_complex() or (t.is_floating_point() and t.dtype != self.dtype)):
-                    raise ValueError("Mixed or complex intermediate precision.")
-            result = super().run_node(n)
+            if n not in self.tables:
+                for t in torch.utils._pytree.tree_leaves(n.meta.get("val")):
+                    if torch.is_tensor(t) and (t.is_complex() or (t.is_floating_point() and t.dtype != self.dtype)):
+                        raise ValueError("Mixed or complex intermediate precision.")
+            if n in self.tables:
+                result = self.tables[n]
+            elif n.target == torch.ops.aten._to_copy.default and n.args[0] in self.tables:
+                # A cut at the VJP seed may have saved the unconverted source.
+                result = self.tables[n.args[0]].copy()
+            elif n in self.periodic:
+                args, _ = self.fetch_args_kwargs_from_env(n)
+                result = elementwise(_periodic_angle, *args)
+            else:
+                result = super().run_node(n)
             if n.op == "call_function" and isinstance(result, arb):
                 result = array(result)
             expected = n.meta.get("val")
