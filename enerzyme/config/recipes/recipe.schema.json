@@ -131,7 +131,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["mode", "center", "cutoff", "min_nodes", "seed"],
       "properties": {
-        "mode": {"enum": ["kmeans", "spectral", "precomputed"]},
+        "mode": {"enum": ["kmeans", "spectral", "single_linkage", "precomputed"]},
         "center": {"enum": ["atomic_number", "geometric"]},
         "cutoff": {"$ref": "#/$defs/positive"},
         "min_nodes": {"$ref": "#/$defs/count"},
@@ -142,7 +142,7 @@
       "if": {"required": ["max_neighbors"]},
       "then": {
         "required": ["exclude_self"],
-        "properties": {"mode": {"enum": ["kmeans", "precomputed"]}, "center": {"const": "geometric"}}
+        "properties": {"mode": {"enum": ["kmeans", "single_linkage", "precomputed"]}, "center": {"const": "geometric"}}
       },
       "else": {"properties": {"exclude_self": false}}
     },

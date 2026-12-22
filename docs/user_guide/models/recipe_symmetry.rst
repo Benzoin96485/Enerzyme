@@ -412,7 +412,15 @@ How the model rules compose
   a point for invariant weights and fixed membership. A fixed K-means
   seed can choose different physical atoms after relabeling. With
   ``fragments.mode: precomputed``, supply corresponding ``cluster_ids``
-  and keep them fixed during differentiation.
+  and keep them fixed during differentiation. The alternative
+  ``single_linkage`` rule uses a distance threshold shared by all tied
+  pairs. Any relabeling maps each connected component onto one whole
+  component. Run ``python -m scripts.audits.fragment_labels`` for a
+  five-atom test of the K-means calls found in
+  `LSR-MP <https://github.com/liyy2/LSR-MP/blob/31290f786e886d8879845dc44cd7575714d5b6fe/lightnp/LSRM/utils/build_label.py#L10-L28>`__
+  and `E2Former-LSR <https://github.com/IQuestLab/UBio-MolFM/blob/E2Former-LSR/src/molfm/models/e2former/e2former.py#L4269-L4289>`__.
+  Compare co-membership of each pair, since the cluster numbers themselves
+  can change freely.
 * **Open-boundary fields.** The derivatives of a radial Gaussian kernel
   obey :math:`\nabla^k G(Qr)=Q^{\otimes k}\nabla^k G(r)`. Contracting
   these tensors with matching moments preserves the action when the

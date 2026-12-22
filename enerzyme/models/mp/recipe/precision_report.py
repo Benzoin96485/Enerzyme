@@ -127,11 +127,13 @@ def _arithmetic(model, data, fmt, autocast_dtype, units):
 def _validate_graph(data):
     if (not torch.is_grad_enabled() or torch.is_inference_mode_enabled() or torch.compiler.is_compiling()
             or not set(data) <= {"Ra", "Za", "offsets", "idx_i", "idx_j", "batch_seg", "N", "Q", "S",
-                                 "hoh_o_mask", "Q_init_a", "S_init_a"}
+                                 "hoh_o_mask", "Q_init_a", "S_init_a", "cluster_ids"}
             or not torch.is_tensor(data.get("Ra")) or data["Ra"].ndim != 2 or data["Ra"].shape[1] != 3
             or not data["Ra"].is_floating_point() or not data["Ra"].numel()
             or any(k in data and (not torch.is_tensor(data[k]) or data[k].shape != (len(data["Ra"]),))
-                   for k in ("Q_init_a", "S_init_a"))
+                   for k in ("Q_init_a", "S_init_a", "cluster_ids"))
+            or ("cluster_ids" in data and (data["cluster_ids"].dtype not in (torch.int32, torch.int64)
+                                           or (data["cluster_ids"] < 0).any()))
             or any(k in data and torch.as_tensor(data[k]).numel() != 1 for k in ("Q", "S"))
             or ("N" in data and list(data["N"]) != [len(data["Ra"])])
             or ("batch_seg" in data and data["batch_seg"].any())):

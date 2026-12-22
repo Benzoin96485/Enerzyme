@@ -179,7 +179,7 @@ def molecular_graph(data):
     import torch
 
     allowed = {"Ra", "Za", "idx_i", "idx_j", "offsets", "N", "batch_seg", "Q", "S", "hoh_o_mask",
-               "Q_init_a", "S_init_a"}
+               "Q_init_a", "S_init_a", "cluster_ids"}
     if not isinstance(data, dict) or not {"Ra", "Za"} <= data.keys() or data.keys() - allowed:
         raise ValueError("Expected one graph with Ra, Za and no unsupported input fields.")
     x, z = _real(data["Ra"], "Ra"), _indices(data["Za"], "Za")
@@ -208,6 +208,11 @@ def molecular_graph(data):
     if offsets.shape != (len(i), 3):
         raise ValueError("Expected one Cartesian offset per directed edge.")
     graph = dict(Ra=x, Za=z, N=[n], batch_seg=batch, idx_i=i, idx_j=j, offsets=offsets)
+    if "cluster_ids" in data:
+        labels = _indices(data["cluster_ids"], "cluster_ids")
+        if len(labels) != n or labels.min() < 0:
+            raise ValueError("Supply one nonnegative cluster_ids index per atom.")
+        graph["cluster_ids"] = labels
     for key in ("Q_init_a", "S_init_a"):
         if key in data:
             values = _real(data[key], key)

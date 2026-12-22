@@ -2,11 +2,11 @@
 
 E2Former-LSR and ViSNet-LSRM both cut a molecule into fragments, then pass
 messages on the atom–fragment bipartite graph. Assignment (k-means, spectral
-clustering, or precomputed BRICS ids) lives here. Each architecture still owns
+clustering, single linkage or precomputed ids) lives here. Each architecture still owns
 its bipartite update.
 
-Centers returned by the clustering helpers are detached sklearn centroids.
-Callers that need forces recompute centers from the live coordinates.
+Only the labels are discrete. Recompute centers from live coordinates
+before differentiating the atom–fragment geometry.
 """
 
 from __future__ import annotations
@@ -29,6 +29,34 @@ def num_clusters_for_graph(num_atoms: int, min_nodes_per_group: int) -> int:
     denom = min(min_nodes, max(num_atoms // 2, 1) + 1)
     count = int(num_atoms / denom) + 1
     return max(min(count, num_atoms), 1)
+
+
+@torch.no_grad()
+def single_linkage_ids(Ra: Tensor, batch_seg: Tensor, min_nodes_per_group: int = 24) -> Tensor:
+    """Connected components at the smallest distance giving at most k groups.
+
+    Cutting by distance after merge n-k includes the *whole* last shell,
+    independently of how a spanning tree breaks ties. Group numbers are
+    arbitrary. Like online k-means, this uses Cartesian positions per graph.
+    The SciPy CPU step takes quadratic time and memory per molecule.
+    """
+    from scipy.cluster.hierarchy import fcluster, linkage
+
+    labels = torch.zeros_like(batch_seg, dtype=torch.long)
+    for graph in torch.unique(batch_seg):
+        mask = batch_seg == graph
+        xyz = Ra[mask].detach().to(device="cpu", dtype=torch.double).numpy()
+        n = len(xyz)
+        k = num_clusters_for_graph(n, min_nodes_per_group)
+        if k < 2:
+            continue
+        if k == n:
+            labels[mask] = torch.arange(n, device=labels.device)
+            continue
+        tree = linkage(xyz, method="single")
+        ids = fcluster(tree, t=tree[n-k-1, 2], criterion="distance")
+        labels[mask] = torch.as_tensor(ids, device=labels.device, dtype=torch.long) - 1
+    return labels
 
 
 @torch.library.custom_op("enerzyme::fit_fragments", mutates_args=())

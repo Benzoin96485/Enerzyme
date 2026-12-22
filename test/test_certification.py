@@ -243,6 +243,23 @@ def test_charge_and_spin_with_an_fp64_radial_scalar_and_fp32_projections():
     assert certify(model, data, method="sampled", pairs=1).status == "sampled"
 
 
+def test_external_fragment_labels_are_fixed_inputs(tmp_path):
+    from enerzyme.certification.cli import frames
+    from test_model_symmetry import _model
+
+    path = tmp_path / "water.extxyz"
+    path.write_text('3\nProperties=species:S:1:pos:R:3:cluster_ids:I:1\n'
+                    'O 0 0 0 7\nH .93 .2 0 13\nH -.14 .98 .06 13\n')
+    _, data = next(frames(path, None, False))
+    graph = molecular_graph(data)
+    assert graph["cluster_ids"].tolist() == [7, 13, 13]
+    model = _model("visnet_lsrm", "recipe", fragment_mode="precomputed").eval()
+    assert certify(model, graph, method="sampled", pairs=1).status == "sampled"
+    for invalid in ([0, 0], [0, -1, 1], [0., 1., 2.]):
+        with pytest.raises(ValueError, match="cluster_ids"):
+            molecular_graph(dict(data, cluster_ids=invalid))
+
+
 def test_atomic_priors_empty_edges_and_spin_convention(tmp_path):
     from enerzyme.certification.cli import frames
 

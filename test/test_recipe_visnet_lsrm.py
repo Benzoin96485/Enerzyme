@@ -145,15 +145,17 @@ def _evaluate(model, batch, *, vectors=False):
     }
 
 
-@pytest.mark.parametrize("case", ["batch", "asymmetric", "sparse", "isolated", "precomputed", "no_contacts"])
+@pytest.mark.parametrize("case", ["batch", "asymmetric", "sparse", "isolated", "precomputed", "no_contacts",
+                                  "single_linkage"])
 def test_fragment_recipe(models, case, monkeypatch):
     native, variants = models
     device = next(native.parameters()).device
     batch = _batch(case, device)
-    if case in ("precomputed", "no_contacts"):
-        monkeypatch.setattr(native.blocks[6], "mode", "precomputed")
+    if case in ("precomputed", "no_contacts", "single_linkage"):
+        mode = "precomputed" if case == "no_contacts" else case
+        monkeypatch.setattr(native.blocks[6], "mode", mode)
         for recipe, _ in variants:
-            monkeypatch.setitem(recipe.embed.fragments, "mode", "precomputed")
+            monkeypatch.setitem(recipe.embed.fragments, "mode", mode)
     if case == "no_contacts":
         # A fragment made of just one atom always has a contact at zero.
         batch = make_batch(random_molecules(108, [5]))

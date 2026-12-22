@@ -730,7 +730,7 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
         mode = spec["fragments"]["mode"]
         keys = [] if pipeline is None else pipeline.fragment_inputs()
         issue = None
-        if mode != "precomputed":
+        if mode not in ("precomputed", "single_linkage"):
             actions = ("permutation",) if mode == "kmeans" else ACTIONS
             reason = (f"{mode} must preserve cluster membership up to relabeling. A fixed random seed "
                       "can select different physical atoms after permutation. Check co-permuted cluster_ids.")

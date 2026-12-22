@@ -21,6 +21,7 @@ from ...layers.fragments import (
     centers_from_ids,
     flatten_cluster_ids,
     num_clusters_for_graph,
+    single_linkage_ids,
 )
 
 # Historical private name. The count now lives in layers.fragments.
@@ -202,9 +203,9 @@ def resolve_fragments(
                 "fragment_mode='precomputed' requires cluster_ids "
                 "(e.g. offline BRICS labels)"
             )
-        local_ids, cluster_pos, cluster_batch = centers_from_ids(
-            Ra, cluster_ids.long(), batch_seg
-        )
+        local_ids = cluster_ids.long()
+    elif mode == "single_linkage":
+        local_ids = single_linkage_ids(Ra, batch_seg, min_nodes_per_group)
     elif mode == "kmeans":
         local_ids, _km_pos, _km_batch = build_kmeans_fragments(
             Ra,
@@ -212,14 +213,11 @@ def resolve_fragments(
             min_nodes_per_group=min_nodes_per_group,
             random_state=random_state,
         )
-        # Recompute centers from current Ra so long-range geometry stays in the
-        # autograd graph (sklearn centroids are detached).
-        local_ids, cluster_pos, cluster_batch = centers_from_ids(
-            Ra, local_ids, batch_seg
-        )
     else:
         raise ValueError(
-            f"Unknown fragment_mode={fragment_mode!r}; use 'kmeans' or 'precomputed'"
+            f"Unknown fragment_mode={fragment_mode!r}. Use kmeans, single_linkage or precomputed."
         )
+    # Recompute centers from live coordinates on every path.
+    local_ids, cluster_pos, cluster_batch = centers_from_ids(Ra, local_ids, batch_seg)
     flat_ids = flatten_cluster_ids(local_ids, batch_seg, cluster_batch)
     return flat_ids, cluster_pos, cluster_batch, local_ids

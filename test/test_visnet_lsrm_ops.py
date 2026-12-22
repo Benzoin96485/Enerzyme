@@ -12,6 +12,27 @@ from enerzyme.models.visnet.long_range import (
 )
 
 
+def test_single_linkage_merges_all_tied_components_and_reindexes():
+    from enerzyme.models.layers.fragments import single_linkage_ids
+
+    # The square has no distinguished edge. The second graph contains
+    # two separated dimers with tied internal distances. The last is a singleton.
+    x = torch.tensor([[0, 0], [0, 1], [1, 0], [1, 1], [0, 0], [1, 0], [4, 0], [5, 0], [1, 1.]],
+                     dtype=torch.double)
+    x = torch.nn.functional.pad(x, (0, 1))
+    batch = torch.tensor([0, 0, 0, 0, 1, 1, 1, 1, 2])
+    ids = single_linkage_ids(x, batch)
+    assert ids[:4].unique().numel() == 1 and ids[-1] == 0
+    assert ids[4] == ids[5] and ids[6] == ids[7] and ids[4] != ids[6]
+    assert single_linkage_ids(x, batch, 1)[:4].unique().numel() == 4
+    assert not single_linkage_ids(x[:0], batch[:0]).numel()
+    order = torch.tensor([4, 2, 1, 7, 3, 6, 0, 8, 5])
+    moved = x[order][:, [2, 0, 1]] + 3.
+    new = single_linkage_ids(moved, batch[order])[order.argsort()]
+    check = batch[:, None] == batch
+    assert torch.equal((ids[:, None] == ids) & check, (new[:, None] == new) & check)
+
+
 def _rotation(seed: int = 0) -> torch.Tensor:
     generator = torch.Generator().manual_seed(seed)
     matrix, _ = torch.linalg.qr(torch.randn(3, 3, generator=generator))
@@ -263,5 +284,5 @@ def test_compiled_fragment_geometry_preserves_indices_and_center_force_derivativ
 
     with torch._dynamo.config.patch(capture_dynamic_output_shape_ops=True, capture_scalar_outputs=True):
         compiled = torch.compile(geometry, backend="eager", fullgraph=True)
-        for mode in ("precomputed", "kmeans", "spectral"):
+        for mode in ("precomputed", "kmeans", "spectral", "single_linkage"):
             torch.testing.assert_close(evaluate(compiled, mode), evaluate(geometry, mode))

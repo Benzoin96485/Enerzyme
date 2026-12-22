@@ -47,7 +47,7 @@ def _run(model, data, q, order, dtype):
     if order is not None:
         inverse = order.argsort()
         inputs = dict(inputs)
-        for key in ("Ra", "Za", "batch_seg", "hoh_o_mask"):
+        for key in ("Ra", "Za", "batch_seg", "hoh_o_mask", "cluster_ids", "Q_init_a", "S_init_a"):
             if key in inputs:
                 inputs[key] = inputs[key][order]
         for key in ("idx_i", "idx_j"):

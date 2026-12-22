@@ -72,6 +72,12 @@ def graph_input(name, port):
 
 def graph_assumptions(report):
     graph = report.get("graph", {})
+    if graph.get("fragments") == "single_linkage":
+        report["assumptions"].append(
+            "Single linkage cuts the complete Cartesian distance graph at the first shell reaching the "
+            "target component count. Closing the whole tied shell preserves membership up to relabeling. "
+            "Differentiate only where membership and the subsequent contact lists are locally fixed."
+        )
     if graph.get("fragments") == "precomputed":
         report["assumptions"].append(
             "Supply fixed cluster_ids per atom within each molecule. Reindex them with the atoms, up to a "

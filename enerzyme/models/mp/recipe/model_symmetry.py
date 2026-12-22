@@ -1085,6 +1085,25 @@ class _Pipeline:
         from .coupling_symmetry import PRODUCTS, check_products
         from .spherical_symmetry import TABLE_OPS, checked_tables
 
+        if self.named and "fragments" in self.spec:
+            index = self.core._force_topology_block
+            _expect(type(index) is int and 0 <= index < len(self.core.blocks), "Missing fragment graph stage.")
+            graph = self.core.blocks[index]
+            if self.named["preset"] == "visnet_lsrm":
+                from ...visnet.lsr import FragmentEdges
+
+                _expect(type(graph) is FragmentEdges and graph.active, "Expected the active fragment graph.")
+                config = dict(mode=graph.mode, center=graph.center, cutoff=graph.cutoff_lr,
+                              min_nodes=graph.min_nodes_per_group, seed=graph.kmeans_random_state)
+            else:
+                from ...e2former.stages import FragmentGraph
+
+                _expect(type(graph) is FragmentGraph, "Expected the bounded fragment graph.")
+                config = dict(mode=graph.mode, center="geometric", cutoff=graph.cutoff,
+                              min_nodes=graph.min_nodes, seed=graph.random_state,
+                              max_neighbors=graph.max_neighbors, exclude_self=True)
+            _expect(config == self.spec["fragments"], "The fragment assignment differs from the live graph.")
+
         if self.named and self.named["preset"] == "gemnet-oc":
             from ...gemnet.stages_oc import GemNetOCEmbed, GemNetOCGraphRequest
             from .bind_gemnet import _views

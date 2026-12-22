@@ -137,6 +137,19 @@ def test_fragment_membership_and_precomputed_control():
     require_symmetry(proof, "E(3)", "permutation")
     assert "input.cluster_ids" in proof["values"]["topology.fragments"]["inputs"]
     assert any("cluster_ids" in entry for entry in proof["assumptions"])
+    spec["fragments"]["mode"] = "single_linkage"
+    proof = analyze_symmetry(_model("visnet_lsrm", recipe=spec))
+    require_symmetry(proof, "E(3)", "permutation")
+    assert any("Single linkage" in entry for entry in proof["assumptions"])
+
+
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_named_fragment_assignment_contract(backend):
+    model = _model("visnet_lsrm", backend, fragment_mode="single_linkage").eval()
+    require_symmetry(analyze_symmetry(model), "E(3)", "permutation")
+    model.blocks[model._force_topology_block].mode = "kmeans"
+    with pytest.raises(ValueError, match="cluster membership|fragment assignment"):
+        require_symmetry(analyze_symmetry(model), "permutation")
 
 
 def test_unmasked_neighbor_coefficients_block_the_sum():

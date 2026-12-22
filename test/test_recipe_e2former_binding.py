@@ -142,6 +142,8 @@ def _export(native, bound):
         ("e2former", dict(attn_type="second-order", use_grid_mlp=True)),
         ("e2former", dict(tp_type="dot_alpha")),
         ("e2former_lsr", dict(tp_type="dot_alpha_small")),
+        # At least two non-self fragments must compete for a nonzero logit gradient.
+        ("e2former_lsr", dict(fragment_mode="single_linkage", min_nodes_per_group=2)),
         ("e2former_v2", dict(tp_type="dot_alpha")),
         ("e2former_lsr", {}),
         ("e2former_lsr", dict(long_layers=0, use_sep_s2_act=False)),

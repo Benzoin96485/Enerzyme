@@ -52,14 +52,15 @@ def ports(spec, radial_width):
         opts = spec["fragments"]
         _require(
             set(opts) == {"mode", "center", "min_nodes", "cutoff", "seed", "max_neighbors", "exclude_self"}
-            and opts["mode"] in ("kmeans", "precomputed")
+            and opts["mode"] in ("kmeans", "single_linkage", "precomputed")
             and opts["center"] == "geometric"
             and _positive(opts["cutoff"])
             and type(opts["seed"]) is int
             and 0 <= opts["seed"] < 2**32
             and all(type(opts[k]) is int and opts[k] > 0 for k in ("min_nodes", "max_neighbors"))
             and type(opts["exclude_self"]) is bool,
-            "bounded fragments need geometric centers, kmeans or precomputed, positive limits and boolean exclude_self",
+            "bounded fragments need geometric centers, kmeans, single_linkage or precomputed, "
+            "positive limits and boolean exclude_self",
         )
         fixed["fragment_position"] = Port("fragment", "1o", 1)
     for domain in DOMAINS:

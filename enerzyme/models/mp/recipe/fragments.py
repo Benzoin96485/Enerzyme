@@ -29,7 +29,7 @@ def ports(options):
     _require(
         isinstance(options, dict)
         and set(options) == {"mode", "center", "cutoff", "min_nodes", "seed"}
-        and options["mode"] in ("kmeans", "spectral", "precomputed")
+        and options["mode"] in ("kmeans", "spectral", "single_linkage", "precomputed")
         and options["center"] in ("geometric", "atomic_number")
         and _positive(options["cutoff"])
         and type(options["min_nodes"]) is int

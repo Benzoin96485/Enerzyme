@@ -33,7 +33,7 @@ def _read(path):
             multiplicity = atoms.info.get("multiplicity", atoms.info.get("spin"))
             if multiplicity is not None:
                 frame["S"] = multiplicity - 1
-            for key in ("hoh_o_mask", "Q_init_a", "S_init_a"):
+            for key in ("hoh_o_mask", "Q_init_a", "S_init_a", "cluster_ids"):
                 if key in atoms.arrays:
                     frame[key] = atoms.arrays[key]
             yield frame

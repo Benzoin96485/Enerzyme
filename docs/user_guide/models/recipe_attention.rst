@@ -86,12 +86,33 @@ from the dataset, replace the online clustering options with this mapping.
    fragments: {mode: precomputed, center: atomic_number, cutoff: 9.0, min_nodes: 24, seed: 0}
 
 Supply one integer ``cluster_ids`` entry per atom. Structures can reuse
-labels in a batch. The other modes, ``kmeans`` and ``spectral``, compute
-labels online. ``atomic_number`` weights the center by nuclear charge.
+labels in a batch. The online modes are ``kmeans``, ``single_linkage``
+and, for the uncapped graph, ``spectral``.
+``atomic_number`` weights the center by nuclear charge.
 ``geometric`` gives all atoms equal weight. Membership and radius
 selection are discrete. Distances and directions differentiate through
 both the atom and the current center. Keep the ``exp_normal`` cutoff
 in sync with the fragment cutoff when changing the range of the example.
+
+For a fixed checkpoint, preserve the original assignment by recording
+its cluster labels and co-permuting them with the atoms. The named
+``visnet_lsrm`` and ``e2former_lsr`` Cores accept
+``fragment_mode: precomputed``. The certification interface reads
+``cluster_ids`` from a graph or an integer array in extended XYZ.
+
+For a new model, ``fragment_mode: single_linkage`` groups atoms using
+only pair distances. For :math:`n` atoms and ``min_nodes`` :math:`m`,
+set :math:`k=\min(n,1+\lfloor n/\min(m,\lfloor n/2\rfloor+1)\rfloor)`.
+Start with singletons. If :math:`k<n`, increase the distance threshold
+until the number of connected components first reaches :math:`k` or less.
+Merge the entire last shell, including every tie. This removes any need
+to choose a particular atom as a seed. The schema keeps the ``seed``
+field for compatibility. Single linkage ignores its value.
+
+This CPU operation uses quadratic storage per molecule and can connect
+many atoms along a chain. It changes the model. Component membership
+may jump when distances cross, and any later top-k truncation has its
+own tie conditions. Use unwrapped positions for the fragment assignment.
 
 * ``fragment_mean`` pools the current node features into fragments.
   ``fragment_receiver`` gathers atoms and ``fragment_sender`` gathers
