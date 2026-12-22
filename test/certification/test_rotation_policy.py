@@ -97,7 +97,7 @@ def test_insufficient_count_or_malformed_budgets_fail_closed():
     model = Harmonic().eval()
     _, report = compile_rotation_precision(model, DATA, pairs=1, **OPTIONS)
     assert report["status"] == "unresolved" and "At least" in report["reason"]
-    for opts in [dict(holdouts=[{}]), dict(tolerance={}), dict(screen_pairs=0), dict(max_probability=1.),
+    for opts in [dict(holdouts=[{}]), dict(tolerance={}), dict(screen_pairs=0), dict(seed=2**32), dict(max_probability=1.),
                  dict(change_tolerance={"Fa": 1.}), dict(allow_downcast=1), dict(max_local=-1),
                  dict(min_latency_gain=True), dict(min_latency_gain=float("nan")), dict(min_latency_gain=1)]:
         with pytest.raises(ValueError):

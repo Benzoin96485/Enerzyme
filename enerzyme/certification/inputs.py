@@ -14,7 +14,7 @@ def _construction(seed):
 
     if type(seed) is not int or not 0 <= seed < 2**32:
         raise ValueError("Expected a nonnegative 32-bit initialization seed.")
-    state, numpy = random.getstate(), np.random.get_state()
+    state, numpy = random.getstate(), np.random.get_state(legacy=False)
     with torch.random.fork_rng(devices=[]):
         random.seed(seed)
         np.random.seed(seed)

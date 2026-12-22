@@ -83,7 +83,7 @@ def test_fixed_oxygen_roles():
 
 
 @pytest.mark.parametrize("options", [
-    dict(max_probability=0), dict(max_probability=1), dict(seed=-1), dict(comparisons=True),
+    dict(max_probability=0), dict(max_probability=1), dict(seed=-1), dict(seed=2**32), dict(comparisons=True),
     dict(thresholds={}), dict(thresholds={"rotation_E": True}), dict(thresholds={"change_Fa": .1}),
     dict(pairs=0), dict(pairs=1.9), dict(confidence=float("nan")),
 ])

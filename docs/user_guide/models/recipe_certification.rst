@@ -114,10 +114,14 @@ Use your own model and data
 * **Device.** Sampling and risk tests default to CPU. Add ``--device cuda``
   to check a CUDA execution. Choose the device and precision that you
   intend to deploy. Use ``--seed`` for rotation trials. The independent
-  ``--init-seed`` controls untrained weights.
+  ``--init-seed`` controls untrained weights. Use seeds from 0 through
+  :math:`2^{32}-1`. Larger CPU seeds can repeat a rotation stream. A
+  second run with the same seed is a replay, so counting both runs
+  would overstate the amount of independent evidence.
 * **Frames.** Provide a nonperiodic XYZ or extended XYZ file. The reader
   accepts ``charge`` and ``multiplicity`` (alias ``spin`` for multiplicity)
-  and maps multiplicity to ``S = multiplicity - 1``. Specify
+  and maps positive integer multiplicity to ``S = multiplicity - 1``.
+  Both fields must agree if present. Specify
   ``--frames 0 2`` or ``--all-frames`` to change the selection. Inputs
   must already use the model's length convention.
 
@@ -148,8 +152,9 @@ Save a report and continue later
      --method sampled --pairs 4 --all-frames --output water.jsonl --resume
 
 Each completed frame is flushed as a JSON record. ``--resume`` checks the
-request and completed prefix, then appends only missing rows. Keep the
-same code, environment, options, weights and dataset order. Use a new
+request and completed prefix, then appends only missing rows. Checks
+include model tensors, numerical options, device settings, key library
+versions and input graphs. Keep the same code and dataset order. Use a new
 file if they change. A truncated last line is rejected. Keep a copy of
 the file and recover only complete records before resuming. A joint risk
 test loads the selected graphs together and produces a single record.

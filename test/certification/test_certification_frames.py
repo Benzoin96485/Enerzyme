@@ -64,6 +64,35 @@ def test_interrupted_run_and_incomplete_or_edited_record(tmp_path):
         assert path.read_text() == damaged
 
 
+def test_options_checked_before_journal_creation_and_runtime_checked_on_resume(tmp_path, monkeypatch):
+    from enerzyme.models.mp import precision_identity
+
+    path = tmp_path / "trace.jsonl"
+    with pytest.raises(ValueError, match="symmetry"):
+        list(certify_frames("schnet", [PAIR], output=path, group="E(3)", **SETTINGS))
+    assert not path.exists()
+    report, = certify_frames("schnet", [PAIR], output=path, **SETTINGS)
+    assert report.metadata["runtime"]["numpy"]
+    monkeypatch.setattr(precision_identity, "_versions", lambda: dict(numpy="incompatible"))
+    with pytest.raises(ValueError, match="runtime"):
+        list(certify_frames("schnet", [PAIR], output=path, resume=True, **SETTINGS))
+
+
+@pytest.mark.parametrize("metadata", ["spin=0", "spin=2.5", "spin=T", "spin=2 multiplicity=1"])
+def test_extxyz_spin_is_a_unique_positive_multiplicity(tmp_path, metadata):
+    from enerzyme.certification.frames import frames
+
+    path = tmp_path / "trimer.extxyz"
+
+    def read(info):
+        path.write_text(f"2\n{info}\nH 0 0 0\nH 0.7 0 0\n")
+        return next(frames(path, None, False))[1]
+
+    assert read("spin=3 multiplicity=3")["S"] == 2
+    with pytest.raises(ValueError, match="multiplicity"):
+        read(metadata)
+
+
 def test_frame_selection_is_streaming_and_follows_input_order():
     def stream():
         yield WATER

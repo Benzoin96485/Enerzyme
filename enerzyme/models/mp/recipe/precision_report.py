@@ -2,7 +2,9 @@
 
 from contextlib import contextmanager
 import math
+import random
 
+import numpy as np
 import torch
 
 from ..fusion_cost import target
@@ -60,6 +62,13 @@ def _distance(e, f, other_e, other_f):
     if e.shape != other_e.shape or f.shape != other_f.shape:
         raise ValueError("Expected matching numbers of energy and force members.")
     return float((e-other_e).abs().max()), float((f-other_f).flatten(1).norm(dim=1).max())
+
+
+def _check_seed(seed):
+    # The CPU generator used for rotations can replay exactly the same
+    # stream for seeds separated by 2**32. Avoid aliasing validation trials.
+    if type(seed) is not int or not 0 <= seed < 2**32:
+        raise ValueError("Use a nonnegative 32-bit seed.")
 
 
 def _haar(generator):
@@ -146,10 +155,19 @@ def _fixed_execution(*formats):
     with torch.random.fork_rng(devices=sorted(devices)):
         cpu = torch.get_rng_state()
         states = {d: torch.cuda.get_rng_state(d) for d in devices}
-        yield
-        if not torch.equal(cpu, torch.get_rng_state()) or any(
-                not torch.equal(state, torch.cuda.get_rng_state(d)) for d, state in states.items()):
-            raise ValueError("The evaluated program consumes random numbers.")
+        py, numpy = random.getstate(), np.random.get_state(legacy=False)
+        try:
+            yield
+            try:
+                np.testing.assert_equal(numpy, np.random.get_state(legacy=False))
+            except AssertionError:
+                raise ValueError("The evaluated program consumes NumPy random numbers.") from None
+            if (py != random.getstate() or not torch.equal(cpu, torch.get_rng_state())
+                    or any(not torch.equal(state, torch.cuda.get_rng_state(d)) for d, state in states.items())):
+                raise ValueError("The evaluated program consumes random numbers.")
+        finally:
+            random.setstate(py)
+            np.random.set_state(numpy)
 
 
 def _pair(model, data, fmt, q1, q2, reference, ref, autocast_dtype=None):
@@ -183,7 +201,8 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
     The statistical confidence applies to this report, for a fixed sample
     size and thresholds chosen independently of these samples.
     """
-    if (type(pairs) is not int or pairs < 1 or type(seed) is not int or not 0 < confidence < 1
+    _check_seed(seed)
+    if (type(pairs) is not int or pairs < 1 or type(confidence) not in (float, int) or not 0 < confidence < 1
             or (elementary_units is not None and (type(elementary_units) is not int or elementary_units < 1))):
         raise ValueError("Check the sample count, seed, confidence and elementary error budget.")
     _validate_graph(data)
@@ -196,7 +215,8 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
     if ref:
         samples.update(change_E=[], change_Fa=[])
     thresholds = dict(thresholds or {})
-    if any(k not in samples or not math.isfinite(v) or v < 0 for k, v in thresholds.items()):
+    if any(k not in samples or type(v) not in (int, float) or not math.isfinite(v) or v < 0
+           for k, v in thresholds.items()):
         raise ValueError("Use known metrics with finite nonnegative thresholds.")
 
     rng = torch.Generator().manual_seed(seed)

@@ -68,7 +68,7 @@ def test_roundoff_only_claims_an_identity_trace():
 
 
 @pytest.mark.parametrize("options", [
-    dict(pairs=0), dict(confidence=1), dict(thresholds={"rotation_E": -1.}),
+    dict(pairs=0), dict(confidence=1), dict(seed=2**32), dict(thresholds={"rotation_E": -1.}),
     dict(thresholds={"change_E": .1}), dict(autocast_dtype=torch.float16), dict(elementary_units=0),
 ])
 def test_decline_bad_requests(options):
@@ -76,7 +76,10 @@ def test_decline_bad_requests(options):
         measure_precision(_Toy().eval(), _data(), **options)
 
 
-def test_fail_closed_on_unmoved_geometry_randomness_and_nan():
+@pytest.mark.parametrize("library", ["numpy", "python", "torch"])
+def test_fail_closed_on_unmoved_geometry_randomness_and_nan(library):
+    import random
+    import numpy as np
     with pytest.raises(ValueError, match="evaluation"):
         measure_precision(_Toy(), _data())
     with pytest.raises(ValueError, match="geometry"):
@@ -86,13 +89,16 @@ def test_fail_closed_on_unmoved_geometry_randomness_and_nan():
 
     class Random(_Toy):
         def forward(self, data):
-            torch.randn(1)
+            {"numpy": np.random.random, "python": random.random, "torch": lambda: torch.randn(1)}[library]()
             return super().forward(data)
 
+    py, numpy = random.getstate(), np.random.get_state(legacy=False)
     rng = torch.get_rng_state()
     with pytest.raises(ValueError, match="random"):
         measure_precision(Random().eval(), _data(), pairs=2)
     assert torch.equal(rng, torch.get_rng_state())
+    assert py == random.getstate()
+    np.testing.assert_equal(numpy, np.random.get_state(legacy=False))
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")

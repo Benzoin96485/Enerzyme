@@ -5,7 +5,7 @@ import math
 import torch
 
 from ..fusion_cost import target
-from .precision_report import _fixed_execution, _format, _haar, _pair, _tail, _validate_graph
+from .precision_report import _check_seed, _fixed_execution, _format, _haar, _pair, _tail, _validate_graph
 
 
 def _probability(value, name):
@@ -94,9 +94,9 @@ def measure_rotation_risk(model, data, *, thresholds, reference=None, max_probab
     minimum = rotation_pairs(max_probability, confidence, comparisons=comparisons)
     if pairs is None:
         pairs = minimum
-    if (type(pairs) is not int or pairs < 1 or type(seed) is not int or not 0 <= seed < 2**63
-            or type(early_reject) is not bool):
-        raise ValueError("Use a positive pair count, a nonnegative 63-bit seed and boolean early_reject.")
+    _check_seed(seed)
+    if type(pairs) is not int or pairs < 1 or type(early_reject) is not bool:
+        raise ValueError("Use a positive pair count and boolean early_reject.")
     _validate_limits(thresholds, reference)
     graphs = (data,) if isinstance(data, dict) else tuple(data)
     if not graphs:

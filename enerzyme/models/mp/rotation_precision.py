@@ -11,9 +11,9 @@ from .fusion import compile_layers
 from .fusion_cost import program_signature, target
 from .precision import _choices, _install, _plans
 from .precision_core import core_regions
-from .precision_identity import options_digest, policy_digest
+from .precision_identity import options_digest, policy_digest, runtime
 from .precision_tables import _restore_tables
-from .recipe.precision_report import _distance, _fixed_execution, _format, _prepare, _run
+from .recipe.precision_report import _check_seed, _distance, _fixed_execution, _format, _prepare, _run
 from .recipe.rotation_risk import _events, _validate_limits, measure_rotation_risk, rotation_pairs
 
 
@@ -32,7 +32,7 @@ def _identity(model):
     return dict(program=program_signature(model), options_sha256=options_digest(model), dtype=str(dtype),
                 tensors_sha256=tensor_digest([*model.named_parameters(), *model.named_buffers()]),
                 config_sha256=getattr(model, "_certification_source", {}).get("config_sha256"),
-                target=target(device))
+                target=target(device), runtime=runtime())
 
 
 def _local_plans(net):
@@ -155,11 +155,12 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     """
     from ...certification.inputs import tensor_digest
 
+    _check_seed(seed)
     if type(min_latency_gain) not in (int, float) or not 0 <= min_latency_gain < 1:
         raise ValueError("min_latency_gain must be a fraction in [0, 1).")
     if (torch.is_inference_mode_enabled() or not torch.is_grad_enabled()
             or type(max_local) is not int or not 0 <= max_local <= 128
-            or type(allow_downcast) is not bool or type(seed) is not int or not 0 <= seed < 2**63
+            or type(allow_downcast) is not bool
             or any(type(n) is not int or n < 1 for n in (screen_pairs, repeats))
             or (pairs is not None and (type(pairs) is not int or pairs < 1))):
         raise ValueError("Check precision search options and enable autograd.")

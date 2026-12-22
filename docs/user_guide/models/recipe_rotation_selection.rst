@@ -66,13 +66,20 @@ Read ``policy.json``
    failures. Omit it to use the automatic count.
 
 Use trusted policy files. Replay compares the source weights, buffers,
-options, program and target, checks the recorded selection and verifies
+options, program, numerical library versions and target, checks the recorded selection and verifies
 the reconstructed model. The digest detects accidental edits. It cannot
 authenticate a report, inspect arbitrary Python implementations or
 guarantee transfer to new configurations. Re-run selection after changes
 to the code, target or workload. Use :doc:`named_models` for layer
 calibration with ``enerzyme calibrate --auto-precision``, including
 training gradients. The rotation selector here covers inference only.
+
+Use a fixed, deterministic model in evaluation mode. Changes to the
+default Python, NumPy or PyTorch random streams during the trial cause
+an error. Custom generators, mutable state and nondeterministic device
+kernels still need independent review. Select a fresh 32-bit seed before
+each independent experiment. The recorded validation seed belongs to
+that experiment and should be excluded from later pilot searches.
 
 What the statistical pass means
 -------------------------------

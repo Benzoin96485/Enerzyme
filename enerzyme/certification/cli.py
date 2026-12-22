@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from .api import METHODS, certify
+from .api import METHODS, METHOD_OPTIONS, certify
 from .inputs import load_model
 from .frames import certify_frames, frames
 
@@ -116,18 +116,12 @@ def _limits(items, fields):
 def _options(args):
     import torch
 
-    flags = dict(static=("permutation", "assume_spherical_activation", "gradient_consistency", "verify_rewrites"),
-                 risk=("pairs", "confidence", "seed", "max_probability"),
-                 sampled=("pairs", "confidence", "seed", "autocast_dtype", "permutation"), response=("step", "seed"),
-                 sensitivity=("rotations", "seed", "resolution"),
-                 rigorous=("bits", "witness", "search_rotations", "max_response"),
-                 roundoff=("bits", "max_reference_bits", "elementary_units", "split_vjp",
-                           "adjoint_transfer", "adjoint_caps"))
     result = {}
-    for option in sorted(set().union(*flags.values())):
+    separate = {"reference", "change_tolerance", "direction"}
+    for option in sorted(set().union(*METHOD_OPTIONS.values()) - separate):
         val = getattr(args, option)
         if val is not None and val is not False:
-            if option not in flags[args.method]:
+            if option not in METHOD_OPTIONS[args.method]:
                 label = "slope-step" if option == "step" else option.replace("_", "-")
                 raise ValueError(f"--{label} does not apply to {args.method}.")
             result[option] = val
@@ -247,5 +241,5 @@ def run(args):
                   or (args.require_statistical_pass and report.status != "statistical_pass")):
                 status = max(status, 1)
         return status
-    except (OSError, ValueError, TypeError, RuntimeError, KeyError, ImportError, yaml.YAMLError) as error:
+    except (OSError, ValueError, TypeError, RuntimeError, ArithmeticError, LookupError, ImportError, yaml.YAMLError) as error:
         args.certification_parser.error(str(error))

@@ -121,6 +121,30 @@ def test_incompatible_requests_fail_before_analysis():
         load_model("schnet", init_seed=1, checkpoint="other")
 
 
+def test_method_options_agree_with_public_backends():
+    from inspect import Parameter, signature
+    from enerzyme.certification import api, orbit
+
+    for method, options in api.METHOD_OPTIONS.items():
+        fn = orbit.rigorous if method == "rigorous" else getattr(api, "_" + method)
+        actual = {k for k, p in signature(fn).parameters.items() if p.kind == Parameter.KEYWORD_ONLY}
+        assert actual - {"group"} == set(options)
+
+
+@pytest.mark.parametrize("opts,match", [
+    (dict(group="O(3)"), "symmetry"),
+    (dict(method="sampled", assume_spherical_activation=True), "assume_spherical_activation"),
+    (dict(method="rigorous", pairs=8), "pairs"),
+    (dict(method="roundoff", adjoint_caps="no"), "boolean"),
+    (dict(method="risk", seed=2**32), "32-bit"),
+    (dict(verify_rewrites=1), "boolean"),
+    (dict(observables=None), "Select"),
+])
+def test_decline_options_before_opening_a_checkpoint(tmp_path, opts, match):
+    with pytest.raises(ValueError, match=match):
+        certify("schnet", checkpoint=tmp_path / "not-read.pth", **opts)
+
+
 def test_budget_uses_only_proved_endpoints():
     assert budget(2., None)["status"] == "bounded"
     assert budget(2., 2.)["status"] == "certified"

@@ -3,10 +3,11 @@
 from contextlib import contextmanager, nullcontext
 from hashlib import sha256
 import json
+from numbers import Real
 from os import PathLike
 from pathlib import Path
 
-from .api import _graph_metadata, _resolve, certify
+from .api import _graph_metadata, _resolve, _validate_options, certify
 from .inputs import molecular_graph
 from .report import CertificationReport
 
@@ -30,9 +31,15 @@ def _read(path):
             frame = dict(Ra=atoms.positions, Za=atoms.numbers)
             if "charge" in atoms.info:
                 frame["Q"] = atoms.info["charge"]
-            multiplicity = atoms.info.get("multiplicity", atoms.info.get("spin"))
-            if multiplicity is not None:
-                frame["S"] = multiplicity - 1
+            for key in ("multiplicity", "spin"):
+                if key in atoms.info:
+                    value = atoms.info[key]
+                    if (not isinstance(value, Real) or isinstance(value, bool)
+                            or not float(value).is_integer() or value < 1):
+                        raise ValueError(f"Expected a positive integer multiplicity in {key}.")
+                    if "S" in frame and frame["S"] != value - 1:
+                        raise ValueError("Inconsistent spin and multiplicity metadata.")
+                    frame["S"] = int(value) - 1
             for key in ("hoh_o_mask", "Q_init_a", "S_init_a", "cluster_ids"):
                 if key in atoms.arrays:
                     frame[key] = atoms.arrays[key]
@@ -145,6 +152,9 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
     test one predeclared event across them in a single report. Otherwise
     confidence statements apply to each frame individually.
     """
+    _validate_options(method, options)
+    if type(resume) is not bool or type(joint) is not bool:
+        raise ValueError("Use booleans for resume and joint.")
     if method == "static":
         raise ValueError("Use certify without a dataset for static checks.")
     if joint and method != "risk":

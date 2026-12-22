@@ -8,8 +8,37 @@ from threading import RLock
 from .inputs import load_model, molecular_graph, tensor_digest
 from .report import CertificationReport
 
-METHODS = ("static", "sampled", "risk", "response", "sensitivity", "rigorous", "roundoff")
+METHOD_OPTIONS = {
+    "static": ("permutation", "assume_spherical_activation", "gradient_consistency", "verify_rewrites"),
+    "sampled": ("pairs", "confidence", "seed", "reference", "change_tolerance", "autocast_dtype", "permutation"),
+    "risk": ("pairs", "confidence", "seed", "reference", "change_tolerance", "max_probability"),
+    "response": ("direction", "step", "seed"),
+    "sensitivity": ("rotations", "seed", "resolution"),
+    "rigorous": ("bits", "witness", "search_rotations", "max_response"),
+    "roundoff": ("bits", "max_reference_bits", "elementary_units", "split_vjp", "adjoint_transfer", "adjoint_caps"),
+}
+METHODS = tuple(METHOD_OPTIONS)
+_BOOLEAN_OPTIONS = {*METHOD_OPTIONS["static"], "max_response", "split_vjp", "adjoint_transfer", "adjoint_caps"}
 _LOCK = RLock()
+
+
+def _validate_options(method, options):
+    """Reject unknown or inapplicable options before opening a checkpoint or journal."""
+    if method not in METHODS:
+        raise ValueError(f"Choose a method in {METHODS}.")
+    extra = options.keys() - set(METHOD_OPTIONS[method]) - {"symmetry", "observables", "tolerance"}
+    if extra:
+        hint = " Use symmetry to select a group." if "group" in extra else ""
+        raise ValueError(f"Unexpected options for {method} ({', '.join(sorted(extra))}).{hint}")
+    for key in _BOOLEAN_OPTIONS.intersection(options):
+        if type(options[key]) is not bool:
+            raise ValueError(f"Expected a boolean for {key}.")
+    if "seed" in options and not (method == "response" and options["seed"] is None):
+        from ..models.mp.recipe.precision_report import _check_seed
+
+        _check_seed(options["seed"])
+    if method == "risk" and options.get("reference") is not None and not options.get("change_tolerance"):
+        raise ValueError("Specify change_tolerance to include a reference in joint risk.")
 
 
 @contextmanager
@@ -178,7 +207,7 @@ def _response(model, data, fields, *, direction=None, step=None, seed=None):
 
     if "Fa" not in fields:
         raise ValueError("Response analysis needs the Fa observable.")
-    if seed is not None and (direction is not None or step is None or type(seed) is not int or not 0 <= seed < 2**63):
+    if seed is not None and (direction is not None or step is None):
         raise ValueError("A response seed needs a positive slope step and no explicit direction.")
     if direction is not None:
         direction = _real(direction, "direction")
@@ -231,8 +260,10 @@ def _graph_metadata(data):
 def _metadata(model, data):
     import torch
 
+    from ..models.mp.precision_identity import runtime
+
     meta = dict(architecture=getattr(model, "architecture", None) or type(model).__name__,
-                torch=str(torch.__version__), training=model.training)
+                torch=str(torch.__version__), training=model.training, runtime=runtime())
     meta.update(getattr(model, "_certification_source", {}))
     if data is not None:
         floats = [v for v in (*model.parameters(), *model.buffers()) if v.is_floating_point()]
@@ -247,11 +278,15 @@ def _metadata(model, data):
 
 
 def _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend):
+    from torch.nn import Module
+
     if isinstance(model, (str, PathLike)):
         if method == "static" and init_seed is None and checkpoint is None:
             init_seed = 105
         return load_model(model, checkpoint=checkpoint, ff_id=ff_id, init_seed=init_seed,
                           dtype=dtype, device=device or "cpu", weights=weights, block_backend=block_backend)
+    if not isinstance(model, Module):
+        raise ValueError("Use a built model, preset name or YAML path.")
     if (checkpoint is not None or init_seed is not None or ff_id != "FF01" or block_backend is not None
             or dtype is not None or device is not None or weights != "inference"):
         raise ValueError("Choose weights, backend, dtype, device and ff_id when loading a preset or file.")
@@ -288,20 +323,24 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
 
     from ..models.mp.recipe.symmetry import GROUPS
 
-    if method not in METHODS or symmetry not in GROUPS:
-        raise ValueError(f"Use one of {METHODS} and a group in {tuple(GROUPS)}.")
+    _validate_options(method, options)
+    if not isinstance(symmetry, str) or symmetry not in GROUPS:
+        raise ValueError(f"Use a symmetry in {tuple(GROUPS)}.")
     if method not in ("static", "sampled") and symmetry != "SO(3)":
         raise ValueError("Only static and sampled checks support actions beyond SO(3).")
-    fields = (observables,) if isinstance(observables, str) else tuple(observables)
-    if not fields or len(set(fields)) != len(fields) or set(fields) - {"E", "Fa"}:
+    try:
+        fields = (observables,) if isinstance(observables, str) else tuple(observables)
+    except TypeError:
+        raise ValueError("Select E, Fa or both.") from None
+    if not fields or any(k not in ("E", "Fa") for k in fields) or len(set(fields)) != len(fields):
         raise ValueError("Select E, Fa or both.")
     limits = _tolerances(fields, tolerance)
     if limits and method not in ("sampled", "risk", "rigorous"):
         raise ValueError("Only sampled, risk and rigorous methods accept a rotation tolerance.")
+    if method == "static" and data is not None:
+        raise ValueError("Static checks do not consume a frame. Choose a numerical method to evaluate data.")
     model = _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend)
     if method == "static":
-        if data is not None:
-            raise ValueError("Static checks do not consume a frame. Choose a numerical method to evaluate data.")
         report = _static(model, fields, symmetry, **options)
         meta = _metadata(model, None)
     else:

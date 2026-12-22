@@ -2,12 +2,31 @@
 
 from dataclasses import fields, is_dataclass
 from enum import Enum
-from functools import partial
+from functools import cache, partial
 from hashlib import sha256
+from importlib.metadata import PackageNotFoundError, version
 import json
 from numbers import Integral, Real
+import platform
 
 import torch
+
+
+@cache
+def _versions():
+    packages = ("enerzyme", "numpy", "scipy", "ase", "e3nn", "torch-scatter", "torch-geometric")
+    result = dict(python=platform.python_version(), torch=str(torch.__version__))
+    for key in packages:
+        try:
+            result[key] = version(key)
+        except PackageNotFoundError:
+            result[key] = None
+    return result
+
+
+def runtime():
+    """Record numerical dependencies and defaults without importing optional backends."""
+    return {**_versions(), "default_dtype": str(torch.get_default_dtype())}
 
 
 def _name(obj):
