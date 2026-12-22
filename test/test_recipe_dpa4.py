@@ -13,7 +13,7 @@ RECIPE = Path(__file__).resolve().parents[1] / "enerzyme" / "config" / "recipe_d
 
 
 def test_s2_angular_product_and_normalization_controls():
-    from scripts.check_dpa4_grid import probe
+    from scripts.audits.check_dpa4_grid import probe
 
     for basis, expected in (("component", [1., 3., 5.]), ("norm", [1., 1., 1.])):
         product = probe(basis+"_product")

@@ -162,8 +162,8 @@ to decode its serialization format. The converter verifies the release file's
 SHA-256 and writes ordinary tensors. Run the two commands with separate
 Python executables for MACE and SO3LR respectively::
 
-    python scripts/convert_public_md_weights.py mace-polar-1-s MACE-POLAR-1-S.model mace-1s.pt
-    python scripts/convert_public_md_weights.py so3lr-tauri-m-2606 so3lr-tauri-m-2606 tauri.npz
+    python scripts/checkpoints/convert_public_md_weights.py mace-polar-1-s MACE-POLAR-1-S.model mace-1s.pt
+    python scripts/checkpoints/convert_public_md_weights.py so3lr-tauri-m-2606 so3lr-tauri-m-2606 tauri.npz
 
 For SO3LR the source can also be the complete release directory or the
 ``params.pkl`` file inside that directory. Simulation uses the Enerzyme

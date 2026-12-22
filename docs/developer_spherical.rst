@@ -83,8 +83,8 @@ Times exclude compilation. Use a fresh process per input shape.
 
 .. code-block:: bash
 
-   OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding so3lr_efa --sizes 16 16
-   OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding so3lr_efa \
+   OMP_NUM_THREADS=1 python -m scripts.benchmarks.compiler.bench_recipe_binding so3lr_efa --sizes 16 16
+   OMP_NUM_THREADS=1 python -m scripts.benchmarks.compiler.bench_recipe_binding so3lr_efa \
        --cpu-inference recipe --sizes 64 64 64 64 --out timing.json
 
 CACE, M3GNet and MatterSim use ``mp.recipe.optimize.subprogram`` to follow data
@@ -141,9 +141,9 @@ for checkpoint, gradient and topology checks.
    enerzyme audit migration cace m3gnet --probe-device cpu --probe-device cuda
    enerzyme audit forces cace --block-backend recipe \
        --mode inference --dtype float64 --atol 1e-8 --rtol 1e-8 --require-projection
-   OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding m3gnet \
+   OMP_NUM_THREADS=1 python -m scripts.benchmarks.compiler.bench_recipe_binding m3gnet \
        --cpu-inference recipe --sizes 48 48 --repeats 12
-   OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding cace \
+   OMP_NUM_THREADS=1 python -m scripts.benchmarks.compiler.bench_recipe_binding cace \
        --device cuda --cuda-inference native --sizes 256 256 --repeats 16
 
 In the FP32 measurements, joint inference reduced CACE from ten
@@ -172,7 +172,7 @@ training and inference samples. Only the GPU layer benchmark included
    enerzyme audit migration mattersim --probe-device cpu --probe-device cuda
    enerzyme audit forces mattersim --block-backend recipe \
        --mode training --device cpu --dtype float32 --atol 5e-4 --rtol 5e-4 --require-projection
-   OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding mattersim \
+   OMP_NUM_THREADS=1 python -m scripts.benchmarks.compiler.bench_recipe_binding mattersim \
        --device cuda --cuda-inference recipe --sizes 48 48 --repeats 12
 
 MACE, MACE-Polar, BOTNet, NequIP, EquFlash, EQNorm and Nequix use
@@ -235,7 +235,7 @@ Reproduce one comparison with
 
 .. code-block:: bash
 
-   OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding mace \
+   OMP_NUM_THREADS=1 python -m scripts.benchmarks.compiler.bench_recipe_binding mace \
        --device cpu --cpu-inference native --sizes 48 --density 0.08 --seed 82 --repeats 16
    enerzyme audit forces nequip --block-backend recipe \
        --device cuda --mode inference --dtype float32 --atol 5e-4 --rtol 5e-4 --require-projection
@@ -402,7 +402,7 @@ commands to exercise the same option on each side of a comparison.
 
 .. code-block:: bash
 
-   python -m scripts.bench_recipe_binding tace --core-params '{"tensor_basis":"cartesian"}' --training
+   python -m scripts.benchmarks.compiler.bench_recipe_binding tace --core-params '{"tensor_basis":"cartesian"}' --training
    enerzyme calibrate --only tace --core-params '{"tensor_basis":"cartesian"}' \
        --block-backend recipe --mode train --algebra --reference float64 --replay --out policy.json
 
@@ -533,7 +533,7 @@ following commands to check a different workload.
    enerzyme audit migration alignn chgnet --probe-device cpu --probe-device cuda
    enerzyme audit forces chgnet --block-backend recipe --probe-magnetic \
        --mode training --device cuda --dtype float32 --atol 5e-4 --rtol 5e-4 --require-projection
-   OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding alignn \
+   OMP_NUM_THREADS=1 python -m scripts.benchmarks.compiler.bench_recipe_binding alignn \
        --device cuda --cuda-inference native --sizes 32 32 --repeats 12
 
 The radial probe observed a pre-Core ``rbf`` producer in each of
@@ -824,6 +824,6 @@ outer fullgraph compiler can still trace the original tensor operations.
   the Hirshfeld ratios remain outside this region.
 
 ``test/test_layer_fusion.py`` covers each rule and the rejected cases.
-``scripts/bench_layer_fusion.py`` checks the joint dispatch, separate
+``scripts/benchmarks/compiler/bench_layer_fusion.py`` checks the joint dispatch, separate
 atomic outputs, full-model forces, gradient participation and an
 independent pure force loss. It records the first call separately.

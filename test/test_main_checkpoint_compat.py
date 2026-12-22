@@ -1,6 +1,6 @@
 """``main``-branch checkpoints of the four legacy Cores load and reproduce ``main``'s outputs.
 
-Fixtures come from ``scripts/make_main_fixtures.py`` run on ``main``. Each
+Fixtures come from ``scripts/fixtures/make_main_fixtures.py`` run on ``main``. Each
 holds a trainer-format checkpoint (model, EMA, Adam state), the YAML model
 section, fixed inputs, and ``main``'s outputs; one fixture per architecture
 also holds a checkpoint trained with ``main``'s Muon setup. Loading goes through
@@ -87,7 +87,7 @@ def case(request, tmp_path_factory):
 
 
 def test_fixtures_present():
-    assert len(FIXTURES) >= 4, "main-branch fixtures are missing; run scripts/make_main_fixtures.py"
+    assert len(FIXTURES) >= 4, "main-branch fixtures are missing; run scripts/fixtures/make_main_fixtures.py"
 
 
 def test_raw_weights(case):

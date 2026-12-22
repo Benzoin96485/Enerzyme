@@ -1,0 +1,40 @@
+# Source checkout utilities
+
+For a model or checkpoint, start with the installed commands. The [user guide](../docs/user_guide/models/recipe_certification.rst) explains how to choose a check and read its result.
+
+| Goal | Command |
+| --- | --- |
+| Start from a packaged example | `enerzyme examples --match schnet` |
+| Inspect the symmetry of a named model | `enerzyme certify schnet --gradient-consistency` |
+| Estimate rotation risk or try local precision changes | `enerzyme certify --help` and `enerzyme precision --help` |
+| Time or profile energy and forces | `enerzyme benchmark --help` |
+| Compare fusion strategies or isolate numerical errors | `enerzyme calibrate --help` and `enerzyme diagnose --help` |
+| Inspect presets, kernels and compiler rules | `enerzyme audit --help` |
+| Import existing TeraChem labels | `enerzyme collect-terachem --help` |
+
+The following directories contain controlled experiments, upstream comparisons and maintenance tools. Run module commands from the repository root. Some publisher checks require a separate installation of the upstream package or an explicit path to a pinned source. Inspect the module's instructions before running it.
+
+| Directory | Contents |
+| --- | --- |
+| [audits](audits/) | Minimal reproductions for particular implementations and a fixed roundoff comparison |
+| [rotation_orbit](rotation_orbit/README.md) | Reproducible inputs, trained ethanol example and controlled changes of grids, masks and tables |
+| [benchmarks/architectures](benchmarks/architectures/) | Architecture-specific comparisons of complete models and submodules |
+| [benchmarks/operators](benchmarks/operators/) | Projections, bases, order-wise products, gates and attention |
+| [benchmarks/physics](benchmarks/physics/) | Dispersion, electrostatics, polarization, ZBL and periodic meshes |
+| [benchmarks/compiler](benchmarks/compiler/) | Paired checkouts, archived performance gates, graph rewrites and fixed profiler workloads |
+| [benchmarks/dynamics](benchmarks/dynamics/) | Molecular dynamics, public potentials and shared HcgC geometries |
+| [benchmarks/training](benchmarks/training/) | Synchronized single and multi-process training |
+| [checkpoints](checkpoints/) | Export publisher weights in their own environment and compare matched predictions |
+| [fixtures](fixtures/) | Regenerate snapshots on a specified historical checkout |
+
+## Examples
+
+```bash
+python -m scripts.audits.spin_projection
+python -m scripts.benchmarks.compiler.bench_cores --only schnet --systems tiny --device cpu --out tiny.json
+python -m scripts.benchmarks.operators.bench_so2_program --help
+```
+
+A paired checkout benchmark must import models from the selected checkout. Run the driver by file path, giving it an explicit `--model-tree`. For example, from the driver checkout use `python scripts/benchmarks/compiler/bench_cores.py --model-tree ../Enerzyme-base --only schnet --systems tiny --out base.json`. Use fresh output paths for each run. The driver can resume incomplete results.
+
+Historical measurements under `test/fixtures` retain their original command strings and revisions. For new runs, look up the same file name under the directories above. The former shared `core_harness` and profiler helpers are in `enerzyme.diagnostics`. Use `enerzyme audit layers` for inventory and plans, `enerzyme audit mesh` for the periodic calibration control, and `enerzyme audit e3nn` for the contraction checks.

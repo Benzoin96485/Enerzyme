@@ -34,7 +34,7 @@ gradient at 64 and 1,024 edges, for every tested degree from 1 to 4 in both
 precisions on a Xeon Gold 6130 and a Tesla V100. The benchmark supplies the
 same Cartesian frame to all backends. Existing presets select their upstream
 frame convention explicitly. The measurements in :code:`test/fixtures/bench_rotations.json`
-can be reproduced with :code:`scripts/bench_rotations.py`.
+can be reproduced with :code:`scripts/benchmarks/operators/bench_rotations.py`.
 
 The rotation tests select :code:`equivariant_mode=True` for AllScAIP and
 the analytic electrostatics backend for MACE-Polar. EquFlashV2 runs with
@@ -53,7 +53,7 @@ reflection and force checks.
 
 The paired GPU measurements in :code:`test/fixtures/bench_gpu/` cover the
 three acceptance systems in both precisions. Run
-:code:`python scripts/report_eager_gates.py` to summarize the archived ratios
+:code:`python scripts/benchmarks/compiler/report_eager_gates.py` to summarize the archived ratios
 against Phase 0 and the main checkpoints, including missing comparisons.
 
 For ordinary :code:`torch.compile`, the paired V100 results are in
@@ -69,12 +69,12 @@ reference in the baseline checkout. This command freezes SchNet.
 
 .. code-block:: shell
 
-   (cd "$BASELINE_TREE" && python scripts/snapshot_cores.py --only schnet --out "$SNAPSHOT_DIR")
+   (cd "$BASELINE_TREE" && python scripts/fixtures/snapshot_cores.py --only schnet --out "$SNAPSHOT_DIR")
 
 .. code-block:: shell
 
-   python scripts/bench_frozen_compile.py --model-tree "$BASELINE_TREE" --snapshot "$SNAPSHOT_DIR/schnet.pt" --precision float64 --out baseline.json
-   python scripts/bench_frozen_compile.py --model-tree . --snapshot "$SNAPSHOT_DIR/schnet.pt" --precision float64 --out candidate.json
+   python scripts/benchmarks/compiler/bench_frozen_compile.py --model-tree "$BASELINE_TREE" --snapshot "$SNAPSHOT_DIR/schnet.pt" --precision float64 --out baseline.json
+   python scripts/benchmarks/compiler/bench_frozen_compile.py --model-tree . --snapshot "$SNAPSHOT_DIR/schnet.pt" --precision float64 --out candidate.json
 
 Each process runs the molecular batch, periodic cell and 2,000-atom cluster
 in order. It checks the first compiled run against its own eager energy,
@@ -89,7 +89,7 @@ Compare the two reports from the same GPU with the following command.
 
 .. code-block:: shell
 
-   python scripts/bench_frozen_compile.py --compare-main baseline.json candidate.json --reference-grads baseline.pt candidate.pt --out comparison.json
+   python scripts/benchmarks/compiler/bench_frozen_compile.py --compare-main baseline.json candidate.json --reference-grads baseline.pt candidate.pt --out comparison.json
 
 The comparison checks gradients using the original parameter names and
 reports a timing ratio when both runs have valid numerical results. The

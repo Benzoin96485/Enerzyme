@@ -346,7 +346,7 @@ Reproducing the trained checkpoint comparison
 .. code-block:: bash
 
    PYTHONPATH=. PYTHONHASHSEED=0 CUBLAS_WORKSPACE_CONFIG=:4096:8 \
-     python scripts/bench_precision.py test/fixtures/main_legacy/schnet_default.pt.gz \
+     python scripts/benchmarks/compiler/bench_precision.py test/fixtures/main_legacy/schnet_default.pt.gz \
        --device cuda --repeats 16 --out precision.json
 
 Repeat with ``--device cpu`` and ``schnet_ff07.pt.gz``. The benchmark
@@ -399,9 +399,9 @@ Run the audit on the native model to measure transfer after selection.
 .. code-block:: bash
 
    export PYTHONPATH=. PYTHONHASHSEED=0 CUBLAS_WORKSPACE_CONFIG=:4096:8
-   python scripts/bench_precision.py test/fixtures/main_legacy/schnet_ff07.pt.gz \
+   python scripts/benchmarks/compiler/bench_precision.py test/fixtures/main_legacy/schnet_ff07.pt.gz \
        --block-backend native --first --device cuda --out ff07.json
-   python scripts/bench_precision.py --preset tucip --block-backend native \
+   python scripts/benchmarks/compiler/bench_precision.py --preset tucip --block-backend native \
        --first --device cuda --audit --out clouds.json
 
 Both implementations chose the same regions and rebuilt exactly from
@@ -451,7 +451,7 @@ a separate search and test the resulting plan on new molecules, run
 
 .. code-block:: bash
 
-   python scripts/bench_precision.py --preset tucip --block-backend native \
+   python scripts/benchmarks/compiler/bench_precision.py --preset tucip --block-backend native \
        --first --device cuda --calibration-seeds 2 --max-variants 32 \
        --audit --audit-start 101 --out clouds-multiple.json
 

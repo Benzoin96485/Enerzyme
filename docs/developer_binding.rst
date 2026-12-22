@@ -459,5 +459,5 @@ assuming a latency gain.
        --core-params '{"use_efa":true,"efa_lebedev_num":50,"use_irreps":false}' \
        --activate-zero-matrices 0.04 --probe-charge-spin --require-projection \
        --device cpu --dtype float64 --atol 1e-8 --rtol 1e-8
-   python -m scripts.bench_recipe_binding physnet --cpu-inference recipe \
+   python -m scripts.benchmarks.compiler.bench_recipe_binding physnet --cpu-inference recipe \
        --sizes 16 16 --warmup 4 --repeats 12

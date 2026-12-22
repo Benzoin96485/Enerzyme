@@ -7,8 +7,7 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from bench_cores import _add_fixture_features, _build_fixture_model, _fixture_configuration, compare, run_all
+from scripts.benchmarks.compiler.bench_cores import _add_fixture_features, _build_fixture_model, _fixture_configuration, compare, run_all
 
 
 def _timings():
@@ -17,7 +16,7 @@ def _timings():
 
 def test_frozen_benchmark_rejects_a_different_model_checkout(monkeypatch, tmp_path):
     from types import SimpleNamespace
-    from bench_frozen_compile import run
+    from scripts.benchmarks.compiler.bench_frozen_compile import run
 
     monkeypatch.setattr(sys, "path", sys.path.copy())
     with pytest.raises(ValueError, match="Expected to load Enerzyme"):
@@ -141,7 +140,7 @@ def test_compare_rejects_different_fixture_configs_at_same_parameter_count(tmp_p
 
 def test_compiled_checkpoint_comparison_requires_cross_branch_weight_gradients(tmp_path):
     import torch
-    from bench_frozen_compile import compare_main_runs
+    from scripts.benchmarks.compiler.bench_frozen_compile import compare_main_runs
 
     measurement = {
         "fixture_kind": "main_trained", "snapshot": "fixture.pt.gz", "snapshot_sha256": "fixture",
@@ -209,7 +208,7 @@ def test_compare_checks_declared_workload_against_historical_measurements(tmp_pa
 
 
 def test_cuda_pair_assesses_mirrored_timings_only_after_numerical_parity():
-    from bench_cuda_pair import assess
+    from scripts.benchmarks.compiler.bench_cuda_pair import assess
 
     def comparison(base, candidate, status="both_validated"):
         return {"requested_systems": ["bulk_256"], "modes": ["train"], "comparisons": {

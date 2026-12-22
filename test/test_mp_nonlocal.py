@@ -44,7 +44,7 @@ def test_performer_exact_masks_other_molecules():
 
 @pytest.mark.parametrize("approximate", [False, True])
 def test_spookynet_three_row_witness(approximate):
-    from scripts.check_spookynet_batch import probe
+    from scripts.audits.check_spookynet_batch import probe
 
     result = probe(approximate)
     assert max(result[k] for k in ("value_error", "vjp_error", "cross_vjp")) < 1.e-12

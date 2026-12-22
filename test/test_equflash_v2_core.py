@@ -395,7 +395,7 @@ def test_nequip_interaction_honors_after_nonlinear():
 
 
 def test_two_copy_reproducer_has_a_single_degree_control():
-    from scripts.check_equflashv2_gate import run
+    from scripts.audits.check_equflashv2_gate import run
 
     for row in run():
         assert row["angular_norm"] > 0

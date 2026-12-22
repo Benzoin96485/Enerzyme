@@ -1,6 +1,6 @@
 """Rebuilt Cores reproduce the float64 outputs frozen before the refactor.
 
-Snapshots come from ``scripts/snapshot_cores.py`` run on the pre-refactor
+Snapshots come from ``scripts/fixtures/snapshot_cores.py`` run on the pre-refactor
 commit; they are local artefacts, so the test skips when none exist.
 """
 
@@ -29,7 +29,7 @@ def _arch_id(path):
     return os.path.basename(path)[:-3]
 
 
-@pytest.mark.skipif(not SNAPSHOTS, reason="no pre-refactor snapshots; run scripts/snapshot_cores.py on the base commit")
+@pytest.mark.skipif(not SNAPSHOTS, reason="no pre-refactor snapshots; run scripts/fixtures/snapshot_cores.py on the base commit")
 @pytest.mark.parametrize("path", SNAPSHOTS, ids=[_arch_id(p) for p in SNAPSHOTS])
 def test_presnapshot_parity(path):
     payload = torch.load(path, weights_only=False)

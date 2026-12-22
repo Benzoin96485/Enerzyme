@@ -98,7 +98,7 @@ Active learning and committee workflows run in a single process.
 Comparing training throughput
 -----------------------------
 
-The checkout includes :file:`scripts/bench_distributed_training.py`. It times
+The checkout includes :file:`scripts/benchmarks/training/bench_distributed_training.py`. It times
 optimizer updates through the public trainer using a fixed SchNet checkpoint,
 energy and force loss, and either a global batch of 32 twenty-atom molecules
 or four periodic 256-atom cells. Use the same physical allocation and Python
@@ -106,15 +106,15 @@ environment for each checkout. For example, inside a two-GPU Slurm allocation:
 
 .. code-block:: bash
 
-   srun -n2 --gpu-bind=none python scripts/bench_distributed_training.py \
+   srun -n2 --gpu-bind=none python scripts/benchmarks/training/bench_distributed_training.py \
      --source-tree /path/to/baseline --lightning --system crystals --output runs/crystals-A1
-   srun -n2 --gpu-bind=none python scripts/bench_distributed_training.py \
+   srun -n2 --gpu-bind=none python scripts/benchmarks/training/bench_distributed_training.py \
      --source-tree . --system crystals --output runs/crystals-B1
 
 Repeat these commands in reverse order with fresh output directories (B2, A2).
 Repeat the four runs with ``--system molecules`` and directories
 ``runs/molecules-A1`` through ``runs/molecules-A2``. Run
-``python scripts/bench_distributed_training.py --compare runs`` to verify
+``python scripts/benchmarks/training/bench_distributed_training.py --compare runs`` to verify
 all ranks and hardware assignments and print the paired comparisons.
 For the old single-GPU baseline omit ``--lightning``. Each process records
 its measured wall time per optimizer step and peak allocated CUDA memory

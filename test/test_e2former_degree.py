@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from enerzyme.models.e2former.so3_ops import SO3Linear2Scalar
-from scripts.bench_e2former_degree import packed_projection
+from scripts.benchmarks.architectures.bench_e2former_degree import packed_projection
 
 
 def _derivatives(model, x, forward):
@@ -54,7 +54,7 @@ def test_fused_contraction_derivatives(third):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_default_v3_double_backward():
-    from scripts.bench_e2former_degree import CUTOFF, SEED, build, default_params, double_errors, molecular_batch
+    from scripts.benchmarks.architectures.bench_e2former_degree import CUTOFF, SEED, build, default_params, double_errors, molecular_batch
 
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(SEED)

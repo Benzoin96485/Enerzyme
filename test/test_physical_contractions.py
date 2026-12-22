@@ -8,7 +8,7 @@ import torch
 from enerzyme.models.layers import electrostatics
 from enerzyme.models.layers.dispersion import grimme_d3, grimme_d4
 from enerzyme.models.layers.molecular_blocks import intramolecular_pairs
-from scripts.bench_physical_layers import original_pairs, reference
+from scripts.benchmarks.physics.bench_physical_layers import original_pairs, reference
 
 DEVICES = ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA"))]
 

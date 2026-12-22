@@ -6,7 +6,7 @@ import torch
 
 from enerzyme.models.mp.graph import GraphContext
 from enerzyme.models.mp.quadruplets import quadruplet_indices
-from scripts.profile_gemnet_quads import CORE, bond_counts, profile
+from scripts.benchmarks.architectures.profile_gemnet_quads import CORE, bond_counts, profile
 
 
 @pytest.mark.parametrize("positions", [

@@ -62,7 +62,7 @@ peak CUDA allocation above resident weights and caches.
 
 .. code-block:: bash
 
-   python -m scripts.bench_recipe_binding visnet --device cuda --sizes 216 \
+   python -m scripts.benchmarks.compiler.bench_recipe_binding visnet --device cuda --sizes 216 \
        --fixed triton --warmup 3 --repeats 20
 
 Two V100 trials in :file:`test/fixtures/validation/fixed_recipe.json`

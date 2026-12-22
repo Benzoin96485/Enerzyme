@@ -14,7 +14,7 @@ from enerzyme.models.mp.nonlocal_ import Performer
 from enerzyme.models.mp.ops.rejection import vector_rejection
 from enerzyme.models.mp.recipe import analyze_symmetry, require_gradient_consistency, require_symmetry
 from enerzyme.models.mp.recipe.polynomial import LearnedSum, weighted_sum
-from scripts.check_allscaip_input import probe
+from scripts.audits.check_allscaip_input import probe
 from test_recipe_moment_paths import _potential
 from test_recipe_product_paths import _compare_responses
 

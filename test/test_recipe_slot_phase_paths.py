@@ -10,7 +10,7 @@ from enerzyme.models.allscaip.node_attention import RadialAttention
 from enerzyme.models.mp.message.frame.message import MPSPhase, contract_quantum
 from enerzyme.models.mp.recipe import analyze_symmetry, require_gradient_consistency, require_symmetry
 from enerzyme.models.mp.recipe.phases import _ComplexContract, _rotary
-from scripts.check_alphanet_transition import run
+from scripts.audits.check_alphanet_transition import run
 from test_model_symmetry import _model
 from test_recipe_moment_paths import _potential
 from test_recipe_product_paths import _compare_responses

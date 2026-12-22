@@ -538,7 +538,7 @@ selects dense for nonempty graphs with at most 1024 atoms when the number
 of directed edges plus diagonal slots reaches one eighth of the squared
 atom count. This includes batches of up to eight equal full molecules.
 
-Run :code:`python scripts/bench_visnet_pima.py --device cuda --batch-size 4` to compare
+Run :code:`python scripts/benchmarks/architectures/bench_visnet_pima.py --device cuda --batch-size 4` to compare
 median energy and force times, force-loss backward times and peak allocated
 memory for the two paths. :code:`test/test_visnet_pima.py` checks the
 operators against an edge-wise calculation, including second derivatives.

@@ -423,7 +423,7 @@ def test_interval_overlap_is_not_a_tie_and_subnormal_error_is_charged():
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_lowered_network_pair(dtype):
-    from scripts.audit_recipe_roundoff import audit
+    from scripts.audits.audit_recipe_roundoff import audit
 
     precision = flint.ctx.prec
     plain, optimized = audit("first", dtype=dtype, elementary_units=4, split_vjp=True)

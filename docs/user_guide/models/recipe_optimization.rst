@@ -71,7 +71,7 @@ rewrites in the ``filter`` block.
 
    spec=enerzyme/config/recipes/species_filter.yaml
    python -m enerzyme.models.mp.recipe "$spec"
-   python -m scripts.bench_recipe "$spec" --edge-fusion --device cpu --dtype float64
+   python -m scripts.benchmarks.compiler.bench_recipe "$spec" --edge-fusion --device cpu --dtype float64
 
 * ``species_projection`` splits the first linear map on a concatenation of
   ``rbf`` and one or more ``species`` lookups. The compiler projects each
@@ -414,7 +414,7 @@ in local coordinates, halving the channels in the inverse rotation.
            --atoms 24 --device cpu --dtype float64 --mode train --expected-calls 10000 \
            --repeats 6 --replay --out "$search.json"
    done
-   python -m scripts.bench_recipe_algebra --pair graph.json algebra.json \
+   python -m scripts.benchmarks.compiler.bench_recipe_algebra --pair graph.json algebra.json \
        --repeats 16 --out comparison.json
 
 The example has 47 expanded candidates. The comparison reconstructs the
@@ -513,9 +513,9 @@ The force-loss case also differentiates the loss with respect to weights.
 
 .. code-block:: bash
 
-   python -m scripts.bench_recipe enerzyme/config/recipes/hybrid.yaml --width 128
-   python -m scripts.bench_recipe enerzyme/config/recipes/hybrid.yaml --width 128 --device cuda --atoms 512 --degree 32
-   python -m scripts.bench_recipe enerzyme/config/recipes/equivariant_attention.yaml --native-v3 --device cuda --dtype float32 --atoms 512 --degree 48 --reps 10
+   python -m scripts.benchmarks.compiler.bench_recipe enerzyme/config/recipes/hybrid.yaml --width 128
+   python -m scripts.benchmarks.compiler.bench_recipe enerzyme/config/recipes/hybrid.yaml --width 128 --device cuda --atoms 512 --degree 32
+   python -m scripts.benchmarks.compiler.bench_recipe enerzyme/config/recipes/equivariant_attention.yaml --native-v3 --device cuda --dtype float32 --atoms 512 --degree 48 --reps 10
 
 Add ``--edge-fusion`` to compare against the previously optimized plan.
 With ``--native-ops`` both models retain their native V3 layers and the
@@ -528,6 +528,6 @@ The neighbor list is constructed outside the timed calls.
 .. code-block:: bash
 
    spec=enerzyme/config/recipes/equivariant_attention.yaml
-   python -m scripts.bench_recipe "$spec" --native-v3 --edge-fusion --device cuda --dtype float32 --atoms 512 --degree 48 --reps 10
-   python -m scripts.bench_recipe "$spec" --native-ops --cartesian --device cuda --dtype float32 --hcg-frame 0 --reps 8
-   python -m scripts.bench_recipe "$spec" --native-v2 --device cuda --dtype float32 --hcg-frame 0 --reps 8
+   python -m scripts.benchmarks.compiler.bench_recipe "$spec" --native-v3 --edge-fusion --device cuda --dtype float32 --atoms 512 --degree 48 --reps 10
+   python -m scripts.benchmarks.compiler.bench_recipe "$spec" --native-ops --cartesian --device cuda --dtype float32 --hcg-frame 0 --reps 8
+   python -m scripts.benchmarks.compiler.bench_recipe "$spec" --native-v2 --device cuda --dtype float32 --hcg-frame 0 --reps 8

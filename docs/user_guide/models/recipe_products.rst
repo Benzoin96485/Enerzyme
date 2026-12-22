@@ -109,7 +109,7 @@ Inspect the equations, then compare the available execution plans.
    spec=enerzyme/config/recipes/indexed_attention.yaml
    python -m enerzyme.models.mp.recipe "$spec" --contractions
    python -m enerzyme.models.mp.recipe "$spec" --variants --algebra
-   python -m scripts.bench_recipe "$spec" --device cpu --atoms 128 --degree 24 --reps 10
+   python -m scripts.benchmarks.compiler.bench_recipe "$spec" --device cpu --atoms 128 --degree 24 --reps 10
    enerzyme audit forces recipe --recipe-config "$spec" \
        --mode training --backend aot_eager --dtype float64
 

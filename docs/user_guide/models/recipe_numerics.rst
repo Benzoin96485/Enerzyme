@@ -197,8 +197,8 @@ example, which can take several minutes on one CPU core.
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_roundoff --dtype float32
-   python -m scripts.audit_recipe_roundoff --models first schnet v3 --elementary-units 4 --split-vjp
+   python -m scripts.audits.audit_recipe_roundoff --dtype float32
+   python -m scripts.audits.audit_recipe_roundoff --models first schnet v3 --elementary-units 4 --split-vjp
 
 For your own model use an eager, deterministic evaluation with gradients
 enabled, all floating inputs and tensors in the same CPU FP32 or FP64

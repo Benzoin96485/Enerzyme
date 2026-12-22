@@ -436,13 +436,13 @@ Physical accuracy requires trained weights and a separate validation set.
   V3 and three 545-atom HcgC frames with heterogeneous neighborhoods.
 * ``radial_rotation.json`` and ``rotated_sum.json`` isolate setup and
   reduction with synthetic dense matrices. Use
-  ``python -m scripts.bench_radial_rotation --cycles 10`` and
-  ``python -m scripts.bench_rotated_sum``. For the optional low-degree
+  ``python -m scripts.benchmarks.operators.bench_radial_rotation --cycles 10`` and
+  ``python -m scripts.benchmarks.operators.bench_rotated_sum``. For the optional low-degree
   rotation see ``cartesian_wigner.json``. The kernel speedups cover
   different portions of the forward and backward passes.
 * ``equivariant_profile.json`` compares eleven initialized presets on a
   fixed 16-atom geometry. Reproduce with
-  ``python -m scripts.profile_equivariant --out profile.json``.
+  ``python -m scripts.benchmarks.compiler.profile_equivariant --out profile.json``.
   Percentages partition summed device activity by launch scope, including
   backward operations traced to their forward callers. Timings come
   from separate runs without the profiler. The decomposition covers

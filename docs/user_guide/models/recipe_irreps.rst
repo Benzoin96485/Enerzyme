@@ -350,8 +350,8 @@ Compare the two factorizations with a single-degree control
 
 .. code-block:: console
 
-   python -m scripts.check_equflashv2_gate
-   python -m scripts.check_equflashv2_gate --ggnn /path/to/GGNN
+   python -m scripts.audits.check_equflashv2_gate
+   python -m scripts.audits.check_equflashv2_gate --ggnn /path/to/GGNN
 
 Use a trusted checkout of
 `SamsungDS/GGNN at a25dfa4 <https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/nonlinears.py#L217-L266>`_

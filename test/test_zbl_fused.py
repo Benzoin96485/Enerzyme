@@ -8,7 +8,7 @@ from enerzyme.models.layers import _zbl
 from enerzyme.models.layers.screened_zbl import ScreenedZBLRepulsionEnergyLayer, StandardZBLRepulsionEnergyLayer
 from enerzyme.models.layers.zbl import ZBLRepulsionEnergyLayer
 from enerzyme.models.mp.basis.envelope import polynomial_envelope
-from scripts.bench_zbl import reference
+from scripts.benchmarks.physics.bench_zbl import reference
 
 
 KINDS = ("spooky", "so3lr", "geodite", "standard")

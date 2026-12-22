@@ -163,8 +163,8 @@ From the repository root, run
 
 .. code-block:: console
 
-   python -m scripts.check_dpa4_inverse_gain
-   python -m scripts.check_dpa4_inverse_gain --implementation deepmd
+   python -m scripts.audits.check_dpa4_inverse_gain
+   python -m scripts.audits.check_dpa4_inverse_gain --implementation deepmd
 
 The second command needs the DeePMD-kit PyTorch and ``dpmodel`` modules.
 It can also run as a standalone file in that environment without importing
@@ -201,8 +201,8 @@ Isolate the DPA4 spherical activation
 
 .. code-block:: console
 
-   python -m scripts.check_dpa4_grid
-   python -m scripts.check_dpa4_grid --implementation deepmd
+   python -m scripts.audits.check_dpa4_grid
+   python -m scripts.audits.check_dpa4_grid --implementation deepmd
 
 Run the second command in the corresponding DeePMD-kit environment.
 The test uses one degree-two channel, identical inputs to the two
@@ -1363,8 +1363,8 @@ To check a three-row example on CPU, run
 
 .. code-block:: console
 
-   python -m scripts.check_spookynet_batch
-   python scripts/check_spookynet_batch.py --upstream /path/to/SpookyNet
+   python -m scripts.audits.check_spookynet_batch
+   python scripts/audits/check_spookynet_batch.py --upstream /path/to/SpookyNet
 
 The `reference attention <https://github.com/OUnke/SpookyNet/blob/d57b1fc02c4f1304a9445b2b9aa55a906818dd1b/spookynet/modules/attention.py#L70-L117>`_
 and the historical Enerzyme implementation both changed the first
@@ -1444,10 +1444,10 @@ measures a trained model's typical energy or force error.
 
 .. code-block:: console
 
-   python -m scripts.check_allscaip_input
-   python scripts/check_allscaip_input.py --fairchem
-   python -m scripts.check_alphanet_transition
-   python scripts/check_alphanet_transition.py --upstream /path/to/AlphaNet
+   python -m scripts.audits.check_allscaip_input
+   python scripts/audits/check_allscaip_input.py --fairchem
+   python -m scripts.audits.check_alphanet_transition
+   python scripts/audits/check_alphanet_transition.py --upstream /path/to/AlphaNet
 
 Audit one instruction at a time
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

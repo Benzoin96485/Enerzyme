@@ -82,7 +82,7 @@ def test_explicit_nonrotations_and_fallbacks():
 
 
 def test_equiformer_v3_doublet_force_loss():
-    from scripts.bench_cartesian_wigner import model_step, models_and_batch
+    from scripts.benchmarks.operators.bench_cartesian_wigner import model_step, models_and_batch
 
     models, batch = models_and_batch(torch.float64, "cpu")
     for training in (False, True):

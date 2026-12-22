@@ -6,7 +6,7 @@ import torch
 from enerzyme.models.layers import (
     ChargeSpinEmbeddingLayer, ElectronicEmbedding, GatherAtomEmbedding, NuclearEmbedding, PairChemicalRadialLayer,
 )
-from scripts.bench_embeddings import reference_charge, reference_electron, reference_gather, reference_pair
+from scripts.benchmarks.operators.bench_embeddings import reference_charge, reference_electron, reference_gather, reference_pair
 
 
 @pytest.mark.parametrize("electron_config", [False, True])

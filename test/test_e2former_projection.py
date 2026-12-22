@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from enerzyme.models.e2former.so3_ops import SO3Linear2Scalar
-from scripts.bench_e2former_projection import double_errors, original_projection
+from scripts.benchmarks.architectures.bench_e2former_projection import double_errors, original_projection
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(

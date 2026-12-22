@@ -223,7 +223,7 @@ effects, dynamic energy collectors and instrumented layers act as barriers.
 Execution repeats the checks and publishes the two outputs at the
 original positions, preserving field insertion order.
 
-``scripts/bench_layer_fusion.py --interleave-dipole`` places the dipole
+``scripts/benchmarks/compiler/bench_layer_fusion.py --interleave-dipole`` places the dipole
 between electrostatics and dispersion in both models. The benchmark
 checks the dipole and both atomic energies in addition to total energy,
 forces and gradients. See ``recipe_contractions.json`` for the three

@@ -9,7 +9,7 @@ from enerzyme.models.mp.basis.radial import RadialBasis
 from enerzyme.models.mp.nn.radial_projection import project_radial_group
 from enerzyme.models.physnet.interaction import InteractionBlock
 from enerzyme.models.mp.fusion import compile_layers
-from scripts.bench_radial_projection import check_group, physnet_model
+from scripts.benchmarks.operators.bench_radial_projection import check_group, physnet_model
 
 
 devices = ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(

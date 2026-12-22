@@ -10,7 +10,7 @@ Prepare a working directory
 ---------------------------
 
 Start in the Enerzyme source checkout that contains
-``scripts/convert_public_md_weights.py``, with that checkout installed in your
+``scripts/checkpoints/convert_public_md_weights.py``, with that checkout installed in your
 Enerzyme environment (see :doc:`installation`). The commands below assume
 Linux with Bash, Git, curl and Python 3.12 for the checkpoint readers.
 They create an isolated reader for each publisher. Your active Enerzyme
@@ -44,7 +44,7 @@ The reader uses CPU PyTorch and MACE's polar dependencies.
     .mace-reader/bin/python -m pip install 'torch==2.7.1' --index-url https://download.pytorch.org/whl/cpu
     .mace-reader/bin/python -m pip install \
       'mace-torch[polar] @ git+https://github.com/ACEsuit/mace.git@1f44a4b3e81c316ae9f03a646f21c66766d1ef01'
-    .mace-reader/bin/python "$ENERZYME_SRC/scripts/convert_public_md_weights.py" \
+    .mace-reader/bin/python "$ENERZYME_SRC/scripts/checkpoints/convert_public_md_weights.py" \
       mace-polar-1-s weights/MACE-POLAR-1-S.model weights/mace-1s.pt
 
 **SO3LR-Tauri-M-2606.** The
@@ -57,7 +57,7 @@ name selects the June 2026 medium release and its theory head 5.
     python3.12 -m venv .tauri-reader
     GIT_LFS_SKIP_SMUDGE=1 .tauri-reader/bin/python -m pip install \
       'so3lr @ git+https://github.com/general-molecular-simulations/so3lr.git@fde6adb21e596b213fa5cd6f0a67216d4ccb164b'
-    JAX_PLATFORMS=cpu .tauri-reader/bin/python "$ENERZYME_SRC/scripts/convert_public_md_weights.py" \
+    JAX_PLATFORMS=cpu .tauri-reader/bin/python "$ENERZYME_SRC/scripts/checkpoints/convert_public_md_weights.py" \
       so3lr-tauri-m-2606 so3lr-tauri-m-2606 weights/tauri.npz
 
 Each converter checks the publisher's checkpoint SHA-256 before decoding.
@@ -98,10 +98,10 @@ of each family. Set ``size=s`` or ``size=m`` to select another size.
     release_file="MACE-POLAR-1-${size^^}.model"
     curl -fL -o "weights/$release_file" \
       "https://github.com/ACEsuit/mace-foundations/releases/download/mace_polar_1/$release_file"
-    .mace-reader/bin/python "$ENERZYME_SRC/scripts/convert_public_md_weights.py" \
+    .mace-reader/bin/python "$ENERZYME_SRC/scripts/checkpoints/convert_public_md_weights.py" \
       "$mace_name" "weights/$release_file" "weights/$mace_name.pt"
     tauri_name="so3lr-tauri-${size}-2606"
-    JAX_PLATFORMS=cpu .tauri-reader/bin/python "$ENERZYME_SRC/scripts/convert_public_md_weights.py" \
+    JAX_PLATFORMS=cpu .tauri-reader/bin/python "$ENERZYME_SRC/scripts/checkpoints/convert_public_md_weights.py" \
       "$tauri_name" "$tauri_name" "weights/$tauri_name.npz"
 
 For these large models, replace the ``pretrained`` mapping inside ``Simulation``
@@ -423,7 +423,7 @@ official comparison. The reference used
 
 .. code-block:: bash
 
-    python scripts/benchmark_uma_md.py subset.extxyz weights/uma-s-1p2p1.pt \
+    python scripts/benchmarks/dynamics/benchmark_uma_md.py subset.extxyz weights/uma-s-1p2p1.pt \
         --backend native --warmup 4 --steps 40 --output native.json
-    python scripts/benchmark_uma_md.py subset.extxyz weights/uma-s-1p2p1.pt \
+    python scripts/benchmarks/dynamics/benchmark_uma_md.py subset.extxyz weights/uma-s-1p2p1.pt \
         --backend nitro --warmup 4 --steps 40 --output nitro.json
