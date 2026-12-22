@@ -200,9 +200,10 @@ For a degree-wise tensor product with external weights,
    p(m) \ge p(W)+p(x)+p(Y),
 
 each path is linear in the weights and bilinear in the two features.
-In ``legacy/equflashv2_biased.yaml`` the window is applied to the radial
-input before biased projections. The compiler traces the resulting
-``affine_bias`` through ``weights``, ``message`` and ``pooled``.
+In EquFlashV2 the radial network maps zero to zero. Adding a bias to
+its output would allow :math:`g(0)\ne 0` even with a window on the
+radial input. The compiler traces the resulting ``affine_bias``
+through ``weights``, ``message`` and ``pooled``.
 A developer building a new network can multiply the projected weights
 by the window before the product. This changes the learned function.
 
@@ -412,9 +413,9 @@ Reading the result
 
 Before assigning a finding to a published model, check
 :doc:`recipe_continuity_sources`. It compares each flagged YAML with the
-reference path. For example, the MD17 experiment below uses Enerzyme's
-earlier biased EquFlashV2 radial network. The current recipe and public
-OAM weights use bias-free radial maps. See :doc:`recipe_public_variants`.
+reference path. The historical MD17 measurements used an earlier
+Enerzyme port. Both the current recipe in the example below and the
+public OAM weights use bias-free radial maps. See :doc:`recipe_public_variants`.
 
 The ``neighbor_cap`` finding is independent of the radial window. Two edges
 can exchange rank :math:`K` strictly inside the cutoff, where both weights
@@ -439,10 +440,13 @@ set ``A`` to its output directory and run
 
 .. code-block:: bash
 
-   python -m enerzyme.models.mp.recipe enerzyme/config/legacy/equflashv2_biased.yaml \
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_equflashv2.yaml \
        --continuity --suggest --checkpoint "$A/equflashv2.pt" \
-       --trajectory "$A/aspirin-raw-0.5fs.npz" --energy-scale std \
+       --trajectory "$A/aspirin-equflashv2-0.5fs.npz" --energy-scale std \
        --energy-balance --energy-tolerance 1e-5 > contacts.json
+
+Expect ``guarded`` and no suggested edit for this recipe at first order.
+The measured contact residuals depend on the checkpoint and trajectory.
 
 Use a trusted PyTorch state dictionary, either directly or under
 ``state_dict`` or ``model``. Keys must match the selected Modelhub pipeline.

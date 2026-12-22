@@ -26,12 +26,14 @@ Clebsch–Gordan 收缩复核。最大能量差 $1.08\times10^{-8}$ eV，力分�
 
 ## 旧版基线与 MD17 实验
 
-下面保留 `308848c` 的诊断、当时的候选修改和试验数据。复现实验时用
-`enerzyme/config/legacy/equflashv2_biased.yaml`，旧权重无法直接载入当前默认结构。
+这一节保留 `308848c` 的诊断、候选修改和试验数据。
+[历史实验的脚本和配置](https://github.com/Benzoin96485/Enerzyme/blob/b2accde7014f95d50ebc1c9ba995e9fba3acb1d9/scripts/uno_real_contacts.md)
+在 `b2accde` 可查。旧模型的权重、台阶和重训结果只适用于当时的实现。
+当前实现已移除这条路径，文末命令会在独立目录训练对齐后的模型。
 
 在 [101 份配置的静态检查](audit_topology_catalog.py)中，径向投影的偏置和注意力分母都可能破坏连续性。这里分别在有标签的分子构型和公开材料模型的短程 NVE 轨迹上量化影响。所有结论限于列出的权重、几何和轨迹。
 
-- **本地 EquFlashV2 示例。** 训练后，径向投影仍能在截断处产生有限跳变。四种初态均能复现。投影后乘窗并重训使能量偏移随步长减半约缩至四分之一。留出集力 MAE 从 4.162 升到 4.439 kcal/(mol·Å)。
+- **旧版 Enerzyme EquFlashV2 示例。** 训练后，径向投影仍能在截断处产生有限跳变。四种初态均能复现。投影后乘窗并重训使能量偏移随步长减半约缩至四分之一。留出集力 MAE 从 4.162 升到 4.439 kcal/(mol·Å)。
 - **公开 EquFlashV2-OAM。** 作者的径向网络无偏置。周期硅和 LiF 的 16 个定点复算没有检出超出舍入量级的跳变。MgO 在测试时段内没有切换。
 - **公开 EquiformerV3 MPTrj。** 退出或进入的边确实能改变分段最大值。在 505 次切换上，估计的最大值平移影响很小。20 个定点复算的保留边权重差均小于 3e-16。保留结构警告，报告实际影响时同时给出分数差和分母。
 
@@ -45,32 +47,16 @@ Clebsch–Gordan 收缩复核。最大能量差 $1.08\times10^{-8}$ eV，力分�
 | 需要区分本地实现、论文和发布版本 | 3 | 分别记录下列差异。凡涉及原方法的论文结论，先明确比较目标。 |
 | 本地设计 | 6 | AllScAIP 是实验性改写，另外五份是独立算子示例。均不据此评价上游架构。 |
 
-- **EquFlashV2。** 具名模型和 recipe 都用了带偏置的径向网络。[GGNN 两种卷积](https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/convolution.py#L131-L210)均使用 e3nn 的无偏置网络。下文的 MD17 结果只说明本地变体的行为。给消息额外乘窗和恢复参考径向网络是两种不同实验。
+- **EquFlashV2。** 旧版具名模型和 recipe 都用了带偏置的径向网络。[GGNN 两种卷积](https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/convolution.py#L131-L210)均使用 e3nn 的无偏置网络。下文的 MD17 结果只说明本地变体的行为。给消息额外乘窗和恢复参考径向网络是两种不同实验。
 - **M3GNet。** [原论文](https://doi.org/10.1038/s43588-022-00349-3)与[原版代码](https://github.com/materialyzeai/m3gnet/blob/c00c1be927ea60ab9708ac55c99953a7651d6f27/m3gnet/models/_m3gnet.py#L147-L159)采用平滑的两体基。[MatGL 的默认配置](https://github.com/materialyzeai/matgl/blob/12de876b2a4a557142bc07ffc9e9e95fe24d105b/src/matgl/models/_m3gnet.py#L55-L102)关闭了平滑选项。本地跟随后者，5 Å 处基函数值趋零，导数可以非零。4 Å 的三体窗不改变这个结论。
 - **MatterSim。** 本地配置交错使用 M3GNet 和 Graphormer，论文补充材料 S1.2 和 S1.3 分开描述这两套架构。[公开 M3GNet](https://github.com/microsoft/mattersim/blob/65aab86a76f60bce5802f749ca99d5b0dab81a0c/src/mattersim/forcefield/m3gnet/m3gnet.py#L35-L51)使用平滑两体基。Graphormer 式 (3) 没有指定中心性线性层的偏置，本地启用了偏置。式 (4) 在 softmax 后乘窗，分母是否跳变还取决于参与归一化的键集合。三条告警均不能直接套到公开权重上。
 
 ### 旧版 EquFlashV2 只换径向层的对照
 
-下面只替换两个块中从 `r1` 到 `weights` 的五条指令。CPU 使用 e3nn 0.5.6，固定种子分别初始化，转双精度后探测三原子体系。两侧位移各为 1e-5 Å 时，绝对功残差由 7.89e-2 降至 4.95e-15，单位为模型能量。这是结构对照，两次初始化不共享权重。它既不测重训精度，也不转换已有检查点。
-
-```python
-import torch
-from scripts.audit_topology_limits import CONFIG, build_model, contact_scan, load_model_document
-
-for reference_radial in (False, True):
-    _, entry = load_model_document(CONFIG / "legacy/equflashv2_biased.yaml")
-    params = entry["build_params"]
-    if reference_radial:
-        for name in ("hidden", "final"):
-            ops = params["recipe"]["blocks"][name]["ops"]
-            i = next(j for j, op in enumerate(ops) if op[0] == "r1")
-            assert [op[0] for op in ops[i:i+5]] == ["r1", "a1", "r2", "a2", "weights"]
-            ops[i:i+5] = [["weights", "radial_mlp", "rbf", {"widths": [32, 32, "3C"], "style": "e3nn"}]]
-    torch.manual_seed(2026)
-    model = build_model("recipe", entry["layers"], params, verbose=0).double().eval()
-    result = contact_scan(model, 6.)
-    print(reference_radial, result["audit"]["status"], result["curves"][-1])
-```
+在旧实现中，只替换两个块中从 `r1` 到 `weights` 的五条指令，改用
+`radial_mlp` 的 `style: e3nn`。CPU 使用 e3nn 0.5.6，固定种子 2026 分别初始化，
+转双精度后探测三原子体系。两侧位移各为 1e-5 Å 时，绝对功残差由 7.89e-2 降至
+4.95e-15，单位为模型能量。两次初始化不共享权重，这一对照仅隔离径向网络的影响。
 
 ## 编译器如何给出建议（历史基线）
 
@@ -123,9 +109,9 @@ GemNet-OC 的 10 原子实验令两个不同元素在 3.2 Å 交换顺序。程�
 
 使用 [MD17 aspirin](https://www.sgdml.org/#datasets) 的 21 个原子和原始单位。保留帧 0–255，随机从帧号至少 4096 的部分无放回抽取 950 个训练和 50 个验证构型。只用训练集计算能量均值和标准差。两个模型均从种子 2026 开始，AdamW、批量 8、3000 步，每 200 步检查验证力 MAE。两者都选中了第 3000 步。训练用 V100 和 FP32。重放与 NVE 使用 CPU FP64。一个训练种子无法估计跨训练运行的方差。
 
-[两层 32 通道示例](../enerzyme/config/legacy/equflashv2_biased.yaml)的径向输入已经带有 5.5–6 Å 的 XPLOR 窗 $w$。记该输入为 $b$，三次带偏置仿射映射及中间的 SiLU 为 $g$。当 $r$ 趋近 6 Å 时，$b$ 趋近零，$g(0)$ 仍可非零。第二种设计在两个块内都把张量积的逐边权重从 $g(b)$ 改为 $w g(b)$。此举也改变了过渡区内的函数值。
+旧版两层 32 通道示例的径向输入已经带有 5.5–6 Å 的 XPLOR 窗 $w$。记该输入为 $b$，三次带偏置仿射映射及中间的 SiLU 为 $g$。当 $r$ 趋近 6 Å 时，$b$ 趋近零，$g(0)$ 仍可非零。第二种设计在两个块内都把张量积的逐边权重从 $g(b)$ 改为 $w g(b)$。此举也改变了过渡区内的函数值。
 
-[重放程序](audit_aspirin_contacts.py)在相同的 256 帧上比较三种情形。每行都探测了全部 50 个切换。能量单位为 kcal/mol，力单位为 kcal/(mol·Å)。最后两列使用下文的细探针。
+[当时的重放程序](https://github.com/Benzoin96485/Enerzyme/blob/b2accde7014f95d50ebc1c9ba995e9fba3acb1d9/scripts/audit_aspirin_contacts.py)在相同的 256 帧上比较了三种情形。每行都探测了全部 50 个切换。能量单位为 kcal/mol，力单位为 kcal/(mol·Å)。最后两列使用下文的细探针。
 
 | 径向权重与训练方式 | 能量 MAE | 力 MAE | 最大绝对跳变 | 最大力分量差 |
 | --- | ---: | ---: | ---: | ---: |
@@ -202,30 +188,28 @@ $$
 
 这里保留了归一化前后两次窗。相邻帧的最大 $g$ 为 2.220，最大估计变化为 6.71e-17，两个最大值来自不同事件。LiF 的最大分差事件在交点处 $g=2.243$，估计变化 6.87e-18，完整重算对应的保留边最大权重差 2.50e-16。所有 20 个 MPTrj 定点重算的最大权重差为 2.78e-16。直接相减在这一尺度受舍入影响，不能用它精确验证更小的解析值。[分数差 40 的压力实验](audit_topology_limits.py)解释了风险来源，本组轨迹没有达到该条件。
 
-## 复现与输出
+## 当前模型的训练、回放与输出
 
 从仓库根目录使用现有开发环境。分子训练和下方周期 MD 命令使用 CUDA，参考核对使用 CPU。训练的 GPU 归约顺序可能带来微小差异。示例用独立输出目录。若已保留同一数据切分和模型权重，可跳过下载或训练。
 
 ```bash
 D=paper/enerzyme-uno/p0/md-public
-A="$D/topology-real"
+A="$D/topology-aligned"
 mkdir -p "$A"
 python -m scripts.contact_md "$D"
-for m in equflashv2 equflashv2_tapered; do
-    python -m scripts.train_aspirin_contacts "$D/aspirin.npz" "$A/$m.pt" --model "$m"
-done
+python -m scripts.train_aspirin_contacts "$D/aspirin.npz" "$A/equflashv2.pt"
 python -m scripts.audit_aspirin_contacts "$D" "$A"
 for frame in 64 128 192; do
     python -m scripts.audit_aspirin_contacts "$D" "$A" --replica "$frame"
 done
 python -m scripts.audit_aspirin_contacts "$D" "$A" --check-routes
-python -m enerzyme.models.mp.recipe enerzyme/config/legacy/equflashv2_biased.yaml \
-    --continuity --suggest --trajectory "$A/aspirin-raw-0.5fs.npz" \
+python -m enerzyme.models.mp.recipe enerzyme/config/recipe_equflashv2.yaml \
+    --continuity --suggest --trajectory "$A/aspirin-equflashv2-0.5fs.npz" \
     --checkpoint "$A/equflashv2.pt" --energy-scale std --energy-balance \
     --energy-tolerance 1e-5 > "$A/diagnosis.json"
 ```
 
-两份本地权重的 SHA-256 分别为 `f33cf8fd23373c145db4944c204a61dd23f0f3b4ebd25c698c67ede602a1e05c` 和 `b4c84379c1f09d8888b40a885c751052f8059aeaaa7b0fc67789ee9afc243197`。核对后可直接复用。公开材料权重较大，下例只在临时目录中保留一份。实际集群运行将通过校验的张量和配置复制到计算节点可读的临时目录，跳过优化器和重复的编译模型副本。
+两份历史权重的 SHA-256 分别为 `f33cf8fd23373c145db4944c204a61dd23f0f3b4ebd25c698c67ede602a1e05c` 和 `b4c84379c1f09d8888b40a885c751052f8059aeaaa7b0fc67789ee9afc243197`。当前实现需要重新训练，不能载入这两份权重。公开材料权重较大，下例只在临时目录中保留一份。实际集群运行将通过校验的张量和配置复制到计算节点可读的临时目录，跳过优化器和重复的编译模型副本。
 
 ```bash
 scratch=$(mktemp -d)

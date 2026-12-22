@@ -346,8 +346,8 @@ zero gradient and which remain unused on a graph with no edges.
 ``test/test_recipe_cace.py`` map all trainable tensors of the corresponding
 defaults and compare the intermediate features and force loss gradients.
 ``test/test_recipe_escn.py`` checks the full spherical state at each layer.
-``test/test_recipe_equflashv2.py`` checks both gate layouts and the inputs
-to their tensor products.
+``test/test_recipe_equflashv2.py`` checks the inputs to the interaction
+and feed-forward gates against the native model.
 ``test/test_recipe_tace.py``, ``test/test_recipe_tece.py``,
 ``test/test_recipe_e2former.py`` and ``test/test_recipe_visnet_lsrm.py``
 show how to map the native weights and compare force gradients.

@@ -134,15 +134,15 @@ def test_unexpected_checkpoint_rejected_before_loading(tmp_path):
         release(path, "flash")
 
 
-@pytest.mark.parametrize("post_gate,expected", [(False, "risk"), (True, "guarded")])
-def test_training_controls_are_explicit_across_routes(post_gate, expected):
+def test_training_and_replay_share_guarded_recipe():
     from enerzyme.models.mp.recipe import explain_continuity
 
     reference = equflash_model(optimize=False)
-    net = equflash_model(post_gate=post_gate, optimize=True)
+    net = equflash_model(optimize=True)
     net.load_state_dict(reference.state_dict(), strict=True)
     assert net.recipe_plan["optimize"] and not reference.recipe_plan["optimize"]
-    assert explain_continuity(net)["status"] == expected
+    assert explain_continuity(net) == explain_continuity(reference)
+    assert explain_continuity(net)["status"] == "guarded"
 
 
 def test_propagation_and_report_use_saved_start(tmp_path):
@@ -158,7 +158,7 @@ def test_propagation_and_report_use_saved_start(tmp_path):
         r=np.stack([atoms.positions] * 2),
         evaluate=lambda r, dtype: (0.0, np.zeros_like(r), 2),
     )
-    propagate(system, "raw", tmp_path, 1, start=1, seed=2027)
+    propagate(system, "equflashv2", tmp_path, 1, start=1, seed=2027)
     rows = list(molecules(tmp_path))
     assert len(rows) == 2
     for row in rows:

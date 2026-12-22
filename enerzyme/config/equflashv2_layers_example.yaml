@@ -7,8 +7,7 @@
 # with scale-then-shift. Forces are -dE/dR from the shared Force layer.
 #
 # See equflashv2_ggnn_layers_example.yaml for OAM (128 channels, lmax 4, 10 layers,
-# radial hidden [64, 64] and a fixed denominator). Use legacy: true on the Core
-# only to reload older named weights with biased radial maps and merged paths.
+# radial hidden [64, 64] and a fixed denominator).
 # conv_type full and efficient share the e3nn channelwise product.
 # Enerzymette: architecture: equflashv2 in the resolved config.yaml.
 # No cuequivariance / FlashTP dependency.

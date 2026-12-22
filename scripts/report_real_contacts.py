@@ -103,7 +103,8 @@ def plot(root, rows):
         a.spines[["right", "top"]].set_visible(False)
         a.grid(axis="y", alpha=0.18)
         a.set_axisbelow(True)
-    stem = root / "aspirin-raw-0.5fs"
+    names = sorted({row["model"] for row in rows})
+    stem = root / f"aspirin-{names[0]}-0.5fs"
     meta = read(Path(str(stem) + ".json"))
     with np.load(str(stem) + ".npz", allow_pickle=False) as data:
         energy = data["U"] + data["K"]
@@ -122,10 +123,11 @@ def plot(root, rows):
         label="Cumulative contact jumps",
     )
     ax.set(xlabel="Time (fs)", ylabel="Energy change (kcal/mol)", xlim=(0, steps[-1] * meta["dt"]))
-    ax.set_title("A   Original model, frame 0, 0.5 fs", loc="left", weight="bold")
+    ax.set_title(f"A   {names[0]}, frame 0, 0.5 fs", loc="left", weight="bold")
     ax.legend(frameon=False, fontsize=9, loc="upper left")
     frames = sorted({row["frame"] for row in rows})
-    for name, color, label in (("raw", red, "Original"), ("tapered", green, "Retrained with taper")):
+    for index, name in enumerate(names):
+        color = (green, red, navy)[index % 3]
         for i, frame in enumerate(frames):
             sub = sorted(
                 (r for r in rows if r["model"] == name and r["frame"] == frame), key=lambda r: -r["dt_fs"]
@@ -138,13 +140,13 @@ def plot(root, rows):
                 alpha=0.85,
                 lw=1.5,
                 ms=5,
-                label=label if i == 0 else None,
+                label=name if i == 0 else None,
             )
     bx.set_yscale("log")
     bx.set_xticks([0.5, 0.75], ["0.5", "0.25"])
     bx.set(xlabel="Time step (fs)", ylabel="Max |ΔE| (kcal/mol per atom)", xlim=(0.44, 0.81))
     bx.set_title(
-        f"B   {len(frames)} paired starts, {rows[0]['duration_fs']:g} fs each", loc="left", weight="bold"
+        f"B   {len(frames)} starts, {rows[0]['duration_fs']:g} fs each", loc="left", weight="bold"
     )
     bx.legend(frameon=False, fontsize=9, loc="center")
     fig.suptitle("MD17 aspirin   /   EquFlashV2 recipe   /   NVE", fontsize=15, weight="bold", color=navy)
@@ -158,7 +160,10 @@ if __name__ == "__main__":
     cli.add_argument("--plot", action="store_true")
     args = cli.parse_args()
     rows = list(molecules(args.path))
-    write(args.path / "aspirin.csv", rows)
-    write(args.path / "crystals.csv", list(solids(args.path)))
-    if args.plot:
+    if rows:
+        write(args.path / "aspirin.csv", rows)
+    crystals = list(solids(args.path))
+    if crystals:
+        write(args.path / "crystals.csv", crystals)
+    if args.plot and rows:
         plot(args.path, rows)

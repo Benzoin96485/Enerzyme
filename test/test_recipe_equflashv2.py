@@ -1,4 +1,4 @@
-"""Compare explicit uvu and uuu products against both EquFlashV2 gate layouts."""
+"""Compare explicit uvu and uuu products against the native EquFlashV2 gate."""
 
 from contextlib import ExitStack
 from pathlib import Path
@@ -14,7 +14,6 @@ from scripts.core_harness import build, forward, make_batch, random_molecules
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config" / "recipe_equflashv2.yaml"
-LEGACY = CONFIG.parent / "legacy/equflashv2_biased.yaml"
 
 
 def _match(native, recipe):
@@ -34,12 +33,7 @@ def _match(native, recipe):
         conv = layer.conv
         assert conv.denominator.item() == 1.0 and not conv.denominator.requires_grad
         constants.add(conv.denominator)
-        if conv.legacy:
-            copy(conv.radial.net[0], fn.op_r1)
-            copy(conv.radial.net[2], fn.op_r2)
-            copy(conv.radial.net[4], fn.op_weights)
-        else:
-            copy(conv.radial, fn.op_weights)
+        copy(conv.radial, fn.op_weights)
         copy(conv.tp, fn.op_message)
         copy(layer.linear_mid, fn.op_mid)
         copy(layer.linear_out, fn.op_project)
@@ -66,55 +60,23 @@ def _models(device, copy_major=True):
             if not copy_major:
                 del core[key]
         native = build("equflashv2", layers, params).double().to(device)
-    return _variants(native, device, CONFIG, True)
-
-
-def _variants(native, device, config, copy_major):
-    with torch.random.fork_rng(devices=[]):
         variants = []
         for optimize in (False, True):
-            ff = YamlHandler(config).read_yaml().Modelhub.internal_FFs.FF01
+            ff = YamlHandler(CONFIG).read_yaml().Modelhub.internal_FFs.FF01
             params = dict(ff.build_params, optimize=optimize)
-            if not copy_major:
-                for op in params["recipe"]["blocks"]["hidden"]["ops"]:
-                    if op[1] == "irreps_bilinear_split":
-                        op[-1]["copy_major"] = False
             recipe = build(ff.architecture, ff.layers, params).double().to(device)
             assert recipe.schedule == [0, 1]
             assert not recipe._scripted_force_kernels
-            assert recipe.is_parity == copy_major
-            assert [len(g) for g in explain_layers(recipe)["projections"]] == ([2] if optimize and config == LEGACY else [])
+            assert recipe.is_parity
+            assert not explain_layers(recipe)["projections"]
             variants.append((recipe, _match(native, recipe)))
         variants[1][0].load_state_dict(variants[0][0].state_dict(), strict=True)
     return native, variants
 
 
-def _legacy_models(device, copy_major):
-    if device == "cuda" and not torch.cuda.is_available():
-        pytest.skip("CUDA required")
-    with torch.random.fork_rng(devices=[]):
-        torch.random.default_generator.manual_seed(24)
-        params, layers = default_params("equflashv2")
-        core = next(layer["params"] for layer in layers if layer["name"] == "Core")
-        core.update(
-            legacy=True, nonlinear_kwargs={"copy_major": copy_major}, ff_nonlinear_kwargs={"copy_major": copy_major}
-        )
-        native = build("equflashv2", layers, params).double().to(device)
-    return _variants(native, device, LEGACY, copy_major)
-
-
 @pytest.fixture(scope="module", params=["cpu", "cuda"])
 def models(request):
     return _models(request.param)
-
-
-@pytest.fixture(scope="module", params=["cpu", "cuda"])
-def legacy(request):
-    return _legacy_models(request.param, copy_major=False)
-
-
-def test_legacy_copy_major():
-    _compare(_legacy_models("cpu", True), "asymmetric")
 
 
 def test_current_gate_defaults():
@@ -170,11 +132,6 @@ def test_equflashv2_recipe(models, case):
     _compare(models, case)
 
 
-@pytest.mark.parametrize("case", ["batch", "asymmetric", "isolated"])
-def test_equflashv2_legacy_gate(legacy, case):
-    _compare(legacy, case)
-
-
 def test_equflashv2_bilinear_inputs(models):
     """Inspect both factors before the final scalar projection hides their ordering."""
     native, variants = models
@@ -220,7 +177,7 @@ def test_equflashv2_copy_major_symmetry(models):
 
 
 def _spec():
-    params = load_recipe(LEGACY)["Modelhub"]["internal_FFs"]["FF01"]["build_params"]
+    params = load_recipe(CONFIG)["Modelhub"]["internal_FFs"]["FF01"]["build_params"]
     return dict(
         params["recipe"],
         channels=params["dim_embedding"],
@@ -236,7 +193,7 @@ def _spec():
         ("skip", ["irreps_embed", "x", "2Cx0e + Cx1o"], "multiplicities"),
         ("skip", ["irreps_embed", "x", "Cx1o"], "no matching terms"),
         ("skip", ["irreps_unpack", "x"], "packed direct sum"),
-        ("weights", ["linear", "a2", "C"], "needs 96 scalar weights"),
+        ("weights", ["linear", "rbf", "C"], "needs 96 scalar weights"),
         ("message", ["irreps_channelwise", "x", "sh", "weights", {}], "same domain"),
         ("message", ["irreps_channelwise", "src", "sh", "weights", {"mode": "uvw", "out": "Cx0e"}], "mode uvu"),
         (
@@ -254,10 +211,15 @@ def _spec():
             ["irreps_channelwise", "src", "sh", "weights", {"mode": "uuu", "out": "Cx0e"}],
             "uuu path",
         ),
-        ("raw", ["irreps_bilinear_split", "mid", {"out": "Cx0e", "copy_major": 1}], "boolean copy_major"),
+        ("raw", ["irreps_bilinear_split", "mid", {"out": "Cx0e", "copy_major": 1}], "requires copy_major"),
+        (
+            "raw",
+            ["irreps_bilinear_split", "mid", {"out": "Cx0e + Cx1o + Cx2e", "copy_major": False}],
+            "requires copy_major",
+        ),
         ("raw", ["irreps_bilinear_split", "mid", {"out": "Cx0o + Cx1o"}], "leading 0e"),
         ("raw", ["irreps_bilinear_split", "mid", {"out": "Cx0e + Cx1o"}], "two copies"),
-        ("mid", ["irreps_linear", "conv", "5Cx0e + Cx1o + Cx2e + Cx1o + Cx2e"], "needs 160 scalar weights"),
+        ("mid", ["irreps_linear", "conv", "5Cx0e + Cx1o + Cx2e + Cx1o + Cx2e"], "needs 224 scalar weights"),
         (
             "higher",
             ["irreps_channelwise", "left", "right", "coeff", {"out": "Cx1o + Cx2e", "mode": "uuu"}],

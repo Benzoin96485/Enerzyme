@@ -14,7 +14,7 @@ from enerzyme.models.mp.recipe.__main__ import main
 from scripts.audit_topology_limits import equflash_model, pipeline
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIG = ROOT / "enerzyme/config/legacy/equflashv2_biased.yaml"
+CONFIG = ROOT / "enerzyme/config/recipe_equflashv2.yaml"
 
 
 def scalar():
@@ -161,7 +161,19 @@ def dimer_path(radius=6.0):
 
 
 def test_pipeline_read_only_and_candidate_matches_independent_edit():
-    model = equflash_model().train()
+    from enerzyme.models.ff import build_model
+    from enerzyme.models.mp.recipe.ir import load_model_document
+
+    # Inject a single affine projection to exercise a failure after a smooth basis.
+    _, entry = load_model_document(CONFIG)
+    for block in entry["build_params"]["recipe"]["blocks"].values():
+        weights = next(op for op in block["ops"] if op[0] == "weights")
+        weights[1:] = ["linear", "rbf", "3C"]
+    model = build_model("recipe", entry["layers"], entry["build_params"], verbose=0).train()
+    report = explain_continuity(model)
+    assert report["status"] == "risk"
+    for row in report["checks"]:
+        assert row["reason"] == "affine_bias" and row["path"] == ["weights", "message", "pooled"]
     state = {k: t.clone() for k, t in model.state_dict().items()}
     before = torch.random.get_rng_state()
     result = calibrate_continuity(model, dimer_path(), atomic_numbers=[6, 1, 8, 1], suggest=True)
@@ -203,7 +215,7 @@ def test_modelhub_cli(tmp_path, monkeypatch, capsys):
     )
     main()
     r = json.loads(capsys.readouterr().out)
-    assert r["status"] == "risk" and r["design"]["candidate"]["status"] == "guarded"
+    assert r["status"] == "guarded" and r["design"]["candidate"] is None
     assert r["calibration"]["balance"]["end_delta"] == 1.0
     torch.save({"model": {}}, tmp_path / "model.pt")
     with pytest.raises(SystemExit):
@@ -240,7 +252,7 @@ def test_shared_sequence_edits_round_trip_the_pipeline(name):
     candidate = design["candidate"]
     edits = candidate["edits"]
     assert len(edits) == len({edit["block"] for edit in edits}) >= 2
-    _, entry = load_model_document(CONFIG.parent.parent / f"recipe_{name}.yaml")
+    _, entry = load_model_document(CONFIG.parent / f"recipe_{name}.yaml")
     entry["build_params"]["recipe"] = candidate["recipe"]
     trial = build_model("recipe", entry["layers"], entry["build_params"], verbose=0).double().eval()
     trial.load_state_dict(model.state_dict(), strict=True)

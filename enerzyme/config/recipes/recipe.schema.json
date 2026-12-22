@@ -911,7 +911,7 @@
             {"type": "array", "uniqueItems": true, "minItems": 4, "maxItems": 4, "items": {"$ref": "#/$defs/name"}},
             {"const": "irreps_bilinear_split"}, {"$ref": "#/$defs/name"},
             {"type": "object", "required": ["out"], "additionalProperties": false,
-             "properties": {"out": {"$ref": "#/$defs/layout"}, "copy_major": {"type": "boolean"}}}
+             "properties": {"out": {"$ref": "#/$defs/layout"}, "copy_major": {"const": true}}}
           ]
         },
         {

@@ -37,7 +37,6 @@ setup(
         "config/m3gnet_mp_layers_example.yaml",
         "config/mattersim_v1_*_layers_example.yaml",
         "config/equflashv2_ggnn_layers_example.yaml",
-        "config/legacy/equflashv2_biased.yaml",
         "models/mp/nonlocal_/NOTICE",
         "qm/xtb_population/xtbml.toml",
     ]},

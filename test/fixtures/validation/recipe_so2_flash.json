@@ -1,5 +1,5 @@
 {
-  "scope": "Initialized weights on synthetic geometries. These checks measure numerical equivalence and execution costs. They do not evaluate fitted accuracy.",
+  "scope": "Historical EquFlashV2 results precede the GGNN alignment in b2accde and use different weight shapes. Initialized weights on synthetic geometries. These checks measure numerical equivalence and execution costs. They do not evaluate fitted accuracy.",
   "torch": "2.13.0+cu126",
   "audit": {
     "command": "python -m scripts.audit_coverage --probe-rbf --probe-forces --out coverage.json",
@@ -767,7 +767,7 @@
       "float32": 0.0005,
       "float64": 1e-08
     },
-    "comparison": "Differentiate sum(E**2) + sum(Fa**2) in training. Append --mode inference for repeated inference. Other gives the largest absolute parameter-gradient error in training and the largest absolute derivative error in inference. For legacy recipe training switch the shared split mapping to copy_major: false. For native training use equflashv2 --e3nn-codegen fx in place of the recipe arguments.",
+    "comparison": "Differentiate sum(E**2) + sum(Fa**2) in training. Append --mode inference for repeated inference. Other gives the largest absolute parameter-gradient error in training and the largest absolute derivative error in inference. The earlier EquFlashV2 measurements used the recipe and native layouts available at the time.",
     "equflashv2_legacy_training": {
       "float32": {
         "codegen": "fx",

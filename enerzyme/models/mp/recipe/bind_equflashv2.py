@@ -7,8 +7,8 @@ from torch import nn
 
 from ...equflash.interaction_v2 import BiLinearGate, NequIPInteractionBlock, ScalarGate, SymmetricContraction
 from ..equivariant.e3nn.channelwise import IrrepsEmbed
-from .bind import _fn, _instrumented, _radial_cache, bind_interactions
-from .irreps_templates import harmonics, lower_products, make_spec, radial
+from .bind import _fn, _instrumented, bind_interactions
+from .irreps_templates import harmonics, lower_products, make_spec
 from .optimize import subprogram
 
 
@@ -83,8 +83,7 @@ def _activation(ops, paths, layer, source, path, prefix=""):
                     left,
                     right,
                     coeff,
-                    dict(out=str(layer.scalar + layer.higher if layer.separate else layer.produced),
-                         mode="uuu", min_dim=True, merge=not layer.separate),
+                    dict(out=str(layer.scalar + layer.higher), mode="uuu", min_dim=True, merge=False),
                 ],
                 [joint, "irreps_pack", act, higher],
             ]
@@ -103,16 +102,13 @@ def _interaction(block, source):
         ops.append(["norm", "irreps_rms_norm", source])
     _map(ops, paths, "mix", source if nequip else "norm", layer.linear_in, "interaction.linear_in")
     ops.append(["src", "sender", "mix"])
-    if conv.legacy:
-        radial(ops, paths, conv.radial, "interaction.conv.radial")
-    else:
-        paths["weights"] = "interaction.conv.radial"
-        ops.append(["weights", "radial_mlp", "rbf", dict(widths=conv.radial.net.hs[1:], style="e3nn")])
+    paths["weights"] = "interaction.conv.radial"
+    ops.append(["weights", "radial_mlp", "rbf", dict(widths=conv.radial.net.hs[1:], style="e3nn")])
     paths.update(message="interaction.conv.tp", conv="interaction.conv.denominator")
     divisor = dict(value=conv.denominator.item(), trainable=conv.denominator.requires_grad, skip_empty=True)
     ops.extend(
         [
-            ["message", "irreps_channelwise", "src", "sh", "weights", dict(out=str(conv.target), mode="uvu", merge=conv.legacy)],
+            ["message", "irreps_channelwise", "src", "sh", "weights", dict(out=str(conv.target), mode="uvu", merge=False)],
             ["pooled", "sum_receiver", "message"],
             ["conv", "divide", "pooled", divisor],
         ]
@@ -184,8 +180,6 @@ def step(block, state, ctx):
     ):
         return None
     options = {"sh": state.edge} if block.recipe_angular else {}
-    if block.interaction.conv.legacy:
-        options["radial_cache"] = _radial_cache(ctx)
     (value,) = _fn(block, ctx)(
         block,
         extra=(state.equi,),

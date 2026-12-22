@@ -446,23 +446,10 @@ def test_double_zero_in_degree_messages(name):
 
 
 def test_projected_tensor_product_weights():
-    from scripts.audit_topology_limits import equflash_controls
+    from scripts.audit_topology_limits import contact_scan, pipeline
 
-    data = equflash_controls()
-    aligned = data["equflashv2_aligned"]
-    assert aligned["boundary_status"] == "guarded"
-    assert aligned["curves"][-1]["work_residual"] < 1e-10
-    assert aligned["curves"][-1]["max_dF"] < 1e-7
-    raw = data["equflashv2"]
-    for row in raw["audit"]["checks"]:
-        assert row["reason"] == "affine_bias" and row["path"] == ["weights", "message", "pooled"]
-    a, b = raw["curves"][-2:]
-    assert b["work_residual"] > 1e-4
-    assert b["work_residual"] == pytest.approx(a["work_residual"], rel=1e-4)
-    zero = data["equflashv2_zero_bias"]
-    assert zero["audit"] == raw["audit"] and zero["curves"][-1]["work_residual"] < 1e-10
-    gated = data["equflashv2_post_gate"]
-    assert gated["boundary_status"] == "guarded"
-    a, b = gated["curves"][-2:]
-    assert a["work_residual"] / b["work_residual"] == pytest.approx(100, rel=0.02)
-    assert a["max_dF"] / b["max_dF"] == pytest.approx(10, rel=0.02)
+    model = pipeline("equflashv2")
+    result = contact_scan(model, model.recipe_spec["cutoff"])
+    assert result["boundary_status"] == "guarded"
+    assert result["curves"][-1]["work_residual"] < 1e-10
+    assert result["curves"][-1]["max_dF"] < 1e-7

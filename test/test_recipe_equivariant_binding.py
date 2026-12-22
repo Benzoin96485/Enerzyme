@@ -125,7 +125,6 @@ def _check(native, bound, batch, *, compiled=False, export=None):
         ("equiformer", dict(proj_drop=0.1, alpha_drop=0.05, out_drop=0.15)),
         ("equiformer", dict(drop_path_rate=0.4, alpha_drop=0.1, proj_drop=0.15)),
         ("equflashv2", {}),
-        ("equflashv2", dict(legacy=True)),
         (
             "equflashv2",
             dict(
@@ -191,7 +190,7 @@ def test_embedding_layout_can_differ_from_head(layout):
 
 @pytest.mark.parametrize("name", NAMES)
 def test_equivariant_replay_and_hooks(name):
-    native, bound = _pair(name, **({"legacy": True} if name == "equflashv2" else {}))
+    native, bound = _pair(name)
     batch = _batch("batch", "cpu")
     # Keep individual reduction sites reachable alongside the grouped
     # attention, radial and multi-output projection schedules.
@@ -201,7 +200,10 @@ def test_equivariant_replay_and_hooks(name):
     with trace_fusions() as events:
         evaluate(bound, batch)
     operation = "irreps_weighted_sum" if name == "equiformer" else "scalar_tp_sum"
-    for expected in ([operation], [operation, "radial_projection"]):
+    candidates = [[operation]]
+    if name == "equiformer":
+        candidates.append([operation, "radial_projection"])
+    for expected in candidates:
         row = next(r for r in events if sorted(r["workload"].get("operations", [])) == sorted(expected))
         record = dict(row, verified=True, plain_ms=[2.0] * 3, candidate_ms=[1.0] * 3, first_ms=1.0)
         compile_layers(bound, policy=FusionPolicy(dict(format=FORMAT, records=[record], **search)))

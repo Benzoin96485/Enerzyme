@@ -37,8 +37,8 @@ EquFlashV2
 ^^^^^^^^^^
 
 The current ``recipe_equflashv2.yaml`` and the named model pass the
-force check. The older ``legacy/equflashv2_biased.yaml`` and the named
-model with ``legacy: true`` use three biased radial projections. The XPLOR window goes on the input.
+force check. The earlier Enerzyme port applied the XPLOR window to
+the input of three biased radial projections.
 A biased network can give :math:`g(0)\ne0` at 6 Å. GGNN also
 `windows the input <https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/edge_embedding.py#L164-L169>`__, but its
 `full <https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/convolution.py#L131-L161>`__ and `efficient <https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/convolution.py#L194-L210>`__ convolutions use e3nn
@@ -53,7 +53,7 @@ and LiF. Those comparisons used a weight transfer to e3nn and did not run
 the authors' CUDA kernels.
 
 An earlier control replaced just the five radial instructions in each
-legacy block with ``radial_mlp`` using ``style: e3nn``. With seed 2026 the
+earlier block with ``radial_mlp`` using ``style: e3nn``. With seed 2026 the
 three-atom work residual at :math:`6\pm10^{-5}` Å fell from
 :math:`7.89\times10^{-2}` to :math:`4.95\times10^{-15}` (FP64, model units).
 This isolated the radial choice. The current network also changes the

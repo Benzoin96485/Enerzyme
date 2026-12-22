@@ -709,9 +709,6 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
     )
     operations = [op for program in programs.values() for op in program.ops]
     kinds = {op.kind for op in operations}
-    legacy_split = any(
-        op.kind == "irreps_bilinear_split" and not op.literal.get("copy_major", True) for op in operations
-    )
     guards = {}
     if "irreps_batch_norm" in kinds:
         # Running statistics are mutable and cannot be captured by a functional VJP.
@@ -911,7 +908,7 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
         or any(op.kind in ("mps_phase", "gated_mlp", "residual_stack", "residual_mlp") and op.literal.get("dropout")
                for op in operations),
         **guards,
-        is_parity=sphere is None and "irreps_so3_harmonics" not in kinds and not legacy_split
+        is_parity=sphere is None and "irreps_so3_harmonics" not in kinds
         and not (directional_slots or component_norm),
         dim_embedding=spec["channels"],
         **({"dim_edge": _width(edge_width, spec["channels"])} if edge_width is not None else {}),

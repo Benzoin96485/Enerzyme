@@ -97,45 +97,11 @@ def contact_scan(model, radius):
     return dict(radius=radius, boundary_status=status, audit=audit, curves=curves)
 
 
-def equflash_model(*, post_gate=False, optimize=True):
-    """Reproduce the original biased MD17 experiment, including its opt-in control."""
-    _, entry = load_model_document(CONFIG / "legacy/equflashv2_biased.yaml")
+def equflash_model(*, optimize=True):
+    """Build the same EquFlashV2 recipe for MD17 training and trajectory replay."""
+    _, entry = load_model_document(CONFIG / "recipe_equflashv2.yaml")
     entry["build_params"]["optimize"] = optimize
-    if not post_gate:
-        return build_model("recipe", entry["layers"], entry["build_params"], verbose=0)
-    # Propose the edit on a private construction. Both training arms must
-    # start from exactly the same RNG state.
-    with torch.random.fork_rng(devices=[]):
-        original = equflash_model(optimize=optimize)
-        candidate = explain_continuity(original, suggest=True)["design"]["candidate"]
-    if candidate is None:
-        raise ValueError("expected a checked post-projection window candidate")
-    entry["build_params"]["recipe"] = candidate["recipe"]
     return build_model("recipe", entry["layers"], entry["build_params"], verbose=0)
-
-
-def equflash_controls():
-    """Separate a gate on the basis from a gate on the projected edge weights."""
-    with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(2026)
-        model = equflash_model().double().eval()
-    radius = model.recipe_spec["cutoff"]
-    result = {
-        "equflashv2": contact_scan(model, radius),
-        "equflashv2_aligned": contact_scan(pipeline("equflashv2"), radius),
-    }
-    with torch.random.fork_rng(devices=[]):
-        tapered = equflash_model(post_gate=True).double().eval()
-    tapered.load_state_dict(model.state_dict(), strict=True)
-    result["equflashv2_post_gate"] = contact_scan(tapered, radius)
-    # Keep the biases trainable. The structural warning should persist
-    # even when this particular choice of parameters removes the jump.
-    with torch.no_grad():
-        for block in model.blocks:
-            for layer in (block.fn.op_r1, block.fn.op_r2, block.fn.op_weights):
-                layer.bias.zero_()
-    result["equflashv2_zero_bias"] = contact_scan(model, radius)
-    return result
 
 
 def joint_exit(mode, delta, *, post_gate=False, null=False):
@@ -188,7 +154,8 @@ def run():
     for name in ("grace", "so3krates"):
         model = pipeline(name)
         result[name] = contact_scan(model, model.recipe_spec["cutoff"])
-    result.update(equflash_controls())
+    flash = pipeline("equflashv2")
+    result["equflashv2"] = contact_scan(flash, flash.recipe_spec["cutoff"])
     for name, mode, opts in (
         ("unprotected", "softmax", {}),
         ("post_gate", "softmax", dict(post_gate=True)),

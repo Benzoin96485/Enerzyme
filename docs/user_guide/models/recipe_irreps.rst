@@ -335,17 +335,12 @@ order for ``uuu``.
   multiplicity and type, drops unused terms and zero-fills new ones.
   ``irreps_unpack`` gives one output per packed term, with the magnetic
   axis before channels for nonzero degrees.
-* The migration note below concerns the historical named model with
-  ``legacy: true`` and its original saved layer settings.
 
-Keep ``copy_major: true`` for new networks. It reads one complete copy
-of the higher degrees at a time. The native EquFlashV2 preset retains its
-historical split for checkpoint compatibility. To match that layout,
-set ``copy_major: false`` in the shared ``&split`` mapping. With several
-higher degrees, the historical split mixes components across degrees
-and can change the energy under rotation. To match the recipe from the
-native Core, set ``copy_major: true`` in both ``nonlinear_kwargs`` and
-``ff_nonlinear_kwargs``.
+For example, with ``copy_major: true``, two copies of
+:math:`1o \oplus 2e` have the order :math:`(1o,2e,1o,2e)`.
+Splitting this array as :math:`(1o,1o,2e,2e)` can cut through an
+irrep and break rotation equivariance. Both EquFlashV2 gates require
+complete copies, including when the gate options are omitted.
 
 Spherical cluster expansions
 -----------------------------

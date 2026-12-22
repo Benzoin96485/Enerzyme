@@ -272,8 +272,8 @@ def infer(kind, args, opt, channels):
             isinstance(opt, dict)
             and "out" in opt
             and set(opt) <= {"out", "copy_major"}
-            and type(opt.get("copy_major", True)) is bool,
-            "irreps_bilinear_split needs an output layout and optional boolean copy_major",
+            and opt.get("copy_major", True) is True,
+            "irreps_bilinear_split needs an output layout and requires copy_major: true if specified",
         )
         target = _target(opt["out"], channels).simplify()
         scalar, higher = target[0], target[1:]
@@ -589,7 +589,7 @@ def emit(graph, module, op, inputs, args, receiver, size):
         parts = graph.call_function(torch.split, (values[0], sizes, -1))
         gate, act, rest = (graph.call_function(operator.getitem, (parts, k)) for k in range(3))
         layout = tuple((mul, ir.dim) for mul, ir in higher)
-        factors = graph.call_function(bilinear_factors, (rest, scalar, layout, op.literal.get("copy_major", True)))
+        factors = graph.call_function(bilinear_factors, (rest, scalar, layout, True))
         a, b = (graph.call_function(operator.getitem, (factors, k)) for k in range(2))
         return act, gate, a, b
     # The same lowering also serves standalone recipes outside build_model.

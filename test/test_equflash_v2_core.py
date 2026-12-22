@@ -144,13 +144,13 @@ def _pack(core, pos, embedding=None):
     }
 
 
-def test_new_gates_cannot_mix_degrees_with_a_legacy_split():
+def test_gates_require_complete_copies():
     from enerzyme.models.equflash.interaction_v2 import BiLinearGate
 
     layout = "2x0e+2x1o+2x2e"
-    assert BiLinearGate(layout, separate=True).copy_major
+    assert BiLinearGate(layout).copy_major
     with pytest.raises(ValueError, match="copy_major"):
-        BiLinearGate(layout, separate=True, copy_major=False)
+        BiLinearGate(layout, copy_major=False)
 
 
 def test_imported_gate_projection_preserves_both_factors():

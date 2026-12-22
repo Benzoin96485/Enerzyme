@@ -275,8 +275,8 @@ uses cuequivariance. This stack reimplements the operations in e3nn.
 It reuses EquFlash's :code:`BesselRBF(flavor="equflash")`,
 :code:`xplor` / :code:`cuton` and :meth:`BaseFFCore.adopt_radius_stack`.
 Each channelwise product retains its own output slot until a linear
-map. The radial MLP is bias-free. For the old merged paths and biased
-MLP set :code:`legacy: true` on the Core. Messages go through
+map. The radial MLP is bias-free. Both bilinear gates read two complete
+copies of the higher degrees. Messages go through
 :func:`segment_sum_coo`. :code:`EquivariantRMSNormSH`,
 :code:`SimpleReadout` (``activate_hidden: false``, ``use_bias: false``), and
 :code:`AtomicAffine(order="scale_then_shift")` stay outside the convolution.

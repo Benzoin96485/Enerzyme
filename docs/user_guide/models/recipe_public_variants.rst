@@ -105,14 +105,11 @@ The importer splits the corresponding linear weight columns in half
 for each non-scalar degree and packs them in the destination order.
 This is an exact change of coordinates.
 
-For older **named** weights set ``legacy: true`` in the Core parameters
-and retain the original gate options. If both options were absent in
-the saved configuration, set ``copy_major: false`` explicitly in both
-``nonlinear_kwargs`` and ``ff_nonlinear_kwargs`` when starting from
-current defaults. For old **recipe** weights use
-:download:`the biased two-block recipe <../../../enerzyme/config/legacy/equflashv2_biased.yaml>`.
-The parameter shapes and path order changed. Loading a subset of a
-checkpoint into the new layout would change its predictions.
+The earlier Enerzyme port used biased projections and merged coupling
+paths. Its checkpoints have different parameter shapes and path order.
+Use the matching historical revision to reproduce those results. Partial
+loading changes the predictions. Current named and recipe checkpoints
+retain their respective layouts introduced in ``b2accde``.
 
 Reproduce the checks
 ---------------------

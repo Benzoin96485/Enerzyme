@@ -1,4 +1,4 @@
-"""Fit paired EquFlashV2 models on the public MD17 aspirin labels."""
+"""Fit the EquFlashV2 recipe on the public MD17 aspirin labels."""
 
 import argparse
 import math
@@ -11,7 +11,7 @@ import torch
 from scripts.audit_topology_limits import equflash_model
 
 
-def train(path, output, steps, model="equflashv2"):
+def train(path, output, steps):
     with np.load(path, allow_pickle=False) as source:
         frame = source["index"]
         assert np.all(frame[256:] >= 4096) and len(set(frame)) == len(frame) == 1256
@@ -22,7 +22,7 @@ def train(path, output, steps, model="equflashv2"):
         e = torch.tensor((raw - mean) / std, device="cuda", dtype=torch.float32)
         f = torch.tensor(source["F"] / std, device="cuda", dtype=torch.float32)
     torch.manual_seed(2026)
-    net = equflash_model(post_gate=model == "equflashv2_tapered").cuda()
+    net = equflash_model().cuda()
     opt = torch.optim.AdamW(net.parameters(), lr=0.0015, weight_decay=1e-5)
     n = len(z)
     left, right = torch.where(~torch.eye(n, dtype=torch.bool, device="cuda"))
@@ -53,7 +53,7 @@ def train(path, output, steps, model="equflashv2"):
                 best = mae[1]
                 torch.save(
                     dict(
-                        architecture=model,
+                        architecture="equflashv2",
                         model=net.state_dict(),
                         mean=float(mean),
                         std=float(std),
@@ -83,6 +83,5 @@ if __name__ == "__main__":
     parser.add_argument("data", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--steps", type=int, default=3000)
-    parser.add_argument("--model", choices=("equflashv2", "equflashv2_tapered"), default="equflashv2")
     args = parser.parse_args()
-    train(args.data, args.out, args.steps, args.model)
+    train(args.data, args.out, args.steps)

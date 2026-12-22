@@ -484,7 +484,6 @@ def equflashv2(
     denominator: float = 1.0,
     train_denominator: bool = False,
     normalize_sph: bool = True,
-    legacy: bool = False,
 ) -> ComposableCore:
     """Alternate channelwise convolutions with node feed-forward blocks."""
     from e3nn import o3
@@ -532,7 +531,7 @@ def equflashv2(
         bilinear = nonlinear_type == "bilinear_gate" or (
             feedforward_type == "feedforward" and ff_nonlinear_type == "bilinear_gate"
         )
-        if not legacy and bilinear:
+        if bilinear:
             natural = spherical_harmonics_irreps(lmax, is_parity)
             schedule = [o3.Irreps([(m, ir) for m, ir in layout if ir in natural]) for layout in schedule]
     scalar = o3.Irreps(f"{dim_embedding}x0e")
@@ -552,10 +551,6 @@ def equflashv2(
     )
     hidden = [32, 32] if radial_hidden is None else list(radial_hidden)
     interaction_cls = INTERACTION_TYPES[interaction_type]
-    # Preserve the historical parameter shapes only for explicitly selected
-    # legacy models. Published gates keep every output path, including 0e.
-    nonlinear_kwargs = dict(nonlinear_kwargs or {}, separate=not legacy)
-    ff_nonlinear_kwargs = dict(ff_nonlinear_kwargs or {}, separate=not legacy)
     interactions = []
     feedforwards = []
     for layer in range(num_layers):
@@ -575,7 +570,6 @@ def equflashv2(
                 nonlinear_scale=nonlinear_scale,
                 nonlinear_kwargs=nonlinear_kwargs,
                 after_nonlinear=after_nonlinear,
-                legacy=legacy,
             )
         )
         if feedforward_type == "identity":
