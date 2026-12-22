@@ -11,7 +11,10 @@ from enerzyme.models.mp.basis.envelope import Envelope
 from enerzyme.models.mp.recipe.geometry import Geometry
 
 from .inputs import require
-from .jets import Jet, Linear, balls, bilinear_errors, cat, constant, maximum, multiply, norm, transport_product, zeros
+from .jets import (
+    Jet, Linear, balls, bilinear_errors, cat, constant, dual_product, maximum, multiply,
+    norm, transport_product, zeros,
+)
 from .network import array
 
 SIZES = (3, 5, 7)
@@ -100,14 +103,14 @@ def head_maps(layer, rows):
     maps = [Linear(w.T) for w in array(layer.weight)]
     gain = maximum(m.gain for m in maps)
 
-    def apply(a):
+    def apply(a, transpose=False):
         slices = np.split(a, layer.heads, axis=-1)
-        return np.concatenate([m.apply(s) for m, s in zip(maps, slices, strict=True)], axis=-1)
+        return np.concatenate([m.apply(s, transpose=transpose) for m, s in zip(maps, slices, strict=True)], axis=-1)
 
     result = []
     for x in rows:
         out = Jet(apply(x.a), gain*x.r, gain*x.g, gain*x.gap)
-        result.append(out.transport(x, apply, gain))
+        result.append(out.transport(x, apply, gain, lambda z: apply(z, True)))
     return result
 
 
@@ -123,7 +126,11 @@ def gate(x, y):
     sizes = u, _blocks(x.j), v, maximum(norm(col) for col in y.j.T)
     r, g = bilinear_errors(x, y, *sizes)
     out = Jet(a, r, g, (u+x.r)*y.gap + (v+y.r)*x.gap)
-    return transport_product(out, x, y, *sizes, lambda a, b: gate(Jet(a), Jet(b)).a)
+    def pullback(z):
+        gy = dual_product(z, x.a)
+        return dual_product(z, b), np.stack([gy[:, s].sum(axis=1) for s in SLICES], axis=1)
+
+    return transport_product(out, x, y, *sizes, lambda a, b: gate(Jet(a), Jet(b)).a, pullback)
 
 
 def invariants(layer, rows):
@@ -144,5 +151,8 @@ def invariants(layer, rows):
         sizes = (u, _blocks(x.j))*2
         r, g = bilinear_errors(x, x, *sizes)
         out = Jet(product(x.a, x.a), k*r, k*g, 2*k*(u+x.r)*x.gap)
-        result.append(transport_product(out, x, x, *sizes, product, gain=k))
+        def pullback(z, values=x.a):
+            return (dual_product(np.repeat(z, SIZES, axis=-1), values)*c,)*2
+
+        result.append(transport_product(out, x, x, *sizes, product, pullback, gain=k))
     return result

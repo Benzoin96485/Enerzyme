@@ -6,7 +6,8 @@ from math import factorial
 from flint import arb
 import numpy as np
 
-from .jets import Jet, Source, bilinear_errors, groups, hypot, multiply, norm, transport_product, zeros
+from .angular_output import Wave
+from .jets import Jet, bilinear_errors, dual_product, groups, hypot, multiply, norm, transport_product, zeros
 from .network import array, total
 
 
@@ -16,7 +17,7 @@ def _dyadic(values):
     return [p * (d // q) for p, q in pairs], d
 
 
-def moments(u, weights, order=26, *, angular=False):
+def moments(u, weights, order=26, *, angular=False, bands=None):
     """Exact integer Gram contractions of stored dyadics, then enclosed roots."""
     if order < 1 or u.shape != (weights.numel(), 3) or weights.ndim != 1 or not len(u):
         raise ValueError("Expected a nonempty 3D angular rule and positive expansion order.")
@@ -34,7 +35,7 @@ def moments(u, weights, order=26, *, angular=False):
     mass = arb(sum(map(abs, w))) / denominator
     radius = arb(max(lengths)).sqrt() / scale
     if angular:
-        return _harmonics(dots, scale, denominator, order), mass, radius
+        return _harmonics(dots, scale, denominator, order, bands), mass, radius
     delta = []
     for k in range(order+1):
         # The sphere moment vanishes at odd order. At even order
@@ -51,7 +52,7 @@ def moments(u, weights, order=26, *, angular=False):
     return delta, mass, radius
 
 
-def _harmonics(dots, scale, denominator, order):
+def _harmonics(dots, scale, denominator, order, bands):
     """Angular-only value and gradient factors for each homogeneous power.
 
     Retain the actual lengths of the stored vectors. For fixed k, degree ell
@@ -84,6 +85,8 @@ def _harmonics(dots, scale, denominator, order):
             if gram[k][ell] < 0:
                 raise ArithmeticError("Negative squared harmonic norm.")
             amp = coeff[ell]*(arb(gram[k][ell])/(2**ell*(denominator*scale**k)**2)).sqrt()
+            if bands is not None and not amp == 0:
+                bands[k, ell] = amp.upper()
             value += amp
             # Radial and tangential differentials are orthogonal. A unit
             # tangent of normalized Y_l has squared norm P'_l(1).
@@ -105,23 +108,28 @@ def _contracted(q, k, frequency, rule, distance):
     v[1:] += x[:1]*y[1:, :, ::-1]
     coeff = (u.sum(-1), v[..., 1]-v[..., 0])
     powers = frequency.copy()
+    monomial = frequency.copy()
+    signed = {}
     r = g = arb(0)
     for n, (val, jac) in enumerate(factors[1:], 1):
         if not (val == 0 and jac == 0):
             c = coeff[n % 2] @ powers
+            signed[n] = (coeff[n % 2] @ monomial) * (-1 if n//2 % 2 else 1)
             r += val*distance*abs(c[0])
             g += val*distance*norm(c[1:]) + endpoint*jac*abs(c[0])
         powers *= frequency*distance/(n+1)
+        monomial *= frequency/(n+1)
 
     # The complex Taylor remainder has modulus <= |t|^(K+1)/(K+1)!.
     # Its position derivative drops one order. Use each pair separately.
+    tr = tg = arb(0)
     for h, omega in enumerate(frequency):
         z = abs(omega)*rho
         tail = mass*(z*distance)**order/factorial(order)
         a, b = norm(x[0, h]), norm(y[0, h])
-        r += tail*z*distance*a*b/(order+1)
-        g += tail*z*(endpoint*a*b + distance*(norm(x[1:, h])*b + a*norm(y[1:, h]))/(order+1))
-    return 2*r, 2*g
+        tr += tail*z*distance*a*b/(order+1)
+        tg += tail*z*(endpoint*a*b + distance*(norm(x[1:, h])*b + a*norm(y[1:, h]))/(order+1))
+    return 2*(r+tr), 2*(g+tg), signed, (2*tr, 2*tg)
 
 
 def defects(rule, frequency, distance):
@@ -147,7 +155,11 @@ def head_dot(x, y, heads):
     sizes = u, groups(x.j, heads), v, groups(y.j, heads)
     r, g = bilinear_errors(x, y, *sizes)
     out = Jet(z.sum(axis=-1), r, g, (u+x.r)*y.gap + (v+y.r)*x.gap)
-    return transport_product(out, x, y, *sizes, lambda a, b: head_dot(Jet(a), Jet(b), heads).a)
+    def pullback(z):
+        return (dual_product(z[..., None], b).reshape(x.a.shape),
+                dual_product(z[..., None], a).reshape(y.a.shape))
+
+    return transport_product(out, x, y, *sizes, lambda a, b: head_dot(Jet(a), Jet(b), heads).a, pullback)
 
 
 def _rotate(phase, k):
@@ -166,8 +178,13 @@ def _rotate(phase, k):
     result = Jet(out.reshape(k.a.shape), r, g, (pv+phase.r)*k.gap)
     if not k.terms or not (phase.r == 0 and phase.g == 0):
         return result
+    def pullback(z):
+        conjugate = phase.a.copy()
+        conjugate[..., 1] *= -1
+        return (_rotate(Jet(conjugate), Jet(z)).a,)
+
     return result.track({s: _rotate(phase, Jet(a)).a for s, a in k.terms.items()},
-                        pv*k.rem.r, pv*k.rem.g + pj*k.rem.r)
+                        pv*k.rem.r, pv*k.rem.g + pj*k.rem.r, parents=(k,), pullback=pullback)
 
 
 class PlaneWaves:
@@ -178,7 +195,9 @@ class PlaneWaves:
         self.fixed_pose = fixed_pose
         if not fixed_pose:
             self.rule = moments(layer._grid_u, layer._grid_w)
-            self.angular = moments(layer._grid_u, layer._grid_w, angular=True)
+            self.bands = {}
+            self.angular = moments(layer._grid_u, layer._grid_w, angular=True, bands=self.bands)
+            self.table = (tuple(layer._grid_u.flatten().tolist()), tuple(layer._grid_w.tolist()))
         self.u, self.w = array(layer._grid_u), array(layer._grid_w)
         self.freq = array(layer.frequencies)
         if self.freq.shape != (layer.num_features_qk//2,):
@@ -190,7 +209,8 @@ class PlaneWaves:
         base = head_dot(q, _rotate(phase, k), 1)
         if i == j or self.fixed_pose:
             return base
-        r, g = _contracted(q, k, self.freq, self.angular, norm(self.pos[j]-self.pos[i]))
+        d = self.pos[j]-self.pos[i]
+        r, g, coeff, tail = _contracted(q, k, self.freq, self.angular, norm(d))
         # For varying q,k the exact finite phase operator is block diagonal.
         # Bound its norm by absolute mass, independently of channel count.
         _, mass, rho = self.angular
@@ -204,9 +224,10 @@ class PlaneWaves:
         terms = static.terms.copy()
         unit = zeros(out.a.shape)
         unit[0] = arb(1)
-        terms[Source(r, g)] = unit
-        return out.track(terms, static.rem.r + phase.r*dr,
-                         static.rem.g + phase.r*dg + phase.g*dr)
+        terms[Wave(r, g, self.table, self.bands, i, j, d, coeff, tail)] = unit
+        mixed = phase.r*dr, phase.r*dg + phase.g*dr
+        return out.track(terms, static.rem.r + mixed[0], static.rem.g + mixed[1],
+                         parents=(static,), pullback=lambda z: (z,), local=mixed)
 
     def phase(self, i, j):
         if (i, j) in self.cache:

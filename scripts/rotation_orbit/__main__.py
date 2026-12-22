@@ -133,6 +133,18 @@ def compiled_reference(model, data, report, *, response=None):
 
     result = execute(model, data, record)
     report["energy"] = radii([result])
+    if result.terms:
+        from .angular_output import output_bounds
+
+        tight = output_bounds(result)
+        if tight["waves"]:
+            row = report["energy"]
+            row["independent"] = dict(row)
+            row.update(value=upward(tight["value"]), jacobian=upward(tight["jacobian"]),
+                       angular_sources=tight["waves"], angular_tables=tight["tables"],
+                       forward_remainder=dict(value=upward(2*result.rem.r), jacobian=upward(2*result.rem.g)))
+            for section in ("angular", "reverse"):
+                row[section] = {k: upward(tight[f"{section}_{k}"]) for k in ("value", "jacobian")}
     if response is not None:
         response.update(max_response(model, data, result))
     return float(result.v[0]), -torch.tensor(result.j.astype(float).reshape(data["Ra"].shape))

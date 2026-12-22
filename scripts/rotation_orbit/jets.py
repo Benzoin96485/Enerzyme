@@ -65,6 +65,9 @@ class Variation:
     terms: dict
     r: arb
     g: arb
+    parents: tuple = ()
+    pullback: object = None
+    local: tuple = ()
 
 
 @dataclass
@@ -85,7 +88,7 @@ class Jet:
     def rem(self):
         return self if self.variation is None else self.variation
 
-    def track(self, terms, r, g):
+    def track(self, terms, r, g, *, parents=(), pullback=None, local=(arb(0), arb(0))):
         # Coefficients carry their own spatial derivatives. One source
         # may enter many paths. Sum its signed coefficients before norms.
         if not terms or len(terms) > 32:
@@ -95,12 +98,14 @@ class Jet:
             gain = norm(a[0])
             rv += gain*source.r
             gv += gain*source.g + norm(a[1:])*source.r
-        return Jet(self.a, self.r.min(rv).upper(), self.g.min(gv).upper(), self.gap, Variation(terms, r, g))
+        info = Variation(terms, r, g, parents, pullback, local)
+        return Jet(self.a, self.r.min(rv).upper(), self.g.min(gv).upper(), self.gap, info)
 
-    def transport(self, x, fn, gain):
+    def transport(self, x, fn, gain, transpose):
         if not x.terms:
             return self
-        return self.track({s: fn(a) for s, a in x.terms.items()}, gain*x.rem.r, gain*x.rem.g)
+        return self.track({s: fn(a) for s, a in x.terms.items()}, gain*x.rem.r, gain*x.rem.g,
+                          parents=(x,), pullback=lambda z: (transpose(z),))
 
     @property
     def v(self):
@@ -114,7 +119,12 @@ class Jet:
         return Jet(self.a.reshape(len(self.a), *shape), self.r, self.g, self.gap)
 
     def part(self, key):
-        return Jet(self.a[..., key], self.r, self.g, self.gap).transport(self, lambda a: a[..., key], 1)
+        def put(z):
+            a = zeros(self.a.shape)
+            a[..., key] = z
+            return a
+
+        return Jet(self.a[..., key], self.r, self.g, self.gap).transport(self, lambda a: a[..., key], 1, put)
 
     def __add__(self, other):
         if self.a.shape != other.a.shape:
@@ -125,11 +135,12 @@ class Jet:
         terms = self.terms.copy()
         for s, a in other.terms.items():
             terms[s] = terms.get(s, 0) + a
-        return out.track(terms, self.rem.r + other.rem.r, self.rem.g + other.rem.g)
+        return out.track(terms, self.rem.r + other.rem.r, self.rem.g + other.rem.g,
+                         parents=(self, other), pullback=lambda z: (z, z))
 
     def scale(self, factor):
         out = Jet(self.a * factor, self.r * abs(factor), self.g * abs(factor), self.gap * abs(factor))
-        return out.transport(self, lambda a: a*factor, abs(factor))
+        return out.transport(self, lambda a: a*factor, abs(factor), lambda z: z*factor)
 
 
 def constant(value, dim):
@@ -146,7 +157,9 @@ def cat(xs, axis=-1):
     keys = dict.fromkeys(s for x in xs for s in x.terms)
     terms = {s: np.concatenate([x.terms[s] if s in x.terms else zeros(x.a.shape) for x in xs], axis)
              for s in keys}
-    return out.track(terms, hypot(x.rem.r for x in xs), hypot(x.rem.g for x in xs))
+    cuts = np.cumsum([x.a.shape[axis] for x in xs])[:-1]
+    return out.track(terms, hypot(x.rem.r for x in xs), hypot(x.rem.g for x in xs),
+                     parents=tuple(xs), pullback=lambda z: np.split(z, cuts, axis=axis))
 
 
 class Linear:
@@ -157,18 +170,27 @@ class Linear:
         self.bias = bias
         self.gain = spectral(self.w)
 
-    def apply(self, a, *, offset=True):
-        if a.shape[-1] != self.w.nrows():
+    def apply(self, a, *, offset=True, transpose=False):
+        w = self.w.transpose() if transpose else self.w
+        if a.shape[-1] != w.nrows():
             raise ValueError("incompatible linear map")
-        out = matrix(a.reshape(-1, a.shape[-1])) * self.w
-        b = np.array(out.entries(), dtype=object).reshape(*a.shape[:-1], self.w.ncols())
-        if offset and self.bias is not None:
+        out = matrix(a.reshape(-1, a.shape[-1])) * w
+        b = np.array(out.entries(), dtype=object).reshape(*a.shape[:-1], w.ncols())
+        if offset and not transpose and self.bias is not None:
             b[0] += self.bias
         return b
 
     def __call__(self, x):
         out = Jet(self.apply(x.a), self.gain * x.r, self.gain * x.g, self.gain * x.gap)
-        return out.transport(x, lambda a: self.apply(a, offset=False), self.gain)
+        return out.transport(x, lambda a: self.apply(a, offset=False), self.gain,
+                             lambda z: self.apply(z, transpose=True))
+
+
+def dual_product(a, b):
+    """Multiply coordinate jets with broadcastable trailing axes."""
+    v = a * b[:1]
+    v[1:] += a[:1] * b[1:]
+    return v
 
 
 def _activation(v, *, sigmoid, slope):
@@ -220,7 +242,12 @@ def activate(x, *, sigmoid=False, slope=0):
     rv = full*x.rem.r + curvature*norm(square)/2
     gv = (full*x.rem.g + curvature*x.rem.r*(groups(x.j, dy.size)+maximum(speed.flat))
           + curvature*norm(extent*speed) + 9*norm(x.j*square)/16)
-    return out.track(terms, r.min(rv), g.min(gv))
+    # The reverse pass uses the Taylor remainder on the *whole*
+    # perturbation. The forward channel-wise bound above is independent.
+    slope_jet = np.concatenate([dy[None], d2*x.j])
+    local = (curvature*x.r**2/2, curvature*x.r*x.g + 9*groups(x.j, dy.size)*x.r**2/16)
+    return out.track(terms, r.min(rv), g.min(gv), parents=(x,),
+                     pullback=lambda z: (dual_product(z, slope_jet),), local=local)
 
 
 def normalized_scores(x, radial, projection, gain, bias, eps, slope, weights):
@@ -323,7 +350,7 @@ def bilinear_errors(x, y, xv, xj, yv, yj):
     return r, g
 
 
-def transport_product(out, x, y, xv, xj, yv, yj, product, gain=1):
+def transport_product(out, x, y, xv, xj, yv, yj, product, pullback, gain=1):
     """First variation of a bilinear map. Keep all mixed terms in the remainder."""
     if not x.terms and not y.terms:
         return out
@@ -332,7 +359,8 @@ def transport_product(out, x, y, xv, xj, yv, yj, product, gain=1):
         terms[s] = terms.get(s, 0) + product(x.a, b)
     r = xv*y.rem.r + yv*x.rem.r + x.r*y.r
     g = xv*y.rem.g + xj*y.rem.r + yv*x.rem.g + yj*x.rem.r + x.g*y.r + x.r*y.g
-    return out.track(terms, gain*r, gain*g)
+    return out.track(terms, gain*r, gain*g, parents=(x, y), pullback=pullback,
+                     local=(gain*x.r*y.r, gain*(x.g*y.r + x.r*y.g)))
 
 
 def multiply(x, y):
@@ -346,7 +374,12 @@ def multiply(x, y):
     sizes = xv, groups(x.j, n), yv, groups(y.j, n)
     r, g = bilinear_errors(x, y, *sizes)
     out = Jet(a.reshape(x.a.shape), r, g, (xv + x.r) * y.gap + (yv + y.r) * x.gap)
-    return transport_product(out, x, y, *sizes, lambda a, b: multiply(Jet(a), Jet(b)).a)
+    def pullback(z):
+        z = z.reshape(shape)
+        return (dual_product(z, v).reshape(x.a.shape),
+                dual_product(z, u).sum(axis=(1, 3)).reshape(y.a.shape))
+
+    return transport_product(out, x, y, *sizes, lambda a, b: multiply(Jet(a), Jet(b)).a, pullback)
 
 
 def _restore_maximum(result, z, m, p0, null, gz, branches):
