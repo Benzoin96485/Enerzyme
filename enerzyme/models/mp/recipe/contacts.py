@@ -175,7 +175,7 @@ def balance(data, events):
     )
 
 
-def _pipeline_evaluator(model, numbers, pairs, radius, scale):
+def _pipeline_evaluator(model, numbers, pairs, radius, scale, hoh_o_mask=None):
     """Isolate training state, precision, mode and gradients from probing."""
     import torch
     from ..calibration import _copy_model
@@ -185,6 +185,7 @@ def _pipeline_evaluator(model, numbers, pairs, radius, scale):
     probe = _copy_model(model).double().eval().requires_grad_(False)
     device = next(probe.parameters(), torch.empty(0)).device
     z = torch.tensor(numbers, device=device, dtype=torch.long)
+    mask = None if hoh_o_mask is None else torch.tensor(hoh_o_mask, device=device, dtype=torch.bool)
 
     def evaluate(frames):
         energies, forces = [], []
@@ -201,6 +202,8 @@ def _pipeline_evaluator(model, numbers, pairs, radius, scale):
                 idx_i=torch.as_tensor(target[order], device=device),
                 idx_j=torch.as_tensor(source[order], device=device),
             )
+            if mask is not None:
+                data["hoh_o_mask"] = mask
             if pairs.periodic:
                 data["offsets"] = torch.as_tensor(offsets[order], device=device)
             with torch.enable_grad():
@@ -226,6 +229,7 @@ def calibrate_continuity(
     *,
     atomic_numbers=None,
     cell=None,
+    hoh_o_mask=None,
     cutoff=None,
     evaluate=None,
     energy_scale=1.0,
@@ -234,6 +238,7 @@ def calibrate_continuity(
     total_energy=None,
     order=1,
     max_neighbors=None,
+    external_cutoff=None,
     suggest=False,
 ):
     """Measure isolated radius crossings without changing the static verdict.
@@ -241,6 +246,7 @@ def calibrate_continuity(
     Supply unwrapped [frame, atom, 3] coordinates, and optionally a fixed
     periodic [3,3] row-vector cell. The default evaluator uses a private
     FP64 copy of an atomic layer pipeline and requires atomic_numbers.
+    For water-dependent role graphs supply the fixed oxygen mask hoh_o_mask.
     A custom evaluate(batch) must return energies [B] and forces [B,N,3]
     in mutually consistent units, rebuilding its own graph for each frame.
     total_energy, when supplied, includes kinetic energy. Its units and those
@@ -251,7 +257,9 @@ def calibrate_continuity(
     """
     from ase import Atoms
 
-    report = explain_continuity(model, order=order, max_neighbors=max_neighbors, suggest=suggest)
+    report = explain_continuity(
+        model, order=order, max_neighbors=max_neighbors, external_cutoff=external_cutoff, suggest=suggest
+    )
     x = np.asarray(frames, dtype=np.float64)
     if x.ndim != 3 or x.shape[0] < 2 or not x.shape[1] or x.shape[2] != 3 or not np.isfinite(x).all():
         raise ValueError("expected finite [frames, atoms, 3] positions and at least two frames")
@@ -275,10 +283,23 @@ def calibrate_continuity(
     z = np.asarray(atomic_numbers)
     if z.shape != (x.shape[1],) or not np.issubdtype(z.dtype, np.integer) or np.any(z <= 0):
         raise ValueError("expected positive integer atomic numbers for each atom")
+    if hoh_o_mask is not None:
+        hoh_o_mask = np.asarray(hoh_o_mask)
+        if (
+            evaluate is not None
+            or hoh_o_mask.shape != z.shape
+            or not np.all((hoh_o_mask == 0) | ((hoh_o_mask == 1) & (z == 8)))
+        ):
+            raise ValueError("hoh_o_mask must mark fixed oxygen atoms for built-in evaluation")
+    # All these incidences are rebuilt by the pipeline from the full parent
+    # list. Several legs can refer to a single physical crossing.
     atomic = {
         i: c
         for i, c in enumerate(report["checks"])
-        if c["graph"] == "short" or c["reason"] == "hard_multipole_cutoff"
+        if c["graph"] in {"short", "triplet", "bond_angle"}
+        or c["graph"].startswith(("edges:", "angles:", "torsions:"))
+        or c["reason"] == "hard_multipole_cutoff"
+        or (c["graph"] == "long" and external_cutoff is not None)
     }
     cutoffs = {c["cutoff"] for c in atomic.values() if c["cutoff"] is not None}
     if cutoff is None:
@@ -295,9 +316,11 @@ def calibrate_continuity(
         ):
             raise ValueError("capped or additional graphs require a graph-aware evaluate callback")
         # An inner block can disappear while the outer graph still needs edges.
-        radius = max(radius, (getattr(model, "recipe_spec", None) or {}).get("cutoff", 0.0))
+        radius = external_cutoff or max(
+            radius, (getattr(model, "recipe_spec", None) or {}).get("cutoff", 0.0)
+        )
         pairs = Pairs(atoms, cutoff, outer=radius)
-        evaluate = _pipeline_evaluator(model, z, pairs, radius, energy_scale)
+        evaluate = _pipeline_evaluator(model, z, pairs, radius, energy_scale, hoh_o_mask)
     else:
         if energy_scale != 1.0:
             raise ValueError("scale predictions in the evaluate callback")

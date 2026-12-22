@@ -81,6 +81,7 @@ def _trajectory_report(core, args, options):
             data["R"],
             atomic_numbers=data["z"],
             cell=data.get("cell"),
+            hoh_o_mask=data.get("hoh_o_mask"),
             cutoff=args.probe_cutoff,
             energy_scale=float(scale),
             total_energy=total,
@@ -94,7 +95,12 @@ def _continuity_report(spec, entry, args):
     if entry is None and getattr(args, "ff", None):
         raise ValueError("--ff requires a Modelhub document")
     order = 1 if args.continuity_order is None else args.continuity_order
-    options = dict(order=order, max_neighbors=args.max_neighbors, suggest=getattr(args, "suggest", False))
+    options = dict(
+        order=order,
+        max_neighbors=args.max_neighbors,
+        external_cutoff=getattr(args, "external_cutoff", None),
+        suggest=getattr(args, "suggest", False),
+    )
     if getattr(args, "trajectory", None):
         if entry is None:
             raise ValueError("--trajectory needs a complete Modelhub pipeline")
@@ -136,6 +142,7 @@ def _add_continuity_arguments(parser):
         help="test energy (0), force (1, default) or Hessian (2) continuity",
     )
     parser.add_argument("--max-neighbors", type=int, help="external graph builder's hard neighbor cap")
+    parser.add_argument("--external-cutoff", type=float, help="actual radius of a supplied edge_set=lr list")
     parser.add_argument("--suggest", action="store_true", help="explain design changes without applying them")
     parser.add_argument("--trajectory", help="NPZ with unwrapped R, z and optional fixed periodic cell")
     parser.add_argument("--checkpoint", help="matching PyTorch weights for --trajectory")
@@ -165,6 +172,7 @@ def _validate_continuity_options(parser, args):
         parser.error("--continuity requires separate JSON output")
     if not args.continuity and (
         args.suggest or args.trajectory or args.continuity_order is not None or args.max_neighbors is not None
+        or args.external_cutoff is not None
     ):
         parser.error("topology options require --continuity")
 

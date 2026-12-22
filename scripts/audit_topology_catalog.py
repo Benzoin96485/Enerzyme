@@ -16,6 +16,23 @@ from enerzyme.models.mp.recipe.ir import load_model_document
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def default_entry(spec):
+    """Mirror the standalone recipe's default energy stack for a separate check."""
+    from enerzyme.models.presets.recipe import default_layers
+
+    return dict(
+        architecture="recipe",
+        layers=default_layers(spec),
+        build_params=dict(
+            dim_embedding=spec["channels"],
+            num_rbf=spec["num_rbf"],
+            max_Za=94,
+            cutoff_sr=spec["cutoff"],
+            recipe=spec,
+        ),
+    )
+
+
 def catalog(order=1, *, suggest=False):
     options = SimpleNamespace(
         continuity_order=order,
@@ -30,7 +47,12 @@ def catalog(order=1, *, suggest=False):
     reports = {}
     for path in sorted(path for pattern in patterns for path in ROOT.glob(pattern)):
         spec, entry = load_model_document(path)
-        reports[str(path.relative_to(ROOT))] = _continuity_report(spec, entry, options)
+        report = _continuity_report(spec, entry, options)
+        if entry is None and report.get("design", {}).get("input_contract"):
+            # Keep the standalone result. An arbitrary user-supplied RBF may
+            # have different support from the example's default embedding.
+            report["default_pipeline"] = _continuity_report(spec, default_entry(spec), options)
+        reports[str(path.relative_to(ROOT))] = report
         # Some pipelines contain large modules with cyclic references.
         gc.collect()
     return reports
@@ -40,6 +62,7 @@ def summary(path, report, prior):
     checks = report["checks"]
     counts = Counter(c["status"] for c in checks)
     example = next((c for c in checks if c["status"] == report["status"]), {})
+    contract = report.get("design", {}).get("input_contract") or {}
     row = dict(
         configuration=path,
         order=report["order"],
@@ -47,6 +70,9 @@ def summary(path, report, prior):
         status=report["status"],
         source=report["source"],
         candidate=report.get("design", {}).get("candidate") is not None,
+        input_field=contract.get("field"),
+        required_power=contract.get("min_power"),
+        default_pipeline_status=report.get("default_pipeline", {}).get("status"),
     )
     for status in ("guarded", "risk", "unknown"):
         row[status + "_checks"] = counts[status]

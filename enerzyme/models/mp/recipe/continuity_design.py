@@ -3,14 +3,23 @@
 from copy import deepcopy
 from types import SimpleNamespace
 
-from .continuity import _SUM, _layers, explain_continuity
+from .continuity import _POWERS, _SUM, _layers, explain_continuity
 from .ir import _instructions, check_recipe
 
 _ADVICE = {
+    "nonzero_radial": ("gate_basis", "Supply a windowed expansion or gate the affected edge path."),
     "affine_bias": ("gate_projection", "Apply the window after the last affine projection on this path."),
     "ungated_message": ("gate_message", "Multiply the message by a matching window before aggregation."),
     "last_neighbor": ("gate_message", "Gate the normalized message and probe removal of the last neighbor."),
     "insufficient_order": ("increase_order", "Use a window with a zero of higher order at this radius."),
+    "external_topology": (
+        "declare_radius",
+        "Provide the input list radius with external_cutoff and check any neighbor cap.",
+    ),
+    "window_radius_mismatch": (
+        "match_radius",
+        "Check both sides of the external list radius. An unclamped window can reopen.",
+    ),
     "window_too_wide": ("match_radius", "Match the window to this graph's shorter cutoff."),
     "nonzero_window": ("match_radius", "Choose a window that vanishes at this graph's cutoff."),
     "mean_degree": (
@@ -48,13 +57,19 @@ def _gate(spec, program, row, at_sum):
     if row["graph"] != "short" or row.get("operation") not in _SUM | {"transport_sum"} or row.get("role"):
         return None
     path = row["path"]
-    if row["reason"] == "affine_bias" and len(path) >= 2 and not at_sum:
+    if (
+        row["reason"] in {"affine_bias", "nonzero_radial", "unspecified_radial_gate"}
+        and len(path) >= 2
+        and not at_sum
+    ):
         source, target = path[:2]
     elif row["operation"] in _SUM and row["reason"] in {
         "affine_bias",
         "insufficient_order",
         "ungated_message",
         "last_neighbor",
+        "unspecified_radial_gate",
+        "nonzero_radial",
     }:
         op = next((op for op in program.ops if op.name == row["output"]), None)
         if op is None:
@@ -92,7 +107,7 @@ def _candidate(model, report, max_neighbors, *, at_sum=False):
     # Prefer the actual layer envelope only if no existing consumer would change.
     if (
         spec["schema"] == 2
-        and "cutoff_values_sr" in windows
+        and windows.get("cutoff_values_sr") is not None
         and not any(k.startswith("window_") for k in spec)
         and not any("window" in op.inputs for p in programs.values() for op in p.ops)
     ):
@@ -101,7 +116,11 @@ def _candidate(model, report, max_neighbors, *, at_sum=False):
     seen = set()
     for row in report["checks"]:
         key = (row.get("block"), row.get("output"))
-        if row["status"] != "risk" or key in seen or key[0] not in programs:
+        if (
+            (row["status"] != "risk" and row["reason"] != "unspecified_radial_gate")
+            or key in seen
+            or key[0] not in programs
+        ):
             continue
         seen.add(key)
         edit = _gate(spec, programs[key[0]], row, at_sum)
@@ -134,6 +153,44 @@ def _candidate(model, report, max_neighbors, *, at_sum=False):
     )
 
 
+def _input_contract(model, report, max_neighbors):
+    """Find a sufficient upstream interface without changing the diagnosis."""
+    from .continuity import _inspect
+
+    if report["source"] != "recipe" or report["status"] != "unknown":
+        return None
+    missing = [c for c in report["checks"] if c["status"] == "unknown"]
+    inputs = {
+        (c["path"][0], c["cutoff"])
+        for c in missing
+        if c["reason"] in {"unspecified_radial_gate", "external_window"}
+    }
+    if len(inputs) != 1:
+        return None
+    field, cutoff = inputs.pop()
+    if field not in {"rbf", "edge_envelope_weight", "cutoff_values_sr"} or cutoff is None:
+        return None
+    # Use representatives of orders 1, 2, 3. Re-run every operation,
+    # including products where several factors may share a single input.
+    for kind in ("bessel_root", "cosine", "polynomial"):
+        trial = _inspect(
+            model,
+            report["order"],
+            max_neighbors,
+            external_cutoff=report.get("external_cutoff"),
+            assumed_input=(field, kind, cutoff),
+        )
+        if trial["status"] == "guarded":
+            return dict(
+                field=field,
+                cutoff=cutoff,
+                min_power=_POWERS[kind],
+                requires_external_radius_graph=any(c["reason"] == "external_topology" for c in missing),
+                verified=False,
+            )
+    return None
+
+
 def design_advice(model, report, max_neighbors):
     actions = []
     for i, row in enumerate(report["checks"]):
@@ -144,20 +201,25 @@ def design_advice(model, report, max_neighbors):
             "Check graph construction and the affected rows before changing the message.",
         )
         action, message = _ADVICE.get(row["reason"], fallback)
-        if row.get("leg"):
+        if row.get("leg") and row["graph"] != "triplet":
+            action, message = (
+                "inspect_view_leg",
+                "Check the radial input and row map for this leg at the reported view radius.",
+            )
+        elif row.get("leg"):
             action, message = (
                 "inspect_triplet_leg",
                 "Check the window on the reported triplet leg at its own radius.",
             )
         actions.append(dict(check=i, action=action, advice=message))
     candidate = None
-    if (
-        actions
-        and report["status"] == "risk"
-        and not any(row["status"] == "unknown" for row in report["checks"])
+    if actions and not any(
+        row["status"] == "unknown" and row["reason"] != "unspecified_radial_gate" for row in report["checks"]
     ):
         candidate = _candidate(model, report, max_neighbors)
         if candidate is None:
             # Several independent biased paths may feed the same receiver.
             candidate = _candidate(model, report, max_neighbors, at_sum=True)
-    return dict(actions=actions, candidate=candidate)
+    return dict(
+        actions=actions, candidate=candidate, input_contract=_input_contract(model, report, max_neighbors)
+    )

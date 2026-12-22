@@ -142,7 +142,8 @@ def test_local_cartesian_and_density_ops():
     for name in ("cace", "cace_ethanol"):
         model = pipeline(name)
         audit = explain_continuity(model)
-        assert audit["status"] == "unknown"
+        assert audit["status"] == "guarded"
+        assert explain_continuity(model.recipe_spec)["status"] == "unknown"
         assert not any(c["reason"] == "unknown_row_coupling" for c in audit["checks"])
         spec = deepcopy(model.recipe_spec)
         spec.pop("window_input")

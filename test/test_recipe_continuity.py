@@ -224,8 +224,8 @@ def test_unavailable_pipeline_and_opaque_topology(monkeypatch, capsys):
     with pytest.raises(ValueError, match="missing recipe fields"):
         explain_continuity({})
     report = explain_continuity(load_recipe(CONFIG / "recipes/mobile_sites.yaml"))
-    assert any(row["reason"] == "unsupported_topology" for row in report["checks"])
-    assert report["status"] != "guarded"
+    assert report["status"] == "guarded"
+    assert all("support" in row["path"] for row in report["checks"])
 
 
 def one_leg(leg, *, radius=4.0, window=4.0):
@@ -316,7 +316,7 @@ def test_line_graph_and_path_templates():
         ("dpa4", "guarded"),
         ("dpa4c", "guarded"),
         # This native default builds additional graph views beyond recipe_gemnet.yaml.
-        ("gemnet", "unknown"),
+        ("gemnet", "guarded"),
     ],
 )
 def test_named_topology_templates(name, expected):
@@ -324,7 +324,7 @@ def test_named_topology_templates(name, expected):
     assert report["source"] == "native_template"
     assert report["status"] == expected
     if name == "gemnet":
-        assert any(row["reason"] == "unsupported_topology" for row in report["checks"])
+        assert {row["graph"] for row in report["checks"]} == {"edges:main", "angles:triplet"}
 
 
 def test_inner_and_outer_contact_limits():

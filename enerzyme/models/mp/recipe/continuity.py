@@ -7,6 +7,7 @@ factored out of each edge value. Never specialize to current parameter values.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from functools import partial
 
@@ -59,6 +60,8 @@ _PRODUCT = {
     "bilinear",
     "channel_product",
     "weighted_channels",
+    "irreps_scale",
+    "order_contract",
 }
 _MIX = {"add", "sub", "concat", "so2_merge", "so2_complex"}
 _PRESERVE = {
@@ -95,6 +98,7 @@ _PRESERVE = {
     "edge_reverse",
     "shell_scale",
     "tanh_channel_scale",
+    "silut",
 }
 _AFFINE = {"linear", "radial_mlp", "layer_norm", "so2_linear", "irreps_linear_rs", "irreps_affine"}
 _FREE = {
@@ -111,6 +115,7 @@ _FREE = {
     "softplus",
     "harmonics",
     "unit_harmonics",
+    "cartesian_dyad",
 }
 # The value's order is unknown, but the operation cannot couple different
 # neighbors. A subsequent explicit window can still protect the reduction.
@@ -118,7 +123,6 @@ _LOCAL = {
     "sphere_gate",
     "so3_linear",
     "mix_modes",
-    "cartesian_dyad",
     "channel_max",
     "rejection_inner",
     "irreps_sigmoid_gate",
@@ -127,7 +131,6 @@ _LOCAL = {
     "head_score",
     "head_norm",
     "s2_swiglu",
-    "gated_mlp",
     "dynamic_degree_mix",
     "focus_gate",
     "focus_so2_linear",
@@ -143,12 +146,15 @@ _LOCAL = {
     "zero_linear",
     "cartesian_harmonics",
     "cartesian_basis",
-    "cartesian_powers",
+    "pair_radial_mlp",
+    "pair_distance",
+    "site_vectors",
+    "windowed_sine",
+    "power_window",
     "polynomial_harmonics",
     "split_degrees",
     "switch_window",
     "abs",
-    "silut",
     "where_lt",
 }
 
@@ -158,12 +164,45 @@ class _Fact:
     power: int | None
     reason: str
     path: tuple[str, ...]
+    # A packed field can contain both gates and raw channels. Mixing channels
+    # drops the partition, while a direct split retains the selected columns.
+    columns: tuple[_Fact, ...] = ()
 
     def via(self, name):
         return _Fact(self.power, self.reason, (*self.path, name))
 
 
+@dataclass(frozen=True)
+class _Columns:
+    fields: tuple
+
+    def at(self, name, cutoff):
+        columns = []
+        for width, field, kind, radius in self.fields:
+            fact = (
+                _window(field, kind, radius, cutoff)
+                if radius is not None
+                else _Fact(None if kind.startswith("unknown_") else 0, kind, (field,))
+            )
+            columns.extend([fact] * width)
+        return _packed(name, columns)
+
+
+def _packed(name, columns):
+    weakest = _weakest(columns)
+    return _Fact(weakest.power, weakest.reason, (*weakest.path, name), tuple(columns))
+
+
 def _window(name, kind, radius, boundary):
+    if kind == "unclamped_cosine":
+        # A bare cosine reopens beyond its first zero. The caller owns the
+        # list, so even a wider radius needs a separate check.
+        if radius != boundary:
+            return _Fact(0, "window_radius_mismatch", (name,))
+        kind = "cosine"
+    if kind == "raw_gaussian":
+        # The centers depend on a length scale, but the basis has no compact support.
+        return _Fact(0, "nonzero_radial", (name,))
     if kind not in _POWERS:
         return _Fact(None, "unknown_window", (name,))
     if radius > boundary:
@@ -199,6 +238,26 @@ def _edge(op, name, facts, cutoff):
         # Only a switch on the unmodified distance identifies this boundary.
         family = "c3" if op.literal["order"] == 3 else "smoothstep"
         return _window(name, family, op.literal["cutoff"], cutoff)
+    if kind in {"power_window", "windowed_sine"} and op.inputs == ("bond_length",):
+        radius = op.literal["cutoff"]
+        if radius > cutoff:
+            return _Fact(0, "window_too_wide", (name,))
+        # Ignore the additional sine zero. Modes can be rounded.
+        power = op.literal.get("power", 6) if radius == cutoff else 3
+        return _Fact(power, "window", (name,))
+    if kind == "gated_mlp":
+        # The value branch has a zero-preserving activation. LayerNorm can
+        # introduce a shift. Batch statistics can also couple surviving rows.
+        if op.literal.get("norm") == "batch":
+            return None
+        if op.literal["bias"] or op.literal.get("norm") == "layer":
+            return _Fact(0, "affine_bias", (name,))
+        return facts[0].via(name)
+    if kind == "cartesian_powers":
+        # The degree-zero component is the weight itself.
+        return facts[1].via(name)
+    if kind in {"species_select", "where_lt"}:
+        return _weakest(facts[-2:]).via(name)
     if kind == "shell_decay":
         # exp(-r / r0) is finite and nonzero. Only density and window
         # contribute powers, even if the distance argument itself tends to zero.
@@ -278,6 +337,11 @@ def _edge_readout(model, features):
 
 
 def _layers(core):
+    from ...layers.camp_radial import CAMPRadialLayer
+    from ...layers.dpa3_radial import DPA3RadialLayer
+    from ...layers.gaussian_filters import FACTORadialLayer
+    from ...layers.radial_window import RadialWindowLayer
+    from ...layers.xpainn_embedding import XPaiNNEmbeddingLayer
     from ...layers.dpa4_radial import DPA4ProjectionLayer, DPA4RadialLayer
     from ...layers.dpa4c_radial import DPA4CRadialLayer
     from ...layers.geometry import EdgeEnvelopeLayer, RadiusGraphLayer, RangeSeparationLayer
@@ -287,6 +351,7 @@ def _layers(core):
         BaseRBF,
         BesselRBFLayer,
         ExpNormalSmearing,
+        GaussianRBFLayer,
         PathRadialLayer,
         SphericalBesselRadialLayer,
         SphericalBesselRBFLayer,
@@ -304,8 +369,9 @@ def _layers(core):
         radial = getattr(layer, "_name_mapping", {}).get("rbf", "rbf")
         if isinstance(layer, RangeSeparationLayer):
             radii.append(layer.cutoff_sr)
-            if layer.cutoff_fn is not None:
-                windows["cutoff_values_sr"] = transition(layer)
+            # The optional field can fall back to the recipe's own window
+            # when this range layer does not emit a weight (see _window_values).
+            windows["cutoff_values_sr"] = transition(layer) if layer.cutoff_fn is not None else None
         elif isinstance(layer, RadiusGraphLayer):
             radii.append(layer.cutoff)
             if layer.max_num_neighbors is not None:
@@ -326,6 +392,50 @@ def _layers(core):
             # The exponent is inside the cosine. Every projected channel,
             # including its bias, is multiplied by this double zero.
             windows[radial] = ("cosine", layer.cutoff_sr)
+        elif type(layer) is XPaiNNEmbeddingLayer and hasattr(layer, "embedding"):
+            # The optional upstream module returns an unclipped gate on the
+            # caller's list. Only recognize the inspected implementation.
+            try:
+                from xequinet.nn.rbf import CosineCutoff
+                from xequinet.nn.xpainn import XEmbedding
+            except ImportError:
+                continue
+            if type(layer.embedding) is XEmbedding and type(layer.embedding.cutoff_fn) is CosineCutoff:
+                windows["edge_envelope_weight"] = ("unclamped_cosine", layer.embedding.cutoff_fn.cutoff)
+        elif type(layer) is RadialWindowLayer:
+            # Attenuation alone is not a cutoff. With the explicit envelope
+            # the previous expansion need only be bounded here.
+            if layer.envelope == "polynomial":
+                windows[radial] = ("polynomial_p", layer.cutoff_sr)
+        elif type(layer) is FACTORadialLayer and layer.filters is not None:
+            from ...facto.geometry import FACTOFilters
+
+            filters = layer.filters
+            if type(filters) is not FACTOFilters:
+                continue
+            windows["edge_envelope_weight"] = ("facto", filters.cutoff)
+            if all(_projection_issue(m) is None for m in filters.tensor_filters):
+                windows[radial] = ("facto", filters.cutoff)
+        elif type(layer) is DPA3RadialLayer and layer.num_rbf is not None:
+            windows[radial] = _Columns(
+                (
+                    (1, "distance", "ungated_message", None),
+                    (1, "edge_switch", layer.switch, layer.e_rcut),
+                    (1, "angle_switch", layer.switch, layer.a_rcut),
+                    (1, "protected_r2", "ungated_message", None),
+                    (layer.num_rbf - 4, "edge_seed", "affine_bias", None),
+                )
+            )
+        elif type(layer) is CAMPRadialLayer and layer.banks:
+            fields = []
+            for bank in layer.banks:
+                for path in bank.paths:
+                    issue = _projection_issue(path)
+                    if issue:
+                        fields.append((layer.dim_embedding, "path_projection", issue, None))
+                    else:
+                        fields.append((layer.dim_embedding, "pair_basis", "polynomial_p", layer.cutoff_sr))
+            windows[radial] = _Columns(tuple(fields))
         elif isinstance(layer, DPA4RadialLayer):
             windows["edge_envelope_weight"] = windows[radial] = ("c3", layer.cutoff_sr)
         elif isinstance(layer, DPA4CRadialLayer):
@@ -343,7 +453,13 @@ def _layers(core):
             # DistanceBasis.get_rbf uses the supplied range weight in preference
             # to its own transition. Certain bases include an internal envelope.
             if layer.apply_cutoff_fn:
-                windows[radial] = windows.get("cutoff_values_sr", transition(layer))
+                windows[radial] = windows.get("cutoff_values_sr") or transition(layer)
+            elif type(layer) is GaussianRBFLayer:
+                windows[radial] = (
+                    ("polynomial_p", layer.cutoff_sr)
+                    if layer.flavor == "gemnet-oc"
+                    else ("raw_gaussian", None)
+                )
             elif isinstance(layer, BesselRBFLayer) and layer.flavor in {
                 "dimenet",
                 "nequip",
@@ -389,13 +505,16 @@ def _input_window(spec, windows, cutoff, block_cutoff=None):
         return _Fact(None, "external_window", (field,))
     kind = "polynomial_p" if spec.get("window_exponent") else spec.get("window_kind", "cosine")
     radius = block_cutoff or spec.get("window_cutoff", spec["cutoff"])
-    return _window("window", *windows.get(field, (kind, radius)), cutoff)
+    return _window("window", *(windows.get(field) or (kind, radius)), cutoff)
 
 
 def _inputs(spec, program, cutoff, windows):
     facts = {"window": _input_window(spec, windows, cutoff, program.cutoff)}
     for key in ("rbf", "edge_embedding", "edge_radial_features"):
         if key != "rbf" and key not in spec.get("embedding_inputs", {}):
+            continue
+        if isinstance(windows.get(key), _Columns):
+            facts[key] = windows[key].at(key, cutoff)
             continue
         facts[key] = (
             _window(key, *windows[key], cutoff)
@@ -537,11 +656,103 @@ def _triplet_op(op, program, args, values, cutoff, region, record):
         values[name] = _Legs(incoming, outgoing)
 
 
-def _block(program, carry, inputs, radii, record, region):
+def _cloud_block(program, cutoff, record):
+    """Follow pair envelopes through anchored weights and edge-memory increments.
+
+    check_clouds enforces a single distance source, tethered center updates
+    and restoration of the previous memories when a row becomes inactive.
+    The cloud candidate list includes the motion bounds of both endpoints.
+    """
+    values = {}
+    for op in program.ops:
+        args = [values.get(k, _Fact(None, "unknown_cloud_path", (k,))) for k in op.inputs]
+
+        def emit(fact, role, **extra):
+            record("cloud", cutoff, fact.via(op.name), operation=op.kind, output=op.name, role=role, **extra)
+
+        if op.kind == "cloud_radial":
+            # The softened distance maps the physical cutoff to one with a
+            # finite nonzero derivative. Both outputs include the C3 gate.
+            for name in op.outputs:
+                values[name] = _window(name, "c3", cutoff, cutoff)
+        elif op.kind in {"scalar_memory", "vector_memory"}:
+            # Track the increment, not the value of the persistent memory.
+            gate = args[4] if op.kind == "scalar_memory" else args[2]
+            values[op.name] = gate.via(op.name)
+        elif op.kind == "restore_edges":
+            emit(_weakest(args[3:]), "memory_increment")
+        elif op.kind == "anchor_attention":
+            # mass = exp(4 tanh(anchor / 4)) stays strictly positive.
+            emit(args[3], "denominator", positive_null_mass=True)
+            values[op.name] = args[3].via(op.name)
+        elif op.kind == "cloud_filters":
+            for name in op.outputs:
+                values[name] = args[0].via(name)
+        elif op.kind == "cloud_sum":
+            # Every scalar, vector and tensor summand is linear in one of
+            # these three filters. The geometric coefficients can be nonzero.
+            emit(_weakest(args[1:4]), "message")
+        elif op.kind == "contract" and any(program.ports[k].domain == "cloud_pair" for k in op.inputs):
+            emit(_Fact(None, "unknown_cloud_path", op.inputs), "contraction")
+
+
+def _empty_limit(op, updates):
+    """Limit of an update that is skipped when its last source row leaves."""
+    name = op.inputs[1]
+    return updates.get(name, _Fact(None, "empty_graph_branch", (name,)))
+
+
+def _propagate_update(op, updates):
+    # These are *node* (or bond) updates relative to zero on an empty list.
+    # Ordinary persistent node states do not have that zero reference.
+    if len(op.inputs) != 1 or op.inputs[0] not in updates:
+        return
+    fact = updates[op.inputs[0]]
+    if op.kind in _PRESERVE:
+        for name in op.outputs:
+            updates[name] = fact.via(name)
+    elif op.kind in {"linear", "so3_linear"}:
+        if isinstance(op.literal, dict) and op.literal.get("bias") is False:
+            updates[op.name] = fact.via(op.name)
+        else:
+            updates[op.name] = _Fact(0, "affine_bias", (op.name,))
+
+
+def _block(program, carry, inputs, radii, record, region, spec, views):
+    updates = {}
+    bounds = dict(spec.get("site_bounds", {}))
     values = {**carry, **inputs}
     for op in program.ops:
+        _propagate_update(op, updates)
         domains = [program.ports[k].domain for k in op.inputs]
+        if (
+            "roles" in spec
+            and "source" in domains
+            and op.kind
+            not in {
+                "sender",
+                "row_gather",
+                "pair_radial_mlp",
+                "degree_bilinear",
+                "linear",
+                "linear_no_bias",
+                "layer_norm",
+                "silu",
+                "so3_linear",
+            }
+        ):
+            # A role graph can compress its source bank to the reached rows.
+            # This is transparent only to row-local maps followed by gathers.
+            record(
+                "roles",
+                radii["short"],
+                _Fact(None, "unknown_row_coupling", (op.name,)),
+                operation=op.kind,
+                output=op.name,
+            )
         args = [values.get(k, _Fact(0, "ungated_message", (k,))) for k in op.inputs]
+        if views and views.apply(op, program, domains, args, values, record):
+            continue
         if "triplet" in domains or any(program.ports[name].domain == "triplet" for name in op.outputs):
             _triplet_op(op, program, args, values, radii["short"], region, record)
             continue
@@ -552,8 +763,27 @@ def _block(program, carry, inputs, radii, record, region):
             if region != "inside":
                 record(graph, radii[graph], fact.via(op.name), operation=op.kind, output=op.name, **context)
 
-        if op.kind in _SUM:
+        if op.kind == "site_step":
+            bounds[op.name] = op.literal["radius"]
+        elif op.kind == "site_neighbors":
+            # The schema validates the two offset bounds. Recheck the *actual*
+            # parent radius since an earlier range layer may be narrower.
+            a, b, _ = op.inputs
+            delta, distance, support = op.outputs
+            required = op.literal + bounds[a] + bounds[b]
+            values[delta] = _Fact(0, "ungated_message", (delta,))
+            values[distance] = _Fact(0, "ungated_message", (distance,))
+            values[support] = _window(support, "c3", required, radii["short"])
+        elif op.kind in {"split_widths", "split"} and args[0].columns:
+            start = 0
+            for name in op.outputs:
+                stop = start + program.ports[name].width
+                values[name] = _packed(name, args[0].columns[start:stop])
+                start = stop
+        elif op.kind in _SUM:
             emit(args[0])
+            if op.kind in {"sum_receiver", "sum_sender"}:
+                updates[op.name] = args[0].via(op.name)
         elif op.kind == "transport_sum":
             emit(_weakest(edges))
         elif op.kind in {"weighted_sum", "rotated_sum", "sparse_weighted_sum"}:
@@ -567,7 +797,7 @@ def _block(program, carry, inputs, radii, record, region):
             # The skip is selected by emptiness of the entire edge list.
             # Its node-valued update may contain a bias after reduction.
             graph = "fragment" if op.kind == "fragment_residual" else "short"
-            emit(_Fact(None, "empty_graph_branch", (op.inputs[1],)))
+            emit(_empty_limit(op, updates), role="empty_graph")
         elif op.kind in {"attention", "softmax_receiver"}:
             values[op.name] = _attention(op, args, emit)
         else:
@@ -587,11 +817,12 @@ def _block(program, carry, inputs, radii, record, region):
     return values
 
 
-def explain_continuity(model, *, order=1, max_neighbors=None, suggest=False):
+def explain_continuity(model, *, order=1, max_neighbors=None, external_cutoff=None, suggest=False):
     """Inspect a standalone recipe dict or built core without changing its execution.
 
     Order 0/1/2 requests continuity of energy/forces/Hessian at graph changes.
     Supply an external neighbor cap if the graph was truncated outside the model.
+    For edge_set=lr, external_cutoff declares the actual input list radius.
     A guarded report is conditional on smooth fixed-graph operations and on the
     specified graph construction. It covers exposed recipe reductions and
     recognized edge readouts. Set suggest=True to include path-specific advice
@@ -601,12 +832,33 @@ def explain_continuity(model, *, order=1, max_neighbors=None, suggest=False):
         raise ValueError("order must be 0, 1 or 2")
     if max_neighbors is not None and (type(max_neighbors) is not int or max_neighbors < 1):
         raise ValueError("max_neighbors must be a positive integer")
+    report = _inspect(model, order, max_neighbors, external_cutoff=external_cutoff)
+    if suggest:
+        from .continuity_design import design_advice
+
+        report["design"] = design_advice(model, report, max_neighbors)
+    return report
+
+
+def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input=None):
     windows, radii, caps = _layers(model)
     spec, repeats, source = _source(model, radii)
+    external = spec is not None and spec.get("edge_set") == "lr"
+    if external_cutoff is not None:
+        if not external or type(external_cutoff) not in (float, int) or not 0 < external_cutoff < math.inf:
+            raise ValueError("external_cutoff requires a finite positive radius and edge_set=lr")
+    if assumed_input is not None:
+        field, family, radius = assumed_input
+        windows[field] = (family, radius)
     checks = []
     report = dict(order=order, source=source, scope="local_recipe_topology", checks=checks)
 
+    if external_cutoff is not None:
+        report["external_cutoff"] = external_cutoff
+
     def record(graph, cutoff, fact, **location):
+        if external and graph == "short":
+            graph = "long"
         power = fact.power
         status = "unknown" if power is None else "guarded" if power > order else "risk"
         reason = "insufficient_order" if power and power <= order else fact.reason
@@ -624,11 +876,12 @@ def explain_continuity(model, *, order=1, max_neighbors=None, suggest=False):
 
     if max_neighbors is not None:
         caps.append(("external", max_neighbors))
+    views = None
     if spec is None:
         record("short", None, _Fact(None, "missing_recipe", ()))
     else:
         state, programs = check_recipe(spec)
-        cutoff = min([spec["cutoff"], *radii])
+        cutoff = (external_cutoff or spec["cutoff"]) if external else min([spec["cutoff"], *radii])
         fragments = spec.get("fragments", {})
         if fragments and fragments["mode"] != "precomputed":
             record("fragment", fragments["cutoff"], _Fact(None, "changing_fragments", ("fragments",)))
@@ -636,19 +889,23 @@ def explain_continuity(model, *, order=1, max_neighbors=None, suggest=False):
             cap = spec.get(key, {}).get("max_neighbors")
             if cap:
                 caps.append((key, cap))
-        for key in (
-            "clouds",
-            "bond_graph",
-            "edge_views",
-            "angle_views",
-            "torsion_views",
-            "roles",
-            "site_bounds",
-            "local_frame",
-        ):
-            if spec.get(key):
-                record(key, None, _Fact(None, "unsupported_topology", (key,)))
-        if spec.get("edge_set") == "lr":
+        if "bond_graph" in spec or "edge_views" in spec:
+            from .continuity_views import ViewTrace
+
+            views = ViewTrace(spec, windows, cutoff, record)
+        if "clouds" in spec:
+            # The lift uses a nuclear graph. The interaction uses the separate
+            # graph of moving centers whose distances are recomputed per step.
+            record(
+                "short",
+                spec["cutoff"],
+                _window("cloud_window", "c3", spec["cutoff"], spec["cutoff"]),
+                operation="cloud_lift",
+                output="cloud_embedding",
+            )
+        if spec.get("local_frame"):
+            record("local_frame", None, _Fact(None, "unsupported_topology", ("local_frame",)))
+        if external and external_cutoff is None and assumed_input is None:
             record("long", None, _Fact(None, "external_topology", ("edge_set",)))
 
     for key, cap in caps:
@@ -675,6 +932,9 @@ def explain_continuity(model, *, order=1, max_neighbors=None, suggest=False):
             program = programs[block]
             boundary = min(cutoff, program.cutoff or cutoff)
             sink = partial(record, step=step, block=block)
+            if "clouds" in spec:
+                _cloud_block(program, spec["cutoff"], sink)
+                continue
             # The shared pair operator is built from the long list. Its inverse
             # powers retain finite one-sided values at the hard outer radius.
             if "multipoles" in spec:
@@ -698,6 +958,8 @@ def explain_continuity(model, *, order=1, max_neighbors=None, suggest=False):
             for region, radius in regions:
                 inputs = _inputs(spec, program, radius, windows)
                 inputs.update(_triplet_inputs(spec, windows, radius, inputs["rbf"]))
+                if views:
+                    inputs.update(views.inputs(program))
                 values = _block(
                     program,
                     carry.get(region, {}),
@@ -705,11 +967,18 @@ def explain_continuity(model, *, order=1, max_neighbors=None, suggest=False):
                     {"short": radius, "fragment": fragments.get("cutoff")},
                     sink,
                     region,
+                    spec,
+                    views,
                 )
                 carry[region] = {
                     key: values[ret]
                     for key, ret in zip(state, program.returns)
-                    if (state[key].domain in _DOMAINS or state[key].domain == "triplet") and ret in values
+                    if (
+                        state[key].domain in _DOMAINS
+                        or state[key].domain == "triplet"
+                        or (views and state[key].domain in views.axes)
+                    )
+                    and ret in values
                 }
         if spec.get("output_field") == "edge_feature":
             key = spec["output_state"]
@@ -720,8 +989,4 @@ def explain_continuity(model, *, order=1, max_neighbors=None, suggest=False):
         record("short", None, _Fact(None, "no_reductions", ()))
     statuses = {row["status"] for row in checks}
     report["status"] = "risk" if "risk" in statuses else "guarded" if statuses == {"guarded"} else "unknown"
-    if suggest:
-        from .continuity_design import design_advice
-
-        report["design"] = design_advice(model, report, max_neighbors)
     return report

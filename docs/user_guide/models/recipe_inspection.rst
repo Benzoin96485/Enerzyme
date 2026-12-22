@@ -332,6 +332,70 @@ vanishing feature. A trainable bias can violate that condition even when
 initialized to zero. Inspect the built pipeline to include this path.
 A standalone recipe cannot establish the behavior of an external head.
 
+Following a row across several graphs
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A radial expansion can publish several gates in one tensor. For example,
+the DPA3 embedding concatenates
+
+.. math::
+
+   [r,\ w_e(r),\ w_a(r),\ (r+\epsilon)^2,\ h_e(r)].
+
+A direct split recovers each column's boundary condition. The default
+polynomial switches have triple zeros at 6 Å and 4 Å, respectively.
+When an angle uses :math:`w_a(r_1)w_a(r_2)`, each leg is protected at
+4 Å. Substituting :math:`w_e(r_1)` leaves a nonzero factor on leg one
+at that radius. The exponential switch has a finite left limit
+:math:`\exp[-\exp(C(r_c-r_s)/r_s)]`. Its value can round to zero.
+
+Use the same test for gathers on named edge sets. A directed edge and
+its reverse have equal length. A gather onto one end of an angle does
+not give a vanishing factor at the opposite end. For a torsion update
+
+.. math::
+
+   m_t=R_t\sum_{s,b}Y_{tsb}\,g_s(r_s)\,g_b(r_b)\,v_s,
+
+the surviving target :math:`t` loses a summand when either source
+:math:`s` or bridge :math:`b` disappears. Inspect
+``torsions:quad`` in GemNet-Q. The source and center checks use
+5 Å and 10 Å. A window on :math:`R_t` cannot protect either event.
+In CHGNet the two bonds in the angle live on a 3 Å subset of a 5 Å
+directed list. Both factors in the product of the two bond filters
+must vanish at the smaller boundary. The atom update uses 5 Å.
+
+.. code-block:: bash
+
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_gemnet_q.yaml --continuity
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_chgnet.yaml --continuity
+
+For bounded mobile sites let :math:`\|u_i\|\le b_i` and let :math:`r_s`
+be the site cutoff. The nuclear list is sufficient when
+
+.. math::
+
+   \|R_i+u_i-R_j-u_j\|\ge \|R_i-R_j\|-b_i-b_j,\qquad
+   r_{\mathrm{parent}}\ge r_s+b_i+b_j.
+
+The C3 support returned by ``site_neighbors`` therefore protects a
+parent-edge reduction if the message retains this factor. In the
+cloud program the reference positions are the initial centers. Each
+step bounds the motion relative to those references. The compiler
+checks the memory increments :math:`w\,\Delta m`, the three weighted
+message banks, and the attention denominator independently. With
+:math:`A_i=\exp(4\tanh(a_i/4))>0` the anchored weights are
+
+.. math::
+
+   \alpha_{ij}=\frac{w_{ij}\exp(\ell_{ij})}
+                      {A_i+\sum_k w_{ik}\exp(\ell_{ik})}.
+
+A removed pair then contributes zero mass in the limit even if it was
+the only neighbor. The nuclear lift and moving pairs have distinct
+``short`` and ``cloud`` entries. A nuclear crossing alone does not
+measure every moving-center event.
+
 Reading the result
 ^^^^^^^^^^^^^^^^^^
 
@@ -378,7 +442,8 @@ Use a trusted PyTorch state dictionary, either directly or under
 ``state_dict`` or ``model``. Keys must match the selected Modelhub pipeline.
 The CLI loads tensor weights on CPU and performs the probes in double
 precision. The NPZ contains unwrapped ``R[frame, atom, 3]`` and integer
-``z[atom]``. Supply ``cell[3, 3]`` with lattice vectors as rows for a fully
+``z[atom]``. For a water-dependent role graph also supply a fixed binary
+``hoh_o_mask[atom]`` marking the water oxygens. Supply ``cell[3, 3]`` with lattice vectors as rows for a fully
 periodic fixed cell. Coordinates and cutoffs must use the same length unit.
 A periodic candidate list uses a skin of two length units. Split a long
 trajectory into overlapping segments if any displacement reaches one unit
@@ -430,11 +495,65 @@ and partially isolated events. Cumulative jumps are withheld for incomplete
 coverage. The measured effect belongs to the whole model at that radius.
 ``calibration.checks`` indexes the corresponding static paths. The static
 verdict stays unchanged. The default evaluator uses a private copy of
-an atomic pipeline. For capped graphs or other topologies pass
+an atomic pipeline. It retains the parent list and rebuilds uncapped
+triplet, bond-angle and named views for each displacement. Several paths
+can therefore refer to one event. For capped graphs or other topologies pass
 ``evaluate(batch)`` in Python to rebuild the actual model inputs for
 each frame. Return energies of shape ``[B]`` and forces of shape
 ``[B, N, 3]``. This still probes atomic radius crossings. Neighbor swaps
 inside the cutoff and changes of fragment membership require separate tests.
+
+When a standalone recipe lacks an input condition
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. code-block:: bash
+
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipes/weighted_paths.yaml --continuity --suggest
+   python -m scripts.audit_topology_catalog results/contacts --suggest
+
+Read ``design.input_contract`` when the upstream layer is unspecified.
+For one missing input, the compiler retries the same analysis with
+vanishing powers 1, 2 and 3 and reports the smallest sufficient power it
+finds. For the force check above, the RBF must provide at least a double
+zero at 5 Å. If two copies of the same RBF are multiplied, their powers
+add. If another path is already unsafe, improving this input alone may
+not suffice. Then no contract is returned.
+
+The original report stays ``unknown`` and the suggested contract has
+``verified=false``. The catalog also evaluates the default layer stack
+separately under ``default_pipeline``. A raw Gaussian feature
+:math:`\exp[-\beta(r-\mu)^2]` is generally nonzero at the cutoff.
+A cosine window on that feature gives a double zero. For an external
+neighbor list, ``requires_external_radius_graph`` also requires complete
+uncapped pairs through the specified radius. Inspect the real embedding
+and list builder before relying on that conditional result.
+
+Declaring the external list radius
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For ``edge_set: lr`` the input list itself selects the rows. Supply
+``--external-cutoff`` only when the list builder is known. The optional
+XequiNet cosine implementation returns
+
+.. math::
+
+   w(r)=\tfrac12[1+\cos(\pi r/R)].
+
+It has a double zero at :math:`R` and increases again just beyond
+:math:`R`. If the input builder emits all pairs through a different radius,
+removing a row can leave a finite step. This affects both smaller and
+larger radii. With the optional embedding available, compare
+
+.. code-block:: bash
+
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_xpainn.yaml --continuity --external-cutoff 5
+   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_xpainn.yaml --continuity --external-cutoff 5.5
+
+The Python keyword is ``external_cutoff`` on both analysis and calibration.
+For trajectory replay this value controls the actual parent list rebuilt
+for each probe. ``--probe-cutoff`` selects a reported boundary to inspect.
+Without a declared input radius the topology stays unresolved. If an
+optional layer is unavailable, the recipe-only result remains partial.
 
 Consider an alternative design
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
