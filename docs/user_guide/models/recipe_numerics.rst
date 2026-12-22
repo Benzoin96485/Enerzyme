@@ -641,8 +641,87 @@ lost when a primitive has no signed rule.
   up to :math:`\log(1+\exp(-T))` for deviation from the smooth extension.
   For its backward multiplier charge :math:`1/(1+\exp(T))`.
 
+Regularized lengths and their pullbacks
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A vector can occur both in a denominator and in the numerator of its
+derivative. The joint pass records matching sites in
+``regularized_lengths``. For a positive stored scalar :math:`\epsilon`,
+write :math:`L(x)=\sqrt{\sum_{i=1}^m x_i^2+\epsilon}`. Treating
+:math:`\sqrt{\epsilon}` as one extra constant coordinate gives
+:math:`|\Delta L|\le\|h\|_2` for :math:`\Delta L=L(c+h)-L(c)`.
+Squaring both sides of :math:`L(c+h)=L(c)+\Delta L` gives
+
+.. math::
+
+   \Delta L=\frac{c^\top h}{L(c)}
+      +\frac{\|h\|_2^2-(\Delta L)^2}{2L(c)}.
+
+The second term lies in :math:`[0,\|h\|_2^2/(2L(c))]`. Its contribution
+to the difference between executions costs the width of this interval.
+For the same
+input, the sum of squares with its offset has path length at most
+:math:`m+1`, operation count :math:`2m` and exact value at least
+:math:`\epsilon`. Put :math:`\gamma=u/(1-u)`, :math:`e=\eta/(1-u)`
+and :math:`a=\rho(\epsilon,m+1,2m)/\epsilon`. Including rounding of
+the square root gives the ratio bounds
+
+.. math::
+
+   \ell=\sqrt{1-a}(1-\gamma)-e/\sqrt{\epsilon}
+   \le\frac{\widehat L(x)}{L(x)}
+   \le \sqrt{1+a}(1+\gamma)+e/\sqrt{\epsilon}=U.
+
+Use this step only if :math:`a<1` and :math:`\ell>0`. Charge
+:math:`\max(1-\ell,U-1)(L(c)+\|h\|_2)` for root rounding including
+its inputs' arithmetic from the squares onward.
+
+In the backward pass let :math:`r` be the tracked root (exact or
+rounded) and :math:`g` the incoming adjoint. A common expanded product
+is :math:`g x_i/(2r)`. For :math:`p=x_i/r` we have
+:math:`|p|\le1/\ell`. With subscript zero for expansion centres,
+
+.. math::
+
+   \Delta p=\frac{\Delta x_i-p_0\Delta r}{r_0}
+              -\frac{\Delta p\,\Delta r}{r_0},\qquad
+   |\Delta p|\le\min\left\{|p_0|+1/\ell,
+         \frac{|\Delta x_i|+|\Delta r|/\ell}{r_0}\right\}.
+
+Tighten :math:`1/\ell` further with the component interval and a
+positive lower bound on :math:`r`. An independent bound on the
+direction change uses the augmented unit vector
+:math:`v(x)=(x,\sqrt\epsilon)/L(x)`. Its change satisfies
+
+.. math::
+
+   \|v(c+h)-v(c)\|_2^2
+      =\frac{\|h\|_2^2-(\Delta L)^2}{L(c+h)L(c)}.
+
+Drop the negative square and lower-bound :math:`L(c+h)` by
+:math:`\max(\sqrt\epsilon,L(c)-\|h\|_2)`. To bound :math:`|\Delta p|`,
+add :math:`\max(1-\ell,U-1)/\ell` for root rounding and
+:math:`|L(c)-r_0|/r_0` for the binary choice of centre.
+
+The nonlinear residual in :math:`gp/2` costs at most
+:math:`(|\Delta g|+|g_0||\Delta r|/r_0)|\Delta p|/2`.
+For the actual order of multiplying the root by two, dividing the
+adjoint and multiplying by :math:`x_i`, put
+:math:`q=1-\gamma-e/(2\ell\sqrt{\epsilon})`. If :math:`q>0` charge
+
+.. math::
+
+   \left(\frac{(1+\gamma)^2}{q}-1\right)\frac{|g|}{2\ell}
+   +\big((1+\gamma)|x_i|+1\big)e.
+
+The rule needs the same read-only input, matching reduction and
+broadcast axes, and unchanged precision. It retains the individual
+overflow checks. A different pullback expression may use only the
+forward refinement.
+
 To reproduce the local sign checks in a checkout, run
 ``python -m pytest test/certification/test_roundoff_joint.py``.
 The small rational example visits every choice of positive or negative
-unit roundoff at eight sites. The analytic residual inequalities also
-cover intermediate perturbations.
+unit roundoff at eight sites. The length example does the same at
+eleven sites. The analytic residual inequalities also cover intermediate
+perturbations.

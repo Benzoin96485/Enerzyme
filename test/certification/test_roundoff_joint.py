@@ -108,3 +108,95 @@ def test_joint_options_and_saved_operands_are_distinct():
     r = analyze(torch.sin, elementary_units=4, joint_block_size=3, adjoint_block_size=2)
     assert r["propagated"]["ellipsoids"]["block_size"] == 3
     assert r["saved_forward"]["transfer"]["ellipsoids"]["block_size"] == 2
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_length_and_expanded_pullback_include_independent_roundings(dtype):
+    from enerzyme.models.mp.recipe.roundoff_fx import balls
+    from enerzyme.models.mp.recipe.roundoff_joint import Joint
+
+    def expression(x):
+        a = x*.5
+        r = ((a*a).sum(-1)+.125).sqrt()
+        g = x[..., 0]+.5
+        p = (g/(2*r)).unsqueeze(-1).expand_as(a)*a
+        return r, p[..., 0]
+
+    def evaluate(t):
+        a = .25*t[0]
+        b = -.875*t[1]
+        s = (a*a*t[2]+b*b*t[3])*t[4]
+        r = ((s+.125)*t[5]).sqrt()*t[6]
+        g = t[7]
+        return r, a*(g/(2*r*t[8])*t[9])*t[10]
+
+    x = torch.tensor([[.5, -1.75]], dtype=dtype)
+    graph = make_fx(expression)(x)
+    with flint.ctx.workprec(232):
+        engine = Joint(graph, dtype, 4, 2)
+        values = engine.run(balls(x))
+        assert len(engine.lengths.sites["roots"]) == 1
+        assert len(engine.lengths.sites["products"]) == 1
+        bounds = [engine.reverse(t)[0].item().upper() for t in values]
+        nominal = evaluate([flint.arb(1)]*11)
+        for terms in product((1-engine.u, 1+engine.u), repeat=11):
+            for k, value in enumerate(evaluate(terms)):
+                assert values[k].item().contains(value)
+                assert bounds[k] >= (value-nominal[k]).abs_upper()
+
+
+@pytest.mark.parametrize("axis", [-2, -1])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_length_uses_same_components_along_each_axis(dtype, axis):
+    def f(x):
+        t = x*1.5-.015
+        return ((t*t).sum(axis)+1.e-8).sqrt()
+
+    report = analyze(f, dtype=dtype, elementary_units=4, joint_block_size=2)
+    q = report["propagated"]
+    assert q["status"] == "conditional"
+    assert len(q["regularized_lengths"]["products"]) == 2
+    assert q["Fa"]["frobenius"] >= report["observed"]["Fa"]["frobenius_lower"]
+
+
+@pytest.mark.parametrize("mismatch", ["axis", "value", "factor", "mutation", "alpha", "cast"])
+def test_length_never_pairs_mismatched_operands(mismatch):
+    from enerzyme.models.mp.recipe.roundoff_fx import balls
+    from enerzyme.models.mp.recipe.roundoff_joint import Joint
+
+    def expression(x):
+        t = x.clone()
+        q = (t*t).sum(1)
+        if mismatch == "alpha":
+            q = torch.add(q, .125, alpha=3)
+        else:
+            q = q+.125
+        r = q.sqrt()
+        if mismatch == "mutation":
+            t.add_(1.)
+        w = t+1. if mismatch == "value" else t
+        denominator = r.double().float() if mismatch == "cast" else r
+        ratio = x[0]/(denominator*(1.5 if mismatch == "factor" else 2))
+        return ratio.unsqueeze(0 if mismatch == "axis" else 1).expand_as(t)*w
+
+    x = torch.tensor([[.5, -.75], [.8, .4]])
+    graph = make_fx(expression)(x)
+    with flint.ctx.workprec(160):
+        engine = Joint(graph, x.dtype, 4, 2)
+        engine.run(balls(x))
+        assert not engine.lengths.sites["products"]
+        if mismatch in ("alpha", "mutation"):
+            assert not engine.lengths.sites["roots"]
+
+
+def test_scalar_length_and_underflow_regime():
+    def f(x):
+        z = x.flatten()
+        return ((z*z).sum(-1)+.25).sqrt()
+
+    r = analyze(f, elementary_units=4, joint_block_size=1)["propagated"]
+    assert len(r["regularized_lengths"]["products"]) == 2
+    r = analyze(lambda x: ((x*x).sum(-1)+2.**-149).sqrt(),
+                elementary_units=4, joint_block_size=1)["propagated"]
+    assert r["status"] == "conditional"
+    assert not r["regularized_lengths"]["roots"]

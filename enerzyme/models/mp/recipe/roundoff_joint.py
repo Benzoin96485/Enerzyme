@@ -14,6 +14,7 @@ import numpy as np
 from .roundoff_arithmetic import _sigmoid, array, elementwise
 from .roundoff_ellipsoids import Ellipsoids
 from .roundoff_fx import Interpreter
+from .roundoff_lengths import Lengths
 from .roundoff_norms import Slot
 from .roundoff_tape import Tape
 
@@ -79,11 +80,13 @@ class Joint(Interpreter):
     def run(self, x):
         self.tape = Tape()
         self.joint = Ellipsoids(self.block_size)
+        self.lengths = Lengths(self.module.graph.nodes, self.mutated)
         return super().run(x)
 
     def run_node(self, n):
         self.site = n.name
-        return super().run_node(n)
+        result = super().run_node(n)
+        return self.lengths.refine(self, n, result, _Operand)
 
     def reverse(self, output):
         sources = elementwise(lambda v: v.slot if isinstance(v, _Cell) else v, output)
@@ -97,10 +100,17 @@ class Joint(Interpreter):
         # Only the rounded execution pays the rounding term. Subtracting
         # the two expansions cancels the (possibly inexact) common centre.
         error = elementwise(self.error_budget(depth, count), value if scale is None else scale)
-        residual = np.broadcast_to(array(residual), value.shape)
-        nominal = np.broadcast_to(array(nominal), value.shape)
         intervals = elementwise(lambda v, e: arb(v) if e.is_zero() else v+arb(0, e), value, error)
-        local = elementwise(lambda d, e: (2*d.abs_upper()+e).upper(), residual, error)
+        return self.support(intervals, nominal, residual, sources, error)
+
+    def support(self, intervals, nominal, residual, sources, error, *, difference=None):
+        residual = np.broadcast_to(array(residual), intervals.shape)
+        nominal = np.broadcast_to(array(nominal), intervals.shape)
+        # A known range for a residual can have a smaller diameter than
+        # twice its absolute bound, e.g. for convex functions.
+        if difference is None:
+            difference = 2*residual
+        local = elementwise(lambda d, e: (d.abs_upper()+e).upper(), difference, error)
         indices = self.tape.record(self.site, local, sources)
         slots = elementwise(lambda i, v, c: Slot(i, v, c.mid(), None), indices, intervals, nominal)
         # Ellipsoids also charge recentering via the radius of nominal.

@@ -68,12 +68,12 @@ def _source_rows(shape, x, coefficient, targets):
         for a, b in zip(src, scale, strict=True):
             yield ((i, v, c) for i, (v, c) in enumerate(zip(a, b, strict=True)))
     else:
-        dest, src = np.broadcast_arrays(targets, x)
+        dest, src, weight = np.broadcast_arrays(targets, x, array(coefficient))
         indices = dest.ravel()
         order = np.argsort(indices, kind="stable")
         offsets = np.searchsorted(indices, np.arange(rows+1)*size, sorter=order)
         for first, last in zip(offsets[:-1], offsets[1:], strict=True):
-            yield ((int(indices[k]) % size, src.flat[k], coefficient) for k in order[first:last])
+            yield ((int(indices[k]) % size, src.flat[k], weight.flat[k]) for k in order[first:last])
 
 
 def _combine(local, maps):
