@@ -9,6 +9,7 @@ import numpy as np
 import torch
 
 from enerzyme.certification._witness import rotations
+from enerzyme.certification.controls import _reindex
 from enerzyme.models.ff import build_model
 from enerzyme.models.presets import available_architectures, default_params, get_architecture
 from scripts.check_compiled_forces import _activate_zero_matrices
@@ -45,13 +46,7 @@ def _poses(data, count):
 def _run(model, data, q, order, dtype):
     inputs = role_probe_inputs(model, data)
     if order is not None:
-        inverse = order.argsort()
-        inputs = dict(inputs)
-        for key in ("Ra", "Za", "batch_seg", "hoh_o_mask", "cluster_ids", "Q_init_a", "S_init_a"):
-            if key in inputs:
-                inputs[key] = inputs[key][order]
-        for key in ("idx_i", "idx_j"):
-            inputs[key] = inverse[inputs[key]]
+        inputs, inverse = _reindex(inputs, order)
     inputs = dict(inputs, Ra=inputs["Ra"] @ q)
     if "offsets" in inputs:
         inputs["offsets"] = inputs["offsets"] @ q

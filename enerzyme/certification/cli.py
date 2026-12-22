@@ -43,9 +43,14 @@ def add_arguments(subparsers):
     parser.add_argument("--resume", action="store_true",
                         help="verify and reuse a completed prefix of the numerical --output report")
     parser.add_argument("--precision-policy", type=Path, help="apply a validated Enerzyme precision policy")
-    group = parser.add_argument_group("static checks")
+    group = parser.add_argument_group("source checks and fixed sample controls")
     group.add_argument("--symmetry", choices=("SO(3)", "O(3)", "SE(3)", "E(3)"), default="SO(3)")
-    group.add_argument("--permutation", action="store_true")
+    group.add_argument("--permutation", action="store_true",
+                       help="include relabeling in static checks or add atom and edge order controls to sampled")
+    group.add_argument("--gradient-consistency", action="store_true",
+                       help="include the coordinate derivative contract in the static verdict")
+    group.add_argument("--verify-rewrites", action="store_true",
+                       help="include static IR rewrites of an inline or bound recipe in the verdict")
     group.add_argument("--assume-spherical-activation", action="store_true",
                        help="report a conditional result under explicit activation assumptions")
     group = parser.add_argument_group("sampling and response diagnostics")
@@ -103,9 +108,9 @@ def _limits(items, fields):
 def _options(args):
     import torch
 
-    flags = dict(static=("permutation", "assume_spherical_activation"),
+    flags = dict(static=("permutation", "assume_spherical_activation", "gradient_consistency", "verify_rewrites"),
                  risk=("pairs", "confidence", "seed", "max_probability"),
-                 sampled=("pairs", "confidence", "seed", "autocast_dtype"), response=("step", "seed"),
+                 sampled=("pairs", "confidence", "seed", "autocast_dtype", "permutation"), response=("step", "seed"),
                  sensitivity=("rotations", "seed", "resolution"),
                  rigorous=("bits", "witness", "search_rotations", "max_response"),
                  roundoff=("bits", "max_reference_bits", "elementary_units", "split_vjp",

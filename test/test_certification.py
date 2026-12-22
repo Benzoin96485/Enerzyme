@@ -39,6 +39,17 @@ def test_assumptions_cannot_turn_into_an_unconditional_result():
     assert certify("allscaip").status == "undetermined"
 
 
+def test_derivative_and_rewrite_verdicts_require_their_own_contracts():
+    model = load_model(CONFIG / "recipe_painn.yaml", init_seed=91)
+    r = certify(model, verify_rewrites=True, gradient_consistency=True)
+    assert r.status == r.checks["rewrites"]["status"] == r.checks["gradient_consistency"]["status"] == "certified"
+    assert json.loads(r.to_json())["evidence"]["rewrites"]["scope"] == "recipe_ir"
+    # There is no static recipe rewrite to verify on an ordinary native preset.
+    r = certify("schnet", verify_rewrites=True)
+    assert r.status == r.checks["rewrites"]["status"] == "undetermined"
+    assert r.checks["E"]["status"] == "certified"
+
+
 def test_modelhub_checkpoint_ema_and_unrounded_fp64(tmp_path):
     from torch_ema import ExponentialMovingAverage
 
@@ -98,7 +109,7 @@ def test_samples_are_reproducible_and_never_grant_certificates():
 
 
 def test_incompatible_requests_fail_before_analysis():
-    for options in (dict(method="invalid"), dict(method="sampled", symmetry="O(3)"), dict(method="sampled"),
+    for options in (dict(method="invalid"), dict(method="risk", symmetry="O(3)"), dict(method="sampled"),
                     dict(method="roundoff", tolerance={"Fa": 1}), dict(tolerance={"E": float("inf")}),
                     dict(observables=("Fa", "Fa")), dict(observables=["unbound"])):
         with pytest.raises(ValueError):
@@ -204,12 +215,16 @@ def test_cli_static_sampling_and_requirements(tmp_path, monkeypatch, capsys):
 
     assert run("schnet", "--json", "--require-pass") == 0
     assert json.loads(capsys.readouterr().out)["status"] == "certified"
+    assert run(str(CONFIG / "recipe_painn.yaml"), "--gradient-consistency", "--verify-rewrites", "--require-pass") == 0
+    assert "rewrites  certified" in capsys.readouterr().out
     assert run("equiformer_v2", "--assume-spherical-activation", "--require-pass") == 1
     assert "conditional" in capsys.readouterr().out
     xyz = tmp_path / "water.extxyz"
     xyz.write_text('3\nwater\nO 0 0 0\nH 1 0 .2\nH .3 .6 -.4\n'*2)
     doc = tmp_path / "report.jsonl"
     sampled = ["schnet", "--method", "sampled", "--dataset", str(xyz), "--pairs", "1"]
+    assert run(*sampled, "--init-seed", "4", "--symmetry", "E(3)", "--permutation") == 0
+    assert "reverse_edges" in capsys.readouterr().out
     assert run(*sampled, "--init-seed", "4", "--all-frames", "--output", str(doc)) == 0
     reports = [json.loads(s) for s in doc.read_text().splitlines()]
     assert [r["metadata"]["frame"] for r in reports] == [0, 1]
@@ -254,10 +269,36 @@ def test_external_fragment_labels_are_fixed_inputs(tmp_path):
     graph = molecular_graph(data)
     assert graph["cluster_ids"].tolist() == [7, 13, 13]
     model = _model("visnet_lsrm", "recipe", fragment_mode="precomputed").eval()
-    assert certify(model, graph, method="sampled", pairs=1).status == "sampled"
+    report = certify(model, graph, method="sampled", pairs=1, symmetry="E(3)", permutation=True)
+    assert report.status == "sampled"
+    controls = report.evidence["controls"]["errors"]
+    assert controls.keys() == {"repeat", "translation", "inversion", "reverse_atoms", "shuffle_atoms", "reverse_edges"}
+    assert max(err["Fa"] for err in controls.values()) < 1e-9
+    assert report.evidence["probability"]["simultaneous_claims"] == 2
     for invalid in ([0, 0], [0, -1, 1], [0., 1., 2.]):
         with pytest.raises(ValueError, match="cluster_ids"):
             molecular_graph(dict(data, cluster_ids=invalid))
+
+
+def test_permutation_controls_can_expose_a_failure_at_zero_rotation_error():
+    class Ordered(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.scale = torch.nn.Parameter(torch.ones(1, dtype=torch.double))
+
+        def forward(self, data):
+            # Invariant to rotations and translations, sensitive to order.
+            e = self.scale * (data["Ra"][0] - data["Ra"][1]).square().sum()
+            return {"E": e, "Fa": -torch.autograd.grad(e.sum(), data["Ra"])[0]}
+
+    ordered = Ordered().eval()
+    defaults = dict(method="sampled", pairs=3, seed=50, tolerance=dict(Fa=.01))
+    r = certify(ordered, molecule(), permutation=True, symmetry="E(3)", **defaults)
+    a = certify(ordered, molecule(), **defaults)
+    assert r.checks == a.checks and r.evidence["probability"] == a.evidence["probability"]
+    assert r.checks["rotation_Fa"]["max"] < 1e-12
+    assert r.evidence["controls"]["errors"]["reverse_atoms"]["Fa"] > .1
+    assert r.evidence["controls"]["errors"]["reverse_edges"]["Fa"] == 0
 
 
 def test_atomic_priors_empty_edges_and_spin_convention(tmp_path):

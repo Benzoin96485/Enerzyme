@@ -57,7 +57,7 @@ class CertificationReport:
         if self.method == "static":
             for key, item in self.checks.items():
                 lines.append(f"{key}  {item['status']}" + (f"  {item['reason']}" if item.get("reason") else ""))
-            if "gradient_consistency" in self.evidence:
+            if "gradient_consistency" in self.evidence and "gradient_consistency" not in self.checks:
                 lines.append(f"Energy gradient  {self.evidence['gradient_consistency']}")
         elif self.method == "rigorous":
             for key, item in self.checks.items():
@@ -74,6 +74,10 @@ class CertificationReport:
                     line += (f"  above {item['threshold']} in {item['exceedances']} pairs"
                              f"  probability <= {item['exceedance_probability_upper']:.6g}")
                 lines.append(line)
+            if "controls" in self.evidence:
+                lines.append("Fixed controls against the original pose")
+                for name, errors in self.evidence["controls"]["errors"].items():
+                    lines.append(f"{name}  " + "  ".join(f"{k} {v:.6g}" for k, v in errors.items()))
         elif self.method == "risk":
             e = self.evidence
             lines.append(f"{e['failures']}/{e['pairs']} failed pairs, joint probability "

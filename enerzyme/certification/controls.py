@@ -1,0 +1,58 @@
+"""Fixed-pose diagnostics outside the random rotation confidence statement."""
+
+import math
+
+
+def _reindex(data, order):
+    """Reindex atom attributes and edge endpoints, leaving edge rows in place."""
+    inverse = order.argsort()
+    moved = dict(data)
+    for key in ("Ra", "Za", "batch_seg", "hoh_o_mask", "cluster_ids", "Q_init_a", "S_init_a"):
+        if key in data:
+            moved[key] = data[key][order]
+    for key in ("idx_i", "idx_j"):
+        moved[key] = inverse[data[key]]
+    return moved, inverse
+
+
+def fixed_controls(model, data, actions, *, seed, fields, autocast_dtype):
+    """Use the original pose as reference and restore atom order before comparing forces."""
+    import torch
+
+    from ..models.mp.recipe.precision_report import _distance, _fixed_execution, _format, _run
+
+    eye = torch.eye(3, dtype=torch.double)
+    fmt = _format(model)
+    results = {}
+
+    def observe(label, graph, q=eye, inverse=None):
+        e, f = _run(model, graph, fmt, q, autocast_dtype)
+        if inverse is not None:
+            f = f[:, inverse]
+        delta = _distance(*base, e, f)
+        if not all(map(math.isfinite, delta)):
+            raise ValueError(f"Non-finite difference in {label} control.")
+        results[label] = {k: v for k, v in zip(("E", "Fa"), delta) if k in fields}
+
+    with _fixed_execution(fmt):
+        base = _run(model, data, fmt, eye, autocast_dtype)
+        observe("repeat", data)
+        if "inversion" in actions:
+            observe("inversion", data, -eye)
+        if "translation" in actions:
+            shift = data["Ra"].new_tensor([.25, -.5, .75])
+            observe("translation", dict(data, Ra=data["Ra"] + shift))
+        if "permutation" in actions:
+            n = len(data["Ra"])
+            for name, order in (("reverse_atoms", torch.arange(n-1, -1, -1)),
+                                ("shuffle_atoms", torch.randperm(n, generator=torch.Generator().manual_seed(seed)))):
+                graph, inverse = _reindex(data, order)
+                observe(name, graph, inverse=inverse)
+            edges = {k: data[k].flip(0) for k in ("idx_i", "idx_j", "offsets")}
+            observe("reverse_edges", dict(data, **edges))
+    controls = dict(errors=results, reference="identity_pose", scope="fixed_controls_without_probability_limits")
+    if "translation" in actions:
+        controls["translation"] = shift.tolist()
+    if "permutation" in actions:
+        controls["shuffle_seed"] = seed
+    return controls

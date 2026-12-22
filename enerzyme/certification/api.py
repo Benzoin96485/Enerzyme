@@ -28,8 +28,10 @@ def _precision(bits):
         yield
 
 
-def _static(model, fields, group, *, assume_spherical_activation=False, permutation=False):
-    from ..models.mp.recipe import analyze_symmetry, require_symmetry
+def _static(model, fields, group, *, assume_spherical_activation=False, permutation=False,
+            gradient_consistency=False, verify_rewrites=False):
+    from ..models.mp.recipe import (analyze_rewrites, analyze_symmetry, require_gradient_consistency,
+                                    require_rewrites, require_symmetry)
     from ..models.mp.recipe.symmetry import GROUPS
 
     report = analyze_symmetry(model, assume_spherical_activation=assume_spherical_activation)
@@ -50,6 +52,21 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
     evidence = dict(gradient_consistency=derivative["gradient_consistency"],
                     derivative_diagnostics=derivative["diagnostics"], continuity=derivative["continuity"],
                     spherical_assumptions=report.get("spherical_activation_assumptions", {}))
+    if gradient_consistency:
+        try:
+            require_gradient_consistency(report)
+        except ValueError as error:
+            checks["gradient_consistency"] = dict(status="undetermined", reason=str(error))
+        else:
+            checks["gradient_consistency"] = dict(status="certified")
+    if verify_rewrites:
+        proof = evidence["rewrites"] = analyze_rewrites(model)
+        try:
+            require_rewrites(proof)
+        except ValueError as error:
+            checks["rewrites"] = dict(status="undetermined", reason=str(error))
+        else:
+            checks["rewrites"] = dict(status="certified")
     status = _overall(checks) if report["outputs"] else "unsupported"
     if "unsupported" in report:
         evidence["reason"] = report["unsupported"]
@@ -62,9 +79,11 @@ def _overall(checks):
     return next(s for s in ("violated", "undetermined", "conditional", "bounded", "certified") if s in statuses)
 
 
-def _sampled(model, data, fields, tolerance, *, pairs=64, seed=419, confidence=.95, reference=None,
-             change_tolerance=None, autocast_dtype=None):
+def _sampled(model, data, fields, tolerance, *, group, permutation=False, pairs=64, seed=419, confidence=.95,
+             reference=None, change_tolerance=None, autocast_dtype=None):
     from ..models.mp.recipe import measure_precision
+    from ..models.mp.recipe.symmetry import GROUPS
+    from .controls import fixed_controls
 
     limits = _tolerances(fields, change_tolerance)
     if limits and reference is None:
@@ -76,8 +95,13 @@ def _sampled(model, data, fields, tolerance, *, pairs=64, seed=419, confidence=.
     probability = evidence["probability"]
     checks = {k: {**v, **probability["limits"][k]} for k, v in evidence["observed"].items()
               if k.split("_")[-1] in fields}
-    return CertificationReport("sampled", "sampled", "SO(3) pairs on one graph, model units, no worst-case guarantee",
-                               checks, evidence, [probability["assumption"]])
+    scope = "SO(3) pairs on one graph, model units, no worst-case guarantee"
+    if group != "SO(3)" or permutation:
+        actions = GROUPS[group] + (("permutation",) if permutation else ())
+        evidence["controls"] = fixed_controls(model, data, actions, seed=seed, fields=fields,
+                                              autocast_dtype=autocast_dtype)
+        scope += ". Additional fixed controls have no probability limits."
+    return CertificationReport("sampled", "sampled", scope, checks, evidence, [probability["assumption"]])
 
 
 def _risk(model, data, fields, tolerance, *, reference=None, change_tolerance=None, pairs=None,
@@ -248,8 +272,10 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     report without a threshold provides bounds without a pass decision.
 
     Additional options depend on the method. Static checks accept
-    assume_spherical_activation and permutation. Sampled checks accept pairs,
-    seed, confidence, reference, change_tolerance and autocast_dtype.
+    assume_spherical_activation, permutation, gradient_consistency and
+    verify_rewrites. Sampled checks accept pairs, seed, confidence, reference,
+    change_tolerance, autocast_dtype and permutation. Extra group actions
+    in sampled mode are separate fixed controls without probability limits.
     Risk tests accept pairs, seed, confidence, reference, change_tolerance
     and max_probability. Response accepts direction, step and seed.
     Sensitivity accepts rotations, seed and resolution. Rigorous checks
@@ -264,8 +290,8 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
 
     if method not in METHODS or symmetry not in GROUPS:
         raise ValueError(f"Use one of {METHODS} and a group in {tuple(GROUPS)}.")
-    if method != "static" and symmetry != "SO(3)":
-        raise ValueError("Numerical rotation checks only support SO(3).")
+    if method not in ("static", "sampled") and symmetry != "SO(3)":
+        raise ValueError("Only static and sampled checks support actions beyond SO(3).")
     fields = (observables,) if isinstance(observables, str) else tuple(observables)
     if not fields or len(set(fields)) != len(fields) or set(fields) - {"E", "Fa"}:
         raise ValueError("Select E, Fa or both.")
@@ -288,7 +314,7 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
         meta = _metadata(model, data)
         with torch.enable_grad():
             if method == "sampled":
-                report = _sampled(model, data, fields, limits, **options)
+                report = _sampled(model, data, fields, limits, group=symmetry, **options)
             elif method == "risk":
                 report = _risk(model, data, fields, limits, **options)
             elif method == "roundoff":
