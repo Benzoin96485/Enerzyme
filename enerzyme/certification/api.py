@@ -246,28 +246,28 @@ def _metadata(model, data):
     return meta
 
 
-def _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights):
+def _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend):
     if isinstance(model, (str, PathLike)):
         if method == "static" and init_seed is None and checkpoint is None:
             init_seed = 105
         return load_model(model, checkpoint=checkpoint, ff_id=ff_id, init_seed=init_seed,
-                          dtype=dtype, device=device or "cpu", weights=weights)
-    if (checkpoint is not None or init_seed is not None or ff_id != "FF01"
+                          dtype=dtype, device=device or "cpu", weights=weights, block_backend=block_backend)
+    if (checkpoint is not None or init_seed is not None or ff_id != "FF01" or block_backend is not None
             or dtype is not None or device is not None or weights != "inference"):
-        raise ValueError("Choose weights, dtype, device and ff_id when loading a preset or file.")
+        raise ValueError("Choose weights, backend, dtype, device and ff_id when loading a preset or file.")
     return model
 
 
 def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=("E", "Fa"),
             tolerance=None, checkpoint=None, ff_id="FF01", init_seed=None, dtype=None, device=None,
-            weights="inference", **options):
+            weights="inference", block_backend=None, **options):
     """Check a built model, preset name, or path to a Modelhub or recipe YAML file.
 
     Static checks inspect the current mode. Numerical methods require eval
     mode and a single graph. The risk method also accepts a list or tuple
     of graphs for a single joint event. Use certify_frames for one report
     per frame. For a preset or file provide a checkpoint or an explicit
-    init_seed and optional torch dtype, device and weights. A tolerance maps E
+    init_seed and optional torch dtype, device, weights and block_backend. A tolerance maps E
     and/or Fa to absolute thresholds in model output units. A rigorous
     report without a threshold provides bounds without a pass decision.
 
@@ -298,7 +298,7 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     limits = _tolerances(fields, tolerance)
     if limits and method not in ("sampled", "risk", "rigorous"):
         raise ValueError("Only sampled, risk and rigorous methods accept a rotation tolerance.")
-    model = _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights)
+    model = _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend)
     if method == "static":
         if data is not None:
             raise ValueError("Static checks do not consume a frame. Choose a numerical method to evaluate data.")

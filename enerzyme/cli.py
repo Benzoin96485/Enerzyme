@@ -11,9 +11,13 @@ def get_parser():
     subparsers = parser.add_subparsers(title="Valid subcommands", dest="command")
     from .certification.cli import add_arguments
     from .diagnostics.audit import add_arguments as add_audits
+    from .diagnostics.benchmark import add_arguments as add_benchmarks
+    from .diagnostics.examples import add_arguments as add_examples
 
     add_arguments(subparsers)
     add_audits(subparsers)
+    add_benchmarks(subparsers)
+    add_examples(subparsers)
     subparsers.add_parser("recipe", help="inspect a recipe, its rewrites and source contracts")
 
     parser_train = subparsers.add_parser(
@@ -306,6 +310,12 @@ def main():
     args = get_parser()
     if args.command == "audit":
         from .diagnostics.audit import run
+        return run(args)
+    if args.command == "benchmark":
+        from .diagnostics.benchmark import run
+        return run(args)
+    if args.command == "examples":
+        from .diagnostics.examples import run
         return run(args)
     if args.command in ('certify', 'precision'):
         from .certification.cli import run

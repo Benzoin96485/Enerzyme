@@ -10,10 +10,16 @@ from .frames import certify_frames, frames
 
 def _source_arguments(parser):
     parser.set_defaults(certification_parser=parser)
-    parser.add_argument("source", help="preset name, Modelhub config or standalone recipe")
-    parser.add_argument("--ff", default="FF01", help="Modelhub force field ID")
     parser.add_argument("--tolerance", action="append", default=[], metavar="FIELD=VALUE",
                         help="absolute rotation tolerance in model units, repeat for E and Fa")
+    model_arguments(parser)
+
+
+def model_arguments(parser):
+    parser.add_argument("source", help="preset name, Modelhub config or standalone recipe")
+    parser.add_argument("--ff", default="FF01", help="Modelhub force field ID")
+    parser.add_argument("--block-backend", choices=("native", "recipe"),
+                        help="explicitly override the execution backend of a named Core")
     parser.add_argument("--json", action="store_true", help="emit machine-readable result")
     parser.add_argument("--output", type=Path, help="write a new report file")
     weight = parser.add_mutually_exclusive_group()
@@ -203,6 +209,7 @@ def run(args):
         def build(dtype):
             return load_model(args.source, checkpoint=args.checkpoint, ff_id=args.ff,
                               init_seed=args.init_seed, weights=args.weights, device=args.device,
+                              block_backend=args.block_backend,
                               dtype=getattr(torch, dtype) if dtype else None)
 
         model = build(args.dtype)

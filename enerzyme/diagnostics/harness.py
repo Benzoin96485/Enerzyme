@@ -153,25 +153,26 @@ def measure_energy_forces(model, batch, training, repeats):
     """Median latency, optional CUDA peak MiB and final detached E/F predictions."""
     model.train(training)
 
-    def run():
-        model.zero_grad(set_to_none=True)
-        out = model({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
-        if training:
-            (out["E"].square().mean() + out["Fa"].square().mean()).backward()
-        return out["E"].detach(), out["Fa"].detach()
-
-    return measure_steps(run, batch["Ra"].device, repeats)
+    return measure_steps(lambda: force_step(model, batch), batch["Ra"].device, repeats)
 
 
-def measure_steps(run, device, repeats):
+def force_step(model, batch):
+    model.zero_grad(set_to_none=True)
+    out = model({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
+    if model.training:
+        (out["E"].square().mean() + out["Fa"].square().mean()).backward()
+    return out["E"].detach(), out["Fa"].detach()
+
+
+def measure_steps(run, device, repeats, *, warmup=3, samples=None):
     """Time identical warmed-up steps, synchronizing every GPU sample."""
     import statistics
     import time
 
-    if type(repeats) is not int or repeats < 1:
-        raise ValueError("Use at least one timed repetition.")
+    if type(repeats) is not int or repeats < 1 or type(warmup) is not int or warmup < 1:
+        raise ValueError("Use at least one warmup and one timed repetition.")
     cuda = device.type == "cuda"
-    for _ in range(3):
+    for _ in range(warmup):
         run()
     if cuda:
         torch.cuda.synchronize(device)
@@ -184,4 +185,6 @@ def measure_steps(run, device, repeats):
             torch.cuda.synchronize(device)
         times.append((time.perf_counter() - start) * 1000)
     memory = torch.cuda.max_memory_allocated(device) / 2**20 if cuda else None
+    if samples is not None:
+        samples.extend(times)
     return statistics.median(times), memory, outputs

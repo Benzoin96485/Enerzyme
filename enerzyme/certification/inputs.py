@@ -93,8 +93,29 @@ def _match_storage(model, state):
     model._apply(lambda t: t.to(dtype=storage.get(id(t), primary)) if t.is_floating_point() else t)
 
 
+def _load_checkpoint(model, checkpoint, *, weights, dtype):
+    """Apply the same strict storage and EMA rules to all offline diagnostics."""
+    from ..models.compat import upgrade_checkpoint
+
+    info = upgrade_checkpoint(model, _weights(checkpoint))
+    state = info["model_state_dict"]
+    if dtype is None:
+        _match_storage(model, state)
+    else:
+        model.to(dtype=dtype)
+    model.load_state_dict(state, strict=True)
+    if weights == "inference" and "ema_state_dict" in info:
+        from torch_ema import ExponentialMovingAverage
+
+        ema = ExponentialMovingAverage(model.parameters(), decay=1)
+        ema.load_state_dict(info["ema_state_dict"])
+        ema.copy_to()
+        return "EMA"
+    return "stored"
+
+
 def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=None, device="cpu",
-               weights="inference"):
+               weights="inference", block_backend=None):
     """Build an eval model from a preset, Modelhub YAML or standalone recipe.
 
     Select either a checkpoint or an explicit initialization seed. By default
@@ -102,12 +123,13 @@ def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=N
     in Enerzyme inference. 'stored' selects model_state_dict directly.
     For an untrained model, cast the full stack to the default floating
     dtype, including any isolated FP64 scalar basis parameters. Configuration
-    files should be trusted. Checkpoints use weights_only=True.
+    files should be trusted. Checkpoints use weights_only=True. Explicit
+    block_backend overrides the named preset's execution setting.
     """
     import torch
 
-    from ..models.compat import upgrade_checkpoint
     from ..models.pipeline import build_model
+    from ..models.presets import get_architecture
 
     if (init_seed is None) == (checkpoint is None):
         raise ValueError("Provide exactly one of checkpoint and init_seed.")
@@ -118,27 +140,22 @@ def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=N
     if dtype not in (None, torch.float32, torch.float64):
         raise ValueError("Use torch.float32 or torch.float64.")
     name, layers, params = _definition(source, ff_id)
+    if block_backend is not None:
+        if block_backend not in ("native", "recipe") or get_architecture(name).family in ("recipe", "wrapper"):
+            raise ValueError("Choose block_backend='native' or 'recipe' for a named preset.")
+        params = dict(params or {}, block_backend=block_backend)
+        for layer in layers or ():
+            if layer["name"] == "Core" and "block_backend" in (layer.get("params") or {}):
+                layer["params"]["block_backend"] = block_backend
     with _construction(105 if init_seed is None else init_seed):
         model = build_model(name, layers, params, verbose=0)
     label = f"untrained, seed {init_seed}"
     if checkpoint is not None:
-        info = upgrade_checkpoint(model, _weights(checkpoint))
-        state = info["model_state_dict"]
-        if dtype is None:
-            _match_storage(model, state)
-        else:
-            model.to(dtype=dtype)
-        model.load_state_dict(state, strict=True)
-        label = "stored"
-        if weights == "inference" and "ema_state_dict" in info:
-            from torch_ema import ExponentialMovingAverage
-
-            ema = ExponentialMovingAverage(model.parameters(), decay=1)
-            ema.load_state_dict(info["ema_state_dict"])
-            ema.copy_to()
-            label = "EMA"
+        label = _load_checkpoint(model, checkpoint, weights=weights, dtype=dtype)
     model = model.to(device=device, dtype=dtype).eval()
     model._certification_source = dict(architecture=name, weights=label)
+    if get_architecture(name).family not in ("recipe", "wrapper"):
+        model._certification_source["block_backend"] = "recipe" if hasattr(model, "block_recipe") else "native"
     if Path(source).is_file():
         model._certification_source.update(config_sha256=sha256(Path(source).read_bytes()).hexdigest(), ff_id=ff_id)
     return model
