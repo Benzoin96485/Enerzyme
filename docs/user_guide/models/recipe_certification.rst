@@ -234,7 +234,7 @@ Start with one small graph. A rigorous check can take minutes per frame.
      --method rigorous --bits 256 --observables Fa --tolerance Fa=1e-5
    enerzyme certify schnet --init-seed 105 --dataset water.extxyz \
      --method roundoff --bits 192 --elementary-units 4 \
-     --adjoint-transfer --adjoint-caps
+     --adjoint-block-size 32
 
 The orbit interpreter supports specific V2, V3 and EFA programs with
 verified geometry, embedding, interactions and energy heads. A named
@@ -251,7 +251,11 @@ even when the supplied numbers were rounded. The third row only keeps
 the conventional matrix shape. The replay computes fresh intervals.
 ``unsupported`` means a required rule, branch or layout is unavailable.
 
-The roundoff example assumes a budget of four elementary-function units
-and additional a posteriori bounds on adjoints. Inspect the assumptions
-before using a number. Neither analysis covers all rounding errors in a
-compiled CUDA execution or continuity through a neighbor switch.
+The roundoff example assumes a budget of four elementary-function units.
+It separates the observed gap, a conditional bound on the complete
+calculation and a backward bound given the saved forward values. The
+last one tracks directions within groups of up to 32 channels. Use
+``--adjoint-caps`` only to investigate the effect of additional assumptions
+on internal magnitudes measured in this run. Inspect the assumptions
+before using a number. These methods leave compiled CUDA arithmetic and
+continuity through neighbor switches open.

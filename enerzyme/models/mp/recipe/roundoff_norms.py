@@ -26,6 +26,7 @@ class Slot:
     ball: arb
     centre: arb
     block: _Block
+    row: object = None
 
 
 def centres(x):

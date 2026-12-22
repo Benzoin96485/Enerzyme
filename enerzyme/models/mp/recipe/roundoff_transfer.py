@@ -136,17 +136,21 @@ def _linear(x, coefficient, *, left=False, dot=False):
         def pull(pending, dual):
             _push(pending, indices, product(transpose, dual))
 
-    return values, fresh, pull, nominal, inherited
+    target = ("left" if left else "right") if dot else None
+    return values, fresh, pull, nominal, inherited, ((x, centre, target),)
 
 
 class Transfer(Interpreter):
     """Trace the linear part of the executed VJP. Unsupported cases fail closed."""
 
-    def __init__(self, graph, dtype, units, *, caps=None):
+    def __init__(self, graph, dtype, units, *, caps=None, block_size=None):
+        from .roundoff_ellipsoids import Ellipsoids
+
         if not units:
             raise ValueError("Adjoint transfer needs a rounding model.")
         super().__init__(graph, dtype, units)
         self.caps = caps
+        self.joint = Ellipsoids(block_size) if block_size else None
         self.tape = []
         self.size = 1
 
@@ -170,7 +174,7 @@ class Transfer(Interpreter):
             self.caps.apply(n, result, start)
         return result
 
-    def _record(self, value, local, pull, nominal, inherited):
+    def _record(self, value, local, pull, nominal, inherited, sources=()):
         value = array(value)
         start = self.size
         self.size += value.size
@@ -178,12 +182,16 @@ class Transfer(Interpreter):
         self.tape.append((slice(start, self.size), array(local).reshape(value.shape), pull, self.site.name))
         slots, count = enclose(indices, value, local, nominal, inherited)
         self.refinements += count
+        if self.joint is not None:
+            if not sources and self.site is not self.seed:
+                raise ValueError("Missing linear source map for a live adjoint.")
+            self.joint.refine(slots, local, nominal, sources)
         return slots
 
-    def _round(self, value, fresh, pull, nominal, inherited, *, scale=None, depth=1, count=None):
+    def _round(self, value, fresh, pull, nominal, inherited, sources, *, scale=None, depth=1, count=None):
         error = elementwise(self.error_budget(depth, count), value if scale is None else scale)
         total = elementwise(lambda x, e: x if e.is_zero() else x + arb(0, e), value, error)
-        return self._record(total, fresh + error, pull, nominal, inherited)
+        return self._record(total, fresh + error, pull, nominal, inherited, sources)
 
     def add(self, x, y, *, subtract=False):
         if not (_active(x) or _active(y)):
@@ -198,7 +206,8 @@ class Transfer(Interpreter):
 
         nominal = (np.subtract if subtract else np.add)(centres(x), centres(y))
         inherited = norm(np.broadcast_to(x, i.shape)) + norm(np.broadcast_to(y, j.shape))
-        return self._round(a-b if subtract else a+b, ga+gb, pull, nominal, inherited)
+        return self._round(a-b if subtract else a+b, ga+gb, pull, nominal, inherited,
+                           ((x, 1, None), (y, -1 if subtract else 1, None)))
 
     def negative(self, x):
         if not _active(x):
@@ -208,7 +217,7 @@ class Transfer(Interpreter):
         def pull(pending, dual):
             _push(pending, i, -dual)
 
-        return self._record(-a, gap, pull, -centres(x), norm(x))
+        return self._record(-a, gap, pull, -centres(x), norm(x), ((x, -1, None),))
 
     def narrow(self, x):
         if not _active(x):
@@ -218,7 +227,7 @@ class Transfer(Interpreter):
         def pull(pending, dual):
             _push(pending, i, dual)
 
-        return self._round(a, gap, pull, centres(x), norm(x))
+        return self._round(a, gap, pull, centres(x), norm(x), ((x, 1, None),))
 
     def mul(self, x, y):
         if not _active(x):
@@ -267,8 +276,14 @@ class Transfer(Interpreter):
         def total(t):
             return array(t.sum(axis=axes, keepdims=keep))
 
-        result = self._round(total(values), total(gaps), pull, total(centres(x)), arb(size).sqrt()*norm(x),
-                             scale=total(abs(values)), depth=size-1)
+        sums = total(values)
+        targets = None
+        if self.joint is not None:
+            targets = np.arange(sums.size).reshape(sums.shape)
+            if not keep:
+                targets = np.expand_dims(targets, axes)
+        result = self._round(sums, total(gaps), pull, total(centres(x)), arb(size).sqrt()*norm(x),
+                             ((x, 1, targets),), scale=total(abs(values)), depth=size-1)
         return self.divide(result, arb(size)) if mean else result
 
     def accumulate(self, dest, index, values):
@@ -298,7 +313,8 @@ class Transfer(Interpreter):
                 error = elementwise(self.error_budget(int(n)), scale[mask])
                 fresh[mask] += error
                 out[mask] += elementwise(lambda e: arb(0, e), error)
-        dest[...] = self._record(out, fresh, pull, nominal, inherited)
+        dest[...] = self._record(out, fresh, pull, nominal, inherited,
+                                 ((dest, 1, None), (values, 1, targets)))
         return dest
 
     def reverse(self, outputs):

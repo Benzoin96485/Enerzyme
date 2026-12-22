@@ -191,11 +191,24 @@ geometry.
 Compare a CPU evaluation with a real reference
 ----------------------------------------------
 
-Install the optional ``python-flint`` package. From the checkout, start
-with the small network in :doc:`recipe_tutorial`. The first command
-compares the plain and optimized schedules with identical parameters.
-The second includes a larger SchNet control and the pinned EquiformerV3
-example, which can take several minutes on one CPU core.
+Install ``enerzyme[certification]``. For an initial test run the installed
+audit on a synthetic three-atom graph. The command writes one JSON line
+per backend with separate coverage of the real reference, joint
+arithmetic bound and backward analysis. Both backends use the same
+weights. By default the audit activates dormant matrix weights with
+standard deviation 0.02. Pass ``--activation 0`` for the original
+initialization. Use :doc:`recipe_certification` for checkpoints and
+real data.
+
+.. code-block:: bash
+
+   enerzyme audit roundoff schnet --backend both --elementary-units 4 \
+     --adjoint-block-size 32 > schnet.jsonl
+
+From a source checkout, the first command below compares the plain
+and optimized schedules in :doc:`recipe_tutorial`. The second includes
+a larger SchNet control and the pinned EquiformerV3 example, which can
+take several minutes on one CPU core.
 
 .. code-block:: bash
 
@@ -225,8 +238,12 @@ The real VJP retains all source stop gradients.
 Two details matter for spherical models. The interpreter records direct
 CPU casts of fixed floating constants in ``real_reference.stored_casts``.
 All uses of such a constant must immediately convert to the working
-format. The converted values enter the reference exactly. Mixed arithmetic
-on parameters, coordinates or live intermediates still stops the analysis.
+format. The converted values enter the reference exactly. FP32 traces
+can contain explicit FP64 regions, including fixed FP64 operands and
+explicitly widened reductions. The conditional replay rounds on return
+to FP32. See ``explicit_casts``, ``fp64_tables`` and ``fp64_reductions``.
+Implicit promotions across live operands stop the analysis. Fixed
+``linspace`` and ``logspace`` grids use the actual CPU knots in both replays.
 
 An interval for :math:`\operatorname{atan2}(y,x)` may straddle the
 :math:`\pm\pi` cut when :math:`x<0` and :math:`0\in Y`. Both passes
@@ -470,3 +487,65 @@ inverse. The force difference in the measured run is about
 :math:`3.09\,10^{-6}` in model units. The propagated result remains
 ``unknown``. A possible interval overflow does not establish an
 overflow in an execution.
+
+Track shared errors through the backward pass
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+With ``--elementary-units`` set, add ``--adjoint-transfer``. A
+coordinate VJP is linear in its incoming adjoints when the saved values
+are fixed. Write the difference between two evaluations at site :math:`i` as
+
+.. math::
+
+   e_i=\sum_{j<i} A_{ij} e_j + d_i,\qquad |d_i|\le r_i.
+
+Here :math:`A_{ij}` uses the midpoint of each coefficient enclosure.
+For a scalar coefficient :math:`a\in[m-h,m+h]` and adjoints of magnitude
+at most :math:`M` in both runs, include :math:`2hM` in the local budget
+along with rounding. Pull a unit vector for one force component back
+through these signed maps. At each input accumulate all uses, including
+broadcasts, repeated gathers and overlapping scatters, before taking
+absolute values. For the resulting duals :math:`\lambda_i` the bound on
+that component is :math:`\sum_i|\lambda_i|^\mathsf T r_i`. The report
+lists the largest contributions summed across all output components.
+
+To tighten the intermediate magnitude :math:`M`, the transfer also
+propagates a Euclidean radius around a common binary centre. An operator
+norm bounds the inherited part, with repeated indices counted at their
+combined squared gain. Add the joint norm of the local radii including
+the cost of recentering. Intersect the result with the coordinate
+intervals.
+
+``--adjoint-block-size 32`` enables transfer and stores directional
+information in groups of up to 32 adjacent components of the last
+axis. Valid sizes range from 1 to 256. Smaller blocks use less memory.
+For either evaluation, the deviation :math:`z` from its common centre
+obeys :math:`(u^\mathsf T z)^2\le u^\mathsf T Q u` for **every**
+direction :math:`u`. Sum all maps from a shared source row :math:`j`
+to obtain :math:`A_j`, then form :math:`H_j=A_j Q_j A_j^\mathsf T`.
+Let :math:`b_i` bound the fresh component deviations including recentering.
+Cauchy–Schwarz gives the following valid output matrix for any positive
+:math:`p_j`
+
+.. math::
+
+   Q_\mathrm{out} =
+   \left(\sum_i b_i + \sum_j p_j\right)
+   \left(\operatorname{diag}(b) + \sum_j H_j / p_j\right).
+
+The implementation uses upper endpoints for
+:math:`p_j=\sqrt{\operatorname{tr} H_j}` and omits proved zero images.
+This handles correlated terms. Each diagonal supplies a new component
+radius :math:`\sqrt{Q_{ii}}`. If the intersected box of radii :math:`c`
+has a smaller sum than the first factor, start the next step with
+:math:`(\sum_i c_i)\operatorname{diag}(c)`. Inspect
+``saved_forward.transfer.ellipsoids`` for the counts.
+
+``saved_forward.transfer.reverse`` bounds the backward part alone.
+``saved_forward.transfer.Fa`` adds the measured forward contribution
+by the triangle inequality. The separate ``--adjoint-caps`` experiment
+also assumes bounds on intermediate adjoint magnitudes derived from
+the observed run and the real saved-operand replay. Its result is
+``capped_transfer`` and its extra hypotheses are listed under
+``internal_caps``. A tighter bound on a fixed backward pass leaves
+any unresolved joint forward/backward check open.

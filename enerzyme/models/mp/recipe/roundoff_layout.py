@@ -238,6 +238,8 @@ class Layout:
             return x.transpose(tuple(a))
         if op == "expand":
             return np.broadcast_to(x, tuple(x.shape[i-len(a)] if s == -1 else s for i, s in enumerate(a)))
+        if op == "repeat":
+            return np.tile(x, tuple(a)).copy()
         if op == "unsqueeze":
             return np.expand_dims(x, a)
         if op == "squeeze":

@@ -106,6 +106,10 @@ class CertificationReport:
                         part = saved[name]
                         lines.append(f"Backward bound on saved operands ({name})  "
                                      + (part["reason"] if "reason" in part else str(part["reverse"]["frobenius"])))
+                        if "ellipsoids" in part:
+                            stats = part["ellipsoids"]
+                            lines.append(f"Directional bounds  up to {stats['block_size']} channels per block"
+                                         f"  {stats['tightened']} intervals tightened")
                         if "assumption" in part:
                             lines.append(part["assumption"])
         elif self.method == "response" and self.checks:

@@ -85,6 +85,8 @@ def add_arguments(subparsers):
     group.add_argument("--split-vjp", action="store_true", help="isolate rounding in the executed backward pass")
     group.add_argument("--adjoint-transfer", action="store_true",
                        help="bound signed backward paths on saved operands, requires --elementary-units")
+    group.add_argument("--adjoint-block-size", type=int,
+                       help="enable signed transfer with directional bounds for 1 to 256 channels per block")
     group.add_argument("--adjoint-caps", action="store_true",
                        help="also assume observed internal adjoint caps, requires --elementary-units")
 

@@ -47,6 +47,7 @@ def test_adjoint_reused_with_opposite_signs_cancels_before_magnitude():
     assert 0 <= t["reverse"]["frobenius"] < 1.e-5*base["frobenius"]
 
 
+@pytest.mark.parametrize("block_size", [None, 2, 32])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("f", [
     lambda x: (x.softmax(-1)*x.square()).sum(),
@@ -65,8 +66,12 @@ def test_adjoint_reused_with_opposite_signs_cancels_before_magnitude():
     lambda x: torch.zeros_like(x).scatter_reduce(
         0, torch.zeros_like(x, dtype=torch.long), x, "amax").square(),
 ])
-def test_signed_enclosures_include_observed_reverse_gap(f, dtype):
-    _check(analyze(f, dtype=dtype, elementary_units=8, adjoint_transfer=True))
+def test_signed_enclosures_include_observed_reverse_gap(f, dtype, block_size):
+    result = _check(analyze(f, dtype=dtype, elementary_units=8, adjoint_transfer=True,
+                            adjoint_block_size=block_size))
+    if block_size:
+        assert result["ellipsoids"]["block_size"] == block_size
+        assert result["ellipsoids"]["rows"] >= result["sites"]
 
 
 def test_resolution_retries_are_separate_from_the_simulated_dtype():
@@ -92,6 +97,11 @@ def test_transfer_and_precision_options_are_checked():
         analyze(torch.sin, bits=160, max_reference_bits=80)
     with pytest.raises(ValueError, match="booleans"):
         analyze(torch.sin, split_vjp="yes")
+    for width in (0, True, 1.5, 257):
+        with pytest.raises(ValueError, match="adjoint_block_size"):
+            analyze(torch.sin, elementary_units=4, adjoint_block_size=width)
+    with pytest.raises(ValueError, match="elementary_units"):
+        analyze(torch.sin, adjoint_block_size=16)
 
 
 def test_norm_enclosure_counts_broadcasts_and_overlapping_gathers():
@@ -227,3 +237,61 @@ def test_finite_safe_softmax_and_fixed_log_grid():
     report = analyze(fn, elementary_units=4, adjoint_transfer=True)
     assert report["real_reference"]["fixed_grids"] == ["logspace"]
     _check(report)
+
+
+def test_directional_enclosures_cover_box_vertices_under_all_signed_maps():
+    from itertools import product
+    import numpy as np
+    from enerzyme.models.mp.recipe.roundoff_arithmetic import array
+    from enerzyme.models.mp.recipe.roundoff_ellipsoids import Ellipsoids
+    from enerzyme.models.mp.recipe.roundoff_norms import enclose
+
+    arb = flint.arb
+    joint = Ellipsoids(3)
+    offset = 0
+
+    def stage(local, sources=()):
+        nonlocal offset
+        zeros = np.full(local.shape, arb(0))
+        ids = np.arange(offset, offset+local.size).reshape(local.shape)
+        offset += local.size
+        slots, _ = enclose(ids, np.full(local.shape, arb(0, 1.e6)),
+                           local, zeros, arb(1.e6))
+        joint.refine(slots, local, zeros, sources)
+        return slots
+
+    # Three independent scalar errors feed a repeated gather. The two
+    # signed maps have a null direction. A diagonal-only envelope loses it.
+    x = stage(array([[arb(1), arb(2), arb(3)]]))
+    right = np.array([[1, 2, 0], [-1, 0, 2], [4, 1, 3], [0, 1, 1]], dtype=object)
+    left = np.array([[2, 3], [-1, 4]], dtype=object)
+    select = [0, 2, 2, 1]
+    a = stage(np.full((1, 3), arb(0)), [(x[:, select], right, "right")])
+    b = stage(np.full((2, 3), arb(0)), [(a, 1, None), (a, np.array([[-1], [2]]), None)])
+    c = stage(np.full((2, 3), arb(0)), [(b, left, "left")])
+    targets = np.array([[0, 1, 0], [2, 1, 0]])
+    d = stage(np.full((3,), arb(0)), [(c, 1, targets)])
+    assert all(v.ball.contains(0) and v.ball.rad() < 1.e-30 for v in b[0])
+    directions = list(product((-2, 0, 1), repeat=3))
+    for vertex in product((-1, 1), (-2, 2), (-3, 3)):
+        y = np.array(vertex, dtype=object)[select] @ right
+        z = left @ np.stack((y*0, 3*y))
+        t = np.zeros(3, dtype=object)
+        np.add.at(t, targets, z)
+        for values, exact in ((a[0], y), (c[0], z[0]), (c[1], z[1]), (d, t)):
+            assert all(v.ball.contains(int(q)) for v, q in zip(values, exact, strict=True))
+            gram = values[0].row.gram
+            for u in directions:
+                sq = sum((gram[i, j]*u[i]*u[j] for i in range(3) for j in range(3)), arb(0))
+                assert int(np.dot(u, exact))**2 <= sq.upper()
+    assert joint.maps and joint.tightened and joint.rows
+
+
+def test_directional_transfer_is_available_without_posterior_caps():
+    def fn(x):
+        h = x.unsqueeze(0).repeat((2, 1, 1))
+        return h.sin().mean(dim=(1, 2)).square()
+
+    result = _check(analyze(fn, elementary_units=4, adjoint_block_size=2))
+    assert result["ellipsoids"]["rows"] > 0
+    assert "internal_caps" not in result

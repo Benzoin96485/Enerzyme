@@ -46,7 +46,8 @@ def inspect(name, args, data, backend):
         graph = dict(graph, cluster_ids=args.cluster_ids)
     report = certify(model, graph, method="roundoff", bits=args.bits, max_reference_bits=args.max_reference_bits,
                      elementary_units=args.elementary_units, split_vjp=args.split_vjp,
-                     adjoint_transfer=args.adjoint_transfer, adjoint_caps=args.adjoint_caps)
+                     adjoint_transfer=args.adjoint_transfer, adjoint_caps=args.adjoint_caps,
+                     adjoint_block_size=args.adjoint_block_size)
     return dict(filled=filled, coverage=coverage(report), report=report.to_dict())
 
 
@@ -67,6 +68,7 @@ def main(argv=None):
     parser.add_argument("--elementary-units", type=int, help="Enable a conditional arithmetic model")
     parser.add_argument("--split-vjp", action="store_true", help="Separate saved-operand and backward errors")
     parser.add_argument("--adjoint-transfer", action="store_true", help="Pull local errors back with signs")
+    parser.add_argument("--adjoint-block-size", type=int, help="Enable signed transfer with channel blocks")
     parser.add_argument("--adjoint-caps", action="store_true", help="Also assume observed internal adjoint caps")
     parser.add_argument("--shard", type=int, nargs=2, default=(0, 1), metavar=("INDEX", "TOTAL"))
     args = parser.parse_args(argv)
@@ -79,7 +81,9 @@ def main(argv=None):
         parser.error("Use a nonnegative finite activation scale.")
     if args.bits < 160 or args.max_reference_bits is not None and args.max_reference_bits < args.bits:
         parser.error("Use at least 160 bits and a reference ceiling at least as high.")
-    if ((args.adjoint_transfer or args.adjoint_caps) and args.elementary_units is None
+    if args.adjoint_block_size is not None and not 1 <= args.adjoint_block_size <= 256:
+        parser.error("Use an integer from 1 to 256 for --adjoint-block-size.")
+    if ((args.adjoint_transfer or args.adjoint_caps or args.adjoint_block_size) and args.elementary_units is None
             or args.elementary_units is not None and args.elementary_units < 1):
         parser.error("Use positive --elementary-units for rounding bounds.")
     if args.core_params is not None and not isinstance(args.core_params, dict):

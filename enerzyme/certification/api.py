@@ -15,7 +15,8 @@ METHOD_OPTIONS = {
     "response": ("direction", "step", "seed"),
     "sensitivity": ("rotations", "seed", "resolution"),
     "rigorous": ("bits", "witness", "search_rotations", "max_response"),
-    "roundoff": ("bits", "max_reference_bits", "elementary_units", "split_vjp", "adjoint_transfer", "adjoint_caps"),
+    "roundoff": ("bits", "max_reference_bits", "elementary_units", "split_vjp", "adjoint_transfer",
+                 "adjoint_caps", "adjoint_block_size"),
 }
 METHODS = tuple(METHOD_OPTIONS)
 _BOOLEAN_OPTIONS = {*METHOD_OPTIONS["static"], "max_response", "split_vjp", "adjoint_transfer", "adjoint_caps"}
@@ -150,7 +151,7 @@ def _risk(model, data, fields, tolerance, *, reference=None, change_tolerance=No
 
 
 def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp=False,
-              adjoint_transfer=False, adjoint_caps=False, max_reference_bits=None):
+              adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None, max_reference_bits=None):
     from ..models.mp.recipe import analyze_roundoff
     from ..models.mp.recipe.precision_report import _format
 
@@ -161,7 +162,7 @@ def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp
         inputs = {k: v.to(dtype) if hasattr(v, "dtype") and v.is_floating_point() else v for k, v in data.items()}
         report = analyze_roundoff(model, inputs, bits=bits, elementary_units=elementary_units,
                                   split_vjp=split_vjp, adjoint_transfer=adjoint_transfer, adjoint_caps=adjoint_caps,
-                                  max_reference_bits=max_reference_bits)
+                                  adjoint_block_size=adjoint_block_size, max_reference_bits=max_reference_bits)
     checks = {field: {"observed": report["observed"][field]} for field in fields}
     propagated = report.get("propagated", {})
     if propagated.get("status") == "conditional":
@@ -318,7 +319,7 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     and max_probability. Response accepts direction, step and seed.
     Sensitivity accepts rotations, seed and resolution. Rigorous checks
     accept bits, witness, search_rotations and max_response. Roundoff accepts
-    bits, max_reference_bits, elementary_units, split_vjp, adjoint_transfer
+    bits, max_reference_bits, elementary_units, split_vjp, adjoint_transfer, adjoint_block_size
     and adjoint_caps. See the certification guide for
     assumptions and supported source programs.
     """
