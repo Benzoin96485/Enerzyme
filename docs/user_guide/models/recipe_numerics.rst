@@ -297,7 +297,12 @@ Read ``frobenius_lower`` and ``frobenius`` together. The maximum component
 fields follow the same convention. ``reference_radius`` is the norm of
 the reference radii. Increase ``bits`` if this uncertainty dominates
 the observed discrepancy. A wider working precision in Arb does not
-change the model's arithmetic.
+change the model's arithmetic. The reference retries up to
+``--max-reference-bits`` (twice the initial number by default).
+``real_reference.attempts`` lists each attempt. The ``resolved`` flag
+is a diagnostic. It compares the reference radius to the larger of
+1% of the measured lower endpoint and the squared machine epsilon
+times :math:`\max(1,\max_i |y_i|)`. It never changes either endpoint.
 
 **Keep the comparisons separate.** Changing a stored grid or checkpoint
 changes the input to this analysis. To study table construction, hold the
@@ -328,7 +333,8 @@ Each term accumulates at most :math:`du/(1-du)` relative error, and
 each additive underflow contribution is amplified by at most
 :math:`1/(1-du)`. Evaluate :math:`S` over input intervals. Add this
 radius to the interval image of each operation before visiting its
-consumers, including the operations of the VJP.
+consumers, including the operations of the VJP. If the scale is
+identically zero the model assumes an exact zero result.
 
 * An elementary arithmetic step uses :math:`d=m=1`. A reduction of
   :math:`n` terms permits any binary tree with :math:`d=m=n-1`.
@@ -367,7 +373,7 @@ An initial value in the maximum reduction also preserves this inequality.
 The bound retains the elementary-function rounding term. A shorter
 scatter index, different gather or mutable score prevents this step.
 
-For the denominator of a windowed softmax, a stronger check requires
+For the denominator of a grouped softmax, a stronger check requires
 matching scatter and gather indices, complete coverage, a fresh zero
 accumulator and a maximum that excludes the initial value. Each occupied
 group then contains at least one zero shifted score. In real arithmetic
@@ -377,6 +383,7 @@ group then contains at least one zero shifted score. In real arithmetic
    \epsilon+\sum_{i:r_i=j} w_i\exp(z_i-\max_{k:r_k=j}z_k)
      \ge \epsilon+\min_{i:r_i=j}w_i .
 
+Use :math:`w_i=1` in the unwindowed case.
 The rounded ``winner_floors`` use a positive window lower bound, the
 elementary allowance at zero and reduction errors, including possible
 negative tails from the absolute underflow allowance on the other terms.
@@ -455,13 +462,22 @@ results are :math:`c_f,c_b`, then
 the first term and charge the remaining inverse-scaled absolute error
 and final multiplication separately.
 
-Unit-beta softplus has a threshold :math:`T`. If a rounded input interval
+Softplus at positive :math:`\beta` uses the scaled input :math:`t=\beta x`,
+tests :math:`t` against its threshold :math:`T` and divides the forward
+value by :math:`\beta`. For :math:`\beta=1`, if a rounded input interval
 :math:`[a,b]` crosses it, enclose both one-sided branches. Take the hull
 of the rounded :math:`\log(1+\exp x)` on :math:`[a,T]` and the identity
 on :math:`[T,b]`. In the executed backward pass use the corresponding
 sigmoid and one, then multiply by the incoming derivative.
 ``softplus_hulls`` counts these cases. The real reference must still
 resolve its branch.
+
+The norm pullback may divide by a saved zero norm and immediately
+overwrite the entire affected row. The interpreter checks that the
+quotient has a single reader and that the mask tests this same unmodified
+denominator for equality to zero. It must establish each mask entry.
+Only then can it supply a dummy quotient on overwritten rows. The
+``real_reference.masked_ratios`` list records the matched sites.
 
 These formulas assume working-format accumulation and reassociation only
 within reductions. A fused library routine with a different evaluation
@@ -569,3 +585,64 @@ the observed run and the real saved-operand replay. Its result is
 ``capped_transfer`` and its extra hypotheses are listed under
 ``internal_caps``. A tighter bound on a fixed backward pass leaves
 any unresolved joint forward/backward check open.
+
+
+Track directions through both passes
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Use ``--joint-block-size`` to apply the directional enclosure and signed
+pullback across the whole graph, including the stored values produced
+by forward arithmetic. This option can cost substantially more CPU time
+and memory. Start with a small case.
+
+.. code-block:: bash
+
+   enerzyme audit roundoff schnet --atoms 3 --elementary-units 4 \
+     --joint-block-size 64 > joint.jsonl
+
+Read ``report.evidence.propagated``. A successful run reports the smaller
+of the two upper bounds for each metric. ``joint_transfer.interval`` uses
+the final component intervals. ``joint_transfer.signed`` pulls the error
+terms back to individual energy and force components. These statements
+share the arithmetic assumptions above. They have no hypothesis about
+the observed forward values. Add ``--adjoint-block-size`` separately to
+compare with the saved-operand experiment.
+
+Let :math:`c` be a binary centre, :math:`h` the deviation from it in
+either execution, and :math:`|h|\le M`. At each primitive find a linear
+map :math:`A` and componentwise residual bound :math:`b` such that
+
+.. math::
+
+   f(c+h)=f(c)+Ah+r,\qquad |r|\le b.
+
+The ellipsoid tracks deviations in either run. With local rounding
+budget :math:`\rho` it charges :math:`b+\rho` and the cost of recentering
+:math:`f(c)`. Subtract the two expansions for the signed pullback.
+The common constant cancels. The local difference then costs at most
+:math:`2b+\rho`. If an operand has only a scalar enclosure of radius
+:math:`r_i`, include its linear contribution
+:math:`|A_{\cdot i}|r_i` in :math:`b`. An output with only a scalar
+enclosure uses its full diameter. This also accounts for uncertainty
+lost when a primitive has no signed rule.
+
+* For :math:`(X+H)(Y+K)` use :math:`HY+XK` with residual :math:`HK`.
+  Its absolute bound is :math:`|H||K|` with the same pointwise or
+  matrix product.
+* For :math:`(a+h)/(b+k)` the linear part is
+  :math:`L=(h-(a/b)k)/b`. The exact residual is :math:`-kL/(b+k)`.
+  The rule requires a nonzero centre denominator and a denominator
+  interval excluding zero. A separately proved positive floor can
+  instead supply a scalar reciprocal enclosure.
+* For sigmoid and unit-beta softplus, bound the derivative on the full
+  segment connecting the centre to the input interval. A slope
+  :math:`[m-r,m+r]` gives the signed coefficient :math:`m` and residual
+  :math:`rM`. Where the segment crosses the softplus threshold, charge
+  up to :math:`\log(1+\exp(-T))` for deviation from the smooth extension.
+  For its backward multiplier charge :math:`1/(1+\exp(T))`.
+
+To reproduce the local sign checks in a checkout, run
+``python -m pytest test/certification/test_roundoff_joint.py``.
+The small rational example visits every choice of positive or negative
+unit roundoff at eight sites. The analytic residual inequalities also
+cover intermediate perturbations.

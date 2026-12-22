@@ -87,6 +87,8 @@ def add_arguments(subparsers):
                        help="bound signed backward paths on saved operands, requires --elementary-units")
     group.add_argument("--adjoint-block-size", type=int,
                        help="enable signed transfer with directional bounds for 1 to 256 channels per block")
+    group.add_argument("--joint-block-size", type=int,
+                       help="track directions across both passes in blocks of 1 to 256 channels")
     group.add_argument("--adjoint-caps", action="store_true",
                        help="also assume observed internal adjoint caps, requires --elementary-units")
 

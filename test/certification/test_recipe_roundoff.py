@@ -895,7 +895,9 @@ def test_vector_norm_zero_interval_uses_a_proved_nonnegative_sum():
     from torch.fx.experimental.proxy_tensor import make_fx
     from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array
 
-    fn = lambda x: torch.linalg.vector_norm(x, dim=-1)
+    def fn(x):
+        return torch.linalg.vector_norm(x, dim=-1)
+
     x = torch.ones(1, 3)
     wide = array([[flint.arb(0, 2)]*3])
     result = Interpreter(make_fx(fn)(x), x.dtype, 4).run(wide)

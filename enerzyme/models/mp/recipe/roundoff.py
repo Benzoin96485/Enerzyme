@@ -213,6 +213,28 @@ def _transfer(graph, saved, actual, units, forward, frozen, *, caps=None, block_
     return report
 
 
+def _joint_bounds(rounded, reference, actual, simulated, bounds):
+    """Intersect direct and signed bounds only after checking both against observation."""
+    from flint import arb
+    from .roundoff_fx import balls
+
+    result = dict(status="conditional")
+    detail = dict(interval=bounds, signed={}, largest_l1_contributions={},
+                  sites=len(rounded.tape.entries), slots=rounded.tape.size-1)
+    for k, ref, output, trace in zip(("E", "Fa"), reference, actual, simulated, strict=True):
+        radii, charges = rounded.reverse(trace)
+        for a, b, r in zip(balls(output).flat, ref.flat, radii.flat, strict=True):
+            if (a-b).abs_lower() > r.upper():
+                raise ValueError(f"The observed {k} contradicts the signed joint rounding model.")
+        signed = dict(max_abs=max(map(_upper, radii.flat), default=0.),
+                      frobenius=_upper(sum((r*r for r in radii.flat), arb(0)).sqrt()))
+        detail["signed"][k] = signed
+        items = sorted(((name, _upper(cost)) for name, cost in charges.items()), key=lambda p: -p[1])
+        detail["largest_l1_contributions"][k] = dict(items[:10])
+        result[k] = {metric: min(value, bounds[k][metric]) for metric, value in signed.items()}
+    return dict(result, joint_transfer=detail)
+
+
 def _split(graph, x, actual, reference, reference_bits, elementary_units, *,
            adjoint_transfer, adjoint_caps, adjoint_block_size):
     """Measure and optionally bound the two sides of the saved-operand cut."""
@@ -249,7 +271,8 @@ def _split(graph, x, actual, reference, reference_bits, elementary_units, *,
 
 
 def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=False,
-                     adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None, max_reference_bits=None):
+                     adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None,
+                     joint_block_size=None, max_reference_bits=None):
     """Enclose discrepancies from the real ATen program at a single input.
 
     By default compare only the observed outputs with the real reference.
@@ -263,6 +286,8 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     adjoint magnitudes. Both transfer modes require elementary_units.
     A positive adjoint_block_size up to 256 turns on signed transfer
     with directional enclosures across that many adjacent channels.
+    joint_block_size applies directional and signed bounds across both
+    passes without a saved-forward cut or posterior caps.
     """
     from flint import ctx
     from .roundoff_fx import Interpreter, balls
@@ -275,12 +300,12 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
         raise ValueError("max_reference_bits must be an integer at least as large as bits.")
     if not all(type(flag) is bool for flag in (split_vjp, adjoint_transfer, adjoint_caps)):
         raise ValueError("split_vjp, adjoint_transfer and adjoint_caps must be booleans.")
-    if adjoint_block_size is not None:
-        if type(adjoint_block_size) is not int or not 1 <= adjoint_block_size <= 256:
-            raise ValueError("adjoint_block_size must be an integer from 1 to 256.")
-        adjoint_transfer = True
-    if (adjoint_transfer or adjoint_caps) and elementary_units is None:
-        raise ValueError("Adjoint transfer requires elementary_units.")
+    for label, size in (("adjoint_block_size", adjoint_block_size), ("joint_block_size", joint_block_size)):
+        if size is not None and (type(size) is not int or not 1 <= size <= 256):
+            raise ValueError(f"{label} must be an integer from 1 to 256.")
+    adjoint_transfer = adjoint_transfer or adjoint_block_size is not None
+    if (adjoint_transfer or adjoint_caps or joint_block_size) and elementary_units is None:
+        raise ValueError("Signed transfer requires elementary_units.")
     if elementary_units is not None and (type(elementary_units) is not int or elementary_units <= 0):
         raise ValueError("Expected a positive integer elementary error budget.")
     x = data["Ra"]
@@ -320,15 +345,23 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
                 "Real pairs. Use four real products or dot products and two sums for multiplication, "
                 "componentwise division by real scalars, elementary complex magnitude and phase.")
         if elementary_units is not None:
-            rounded = Interpreter(graph, x.dtype, elementary_units)
+            if joint_block_size is not None:
+                from .roundoff_joint import Joint
+
+                rounded = Joint(graph, x.dtype, elementary_units, joint_block_size)
+            else:
+                rounded = Interpreter(graph, x.dtype, elementary_units)
             try:
                 simulated = rounded.run(inputs.copy())
                 for interval, result in zip(simulated, actual, strict=True):
                     _check_observation(interval, result)
                 bounds = {k: _compare(y, z) for k, y, z in zip(("E", "Fa"), reference, simulated, strict=True)}
-                report["propagated"] = dict(status="conditional", **bounds)
+                report["propagated"] = (_joint_bounds(rounded, reference, actual, simulated, bounds)
+                                        if joint_block_size else dict(status="conditional", **bounds))
             except ValueError as error:
                 report["propagated"] = dict(status="unknown", reason=str(error).splitlines()[0])
+            if joint_block_size:
+                report["propagated"]["ellipsoids"] = rounded.joint.stats()
             report["propagated"]["softplus_hulls"] = rounded.softplus_hulls
             report["propagated"]["verified_maximum_masks"] = rounded.verified_masks
             report["propagated"]["zero_residuals"] = rounded.zero_residuals

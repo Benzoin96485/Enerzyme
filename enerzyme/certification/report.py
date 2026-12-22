@@ -87,6 +87,11 @@ class CertificationReport:
                 lines.append(f"{key}  max {item['max']:.6g}  tolerance {item['threshold']}")
         elif self.method == "roundoff":
             lines.append(f"Real reference  {self.evidence['real_reference']['bits']} bits")
+            propagated = self.evidence.get("propagated", {})
+            if "ellipsoids" in propagated:
+                stats = propagated["ellipsoids"]
+                lines.append(f"Joint forward and backward analysis  up to {stats['block_size']} channels per block"
+                             f"  {stats['tightened']} intervals tightened")
             for key, item in self.checks.items():
                 result = item["observed"]
                 line = f"{key}  observed gap [{result['frobenius_lower']}, {result['frobenius']}]"
