@@ -185,8 +185,12 @@ so check the device in that environment before starting MD.
   to retain the intermediate activations. Its ``lr_cutoff: 100.0`` is the
   physical long-range cutoff in Å.
 
-* **MACE-M and MACE-L** use tiled tensor products and displaced Gaussian
-  sites for spin-resolved monopoles and dipoles. The scalar grouped kernel
+* **MACE-M and MACE-L** use tiled tensor products and the publisher's
+  displaced Gaussian sites for spin-resolved monopoles and dipoles.
+  The finite offsets select fixed laboratory axes. To use analytic fields,
+  set ``electrostatics_backend: analytic`` under ``Simulation.pretrained``.
+  This changes energies and forces. Validate the change on relevant systems.
+  See :ref:`polar-rotation-control` for a measured example. The scalar grouped kernel
   applies only to S. ``atoms_per_block`` controls
   the number of receiver atoms evaluated together.
 * **Tauri-L** uses eight attention heads, a 5 Å short-range cutoff, the
@@ -201,6 +205,60 @@ belong under ``Simulation.pretrained``, with MACE precision set by
 ``Simulation.dtype``. The separate ``Simulation.md_edge_limit`` option applies
 to calculators loaded from a training directory. See :ref:`public-md-preset-options`
 for the fallback behavior and options for comparing paths.
+
+.. _polar-rotation-control:
+
+Compare the two MACE-POLAR fields
+----------------------------------
+
+The published M and L models encode directions in :math:`(y,z,x)` order.
+The analytic option applies that same permutation before evaluating the
+Cartesian field. Just switching the pair kernel inside a model would mix
+two different bases. Use the calculator option.
+
+For one distorted water dimer we kept the identity and eight rotations
+fixed. The table gives the largest
+:math:`\|F(XR)R^\mathsf{T}-F(X)\|_\mathrm{F}` over the eight rotations,
+in eV/Å. The last column compares the two field choices at the same
+pose. These are FP64 CPU measurements, with no claim about unseen
+rotations or accuracy against reference chemistry.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Release
+     - Publisher
+     - Enerzyme default
+     - Analytic
+     - Largest force change
+   * - S
+     - 5.47e-8
+     - 5.47e-8
+     - Scalar field only
+     - —
+   * - M
+     - 1.37e-3
+     - 1.37e-3
+     - 6.12e-8
+     - 8.54e-4
+   * - L
+     - 1.25e-3
+     - 1.25e-3
+     - 4.83e-8
+     - 7.41e-4
+
+From a source checkout, run the first command in the publisher
+environment with the original file. Run the others in the Enerzyme
+environment with its converted tensor file. The control checks the
+release digest before using the publisher's reader. We used
+`MACE 667eee4 <https://github.com/ACEsuit/mace/tree/667eee4e58d23a38ff5a75122109ec2025809649>`_,
+graph-longrange 0.4.0 and PyTorch 2.7.1 on the publisher side.
+
+.. code-block:: bash
+
+    python -m scripts.audits.mace_polar upstream m weights/MACE-POLAR-1-M.model --output published.json
+    python -m scripts.audits.mace_polar enerzyme m weights/mace-1m.pt --output default.json
+    python -m scripts.audits.mace_polar enerzyme m weights/mace-1m.pt --electrostatics-backend analytic --output analytic.json
 
 Use ASE directly and check which path ran
 -----------------------------------------

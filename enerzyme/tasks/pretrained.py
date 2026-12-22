@@ -257,8 +257,11 @@ def pretrained_calculator(
     grouped_interaction=None,
     tile_edges=None,
     radial_tables=None,
+    electrostatics_backend=None,
 ):
     """Load a native public molecular model by its release name."""
+    if electrostatics_backend is not None and model not in ("mace-polar-1-m", "mace-polar-1-l"):
+        raise ValueError("electrostatics_backend applies only to MACE-POLAR-1-M and L")
     if model in ("uma-s-1p2p1", "uma-s-1.2.1"):
         unsupported = (attention_mode, attention_tables, paired_attention, grouped_interaction, atoms_per_block)
         if any(v is not None for v in unsupported):
@@ -307,7 +310,8 @@ def pretrained_calculator(
         if not isinstance(grouped_interaction, bool):
             raise ValueError("grouped_interaction must be a boolean")
         grouped_interaction = grouped_interaction and model == "mace-polar-1-s"
-        network = Polar1(checkpoint, rows, 512 if atoms_per_block is None else rows, model)
+        network = Polar1(checkpoint, rows, 512 if atoms_per_block is None else rows, model,
+                         electrostatics_backend="displaced" if electrostatics_backend is None else electrostatics_backend)
         dtype_name, mixed = default_dtype, False
     else:
         raise ValueError(f"Unknown model {model!r}")

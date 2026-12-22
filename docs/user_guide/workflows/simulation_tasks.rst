@@ -132,7 +132,7 @@ graphs larger than the limit. The Python ASE calculator accepts the same
 keyword. Call :code:`model.eval().requires_grad_(False)` for a model supplied
 directly. The simulation loader freezes the weights when this option is set.
 
-For the standard displaced Gaussian PolarField, scalar node representations
+For the legacy displaced Gaussian PolarField, scalar node representations
 support a single site per nucleus during CUDA molecular inference. Vector
 models retain their dipoles. Set :code:`scalar_md: false` in the PolarField
 layer parameters to use the full projection on scalar models as well.
@@ -236,7 +236,10 @@ and recomputes edge tensors during the force calculation. Its 1-S scalar node
 representations produce monopoles and couple only to scalar potential
 channels, so the native preset uses one Gaussian site per nucleus.
 
-MACE-M/L use directional tensor products and four Gaussian sites per nucleus.
+MACE-M/L use directional tensor products and four Gaussian sites per nucleus
+by default. For an isotropic field set :code:`electrostatics_backend: analytic`
+under :code:`Simulation.pretrained`. This changes checkpoint predictions and
+uses the direct pair kernel. See :ref:`polar-rotation-control`.
 Tauri-L uses its eight-head short-range filters and the shared GPU long-range kernel.
 
 The same presets can be attached to ASE directly::

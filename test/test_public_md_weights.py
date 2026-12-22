@@ -11,6 +11,25 @@ from ase import Atoms
 from enerzyme.tasks.pretrained import pretrained_calculator
 
 
+@pytest.mark.parametrize("size", ["m", "l"])
+def test_analytic_polar_field_rotates_with_published_basis(size):
+    from scripts.audits.mace_polar import fixture, record
+
+    path = os.environ.get(f"ENERZYME_MACE_POLAR_1{size.upper()}")
+    if path is None:
+        pytest.skip("Converted MACE-POLAR-1 weights required")
+    calc = pretrained_calculator(f"mace-polar-1-{size}", path, device="cpu", electrostatics_backend="analytic")
+    data = record(calc, fixture(), 3)
+    assert data["max_energy_eV"] < 1e-7
+    assert data["max_force_eV_per_A"] < 2e-7
+
+
+@pytest.mark.parametrize("name", ["mace-polar-1-s", "uma-s-1p2p1", "so3lr-tauri-s-2606"])
+def test_analytic_field_override_requires_multipoles(name):
+    with pytest.raises(ValueError, match="electrostatics_backend"):
+        pretrained_calculator(name, "", device="cpu", electrostatics_backend="analytic")
+
+
 @pytest.mark.parametrize(
     "name,variable,precision",
     [

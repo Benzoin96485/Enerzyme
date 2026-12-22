@@ -506,11 +506,13 @@ Radial bases and displaced charges
   Public outputs retain the network dtype. The analytic backend uses
   ``native``. The separate tiled MD path already promotes its site calculation.
 
-For example, add the following to the existing ``params`` of ``PolarField``
-in ``enerzyme/config/mace_polar_layers_example.yaml``.
+For a checkpoint trained with the displaced kernel, use these settings
+under ``PolarField.params``. Keep the analytic kernel for new MACE-POLAR
+training. Increasing precision alone cannot fix an inconsistent dipole basis.
 
 .. code-block:: yaml
 
+   electrostatics_backend: displaced
    displaced_precision: mixed
 
 Over three 545-atom frames, the mixed setting reduced the maximum force

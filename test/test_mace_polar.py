@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
+import pytest
 import torch
 import yaml
 from e3nn import o3
@@ -265,6 +266,34 @@ def test_polar_field_monopole_follows_rotated_features():
     assert torch.allclose(inverted["Qa"].sum(), charge, atol=1e-8)
 
 
+def test_explicit_field_options_win_over_auto_checkpoint():
+    from enerzyme.models.mace.polar import PolarFieldLayer
+
+    def make(name):
+        return PolarFieldLayer(8, feature_irreps="4x0e+4x1o", num_output_blocks=1,
+                               electrostatics_backend=name)
+
+    analytic, displaced, auto = map(make, ("analytic", "displaced", "auto"))
+    analytic.load_state_dict(displaced.state_dict(), strict=True)
+    assert analytic.electrostatics_backend == "analytic"
+    displaced.load_state_dict(analytic.state_dict(), strict=True)
+    assert displaced.electrostatics_backend == "displaced"
+    auto.load_state_dict(displaced.state_dict(), strict=True)
+    assert auto.electrostatics_backend == "displaced"
+    auto.load_state_dict(analytic.state_dict(), strict=True)
+    assert auto.electrostatics_backend == "analytic"
+    state = dict(analytic.state_dict())
+    state["_analytic_field"] = torch.tensor(1)
+    with pytest.raises(ValueError, match="scalar boolean"):
+        auto.load_state_dict(state)
+    del state["_analytic_field"]
+    analytic.load_state_dict(state, strict=True)
+    state["field_feature_norms"] = state["field_feature_norms"].clone()
+    state["field_feature_norms"][-1] *= 2
+    with pytest.raises(ValueError, match="constant within each irrep"):
+        analytic.load_state_dict(state)
+
+
 def test_mace_polar_dipole_forces_match_finite_difference():
     from enerzyme.models.ff import build_model
 
@@ -413,7 +442,6 @@ def test_analytic_polar_stack_rotates_dipoles_features_and_forces():
 
 
 def test_prepared_polar_pairs_respect_field_mappings_and_boundaries():
-    import pytest
     from enerzyme.models.ff import build_model
     from enerzyme.models.layers.compiled_grad import _post_pair_indices
     from enerzyme.models.layers.gto_electrostatics import _pair_index
@@ -519,7 +547,6 @@ def test_displaced_potential_is_shared_across_spin_updates_in_one_graph():
 
 def test_displaced_pair_precision_and_public_output_dtype():
     import copy
-    import pytest
     from unittest.mock import patch
     from enerzyme.models.ff import build_model
     from enerzyme.models.mace.polar import PolarFieldLayer

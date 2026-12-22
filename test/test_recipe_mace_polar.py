@@ -69,6 +69,34 @@ def stack():
     return _models()
 
 
+def test_auto_field_tensor_checkpoint_and_legacy_replay():
+    from enerzyme.models.mace.polar import PolarFieldLayer
+
+    def field(model):
+        return next(layer for layer in model.post_sequence if isinstance(layer, PolarFieldLayer))
+
+    source, variants = _models()
+    bound = variants[0][0]
+    assert field(source).electrostatics_backend == "analytic"
+    assert all(field(model).electrostatics_backend == "analytic" for model, _ in variants)
+    marked = dict(source.state_dict())
+    legacy = {k: v for k, v in marked.items() if not k.endswith("._analytic_field")}
+    assert len(legacy) + 1 == len(marked)
+    with pytest.warns(UserWarning, match="legacy displaced"):
+        bound.load_state_dict(legacy, strict=True)
+    assert field(bound).electrostatics_backend == "displaced"
+    field(source).electrostatics_backend = "displaced"
+    batch = _batch("charged")
+    reference = _evaluate(source, batch)
+    replay = _evaluate(bound, batch)
+    for key in ("E", "Fa", "dipole"):
+        torch.testing.assert_close(reference[key], replay[key], atol=1e-9, rtol=1e-9)
+    bound.load_state_dict(marked, strict=True)
+    assert field(bound).electrostatics_backend == "analytic"
+    bound.load_state_dict(dict(source.state_dict()), strict=True)
+    assert field(bound).electrostatics_backend == "displaced"
+
+
 @pytest.mark.parametrize("case", ["charged", "directed", "far", "isolated"])
 def test_mace_polar(stack, case):
     native, variants = stack

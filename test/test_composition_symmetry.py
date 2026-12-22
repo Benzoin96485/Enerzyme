@@ -289,6 +289,8 @@ def test_open_polar_backend_and_magnetic_gains():
         finally:
             torch.set_default_dtype(previous)
     layer = next(m for m in model.post_sequence if type(m) is L.PolarFieldLayer)
+    assert layer.electrostatics_backend == "analytic"
+    layer.electrostatics_backend = "displaced"
     with pytest.raises(ValueError, match="displaced charges"):
         require_symmetry(analyze_symmetry(model), "rotation")
     assert min(_rotation_errors(model, _batch())) > 1e-9

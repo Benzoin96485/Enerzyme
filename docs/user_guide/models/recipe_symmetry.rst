@@ -952,9 +952,10 @@ Inspect the actual dependencies of one model with
        if key in ad["coordinate_activity"] and node["operation"].startswith("polar_"):
            print(key, node["inputs"])
 
-The default displaced kernel uses fixed laboratory axes. Its energy
-can have a consistent gradient while the rotation check returns
-``unknown``. The analytic kernel supports an isotropic proof with
+The new named preset selects the analytic kernel. The legacy displaced
+kernel uses fixed laboratory axes and assumes a different component
+order from the trainable Core. Its energy can have a consistent gradient
+while the rotation check returns ``unknown``. The analytic kernel supports an isotropic proof with
 matching multipoles and equal gains within each magnetic multiplet.
 Changing the kernel can change checkpoint predictions.
 

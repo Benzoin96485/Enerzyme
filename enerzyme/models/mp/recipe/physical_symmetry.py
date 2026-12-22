@@ -158,6 +158,7 @@ def check(layer, rule, ports, taps, periodic):
         if layer.electrostatics_backend == "displaced" and (layer.density_max_l or layer.field_max_l):
             return "unknown", ("rotation", "inversion"), (
                 "Fixed +x, +y and +z displaced charges approximate Gaussian multipoles in laboratory axes. "
+                "The legacy y,z,x stencil also differs from the trainable MACE Core's x,y,z basis. "
                 "Use the analytic kernel for an isotropic field."
             )
         if not (_isotropic_overlap(layer.potential, layer.potential.num_radial, layer.potential.out_dim)

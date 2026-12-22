@@ -124,6 +124,8 @@ def _polar(model):
 def test_polar_finite_updates_and_readout_dependencies():
     model = _model("mace_polar", "recipe").eval()
     layer = _polar(model)
+    assert layer.electrostatics_backend == "analytic"
+    layer.electrostatics_backend = "displaced"
     assert layer.num_update == 2
     for published in (False, True):
         layer.published_s_readout = published

@@ -222,7 +222,7 @@ See :doc:`recipe_irreps`.
 * :download:`MACE-Polar <../../../enerzyme/config/recipe_mace_polar.yaml>`
   sends both interaction outputs to the energy readout and to a
   spin-resolved Gaussian multipole layer. The example uses two polarization
-  updates, the displaced field backend and open boundaries.
+  updates, an analytic field for new training and open boundaries.
 * :download:`Allegro <../../../enerzyme/config/recipe_allegro.yaml>`
   updates directed pairs using environments accumulated at the centers.
   Its readout maps the pair history to edge energies.
