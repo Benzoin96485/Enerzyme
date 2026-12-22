@@ -61,7 +61,8 @@ Read ``policy.json``
 3. Look for ``identity_drift`` and ``validation``. Each policy under
    consideration must first meet the drift budget on all supplied
    geometries at their original orientations. It must also pass a fresh
-   test over both pilot and held-out **frames**. Search stops at the first
+   test on the specified frame population, including the holdouts.
+   Search stops at the first
    passing policy. An early rejection has no fixed-sample upper limit.
 4. A ``statistical_pass`` report can be replayed. An ``unresolved`` report
    records the reason, exits with code 1 and cannot be applied. A
@@ -100,7 +101,7 @@ The two discrepancies are
    c_{k,j}(R) &= \|Y_{a,k,j}(R)-Y_{b,k,j}(R)\|.
 
 The reference is evaluated at the **first** pose. Define one failure
-per pair, shared across all selected graphs and metrics,
+per pair. By default it is shared across all selected graphs and metrics,
 
 .. math::
 
@@ -144,6 +145,54 @@ across pairs. The test assumes a fixed execution and fixed graphs.
 It supplies no probability model for new molecules, time steps or
 rounding. If you tune thresholds after inspecting a result, validate
 again with independent poses and account for repeated decisions.
+
+Spend fewer evaluations on a large dataset
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``--frame-sampling uniform`` when the question concerns a uniformly
+drawn frame from the supplied list. This changes the probability being
+estimated. The default ``all`` is appropriate when **any** supplied
+frame failing a rotation pair matters. Use the same design in independent
+validation. For example, on the water file from the walkthrough,
+
+.. code-block:: bash
+
+   enerzyme precision schnet --init-seed 105 --dataset water.extxyz \
+     --frames 0 --holdout-frames 1 2 --frame-sampling uniform \
+     --tolerance Fa=0.001 --seed 214 --output mean-policy.json
+
+   enerzyme certify schnet --init-seed 105 --dataset water.extxyz \
+     --precision-policy mean-policy.json --method risk --seed 1063 \
+     --all-frames --joint-frames --frame-sampling uniform \
+     --tolerance Fa=0.001 --change-tolerance Fa=0.001
+
+Write :math:`I_k` for the event above restricted to one frame.
+For each rotation pair draw an independent index :math:`K` uniformly
+with replacement from the :math:`M` selected entries. The tested risk is
+
+.. math::
+
+   p_{\rm mean}=\Pr[I_K=1]=\frac1M\sum_{k=1}^M\Pr[I_k=1],
+   \qquad p_{\rm all}=\Pr[\max_k I_k=1].
+
+The same binomial limit applies to the chosen event. For example,
+if one frame in 100 always fails and the rest never do, the mean
+risk is 1% while the all-frame risk is 100%. Duplicating a frame
+changes its weight. No individual-frame guarantee follows from
+the reported mean limit.
+
+For :math:`n` pairs this changes the number of frame and pair
+combinations in validation from :math:`Mn` to :math:`n`. With a drift
+comparison each combination uses two candidate predictions and one
+reference prediction. Screening, timing and the veto on predictions at
+the original orientations are unchanged. In particular the veto still
+checks **every** selected entry, including holdouts that happened to
+receive no random pair. Inspect ``validation.frame_pairs`` and
+``validation.pairs_per_frame`` in the policy. Entries follow the
+calibration list then the holdout list. In Python use
+``frame_sampling="uniform"`` with ``compile_rotation_precision``,
+``certify(..., method="risk")`` on a graph list or
+``certify_frames(..., method="risk", joint=True)``.
 
 Use the compiler from Python
 ----------------------------

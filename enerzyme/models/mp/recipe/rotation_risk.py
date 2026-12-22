@@ -2,6 +2,7 @@
 
 import math
 
+import numpy as np
 import torch
 
 from ..fusion_cost import target
@@ -37,15 +38,26 @@ def _validate_limits(thresholds, reference):
         raise ValueError("Specify finite nonnegative rotation limits and supply a reference for change limits.")
 
 
-def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None):
-    """One independent pair per trial shared by all frames and metrics.
+def _check_frame_sampling(mode):
+    if type(mode) is not str or mode not in ("all", "uniform"):
+        raise ValueError("Choose frame_sampling='all' or 'uniform'.")
+
+
+def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, frame_sampling="all"):
+    """One independent pair per trial, testing every metric together.
 
     'stop' can discard a candidate. Never report a fixed-n confidence
     interval for a discarded prefix.
     """
+    _check_frame_sampling(frame_sampling)
     fmt = _format(model)
     ref = _format(reference) if reference is not None else None
     rng = torch.Generator().manual_seed(seed)
+    # Local generators keep the pose stream identical across designs.
+    # Draw with replacement so the failure indicators are iid under
+    # the sampling assumptions even when a frame is visited repeatedly.
+    sampler = np.random.Generator(np.random.PCG64(seed)) if frame_sampling == "uniform" else None
+    visits = [0]*len(graphs)
     counts = dict.fromkeys(thresholds, 0)
     maxima = dict.fromkeys(thresholds, 0.)
     failures = 0
@@ -55,7 +67,10 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None):
         for index in range(pairs):
             q1, q2 = _haar(rng), _haar(rng)
             hit = set()
-            for frame, data in enumerate(graphs):
+            indices = range(len(graphs)) if sampler is None else (int(sampler.integers(len(graphs))),)
+            for frame in indices:
+                visits[frame] += 1
+                data = graphs[frame]
                 row, size = _pair(model, data, fmt, q1, q2, reference, ref)
                 if members is not None and size != members:
                     raise ValueError("The number of ensemble members changed between samples.")
@@ -73,6 +88,7 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None):
             if hit and stop is not None and stop(failures):
                 break
     return dict(pairs=index+1, planned_pairs=pairs, seed=seed, frames=len(graphs),
+                frame_sampling=frame_sampling, frame_pairs=sum(visits), pairs_per_frame=visits,
                 complete=index+1 == pairs, failures=failures, thresholds=dict(thresholds),
                 exceedances=counts, maxima=maxima, worst=worst, force_norm="frobenius",
                 members=members, member_reduction="maximum_per_metric",
@@ -81,12 +97,16 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None):
 
 
 def measure_rotation_risk(model, data, *, thresholds, reference=None, max_probability=.05,
-                          confidence=.95, pairs=None, seed=419, comparisons=1, early_reject=False):
+                          confidence=.95, pairs=None, seed=419, comparisons=1, early_reject=False,
+                          frame_sampling="all"):
     """Test a joint failure budget on a fixed graph or fixed collection of graphs.
 
-    A trial fails if *any* requested metric on *any* supplied graph exceeds
-    its absolute threshold. The same two independent Haar rotations are
-    used on every graph in one trial. Reference drift uses the first pose.
+    A trial fails if any requested metric on any tested graph exceeds
+    its absolute threshold. By default test two independent Haar rotations
+    on every graph in one trial. With frame_sampling="uniform", each
+    trial tests one frame drawn uniformly with replacement. This estimates
+    mean risk over the supplied frames and can miss a rare bad frame.
+    Reference drift uses the first pose.
     Confidence applies to this single union event, conditional on the
     graphs, weights and execution policy. 'comparisons' allocates equal
     error probability across a predeclared set of validation candidates.
@@ -111,12 +131,15 @@ def measure_rotation_risk(model, data, *, thresholds, reference=None, max_probab
         return _tail(failures, pairs, alpha) > max_probability
 
     result = _events(model, graphs, thresholds, reference=reference, pairs=pairs, seed=seed,
-                     stop=impossible if early_reject else None)
+                     stop=impossible if early_reject else None, frame_sampling=frame_sampling)
     upper = _tail(result["failures"], pairs, alpha) if result["complete"] else None
+    event = ("Each trial checks any requested metric on all supplied graphs."
+             if frame_sampling == "all" else
+             "Each trial independently draws one uniform frame with replacement (NumPy PCG64). "
+             "Risk is averaged over the supplied frames. Individual frames can have larger risks.")
     return dict(**result, accepted=upper is not None and upper <= max_probability,
                 max_probability=max_probability, probability_upper=upper, confidence=confidence,
                 comparisons=comparisons, alpha=alpha, minimum_zero_failure_pairs=minimum,
                 method="clopper_pearson_joint_event",
                 assumption="Independent Haar pairs, fixed graphs and execution, thresholds chosen before sampling. "
-                           "The event is a failure of any requested metric on any supplied graph. "
-                           "No bound on unseen configurations or worst-case rotations.")
+                           f"{event} No bound on unseen configurations or worst-case rotations.")

@@ -121,6 +121,8 @@ def test_one_probability_statement_across_the_selected_graphs(tmp_path):
     assert two.evidence["frames"] == 2 and two.evidence["pairs"] == 5
     assert [g["atoms"] for g in two.metadata["graphs"]] == [3, 2]
     assert json.loads(path.read_text())["status"] == "statistical_pass"
+    with pytest.raises(ValueError, match="joint=True"):
+        list(certify_frames("schnet", [WATER, PAIR], frame_sampling="uniform", **opts))
     with pytest.raises(ValueError, match="at least one graph"):
         certify("schnet", [], **opts)
 
@@ -141,12 +143,15 @@ def test_cli_risk_exit_and_resume(tmp_path, monkeypatch, capsys):
             "--joint-frames", "--all-frames", "--json", "--max-probability", ".5"]
     assert run(*test) == 0
     assert json.loads(capsys.readouterr().out)["metadata"]["frames"] == [0, 1]
+    assert run(*test, "--frame-sampling", "uniform") == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["evidence"]["frame_pairs"] == 5 and "mean risk" in result["scope"]
     assert run(*test, "--pairs", "1") == 1
     sampled = ["--method", "sampled", "--pairs", "1", "--output", str(output)]
     assert run(*sampled) == 0
     assert run(*sampled, "--resume", "--all-frames") == 0
     assert len(output.read_text().splitlines()) == 2
     for invalid in ([*test, "--require-pass"], [*test, "--resume"], [*sampled, "--joint-frames"],
-                    [*sampled, "--require-statistical-pass"]):
+                    [*sampled, "--require-statistical-pass"], [*test[:5], "--frame-sampling", "uniform"]):
         with pytest.raises(SystemExit, match="2"):
             run(*invalid)

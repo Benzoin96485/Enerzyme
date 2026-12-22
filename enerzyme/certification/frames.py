@@ -153,7 +153,9 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
     discarded. Keep model weights, behavior and options fixed while iterating.
 
     Use method="risk", joint=True to materialize the selected graphs and
-    test one predeclared event across them in a single report. Otherwise
+    test one predeclared event across them in a single report. Use
+    frame_sampling="uniform" with joint=True to test mean risk on
+    those frames. Otherwise
     confidence statements apply to each frame individually.
     """
     _validate_options(method, options)
@@ -163,6 +165,8 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
         raise ValueError("Use certify without a dataset for static checks.")
     if joint and method != "risk":
         raise ValueError("A joint test across frames requires the risk method.")
+    if not joint and options.get("frame_sampling") == "uniform":
+        raise ValueError("Use joint=True for uniform sampling across the selected frames.")
     if resume and (output is None or joint):
         raise ValueError("Resume requires a per-frame output path.")
     model = _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode)

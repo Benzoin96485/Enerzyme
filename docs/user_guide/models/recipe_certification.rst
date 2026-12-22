@@ -86,6 +86,11 @@ With zero failures in 59 independent pairs, the one-sided upper limit is
 about 0.04951. The unit of replication is a pair of rotations shared by
 the three graphs. This result concerns random orientations of the chosen
 graphs. It makes no prediction about the next frame of a trajectory.
+For a long list, add ``--frame-sampling uniform`` to the joint test
+to draw one frame per pair with replacement. This gives a cheaper
+statement about the **average risk over that list**. A rare bad frame
+may escape detection. Check ``pairs_per_frame`` to see which frames
+the test visited.
 :doc:`recipe_rotation_selection` explains the event, sample size and
 selection of a faster precision policy.
 

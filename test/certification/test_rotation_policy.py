@@ -123,6 +123,8 @@ def test_cli_calibrate_and_apply(tmp_path, monkeypatch, capsys):
     assert data["design"]["min_latency_gain"] == .1
     assert any(row["name"].startswith("local_") for row in data["candidates"])
     assert "Joint exceedance" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", [*args, "--frame-sampling", "uniform"])
+    assert main() == 0 and "Mean exceedance" in capsys.readouterr().out
     check = ["enerzyme", "certify", *source, "--method", "risk", "--precision-policy", str(policy),
              "--tolerance", "Fa=.001", "--max-probability", ".5", "--seed", "12"]
     monkeypatch.setattr(sys, "argv", check)
@@ -171,3 +173,26 @@ def test_replay_detects_semantic_change_on_equal_weights():
     new = _identity(model)
     assert old["tensors_sha256"] == new["tensors_sha256"]
     assert old["options_sha256"] != new["options_sha256"]
+
+
+def test_uniform_validation_keeps_all_pilot_and_identity_checks(monkeypatch):
+    monkeypatch.setattr("enerzyme.models.mp.rotation_precision._latency",
+                        lambda net, *args: [1. if net.spring.dtype == torch.float64 else 2.])
+    model = Harmonic(fragile=True).eval()
+    zero = dict(DATA, Ra=[[0., 0., 0.], [0., 0., 0.]])
+    # The FP64 candidate clears a pilot made of zero inputs. A single
+    # difficult holdout out of 128 triggers the exact identity check.
+    _, report = compile_rotation_precision(
+        model, [zero, zero], holdouts=[zero]*125+[DATA],
+        frame_sampling="uniform", tolerance={"E": 1.e-4}, change_tolerance={"E": .001},
+        max_probability=.25, repeats=1, seed=23,
+    )
+    original, fp64 = report["candidates"]
+    assert report["status"] == "statistical_pass" and report["selected"] == "original"
+    assert report["design"]["frame_sampling"] == "uniform"
+    assert original["screen"]["frame_pairs"] == 2*report["design"]["screen_pairs"]
+    assert original["validation"]["frame_pairs"] == report["design"]["pairs"]
+    assert len(original["validation"]["pairs_per_frame"]) == 128
+    assert fp64["screen"]["failures"] == 0
+    assert not fp64["identity_drift"]["accepted"] and "validation" not in fp64
+    apply_rotation_precision(model, json.loads(json.dumps(report, allow_nan=False)))

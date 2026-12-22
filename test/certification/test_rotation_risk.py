@@ -90,3 +90,38 @@ def test_fixed_oxygen_roles():
 def test_malformed_designs_are_rejected(options):
     with pytest.raises(ValueError):
         measure_rotation_risk(Spring().eval(), graph(), **dict({"thresholds": {"rotation_E": .1}}, **options))
+
+
+def test_uniform_frame_draws_change_the_event_and_preserve_the_pose_stream():
+    import numpy as np
+
+    a = Spring().eval()
+    frames = [graph(), graph(2.), graph(3.)]
+    opts = dict(pairs=71, seed=7293, thresholds={"change_Fa": 5.},
+                reference=Spring(2.).eval())
+    state = np.random.get_state()
+    result = measure_rotation_risk(a, frames, frame_sampling="uniform", **opts)
+    np.testing.assert_equal(state, np.random.get_state())
+    draws = np.random.Generator(np.random.PCG64(opts["seed"])).integers(3, size=opts["pairs"])
+    assert result["pairs_per_frame"] == np.bincount(draws).tolist()
+    assert result["failures"] == result["pairs_per_frame"][2]
+    assert 0 < result["failures"] < result["frame_pairs"] == opts["pairs"]
+    assert result["worst"]["change_Fa"]["frame"] == 2
+    all_frames = measure_rotation_risk(a, frames, **opts)
+    assert all_frames["failures"] == opts["pairs"]
+    assert all_frames["frame_pairs"] == 3*opts["pairs"]
+    assert all_frames["pairs_per_frame"] == [opts["pairs"]]*3
+    assert all_frames["probability_upper"] > result["probability_upper"]
+    b = Spring(anisotropic=True).eval()
+    kwargs = dict(method="risk", pairs=17, tolerance={"Fa": .01})
+    common = certify(b, frames[:1], **kwargs)
+    single = certify(b, frames, frame_sampling="uniform", **kwargs)
+    assert "mean probability" in single.summary()
+    assert "frames visited" in single.summary()
+    assert certify(b, frames[:1], frame_sampling="uniform", **kwargs).checks == common.checks
+
+
+@pytest.mark.parametrize("sampling", ["average", False, 1, None, []])
+def test_reject_unknown_frame_distributions(sampling):
+    with pytest.raises(ValueError, match="frame_sampling"):
+        certify(Spring().eval(), [graph()], method="risk", tolerance={"E": .1}, frame_sampling=sampling)

@@ -14,7 +14,7 @@ from .precision_core import core_regions
 from .precision_identity import options_digest, policy_digest, runtime
 from .precision_tables import _restore_tables
 from .recipe.precision_report import _check_seed, _distance, _fixed_execution, _format, _prepare, _run
-from .recipe.rotation_risk import _events, _validate_limits, measure_rotation_risk, rotation_pairs
+from .recipe.rotation_risk import _check_frame_sampling, _events, _validate_limits, measure_rotation_risk, rotation_pairs
 
 
 _FORMAT = "enerzyme.rotation_precision.v1"
@@ -136,15 +136,20 @@ def _identity_drift(candidate, reference, graphs, limits):
 
 def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None, holdouts=(),
                                max_probability=.05, confidence=.95, pairs=None, screen_pairs=2,
-                               seed=419, max_local=4, repeats=3, allow_downcast=True, min_latency_gain=0.):
+                               seed=419, max_local=4, repeats=3, allow_downcast=True, min_latency_gain=0.,
+                               frame_sampling="all"):
     """Pick a low-latency inference policy subject to a joint rotation and drift risk budget.
 
     Pass an eval model, one graph or a collection of graphs, and nonnegative
     absolute tolerances keyed by E and/or Fa. If omitted the same thresholds
     limit prediction changes against the input model. Holdouts are used only
     after screening. All pilot samples are discarded for inference. A fixed
-    number of fresh Haar pairs tests a single event across all supplied graphs
-    and metrics, with a simultaneous correction across surviving policies.
+    number of fresh Haar pairs tests a single event across the requested
+    metrics, with a simultaneous correction across surviving policies.
+    By default, test every graph for each pair. With frame_sampling="uniform"
+    validate the average risk over the supplied graphs by drawing one graph
+    uniformly with replacement per pair. The pilot still uses all calibration
+    graphs. The identity check always covers all graphs including holdouts.
     Also veto changes beyond the drift tolerance at the supplied orientations.
 
     Return an independent model and a JSON-compatible record. An unresolved
@@ -157,6 +162,7 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     from ...certification.inputs import tensor_digest
 
     _check_seed(seed)
+    _check_frame_sampling(frame_sampling)
     if type(min_latency_gain) not in (int, float) or not 0 <= min_latency_gain < 1:
         raise ValueError("min_latency_gain must be a fraction in [0, 1).")
     if (torch.is_inference_mode_enabled() or not torch.is_grad_enabled()
@@ -185,12 +191,15 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
                   min_latency_gain=min_latency_gain,
                   validation_seed=validation_seed, seed=seed, repeats=repeats,
                   confidence=confidence, max_probability=max_probability, thresholds=limits,
+                  frame_sampling=frame_sampling,
                   calibration_frames=len(graphs), holdout_frames=len(extra),
                   graph_sha256=[tensor_digest((k, t) for k, t in g.items() if torch.is_tensor(t))
                                 for g in (*graphs, *extra)])
     rows = []
+    scope = ("Mean risk under uniform sampling of the supplied graphs."
+             if frame_sampling == "uniform" else "Joint risk over all supplied graphs.")
     result = dict(format=_FORMAT, status="unresolved", source=source, design=design, candidates=rows,
-                  selected=None, scope="Fixed-graph inference. Statistical evidence only.")
+                  selected=None, scope=f"Fixed-graph inference. {scope} Statistical evidence only.")
     reference = _copy_model(model)
     for name, candidate, policy in _candidates(model, max_local, allow_downcast):
         row = dict(name=name, policy=policy)
@@ -231,25 +240,24 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
             row["identity_drift"] = drift
             if not drift["accepted"]:
                 row["reason"] = "Prediction change at a supplied orientation exceeded the limit."
-                del candidate
                 continue
             validation = measure_rotation_risk(
                 candidate, (*graphs, *extra), thresholds=limits, reference=reference,
                 pairs=design["pairs"], confidence=confidence, max_probability=max_probability,
-                comparisons=len(eligible), seed=validation_seed, early_reject=True,
+                comparisons=len(eligible), seed=validation_seed, early_reject=True, frame_sampling=frame_sampling,
             )
         except (ValueError, RuntimeError) as exc:
             if row["name"] == "original" or isinstance(exc, torch.OutOfMemoryError):
                 raise
             row["reason"] = str(exc).splitlines()[0]
+        else:
+            row["validation"] = validation
+            if validation["accepted"]:
+                result.update(status="statistical_pass", selected=row["name"], selected_model=_identity(candidate))
+                result["policy_sha256"] = policy_digest(result)
+                return candidate, result
+        finally:
             del candidate
-            continue
-        row["validation"] = validation
-        if validation["accepted"]:
-            result.update(status="statistical_pass", selected=row["name"], selected_model=_identity(candidate))
-            result["policy_sha256"] = policy_digest(result)
-            return candidate, result
-        del candidate
     result["reason"] = "No policy passed independent validation."
     return _copy_model(model), result
 

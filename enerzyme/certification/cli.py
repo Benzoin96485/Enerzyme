@@ -47,7 +47,7 @@ def add_arguments(subparsers):
     gate.add_argument("--require-statistical-pass", action="store_true",
                       help="exit 1 unless the risk test passes, with no worst-case guarantee")
     parser.add_argument("--joint-frames", action="store_true",
-                        help="test one risk budget across all selected graphs simultaneously")
+                        help="test one risk budget across the selected graphs in a single report")
     parser.add_argument("--resume", action="store_true",
                         help="verify and reuse a completed prefix of the numerical --output report")
     parser.add_argument("--precision-policy", type=Path, help="apply a validated Enerzyme precision policy")
@@ -64,6 +64,8 @@ def add_arguments(subparsers):
     group = parser.add_argument_group("sampling and response diagnostics")
     group.add_argument("--pairs", type=int, help="independent Haar pairs (64 for sampled, automatic for risk)")
     group.add_argument("--max-probability", type=float, help="joint failure probability budget for risk (default .05)")
+    sampling = "test all frames per pair or draw one uniformly with replacement for mean risk"
+    group.add_argument("--frame-sampling", choices=("all", "uniform"), help=sampling+" (use --joint-frames)")
     group.add_argument("--confidence", type=float, help="simultaneous confidence per frame (default .95)")
     group.add_argument("--seed", type=int, help="rotation or slope direction seed, independent of initialization")
     group.add_argument("--slope-step", type=float, dest="step", help="also compare a central difference in response")
@@ -100,6 +102,7 @@ def add_arguments(subparsers):
                            help="prediction drift budget against the original (default matches rotation limits)")
     precision.add_argument("--holdout-frames", type=int, nargs="+", help="frames used for validation only")
     precision.add_argument("--pairs", type=int, help="validation pair count (default computed from risk and confidence)")
+    precision.add_argument("--frame-sampling", choices=("all", "uniform"), default="all", help=sampling)
     precision.add_argument("--screen-pairs", type=int, default=2, help="pilot pair count per policy")
     precision.add_argument("--confidence", type=float, default=.95)
     precision.add_argument("--max-probability", type=float, default=.05)
@@ -151,6 +154,8 @@ def _options(args):
         raise ValueError("--require-pass needs static checks or rigorous tolerances for all selected observables.")
     if (args.require_statistical_pass or args.joint_frames) and args.method != "risk":
         raise ValueError("--require-statistical-pass and --joint-frames apply only to risk tests.")
+    if args.frame_sampling and not args.joint_frames:
+        raise ValueError("Use --joint-frames when choosing --frame-sampling.")
     if args.resume and (not args.output or args.method == "static" or args.joint_frames):
         raise ValueError("--resume requires a numerical per-frame --output file.")
     return dict(method=args.method, symmetry=args.symmetry, observables=args.observables,
@@ -173,6 +178,7 @@ def _select(args, model):
         model, [data for _, data in pilot], holdouts=[data for _, data in extra],
         tolerance=tolerance, change_tolerance=change or None, pairs=args.pairs,
         max_probability=args.max_probability, confidence=args.confidence,
+        frame_sampling=args.frame_sampling,
         screen_pairs=args.screen_pairs, repeats=args.repeats, seed=args.seed,
         max_local=args.max_local, allow_downcast=not args.no_downcast, min_latency_gain=args.min_latency_gain,
     )
@@ -190,7 +196,13 @@ def _select(args, model):
         if "latency_gain" in choice:
             print(f"Measured median latency reduction vs original  {choice['latency_gain']:.2%}  "
                   f"(selected MAD {choice['mad_ms']:.3g} ms/frame)")
-        print(f"Joint exceedance probability <= {validation['probability_upper']} "
+        if validation["frame_sampling"] == "uniform":
+            covered = sum(n > 0 for n in validation["pairs_per_frame"])
+            print(f"Validation drew one uniform frame per pair  {covered}/{validation['frames']} frames visited")
+            label = "Mean exceedance probability under uniform frame sampling"
+        else:
+            label = "Joint exceedance probability"
+        print(f"{label} <= {validation['probability_upper']} "
               f"at {args.confidence:.3g} simultaneous confidence on the supplied frames.")
     else:
         print(report["reason"])

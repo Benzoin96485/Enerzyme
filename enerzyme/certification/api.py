@@ -11,7 +11,7 @@ from .report import CertificationReport
 METHOD_OPTIONS = {
     "static": ("permutation", "assume_spherical_activation", "gradient_consistency", "verify_rewrites"),
     "sampled": ("pairs", "confidence", "seed", "reference", "change_tolerance", "autocast_dtype", "permutation"),
-    "risk": ("pairs", "confidence", "seed", "reference", "change_tolerance", "max_probability"),
+    "risk": ("pairs", "confidence", "seed", "reference", "change_tolerance", "max_probability", "frame_sampling"),
     "response": ("direction", "step", "seed"),
     "sensitivity": ("rotations", "seed", "resolution"),
     "rigorous": ("bits", "witness", "search_rotations", "max_response"),
@@ -40,6 +40,12 @@ def _validate_options(method, options):
         _check_seed(options["seed"])
     if method == "risk" and options.get("reference") is not None and not options.get("change_tolerance"):
         raise ValueError("Specify change_tolerance to include a reference in joint risk.")
+    if method == "risk" and "frame_sampling" in options:
+        from ..models.mp.recipe.rotation_risk import _check_frame_sampling
+
+        _check_frame_sampling(options["frame_sampling"])
+    if method == "roundoff" and options.get("compare_repeats") is not None and options.get("compare_device") is None:
+        raise ValueError("compare_repeats requires compare_device.")
 
 
 @contextmanager
@@ -135,17 +141,19 @@ def _sampled(model, data, fields, tolerance, *, group, permutation=False, pairs=
 
 
 def _risk(model, data, fields, tolerance, *, reference=None, change_tolerance=None, pairs=None,
-          confidence=.95, seed=419, max_probability=.05):
+          confidence=.95, seed=419, max_probability=.05, frame_sampling="all"):
     from ..models.mp.recipe import measure_rotation_risk
 
     thresholds = {"rotation_" + key: value for key, value in tolerance.items()}
     thresholds.update({"change_" + key: value for key, value in _tolerances(fields, change_tolerance).items()})
     evidence = measure_rotation_risk(model, data, thresholds=thresholds, reference=reference, pairs=pairs,
-                                     confidence=confidence, seed=seed, max_probability=max_probability)
+                                     confidence=confidence, seed=seed, max_probability=max_probability,
+                                     frame_sampling=frame_sampling)
     checks = {k: dict(threshold=v, max=evidence["maxima"][k], exceedances=evidence["exceedances"][k])
               for k, v in thresholds.items()}
     status = "statistical_pass" if evidence["accepted"] else "inconclusive"
-    scope = f"SO(3) joint exceedance probability over {evidence['frames']} fixed graph(s), model units"
+    quantity = "mean risk under uniform sampling" if frame_sampling == "uniform" else "joint exceedance probability"
+    scope = f"SO(3) {quantity} over {evidence['frames']} fixed graph(s), model units"
     return CertificationReport("risk", status, scope,
                                checks, evidence, [evidence["assumption"]])
 
@@ -322,7 +330,7 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     change_tolerance, autocast_dtype and permutation. Extra group actions
     in sampled mode are separate fixed controls without probability limits.
     Risk tests accept pairs, seed, confidence, reference, change_tolerance
-    and max_probability. Response accepts direction, step and seed.
+    max_probability and frame_sampling ("all" or "uniform"). Response accepts direction, step and seed.
     Sensitivity accepts rotations, seed and resolution. Rigorous checks
     accept bits, witness, search_rotations and max_response. Roundoff accepts
     bits, max_reference_bits, elementary_units, split_vjp, adjoint_transfer, adjoint_block_size,

@@ -80,9 +80,13 @@ class CertificationReport:
                     lines.append(f"{name}  " + "  ".join(f"{k} {v:.6g}" for k, v in errors.items()))
         elif self.method == "risk":
             e = self.evidence
-            lines.append(f"{e['failures']}/{e['pairs']} failed pairs, joint probability "
+            kind = "mean probability" if e.get("frame_sampling") == "uniform" else "joint probability"
+            lines.append(f"{e['failures']}/{e['pairs']} failed pairs, {kind} "
                          f"<= {e['probability_upper']} at {e['confidence']:.3g} confidence, "
                          f"budget {e['max_probability']}")
+            if e.get("frame_sampling") == "uniform":
+                covered = sum(n > 0 for n in e["pairs_per_frame"])
+                lines.append(f"Independent frame draws with replacement  {covered}/{e['frames']} frames visited")
             for key, item in self.checks.items():
                 lines.append(f"{key}  max {item['max']:.6g}  tolerance {item['threshold']}")
         elif self.method == "roundoff":
