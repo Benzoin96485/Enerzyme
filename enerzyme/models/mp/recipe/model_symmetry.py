@@ -1012,6 +1012,11 @@ class _Pipeline:
                            (core.head, binding.get("head_bindings", {}))])
         elif binding.get("embedding_program") == name:
             owners = [(core.embed, binding["embedding_bindings"])]
+        elif name not in binding["bindings"] and "stages" in binding:
+            # A split interaction can have distinct programs on one owner
+            # with a flat binding map. Use only the named program's paths.
+            owners = [(core.get_submodule(s["owner"]), s["paths"])
+                      for s in binding["stages"].values() if s["source"] == name]
         else:
             paths = dict.fromkeys(path for step, group in zip(self.spec["schedule"], self.owners, strict=True)
                                   if step == name for path in group)

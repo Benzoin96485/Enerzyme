@@ -226,6 +226,8 @@ def _single(block, step, graph, inputs, max_response):
         return invariants(_owner(block, op, L0Contraction), rows)
     if rule == "euclidean_attention":
         layer = _owner(block, op, EuclideanAttentionAggregate)
+        require(layer.integration == op.literal.get("integration", "lebedev"),
+                "The angular integration rule differs from the source.")
         require(block.needs_positions, "Missing ERoPE positions.")
         return PlaneWaves(graph.pos, layer, fixed_pose=graph.fixed_pose)(*inputs)
     if rule == "so3_linear":

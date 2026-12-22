@@ -16,13 +16,14 @@ from ..equivariant.so2.ops import uvSO2Linear, uvSO2MLinear
 from ..equivariant.so2.product import ComplexProductBasis
 from ..equivariant.so2.utils import so2_expand_index
 from ..nn.activation import SmoothLeakyReLU, get_scaled_activation
+from ..nonlocal_.attention import EuclideanAttentionAggregate, EuclideanFastAttention
 from .irreps import _layout
 from .rotary import _BoundedScale, _OrderModulation
 from .sparse_symmetry import _linear
 
 
 _PRODUCTS = {"irreps_depthwise", "irreps_depthwise_shared", "irreps_fc_rs", "irreps_linear_rs"}
-_BOUND = _PRODUCTS | {"irreps_layer_norm", "normalized_smooth_leaky_relu", "so2_uv", "so2_modulate",
+_BOUND = _PRODUCTS | {"euclidean_attention", "irreps_layer_norm", "normalized_smooth_leaky_relu", "so2_uv", "so2_modulate",
                       "so2_gate", "so2_product", "bounded_scale", "scaled_activation"}
 
 
@@ -90,6 +91,17 @@ def _activation(layer, kind):
 
 def _valid(layer, op, program, named):
     kind, opt = op.kind, op.literal
+    if kind == "euclidean_attention":
+        width = program.ports[op.inputs[0]].width
+        if not (type(layer) is (EuclideanFastAttention if named else EuclideanAttentionAggregate)
+                and layer.num_features_qk == width and layer.frequencies.shape == (width//2,)
+                and layer.integration == opt.get("integration", "lebedev")
+                and "_aggregate" not in vars(layer) and bool(torch.isfinite(layer.frequencies).all())):
+            return False
+        # Loading a checkpoint can silently replace a zero frequency buffer.
+        # Only the continuous kernel remains radial for every such replacement.
+        return (layer.integration == "isotropic" or opt.get("max_frequency") != 0
+                or not bool(layer.frequencies.count_nonzero()))
     if kind in _PRODUCTS:
         return _product(layer, op, program, named)
     if kind == "irreps_layer_norm":

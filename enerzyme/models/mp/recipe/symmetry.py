@@ -92,7 +92,8 @@ _RULES = {
                "the features and the realized mask.",
     "graph_drop_path": "A single scalar mask per molecule commutes with every spatial representation.",
     "performer": "Project scalar features with a shared fixed matrix and use symmetric within-molecule reductions.",
-    "nonlocal": "A shared phase shift cancels in query-key products. Molecular sums commute with reindexing.",
+    "nonlocal": "A shared phase shift cancels in query-key products. Molecular sums commute with reindexing. "
+                "The isotropic integral depends only on squared pair distances.",
     "linear": "A shared channel matrix commutes with the spatial action. Bias requires 0e.",
     "channels": "Add, subtract, concatenate or split multiplicities with the same spatial action.",
     "bilinear": "A shared bilinear form on two sets of invariant scalar channels preserves the row action.",
@@ -338,6 +339,11 @@ def _split_issue(options, right):
                 "factor (zero-based, excluding scalars). Use copy_major: true for new weights.")
 
 
+def _finite_waves(op):
+    return (op.kind == "euclidean_attention" and op.literal.get("integration", "lebedev") == "lebedev"
+            and op.literal.get("max_frequency") != 0)
+
+
 def _local(op, ports, sphere, output, *, stochastic=True):
     if op.kind in grids.GRIDS or (op.kind in grids.GRID_MAPS and any(p.irrep.startswith("grid:") for p in ports)):
         return None, ("unknown", ("rotation", "inversion"),
@@ -431,7 +437,7 @@ def _local(op, ports, sphere, output, *, stochastic=True):
         return rule, ("unknown", ("inversion",),
                       "A reflection reverses the longitude orientation. A learned circular kernel "
                       "followed by a nonlinear pool need not respect that reversal.")
-    if op.kind == "euclidean_attention" and op.literal.get("max_frequency") != 0:
+    if _finite_waves(op):
         return rule, ("violated", ("rotation",),
                       "At a nonzero frequency the finite Lebedev sum of plane waves is not radial. "
                       "A finite set of nonzero wave vectors cannot be invariant under every rotation.")
@@ -803,7 +809,7 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
                 inputs.extend(pipeline.implicit_inputs(op, _OPERATIONS.get(op.kind)))
             if _OPERATIONS.get(op.kind) == "fragment":
                 inputs.append("topology.fragments")
-            if op.kind == "euclidean_attention" and op.literal.get("max_frequency") != 0:
+            if _finite_waves(op):
                 issue = ("conditional", ("inversion",),
                          "The sampled directions require equal-weight antipodal pairs for exact inversion.")
                 inputs.append(_record(values, f"{prefix}.{op.outputs[0]}.grid", Port("operator", "lebedev", 1),

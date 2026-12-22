@@ -172,6 +172,16 @@ and the atom counts ``N`` to avoid inferring the graph count from device
 data. ``zero_linear`` initializes both the matrix and bias to zero, so the
 initial residual is zero. Select ``linear`` for a nonzero initial projection.
 
+For a small system, add ``integration: isotropic`` to the options of
+``euclidean_attention`` to use the :ref:`radial angular average <eq-nonlocal>`.
+In a named ``efa`` or ``so3lr_efa`` Core use ``era_integration: isotropic``.
+For SpookyNet use ``use_efa: true`` and ``efa_integration: isotropic``.
+The frequency parameters are compatible with existing checkpoints.
+Keep the integration setting next to the weights. This changes the
+predictions and costs quadratic work in the number of atoms in the
+batch. Validate energy and force drift before switching. The default
+``lebedev`` kernel keeps linear scaling at fixed grid size.
+
 Packed spherical features and attention
 ----------------------------------------
 

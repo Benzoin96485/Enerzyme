@@ -15,7 +15,7 @@ from ..equivariant.s2.lebedev import (
     lebedev_tensors,
     recommend_max_frequency,
 )
-from .rope import frequency_init, linear_efa_aggregate
+from .rope import frequency_init, isotropic_efa_aggregate, linear_efa_aggregate
 
 
 @torch.compiler.assume_constant_result
@@ -29,10 +29,13 @@ def validate_efa_aggregate(
     lebedev_num: int = 146,
     max_frequency: Optional[float] = None,
     max_length: float = 10.0,
+    integration: str = "lebedev",
 ) -> None:
     """Check a projection-free EFA configuration without allocating a module."""
     if type(num_features_qk) is not int or num_features_qk <= 0 or num_features_qk % 2:
         raise ValueError("num_features_qk must be a positive even integer")
+    if integration not in ("lebedev", "isotropic"):
+        raise ValueError("integration must be 'lebedev' or 'isotropic'")
     if type(lebedev_num) is not int or lebedev_num not in available_lebedev_nums():
         raise ValueError(f"lebedev_num={lebedev_num!r} must be one of {available_lebedev_nums()}")
     if max_frequency is None:
@@ -47,7 +50,11 @@ def validate_efa_aggregate(
 class _EuclideanAttentionKernel(Module):
     """Keep the original frequency and grid names on the owning attention module."""
 
-    def _configure_grid(self, lebedev_num: int, max_frequency: Optional[float], max_length: float) -> None:
+    def _configure_grid(self, lebedev_num: int, max_frequency: Optional[float], max_length: float,
+                        integration: str) -> None:
+        validate_efa_aggregate(self.num_features_qk, lebedev_num=lebedev_num, max_frequency=max_frequency,
+                               max_length=max_length, integration=integration)
+        self.integration = integration
         self.lebedev_num = int(lebedev_num)
         self.max_length = float(max_length)
         if max_frequency is None:
@@ -65,14 +72,17 @@ class _EuclideanAttentionKernel(Module):
 
         # Load the quadrature outside any transformed forward. Widening a grid
         # requires its original coefficients rather than rounded low-precision values.
-        grid_u, grid_w = lebedev_tensors(self.lebedev_num, device=freqs.device, dtype=freqs.dtype)
+        if self.integration == "isotropic":
+            grid_u, grid_w = freqs.new_empty((0, 3)), freqs.new_empty(0)
+        else:
+            grid_u, grid_w = lebedev_tensors(self.lebedev_num, device=freqs.device, dtype=freqs.dtype)
         self.register_buffer("_grid_u", grid_u, persistent=False)
         self.register_buffer("_grid_w", grid_w, persistent=False)
 
     def _apply(self, fn, recurse=True):
         previous_dtype = self._grid_u.dtype
         super()._apply(fn, recurse)
-        if torch.finfo(self._grid_u.dtype).bits > torch.finfo(previous_dtype).bits:
+        if self.integration == "lebedev" and torch.finfo(self._grid_u.dtype).bits > torch.finfo(previous_dtype).bits:
             self._grid_u, self._grid_w = lebedev_tensors(
                 self.lebedev_num, device=self._grid_u.device, dtype=self._grid_u.dtype
             )
@@ -84,6 +94,10 @@ class _EuclideanAttentionKernel(Module):
     ) -> Tensor:
         # Under autocast the native projections can have a different dtype
         # from their input. The original feature tensor determines the grid.
+        if self.integration == "isotropic":
+            return isotropic_efa_aggregate(
+                q, k, v, positions.to(dtype=reference.dtype), self.frequencies.to(dtype=reference.dtype), batch_seg,
+            )
         if self._grid_u.dtype == reference.dtype:
             grid_u, grid_w = self._grid_u, self._grid_w
         else:
@@ -116,14 +130,11 @@ class EuclideanAttentionAggregate(_EuclideanAttentionKernel):
         lebedev_num: int = 146,
         max_frequency: Optional[float] = None,
         max_length: float = 10.0,
+        integration: str = "lebedev",
     ) -> None:
         super().__init__()
-        validate_efa_aggregate(
-            num_features_qk, lebedev_num=lebedev_num,
-            max_frequency=max_frequency, max_length=max_length,
-        )
         self.num_features_qk = num_features_qk
-        self._configure_grid(lebedev_num, max_frequency, max_length)
+        self._configure_grid(lebedev_num, max_frequency, max_length, integration)
         self._register_tables(trainable=False)
 
     def forward(
@@ -150,7 +161,10 @@ class EuclideanAttentionAggregate(_EuclideanAttentionKernel):
 
 
 class EuclideanFastAttention(_EuclideanAttentionKernel):
-    """Linear-scaling geometry-aware nonlocal attention (scalar features).
+    """Geometry-aware nonlocal attention (scalar features).
+
+    Default Lebedev integration scales linearly for a fixed grid. The
+    optional isotropic spherical average uses a quadratic pair kernel.
 
     Contract (Enerzyme / cross-architecture)::
 
@@ -174,6 +188,7 @@ class EuclideanFastAttention(_EuclideanAttentionKernel):
         max_length: float = 10.0,
         parametrized: bool = True,
         frequencies_trainable: bool = False,
+        integration: str = "lebedev",
     ) -> None:
         super().__init__()
         self.dim_features = int(dim_features)
@@ -187,7 +202,7 @@ class EuclideanFastAttention(_EuclideanAttentionKernel):
             raise ValueError(
                 f"num_features_qk must be even, got {self.num_features_qk}"
             )
-        self._configure_grid(lebedev_num, max_frequency, max_length)
+        self._configure_grid(lebedev_num, max_frequency, max_length, integration)
         self.parametrized = bool(parametrized)
         self.frequencies_trainable = bool(frequencies_trainable)
 

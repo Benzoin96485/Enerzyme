@@ -47,6 +47,7 @@ def _export(native, bound, params):
     "options",
     [
         dict(num_residual_local_s=0, num_residual_local_p=2, num_residual_nonlocal_v=2, dropout_rate=0.35),
+        dict(use_efa=True, efa_integration="isotropic", efa_num_features_qk=6, efa_num_features_v=3),
         dict(
             use_irreps=False,
             use_efa=True,

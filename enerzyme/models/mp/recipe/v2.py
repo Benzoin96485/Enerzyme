@@ -713,7 +713,7 @@ def _infer(kind, args, opt, channels, sphere, sphc):
         from ..nonlocal_.attention import validate_efa_aggregate
 
         _require(
-            isinstance(opt, dict) and set(opt) <= {"lebedev_num", "max_frequency", "max_length"},
+            isinstance(opt, dict) and set(opt) <= {"lebedev_num", "max_frequency", "max_length", "integration"},
             "invalid euclidean_attention options",
         )
         validate_efa_aggregate(a.width, **opt)

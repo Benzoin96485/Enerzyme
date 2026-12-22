@@ -39,15 +39,17 @@ def test_exact_moments_include_signed_weights_and_radii():
         assert abs(float(delta[1]) - 8**.5) < 1e-15
 
 
-def test_plane_wave_matches_asymmetric_rule_with_both_endpoints():
+@pytest.mark.parametrize("integration", ["lebedev", "isotropic"])
+def test_plane_wave_matches_aggregate_with_both_endpoints(integration):
     from enerzyme.certification._orbit.jets import Jet, balls
     from enerzyme.certification._orbit.plane_wave import PlaneWaves
     from enerzyme.certification._witness import rotations
 
     rng = torch.Generator().manual_seed(53)
-    layer = EuclideanAttentionAggregate(6, lebedev_num=6, max_frequency=8).double()
-    layer._grid_w[0] -= .013
-    layer._grid_u[3, 2] += .03
+    layer = EuclideanAttentionAggregate(6, lebedev_num=6, max_frequency=8, integration=integration).double()
+    if integration == "lebedev":
+        layer._grid_w[0] -= .013
+        layer._grid_u[3, 2] += .03
     n = 3
     xyz = torch.randn(n, 3, generator=rng, dtype=torch.double)
     features = [torch.randn(n, w, generator=rng, dtype=torch.double) for w in (6, 6, 4)]
@@ -72,8 +74,11 @@ def test_plane_wave_matches_asymmetric_rule_with_both_endpoints():
         for q in rotations(2):
             d = actual(q) - base
             for k, row in enumerate(out):
-                assert 0 < d[0, k].norm() <= float(row.r)
-                assert 0 < d[1:, k].norm() <= float(row.g)
+                if integration == "isotropic":
+                    assert row.r == row.g == 0 and d[:, k].abs().max() < 1e-12
+                else:
+                    assert 0 < d[0, k].norm() <= float(row.r)
+                    assert 0 < d[1:, k].norm() <= float(row.g)
 
 
 def test_nonlocal_exit_controls():

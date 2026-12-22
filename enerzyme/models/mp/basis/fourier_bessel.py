@@ -55,28 +55,50 @@ def spherical_bessel_normalizer(zeros: np.ndarray) -> np.ndarray:
     return np.sqrt(2.0) / np.abs(j_next)
 
 
-def _inner_bessel(order: int, x: Tensor) -> Tensor:
-    """Evaluate the regular solution on |x| < max(1, order), including x=0."""
+def _series_coefficients(order: int, double: bool) -> list[float]:
+    """Coefficients of j_l(r u)/u^l in u^2, r = max(1, l)."""
     radius = max(1, order)
     scale = 1.
     for ell in range(1, order + 1):
         scale *= radius / (2 * ell + 1)
+    coefficients = [scale]
+    for k in range(1, order + (12 if double else 7)):
+        coefficients.append(-coefficients[-1] * radius**2 / (2 * k * (2 * order + 2 * k + 1)))
+    return coefficients
+
+
+def _series(order: int, square: Tensor) -> Tensor:
+    # Horner in u^2 keeps coefficients representable in float32.
+    coefficients = _series_coefficients(order, square.dtype == torch.float64)
+    value = coefficients[-1]
+    for coefficient in reversed(coefficients[:-1]):
+        value = value * square + coefficient
+    return value
+
+
+def spherical_j0_squared(square: Tensor) -> Tensor:
+    """Evaluate sin(sqrt(s))/sqrt(s) from s >= 0, smooth through coincident sites."""
+    small = square < 1
+    safe = square.masked_fill(small, 1.).sqrt()
+    inner = _series(0, square.masked_fill(~small, 0.))
+    return torch.where(small, inner, safe.sin() / safe)
+
+
+def _inner_bessel(order: int, x: Tensor) -> Tensor:
+    """Evaluate the regular solution on |x| < max(1, order), including x=0."""
+    radius = max(1, order)
     u = x / radius
     if order <= 8:
-        # Horner in u^2 keeps coefficients representable in float32.
-        coefficients = [scale]
-        for k in range(1, order + (12 if x.dtype == torch.float64 else 7)):
-            coefficients.append(-coefficients[-1] * radius**2 / (2 * k * (2 * order + 2 * k + 1)))
-        square = u * u
-        value = coefficients[-1]
-        for coefficient in reversed(coefficients[:-1]):
-            value = value * square + coefficient
+        value = _series(order, u * u)
         return value * u.pow(order) if order else value
 
     # For high orders the series cancels near the turning point. Run
     # Miller's recurrence on F_l = (2l+1)!! j_l(x) / x^l instead. This
     # form never divides by x. Normalize using sin^2(x) + cos^2(x) = 1,
     # so a zero of j_0 does not introduce a pole in the derivative.
+    scale = 1.
+    for ell in range(1, order + 1):
+        scale *= radius / (2 * ell + 1)
     square = x * x
     higher, current = 0., 1.
     for ell in range(order + 18 + order // 4, 0, -1):

@@ -11,6 +11,8 @@ from typing import Optional, Tuple
 import torch
 from torch import Tensor
 
+from ..basis.fourier_bessel import spherical_j0_squared
+
 
 def frequency_init(
     num_features_qk: int,
@@ -114,6 +116,34 @@ def _grouped_efa(q: Tensor, k: Tensor, v: Tensor, weights: Tensor,
     queries = pack((q * weights.reshape(1, directions, 1)).reshape(n, features))
     output = torch.bmm(queries, group_kv[owners])
     return output.reshape(num_tiles * tile_size, v.shape[1])[slots]
+
+
+def isotropic_efa_aggregate(
+    q: Tensor, k: Tensor, v: Tensor, positions: Tensor, theta: Tensor, batch_seg: Tensor,
+) -> Tensor:
+    """Continuous spherical average of scalar rotary attention, quadratic in atom count.
+
+    Each pair of channels contributes its dot product times j0(omega*r).
+    The odd sine term integrates to zero. Tile the query axis to limit
+    transient memory and keep the squared-distance form at r = 0.
+    """
+    n, width = q.shape
+    if n == 0:
+        return ((q @ k.T) @ v) + (positions.sum() + theta.sum())*0
+    queries = q.reshape(n, width//2, 2)
+    keys = k.reshape(n, width//2, 2)
+    freq2 = theta.square()
+    results = []
+    for start in range(0, n, 128):
+        rows = slice(start, start + 128)
+        same = batch_seg[rows, None] == batch_seg[None, :]
+        delta = positions[rows, None] - positions[None]
+        square = delta.masked_fill(~same[..., None], 0.).square().sum(-1)
+        phase = spherical_j0_squared(square[..., None]*freq2)
+        pairs = torch.einsum("ihc,jhc->ijh", queries[rows], keys)
+        weights = (pairs*phase).sum(-1).masked_fill(~same, 0.) / (width**0.5)
+        results.append(weights @ v)
+    return torch.cat(results)
 
 
 def linear_efa_aggregate(

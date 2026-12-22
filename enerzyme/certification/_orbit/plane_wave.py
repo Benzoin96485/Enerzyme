@@ -239,18 +239,49 @@ def _scalar_remainder(x):
                    pullback=info.pullback, local=info.local)
 
 
+def _sinc_phase(positions, frequencies, i, j):
+    """Replay the stored radial series and its actual derivative near zero."""
+    from ...models.mp.basis.fourier_bessel import _series_coefficients
+
+    delta = positions[j] - positions[i]
+    square = delta @ delta
+    a = zeros((1+positions.size, len(frequencies), 2))
+    coefficients = list(map(arb, _series_coefficients(0, True)))
+    for h, omega in enumerate(frequencies):
+        z = square*omega*omega
+        if z < 1:
+            value, slope = coefficients[-1], arb(0)
+            for c in reversed(coefficients[:-1]):
+                slope, value = slope*z + value, value*z + c
+        elif z > 1:
+            t = z.sqrt()
+            sine, cosine = t.sin_cos()
+            value = sine/t
+            slope = (cosine-value)/(2*z)
+        else:
+            raise ValueError("Undecided spherical Bessel evaluation branch.")
+        a[0, h, 0] = value
+        if i != j:
+            derivative = delta*(2*omega*omega*slope)
+            a[1+3*i:4+3*i, h, 0] = -derivative
+            a[1+3*j:4+3*j, h, 0] = derivative
+    return Jet(a)
+
+
 class PlaneWaves:
-    """Collapse ERoPE at i,j to the exact finite rule at R_j - R_i."""
+    """Collapse ERoPE at i,j to its configured rule at R_j - R_i."""
 
     def __init__(self, positions, layer, *, fixed_pose=False):
         self.pos = positions
         self.fixed_pose = fixed_pose
-        if not fixed_pose:
+        self.isotropic = layer.integration == "isotropic"
+        if not self.isotropic and not fixed_pose:
             self.rule = moments(layer._grid_u, layer._grid_w)
             self.bands = {}
             self.angular = moments(layer._grid_u, layer._grid_w, angular=True, bands=self.bands)
             self.table = (tuple(layer._grid_u.flatten().tolist()), tuple(layer._grid_w.tolist()))
-        self.u, self.w = array(layer._grid_u), array(layer._grid_w)
+        if not self.isotropic:
+            self.u, self.w = array(layer._grid_u), array(layer._grid_w)
         self.freq = array(layer.frequencies)
         if self.freq.shape != (layer.num_features_qk//2,):
             raise ValueError("Expected one frequency per channel pair.")
@@ -260,7 +291,7 @@ class PlaneWaves:
     def _score(self, i, j, q, k):
         phase = self.phase(i, j)
         base = head_dot(q, _rotate(phase, k), 1)
-        if self.fixed_pose:
+        if self.fixed_pose or self.isotropic:
             return base
         if i == j:
             return _scalar_remainder(base)
@@ -288,6 +319,11 @@ class PlaneWaves:
     def phase(self, i, j):
         if (i, j) in self.cache:
             return self.cache[i, j]
+        if self.isotropic:
+            key = min(i, j), max(i, j)
+            if key not in self.cache:
+                self.cache[key] = _sinc_phase(self.pos, self.freq, *key)
+            return self.cache[key]
         if i > j:
             original = self.phase(j, i)
             a = original.a.copy()

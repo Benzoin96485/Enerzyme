@@ -1701,7 +1701,8 @@
             {"type": "object", "additionalProperties": false,
              "properties": {
                "lebedev_num": {"$ref": "#/$defs/count"}, "max_length": {"$ref": "#/$defs/positive"},
-               "max_frequency": {"type": ["number", "null"], "minimum": 0}
+               "max_frequency": {"type": ["number", "null"], "minimum": 0},
+               "integration": {"enum": ["lebedev", "isotropic"]}
              }}
           ]
         },

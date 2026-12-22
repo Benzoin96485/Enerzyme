@@ -31,6 +31,7 @@ class EFABlock(Module):
         lebedev_num: int = 146,
         max_frequency: Optional[float] = None,
         max_length: float = 10.0,
+        integration: str = "lebedev",
         post_mlp: bool = True,
         as_delta: bool = True,
         zero_init_last: bool = True,
@@ -47,6 +48,7 @@ class EFABlock(Module):
             lebedev_num=lebedev_num,
             max_frequency=max_frequency,
             max_length=max_length,
+            integration=integration,
             parametrized=True,
         )
         out_v = self.efa.num_features_v

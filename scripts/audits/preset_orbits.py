@@ -12,7 +12,7 @@ from enerzyme.certification._witness import rotations
 from enerzyme.models.ff import build_model
 from enerzyme.models.presets import available_architectures, default_params, get_architecture
 from scripts.check_compiled_forces import _activate_zero_matrices
-from scripts.core_harness import forward, make_batch, random_molecules, role_probe_inputs
+from scripts.core_harness import forward, make_batch, random_molecules, role_probe_inputs, with_core_params
 
 
 def _seed(value):
@@ -21,9 +21,10 @@ def _seed(value):
     torch.manual_seed(value)
 
 
-def _model(name, backend, dtype, state=None):
+def _model(name, backend, dtype, state=None, core_params=None):
     _seed(105)
     params, layers = default_params(name)
+    layers = with_core_params(name, layers, core_params)
     params["block_backend"] = backend
     model = build_model(name, layers, params, verbose=0).to(dtype).eval()
     if state is not None:
@@ -54,13 +55,19 @@ def _run(model, data, q, order, dtype):
     inputs = dict(inputs, Ra=inputs["Ra"] @ q)
     if "offsets" in inputs:
         inputs["offsets"] = inputs["offsets"] @ q
+    device = next(model.parameters()).device
+    inputs = {k: v.to(device) if torch.is_tensor(v) else v for k, v in inputs.items()}
     _seed(20)
     before = torch.get_rng_state()
+    cuda = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
     out = forward(model, inputs, dtype)
-    e, f = out["E"].detach().double().reshape(()), out["Fa"].detach().double() @ q.T
+    e, f = out["E"].detach().cpu().double().reshape(()), out["Fa"].detach().cpu().double() @ q.T
     if not torch.isfinite(e) or not torch.isfinite(f).all():
         raise ValueError("Nonfinite prediction")
-    return e, f if order is None else f[inverse], not torch.equal(before, torch.get_rng_state())
+    random_used = not torch.equal(before, torch.get_rng_state())
+    if cuda is not None:
+        random_used |= not torch.equal(cuda, torch.cuda.get_rng_state(device))
+    return e, f if order is None else f[inverse], random_used
 
 
 def _compare(values, key, x, y):
@@ -69,14 +76,16 @@ def _compare(values, key, x, y):
         values[name] = max(values.get(name, 0.), float(delta.norm()))
 
 
-def inspect(name, data, dtype, count, activation):
+def inspect(name, data, dtype, count, activation, *, core_params=None, device="cpu"):
     state, baseline = None, []
     row = dict(model=name, dtype=str(dtype), activation=activation, rotations=count, atoms=len(data["Ra"]))
+    row.update(core_params=core_params or {}, device=device)
     for backend in ("native", "recipe"):
-        model = _model(name, backend, dtype, state)
+        model = _model(name, backend, dtype, state, core_params)
         if state is None:
             row["changed"] = _activate_zero_matrices(model, activation) if activation else []
             state = model.state_dict()
+        model.to(device)
         metrics = row[backend] = dict(random=False)
         for i, (kind, q, order) in enumerate(_poses(data, count)):
             y = _run(model, data, q, order, dtype)
@@ -102,6 +111,8 @@ def main():
     parser.add_argument("--atoms", type=int, default=5)
     parser.add_argument("--activation", type=float, default=.02, help="Std of dormant matrices. Set 0 to leave intact.")
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float64")
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--core-params", type=json.loads, help="Core options as a JSON object")
     parser.add_argument("--shard", type=int, nargs=2, default=(0, 1), metavar=("INDEX", "TOTAL"))
     args = parser.parse_args()
     shard, total = args.shard
@@ -114,7 +125,8 @@ def main():
     errors = []
     for name in names[shard::total]:
         try:
-            row = inspect(name, data, getattr(torch, args.dtype), args.rotations, args.activation)
+            row = inspect(name, data, getattr(torch, args.dtype), args.rotations, args.activation,
+                          device=args.device, core_params=args.core_params)
         except Exception as e:
             errors.append(name)
             row = dict(model=name, error=repr(e))
