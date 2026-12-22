@@ -91,6 +91,22 @@ def test_float64_cuda_forces_compile_without_mix_order_reductions():
             assert config.triton.mix_order_reduction == default
 
 
+def test_preserve_dropout_order_only_for_stochastic_force_training():
+    from types import SimpleNamespace
+    from torch._inductor import config
+    from enerzyme.models.layers.compiled_grad import float64_cuda_reduction_scope
+
+    if not hasattr(config, "reorder_for_peak_memory"):
+        return
+    with config.patch(fallback_random=False, reorder_for_peak_memory=True):
+        for training, stochastic in ((True, True), (False, True), (True, False)):
+            model = SimpleNamespace(training=training, _match_training_dropout=stochastic)
+            with float64_cuda_reduction_scope(model, {"Ra": torch.zeros(2, 3)}):
+                assert config.fallback_random is (training and stochastic)
+                assert config.reorder_for_peak_memory is not (training and stochastic)
+            assert not config.fallback_random and config.reorder_for_peak_memory
+
+
 def test_float64_cuda_scope_is_not_traced_into_recompiles():
     # The force entry points only skip their own frame. Traced, the scope would
     # guard on the Inductor flag it patches and recompile on every later call.
