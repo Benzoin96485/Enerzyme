@@ -2,16 +2,18 @@
 
 import argparse
 import json
-from pathlib import Path
 import time
+from pathlib import Path
 
-from flint import ctx
 import torch
+from flint import ctx
 
+from enerzyme.certification._orbit.proof import compiled_reference
 from enerzyme.models.ff import build_model
 from enerzyme.models.mp.recipe import check_recipe, load_recipe
 from enerzyme.models.mp.recipe.ir import modelhub_entry
-from .__main__ import CONFIG, build_recipe_model, compiled_reference, example, probe
+
+from .__main__ import CONFIG, build_recipe_model, example, probe
 from .ethanol import digest, forward
 
 V2 = CONFIG.with_name("recipe_equiformer_v2.yaml")

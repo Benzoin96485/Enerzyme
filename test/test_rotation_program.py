@@ -110,7 +110,8 @@ def test_check_all_coordinate_entries_and_pairwise_radii():
 
 def test_interpreter_uses_renamed_owners_and_live_epsilon():
     ctx = pytest.importorskip("flint").ctx
-    from scripts.rotation_orbit.__main__ import compiled_reference, example, probe
+    from enerzyme.certification._orbit.proof import compiled_reference
+    from scripts.rotation_orbit.__main__ import example, probe
 
     def modify(spec):
         rename(spec)
@@ -148,7 +149,8 @@ def test_interpreter_uses_renamed_owners_and_live_epsilon():
 
 def test_tied_calls_read_embedding_and_refresh_loaded_weights():
     ctx = pytest.importorskip("flint").ctx
-    from scripts.rotation_orbit.__main__ import compiled_reference, example, probe
+    from enerzyme.certification._orbit.proof import compiled_reference
+    from scripts.rotation_orbit.__main__ import example, probe
 
     model, data = build(TIED), example("molecule")
     assert compile_rotation_bounds(model).schedule == (0, 0)
@@ -171,7 +173,7 @@ def test_tied_calls_read_embedding_and_refresh_loaded_weights():
 def test_reject_bad_chart_external_fields_and_unsupported_inputs(monkeypatch):
     ctx = pytest.importorskip("flint").ctx
     from scripts.rotation_orbit.__main__ import example
-    from scripts.rotation_orbit.compiled import evaluate
+    from enerzyme.certification._orbit.compiled import evaluate
 
     model, data = build(TIED), example("image")
     with ctx.workprec(160):

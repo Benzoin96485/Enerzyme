@@ -1,0 +1,89 @@
+"""Machine-readable output with a short human-facing summary."""
+
+import json
+import math
+from dataclasses import asdict, dataclass, field
+
+
+def budget(upper, threshold, pair=None):
+    """Enclose a supremum. A replayed *lower* endpoint can disprove a tolerance."""
+    lower = 0. if pair is None else pair[0]
+    if not 0 <= lower <= upper or not math.isfinite(upper):
+        raise ArithmeticError("The replayed lower bound contradicts the orbit enclosure.")
+    if threshold is None:
+        status = "bounded"
+    elif not math.isfinite(threshold) or threshold < 0:
+        raise ValueError("A tolerance must be finite and nonnegative.")
+    else:
+        status = "certified" if upper <= threshold else "violated" if lower > threshold else "undetermined"
+    return dict(status=status, threshold=threshold, lower=lower, upper=upper)
+
+
+@dataclass
+class CertificationReport:
+    """Result for one fixed model and, where applicable, one molecular graph.
+
+    Only an unconditional source derivation or a proved orbit budget can
+    have status 'certified'. All statements are restricted to their scope
+    and assumptions. Numerical tolerances are absolute, in model units.
+    """
+
+    method: str
+    status: str
+    scope: str
+    checks: dict = field(default_factory=dict)
+    evidence: dict = field(default_factory=dict)
+    assumptions: list = field(default_factory=list)
+    metadata: dict = field(default_factory=dict)
+    schema_version: int = field(default=1, init=False)
+
+    def to_dict(self):
+        """Return an independent copy suitable for a JSON record."""
+        return asdict(self)
+
+    def to_json(self, *, indent=None):
+        """Serialize without nonstandard NaNs or infinite bounds."""
+        return json.dumps(self.to_dict(), ensure_ascii=False, allow_nan=False, indent=indent)
+
+    def summary(self):
+        """Render the scope alongside the result, keeping diagnostics distinct."""
+        meta = self.metadata
+        name = meta.get("architecture", "model")
+        if "frame" in meta:
+            name += f" [{meta['frame']}]"
+        lines = [f"{name}  {self.method}  {self.status}", self.scope]
+        if meta.get("weights"):
+            lines.append(f"Weights  {meta['weights']}")
+        if self.method == "static":
+            for key, item in self.checks.items():
+                lines.append(f"{key}  {item['status']}" + (f"  {item['reason']}" if item.get("reason") else ""))
+            if "gradient_consistency" in self.evidence:
+                lines.append(f"Energy gradient  {self.evidence['gradient_consistency']}")
+        elif self.method == "rigorous":
+            for key, item in self.checks.items():
+                # JSON carries the exact floating endpoints. Use round-trip decimals here too.
+                limit = item.get("threshold")
+                comparison = "" if limit is None else f"  tolerance {limit}"
+                lines.append(f"{key}  [{item['lower']}, {item['upper']}]  {item['status']}{comparison}")
+        elif self.method == "sampled" and self.checks:
+            lines.append(f"{self.evidence['pairs']} independent pairs, "
+                         f"{self.evidence['probability']['confidence']:.3g} simultaneous confidence")
+            for key, item in self.checks.items():
+                line = f"{key}  max {item['max']:.6g}  p95 {item['p95']:.6g}"
+                if "threshold" in item:
+                    line += (f"  above {item['threshold']} in {item['exceedances']} pairs"
+                             f"  probability <= {item['exceedance_probability_upper']:.6g}")
+                lines.append(line)
+        elif self.method == "roundoff":
+            for key, item in self.checks.items():
+                line = f"{key}  observed gap <= {item['observed']['frobenius']}"
+                if "conditional" in item:
+                    line += f"  conditional bound {item['conditional']['frobenius']}"
+                lines.append(line)
+        elif self.method == "sensitivity":
+            for key, item in self.checks.items():
+                lines.append(f"{key}  max observed {item['observed']:.6g}  "
+                             f"linearization residual {item['residual']:.6g}")
+        if self.evidence.get("reason"):
+            lines.append(self.evidence["reason"])
+        return "\n".join(lines)

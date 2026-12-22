@@ -25,7 +25,8 @@ def test_silu_regions_and_windows():
 @pytest.mark.parametrize("case", ["image", "molecule"])
 def test_complete_silu_response(case):
     ctx = pytest.importorskip("flint").ctx
-    from scripts.rotation_orbit.__main__ import compiled_reference, example, probe
+    from enerzyme.certification._orbit.proof import compiled_reference
+    from scripts.rotation_orbit.__main__ import example, probe
 
     model = build(V2)
     data, report, response = example(case), {}, {}
@@ -39,7 +40,8 @@ def test_complete_silu_response(case):
 
 def test_silu_reject_split_order():
     ctx = pytest.importorskip("flint").ctx
-    from scripts.rotation_orbit.__main__ import compiled_reference, example
+    from enerzyme.certification._orbit.proof import compiled_reference
+    from scripts.rotation_orbit.__main__ import example
 
     model = build(V2)
     model.blocks[1].fn.op_modulated.index[5] = 0
@@ -55,8 +57,8 @@ def action(t, local):
             d[i, i] = d[j, j] = angle.cos()
             d[i, j], d[j, i] = -angle.sin(), angle.sin()
         return d
-    from scripts.rotation_orbit.frames import _basis
-    from scripts.rotation_orbit.validation import rotations
+    from enerzyme.certification._orbit.frames import _basis
+    from enerzyme.certification._witness import rotations
 
     b = torch.tensor(_basis().astype(float))
     q = next(rotations(1))
@@ -67,8 +69,8 @@ def action(t, local):
 @pytest.mark.parametrize("corrupt", [False, True])
 def test_silu_jet(local, corrupt):
     flint = pytest.importorskip("flint")
-    from scripts.rotation_orbit.jets import Jet, balls
-    from scripts.rotation_orbit.silu_grid import GridSiLU
+    from enerzyme.certification._orbit.jets import Jet, balls
+    from enerzyme.certification._orbit.silu_grid import GridSiLU
 
     model = build(V2)
     plan = compile_rotation_bounds(model)
@@ -101,8 +103,8 @@ def test_silu_jet(local, corrupt):
 def test_large_invariant_field_does_not_set_the_taylor_radius(local, normalization):
     flint = pytest.importorskip("flint")
     from enerzyme.models.mp.equivariant.s2.grid import SO3Grid
-    from scripts.rotation_orbit.jets import Jet, balls
-    from scripts.rotation_orbit.silu_grid import GridSiLU
+    from enerzyme.certification._orbit.jets import Jet, balls
+    from enerzyme.certification._orbit.silu_grid import GridSiLU
 
     grid = SO3Grid(2, 2, normalization=normalization, resolution_list=[24, 25],
                    use_m_primary=local, table_dtype=torch.double)

@@ -54,7 +54,7 @@ def _named_plan(core, entry, ff_id):
     )
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", help="standalone YAML or JSON recipe, or a Modelhub pipeline")
     parser.add_argument("--ff", help="Modelhub force field ID (default FF01)")
@@ -100,7 +100,7 @@ def main():
     parser.add_argument("--symmetry-output", help="apply --require-symmetry to just this output")
     parser.add_argument("--require-gradient-consistency", action="store_true",
                         help="require the source coordinate AD to differentiate the final energy on a smooth branch")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     symmetry = args.symmetry or args.model_symmetry or args.require_symmetry or args.assume_spherical_activation
     verify = args.verify_rewrites or args.require_rewrites
     if verify and (args.contractions or args.modelhub or (symmetry and not args.model_symmetry)):

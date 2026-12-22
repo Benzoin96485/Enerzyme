@@ -1,4 +1,5 @@
 import argparse
+import sys
 from .utils.base_logger import logger
 
 
@@ -8,6 +9,10 @@ def get_parser():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     subparsers = parser.add_subparsers(title="Valid subcommands", dest="command")
+    from .certification.cli import add_arguments
+
+    add_arguments(subparsers)
+    subparsers.add_parser("recipe", help="inspect a recipe, its rewrites and source contracts")
 
     parser_train = subparsers.add_parser(
         "train",
@@ -293,7 +298,13 @@ def kill(args):
 
 
 def main():
+    if sys.argv[1:2] == ["recipe"]:
+        from .models.mp.recipe.__main__ import main as inspect_recipe
+        return inspect_recipe(sys.argv[2:])
     args = get_parser()
+    if args.command == 'certify':
+        from .certification.cli import run
+        return run(args)
     if args.command == 'train':
         train(args)
     elif args.command == 'predict':
@@ -323,4 +334,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

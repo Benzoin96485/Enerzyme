@@ -1,0 +1,203 @@
+"""High-level offline certification for Enerzyme models."""
+
+import math
+from contextlib import contextmanager
+from os import PathLike
+from threading import RLock
+
+from .inputs import load_model, molecular_graph, tensor_digest
+from .report import CertificationReport
+
+METHODS = ("static", "sampled", "sensitivity", "rigorous", "roundoff")
+_LOCK = RLock()
+
+
+@contextmanager
+def _precision(bits):
+    # Arb context precision and the interpreter's short-lived map caches
+    # are shared. Keep nested evaluations at the caller's original precision.
+    if type(bits) is not int or bits < 160:
+        raise ValueError("Use at least 160 bits for certification.")
+    try:
+        from flint import ctx
+    except ModuleNotFoundError as e:
+        if e.name != "flint":
+            raise
+        raise ImportError("This method needs the optional 'enerzyme[certification]' extra.") from e
+    with _LOCK, ctx.workprec(bits):
+        yield
+
+
+def _static(model, fields, group, *, assume_spherical_activation=False, permutation=False):
+    from ..models.mp.recipe import analyze_symmetry, require_symmetry
+    from ..models.mp.recipe.symmetry import GROUPS
+
+    report = analyze_symmetry(model, assume_spherical_activation=assume_spherical_activation)
+    actions = GROUPS[group] + (("permutation",) if permutation else ())
+    checks = {}
+    for field in fields:
+        item = report["outputs"].get(field, {})
+        statuses = {name: item.get("checks", {}).get(name, "unknown") for name in actions}
+        try:
+            require_symmetry(report, *actions, output=field)
+        except ValueError as e:
+            # A local contract failure need not produce an observable counterexample.
+            checks[field] = dict(status="undetermined", actions=statuses, reason=str(e))
+        else:
+            status = "conditional" if "assumed" in statuses.values() else "certified"
+            checks[field] = dict(status=status, actions=statuses, sites=item.get("assumption_sites", []))
+    derivative = report["derivatives"]
+    evidence = dict(gradient_consistency=derivative["gradient_consistency"],
+                    derivative_diagnostics=derivative["diagnostics"], continuity=derivative["continuity"],
+                    spherical_assumptions=report.get("spherical_activation_assumptions", {}))
+    status = _overall(checks) if report["outputs"] else "unsupported"
+    if "unsupported" in report:
+        evidence["reason"] = report["unsupported"]
+    return CertificationReport("static", status, f"{group} source rules in real arithmetic, ideal tables",
+                               checks, evidence, list(report["assumptions"]))
+
+
+def _overall(checks):
+    statuses = {item["status"] for item in checks.values()}
+    return next(s for s in ("violated", "undetermined", "conditional", "bounded", "certified") if s in statuses)
+
+
+def _sampled(model, data, fields, tolerance, *, pairs=64, seed=419, confidence=.95, reference=None,
+             change_tolerance=None, autocast_dtype=None):
+    from ..models.mp.recipe import measure_precision
+
+    limits = _tolerances(fields, change_tolerance)
+    if limits and reference is None:
+        raise ValueError("Prediction changes need a reference model.")
+    thresholds = {f"rotation_{key}": val for key, val in tolerance.items()}
+    thresholds.update({f"change_{key}": val for key, val in limits.items()})
+    evidence = measure_precision(model, data, pairs=pairs, seed=seed, confidence=confidence,
+                                 reference=reference, thresholds=thresholds, autocast_dtype=autocast_dtype)
+    probability = evidence["probability"]
+    checks = {k: {**v, **probability["limits"][k]} for k, v in evidence["observed"].items()
+              if k.split("_")[-1] in fields}
+    return CertificationReport("sampled", "sampled", "SO(3) pairs on one graph, model units, no worst-case guarantee",
+                               checks, evidence, [probability["assumption"]])
+
+
+def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp=False):
+    from ..models.mp.recipe import analyze_roundoff
+
+    with _precision(bits):
+        dtype = next(model.parameters()).dtype
+        inputs = {k: v.to(dtype) if hasattr(v, "dtype") and v.is_floating_point() else v for k, v in data.items()}
+        report = analyze_roundoff(model, inputs, bits=bits, elementary_units=elementary_units, split_vjp=split_vjp)
+    checks = {field: {"observed": report["observed"][field]} for field in fields}
+    propagated = report.get("propagated", {})
+    if propagated.get("status") == "conditional":
+        for k in fields:
+            checks[k]["conditional"] = propagated[k]
+    if propagated.get("reason"):
+        report["reason"] = propagated["reason"]
+    return CertificationReport("roundoff", propagated.get("status", "observed"),
+                               "One CPU pose vs real ATen trace and executed coordinate VJP, model units",
+                               checks, report, [report["control"]])
+
+
+def _sensitivity(model, data, fields, *, rotations=4, seed=419, resolution=None):
+    import torch
+
+    from ..models.mp.recipe import measure_grid_response
+    from ._witness import rotations as generate
+    from .binding import reference_model
+
+    if type(rotations) is not int or rotations < 1:
+        raise ValueError("Use a positive number of rotations.")
+    target, binding = reference_model(model, data)
+    poses = torch.stack(list(generate(rotations, seed)))
+    result = measure_grid_response(target, data, poses, resolution=resolution)
+    checks = {k: {metric: max(item[metric][k] for item in result) for metric in ("observed", "predicted", "residual")}
+              for k in fields}
+    return CertificationReport("sensitivity", "linearization", "CPU FP64 grid responses at sampled poses, model units",
+                               checks, dict(rotations=result, seed=seed, binding=binding),
+                               ["First-order diagnostic only. Detached quantities remain frozen."])
+
+
+def _tolerances(fields, tolerance):
+    if tolerance is None:
+        return {}
+    if not isinstance(tolerance, dict) or any(
+        k not in fields or type(v) not in (float, int) or not math.isfinite(v) or v < 0 for k, v in tolerance.items()
+    ):
+        raise ValueError("Provide finite nonnegative tolerances keyed by requested observables.")
+    return dict(tolerance)
+
+
+def _metadata(model, data):
+    import torch
+
+    meta = dict(architecture=getattr(model, "architecture", None) or type(model).__name__,
+                torch=str(torch.__version__), training=model.training)
+    meta.update(getattr(model, "_certification_source", {}))
+    if data is not None:
+        meta.update(atoms=len(data["Za"]), edges=len(data["idx_i"]), force_norm="frobenius", units="model",
+                    graph_sha256=tensor_digest((k, v) for k, v in data.items() if torch.is_tensor(v)),
+                    tensors_sha256=tensor_digest([*model.named_parameters(), *model.named_buffers()]))
+    return meta
+
+
+def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=("E", "Fa"),
+            tolerance=None, checkpoint=None, ff_id="FF01", init_seed=None, **options):
+    """Check a built model, preset name, or path to a Modelhub or recipe YAML file.
+
+    Static checks inspect the current mode. Numerical methods require eval
+    mode and a single graph. For a preset or file provide a checkpoint or
+    an explicit init_seed to run numerical methods. A tolerance maps E
+    and/or Fa to absolute thresholds in model output units. A rigorous
+    report without a threshold provides bounds without a pass decision.
+
+    Additional options depend on the method. Static checks accept
+    assume_spherical_activation and permutation. Sampled checks accept pairs,
+    seed, confidence, reference, change_tolerance and autocast_dtype.
+    Sensitivity accepts rotations, seed and resolution. Rigorous checks
+    accept bits, witness, search_rotations and max_response. Roundoff accepts
+    bits, elementary_units and split_vjp. See the certification guide for
+    assumptions and supported source programs.
+    """
+    import torch
+
+    from ..models.mp.recipe.symmetry import GROUPS
+
+    if method not in METHODS or symmetry not in GROUPS:
+        raise ValueError(f"Use one of {METHODS} and a group in {tuple(GROUPS)}.")
+    if method != "static" and symmetry != "SO(3)":
+        raise ValueError("Numerical rotation checks only support SO(3).")
+    fields = (observables,) if isinstance(observables, str) else tuple(observables)
+    if not fields or len(set(fields)) != len(fields) or set(fields) - {"E", "Fa"}:
+        raise ValueError("Select E, Fa or both.")
+    limits = _tolerances(fields, tolerance)
+    if limits and method not in ("sampled", "rigorous"):
+        raise ValueError("Only sampled and rigorous methods accept a rotation tolerance.")
+    if isinstance(model, (str, PathLike)):
+        if method == "static" and init_seed is None and checkpoint is None:
+            init_seed = 105
+        model = load_model(model, checkpoint=checkpoint, ff_id=ff_id, init_seed=init_seed)
+    elif checkpoint is not None or init_seed is not None or ff_id != "FF01":
+        raise ValueError("Choose weights and ff_id when loading a preset or file.")
+    if method == "static":
+        if data is not None:
+            raise ValueError("Static checks do not consume a frame. Choose a numerical method to evaluate data.")
+        report = _static(model, fields, symmetry, **options)
+        meta = _metadata(model, None)
+    else:
+        if any(m.training for m in model.modules()) or torch.is_inference_mode_enabled():
+            raise ValueError("Use model.eval() outside inference_mode for numerical checks.")
+        data = molecular_graph(data)
+        meta = _metadata(model, data)
+        with torch.enable_grad():
+            if method == "sampled":
+                report = _sampled(model, data, fields, limits, **options)
+            elif method == "roundoff":
+                report = _roundoff(model, data, fields, **options)
+            elif method == "sensitivity":
+                report = _sensitivity(model, data, fields, **options)
+            else:
+                from .orbit import rigorous
+                report = rigorous(model, data, fields, limits, **options)
+    report.metadata.update(meta)
+    return report

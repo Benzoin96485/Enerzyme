@@ -3,18 +3,23 @@
 import argparse
 import hashlib
 import json
-import math
 from pathlib import Path
 
-from flint import arb, ctx
 import numpy as np
 import torch
+from flint import ctx
 
+from enerzyme.certification._orbit.proof import (
+    compiled_reference,
+    max_response,
+    radii,
+    upward,
+)
 from enerzyme.models.ff import build_model
 from enerzyme.models.mp.equivariant.s2.grid import SO3Grid
 from enerzyme.models.mp.recipe import analyze_symmetry, load_recipe, require_symmetry
 from enerzyme.models.mp.recipe.ir import modelhub_entry
-from .jets import maximum
+
 from .network import evaluate
 
 CONFIG = Path(__file__).resolve().parents[2] / "enerzyme/config/recipe_equiformer_v3.yaml"
@@ -92,84 +97,9 @@ def example(key):
     )
 
 
-def upward(value):
-    hi = value.upper()
-    result = float(hi)
-    if not math.isfinite(result) or not hi >= 0:
-        raise ValueError("invalid enclosure")
-    return result if arb(result) >= hi else math.nextafter(result, math.inf)
-
-
-def radii(rows):
-    return dict(value=upward(2 * maximum(x.r for x in rows)), jacobian=upward(2 * maximum(x.g for x in rows)))
-
-
-def max_response(model, data, frozen):
-    """Enclose the base force gap separately from the two rotation defects."""
-    from .compiled import evaluate as execute
-    from .jets import norm
-
-    branches = []
-    total = execute(model, data, max_response=branches)
-    if not total.v[0].overlaps(frozen.v[0]):
-        raise ValueError("Restoring maximum responses changed the reference energy.")
-    delta = total.j - frozen.j
-    lo = sum((v.abs_lower() ** 2 for v in delta.flat), arb(0)).sqrt().lower()
-    lower = float(lo)
-    if arb(lower) > lo:
-        lower = math.nextafter(lower, 0.)
-    ambiguous = sum(n > 1 for n in branches)
-    return dict(status="branch_envelope" if ambiguous else "smooth_branch", heads=len(branches),
-                ambiguous=ambiguous, base_force_gap=[lower, upward(norm(delta))],
-                uniform_force_gap=upward(total.gap), executed_rotation=upward(2*frozen.g),
-                total_rotation=upward(2*total.g))
-
-
-def grid_bounds(result, scale=1):
-    """Keep the independent forward bound and itemize the reverse proof."""
-    from .angular_output import reverse_remainder
-
-    if result.terms:
-        raise ValueError("Use output_bounds for affine plane-wave sources.")
-    budget = {}
-    r, g = reverse_remainder(result, budget=budget)
-
-    def report(v, j):
-        return dict(value=upward(2*arb(scale)*v), jacobian=upward(2*arb(scale)*j))
-
-    return dict(**report(result.r.min(r), result.g.min(g)), forward=report(result.r, result.g),
-                reverse=report(r, g), contributions={k: report(*a) for k, a in budget.items()})
-
-
-def compiled_reference(model, data, report, *, response=None):
-    from .compiled import evaluate as execute
-
-    def record(call, block, step, key, rows):
-        report[f"{call}.{block}.{key}"] = dict(rule=step.rule, **radii(rows))
-
-    result = execute(model, data, record, trace=True)
-    report["energy"] = grid_bounds(result) if result.traced else radii([result])
-    if result.terms:
-        from .angular_output import output_bounds
-
-        tight = output_bounds(result)
-        if tight["waves"]:
-            row = report["energy"]
-            row["independent"] = dict(row)
-            row.update(value=upward(tight["value"]), jacobian=upward(tight["jacobian"]),
-                       angular_sources=tight["waves"], angular_tables=tight["tables"],
-                       forward_remainder=dict(value=upward(2*result.rem.r), jacobian=upward(2*result.rem.g)))
-            for section in ("angular", "reverse"):
-                row[section] = {k: upward(tight[f"{section}_{k}"]) for k in ("value", "jacobian")}
-    if response is not None:
-        response.update(max_response(model, data, result))
-        response["executed_rotation"] = report["energy"]["jacobian"]
-    return float(result.v[0]), -torch.tensor(result.j.astype(float).reshape(data["Ra"].shape))
-
-
 def cross_check(model, data, stages):
     """Compare both schedules on every atom and Cartesian input of the pinned example."""
-    from .compiled import evaluate as execute
+    from enerzyme.certification._orbit.compiled import evaluate as execute
 
     matches = {}
     pending = iter(stages.items())

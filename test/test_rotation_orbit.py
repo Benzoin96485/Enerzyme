@@ -14,8 +14,8 @@ arb, ctx = flint.arb, flint.ctx
 
 @pytest.mark.parametrize("axis", [[0.3, 0.61, 1.1], [0.03, 0.97, -0.04]])
 def test_cartesian_reference_in_both_jd_charts(axis):
-    from scripts.rotation_orbit.frames import Frame, jd_residual
-    from scripts.rotation_orbit.jets import balls
+    from enerzyme.certification._orbit.frames import Frame, jd_residual
+    from enerzyme.certification._orbit.jets import balls
 
     def wigner(v):
         return wigner_from_rotation_matrix(init_edge_rot_mat(v[None]), 2)[0, [0, 2, 6, 3, 7, 1, 5, 8, 4]]
@@ -34,7 +34,7 @@ def test_cartesian_reference_in_both_jd_charts(axis):
 
 @pytest.mark.parametrize("count", [1, 3])
 def test_detached_maximum_survives_a_tie_and_nonzero_epsilon(count):
-    from scripts.rotation_orbit.jets import Jet, balls, graph_attention
+    from enerzyme.certification._orbit.jets import Jet, balls, graph_attention
 
     rng = np.random.default_rng(159)
     z = rng.normal(size=(2, count, 4))
@@ -98,7 +98,7 @@ def test_detached_maximum_survives_a_tie_and_nonzero_epsilon(count):
 
 @pytest.mark.parametrize("zero_radial", [False, True])
 def test_joint_score_includes_radial_tangent_and_head_centering(zero_radial):
-    from scripts.rotation_orbit.jets import Jet, Linear, balls, normalized_scores
+    from enerzyme.certification._orbit.jets import Jet, Linear, balls, normalized_scores
 
     gen = torch.Generator().manual_seed(27)
 
@@ -153,7 +153,7 @@ def test_joint_score_includes_radial_tangent_and_head_centering(zero_radial):
 
 
 def test_weighted_normalization_encloses_value_and_jacobian_perturbations():
-    from scripts.rotation_orbit.jets import Jet, balls, normalize
+    from enerzyme.certification._orbit.jets import Jet, balls, normalize
 
     rng = np.random.default_rng(13)
     a, e = rng.normal(size=(2, 4, 3, 8))
@@ -169,8 +169,8 @@ def test_weighted_normalization_encloses_value_and_jacobian_perturbations():
 
 
 def test_single_fourier_mode_has_exact_speed_and_amplitude():
-    from scripts.rotation_orbit.angular import Fourier
-    from scripts.rotation_orbit.jets import zeros
+    from enerzyme.certification._orbit.angular import Fourier
+    from enerzyme.certification._orbit.jets import zeros
 
     with ctx.workprec(128):
         s, p = zeros((1, 9)), zeros((9, 1))
@@ -186,9 +186,9 @@ def test_single_fourier_mode_has_exact_speed_and_amplitude():
 
 @pytest.mark.parametrize("scalar_only", [True, False])
 def test_composed_grid_enclosure_with_perturbed_hidden_feature_and_derivative(scalar_only):
-    from scripts.rotation_orbit.jets import Jet, Linear, activate, balls, multiply
-    from scripts.rotation_orbit.network import degree_linear, product, scalar
-    from scripts.rotation_orbit.ffn_grid import gated_grid
+    from enerzyme.certification._orbit.jets import Jet, Linear, activate, balls, multiply
+    from enerzyme.certification._orbit.network import degree_linear, product, scalar
+    from enerzyme.certification._orbit.ffn_grid import gated_grid
 
     rng = np.random.default_rng(54)
 

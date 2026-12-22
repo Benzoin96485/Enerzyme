@@ -8,9 +8,9 @@ flint = pytest.importorskip("flint")
 
 
 def test_batched_search_rotates_image_offsets_and_refines_on_so3():
+    from enerzyme.certification._orbit.proof import enclose, rotation
+    from enerzyme.certification._witness import evaluate, farthest, rotations, search
     from scripts.rotation_orbit.__main__ import example
-    from scripts.rotation_orbit.orientation import enclose, evaluate, farthest, rotation, search
-    from scripts.rotation_orbit.validation import rotations
 
     def toy(data):
         x, i, j = (data[k] for k in ("Ra", "idx_i", "idx_j"))
@@ -35,10 +35,10 @@ def test_batched_search_rotates_image_offsets_and_refines_on_so3():
 
 @pytest.mark.parametrize("swapped", [True, False])
 def test_stored_frame_and_full_differential_match_torch(swapped):
+    from enerzyme.certification._orbit.frames import Frame
+    from enerzyme.certification._orbit.jets import balls
     from enerzyme.models.mp.equivariant.rotation.so3_rotation import init_edge_rot_mat
     from enerzyme.models.mp.equivariant.rotation.wigner_jd import _Jd, wigner_from_rotation_matrix
-    from scripts.rotation_orbit.frames import Frame
-    from scripts.rotation_orbit.jets import balls
 
     x = torch.tensor([.1, 2., .3] if swapped else [2., .1, .3], dtype=torch.double)
 
@@ -58,10 +58,10 @@ def test_stored_frame_and_full_differential_match_torch(swapped):
 
 @pytest.mark.parametrize("site", [None, 0, 1])
 def test_efa_pose_pair_is_inside_the_orbit_bound(site):
-    from scripts.rotation_orbit.__main__ import build_recipe_model, compiled_reference, example
+    from enerzyme.certification._orbit.proof import compiled_reference, enclose
+    from enerzyme.certification._witness import evaluate, rotations
+    from scripts.rotation_orbit.__main__ import build_recipe_model, example
     from scripts.rotation_orbit.directions import EFA, excite, variant
-    from scripts.rotation_orbit.orientation import enclose, evaluate
-    from scripts.rotation_orbit.validation import rotations
 
     model = build_recipe_model(EFA)
     excite(model, .01, site=site)
@@ -84,7 +84,7 @@ def test_efa_pose_pair_is_inside_the_orbit_bound(site):
 
 
 def test_shared_score_has_one_signed_coefficient_through_a_smooth_branch():
-    from scripts.rotation_orbit.jets import Jet, Linear, Source, activate, balls, cat, multiply
+    from enerzyme.certification._orbit.jets import Jet, Linear, Source, activate, balls, cat, multiply
 
     with flint.ctx.workprec(160):
         arb = flint.arb
@@ -107,7 +107,7 @@ def test_shared_score_has_one_signed_coefficient_through_a_smooth_branch():
 
 
 def test_regularized_oblique_normalization_keeps_the_identity_term():
-    from scripts.rotation_orbit.jets import Jet, balls, norm, normalize
+    from enerzyme.certification._orbit.jets import Jet, balls, norm, normalize
 
     # The rank-one term has norm sqrt(164)/15 < 1. The regularized
     # complement applied to this unit tangent nevertheless expands it.

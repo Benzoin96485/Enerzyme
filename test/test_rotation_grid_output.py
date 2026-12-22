@@ -11,8 +11,8 @@ V2 = V3.with_name("recipe_equiformer_v2.yaml")
 
 
 def test_moving_projection_combines_fanout_and_charges_cut_radius():
-    from scripts.rotation_orbit.angular_output import projected_error
-    from scripts.rotation_orbit.jets import Jet, balls
+    from enerzyme.certification._orbit.angular_output import projected_error
+    from enerzyme.certification._orbit.jets import Jet, balls
 
     with flint.ctx.workprec(160):
         a = balls([[1., 2.], [2., 3.]])
@@ -30,8 +30,8 @@ def test_moving_projection_combines_fanout_and_charges_cut_radius():
 
 @pytest.mark.parametrize("radius", [1.e-5, .2, 20.])
 def test_shared_gate_mixed_remainder_including_unused_channels(radius):
-    from scripts.rotation_orbit.jets import Jet, balls, dual_product, norm
-    from scripts.rotation_orbit.network import swiglu
+    from enerzyme.certification._orbit.jets import Jet, balls, dual_product, norm
+    from enerzyme.certification._orbit.network import swiglu
 
     rng = np.random.default_rng(811)
     with flint.ctx.workprec(192):
@@ -50,8 +50,8 @@ def test_shared_gate_mixed_remainder_including_unused_channels(radius):
 
 
 def test_split_product_only_shares_one_ball_across_disjoint_slices():
-    from scripts.rotation_orbit.angular import Product
-    from scripts.rotation_orbit.jets import Jet, balls, norm
+    from enerzyme.certification._orbit.angular import Product
+    from enerzyme.certification._orbit.jets import Jet, balls, norm
 
     rng = np.random.default_rng(113)
     with flint.ctx.workprec(160):
@@ -76,12 +76,13 @@ def test_split_product_only_shares_one_ball_across_disjoint_slices():
 @pytest.mark.parametrize("path", [V2, V3])
 def test_projector_scalings_match_coordinate_adjoint_through_two_blocks(path):
     from enerzyme.models.mp.recipe.grid_response import _sites
-    from scripts.rotation_orbit.__main__ import example, grid_bounds
-    from scripts.rotation_orbit.angular_output import adjoints
-    from scripts.rotation_orbit.compiled import evaluate
-    from scripts.rotation_orbit.jets import dual_product
-    from scripts.rotation_orbit.orientation import enclose
-    from scripts.rotation_orbit.validation import rotations
+    from enerzyme.certification._orbit.proof import grid_bounds
+    from scripts.rotation_orbit.__main__ import example
+    from enerzyme.certification._orbit.angular_output import adjoints
+    from enerzyme.certification._orbit.compiled import evaluate
+    from enerzyme.certification._orbit.jets import dual_product
+    from enerzyme.certification._orbit.proof import enclose
+    from enerzyme.certification._witness import rotations
 
     model, data = build(path), example("molecule")
     sites = list(_sites(model, None))
@@ -120,7 +121,7 @@ def test_projector_scalings_match_coordinate_adjoint_through_two_blocks(path):
 
 @pytest.mark.parametrize("scalar_only", [False, True])
 def test_normalization_remainder_includes_denominator_and_moving_cotangent(scalar_only):
-    from scripts.rotation_orbit.jets import Jet, balls, dual_product, norm, normalize
+    from enerzyme.certification._orbit.jets import Jet, balls, dual_product, norm, normalize
 
     rng = np.random.default_rng(321)
     shape = (5, 9, 4) if scalar_only else (5, 4)
@@ -141,7 +142,7 @@ def test_normalization_remainder_includes_denominator_and_moving_cotangent(scala
 
 
 def test_null_logit_shift_and_message_variation_with_tied_winners():
-    from scripts.rotation_orbit.jets import Jet, balls, dual_product, graph_attention, norm
+    from enerzyme.certification._orbit.jets import Jet, balls, dual_product, graph_attention, norm
 
     rng = np.random.default_rng(112)
     with flint.ctx.workprec(192):
@@ -169,9 +170,9 @@ def test_null_logit_shift_and_message_variation_with_tied_winners():
 
 def test_equal_world_tables_cancel_across_different_modules():
     from enerzyme.models.mp.equivariant.s2.grid import SO3Grid
-    from scripts.rotation_orbit.angular_output import reverse_remainder
-    from scripts.rotation_orbit.jets import Jet, Linear, balls
-    from scripts.rotation_orbit.network import product
+    from enerzyme.certification._orbit.angular_output import reverse_remainder
+    from enerzyme.certification._orbit.jets import Jet, Linear, balls
+    from enerzyme.certification._orbit.network import product
 
     gen = np.random.default_rng(37)
     grid = SO3Grid(2, 2, resolution=8).double()
@@ -210,7 +211,7 @@ def test_command_replays_only_the_pose_seeds(tmp_path, monkeypatch, capsys):
     import sys
 
     from scripts.rotation_orbit import report
-    from scripts.rotation_orbit.validation import rotations
+    from enerzyme.certification._witness import rotations
 
     model = build(V2)
     monkeypatch.setattr(report, "build_recipe_model", lambda path: model)
@@ -264,8 +265,8 @@ def test_pose_search_and_replay_bind_the_validation_offset(tmp_path, monkeypatch
 
 
 def test_reverse_only_path_charges_an_affine_boundary_and_handles_deep_schedules():
-    from scripts.rotation_orbit.angular_output import reverse_remainder
-    from scripts.rotation_orbit.jets import Jet, Source, balls
+    from enerzyme.certification._orbit.angular_output import reverse_remainder
+    from enerzyme.certification._orbit.jets import Jet, Source, balls
 
     with flint.ctx.workprec(160):
         arb = flint.arb

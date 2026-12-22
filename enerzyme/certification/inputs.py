@@ -1,0 +1,190 @@
+"""Read trusted model definitions, tensor-only checkpoints and one-graph inputs."""
+
+import pickle
+import random
+from contextlib import contextmanager
+from hashlib import sha256
+from pathlib import Path
+
+
+@contextmanager
+def _construction(seed):
+    import numpy as np
+    import torch
+
+    if type(seed) is not int or not 0 <= seed < 2**32:
+        raise ValueError("Expected a nonnegative 32-bit initialization seed.")
+    state, numpy = random.getstate(), np.random.get_state()
+    with torch.random.fork_rng(devices=[]):
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.random.default_generator.manual_seed(seed)
+        try:
+            yield
+        finally:
+            random.setstate(state)
+            np.random.set_state(numpy)
+
+
+def _definition(source, ff_id):
+    from ..models.mp.recipe.ir import check_recipe, load_model_document
+    from ..models.presets import get_architecture
+
+    path = Path(source)
+    if path.is_file():
+        spec, entry = load_model_document(path, ff_id)
+        if entry is None:
+            check_recipe(spec)
+            params = dict(recipe=spec, dim_embedding=spec["channels"], num_rbf=spec["num_rbf"],
+                          cutoff_sr=spec["cutoff"], max_Za=94)
+            return "recipe", None, params
+        return entry["architecture"], entry.get("layers"), entry.get("build_params")
+    if path.suffix or path.parent != Path("."):
+        raise FileNotFoundError(path)
+    name = get_architecture(str(source)).name
+    return name, None, None
+
+
+def _weights(path):
+    import torch
+
+    try:
+        info = torch.load(path, map_location="cpu", weights_only=True)
+    except pickle.UnpicklingError as e:
+        raise ValueError("Cannot read this checkpoint safely. Export a tensor state_dict first.") from e
+    if not isinstance(info, dict):
+        raise ValueError("Expected a state_dict or a checkpoint containing one.")
+    if "pytorch-lightning_version" in info:
+        from ..tasks.trainer import _convert_lightning_state_dict
+        info = _convert_lightning_state_dict(info)
+    if "model_state_dict" not in info:
+        state = info.get("state_dict", info.get("state", info))
+        info = dict(model_state_dict=state)
+    state = info["model_state_dict"]
+    if not isinstance(state, dict) or not all(isinstance(k, str) and torch.is_tensor(v) for k, v in state.items()):
+        raise ValueError("Expected a tensor state_dict.")
+    return info
+
+
+def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=None, device="cpu",
+               weights="inference"):
+    """Build an eval model from a preset, Modelhub YAML or standalone recipe.
+
+    Select either a checkpoint or an explicit initialization seed. By default
+    keep the checkpoint's floating precision and use EMA when available, as
+    in Enerzyme inference. 'stored' selects model_state_dict directly.
+    Configuration files should be trusted. Checkpoints use weights_only=True.
+    """
+    import torch
+
+    from ..models.compat import upgrade_checkpoint
+    from ..models.pipeline import build_model
+
+    if (init_seed is None) == (checkpoint is None):
+        raise ValueError("Provide exactly one of checkpoint and init_seed.")
+    if weights not in ("inference", "stored") or (checkpoint is None and weights != "inference"):
+        raise ValueError("Use 'inference' or select 'stored' for an explicit checkpoint.")
+    if dtype not in (None, torch.float32, torch.float64):
+        raise ValueError("Use torch.float32 or torch.float64.")
+    name, layers, params = _definition(source, ff_id)
+    with _construction(105 if init_seed is None else init_seed):
+        model = build_model(name, layers, params, verbose=0)
+    label = f"untrained, seed {init_seed}"
+    if checkpoint is not None:
+        info = upgrade_checkpoint(model, _weights(checkpoint))
+        state = info["model_state_dict"]
+        if dtype is None:
+            # Do not load a trained FP64 checkpoint through an FP32 copy.
+            dtype = torch.float64 if any(v.dtype == torch.float64 for v in state.values()) else torch.float32
+        model.to(dtype=dtype)
+        model.load_state_dict(state, strict=True)
+        label = "stored"
+        if weights == "inference" and "ema_state_dict" in info:
+            from torch_ema import ExponentialMovingAverage
+
+            ema = ExponentialMovingAverage(model.parameters(), decay=1)
+            ema.load_state_dict(info["ema_state_dict"])
+            ema.copy_to()
+            label = "EMA"
+    model = model.to(device=device, dtype=dtype).eval()
+    model._certification_source = dict(architecture=name, weights=label)
+    if Path(source).is_file():
+        model._certification_source.update(config_sha256=sha256(Path(source).read_bytes()).hexdigest(), ff_id=ff_id)
+    return model
+
+
+def _indices(value, field):
+    import torch
+
+    t = torch.as_tensor(value, device="cpu")
+    if t.dtype == torch.bool or t.is_floating_point() or t.is_complex() or t.ndim != 1:
+        raise ValueError(f"{field} must be a one-dimensional integer array.")
+    return t.detach().long().clone()
+
+
+def _real(value, field):
+    import torch
+
+    # Passing dtype on construction avoids rounding a Python float through FP32.
+    t = torch.as_tensor(value, device="cpu")
+    if t.is_complex() or t.dtype == torch.bool:
+        raise ValueError(f"{field} must contain real numbers.")
+    x = torch.as_tensor(value, dtype=torch.float64, device="cpu").detach().clone()
+    if not torch.isfinite(x).all():
+        raise ValueError(f"{field} must be finite.")
+    return x
+
+
+def molecular_graph(data):
+    """Normalize one molecule or a fixed graph without modifying its tensors.
+
+    Provide Za and Ra in the model's input units. The default is all
+    directed non-self pairs. Supply idx_i, idx_j and optional Cartesian
+    offsets for a precomputed list (including periodic images). Unhandled
+    inputs, including external geometry overrides, are rejected.
+    """
+    import torch
+
+    allowed = {"Ra", "Za", "idx_i", "idx_j", "offsets", "N", "batch_seg", "Q", "S"}
+    if not isinstance(data, dict) or not {"Ra", "Za"} <= data.keys() or data.keys() - allowed:
+        raise ValueError("Expected one graph with Ra, Za and no unsupported input fields.")
+    x, z = _real(data["Ra"], "Ra"), _indices(data["Za"], "Za")
+    n = len(z)
+    if not n or x.shape != (n, 3) or z.min() < 0:
+        raise ValueError("Expected nonnegative species and a nonempty (atoms, 3) position matrix.")
+    if "N" in data and _indices(data["N"], "N").tolist() != [n]:
+        raise ValueError("Expected a single molecule and matching N.")
+    batch = torch.zeros(n, dtype=torch.long)
+    if "batch_seg" in data and not torch.equal(_indices(data["batch_seg"], "batch_seg"), batch):
+        raise ValueError("Expected a single molecule and zero batch_seg.")
+    if {"idx_i", "idx_j"} <= data.keys():
+        i, j = (_indices(data[k], k) for k in ("idx_i", "idx_j"))
+        if len(i) != len(j) or any(((v < 0) | (v >= n)).any() for v in (i, j)):
+            raise ValueError("Check edge array lengths and zero-based atom indices.")
+    elif {"idx_i", "idx_j", "offsets"} & data.keys():
+        raise ValueError("Provide both idx_i and idx_j for explicit edges or offsets.")
+    else:
+        i, j = torch.where(~torch.eye(n, dtype=torch.bool))
+    offsets = (_real(data["offsets"], "offsets") if "offsets" in data
+               else torch.zeros(len(i), 3, dtype=torch.float64))
+    if offsets.shape != (len(i), 3):
+        raise ValueError("Expected one Cartesian offset per directed edge.")
+    graph = dict(Ra=x, Za=z, N=[n], batch_seg=batch, idx_i=i, idx_j=j, offsets=offsets)
+    for key in ("Q", "S"):
+        if key in data:
+            value = _real(data[key], key)
+            if value.numel() != 1:
+                raise ValueError(f"Expected one {key} for the whole graph.")
+            graph[key] = value.reshape(1)
+    return graph
+
+
+def tensor_digest(items):
+    """Fingerprint actual values, including nonpersistent numerical tables."""
+    h = sha256()
+    for name, value in sorted(items):
+        h.update(repr((name, tuple(value.shape), str(value.dtype))).encode())
+        import torch
+        raw = value.detach().cpu().contiguous().reshape(-1).view(torch.uint8)
+        h.update(raw.numpy())
+    return h.hexdigest()

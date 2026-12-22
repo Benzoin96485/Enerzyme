@@ -9,10 +9,11 @@ from enerzyme.models.mp.recipe import measure_grid_response
 @pytest.mark.parametrize("version", [2, 3])
 def test_grid_derivative_has_signed_sites_and_small_full_replay_residual(version):
     pytest.importorskip("flint")
+    from enerzyme.certification._witness import rotations
     from scripts.rotation_orbit.__main__ import build_recipe_model, example, tables
     from scripts.rotation_orbit.ethanol import recipe
     from scripts.rotation_orbit.resolution import V2, variant
-    from scripts.rotation_orbit.validation import rotations, predictions
+    from scripts.rotation_orbit.validation import predictions
 
     m = build_recipe_model(V2) if version == 2 else recipe()
     graph = example("molecule")

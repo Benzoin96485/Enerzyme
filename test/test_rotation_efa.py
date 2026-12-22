@@ -23,7 +23,7 @@ def test_invalid_exit_cannot_partially_change_the_control():
 
 
 def test_exact_moments_include_signed_weights_and_radii():
-    from scripts.rotation_orbit.plane_wave import defects, moments
+    from enerzyme.certification._orbit.plane_wave import defects, moments
 
     xyz = torch.eye(3, dtype=torch.double)
     grid = torch.cat([xyz, -xyz])
@@ -40,9 +40,9 @@ def test_exact_moments_include_signed_weights_and_radii():
 
 
 def test_plane_wave_matches_asymmetric_rule_with_both_endpoints():
-    from scripts.rotation_orbit.jets import Jet, balls
-    from scripts.rotation_orbit.plane_wave import PlaneWaves
-    from scripts.rotation_orbit.validation import rotations
+    from enerzyme.certification._orbit.jets import Jet, balls
+    from enerzyme.certification._orbit.plane_wave import PlaneWaves
+    from enerzyme.certification._witness import rotations
 
     rng = torch.Generator().manual_seed(53)
     layer = EuclideanAttentionAggregate(6, lebedev_num=6, max_frequency=8).double()
@@ -97,7 +97,8 @@ def test_nonlocal_exit_controls():
 
 
 def test_reject_anisotropic_contraction():
-    from scripts.rotation_orbit.__main__ import build_recipe_model, compiled_reference, example
+    from enerzyme.certification._orbit.proof import compiled_reference
+    from scripts.rotation_orbit.__main__ import build_recipe_model, example
     from scripts.rotation_orbit.directions import EFA
 
     model = build_recipe_model(EFA)

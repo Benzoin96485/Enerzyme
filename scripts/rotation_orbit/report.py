@@ -6,15 +6,17 @@ import json
 import math
 from pathlib import Path
 
-from flint import ctx
 import numpy as np
 import torch
+from flint import ctx
 
+from enerzyme.certification._orbit.proof import compiled_reference, enclose
+from enerzyme.certification.report import budget as _force_budget
 from enerzyme.models.mp.recipe import format_precision_report, measure_grid_response, measure_precision
-from .__main__ import CONFIG, build_recipe_model, compiled_reference, example, tables
+
+from .__main__ import CONFIG, build_recipe_model, example, tables
 from .directions import EFA, add_site_option, excite, variant
 from .ethanol import TRAIN, VALIDATION, batch, digest, load
-from .orientation import enclose
 from .resolution import V2
 from .validation import rotations
 
@@ -40,15 +42,6 @@ def _cases(args):
         if args.rebuild:
             tables(model, True)
         yield model, example("molecule"), meta
-
-
-def _force_budget(upper, threshold, pair=None):
-    """Only the lower endpoint at a replayed pair can disprove a tolerance."""
-    lower = 0. if pair is None else pair[0]
-    if not 0 <= lower <= upper or not math.isfinite(upper):
-        raise ArithmeticError("The replayed lower bound contradicts the orbit enclosure.")
-    status = "certified" if upper <= threshold else "violated" if lower > threshold else "undetermined"
-    return dict(status=status, threshold=threshold, lower=lower, upper=upper)
 
 
 def report(args, model, inputs):

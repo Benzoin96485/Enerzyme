@@ -8,8 +8,8 @@ flint = pytest.importorskip("flint")
 
 
 def test_reference_anisotropy_keeps_lengths_both_endpoints_and_coefficients():
-    from scripts.rotation_orbit.jets import balls
-    from scripts.rotation_orbit.plane_wave import _reference_polynomial
+    from enerzyme.certification._orbit.jets import balls
+    from enerzyme.certification._orbit.plane_wave import _reference_polynomial
 
     rng = torch.Generator().manual_seed(18)
     x = torch.randn(3, 3, generator=rng, dtype=torch.double)
@@ -31,8 +31,8 @@ def test_reference_anisotropy_keeps_lengths_both_endpoints_and_coefficients():
 
 
 def test_frequency_specific_mixed_phase_includes_perturbations_of_both_legs():
-    from scripts.rotation_orbit.jets import Jet, balls, norm
-    from scripts.rotation_orbit.plane_wave import _mixed_phase, _rotate, head_dot
+    from enerzyme.certification._orbit.jets import Jet, balls, norm
+    from enerzyme.certification._orbit.plane_wave import _mixed_phase, _rotate, head_dot
 
     rng = np.random.default_rng(17)
     with flint.ctx.workprec(192):
@@ -47,8 +47,8 @@ def test_frequency_specific_mixed_phase_includes_perturbations_of_both_legs():
 
 
 def test_signed_gram_and_mixed_kernel_match_cartesian_quadrupoles():
-    from scripts.rotation_orbit.angular_output import Wave, _direction, _group
-    from scripts.rotation_orbit.jets import balls
+    from enerzyme.certification._orbit.angular_output import Wave, _direction, _group
+    from enerzyme.certification._orbit.jets import balls
 
     gen = torch.Generator().manual_seed(51)
     x = torch.randn(4, 3, dtype=torch.double, generator=gen)
@@ -77,8 +77,8 @@ def test_signed_gram_and_mixed_kernel_match_cartesian_quadrupoles():
 
 
 def test_odd_reverse_edges_cancel_only_for_a_common_table():
-    from scripts.rotation_orbit.angular_output import Wave, output_bounds
-    from scripts.rotation_orbit.jets import Jet, balls, zeros
+    from enerzyme.certification._orbit.angular_output import Wave, output_bounds
+    from enerzyme.certification._orbit.jets import Jet, balls, zeros
 
     with flint.ctx.workprec(192):
         arb = flint.arb
@@ -100,7 +100,7 @@ def test_odd_reverse_edges_cancel_only_for_a_common_table():
 
 @pytest.mark.parametrize("sigmoid", [False, True])
 def test_saturated_slope_still_encloses_a_large_moving_perturbation(sigmoid):
-    from scripts.rotation_orbit.jets import Jet, activate, balls, dual_product, norm
+    from enerzyme.certification._orbit.jets import Jet, activate, balls, dual_product, norm
 
     rng = np.random.default_rng(815)
     with flint.ctx.workprec(192):
@@ -118,9 +118,9 @@ def test_saturated_slope_still_encloses_a_large_moving_perturbation(sigmoid):
 
 
 def test_shared_nonlinear_remainder_cancels_before_norm():
-    from scripts.rotation_orbit.angular_output import reverse_remainder
-    from scripts.rotation_orbit.jets import Jet, Linear, Source, activate, balls, cat, multiply
-    from scripts.rotation_orbit.plane_wave import _scalar_remainder
+    from enerzyme.certification._orbit.angular_output import reverse_remainder
+    from enerzyme.certification._orbit.jets import Jet, Linear, Source, activate, balls, cat, multiply
+    from enerzyme.certification._orbit.plane_wave import _scalar_remainder
 
     with flint.ctx.workprec(160):
         arb = flint.arb
@@ -146,7 +146,7 @@ def test_shared_nonlinear_remainder_cancels_before_norm():
 
 def _check_pullbacks(result):
     """The transpose identity must hold also for the coordinate derivative."""
-    from scripts.rotation_orbit.jets import balls, dual_product
+    from enerzyme.certification._orbit.jets import balls, dual_product
 
     seen = set()
     rng = np.random.default_rng(12)
@@ -173,8 +173,8 @@ def _check_pullbacks(result):
 
 def test_all_live_wave_pullbacks_and_output_budget():
     from scripts.rotation_orbit.__main__ import build_recipe_model, example
-    from scripts.rotation_orbit.angular_output import output_bounds
-    from scripts.rotation_orbit.compiled import evaluate
+    from enerzyme.certification._orbit.angular_output import output_bounds
+    from enerzyme.certification._orbit.compiled import evaluate
     from scripts.rotation_orbit.directions import EFA, excite, variant
 
     model = build_recipe_model(EFA)

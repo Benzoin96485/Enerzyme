@@ -2,7 +2,7 @@
 
 This pass consumes source operations before optimization. Each joint transfer has
 a closed interior. A shared output must stay visible to the next transfer.
-The optional Arb interpreter lives in scripts.rotation_orbit.
+The optional Arb interpreter lives in enerzyme.certification.
 """
 
 from collections import Counter

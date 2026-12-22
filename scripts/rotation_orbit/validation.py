@@ -1,26 +1,19 @@
 """Compare stored V3 grids on all validation frames, holding learned weights fixed."""
 
 import argparse
-from contextlib import nullcontext
 import json
-from pathlib import Path
 import time
+from contextlib import nullcontext
+from pathlib import Path
 
 import torch
 
+from enerzyme.certification._witness import rotations
 from enerzyme.models.mp.recipe import analyze_roundoff, measure_force_response
+
 from .__main__ import tables
 from .backend import environment
 from .ethanol import BATCH, TRAIN, VALIDATION, batch, digest, forward, load
-
-
-def rotations(count):
-    generator = torch.Generator().manual_seed(419)
-    for _ in range(count):
-        q, r = torch.linalg.qr(torch.randn(3, 3, dtype=torch.double, generator=generator))
-        q *= r.diagonal().sign()
-        q[:, -1] *= q.det().sign()
-        yield q
 
 
 def predictions(model, inputs, scale, q=None, *, autocast=False):

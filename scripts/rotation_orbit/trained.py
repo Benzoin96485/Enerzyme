@@ -2,14 +2,16 @@
 
 import argparse
 import json
-from pathlib import Path
 import time
+from pathlib import Path
 
-from flint import arb, ctx
 import torch
+from flint import arb, ctx
 
-from .__main__ import grid_bounds, max_response, probe, radii, tables, upward
-from .compiled import evaluate
+from enerzyme.certification._orbit.compiled import evaluate
+from enerzyme.certification._orbit.proof import grid_bounds, max_response, radii, upward
+
+from .__main__ import probe, tables
 from .ethanol import TRAIN, VALIDATION, batch, digest, load, recipe
 
 

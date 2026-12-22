@@ -9,6 +9,8 @@ setup(
                       'lightning', "torch-scatter", "flask", "waitress",
                       ],
     extras_require={
+        # Arb enclosures for offline rotation and floating-point analysis.
+        "certification": ["python-flint>=0.9.0"],
         "uma": ["omegaconf>=2.3", "torch>=2.6"],
         # ODE integration for architecture uma_flow_qs / Generator predict
         "flow": ["torchdiffeq"],
