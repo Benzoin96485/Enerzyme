@@ -1,5 +1,7 @@
 """Optimized pre-Core embeddings preserve the former values and joint derivatives."""
 
+from itertools import permutations
+
 import pytest
 import torch
 
@@ -187,6 +189,19 @@ def test_gather_preserves_scaling_and_fallback(device, size):
     torch.testing.assert_close(layer.get_output(**inputs), reference_gather(layer, **inputs))
     with pytest.raises(RuntimeError):
         layer.get_output(**inputs, bad=torch.ones(1, 5, device=device))
+
+
+def test_gather_rounds_small_corrections_together_in_every_field_order():
+    layer = GatherAtomEmbedding()
+    atom = torch.ones(1, 2, dtype=torch.float32)
+    correction = torch.full_like(atom, 2 ** -24)
+    fields = dict(atom_embedding=atom, charge_embedding=correction, spin_embedding=correction)
+    expected = (atom.double() + 2 * correction.double()).float()
+    assert torch.all(expected > atom)
+    for order in permutations(fields):
+        actual = layer.get_output(**{k: fields[k] for k in order})["atom_embedding"]
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    torch.testing.assert_close(layer(fields)["atom_embedding"], expected, atol=0, rtol=0)
 
 
 def test_embedded_module_hooks_keep_per_atom_and_per_edge_calls():

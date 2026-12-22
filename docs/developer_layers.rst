@@ -23,6 +23,15 @@ runs before changing dispatch.
 Reusable computations
 ---------------------
 
+* ``GatherAtomEmbedding`` discovers fields in a set. It sums the auxiliary
+  fields in lexical order, then adds the atom table. For charge and spin
+  this gives :math:`(h_Q+h_S)+h_Z`. Two corrections of :math:`2^{-24}`
+  added separately to one both round away in FP32. Combining them first
+  preserves the representable increment :math:`2^{-23}`. The optional
+  normalization divides the sum by the square root of the field count.
+  ``EnergyReduce`` also processes the additional energy terms in lexical
+  order. This removes Python hash order from these two sums. Parallel
+  scatter operations may still round differently between runs.
 * Charge and spin attention use a differentiable two-row table of dot
   products with the one-hot query weights. Each atom still contributes to
   its graph's normalization. Single-graph electronic states broadcast their
