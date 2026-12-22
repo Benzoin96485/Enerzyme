@@ -102,6 +102,23 @@ def test_epsilon_placement(mode):
     torch.testing.assert_close(norm(x), expected, rtol=1e-14, atol=1e-14)
 
 
+def test_balanced_cpu_fp32_keeps_only_reductions_wide():
+    from enerzyme.models.mp.equivariant.e3nn.rms_norm import EquivariantRMSNormSH
+
+    layer = EquivariantRMSNormSH("32x0e+16x1o", affine=False).float()
+    x = torch.randn(7, 80, generator=torch.Generator().manual_seed(142), dtype=torch.float32, requires_grad=True)
+    a, b = x.split((32, 48), dim=-1)
+    centered = torch.cat((a - a.double().mean(-1, keepdim=True).float(), b), dim=-1)
+    terms = centered.square() * layer.balance_weight
+    expected = centered * torch.rsqrt(terms.double().sum(-1, keepdim=True).float() + layer.eps)
+    actual = layer(x)
+    assert actual.dtype == torch.float32
+    torch.testing.assert_close(actual, expected, rtol=0., atol=0.)
+    grad, = torch.autograd.grad(actual.square().sum(), x)
+    reference, = torch.autograd.grad(expected.square().sum(), x)
+    torch.testing.assert_close(grad, reference, rtol=0., atol=0.)
+
+
 @pytest.mark.parametrize("variant", ["nequix", "eqnorm", "equflash"])
 def test_flat_rms_matches_block_reductions_and_gradients(variant):
     from e3nn.o3 import Irreps

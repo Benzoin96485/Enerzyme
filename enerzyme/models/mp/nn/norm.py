@@ -76,10 +76,14 @@ def balanced_degree_moment(
 
 
 def flat_rms_scale(
-    values: Tensor, weights: Tensor, eps: float, divisor: int = 1
+    values: Tensor, weights: Tensor, eps: float, divisor: int = 1, accumulate_double: bool = False
 ) -> Tensor:
     """One RMS scale over flat components with representation-dependent weights."""
-    moment = (values.square() * weights).sum(dim=-1, keepdim=True)
+    terms = values.square() * weights
+    if accumulate_double:
+        moment = terms.sum(dim=-1, keepdim=True, dtype=torch.float64).to(terms.dtype)
+    else:
+        moment = terms.sum(dim=-1, keepdim=True)
     return inverse_rms(moment / divisor if divisor != 1 else moment, eps)
 
 
