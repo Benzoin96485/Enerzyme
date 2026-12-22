@@ -47,7 +47,8 @@ def inspect(name, args, data, backend):
     report = certify(model, graph, method="roundoff", bits=args.bits, max_reference_bits=args.max_reference_bits,
                      elementary_units=args.elementary_units, split_vjp=args.split_vjp,
                      adjoint_transfer=args.adjoint_transfer, adjoint_caps=args.adjoint_caps,
-                     adjoint_block_size=args.adjoint_block_size, joint_block_size=args.joint_block_size)
+                     adjoint_block_size=args.adjoint_block_size, joint_block_size=args.joint_block_size,
+                     compare_device=args.compare_device, compare_repeats=args.compare_repeats)
     return dict(filled=filled, coverage=coverage(report), report=report.to_dict())
 
 
@@ -65,6 +66,8 @@ def main(argv=None):
     parser.add_argument("--cluster-ids", type=json.loads, help="JSON list for fragment_mode=precomputed")
     parser.add_argument("--bits", type=int, default=192, help="Initial Arb precision, at least 160")
     parser.add_argument("--max-reference-bits", type=int, help="Retry wide real references up to this precision")
+    parser.add_argument("--compare-device", help="Measure cpu or cuda outputs against the real CPU trace")
+    parser.add_argument("--compare-repeats", type=int, help="Repeat device comparisons this many times")
     parser.add_argument("--elementary-units", type=int, help="Enable a conditional arithmetic model")
     parser.add_argument("--split-vjp", action="store_true", help="Separate saved-operand and backward errors")
     parser.add_argument("--adjoint-transfer", action="store_true", help="Pull local errors back with signs")
@@ -82,6 +85,8 @@ def main(argv=None):
         parser.error("Use a nonnegative finite activation scale.")
     if args.bits < 160 or args.max_reference_bits is not None and args.max_reference_bits < args.bits:
         parser.error("Use at least 160 bits and a reference ceiling at least as high.")
+    if args.compare_repeats is not None and (args.compare_repeats < 1 or args.compare_device is None):
+        parser.error("Use positive --compare-repeats with --compare-device.")
     for label in ("adjoint-block-size", "joint-block-size"):
         width = getattr(args, label.replace("-", "_"))
         if width is not None and not 1 <= width <= 256:

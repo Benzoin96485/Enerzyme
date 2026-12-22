@@ -312,6 +312,37 @@ defects. Compare separately captured graphs to measure a change of
 execution order. ``observed_order_difference`` compares the two measured
 outputs. See :doc:`recipe_preservation` for the algebraic prerequisite.
 
+Compare device outputs
+^^^^^^^^^^^^^^^^^^^^^^
+
+Set ``compare_device="cuda"`` and ``compare_repeats=5`` in
+``certify(..., method="roundoff")`` or see the
+:doc:`command example <recipe_certification>`. The model that supplies
+the trace must stay on CPU. The comparison uses a separate copy with
+the same stored tensors and inputs. The report checks the tensor
+fingerprint before and after the repeated calls. The default is one call.
+Use ``cpu`` to test the copy and repeatability on the same device.
+
+Let :math:`Y` be the enclosed real CPU trace, :math:`C` the actual CPU
+output and :math:`D_i` the tensor returned on the comparison device in
+call :math:`i`. Inspect ``evidence.comparison.runs`` for each pair of
+endpoints and ``evidence.comparison.maxima`` for their maxima. For each
+of energy and forces, these enclose
+
+.. math::
+
+   \underbrace{\max_i\|D_i-Y\|}_{\text{vs_real}},\qquad
+   \underbrace{\max_i\|D_i-C\|}_{\text{vs_cpu}},\qquad
+   \underbrace{\max_i\|D_i-D_1\|}_{\text{vs_first}} .
+
+The last quantity uses the first call as a baseline. A single call
+always gives zero for that comparison. A backend can select different
+branches, dispatch different kernels or accumulate in a different order.
+The comparison therefore includes any such discrepancies. It cannot
+identify their origin or bound a future execution. The conditional
+rounding model below and the saved-operand decomposition apply only
+to the CPU trace. They never use device outputs to shrink their bounds.
+
 Conditional rounding model
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 

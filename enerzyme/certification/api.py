@@ -16,7 +16,7 @@ METHOD_OPTIONS = {
     "sensitivity": ("rotations", "seed", "resolution"),
     "rigorous": ("bits", "witness", "search_rotations", "max_response"),
     "roundoff": ("bits", "max_reference_bits", "elementary_units", "split_vjp", "adjoint_transfer",
-                 "adjoint_caps", "adjoint_block_size", "joint_block_size"),
+                 "adjoint_caps", "adjoint_block_size", "joint_block_size", "compare_device", "compare_repeats"),
 }
 METHODS = tuple(METHOD_OPTIONS)
 _BOOLEAN_OPTIONS = {*METHOD_OPTIONS["static"], "max_response", "split_vjp", "adjoint_transfer", "adjoint_caps"}
@@ -152,19 +152,20 @@ def _risk(model, data, fields, tolerance, *, reference=None, change_tolerance=No
 
 def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp=False,
               adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None,
-              joint_block_size=None, max_reference_bits=None):
+              joint_block_size=None, max_reference_bits=None, compare_device=None, compare_repeats=None):
     from ..models.mp.recipe import analyze_roundoff
     from ..models.mp.recipe.precision_report import _format
 
     with _precision(bits):
         device, dtype = _format(model)
         if device.type != "cpu":
-            raise ValueError("The roundoff trace needs a CPU model.")
+            raise ValueError("The roundoff trace needs a CPU model. Use compare_device for a second device.")
         inputs = {k: v.to(dtype) if hasattr(v, "dtype") and v.is_floating_point() else v for k, v in data.items()}
         report = analyze_roundoff(model, inputs, bits=bits, elementary_units=elementary_units,
                                   split_vjp=split_vjp, adjoint_transfer=adjoint_transfer, adjoint_caps=adjoint_caps,
                                   adjoint_block_size=adjoint_block_size, joint_block_size=joint_block_size,
-                                  max_reference_bits=max_reference_bits)
+                                  max_reference_bits=max_reference_bits, compare_device=compare_device,
+                                  compare_repeats=compare_repeats)
     checks = {field: {"observed": report["observed"][field]} for field in fields}
     propagated = report.get("propagated", {})
     if propagated.get("status") == "conditional":
@@ -175,9 +176,12 @@ def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp
     status = propagated.get("status", "observed")
     if status == "observed" and not all(x["observed"]["resolved"] for x in checks.values()):
         status = "undetermined"
+    assumptions = [report["control"]]
+    if "comparison" in report:
+        assumptions.append(report["comparison"]["scope"])
     return CertificationReport("roundoff", status,
                                "One CPU pose vs real ATen trace and executed coordinate VJP, model units",
-                               checks, report, [report["control"]])
+                               checks, report, assumptions)
 
 
 def _sensitivity(model, data, fields, *, rotations=4, seed=419, resolution=None):
@@ -321,8 +325,8 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     and max_probability. Response accepts direction, step and seed.
     Sensitivity accepts rotations, seed and resolution. Rigorous checks
     accept bits, witness, search_rotations and max_response. Roundoff accepts
-    bits, max_reference_bits, elementary_units, split_vjp, adjoint_transfer, adjoint_block_size
-    joint_block_size and adjoint_caps. See the certification guide for
+    bits, max_reference_bits, elementary_units, split_vjp, adjoint_transfer, adjoint_block_size,
+    joint_block_size, adjoint_caps, compare_device and compare_repeats. See the certification guide for
     assumptions and supported source programs.
     """
     import torch

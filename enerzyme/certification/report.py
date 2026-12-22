@@ -100,6 +100,14 @@ class CertificationReport:
                 if "conditional" in item:
                     line += f"  conditional bound {item['conditional']['frobenius']}"
                 lines.append(line)
+            comparison = self.evidence.get("comparison")
+            if comparison:
+                lines.append(f"{comparison['target']['location']}  {comparison['repeats']} recorded runs"
+                             f"  {comparison['status']}  CPU bounds do not apply to other devices")
+                for key in self.checks:
+                    real, cpu, first = (comparison["maxima"][k][key] for k in ("vs_real", "vs_cpu", "vs_first"))
+                    lines.append(f"{key}  max gap vs real CPU trace [{real['frobenius_lower']}, {real['frobenius']}]"
+                                 f"  vs CPU <= {cpu['frobenius']}  vs first run <= {first['frobenius']}")
             saved = self.evidence.get("saved_forward")
             if saved and "Fa" in self.checks and saved.get("status") == "unknown":
                 lines.append(f"Saved forward unavailable  {saved['reason']}")

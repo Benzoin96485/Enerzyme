@@ -82,6 +82,8 @@ def add_arguments(subparsers):
     group.add_argument("--max-response", action="store_true", help="also bound detached maximum responses")
     group.add_argument("--elementary-units", type=int, help="conditional CPU elementary-function error budget")
     group.add_argument("--max-reference-bits", type=int, help="real reference retry limit (default twice --bits)")
+    group.add_argument("--compare-device", help="also measure cpu or cuda outputs against the real CPU trace")
+    group.add_argument("--compare-repeats", type=int, help="repeat the device comparison this many times")
     group.add_argument("--split-vjp", action="store_true", help="isolate rounding in the executed backward pass")
     group.add_argument("--adjoint-transfer", action="store_true",
                        help="bound signed backward paths on saved operands, requires --elementary-units")
@@ -203,6 +205,8 @@ def run(args):
         selecting = args.command == "precision"
         if not selecting:
             options = _options(args)
+            if args.device != "cpu" and args.method == "roundoff":
+                raise ValueError("Keep the trace on CPU and use --compare-device for measurements.")
             if args.device != "cpu" and args.method not in ("sampled", "risk"):
                 raise ValueError("Only sampled and risk checks accept a non-CPU device.")
         if not selecting and args.method == "static":

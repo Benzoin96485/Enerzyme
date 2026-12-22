@@ -96,6 +96,10 @@ def _request(model, method, options):
             versions["python-flint"] = version("python-flint")
         except PackageNotFoundError:
             versions["python-flint"] = None
+    if method == "roundoff" and settings.get("compare_device") is not None:
+        from ..models.mp.recipe.roundoff_device import comparison_target
+
+        versions["comparison"] = comparison_target(settings.pop("compare_device"), settings.get("compare_repeats"))
     return _digest(dict(version=1, method=method, options=_option(settings), backend=versions,
                         model=_identity(model), reference=_identity(reference) if reference is not None else None))
 

@@ -259,3 +259,17 @@ last one tracks directions within groups of up to 32 channels. Use
 on internal magnitudes measured in this run. Inspect the assumptions
 before using a number. These methods leave compiled CUDA arithmetic and
 continuity through neighbor switches open.
+
+To measure the effect of changing devices, keep the reference on CPU.
+On a machine with CUDA, try
+
+.. code-block:: bash
+
+   enerzyme certify schnet --init-seed 105 --dataset water.extxyz \
+     --method roundoff --dtype float32 --compare-device cuda --compare-repeats 5
+
+Use ``--compare-device cpu`` for a repeatability check without a GPU.
+Read the maximum gap against the real CPU trace first. Compare the gap
+against the actual CPU output and the change since the first repeat.
+For example, identical repeats can still have a large error against the
+real trace. These numbers describe the recorded executions only.

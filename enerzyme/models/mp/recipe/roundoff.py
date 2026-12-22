@@ -137,10 +137,24 @@ def _saved_forward(graph, inputs, actual, *, caps=None):
     return saved
 
 
-def _reference(graph, inputs, actual, bits, limit):
+def _measure(reference, values):
+    from .roundoff_fx import balls
+
+    result = {}
+    for field, ideal, actual in zip(("E", "Fa"), reference, values, strict=True):
+        item = _compare(ideal, balls(actual), observed=True)
+        # A resolution diagnostic, never used to shrink either endpoint.
+        scale = max(1., float(actual.abs().max())) if actual.numel() else 1.
+        item["resolved"] = item["reference_radius"] <= max(
+            .01*item["frobenius_lower"], scale*torch.finfo(actual.dtype).eps**2)
+        result[field] = item
+    return result
+
+
+def _reference(graph, inputs, actual, bits, limit, comparison):
     """Do not mistake a wide real reference for a large observed error."""
     from flint import ctx
-    from .roundoff_fx import Interpreter, balls
+    from .roundoff_fx import Interpreter
 
     attempts = []
     dtype = actual[1].dtype
@@ -149,21 +163,16 @@ def _reference(graph, inputs, actual, bits, limit):
             exact = Interpreter(graph, dtype, None)
             reference = exact.run(inputs.copy())
             try:
-                observed = {k: _compare(y, balls(z), observed=True)
-                            for k, y, z in zip(("E", "Fa"), reference, actual, strict=True)}
+                observed = _measure(reference, actual)
+                additional = [_measure(reference, values) for values in comparison]
             except _ReportOverflow:
                 if bits == limit:
                     raise
                 attempts.append(dict(bits=bits, reason="finite_enclosure_outside_reporting_range"))
                 bits = min(limit, bits + max(64, bits//2))
                 continue
-            # A resolution diagnostic, never used to shrink either endpoint.
-            for item, value in zip(observed.values(), actual, strict=True):
-                scale = max(1., float(value.abs().max())) if value.numel() else 1.
-                item["resolved"] = item["reference_radius"] <= max(
-                    .01*item["frobenius_lower"], scale*torch.finfo(dtype).eps**2)
             attempts.append(dict(bits=bits, radius={k: x["reference_radius"] for k, x in observed.items()}))
-            if bits == limit or all(x["resolved"] for x in observed.values()):
+            if bits == limit or all(x["resolved"] for group in [observed, *additional] for x in group.values()):
                 info = dict(bits=bits, attempts=attempts, max_bits=limit,
                             periodic_angles=sorted(n.name for n in exact.periodic),
                             verified_maximum_masks=exact.verified_masks,
@@ -175,7 +184,7 @@ def _reference(graph, inputs, actual, bits, limit):
                             fp64_reductions=sorted(n.name for n in exact.wide_reductions),
                             explicit_casts={n.name: str(t) for n, t in exact.casts.items()},
                             stored_casts=sorted(n.name for n in exact.tables))
-                return reference, observed, info
+                return reference, observed, info, additional
         bits = min(limit, bits + max(64, bits//2))
 
 
@@ -272,7 +281,8 @@ def _split(graph, x, actual, reference, reference_bits, elementary_units, *,
 
 def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=False,
                      adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None,
-                     joint_block_size=None, max_reference_bits=None):
+                     joint_block_size=None, max_reference_bits=None, compare_device=None,
+                     compare_repeats=None):
     """Enclose discrepancies from the real ATen program at a single input.
 
     By default compare only the observed outputs with the real reference.
@@ -288,8 +298,12 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     with directional enclosures across that many adjacent channels.
     joint_block_size applies directional and signed bounds across both
     passes without a saved-forward cut or posterior caps.
+    compare_device evaluates a separate copy on CPU or CUDA. Its
+    compare_repeats outputs (one by default) are measurements relative
+    to the CPU trace. Conditional bounds apply to the CPU graph only.
     """
     from flint import ctx
+    from .precision_report import _fixed_execution
     from .roundoff_fx import Interpreter, balls
 
     if type(bits) is not int or bits < 80:
@@ -316,13 +330,17 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     if any(t.is_floating_point() and (t.dtype != x.dtype or t.device.type != "cpu")
            for t in (*model.parameters(), *model.buffers(), *data.values()) if torch.is_tensor(t)):
         raise ValueError("Mixed input, table or parameter precision.")
-    with torch.random.fork_rng(devices=[]):
-        state = torch.get_rng_state()
+    comparison = ()
+    if compare_device is not None:
+        from .roundoff_device import execute, summarize
+
+        info, comparison = execute(model, data, compare_device, compare_repeats)
+    elif compare_repeats is not None:
+        raise ValueError("compare_repeats requires compare_device.")
+    with _fixed_execution():
         graph, actual = _capture(model, data)
         if any(t.dtype != x.dtype for t in actual):
             raise ValueError("Mixed output precision.")
-        if not torch.equal(state, torch.get_rng_state()):
-            raise ValueError("Stochastic execution is outside the fixed-graph contract.")
     operations = Counter(str(n.target) for n in graph.graph.nodes if n.op == "call_function")
     report = dict(scope="fixed_coordinate_ad", dtype=str(x.dtype), bits=bits,
                   torch=str(torch.__version__), device=str(x.device), operations=dict(operations),
@@ -338,8 +356,10 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
                                   subnormals="gradual", elementary_units=elementary_units))
     with ctx.workprec(bits):
         inputs = balls(x)
-        reference, report["observed"], report["real_reference"] = _reference(
-            graph, inputs, actual, bits, max_reference_bits)
+        reference, report["observed"], report["real_reference"], additional = _reference(
+            graph, inputs, actual, bits, max_reference_bits, comparison)
+        if comparison:
+            report["comparison"] = summarize(info, comparison, actual, additional)
         if report["real_reference"]["complex_pairs"]:
             report["arithmetic"]["complex"] = (
                 "Real pairs. Use four real products or dot products and two sums for multiplication, "
