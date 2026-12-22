@@ -88,6 +88,7 @@ class Variation:
     local: tuple | Callable = ()
     kind: str = "linear"
     injection: Callable | None = None
+    affine: "Linear | None" = None
 
 
 @dataclass
@@ -216,8 +217,11 @@ class Linear:
 
     def __call__(self, x):
         out = Jet(self.apply(x.a), self.gain * x.r, self.gain * x.g, self.gain * x.gap)
-        return out.transport(x, lambda a: self.apply(a, offset=False), self.gain,
-                             lambda z: self.apply(z, transpose=True))
+        out = out.transport(x, lambda a: self.apply(a, offset=False), self.gain,
+                            lambda z: self.apply(z, transpose=True))
+        if out.traced and x.v.ndim == 1:
+            out.variation.affine = self
+        return out
 
 
 def dual_product(a, b):
@@ -265,10 +269,20 @@ def activate(x, *, sigmoid=False, slope=0):
     sat_r = width*x.r
     sat_g = change*x.g + 2*curvature*x.r*groups(x.j, dy.size)
 
+    joint = None
+    if x.traced and x.variation.affine is not None and not sigmoid and slope == 0:
+        from .affine import affine_silu, joint_remainder
+
+        affine_silu(x, out, slope_jet)
+        joint = joint_remainder(x, dy.size, gated=False)
+
     def remainder(z):
         # A quadratic bound uses the largest channel gain. A saturated
         # linear estimate needs the full dual norm instead.
         r, g = channel_remainder(*local, dy.size)(z.reshape(len(z), -1))
+        if joint is not None:
+            rv, gv = joint(z)
+            r, g = r.min(rv), g.min(gv)
         gain = norm(z[0])
         return r.min(gain*sat_r), g.min(gain*sat_g + norm(z[1:])*sat_r)
 

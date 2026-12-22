@@ -173,11 +173,19 @@ def swiglu(x, width):
     if not x.traced:
         return out
 
+    from .affine import joint_remainder
+
+    joint = joint_remainder(x, width, gated=True)
+
     def remainder(z):
         h = maximum(z[0, i]*bound for i, (bound, _) in enumerate(sizes))
         dh = maximum(norm(z[1:, i])*bound + abs(z[0, i])*tangent
                      for i, (bound, tangent) in enumerate(sizes))
-        return h*x.r**2/2, h*x.r*x.g + dh*x.r**2/2
+        r, g = h*x.r**2/2, h*x.r*x.g + dh*x.r**2/2
+        if joint is not None:
+            rv, gv = joint(z)
+            r, g = r.min(rv), g.min(gv)
+        return r, g
 
     return out.connect((x,), pullback, remainder, "gated_product")
 
