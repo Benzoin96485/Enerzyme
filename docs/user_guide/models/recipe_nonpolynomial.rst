@@ -42,6 +42,7 @@ offsets with the positions. The nonlocal term still uses absolute
 atom positions. These experiments exclude stress, changes of
 neighbor list, switching surfaces, training and device rounding.
 See :doc:`recipe_numerics` for the separate arithmetic model.
+Use :doc:`recipe_precision_report` to compare with an execution policy.
 
 Can a rare rotation explain a large bound?
 -------------------------------------------
@@ -96,26 +97,28 @@ that pair. Only its lower endpoint bounds the orbit from below.
      - 7.313e28
    * - EFA, 26 directions
      - 3.6741e-6
-     - 1.508e-4
+     - 1.152e-5
      - 1.058e3
    * - EFA, 146 directions
      - 3.3172e-17
-     - 6.680e-12
+     - 4.835e-16
      - 4.792e-9
 
 The EFA exits are :math:`0.01I`. The six-direction lower bound is over
-135 times the 26-direction upper bound. Thus even a perfect search
+1,760 times the 26-direction upper bound. Thus even a perfect search
 on the finer rule cannot reproduce the coarse rule's largest known
 discrepancy on this input. This comparison says nothing about accuracy
 against labels or the effect of changing a trained model.
 
 On 26 directions the earlier proof overestimates the worst force
-difference by a factor of at least seven million. Keeping angular
+difference by a factor of at least 91 million. Keeping angular
 moments and signed channel sums reduces the upper bound to 13.3.
 Preserving the identity of each score through the network gives
-0.00144. Charging nonlinear remainders by channel gives the final
-0.000151. This still leaves a factor of about 41 between the
-verified lower and uniform upper bounds. For 146 directions the
+0.00144. Charging nonlinear remainders by channel gives 0.000151.
+Using a common rotation gives 0.000101. Weighting remainders by
+the output adjoint then gives 0.00001152. This leaves a factor of
+about 3.13 between the verified lower and uniform upper bounds.
+On six directions the remainder still dominates. For 146 directions the
 selected pair's FP64 force difference was :math:`3.59\,10^{-15}`,
 over a hundred times its verified real-arithmetic value. A floating
 point sample alone would give a misleading lower bound in that case.
@@ -279,11 +282,11 @@ experiment with synthetic weights.
 Check ``1.nonlocal0.nl`` against ``1.nonlocal0.delta`` under
 ``bounds``. Repeat for ``3.nonlocal1``. The residual branch defects
 at ``delta`` vanish at initialization. For :math:`s=0.01` on the
-four-atom example the 146-direction rule gives :math:`B_F<6.68\,10^{-12}`.
+four-atom example the 146-direction rule gives :math:`B_F<4.835\,10^{-16}`.
 With 26 directions the sampled force discrepancy reaches
-:math:`2.52\,10^{-6}` and the upper bound is below :math:`1.51\,10^{-4}`.
+:math:`2.52\,10^{-6}` and the upper bound is below :math:`1.152\,10^{-5}`.
 Here ``change`` compares to 146 directions at the **same** residual scale.
-The 302-direction upper bound is slightly wider than the 146-direction
+The 302-direction upper bound is wider than the 146-direction
 one. The analysis uses actual moment errors, including stored constants.
 
 From a direction table to a force bound
@@ -384,6 +387,92 @@ before taking norms. The remainder includes full products of perturbations,
 activation curvature and the interaction with earlier phase changes.
 Above 32 simultaneous sources the interpreter falls back to its scalar
 radii. It discards no error terms.
+
+Contract the common rotation at the output
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Write :math:`Y_\ell` for real unit-norm harmonics, so that
+:math:`Y_\ell(u)^\top Y_\ell(v)=P_\ell(u^\top v)`.
+All pairs using the same stored directions and weights see the same
+matrix :math:`D^\ell(Q)`. At fixed Taylor order :math:`k`, degree
+:math:`\ell>0` and table, the first-order output term is
+
+.. math::
+
+   m_{k\ell}^\top D^\ell(Q) B_{k\ell},\qquad
+   m_{k\ell}=\sum_s w_s\|u_s\|^k Y_\ell(\widehat u_s),\qquad
+   B_{k\ell}=\sum_i b_i Y_\ell(\widehat d_i).
+
+Here :math:`b_i=A_i c_{ik}\|d_i\|^k` includes the signed scalar
+output sensitivity, channel contraction and radial power. The common
+Legendre coefficient :math:`a_{k\ell}` is applied separately.
+Reversing an atom pair contributes :math:`(-1)^k`. The identity
+reference cancels between two poses. Orthogonality bounds the two
+differences by
+
+.. math::
+
+   2 a_{k\ell} M_{k\ell}
+        \left(\|B_{k\ell}\|,\ \|\partial_R B_{k\ell}\|_F\right).
+
+Only the norm of the signed sum is needed. Define
+:math:`K_{ij}=P_\ell(\widehat d_i^\top\widehat d_j)` and treat the
+two arguments as separate copies when differentiating, even for
+:math:`i=j`. With gradients in the common Cartesian coordinate space,
+
+.. math::
+
+   \|B\|^2 &= \sum_{ij} b_i b_j K_{ij},\\
+   \|\partial_R B\|_F^2 &= \sum_{ij}\big[
+       K_{ij}\langle\nabla b_i,\nabla b_j\rangle
+       +b_i\langle\nabla_1 K_{ij},\nabla b_j\rangle
+       +b_j\langle\nabla_2 K_{ij},\nabla b_i\rangle
+       +b_i b_j\,\mathrm{tr}(\nabla_1\nabla_2 K_{ij})\big].
+
+The implementation uses Legendre recurrences for the kernel and both
+derivatives. Sum the bounds over orders, degrees and distinct tables.
+Keep the absolute Taylor tails and the derivatives of their multipliers.
+Zero displacement falls back to the independent source estimate.
+
+Weight the remaining error by the output
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For each node :math:`z` of the recorded graph write its remaining
+error as :math:`e_z=\sum_x J_{zx}e_x+h_z`, with the local nonlinear
+part bounded by :math:`\|h_z\|\le r_z,\ \|\partial_R h_z\|_F\le g_z`.
+For products the local part includes both perturbations multiplied
+together. For a smooth pointwise activation with curvature bound
+:math:`H` and third derivative bound :math:`T`, input perturbation
+radii :math:`r,g` and reference input :math:`x`, use
+
+.. math::
+
+   r_z\le Hr^2/2,\qquad
+   g_z\le Hrg+(T/2)r^2\max_c\|\nabla_R x_c\|.
+
+Start from scalar energy with :math:`\lambda_E=1` and
+:math:`\partial_R\lambda_E=0`. Propagate
+:math:`\lambda_x=\sum_z J_{zx}^\top\lambda_z` and differentiate this
+recurrence in the coordinate directions. Contributions from all
+consumers of a shared value meet before taking norms. The single-pose
+remainder bounds become
+
+.. math::
+
+   r_{\rm out}&\le\sum_z\|\lambda_z\| r_z,\\
+   g_{\rm out}&\le\sum_z
+       (\|\lambda_z\|g_z+\|\partial_R\lambda_z\|_F r_z).
+
+An unrecorded input pays its full remaining radius. Double this part
+for a pair of rotations. The report preserves the previous whole-output
+bound in ``independent``. Use the smaller of ``forward_remainder``
+and ``reverse`` per quantity, add ``angular`` and take the minimum
+with ``independent``. The final ``value`` and ``jacobian`` already
+include this comparison. For large perturbations the forward estimate
+can win.
+
+Local coordinate path
+~~~~~~~~~~~~~~~~~~~~~
 
 The local EFA path uses a cosine envelope, a Bernstein basis and
 zero-initialized spherical coordinates in degrees one through three.

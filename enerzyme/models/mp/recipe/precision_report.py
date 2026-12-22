@@ -1,0 +1,207 @@
+"""Separate pointwise arithmetic, random-rotation risk and device observations."""
+
+import math
+
+import torch
+
+from ..fusion_cost import target
+from .roundoff import analyze_roundoff
+
+
+def _format(model):
+    if any(m.training for m in model.modules()):
+        raise ValueError("Use evaluation mode for a precision report.")
+    tensors = [t for t in (*model.parameters(), *model.buffers()) if t.is_floating_point()]
+    if not tensors or tensors[0].device.type not in ("cuda", "cpu"):
+        raise ValueError("Expected a CPU or CUDA model with floating-point parameters or buffers.")
+    device, dtype = tensors[0].device, tensors[0].dtype
+    if dtype not in (torch.float32, torch.float64) or torch.is_autocast_enabled(device.type):
+        raise ValueError("Use FP32 or FP64 parameters outside autocast.")
+    return device, dtype
+
+
+def _prepare(data, device, dtype, q):
+    prepared = {}
+    for k, x in data.items():
+        if torch.is_tensor(x):
+            if k in ("Ra", "offsets"):
+                x = x.detach().cpu().double() @ q
+            prepared[k] = x.to(device=device, dtype=dtype if x.is_floating_point() else x.dtype)
+        else:
+            prepared[k] = x
+    prepared["Ra"] = prepared["Ra"].detach().clone().requires_grad_()
+    return prepared
+
+
+def _run(model, data, fmt, q, autocast_dtype=None):
+    args = _prepare(data, *fmt, q)
+    with torch.autocast(fmt[0].type, dtype=autocast_dtype, enabled=autocast_dtype is not None):
+        out = model(args)
+    e, f = (out[k].detach().cpu().double() for k in ("E", "Fa"))
+    if e.numel() != 1 or f.shape != data["Ra"].shape:
+        raise ValueError("Expected one molecular energy and one force vector per atom.")
+    if not torch.isfinite(e).all() or not torch.isfinite(f).all():
+        raise ValueError("Non-finite energy or force in precision report.")
+    return e.reshape(()), f @ q.T
+
+
+def _haar(generator):
+    q, r = torch.linalg.qr(torch.randn((3, 3), generator=generator, dtype=torch.double))
+    q *= r.diagonal().sign()
+    q[:, -1] *= q.det().sign()
+    return q
+
+
+def _tail(count, n, alpha):
+    """One-sided exact binomial confidence limit, with endpoint cases."""
+    if count == n:
+        return 1.
+    if count == 0:
+        return -math.expm1(math.log(alpha)/n)
+    from scipy.special import betainccinv
+
+    return float(betainccinv(count+1, n-count, alpha))
+
+
+def _summary(samples, thresholds, confidence):
+    # One order-statistic statement per output plus one binomial statement
+    # for each predeclared threshold. No independence across outputs needed.
+    claims = len(samples) + len(thresholds)
+    alpha = (1-confidence)/claims
+    observed, limits = {}, {}
+    for name, values in samples.items():
+        a = torch.tensor(values, dtype=torch.double)
+        if not torch.isfinite(a).all():
+            raise ValueError("Non-finite difference in precision report.")
+        n = a.numel()
+        observed[name] = dict(max=float(a.max()), median=float(a.quantile(.5)), p95=float(a.quantile(.95)),
+                              max_pair=int(a.argmax()))
+        limits[name] = dict(probability_above_sample_max_upper=_tail(0, n, alpha))
+        if name in thresholds:
+            threshold = float(thresholds[name])
+            k = int((a > threshold).sum())
+            observed[name].update(threshold=threshold, exceedances=k)
+            limits[name].update(threshold=threshold, exceedance_probability_upper=_tail(k, n, alpha))
+    return observed, dict(confidence=confidence, simultaneous_claims=claims, limits=limits,
+                          method="order_statistic_and_one_sided_clopper_pearson_bonferroni",
+                          assumption="Independent Haar pairs with a fixed input, device policy and model. "
+                                     "Choose thresholds before sampling. No random rounding assumption.")
+
+
+def _arithmetic(model, data, fmt, autocast_dtype, units):
+    scope = "identity_pose_vs_real_trace_with_stored_inputs"
+    if units is None:
+        return dict(status="not_requested", scope=scope)
+    if fmt[0].type != "cpu" or autocast_dtype is not None:
+        return dict(status="unknown", scope=scope, reason="No device or autocast rounding contract.")
+    try:
+        identity = torch.eye(3, dtype=torch.double)
+        result = analyze_roundoff(model, _prepare(data, *fmt, identity), elementary_units=units)
+    except ModuleNotFoundError as error:
+        if error.name != "flint":
+            raise
+        return dict(status="unknown", scope=scope, reason="Install python-flint for CPU arithmetic bounds.")
+    except ValueError as error:
+        return dict(status="unknown", scope=scope, reason=str(error).splitlines()[0])
+    return dict(scope=scope, assumptions=result["arithmetic"], at_identity=result["observed"],
+                **result["propagated"])
+
+
+def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confidence=.95,
+                      thresholds=None, autocast_dtype=None, elementary_units=None):
+    """Evaluate a single fixed nonperiodic graph or a graph with explicit offsets.
+
+    The candidate's energy and pulled-back forces are compared across
+    independent pairs of rotations. With a reference, also measure changes
+    at the first orientation of each pair. Threshold keys are rotation_E,
+    rotation_Fa and, with a reference, change_E and change_Fa. Use the
+    output units of the model. Autocast applies only to the candidate.
+
+    A positive elementary_units requests a separate conditional CPU rounding
+    bound at the original pose. It does not cover the whole rotation orbit.
+    The statistical confidence applies to this report, for a fixed sample
+    size and thresholds chosen independently of these samples.
+    """
+    if (type(pairs) is not int or pairs < 1 or type(seed) is not int or not 0 < confidence < 1
+            or (elementary_units is not None and (type(elementary_units) is not int or elementary_units < 1))):
+        raise ValueError("Check the sample count, seed, confidence and elementary error budget.")
+    if (not torch.is_grad_enabled() or torch.is_inference_mode_enabled() or torch.compiler.is_compiling()
+            or not set(data) <= {"Ra", "Za", "offsets", "idx_i", "idx_j", "batch_seg", "N", "Q", "S"}
+            or not torch.is_tensor(data.get("Ra")) or data["Ra"].ndim != 2 or data["Ra"].shape[1] != 3
+            or not data["Ra"].is_floating_point() or not data["Ra"].numel()
+            or any(k in data and torch.as_tensor(data[k]).numel() != 1 for k in ("Q", "S"))
+            or ("N" in data and list(data["N"]) != [len(data["Ra"])])
+            or ("batch_seg" in data and data["batch_seg"].any())):
+        raise ValueError("Expected one fixed graph with gradients enabled and no unhandled geometry.")
+    fmt = _format(model)
+    ref = _format(reference) if reference is not None else None
+    if autocast_dtype is not None and (fmt[1] != torch.float32 or autocast_dtype not in (
+            torch.float16, torch.bfloat16)):
+        raise ValueError("Use FP32 parameters with FP16 or BF16 autocast.")
+    samples = {"rotation_E": [], "rotation_Fa": []}
+    if ref:
+        samples.update(change_E=[], change_Fa=[])
+    thresholds = dict(thresholds or {})
+    if any(k not in samples or not math.isfinite(v) or v < 0 for k, v in thresholds.items()):
+        raise ValueError("Use known metrics with finite nonnegative thresholds.")
+
+    rng = torch.Generator().manual_seed(seed)
+    devices = {f[0].index for f in (fmt, ref) if f and f[0].type == "cuda"}
+    with torch.random.fork_rng(devices=sorted(devices)):
+        cpu = torch.get_rng_state()
+        states = {d: torch.cuda.get_rng_state(d) for d in devices}
+        for _ in range(pairs):
+            q = _haar(rng)
+            e, f = _run(model, data, fmt, q, autocast_dtype)
+            e2, f2 = _run(model, data, fmt, _haar(rng), autocast_dtype)
+            samples["rotation_E"].append(float((e-e2).abs()))
+            samples["rotation_Fa"].append(float((f-f2).norm()))
+            if ref:
+                er, fr = _run(reference, data, ref, q)
+                samples["change_E"].append(float((e-er).abs()))
+                samples["change_Fa"].append(float((f-fr).norm()))
+        if not torch.equal(cpu, torch.get_rng_state()) or any(
+                not torch.equal(state, torch.cuda.get_rng_state(d)) for d, state in states.items()):
+            raise ValueError("The evaluated program consumes random numbers.")
+    observed, probability = _summary(samples, thresholds, confidence)
+    return dict(pairs=pairs, seed=seed, atoms=len(data["Ra"]), force_norm="frobenius",
+                candidate=dict(**target(fmt[0]), dtype=str(fmt[1]),
+                               autocast_dtype=str(autocast_dtype) if autocast_dtype else None),
+                reference=dict(**target(ref[0]), dtype=str(ref[1])) if ref else None,
+                roundoff=_arithmetic(model, data, fmt, autocast_dtype, elementary_units),
+                probability=probability, observed=observed)
+
+
+def format_precision_report(report):
+    """Render the three claims without conflating a sampled maximum with a bound."""
+    def label(policy):
+        return " ".join(s for s in (policy.get("accelerator", policy["device"]), policy["dtype"],
+                                    policy.get("autocast_dtype")) if s)
+
+    lines = [f"Execution on {label(report['candidate'])} with {report['atoms']} atoms in model units"]
+    if report["reference"] is not None:
+        lines.append(f"Prediction changes use {label(report['reference'])} as reference.")
+    arithmetic = report["roundoff"]
+    lines.append(f"Rounding bound at the original pose  {arithmetic['status']}")
+    if arithmetic["status"] == "conditional":
+        units = arithmetic["assumptions"]["elementary_units"]
+        lines.append(f"  CPU model with {units} elementary units, E <= {arithmetic['E']['frobenius']}, "
+                     f"Fa <= {arithmetic['Fa']['frobenius']}")
+    if "reason" in arithmetic:
+        lines.append(f"  {arithmetic['reason']}")
+    n = report["pairs"]
+    lines.append(f"Device measurements over {n} rotation pairs, seed {report['seed']}")
+    for key, row in report["observed"].items():
+        line = f"  {key}  median {row['median']:.6g}  p95 {row['p95']:.6g}  max {row['max']:.6g}"
+        if "threshold" in row:
+            line += f"  above {row['threshold']:.6g} in {row['exceedances']}/{n}"
+        lines.append(line)
+    risk = report["probability"]
+    lines.append(f"One-sided probability limits at {risk['confidence']:.3%} simultaneous confidence")
+    lines.append(f"  {risk['assumption']}")
+    for key, row in risk["limits"].items():
+        line = f"  {key}  above sampled max {row['probability_above_sample_max_upper']:.5%}"
+        if "threshold" in row:
+            line += f"  above {row['threshold']:.6g}  {row['exceedance_probability_upper']:.5%}"
+        lines.append(line)
+    return "\n".join(lines)

@@ -20,6 +20,21 @@ python -m scripts.rotation_orbit.resolution --fp64-tables --local 24 --world 24 
 python -m scripts.rotation_orbit.directions --directions 146 --residual 0.01
 ```
 
+### Compare a certificate to device measurements
+
+```bash
+python -m scripts.rotation_orbit.report efa --orbit --pairs 128 --force-threshold 2e-5 --format text
+python -m scripts.rotation_orbit.report v2 --grid-resolution 16 17 --grid-rotations 64 --pairs 0
+```
+
+The first command compares the fixed real branch of the FP64 reference
+with sampled FP32 execution. The second estimates signed contributions
+of individual spherical grids to the output on the same rotations.
+Omit `--format text` for JSON Lines. The
+[precision report guide](../../docs/user_guide/models/recipe_precision_report.rst)
+explains the arithmetic assumptions, per-report confidence limits and
+observations. Choose fixed thresholds in model units before sampling.
+
 ### Place a lower bound on the worst rotation difference
 
 ```bash

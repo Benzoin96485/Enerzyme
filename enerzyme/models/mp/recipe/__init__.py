@@ -12,6 +12,8 @@ from .roundoff import analyze_roundoff
 from .preservation import analyze_rewrites, require_rewrites, verify_rewrite
 from .search_preservation import analyze_search_space
 from .rotation_bounds import compile_rotation_bounds
+from .grid_response import measure_grid_response
+from .precision_report import format_precision_report, measure_precision
 
 __all__ = [
     "analyze_symmetry",
@@ -27,6 +29,9 @@ __all__ = [
     "explain_contractions",
     "load_recipe",
     "measure_force_response",
+    "measure_grid_response",
+    "measure_precision",
+    "format_precision_report",
     "require_symmetry",
     "require_gradient_consistency",
     "softmax_shift_bound",
