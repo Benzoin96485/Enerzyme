@@ -35,12 +35,18 @@ def add_ports(spec, ports):
             inputs = {}
             if kind == "edge_views":
                 _require(
-                    set(config) - {"limit", "mirror", "reverse", "radial"} == {"cutoff"}
+                    set(config) - {"limit", "limit_mode", "mirror", "reverse", "radial"} == {"cutoff"}
                     and ("limit" not in config or (type(config["limit"]) is int and config["limit"] > 0))
                     and _positive(config["cutoff"]) and config["cutoff"] <= spec["cutoff"]
                     and all(type(config.get(flag, False)) is bool for flag in ("mirror", "reverse"))
                     and not (config.get("mirror") and config.get("reverse")),
                     "edge_views needs an in-range cutoff, optional positive limit and either mirror or reverse",
+                )
+                _require(
+                    "limit_mode" not in config or (
+                        "limit" in config and config["limit_mode"] in ("strict", "include_ties", "symmetric")
+                    ),
+                    "edge_views limit_mode needs a limit and one of strict, include_ties or symmetric",
                 )
                 basis = config.get("radial", "rbf")
                 _require(
@@ -100,7 +106,8 @@ class Views:
     @classmethod
     def from_spec(cls, spec):
         return cls(
-            tuple((k, e["cutoff"], e.get("limit"), e.get("mirror", False), e.get("radial", "rbf"), e.get("reverse", False))
+            tuple((k, e["cutoff"], e.get("limit"), e.get("mirror", False), e.get("radial", "rbf"),
+                   e.get("reverse", False), e.get("limit_mode", "strict"))
                   for k, e in spec["edge_views"].items()),
             tuple((k, a["target"], a["source"], a["degrees"], a.get("images", True))
                   for k, a in spec.get("angle_views", {}).items()),
@@ -119,16 +126,19 @@ class Views:
         from ...gemnet.geometry import canonical_edge_indices, mixed_triplet_indices
 
         selection, graphs = {}, {}
-        for name, cutoff, limit, mirror, _, match in self.edges:
-            ids = ctx.closest_indices(cutoff, limit) if limit else ctx.edge_indices(cutoff, strict=True)
-            reverse = None
+        for name, cutoff, limit, mirror, _, match, mode in self.edges:
+            if match and mode == "symmetric":
+                ids, reverse = ctx.closest_with_reverse(cutoff, limit)
+            else:
+                ids = ctx.closest_indices(cutoff, limit, mode=mode) if limit else ctx.edge_indices(cutoff, strict=True)
+                reverse = None
             if mirror:
                 canonical = canonical_edge_indices(ctx.receiver[ids], ctx.sender[ids], ctx.vec[ids])
                 ids = ids[canonical]
                 rows = torch.arange(ids.shape[0], device=ids.device)
                 reverse = torch.cat((rows + ids.shape[0], rows))
             graphs[name] = _graph(ctx, ids, mirror)
-            selection[name] = ids, graphs[name].reverse_edge() if match else reverse
+            selection[name] = ids, graphs[name].reverse_edge() if match and reverse is None else reverse
         pairs = {}
         for k, t, s, _, images in self.angles:
             if images:
@@ -148,7 +158,7 @@ class Views:
 
         selection, pairs, quads = self.prepare(ctx)
         graphs = {}
-        for name, _, _, mirror, basis, _ in self.edges:
+        for name, _, _, mirror, basis, _, _ in self.edges:
             ids, reverse = selection[name]
             graph = graphs[name] = _graph(ctx, ids, mirror)
             root = ctx.rbf if basis == "rbf" else ctx.cache["recipe_input", basis]

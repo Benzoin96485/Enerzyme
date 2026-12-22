@@ -201,6 +201,18 @@ def test_gemnet_oc_views_schema():
         json.loads((RECIPE.parent / "recipes/recipe.schema.json").read_text())
     )
     validator.validate(spec)
+    main = spec["edge_views"]["main"]
+    main["limit_mode"] = "symmetric"
+    validator.validate(spec)
+    cap = main.pop("limit")
+    assert not validator.is_valid(spec)
+    with pytest.raises(ValueError, match="limit_mode"):
+        check_recipe(spec)
+    main.update(limit=cap, limit_mode="invalid")
+    assert not validator.is_valid(spec)
+    with pytest.raises(ValueError, match="limit_mode"):
+        check_recipe(spec)
+    del main["limit_mode"]
     spec["edge_views"]["main"]["limit"] = 0
     assert not validator.is_valid(spec)
     with pytest.raises(ValueError, match="edge_views"):

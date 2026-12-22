@@ -205,6 +205,8 @@ when no angles exist.
    - [nodes, feature_norm, updated_atoms, layer]
    - [bonds, feature_norm, updated_bonds, angle, batch]
 
+.. _recipe-edge-views:
+
 Several edge sets on the same atoms
 ------------------------------------
 
@@ -255,6 +257,39 @@ channels to W × L filters. Set ``shared: true`` to apply all L filters
 to one R-channel basis. ``order_contract`` contracts each row with its L
 angular values. ``angular_bilinear`` aggregates source messages using
 the angular rows, destination filters and destination indices.
+
+Preserving symmetry under neighbor limits
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The default ``limit_mode: strict`` breaks exact ties by input order.
+For an incoming edge :math:`e` at receiver :math:`i`, let :math:`d_i^{(k)}`
+be the :math:`k`-th smallest eligible distance, or infinity if fewer
+than :math:`k` rows are present. With ``limit: 30`` we have :math:`k=30`.
+Use ``include_ties`` for the whole boundary shell and ``symmetric``
+to keep a bond whenever either endpoint selects it.
+
+.. math::
+
+   T=\{e:d_e<c,\ d_e\le d_{i(e)}^{(k)}\},\qquad
+   S=T\cup\{\bar e:e\in T\}.
+
+Here :math:`\bar e` swaps the endpoints and negates the image displacement.
+Supply a complete parent graph with one unique opposite per image. The
+following views expose the reverse map for the main graph and the actual
+parent rows of each view.
+
+.. code-block:: yaml
+
+   edge_views:
+     main: {cutoff: 5.0, limit: 30, limit_mode: symmetric, reverse: true}
+     aux: {cutoff: 5.0, limit: 20, limit_mode: include_ties}
+
+For the named ``gemnet-oc`` Core set ``symmetric_neighbors: true``
+to use this main policy and include ties in the three auxiliary views.
+This can raise the degree above the nominal limit and change both cost
+and predictions. Retain the default for checkpoints trained with the
+original selection. At a neighbor switch differentiability still needs
+a separate check. Rounding can split a mathematical tie.
 
 Local frames and phases
 -----------------------

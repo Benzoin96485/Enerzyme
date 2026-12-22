@@ -96,6 +96,7 @@ def _compare(native, bound, batch, pairs=None, compiled=False):
     ("gemnet-q", dict(num_spherical=1)),
     ("gemnet-q", dict(num_after_skip=2, num_concat=0)),
     ("gemnet-oc", {}),
+    ("gemnet-oc", dict(symmetric_neighbors=True)),
     ("gemnet-oc", dict(cutoff=5., cutoff_aeaint=6., cutoff_qint=5., cutoff_aint=8.)),
     ("gemnet-oc", dict(quad_interaction=False, atom_interaction=False, atom_edge_interaction=False,
                        edge_atom_interaction=False, num_atom_emb_layers=0, num_output_afteratom=0)),
@@ -112,6 +113,36 @@ def test_full_gemnet_exports(name, options):
     for batch in batches:
         _compare(native, bound, batch)
         _compare(native, standalone, batch, pairs)
+
+
+def test_gemnet_oc_symmetric_cap_and_stale_sources():
+    from dataclasses import replace
+    from enerzyme.models.mp.recipe import analyze_symmetry, require_symmetry
+
+    native, bound = _pair("gemnet-oc", symmetric_neighbors=True)
+    standalone, pairs = _export(native, bound)
+    batch = make_batch(random_molecules(136, [7]))
+    order = torch.arange(6, -1, -1)
+    inverse = order.argsort()
+    flipped = dict(batch, Za=batch["Za"][order], Ra=batch["Ra"].detach()[order],
+                   idx_i=inverse[batch["idx_i"]], idx_j=inverse[batch["idx_j"]])
+    for model in (native, bound, standalone):
+        require_symmetry(analyze_symmetry(model), "E(3)", "permutation")
+        a, b = _evaluate(model, batch), _evaluate(model, flipped)
+        assert a["Fa"].norm() > 0
+        torch.testing.assert_close(a["E"], b["E"], rtol=1e-10, atol=1e-10)
+        torch.testing.assert_close(a["Fa"][order], b["Fa"], rtol=1e-10, atol=1e-10)
+    try:
+        torch.compiler.reset()
+        _compare(native, bound, batch, compiled=True)
+        _compare(native, standalone, batch, pairs, compiled=True)
+    finally:
+        torch.compiler.reset()
+    standalone.recipe_spec["edge_views"]["main"]["limit_mode"] = "include_ties"
+    bound.embed.graph_request = replace(bound.embed.graph_request, symmetric_neighbors=False)
+    for model in (standalone, bound):
+        with pytest.raises(ValueError, match="edge views|graph request"):
+            require_symmetry(analyze_symmetry(model), "permutation")
 
 
 def test_gemnet_oc_absent_auxiliary_gradient():

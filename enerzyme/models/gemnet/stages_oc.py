@@ -51,7 +51,7 @@ def _cutoff(name: str, value: float) -> float:
 
 class OCIndices(NamedTuple):
     capped: Tensor
-    canonical: Tensor
+    canonical: Tensor | None
     atom_edge: Tensor | None
     atom_atom: Tensor | None
     quad_edges: Tensor | None
@@ -59,9 +59,13 @@ class OCIndices(NamedTuple):
     atom_to_edge: tuple | None
     edge_to_atom: tuple | None
     quadruplets: tuple | None
+    reverse: Tensor | None = None
 
 
-def _main_graph(capped, canonical):
+def _main_graph(capped, canonical, reverse=None):
+    if reverse is not None:
+        return capped, reverse
+
     def build():
         i, j, d, v, swap = symmetrize_edges(
             capped.receiver, capped.sender, capped.dist, capped.vec, canonical)
@@ -91,18 +95,19 @@ class GemNetOCGraphRequest:
     quadruplet: tuple | None
     use_a2e: bool
     use_e2a: bool
+    symmetric_neighbors: bool = False
 
     @property
     def force_cache_key(self):
         return ("gemnet_oc_indices", self.main, self.atom_edge, self.atom_atom, self.quadruplet,
-                self.use_a2e, self.use_e2a)
+                self.use_a2e, self.use_e2a, self.symmetric_neighbors)
 
     def prepare(self, ctx):
         return ctx.cached(self.force_cache_key, lambda: self._indices(ctx))
 
     def neighbor_view(self, ctx, kind, indices):
         """Reuse a role's neighbor list when its cutoff and cap agree."""
-        return ctx.subset(indices, key=("gemnet_oc", kind, getattr(self, kind)))
+        return ctx.subset(indices, key=("gemnet_oc", kind, getattr(self, kind), self.symmetric_neighbors))
 
     def _indices(self, ctx, explicit=False):
         num_nodes = ctx.num_nodes
@@ -123,17 +128,22 @@ class GemNetOCGraphRequest:
         defer = not explicit and ctx.rbf is not None and _tile_indices(ctx)
         if ctx.rbf is not None:
             ctx = _geometry_view(ctx)
-        capped_ids = ctx.closest_indices(*self.main)
+        if self.symmetric_neighbors:
+            capped_ids, reverse = ctx.closest_with_reverse(*self.main)
+        else:
+            capped_ids, reverse = ctx.closest_indices(*self.main), None
         capped = self.neighbor_view(ctx, "main", capped_ids)
-        canonical = canonical_edge_indices(capped.receiver, capped.sender, capped.vec)
-        main, _ = _main_graph(capped, canonical)
-        atom_edge = ctx.closest_indices(*self.atom_edge) if self.atom_edge else None
-        atom_atom = ctx.closest_indices(*self.atom_atom) if self.atom_atom else None
-        quad_edges = ctx.closest_indices(*self.quadruplet) if self.quadruplet else None
+        canonical = (None if self.symmetric_neighbors
+                     else canonical_edge_indices(capped.receiver, capped.sender, capped.vec))
+        main, _ = _main_graph(capped, canonical, reverse)
+        mode = "include_ties" if self.symmetric_neighbors else "strict"
+        atom_edge = ctx.closest_indices(*self.atom_edge, mode=mode) if self.atom_edge else None
+        atom_atom = ctx.closest_indices(*self.atom_atom, mode=mode) if self.atom_atom else None
+        quad_edges = ctx.closest_indices(*self.quadruplet, mode=mode) if self.quadruplet else None
         # An MD receiver tile enumerates its own image-qualified neighbors.
         # The compiled force and ordinary training paths use explicit tables.
         if defer and _tile_indices(main):
-            return OCIndices(capped_ids, canonical, atom_edge, atom_atom, quad_edges, None, None, None, None)
+            return OCIndices(capped_ids, canonical, atom_edge, atom_atom, quad_edges, None, None, None, None, reverse)
         ae = self.neighbor_view(ctx, "atom_edge", atom_edge) if atom_edge is not None else None
         return OCIndices(
             capped_ids, canonical, atom_edge, atom_atom, quad_edges,
@@ -142,6 +152,7 @@ class GemNetOCGraphRequest:
             mixed_triplet_indices(ae, main) if self.use_e2a else None,
             quadruplet_indices(main, self.neighbor_view(ctx, "quadruplet", quad_edges), images=True)
             if quad_edges is not None else None,
+            reverse,
         )
 
 
@@ -177,6 +188,7 @@ class GemNetOCEmbed(Embed):
         mlp_rbf_eaint,
         mlp_cbf_eaint,
         mlp_rbf_aint,
+        symmetric_neighbors=False,
     ):
         super().__init__()
         self.quad_interaction = quad_interaction
@@ -198,7 +210,7 @@ class GemNetOCEmbed(Embed):
             (cutoff_aeaint, max_neighbors_aeaint) if atom_edge_interaction or edge_atom_interaction else None,
             (cutoff_aint, max_neighbors_aint) if atom_interaction else None,
             (cutoff_qint, max_neighbors_qint) if quad_interaction else None,
-            atom_edge_interaction, edge_atom_interaction,
+            atom_edge_interaction, edge_atom_interaction, symmetric_neighbors,
         )
         self.num_spherical = num_spherical
         self.emb_size_cbf = emb_size_cbf
@@ -313,7 +325,7 @@ class GemNetOCEmbed(Embed):
         geometry = _geometry_view(ctx)
         root_basis = None if tiled else ctx.rbf
         capped = request.neighbor_view(geometry, "main", indices.capped)
-        main, swap = _main_graph(capped, indices.canonical)
+        main, swap = _main_graph(capped, indices.canonical, indices.reverse)
         main_i, main_j, main_d = main.receiver, main.sender, main.dist
         if self.atom_edge_interaction or self.edge_atom_interaction:
             ae = request.neighbor_view(geometry, "atom_edge", indices.atom_edge)
@@ -322,8 +334,11 @@ class GemNetOCEmbed(Embed):
 
         if self.precomputed_cutoff == self.cutoff and root_basis is not None:
             # Compose integer selections before touching the wide radial rows.
-            rows = indices.capped[indices.canonical]
-            rbf_main = root_basis.index_select(0, torch.cat((rows, rows)))
+            rows = indices.capped
+            if indices.canonical is not None:
+                rows = rows[indices.canonical]
+                rows = torch.cat((rows, rows))
+            rbf_main = root_basis.index_select(0, rows)
         else:
             rbf_main = self._basis(main_d, self.cutoff)
         rbf_e2e = self.mlp_rbf_tint(rbf_main)

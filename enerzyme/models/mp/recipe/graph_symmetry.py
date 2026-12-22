@@ -10,7 +10,8 @@ RULES = {
              "Clebsch-Gordan paths cancel roll and give T(p+h)-T(h)=T(p), including at p=0.",
     "rows": "The index map reindexes on both its source and target domains. Gather or scatter along that map.",
     "reverse": "The unique reversed endpoint pair and opposite image displacement identify the same reverse edge.",
-    "views": "Select corresponding edges by distance. Angles and unsigned dihedrals use inner products and norms.",
+    "views": "Distance order statistics, inclusion of a full tied shell and union with unique opposite images "
+             "commute with relabeling. Angles and unsigned dihedrals use inner products and norms.",
     "bond": "Pair exact opposite images into undirected bonds. Ordered incidences and bond angles reindex together.",
     "representative": "The two orientations have the same length, hence the same distance-only radial features.",
     "angular_sum": "Weight scalar messages by angular functions, sum at the target and contract radial channels.",
@@ -55,7 +56,7 @@ def view_issue(edge, config, cap):
             "or break distance ties by row order. Atom labels and the sign of a periodic "
             "self-image select the retained orientation."
         )
-    return cap if config.get("limit") else None
+    return cap if config.get("limit") and config.get("limit_mode", "strict") == "strict" else None
 
 
 def graph_input(name, port):

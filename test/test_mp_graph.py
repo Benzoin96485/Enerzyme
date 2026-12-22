@@ -25,6 +25,31 @@ def _graph(n_nodes=6, seed=0, cutoff=2.2):
     return receiver[inside][perm], sender[inside][perm], vec[inside][perm], dist[inside][perm], n_nodes
 
 
+def test_capped_shells_and_reverse_union():
+    # First two bonds have an exact tie at receiver 1. Receiver 3 alone
+    # chooses the 1.5 bond. Include a second image and two self images.
+    i = torch.tensor([0, 1, 1, 2, 2, 3, 0, 1, 3, 3])
+    j = torch.tensor([1, 0, 2, 1, 3, 2, 1, 0, 3, 3])
+    v = torch.zeros(len(i), 3, dtype=torch.double)
+    v[:, 0] = torch.tensor([1, -1, 1, -1, 1.5, -1.5, -2, 2, 1.5, -1.5])
+    for order in (torch.arange(len(i)), torch.tensor([8, 7, 2, 5, 1, 9, 0, 3, 4, 6])):
+        ctx = GraphContext(i[order], j[order], 4, vec=v[order])
+        assert len(ctx.closest_indices(3., 1)) == 4
+        tied = ctx.closest_indices(3., 1, mode="include_ties")
+        assert sorted(order[tied].tolist()) == [0, 1, 2, 3, 5, 8, 9]
+        ids, swap = ctx.closest_with_reverse(3., 1)
+        assert sorted(order[ids].tolist()) == [0, 1, 2, 3, 4, 5, 8, 9]
+        assert ids.tolist() == sorted(ids.tolist())
+        assert torch.equal(order[ids[swap]], order[ids] ^ 1)
+        assert ctx.closest_indices(3., 1, mode="symmetric") is ids
+        assert len(ctx.closest_indices(1.5, 1, mode="symmetric")) == 4
+        assert len(ctx.closest_indices(1., 1, mode="symmetric")) == 0
+    with pytest.raises(ValueError, match="reverse|opposite"):
+        GraphContext(i[:-1], j[:-1], 4, vec=v[:-1]).closest_with_reverse(3., 100)
+    with pytest.raises(ValueError, match="mode"):
+        ctx.closest_indices(2., 1, mode="unknown")
+
+
 def _receiver_pairs_ref(receiver, subset, include_self):
     edges = list(range(len(receiver))) if subset is None else subset.tolist()
     by_node = {}

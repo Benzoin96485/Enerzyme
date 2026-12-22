@@ -351,6 +351,12 @@ def _core_source(core):
         else:
             _expect(type(core.embed) in (_RecipeEmbed, _ElementEmbed),
                     f"Unsupported recipe embedding {type(core.embed).__name__}.")
+        if "edge_views" in spec:
+            from .views import Views
+
+            geometry = getattr(core.embed, "geometry", None)
+            _expect(type(geometry) is Geometry and geometry.views == Views.from_spec(spec)
+                    and geometry.views in core.requires.topology, "The edge views differ from the live geometry.")
         _expect(all(type(b) is block_type for b in core.blocks), "Unexpected block type in the recipe schedule.")
         source = spec.get("output_state", "x")
         head = core.head
@@ -1078,6 +1084,18 @@ class _Pipeline:
                        residual_symmetry, slot_symmetry, sparse_symmetry)
         from .coupling_symmetry import PRODUCTS, check_products
         from .spherical_symmetry import TABLE_OPS, checked_tables
+
+        if self.named and self.named["preset"] == "gemnet-oc":
+            from ...gemnet.stages_oc import GemNetOCEmbed, GemNetOCGraphRequest
+            from .bind_gemnet import _views
+
+            embed = self.core.embed
+            _expect(type(embed) is GemNetOCEmbed and type(embed.graph_request) is GemNetOCGraphRequest
+                    and embed.graph_request in self.core.requires.topology and self.core.head.include_nodes,
+                    "Expected the GemNet-OC graph request on the live Core.")
+            actual = _views(self.core)
+            _expect(all(actual.get(k) == self.spec.get(k) for k in ("edge_views", "angle_views", "torsion_views")),
+                    "The GemNet-OC edge views differ from the live graph request.")
 
         try:
             with torch.device("cpu"):

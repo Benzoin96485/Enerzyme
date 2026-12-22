@@ -875,6 +875,7 @@ def gemnet_oc(
     atom_interaction: bool = True,
     envelope_exponent: int = 5,
     output_mode: Literal["feature", "last"] = "feature",
+    symmetric_neighbors: bool = False,
 ) -> ComposableCore:
     from ..gemnet.stages_oc import (
         GemNetOCEmbed,
@@ -884,6 +885,8 @@ def gemnet_oc(
     from ..gemnet.layers import BasisDownProjection, EdgeEmbedding, GemNetDense
     from ..gemnet.oc import GemNetOCBlock, GemNetOCOutput
 
+    if type(symmetric_neighbors) is not bool:
+        raise ValueError("symmetric_neighbors must be a boolean")
     dim_embedding = _positive("dim_embedding", dim_embedding)
     num_rbf = _positive("num_rbf", num_rbf)
     num_blocks = _positive("num_blocks", num_blocks)
@@ -1023,6 +1026,7 @@ def gemnet_oc(
         mlp_rbf_eaint,
         mlp_cbf_eaint,
         mlp_rbf_aint,
+        symmetric_neighbors=symmetric_neighbors,
     )
     blocks = [GemNetBlock(interaction) for interaction in interactions]
     head = GemNetHead(readouts, output_mode, include_nodes=True)

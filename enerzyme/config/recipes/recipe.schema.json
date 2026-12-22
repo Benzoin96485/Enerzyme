@@ -155,8 +155,10 @@
       "additionalProperties": {
         "type": "object", "additionalProperties": false, "required": ["cutoff"],
         "not": {"required": ["mirror", "reverse"], "properties": {"mirror": {"const": true}, "reverse": {"const": true}}},
+        "dependentRequired": {"limit_mode": ["limit"]},
         "properties": {
           "cutoff": {"$ref": "#/$defs/positive"}, "limit": {"$ref": "#/$defs/count"},
+          "limit_mode": {"enum": ["strict", "include_ties", "symmetric"]},
           "mirror": {"type": "boolean"}, "reverse": {"type": "boolean"}, "radial": {"$ref": "#/$defs/name"}
         }
       }

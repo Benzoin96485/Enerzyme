@@ -390,9 +390,15 @@ How the model rules compose
   for :math:`b(\|r_{ij}\|)` if both orientations have the same length.
   The raw representative index retains its orientation requirement.
   A neighbor cap followed by mirroring can discard one-way edges in a
-  label-dependent way. With positions 0, 1 and 3 on a line and one
+  label-dependent way. With positions 0, 1 and 2.5 on a line and one
   nearest neighbor per atom, reversing the numbering changes the
-  mirrored edge count from four to two. For a padded moment
+  mirrored edge count from four to two. Run
+  ``python -m scripts.audits.gemnet_oc`` in the source checkout. Use
+  ``--upstream`` in the corresponding
+  `fairchem ocp2.0 environment <https://github.com/facebookresearch/fairchem/blob/d9ea77b63c95ed75975a34fcba9d6d71e30bf361/ocpmodels/models/gemnet_oc/gemnet_oc.py#L737-L839>`__
+  to isolate the same selection. The :ref:`symmetric view <recipe-edge-views>`
+  closes the selected shell under image reversal before any gathers.
+  For a padded moment
   :math:`M_i=\sum_s a_{is} C(x_i,x_{j_s})`, the checker traces whether
   :math:`a_{is}=0` on every padded slot, including through radial gates.
 * **Partitions.** Let :math:`P` put high and low atoms in contiguous
