@@ -4,7 +4,56 @@ from __future__ import annotations
 
 import math
 
+import pytest
 import torch
+
+
+@pytest.mark.parametrize("mode", ["damped", "uniform_prior"])
+def test_continuous_balance_handles_zero_channels_and_interleaved_batches(mode):
+    from enerzyme.models.layers.electrostatics import neutral_charge_equilibration as balance
+
+    batch = torch.tensor([0, 2, 0, 2, 2])
+    q = torch.tensor([[.1, .4], [.7, .3], [.3, .2], [.2, .3], [.7, .3]], dtype=torch.double)
+    w = q.new_tensor([[0., 0.], [1., 0.], [0., 2.], [3., 0.], [4., 0.]]) * 1e-6
+    target = q.new_tensor([1., -1., 1., -1., -1.])
+    actual = balance(q, w, target, batch, mode=mode)
+    for i, n in ((0, 2), (2, 3)):
+        selected = batch == i
+        part = w[selected]
+        delta = target[selected][0] - q[selected].sum(0)
+        ratio = (part + (1e-6 / n if mode == "uniform_prior" else 0)) / (part.sum(0) + 1e-6)
+        torch.testing.assert_close(actual[selected], q[selected] + ratio * delta)
+        if mode == "uniform_prior":
+            torch.testing.assert_close(actual[selected].sum(0), target[selected][0].expand(2))
+    for dtype in (torch.float16, torch.bfloat16):
+        zeros = torch.zeros(256, dtype=dtype)
+        out = balance(zeros, zeros, torch.ones(1), mode=mode)
+        assert out.dtype == dtype
+        assert out.sum() == int(mode == "uniform_prior")
+
+
+@pytest.mark.parametrize("mode", ["damped", "uniform_prior"])
+def test_charge_response_is_smooth_at_a_vanishing_head(mode):
+    from enerzyme.models.layers.electrostatics import neutral_charge_equilibration as balance
+
+    q = torch.tensor([.1, .3], dtype=torch.double)
+    target = q.new_tensor([1.])
+
+    def corrected(f):
+        return balance(q, f.square(), target, mode=mode)
+
+    f = torch.zeros_like(q, requires_grad=True)
+    close = q.new_tensor([1e-10, 0.])
+    assert torch.allclose(corrected(close), corrected(f), rtol=0., atol=1e-13)
+    assert torch.autograd.gradcheck(corrected, (f,), eps=1e-8)
+    assert torch.autograd.gradgradcheck(corrected, (f,), eps=1e-8)
+    assert (balance(q, close.square(), target) - balance(q, f.square(), target)).norm() > .4
+    for eps in (0, -1., float("inf"), float("nan"), 1e-320):
+        with pytest.raises(ValueError, match="eps"):
+            balance(q, f.square(), target, eps=eps, mode=mode)
+    for bad in (-q, q * torch.nan):
+        with pytest.raises(ValueError, match="weights"):
+            balance(q, bad, target, mode=mode)
 
 
 def test_neutral_charge_equilibration_channels_and_batches():

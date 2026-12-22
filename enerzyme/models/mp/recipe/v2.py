@@ -399,6 +399,14 @@ def instruction(names, kind, inputs, ports, channels, sphere, sphc, slot_options
     if kind == "irreps_rms_norm" and len(inputs) == 2:
         literal = inputs.pop()
         _require(isinstance(literal, dict), "irreps_rms_norm options must be a mapping")
+    if kind == "equilibrate_charge" and len(inputs) == 4:
+        from ...layers.electrostatics import CHARGE_BALANCE_MODES
+
+        literal = inputs.pop()
+        _require(
+            isinstance(literal, dict) and set(literal) == {"mode"} and literal["mode"] in CHARGE_BALANCE_MODES,
+            f"equilibrate_charge needs a mode in {CHARGE_BALANCE_MODES}",
+        )
     if kind == "channel_scale" and len(inputs) == 2:
         literal = inputs.pop()
         _require(
@@ -585,7 +593,7 @@ def _infer(kind, args, opt, channels, sphere, sphc):
             raw == weights == Port("node", "0e", raw.width) and target == Port("node", "0e", 1),
             "equilibrate_charge needs matching scalar node channels and one molecular total per atom",
         )
-        return [raw], None
+        return [raw], opt
     if kind in rotary.PLAIN or kind in rotary.LITERAL:
         return rotary.infer(kind, args, opt, channels, sphere)
     if kind == "index_add_receiver":

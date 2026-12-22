@@ -55,6 +55,8 @@ def _standalone(native, model):
         ("tensornet2", dict(num_interactions=0)),
         ("tensornet2", dict(num_interactions=1, include_self=False)),
         ("tensornet2", dict(q_dim=1)),
+        ("tensornet2", dict(q_dim=2, charge_balance="damped")),
+        ("tensornet2", dict(q_dim=2, charge_balance="uniform_prior")),
         ("tensornet2", dict(num_interactions=3, q_dim=6)),
         ("tensornet2", dict(equivariance_group="SO(3)")),
     ],
@@ -99,9 +101,11 @@ def test_binding_hooks_and_empty_edges(name):
     assert calls == ["native"] * len(watched) + ["fx"]
 
 
-@pytest.mark.parametrize("name", ["tensornet", "tensornet2"])
-def test_tensor_fullgraph(name):
-    native, model = _pair(name)
+@pytest.mark.parametrize("name,options", [
+    ("tensornet", {}), ("tensornet2", {}), ("tensornet2", {"charge_balance": "uniform_prior"}),
+])
+def test_tensor_fullgraph(name, options):
+    native, model = _pair(name, **options)
     torch.compiler.reset()
     try:
         pairs = list(zip(native.parameters(), model.parameters(), strict=True))

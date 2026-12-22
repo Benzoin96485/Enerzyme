@@ -89,7 +89,7 @@ _CHAIN = frozenset("""
 _SWITCHES = {
     "range", "spin_cap", "spin_frame", "biknn", "fragment", "cloud_pairs",
     "polar_balance", "polar_project",
-    "balance", "weighted_coulomb", "density", "vector_readout",
+    "weighted_coulomb", "density", "vector_readout",
     "rotate", "lift", "edge_frame", "ewald", "drude", "neighborhood", "axial", "repulsion",
 }
 
@@ -253,7 +253,8 @@ def analyze_derivatives(report):
         focus = node["operation"] == "attention" and (node.get("literal") or {}).get("normalization") == "dpa4"
         if focus or node["operation"] == "degree_rms":
             result["fp32_reductions"].append(key)
-        if (node["rule"] in _SWITCHES or extrema or selection
+        fallback = node["rule"] == "balance" and (node.get("literal") or {}).get("fallback") == "uniform"
+        if (node["rule"] in _SWITCHES or extrema or selection or fallback
                 or focus or fractional or node["operation"] in (
                     "GRACERadialLayer", "performer", "GrimmeD4EnergyLayer",
                     "slot_invariants", "mps_phase", "complex_contract",

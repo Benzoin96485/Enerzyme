@@ -127,8 +127,8 @@ _RULES = {
     "dyad": "An r-fold tensor power of a polar vector carries r copies of the orthogonal action.",
     "cartesian": "Contract paired indices by the invariant metric. Symmetrization and trace removal commute with O(3).",
     "normalize": "Divide each tensor channel by an invariant nonzero scalar.",
-    "balance": "Redistribute a scalar charge residual with invariant weights. For a positive sum S the remaining "
-               "fraction is epsilon/(S+epsilon). Nonpositive sums select a uniform shift.",
+    "balance": "Redistribute a scalar charge residual with invariant weights. A uniform prior preserves "
+               "the total. Damping retains epsilon/(S+epsilon) of the deficit. Legacy switches at zero.",
     "species": "Lookup on the corresponding atom at each endpoint commutes with relabeling.",
     "layout": "Reorder the same direct summands, retaining degree, multiplicity and inversion sign.",
     "projection": "Mix only copies of identical degree and parity. A constant bias belongs to 0e.",
@@ -864,7 +864,9 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
                 if op.kind == "equilibrate_charge":
                     from ...layers.electrostatics import CHARGE_BALANCE_EPS
 
-                    literal = dict(epsilon=CHARGE_BALANCE_EPS, fallback="uniform")
+                    mode = (literal or {}).get("mode", "legacy")
+                    literal = dict(epsilon=CHARGE_BALANCE_EPS)
+                    literal.update({"fallback": "uniform"} if mode == "legacy" else {"mode": mode})
                 env[out] = _record(values, f"{prefix}.{out}", program.ports[out], inputs,
                                    f"blocks.{name}.{position}", op.kind, rule, issue, literal, premises=premises)
                 if op.kind in _FRAME_OPS:

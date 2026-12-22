@@ -110,7 +110,14 @@ def _density(core, opt):
 def check_named(program, pipeline, name):
     seen = set()
     for op in program.ops:
-        if op.kind == "power_filter":
+        if op.kind == "equilibrate_charge":
+            from ...tensornet.charge import TensorChargeHead
+
+            mode = (op.literal or {}).get("mode", "legacy")
+            stages = (pipeline.core.embed, *pipeline.core.blocks)
+            _require(all(type(stage.charge_head) is TensorChargeHead and stage.charge_head.charge_balance == mode
+                         for stage in stages), "TensorNet2 charge_balance")
+        elif op.kind == "power_filter":
             _orbitals(pipeline.core.embed, op.literal)
         elif op.kind == "density_invariants" and tuple(op.literal) not in seen:
             _density(pipeline.core, op.literal)

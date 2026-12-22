@@ -427,6 +427,13 @@ def resolve_total_charge(
 
 
 CHARGE_BALANCE_EPS = 1e-6
+CHARGE_BALANCE_MODES = ("legacy", "damped", "uniform_prior")
+
+
+def validate_charge_balance(mode: str) -> str:
+    if mode not in CHARGE_BALANCE_MODES:
+        raise ValueError(f"charge_balance must be one of {CHARGE_BALANCE_MODES}")
+    return mode
 
 
 def neutral_charge_equilibration(
@@ -435,6 +442,8 @@ def neutral_charge_equilibration(
     total_charge: Tensor,
     batch_seg: Optional[Tensor] = None,
     eps: float = CHARGE_BALANCE_EPS,
+    *,
+    mode: str = "legacy",
 ) -> Tensor:
     """Shift each channel toward the molecular total charge.
 
@@ -443,11 +452,13 @@ def neutral_charge_equilibration(
     TensorNet2 passes the square of the network output. ``total_charge`` is
     the molecular total already written on every atom, shape ``[N]`` or
     ``[N, 1]``, and it must be the same value on every atom of a molecule.
-    ``eps`` is added to a positive weight sum, matching TorchMD-Net. A channel
-    with positive sum S retains eps/(S+eps) of the original deficit. A channel
-    whose weights sum to zero inside a molecule is shifted uniformly, because
-    the published ratio is otherwise undefined and the charges would not move.
+    With ``damped`` the remaining deficit fraction is eps/(S+eps), including
+    at zero total weight S (TorchMD-Net). ``legacy`` preserves Enerzyme's
+    discontinuous switch to a uniform shift at S=0. ``uniform_prior`` adds
+    eps/N to each numerator too, so the weights sum to one continuously
+    in real arithmetic. Both continuous modes require positive eps.
     """
+    validate_charge_balance(mode)
     if charges.shape != weights.shape:
         raise ValueError(
             f"charges and weights must share a shape, got {tuple(charges.shape)} "
@@ -472,20 +483,42 @@ def neutral_charge_equilibration(
             f"total_charge must have 1 or {n_atoms} values, got {target.numel()}"
         )
     require_uniform_molecular_charge(target, batch_seg)
-    counts = scatter_sum(torch.ones(n_atoms, 1, dtype=charges.dtype, device=charges.device), batch_seg)
+    original = charges.dtype
+    if mode != "legacy":
+        if type(eps) not in (int, float) or not 0 < eps < math.inf:
+            raise ValueError("Continuous charge balancing requires finite positive eps")
+        valid = ((weights >= 0) & torch.isfinite(weights)).all()
+        message = "Continuous charge balancing requires finite nonnegative weights"
+        if torch.compiler.is_compiling():
+            torch._assert_async(valid, message)
+        elif not valid:
+            raise ValueError(message)
+        # eps/N may disappear entirely in half precision.
+        if original in (torch.float16, torch.bfloat16):
+            charges, weights, target = charges.float(), weights.float(), target.float()
+        if not torch.finfo(weights.dtype).tiny <= eps <= torch.finfo(weights.dtype).max:
+            raise ValueError("eps must be representable as a normal number in the accumulation dtype")
+    if mode != "damped":
+        counts = scatter_sum(charges.new_ones((n_atoms, 1)), batch_seg)
+        count = counts[batch_seg].clamp_min(1)
     raw_sum = scatter_sum(weights, batch_seg)
-    dead = raw_sum <= 0
-    uniform = torch.ones_like(weights) / counts[batch_seg].clamp_min(1)
-    effective = torch.where(dead[batch_seg], uniform, weights)
-    summed_weights = scatter_sum(effective, batch_seg)
-    summed_weights = summed_weights + torch.where(
-        dead,
-        torch.zeros_like(summed_weights),
-        summed_weights.new_full((), float(eps)),
-    )
+    if mode == "legacy":
+        dead = raw_sum <= 0
+        effective = torch.where(dead[batch_seg], torch.ones_like(weights) / count, weights)
+        summed_weights = scatter_sum(effective, batch_seg)
+        summed_weights = summed_weights + torch.where(
+            dead,
+            torch.zeros_like(summed_weights),
+            summed_weights.new_full((), float(eps)),
+        )
+    else:
+        effective = weights if mode == "damped" else weights + eps / count
+        summed_weights = raw_sum + eps
     summed_charges = scatter_sum(charges, batch_seg)
     delta = target.unsqueeze(-1) - summed_charges[batch_seg]
     updated = charges + effective / summed_weights[batch_seg] * delta
+    if mode != "legacy":
+        updated = updated.to(original)
     return updated.squeeze(-1) if squeezed else updated
 
 

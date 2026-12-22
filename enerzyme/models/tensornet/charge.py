@@ -2,7 +2,7 @@
 
 The head reads the Cartesian invariants ``(I, ||A||², ||S||²)``. Neutral charge
 equilibration shifts each channel toward the molecular total charge.
-For a positive weight sum S it retains eps/(S+eps) of the charge deficit.
+The default retains eps/(S+eps) of the deficit for a positive weight sum S.
 The Coulomb energy that consumes the concatenated channels lives in
 :class:`~enerzyme.models.layers.electrostatics.WeightedCoulombEnergyLayer`.
 """
@@ -13,7 +13,7 @@ import torch
 from torch import Tensor
 from torch.nn import LayerNorm, Linear, Module, SiLU
 
-from ..layers.electrostatics import neutral_charge_equilibration
+from ..layers.electrostatics import neutral_charge_equilibration, validate_charge_balance
 from ..mp.equivariant.cartesian import decompose_tensor, frobenius_squared
 
 
@@ -25,12 +25,13 @@ class TensorChargeHead(Module):
     coefficient, not ``3 I²``.
     """
 
-    def __init__(self, dim_embedding: int, q_dim: int) -> None:
+    def __init__(self, dim_embedding: int, q_dim: int, charge_balance: str = "legacy") -> None:
         super().__init__()
         if int(q_dim) < 1:
             raise ValueError(f"q_dim must be >= 1, got {q_dim}")
         self.dim_embedding = int(dim_embedding)
         self.q_dim = int(q_dim)
+        self.charge_balance = validate_charge_balance(charge_balance)
         hidden = self.dim_embedding
         self.norm = LayerNorm(3 * hidden)
         self.mlp = torch.nn.Sequential(
@@ -57,4 +58,6 @@ class TensorChargeHead(Module):
         raw = self.mlp(self.norm(self.invariants(features)))
         charges = raw[:, : self.q_dim]
         weights = raw[:, self.q_dim :].square()
-        return neutral_charge_equilibration(charges, weights, total_charge, batch_seg)
+        return neutral_charge_equilibration(
+            charges, weights, total_charge, batch_seg, mode=self.charge_balance
+        )

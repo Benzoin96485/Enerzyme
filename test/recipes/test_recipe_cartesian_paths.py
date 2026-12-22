@@ -23,6 +23,24 @@ from ..certification.test_model_symmetry import _model
 from .test_recipe_product_paths import _compare_responses
 
 
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+@pytest.mark.parametrize("mode", ["damped", "uniform_prior"])
+def test_tensor_charge_policy_survives_audit(backend, mode):
+    model = _model("tensornet2", backend, charge_balance=mode).eval()
+    report = analyze_symmetry(model)
+    require_gradient_consistency(report)
+    require_symmetry(report, "E(3)", "permutation")
+    ad = report["derivatives"]
+    taps = [k for k, v in report["values"].items() if v["operation"] == "equilibrate_charge"]
+    assert taps
+    for key in taps:
+        assert report["values"][key]["literal"] == {"epsilon": CHARGE_BALANCE_EPS, "mode": mode}
+        assert key not in ad["continuity"]["sites"]
+    model.embed.charge_head.charge_balance = "legacy"
+    with pytest.raises(ValueError, match="charge_balance"):
+        require_gradient_consistency(analyze_symmetry(model))
+
+
 @pytest.mark.parametrize("backend", ["native", "recipe", "inline"])
 @pytest.mark.parametrize("name", ["reann", "equireann", "cace", "camp", "tensornet2", "visnet_pima"])
 def test_cartesian_and_field_paths(name, backend):

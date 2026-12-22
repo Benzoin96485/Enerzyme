@@ -352,7 +352,7 @@ def emit(
     if kind == "equilibrate_charge":
         from ...layers.electrostatics import neutral_charge_equilibration
 
-        return call(neutral_charge_equilibration, (*inputs, batch))
+        return call(neutral_charge_equilibration, (*inputs, batch), opt or {})
     if kind in rotary.PLAIN or kind in rotary.LITERAL:
         return rotary.emit(graph, module, op, inputs, sphere)
     if kind == "index_add_receiver":
