@@ -318,7 +318,7 @@ def coupling(op, ports):
             result, instructions = _tp_paths(left, right, target, opts)
             weight = "row"
         elif kind == "irreps_channelwise":
-            instructions = _channelwise_paths(left, right, target, opts)
+            instructions, result = _channelwise_paths(left, right, target, opts)
             weight = "row"
         else:
             result, instructions = depthwise_paths(left, right, target)

@@ -1,0 +1,116 @@
+# Frozen two-block recipe for pre-alignment weights and MD17 controls.
+# Two channelwise convolutions with explicit bilinear gates. Both splits use
+# copy_major: true so vectors and quadrupoles keep their irrep order under
+# rotations and reflections. Switch to false only for legacy preset weights.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: recipe
+      active: true
+      suffix: null
+      loss:
+        mse: {E: 1, Fa: 1}
+      build_params:
+        dim_embedding: 32
+        num_rbf: 8
+        max_Za: 94
+        cutoff_sr: 6.0
+        cuton: 5.5
+        cutoff_fn: xplor
+        e3nn_codegen: fx
+        recipe:
+          schema: 2
+          edge_convention: receiver_i
+          vectors: false
+          state:
+            polar: {domain: node, irrep: 1o, width: C}
+            quad: {domain: node, irrep: 2e, width: C}
+          blocks:
+            hidden:
+              ops:
+                - &sh [sh, irreps_harmonics, 2]
+                - [norm, irreps_rms_norm, x]
+                - [mix, irreps_linear, norm, Cx0e]
+                - &sender [src, sender, mix]
+                - &r1 [r1, linear, rbf, {width: 32, init: torch}]
+                - &a1 [a1, silu, r1]
+                - &r2 [r2, linear, a1, {width: 32, init: torch}]
+                - &a2 [a2, silu, r2]
+                - &weights [weights, linear, a2, {width: 3C, init: torch}]
+                - [message, irreps_channelwise, src, sh, weights, {out: &hidden Cx0e + Cx1o + Cx2e, mode: uvu}]
+                - &sum [pooled, sum_receiver, message]
+                - &denom [conv, divide, pooled, 1.0]
+                # Five uuu paths per channel plus C scalar activations.
+                - [mid, irreps_linear, conv, &expanded 6Cx0e + Cx1o + Cx2e + Cx1o + Cx2e]
+                - [[raw, gates, left, right], irreps_bilinear_split, mid, &split {out: *hidden, copy_major: true}]
+                - [act, silu, raw]
+                - [coeff, silu, gates]
+                - [higher, irreps_channelwise, left, right, coeff, &product {out: Cx1o + Cx2e, mode: uuu, min_dim: true}]
+                - [joint, irreps_pack, act, higher]
+                - [project, irreps_linear, joint, *hidden]
+                - [skip, irreps_embed, x, *hidden]
+                - &add [res, add, project, skip]
+                - &ff_norm [ff_norm, irreps_rms_norm, res]
+                - [ff_mid, irreps_linear, ff_norm, *expanded]
+                - [[ff_raw, ff_gates, ff_left, ff_right], irreps_bilinear_split, ff_mid, *split]
+                - [ff_act, silu, ff_raw]
+                - [ff_coeff, silu, ff_gates]
+                - [ff_higher, irreps_channelwise, ff_left, ff_right, ff_coeff, *product]
+                - [ff_joint, irreps_pack, ff_act, ff_higher]
+                - [ff_project, irreps_linear, ff_joint, *hidden]
+                - &residual [result, add, res, ff_project]
+                - [[s, p, d], irreps_unpack, result]
+              returns: {x: s, polar: p, quad: d}
+            final:
+              ops:
+                - *sh
+                - [tensors, irreps_pack, polar, quad]
+                - [atoms, irreps_pack, x, tensors]
+                - [norm, irreps_rms_norm, atoms]
+                - [mix, irreps_linear, norm, *hidden]
+                - *sender
+                - *r1
+                - *a1
+                - *r2
+                - *a2
+                - *weights
+                - [message, irreps_channelwise, src, sh, weights, {out: Cx0e, mode: uvu}]
+                - *sum
+                - *denom
+                # With only 0e output terms each gate reduces to a SiLU.
+                - [mid, irreps_linear, conv, Cx0e]
+                - [raw, irreps_unpack, mid]
+                - [act, silu, raw]
+                - [project, irreps_linear, act, Cx0e]
+                - [skip, irreps_embed, atoms, Cx0e]
+                - *add
+                - *ff_norm
+                - [ff_mid, irreps_linear, ff_norm, Cx0e]
+                - [ff_raw, irreps_unpack, ff_mid]
+                - [ff_act, silu, ff_raw]
+                - [ff_project, irreps_linear, ff_act, Cx0e]
+                - *residual
+                - [s, irreps_unpack, result]
+              returns: {x: s, polar: polar, quad: quad}
+          schedule: [hidden, final]
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params: {flavor: equflash, trainable: false, apply_cutoff_fn: true}
+        - name: RandomAtomEmbedding
+        - name: Core
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: two_layer
+            pyramidal: true
+            activate_hidden: false
+            use_bias: false
+            keep_feature: false
+        - name: AtomicAffine
+          params:
+            order: scale_then_shift
+            scales: {Ea: {values: 1.0, learnable: false}}
+            shifts: {Ea: {values: 0.0, learnable: true}}
+        - name: EnergyReduce
+        - name: Force

@@ -23,6 +23,8 @@ def _model(name, **options):
     params, layers = default_params(name)
     core = next(layer for layer in layers if layer["name"] == "Core")
     core["params"].update(options)
+    if name == "equflashv2":  # The grouped nn.Linear prefix belongs to the legacy profile.
+        core["params"]["legacy"] = True
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(163)
         return build_model(name, layers, params, verbose=0).double()

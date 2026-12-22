@@ -18,6 +18,7 @@ from .ir import check_recipe
 # bound on flat bump functions and on a window already zero near the boundary.
 _POWERS = {
     "bessel_root": 1,
+    "smooth_bessel": 3,
     "cosine": 2,
     "xplor": 2,
     "squared_cosine": 4,
@@ -354,6 +355,7 @@ def _layers(core):
         GaussianRBFLayer,
         PathRadialLayer,
         SphericalBesselRadialLayer,
+        SmoothBesselRBFLayer,
         SphericalBesselRBFLayer,
     )
     from ..basis.envelope import CUTOFF_REGISTER
@@ -382,6 +384,8 @@ def _layers(core):
             windows[radial] = ("cosine", layer.cutoff_sr)
         elif isinstance(layer, PathRadialLayer):
             windows["triplet_rbf"] = ("polynomial_p", layer.basis.cutoff)
+        elif isinstance(layer, SmoothBesselRBFLayer):
+            windows[radial] = ("smooth_bessel", layer.cutoff_sr)
         elif isinstance(layer, SphericalBesselRBFLayer):
             # Fixed tabulated roots j_l(z_ln) = 0. This is a simple zero
             # in real arithmetic, with no zero-slope condition on the outer edge.
@@ -595,6 +599,11 @@ def _triplet_inputs(spec, windows, boundary, radial):
             else:
                 incoming = _Fact(None, "unspecified_radial_gate", ("triplet_rbf", "angular"))
         elif basis == "zonal":
+            source = options["basis"].get("radial")
+            if source:
+                key = "recipe_" + source
+                radial = (_window(source, *windows[key], boundary) if key in windows
+                          else _Fact(None, "unspecified_radial_gate", (source,)))
             incoming = radial.via("angular")
         result["angular"] = _Legs(incoming, outgoing)
     return result

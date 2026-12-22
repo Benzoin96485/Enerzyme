@@ -1,6 +1,6 @@
 """Coordinate, feature and force contracts for native registry presets.
 
-AllScAIP uses its equivariant encoder, EquFlashV2 its copy-major gate, and
+AllScAIP uses its equivariant encoder and
 MACE-Polar its analytic multipole field for the symmetry checks. Compiler
 capture always exercises the default public configuration.
 """
@@ -51,10 +51,6 @@ def case(request):
     core = next(layer for layer in layers if layer["name"] == "Core")
     if name == "allscaip":
         core.setdefault("params", {})["equivariant_mode"] = True
-    elif name == "equflashv2":
-        options = core.setdefault("params", {})
-        for key in ("nonlinear_kwargs", "ff_nonlinear_kwargs"):
-            options.setdefault(key, {})["copy_major"] = True
     elif name == "mace_polar":
         field = next(layer for layer in layers if layer["name"] == "PolarField")
         field.setdefault("params", {})["electrostatics_backend"] = "analytic"
@@ -125,7 +121,7 @@ def test_dynamo_capture_of_energy_and_force(case, monkeypatch):
     from torch._dynamo.backends import registry
 
     name, model, sample, xyz, ref = case
-    if name in ("allscaip", "equflashv2", "mace_polar"):
+    if name in ("allscaip", "mace_polar"):
         torch.manual_seed(83)
         model = build(name).double().eval()
         ref = _run(model, sample, xyz, torch.arange(len(xyz)), capture_features=False)

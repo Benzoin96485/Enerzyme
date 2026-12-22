@@ -52,12 +52,17 @@ def default_layers(spec):
         ]
     pos = next(i for i, layer in enumerate(layers) if layer["name"] == "GaussianRBF")
     basis = spec.get("triplets", {}).get("basis", {})
-    if basis.get("kind") == "zonal":
+    if basis.get("radial"):
+        layers[pos] = {"name": "SmoothBesselRBF"}
+    elif basis.get("kind") == "zonal":
         layers[pos] = {"name": "SphericalBesselRBF", "params": {"max_l": basis["degrees"]}}
     elif spec["num_rbf"] == 1:
         # SchNet derives the width from the spacing between two centers.
         layers[pos]["params"]["flavor"] = "PhysNet"
     for offset, field in enumerate(spec.get("radial_inputs", ()), 1):
+        if field["name"] == basis.get("radial"):
+            layers.insert(pos + offset, {"name": "SphericalBesselRBF", "params": {"max_l": basis["degrees"]}})
+            continue
         width = field["width"]
         params = dict(num_rbf=width, flavor="SchNet" if width > 1 else "PhysNet", apply_cutoff_fn=False)
         layers.insert(pos + offset, {"name": "GaussianRBF", "params": params})

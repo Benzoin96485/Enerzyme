@@ -14,7 +14,7 @@ from enerzyme.models.mp.recipe.__main__ import main
 from scripts.audit_topology_limits import equflash_model, pipeline
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIG = ROOT / "enerzyme/config/recipe_equflashv2.yaml"
+CONFIG = ROOT / "enerzyme/config/legacy/equflashv2_biased.yaml"
 
 
 def scalar():
@@ -240,7 +240,7 @@ def test_shared_sequence_edits_round_trip_the_pipeline(name):
     candidate = design["candidate"]
     edits = candidate["edits"]
     assert len(edits) == len({edit["block"] for edit in edits}) >= 2
-    _, entry = load_model_document(CONFIG.with_name(f"recipe_{name}.yaml"))
+    _, entry = load_model_document(CONFIG.parent.parent / f"recipe_{name}.yaml")
     entry["build_params"]["recipe"] = candidate["recipe"]
     trial = build_model("recipe", entry["layers"], entry["build_params"], verbose=0).double().eval()
     trial.load_state_dict(model.state_dict(), strict=True)

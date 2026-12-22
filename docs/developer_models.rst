@@ -106,6 +106,8 @@ flat :code:`atom_feature`. Compose :code:`SimpleReadout` (:code:`head_type: gate
 Core :code:`readout_hidden_width` (``units``). An isolated atom is the species
 embedding, so the baseline is in that head rather than a zero descriptor.
 :code:`Force` returns zero when that energy does not depend on coordinates.
+The MP layout adds a separate :code:`SmoothBesselRBF` for the pairs.
+See :doc:`user_guide/models/recipe_public_variants`.
 Example: :code:`m3gnet_layers_example.yaml`. Tests: :code:`test/test_m3gnet_ops.py`,
 :code:`test/test_m3gnet_core.py`. Enerzymette only needs :code:`architecture: m3gnet`
 plus a resolved :code:`config.yaml`.
@@ -127,7 +129,9 @@ from ``idx_j``, which is the in-cell atom of a periodic image. ``num_attn_layers
 and ``use_centrality: false`` is M3GNet. The paper's GeoMFormer direct-force
 decoder and lattice stress head are not this potential. Forces stay on
 :code:`Force`. :code:`microsoft/mattersim` ships M3GNet checkpoints only and
-raises ``NotImplementedError`` for Graphormer; those checkpoints do not load.
+raises ``NotImplementedError`` for Graphormer. Use the dedicated
+:doc:`v1.0.0 layouts <user_guide/models/recipe_public_variants>` to map
+those weights.
 Example: :code:`mattersim_layers_example.yaml`. Tests:
 :code:`test/test_mattersim_ops.py`, :code:`test/test_mattersim_core.py`.
 Enerzymette only needs :code:`architecture: mattersim` plus a resolved
@@ -267,12 +271,12 @@ Samsung Electronics' EquFlashV2 lives next to EquFlash in
 :code:`enerzyme/models/equflash/` (:code:`defaults_v2.py`, :code:`interaction_v2.py`,
 shared :code:`irreps.py`). Register via :code:`get_ff_core("equflashv2")`
 (alias :code:`equflash_v2`). The reference repository is CC BY-NC-SA 4.0 and
-uses cuequivariance; this stack is an e3nn reimplementation and does not load
-those checkpoints. It reuses EquFlash's :code:`BesselRBF(flavor="equflash")`,
-:code:`xplor` / :code:`cuton`, and :meth:`BaseFFCore.adopt_radius_stack`.
-The channelwise convolution writes onto the requested irreps, so it does not
-use :func:`tp_out_irreps_with_instructions` (that helper keeps one slot per
-path for EquFlash's following linear). Messages go through
+uses cuequivariance. This stack reimplements the operations in e3nn.
+It reuses EquFlash's :code:`BesselRBF(flavor="equflash")`,
+:code:`xplor` / :code:`cuton` and :meth:`BaseFFCore.adopt_radius_stack`.
+Each channelwise product retains its own output slot until a linear
+map. The radial MLP is bias-free. For the old merged paths and biased
+MLP set :code:`legacy: true` on the Core. Messages go through
 :func:`segment_sum_coo`. :code:`EquivariantRMSNormSH`,
 :code:`SimpleReadout` (``activate_hidden: false``, ``use_bias: false``), and
 :code:`AtomicAffine(order="scale_then_shift")` stay outside the convolution.

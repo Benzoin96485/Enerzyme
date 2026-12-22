@@ -1218,6 +1218,52 @@ class BesselC3RadialBasis(nn.Module):
         return raw * self.envelope(r)
 
 
+class SmoothBesselBasis(DistanceBasis):
+    """Orthonormal pair functions with vanishing value, slope and curvature.
+
+    Combine consecutive sinc channels, then orthogonalize via the fixed
+    bidiagonal recurrence of Kocer et al. The three-body basis is independent.
+    """
+
+    def __init__(self, num_rbf: int, cutoff_sr: float) -> None:
+        if num_rbf < 1 or not math.isfinite(cutoff_sr) or cutoff_sr <= 0:
+            raise ValueError("SmoothBesselRBF requires positive channels and cutoff")
+        super().__init__(num_rbf, cutoff_sr, apply_cutoff_fn=False)
+        # g_n = (f_n + sqrt(e_n/d_{n-1}) g_{n-1}) / sqrt(d_n).
+        # Fold the recurrence and normalization into one small fixed map.
+        mix = torch.eye(num_rbf, dtype=torch.float64)
+        d = 1.0
+        for n in range(num_rbf):
+            a, b = n + 1, n + 2
+            mix[n, n] = math.sqrt(2 / cutoff_sr**3) * math.pi * a * b / math.sqrt(a * a + b * b)
+            if n:
+                e = n**2 * b**2 / (4 * a**4 + 1)
+                mix[n] += math.sqrt(e / d) * mix[n - 1]
+                d = 1 - e / d
+                mix[n] /= math.sqrt(d)
+        self.register_buffer("mix", mix.T.contiguous(), persistent=False)
+        self.register_buffer("orders", torch.arange(1, num_rbf + 2), persistent=False)
+
+    def _get_rbf(self, Dij: Tensor) -> Tensor:
+        x = (Dij[:, None] / self.cutoff_sr).clamp_max(1)
+        # Reflect at the outer boundary. The direct sum subtracts two
+        # inaccurate near-integer sines right where the result is cubic.
+        outer = x > 0.5
+        t = torch.where(outer, 1 - x, x)
+        z = (math.pi * t) * self.orders
+        small = z.abs() < 0.1
+        safe = torch.where(small, torch.ones_like(z), z)
+        z2 = torch.where(small, z, 0.0).square()
+        series = z2 * (-1 / 6 + z2 * (1 / 120 + z2 * (-1 / 5040 + z2 / 362880)))
+        sinc = torch.where(small, 1 + series, torch.sin(safe) / safe)
+        sign = 1 - 2 * (self.orders[:-1] - 1).remainder(2)
+        inner = (sinc[:, :-1] + sinc[:, 1:]) * sign
+        # Cancel the constant symbolically when both sinc arguments are small.
+        diff = torch.where(small[:, 1:], series[:, :-1] - series[:, 1:], sinc[:, :-1] - sinc[:, 1:])
+        pair = torch.where(outer, diff * (t / x.clamp_min(0.5)), inner)
+        return pair @ self.mix.to(pair)
+
+
 class SphericalBesselBasis(DistanceBasis):
     """M3GNet bond expansion. YAML name: ``SphericalBesselRBF``.
 

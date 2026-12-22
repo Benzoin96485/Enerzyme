@@ -131,6 +131,8 @@ def test_pipeline_recipes_contribute_to_coverage():
     examples = report["modelhub"]
     index = report["by_architecture"]
     assert index["dimenet++"] == ["recipe_dimenetpp"]
+    assert index["m3gnet"] == ["recipe_m3gnet", "recipe_m3gnet_mp"]
+    assert index["mattersim"] == ["recipe_mattersim", "recipe_mattersim_v1_1m", "recipe_mattersim_v1_5m"]
     assert index["newtonnet"] == ["recipe_newtonnet", "recipe_newtonnet_repo"]
     assert index["e2former_lsr"] == ["recipe_e2former_lsr"]
     assert index["cace"] == ["recipe_cace", "recipe_cace_ethanol"]
@@ -291,7 +293,7 @@ def test_pipeline_recipes_contribute_to_coverage():
     assert "prune_irreps_sum" in examples["recipe_equiformer"]["explored"]
     assert "prune_irreps_sum" not in examples["recipe_equiformer"]["greedy"]
     assert examples["recipe_equiformer"]["force_guards"] == {"native_cpu": True}
-    for name in ("escn", "equflashv2", "tece", "visnet_lsrm"):
+    for name in ("escn", "tece", "visnet_lsrm"):
         row = examples[f"recipe_{name}"]
         assert [len(g) for g in row["projections"]] == [2]
         assert row["projection_fields"] == ("rbf",)
@@ -299,7 +301,8 @@ def test_pipeline_recipes_contribute_to_coverage():
     escn = examples["recipe_escn"]
     assert {"so2_split", "so2_complex", "so2_merge", "s2_grid", "s2_project"} <= set(escn["ops"])
     assert "grid_after_concat" in escn["explored"] and "grid_after_concat" not in escn["greedy"]
-    assert {"irreps_channelwise", "irreps_bilinear_split", "irreps_rms_norm", "irreps_unpack"} <= set(
+    assert not examples["recipe_equflashv2"]["projections"]
+    assert {"radial_mlp", "irreps_channelwise", "irreps_bilinear_split", "irreps_rms_norm", "irreps_unpack"} <= set(
         examples["recipe_equflashv2"]["ops"]
     )
     tece = examples["recipe_tece"]

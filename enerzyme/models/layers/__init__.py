@@ -7,6 +7,7 @@ from .rbf import (
     HybridExpSincRBFLayer as HybridExpSincRBFLayer,
     GaussianRBFLayer, PairGaussianRBFLayer, SpeciesGaussianRBFLayer, BernsteinRBFLayer, SincRBFLayer, BesselRBFLayer,
     ExpNormalSmearing, SphericalBesselRBFLayer, SphericalBesselRadialLayer,
+    SmoothBesselRBFLayer as SmoothBesselRBFLayer,
 )
 from .atom_embedding import (
     BaseAtomEmbedding,

@@ -6,8 +6,9 @@
 # SimpleReadout (two bias-free linears, hidden width F/2) plus AtomicAffine
 # with scale-then-shift. Forces are -dE/dR from the shared Force layer.
 #
-# Published OMat-style depth is much larger: 128 channels, lmax 4, 10 layers,
-# radial hidden [64, 64], denominator about 72.5, fixed per-element shifts.
+# See equflashv2_ggnn_layers_example.yaml for OAM (128 channels, lmax 4, 10 layers,
+# radial hidden [64, 64] and a fixed denominator). Use legacy: true on the Core
+# only to reload older named weights with biased radial maps and merged paths.
 # conv_type full and efficient share the e3nn channelwise product.
 # Enerzymette: architecture: equflashv2 in the resolved config.yaml.
 # No cuequivariance / FlashTP dependency.
@@ -41,10 +42,12 @@ Modelhub:
             conv_type: full
             sc_type: identity
             nonlinear_type: bilinear_gate
+            nonlinear_kwargs: {copy_major: true}
             nonlinear_scale: 1.0
             after_nonlinear: linear
             feedforward_type: feedforward
             ff_nonlinear_type: bilinear_gate
+            ff_nonlinear_kwargs: {copy_major: true}
             radial_hidden: [32, 32]
             denominator: 1.0
             train_denominator: false

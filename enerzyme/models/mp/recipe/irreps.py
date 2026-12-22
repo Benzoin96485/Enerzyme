@@ -30,6 +30,7 @@ from ..equivariant.e3nn.channelwise import (
     IrrepsEmbed,
     bilinear_factors,
     embedding_pairs,
+    separate_paths,
     uuu_instructions,
     uvu_instructions,
 )
@@ -174,11 +175,14 @@ def _gate_parts(layout):
 
 def _channelwise_paths(left, right, target, opt):
     if opt["mode"] == "uvu":
-        paths, _ = uvu_instructions(left, right, target)
+        paths, actual = uvu_instructions(left, right, target)
     else:
         paths, actual = uuu_instructions(left, right, target, min_dim=opt.get("min_dim", False))
-        _require(actual == target, "irreps_channelwise needs a uuu path for each output multiplicity")
-    return paths
+        _require(actual, "irreps_channelwise needs a uuu path for each output multiplicity")
+    if not opt.get("merge", True):
+        return separate_paths(paths, actual)
+    _require(actual == target, "irreps_channelwise needs a uuu path for each output multiplicity")
+    return paths, actual
 
 
 def infer(kind, args, opt, channels):
@@ -291,18 +295,19 @@ def infer(kind, args, opt, channels):
     if kind == "irreps_channelwise":
         _require(
             isinstance(opt, dict)
-            and {"out", "mode"} <= set(opt) <= {"out", "mode", "min_dim"}
+            and {"out", "mode"} <= set(opt) <= {"out", "mode", "min_dim", "merge"}
+            and type(opt.get("merge", True)) is bool
             and opt["mode"] in ("uvu", "uuu")
             and ("min_dim" not in opt or (opt["mode"] == "uuu" and type(opt["min_dim"]) is bool)),
             "irreps_channelwise needs an output layout and mode uvu or uuu (optional boolean min_dim for uuu)",
         )
         target = _target(opt["out"], channels).simplify()
         right = _layout(args[1])
-        paths = _channelwise_paths(left, right, target, opt)
+        paths, result = _channelwise_paths(left, right, target, opt)
         # uvu uses a weight matrix per path, uuu one diagonal per path.
         count = sum(left[i].mul * (right[j].mul if mode == "uvu" else 1) for i, j, _, mode, _ in paths)
         _require(args[2] == Port(domain, "0e", count), f"{kind} needs {count} scalar weights")
-        return [_packed(domain, target)], {**opt, "out": str(target)}
+        return [_packed(domain, result)], {**opt, "out": str(target)}
     if kind in ("irreps_tp", "irreps_depthwise", "irreps_depthwise_shared", "irreps_square", "irreps_uuu"):
         options = {}
         if kind == "irreps_tp" and isinstance(opt, dict):
@@ -648,7 +653,7 @@ def emit(graph, module, op, inputs, args, receiver, size):
         if kind in ("irreps_tp", "irreps_channelwise"):
             right = _layout(args[1])
             if kind == "irreps_channelwise":
-                mid, paths = target, _channelwise_paths(left, right, target, op.literal)
+                paths, mid = _channelwise_paths(left, right, target, op.literal)
             else:
                 options = op.literal if isinstance(op.literal, dict) else {}
                 mid, paths = _tp_paths(left, right, target, options)

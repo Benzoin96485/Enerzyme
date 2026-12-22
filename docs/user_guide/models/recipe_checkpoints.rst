@@ -337,7 +337,10 @@ radial basis layer before the Core. Inspect ``bound.embed.fn.code`` and
 ``bound.block_recipe["embedding_bindings"]`` to see how the initial
 features use the original modules.
 
-MatterSim alternates M3GNet updates with Graphormer attention. Use
+For the MP release and the two MatterSim v1.0.0 configurations use
+:doc:`recipe_public_variants`. Their smooth pair and angular bases are
+separate layers. The original hybrid MatterSim preset alternates M3GNet
+updates with Graphormer attention. Use
 ``num_blocks`` and ``num_attn_layers`` to set their depths independently.
 Extra layers of either kind run at the end. The Gaussian expansion feeds
 both the optional centrality encoder and the per-head distance biases.

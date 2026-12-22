@@ -51,6 +51,7 @@ Reuse a model or optimize execution
    :maxdepth: 1
 
    recipe_examples
+   recipe_public_variants
    recipe_checkpoints
    recipe_bindings
    recipe_optimization

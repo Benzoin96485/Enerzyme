@@ -59,6 +59,20 @@ def _specialize(core):
             attention = _attention(core, spec["blocks"]["attention1"])
             blocks.update({f"attention{i+1}": attention for i in range(core.num_attn_layers)})
     names = list(blocks)
+    # The bond expansion can differ from the per-degree radial channels
+    # consumed by the angle basis. Both providers remain before the Core.
+    if core.embed.smooth_pair:
+        spec["triplets"]["basis"]["radial"] = "zonal_rbf"
+        spec.setdefault("radial_inputs", []).insert(0, dict(name="zonal_rbf", width=core.degree))
+        init["ops"][0][1] = "linear_no_bias"
+    ops = body["ops"]
+    for index, line in enumerate(ops):
+        if line[0] == "neighbors":
+            line[1] = core.blocks[0].triplet_atom
+        if line[0] == "node_weight" and core.blocks[0].node_activation is not None:
+            line[0] = "node_projection"
+            ops.insert(index + 1, ["node_weight", "silu", "node_projection"])
+            break
     spec["blocks"] = {"init": init, **blocks}
     spec["schedule"] = ["init", *(names[i] for i in core.schedule)]
     return spec
@@ -78,6 +92,9 @@ def bind_material(core):
     core.embed.fn = lower(init, init.fixed_inputs, True, bindings=init_paths)
     paths = dict(coeff="atom_to_basis", gates="atom_act", bond_update="bond_update",
                  edge_weight="edge_weight", node_weight="node_weight", edge_mlp="edge_mlp", node_mlp="node_mlp")
+    if core.blocks[0].node_activation is not None:
+        paths["node_projection"] = paths.pop("node_weight")
+        paths["node_weight"] = "node_activation"
     if core.dropout:
         paths.update(drop_bond="dropout", drop_node="dropout")
     program, edits = plan(programs["material1"], True)

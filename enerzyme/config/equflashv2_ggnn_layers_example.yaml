@@ -1,0 +1,73 @@
+# GGNN EquFlashV2 public OAM layout. Load fitted weights and element tables separately.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: equflashv2
+      active: true
+      build_params:
+        dim_embedding: 128
+        num_rbf: 8
+        max_Za: 94
+        cutoff_sr: 6.0
+        cuton: 5.5
+        cutoff_fn: xplor
+      layers:
+        - name: RangeSeparation
+        - name: BesselRBF
+          params:
+            flavor: equflash
+            trainable: false
+            apply_cutoff_fn: true
+        - name: RandomAtomEmbedding
+        - name: Core
+          params:
+            num_layers: 10
+            lmax: 4
+            irreps_manual:
+              - 128x0e
+              - &hidden 128x0e+128x1o+128x2e+128x3o+128x4e
+              - *hidden
+              - *hidden
+              - *hidden
+              - *hidden
+              - *hidden
+              - *hidden
+              - *hidden
+              - *hidden
+              - 128x0e
+            is_parity: true
+            interaction_type: equflash
+            conv_type: full
+            sc_type: identity
+            nonlinear_type: bilinear_gate
+            nonlinear_kwargs: {copy_major: true}
+            nonlinear_scale: 1.0
+            after_nonlinear: linear
+            feedforward_type: feedforward
+            ff_nonlinear_type: bilinear_gate
+            ff_nonlinear_kwargs: {copy_major: true}
+            radial_hidden: [64, 64]
+            denominator: 72.481
+            train_denominator: false
+            normalize_sph: true
+        - name: SimpleReadout
+          params:
+            output_fields: [Ea]
+            head_type: two_layer
+            pyramidal: true
+            activate_hidden: false
+            use_bias: false
+            keep_feature: false
+        - name: AtomicAffine
+          params:
+            order: scale_then_shift
+            scales:
+              Ea:
+                values: 1.0
+                learnable: false
+            shifts:
+              Ea:
+                values: 0.0
+                learnable: false
+        - name: EnergyReduce
+        - name: Force

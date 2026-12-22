@@ -26,7 +26,9 @@ def _pair(name, **options):
     native, bound = binding_pair(name, build_params=params, **options)
     # Make stale parameter references visible after strict assign=True loading.
     with torch.no_grad():
-        native.blocks[0].radial_projection().weight.mul_(1.2)
+        layer = native.blocks[0]
+        projection = layer.interaction.conv.radial.net[0] if name == "equflashv2" else layer.radial_projection()
+        projection.weight.mul_(1.2)
     bound.load_state_dict(deepcopy(native.state_dict()), strict=True, assign=True)
     assert all(isinstance(b.fn, torch.fx.GraphModule) and not b.fn.state_dict() for b in bound.blocks)
     return native, bound
@@ -123,6 +125,7 @@ def _check(native, bound, batch, *, compiled=False, export=None):
         ("equiformer", dict(proj_drop=0.1, alpha_drop=0.05, out_drop=0.15)),
         ("equiformer", dict(drop_path_rate=0.4, alpha_drop=0.1, proj_drop=0.15)),
         ("equflashv2", {}),
+        ("equflashv2", dict(legacy=True)),
         (
             "equflashv2",
             dict(
@@ -188,7 +191,7 @@ def test_embedding_layout_can_differ_from_head(layout):
 
 @pytest.mark.parametrize("name", NAMES)
 def test_equivariant_replay_and_hooks(name):
-    native, bound = _pair(name)
+    native, bound = _pair(name, **({"legacy": True} if name == "equflashv2" else {}))
     batch = _batch("batch", "cpu")
     # Keep individual reduction sites reachable alongside the grouped
     # attention, radial and multi-output projection schedules.

@@ -82,8 +82,9 @@ a model on the target system before using its predictions.
 Modelhub files by architecture
 ------------------------------
 
-The 68 Modelhub files cover all 65 named architectures, including two variants
-each of NewtonNet, CACE and GRACE. YAML anchors reuse the instructions. Distinct
+The 71 Modelhub files cover all 65 named architectures. See
+:doc:`recipe_public_variants` for release-specific examples and checkpoint
+compatibility. YAML anchors reuse the instructions. Distinct
 block names create independent parameters. Repeat a name in the schedule
 to share its weights.
 
@@ -143,9 +144,15 @@ See :doc:`recipe_graphs`.
 * :download:`M3GNet <../../../enerzyme/config/recipe_m3gnet.yaml>`
   combines pairs of bonds about one center, updates the bonds and then
   the atoms. Its three-body cutoff is shorter than its pair cutoff.
+* :download:`M3GNet MP <../../../enerzyme/config/recipe_m3gnet_mp.yaml>`
+  uses smooth pair features and a separate nine-channel angle expansion.
 * :download:`MatterSim <../../../enerzyme/config/recipe_mattersim.yaml>`
   interleaves the same three-body program with two attention blocks.
   A second radial expansion supplies centrality and attention biases.
+* :download:`MatterSim v1.0.0 1M <../../../enerzyme/config/recipe_mattersim_v1_1m.yaml>`
+  and :download:`MatterSim v1.0.0 5M <../../../enerzyme/config/recipe_mattersim_v1_5m.yaml>`
+  use three or four material blocks and condition the angular message
+  on the central atom. Both omit the attention stack.
 * :download:`SpinConv <../../../enerzyme/config/recipe_spinconv.yaml>`
   uses three circular convolutions and combines eight experts at each
   edge. The energy readout produces conservative forces.

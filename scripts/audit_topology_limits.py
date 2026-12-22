@@ -98,8 +98,8 @@ def contact_scan(model, radius):
 
 
 def equflash_model(*, post_gate=False, optimize=True):
-    """Build the shipped recipe, optionally gating both radial projections."""
-    _, entry = load_model_document(CONFIG / "recipe_equflashv2.yaml")
+    """Reproduce the original biased MD17 experiment, including its opt-in control."""
+    _, entry = load_model_document(CONFIG / "legacy/equflashv2_biased.yaml")
     entry["build_params"]["optimize"] = optimize
     if not post_gate:
         return build_model("recipe", entry["layers"], entry["build_params"], verbose=0)
@@ -116,9 +116,14 @@ def equflash_model(*, post_gate=False, optimize=True):
 
 def equflash_controls():
     """Separate a gate on the basis from a gate on the projected edge weights."""
-    model = pipeline("equflashv2")
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(2026)
+        model = equflash_model().double().eval()
     radius = model.recipe_spec["cutoff"]
-    result = {"equflashv2": contact_scan(model, radius)}
+    result = {
+        "equflashv2": contact_scan(model, radius),
+        "equflashv2_aligned": contact_scan(pipeline("equflashv2"), radius),
+    }
     with torch.random.fork_rng(devices=[]):
         tapered = equflash_model(post_gate=True).double().eval()
     tapered.load_state_dict(model.state_dict(), strict=True)

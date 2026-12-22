@@ -6,12 +6,17 @@ published method, compare the graph builder, the formula and the parameter
 choices on that path. Agreement between a named Enerzyme model and its
 compiled recipe only checks the last step of the port.
 
-This comparison uses the 101 YAML files at Enerzyme ``308848c`` with
-derivative order 1. Of the 28 files marked ``risk``, 19 have a corresponding
-mechanism in a reference implementation, three depend on the implementation
-or version, and six are local designs. The other 68 met the local test and
-five need upstream information. Each file counts once, even when it has
-several warnings or additional unresolved paths.
+The current order-one audit covers **104 YAML files**. Of these, 72 meet
+the local sufficient conditions, 27 have a structural risk and five need
+upstream information. Of the 27, 19 have a corresponding mechanism in a
+reference implementation, two depend on the chosen variant (M3GNet and
+MatterSim) and six are local designs. Each file counts once.
+
+At ``308848c`` the counts were 68, 28 and five. EquFlashV2 was the one
+port-specific warning removed by aligning the default. Three new material
+configurations passed the checks. The original two material examples
+remain available with their warnings. See :doc:`recipe_public_variants`
+for the exact choices, checkpoint tests and finite-step results.
 
 .. code-block:: bash
 
@@ -31,14 +36,14 @@ Three comparisons where the distinction matters
 EquFlashV2
 ^^^^^^^^^^
 
-``recipe_equflashv2.yaml`` and the named model in
-``enerzyme/models/equflash/interaction_v2.py`` use three biased radial
-projections in the two-layer example. The XPLOR window goes on the input.
+The current ``recipe_equflashv2.yaml`` and the named model pass the
+force check. The older ``legacy/equflashv2_biased.yaml`` and the named
+model with ``legacy: true`` use three biased radial projections. The XPLOR window goes on the input.
 A biased network can give :math:`g(0)\ne0` at 6 Å. GGNN also
 `windows the input <https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/edge_embedding.py#L164-L169>`__, but its
 `full <https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/convolution.py#L131-L161>`__ and `efficient <https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/convolution.py#L194-L210>`__ convolutions use e3nn
 ``FullyConnectedNet`` with bias-free layers and an activation that vanishes at
-zero. The local ``affine_bias`` finding belongs to the Enerzyme port.
+zero. The historical ``affine_bias`` finding was specific to the earlier port.
 
 The MD17 aspirin experiment in ``scripts/uno_real_contacts.md`` trained the
 local variant and a second variant with an extra output window. Neither arm
@@ -47,23 +52,12 @@ found only rounding-scale differences in 16 fixed-geometry comparisons on Si
 and LiF. Those comparisons used a weight transfer to e3nn and did not run
 the authors' CUDA kernels.
 
-For a structural control, the existing recipe language can express the
-reference radial network. In a copy of this example, replace the five
-instructions from ``r1`` through ``weights`` in **both** blocks (including the
-YAML aliases in ``final``) with one instruction per block.
-
-.. code-block:: yaml
-
-   - [weights, radial_mlp, rbf, {widths: [32, 32, 3C], style: e3nn}]
-
-This changes the parameterization and initialization. It is a fresh model,
-incompatible with the biased state dictionary. With seed 2026 and the
-three-atom ``contact_scan`` in ``scripts/audit_topology_limits.py``, the
-absolute work residual at :math:`6\pm10^{-5}` Å was
-:math:`7.89\times10^{-2}` for the local example and
-:math:`4.95\times10^{-15}` for this control (CPU, FP64 evaluation, e3nn
-0.5.6, model units). The static results were ``risk`` and ``guarded``.
-The comparison isolates a design choice and cannot estimate accuracy.
+An earlier control replaced just the five radial instructions in each
+legacy block with ``radial_mlp`` using ``style: e3nn``. With seed 2026 the
+three-atom work residual at :math:`6\pm10^{-5}` Å fell from
+:math:`7.89\times10^{-2}` to :math:`4.95\times10^{-15}` (FP64, model units).
+This isolated the radial choice. The current network also changes the
+coupling paths and gate layout.
 
 M3GNet
 ^^^^^^
@@ -77,6 +71,8 @@ that slope. `Chen and Ong, Methods and Fig. 1 <https://doi.org/10.1038/s43588-02
 specify a smooth pair basis with two vanishing derivatives. The
 `original M3GNet implementation <https://github.com/materialyzeai/m3gnet/blob/c00c1be927ea60ab9708ac55c99953a7651d6f27/m3gnet/models/_m3gnet.py#L147-L159>`__ selects ``smooth=True``.
 Identify the basis and implementation version when reporting a force result.
+The smooth alternative is ``recipe_m3gnet_mp.yaml``. It passes the local
+test at both cutoffs.
 
 MatterSim
 ^^^^^^^^^
@@ -96,6 +92,8 @@ need separate interpretations.
   (``softmax_denominator``). This depends on which keys enter the softmax.
 
 These paths do not establish a defect in a released MatterSim checkpoint.
+The two ``recipe_mattersim_v1_*`` examples use the smooth pair basis,
+no centrality and no attention. Both pass the local force check.
 
 Nineteen configurations with a matching reference mechanism
 -----------------------------------------------------------

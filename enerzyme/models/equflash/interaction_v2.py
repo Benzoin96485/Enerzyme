@@ -20,6 +20,7 @@ from ..mp.nn.radial_mlp import RadialMLP
 from ..mp.equivariant.e3nn.channelwise import (
     IrrepsEmbed,
     bilinear_factors,
+    separate_paths,
     uuu_instructions as _uuu_instructions,
     uvu_instructions as _uvu_instructions,
 )
@@ -56,9 +57,14 @@ class ChannelwiseConv(nn.Module):
         radial_hidden: Sequence[int],
         denominator: float = 1.0,
         train_denominator: bool = False,
+        legacy: bool = False,
     ) -> None:
         super().__init__()
         instructions, actual = _uvu_instructions(irreps_x, irreps_filter, irreps_out)
+        self.legacy = legacy
+        self.target = actual
+        if not legacy:
+            instructions, actual = separate_paths(instructions, actual)
         self.tp = o3.TensorProduct(
             o3.Irreps(irreps_x),
             o3.Irreps(irreps_filter),
@@ -68,14 +74,15 @@ class ChannelwiseConv(nn.Module):
             internal_weights=False,
         )
         self.irreps_in = o3.Irreps(irreps_x)
-        self.irreps_out = actual
+        self.irreps_out = actual.simplify()
         hidden = [int(width) for width in radial_hidden]
         if any(width < 1 for width in hidden):
             raise ValueError(f"radial_hidden must be positive, got {radial_hidden}")
         self.radial = RadialMLP(
             [int(num_rbf), *hidden, self.tp.weight_numel],
             use_layer_norm=False,
-            bias=True,
+            bias=legacy,
+            e3nn_style=not legacy,
         )
         self.denominator = nn.Parameter(
             torch.tensor(float(denominator)),
@@ -141,7 +148,7 @@ class BiLinearGate(nn.Module):
     ones, so the product contains both a gated linear term and a bilinear term.
     """
 
-    def __init__(self, irreps, *, copy_major=False) -> None:
+    def __init__(self, irreps, *, copy_major=None, separate=False) -> None:
         super().__init__()
         irreps = o3.Irreps(irreps).simplify()
         for _, ir in irreps:
@@ -149,14 +156,19 @@ class BiLinearGate(nn.Module):
                 raise NotImplementedError("BiLinearGate does not support 0o features")
         if len(irreps) == 0 or irreps[0].ir != o3.Irrep("0e"):
             raise ValueError(f"BiLinearGate expects a leading 0e block, got {irreps}")
-        self.copy_major = bool(copy_major)
+        self.copy_major = separate if copy_major is None else bool(copy_major)
+        self.separate = separate
         self.scalar = o3.Irreps([irreps[0]])
         self.higher = o3.Irreps(list(irreps)[1:]).simplify()
+        if separate and not self.copy_major and len(self.higher) > 1:
+            raise ValueError("EquFlashV2 requires copy_major: true across degrees. Use legacy: true for older gates.")
         self.dim_act = self.scalar.dim
         instructions, actual = _uuu_instructions(
-            self.higher, irreps, self.higher, min_dim=True
+            self.higher, irreps, irreps if separate else self.higher, min_dim=True
         )
         if instructions:
+            if separate:
+                instructions, actual = separate_paths(instructions, actual)
             self.tp = o3.TensorProduct(
                 self.higher,
                 irreps,
@@ -251,7 +263,7 @@ def make_nonlinear(kind: str, irreps, scale: float = 1.0, kwargs: Optional[dict]
     if kind == "gate":
         return ScalarGate(target)
     if kind == "bilinear_gate":
-        return BiLinearGate(target, copy_major=kwargs.get("copy_major", False))
+        return BiLinearGate(target, copy_major=kwargs.get("copy_major"), separate=kwargs.get("separate", False))
     if kind == "symmetric_contraction":
         return SymmetricContraction(
             target, contraction_degree=int(kwargs.get("contraction_degree", 3))
@@ -292,6 +304,7 @@ class InteractionBlock(nn.Module):
         nonlinear_scale: float,
         nonlinear_kwargs: Optional[dict],
         after_nonlinear: str,
+        legacy: bool = False,
     ) -> None:
         super().__init__()
         self.norm = EquivariantRMSNormSH(irreps_x)
@@ -305,6 +318,7 @@ class InteractionBlock(nn.Module):
             radial_hidden=radial_hidden,
             denominator=denominator,
             train_denominator=train_denominator,
+            legacy=legacy,
         )
         self.nonlinear = make_nonlinear(
             nonlinear_type, irreps_out, nonlinear_scale, nonlinear_kwargs
@@ -349,6 +363,7 @@ class NequIPInteractionBlock(nn.Module):
         nonlinear_scale: float,
         nonlinear_kwargs: Optional[dict],
         after_nonlinear: str = "linear",
+        legacy: bool = False,
     ) -> None:
         super().__init__()
         self.linear_in = _linear(irreps_x, irreps_x)
@@ -360,6 +375,7 @@ class NequIPInteractionBlock(nn.Module):
             radial_hidden=radial_hidden,
             denominator=denominator,
             train_denominator=train_denominator,
+            legacy=legacy,
         )
         self.nonlinear = make_nonlinear(
             nonlinear_type, irreps_out, nonlinear_scale, nonlinear_kwargs

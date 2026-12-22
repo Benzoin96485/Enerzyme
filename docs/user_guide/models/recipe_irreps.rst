@@ -293,31 +293,50 @@ Each output has ``C`` channels. The radial MLP supplies ``3C`` weights.
 
 .. code-block:: yaml
 
-   - [message, irreps_channelwise, src, sh, weights, {out: Cx0e + Cx1o + Cx2e, mode: uvu}]
+   - [weights, radial_mlp, rbf, {widths: [32, 32, 3C], style: e3nn}]
+   - [message, irreps_channelwise, src, sh, weights, {out: Cx0e + Cx1o + Cx2e, mode: uvu, merge: false}]
    - [pooled, sum_receiver, message]
    - [conv, divide, pooled, 1.0]
-   - [mid, irreps_linear, conv, 6Cx0e + Cx1o + Cx2e + Cx1o + Cx2e]
+   - [mid, irreps_linear, conv, 8Cx0e + Cx1o + Cx2e + Cx1o + Cx2e]
    - [[raw, gates, left, right], irreps_bilinear_split, mid, {out: Cx0e + Cx1o + Cx2e, copy_major: true}]
    - [act, silu, raw]
    - [coeff, silu, gates]
-   - [higher, irreps_channelwise, left, right, coeff, {out: Cx1o + Cx2e, mode: uuu, min_dim: true}]
+   - [higher, irreps_channelwise, left, right, coeff, {out: Cx0e + Cx1o + Cx2e, mode: uuu, min_dim: true, merge: false}]
    - [joint, irreps_pack, act, higher]
 
-* ``uvu`` preserves the left channel and sums over the right channels.
-  ``uuu`` combines matching channels of the two inputs. Both sum paths
-  directly into the declared output terms. The compiler checks the path
-  multiplicities and the required weight count. In ``uuu`` mode,
-  ``min_dim: true`` keeps only paths with left degree at least the right
-  degree. This example needs five scalar gates per channel.
+For each allowed path :math:`p=(\ell_1,\ell_2,L)`, the channel-aligned
+product ``uuu`` computes, up to the tensor product normalization,
+
+.. math::
+
+   y^{p}_{uM}=w^p_u\sum_{m,n}
+       C^{LM}_{\ell_1m,\ell_2n}\,a_{um} b_{un}.
+
+For ``uvu`` replace :math:`w^p_u b_{un}` by
+:math:`\sum_v w^p_{uv} b_{vn}`. By default paths sharing an output
+are summed. With ``merge: false`` they occupy independent slots in
+increasing degree order, so a later linear layer can mix them freely.
+The weight order follows these slots for ``uvu`` and the input-pair
+order for ``uuu``.
+
+* ``min_dim: true`` keeps paths with :math:`\ell_1\geq\ell_2` in
+  ``uuu``. Here seven gates per channel include the two scalar paths
+  :math:`1\otimes1\to0` and :math:`2\otimes2\to0`. The remaining
+  scalar channel supplies ``raw``.
 * ``irreps_bilinear_split`` reads the gate weights first, then the scalar
   activation inputs and two copies of the higher degrees. It returns the
   activation inputs, gate weights and two factors. The right factor starts
   with unit scalars. The activation and the product remain separate.
+  The current named model and recipe use complete copies. Loading the
+  GGNN release permutes the projection columns to match this order.
+  See :doc:`recipe_public_variants` for the weight conversion.
 * ``irreps_rms_norm`` centers even scalars and balances the contribution
   of each degree to a shared RMS. ``irreps_embed`` copies terms of equal
   multiplicity and type, drops unused terms and zero-fills new ones.
   ``irreps_unpack`` gives one output per packed term, with the magnetic
   axis before channels for nonzero degrees.
+* The migration note below concerns the historical named model with
+  ``legacy: true`` and its original saved layer settings.
 
 Keep ``copy_major: true`` for new networks. It reads one complete copy
 of the higher degrees at a time. The native EquFlashV2 preset retains its

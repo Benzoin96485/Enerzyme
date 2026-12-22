@@ -106,6 +106,11 @@ from different images of the same atom are allowed. The zonal basis
 multiplies the supplying bond's radial channels by the corresponding
 spherical harmonics of the angle at i. Use a primary ``SphericalBesselRBF``
 with ``max_l`` equal to ``degrees``. Its width is ``degrees * num_rbf``.
+To give pairs a different basis, use ``basis: {kind: zonal, degrees: 3, radial: zonal_rbf}``
+and declare ``zonal_rbf`` under ``radial_inputs`` with that same width.
+The corresponding secondary layer supplies the angular channels while
+the primary layer supplies ``num_rbf`` pair channels. See
+:doc:`recipe_public_variants` for an example with two different cutoffs.
 The optional triplet ``window_exponent`` exposes ``triplet_window``, the
 product of the two polynomial windows, with shape ``[triplets, 1]``.
 Multiply by it explicitly where needed.

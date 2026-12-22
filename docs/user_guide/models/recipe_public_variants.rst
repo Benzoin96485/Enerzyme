@@ -1,0 +1,224 @@
+Choose a published material model
+==================================
+
+Pick the **named** file to use the layer stack. Set
+``block_backend: recipe`` in its ``build_params`` to bind the same weights
+to the compiler. Use the **recipe** to change the operations themselves.
+These files specify architectures. They initialize new weights, including
+identity energy scales and zero offsets. The checkpoint audit below loads
+fitted parameters separately.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Release
+     - Named layers
+     - Recipe
+     - Hidden width and depth
+   * - `M3GNet MP-2021.2.8-EFS <https://github.com/materialyzeai/m3gnet/tree/c00c1be927ea60ab9708ac55c99953a7651d6f27/pretrained/MP-2021.2.8-EFS>`__
+     - :download:`m3gnet_mp <../../../enerzyme/config/m3gnet_mp_layers_example.yaml>`
+     - :download:`MP <../../../enerzyme/config/recipe_m3gnet_mp.yaml>`
+     - 64, 3 blocks
+   * - `MatterSim v1.0.0 1M <https://github.com/microsoft/mattersim/tree/65aab86a76f60bce5802f749ca99d5b0dab81a0c/pretrained_models>`__
+     - :download:`mattersim_v1_1m <../../../enerzyme/config/mattersim_v1_1m_layers_example.yaml>`
+     - :download:`1M <../../../enerzyme/config/recipe_mattersim_v1_1m.yaml>`
+     - 128, 3 blocks
+   * - MatterSim v1.0.0 5M
+     - :download:`mattersim_v1_5m <../../../enerzyme/config/mattersim_v1_5m_layers_example.yaml>`
+     - :download:`5M <../../../enerzyme/config/recipe_mattersim_v1_5m.yaml>`
+     - 256, 4 blocks
+   * - `GGNN EquFlashV2 OAM <https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/configs/equflash/equflash_v2.yml>`__
+     - :download:`equflashv2_ggnn <../../../enerzyme/config/equflashv2_ggnn_layers_example.yaml>`
+     - Bind the named model for all ten layers
+     - 128, 10 blocks, :math:`\ell_{\max}=4`
+
+The :download:`compact EquFlashV2 recipe <../../../enerzyme/config/recipe_equflashv2.yaml>`
+uses the same operations with two blocks and 32 channels. The full model
+has nine hidden stages of natural parity, radial widths 64 and 64, and
+a fixed convolution denominator of 72.481.
+
+Two radial inputs for material graphs
+--------------------------------------
+
+The original ``m3gnet`` example follows MatGL's ordinary spherical
+Bessel option. The original ``mattersim`` example adds Graphormer
+attention. Keep these for existing experiments. The releases above
+use a smooth pair expansion up to 5 Å and a different angular expansion
+on triples up to 4 Å. The two bases run before the Core. For example,
+the MP recipe uses the following fields.
+
+.. code-block:: yaml
+
+   triplets:
+     kind: receiver
+     cutoff: 4.0
+     window_exponent: 3
+     basis: {kind: zonal, degrees: 3, radial: zonal_rbf}
+   radial_inputs: [{name: zonal_rbf, width: 9}]
+
+For ``SmoothBesselRBF`` let :math:`x=r/c`, :math:`a=n+1`,
+:math:`b=n+2` and :math:`s(t)=\sin(t)/t` with :math:`s(0)=1`.
+The pair channels start at :math:`n=0` and obey
+
+.. math::
+
+   f_n &= (-1)^n\sqrt{2/c^3}\,\frac{\pi ab}{\sqrt{a^2+b^2}}
+           [s(\pi ax)+s(\pi bx)],\\
+   d_0 &= 1,\quad g_0=f_0,\qquad
+   q_n=\frac{n^2b^2}{(4a^4+1)d_{n-1}},\\
+   d_n &= 1-q_n,\quad
+   g_n=(f_n+\sqrt{q_n}g_{n-1})/\sqrt{d_n}\quad(n>0).
+
+Near the cutoff the signed sum is evaluated as
+:math:`(1-x)[s(\pi a(1-x))-s(\pi b(1-x))]/x`. The constant terms
+cancel, leaving a cubic zero. The first two derivatives vanish too.
+The pair projection has no bias. Node messages use :math:`\mathrm{SiLU}(Wg)`.
+
+For a target bond :math:`j\to i` and supplying bond :math:`k\to i`,
+the angular input is proportional to
+
+.. math::
+
+   j_\ell(z_{\ell n} r_{ik}/c)\,Y_{\ell 0}(\theta_{jik})\,
+   u(r_{ij})u(r_{ik})\,\sigma(W h_t+b),
+
+where :math:`u` is the three-body window and :math:`z_{\ell n}`
+a root of the spherical Bessel function. In the MP release :math:`t=k`
+(``triplet_atom: sender``). In the
+`MatterSim implementation <https://github.com/microsoft/mattersim/blob/65aab86a76f60bce5802f749ca99d5b0dab81a0c/src/mattersim/forcefield/m3gnet/modules/message_passing.py>`__
+:math:`t=i` (``receiver``). MP uses three radial channels and three
+degrees, MatterSim four of each. Both MatterSim layouts disable
+centrality and attention. The named Core option ``smooth_pair: true``
+selects the separate pair input, bias-free bond embedding and activated
+node projection together.
+
+EquFlashV2 checkpoint compatibility
+------------------------------------
+
+The default named model and compact recipe apply the XPLOR window from
+5.5 to 6 Å before a bias-free e3nn radial network. Since every layer maps
+zero to zero, the radial weight vanishes at the boundary. The
+:doc:`channelwise products <recipe_irreps>` retain independent paths
+through the next linear map. Scalar product paths survive the gate. GGNN groups both copies by
+degree. Enerzyme keeps two complete copies (``copy_major: true``).
+The importer splits the corresponding linear weight columns in half
+for each non-scalar degree and packs them in the destination order.
+This is an exact change of coordinates.
+
+For older **named** weights set ``legacy: true`` in the Core parameters
+and retain the original gate options. If both options were absent in
+the saved configuration, set ``copy_major: false`` explicitly in both
+``nonlinear_kwargs`` and ``ff_nonlinear_kwargs`` when starting from
+current defaults. For old **recipe** weights use
+:download:`the biased two-block recipe <../../../enerzyme/config/legacy/equflashv2_biased.yaml>`.
+The parameter shapes and path order changed. Loading a subset of a
+checkpoint into the new layout would change its predictions.
+
+Reproduce the checks
+---------------------
+
+Run ``python -m scripts.audit_public_variants`` from the repository root
+with one or more local releases. For MP, export the original TensorFlow
+variables once in an environment that reads the bundle. The audit itself
+uses NumPy and PyTorch.
+
+.. code-block:: python
+
+   import numpy as np
+   import tensorflow as tf
+
+   reader = tf.train.load_checkpoint("MP-2021.2.8-EFS/m3gnet")
+   np.savez("mp.npz", **{
+       k: reader.get_tensor(k) for k in reader.get_variable_to_shape_map()
+       if k.endswith("/.ATTRIBUTES/VARIABLE_VALUE")
+   })
+
+.. code-block:: bash
+
+   python -m scripts.audit_public_variants results.json \\
+       --mp mp.npz --mp-config MP-2021.2.8-EFS/m3gnet.json \\
+       --matter-1m mattersim-v1.0.0-1M.pth --matter-5m mattersim-v1.0.0-5M.pth \\
+       --flash equflashv2-oam.pt
+
+The mapping uses raw model tensors and fitted element tables. For
+`OAM <https://ndownloader.figshare.com/files/65435007>`__ it folds the
+element map and the two scalar linear normalizations into the embedding
+and readout. Optional repeated ``--trajectory`` arguments accept fixed-cell
+NPZ files with Cartesian coordinates ``R``, atomic numbers ``z`` and
+``cell``. The script rebuilds periodic images on the first, middle and last
+frames and compares the bound and native predictions.
+
+The MP weights reproduce the
+`upstream BCC Mo regression <https://github.com/materialyzeai/m3gnet/blob/c00c1be927ea60ab9708ac55c99953a7651d6f27/m3gnet/models/tests/test_model.py>`__
+at 3.30 Å. The two-atom energy is −21.330707 eV (reference −21.3307 eV)
+and the maximum absolute force component is below :math:`10^{-14}` eV/Å.
+This checks one regression value without running TensorFlow inference.
+
+For MatterSim we also evaluated the upstream PyTorch forward pass on
+the same 12 contact geometries per model. The raw weights were loaded
+on CPU. We retained the source's analytic ``sbf.coef``, which is absent
+from these checkpoints. Training-only imports and the JIT decorator
+were omitted. The largest differences were :math:`5.64\times10^{-7}` eV
+and :math:`3.02\times10^{-7}` eV/Å. The upstream radial constants are
+stored in single precision and the two evaluations use different
+numerical forms near the boundary.
+
+For periodic checks we reused the 1 fs OAM trajectories for Si and LiF
+from ``scripts/uno_real_contacts.md``. Each model was evaluated at frames
+0, 50 and 100 of both trajectories. Bound and native predictions agreed
+at absolute and relative tolerances of :math:`10^{-9}`. For OAM the script
+also evaluates the checkpoint via independent dense Clebsch–Gordan
+contractions. Across contacts and periodic frames the maximum absolute
+differences were :math:`1.09\times10^{-8}` eV and
+:math:`1.52\times10^{-8}` eV/Å. The original CUDA kernels were not run.
+
+Cutoff measurements
+--------------------
+
+The CPU FP64 probe moves one atom along :math:`v=(-0.8,-0.6,0)` in a
+four-atom graph. It rebuilds the directed list at :math:`r_c\pm h`.
+The table shows the maximum component of :math:`|F_+-F_-|` in eV/Å.
+The local force audit returned ``guarded`` at all seven boundaries.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Release
+     - Boundary (Å)
+     - :math:`h=10^{-3}` Å
+     - :math:`h=10^{-6}` Å
+   * - MP
+     - 4
+     - 1.81e−4
+     - 1.80e−7
+   * - MP
+     - 5
+     - 3.82e−8
+     - 3.91e−14
+   * - 1M
+     - 4
+     - 3.61e−4
+     - 3.61e−7
+   * - 1M
+     - 5
+     - 2.99e−7
+     - 2.99e−13
+   * - 5M
+     - 4
+     - 8.19e−4
+     - 8.20e−7
+   * - 5M
+     - 5
+     - 2.85e−6
+     - 2.85e−12
+   * - OAM
+     - 6
+     - 1.51e−6
+     - 3.06e−13
+
+At 4 Å the pair is still present, so a smooth pair force can change
+linearly with displacement. The work residual
+:math:`|E_+-E_-+h(F_++F_-)\cdot v|` for the moving atom was below
+:math:`4\times10^{-15}` eV at the smallest step. These are local
+observations with complete neighbor lists. They do not certify other
+topology changes, an active neighbor cap or long-run MD stability.

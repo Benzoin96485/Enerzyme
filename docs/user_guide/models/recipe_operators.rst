@@ -436,7 +436,7 @@ I
      - ``[[raw, gates, left, right], irreps_bilinear_split, mid, {out: Cx0e + Cx1o + Cx2e, copy_major: true}]``
      - :download:`recipe_equflashv2.yaml <../../../enerzyme/config/recipe_equflashv2.yaml>`
    * - :ref:`irreps_channelwise <eq-ir-path>`
-     - ``[message, irreps_channelwise, src, sh, weights, {out: Cx0e, mode: uvu}]``
+     - ``[message, irreps_channelwise, src, sh, weights, {out: Cx0e, mode: uvu, merge: false}]``
      - :download:`recipe_equflashv2.yaml <../../../enerzyme/config/recipe_equflashv2.yaml>`
    * - :ref:`irreps_conditioned <eq-ir-linear>`
      - ``[skip, irreps_conditioned, features, attributes, Cx0e + Cx1o + Cx2e]``

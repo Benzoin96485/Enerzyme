@@ -1,12 +1,41 @@
 # 训练后的模型在截断面上发生了什么
 
+**当前结果**见[公开变体与权重复核](../docs/user_guide/models/recipe_public_variants.rst)。
+现在的 104 份配置中，72 份满足一阶局部条件、27 份有风险、5 份条件未知，还有 9 份可选修改建议。
+旧的 EquFlashV2 告警随默认实现对齐消失，新增的 M3GNet MP 和两个 MatterSim v1.0.0 配置均通过。
+原有 MatGL 和混合注意力变体的诊断保持不变。
+
+### 公开权重的截断和周期复核
+
+用 [复测脚本](audit_public_variants.py) 加载四份模型。MP 变量的导出方法和各权重链接见上方说明。
+`A` 是下文的轨迹目录。`P` 是本地保存发布文件的目录。
+
+```bash
+python -m scripts.audit_public_variants public-variants.json \
+    --mp "$P/mp.npz" --mp-config "$P/MP-2021.2.8-EFS/m3gnet.json" \
+    --matter-1m "$P/mattersim-v1.0.0-1M.pth" --matter-5m "$P/mattersim-v1.0.0-5M.pth" \
+    --flash "$P/equflashv2-oam.pt" \
+    --trajectory "$A/flash-Si-1fs.npz" --trajectory "$A/flash-LiF-1fs.npz"
+```
+
+分别在 4 Å 三体边界、5 Å 材料模型边界和 6 Å OAM 边界重建邻居表。七组扫描的能量功残差在
+$h=10^{-6}$ Å 时均小于 $4\times10^{-15}$ eV。另取 Si 和 LiF 的第 0、50、100 帧，
+四组权重的具名模型和编译路径在 FP64、绝对与相对容差 $10^{-9}$ 下吻合。对 OAM 另用稠密
+Clebsch–Gordan 收缩复核。最大能量差 $1.08\times10^{-8}$ eV，力分量差 $1.52\times10^{-8}$ eV/Å。
+这些检查覆盖局部截断与固定几何，不足以断言任意邻居上限或长轨迹下稳定。
+
+## 旧版基线与 MD17 实验
+
+下面保留 `308848c` 的诊断、当时的候选修改和试验数据。复现实验时用
+`enerzyme/config/legacy/equflashv2_biased.yaml`，旧权重无法直接载入当前默认结构。
+
 在 [101 份配置的静态检查](audit_topology_catalog.py)中，径向投影的偏置和注意力分母都可能破坏连续性。这里分别在有标签的分子构型和公开材料模型的短程 NVE 轨迹上量化影响。所有结论限于列出的权重、几何和轨迹。
 
 - **本地 EquFlashV2 示例。** 训练后，径向投影仍能在截断处产生有限跳变。四种初态均能复现。投影后乘窗并重训使能量偏移随步长减半约缩至四分之一。留出集力 MAE 从 4.162 升到 4.439 kcal/(mol·Å)。
 - **公开 EquFlashV2-OAM。** 作者的径向网络无偏置。周期硅和 LiF 的 16 个定点复算没有检出超出舍入量级的跳变。MgO 在测试时段内没有切换。
 - **公开 EquiformerV3 MPTrj。** 退出或进入的边确实能改变分段最大值。在 505 次切换上，估计的最大值平移影响很小。20 个定点复算的保留边权重差均小于 3e-16。保留结构警告，报告实际影响时同时给出分数差和分母。
 
-## 28 份告警的来源
+## 历史基线的 28 份告警来源
 
 [逐项核对表](../docs/user_guide/models/recipe_continuity_sources.rst)记录了每份 YAML 的触发路径、参考实现版本和适用边界。基线为 `308848c`，采用默认一阶检查。同一份配置只计一次。静态检查回答的是是否具备局部连续性的充分条件，不能据此判定迁移出错或某个公开检查点存在可测的能量跳变。
 
@@ -20,7 +49,7 @@
 - **M3GNet。** [原论文](https://doi.org/10.1038/s43588-022-00349-3)与[原版代码](https://github.com/materialyzeai/m3gnet/blob/c00c1be927ea60ab9708ac55c99953a7651d6f27/m3gnet/models/_m3gnet.py#L147-L159)采用平滑的两体基。[MatGL 的默认配置](https://github.com/materialyzeai/matgl/blob/12de876b2a4a557142bc07ffc9e9e95fe24d105b/src/matgl/models/_m3gnet.py#L55-L102)关闭了平滑选项。本地跟随后者，5 Å 处基函数值趋零，导数可以非零。4 Å 的三体窗不改变这个结论。
 - **MatterSim。** 本地配置交错使用 M3GNet 和 Graphormer，论文补充材料 S1.2 和 S1.3 分开描述这两套架构。[公开 M3GNet](https://github.com/microsoft/mattersim/blob/65aab86a76f60bce5802f749ca99d5b0dab81a0c/src/mattersim/forcefield/m3gnet/m3gnet.py#L35-L51)使用平滑两体基。Graphormer 式 (3) 没有指定中心性线性层的偏置，本地启用了偏置。式 (4) 在 softmax 后乘窗，分母是否跳变还取决于参与归一化的键集合。三条告警均不能直接套到公开权重上。
 
-### EquFlashV2 径向层对照
+### 旧版 EquFlashV2 只换径向层的对照
 
 下面只替换两个块中从 `r1` 到 `weights` 的五条指令。CPU 使用 e3nn 0.5.6，固定种子分别初始化，转双精度后探测三原子体系。两侧位移各为 1e-5 Å 时，绝对功残差由 7.89e-2 降至 4.95e-15，单位为模型能量。这是结构对照，两次初始化不共享权重。它既不测重训精度，也不转换已有检查点。
 
@@ -29,7 +58,7 @@ import torch
 from scripts.audit_topology_limits import CONFIG, build_model, contact_scan, load_model_document
 
 for reference_radial in (False, True):
-    _, entry = load_model_document(CONFIG / "recipe_equflashv2.yaml")
+    _, entry = load_model_document(CONFIG / "legacy/equflashv2_biased.yaml")
     params = entry["build_params"]
     if reference_radial:
         for name in ("hidden", "final"):
@@ -43,7 +72,7 @@ for reference_radial in (False, True):
     print(reference_radial, result["audit"]["status"], result["curves"][-1])
 ```
 
-## 编译器如何给出建议
+## 编译器如何给出建议（历史基线）
 
 对 101 份配置执行一阶静态诊断，68 份达到局部充分条件，28 份存在结构风险，5 份需要上游输入条件。相比初次检查，原有的 54 份通过和 26 份风险均保留。原来证据不足的 21 份中有 14 份满足局部条件，2 份检出结构风险。
 
@@ -94,7 +123,7 @@ GemNet-OC 的 10 原子实验令两个不同元素在 3.2 Å 交换顺序。程�
 
 使用 [MD17 aspirin](https://www.sgdml.org/#datasets) 的 21 个原子和原始单位。保留帧 0–255，随机从帧号至少 4096 的部分无放回抽取 950 个训练和 50 个验证构型。只用训练集计算能量均值和标准差。两个模型均从种子 2026 开始，AdamW、批量 8、3000 步，每 200 步检查验证力 MAE。两者都选中了第 3000 步。训练用 V100 和 FP32。重放与 NVE 使用 CPU FP64。一个训练种子无法估计跨训练运行的方差。
 
-[两层 32 通道示例](../enerzyme/config/recipe_equflashv2.yaml)的径向输入已经带有 5.5–6 Å 的 XPLOR 窗 $w$。记该输入为 $b$，三次带偏置仿射映射及中间的 SiLU 为 $g$。当 $r$ 趋近 6 Å 时，$b$ 趋近零，$g(0)$ 仍可非零。第二种设计在两个块内都把张量积的逐边权重从 $g(b)$ 改为 $w g(b)$。此举也改变了过渡区内的函数值。
+[两层 32 通道示例](../enerzyme/config/legacy/equflashv2_biased.yaml)的径向输入已经带有 5.5–6 Å 的 XPLOR 窗 $w$。记该输入为 $b$，三次带偏置仿射映射及中间的 SiLU 为 $g$。当 $r$ 趋近 6 Å 时，$b$ 趋近零，$g(0)$ 仍可非零。第二种设计在两个块内都把张量积的逐边权重从 $g(b)$ 改为 $w g(b)$。此举也改变了过渡区内的函数值。
 
 [重放程序](audit_aspirin_contacts.py)在相同的 256 帧上比较三种情形。每行都探测了全部 50 个切换。能量单位为 kcal/mol，力单位为 kcal/(mol·Å)。最后两列使用下文的细探针。
 
@@ -190,7 +219,7 @@ for frame in 64 128 192; do
     python -m scripts.audit_aspirin_contacts "$D" "$A" --replica "$frame"
 done
 python -m scripts.audit_aspirin_contacts "$D" "$A" --check-routes
-python -m enerzyme.models.mp.recipe enerzyme/config/recipe_equflashv2.yaml \
+python -m enerzyme.models.mp.recipe enerzyme/config/legacy/equflashv2_biased.yaml \
     --continuity --suggest --trajectory "$A/aspirin-raw-0.5fs.npz" \
     --checkpoint "$A/equflashv2.pt" --energy-scale std --energy-balance \
     --energy-tolerance 1e-5 > "$A/diagnosis.json"

@@ -127,6 +127,9 @@ def geometry_ports(spec):
             basis = t["basis"]
             expected = "zonal" if receiver else "spherical_bessel"
             fields = {"kind", "degrees"} if receiver else {"kind", "degrees", "exponent"}
+            if receiver and isinstance(basis, dict) and basis.get("kind") == "zonal" and "radial" in basis:
+                fields.add("radial")
+                _require(_name(basis["radial"]), "zonal radial must name an auxiliary radial input")
             _require(
                 isinstance(basis, dict)
                 and set(basis) == fields
@@ -141,7 +144,7 @@ def geometry_ports(spec):
             ports["angular"] = Port("triplet", "0e", width)
             if legendre:
                 ports["triplet_target"] = Port("triplet", "rows:edge", 1)
-            elif receiver:
+            elif receiver and "radial" not in basis:
                 # The external basis has one bank of radial functions per degree.
                 ports["rbf"] = Port("edge", "0e", width)
     if "neighbors" in spec or neighbors.bounded(spec):
@@ -162,6 +165,10 @@ def geometry_ports(spec):
             "expected a unique radial input name and positive width",
         )
         ports[entry["name"]] = Port("edge", "0e", entry["width"])
+    source = spec.get("triplets", {}).get("basis", {}).get("radial")
+    if source:
+        _require(any(r["name"] == source and r["width"] == ports["angular"].width for r in additional),
+                 "zonal radial input must have degrees * num_rbf channels")
     if any(key in spec for key in ("edge_views", "angle_views", "torsion_views")):
         from .views import add_ports
 

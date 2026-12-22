@@ -144,6 +144,44 @@ def _pack(core, pos, embedding=None):
     }
 
 
+def test_new_gates_cannot_mix_degrees_with_a_legacy_split():
+    from enerzyme.models.equflash.interaction_v2 import BiLinearGate
+
+    layout = "2x0e+2x1o+2x2e"
+    assert BiLinearGate(layout, separate=True).copy_major
+    with pytest.raises(ValueError, match="copy_major"):
+        BiLinearGate(layout, separate=True, copy_major=False)
+
+
+def test_imported_gate_projection_preserves_both_factors():
+    from e3nn import o3
+    from enerzyme.models.mp.equivariant.e3nn.channelwise import bilinear_factors
+    from scripts.audit_public_variants import _copy_gate_projection
+
+    left = o3.Irreps("6x0e+8x1o+4x2e")
+    grouped = o3.Linear(left, "16x0e+4x1o+4x2e").double()
+    copies = o3.Linear(left, "16x0e+2x1o+2x2e+2x1o+2x2e").double()
+    with torch.no_grad():
+        _copy_gate_projection(copies, grouped)
+    x = torch.randn(5, left.dim, dtype=torch.double)
+    original, loaded = grouped(x), copies(x)
+    torch.testing.assert_close(original[:, :16], loaded[:, :16])
+    layout = ((2, 3), (2, 5))
+    torch.testing.assert_close(
+        bilinear_factors(original[:, 16:], 2, layout, False),
+        bilinear_factors(loaded[:, 16:], 2, layout, True),
+    )
+
+
+def test_deep_bilinear_layout_keeps_natural_parity_and_independent_paths():
+    core = _core(num_layers=6, lmax=2).double()
+    assert all(str(s) == "4x0e+4x1o+4x2e" for s in core.irreps_schedule[1:-1])
+    block = core.blocks[1].interaction
+    assert len(block.conv.tp.irreps_out) == 11
+    assert len(block.nonlinear.tp.irreps_out) == 7
+    assert torch.count_nonzero(block.conv.radial(torch.zeros(1, core.num_rbf, dtype=torch.double))) == 0
+
+
 def test_equflash_scalar_features_are_rotation_and_translation_invariant():
     torch.manual_seed(0)
     core = _core()
@@ -395,7 +433,6 @@ def test_nequip_interaction_honors_after_nonlinear():
 
 
 def test_copy_major_bilinear_gate_preserves_wigner_action_across_degrees():
-    from e3nn import o3
     from enerzyme.models.equflash.interaction_v2 import BiLinearGate
 
     torch.manual_seed(73)

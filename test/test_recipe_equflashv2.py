@@ -14,6 +14,7 @@ from scripts.core_harness import build, forward, make_batch, random_molecules
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config" / "recipe_equflashv2.yaml"
+LEGACY = CONFIG.parent / "legacy/equflashv2_biased.yaml"
 
 
 def _match(native, recipe):
@@ -33,9 +34,12 @@ def _match(native, recipe):
         conv = layer.conv
         assert conv.denominator.item() == 1.0 and not conv.denominator.requires_grad
         constants.add(conv.denominator)
-        copy(conv.radial.net[0], fn.op_r1)
-        copy(conv.radial.net[2], fn.op_r2)
-        copy(conv.radial.net[4], fn.op_weights)
+        if conv.legacy:
+            copy(conv.radial.net[0], fn.op_r1)
+            copy(conv.radial.net[2], fn.op_r2)
+            copy(conv.radial.net[4], fn.op_weights)
+        else:
+            copy(conv.radial, fn.op_weights)
         copy(conv.tp, fn.op_message)
         copy(layer.linear_mid, fn.op_mid)
         copy(layer.linear_out, fn.op_project)
@@ -56,14 +60,20 @@ def _models(device, copy_major=True):
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(24)
         params, layers = default_params("equflashv2")
-        if copy_major:
-            core = next(layer["params"] for layer in layers if layer["name"] == "Core")
-            for key in ("nonlinear_kwargs", "ff_nonlinear_kwargs"):
-                core[key] = {"copy_major": True}
+        core = next(layer["params"] for layer in layers if layer["name"] == "Core")
+        for key in ("nonlinear_kwargs", "ff_nonlinear_kwargs"):
+            assert core[key] == {"copy_major": True}
+            if not copy_major:
+                del core[key]
         native = build("equflashv2", layers, params).double().to(device)
+    return _variants(native, device, CONFIG, True)
+
+
+def _variants(native, device, config, copy_major):
+    with torch.random.fork_rng(devices=[]):
         variants = []
         for optimize in (False, True):
-            ff = YamlHandler(CONFIG).read_yaml().Modelhub.internal_FFs.FF01
+            ff = YamlHandler(config).read_yaml().Modelhub.internal_FFs.FF01
             params = dict(ff.build_params, optimize=optimize)
             if not copy_major:
                 for op in params["recipe"]["blocks"]["hidden"]["ops"]:
@@ -73,10 +83,24 @@ def _models(device, copy_major=True):
             assert recipe.schedule == [0, 1]
             assert not recipe._scripted_force_kernels
             assert recipe.is_parity == copy_major
-            assert [len(g) for g in explain_layers(recipe)["projections"]] == ([2] if optimize else [])
+            assert [len(g) for g in explain_layers(recipe)["projections"]] == ([2] if optimize and config == LEGACY else [])
             variants.append((recipe, _match(native, recipe)))
         variants[1][0].load_state_dict(variants[0][0].state_dict(), strict=True)
     return native, variants
+
+
+def _legacy_models(device, copy_major):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(24)
+        params, layers = default_params("equflashv2")
+        core = next(layer["params"] for layer in layers if layer["name"] == "Core")
+        core.update(
+            legacy=True, nonlinear_kwargs={"copy_major": copy_major}, ff_nonlinear_kwargs={"copy_major": copy_major}
+        )
+        native = build("equflashv2", layers, params).double().to(device)
+    return _variants(native, device, LEGACY, copy_major)
 
 
 @pytest.fixture(scope="module", params=["cpu", "cuda"])
@@ -86,7 +110,15 @@ def models(request):
 
 @pytest.fixture(scope="module", params=["cpu", "cuda"])
 def legacy(request):
-    return _models(request.param, copy_major=False)
+    return _legacy_models(request.param, copy_major=False)
+
+
+def test_legacy_copy_major():
+    _compare(_legacy_models("cpu", True), "asymmetric")
+
+
+def test_current_gate_defaults():
+    _compare(_models("cpu", copy_major=False), "asymmetric")
 
 
 def _batch(case, device):
@@ -167,7 +199,7 @@ def test_equflashv2_bilinear_inputs(models):
     assert len(reference) == 2
     for left, right, weights in reference:
         assert left.shape[1] == 8 * 32 and right.shape[1] == 9 * 32
-        assert weights.shape[1] == 5 * 32 and weights.norm() > 0
+        assert weights.shape[1] == 7 * 32 and weights.norm() > 0
         assert (right[:, :32] == 1).all()
     torch.testing.assert_close(actual, reference, atol=1e-10, rtol=1e-10)
 
@@ -188,7 +220,7 @@ def test_equflashv2_copy_major_symmetry(models):
 
 
 def _spec():
-    params = load_recipe(CONFIG)["Modelhub"]["internal_FFs"]["FF01"]["build_params"]
+    params = load_recipe(LEGACY)["Modelhub"]["internal_FFs"]["FF01"]["build_params"]
     return dict(
         params["recipe"],
         channels=params["dim_embedding"],

@@ -124,14 +124,15 @@ def build_stack(core, layers):
     if len(expansions) != 1 + len(extra):
         raise ValueError("expected one primary RBF plus one expansion per radial_inputs entry")
     primary = expansions[0]
-    if basis.get("kind") == "zonal" and not (
-        isinstance(primary, SphericalBesselBasis)
-        and primary.max_l == basis["degrees"]
-        and primary.num_rbf == spec["num_rbf"]
-        and primary.cutoff_sr == spec["cutoff"]
-    ):
-        raise ValueError("zonal triplets require a matching primary SphericalBesselRBF")
-    if basis.get("kind") != "zonal" and _radial_width(primary) != spec["num_rbf"]:
+    if basis.get("kind") == "zonal":
+        zonal = primary
+        if "radial" in basis:
+            zonal = next(m for m, entry in zip(expansions[1:], extra) if entry["name"] == basis["radial"])
+        if not (isinstance(zonal, SphericalBesselBasis) and zonal.max_l == basis["degrees"]
+                and zonal.num_rbf == spec["num_rbf"] and zonal.cutoff_sr == spec["cutoff"]):
+            slot = basis.get("radial", "primary")
+            raise ValueError(f"zonal triplets require a matching {slot} SphericalBesselRBF")
+    if (basis.get("kind") != "zonal" or "radial" in basis) and _radial_width(primary) != spec["num_rbf"]:
         raise ValueError("primary RBF width must match num_rbf")
     for m, entry in zip(expansions[1:], extra):
         if _radial_width(m) != entry["width"]:
@@ -204,6 +205,7 @@ class Geometry(nn.Module):
         options = spec.get("triplets", {})
         basis = options["basis"] if "angular" in fixed else {}
         self.degrees = basis.get("degrees")
+        self.zonal_radial = basis.get("radial")
         self.legendre = basis.get("kind") == "legendre"
         self.cosine = basis.get("kind") == "gaussian_cosine"
         if self.cosine:
@@ -214,6 +216,8 @@ class Geometry(nn.Module):
         self.cutoff = options.get("cutoff", spec["cutoff"])
         self.exponent = options["window_exponent"] if "triplet_window" in fixed else None
         radial_fields = fixed | {view.get("radial", "rbf") for view in spec.get("edge_views", {}).values()}
+        if self.zonal_radial:
+            radial_fields = radial_fields | {self.zonal_radial}
         self.fields = tuple((r["name"], r["width"]) for r in spec.get("radial_inputs", ()) if r["name"] in radial_fields)
         ports = geometry_ports(spec)
         vector = ports.get("atom_vector_embedding")
@@ -328,7 +332,8 @@ class Geometry(nn.Module):
         elif self.degrees is not None:
             angles = bond_angle(ctx.vec, outgoing, incoming)
             ctx.cache["recipe_input", "angular"] = joint_zonal_basis(
-                ctx.rbf, angles, incoming, self.degrees, self.radial
+                ctx.cache["recipe_input", self.zonal_radial] if self.zonal_radial else ctx.rbf,
+                angles, incoming, self.degrees, self.radial
             )
         if self.exponent is not None:
             w = polynomial_envelope(ctx.dist, self.cutoff, self.exponent)
