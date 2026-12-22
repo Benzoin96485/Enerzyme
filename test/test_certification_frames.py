@@ -1,0 +1,123 @@
+"""Streaming, joint tests and safe recovery of long offline frame runs."""
+
+import json
+import sys
+
+import pytest
+import torch
+
+from enerzyme import certify, certify_frames
+from enerzyme.certification import load_model
+
+WATER = dict(Za=[8, 1, 1], Ra=[[0., 0., 0.], [.94, .05, 0.], [-.2, .97, .03]])
+PAIR = dict(Za=[1, 1], Ra=[[0., 0., 0.], [.76, .04, 0.]])
+SETTINGS = dict(method="sampled", pairs=1, init_seed=105, dtype=torch.double)
+
+
+def test_one_build_reuse_and_report_recovery(tmp_path, monkeypatch):
+    from enerzyme.certification import frames
+
+    path = tmp_path / "trace.jsonl"
+    model = load_model("schnet", init_seed=105)
+    settings = dict(model=model, method="sampled", pairs=2, output=path)
+    first, = certify_frames(dataset=[WATER], **settings)
+    assert first.metadata["frame"] == 0
+    prefix = path.read_bytes()
+    calls = []
+
+    def counted(model, data, **options):
+        calls.append(data)
+        return certify(model, data, **options)
+
+    monkeypatch.setattr(frames, "certify", counted)
+    reports = list(certify_frames(dataset=iter([WATER, PAIR]), resume=True, **settings))
+    assert calls == [PAIR] and first.to_json() == reports[0].to_json()
+    assert [r.metadata["frame"] for r in reports] == [0, 1]
+    assert path.read_bytes().startswith(prefix)
+    complete = path.read_bytes()
+    again = list(certify_frames(dataset=[WATER, PAIR], resume=True, **settings))
+    assert len(again) == 2 and calls == [PAIR]
+    with pytest.raises(FileExistsError):
+        list(certify_frames(dataset=[PAIR], **settings))
+    for change in ({"dataset": [PAIR]}, {"dataset": [WATER]}, {"pairs": 3},
+                   {"model": load_model("schnet", init_seed=106)}):
+        with pytest.raises(ValueError, match="match|more frames"):
+            list(certify_frames(**{**settings, "dataset": [WATER, PAIR], "resume": True, **change}))
+    assert path.read_bytes() == complete
+
+
+def test_interrupted_run_and_incomplete_or_edited_record(tmp_path):
+    path = tmp_path / "report.jsonl"
+
+    def interrupted():
+        yield WATER
+        raise RuntimeError("interrupted")
+
+    with pytest.raises(RuntimeError, match="interrupted"):
+        list(certify_frames("schnet", interrupted(), output=path, **SETTINGS))
+    initial = path.read_text()
+    assert initial.endswith("\n") and len(initial.splitlines()) == 1
+    for damaged in (initial[:-1], initial.replace('"status": "sampled"', '"status": "certified"'), "{}\n"):
+        path.write_text(damaged)
+        with pytest.raises(ValueError, match="Incomplete|checksum|intact"):
+            list(certify_frames("schnet", [WATER], output=path, resume=True, **SETTINGS))
+        assert path.read_text() == damaged
+
+
+def test_frame_selection_is_streaming_and_follows_input_order():
+    def stream():
+        yield WATER
+        yield PAIR
+        yield WATER
+        raise AssertionError("requested indices are already complete")
+
+    reports = list(certify_frames("schnet", stream(), indices=[2, 0], **SETTINGS))
+    assert [r.metadata["frame"] for r in reports] == [0, 2]
+    assert all(r.metadata["dtypes"] == ["torch.float64"] for r in reports)
+    for bad in ([], [1, 1], [-1], [3], [True], [.0]):
+        with pytest.raises(ValueError):
+            list(certify_frames("schnet", [WATER], indices=bad, **SETTINGS))
+    for invalid in (dict(joint=True), dict(resume=True), dict(method="static")):
+        with pytest.raises(ValueError):
+            list(certify_frames("schnet", [WATER], **{**SETTINGS, **invalid}))
+
+
+def test_one_probability_statement_across_the_selected_graphs(tmp_path):
+    path = tmp_path / "joint.jsonl"
+    opts = dict(method="risk", tolerance={"Fa": .1}, max_probability=.5, init_seed=105)
+    one = certify("schnet", [WATER, PAIR], **opts)
+    two, = certify_frames("schnet", [PAIR, WATER, PAIR], indices=[1, 2], joint=True, output=path, **opts)
+    assert two.evidence == one.evidence
+    assert two.metadata["frames"] == [1, 2]
+    assert two.evidence["frames"] == 2 and two.evidence["pairs"] == 5
+    assert [g["atoms"] for g in two.metadata["graphs"]] == [3, 2]
+    assert json.loads(path.read_text())["status"] == "statistical_pass"
+    with pytest.raises(ValueError, match="at least one graph"):
+        certify("schnet", [], **opts)
+
+
+def test_cli_risk_exit_and_resume(tmp_path, monkeypatch, capsys):
+    from enerzyme.cli import main
+
+    data = tmp_path / "data.json"
+    data.write_text(json.dumps([PAIR, WATER]))
+    output = tmp_path / "report.jsonl"
+    args = ["enerzyme", "certify", "schnet", "--init-seed", "105", "--dataset", str(data)]
+
+    def run(*options):
+        monkeypatch.setattr(sys, "argv", [*args, *options])
+        return main()
+
+    test = ["--method", "risk", "--tolerance", "Fa=.1", "--require-statistical-pass",
+            "--joint-frames", "--all-frames", "--json", "--max-probability", ".5"]
+    assert run(*test) == 0
+    assert json.loads(capsys.readouterr().out)["metadata"]["frames"] == [0, 1]
+    assert run(*test, "--pairs", "1") == 1
+    sampled = ["--method", "sampled", "--pairs", "1", "--output", str(output)]
+    assert run(*sampled) == 0
+    assert run(*sampled, "--resume", "--all-frames") == 0
+    assert len(output.read_text().splitlines()) == 2
+    for invalid in ([*test, "--require-pass"], [*test, "--resume"], [*sampled, "--joint-frames"],
+                    [*sampled, "--require-statistical-pass"]):
+        with pytest.raises(SystemExit, match="2"):
+            run(*invalid)

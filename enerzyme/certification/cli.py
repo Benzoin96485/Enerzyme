@@ -1,12 +1,11 @@
 """Command-line front end for single-graph reports."""
 
 import json
-import sys
-from contextlib import nullcontext
 from pathlib import Path
 
 from .api import METHODS, certify
 from .inputs import load_model
+from .frames import certify_frames, frames
 
 
 def _source_arguments(parser):
@@ -34,8 +33,15 @@ def add_arguments(subparsers):
     _source_arguments(parser)
     parser.add_argument("--method", choices=METHODS, default="static")
     parser.add_argument("--observables", nargs="+", choices=("E", "Fa"), default=["E", "Fa"])
-    parser.add_argument("--require-pass", action="store_true",
-                        help="exit 1 unless every selected static check or rigorous budget is certified")
+    gate = parser.add_mutually_exclusive_group()
+    gate.add_argument("--require-pass", action="store_true",
+                      help="exit 1 unless every selected static check or rigorous budget is certified")
+    gate.add_argument("--require-statistical-pass", action="store_true",
+                      help="exit 1 unless the risk test passes, with no worst-case guarantee")
+    parser.add_argument("--joint-frames", action="store_true",
+                        help="test one risk budget across all selected graphs simultaneously")
+    parser.add_argument("--resume", action="store_true",
+                        help="verify and reuse a completed prefix of the numerical --output report")
     parser.add_argument("--precision-policy", type=Path, help="apply a validated Enerzyme precision policy")
     group = parser.add_argument_group("static checks")
     group.add_argument("--symmetry", choices=("SO(3)", "O(3)", "SE(3)", "E(3)"), default="SO(3)")
@@ -84,55 +90,6 @@ def add_arguments(subparsers):
     precision.add_argument("--no-downcast", action="store_true", help="exclude FP32 policies for FP64 models")
 
 
-def _read(path):
-    suffix = path.suffix.lower()
-    if suffix == ".json":
-        frames = json.loads(path.read_text())
-        yield from frames if isinstance(frames, list) else [frames]
-    elif suffix == ".jsonl":
-        with path.open() as f:
-            for line in f:
-                if line.strip():
-                    yield json.loads(line)
-    elif suffix in (".xyz", ".extxyz"):
-        from ase.io import iread
-
-        for atoms in iread(path, index=":", format="extxyz"):
-            if atoms.pbc.any():
-                raise ValueError("Supply an explicit graph with Cartesian image offsets for periodic inputs.")
-            frame = dict(Ra=atoms.positions, Za=atoms.numbers)
-            if "charge" in atoms.info:
-                frame["Q"] = atoms.info["charge"]
-            multiplicity = atoms.info.get("multiplicity", atoms.info.get("spin"))
-            if multiplicity is not None:
-                frame["S"] = multiplicity - 1
-            for key in ("hoh_o_mask", "Q_init_a", "S_init_a"):
-                if key in atoms.arrays:
-                    frame[key] = atoms.arrays[key]
-            yield frame
-    else:
-        raise ValueError("Use XYZ, extended XYZ, graph JSON or JSON Lines.")
-
-
-def frames(path, selected, all_frames):
-    """Read in dataset order without materializing the trajectory."""
-    if path is None:
-        raise ValueError("Select --dataset for numerical analysis.")
-    if selected is not None and (min(selected) < 0 or len(set(selected)) != len(selected)):
-        raise ValueError("Use distinct nonnegative frame indices.")
-    pending = set(selected or [0])
-    seen = False
-    for index, frame in enumerate(_read(path)):
-        seen = True
-        if all_frames or index in pending:
-            yield index, frame
-            pending.discard(index)
-        if not all_frames and not pending:
-            return
-    if not seen or (not all_frames and pending):
-        raise ValueError("Empty dataset or missing requested frame indices.")
-
-
 def _limits(items, fields):
     result = {}
     for item in items:
@@ -177,6 +134,10 @@ def _options(args):
     if args.require_pass and not (args.method == "static" or (
             args.method == "rigorous" and tolerance.keys() == set(args.observables))):
         raise ValueError("--require-pass needs static checks or rigorous tolerances for all selected observables.")
+    if (args.require_statistical_pass or args.joint_frames) and args.method != "risk":
+        raise ValueError("--require-statistical-pass and --joint-frames apply only to risk tests.")
+    if args.resume and (not args.output or args.method == "static" or args.joint_frames):
+        raise ValueError("--resume requires a numerical per-frame --output file.")
     return dict(method=args.method, symmetry=args.symmetry, observables=args.observables,
                 tolerance=tolerance, **result)
 
@@ -233,9 +194,7 @@ def run(args):
                 raise ValueError("Choose a numerical --method to evaluate a dataset.")
             if args.checkpoint is None and args.init_seed is None:
                 args.init_seed = 105
-            rows = [(None, None)]
-        elif not selecting:
-            rows = frames(args.dataset, args.frames, args.all_frames)
+
         def build(dtype):
             return load_model(args.source, checkpoint=args.checkpoint, ff_id=args.ff,
                               init_seed=args.init_seed, weights=args.weights, device=args.device,
@@ -252,17 +211,24 @@ def run(args):
             from ..models.mp.rotation_precision import apply_rotation_precision
 
             model = apply_rotation_precision(model, json.loads(args.precision_policy.read_text()))
+        if args.method == "static":
+            report = certify(model, **options)
+            if args.output:
+                with args.output.open("x", encoding="utf8") as out:
+                    print(report.to_json(), file=out)
+            reports = (report,)
+        else:
+            reports = certify_frames(model, args.dataset, indices=None if args.all_frames else args.frames or [0],
+                                     output=args.output, resume=args.resume, joint=args.joint_frames, **options)
         status = 0
-        with (args.output.open("x", encoding="utf8") if args.output else nullcontext(sys.stdout)) as out:
-            for frame, data in rows:
-                report = certify(model, data, **options)
-                if frame is not None:
-                    report.metadata["frame"] = frame
-                print(report.to_json() if args.json or args.output else report.summary(), file=out, flush=True)
-                if report.status == "unsupported":
-                    status = 2
-                elif args.require_pass and report.status != "certified":
-                    status = max(status, 1)
+        for report in reports:
+            if not args.output:
+                print(report.to_json() if args.json else report.summary(), flush=True)
+            if report.status == "unsupported":
+                status = 2
+            elif ((args.require_pass and report.status != "certified")
+                  or (args.require_statistical_pass and report.status != "statistical_pass")):
+                status = max(status, 1)
         return status
     except (OSError, ValueError, TypeError, RuntimeError, KeyError, ImportError, yaml.YAMLError) as error:
         args.certification_parser.error(str(error))

@@ -1,8 +1,8 @@
 """Enerzyme neural interatomic potentials."""
 
-from .certification import certify
+from .certification import certify, certify_frames
 
-__all__ = ["certify", "compile_rotation_precision", "apply_rotation_precision"]
+__all__ = ["certify", "certify_frames", "compile_rotation_precision", "apply_rotation_precision"]
 
 
 def __getattr__(name):

@@ -1,0 +1,185 @@
+"""Stream a selected set of molecular graphs with resumable JSON Lines output."""
+
+from contextlib import contextmanager, nullcontext
+from hashlib import sha256
+import json
+from os import PathLike
+from pathlib import Path
+
+from .api import _graph_metadata, _resolve, certify
+from .inputs import molecular_graph
+from .report import CertificationReport
+
+
+def _read(path):
+    suffix = path.suffix.lower()
+    if suffix == ".json":
+        frames = json.loads(path.read_text())
+        yield from frames if isinstance(frames, list) else [frames]
+    elif suffix == ".jsonl":
+        with path.open() as f:
+            for line in f:
+                if line.strip():
+                    yield json.loads(line)
+    elif suffix in (".xyz", ".extxyz"):
+        from ase.io import iread
+
+        for atoms in iread(path, index=":", format="extxyz"):
+            if atoms.pbc.any():
+                raise ValueError("Supply an explicit graph with Cartesian image offsets for periodic inputs.")
+            frame = dict(Ra=atoms.positions, Za=atoms.numbers)
+            if "charge" in atoms.info:
+                frame["Q"] = atoms.info["charge"]
+            multiplicity = atoms.info.get("multiplicity", atoms.info.get("spin"))
+            if multiplicity is not None:
+                frame["S"] = multiplicity - 1
+            for key in ("hoh_o_mask", "Q_init_a", "S_init_a"):
+                if key in atoms.arrays:
+                    frame[key] = atoms.arrays[key]
+            yield frame
+    else:
+        raise ValueError("Use XYZ, extended XYZ, graph JSON or JSON Lines.")
+
+
+def frames(path, selected, all_frames):
+    """Read in dataset order without materializing the trajectory."""
+    if path is None:
+        raise ValueError("Select --dataset for numerical analysis.")
+    if selected is not None:
+        selected = list(selected)
+        if (not selected or any(type(i) is not int or i < 0 for i in selected)
+                or len(set(selected)) != len(selected) or all_frames):
+            raise ValueError("Use distinct nonnegative frame indices or select all frames.")
+    pending = set(selected or [0])
+    seen = False
+    if isinstance(path, dict):
+        path = [path]
+    source = _read(Path(path)) if isinstance(path, (str, PathLike)) else path
+    for index, frame in enumerate(source):
+        seen = True
+        if all_frames or index in pending:
+            yield index, frame
+            pending.discard(index)
+        if not all_frames and not pending:
+            return
+    if not seen or (not all_frames and pending):
+        raise ValueError("Empty dataset or missing requested frame indices.")
+
+
+def _digest(value):
+    # Normalize tuples and non-string JSON keys before sorting.
+    normalized = json.loads(json.dumps(value, allow_nan=False))
+    return sha256(json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _request(model, method, options):
+    from ..models.mp.precision_identity import _option
+    from ..models.mp.rotation_precision import _identity
+
+    settings = dict(options)
+    reference = settings.pop("reference", None)
+    for key in ("witness", "direction"):
+        if hasattr(settings.get(key), "tolist"):
+            settings[key] = settings[key].tolist()
+    versions = {}
+    if method in ("rigorous", "roundoff"):
+        from importlib.metadata import PackageNotFoundError, version
+
+        try:
+            versions["python-flint"] = version("python-flint")
+        except PackageNotFoundError:
+            versions["python-flint"] = None
+    return _digest(dict(version=1, method=method, options=_option(settings), backend=versions,
+                        model=_identity(model), reference=_identity(reference) if reference is not None else None))
+
+
+@contextmanager
+def _journal(output, resume):
+    """Never truncate. Take a single-writer lock where POSIX locks are available."""
+    path = Path(output)
+    if resume and (path.is_symlink() or (path.exists() and not path.is_file())):
+        raise ValueError("Resume requires a regular JSON Lines report file.")
+    with path.open("a+" if resume else "x+", encoding="utf8") as file:
+        try:
+            from fcntl import flock, LOCK_EX, LOCK_NB
+        except ImportError:
+            if resume:
+                raise ValueError("Resume requires file locking on this platform.") from None
+        else:
+            flock(file, LOCK_EX | LOCK_NB)
+        file.seek(0)
+        yield file
+
+
+def _restore(line, request, frame, graph):
+    if not line.endswith("\n"):
+        raise ValueError("Incomplete final report line. Preserve the file and copy complete lines to a new file.")
+    try:
+        item = json.loads(line)
+        metadata = item["metadata"]
+        checksum = metadata.pop("record_sha256")
+        if checksum != _digest(item) or item.pop("schema_version") != 1:
+            raise ValueError("Invalid report checksum or schema version.")
+        if (metadata["frame"] != frame or metadata["request_sha256"] != request
+                or metadata["graph_sha256"] != graph):
+            raise ValueError("The saved prefix does not match the frame, graph, options, model or runtime.")
+        metadata["record_sha256"] = checksum
+        return CertificationReport(**item)
+    except (TypeError, KeyError, json.JSONDecodeError) as exc:
+        raise ValueError("Expected an intact Enerzyme JSON Lines report.") from exc
+
+
+def certify_frames(model, dataset, *, method, indices=None, output=None, resume=False, joint=False,
+                   checkpoint=None, ff_id="FF01", init_seed=None, dtype=None, device=None,
+                   weights="inference", **options):
+    """Yield one report per selected frame, in dataset order.
+
+    Pass a graph iterable or an XYZ, extended XYZ, JSON or JSON Lines path.
+    All frames are processed by default. With output, flush each report to a
+    new JSON Lines file. With resume=True, yield a matching completed prefix
+    from that file and append missing frames. Only reuse trusted reports
+    from the same code and environment. An incomplete line is never silently
+    discarded. Keep model weights, behavior and options fixed while iterating.
+
+    Use method="risk", joint=True to materialize the selected graphs and
+    test one predeclared event across them in a single report. Otherwise
+    confidence statements apply to each frame individually.
+    """
+    if method == "static":
+        raise ValueError("Use certify without a dataset for static checks.")
+    if joint and method != "risk":
+        raise ValueError("A joint test across frames requires the risk method.")
+    if resume and (output is None or joint):
+        raise ValueError("Resume requires a per-frame output path.")
+    model = _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights)
+    rows = frames(dataset, indices, indices is None)
+    request = _request(model, method, options) if output is not None and not joint else None
+    with (_journal(output, resume) if output is not None else nullcontext()) as file:
+        if joint:
+            ids, graphs = zip(*rows)
+            report = certify(model, graphs, method=method, **options)
+            report.metadata["frames"] = list(ids)
+            if file is not None:
+                file.write(report.to_json()+"\n")
+                file.flush()
+            yield report
+            return
+        reading = resume
+        for index, data in rows:
+            if reading:
+                line = file.readline()
+                if line:
+                    graph = _graph_metadata(molecular_graph(data))["graph_sha256"]
+                    yield _restore(line, request, index, graph)
+                    continue
+                reading = False
+            report = certify(model, data, method=method, **options)
+            report.metadata["frame"] = index
+            if file is not None:
+                report.metadata["request_sha256"] = request
+                report.metadata["record_sha256"] = _digest(report.to_dict())
+                file.write(report.to_json()+"\n")
+                file.flush()
+            yield report
+        if reading and file.readline():
+            raise ValueError("The saved report contains more frames than the requested selection.")

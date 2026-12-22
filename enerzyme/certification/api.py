@@ -91,7 +91,8 @@ def _risk(model, data, fields, tolerance, *, reference=None, change_tolerance=No
     checks = {k: dict(threshold=v, max=evidence["maxima"][k], exceedances=evidence["exceedances"][k])
               for k, v in thresholds.items()}
     status = "statistical_pass" if evidence["accepted"] else "inconclusive"
-    return CertificationReport("risk", status, "SO(3) joint exceedance probability on one graph, model units",
+    scope = f"SO(3) joint exceedance probability over {evidence['frames']} fixed graph(s), model units"
+    return CertificationReport("risk", status, scope,
                                checks, evidence, [evidence["assumption"]])
 
 
@@ -196,6 +197,13 @@ def _tolerances(fields, tolerance):
     return dict(tolerance)
 
 
+def _graph_metadata(data):
+    import torch
+
+    return dict(atoms=len(data["Za"]), edges=len(data["idx_i"]),
+                graph_sha256=tensor_digest((k, v) for k, v in data.items() if torch.is_tensor(v)))
+
+
 def _metadata(model, data):
     import torch
 
@@ -204,20 +212,38 @@ def _metadata(model, data):
     meta.update(getattr(model, "_certification_source", {}))
     if data is not None:
         floats = [v for v in (*model.parameters(), *model.buffers()) if v.is_floating_point()]
-        meta.update(atoms=len(data["Za"]), edges=len(data["idx_i"]), force_norm="frobenius", units="model",
+        meta.update(force_norm="frobenius", units="model",
                     devices=sorted({str(v.device) for v in floats}), dtypes=sorted({str(v.dtype) for v in floats}),
-                    graph_sha256=tensor_digest((k, v) for k, v in data.items() if torch.is_tensor(v)),
                     tensors_sha256=tensor_digest([*model.named_parameters(), *model.named_buffers()]))
+        if isinstance(data, tuple):
+            meta["graphs"] = [_graph_metadata(g) for g in data]
+        else:
+            meta.update(_graph_metadata(data))
     return meta
 
 
+def _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights):
+    if isinstance(model, (str, PathLike)):
+        if method == "static" and init_seed is None and checkpoint is None:
+            init_seed = 105
+        return load_model(model, checkpoint=checkpoint, ff_id=ff_id, init_seed=init_seed,
+                          dtype=dtype, device=device or "cpu", weights=weights)
+    if (checkpoint is not None or init_seed is not None or ff_id != "FF01"
+            or dtype is not None or device is not None or weights != "inference"):
+        raise ValueError("Choose weights, dtype, device and ff_id when loading a preset or file.")
+    return model
+
+
 def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=("E", "Fa"),
-            tolerance=None, checkpoint=None, ff_id="FF01", init_seed=None, **options):
+            tolerance=None, checkpoint=None, ff_id="FF01", init_seed=None, dtype=None, device=None,
+            weights="inference", **options):
     """Check a built model, preset name, or path to a Modelhub or recipe YAML file.
 
     Static checks inspect the current mode. Numerical methods require eval
-    mode and a single graph. For a preset or file provide a checkpoint or
-    an explicit init_seed to run numerical methods. A tolerance maps E
+    mode and a single graph. The risk method also accepts a list or tuple
+    of graphs for a single joint event. Use certify_frames for one report
+    per frame. For a preset or file provide a checkpoint or an explicit
+    init_seed and optional torch dtype, device and weights. A tolerance maps E
     and/or Fa to absolute thresholds in model output units. A rigorous
     report without a threshold provides bounds without a pass decision.
 
@@ -246,12 +272,7 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     limits = _tolerances(fields, tolerance)
     if limits and method not in ("sampled", "risk", "rigorous"):
         raise ValueError("Only sampled, risk and rigorous methods accept a rotation tolerance.")
-    if isinstance(model, (str, PathLike)):
-        if method == "static" and init_seed is None and checkpoint is None:
-            init_seed = 105
-        model = load_model(model, checkpoint=checkpoint, ff_id=ff_id, init_seed=init_seed)
-    elif checkpoint is not None or init_seed is not None or ff_id != "FF01":
-        raise ValueError("Choose weights and ff_id when loading a preset or file.")
+    model = _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights)
     if method == "static":
         if data is not None:
             raise ValueError("Static checks do not consume a frame. Choose a numerical method to evaluate data.")
@@ -260,7 +281,10 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     else:
         if any(m.training for m in model.modules()) or torch.is_inference_mode_enabled():
             raise ValueError("Use model.eval() outside inference_mode for numerical checks.")
-        data = molecular_graph(data)
+        if method == "risk" and isinstance(data, (list, tuple)):
+            data = tuple(molecular_graph(g) for g in data)
+        else:
+            data = molecular_graph(data)
         meta = _metadata(model, data)
         with torch.enable_grad():
             if method == "sampled":
