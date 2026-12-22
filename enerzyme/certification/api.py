@@ -8,7 +8,7 @@ from threading import RLock
 from .inputs import load_model, molecular_graph, tensor_digest
 from .report import CertificationReport
 
-METHODS = ("static", "sampled", "risk", "sensitivity", "rigorous", "roundoff")
+METHODS = ("static", "sampled", "risk", "response", "sensitivity", "rigorous", "roundoff")
 _LOCK = RLock()
 
 
@@ -142,6 +142,50 @@ def _sensitivity(model, data, fields, *, rotations=4, seed=419, resolution=None)
                                ["First-order diagnostic only. Detached quantities remain frozen."])
 
 
+def _response(model, data, fields, *, direction=None, step=None, seed=None):
+    """Replay the coordinate response at known stop-gradient sites."""
+    import torch
+
+    from ..models.mp.recipe import measure_force_response
+    from ..models.mp.recipe.precision_report import _fixed_execution
+    from .binding import cpu_source
+    from .inputs import _real
+
+    if "Fa" not in fields:
+        raise ValueError("Response analysis needs the Fa observable.")
+    if seed is not None and (direction is not None or step is None or type(seed) is not int or not 0 <= seed < 2**63):
+        raise ValueError("A response seed needs a positive slope step and no explicit direction.")
+    if direction is not None:
+        direction = _real(direction, "direction")
+        if direction.shape != data["Ra"].shape or not 0 < direction.norm() < math.inf:
+            raise ValueError("Use a finite nonzero direction with the same shape as Ra.")
+        if step is None:
+            step = 1.e-5
+    if step is not None:
+        if type(step) not in (int, float) or not math.isfinite(step) or step <= 0:
+            raise ValueError("Use a finite positive slope step.")
+        if direction is None:
+            seed = 419 if seed is None else seed
+            direction = torch.randn(data["Ra"].shape, dtype=torch.double, generator=torch.Generator().manual_seed(seed))
+    scope = "One CPU FP64 source pose, omitted force terms on the recorded branch, model units"
+    assumptions = ["Empirical first derivative diagnostic. It does not certify conservative forces.",
+                   "Replay the finite isolated solver, hold singular interpolation rows fixed, keep the same branch."]
+    try:
+        target = cpu_source(model)
+        with _fixed_execution():
+            evidence = measure_force_response(target, data, direction=direction, step=step)
+    except (ValueError, NotImplementedError) as error:
+        return CertificationReport("response", "unsupported", scope, evidence=dict(reason=str(error)),
+                                   assumptions=assumptions)
+    evidence["reference_sha256"] = tensor_digest([*target.named_parameters(), *target.named_buffers()])
+    if direction is not None:
+        evidence["slope"].update(direction=direction.tolist(), seed=seed)
+    checks = {"E": {"value": evidence["energy"]}} if "E" in fields else {}
+    checks["Fa"] = dict(gap=evidence["force_gap"], sites=len(evidence["sites"]),
+                        held_poles=sum(site.get("held_poles", 0) for site in evidence["sites"]))
+    return CertificationReport("response", "diagnostic", scope, checks, evidence, assumptions)
+
+
 def _tolerances(fields, tolerance):
     if tolerance is None:
         return {}
@@ -159,7 +203,9 @@ def _metadata(model, data):
                 torch=str(torch.__version__), training=model.training)
     meta.update(getattr(model, "_certification_source", {}))
     if data is not None:
+        floats = [v for v in (*model.parameters(), *model.buffers()) if v.is_floating_point()]
         meta.update(atoms=len(data["Za"]), edges=len(data["idx_i"]), force_norm="frobenius", units="model",
+                    devices=sorted({str(v.device) for v in floats}), dtypes=sorted({str(v.dtype) for v in floats}),
                     graph_sha256=tensor_digest((k, v) for k, v in data.items() if torch.is_tensor(v)),
                     tensors_sha256=tensor_digest([*model.named_parameters(), *model.named_buffers()]))
     return meta
@@ -179,7 +225,8 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     assume_spherical_activation and permutation. Sampled checks accept pairs,
     seed, confidence, reference, change_tolerance and autocast_dtype.
     Risk tests accept pairs, seed, confidence, reference, change_tolerance
-    and max_probability. Sensitivity accepts rotations, seed and resolution. Rigorous checks
+    and max_probability. Response accepts direction, step and seed.
+    Sensitivity accepts rotations, seed and resolution. Rigorous checks
     accept bits, witness, search_rotations and max_response. Roundoff accepts
     bits, max_reference_bits, elementary_units, split_vjp, adjoint_transfer
     and adjoint_caps. See the certification guide for
@@ -224,8 +271,13 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
                 report = _roundoff(model, data, fields, **options)
             elif method == "sensitivity":
                 report = _sensitivity(model, data, fields, **options)
+            elif method == "response":
+                report = _response(model, data, fields, **options)
             else:
                 from .orbit import rigorous
                 report = rigorous(model, data, fields, limits, **options)
+        if options.get("reference") is not None:
+            ref = options["reference"]
+            meta["reference_sha256"] = tensor_digest([*ref.named_parameters(), *ref.named_buffers()])
     report.metadata.update(meta)
     return report

@@ -73,7 +73,9 @@ def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=N
     Select either a checkpoint or an explicit initialization seed. By default
     keep the checkpoint's floating precision and use EMA when available, as
     in Enerzyme inference. 'stored' selects model_state_dict directly.
-    Configuration files should be trusted. Checkpoints use weights_only=True.
+    For an untrained model, cast the full stack to the default floating
+    dtype, including any isolated FP64 scalar basis parameters. Configuration
+    files should be trusted. Checkpoints use weights_only=True.
     """
     import torch
 
@@ -84,6 +86,8 @@ def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=N
         raise ValueError("Provide exactly one of checkpoint and init_seed.")
     if weights not in ("inference", "stored") or (checkpoint is None and weights != "inference"):
         raise ValueError("Use 'inference' or select 'stored' for an explicit checkpoint.")
+    if init_seed is not None and dtype is None:
+        dtype = torch.get_default_dtype()
     if dtype not in (None, torch.float32, torch.float64):
         raise ValueError("Use torch.float32 or torch.float64.")
     name, layers, params = _definition(source, ff_id)
@@ -116,6 +120,8 @@ def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=N
 def _indices(value, field):
     import torch
 
+    if isinstance(value, (list, tuple)) and not value:
+        return torch.empty(0, dtype=torch.long)
     t = torch.as_tensor(value, device="cpu")
     if t.dtype == torch.bool or t.is_floating_point() or t.is_complex() or t.ndim != 1:
         raise ValueError(f"{field} must be a one-dimensional integer array.")
@@ -145,15 +151,18 @@ def molecular_graph(data):
     """
     import torch
 
-    allowed = {"Ra", "Za", "idx_i", "idx_j", "offsets", "N", "batch_seg", "Q", "S", "hoh_o_mask"}
+    allowed = {"Ra", "Za", "idx_i", "idx_j", "offsets", "N", "batch_seg", "Q", "S", "hoh_o_mask",
+               "Q_init_a", "S_init_a"}
     if not isinstance(data, dict) or not {"Ra", "Za"} <= data.keys() or data.keys() - allowed:
         raise ValueError("Expected one graph with Ra, Za and no unsupported input fields.")
     x, z = _real(data["Ra"], "Ra"), _indices(data["Za"], "Za")
     n = len(z)
     if not n or x.shape != (n, 3) or z.min() < 0:
         raise ValueError("Expected nonnegative species and a nonempty (atoms, 3) position matrix.")
-    if "N" in data and _indices(data["N"], "N").tolist() != [n]:
-        raise ValueError("Expected a single molecule and matching N.")
+    if "N" in data:
+        count = torch.as_tensor(data["N"], device="cpu")
+        if _indices(count.reshape(1) if count.ndim == 0 else count, "N").tolist() != [n]:
+            raise ValueError("Expected a single molecule and matching N.")
     batch = torch.zeros(n, dtype=torch.long)
     if "batch_seg" in data and not torch.equal(_indices(data["batch_seg"], "batch_seg"), batch):
         raise ValueError("Expected a single molecule and zero batch_seg.")
@@ -167,9 +176,17 @@ def molecular_graph(data):
         i, j = torch.where(~torch.eye(n, dtype=torch.bool))
     offsets = (_real(data["offsets"], "offsets") if "offsets" in data
                else torch.zeros(len(i), 3, dtype=torch.float64))
+    if offsets.shape == (0,):
+        offsets = offsets.reshape(0, 3)
     if offsets.shape != (len(i), 3):
         raise ValueError("Expected one Cartesian offset per directed edge.")
     graph = dict(Ra=x, Za=z, N=[n], batch_seg=batch, idx_i=i, idx_j=j, offsets=offsets)
+    for key in ("Q_init_a", "S_init_a"):
+        if key in data:
+            values = _real(data[key], key)
+            if values.shape != (n,):
+                raise ValueError(f"Expected one {key} value per atom.")
+            graph[key] = values
     if "hoh_o_mask" in data:
         roles = torch.as_tensor(data["hoh_o_mask"], device="cpu")
         if (roles.shape != z.shape or roles.is_complex() or not

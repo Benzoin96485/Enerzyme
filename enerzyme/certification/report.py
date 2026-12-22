@@ -102,6 +102,14 @@ class CertificationReport:
                                      + (part["reason"] if "reason" in part else str(part["reverse"]["frobenius"])))
                         if "assumption" in part:
                             lines.append(part["assumption"])
+        elif self.method == "response" and self.checks:
+            item = self.checks["Fa"]
+            lines.append(f"Fa  estimated omitted response {item['gap']:.6g}  "
+                         f"{item['sites']} sites  {item['held_poles']} held polar rows")
+            if "slope" in self.evidence:
+                slope = self.evidence["slope"]
+                lines.append(f"Energy slope  finite difference {slope['finite_difference']:.8g}  "
+                             f"executed {slope['executed']:.8g}  restored {slope['restored']:.8g}")
         elif self.method == "sensitivity":
             for key, item in self.checks.items():
                 lines.append(f"{key}  max observed {item['observed']:.6g}  "

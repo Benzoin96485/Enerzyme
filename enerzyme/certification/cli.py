@@ -42,11 +42,17 @@ def add_arguments(subparsers):
     group.add_argument("--permutation", action="store_true")
     group.add_argument("--assume-spherical-activation", action="store_true",
                        help="report a conditional result under explicit activation assumptions")
-    group = parser.add_argument_group("sampling and grid response")
+    group = parser.add_argument_group("sampling and response diagnostics")
     group.add_argument("--pairs", type=int, help="independent Haar pairs (64 for sampled, automatic for risk)")
     group.add_argument("--max-probability", type=float, help="joint failure probability budget for risk (default .05)")
     group.add_argument("--confidence", type=float, help="simultaneous confidence per frame (default .95)")
-    group.add_argument("--seed", type=int, help="rotation seed, independent of initialization")
+    group.add_argument("--seed", type=int, help="rotation or slope direction seed, independent of initialization")
+    group.add_argument("--slope-step", type=float, dest="step", help="also compare a central difference in response")
+    group.add_argument("--reference-dtype", choices=("float32", "float64"),
+                       help="reload the same source at this precision to measure prediction changes")
+    group.add_argument("--change-tolerance", action="append", default=[], metavar="FIELD=VALUE",
+                       help="drift limit against --reference-dtype or the source before --precision-policy")
+    group.add_argument("--autocast-dtype", choices=("float16", "bfloat16"), help="autocast the sampled candidate")
     group.add_argument("--rotations", type=int, help="poses for sensitivity analysis (default 4)")
     group.add_argument("--resolution", type=int, nargs=2, metavar=("LAT", "LON"))
     group = parser.add_argument_group("all-rotation or arithmetic bounds, requires enerzyme[certification]")
@@ -95,11 +101,14 @@ def _read(path):
             if atoms.pbc.any():
                 raise ValueError("Supply an explicit graph with Cartesian image offsets for periodic inputs.")
             frame = dict(Ra=atoms.positions, Za=atoms.numbers)
-            for src, key in (("charge", "Q"), ("multiplicity", "S")):
-                if src in atoms.info:
-                    frame[key] = atoms.info[src] - int(key == "S")
-            if "hoh_o_mask" in atoms.arrays:
-                frame["hoh_o_mask"] = atoms.arrays["hoh_o_mask"]
+            if "charge" in atoms.info:
+                frame["Q"] = atoms.info["charge"]
+            multiplicity = atoms.info.get("multiplicity", atoms.info.get("spin"))
+            if multiplicity is not None:
+                frame["S"] = multiplicity - 1
+            for key in ("hoh_o_mask", "Q_init_a", "S_init_a"):
+                if key in atoms.arrays:
+                    frame[key] = atoms.arrays[key]
             yield frame
     else:
         raise ValueError("Use XYZ, extended XYZ, graph JSON or JSON Lines.")
@@ -135,9 +144,12 @@ def _limits(items, fields):
 
 
 def _options(args):
+    import torch
+
     flags = dict(static=("permutation", "assume_spherical_activation"),
                  risk=("pairs", "confidence", "seed", "max_probability"),
-                 sampled=("pairs", "confidence", "seed"), sensitivity=("rotations", "seed", "resolution"),
+                 sampled=("pairs", "confidence", "seed", "autocast_dtype"), response=("step", "seed"),
+                 sensitivity=("rotations", "seed", "resolution"),
                  rigorous=("bits", "witness", "search_rotations", "max_response"),
                  roundoff=("bits", "max_reference_bits", "elementary_units", "split_vjp",
                            "adjoint_transfer", "adjoint_caps"))
@@ -146,8 +158,19 @@ def _options(args):
         val = getattr(args, option)
         if val is not None and val is not False:
             if option not in flags[args.method]:
-                raise ValueError(f"--{option.replace('_', '-')} does not apply to {args.method}.")
+                label = "slope-step" if option == "step" else option.replace("_", "-")
+                raise ValueError(f"--{label} does not apply to {args.method}.")
             result[option] = val
+    if args.autocast_dtype:
+        result["autocast_dtype"] = getattr(torch, args.autocast_dtype)
+    if args.reference_dtype or args.change_tolerance:
+        if args.method not in ("sampled", "risk"):
+            raise ValueError("Prediction comparisons require sampled or risk.")
+        if args.method == "risk" and not args.change_tolerance:
+            raise ValueError("Use --change-tolerance to include a comparison in joint risk.")
+        if not args.precision_policy and not args.reference_dtype:
+            raise ValueError("Choose --reference-dtype or --precision-policy to measure drift.")
+        result["change_tolerance"] = _limits(args.change_tolerance, args.observables)
     if args.witness is not None:
         result["witness"] = json.loads(args.witness.read_text())
     tolerance = _limits(args.tolerance, args.observables)
@@ -213,11 +236,18 @@ def run(args):
             rows = [(None, None)]
         elif not selecting:
             rows = frames(args.dataset, args.frames, args.all_frames)
-        model = load_model(args.source, checkpoint=args.checkpoint, ff_id=args.ff,
-                           init_seed=args.init_seed, weights=args.weights, device=args.device,
-                           dtype=getattr(torch, args.dtype) if args.dtype else None)
+        def build(dtype):
+            return load_model(args.source, checkpoint=args.checkpoint, ff_id=args.ff,
+                              init_seed=args.init_seed, weights=args.weights, device=args.device,
+                              dtype=getattr(torch, dtype) if dtype else None)
+
+        model = build(args.dtype)
         if selecting:
             return _select(args, model)
+        if args.reference_dtype:
+            options["reference"] = build(args.reference_dtype)
+        elif args.precision_policy and (args.change_tolerance or args.method == "sampled"):
+            options["reference"] = model
         if args.precision_policy:
             from ..models.mp.rotation_precision import apply_rotation_precision
 

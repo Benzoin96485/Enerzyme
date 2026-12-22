@@ -213,7 +213,7 @@ def measure_force_response(model, data, *, direction=None, step=1.e-5):
             raise ValueError("Response instrumentation changed a model output.")
     if not torch.isfinite(gap).all() or not torch.isfinite(force).all() or not torch.isfinite(energy).all():
         raise ValueError("Nonfinite force response.")
-    result = dict(scope="observed_fixed_branch", sites=sites, force_gap=_norm(gap),
+    result = dict(scope="observed_fixed_branch", sites=sites, energy=float(energy.detach()), force_gap=_norm(gap),
                   source_gradient=report["gradient_consistency"], ad_rotation=report["force_equivariance"]["rotation"],
                   executed=force.tolist(), correction=gap.tolist(),
                   product_envelope=sum(site["product_envelope"] for site in sites))

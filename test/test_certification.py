@@ -229,3 +229,79 @@ def test_cli_graph_records_and_pbc(tmp_path):
     periodic.write_text('1\nLattice="3 0 0 0 3 0 0 0 3" pbc="T T T"\nH 0 0 0\n')
     with pytest.raises(ValueError, match="offsets"):
         list(frames(periodic, None, False))
+
+
+def test_charge_and_spin_with_an_fp64_radial_scalar_and_fp32_projections():
+    from enerzyme.models.mp.recipe.precision_report import _format
+
+    model = load_model("spookynet", init_seed=105)
+    assert {p.dtype for p in model.parameters()} == {torch.float32}
+    data = dict(molecule(), Q=1, S=1)
+    assert certify(model, data, method="sampled", pairs=1).status == "sampled"
+    model.pre_sequence[2].double()
+    assert _format(model)[1] == torch.float32
+    assert certify(model, data, method="sampled", pairs=1).status == "sampled"
+
+
+def test_atomic_priors_empty_edges_and_spin_convention(tmp_path):
+    from enerzyme.certification.cli import frames
+
+    path = tmp_path / "oxygen.extxyz"
+    path.write_text('1\nProperties=species:S:1:pos:R:3:Q_init_a:R:1:S_init_a:R:1 spin=3 charge=-1\n'
+                    'O 0 0 0 -1 2\n')
+    _, data = next(frames(path, None, False))
+    graph = molecular_graph(dict(data, idx_i=[], idx_j=[], offsets=[], N=1))
+    assert graph["Q"].item() == -1 and graph["S"].item() == 2 and graph["offsets"].shape == (0, 3)
+    for key in ("Q_init_a", "S_init_a"):
+        torch.testing.assert_close(graph[key], graph[key[0]])
+        with pytest.raises(ValueError, match=key):
+            molecular_graph(dict(data, **{key: [1., 0.]}))
+
+
+@pytest.mark.parametrize("name", ["equiformer", "equiformer_v2", "equiformer_v3", "tece", "spinconv", "penne"])
+def test_response_on_conditional_source(name):
+    from scripts.core_harness import random_molecules
+
+    data, = random_molecules(42, [5], density=.14)
+    source = load_model(name, init_seed=105)
+    before = torch.get_rng_state()
+    result = certify(source, data, method="response")
+    assert result.status == "diagnostic", result.summary()
+    assert result.checks["Fa"]["sites"] >= 1 and "omitted response" in result.summary()
+    assert json.loads(result.to_json())["evidence"]["source_gradient"] == "conditional"
+    assert torch.equal(before, torch.get_rng_state()) and next(source.parameters()).dtype == torch.float32
+    if name == "spinconv":
+        assert result.checks["Fa"]["held_poles"] > 0
+
+
+def test_response_requires_a_known_cut_and_checks_slope_options():
+    assert certify("schnet", molecule(), init_seed=1, method="response").status == "unsupported"
+    model = load_model("penne", init_seed=105)
+    result = certify(model, molecule(), method="response", direction=molecule()["Ra"])
+    assert result.status == "diagnostic" and result.evidence["slope"]["seed"] is None
+    for options in (dict(step=-1), dict(direction=[[0., 1.]]), dict(seed=4),
+                    dict(observables="E"), dict(direction=molecule()["Ra"], seed=1)):
+        with pytest.raises(ValueError):
+            certify(model, molecule(), method="response", **options)
+
+
+def test_cli_response_and_precision_drift(tmp_path, monkeypatch, capsys):
+    from enerzyme.cli import main
+
+    path = tmp_path / "input.json"
+    path.write_text(json.dumps(molecule()))
+
+    def run(name, method, *opts):
+        monkeypatch.setattr(sys, "argv", ["enerzyme", "certify", name, "--method", method, "--init-seed", "105",
+                                         "--dataset", str(path), "--json", *opts])
+        assert main() == 0
+        return json.loads(capsys.readouterr().out)
+
+    response = run("penne", "response", "--seed", "76", "--slope-step", "1e-5")
+    assert response["evidence"]["slope"]["seed"] == 76
+    sampled = run("schnet", "sampled", "--pairs", "2", "--reference-dtype", "float64",
+                  "--change-tolerance", "Fa=1")
+    assert "reference_sha256" in sampled["metadata"] and sampled["checks"]["change_Fa"]["threshold"] == 1
+    for opts in (["--change-tolerance", "Fa=1"], ["--slope-step", "1e-5"]):
+        with pytest.raises(SystemExit, match="2"):
+            run("schnet", "sampled", *opts)

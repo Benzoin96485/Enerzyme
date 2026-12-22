@@ -1,9 +1,8 @@
 """Bind a numerical reference to live source operators, including stored tables."""
 
-from copy import deepcopy
-
 import torch
 
+from ..models.mp.calibration import _copy_model
 from ..models.mp.equivariant.so2.program import OrderLayout
 from ..models.mp.equivariant.sph.linear import SO3_LinearV2
 from ..models.mp.nn.guards import can_inline
@@ -122,18 +121,24 @@ def _control(model, target, data):
     return gaps
 
 
-def reference_model(model, data):
-    """Return a CPU double source model. Numerical controls are diagnostics only."""
+def cpu_source(model):
+    """Copy the unfused live model, preserving shared owners and scripted functions."""
     if (getattr(model, "layer_plan", None) is not None or getattr(model, "_precision_steps", None)
             or any(not can_inline(m) for m in model.modules()) or torch.is_autocast_enabled("cpu")):
         raise ValueError("Use the uninstrumented source model without layer plans, hooks or autocast.")
+    return _copy_model(model).cpu().double()
+
+
+def reference_model(model, data):
+    """Return a CPU double source model. Numerical controls are diagnostics only."""
     if not (hasattr(model, "recipe_spec") or hasattr(model, "_preset_source")):
         raise ValueError("Expected a recipe or a supported named Enerzyme model.")
     if getattr(model, "_preset_source", ("",))[0] not in ("", "equiformer_v2", "equiformer_v3", "efa"):
         raise ValueError(f"No whole-model rotation interpreter for {model._preset_source[0]}.")
-    core = deepcopy(model).cpu().double()
+    core = cpu_source(model)
     if hasattr(core, "recipe_spec"):
-        return core, dict(backend="recipe")
+        return core, dict(backend="recipe", reference_sha256=tensor_digest(
+            [*core.named_parameters(), *core.named_buffers()]))
     try:
         target, meta = _project(core)
     except (AttributeError, IndexError, KeyError) as error:

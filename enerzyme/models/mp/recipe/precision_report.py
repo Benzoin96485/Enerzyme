@@ -15,7 +15,10 @@ def _format(model):
     tensors = [t for t in (*model.parameters(), *model.buffers()) if t.is_floating_point()]
     if not tensors or tensors[0].device.type not in ("cuda", "cpu"):
         raise ValueError("Expected a CPU or CUDA model with floating-point parameters or buffers.")
-    device, dtype = tensors[0].device, tensors[0].dtype
+    # An isolated FP64 scalar (e.g. the SpookyNet radial scale) can
+    # precede the FP32 projections that consume input features.
+    primary = next((p for p in model.parameters() if p.is_floating_point() and p.ndim >= 2), tensors[0])
+    device, dtype = primary.device, primary.dtype
     if dtype not in (torch.float32, torch.float64) or torch.is_autocast_enabled(device.type):
         raise ValueError("Use FP32 or FP64 parameters outside autocast.")
     return device, dtype
@@ -110,9 +113,12 @@ def _arithmetic(model, data, fmt, autocast_dtype, units):
 
 def _validate_graph(data):
     if (not torch.is_grad_enabled() or torch.is_inference_mode_enabled() or torch.compiler.is_compiling()
-            or not set(data) <= {"Ra", "Za", "offsets", "idx_i", "idx_j", "batch_seg", "N", "Q", "S", "hoh_o_mask"}
+            or not set(data) <= {"Ra", "Za", "offsets", "idx_i", "idx_j", "batch_seg", "N", "Q", "S",
+                                 "hoh_o_mask", "Q_init_a", "S_init_a"}
             or not torch.is_tensor(data.get("Ra")) or data["Ra"].ndim != 2 or data["Ra"].shape[1] != 3
             or not data["Ra"].is_floating_point() or not data["Ra"].numel()
+            or any(k in data and (not torch.is_tensor(data[k]) or data[k].shape != (len(data["Ra"]),))
+                   for k in ("Q_init_a", "S_init_a"))
             or any(k in data and torch.as_tensor(data[k]).numel() != 1 for k in ("Q", "S"))
             or ("N" in data and list(data["N"]) != [len(data["Ra"])])
             or ("batch_seg" in data and data["batch_seg"].any())):
