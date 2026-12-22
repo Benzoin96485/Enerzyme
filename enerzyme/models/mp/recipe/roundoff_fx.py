@@ -105,6 +105,100 @@ def _shifted_exp(t):
     return t.lower().exp().union(t.upper().min(arb(0)).exp())
 
 
+def _winner_path(node, mutated):
+    """Identify a windowed, maximum-shifted sum gathered by the same ids."""
+    aten = torch.ops.aten
+
+    def match(n, op):
+        return isinstance(n, torch.fx.Node) and n.target == op and n not in mutated
+
+    if not match(node, aten.index_select.default) or node.args[1] != 0:
+        return None
+    add, _, ids = node.args
+    if (not match(add, aten.add.Tensor) or add.kwargs.get("alpha", 1) != 1
+            or type(add.args[1]) not in (float, int) or add.args[1] <= 0):
+        return None
+    acc = add.args[0]
+    if acc.target != aten.scatter_add_.default or acc.args[1] != 0:
+        return None
+    zero, _, index, product = acc.args
+    # Only one write, with no other aliases before the out-of-place add.
+    if (zero.target != aten.zeros.default or len(zero.users) != 1 or len(acc.users) != 1
+            or not match(index, aten.expand.default) or not match(product, aten.mul.Tensor)):
+        return None
+    col = index.args[0]
+    if (not match(col, aten.unsqueeze.default) or col.args[0] is not ids or col.args[1] not in (-1, 1)):
+        return None
+    exp, win = product.args
+    if (not match(exp, aten.exp.default) or not _maximum_shift(exp.args[0], mutated)
+            or not isinstance(win, torch.fx.Node) or win in mutated):
+        return None
+    peak = exp.args[0].args[1]
+    if peak.args[2] is not ids or peak.args[0].kwargs.get("include_self", True):
+        return None
+    shapes = [n.meta.get("val") for n in (index, product, exp)]
+    if not all(torch.is_tensor(s) and s.shape == shapes[0].shape and s.numel() for s in shapes):
+        return None
+    return product
+
+
+def _moment_order(node, mutated):
+    """Return the producer and the exact index permutation across views."""
+    aten = torch.ops.aten
+    views = []
+    while node.target in (aten.view.default, aten._unsafe_view.default, aten.permute.default,
+                          aten.unsqueeze.default):
+        if node in mutated:
+            return None, None
+        views.append(node)
+        node = node.args[0]
+    sample = node.meta.get("val")
+    if node in mutated or not torch.is_tensor(sample):
+        return None, None
+    index = np.arange(sample.numel()).reshape(tuple(sample.shape))
+    for view in reversed(views):
+        if view.target == aten.permute.default:
+            index = index.transpose(view.args[1])
+        else:
+            index = index.reshape(tuple(view.meta["val"].shape))
+    return node, index
+
+
+def _normalized_path(node, mutated):
+    """Check x * (rsqrt(w @ mean(x^2) + eps) * gain) with exact row alignment."""
+    aten = torch.ops.aten
+
+    def match(n, op):
+        return isinstance(n, torch.fx.Node) and n.target == op and n not in mutated
+
+    if node.target != aten.mul.Tensor:
+        return None
+    x, scale = node.args
+    if x in mutated or not match(scale, aten.mul.Tensor) or not match(scale.args[0], aten.rsqrt.default):
+        return None
+    add = scale.args[0].args[0]
+    if (not match(add, aten.add.Tensor) or type(add.args[1]) not in (int, float)
+            or add.kwargs.get("alpha", 1) != 1 or not isinstance(scale.args[1], torch.fx.Node)):
+        return None
+    dot, result = _moment_order(add.args[0], mutated)
+    if not match(dot, aten.bmm.default):
+        return None
+    mean, source = _moment_order(dot.args[1], mutated)
+    if (not match(mean, aten.mean.dim) or list(mean.args[1]) not in ([-1], [2])
+            or not match(mean.args[0], aten.pow.Tensor_Scalar) or mean.args[0].args != (x, 2)):
+        return None
+    shape = x.meta["val"].shape
+    if len(shape) != 3 or scale.meta["val"].ndim > 3:
+        return None
+    n, r, _ = shape
+    # Every output must divide its own row by a moment containing
+    # each of the r means in that row, even when n and r are equal.
+    if (not np.array_equal(result, np.arange(n).reshape(n, 1, 1))
+            or not np.array_equal(source, np.arange(n*r).reshape(n, r).T[None])):
+        return None
+    return dot, scale, add.args[1]
+
+
 class Interpreter(torch.fx.Interpreter, Arithmetic):
     """Track balls, tensor aliases and exact discrete indices independently."""
 
@@ -125,6 +219,10 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                     writes.add(aliases[node.args[0]])
             aliases[node] = base
         self.mutated = {n for n, base in aliases.items() if base in writes}
+        self.winners = {n: source for n in aliases if (source := _winner_path(n, self.mutated)) is not None}
+        self.normalized = {n: path for n in aliases if (path := _normalized_path(n, self.mutated)) is not None}
+        self.norm_operands = {k: i for dot, scale, _ in self.normalized.values()
+                              for k, i in ((dot, 0), (scale, 1))}
         self.periodic = {n for n in aliases if n.target == torch.ops.aten.atan2.default
                          and _periodic_uses(n, self.mutated)}
         self.tables = {}
@@ -142,6 +240,11 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                 self.tables[n] = balls(t.to(dtype))
 
     def run(self, *args, **kwargs):
+        self.softplus_hulls = 0
+        self.winner_floors = {}
+        self.window_bounds = {}
+        self.norm_inputs = {}
+        self.norm_caps = []
         self.nonnegative = set()
         self.floors = {}
         return super().run(*args, **kwargs)
@@ -155,6 +258,25 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
             return
         aten = torch.ops.aten
         op, args = node.target, node.args
+        if node in self.winners.values():
+            window = self.env[args[1]]
+            self.window_bounds[node] = min(v.lower() for v in window.flat), max(v.upper() for v in window.flat)
+        if node in self.winners and self.winners[node] in self.window_bounds:
+            lo, hi = self.window_bounds[self.winners[node]]
+            depth = int(np.unique(self.env[args[2]], return_counts=True)[1].max()) + 1
+            if lo > 0 and max(depth, self.units)*self.u < arb(1)/2:
+                # At least one term per occupied receiver has exp(0). Even
+                # allow elementary errors to send tiny positive terms below
+                # zero. Include the epsilon addition in the reduction depth.
+                em = (self.units*self.tiny)/(1-self.units*self.u)
+                one = 1 - self.units*self.u/(1-self.units*self.u) - em
+                winner = (1-2*self.u)*lo*one - 2*self.tiny
+                loss = (1+2*self.u)*hi*em + 2*self.tiny
+                gamma = depth*self.u/(1-depth*self.u)
+                floor = ((1-gamma)*winner - (1+gamma)*depth*loss
+                         - depth*self.tiny/(1-depth*self.u)).lower()
+                if winner > 0 and floor > 0:
+                    self.winner_floors[node] = floor
         if op == aten.pow.Tensor_Scalar and args[1] == 2:
             self.nonnegative.add(node)
         elif op in (aten.unsqueeze.default, aten.permute.default, aten.view.default,
@@ -180,6 +302,8 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                         raise ValueError("Mixed or complex intermediate precision.")
             if self.units:
                 self._moment(n)
+                if n in self.norm_operands:
+                    self.norm_inputs[n] = self.env[n.args[self.norm_operands[n]]].copy()
             if n in self.tables:
                 result = self.tables[n]
             elif n.target == torch.ops.aten._to_copy.default and n.args[0] in self.tables:
@@ -194,11 +318,29 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                 result = self.rounded(elementwise(_periodic_angle, *args), depth=self.units or 1)
             elif n.target == torch.ops.aten.rsqrt.default and n.args[0] in self.floors:
                 result = self.inverse_deviation(self.env[n.args[0]], self.floors[n.args[0]])
+            elif n.target == torch.ops.aten.div.Tensor and n.args[1] in self.winner_floors:
+                x, y = (self.env[a] for a in n.args)
+                floor = self.winner_floors[n.args[1]]
+
+                def ratio(a, b):
+                    if b > 0:
+                        return a / b
+                    if b.upper() < floor:
+                        raise ValueError("Inconsistent grouped sum floor.")
+                    return a * (1 / b.upper()).union(1 / floor)
+
+                result = self.rounded(elementwise(ratio, x, y))
             elif (self.units and n.target == torch.ops.aten.exp.default
                   and _maximum_shift(n.args[0], self.mutated)):
                 result = self.fn(self.env[n.args[0]], _shifted_exp)
             else:
                 result = super().run_node(n)
+            if self.units and n in self.normalized:
+                dot, scale, eps = self.normalized[n]
+                if dot in self.norm_inputs and scale in self.norm_inputs:
+                    result = self.cap_normalized(result, self.env[n.args[0]], self.scalar(eps),
+                                                 weights=self.norm_inputs[dot], gain=self.norm_inputs[scale])
+                    self.norm_caps.append(n.name)
             if n.op == "call_function" and isinstance(result, arb):
                 result = array(result)
             expected = n.meta.get("val")

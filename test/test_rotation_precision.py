@@ -40,3 +40,22 @@ def test_precision_scopes_restore_on_exception():
     with pytest.raises(ValueError):
         with placement(model, ("invalid",)):
             pass
+
+
+def test_feature_cast_changes_the_affine_vjp_even_with_identical_values():
+    from scripts.rotation_orbit.readout import intervention
+
+    head = recipe().float().post_sequence[0].head
+    old = head.forward
+    x = torch.linspace(-1., 1., head.weight.shape[1]).requires_grad_()
+    rows = {}
+    for mode in ("fp32", "values", "feature", "weight", "amp"):
+        with intervention(head, mode):
+            y = head(x)
+            rows[mode] = (y.detach(), torch.autograd.grad(y.sum(), x)[0])
+    assert head.forward == old
+    assert torch.equal(rows["values"][0], rows["feature"][0])
+    assert torch.equal(rows["values"][1], rows["fp32"][1])
+    for mode in ("feature", "amp"):
+        assert torch.equal(rows[mode][1], rows["weight"][1])
+        assert not torch.equal(rows[mode][1], rows["fp32"][1])

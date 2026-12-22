@@ -58,9 +58,35 @@ def test_nonlinear_vjp_controls(fn, values):
     _check(_report(fn, values, elementary_units=4, split_vjp=True))
 
 
+def test_softplus_branch_hulls_include_both_reverse_paths():
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    for reverse in (False, True):
+        def apply(x):
+            if reverse:
+                return torch.ops.aten.softplus_backward.default(torch.ones_like(x), x, 1, 0)
+            return torch.nn.functional.softplus(x, threshold=0)
+
+        x = torch.zeros(1, dtype=torch.double)
+        engine = Interpreter(make_fx(apply)(x), x.dtype, 4)
+        with flint.ctx.workprec(160):
+            # A threshold at zero makes both jumps easily measurable.
+            value = engine.run(array([flint.arb(0, .01)])).item()
+            assert engine.softplus_hulls == 1
+            for t in (-.009, 0., .009):
+                assert value.contains(apply(x+t).item())
+
+    v = float(2**54)
+    report = _report(lambda x: torch.nn.functional.softplus(x + v - v + 20), [1., 0., 0.],
+                     elementary_units=4, split_vjp=True)
+    _check(report)
+    assert report["propagated"]["softplus_hulls"] > 0
+
+
 def test_unknown_guard_and_unverified_kernel_are_never_zero():
     v = float(2**54)
-    report = _report(lambda x: torch.nn.functional.softplus(x + v - v + 20), [1., 0., 0.], elementary_units=4)
+    report = _report(lambda x: torch.where(x + v - v > 0, x, -x), [1., 0., 0.], elementary_units=4)
     assert report["propagated"]["status"] == "unknown"
     assert "guard" in report["propagated"]["reason"]
     with pytest.raises(ValueError, match="erf"):
@@ -156,6 +182,34 @@ def test_sigmoid_is_finite_across_a_wide_ball():
     assert _sigmoid(flint.arb(-1000)).is_finite()
 
 
+@pytest.mark.parametrize("permuted", [True, False])
+def test_weighted_rms_requires_its_own_rows(permuted):
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+
+    def normalize(x, weights, gain):
+        moments = x.square().mean(-1, True)
+        if permuted:
+            rows = moments.view(1, 2, 2)
+        else:
+            rows = moments.permute(2, 1, 0)
+        variance = torch.bmm(weights, rows).view(2, 1, 1)
+        return x * (torch.rsqrt(variance+1.e-5)*gain)
+
+    x = torch.ones(2, 2, 3)
+    weights = torch.full((1, 1, 2), .5)
+    gain = torch.ones(1, 2, 3)
+    with flint.ctx.workprec(160):
+        engine = Interpreter(make_fx(normalize)(x, weights, gain), x.dtype, 4)
+        wide = array([flint.arb(0, 100.)]*12).reshape(2, 2, 3)
+        out = engine.run(wide, balls(weights), balls(gain))
+        assert bool(engine.norm_caps) != permuted
+        assert all(t.contains(0) and t.contains(6.**.5) for t in out.flat)
+        assert (out[0, 0, 0].upper() > 100.) == permuted
+        zeros = engine.run(wide, balls(weights*0), balls(gain))
+        assert zeros[0, 0, 0].upper() > 100.
+
+
 def test_shifted_exp_needs_identical_rows_and_receivers():
     from torch.fx.experimental.proxy_tensor import make_fx
     from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
@@ -176,6 +230,38 @@ def test_shifted_exp_needs_identical_rows_and_receivers():
         different = make_fx(attention)(x, ids, rev)
         with pytest.raises(ValueError, match="overflow"):
             Interpreter(different, x.dtype, 4).run(wide, balls(ids), balls(rev))
+
+
+def test_scatter_denominator_needs_an_actual_winner_per_group():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+
+    x = torch.ones(3, 2)
+    ids = torch.tensor([0, 1, 1])
+    for mismatch in ("none", "include_self", "index", "read", "zero_window"):
+        def attention(scores, i, j, win):
+            index = i.view(-1, 1).expand(3, 2)
+            m = scores.new_zeros((2, 2)).scatter_reduce(
+                0, index, scores.detach(), "amax", include_self=mismatch == "include_self")
+            a = (scores - m.index_select(0, i)).exp() * win
+            rows = (j if mismatch == "index" else i).unsqueeze(-1).expand(3, 2)
+            z = torch.zeros(2, 2).scatter_add_(0, rows, a) + 1.e-16
+            return a / z.index_select(0, j if mismatch == "read" else i)
+
+        window = torch.full_like(x, .5)
+        if mismatch == "zero_window":
+            window[0] = 0
+        args = (ids, ids.flip(0), window)
+        with flint.ctx.workprec(160):
+            engine = Interpreter(make_fx(attention)(x, *args), x.dtype, 4)
+            inputs = (array([[flint.arb(0, 200)]*2]*3), *map(balls, args))
+            if mismatch == "none":
+                out = engine.run(*inputs)
+                assert len(engine.winner_floors) == 1
+                assert all(t.contains(1) and t.contains(0) and t.upper() < 1.01 for t in out.flat)
+            else:
+                with pytest.raises(ValueError, match="singular"):
+                    engine.run(*inputs)
 
 
 def test_interval_overlap_is_not_a_tie_and_subnormal_error_is_charged():

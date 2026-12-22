@@ -55,6 +55,7 @@ class Arithmetic:
 
     def __init__(self, dtype, units):
         self.units = units
+        self.softplus_hulls = 0
         self.dtype = dtype
         self.u = arb(2) ** (-24 if dtype == torch.float32 else -53)
         self.tiny = self.u * arb(torch.finfo(dtype).tiny)
@@ -167,10 +168,27 @@ class Arithmetic:
             threshold = args[3] if op.endswith("_backward") else (args[2] if len(args) > 2 else 20)
             if beta != 1:
                 raise ValueError("Expected unit softplus beta.")
-            linear = definite(x, self.scalar(threshold), lambda a, b: a > b)
-            if op == "softplus":
-                return np.where(linear, x, self.fn(x, lambda t: t.exp().log1p()))
-            return self.mul(args[0], np.where(linear, arb(1), self.fn(x, _sigmoid)))
+            cut = self.scalar(threshold)
+            backward = op == "softplus_backward"
+
+            def branch(t):
+                if t > cut:
+                    return arb(1) if backward else t
+                # Both arms are monotone separately. The implementation can
+                # jump at the threshold, so include both one-sided limits.
+                mixed = not t <= cut
+                if mixed and self.units is None:
+                    raise ValueError("Undecided real softplus guard.")
+                lo, hi = t.lower(), cut if mixed else t.upper()
+                f = _sigmoid if backward else lambda z: z.exp().log1p()
+                smooth = self.rounded(f(lo).union(f(hi)), depth=self.units or 1).item()
+                if mixed:
+                    self.softplus_hulls += 1
+                    return smooth.union(arb(1) if backward else cut.union(t.upper()))
+                return smooth
+
+            result = elementwise(branch, x)
+            return self.mul(args[0], result) if backward else result
         if op == "sigmoid_backward":
             return self.mul(args[0], self.mul(x, self.rounded(1 - x)))
         s = self.fn(x, _sigmoid)
@@ -193,6 +211,44 @@ class Arithmetic:
         numer = self.fn(self.rounded(x - shift), arb.exp)
         return self.mul(numer, self.divide(arb(1), self.reduce(numer, [axis], True)))
 
+    def cap_normalized(self, result, x, eps, *, weights=None, gain=None):
+        """Keep x_i in its own weighted mean of squares, even on wide balls."""
+        if not self.units or not x.size:
+            return result
+        width = x.shape[-1]
+        rows = 0 if weights is None else weights.size
+        if max(width, rows, self.units)*self.u >= arb(1)/2:
+            return result
+
+        def lower(coef, loss, depth, count=None):
+            # If a nonnegative sum is >= coef*x_i^2 - loss, charge its
+            # entire path including the absolute gradual-underflow term.
+            den = 1-depth*self.u
+            factor = 1-depth*self.u/den
+            return factor*coef, factor*loss + (depth if count is None else count)*self.tiny/den
+
+        c, loss = lower(arb(1), arb(0), 1)
+        c, loss = lower(c, loss, width-1)
+        c, loss = lower(c/width, loss/width, 1)
+        if weights is not None:
+            w = min(t.lower() for t in weights.flat)
+            if not w > 0:
+                return result
+            c, loss = lower(w*c, w*loss, rows, 2*rows-1)
+        # Before the epsilon addition the moment is >= c*x_i^2 - loss.
+        c, loss = lower(c, loss-eps, 1)
+        if not (c > 0 and loss <= 0):
+            return result
+        peak = max(v.abs_upper() for v in x.flat)
+        # |x_i|/sqrt(moment + eps) <= 1/sqrt(c). The elementary
+        # error and the optional affine gain precede the final multiply.
+        cap = (1/c.sqrt() + self.units*self.tiny*peak)/(1-self.units*self.u)
+        if gain is not None:
+            cap = (cap*max(t.abs_upper() for t in gain.flat)+self.tiny*peak)/(1-self.u)
+        cap = (cap+self.tiny)/(1-self.u)
+        bound = arb(0, cap.upper())
+        return elementwise(lambda t: t if t.abs_upper() <= cap else t.intersection(bound), result)
+
     def normalize(self, op, args):
         if op == "native_layer_norm_backward":
             grad, x, shape, mean, inv, weight, bias, mask = args
@@ -211,7 +267,7 @@ class Arithmetic:
         variance = self.reduce(self.mul(centered, centered), [-1], True, mean=True)
         eps = self.scalar(eps)
         inv = self.inverse_deviation(self.rounded(variance + eps), eps)
-        y = self.mul(centered, inv)
+        y = self.cap_normalized(self.mul(centered, inv), centered, eps)
         if weight is not None:
             y = self.mul(y, weight)
         return (self.rounded(y + bias) if bias is not None else y), mean, inv

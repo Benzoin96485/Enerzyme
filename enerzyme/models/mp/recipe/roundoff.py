@@ -160,14 +160,18 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
         report["observed"] = {k: _compare(y, balls(z), observed=True)
                               for k, y, z in zip(("E", "Fa"), reference, actual, strict=True)}
         if elementary_units is not None:
+            rounded = Interpreter(graph, x.dtype, elementary_units)
             try:
-                simulated = Interpreter(graph, x.dtype, elementary_units).run(inputs.copy())
+                simulated = rounded.run(inputs.copy())
                 for interval, result in zip(simulated, actual, strict=True):
                     _check_observation(interval, result)
                 bounds = {k: _compare(y, z) for k, y, z in zip(("E", "Fa"), reference, simulated, strict=True)}
                 report["propagated"] = dict(status="conditional", **bounds)
             except ValueError as error:
                 report["propagated"] = dict(status="unknown", reason=str(error).splitlines()[0])
+            report["propagated"]["softplus_hulls"] = rounded.softplus_hulls
+            report["propagated"]["winner_floors"] = sorted(n.name for n in rounded.winner_floors)
+            report["propagated"]["weighted_norms"] = rounded.norm_caps
         if split_vjp:
             saved = _saved_forward(graph, x, actual)
             _, frozen = Interpreter(graph, x.dtype, None).run(initial_env=saved.copy())

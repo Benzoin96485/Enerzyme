@@ -287,9 +287,49 @@ An initial value in the maximum reduction also preserves this inequality.
 The bound retains the elementary-function rounding term. A shorter
 scatter index, different gather or mutable score prevents this step.
 
+For the denominator of a windowed softmax, a stronger check requires
+matching scatter and gather indices, complete coverage, a fresh zero
+accumulator and a maximum that excludes the initial value. Each occupied
+group then contains at least one zero shifted score. In real arithmetic
+
+.. math::
+
+   \epsilon+\sum_{i:r_i=j} w_i\exp(z_i-\max_{k:r_k=j}z_k)
+     \ge \epsilon+\min_{i:r_i=j}w_i .
+
+The rounded ``winner_floors`` use a positive window lower bound, the
+elementary allowance at zero and reduction errors, including possible
+negative tails from the absolute underflow allowance on the other terms.
+
+For ``weighted_norms`` the interpreter checks the index permutation
+between a feature and its contribution to the second moment. Before
+rounding, for channel width :math:`n` and positive degree weights,
+
+.. math::
+
+   m=\epsilon+\sum_\ell w_\ell\,\frac1n\sum_i x_{\ell i}^2
+       \ge \epsilon+\frac{\min_\ell w_\ell}{n}x_{\ell i}^2 .
+
+Carry a lower bound :math:`c x_{\ell i}^2-a` through the square,
+reduction, division, weighted contraction and addition of epsilon.
+At each rounded step with depth :math:`d` and count :math:`b`, apply
+:math:`c\gets(1-\gamma_d)c` and
+:math:`a\gets(1-\gamma_d)a+b\eta/(1-du)` after the exact step, where
+:math:`\gamma_d=du/(1-du)`. When :math:`c>0, a\le0`, use
+:math:`|x_{\ell i}|/\sqrt m\le 1/\sqrt c` before charging reciprocal
+square root, gain and final product errors.
+
+Unit-beta softplus has a threshold :math:`T`. If a rounded input interval
+:math:`[a,b]` crosses it, enclose both one-sided branches. Take the hull
+of the rounded :math:`\log(1+\exp x)` on :math:`[a,T]` and the identity
+on :math:`[T,b]`. In the executed backward pass use the corresponding
+sigmoid and one, then multiply by the incoming derivative.
+``softplus_hulls`` counts these cases. The real reference must still
+resolve its branch.
+
 These formulas assume working-format accumulation and reassociation only
 within reductions. A fused library routine with a different evaluation
-scheme requires independent validation. An ambiguous guard, possible
+scheme requires independent validation. An unhandled guard, possible
 overflow, invalid denominator or observed output outside the predicted
 interval yields ``unknown`` in ``propagated``. A successful check remains
 conditional on the listed arithmetic assumptions. GPU dispatch, reduced
@@ -321,6 +361,10 @@ boundary conditions. It cannot certify a future forward evaluation.
 Dependency loss can make either bound too loose for a precision
 decision. For example, with four elementary units the pinned FP64
 EquiformerV3 control has a conditional force bound of about
-:math:`1.12\,10^{31}` in model units. The FP32 SchNet control still has
-an undecided softplus branch. Keep a wide finite bound and an
-``unknown`` result distinct in reports.
+:math:`1.12\,10^{31}` in model units. The FP32 SchNet control now
+encloses 256 threshold crossings and gives about :math:`1.41\,10^{12}`.
+For the trained FP32 V3 ethanol example at validation offset zero, the
+two normalization checks get through the forward pass. The reverse
+product ``mul_78`` still reaches a possible overflow in its interval.
+Report ``unknown`` here. This finding does not establish overflow in
+an execution.
