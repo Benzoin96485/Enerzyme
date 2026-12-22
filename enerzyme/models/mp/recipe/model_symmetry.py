@@ -204,6 +204,16 @@ def _pair_contract(layer):
         from .moment_symmetry import radial_contract
 
         return radial_contract(layer)
+    if type(layer) is L.PairGaussianRBFLayer:
+        from ..nn.pair import PairDistanceScale
+
+        scale = layer.pair_scale
+        return (type(scale) is PairDistanceScale and math.isfinite(scale.log_scale)
+                and all(type(table) is nn.Embedding and table.max_norm is None
+                        and table.weight.shape == (scale.span ** 2, 1) for table in (scale.gain, scale.offset))
+                and layer.center.shape == (layer.num_rbf,) and layer.coeff.ndim == 0
+                and layer._input_fields == {"Za", "idx_i_sr", "idx_j_sr", "Dij_sr"}
+                and layer._output_fields == {"rbf"})
     if type(layer) is L.SpeciesGaussianRBFLayer:
         return (layer.num_rbf is not None and layer.rs.shape == layer.inta.shape == (layer.max_Za + 1, layer.num_rbf)
                 and layer._input_fields == {"Za", "idx_j_sr", "Dij_sr"})
@@ -852,6 +862,9 @@ class _Pipeline:
                     self.values[k]["port"] == asdict(Port("node", "0e", 1)) for k in keys):
                 return keys, "channels", None
             return keys, None, ("unknown", ACTIONS, "Expected two scalar virtual-site inputs.")
+        if name == "rbf" and self.binding is not None:
+            source = self.binding.get("radial_sources", {}).get(name, name)
+            return provider([self.read(self.core, source, "Core", expected="rbf")])
         if name in ("rbf", "atom_embedding", "edge_embedding", "edge_radial_features", "charge_embedding"):
             return provider([read(name)])
         if name == "atom_vector_embedding":
@@ -1258,6 +1271,21 @@ def _named_pipeline(core, **options):
             "Multiple Core outputs write the same field.")
     try:
         binding, spec, info = specialize(core)
+        if "spin_grid" in spec:
+            from .spin import request
+
+            projection = request(spec, len(core.blocks))
+            _expect(core.embed.projection == projection and projection in core.requires.topology,
+                    "The live spin projection does not match the declared sampling rule.")
+            scaled = core.embed._scaled_basis is not None
+            _expect(scaled == core.scale_distances == ("scaled_rbf" in core.requires.fields)
+                    and binding.get("radial_sources", {}) == ({"rbf": "scaled_rbf"} if scaled else {}),
+                    "The selected spin basis differs from the live radial input.")
+            if scaled:
+                _expect(core.pre_sequence[core._direct_inputs["scaled_rbf"]] is core.embed._scaled_basis
+                        and core._name_mapping.get("scaled_rbf", "scaled_rbf") ==
+                        core.embed._scaled_basis._name_mapping["rbf"],
+                        "The pair Gaussian input is disconnected from the spin embedding.")
         return _Pipeline(core, spec, named=info, binding=binding, **options)
     except (KeyError, IndexError, TypeError, ValueError, AttributeError, NotImplementedError) as exc:
         raise _Unsupported(f"Cannot specialize the named source: {exc}") from exc

@@ -85,6 +85,8 @@ stabilizer has :math:`\partial_m a=-a` below the clamp and zero above it.
 Inspect ties and clamp contacts separately. The slope control rejects a
 change of winner, active support or clamp branch.
 
+.. _spin-projection-response:
+
 **SpinConv.** For a unit local direction :math:`(p,q,r)` the grid coordinates
 on a regular chart are
 
@@ -107,7 +109,46 @@ holds both indices and weights fixed for :math:`\sqrt{q^2+r^2}\le10^{-10}`
 or :math:`|p|\ge1`, including in the slope check. A changed regular
 stencil invalidates the control. Inspect ``held_poles`` and
 ``grid_contacts``. The polar response and derivatives across cell or
-frame changes remain unresolved.
+frame changes remain unresolved for this diagnostic.
+
+The default ``angular_smoothing: 0`` holds **all** interpolation weights
+fixed during ordinary force evaluation, including regular rows. This
+follows the gradient force path in the
+`released projection <https://github.com/facebookresearch/fairchem/blob/d9ea77b63c95ed75975a34fcba9d6d71e30bf361/ocpmodels/models/spinconv.py#L713-L803>`__.
+Run ``python -m scripts.audits.spin_projection`` to compare one regular
+row with a central difference. Use ``--upstream`` in an ocp2.0 environment
+to repeat the projection control. It covers a single stencil.
+
+To train with angular derivatives, set ``angular_smoothing: 1.0e-4`` in
+the named Core parameters or inside ``spin_grid`` in a recipe. This is a
+dimensionless example. A positive width :math:`\epsilon` changes both
+energies and forces, even with the same checkpoint. Revalidate both
+outputs before use. For unit query and incoming directions
+:math:`b,u`, cutoff :math:`r_c`, incoming vectors :math:`v_k` at the
+query receiver and cosine weights :math:`w_k`, define
+
+.. math::
+
+   a=\sum_k w_k v_k/r_c,\quad n=b\times a,\quad
+   y=u\cdot(b\times n),\quad z=u\cdot n,\quad s=y^2+z^2 .
+
+Use latitude :math:`\operatorname{atan2}(b\cdot u,
+\sqrt{\|b\times u\|^2+\epsilon^2})` in place of :math:`\arcsin p`.
+Let :math:`B(\phi)` be the bilinear stencil at this latitude and
+azimuth :math:`\phi`. The new stencil is
+
+.. math::
+
+   t=\operatorname{clip}\left(\frac{s-\epsilon^2}{3\epsilon^2},0,1\right),
+   \quad g=t^3(10-15t+6t^2),\qquad
+   (1-g)B(0)+g B(\operatorname{atan2}(y,z)).
+
+For :math:`s\le\epsilon^2` evaluate only the fixed azimuth. This removes
+the laboratory axis at a pole or vanishing normal. Both arguments of
+the azimuth are invariant under proper rotations. A reflection can
+reverse the handedness. Gradients include interpolation within each
+open cell and fixed neighbor list. Grid boundaries and ties at a
+neighbor cap still need separate checks.
 
 **PENNe.** The isolated Drude diagnostic differentiates the finite
 Anderson sequence up to its actual stopping iteration. For residual

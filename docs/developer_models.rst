@@ -217,13 +217,16 @@ physical distances. Their shared projection request records one frame
 sample per convolution step when CUDA reductions are nondeterministic. ``residual_first`` defaults to false,
 matching the released loop. The Core emits flat :code:`atom_feature` of
 width ``mid_hidden_channels``. Compose :code:`SimpleReadout`
-(:code:`head_type: dense`) + :code:`EnergyReduce` / :code:`Force`. Detach
-the bilinear weights. That is the released ``force_estimator: grad`` path:
-the bond partner sits on the pole, and the latitude / longitude Jacobian is
+(:code:`head_type: dense`) + :code:`EnergyReduce` / :code:`Force`. The
+default detaches bilinear weights as in the released ``force_estimator: grad`` path.
+The bond partner sits on the pole, and the latitude / longitude Jacobian is
 undefined there. When the second axis is parallel to the bond or has
 zero weight, build the normal from a lab axis so the frame stays a
 rotation. Do not add the released lab-frame ``1e-4``. The force-centric
 direct head is not a layer. Example: :code:`spinconv_layers_example.yaml`.
+With positive ``angular_smoothing`` only discrete edge pairs are cached
+outside the coordinate derivative. All spin blocks share live weights
+computed inside it. See :ref:`SpinConv interpolation <spin-projection-response>`.
 Tests: :code:`test/test_spinconv_ops.py`, :code:`test/test_spinconv_core.py`.
 Enerzymette only needs :code:`architecture: spinconv` plus a resolved
 :code:`config.yaml`.

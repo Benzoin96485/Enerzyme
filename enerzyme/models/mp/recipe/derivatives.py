@@ -35,7 +35,7 @@ _CHAIN = frozenset("""
     VirtualSiteReadoutLayer SoftenedDispersionEnergyLayer
     PathRadialLayer SubgraphRadialLayer HierachicalReadout BOTNetEnergyReadout MACEEnergyReadout
     variance_scale basis_projection angular_bilinear channel_outer irreps_symmetric
-    SpeciesGaussianRBFLayer cartesian_powers power_filter power_mix power_norm tempered
+    SpeciesGaussianRBFLayer PairGaussianRBFLayer cartesian_powers power_filter power_mix power_norm tempered
     CACEEnergyReadout cartesian_basis density_product density_invariants density_normalize
     shell_filter shell_mix shell_gate shell_scale shell_decay
     CAMPRadialLayer CAMPEnergyReadout cartesian_contract cartesian_path_mix
@@ -132,7 +132,7 @@ def maximum_response(node):
                 "derivative, before any final window or weight dropout. Empty or fully masked rows contribute zero.")
 
 
-def _contract(node):
+def _contract(node, *, live_spin=False):
     op, rule = node["operation"], node["rule"]
     options = node.get("literal") or {}
     if op == "DrudeEnergyLayer" and rule == "drude":
@@ -143,6 +143,8 @@ def _contract(node):
             "or account for the full response of the finite iteration and any adjoint correction."
         )
     if op == "spin_convolution":
+        if live_spin:
+            return
         return "detached_interpolation", (
             "The bilinear interpolation weights are detached. Prove their omitted coordinate response vanishes."
         )
@@ -239,6 +241,7 @@ def analyze_derivatives(report):
     result["energy_inputs_checked"] = len(live)
     result["coordinate_activity"] = _coordinate_activity(values, live)
     problems = result["diagnostics"]
+    live_spin = bool(report.get("graph", {}).get("spin_grid", {}).get("angular_smoothing"))
     for key in live:
         node = values[key]
         extrema = node["operation"] == "vector_norm" and node.get("literal", {}).get("norm_type") == "max_min"
@@ -256,7 +259,7 @@ def analyze_derivatives(report):
                     "DPA3RadialLayer", "DPA4RadialLayer", "DPA4CRadialLayer", "HyFFRadialLayer",
                     "clamp", "where_lt", "switch_window", "degree_rms")):
             result["continuity"]["sites"].append(key)
-        issue = _contract(node)
+        issue = _contract(node, live_spin=live_spin)
         if issue:
             kind, reason = issue
             diagnostic = dict(value=key, location=node["location"], operation=node["operation"],

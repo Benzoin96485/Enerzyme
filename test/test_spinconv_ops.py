@@ -400,3 +400,45 @@ def test_md_longitude_tiles_preserve_hooks_and_reduced_precision_policy(monkeypa
     grid = splat_sphere(messages, 5, 3, 6, *projection)
     torch.testing.assert_close(md.tiled_spin(block, messages, projection, workspace_bytes=400),
                                block.pool_grid(grid), rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_smooth_splat_degenerate_frames_reverse_edges_and_transition_gradient(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    from enerzyme.models.spinconv.geometry import _smooth_projection, splat_sphere
+
+    # Atom 2 receives only one edge, and every directed edge sees its reverse.
+    pos = torch.tensor([[0., 0., 0.], [1., .3, .2], [.5, 1.7, -.5],
+                        [1.3, .7, .6]], dtype=torch.double, device=device, requires_grad=True)
+    i = torch.tensor([0, 0, 0, 1, 1, 2, 3, 3], device=device)
+    j = torch.tensor([1, 2, 3, 0, 3, 0, 0, 1], device=device)
+    query, source = torch.where(j[:, None] == i[None, :])
+    messages = pos.new_tensor([[1.], [2.], [3.], [4.], [5.], [6.], [7.], [8.]])
+    weights = torch.arange(8*6*5, device=device, dtype=pos.dtype).cos().reshape(8, 1, 6, 5)
+
+    def evaluate(x):
+        edges = x[j] - x[i]
+        projection = _smooth_projection(edges, i, edges.norm(dim=-1), 4., len(x),
+                                        6, 5, (source, query), .06)
+        grid = splat_sphere(messages, len(edges), 6, 5, *projection)
+        return (grid * weights).sum()
+
+    rotation = pos.new_tensor([[1., 2., 2.], [-2., -1., 2.], [2., -2., 1.]])/3
+    direct, moved = evaluate(pos), evaluate(pos @ rotation + .25)
+    torch.testing.assert_close(direct, moved, atol=1.e-11, rtol=1.e-11)
+    grads = [torch.autograd.grad(v, pos)[0] for v in (direct, moved)]
+    torch.testing.assert_close(*grads, atol=1.e-10, rtol=1.e-10)
+    assert grads[0].norm() > 0
+    if device == "cpu":
+        assert torch.autograd.gradcheck(evaluate, (pos,))
+        assert torch.autograd.gradgradcheck(evaluate, (pos,))
+
+
+def test_projection_witness_detects_a_detached_derivative_inside_an_open_stencil():
+    from scripts.audits.spin_projection import native
+
+    frozen, live = native(True), native(False)
+    assert frozen["weights"] == live["weights"] and frozen["executed"] == 0
+    assert abs(live["executed"]) > .1
+    assert live["executed"] == pytest.approx(frozen["differences"][-1]["slope"], abs=1.e-9)

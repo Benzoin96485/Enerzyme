@@ -516,6 +516,7 @@ def spinconv(
     distance_scale_max: float = 2.0,
     basis_width_scalar: float = 3.0,
     residual_first: bool = False,
+    angular_smoothing: float = 0.,
 ) -> ComposableCore:
     from ..spinconv.stages import (
         SpinConvEmbed,
@@ -624,6 +625,7 @@ def spinconv(
         sphere_size_lat,
         sphere_size_long,
         num_interactions,
+        angular_smoothing,
     )
     blocks = [SpinMessage(layer, residual_first or i > 0, i) for i, layer in enumerate(interactions)]
     head = SpinHead(energy_mix, hidden_channels, message_divisor)

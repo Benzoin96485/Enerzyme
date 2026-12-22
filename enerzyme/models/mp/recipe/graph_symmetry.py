@@ -76,7 +76,12 @@ def graph_assumptions(report):
             "Supply fixed cluster_ids per atom within each molecule. Reindex them with the atoms, up to a "
             "common relabeling of fragments. Recompute their centers from the live coordinates."
         )
-    if graph.get("spin_grid"):
+    if graph.get("spin_grid", {}).get("angular_smoothing"):
+        report["assumptions"].append(
+            "Spin interpolation uses invariant dot products and an oriented triple product. "
+            "Differentiate its smoothed weights inside each open stencil and neighbor branch."
+        )
+    elif graph.get("spin_grid"):
         report["assumptions"].append(
             "Spin interpolation weights are detached. The implemented force holds these weights fixed "
             "and need not equal the full coordinate derivative through the sampled grid."

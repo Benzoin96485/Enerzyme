@@ -63,6 +63,7 @@ def _compare(native, target, data, pairs=None, compiled=False):
     dict(num_interactions=1, scale_distances=False),
     dict(num_interactions=2, residual_first=True, max_num_neighbors=1),
     dict(num_interactions=4, sphere_size_long=6, num_embedding_basis=1),
+    dict(num_interactions=2, angular_smoothing=.01),
 ])
 def test_spin_exports(options):
     native, bound = _pair(**options)
@@ -155,3 +156,56 @@ def test_spin_replay_uses_filtered_rows(isolated, monkeypatch):
         assert [r["workload"] for r in _events(trace) if r["selected"]] == [workload]
         assert rows == ([] if isolated else [edges] * workload["operations"].count("spin_fft"))
         torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-9)
+
+
+def test_smooth_projection_keeps_live_weights_inside_compiled_coordinate_vjp():
+    from dataclasses import replace
+    from enerzyme import certify
+
+    native, bound = _pair(angular_smoothing=.01)
+    old, _ = _pair()
+    assert old.state_dict().keys() == native.state_dict().keys()
+    old.load_state_dict(native.state_dict(), strict=True)
+    assert certify(old.eval()).evidence["gradient_consistency"] == "conditional"
+    standalone, pairs = _export(native, bound)
+    batch = make_batch(random_molecules(107, [5, 3]))
+    for model in (native, bound, standalone):
+        result = certify(model.eval(), symmetry="SE(3)")
+        assert result.status == "certified" and result.evidence["gradient_consistency"] == "certified"
+        assert certify(model, permutation=True).status != "certified"  # cap ties
+        assert certify(model, symmetry="E(3)").status != "certified"  # longitude reversal
+    try:
+        torch.compiler.reset()
+        _compare(native, bound, batch, compiled=True)
+        _compare(native, standalone, batch, pairs, compiled=True)
+    finally:
+        torch.compiler.reset()
+    bound.embed.projection = replace(bound.embed.projection, angular_smoothing=0.)
+    assert certify(bound.eval()).status != "certified"
+
+
+@pytest.mark.parametrize("smoothing", [-.1, 1.01, False, 1.e-50, float("nan")])
+def test_angular_smoothing_rejects_invalid_width(smoothing):
+    with pytest.raises(ValueError, match="angular_smoothing"):
+        _pair(angular_smoothing=smoothing)
+
+
+@pytest.mark.parametrize("scaled", [True, False])
+def test_spin_radial_chain_follows_the_selected_basis(scaled):
+    from enerzyme import certify
+
+    native, bound = _pair(angular_smoothing=.01, scale_distances=scaled)
+    for model in (native, bound):
+        assert certify(model.eval(), symmetry="SE(3)").status == "certified"
+        if scaled:
+            provider = model.embed._scaled_basis
+            scale = provider.pair_scale
+            original = type(scale).forward
+            scale.forward = lambda *args: original(scale, *args).detach()
+            assert certify(model, symmetry="SE(3)").status != "certified"
+            del scale.forward
+            assert certify(model, symmetry="SE(3)").status == "certified"
+            model._name_mapping["scaled_rbf"] = "rbf"
+        else:
+            model.scale_distances = True
+        assert certify(model, symmetry="SE(3)").status != "certified"

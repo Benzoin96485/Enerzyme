@@ -81,6 +81,7 @@
       "type": "object", "required": ["latitude", "longitude", "max_neighbors"], "additionalProperties": false,
       "properties": {
         "latitude": {"type": "integer", "minimum": 2}, "longitude": {"type": "integer", "minimum": 2},
+        "angular_smoothing": {"type": "number", "minimum": 0, "maximum": 1},
         "max_neighbors": {"$ref": "#/$defs/count"}
       }
     },

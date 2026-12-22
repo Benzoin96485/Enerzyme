@@ -501,6 +501,11 @@ def _source(document, ff_id):
 def _input(spec, name, port, *, initial=False):
     """Discharge intrinsic inputs and retain external obligations at their point of use."""
     if not initial and "spin_grid" in spec and name == "spin_frame":
+        if spec["spin_grid"].get("angular_smoothing"):
+            # Both longitude arguments are scalar under proper rotations.
+            # When the frame or azimuth degenerates the fixed stencil has
+            # unit weight and never selects a laboratory direction.
+            return "spin_frame", None
         return "spin_frame", ("conditional", ("rotation",),
                               "A degenerate neighbor sum fixes longitude using a laboratory axis. "
                               "The spin grid needs a co-rotating frame or invariance to fractional bin shifts.")

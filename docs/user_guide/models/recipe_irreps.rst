@@ -267,8 +267,11 @@ For a bond-centered grid, declare ``spin_grid`` with ``latitude``,
 ``longitude`` and ``max_neighbors``. The symmetric cap retains both
 directions if either endpoint selects a pair. The resulting ordered
 edges are the domain of the bond state, including its radial input.
-The ``spin_frame`` table holds the detached interpolation weights and
-indices for one update. For example, with 32 input channels this
+By default ``spin_frame`` holds the detached weights and indices.
+For a differentiable projection on each open branch, use
+``spin_grid: {latitude: 16, longitude: 12, max_neighbors: 40, angular_smoothing: 1.0e-4}``.
+See :ref:`SpinConv interpolation <spin-projection-response>` for the change in model predictions.
+With 32 input channels this
 convolution uses four groups.
 
 .. code-block:: yaml

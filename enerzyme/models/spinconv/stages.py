@@ -5,7 +5,8 @@ atomic state. Edge messages are initialized from the distance block, then
 updated by spin convolutions on the source-centered sphere. The species
 table and the Gaussian centers stay outside. The last linear of the energy
 embedding block is :class:`~enerzyme.models.layers.readout.SimpleReadout`.
-Conservative forces are ``Fa = -∇E`` from the shared ``Force`` layer.
+The shared ``Force`` layer holds grid weights fixed by default. Positive
+``angular_smoothing`` includes their coordinate derivatives inside a cell.
 
 The released force-centric head paints three axis-aligned spheres and
 averages random rotations. It is a direct force model and is not part of
@@ -49,11 +50,12 @@ class SpinConvEmbed(Embed):
         n_lat,
         n_long,
         num_blocks=1,
+        angular_smoothing=0.,
     ):
         super().__init__()
         self.dim_embedding = dim_embedding
         self.num_rbf = num_rbf
-        self.projection = SpinProjectionRequest(max_num_neighbors, cutoff, n_lat, n_long, num_blocks)
+        self.projection = SpinProjectionRequest(max_num_neighbors, cutoff, n_lat, n_long, num_blocks, angular_smoothing)
         self.act = act
         self.distance_map = distance_map
         self.init_fc1 = init_fc1
