@@ -10,6 +10,7 @@ from ._base_layer import BaseFFLayer
 from ..mp.fusion_cost import planned_kernel
 from ..mp.ops.response import SCFConvergenceError as _SCFConvergenceError
 from ..mp.ops.response import local_spring_correction, response_recorder, solve_scf, validate_scf
+from ..mp.ops.scatter import validate_accumulation_precision
 from .u_series import USeriesMesh, soft_kernel
 from .molecular_blocks import periodic_pairs, unique_pair_tiles, split_pair_energy, molecular_systems, prepare_molecules
 
@@ -132,6 +133,10 @@ class DrudeEnergyLayer(BaseFFLayer):
     For periodic systems, analytic_mesh_field=True evaluates the SCF field
     from the same particle mesh with spline derivatives and a single
     convolution per iteration. This option is independent of fused_pairs.
+
+    accumulation_precision="float64" promotes the signed site pairs and
+    their sums in the tensor implementation. It leaves the SCF field,
+    mesh and public tensor dtypes unchanged.
     """
 
     # A fused CPU pullback can overwrite live reduction buffers. Keep
@@ -141,10 +146,12 @@ class DrudeEnergyLayer(BaseFFLayer):
     _cpu_force_inference_option = _cpu_force_training_option
     _force_pair_fields = ("Ra", "batch_seg", "cell", "pbc", "N")
     _prepare_force_pairs = staticmethod(prepare_molecules)
+    accumulation_precision = "native"
 
     def __init__(self, polarization=True, scf_depth=8, scf_tol=1.e-4, scf_steps=64,
                  split=6., mesh_spacing=0.8, pair_chunk=16384, Hartree_in_E=627.509474,
-                 fused_pairs=False, analytic_mesh_field=False, adjoint="local_spring"):
+                 fused_pairs=False, analytic_mesh_field=False, adjoint="local_spring",
+                 accumulation_precision="native"):
         super().__init__(input_fields={"Ra", "core_charge", "site_charge", "site_width", "site_offset",
                                        "atomic_alpha", "batch_seg", "N", "cell", "pbc", "idx_i", "idx_j", "vij_lr"},
                          output_fields={"E_ele_a", "E_pol_a", "drude_offset"})
@@ -154,6 +161,7 @@ class DrudeEnergyLayer(BaseFFLayer):
         if adjoint not in ("local_spring", "frozen"):
             raise ValueError("adjoint must be local_spring or frozen")
         self.adjoint = adjoint
+        self.accumulation_precision = validate_accumulation_precision(accumulation_precision)
         self.polarization = polarization
         self.fused_pairs = fused_pairs
         if type(analytic_mesh_field) is not bool:
@@ -181,6 +189,15 @@ class DrudeEnergyLayer(BaseFFLayer):
             energy = _fused(self, "pairs", pos, v, charges, width)
             if energy is not None:
                 return energy
+        # Oppositely charged sites can nearly cancel. Widen before forming
+        # separations and kernels so their coordinate pullbacks also benefit.
+        dtype = pos.dtype
+        if self.accumulation_precision == "float64":
+            pos, v, charges = pos.double(), v.double(), charges.double()
+            if width is not None:
+                width = width.double()
+            if images is not None:
+                images = images[0], images[1], images[2].double()
         offsets = torch.cat((torch.zeros_like(pos[:, None]), v), 1)
         n = len(pos)
         energy = pos.new_zeros(n)
@@ -200,7 +217,7 @@ class DrudeEnergyLayer(BaseFFLayer):
             else:
                 term = self._pair_energy(*args)
             energy = energy + term
-        return energy
+        return energy.to(dtype)
 
     def _field(self, pos, v, charges):
         field = _fused(self, "field", pos, v, charges)

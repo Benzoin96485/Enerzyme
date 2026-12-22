@@ -393,3 +393,22 @@ def test_trace_readout_past_a_private_affine_and_an_unrelated_layer():
             include_readout=True,
             built_layers=[model, *list(model.post_sequence)[:3]],
         )
+
+
+def test_drude_internal_pair_reduction_is_a_replayable_precision_region():
+    from enerzyme.models.layers.drude import DrudeEnergyLayer
+    from enerzyme.models.mp.precision import _choices, _install
+
+    model = _Stack(DrudeEnergyLayer(), EnergyReduceLayer())
+    rows = precision_regions(model)
+    assert len(rows) == 2 and rows[0] == dict(path="post_sequence.0", layer="DrudeEnergy",
+                                               params={"accumulation_precision": "float64"},
+                                               operations=["post_sequence.0"])
+    before = program_signature(model)
+    _install(model, next(_choices(model)))
+    assert program_signature(model) != before
+    assert precision_regions(model) == rows[1:]
+    assert model.post_sequence[0].accumulation_precision == "float64"
+    assert model.post_sequence[1].accumulation_precision == "native"
+    rebuilt = DrudeEnergyLayer(**rows[0]["params"])
+    assert rebuilt.accumulation_precision == model.post_sequence[0].accumulation_precision

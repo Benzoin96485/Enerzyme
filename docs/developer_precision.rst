@@ -219,6 +219,25 @@ additional reader, field alias, conditional producer, shared producer,
 hook or opaque access to the input dictionary. A compatible final dense
 readout can also retain its bias through centering. This path leaves the
 matrix product in FP32 and rounds the other channels after the affine.
+
+For ``DrudeEnergy``, ``accumulation_precision: float64`` widens both
+the diffuse and soft pair terms before they are combined. Virtual sites
+can nearly cancel the host charge. Widening only the final sum skips
+the loss in those individual kernels. For host sites :math:`a,b` the
+local reduction per interacting pair is
+
+.. math::
+
+   P_{ij}=\sum_{a,b}q_{ia}q_{jb}
+          K(\|R_i-R_j+v_{ia}-v_{jb}\|^2,w_{ia},w_{jb}).
+
+The tensor path widens the inputs, the kernel evaluation and the
+accumulation onto atoms, then restores the input dtype. The optional
+CUDA pair kernel already uses FP64 internally. The SCF field, mesh,
+convergence criterion and coordinate precision stay unchanged.
+For periodic pairs the supplied image vector is widened after graph
+construction. Check predictive drift as well as symmetry.
+
 The compiler evaluates the original settings first. Each expansion adds
 one reduction or one private producer. The queue visits combinations in
 order of the number of added operations, breaking ties by layer indices.

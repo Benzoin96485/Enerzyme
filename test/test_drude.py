@@ -264,3 +264,52 @@ def test_frozen_scf_only_changes_mixed_derivative():
     assert (reference[2] - frozen[2]).abs().max() > 1.e-8
     with pytest.raises(ValueError, match="adjoint"):
         DrudeEnergyLayer(adjoint="unrecognized")
+
+
+@pytest.mark.parametrize("kind", ["point", "diffuse", "periodic"])
+def test_pair_precision_includes_signed_products_and_mixed_derivatives(kind):
+    torch.manual_seed(307)
+    data = _physical()
+    pos, sites, width = (data[k].detach().float().requires_grad_() for k in ("Ra", "site_offset", "site_width"))
+    charges = torch.tensor([[1.04, -.51, -.53], [1.1, -.55, -.55], [1.3, -.65, -.65]],
+                           dtype=torch.float32, requires_grad=True)
+    i, j = torch.triu_indices(3, 3, 1)
+    parameters = (pos, sites, charges) if kind == "point" else (pos, sites, charges, width)
+
+    def evaluate(promote):
+        layer = DrudeEnergyLayer(accumulation_precision="float64" if promote else "native")
+        values = parameters if promote else [u.double() for u in parameters]
+        # For periodic pairs the list supplies already rounded displacements.
+        vec = pos[i] - pos[j]
+        images = (i, j, vec if promote else vec.double()) if kind == "periodic" else None
+        energy = layer._pairs(*values, images=images).float()
+        grads = torch.autograd.grad(energy.sum(), parameters, create_graph=True)
+        mixed = torch.autograd.grad(grads[0].square().sum(), parameters[1:])
+        return energy, grads, mixed
+
+    torch.testing.assert_close(evaluate(True), evaluate(False), rtol=0, atol=0)
+    with pytest.raises(ValueError, match="accumulation_precision"):
+        DrudeEnergyLayer(accumulation_precision="float16")
+
+
+def test_pair_precision_preserves_solver_and_force_training_contract():
+    torch.manual_seed(48)
+    data = {k: x.detach().float().requires_grad_() for k, x in _physical().items()}
+    original = DrudeEnergyLayer().train()(data)
+    wide = DrudeEnergyLayer(accumulation_precision="float64").train()
+    result = wide(data)
+    torch.testing.assert_close(result["drude_offset"], original["drude_offset"], rtol=0, atol=0)
+    assert all(result[k].dtype == torch.float32 for k in ("E_pol_a", "E_ele_a", "drude_offset"))
+
+    def energy(pos):
+        out = wide(dict(data, Ra=pos))
+        return (out["E_ele_a"] + out["E_pol_a"]).sum()
+
+    grad, = torch.autograd.grad(energy(data["Ra"]), data["Ra"], create_graph=True)
+    mixed, = torch.autograd.grad(grad.square().sum(), data["site_offset"])
+    value, pullback = torch.func.vjp(energy, data["Ra"])
+    vjp, = pullback(torch.ones_like(value))
+    expected, = torch.autograd.grad(vjp.square().sum(), data["site_offset"])
+    assert torch.isfinite(mixed).all() and mixed.norm() > 0
+    torch.testing.assert_close(vjp, grad)
+    torch.testing.assert_close(mixed, expected)
