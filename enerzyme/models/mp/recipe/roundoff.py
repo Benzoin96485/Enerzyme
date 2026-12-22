@@ -201,7 +201,7 @@ def _transfer(graph, saved, actual, units, forward, frozen, *, caps=None, block_
     envelope = dict(max_abs=max(map(_upper, radii.flat), default=0.),
                     frobenius=_upper(sum((r*r for r in radii.flat), arb(0)).sqrt()))
     items = sorted(((name, _upper(cost)) for name, cost in contributions.items()), key=lambda p: -p[1])
-    report = dict(**_reverse_bound(envelope, forward), sites=len(analysis.tape), slots=analysis.size-1,
+    report = dict(**_reverse_bound(envelope, forward), sites=len(analysis.tape.entries), slots=analysis.tape.size-1,
                   norm_refinements=analysis.refinements, largest_l1_contributions=dict(items[:10]))
     if analysis.joint is not None:
         report["ellipsoids"] = analysis.joint.stats()

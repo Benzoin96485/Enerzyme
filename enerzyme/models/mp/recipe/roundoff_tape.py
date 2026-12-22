@@ -1,0 +1,86 @@
+"""Signed pullback for primitive error bounds on an ATen trace.
+
+Each output has a unique integer label. A source is a triple of
+(input slots, coefficients, destination). A destination of None means
+pointwise broadcasting. An integer array encodes a gather, reduction
+or scatter. 'left' and 'right' denote multiplication by a fixed matrix.
+The ellipsoid pass consumes these same maps in the forward direction.
+"""
+
+from flint import arb
+import numpy as np
+
+from .roundoff_arithmetic import array, elementwise
+from .roundoff_norms import Slot
+
+
+def _index(value):
+    return value.index if isinstance(value, Slot) else 0
+
+
+def _indices(source):
+    return elementwise(_index, source).astype(np.intp)
+
+
+def _push(pending, dual, sources):
+    for indices, coefficient, target in sources:
+        if target is None:
+            if isinstance(coefficient, int):
+                i, v = np.broadcast_arrays(indices, dual)
+                weight = v if coefficient == 1 else -v if coefficient == -1 else v*coefficient
+            else:
+                i, v, w = np.broadcast_arrays(indices, dual, coefficient)
+                weight = v*w
+        elif isinstance(target, str):
+            i = indices
+            transposed = coefficient.swapaxes(-1, -2)
+            weight = dual @ transposed if target == "right" else transposed @ dual
+        else:
+            i, k = np.broadcast_arrays(indices, target)
+            weight = np.take(dual, k)
+            if not isinstance(coefficient, int) or coefficient != 1:
+                weight = weight*coefficient
+        # Slot zero is a sink. Add repeated uses with their signs.
+        np.add.at(pending, i, weight)
+
+
+class Tape:
+    def __init__(self):
+        self.entries = []
+        self.size = 1
+
+    def record(self, site, local, sources):
+        start = self.size
+        self.size += local.size
+        maps = []
+        for source, weight, dest in sources:
+            indices = _indices(source)
+            if indices.any():
+                maps.append((indices, weight, dest))
+        self.entries.append((slice(start, self.size), local, maps, site))
+        return np.arange(start, self.size).reshape(local.shape)
+
+    def reverse(self, outputs):
+        """Component bounds and per-site contributions to the output L1 budget."""
+        pending = np.empty(self.size, dtype=object)
+        zero = arb(0)
+        charges = {}
+        radii = []
+        for value in outputs.flat:
+            if not isinstance(value, Slot):
+                # The two executions are both inside the same interval.
+                radii.append(2*value.rad())
+                continue
+            pending.fill(zero)
+            pending[value.index] = arb(1)
+            bound = zero
+            for section, local, maps, site in reversed(self.entries):
+                dual = pending[section].reshape(local.shape)
+                if not any(not v.is_zero() for v in dual.flat):
+                    continue
+                cost = (abs(dual)*local).sum() if dual.ndim else abs(dual.item())*local.item()
+                charges[site] = charges.get(site, zero) + cost
+                bound += cost
+                _push(pending, dual, maps)
+            radii.append(bound.abs_upper())
+        return array(radii).reshape(outputs.shape), charges

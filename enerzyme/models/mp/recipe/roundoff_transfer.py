@@ -20,6 +20,7 @@ import torch
 from .roundoff_arithmetic import array, elementwise
 from .roundoff_fx import Interpreter
 from .roundoff_norms import Slot, centres, enclose, norm, operator_norm
+from .roundoff_tape import Tape
 
 
 def _result(t):
@@ -89,20 +90,14 @@ def _active(x):
 
 
 def _operands(x):
-    """Index 0 denotes an inactive coefficient, with its own possible gap."""
+    """Inactive coefficients have their own possible gap."""
     def unpack(t):
         if isinstance(t, Slot):
-            return t.index, t.ball, arb(0)
-        return 0, t, 2*t.rad()
+            return t.ball, arb(0)
+        return t, 2*t.rad()
 
-    indices, values, gaps = np.frompyfunc(unpack, 1, 3)(x)
-    return np.asarray(indices, dtype=np.intp), array(values), array(gaps)
-
-
-def _push(pending, indices, weights):
-    # The same slot may occur many times, including within an expanded view.
-    # Accumulate *with signs*. Zero is a sink, never a source of error.
-    np.add.at(pending, indices, weights)
+    values, gaps = np.frompyfunc(unpack, 1, 2)(x)
+    return array(values), array(gaps)
 
 
 def _linear(x, coefficient, *, left=False, dot=False):
@@ -112,18 +107,13 @@ def _linear(x, coefficient, *, left=False, dot=False):
     C*x differ by C0*delta_x plus a residual bounded by 2 rad(C) M.
     Charging both terms avoids assuming a midpoint is an exact coefficient.
     """
-    indices, values, gaps = _operands(x)
+    values, gaps = _operands(x)
     centre = elementwise(lambda x: x.mid(), coefficient)
     radius = elementwise(lambda x: x.rad(), coefficient)
     if not dot:
-        ids = np.broadcast_to(indices, np.broadcast_shapes(indices.shape, centre.shape))
         fresh = abs(centre)*gaps + 2*radius*elementwise(lambda x: x.abs_upper(), values)
         nominal = np.multiply(centre, centres(x))
         inherited = norm(x, centre)
-
-        def pull(pending, dual):
-            _push(pending, ids, dual*centre)
-
     else:
         def product(matrix, vector):
             return matrix @ vector if left else vector @ matrix
@@ -133,13 +123,9 @@ def _linear(x, coefficient, *, left=False, dot=False):
         inherited = operator_norm(centre)*norm(x)
         if any(not t.is_zero() for t in radius.flat):
             fresh += 2*product(radius, elementwise(lambda x: x.abs_upper(), values))
-        transpose = centre.swapaxes(-2, -1)
-
-        def pull(pending, dual):
-            _push(pending, indices, product(transpose, dual))
 
     target = ("left" if left else "right") if dot else None
-    return values, fresh, pull, nominal, inherited, ((x, centre, target),)
+    return values, fresh, nominal, inherited, ((x, centre, target),)
 
 
 class Transfer(Interpreter):
@@ -153,35 +139,30 @@ class Transfer(Interpreter):
         super().__init__(graph, dtype, units)
         self.caps = caps
         self.joint = Ellipsoids(block_size) if block_size else None
-        self.tape = []
-        self.size = 1
+        self.tape = Tape()
 
     def run(self, *, initial_env):
         remaining = (node for node in self.module.graph.nodes if node not in initial_env)
         self.seed = next(remaining, None)
         if self.seed is None or self.seed.target != torch.ops.aten.ones_like.default:
             raise ValueError("The transfer requires a saved-forward cut at the VJP seed.")
-        self.tape.clear()
-        self.size = 1
+        self.tape = Tape()
         self.refinements = 0
         return super().run(initial_env=initial_env)
 
     def run_node(self, n):
         self.site = n
-        start = self.size
+        start = self.tape.size
         result = super().run_node(n)
         if n is self.seed:
-            return self._record(result, np.full(result.shape, arb(0)), None, result, arb(0))
-        if self.caps is not None and self.size > start:
+            return self._record(result, np.full(result.shape, arb(0)), result, arb(0))
+        if self.caps is not None and self.tape.size > start:
             self.caps.apply(n, result, start)
         return result
 
-    def _record(self, value, local, pull, nominal, inherited, sources=()):
+    def _record(self, value, local, nominal, inherited, sources=()):
         value = array(value)
-        start = self.size
-        self.size += value.size
-        indices = np.arange(start, self.size).reshape(value.shape)
-        self.tape.append((slice(start, self.size), array(local).reshape(value.shape), pull, self.site.name))
+        indices = self.tape.record(self.site.name, array(local).reshape(value.shape), sources)
         slots, count = enclose(indices, value, local, nominal, inherited)
         self.refinements += count
         if self.joint is not None:
@@ -190,46 +171,33 @@ class Transfer(Interpreter):
             self.joint.refine(slots, local, nominal, sources)
         return slots
 
-    def _round(self, value, fresh, pull, nominal, inherited, sources, *, scale=None, depth=1, count=None):
+    def _round(self, value, fresh, nominal, inherited, sources, *, scale=None, depth=1, count=None):
         error = elementwise(self.error_budget(depth, count), value if scale is None else scale)
         total = elementwise(lambda x, e: x if e.is_zero() else x + arb(0, e), value, error)
-        return self._record(total, fresh + error, pull, nominal, inherited, sources)
+        return self._record(total, fresh + error, nominal, inherited, sources)
 
     def add(self, x, y, *, subtract=False):
         if not (_active(x) or _active(y)):
             return super().add(x, y, subtract=subtract)
-        i, a, ga = _operands(x)
-        j, b, gb = _operands(y)
-        i, j = np.broadcast_arrays(i, j)
-
-        def pull(pending, dual):
-            _push(pending, i, dual)
-            _push(pending, j, -dual if subtract else dual)
-
+        a, ga = _operands(x)
+        b, gb = _operands(y)
+        shape = np.broadcast_shapes(a.shape, b.shape)
         nominal = (np.subtract if subtract else np.add)(centres(x), centres(y))
-        inherited = norm(np.broadcast_to(x, i.shape)) + norm(np.broadcast_to(y, j.shape))
-        return self._round(a-b if subtract else a+b, ga+gb, pull, nominal, inherited,
+        inherited = norm(np.broadcast_to(x, shape)) + norm(np.broadcast_to(y, shape))
+        return self._round(a-b if subtract else a+b, ga+gb, nominal, inherited,
                            ((x, 1, None), (y, -1 if subtract else 1, None)))
 
     def negative(self, x):
         if not _active(x):
             return super().negative(x)
-        i, a, gap = _operands(x)
-
-        def pull(pending, dual):
-            _push(pending, i, -dual)
-
-        return self._record(-a, gap, pull, -centres(x), norm(x), ((x, -1, None),))
+        a, gap = _operands(x)
+        return self._record(-a, gap, -centres(x), norm(x), ((x, -1, None),))
 
     def narrow(self, x):
         if not _active(x):
             return super().narrow(x)
-        i, a, gap = _operands(x)
-
-        def pull(pending, dual):
-            _push(pending, i, dual)
-
-        return self._round(a, gap, pull, centres(x), norm(x), ((x, 1, None),))
+        a, gap = _operands(x)
+        return self._round(a, gap, centres(x), norm(x), ((x, 1, None),))
 
     def mul(self, x, y):
         if not _active(x):
@@ -266,40 +234,29 @@ class Transfer(Interpreter):
     def reduce(self, x, dims, keep=False, *, mean=False):
         if not _active(x):
             return super().reduce(x, dims, keep, mean=mean)
-        ids, values, gaps = _operands(x)
+        values, gaps = _operands(x)
         axes = tuple(dims) if dims else tuple(range(x.ndim))
         size = math.prod(x.shape[k] for k in axes)
         if not size:
             raise ValueError("Empty reduction in adjoint transfer.")
 
-        def pull(pending, dual):
-            _push(pending, ids, dual if keep else np.expand_dims(dual, axes))
-
         def total(t):
             return array(t.sum(axis=axes, keepdims=keep))
 
         sums = total(values)
-        targets = None
-        if self.joint is not None:
-            targets = np.arange(sums.size).reshape(sums.shape)
-            if not keep:
-                targets = np.expand_dims(targets, axes)
-        result = self._round(sums, total(gaps), pull, total(centres(x)), arb(size).sqrt()*norm(x),
+        targets = np.arange(sums.size).reshape(sums.shape)
+        if not keep:
+            targets = np.expand_dims(targets, axes)
+        result = self._round(sums, total(gaps), total(centres(x)), arb(size).sqrt()*norm(x),
                              ((x, 1, targets),), scale=total(abs(values)), depth=size-1)
         return self.divide(result, arb(size)) if mean else result
 
     def accumulate(self, dest, index, values):
         if not (_active(dest) or _active(values)):
             return super().accumulate(dest, index, values)
-        i, out, fresh = _operands(dest)
-        j, data, gaps = _operands(values)
+        out, fresh = _operands(dest)
+        data, gaps = _operands(values)
         targets = np.arange(dest.size).reshape(dest.shape)[index]
-        j = np.broadcast_to(j, targets.shape)
-
-        def pull(pending, dual):
-            _push(pending, i, dual)
-            _push(pending, j, np.take(dual, targets))
-
         scale = abs(out)
         counts = np.zeros(out.shape, dtype=np.intp)
         np.add.at(counts, index, 1)
@@ -315,32 +272,11 @@ class Transfer(Interpreter):
                 error = elementwise(self.error_budget(int(n)), scale[mask])
                 fresh[mask] += error
                 out[mask] += elementwise(lambda e: arb(0, e), error)
-        dest[...] = self._record(out, fresh, pull, nominal, inherited,
+        dest[...] = self._record(out, fresh, nominal, inherited,
                                  ((dest, 1, None), (values, 1, targets)))
         return dest
 
     def reverse(self, outputs):
         """Return component bounds and the largest accumulated contributions."""
-        ids, intervals, gaps = _operands(outputs)
-        charges = {}
-        bounds = []
-        pending = np.empty(self.size, dtype=object)
-        zero = arb(0)
-        for idx, gap in zip(ids.flat, gaps.flat, strict=True):
-            if not idx:
-                bounds.append(gap)
-                continue
-            pending.fill(zero)
-            pending[idx] = arb(1)
-            bound = arb(0)
-            for section, local, pull, site in reversed(self.tape):
-                dual = pending[section].reshape(local.shape)
-                if not any(not v.is_zero() for v in dual.flat):
-                    continue
-                cost = (abs(dual)*local).sum() if dual.ndim else abs(dual.item())*local.item()
-                charges[site] = charges.get(site, zero) + cost
-                bound += cost
-                if pull is not None:
-                    pull(pending, dual)
-            bounds.append(bound)
-        return intervals, array(bounds).reshape(outputs.shape), charges
+        intervals, _ = _operands(outputs)
+        return intervals, *self.tape.reverse(outputs)
