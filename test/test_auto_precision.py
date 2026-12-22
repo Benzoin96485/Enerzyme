@@ -412,3 +412,21 @@ def test_drude_internal_pair_reduction_is_a_replayable_precision_region():
     assert model.post_sequence[1].accumulation_precision == "native"
     rebuilt = DrudeEnergyLayer(**rows[0]["params"])
     assert rebuilt.accumulation_precision == model.post_sequence[0].accumulation_precision
+
+
+def test_physical_sum_is_independent_of_field_iteration_order():
+    from itertools import permutations
+
+    values = dict(Ea=torch.tensor([float(BIG)]), E_a_a=torch.tensor([-float(BIG)]), E_b_a=torch.ones(1))
+    layer = EnergyReduceLayer()
+    common = dict(Za=torch.ones(1, dtype=torch.long), batch_seg=None)
+    # Each extra physical term is normally discovered through a set, whose
+    # iteration order can change between Python processes.
+    for keys in permutations(values):
+        inputs = {k: values[k] for k in keys}
+        result = layer.get_output(**common, **inputs)
+        assert result["E"].item() == result["Ea"].item() == 1
+    compiled = torch.compile(layer, backend="eager", fullgraph=True)
+    for run in (compiled, layer):
+        actual = run(dict(common, **values))
+        assert actual["E"].item() == actual["Ea"].item() == 1
