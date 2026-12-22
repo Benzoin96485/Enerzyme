@@ -53,7 +53,13 @@ def degree_linear(x, mod, layers=None, *, folded_bias=False):
     if not folded_bias and mod.bias is not None and mod.bias.count_nonzero().item():
         a[0, 0] += array(mod.bias).flatten()
     gain = maximum(layer.gain for layer in layers)
-    return Jet(a, gain * x.r, gain * x.g, gain * x.gap)
+    out = Jet(a, gain * x.r, gain * x.g, gain * x.gap)
+
+    def pullback(z):
+        return (np.concatenate([layer.apply(z[:, k*k:(k+1)**2], transpose=True)
+                                for k, layer in enumerate(layers)], 1),)
+
+    return out.connect((x,), pullback)
 
 
 @lru_cache(maxsize=8)
@@ -74,7 +80,15 @@ def order_linear(x, mod):
     for layer, row in zip(layers[1:], (slice(3, 7), slice(7, 9)), strict=True):
         parts.append(layer.apply(x.a[:, row].reshape(n, -1)))
     gain = maximum(layer.gain for layer in layers)
-    return Jet(np.concatenate(parts, 1).reshape(n, 9, -1), gain * x.r, gain * x.g, gain * x.gap)
+    out = Jet(np.concatenate(parts, 1).reshape(n, 9, -1), gain * x.r, gain * x.g, gain * x.gap)
+
+    def pullback(z):
+        rows = (slice(3), slice(3, 7), slice(7, 9))
+        a = [layer.apply(z[:, row].reshape(n, -1), transpose=True)
+             for layer, row in zip(layers, rows, strict=True)]
+        return (np.concatenate(a, 1).reshape(x.a.shape),)
+
+    return out.connect((x,), pullback)
 
 
 @lru_cache(maxsize=8)
@@ -110,11 +124,16 @@ def sphere_norm(x, mod):
 def seed(x):
     a = zeros((len(x.a), 9, x.v.size))
     a[:, 0] = x.a
-    return Jet(a, x.r, x.g, x.gap)
+    return Jet(a, x.r, x.g, x.gap).connect((x,), lambda z: (z[:, 0],))
 
 
 def scalar(x):
-    return Jet(x.a[:, 0], x.r, x.g, x.gap)
+    def pullback(z):
+        a = zeros(x.a.shape)
+        a[:, 0] = z
+        return (a,)
+
+    return Jet(x.a[:, 0], x.r, x.g, x.gap).connect((x,), pullback)
 
 
 def swiglu(x, width):
@@ -242,8 +261,11 @@ def scalar_branch(layer, contraction, x):
     dmax = maximum(slope) + z.r
     variation = down.gain * gain * z.r * (vmax + dmax)
     tangent = down.gain * z.r * ((vmax + dmax) * groups(u[1:], len(s)) + dmax * groups(v[1:], len(s)))
-    return Jet(down.apply(out), (lip + variation / 2) * x.r, (lip + variation) * x.g + tangent,
-               (lip + variation) * x.gap)
+    result = Jet(down.apply(out), (lip + variation / 2) * x.r, (lip + variation) * x.g + tangent,
+                 (lip + variation) * x.gap)
+    if x.traced:
+        result.variation = down(swiglu(z, len(s))).variation
+    return result
 
 
 def ffn(block, residual, world):

@@ -89,7 +89,7 @@ that pair. Only its lower endpoint bounds the orbit from below.
      - Previous upper
    * - V2, stored tables
      - 1.7800e-5
-     - 1.199e2
+     - 5.803
      - 6.165e3
    * - EFA, 6 directions
      - 2.0363e-2
@@ -153,27 +153,27 @@ alone places no limit on this quantity.
      - ``change.Fa``
    * - 6 / 6
      - Stored
-     - 1.20e2
+     - 5.803
      - 1.04e-5
      - 0
    * - 6 / 16
      - FP64
-     - 2.66e1
+     - 4.307e-2
      - 1.70e-9
      - 4.86e-6
    * - 16 / 6
      - FP64
-     - 8.06e1
+     - 3.414
      - 1.05e-5
      - 3.67e-4
    * - 24 / 24
      - FP64
-     - 8.24e-7
+     - 3.022e-11
      - 5.95e-15
      - 3.68e-4
    * - 32 / 32
      - FP64
-     - 4.03e-8
+     - 4.340e-12
      - 5.77e-15
      - 3.68e-4
 
@@ -182,6 +182,13 @@ In this example refining the world grid has the largest effect on
 the sample maximum. Refining the local grid changes the predicted
 force more. The extra ``max_response`` pass also bounds the effect of
 differentiating the receiver maximum instead of holding it fixed.
+
+The default forward force bound was 119.88. Weighting the local errors
+by the scalar output gives 5.803, of which normalization accounts for
+about 5.45. For the rebuilt 24 / 24 grids the corresponding change
+is from :math:`8.231\,10^{-7}` to :math:`3.022\,10^{-11}`.
+The measured change of prediction is much larger than the rotation
+bound. Specify both tolerances before choosing a table.
 
 How the SiLU transfer works
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -262,6 +269,150 @@ bounds over latitudes. Neither expansion changes the forward SiLU.
 For the linear part :math:`z/2` the table error uses the stored Gram
 matrix with a commuting block scalar subtracted. The remaining
 nonlinearity has derivative bounded by :math:`|z|/2`.
+
+.. _grid-output-bounds:
+
+Bound the effect of grids at the energy output
+-----------------------------------------------
+
+For a compiled spherical recipe read ``bounds.energy.forward`` and
+``bounds.energy.reverse``. These are independent upper bounds on the
+same pairwise discrepancy. The final fields take their minimum for
+energy and force separately. ``contributions`` itemizes the reverse
+bound. ``input`` includes the full uncertainty of inputs where tracing
+stops. The values already include both poses. For a trained V3 run
+see ``output_proof`` in :doc:`recipe_checkpoint_audit`.
+
+The key difference from the sampled diagnostic in
+:doc:`recipe_precision_report` is the treatment of nonlinear errors.
+At every recorded node propagate the entire perturbation
+
+.. math::
+
+   \delta y = \sum_i J_i\,\delta x_i + d_y(Q) + h_y(Q).
+
+Here :math:`J_i` is the derivative on the reference branch,
+:math:`d_y` is the defect injected by rotating a grid and :math:`h_y`
+contains higher orders and interactions. Pull the scalar readout back
+to each node, including its coordinate derivative. The local term
+contributes :math:`\lambda_y^\top(d_y+h_y)` and its derivative to
+the energy and gradient errors. All consumers contribute to the same
+adjoint before norms are taken. A quadratic term bounded by
+:math:`\|u_c\|\|v_c\|` on disjoint channels costs at most
+
+.. math::
+
+   \sum_c\|\lambda_c\|\|u_c\|\|v_c\|
+      \le \max_c\|\lambda_c\|\,\|u\|_F\|v\|_F .
+
+For the derivative apply the same estimate to each product-rule term.
+
+World and edge grid products
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Write :math:`T_Q=T+\Delta T_Q` for the bilinear product after
+pulling its inputs and output into the reference frame. Its direct
+defect is :math:`\Delta T_Q(x,y)`. The exact remainder is
+
+.. math::
+
+   h = T(\delta x,\delta y) +
+       \Delta T_Q(\delta x,y) + \Delta T_Q(x,\delta y)
+       + \Delta T_Q(\delta x,\delta y).
+
+All world products using the same stored tables see one tensor
+change. Contract the signed coefficient across nodes, channels and
+calls first,
+
+.. math::
+
+   C_{ijk}=\sum_{a,c}\lambda_{aic}\,x_{ajc}\,y_{akc},
+   \qquad \delta E_{\rm direct}=\langle C,\Delta T_Q\rangle .
+
+For each triple of degree blocks multiply the corresponding bound
+on :math:`\|\Delta T_Q\|_F` by :math:`\|C\|_F` and
+:math:`\|\partial_R C\|_F`. At an edge, contract the Fourier
+coefficients of orders 1 through 6 with the signed adjoint on that
+edge. Differentiating mode :math:`m` with respect to its angle costs
+an additional factor :math:`m` times the relative frame speed.
+The same speed also multiplies the tensor derivative in the three
+mixed terms. Edge angles can differ, so contributions of separate
+edges use separate angular bounds.
+
+For a SiLU grid write the exact injection as
+:math:`(F_Q-F)(x+\delta x)`. Use the value, Jacobian and twist
+estimates above over the entire input ball. The reference map pays
+the Taylor remainder of :math:`F(x+\delta x)`. On the sphere a change
+of the scalar Taylor center by :math:`\Delta c` can change coefficient
+:math:`k\ge 2` by at most
+:math:`(k+1)\pi^{1-k}|\Delta c|/4`. This term matters when a grid
+receives an already perturbed input.
+
+Normalization and receiver attention
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Let :math:`v` be the centered features,
+:math:`d=\sqrt{v^\top Wv+\epsilon}`, :math:`u=v/d` and
+:math:`\eta=\delta v/d`. The perturbed denominator is
+:math:`d\sqrt{1+t}` where
+:math:`q=\eta^\top W\eta` and :math:`t=2u^\top W\eta+q`.
+After folding the affine gain into the adjoint :math:`w`, the
+contracted remainder is exactly
+
+.. math::
+
+   (w^\top\eta)(f-1)+(w^\top u)(f-1+(t-q)/2),
+   \qquad f=(1+t)^{-1/2}.
+
+Use the positive lower bound on :math:`s=\sqrt{1+t}` and the identities
+
+.. math::
+
+   f-1=-\frac{t}{s(1+s)},\qquad
+   f-1+t/2=\frac{t^2(s+2)}{2s(1+s)^2}.
+
+These keep the second-order cancellation explicit. Differentiate
+both coefficients, including the moving adjoint and the derivative
+of :math:`1/d` in :math:`\eta`.
+
+Let :math:`p` denote the real-edge probabilities with an additional
+null entry for the stabilization constant. For fixed shift,
+:math:`J(p)=\operatorname{diag}(p)-pp^\top` on the real edges has
+norm at most :math:`1/2`. The difference in Jacobians is bounded by
+:math:`3\|\delta p\|`. Let :math:`r_z,g_z` be the logit perturbation
+radii and :math:`D\ge\|\delta p\|`. Changing the detached maximum moves
+only the null logit, with real-edge column norm at most
+:math:`\nu=\epsilon/\min_i w_i` for positive windows. Then
+
+.. math::
+
+   \|\delta p-J\delta z\| &\le R_p=3r_z^2/4+\nu r_z,\\
+   \|\partial_R(\delta p-J\delta z)\|_F
+      &\le 3Dg_z+(3R_p+D^2)\,\|\partial_R(z+\log w)\|_* .
+
+For the first inequality follow a straight line in the real logits.
+The null logit follows their maximum. For a unit test vector :math:`a`
+extended by zero on the null entry, :math:`a^\top J a` is the variance
+of :math:`a` under the full probability distribution. Its derivative
+along that line is
+
+.. math::
+
+   \mathbb E[(a-\mathbb E a)^2(\dot z-\mathbb E\dot z)] .
+
+Here :math:`\dot z` includes the null velocity, also bounded by
+:math:`r_z`. The absolute derivative is bounded by
+:math:`2r_z\operatorname{Var}(a)\le r_z` on each smooth segment.
+Integration therefore covers the quadratic term with room to spare,
+including at changes of maximizer. The null column costs an additional
+:math:`\nu r_z`.
+
+In the second inequality the star denotes the largest Frobenius norm
+over heads. Expand :math:`J(p+\delta p)` through its quadratic term,
+this time differentiating with the maximum held fixed as in the
+executed backward pass. The weighted sum also pays the product of the
+probability and message perturbations and its derivative. The separate
+``max_response`` pass restores the derivative of the maximum.
 
 Exercise both nonlocal residual paths
 -------------------------------------

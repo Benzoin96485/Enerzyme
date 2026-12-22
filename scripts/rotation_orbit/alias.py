@@ -111,7 +111,7 @@ class Alias:
                         if not gain == 0:
                             self.terms.append((n, tangent, out, b, c, gain.upper()))
 
-    def bound(self, scalar, u, v):
+    def bound(self, scalar, u, v, error=arb(0)):
         # The local center can be different on every latitude. Use a
         # uniform SiLU derivative bound there. On the sphere compute
         # Taylor coefficients from the logistic differential equation.
@@ -123,7 +123,10 @@ class Alias:
             coeff = [s[0]*z]
             for n in range(1, self.degree+1):
                 s.append((s[-1]-sum(s[j]*s[-1-j] for j in range(n)))/n)
-                coeff.append(abs(s[-2]+z*s[-1]))
+                # The invariant center can also move inside the input ball.
+                # Use the next global Taylor coefficient to bound its drift.
+                drift = (n+1)*arb.pi()**(1-n)*self.constant*error/4
+                coeff.append(abs(s[-2]+z*s[-1]) + drift)
         value, jac = [arb(0)]*3, [arb(0)]*9
         for n, tangent, out, b, c, gain in self.terms:
             term = coeff[n]*gain*u**b*v**c

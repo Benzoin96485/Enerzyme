@@ -50,7 +50,13 @@ def _owner(block, op, cls):
 
 
 def _zonal(x):
-    return Jet(x.a[:, :3].reshape(len(x.a), -1), x.r, x.g, x.gap)
+    def pullback(z):
+        y = zeros(x.a.shape)
+        y[:, :3] = z.reshape(y[:, :3].shape)
+        return (y,)
+
+    out = Jet(x.a[:, :3].reshape(len(x.a), -1), x.r, x.g, x.gap)
+    return out.connect((x,), pullback)
 
 
 def _project(layer, op, rows):
@@ -97,12 +103,13 @@ def _local(layer, graph, rows):
         width = a.v.shape[-1] // 2
         require(gates.v.size == 3 * width, "Unexpected number of scalar gates.")
         beta = activate(gates.part(slice(2 * width, None)), sigmoid=True)
-        z = prod(a.part(slice(width)), a.part(slice(width, None)), frame.twist, fixed_pose=graph.fixed_pose)
+        z = prod(a.part(slice(width)), a.part(slice(width, None)), frame.twist,
+                 fixed_pose=graph.fixed_pose, trace=graph.trace)
         result.append(multiply(z, beta) + seed(swiglu(gates, width)))
     return result
 
 
-def _grid(block, step, inputs, *, fixed_pose):
+def _grid(block, step, inputs, *, fixed_pose, trace):
     def layer(role, cls=nn.Linear):
         return _owner(block, step.operands[role], cls)
 
@@ -119,7 +126,7 @@ def _grid(block, step, inputs, *, fixed_pose):
         left, right = pair.part(slice(width)), pair.part(slice(width, None))
         raw = gate_map(degree_zero)
         gate = activate(raw, sigmoid=True)
-        value = world(left, right, fixed_pose=fixed_pose)
+        value = world(left, right, fixed_pose=fixed_pose, trace=trace)
         out = degree_linear(multiply(value, gate), down, contract)
         y = out if fixed_pose else gated_grid(
             x, gate_map, expand, contract, left, right, gate, raw, world, value, out)
@@ -168,7 +175,7 @@ def _single(block, step, graph, inputs, max_response):
     if rule == "normalized_scores":
         return _scores(block, step, graph, inputs)
     if rule == "gated_grid":
-        return _grid(block, step, inputs, fixed_pose=graph.fixed_pose)
+        return _grid(block, step, inputs, fixed_pose=graph.fixed_pose, trace=graph.trace)
     if rule == "s2_swiglu":
         return _local(_owner(block, op, SeparableGateS2Activation_SwiGLU_Merge), graph, inputs)
     if rule == "s2_silu":
@@ -178,13 +185,20 @@ def _single(block, step, graph, inputs, max_response):
         require(not sample.lebedev and not project.lebedev, "Expected equiangular grid maps.")
         transform = GridSiLU(sample.matrix, project.matrix, op.literal)
         twists = [frame.twist for frame in graph.frames] if transform.local else [None] * len(rows)
-        return [transform(x, twist, fixed_pose=graph.fixed_pose) for x, twist in zip(rows, twists, strict=True)]
+        return [transform(x, twist, fixed_pose=graph.fixed_pose, trace=graph.trace)
+                for x, twist in zip(rows, twists, strict=True)]
     if rule == "replace_scalar":
+        def pullback(z):
+            v = z.copy()
+            v[:, 0] = arb(0)
+            return v, z[:, 0]
+
         output = []
         for x, y in zip(*inputs, strict=True):
             a = x.a.copy()
             a[:, 0] = y.a
-            output.append(Jet(a, hypot([x.r, y.r]), hypot([x.g, y.g]), hypot([x.gap, y.gap])))
+            out = Jet(a, hypot([x.r, y.r]), hypot([x.g, y.g]), hypot([x.gap, y.gap]))
+            output.append(out.connect((x, y), pullback))
         return output
     if rule == "radial_mlp":
         return _radial(_owner(block, op, RadialMLP), rows)
@@ -231,7 +245,7 @@ def _single(block, step, graph, inputs, max_response):
         for x in rows:
             a = zeros((len(x.a), 9, op.literal))
             a[:, :3] = x.a.reshape(len(x.a), 3, -1)
-            result.append(Jet(a, x.r, x.g, x.gap))
+            result.append(Jet(a, x.r, x.g, x.gap).connect((x,), lambda z: (z[:, :3].reshape(len(z), -1),)))
         return result
     if rule == "degree_gate":
         _owner(block, op, _DegreeGate)
@@ -267,16 +281,19 @@ def _single(block, step, graph, inputs, max_response):
 
 
 @fresh_maps()
-def evaluate(model, data, record=None, *, max_response=None, orientation=None):
+def evaluate(model, data, record=None, *, max_response=None, orientation=None, trace=False):
     """Execute the AD program by default. A list requests full maximum derivatives.
 
     Append the number of possible base maximizers per receiver/head.
     Overlapping intervals give a branch envelope, not differentiability.
     With orientation supplied the radii cover just that pose. Keep the
     Wigner and other representation residuals but omit changes of pose.
+    Set trace=True for grid adjoints on the uniform, executed AD pass.
+    Singleton replays and restored maximum derivatives use forward radii.
     """
     plan = compile_rotation_bounds(model)
     graph = Graph(model, data, orientation=orientation)
+    graph.trace = trace and orientation is None and max_response is None
     state = graph.initial
     for call, index in enumerate(plan.schedule):
         program, block = plan.blocks[index], model.blocks[index]

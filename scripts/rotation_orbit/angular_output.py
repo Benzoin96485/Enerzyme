@@ -106,43 +106,77 @@ def _group(group):
     return r+tail_r, g+tail_g
 
 
-def reverse_remainder(result):
-    """Pull one scalar cotangent and its coordinate derivative through the DAG.
-
-    Sum downstream adjoints *before* taking norms. Each residual is
-    e_z = sum_i J_i e_i + h_z, where h_z is a proved local remainder.
-    An unrecorded input or opaque region pays its whole remaining radius.
-    """
+def adjoints(result):
+    """Pull one scalar cotangent and its coordinate derivative through the DAG."""
+    if result.v.shape != (1,):
+        raise ValueError("Expected one scalar output.")
     order, seen = [], set()
-
-    def visit(x):
-        if id(x) in seen:
-            return
-        seen.add(id(x))
-        if x.variation is not None:
-            for parent in x.variation.parents:
-                visit(parent)
-        order.append(x)
-
-    visit(result)
+    stack = [(result, False)]
+    while stack:
+        node, ready = stack.pop()
+        if ready:
+            order.append(node)
+        elif id(node) not in seen:
+            seen.add(id(node))
+            stack.append((node, True))
+            if node.variation is not None and node.traced == result.traced:
+                stack.extend((p, False) for p in reversed(node.variation.parents))
     one = zeros(result.a.shape)
     one[0] = arb(1)
     pending = {id(result): one}
-    value = gradient = arb(0)
     for node in reversed(order):
         z = pending.pop(id(node))
+        yield node, z
         info = node.variation
-        if info is None or not info.parents:
-            r, g = node.rem.r, node.rem.g
-        else:
-            r, g = info.local
+        if info is not None and info.parents and node.traced == result.traced:
             for parent, adjoint in zip(info.parents, info.pullback(z), strict=True):
                 if adjoint.shape != parent.a.shape:
                     raise ValueError("Invalid coordinate pullback layout.")
                 pending[id(parent)] = pending.get(id(parent), 0) + adjoint
-        gain = norm(z[0])
-        value += gain*r
-        gradient += gain*g + norm(z[1:])*r
+
+
+def reverse_remainder(result, *, budget=None):
+    """Sum downstream adjoints before taking norms. Each residual is
+    e_z = sum_i J_i e_i + h_z, where h_z is a proved local remainder.
+    An unrecorded input or opaque region pays its whole remaining radius.
+    """
+    shared = {}
+    value = gradient = arb(0)
+
+    def charge(label, r, g):
+        nonlocal value, gradient
+        value += r
+        gradient += g
+        if budget is not None and not (r == 0 and g == 0):
+            a, b = budget.get(label, (arb(0), arb(0)))
+            budget[label] = a+r, b+g
+
+    for node, z in adjoints(result):
+        info = node.variation
+        if node.traced != result.traced:
+            # The affine tape excludes sources already charged separately.
+            # A tensor trace crossing that boundary needs the entire radius.
+            r, g = node.r, node.g
+            label = "input"
+        elif info is None or not info.parents:
+            r, g = node.rem.r, node.rem.g
+            label = "input"
+        else:
+            label = info.kind
+            if info.injection is not None:
+                charge(label, *info.injection(z, shared))
+                label += "_remainder"
+            if callable(info.local):
+                charge(label, *info.local(z))
+                continue
+            r, g = info.local
+        if not (r == 0 and g == 0):
+            gain = norm(z[0])
+            charge(label, gain*r, gain*g + norm(z[1:])*r)
+    if shared:
+        from .angular import world_bound
+
+        charge("world_grid", *world_bound(shared))
     return value.upper(), gradient.upper()
 
 

@@ -48,8 +48,24 @@ Keep one JSON record per replay file. The search compares pairs of poses
 and refines the best energy and force pairs independently. Only the
 interval replay certifies a difference. The lower endpoint is a lower
 bound on the orbit diameter. Use the matching whole-orbit analysis for
-an upper bound. For ethanol multiply both endpoints by the recorded
-`scale` to compare to the physical units in `validation`.
+an upper bound. For ethanol select an offset with `--validation 17`
+(default zero) and multiply both endpoints by the recorded `scale`
+to compare to the physical units in `validation`. Use the same offset
+for `orientation --replay`.
+
+To decide a force tolerance using the pair saved above, run
+
+```bash
+python -m scripts.rotation_orbit.report efa --orbit --pairs 0 --force-threshold 2e-5 --witness pair.json --format text
+```
+
+The report takes only the two force poses from the file and recomputes
+their enclosures. `real_orbit.force_budget` reports `certified` when
+the uniform upper endpoint meets the tolerance, `violated` when the
+replayed lower endpoint exceeds it and `undetermined` otherwise.
+The real-arithmetic decision uses the reference constants. With
+`--pairs` greater than zero the same threshold also controls a
+separate exceedance count on the candidate device.
 
 To isolate the energy head in the 50-frame training audit, run
 `python -m scripts.rotation_orbit.readout ethanol.pt model.pt`. For CUDA
@@ -94,6 +110,11 @@ schedule. The entries under `bounds` use call index, block and output name.
 An external checkpoint can be loaded in Python before calling
 `scripts.rotation_orbit.compiled.evaluate(model, data)` under
 `flint.ctx.workprec(160)`. Each execution reads the live weights anew.
+Pass `trace=True` and call `scripts.rotation_orbit.__main__.grid_bounds`
+on the returned scalar jet within the same precision context for the
+[spherical output enclosure](../../docs/user_guide/models/recipe_nonpolynomial.rst).
+The compiled CLI performs this step automatically. The handwritten
+schedule and its cross-check compare the original forward radii.
 
 The compiler traces producers from each typed output, including the
 specific zero-order projection slice that feeds each head. It combines

@@ -5,7 +5,7 @@ import numpy as np
 
 from enerzyme.models.mp.recipe.spherical_silu import _derivatives, _quadratic_alias, _tables, _terms
 from .alias import Alias
-from .jets import Jet, balls, groups, hypot, matrix, maximum, norm
+from .jets import Jet, balls, channel_remainder, dual_product, groups, hypot, matrix, maximum, norm
 
 
 def _apply(w, a):
@@ -79,7 +79,7 @@ class GridSiLU:
             jac += self.alias*degree_two/2
         if self.poly is not None:
             one, two = (x[3:7], x[7:]) if self.local else (x[1:4], x[4:])
-            av, aj = self.poly.bound(x[0], norm(one)+error, norm(two)+error)
+            av, aj = self.poly.bound(x[0], norm(one)+error, norm(two)+error, error)
             d = self.poly.degree
             tail = p*point*(point/arb.pi())**(d-1)/2
             value = value.min(av + tail*rms)
@@ -105,7 +105,7 @@ class GridSiLU:
             limits.append(slope*(1+p*ds+dp*(s+ds)) + gain*deviation/2)
         return maximum(limits).min(first*gain)
 
-    def __call__(self, x, twist=None, *, fixed_pose=False):
+    def __call__(self, x, twist=None, *, fixed_pose=False, trace=False):
         if self.local != (twist is not None):
             raise ValueError("A relative frame speed is required exactly for local inputs.")
         u = _apply(self.s, x.a)
@@ -121,7 +121,7 @@ class GridSiLU:
         # max-row bound on the synthesized input is needed.
         s, b, p, ds, dp = self.scales
         radius = maximum(radii) + x.r
-        first, second, _ = _derivatives([None], (s+ds)*radius, False)
+        first, second, third = _derivatives([None], (s+ds)*radius, False)
         gain = p*(b+ds) + dp*(s+ds)
         lip, curve = self._gain(x, gain, first), second*gain*(s+ds)
         if self.local and not fixed_pose:
@@ -131,4 +131,41 @@ class GridSiLU:
             perturbed = [self._defects(col, x.r) for col in x.v.T]
             angular = hypot(2*(v + (r+x.r)*j) for r, (v, j) in zip(radii, perturbed, strict=True))
             dg += twist*angular
-        return Jet(a, dr + lip*x.r, dg + lip*x.g + curve*x.r*groups(x.j, len(radii)), lip*x.gap)
+        speed = groups(x.j, len(radii))
+        out = Jet(a, dr + lip*x.r, dg + lip*x.g + curve*x.r*speed, lip*x.gap)
+        if not trace or fixed_pose:
+            return out
+        if not self.local:
+            perturbed = [self._defects(col, x.r) for col in x.v.T]
+
+        def pullback(z):
+            # Rematerialize the sampled field. Keeping all grid-point
+            # derivatives live on every edge would scale with grid area.
+            t = _apply(self.s, x.a)
+            sig = np.array([1/(1+(-v).exp()) for v in t[0].flat], dtype=object).reshape(t[0].shape)
+            dsig = sig*(1-sig)
+            t[1:] *= dsig*(2+t[0]*(1-2*sig))
+            t[0] = sig + t[0]*dsig
+            w = _apply(self.p.transpose(), z)
+            return (_apply(self.s.transpose(), dual_product(w, t)),)
+
+        def injection(z, shared):
+            # Charge the entire moving-grid defect at the perturbed input.
+            # The input Jacobian perturbations share one Frobenius budget.
+            rv = gv = arb(0)
+            slopes = []
+            for i, (v, j) in enumerate(perturbed):
+                v = v.min(defects[i][0] + j*x.r)
+                weight = norm(z[0, :, i])
+                rv += weight*v
+                gv += norm(z[1:, :, i])*v + weight*j*norm(x.j[..., i])
+                if self.local:
+                    gv += 2*twist*weight*(v + (radii[i]+x.r)*j)
+                slopes.append(weight*j)
+            return rv, gv + hypot(slopes)*x.g
+
+        # Taylor expand the unrotated stored grid on the input ball.
+        cubic = third*gain*(s+ds)**2
+        local = channel_remainder(curve*x.r**2/2, curve*x.r*x.g + cubic*speed*x.r**2/2, len(radii))
+        kind = "local_silu" if self.local else "world_silu"
+        return out.connect((x,), pullback, local, kind, injection)

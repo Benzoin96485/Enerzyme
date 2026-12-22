@@ -12,7 +12,7 @@ import torch
 from .__main__ import build_recipe_model, example, upward
 from .compiled import evaluate as reference
 from .directions import EFA, excite, variant
-from .ethanol import TRAIN, batch, digest, forward, load
+from .ethanol import TRAIN, VALIDATION, batch, digest, forward, load
 from .jets import balls
 from .resolution import V2
 from .validation import rotations
@@ -127,6 +127,7 @@ def main():
     p.add_argument("--directions", type=int, default=26)
     p.add_argument("--residual", type=float, default=.01)
     p.add_argument("--ethanol", type=Path, nargs=2, metavar=("DATA", "CHECKPOINT"))
+    p.add_argument("--validation", type=int, help="Ethanol validation offset for V3 (default 0)")
     p.add_argument("--rotations", type=int, default=2048)
     p.add_argument("--steps", type=int, default=14)
     p.add_argument("--batch-size", type=int, default=16)
@@ -134,14 +135,17 @@ def main():
     p.add_argument("--enclose", choices=("energy", "force", "both"))
     p.add_argument("--bits", type=int, default=192)
     args = p.parse_args()
+    if args.validation is not None and (args.model != "v3" or not 0 <= args.validation < VALIDATION):
+        p.error(f"--validation requires V3 and an offset in [0, {VALIDATION}).")
     torch.set_num_threads(1)
     meta = dict(model=args.model, case=args.case, torch=str(torch.__version__))
     if args.model == "v3":
         if not args.ethanol or args.case != "molecule":
             p.error("V3 requires --ethanol DATA CHECKPOINT and the molecular case.")
         dataset, model = load(*args.ethanol)
-        data, _ = batch(dataset, [TRAIN])
-        meta.update(case="validation-0", data=digest(args.ethanol[0]), checkpoint=digest(args.ethanol[1]),
+        offset = args.validation or 0
+        data, _ = batch(dataset, [TRAIN + offset])
+        meta.update(case=f"validation-{offset}", data=digest(args.ethanol[0]), checkpoint=digest(args.ethanol[1]),
                     scale=float(dataset["scale"]))
     else:
         data = example(args.case)

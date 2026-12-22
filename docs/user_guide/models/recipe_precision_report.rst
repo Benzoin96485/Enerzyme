@@ -91,9 +91,46 @@ and coordinate casts lie outside this proof. In particular the
 pointwise ``roundoff`` entry cannot be added to this bound to claim
 a whole-orbit device guarantee.
 
+Decide a force tolerance for the reference
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To check the real program alone, set ``--pairs 0`` and use
+``--orbit``. An optional witness file supplies two rotation seeds.
+The program reads only ``force_search.poses`` from a single JSON
+record and encloses the difference again for the current reference,
+including any change of the tables or the geometry.
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit.orientation v3 --ethanol ethanol.pt model.pt \
+       --batch-size 4 > poses.json
+   python -m scripts.rotation_orbit.report v3 --ethanol ethanol.pt model.pt \
+       --orbit --pairs 0 --bits 256 --witness poses.json \
+       --force-threshold 3.716913867916932e-7 --format text
+
+Repeat the last command with ``--rebuild``. The threshold here is
+:math:`10^{-5}` kcal/mol/Å. Let :math:`L` be the lower endpoint at the
+replayed pair, or zero without a replay, and let :math:`U` be the upper
+bound over all rotations. Read ``real_orbit.force_budget`` as follows.
+
+* ``certified`` means :math:`U\le\tau`. Every covered pair satisfies
+  the tolerance. The rebuilt tables pass on validation frame zero.
+* ``violated`` means :math:`L>\tau`. One verified pair suffices to
+  reject the stored tables on the same frame.
+* ``undetermined`` means :math:`L\le\tau<U`. A large upper bound
+  alone leaves the question open.
+
+When both analyses are enabled, ``--force-threshold`` also counts
+candidate device exceedances, separately. The reference decision says
+nothing about device roundoff or the change from replacing the tables.
+See :ref:`grid-output-bounds` for attribution of the upper bound.
+
+Compare device policies
+~~~~~~~~~~~~~~~~~~~~~~~~
+
 For the development ethanol checkpoint, multiply model units by
 the recorded ``scale`` of about 26.90404 to obtain kcal/mol for
-energy differences or kcal/mol/Å for forces. The last command
+energy differences or kcal/mol/Å for forces. The CUDA command above
 tests a force threshold of :math:`10^{-4}` kcal/mol/Å. Repeat with
 ``--dtype float64`` and separately with ``--autocast``.
 

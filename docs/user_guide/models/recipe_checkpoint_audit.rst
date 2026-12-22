@@ -81,13 +81,21 @@ are converted to the chosen working format before the forward pass.
 
 For any two proper rotations :math:`Q_1,Q_2`, write
 :math:`E_j=E(Q_jR)` and :math:`G_j=Q_j^\top F(Q_jR)` in column notation.
-Given the propagated energy and Jacobian radii :math:`r,g`, the
-``real_bound`` entries in physical units enclose
+Given the propagated energy and Jacobian radii :math:`r,g`, each
+pass gives a pair of bounds in physical units,
 
 .. math::
 
    |E_1-E_2|\le 2\sigma r,\qquad
    \|G_1-G_2\|_F\le 2\sigma g .
+
+``output_proof.forward`` propagates radii through all layers.
+``output_proof.reverse`` weights the grid errors and the nonlinear
+remainders by their effect on the readout. ``real_bound`` takes the
+smaller upper bound for each observable. See :ref:`grid-output-bounds`
+for the derivation and use ``output_proof.contributions`` to identify
+which estimates are loose. All four fields include the scale and both
+poses.
 
 The fixed graph includes all 27 coordinate derivatives. The force
 comparison uses the selected smooth branch on each side. Differentiability
@@ -99,8 +107,10 @@ the geometric assumptions.
 The following results cover 50 fixed validation geometries. Each
 ``observed`` maximum compares the original orientation with 64 sampled
 rotations in CPU FP64. The proof columns use 256-bit Arb arithmetic.
-The runtime of one propagation was about 98 seconds per CPU core at
-the median, excluding the rotation probes and optional second pass.
+The median run took 202 seconds on one CPU core for the forward and
+reverse estimates together, excluding rotation probes and the optional
+maximum-response pass. Forward propagation alone took about 98 seconds
+in the earlier run.
 
 .. list-table::
    :header-rows: 1
@@ -111,22 +121,27 @@ the median, excluding the rotation probes and optional second pass.
      - Largest observed energy gap
      - Largest observed force gap
    * - Stored
-     - 1.75
-     - 134
+     - 5.76e-3
+     - 0.737
      - 3.22e-6
      - 2.22e-5
    * - Rebuilt
-     - 1.53e-7
-     - 1.78e-5
+     - 4.60e-12
+     - 2.07e-10
      - 1.57e-13
      - 1.52e-12
 
-The earlier median force bounds were 407 and 6.21e-5 respectively.
-The two runs used the same checkpoint and rotation probes. The
-stored-grid force bound remains too loose to estimate typical errors.
+With the same checkpoint the forward estimates alone gave median force
+bounds of 134 and 1.78e-5, respectively. Taking the ratio of old to new
+on each frame gives median reductions of 180 and 86,841. The largest
+rebuilt force bound across the 50 frames is below 2.28e-10 kcal/mol/Å.
+
 At the original orientations, rebuilding the grids changed the predictions
 by at most 6.47e-6 kcal/mol and 1.66e-5 kcal/mol/Å in CPU FP64.
 The force metric here is the norm over all atoms and components.
+On 19 frames the observed force change exceeds a separate preservation
+budget of 1e-5 kcal/mol/Å even though the rebuilt model passes that same
+tolerance for rotation on all 50 frames.
 
 Check a pair of poses independently
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -141,11 +156,43 @@ At validation offset zero with the stored grids, the largest of the
 Searching over pairs and verifying their difference in interval arithmetic
 gives a lower bound of :math:`2.1431\,10^{-5}` on the orbit diameter.
 Multiply the reported model units by :math:`\sigma=26.90404\ldots`
-for this checkpoint. The uniform upper bound on that frame fell from
-432.58 to 141.77 kcal/mol/Å with the refined normalization estimates.
-The lower endpoint establishes an attainable discrepancy while leaving
-considerable uncertainty about the worst case. See
-:doc:`recipe_nonpolynomial` for the replay procedure.
+for this checkpoint. The stored-grid force bound on that frame fell
+from 432.58 to 141.77 kcal/mol/Å with the refined normalization estimates
+and to 0.8322 with the reverse pass. Products and normalization still
+contribute about 0.3714 and 0.2600 respectively to that bound. These
+are upper estimates of remainder terms. They do not identify the
+physical source of the observed difference.
+
+At a tolerance of :math:`10^{-5}` kcal/mol/Å the verified pair rules out
+the stored tables. Reusing the weights and rebuilding the grids yields
+an upper bound of :math:`2.10\,10^{-10}` on this frame. See
+:doc:`recipe_precision_report` for commands that check both decisions
+using the same pose seeds.
+
+For a different frame, pass the same ``--validation`` offset to the
+search and the budget check. Here a shorter search uses 64 initial
+rotations and two refinement steps. The threshold in the command is in
+model units.
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit.orientation v3 --ethanol ethanol.pt model.pt \
+       --validation 17 --rotations 64 --steps 2 --batch-size 4 --bits 256 --enclose force > frame17.json
+   python -m scripts.rotation_orbit.report v3 --ethanol ethanol.pt model.pt \
+       --validation 17 --orbit --pairs 0 --bits 256 --witness frame17.json \
+       --force-threshold 3.716913867916932e-7 --format text
+
+Repeating the shorter search and interval verification on each stored
+frame gave 50 separate counterexamples at :math:`10^{-5}` kcal/mol/Å.
+The verified lower endpoints ranged from :math:`1.522\,10^{-5}` to
+:math:`2.730\,10^{-5}` kcal/mol/Å. The two poses can both differ from
+the original orientation, unlike the 64 comparisons in the table.
+
+The ``orientation --replay`` command checks the model and validation
+offset against the saved record. The ``report --witness`` command can
+also evaluate those seeds on a changed reference. Neither the search
+nor the local refinement estimates the probability of exceeding the
+tolerance at a random rotation.
 
 Check the arithmetic and the selected kernels
 ---------------------------------------------

@@ -136,7 +136,15 @@ class Frame:
         w = self.w.swapaxes(-1, -2) if inverse else self.w
         a = w[0] @ x.a
         a[1:] += w[1:] @ x.v
-        r = x.r + self.error * (norm(x.v) + x.r)
-        g = x.g + self.speed * x.r + self.error * (norm(x.j) + x.g) + self.d_error * (norm(x.v) + x.r)
+        dr = self.error * (norm(x.v) + x.r)
+        dg = self.error * (norm(x.j) + x.g) + self.d_error * (norm(x.v) + x.r)
+        r = x.r + dr
+        g = x.g + self.speed * x.r + dg
         # Frame derivatives cancel between programs at a common pose.
-        return Jet(a, r, g, (1 + self.error) * x.gap)
+        def pullback(z):
+            t = w.swapaxes(-1, -2)
+            y = t[0] @ z
+            y[1:] += t[1:] @ z[0]
+            return (y,)
+
+        return Jet(a, r, g, (1 + self.error) * x.gap).connect((x,), pullback, (dr, dg), "frame")

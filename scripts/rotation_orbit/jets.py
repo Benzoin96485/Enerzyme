@@ -5,6 +5,7 @@ norms are Frobenius. The leading slice is the value, followed by one slice
 per Cartesian coordinate. Arb encloses the reference computation itself.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -37,6 +38,19 @@ def groups(x, count):
     return maximum(norm(g) for g in by_group)
 
 
+def channel_remainder(r, g, count):
+    """Dual of a sum of disjoint channel norms.
+
+    For quadratic errors the sum over channels is bounded by the
+    product of the two input Frobenius radii (Cauchy-Schwarz).
+    """
+    def contract(z):
+        a = groups(z[0], count)
+        return a*r, a*g + groups(z[1:], count)*r
+
+    return contract
+
+
 def matrix(x):
     return arb_mat(*x.shape, x.ravel().tolist())
 
@@ -60,14 +74,20 @@ class Source:
 
 @dataclass
 class Variation:
-    """First variations with respect to scalar sources and nonlinear remainder."""
+    """First variations, coordinate pullback and local remainder.
+
+    Empty terms select a reverse-only tensor trace. A callable local
+    bound takes the signed output adjoint and returns scalar radii.
+    """
 
     terms: dict
     r: arb
     g: arb
     parents: tuple = ()
-    pullback: object = None
-    local: tuple = ()
+    pullback: Callable | None = None
+    local: tuple | Callable = ()
+    kind: str = "linear"
+    injection: Callable | None = None
 
 
 @dataclass
@@ -88,6 +108,17 @@ class Jet:
     def rem(self):
         return self if self.variation is None else self.variation
 
+    @property
+    def traced(self):
+        # Grid perturbations are tensor-valued. Contract them in reverse
+        # instead of allocating a forward coefficient per tensor entry.
+        return self.variation is not None and not self.terms
+
+    def connect(self, parents, pullback, local=(arb(0), arb(0)), kind="linear", injection=None):
+        if injection is not None or any(x.traced for x in parents):
+            self.variation = Variation({}, self.r, self.g, parents, pullback, local, kind, injection)
+        return self
+
     def track(self, terms, r, g, *, parents=(), pullback=None, local=(arb(0), arb(0))):
         # Coefficients carry their own spatial derivatives. One source
         # may enter many paths. Sum its signed coefficients before norms.
@@ -103,7 +134,7 @@ class Jet:
 
     def transport(self, x, fn, gain, transpose):
         if not x.terms:
-            return self
+            return self.connect((x,), lambda z: (transpose(z),))
         return self.track({s: fn(a) for s, a in x.terms.items()}, gain*x.rem.r, gain*x.rem.g,
                           parents=(x,), pullback=lambda z: (transpose(z),))
 
@@ -116,7 +147,8 @@ class Jet:
         return self.a[1:]
 
     def view(self, *shape):
-        return Jet(self.a.reshape(len(self.a), *shape), self.r, self.g, self.gap)
+        out = Jet(self.a.reshape(len(self.a), *shape), self.r, self.g, self.gap)
+        return out.connect((self,), lambda z: (z.reshape(self.a.shape),))
 
     def part(self, key):
         def put(z):
@@ -131,7 +163,7 @@ class Jet:
             raise ValueError("residual shape mismatch")
         out = Jet(self.a + other.a, self.r + other.r, self.g + other.g, self.gap + other.gap)
         if not self.terms and not other.terms:
-            return out
+            return out.connect((self, other), lambda z: (z, z))
         terms = self.terms.copy()
         for s, a in other.terms.items():
             terms[s] = terms.get(s, 0) + a
@@ -152,12 +184,14 @@ def constant(value, dim):
 def cat(xs, axis=-1):
     out = Jet(np.concatenate([x.a for x in xs], axis), hypot(x.r for x in xs),
               hypot(x.g for x in xs), hypot(x.gap for x in xs))
-    if not any(x.terms for x in xs):
+    if not any(x.variation is not None for x in xs):
         return out
+    cuts = np.cumsum([x.a.shape[axis] for x in xs])[:-1]
+    if any(x.traced for x in xs):
+        return out.connect(tuple(xs), lambda z: np.split(z, cuts, axis=axis))
     keys = dict.fromkeys(s for x in xs for s in x.terms)
     terms = {s: np.concatenate([x.terms[s] if s in x.terms else zeros(x.a.shape) for x in xs], axis)
              for s in keys}
-    cuts = np.cumsum([x.a.shape[axis] for x in xs])[:-1]
     return out.track(terms, hypot(x.rem.r for x in xs), hypot(x.rem.g for x in xs),
                      parents=tuple(xs), pullback=lambda z: np.split(z, cuts, axis=axis))
 
@@ -216,10 +250,20 @@ def activate(x, *, sigmoid=False, slope=0):
     lip = cap.min(maximum(dy.flat) + h * x.r)
     out = Jet(np.concatenate([y[None], dy * x.j]), lip * x.r,
               lip * x.g + h * x.r * groups(x.j, dy.size), lip * x.gap)
-    if not x.terms:
+    if x.variation is None:
         return out
     s, ds, _ = _activation(x.v, sigmoid=True, slope=0)
     d2 = ds*(1-2*s) if sigmoid else h*ds*(2+x.v*(1-2*s))
+    curvature = h if sigmoid else h/2
+    slope_jet = np.concatenate([dy[None], d2*x.j])
+    local = (curvature*x.r**2/2, curvature*x.r*x.g + 9*groups(x.j, dy.size)*x.r**2/16)
+    if x.traced:
+        # Pointwise channels here are single elements, including when
+        # the input has several leading coefficient axes.
+        def remainder(z):
+            return channel_remainder(*local, dy.size)(z.reshape(len(z), -1))
+
+        return out.connect((x,), lambda z: (dual_product(z, slope_jet),), remainder, "activation")
     terms = {}
     extent, speed = zeros(x.v.shape), zeros(x.v.shape)
     for key, a in x.terms.items():
@@ -236,7 +280,6 @@ def activate(x, *, sigmoid=False, slope=0):
     # Alternatively take the Taylor step just on the affine part. Then
     # carry the remainder by global slope and curvature bounds. This
     # avoids charging the largest channel displacement on every path.
-    curvature = h if sigmoid else h/2
     full = arb(1)/4 if sigmoid else arb(11)/8
     square = extent*extent
     rv = full*x.rem.r + curvature*norm(square)/2
@@ -244,8 +287,6 @@ def activate(x, *, sigmoid=False, slope=0):
           + curvature*norm(extent*speed) + 9*norm(x.j*square)/16)
     # The reverse pass uses the Taylor remainder on the *whole*
     # perturbation. The forward channel-wise bound above is independent.
-    slope_jet = np.concatenate([dy[None], d2*x.j])
-    local = (curvature*x.r**2/2, curvature*x.r*x.g + 9*groups(x.j, dy.size)*x.r**2/16)
     return out.track(terms, r.min(rv), g.min(gv), parents=(x,),
                      pullback=lambda z: (dual_product(z, slope_jet),), local=local)
 
@@ -296,7 +337,18 @@ def normalized_scores(x, radial, projection, gain, bias, eps, slope, weights):
     limit = maximum(slopes) / arb(eps).sqrt()
     r = r.min(2 * root * hypot(slopes))
     g = g.min(norm(jac) + limit * (norm(a[1:]) + ga))
-    return Jet(np.vstack([value, jac]), r, g, (k + hessian * ra * u).min(limit*u) * x.gap)
+    out = Jet(np.vstack([value, jac]), r, g, (k + hessian * ra * u).min(limit*u) * x.gap)
+    if x.traced:
+        # Keep the fused forward enclosure. Factor its derivative and
+        # higher-order terms into independently checked primitive transfers.
+        pre = projection(multiply(x, radial))
+        parts = []
+        for i in range(heads):
+            z = pre.part(slice(i*width, (i+1)*width))
+            z = normalize(z, np.array([arb(1)/width], dtype=object), gain, bias, eps)
+            parts.append(Linear(weights[i:i+1])(activate(z, slope=slope)))
+        out.variation = cat(parts).variation
+    return out
 
 
 def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
@@ -340,7 +392,47 @@ def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
     mixed = x.r*(norm(cross)+(u+x.r)*norm(j*weights))/floor**3
     change = norm(j)*inv + u*norm(cross)*cube + mixed
     g = g.min(lip*x.g + maximum(gain.flat)*change)
-    return Jet(a, r, g, lip * x.gap)
+    out = Jet(a, r, g, lip * x.gap)
+    if not x.traced:
+        return out
+
+    shape = (len(a),) + (1,)*v.ndim
+    inv_d = np.concatenate(([1/d], -cross.reshape(-1)/d**3)).reshape(shape)
+    base = np.concatenate([v[None], j])
+    unit = dual_product(base, inv_d)
+
+    def pullback(z):
+        w = dual_product(z*gain, inv_d)
+        inner = dual_product(w, unit).reshape(len(z), -1).sum(axis=1).reshape(shape)
+        y = w - dual_product(unit*weights, inner)
+        part = y[:, 0] if scalar_only else y
+        part -= part.sum(axis=-1, keepdims=True)/part.shape[-1]
+        return (y,)
+
+    # eta is the centered input displacement divided by the reference d.
+    # The new denominator divided by d is sqrt(1+t), where
+    # t = 2 <W unit, eta> + q, q = <W eta, eta>.
+    rv, gv = x.r/d, x.g/d + x.r*norm(inv_d[1:])
+    q, dq = hi*rv**2, 2*hi*rv*gv
+    wx = norm(weights*unit[0])
+    t = 2*wx*rv + q
+    dt = 2*(norm(weights*unit[1:])*rv + wx*gv) + dq
+    # Enclose f(t)-1 and f(t)-1+(t-q)/2 separately, f(t)=1/sqrt(1+t).
+    # The factored forms avoid subtracting nearly equal quantities.
+    s = floor/d
+    b, db = t/(s*(1+s)), dt/(2*s**3)
+    c = t**2*(s+2)/(2*s*(1+s)**2) + q/2
+    dc = t*dt*(1+s+s*s)/(2*s**3*(1+s)) + dq/2
+
+    def remainder(z):
+        # Contract before charging the scalar change of denominator.
+        w = z*gain
+        dot = dual_product(w, unit).reshape(len(z), -1).sum(axis=1)
+        u = norm(w[0])*rv
+        du = norm(w[1:])*rv + norm(w[0])*gv
+        return u*b + abs(dot[0])*c, du*b + u*db + norm(dot[1:])*c + abs(dot[0])*dc
+
+    return out.connect((x,), pullback, remainder, "normalization")
 
 
 def bilinear_errors(x, y, xv, xj, yv, yj):
@@ -353,7 +445,7 @@ def bilinear_errors(x, y, xv, xj, yv, yj):
 def transport_product(out, x, y, xv, xj, yv, yj, product, pullback, gain=1):
     """First variation of a bilinear map. Keep all mixed terms in the remainder."""
     if not x.terms and not y.terms:
-        return out
+        return out.connect((x, y), pullback, (gain*x.r*y.r, gain*(x.g*y.r+x.r*y.g)), "product")
     terms = {s: product(a, y.a) for s, a in x.terms.items()}
     for s, b in y.terms.items():
         terms[s] = terms.get(s, 0) + product(x.a, b)
@@ -379,6 +471,9 @@ def multiply(x, y):
         return (dual_product(z, v).reshape(x.a.shape),
                 dual_product(z, u).sum(axis=(1, 3)).reshape(y.a.shape))
 
+    if x.traced or y.traced:
+        local = channel_remainder(x.r*y.r, x.g*y.r + x.r*y.g, n)
+        return out.connect((x, y), pullback, local, "product")
     return transport_product(out, x, y, *sizes, lambda a, b: multiply(Jet(a), Jet(b)).a, pullback)
 
 
@@ -467,4 +562,25 @@ def graph_attention(logits, windows, eps, values, *, max_response=None):
     # Same probabilities in both passes. Each head's sum over edges
     # has norm <= 1, and the fixed-shift softmax Jacobian has norm <= 1/2.
     gap = hypot(v.gap for v in us) + (groups(u[:, 0], heads) + ru) * hypot(x.gap for x in logits) / 2
-    return finish(Jet(out, r + dr * ru, g + dr * gu + dg * ru, gap))
+    result = Jet(out, r + dr * ru, g + dr * gu + dg * ru, gap)
+    if not any(v.traced for v in (*logits, *us)):
+        return finish(result)
+
+    # J(p) = diag(p) - pp^T on the real edges. At fixed shift ||J|| <= 1/2,
+    # ||J(p')-J(p)|| <= 3 ||p'-p||. Changing the detached maximum moves
+    # only the null logit, with real-column norm at most 'null'.
+    rp = 3*rz**2/4 + null*rz
+    gp = 3*dr*gz + (3*rp + dr**2)*tangent
+    uv, uj = groups(u[:, 0], heads), groups(u[:, 1:], heads)
+    local = (rp*uv + dr*ru, gp*uv + rp*uj + dg*ru + dr*gu)
+
+    def pullback(z):
+        vec = z.reshape(len(z), -1, heads, z.shape[-1]//heads)
+        scores, messages = [], []
+        for i, v in enumerate(us):
+            direction = dual_product(vec, (v.a-out).reshape(vec.shape)).sum(axis=(1, 3))
+            scores.append(dual_product(direction, weights[:, i]))
+            messages.append(dual_product(vec, weights[:, i, None, :, None]).reshape(z.shape))
+        return (*scores, *messages)
+
+    return finish(result.connect((*logits, *us), pullback, local, "attention"))

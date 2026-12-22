@@ -8,7 +8,7 @@ import time
 from flint import arb, ctx
 import torch
 
-from .__main__ import max_response, probe, radii, tables, upward
+from .__main__ import grid_bounds, max_response, probe, radii, tables, upward
 from .compiled import evaluate
 from .ethanol import TRAIN, VALIDATION, batch, digest, load, recipe
 
@@ -22,18 +22,20 @@ def certificate(model, inputs, scale, *, rotations, response=False):
             stages[f"{call}.{block}.{key}"] = dict(rule=step.rule, **radii(rows))
 
     start = time.perf_counter()
-    result = evaluate(model, inputs, record)
+    result = evaluate(model, inputs, record, trace=True)
+    proof = grid_bounds(result, scale)
     seconds = time.perf_counter() - start
     force = -torch.tensor(result.j.astype(float).reshape(inputs["Ra"].shape))
     center = float(result.v[0]), force
     measurements = probe(model, inputs, center, rotations)
-    bound = dict(E=upward(2 * arb(scale) * result.r), Fa=upward(2 * arb(scale) * result.g))
+    bound = dict(E=proof["value"], Fa=proof["jacobian"])
     sample = dict(E=scale * measurements["max_energy"], Fa=scale * measurements["max_force"])
-    row = dict(real_bound=bound, observed=sample, seconds=seconds, normalized_stages=stages,
+    row = dict(real_bound=bound, output_proof=proof, observed=sample, seconds=seconds, normalized_stages=stages,
                centered_energy=scale*measurements["energy"], force_norm=scale*measurements["force_norm"],
                rotations=rotations, observation_within_bound={k: sample[k] <= bound[k] for k in bound})
     if response:
         row["normalized_response"] = max_response(model, inputs, result)
+        row["normalized_response"]["executed_rotation"] = upward(arb(bound["Fa"])/arb(scale))
     return row
 
 

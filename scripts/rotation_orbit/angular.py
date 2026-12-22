@@ -3,7 +3,7 @@
 import numpy as np
 from flint import arb
 
-from .jets import Jet, balls, groups, hypot, matrix, norm, spectral
+from .jets import Jet, balls, bilinear_errors, dual_product, groups, hypot, matrix, norm, spectral
 
 
 def envelope(x, y, blocks, sizes):
@@ -44,11 +44,18 @@ class Fourier:
         modes = matrix(np.array(basis, dtype=object)) * matrix(np.array(tensors, dtype=object))
         self.coefficients = matrix(np.array(modes.entries(), dtype=object).reshape(-1, 81))
 
-    def bound(self, x, y):
+    def bound(self, x, y, adjoint=None):
         pairs = x[:, :, None, :] * y[0, None, :, :]
         pairs[1:] += x[0, :, None, :] * y[1:, None, :, :]
         z = self.coefficients * matrix(pairs.transpose(1, 2, 0, 3).reshape(81, -1))
         modes = np.array(z.entries(), dtype=object).reshape(6, 2, 9, len(x), -1)
+        if adjoint is not None:
+            # Every channel of this edge sees one angle. Contract the
+            # signed Fourier coefficients, including the moving adjoint.
+            a = adjoint.transpose(1, 0, 2)
+            terms = modes * a[:, :1]
+            terms[:, :, :, 1:] += modes[:, :, :, :1] * a[:, 1:]
+            modes = terms.sum(axis=(2, 4))[:, :, None, :, None]
 
         def relative(a):
             amplitudes = [hypot([norm(c), norm(s)]) for c, s in a]
@@ -58,6 +65,28 @@ class Fourier:
         radius, speed = relative(modes[:, :, :, 0])
         grad, _ = relative(modes[:, :, :, 1:])
         return radius, grad, speed
+
+
+def _coefficient(z, x, y):
+    """Cartesian jet of sum_c z_ic x_jc y_kc, with all signs retained."""
+    pair = dual_product(x[:, :, None], y[:, None, :]).reshape(len(x), -1, x.shape[-1])
+    value = matrix(z.reshape(-1, z.shape[-1])) * matrix(pair[0].T)
+    a = np.array(value.entries(), dtype=object).reshape(len(x), 9, 81)
+    j = matrix(pair[1:].reshape(-1, pair.shape[-1])) * matrix(z[0].T)
+    a[1:] += np.array(j.entries(), dtype=object).reshape(-1, 81, 9).transpose(0, 2, 1)
+    return a.reshape(len(x), 9, 9, 9)
+
+
+def world_bound(terms):
+    """One tensor difference per distinct global table on the whole graph."""
+    rows = (slice(1), slice(1, 4), slice(4, 9))
+    r = g = arb(0)
+    for blocks, a in terms.values():
+        for (i, j, k), size in np.ndenumerate(blocks):
+            b = a[:, rows[i], rows[j], rows[k]]
+            r += size*norm(b[0])
+            g += size*norm(b[1:])
+    return r, g
 
 
 class Product:
@@ -74,8 +103,14 @@ class Product:
         self.series = Fourier(sampling, projection) if "unit_twist_bound" in bounds else None
         self.sizes = bounds["band_sizes"]
         self.blocks = balls(bounds["value_by_band"])
+        self.table = None
+        if self.series is None:
+            entries = [*sampling.flat, *projection.flat]
+            # Group only identical, exactly stored dyadics.
+            self.table = (tuple(map(float, entries)) if all(v == arb(float(v)) for v in entries)
+                          else object())
 
-    def __call__(self, x, y, twist=None, *, fixed_pose=False):
+    def __call__(self, x, y, twist=None, *, fixed_pose=False, trace=False):
         if self.series is not None and twist is None:
             raise ValueError("a local product requires a frame speed")
 
@@ -114,4 +149,32 @@ class Product:
             delta = envelope(x.v, y.v, self.blocks, self.sizes)
             extra = envelope(x.j, y.v, self.blocks, self.sizes) + envelope(x.v, y.j, self.blocks, self.sizes)
         gap = (u0 + self.gain * x.r) * y.gap + (v0 + self.gain * y.r) * x.gap
-        return Jet(transform(self.p, a), r + delta, g + extra, gap)
+        out = Jet(transform(self.p, a), r + delta, g + extra, gap)
+        if not trace or fixed_pose:
+            return out
+
+        def pullback(z):
+            w = transform(self.p.transpose(), z)
+            return tuple(transform(self.s.transpose(), dual_product(w, transform(self.s, t.a)))
+                         for t in (y, x))
+
+        def injection(z, shared):
+            if self.series is not None:
+                dv, dj, da = self.series.bound(x.a, y.a, z)
+                return dv, dj + twist*da
+            coeff = _coefficient(z, x.a, y.a)
+            if self.table in shared:
+                coeff += shared[self.table][1]
+            shared[self.table] = self.blocks, coeff
+            return arb(0), arb(0)
+
+        # T_Q(x+dx,y+dy) - T(x,y). The linearization uses T at
+        # the reference. Pay the change of tensor on all mixed terms.
+        pair, tangent = bilinear_errors(x, y, groups(x.v, channels), groups(x.j, channels),
+                                        groups(y.v, channels), groups(y.j, channels))
+        rv = self.gain*x.r*y.r + self.defect*pair
+        gv = self.gain*(x.r*y.g + x.g*y.r) + self.defect*tangent
+        if self.series is not None:
+            gv += twist*self.speed*pair
+        kind = "local_grid" if self.series is not None else "world_grid"
+        return out.connect((x, y), pullback, (rv, gv), kind, injection)
