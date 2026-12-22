@@ -218,7 +218,7 @@ def test_dpa4_force_finite_difference_conservation():
     torch.testing.assert_close(fa, fd, atol=5e-3, rtol=5e-3)
 
 def test_cpu_double_force_training_preserves_native_weight_gradients():
-    from scripts.core_harness import build, forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     torch.manual_seed(142)
     model = build("dpa4").double()
@@ -238,7 +238,7 @@ def test_cpu_double_force_training_preserves_native_weight_gradients():
 
 @pytest.mark.parametrize("training", [True, False])
 def test_cpu_double_force_fullgraph_explains_the_required_native_derivatives(training):
-    from scripts.core_harness import build, forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     model = build("dpa4").double()
     batch = make_batch(random_molecules(107, [5, 4], density=0.12), torch.float32)

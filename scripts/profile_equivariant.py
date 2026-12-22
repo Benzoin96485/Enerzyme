@@ -33,7 +33,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 import torch
 
-from scripts.core_harness import build, make_batch, measure_energy_forces
+from enerzyme.diagnostics.harness import build, make_batch, measure_energy_forces
 
 
 ROOT = Path(__file__).resolve().parents[1]

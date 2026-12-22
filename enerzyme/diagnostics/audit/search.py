@@ -1,6 +1,6 @@
 """Compare bounded recipe searches on identical named Core programs.
 
-Run python -m scripts.audit_recipe_search et equiformer_v2 --out search.json.
+Run enerzyme audit search et equiformer_v2 --out search.json.
 Omit the names for all bound presets. Counts describe legal graph proposals,
 before workload guards, derivative checks or timing.
 """
@@ -15,7 +15,7 @@ from enerzyme.models.mp.fusion_cost import SEARCH_STRATEGIES, variant_limit
 from enerzyme.models.mp.recipe import explain_rewrites
 from enerzyme.models.mp.recipe.bind import BINDINGS
 from enerzyme.models.presets import default_params, get_architecture
-from scripts.core_harness import build
+from enerzyme.diagnostics.harness import build
 
 
 def coverage(candidates):
@@ -86,12 +86,12 @@ def audit(names, budgets):
     )
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="enerzyme audit search", description=__doc__)
     parser.add_argument("names", nargs="*")
     parser.add_argument("--budgets", nargs="+", type=int, default=[4, 8, 16, 128])
     parser.add_argument("--out", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     names = {get_architecture(n).name for n in args.names} or BINDINGS
     if not names <= BINDINGS:
         parser.error(f"unbound presets {sorted(names - BINDINGS)}")

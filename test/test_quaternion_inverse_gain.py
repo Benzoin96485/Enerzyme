@@ -10,9 +10,9 @@ from enerzyme.models.mp.equivariant.indexing import build_full_inv_rescale
 from enerzyme.models.mp.equivariant.rotation.wigner_quaternion import WignerDCalculator
 from enerzyme.models.mp.recipe import analyze_symmetry, check_recipe, require_gradient_consistency, require_symmetry
 from enerzyme.models.presets import default_params
-from scripts.check_compiled_forces import _activate_zero_matrices
+from enerzyme.diagnostics.audit.forces import _activate_zero_matrices
 from scripts.check_dpa4_inverse_gain import run
-from scripts.core_harness import forward, make_batch, random_molecules
+from enerzyme.diagnostics.harness import forward, make_batch, random_molecules
 from test_model_symmetry import CONFIG, _entry, _model
 from test_recipe_dpa4 import _activate, _map, _step
 

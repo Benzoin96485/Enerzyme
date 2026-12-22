@@ -6,8 +6,8 @@ import pytest
 import torch
 
 from enerzyme.models.mp.fusion import compile_layers
-from scripts.check_compiled_forces import compare_fields
-from scripts.core_harness import build, forward
+from enerzyme.diagnostics.audit.forces import compare_fields
+from enerzyme.diagnostics.harness import build, forward
 import recipe_polynomial as attention
 import test_recipe_alignn as alignn
 import test_recipe_chgnet as chgnet

@@ -383,7 +383,7 @@ def test_compiled_force_training_with_dropout_accepts_new_edge_counts():
     # A second batch with a different edge count retraces with a symbolic
     # number of edges. The composite dropout called numel() on it inside the
     # coordinate VJP; the native operator accepts the symbolic size.
-    from scripts.core_harness import build, forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     from enerzyme.models.ff import get_ff_core
 

@@ -12,7 +12,7 @@ from recipe_forces import fullgraph_forces
 from enerzyme.models.ff import get_ff_core
 from enerzyme.models.mp.fusion import compile_layers, explain_layers
 from enerzyme.models.presets import default_params
-from scripts.core_harness import build, forward, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules, recipe_pipeline
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config"
 
@@ -35,7 +35,7 @@ def binding_pair(name, *, build_params=None, **options):
             assert torch.equal(state, torch.get_rng_state())
     finally:
         np.random.set_state(rng)
-    from scripts.audit_recipe_migration import graph_signature
+    from enerzyme.diagnostics.audit.migration import graph_signature
 
     assert graph_signature(native) == graph_signature(bound) and native.feature_spec == bound.feature_spec
     assert list(native.state_dict()) == list(bound.state_dict())

@@ -1,21 +1,15 @@
-"""Shared inputs and runners for ``bench_cores.py`` and ``snapshot_cores.py``.
+"""Shared molecular inputs and timing helpers for Enerzyme diagnostics."""
 
-Every architecture is built from its own default layer stack, so the numbers
-track what a user gets from ``build_model(name)``.
-"""
 import copy
 from inspect import signature
-import os
-import sys
+import math
 from typing import Dict, Iterable, List, Optional
 
 import numpy as np
 import torch
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if REPO not in sys.path:
-    sys.path.insert(0, REPO)
 
+# Historical benchmark suite. Use native_presets() for current coverage.
 ARCHITECTURES = [
     "schnet", "physnet", "spookynet", "mace",
     "painn", "penne", "newtonnet", "et", "visnet", "freecg", "quinnet", "visnet_lsrm", "visnet_pima", "geodite",
@@ -33,13 +27,29 @@ ARCHITECTURES = [
 TARGETS = ("E", "Fa", "Qa", "Ea", "M2", "E_ele_a", "E_disp_a", "nh_loss")
 
 
+def native_presets():
+    """List native presets independent of external backbones and the optional XPaiNN setup."""
+    from enerzyme.models.presets import available_architectures, get_architecture
+
+    return [name for name in available_architectures()
+            if name != "xpainn" and get_architecture(name).family not in {"recipe", "wrapper"}]
+
+
 def random_molecules(seed: int, sizes: Iterable[int], elements=(1, 6, 7, 8), min_dist=0.95, density=0.08):
+    if not math.isfinite(density) or density <= 0 or not math.isfinite(min_dist) or min_dist < 0:
+        raise ValueError("Use a positive density and a finite nonnegative minimum distance.")
     rng = np.random.default_rng(seed)
     mols = []
     for n in sizes:
+        if not isinstance(n, (int, np.integer)) or n <= 0:
+            raise ValueError("Use positive integer molecule sizes.")
         box = (n / density) ** (1.0 / 3.0)
         pos: List[np.ndarray] = []
+        attempts = 0
         while len(pos) < n:
+            attempts += 1
+            if attempts > 1000 * n:
+                raise ValueError("Could not place the atoms. Reduce density or minimum distance.")
             p = rng.random(3) * box
             if all(np.linalg.norm(p - q) >= min_dist for q in pos):
                 pos.append(p)
@@ -158,18 +168,20 @@ def measure_steps(run, device, repeats):
     import statistics
     import time
 
+    if type(repeats) is not int or repeats < 1:
+        raise ValueError("Use at least one timed repetition.")
     cuda = device.type == "cuda"
     for _ in range(3):
         run()
     if cuda:
-        torch.cuda.synchronize()
-        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize(device)
+        torch.cuda.reset_peak_memory_stats(device)
     times = []
     for _ in range(repeats):
         start = time.perf_counter()
         outputs = run()
         if cuda:
-            torch.cuda.synchronize()
+            torch.cuda.synchronize(device)
         times.append((time.perf_counter() - start) * 1000)
-    memory = torch.cuda.max_memory_allocated() / 2**20 if cuda else None
+    memory = torch.cuda.max_memory_allocated(device) / 2**20 if cuda else None
     return statistics.median(times), memory, outputs

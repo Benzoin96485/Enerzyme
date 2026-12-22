@@ -7,7 +7,7 @@ import torch
 
 from enerzyme.models.compat import CHECKPOINT_FORMAT, FORMAT_KEY, upgrade_checkpoint
 from enerzyme.models.ff import get_ff_core
-from scripts.core_harness import build
+from enerzyme.diagnostics.harness import build
 
 
 @pytest.mark.parametrize("name", ["reann", "equireann"])

@@ -11,7 +11,7 @@ from enerzyme.models.ff import get_ff_core
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.recipe import check_recipe
 from recipe_forces import fullgraph_forces
-from scripts.core_harness import build, forward, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules, recipe_pipeline
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config"
 

@@ -19,7 +19,7 @@ import traceback
 import numpy as np
 import torch
 
-from core_harness import ARCHITECTURES, build, forward, make_batch, random_molecules, targets
+from enerzyme.diagnostics.harness import ARCHITECTURES, build, forward, make_batch, random_molecules, targets
 
 
 def snapshot(arch: str, out_dir: str, seed: int = 7) -> str:

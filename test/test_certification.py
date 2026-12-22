@@ -318,7 +318,7 @@ def test_atomic_priors_empty_edges_and_spin_convention(tmp_path):
 
 @pytest.mark.parametrize("name", ["equiformer", "equiformer_v2", "equiformer_v3", "tece", "spinconv", "penne"])
 def test_response_on_conditional_source(name):
-    from scripts.core_harness import random_molecules
+    from enerzyme.diagnostics.harness import random_molecules
 
     data, = random_molecules(42, [5], density=.14)
     source = load_model(name, init_seed=105)

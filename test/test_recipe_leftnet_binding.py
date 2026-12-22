@@ -11,7 +11,7 @@ from enerzyme.models.mp.fusion_cost import FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import explain_rewrites
 from recipe_frames import copy_frame_layers
 from recipe_line import binding_pair, check_values, schema
-from scripts.core_harness import build, recipe_pipeline
+from enerzyme.diagnostics.harness import build, recipe_pipeline
 from test_recipe_algebra import profile
 from test_recipe_leftnet import CONFIG, _batch, _evaluate
 

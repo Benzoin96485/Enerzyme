@@ -9,7 +9,7 @@ import time
 import numpy as np
 import torch
 
-from scripts.core_harness import build, recipe_pipeline
+from enerzyme.diagnostics.harness import build, recipe_pipeline
 
 CONFIG = Path(__file__).resolve().parents[2] / "enerzyme/config/recipe_equiformer_v3.yaml"
 SEED = 105

@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 sys.path.insert(0, HERE)
 
-from core_harness import build, forward, targets  # noqa: E402
+from enerzyme.diagnostics.harness import build, forward, targets  # noqa: E402
 from presnapshot_maps import remap_snapshot  # noqa: E402
 
 SNAP_DIR = os.path.join(HERE, "fixtures", "presnapshot")

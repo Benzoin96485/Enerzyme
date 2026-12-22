@@ -16,7 +16,7 @@ import numpy as np
 import torch
 
 from enerzyme.models.layers import drude
-from scripts.core_harness import build
+from enerzyme.diagnostics.harness import build
 from scripts.profile_layers import hcg_batch
 
 

@@ -7,7 +7,7 @@ import torch
 
 from enerzyme.models.mp.fusion import compile_layers, explain_layers
 from enerzyme.models.mp.recipe import check_recipe
-from scripts.core_harness import recipe_pipeline
+from enerzyme.diagnostics.harness import recipe_pipeline
 from recipe_polynomial import (
     CONFIG, batch_for, check_graph, check_initial_vectors, check_parity, check_terminal_vector, evaluate, models,
 )

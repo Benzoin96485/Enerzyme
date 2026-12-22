@@ -14,7 +14,7 @@ import torch
 
 from enerzyme.models.mp import fusion
 from enerzyme.models.mp.fusion import compile_layers
-from scripts.core_harness import build
+from enerzyme.diagnostics.harness import build
 from scripts.profile_layers import hcg_batch
 
 

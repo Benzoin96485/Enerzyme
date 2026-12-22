@@ -228,7 +228,7 @@ def test_wide_readout_fullgraph_charge_force_training(bound):
         forward_with_coordinate_gradients,
     )
     from enerzyme.models.presets import default_params
-    from scripts.core_harness import build, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, make_batch, random_molecules
 
     params, layers = default_params("schnet")
     params.update(dim_embedding=16, num_rbf=7)
@@ -289,7 +289,7 @@ def test_wide_readout_rejects_unsupported_path():
 
 def test_centered_shared_bias_derivative_matches_analytic_projection():
     from enerzyme.models.presets import default_params
-    from scripts.core_harness import build
+    from enerzyme.diagnostics.harness import build
 
     params, layers = default_params("schnet")
     next(layer for layer in layers if layer["name"] == "ChargeConservation")[

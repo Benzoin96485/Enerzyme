@@ -344,7 +344,7 @@ def test_energy_force_rotation_translation_and_dipole():
 
 
 def test_compiled_fragment_force_training_reuses_selected_edges_and_preserves_empty_gradients(monkeypatch):
-    from scripts.core_harness import forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import forward, make_batch, random_molecules
     from enerzyme.models.layers._base_layer import BaseFFLayer
     from enerzyme.models.mp.nonlocal_ import fragment_graph as long_range
 
@@ -424,7 +424,7 @@ def test_compiled_fragment_force_training_reuses_selected_edges_and_preserves_em
 def test_compiled_fragment_dropout_preserves_random_draws_force_and_vector_gradients():
     from torch._dynamo.backends.registry import lookup_backend
     from torch._inductor import config
-    from scripts.core_harness import forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import forward, make_batch, random_molecules
 
     torch.manual_seed(42)
     model = _build(dropout=0.25, long_layers=2).double().train()

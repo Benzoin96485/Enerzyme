@@ -11,7 +11,7 @@ from enerzyme.models.mp.ops.powers import packed_power_density, power_density
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites
 from enerzyme.models.presets import default_params
 from recipe_line import CONFIG, _match, binding_pair, check_values, evaluate, images, schema
-from scripts.core_harness import build, recipe_pipeline
+from enerzyme.diagnostics.harness import build, recipe_pipeline
 from test_recipe_reann import NAMES, _activate, _batch, _compare, _evaluate
 
 

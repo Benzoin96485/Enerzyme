@@ -17,7 +17,7 @@ import torch
 
 from enerzyme.data.neighbor_list import cutoff_neighbor_list
 from enerzyme.models.layers import drude
-from scripts.core_harness import build
+from enerzyme.diagnostics.harness import build
 
 
 def structure(side, device, dtype):

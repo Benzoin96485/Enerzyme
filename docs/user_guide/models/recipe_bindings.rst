@@ -54,7 +54,7 @@ with stochastic depth and inspect the available rewrites, run
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration equiformer_v3 \
+   enerzyme audit migration equiformer_v3 \
        --core-params '{"num_layers":2,"drop_path_rate":0.2}' \
        --export-template stochastic.yaml --out comparison.json
    python -m enerzyme.models.mp.recipe stochastic.yaml --variants --algebra
@@ -152,7 +152,7 @@ one fragment block. Apply the same Core options when loading the checkpoint.
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration e2former_lsr \
+   enerzyme audit migration e2former_lsr \
        --core-params '{"tp_type":"dot_alpha_small","long_layers":1}' \
        --export-template lsr.yaml --out comparison.json
 

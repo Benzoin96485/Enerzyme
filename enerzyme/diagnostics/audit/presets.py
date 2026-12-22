@@ -10,7 +10,8 @@ import torch
 from enerzyme.models.ff import build_model
 from enerzyme.models.mp.recipe import analyze_rewrites, analyze_symmetry, require_symmetry
 from enerzyme.models.mp.recipe.symmetry import ACTIONS
-from enerzyme.models.presets import available_architectures, default_params, get_architecture
+from enerzyme.models.presets import default_params
+from enerzyme.diagnostics.harness import native_presets
 
 
 def classify(report):
@@ -61,14 +62,13 @@ def inspect(name, backend):
                    passed_regions=len(blocks)-len(problems), ir_reason=proof.get("reason") or next(iter(problems), ""))
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="enerzyme audit presets", description=__doc__)
     parser.add_argument("--backend", choices=("default", "recipe"))
     parser.add_argument("presets", nargs="*", help="default to all native presets excluding wrappers and XPaiNN")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     torch.set_num_threads(1)
-    names = args.presets or [n for n in available_architectures() if n != "xpainn"
-                             and get_architecture(n).family not in {"recipe", "wrapper"}]
+    names = args.presets or native_presets()
     writer = None
     for backend in ([args.backend] if args.backend else ("default", "recipe")):
         for name in names:

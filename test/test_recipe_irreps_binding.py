@@ -10,7 +10,7 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites
 from recipe_line import CONFIG, binding_pair, check_values, evaluate, images, schema
-from scripts.core_harness import build, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules, recipe_pipeline
 
 
 _TP = {
@@ -196,7 +196,7 @@ def test_packed_output_and_gate_types():
 def test_joint_inference(name, device):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
-    from scripts.core_harness import forward
+    from enerzyme.diagnostics.harness import forward
 
     native, bound = (m.to(device) for m in _models(name))
     assert all(getattr(m, f"_joint_{device}_force_inference") for m in (native, bound))

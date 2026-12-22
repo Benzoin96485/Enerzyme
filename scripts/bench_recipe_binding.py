@@ -15,8 +15,8 @@ import torch
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.recipe.bind import BINDINGS
 from enerzyme.models.presets import default_params
-from scripts.check_compiled_forces import GraphRecorder, _activate_zero_matrices
-from scripts.core_harness import build, make_batch, random_molecules, with_core_params
+from enerzyme.diagnostics.audit.forces import GraphRecorder, _activate_zero_matrices
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules, with_core_params
 
 
 def benchmark(args):

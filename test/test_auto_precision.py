@@ -197,7 +197,7 @@ def test_def_use_aliases_hooks_and_shared_producers_stop_propagation():
 
 @pytest.mark.parametrize("backend", ["native", "recipe"])
 def test_named_readout_scope_rejects_observed_or_shared_bias(backend):
-    from scripts.core_harness import build
+    from enerzyme.diagnostics.harness import build
 
     model = build("schnet", build_params={"block_backend": backend}).float()
     regions = explain_layers(model)["precision_regions"]
@@ -341,7 +341,7 @@ def test_gradient_layout_change_cannot_be_fixed_by_accumulation():
 
 
 def test_trace_readout_past_a_private_affine_and_an_unrelated_layer():
-    from scripts.core_harness import build, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, make_batch, random_molecules
     from enerzyme.models.presets import default_params
 
     params, specs = default_params("schnet")

@@ -11,7 +11,7 @@ from enerzyme.models.mp.fusion_cost import FusionPolicy
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites
 from enerzyme.models.presets import default_params
 from recipe_line import binding_pair, images, schema
-from scripts.core_harness import build, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules, recipe_pipeline
 from test_recipe_algebra import step
 from test_recipe_spin_fusion import _events, _select
 from test_recipe_spinconv import CONFIG, _evaluate, _map

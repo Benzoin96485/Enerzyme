@@ -7,7 +7,7 @@ from enerzyme.models.layers.compiled_grad import (
     _prepare_radius_graph,
     forward_with_coordinate_gradients,
 )
-from scripts.core_harness import clone_batch
+from enerzyme.diagnostics.harness import clone_batch
 
 
 def fullgraph_forces(model, batch):

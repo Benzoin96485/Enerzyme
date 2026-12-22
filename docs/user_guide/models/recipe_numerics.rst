@@ -172,8 +172,8 @@ Reproduce the controls
 
 .. code-block:: bash
 
-   python -m scripts.audit_force_response
-   python -m scripts.audit_force_response spinconv penne
+   enerzyme audit response
+   enerzyme audit response spinconv penne
 
 This script loads identical state into the native and recipe backends,
 activates initially zero matrix weights, and uses an untrained five-atom

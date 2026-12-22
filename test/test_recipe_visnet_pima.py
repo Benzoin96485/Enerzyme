@@ -12,7 +12,7 @@ from recipe_polynomial import (
     CONFIG, assert_coverage, batch_for, check_graph, check_initial_vectors, check_parity,
     copy_attention, copy_module, evaluate,
 )
-from scripts.core_harness import build, recipe_pipeline
+from enerzyme.diagnostics.harness import build, recipe_pipeline
 
 
 def _charged(spec):

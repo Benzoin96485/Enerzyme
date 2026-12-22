@@ -11,7 +11,7 @@ from enerzyme.models.mp.fusion import compile_layers, explain_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
 from scripts import calibrate_periodic_mesh
-from scripts.core_harness import build
+from enerzyme.diagnostics.harness import build
 
 DEVICES = ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA"))]
 RULE = "drude_mesh_field"

@@ -9,7 +9,7 @@ import torch
 from enerzyme.models.ff import build_model
 from enerzyme.models.mp.basis.fourier_bessel import SphericalFourierBesselBasis
 from enerzyme.utils.config_handler import YamlHandler
-from scripts.core_harness import build, forward, make_batch, random_molecules
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config" / "recipe_dimenetpp.yaml"

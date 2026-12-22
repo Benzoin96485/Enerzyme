@@ -445,7 +445,7 @@ For a reproducible inventory of the built-in examples, run
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_rewrites --max-variants 128 > rewrites.csv
+   enerzyme audit rewrites --max-variants 128 > rewrites.csv
 
 Use ``--family named schnet equiformer tece`` for a smaller audit.
 A ``static`` row compares actual FX functions. A ``candidate`` row
@@ -465,7 +465,7 @@ budget in the offline audit.
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_rewrites --family named --two-steps equiformer_v3 > pairs.csv
+   enerzyme audit rewrites --family named --two-steps equiformer_v3 > pairs.csv
 
 The search starts from the source and the greedy plan. A nonempty
 greedy plan appears at depth zero. Each subsequent step calls the
@@ -486,7 +486,7 @@ preservation across its entire family of rewrites.
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_rewrites --family named --block-closure 2048 equiformer_v3
+   enerzyme audit rewrites --family named --block-closure 2048 equiformer_v3
 
 .. code-block:: python
 
@@ -543,7 +543,7 @@ by legal paths in the current catalog.
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_rewrites --block-closure 2048 --count-reachable
+   enerzyme audit rewrites --block-closure 2048 --count-reachable
 
 .. code-block:: python
 

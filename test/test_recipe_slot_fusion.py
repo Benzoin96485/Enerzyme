@@ -9,8 +9,8 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.nn.gather_projection import gather_concat_projection
 from enerzyme.models.mp.recipe import build_recipe, explain_rewrites
-from scripts.check_compiled_forces import _activate_zero_matrices
-from scripts.core_harness import build, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.audit.forces import _activate_zero_matrices
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules, recipe_pipeline
 
 
 RULE = "gather_concat_projection"

@@ -10,7 +10,7 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites, load_recipe
 from recipe_line import binding_pair, check_values, evaluate, images, schema
-from scripts.core_harness import build, recipe_pipeline
+from enerzyme.diagnostics.harness import build, recipe_pipeline
 from test_hyff_core import sample
 from test_recipe_algebra import profile
 from test_recipe_hyff import RECIPE, _batch, _compare, _evaluate

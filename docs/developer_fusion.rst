@@ -42,7 +42,7 @@ separate from the traversal's visited set so their descendants remain
 reachable. Replaying an older profile without ``search_strategy`` uses
 ``breadth_first`` at the recorded budget.
 
-Run ``python -m scripts.audit_recipe_search --out search.json`` to
+Run ``enerzyme audit search --out search.json`` to
 compare both orders on each bound preset. The audit counts distinct
 output and rule pairs (``site_rules``). For each rule it also counts
 the largest number of sites rewritten together in a single candidate

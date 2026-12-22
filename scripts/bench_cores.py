@@ -39,7 +39,7 @@ SYSTEM_SETS = {
 
 
 def _batch(name, sizes, dtype, cutoff):
-    from core_harness import make_batch, random_molecules
+    make_batch, random_molecules = driver_inputs().make_batch, driver_inputs().random_molecules
 
     if name not in ("bulk_256", "large_2000"):
         return make_batch(random_molecules(11, sizes), dtype=dtype)
@@ -87,7 +87,7 @@ def _fixture_configuration(path):
 
 def _build_fixture_model(config, state, dtype):
     """Strictly load a trained main checkpoint and retain its original parameter names."""
-    from core_harness import build
+    build = driver_inputs().build
 
     arch = config["architecture"]
     model = build(arch, layer_params=config["layers"], build_params=config["build_params"]).to(dtype=dtype)
@@ -125,6 +125,13 @@ def _load_reference_module(name, path):
     return module
 
 
+@lru_cache(maxsize=1)
+def driver_inputs():
+    """Load the driver's input helpers without importing the checkout under test."""
+    root = Path(__file__).resolve().parents[1]
+    return _load_reference_module("_benchmark_driver", root / "enerzyme" / "diagnostics" / "harness.py")
+
+
 @lru_cache(maxsize=None)
 def _reference_forward(gather_nd):
     import torch
@@ -155,7 +162,7 @@ def _worker(arch, reps, threads, use_compile, systems="default", precision="floa
             device_name="auto", model_tree=None, compile_reference=False, fixture=None):
     import numpy as np
     import torch
-    from core_harness import build, forward
+    build, forward = driver_inputs().build, driver_inputs().forward
 
     if model_tree:
         model_tree = os.path.realpath(model_tree)
@@ -411,7 +418,7 @@ def main():
     if args.compare:
         worse = compare(*args.compare, args.threshold)
         sys.exit(1 if worse else 0)
-    from core_harness import ARCHITECTURES
+    ARCHITECTURES = driver_inputs().ARCHITECTURES
 
     if args.fixture:
         config, _, _, _ = _fixture_configuration(args.fixture)

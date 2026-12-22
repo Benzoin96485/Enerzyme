@@ -22,7 +22,7 @@ from enerzyme.models.mp.recipe import (
 from enerzyme.models.mp.recipe.irreps import _tp_paths
 from enerzyme.models.mp.recipe.products import Coupling
 from recipe_line import CONFIG, binding_pair, evaluate
-from scripts.core_harness import build, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules, recipe_pipeline
 from test_recipe import full_model
 
 RECIPES = CONFIG / "recipes"

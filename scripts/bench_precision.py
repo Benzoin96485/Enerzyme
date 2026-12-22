@@ -174,7 +174,7 @@ def main():
         metadata = dict(fixture=args.fixture.name, config_sha256=digest)
         reduction = "sum"
     else:
-        from core_harness import build, make_batch, random_molecules
+        from enerzyme.diagnostics.harness import build, make_batch, random_molecules
         from enerzyme.models.presets import default_params
 
         params, layers = default_params(args.preset)

@@ -11,7 +11,7 @@ from enerzyme.models.mp.calibration import calibrate_layers
 from enerzyme.models.mp import fusion
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, estimate, target, trace_fusions
-from scripts.core_harness import build, make_batch, random_molecules
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules
 
 
 def record(event=None, **kwargs):

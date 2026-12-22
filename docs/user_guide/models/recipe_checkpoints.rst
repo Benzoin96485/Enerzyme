@@ -28,7 +28,7 @@ Use ``--core-params`` for the same Core options you set in Modelhub.
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration visnet \
+   enerzyme audit migration visnet \
        --core-params '{"num_layers":2,"vertex_type":"edge"}' \
        --export-template attention.yaml --out comparison.json
    python -m enerzyme.models.mp.recipe attention.yaml --variants --algebra
@@ -151,7 +151,7 @@ grid, run
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration spookynet \
+   enerzyme audit migration spookynet \
        --core-params '{"num_modules":2,"use_efa":true,"efa_lebedev_num":50}' \
        --export-template spooky_efa.yaml --out comparison.json
 
@@ -184,7 +184,7 @@ in its two layers, run
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration grace \
+   enerzyme audit migration grace \
        --core-params '{"preset":"2L-L"}' \
        --export-template grace_2l.yaml --out comparison.json
    python -m enerzyme.models.mp.recipe grace_2l.yaml --variants --algebra
@@ -209,7 +209,7 @@ For example, to examine a hydrogen, carbon and oxygen model, run
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration equireann \
+   enerzyme audit migration equireann \
        --core-params '{"elemental":true,"atomic_numbers":[1,6,8]}' \
        --export-template orbital.yaml --out comparison.json
 
@@ -229,7 +229,7 @@ the three residual styles and sequential updates. For example, run
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration dpa3 \
+   enerzyme audit migration dpa3 \
        --core-params '{"nlayers":3,"sequential_update":true,"a_compress_rate":2,"n_multi_edge_message":2}' \
        --export-template repflow.yaml --out comparison.json
    python -m enerzyme.models.mp.recipe repflow.yaml --variants --algebra

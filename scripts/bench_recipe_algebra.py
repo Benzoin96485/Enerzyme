@@ -20,7 +20,7 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FusionPolicy, program_signature, target, trace_fusions
 from enerzyme.models.mp.recipe import load_recipe
 from scripts.calibrate_layers import _transfer
-from scripts.core_harness import build, make_batch, random_molecules
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules
 
 
 def compare(graph, algebra, repeats):

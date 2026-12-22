@@ -118,7 +118,7 @@ def test_physnet_grouped_nonzero_weights(device):
 
 def test_physnet_explicit_basis_opt_in_and_strict_loading():
     from enerzyme.models.presets import default_params
-    from scripts.core_harness import build
+    from enerzyme.diagnostics.harness import build
 
     params, layers = default_params("physnet")
     params.update(dim_embedding=8, num_rbf=16)

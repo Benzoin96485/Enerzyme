@@ -10,7 +10,7 @@ from enerzyme.models.mp.fusion import compile_layers, explain_layers
 from enerzyme.models.mp.recipe import build_recipe, check_recipe, load_recipe
 from enerzyme.models.presets import default_params
 from enerzyme.utils.config_handler import YamlHandler
-from scripts.core_harness import build, forward, make_batch, random_molecules
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config" / "recipe_equflashv2.yaml"

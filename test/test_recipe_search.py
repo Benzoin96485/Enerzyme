@@ -131,7 +131,7 @@ def test_coverage_reorders_complete_search_without_losing_descendants():
 
 
 def test_small_budget_covers_so2_across_distinct_blocks_once():
-    from scripts.audit_recipe_search import compare
+    from enerzyme.diagnostics.audit.search import compare
 
     net = build_recipe(repeated_blocks("so2_transport", 3))
     report = explain_rewrites(net, algebra=True, max_variants=8)

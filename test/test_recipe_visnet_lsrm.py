@@ -8,7 +8,7 @@ import torch
 from enerzyme.models.mp.fusion import compile_layers, explain_layers
 from enerzyme.models.mp.recipe import check_recipe
 from enerzyme.utils.config_handler import YamlHandler
-from scripts.core_harness import build, clone_batch, forward, make_batch, random_molecules
+from enerzyme.diagnostics.harness import build, clone_batch, forward, make_batch, random_molecules
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config" / "recipe_visnet_lsrm.yaml"

@@ -4,7 +4,7 @@ import argparse
 
 import torch
 
-from core_harness import build, make_batch, measure_energy_forces, measure_steps, random_molecules
+from enerzyme.diagnostics.harness import build, make_batch, measure_energy_forces, measure_steps, random_molecules
 
 
 def main():

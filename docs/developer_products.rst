@@ -47,7 +47,7 @@ To inspect mathematical coverage, run the preset audit.
 
 .. code-block:: bash
 
-   python -m scripts.audit_coverage --contractions --out coverage.json
+   enerzyme audit coverage --contractions --out coverage.json
 
 The audit counts products once per checked block definition, before
 fusion. Look up the equations in ``presets.<name>.contractions``, or in

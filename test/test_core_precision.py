@@ -147,7 +147,7 @@ def test_schnet_span_rebuild_and_fullgraph(backend, ops):
         forward_with_coordinate_gradients,
     )
     from enerzyme.models.presets import default_params
-    from scripts.core_harness import build, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, make_batch, random_molecules
 
     params, layers = default_params("schnet")
     params.update(dim_embedding=16, num_rbf=7, block_backend=backend)
@@ -277,7 +277,7 @@ def test_calibration_batches_can_change_selection_and_holdouts_cannot():
 
 def test_shared_precision_option_in_named_preset_overrides():
     from enerzyme.models.presets import default_params
-    from scripts.core_harness import build, with_core_params
+    from enerzyme.diagnostics.harness import build, with_core_params
 
     params, layers = default_params("schnet")
     override = dict(precision_spans=[["steps.0.message.pre"]])

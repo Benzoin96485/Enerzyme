@@ -26,7 +26,7 @@ setup(
     package_data={"enerzyme": [
         "data/periodic-table.csv", 
         "config/recipes/*.yaml",
-        "config/recipe_*.yaml",
+        "config/*.yaml",
         "config/recipes/recipe.schema.json",
         "models/layers/dispersion/grimme_d3_tables/*.npy", 
         "models/layers/dispersion/grimme_d4_tables/*.pth",
@@ -35,7 +35,6 @@ setup(
         "models/mp/equivariant/data/lebedev_grids.npz",
         "models/mp/NOTICE",
         "models/tucip/LICENSE",
-        "config/tucip_layers_example.yaml",
         "models/mp/nonlocal_/NOTICE",
         "qm/xtb_population/xtbml.toml",
     ]},

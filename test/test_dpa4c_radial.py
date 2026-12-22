@@ -11,7 +11,7 @@ from enerzyme.models.layers.dpa4c_radial import DPA4CRadialLayer
 from enerzyme.models.mp.basis.envelope import C3CutoffEnvelope
 from enerzyme.models.mp.basis.radial import BesselC3RadialBasis
 from enerzyme.models.presets.cartesian_tensor import dpa4c
-from scripts.core_harness import build
+from enerzyme.diagnostics.harness import build
 
 
 def _old_state(model):

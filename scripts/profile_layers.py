@@ -12,7 +12,7 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from scripts.core_harness import build, measure_energy_forces
+from enerzyme.diagnostics.harness import build, measure_energy_forces
 from scripts.profile_equivariant import SEED, ROTATION, activities, breakdown, molecular_batch, _finite
 
 

@@ -14,7 +14,7 @@ from enerzyme.models.mp.recipe import explain_rewrites
 from enerzyme.models.mp.recipe.search import search_inputs
 from enerzyme.models.presets import default_params
 from recipe_forces import fullgraph_forces
-from scripts.core_harness import build, forward, recipe_pipeline
+from enerzyme.diagnostics.harness import build, forward, recipe_pipeline
 from test_recipe_spherical import CONFIG, PRESETS, _batch, _evaluate
 
 

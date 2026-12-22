@@ -9,7 +9,7 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import build_recipe, check_recipe, explain_rewrites, load_recipe
 from enerzyme.models.mp.recipe import neighbors
-from scripts.core_harness import build, forward, make_batch, random_molecules
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
 
 def _spec():

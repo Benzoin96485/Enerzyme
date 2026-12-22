@@ -1,6 +1,6 @@
 """Compare named presets to their shipped recipe pipelines and bound blocks.
 
-Run python -m scripts.audit_recipe_migration [painn schnet] --out migration.json.
+Run enerzyme audit migration [painn schnet] --out migration.json.
 Comparisons use complete preset stacks, optionally with shared Core overrides. Matching shapes or names alone
 cannot establish numerical equivalence or compatibility with other settings.
 """
@@ -21,11 +21,11 @@ from enerzyme.models.layers.compiled_grad import cpu_force_options
 from enerzyme.models.mp.fusion import compile_layers, supports_recipe_search
 from enerzyme.models.mp.recipe.bind import BINDINGS
 from enerzyme.models.presets import default_params, get_architecture
-from scripts.audit_coverage import cpu_training_options, force_training_guards, named_examples
-from scripts.check_compiled_forces import _activate_zero_matrices, compare_fields, step
-from scripts.core_harness import build, make_batch, random_molecules, recipe_pipeline, role_probe_inputs, with_core_params
+from enerzyme.diagnostics.audit.coverage import cpu_training_options, force_training_guards, named_examples
+from enerzyme.diagnostics.audit.forces import _activate_zero_matrices, compare_fields, step
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules, recipe_pipeline, role_probe_inputs, with_core_params
 
-CONFIG = Path(__file__).resolve().parents[1] / "enerzyme/config"
+CONFIG = Path(__file__).resolve().parents[2] / "config"
 
 
 def _fields(layer):
@@ -288,8 +288,8 @@ def audit(names=(), devices=(), *, core_params=None, include_template=False):
     return report
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="enerzyme audit migration", description=__doc__)
     parser.add_argument("architectures", nargs="*")
     parser.add_argument("--core-params", type=json.loads, help="JSON overrides for both preset Cores.")
     parser.add_argument("--export-template", type=Path, help="Write the bound Core program of one preset as YAML.")
@@ -298,7 +298,7 @@ def main():
                         help="Also compare native and bound force training in FP64 and FP32 on this device.")
     parser.add_argument("--deterministic", action="store_true",
                         help="Use deterministic algorithms for repeatable CUDA reductions.")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.deterministic:
         torch.use_deterministic_algorithms(True)
     export = args.export_template

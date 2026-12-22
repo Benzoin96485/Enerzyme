@@ -350,7 +350,7 @@ def test_cuda_replay_movement_and_scf_retry(dtype):
 
 
 def _declarative(optimize=True):
-    from scripts.core_harness import build, recipe_pipeline
+    from enerzyme.diagnostics.harness import build, recipe_pipeline
 
     path = Path(__file__).resolve().parents[1] / "enerzyme/config/recipe_penne.yaml"
     layers, params = recipe_pipeline(path)
@@ -420,7 +420,7 @@ def test_recipe_virtual_sites_match_native_response_and_force_loss(optimize, kin
 def test_recipe_site_geometry_schema():
     import json
     from enerzyme.models.mp.recipe import check_recipe
-    from scripts.core_harness import recipe_pipeline
+    from enerzyme.diagnostics.harness import recipe_pipeline
 
     jsonschema = pytest.importorskip("jsonschema")
     folder = Path(__file__).resolve().parents[1] / "enerzyme/config"

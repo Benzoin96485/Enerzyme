@@ -10,8 +10,8 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import build_recipe, check_recipe, explain_rewrites
 from recipe_line import CONFIG, binding_pair, images, schema
-from scripts.check_compiled_forces import step
-from scripts.core_harness import build, forward, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.audit.forces import step
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules, recipe_pipeline
 from test_recipe_xpainn import _evaluate
 
 

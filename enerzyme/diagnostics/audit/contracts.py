@@ -1,6 +1,6 @@
 """Cross-reference the public recipe vocabulary with observed local contracts.
 
-Run with python -m scripts.audit_recipe_contracts [--cases cases.csv].
+Run with enerzyme audit contracts [--cases cases.csv].
 Count source declarations once, including reused sequences, and retain each
 distinct local result across calls of a shared block. No model is built.
 """
@@ -19,7 +19,7 @@ from enerzyme.models.mp.recipe.ir import _instructions, check_recipe
 from enerzyme.models.mp.recipe.symmetry import ACTIONS, _source
 
 
-CONFIG = Path(__file__).resolve().parents[1] / "enerzyme/config"
+CONFIG = Path(__file__).resolve().parents[2] / "config"
 
 
 def vocabulary():
@@ -147,12 +147,12 @@ def _write(handle, rows):
     writer.writerows(rows)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="enerzyme audit contracts", description=__doc__)
     parser.add_argument("--cases", type=Path, help="Save normalized signatures and per-output obligations.")
     parser.add_argument("--spherical-paths", type=Path,
                         help="Map every grid value to its 1-based --cases row at each complete projection.")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     paths = [] if args.spherical_paths else None
     summary, cases = audit(spherical_paths=paths)
     _write(sys.stdout, summary)

@@ -1,6 +1,6 @@
 """Report preset construction, layer planning and rewrite coverage without timing.
 
-Run from the checkout with python -m scripts.audit_coverage --probe-rbf --out coverage.json.
+Run from the checkout with enerzyme audit coverage --probe-rbf --out coverage.json.
 The optional CPU probe observes direct F.linear calls on pipeline basis outputs.
 It does not certify equivalence, dispatch or profitability of a grouped projection.
 """
@@ -27,8 +27,8 @@ from enerzyme.models.mp.recipe import (
 )
 from enerzyme.models.mp.recipe.optimize import greedy
 from enerzyme.models.presets import available_architectures, default_params, get_architecture
-from scripts.check_compiled_forces import compare_fields, step
-from scripts.core_harness import build, forward, make_batch, random_molecules
+from enerzyme.diagnostics.audit.forces import compare_fields, step
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
 
 class BasisReads(TorchFunctionMode):
@@ -291,7 +291,7 @@ def named_examples(modelhub):
 
 
 def audit_examples(forces=False):
-    root = Path(__file__).resolve().parents[1] / "enerzyme/config"
+    root = Path(__file__).resolve().parents[2] / "config"
     examples = {}
     modelhub = {}
     for path in sorted((root / "recipes").glob("*.yaml")) + sorted(root.glob("recipe_*.yaml")):
@@ -420,8 +420,8 @@ def summarize(presets):
     )
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="enerzyme audit coverage", description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument(
         "--probe-rbf", action="store_true", help="Probe direct basis reads on a six-atom CPU example"
@@ -435,7 +435,7 @@ def main():
         "--contractions", action="store_true", help="Also count typed equations in the recipe backend of each preset"
     )
     parser.add_argument("architectures", nargs="*", help="Limit the preset scan to these names or aliases")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     names = sorted({get_architecture(n).name for n in args.architectures}) or available_architectures()
     presets = audit_presets(names, args.probe_rbf, args.probe_forces, contractions=args.contractions)
     report = dict(

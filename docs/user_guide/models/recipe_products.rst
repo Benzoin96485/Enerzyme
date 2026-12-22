@@ -110,7 +110,7 @@ Inspect the equations, then compare the available execution plans.
    python -m enerzyme.models.mp.recipe "$spec" --contractions
    python -m enerzyme.models.mp.recipe "$spec" --variants --algebra
    python -m scripts.bench_recipe "$spec" --device cpu --atoms 128 --degree 24 --reps 10
-   python -m scripts.check_compiled_forces recipe --recipe-config "$spec" \
+   enerzyme audit forces recipe --recipe-config "$spec" \
        --mode training --backend aot_eager --dtype float64
 
 In Python, ``explain_contractions(core)`` in ``enerzyme.models.mp.recipe``

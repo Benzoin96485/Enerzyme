@@ -452,7 +452,7 @@ def test_compiled_inference_accepts_a_third_atom_count():
     # The second size recompiles with a symbolic atom count. The radial mix
     # used to keep the channel axis outermost, so the compiled backward fixed
     # the atom-dependent stride of the second size and rejected the third.
-    from scripts.core_harness import build, forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     torch.manual_seed(1)
     model = build("cace").double()

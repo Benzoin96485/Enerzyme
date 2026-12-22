@@ -43,7 +43,7 @@ def test_compiled_pipeline_second_call_reuses_its_graphs():
     # Layers adapt their input fields lazily on the first call. Doing that by
     # mutating the layer while it is traced made the second call fail the
     # guard on the flag and recompile every graph that inlines the layer.
-    from scripts.core_harness import build, forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     torch.manual_seed(0)
     model = build("schnet").double()

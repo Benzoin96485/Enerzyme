@@ -17,7 +17,7 @@ from enerzyme.models.mp.recipe.bind import _template
 from enerzyme.models.mp.recipe.optimize import subprogram
 from enerzyme.models.presets import default_params
 from recipe_forces import fullgraph_forces
-from scripts.core_harness import build, forward
+from enerzyme.diagnostics.harness import build, forward
 from test_recipe_materials import _batch, _match
 
 
@@ -257,8 +257,8 @@ def _short_window_pair():
 
 def test_mattersim_compiled_dropout_preserves_last_bond_draw():
     from torch._inductor import config
-    from scripts.check_compiled_forces import GraphRecorder, projection_graphs, step
-    from scripts.core_harness import make_batch, random_molecules
+    from enerzyme.diagnostics.audit.forces import GraphRecorder, projection_graphs, step
+    from enerzyme.diagnostics.harness import make_batch, random_molecules
 
     # The final bonds have no downstream consumer. CPU Inductor can otherwise
     # remove their dropout and shift all five subsequent masks in this stack.

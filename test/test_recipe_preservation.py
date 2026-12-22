@@ -328,7 +328,7 @@ def test_cli_verification(monkeypatch, capsys):
 
 @pytest.mark.parametrize("name,frontier", [("coordination_attention", False), ("equivariant_attention", True)])
 def test_two_step_audit_tracks_frontier_and_unique_graphs(name, frontier):
-    from scripts.audit_recipe_rewrites import audit
+    from enerzyme.diagnostics.audit.rewrites import audit
 
     rows = list(audit("standalone", None, [name], pairs=True))
     assert rows[0]["kind"] == "static" and all(r["status"] == "certified" for r in rows)

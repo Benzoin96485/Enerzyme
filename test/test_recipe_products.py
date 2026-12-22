@@ -24,7 +24,7 @@ from enerzyme.models.mp.recipe.contractions import check
 from enerzyme.models.mp.recipe.ir import Program
 from enerzyme.models.mp.recipe.products import composite, coupling, symmetric_equation
 from enerzyme.models.mp.recipe.rules import matches
-from scripts.core_harness import build, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules, recipe_pipeline
 
 RECIPES = Path(__file__).parents[1] / "enerzyme/config/recipes"
 

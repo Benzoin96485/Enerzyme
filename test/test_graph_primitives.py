@@ -336,7 +336,7 @@ def test_vector_memory(width, qwidth):
 
 def test_hybrid_basis_in_named_schnet():
     from enerzyme.models.presets import default_params
-    from scripts.core_harness import build, forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     params, layers = default_params("schnet")
     params.update(dim_embedding=16, num_rbf=10)

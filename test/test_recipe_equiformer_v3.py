@@ -8,7 +8,7 @@ import torch
 
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.utils.config_handler import YamlHandler
-from scripts.core_harness import build, forward, make_batch, random_molecules
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 from scripts.rotation_orbit.weights import native_name
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config" / "recipe_equiformer_v3.yaml"

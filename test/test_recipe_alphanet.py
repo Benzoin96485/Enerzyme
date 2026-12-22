@@ -10,7 +10,7 @@ from enerzyme.models.mp.fusion import compile_layers, explain_layers
 from enerzyme.models.mp.recipe import build_recipe, check_recipe
 from enerzyme.utils.config_handler import YamlHandler
 from recipe_frames import copy_frame_layers
-from scripts.core_harness import build, forward
+from enerzyme.diagnostics.harness import build, forward
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme/config/recipe_alphanet.yaml"
@@ -124,8 +124,8 @@ def _evaluate(model, batch, train=True):
 
 @pytest.mark.parametrize("architecture", ["recipe", "alphanet"])
 def test_temporal_cpu_fp32_forces_use_native_derivatives(architecture):
-    from scripts.check_compiled_forces import step
-    from scripts.core_harness import make_batch, random_molecules
+    from enerzyme.diagnostics.audit.forces import step
+    from enerzyme.diagnostics.harness import make_batch, random_molecules
 
     ff = YamlHandler(CONFIG).read_yaml().Modelhub.internal_FFs.FF01
     with torch.random.fork_rng(devices=[]):

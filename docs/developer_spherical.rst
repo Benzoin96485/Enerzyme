@@ -32,12 +32,12 @@ the force comparisons and calibration results. Run, for example,
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration e2former e2former_lsr e2former_v2 \
+   enerzyme audit migration e2former e2former_lsr e2former_v2 \
        e2former_v3 e2former_v3_flash --probe-device cpu --probe-device cuda \
        --deterministic --out e2former.json
-   python -m scripts.check_compiled_forces e2former_lsr --block-backend recipe \
+   enerzyme audit forces e2former_lsr --block-backend recipe \
        --e3nn-codegen fx --mode training --dtype float64 --device cpu --require-projection
-   python -m scripts.check_compiled_forces e2former_v2 --block-backend recipe \
+   enerzyme audit forces e2former_v2 --block-backend recipe \
        --e3nn-codegen fx --mode training --dtype float32 --device cuda \
        --atol 5e-4 --rtol 5e-4 --require-projection
 
@@ -60,9 +60,9 @@ in :file:`test/fixtures/validation/recipe_spherical_binding.json`.
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration so3krates so3lr efa so3lr_efa \
+   enerzyme audit migration so3krates so3lr efa so3lr_efa \
        --probe-device cpu --probe-device cuda --out pair.json
-   python -m scripts.check_compiled_forces so3lr_efa --block-backend recipe \
+   enerzyme audit forces so3lr_efa --block-backend recipe \
        --activate-zero-matrices 0.04 --probe-charge-spin --require-projection \
        --mode training --dtype float32 --atol 5e-4 --rtol 5e-4
 
@@ -138,8 +138,8 @@ for checkpoint, gradient and topology checks.
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration cace m3gnet --probe-device cpu --probe-device cuda
-   python -m scripts.check_compiled_forces cace --block-backend recipe \
+   enerzyme audit migration cace m3gnet --probe-device cpu --probe-device cuda
+   enerzyme audit forces cace --block-backend recipe \
        --mode inference --dtype float64 --atol 1e-8 --rtol 1e-8 --require-projection
    OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding m3gnet \
        --cpu-inference recipe --sizes 48 48 --repeats 12
@@ -169,8 +169,8 @@ training and inference samples. Only the GPU layer benchmark included
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration mattersim --probe-device cpu --probe-device cuda
-   python -m scripts.check_compiled_forces mattersim --block-backend recipe \
+   enerzyme audit migration mattersim --probe-device cpu --probe-device cuda
+   enerzyme audit forces mattersim --block-backend recipe \
        --mode training --device cpu --dtype float32 --atol 5e-4 --rtol 5e-4 --require-projection
    OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding mattersim \
        --device cuda --cuda-inference recipe --sizes 48 48 --repeats 12
@@ -237,7 +237,7 @@ Reproduce one comparison with
 
    OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding mace \
        --device cpu --cpu-inference native --sizes 48 --density 0.08 --seed 82 --repeats 16
-   python -m scripts.check_compiled_forces nequip --block-backend recipe \
+   enerzyme audit forces nequip --block-backend recipe \
        --device cuda --mode inference --dtype float32 --atol 5e-4 --rtol 5e-4 --require-projection
 
 Checking the SO(2) bindings
@@ -261,9 +261,9 @@ for a copy of the two signs when only one degree remains.
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration escn esen equiformer_v3 \
+   enerzyme audit migration escn esen equiformer_v3 \
        --probe-device cpu --probe-device cuda --deterministic
-   python -m scripts.check_compiled_forces equiformer_v3 --block-backend recipe \
+   enerzyme audit forces equiformer_v3 --block-backend recipe \
        --device cuda --mode training --dtype float32 --atol 5e-4 --rtol 5e-4 --require-projection
    python -m scripts.calibrate_layers --only escn esen equiformer_v3 --block-backend recipe \
        --mode train --algebra --max-variants 12 --reference float64 --dtype float32 \
@@ -326,12 +326,12 @@ for joint coordinate derivatives.
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration equiformer_v2 dpa4 dpa4c tace tece \
+   enerzyme audit migration equiformer_v2 dpa4 dpa4c tace tece \
        --probe-device cpu --probe-device cuda --deterministic
-   python -m scripts.check_compiled_forces dpa4 --block-backend recipe \
+   enerzyme audit forces dpa4 --block-backend recipe \
        --device cpu --mode training --dtype float32 --atol 5e-4 --rtol 5e-4 \
        --activate-zero-matrices 0.04 --match-rng --require-projection
-   python -m scripts.check_compiled_forces tece --block-backend recipe \
+   enerzyme audit forces tece --block-backend recipe \
        --device cuda --mode inference --dtype float64 --atol 1e-8 --rtol 1e-8 \
        --activate-zero-matrices 0.04 --e3nn-codegen dual --require-projection
    python -m scripts.calibrate_layers --only equiformer_v2 dpa4 dpa4c tace tece \
@@ -416,7 +416,7 @@ TACE. Of 72 probes, 54 captured one graph with learned operations and
 On the V100, repeated native FP32 force-training steps with the same
 weights and inputs also exceeded the tolerance in ViSNet-LSRM and
 ViSNet-PiMA. Use ``--deterministic`` with
-``scripts.check_compiled_forces`` for those two comparisons. The report
+``enerzyme.diagnostics.audit.forces`` for those two comparisons. The report
 includes the default and deterministic results. Model construction
 leaves the process-wide reduction setting unchanged.
 
@@ -444,12 +444,12 @@ projection only after the backend successfully lowers the graph.
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration eqnorm equflash nequix mace_polar \
+   enerzyme audit migration eqnorm equflash nequix mace_polar \
        --probe-device cpu --probe-device cuda --deterministic
-   python -m scripts.check_compiled_forces equflash --e3nn-codegen dual \
+   enerzyme audit forces equflash --e3nn-codegen dual \
        --block-backend recipe --device cpu --mode training --dtype float32 \
        --atol 5e-4 --rtol 5e-4 --require-projection
-   python -m scripts.check_compiled_forces mace_polar --probe-charge-spin \
+   enerzyme audit forces mace_polar --probe-charge-spin \
        --block-backend recipe --device cpu --mode inference --dtype float32 \
        --atol 5e-4 --rtol 5e-4 --require-projection
 
@@ -490,8 +490,8 @@ first command with ``--backend inductor``. Use ``--deterministic`` and set
 
 .. code-block:: bash
 
-   python -m scripts.check_compiled_forces dimenet --block-backend recipe --atol 5e-4 --rtol 5e-4 --require-projection
-   python -m scripts.audit_recipe_migration dimenet dimenet++ --probe-device cpu --probe-device cuda --deterministic
+   enerzyme audit forces dimenet --block-backend recipe --atol 5e-4 --rtol 5e-4 --require-projection
+   enerzyme audit migration dimenet dimenet++ --probe-device cpu --probe-device cuda --deterministic
 
 ALIGNN and CHGNet share the binding code in ``mp.recipe.bind_line``.
 It lowers a separate program for the embedding and each kind of update,
@@ -530,8 +530,8 @@ following commands to check a different workload.
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration alignn chgnet --probe-device cpu --probe-device cuda
-   python -m scripts.check_compiled_forces chgnet --block-backend recipe --probe-magnetic \
+   enerzyme audit migration alignn chgnet --probe-device cpu --probe-device cuda
+   enerzyme audit forces chgnet --block-backend recipe --probe-magnetic \
        --mode training --device cuda --dtype float32 --atol 5e-4 --rtol 5e-4 --require-projection
    OMP_NUM_THREADS=1 python -m scripts.bench_recipe_binding alignn \
        --device cuda --cuda-inference native --sizes 32 32 --repeats 12
@@ -617,7 +617,7 @@ calculation can otherwise make a fallback look like a compiled model.
 
 .. code-block:: console
 
-   python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_e2former_v3_flash.yaml --dtype float64 --probe-charge-spin --require-projection
+   enerzyme audit forces recipe --recipe-config enerzyme/config/recipe_e2former_v3_flash.yaml --dtype float64 --probe-charge-spin --require-projection
 
 For the eight additions, :file:`test/test_recipe_directional.py` checks
 32 native-to-recipe comparisons on CPU and a V100 in FP32 and FP64.
@@ -688,7 +688,7 @@ and give the two molecules different charges and nonzero spins.
 
 .. code-block:: console
 
-   python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_spookynet.yaml --dtype float64 --activate-zero-matrices 0.08 --probe-charge-spin
+   enerzyme audit forces recipe --recipe-config enerzyme/config/recipe_spookynet.yaml --dtype float64 --activate-zero-matrices 0.08 --probe-charge-spin
 
 The diagnostic changes only the test instance. The report lists the
 modified tensors and counts nonzero reference gradients separately

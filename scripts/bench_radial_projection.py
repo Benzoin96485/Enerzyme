@@ -22,7 +22,7 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.physnet.interaction import InteractionLayer
 from enerzyme.models.mp.nn.radial_projection import project_radial_group
 from scripts.bench_so2_program import measure
-from scripts.core_harness import build, make_batch, random_molecules
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules
 
 
 def compare(reference, candidate, x, cycles, tolerance):

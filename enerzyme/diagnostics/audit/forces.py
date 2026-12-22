@@ -3,9 +3,9 @@
 Run each preset in a separate process to isolate compiler caches and failures.
 For example, from the checkout:
 
-    PYTHONPATH=. python scripts/check_compiled_forces.py so3krates --dtype float64
-    python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_m3gnet.yaml
-    python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_spookynet.yaml --activate-zero-matrices 0.08 --probe-charge-spin
+    PYTHONPATH=. enerzyme audit forces so3krates --dtype float64
+    enerzyme audit forces recipe --recipe-config enerzyme/config/recipe_m3gnet.yaml
+    enerzyme audit forces recipe --recipe-config enerzyme/config/recipe_spookynet.yaml --activate-zero-matrices 0.08 --probe-charge-spin
 """
 
 import argparse
@@ -18,10 +18,9 @@ from contextlib import nullcontext
 import numpy as np
 import torch
 
-if __package__:
-    from .core_harness import build, forward, make_batch, random_molecules, recipe_pipeline, role_probe_inputs, with_core_params
-else:
-    from core_harness import build, forward, make_batch, random_molecules, recipe_pipeline, role_probe_inputs, with_core_params
+from enerzyme.diagnostics.harness import (
+    build, forward, make_batch, random_molecules, recipe_pipeline, role_probe_inputs, with_core_params,
+)
 
 
 class PreparedEnergyForces(torch.nn.Module):
@@ -273,8 +272,8 @@ def check(architecture, dtype, atol, rtol, device, *, e3nn_codegen=None, match_r
             "outside_tolerance": failed, "errors": errors}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="enerzyme audit forces", description=__doc__)
     parser.add_argument("architecture")
     parser.add_argument("--build-params", type=json.loads, help="JSON pipeline overrides for both preset stacks.")
     parser.add_argument("--core-params", type=json.loads, help="JSON overrides for both preset Cores.")
@@ -307,7 +306,7 @@ def main():
                         help="Use native random draws in Inductor to compare identical dropout masks.")
     parser.add_argument("--deterministic", action="store_true",
                         help="Use deterministic algorithms in both the eager and compiled runs.")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.deterministic:
         torch.use_deterministic_algorithms(True)
     if args.activate_zero_matrices is not None and not (0 < args.activate_zero_matrices < math.inf):

@@ -23,7 +23,7 @@ from enerzyme.models.mp.calibration import (
 )
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FusionPolicy, target, trace_fusions
-from scripts.core_harness import (
+from enerzyme.diagnostics.harness import (
     build,
     clone_batch,
     make_batch,

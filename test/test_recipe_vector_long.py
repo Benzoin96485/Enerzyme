@@ -138,7 +138,7 @@ def test_long_range_module_hooks_and_replaced_parameters(name):
 
 
 def test_no_fragment_contacts_preserve_missing_gradients():
-    from scripts.core_harness import make_batch, random_molecules
+    from enerzyme.diagnostics.harness import make_batch, random_molecules
 
     native, model = _pair("visnet_lsrm", fragment_mode="precomputed", cutoff_lr=1e-7)
     data = make_batch(random_molecules(108, [5]))

@@ -9,7 +9,7 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites
 from recipe_line import CONFIG, _match, binding_pair, check_values, schema
-from scripts.core_harness import build, recipe_pipeline
+from enerzyme.diagnostics.harness import build, recipe_pipeline
 from test_recipe_spookynet import _activate_branches, _batch, _evaluate
 
 

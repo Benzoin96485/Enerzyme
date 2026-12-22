@@ -8,7 +8,7 @@ import torch
 
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.recipe import check_recipe
-from scripts.core_harness import make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.harness import make_batch, random_molecules, recipe_pipeline
 from test_recipe_gemnet import _evaluate, _models
 
 RECIPE = Path(__file__).resolve().parents[1] / "enerzyme" / "config" / "recipe_gemnet_q.yaml"

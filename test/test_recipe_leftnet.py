@@ -11,7 +11,7 @@ from enerzyme.models.mp.fusion import compile_layers, explain_layers
 from enerzyme.models.mp.recipe import build_recipe, check_recipe, load_recipe
 from enerzyme.utils.config_handler import YamlHandler
 from recipe_frames import copy_frame_layers
-from scripts.core_harness import build, forward, make_batch, random_molecules
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config" / "recipe_leftnet.yaml"

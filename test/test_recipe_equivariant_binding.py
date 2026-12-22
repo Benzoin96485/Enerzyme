@@ -11,7 +11,7 @@ from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites
 from enerzyme.models.presets import default_params
 from recipe_line import CONFIG, binding_pair, evaluate, images, schema
-from scripts.core_harness import build, recipe_pipeline
+from enerzyme.diagnostics.harness import build, recipe_pipeline
 from test_recipe_equflashv2 import _batch
 
 NAMES = ("equiformer", "equflashv2")
@@ -305,7 +305,7 @@ def test_scalar_moments_preserve_channelwise_weight_order(mode, layout, expected
 
 def test_fx_charges_only_get_gradients_with_supervision():
     from enerzyme.models.layers.compiled_grad import _independent_charge_affine
-    from scripts.core_harness import forward
+    from enerzyme.diagnostics.harness import forward
 
     native, bound = _pair("equiformer", num_layers=1, fc_neurons=[8], nonlinear_message=False)
     native.train()

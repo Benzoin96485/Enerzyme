@@ -17,7 +17,7 @@ from enerzyme.models.mp.recipe.optimize import plan
 from enerzyme.models.presets import default_params
 from recipe_forces import fullgraph_forces
 from recipe_line import images
-from scripts.core_harness import build, forward, make_batch, random_molecules
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
 
 def _pair(name, **options):
@@ -334,7 +334,7 @@ def test_line_joint_inference_retains_energy_gradients(name, backend, device):
 
 @pytest.mark.parametrize("name", ["alignn", "chgnet"])
 def test_cuda_force_inference_selection(name):
-    from scripts.check_compiled_forces import recipe_pipeline
+    from enerzyme.diagnostics.audit.forces import recipe_pipeline
 
     params, layers = default_params(name)
     with pytest.raises(ValueError, match="cuda_force_inference"):

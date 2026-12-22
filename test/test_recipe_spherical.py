@@ -9,7 +9,7 @@ import torch
 from enerzyme.models.mp.fusion import FusionPolicy, compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, trace_fusions
 from enerzyme.utils.config_handler import YamlHandler
-from scripts.core_harness import build, forward
+from enerzyme.diagnostics.harness import build, forward
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config"

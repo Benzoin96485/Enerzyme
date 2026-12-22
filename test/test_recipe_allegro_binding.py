@@ -10,7 +10,7 @@ from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites
 from enerzyme.models.mp.recipe.optimize import subprogram
 from recipe_line import CONFIG, _match, binding_pair, check_values, images, schema
-from scripts.core_harness import build, recipe_pipeline
+from enerzyme.diagnostics.harness import build, recipe_pipeline
 from test_recipe_allegro import _batch, _evaluate
 
 

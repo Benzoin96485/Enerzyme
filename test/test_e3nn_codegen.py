@@ -9,7 +9,7 @@ import torch
 from enerzyme.models import pipeline
 from enerzyme.models._e3nn_codegen import DEFAULT_DUAL_PRESETS
 from enerzyme.models.ff import get_ff_core
-from scripts.core_harness import build, forward, make_batch, random_molecules
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
 
 def test_dual_spherical_harmonics_remains_scriptable():
@@ -209,7 +209,7 @@ def test_default_compiled_kernels_match_the_scripted_checkpoint(architecture):
 ])
 def test_opt_in_dual_kernels_preserve_gradients_and_precision_guards(architecture, dtype):
     import copy
-    from scripts.check_compiled_forces import step
+    from enerzyme.diagnostics.audit.forces import step
     from enerzyme.models.mp.equivariant.e3nn.dispatch import _GeneratedKernel
 
     torch.compiler.reset()

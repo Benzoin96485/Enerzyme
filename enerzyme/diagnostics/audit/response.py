@@ -9,8 +9,8 @@ import torch
 from enerzyme.models.ff import build_model
 from enerzyme.models.layers.drude import DrudeEnergyLayer
 from enerzyme.models.mp.recipe import measure_force_response
-from scripts.check_compiled_forces import _activate_zero_matrices
-from scripts.core_harness import make_batch, random_molecules, role_probe_inputs
+from enerzyme.diagnostics.audit.forces import _activate_zero_matrices
+from enerzyme.diagnostics.harness import make_batch, random_molecules, role_probe_inputs
 
 
 PRESETS = ("equiformer", "equiformer_v2", "equiformer_v3", "tece", "spinconv", "penne")
@@ -56,10 +56,10 @@ def records(preset, *, steps=(1.e-5,)):
                        rotated_gap=rotated["force_gap"], **reference)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="enerzyme audit response", description=__doc__)
     parser.add_argument("presets", nargs="*")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     torch.set_num_threads(1)
     for name in args.presets or PRESETS:
         for row in records(name, steps=(1.e-5, 2.e-5, 5.e-6)):

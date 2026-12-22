@@ -144,7 +144,7 @@ def test_dpa3_legacy_state_and_different_neighbor_radii():
 def test_dpa3_sparse_exponential_force_loss_under_cpu_inductor():
     """Exercise a strict subset of the outer graph in the compiled coordinate VJP."""
     from enerzyme.models.presets import default_params
-    from scripts.core_harness import build, forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     torch.manual_seed(142)
     params, layers = default_params("dpa3")

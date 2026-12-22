@@ -7,7 +7,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from scripts.core_harness import build, recipe_pipeline
+from enerzyme.diagnostics.harness import build, recipe_pipeline
 from .ethanol import CONFIG, TRAIN, batch, digest, forward
 
 

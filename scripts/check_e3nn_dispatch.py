@@ -16,8 +16,8 @@ import torch
 from enerzyme.models import pipeline
 from enerzyme.models.ff import get_ff_core
 from enerzyme.models.mp.equivariant.e3nn.dispatch import _GeneratedKernel
-from scripts.check_compiled_forces import compare_fields, step
-from scripts.core_harness import build, make_batch, random_molecules
+from enerzyme.diagnostics.audit.forces import compare_fields, step
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules
 
 
 CASES = {

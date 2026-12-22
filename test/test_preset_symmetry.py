@@ -15,7 +15,7 @@ from e3nn import o3
 from enerzyme.models.presets import available_architectures, default_params, get_architecture
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from core_harness import build, forward, make_batch, random_molecules
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
 
 COMPOSABLE_PRESETS = [name for name in available_architectures() if get_architecture(name).family != "wrapper"]

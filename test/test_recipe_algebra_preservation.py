@@ -12,7 +12,7 @@ from enerzyme.models.mp.recipe import analyze_rewrites, check_recipe, load_recip
 from enerzyme.models.mp.recipe.preservation import verify_alternative
 from enerzyme.models.mp.recipe.search import enumerate_rewrites, search_inputs
 from enerzyme.models.mp.recipe.symmetry import _source
-from scripts.audit_recipe_contracts import CONFIG
+from enerzyme.diagnostics.audit.contracts import CONFIG
 from test_model_symmetry import _model
 
 

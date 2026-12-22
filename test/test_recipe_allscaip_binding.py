@@ -9,8 +9,8 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites, load_recipe
 from recipe_line import CONFIG, binding_pair, schema
-from scripts.check_compiled_forces import _activate_zero_matrices
-from scripts.core_harness import build, clone_batch, recipe_pipeline
+from enerzyme.diagnostics.audit.forces import _activate_zero_matrices
+from enerzyme.diagnostics.harness import build, clone_batch, recipe_pipeline
 from test_recipe_allscaip import _batch, _check, _evaluate
 
 
@@ -135,7 +135,7 @@ def test_prepared_graph_and_isolated_atom(equivariant):
 def test_invariant_slots_return_the_energy_gradient_on_cuda():
     # The joint VJP can differ from a subsequent backward through the same
     # energy. Exercise the electronic branches and compare both with eager.
-    from scripts.check_compiled_forces import check
+    from enerzyme.diagnostics.audit.forces import check
 
     torch.compiler.reset()
     try:

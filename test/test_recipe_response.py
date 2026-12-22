@@ -9,7 +9,7 @@ from enerzyme.models.mp.ops.response import response_recorder
 from enerzyme.models.mp.ops.softmax import segment_softmax
 from enerzyme.models.mp.recipe import analyze_symmetry, measure_force_response
 from enerzyme.models.mp.recipe.response import _Recorder
-from scripts.audit_force_response import records
+from enerzyme.diagnostics.audit.response import records
 from test_recipe_moment_paths import _potential
 
 

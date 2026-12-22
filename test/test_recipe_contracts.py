@@ -9,7 +9,7 @@ import torch
 from enerzyme.models.mp.recipe import analyze_symmetry, build_recipe, load_recipe, require_symmetry
 from enerzyme.models.mp.recipe.ir import _instructions
 from enerzyme.models.mp.recipe.preservation import verify_rewrite
-from scripts.audit_recipe_contracts import CONFIG, audit, programs, vocabulary
+from enerzyme.diagnostics.audit.contracts import CONFIG, audit, programs, vocabulary
 
 
 def test_every_instruction_has_a_local_contract_record():

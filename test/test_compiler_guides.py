@@ -16,7 +16,7 @@ from enerzyme.utils import YamlHandler
 from example.compiler.verify import build as build_example
 from example.compiler.verify import verify
 from scripts.calibrate_layers import main as calibrate
-from scripts.core_harness import forward, make_batch, random_molecules
+from enerzyme.diagnostics.harness import forward, make_batch, random_molecules
 
 
 ROOT = Path(__file__).resolve().parents[1]

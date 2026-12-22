@@ -15,7 +15,7 @@ from enerzyme.models.mp.ops.scatter import affine_scatter_sum
 from enerzyme.models.mp.recipe import check_recipe
 from enerzyme.models.mp.recipe.lower import affine_sums
 from enerzyme.utils.config_handler import YamlHandler
-from scripts.core_harness import build, forward, make_batch, random_molecules
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
 
 def _config(name):

@@ -475,7 +475,7 @@ def test_prepared_polar_pairs_respect_field_mappings_and_boundaries():
 
 def test_normal_compiled_polar_force_training_captures_the_molecular_interactions():
     from enerzyme.models.ff import build_model
-    from scripts.core_harness import forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import forward, make_batch, random_molecules
 
     torch.compiler.reset()
     try:

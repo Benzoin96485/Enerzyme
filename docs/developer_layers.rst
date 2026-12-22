@@ -67,7 +67,7 @@ Reusable computations
 Compiling a built pipeline
 --------------------------
 
-Run ``python -m scripts.audit_coverage --probe-rbf --out coverage.json``
+Run ``enerzyme audit coverage --probe-rbf --out coverage.json``
 to inventory canonical presets, their resolved blocks and layer plans.
 Append preset names or aliases to restrict the scan. The summary counts
 named architectures separately from the generic recipe and the two UMA
@@ -115,7 +115,7 @@ TensorNet2 and DPA4C.
 Checking whether a recipe can replace native blocks
 ---------------------------------------------------
 
-Run ``python -m scripts.audit_recipe_migration --probe-device cpu --out migration.json``
+Run ``enerzyme audit migration --probe-device cpu --out migration.json``
 to compare the named default stacks with each corresponding example.
 Specify preset names to restrict the scan. Optional force probes apply
 only to bound presets. Use ``--probe-device cuda`` for a CUDA probe.
@@ -124,8 +124,8 @@ configuration on both sides of a comparison. For example, run
 
 .. code-block:: shell
 
-   python -m scripts.audit_recipe_migration tace --core-params '{"tensor_basis":"cartesian"}' --probe-device cpu
-   python -m scripts.check_compiled_forces tensornet2 --block-backend recipe --core-params '{"equivariance_group":"SO(3)"}' --probe-charge-spin
+   enerzyme audit migration tace --core-params '{"tensor_basis":"cartesian"}' --probe-device cpu
+   enerzyme audit forces tensornet2 --block-backend recipe --core-params '{"equivariance_group":"SO(3)"}' --probe-charge-spin
 
 The migration command accepts one preset when overriding Core options.
 The separate :file:`test/fixtures/validation/tucip.json` records the

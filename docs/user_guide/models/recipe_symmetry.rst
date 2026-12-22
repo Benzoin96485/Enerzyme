@@ -714,7 +714,7 @@ This phase calculation concerns proper rotations in the local frame.
 An inversion claim needs its own parity argument.
 
 To reproduce the audit from the repository root, run
-``python -m scripts.audit_model_symmetry > audit.csv``. The default selection
+``enerzyme audit presets > audit.csv``. The default selection
 covers native presets with in-tree implementations, excluding wrappers and
 the external XPaiNN dependency. Each row describes one backend and mode.
 ``source`` requires both energy and force and includes atom permutations.
@@ -1457,7 +1457,7 @@ repository root, run
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_contracts --cases cases.csv \
+   enerzyme audit contracts --cases cases.csv \
        --spherical-paths paths.csv > contracts.csv
 
 ``contracts.csv`` lists each spelling in the JSON schema. The first

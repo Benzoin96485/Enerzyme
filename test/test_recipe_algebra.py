@@ -314,7 +314,7 @@ def test_irreps_sum_omits_only_structural_zeros(device, monkeypatch):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA required")
     from enerzyme.models.mp.ops import attention
-    from scripts.core_harness import make_batch, random_molecules
+    from enerzyme.diagnostics.harness import make_batch, random_molecules
 
     ff = load_recipe(Path(__file__).parents[1] / "enerzyme/config/recipe_equiformer.yaml")["Modelhub"][
         "internal_FFs"

@@ -11,7 +11,7 @@ from enerzyme.models.ff import get_ff_core
 from enerzyme.models.loss import LOSS_REGISTER
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.utils.config_handler import YamlHandler
-from scripts.core_harness import build, clone_batch, forward
+from enerzyme.diagnostics.harness import build, clone_batch, forward
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme/config/recipe_physnet.yaml"

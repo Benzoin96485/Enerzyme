@@ -411,7 +411,7 @@ def test_layer_stack_energy_forces_magmom_and_wrong_basis():
 
 
 def test_compiled_energy_force_and_moment_parameter_participation():
-    from scripts.core_harness import build, forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     torch.manual_seed(21)
     model = build("chgnet").double()
@@ -459,7 +459,7 @@ def test_compiled_energy_force_and_moment_parameter_participation():
 
 def test_compiled_magnetic_readout_preserves_pyg_output():
     from torch_geometric.data import Data
-    from scripts.core_harness import build, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, make_batch, random_molecules
 
     fields = make_batch(random_molecules(107, [5, 4]), torch.float64)
     fields["batch"] = fields.pop("batch_seg")
@@ -479,7 +479,7 @@ def test_compiled_magnetic_readout_preserves_pyg_output():
 
 def test_independent_magnetic_readout_checks_custom_fields_and_modes():
     from enerzyme.models.chgnet.stages import independent_magnetic_readout
-    from scripts.core_harness import build
+    from enerzyme.diagnostics.harness import build
 
     core = build("chgnet")
     moment, energy, _, _ = core.post_sequence
@@ -493,7 +493,7 @@ def test_independent_magnetic_readout_checks_custom_fields_and_modes():
 
 
 def test_compiled_moment_and_radial_gradients_without_angles():
-    from scripts.core_harness import build
+    from enerzyme.diagnostics.harness import build
 
     model = build("chgnet").double()
     runner = torch.compile(model, backend="aot_eager")

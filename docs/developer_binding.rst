@@ -38,7 +38,7 @@ To check the independent site recipe and its force-loss gradients, run
 
 .. code-block:: shell
 
-   python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipes/mobile_sites.yaml --mode training --require-projection --dtype float64
+   enerzyme audit forces recipe --recipe-config enerzyme/config/recipes/mobile_sites.yaml --mode training --require-projection --dtype float64
 
 The snapshot in :file:`test/fixtures/validation/recipe_migration.json`
 covers 67 examples of the 64 presets available before TUCIP. The ``unbound`` and ``missing`` lists are both empty.
@@ -71,7 +71,7 @@ as independent entries in the schedule. The SchNet and NewtonNet blocks
 read the same optional grouped projection cache as their native versions.
 The original code remains available for hooks on a parent module.
 
-Use ``python -m scripts.check_compiled_forces painn --block-backend recipe``
+Use ``enerzyme audit forces painn --block-backend recipe``
 to compare a compiled bound model directly with native eager execution.
 ``test/test_recipe_binding.py`` also checks parameter replacement, Adam
 continuation, layer fusion, isolated atoms and strict loads in both
@@ -135,7 +135,7 @@ values. Keep the backend selection separate. For example, run
 
 .. code-block:: shell
 
-   python -m scripts.check_compiled_forces hyff --block-backend recipe \
+   enerzyme audit forces hyff --block-backend recipe \
        --build-params '{"preset":"largo","dim_embedding":11,"max_Za":12,"num_rbf":7,"cutoff_sr":8.0,"tensor_channels":4,"edge_channels":3,"mlp_hidden":9,"radial_hidden":15,"ffn_channels":6}' \
        --probe-charge-spin --mode training --dtype float64 --atol 1e-8 --rtol 1e-8
 
@@ -209,7 +209,7 @@ Run the CUDA FX probe or recalibrate the two reductions with
 
 .. code-block:: shell
 
-   python -m scripts.check_compiled_forces equiformer --block-backend recipe \
+   enerzyme audit forces equiformer --block-backend recipe \
        --e3nn-codegen fx --device cuda --mode training --require-projection
    python -m scripts.calibrate_layers --only penne camp --block-backend recipe \
        --algebra --mode train --dtype float64 --device cpu --atoms 12 \
@@ -453,9 +453,9 @@ assuming a latency gain.
 
 .. code-block:: shell
 
-   python -m scripts.audit_recipe_migration physnet spookynet xpainn \
+   enerzyme audit migration physnet spookynet xpainn \
        --probe-device cpu --probe-device cuda --deterministic --out three.json
-   python -m scripts.check_compiled_forces spookynet --block-backend recipe \
+   enerzyme audit forces spookynet --block-backend recipe \
        --core-params '{"use_efa":true,"efa_lebedev_num":50,"use_irreps":false}' \
        --activate-zero-matrices 0.04 --probe-charge-spin --require-projection \
        --device cpu --dtype float64 --atol 1e-8 --rtol 1e-8

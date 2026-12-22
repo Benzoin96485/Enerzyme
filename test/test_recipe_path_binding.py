@@ -12,7 +12,7 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.recipe import check_recipe
 from enerzyme.models.mp.recipe.optimize import plan
 from recipe_line import binding_pair, check_values, evaluate, images, schema
-from scripts.core_harness import build, make_batch, random_molecules
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules
 
 
 def _mixed():
@@ -132,7 +132,7 @@ def test_path_late_hooks(name):
 ])
 def test_path_force_training_with_default_compiler(name, dtype, monkeypatch):
     from torch._dynamo.exc import TorchRuntimeError
-    from scripts.check_compiled_forces import compare_fields, step
+    from enerzyme.diagnostics.audit.forces import compare_fields, step
 
     def unexpected_lowering(*args, **kwargs):
         raise AssertionError("Force-loss derivatives require ATen reductions here")
@@ -165,7 +165,7 @@ def test_path_force_training_with_default_compiler(name, dtype, monkeypatch):
 @pytest.mark.parametrize("name,kind,width", [("dimenet", "swish", 128), ("dimenetpp", "shifted_softplus", 1)])
 def test_path_activation_export(name, kind, width):
     from recipe_line import CONFIG, _match
-    from scripts.core_harness import recipe_pipeline
+    from enerzyme.diagnostics.harness import recipe_pipeline
 
     params = dict(dim_feature=width, initial_alpha=0.9, initial_beta=1.15, learnable=True)
     native, bound = binding_pair(name, num_blocks=2, activation_fn=kind, activation_params=params)

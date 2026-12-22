@@ -3,8 +3,8 @@
 import pytest
 import torch
 
-from scripts.audit_coverage import BasisReads, audit_examples, audit_presets, probe_basis, summarize
-from scripts.check_compiled_forces import GraphRecorder, projection_graphs
+from enerzyme.diagnostics.audit.coverage import BasisReads, audit_examples, audit_presets, probe_basis, summarize
+from enerzyme.diagnostics.audit.forces import GraphRecorder, projection_graphs
 
 
 def test_failed_compiler_attempt_is_not_a_compiled_projection():

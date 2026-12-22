@@ -8,7 +8,7 @@ import torch
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.recipe import check_recipe
 from enerzyme.models.mp.recipe.cartesian_moments import contract
-from scripts.core_harness import build, forward, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules, recipe_pipeline
 
 RECIPE = Path(__file__).resolve().parents[1] / "enerzyme" / "config" / "recipe_camp.yaml"
 

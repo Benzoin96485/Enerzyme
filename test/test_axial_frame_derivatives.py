@@ -7,8 +7,8 @@ from enerzyme.models.ff import build_model
 from enerzyme.models.mp.equivariant.rotation.axial import build_so2_wigner_frames
 from enerzyme.models.mp.equivariant.so2.paths import path_layout, wigner_3j_wonorm
 from enerzyme.models.mp.recipe.axial import AxialFrame, _product
-from scripts.check_compiled_forces import _activate_zero_matrices
-from scripts.core_harness import forward, make_batch
+from enerzyme.diagnostics.audit.forces import _activate_zero_matrices
+from enerzyme.diagnostics.harness import forward, make_batch
 
 
 def _cartesian(x, value):

@@ -48,7 +48,7 @@ def rotation_case(edges, degree, dtype, device, cycles):
 
 def models_and_batch(dtype, device):
     from enerzyme.models.presets import default_params
-    from scripts.core_harness import build, make_batch
+    from enerzyme.diagnostics.harness import build, make_batch
 
     data = json.loads((Path(__file__).resolve().parents[1] / "test/pretrained_doublet.json").read_text())
     batch = make_batch([dict(Ra=np.asarray(data["positions"]), Za=np.asarray(data["numbers"]),

@@ -9,8 +9,8 @@ import torch
 from enerzyme.models.mp import fusion
 from enerzyme.models.mp.fusion import compile_layers, explain_layers
 from enerzyme.models.mp.fusion_cost import FusionPolicy, trace_fusions
-from scripts.check_compiled_forces import _activate_zero_matrices, step
-from scripts.core_harness import build, make_batch, random_molecules
+from enerzyme.diagnostics.audit.forces import _activate_zero_matrices, step
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules
 
 
 def _model(name):
@@ -98,7 +98,7 @@ def test_projection_limits_and_empty_neighborhood(name):
 
 def test_dpa4_double_inductor_with_live_attention():
     """A zero post-mix would hide the FP32 envelope normalization entirely."""
-    from scripts.check_compiled_forces import check
+    from enerzyme.diagnostics.audit.forces import check
 
     torch.compiler.reset()
     result = check("dpa4", torch.double, 1.e-8, 1.e-8, torch.device("cpu"),

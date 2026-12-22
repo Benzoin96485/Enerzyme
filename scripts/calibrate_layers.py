@@ -15,7 +15,7 @@ import yaml
 from enerzyme.models.mp.calibration import _compare, _snapshot, calibrate_layers
 from enerzyme.models.mp.fusion import compile_layers, supports_recipe_search
 from enerzyme.models.mp.fusion_cost import DEFAULT_MAX_VARIANTS, FORMAT, SEARCH_STRATEGIES, FusionPolicy, trace_fusions
-from scripts.core_harness import build, make_batch, measure_energy_forces, random_molecules, recipe_pipeline, role_probe_inputs, with_core_params
+from enerzyme.diagnostics.harness import build, make_batch, measure_energy_forces, random_molecules, recipe_pipeline, role_probe_inputs, with_core_params
 from scripts.profile_layers import hcg_batch
 
 
@@ -233,7 +233,7 @@ def main():
             report["block_backend"] = "recipe" if hasattr(model, "block_recipe") else "native"
         batch = role_probe_inputs(model, base_batch) if args.hcg_frame is None else base_batch
         if args.activate_zero_matrices is not None:
-            from scripts.check_compiled_forces import _activate_zero_matrices
+            from enerzyme.diagnostics.audit.forces import _activate_zero_matrices
 
             report["activation_std"] = args.activate_zero_matrices
             report.setdefault("activated_matrices", {})[name] = _activate_zero_matrices(model, args.activate_zero_matrices)

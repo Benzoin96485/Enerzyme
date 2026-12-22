@@ -13,7 +13,7 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import check_recipe
 from enerzyme.models.presets.cartesian_tensor import grace
-from scripts.core_harness import build, forward, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules, recipe_pipeline
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config"
 PRESETS = {"1L": CONFIG / "recipe_grace.yaml", "FS": CONFIG / "recipe_grace_fs.yaml"}

@@ -126,7 +126,7 @@ def test_native_parity(file):
 @pytest.mark.parametrize("name", ["schnet", "painn"])
 def test_default_recipe_parity(name):
     """Exercise the whole default stack, including the force-loss backward."""
-    from scripts.core_harness import build, forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     ff = YamlHandler(HERE.parent / f"recipe_{name}.yaml").read_yaml().Modelhub.internal_FFs.FF01
     native = build(name).double()

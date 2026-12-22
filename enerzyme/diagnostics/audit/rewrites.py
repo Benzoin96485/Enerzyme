@@ -1,6 +1,6 @@
 """Replay static FX and audit bounded algebraic searches without timing or installing them.
 
-Run with python -m scripts.audit_recipe_rewrites --max-variants 128.
+Run with enerzyme audit rewrites --max-variants 128.
 One static row per model, then a row for each distinct candidate. Truncation
 means more candidates exist. A zero exit status covers only the rows emitted.
 """
@@ -17,7 +17,7 @@ from enerzyme.models.mp.fusion import plan_layers
 from enerzyme.models.mp.fusion_cost import SEARCH_STRATEGIES
 from enerzyme.models.mp.recipe import analyze_rewrites, analyze_search_space, build_recipe, explain_rewrites, load_recipe
 from enerzyme.models.presets import available_architectures, default_params, get_architecture
-from scripts.audit_recipe_contracts import CONFIG
+from enerzyme.diagnostics.audit.contracts import CONFIG
 
 
 def sources(family):
@@ -146,8 +146,8 @@ def audit(family, limit, names=(), *, strategy=None, pairs=False):
         gc.collect()
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="enerzyme audit rewrites", description=__doc__)
     parser.add_argument("--family", choices=("inline", "standalone", "named"))
     parser.add_argument("--max-variants", type=int, help="candidate cap (default 128)")
     parser.add_argument("--two-steps", action="store_true",
@@ -159,7 +159,7 @@ def main():
     parser.add_argument("--search-strategy", choices=SEARCH_STRATEGIES,
                         help="Audit a second traversal at the same cap. Compare graph_id within family and model.")
     parser.add_argument("names", nargs="*")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.count_reachable and args.block_closure is None:
         parser.error("--count-reachable requires --block-closure")
     if args.block_closure is not None and (args.block_closure < 1 or args.two_steps or args.max_variants is not None

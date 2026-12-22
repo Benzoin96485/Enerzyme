@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from enerzyme.models.mp.recipe import load_recipe
-from scripts.core_harness import make_batch, random_molecules
+from enerzyme.diagnostics.harness import make_batch, random_molecules
 from scripts.diagnose_numerics import _select, compare, diagnose
 from test_recipe import HERE, full_model
 
@@ -91,7 +91,7 @@ def test_recipe_diagnostics_preserve_model_batch_and_rng():
 )
 def test_unstable_repeats_reject_an_initially_matching_trial(monkeypatch, arm, reason):
     from enerzyme.models.mp import calibration
-    from scripts.core_harness import build
+    from enerzyme.diagnostics.harness import build
 
     batch = make_batch(random_molecules(30, [8]), torch.float32)
     with torch.random.fork_rng(devices=[]):
@@ -129,7 +129,7 @@ def test_unstable_repeats_reject_an_initially_matching_trial(monkeypatch, arm, r
 
 
 def test_coordinate_response_isolated_and_reproducible():
-    from scripts.core_harness import build
+    from enerzyme.diagnostics.harness import build
     from scripts.diagnose_numerics import conditioning
 
     batch = make_batch(random_molecules(25, [6]), torch.float32)

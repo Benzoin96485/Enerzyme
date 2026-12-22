@@ -14,8 +14,8 @@ import yaml
 from enerzyme.models.mp.fusion import compile_layers, explain_layers
 from enerzyme.models.presets import default_params
 from recipe_forces import fullgraph_forces
-from scripts.audit_recipe_migration import audit, summarize
-from scripts.core_harness import build, forward, make_batch, random_molecules, role_probe_inputs, with_core_params
+from enerzyme.diagnostics.audit.migration import audit, summarize
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules, role_probe_inputs, with_core_params
 
 
 def _models(name, **options):
@@ -358,7 +358,7 @@ def test_training_records_binding_and_writes_native_checkpoint(tmp_path, monkeyp
     "allegro", "grace", "leftnet", "reann", "equireann", "dpa3", "allscaip", "spinconv", "hyff",
 ])
 def test_local_inference_defaults_and_cuda_override(name):
-    from scripts.core_harness import recipe_pipeline
+    from enerzyme.diagnostics.harness import recipe_pipeline
 
     defaults, layers = default_params(name)
     bound = dict(defaults, block_backend="recipe")
@@ -427,7 +427,7 @@ def test_migration_checks_core_options_on_both_models(name, options):
 ])
 def test_export_template_cli(tmp_path, monkeypatch, name, options, operation):
     from enerzyme.models.mp.recipe import build_recipe, check_recipe, load_recipe
-    from scripts.audit_recipe_migration import main
+    from enerzyme.diagnostics.audit.migration import main
 
     if name == "xpainn":
         pytest.importorskip("xequinet.nn.model")
@@ -474,7 +474,7 @@ def test_core_overrides_are_isolated_from_default_and_execution_options():
 @pytest.mark.parametrize("options", [["largo"], {"block_backend": "recipe"}, {"cuda_force_inference": "split"},
                                      {"e3nn_codegen": "fx"}])
 def test_force_probe_separates_shared_settings_from_execution(options):
-    from scripts.check_compiled_forces import check
+    from enerzyme.diagnostics.audit.forces import check
 
     with pytest.raises(ValueError, match="--build-params"):
         check("hyff", torch.float32, 5e-4, 5e-4, torch.device("cpu"), build_params=options)

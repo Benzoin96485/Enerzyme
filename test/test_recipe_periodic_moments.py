@@ -6,8 +6,8 @@ import pytest
 import torch
 
 from enerzyme.models.mp.calibration import _stress, calibrate_layers
-from scripts.check_compiled_forces import _activate_zero_matrices
-from scripts.core_harness import build, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.audit.forces import _activate_zero_matrices
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules, recipe_pipeline
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])

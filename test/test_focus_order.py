@@ -84,7 +84,7 @@ def test_focus_compiled_fallback():
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_dpa4_force_loss(device):
-    from scripts.core_harness import build
+    from enerzyme.diagnostics.harness import build
     from enerzyme.models.presets import default_params
 
     torch.manual_seed(21)

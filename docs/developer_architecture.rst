@@ -161,9 +161,9 @@ are in :code:`test/fixtures/validation/dpa4_degree_norm_inference.json`.
 
 .. code-block:: shell
 
-   PYTHONPATH=. python scripts/check_compiled_forces.py mattersim --dtype float64
-   PYTHONPATH=. python scripts/check_compiled_forces.py chgnet --dtype float64 --prepared-energy-forces
-   python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_m3gnet.yaml --dtype float64
+   PYTHONPATH=. enerzyme audit forces mattersim --dtype float64
+   PYTHONPATH=. enerzyme audit forces chgnet --dtype float64 --prepared-energy-forces
+   enerzyme audit forces recipe --recipe-config enerzyme/config/recipe_m3gnet.yaml --dtype float64
 
 The per-preset CPU results are in
 :code:`test/fixtures/validation/compiled_forces_cpu.json`. Each entry identifies
@@ -567,7 +567,7 @@ or ``penne`` in the filename. For inference change the mode to
 
 .. code-block:: shell
 
-   python -m scripts.check_compiled_forces recipe \
+   enerzyme audit forces recipe \
        --recipe-config enerzyme/config/recipe_penne.yaml \
        --device cpu --mode training --dtype float64 --atol 1e-8 --rtol 1e-8
 
@@ -598,7 +598,7 @@ compiled function. The coordinate tensor must require gradients.
 .. code-block:: python
 
     import torch
-    from scripts.core_harness import build, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, make_batch, random_molecules
 
     torch.manual_seed(142)
     model = build("visnet").float().train()

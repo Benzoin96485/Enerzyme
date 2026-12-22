@@ -123,7 +123,7 @@ def layer_case(kind, size, device, repeats):
 
 
 def model_case(name, device, repeats, frame=0):
-    from scripts.core_harness import build
+    from enerzyme.diagnostics.harness import build
     from scripts.profile_layers import hcg_batch
 
     torch.manual_seed(241)

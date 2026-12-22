@@ -18,7 +18,7 @@ from enerzyme.models.mp.calibration import _compare, _snapshot, _stress, calibra
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from scripts.bench_periodic_mesh import structure
-from scripts.core_harness import build
+from enerzyme.diagnostics.harness import build
 
 
 def replay(model, batch, profile, calls, repeats):

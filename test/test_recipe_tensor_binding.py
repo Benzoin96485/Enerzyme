@@ -10,7 +10,7 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import build_recipe, check_recipe, explain_rewrites, load_recipe
 from recipe_line import CONFIG, binding_pair, check_values, images, schema
-from scripts.core_harness import build, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules, recipe_pipeline
 from test_recipe_tensornet import _batch, _evaluate, _match
 
 

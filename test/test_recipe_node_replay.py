@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy
-from scripts.core_harness import build, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules, recipe_pipeline
 from test_recipe_body_order import CONFIG, _step
 
 

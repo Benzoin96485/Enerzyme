@@ -6,7 +6,7 @@ import pytest
 from recipe_polynomial import CONFIG, check_graph, check_initial_vectors, check_parity, check_terminal_vector, models
 
 from enerzyme.models.mp.recipe import check_recipe
-from scripts.core_harness import recipe_pipeline
+from enerzyme.diagnostics.harness import recipe_pipeline
 
 
 def _models():

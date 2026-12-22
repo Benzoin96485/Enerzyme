@@ -11,7 +11,7 @@ from enerzyme.models.mp.recipe import check_recipe, explain_rewrites
 from recipe_forces import fullgraph_forces
 from recipe_line import CONFIG, binding_pair, schema
 from recipe_polynomial import copy_module
-from scripts.core_harness import build, forward, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules, recipe_pipeline
 
 NAMES = ("e2former", "e2former_lsr", "e2former_v2")
 

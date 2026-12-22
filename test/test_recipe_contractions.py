@@ -57,7 +57,7 @@ def test_recipe_round_trip_after_training_forward(name):
     import copy
     import io
 
-    from scripts.core_harness import build, forward, make_batch, random_molecules, recipe_pipeline
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules, recipe_pipeline
 
     layers, params = recipe_pipeline(Path(__file__).parents[1] / f"enerzyme/config/recipe_{name}.yaml")
     model = build("recipe", layers, params).double()

@@ -9,7 +9,7 @@ import torch
 from enerzyme.models.mp.fusion import compile_layers, explain_layers
 from enerzyme.models.mp.recipe import check_recipe, load_recipe
 from enerzyme.utils.config_handler import YamlHandler
-from scripts.core_harness import build, forward, make_batch, random_molecules
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config" / "recipe_equiformer.yaml"
@@ -309,8 +309,8 @@ def test_pruning_keeps_trainable_scalar_offsets(bias, keep):
 
 @pytest.mark.parametrize("override, expected", [(None, "fx"), ("default", "default"), ("dual", "dual")])
 def test_force_check_respects_recipe_codegen(override, expected, monkeypatch):
-    from scripts import check_compiled_forces
-    from scripts.core_harness import recipe_pipeline
+    from enerzyme.diagnostics.audit import forces as check_compiled_forces
+    from enerzyme.diagnostics.harness import recipe_pipeline
 
     layers, params = recipe_pipeline(CONFIG.parent / "recipes/scalar.yaml")
     assert layers is None and params["dim_embedding"] == params["recipe"]["channels"]

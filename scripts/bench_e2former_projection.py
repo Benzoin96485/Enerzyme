@@ -15,7 +15,7 @@ import torch
 
 from enerzyme.models.e2former.so3_ops import SO3Linear2Scalar
 from enerzyme.models.presets import default_params
-from scripts.core_harness import build, measure_energy_forces
+from enerzyme.diagnostics.harness import build, measure_energy_forces
 from scripts.profile_equivariant import CUTOFF, SEED, molecular_batch
 
 

@@ -64,7 +64,7 @@ def test_regular_euler_path_and_empty_edges():
 @pytest.mark.parametrize("architecture", ["escn", "esen", "equiformer_v2", "equiformer_v3", "dpa4"])
 def test_axial_doublet_forces_and_force_loss(architecture):
     from enerzyme.models.presets import default_params
-    from scripts.core_harness import build, make_batch
+    from enerzyme.diagnostics.harness import build, make_batch
 
     data = json.loads(Path(__file__).with_name("pretrained_doublet.json").read_text())
     batch = make_batch([dict(Ra=np.asarray(data["positions"]), Za=np.asarray(data["numbers"]),

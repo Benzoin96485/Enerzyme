@@ -22,7 +22,7 @@ from enerzyme.models.layers import (
     GraphScalarBroadcastEmbedding, PairChemicalRadialLayer,
 )
 from enerzyme.models.mp.ops import scatter_sum
-from scripts.core_harness import build, measure_energy_forces, measure_steps
+from enerzyme.diagnostics.harness import build, measure_energy_forces, measure_steps
 from scripts.profile_equivariant import SEED, molecular_batch
 
 

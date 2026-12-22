@@ -19,7 +19,7 @@ from enerzyme.models.mp.equivariant.so2.utils import complex_pair, packed_comple
 from enerzyme.models.presets import default_params
 from scripts.bench_cartesian_wigner import model_step
 from scripts.bench_so2_program import measure
-from scripts.core_harness import build
+from enerzyme.diagnostics.harness import build
 
 ROUNDOFF_REPEATS = 8
 

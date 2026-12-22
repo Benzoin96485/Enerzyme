@@ -9,8 +9,8 @@ from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites, load_recipe
 from recipe_line import CONFIG, binding_pair, check_values, evaluate, images, schema
-from scripts.check_compiled_forces import _activate_zero_matrices
-from scripts.core_harness import build, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.audit.forces import _activate_zero_matrices
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules, recipe_pipeline
 
 
 def test_shared_coupling_pairs_trailing_axes_in_order():

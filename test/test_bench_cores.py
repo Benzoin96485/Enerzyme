@@ -26,7 +26,7 @@ def test_frozen_benchmark_rejects_a_different_model_checkout(monkeypatch, tmp_pa
 
 def test_force_check_requires_matching_tensor_shapes_dtypes_and_finite_values():
     import torch
-    from check_compiled_forces import compare_fields
+    from enerzyme.diagnostics.audit.forces import compare_fields
 
     expected = {"E": torch.ones(2), "Fa": torch.ones(2, 3), "weight": torch.tensor(float("inf"))}
     actual = {"E": torch.ones(2, 1), "Fa": torch.ones(2, 3, dtype=torch.float64), "weight": expected["weight"]}

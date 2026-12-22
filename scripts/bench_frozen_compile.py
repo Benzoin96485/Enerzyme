@@ -30,8 +30,9 @@ from importlib import metadata
 import numpy as np
 import torch
 
-from bench_cores import SYSTEM_SETS, _add_fixture_features, _batch, _build_fixture_model, _fixture_configuration
-from core_harness import build, forward
+from bench_cores import SYSTEM_SETS, _add_fixture_features, _batch, _build_fixture_model, _fixture_configuration, driver_inputs
+
+build, forward = driver_inputs().build, driver_inputs().forward
 
 
 def seed_run():

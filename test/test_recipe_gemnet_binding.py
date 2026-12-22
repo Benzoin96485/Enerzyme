@@ -12,7 +12,7 @@ from enerzyme.models.mp.fusion_cost import FusionPolicy, trace_fusions
 from enerzyme.models.mp.recipe import check_recipe, explain_rewrites
 from enerzyme.models.presets import default_params
 from recipe_line import CONFIG, binding_pair, images, schema
-from scripts.core_harness import build, forward, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules, recipe_pipeline
 from test_recipe_algebra import profile
 from test_recipe_gemnet import _evaluate, _gradients
 from test_recipe_gemnet_q import _long_bridge

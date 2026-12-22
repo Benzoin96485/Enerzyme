@@ -21,7 +21,7 @@ def isolate_compiler_cache():
 def test_compiled_force_layer_keeps_hooks_added_after_first_call():
     from torch._dynamo.exc import TorchRuntimeError
     from enerzyme.models.layers.gradient import ForceLayer
-    from scripts.core_harness import build, forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     torch.manual_seed(93)
     model = build("schnet").double()
@@ -57,7 +57,7 @@ def test_compiled_force_layer_keeps_hooks_added_after_first_call():
 def test_compiled_energy_reduction_uses_current_forward_hooks():
     from torch._dynamo import config
     from enerzyme.models.layers.reduce import EnergyReduceLayer
-    from scripts.core_harness import build, forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     torch.manual_seed(142)
     core = build("schnet").double()
@@ -154,7 +154,7 @@ def test_batched_charge_dipole_and_energy_keep_empty_structures_in_fullgraph():
 
 def test_inductor_keeps_d4_coordination_and_charge_derivatives():
     from enerzyme.models.layers.dispersion.grimme_d4 import GrimmeD4EnergyLayer
-    from scripts.core_harness import make_batch, random_molecules
+    from enerzyme.diagnostics.harness import make_batch, random_molecules
 
     batch = make_batch(random_molecules(107, [5, 4], density=0.12), torch.float32)
     za, xyz, i, j = (batch[key] for key in ("Za", "Ra", "idx_i", "idx_j"))
@@ -235,7 +235,7 @@ def test_default_compiled_training_captures_the_learned_interactions():
 
 
 def test_compiled_mace_preserves_scripted_parameter_gradients():
-    from scripts.core_harness import build, forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     torch.manual_seed(142)
     model = build("mace").double()
@@ -282,7 +282,7 @@ def test_nuclear_embedding_keeps_vjp_tensors_out_of_its_eval_cache():
 
 @pytest.mark.parametrize("architecture", ["dimenet", "m3gnet", "gemnet-oc", "dpa3", "tensornet2"])
 def test_compiled_topology_preserves_force_and_parameter_gradients(architecture):
-    from scripts.core_harness import build, forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     torch.manual_seed(142)
     model = build(architecture).double()
@@ -313,7 +313,7 @@ def test_compiled_topology_preserves_force_and_parameter_gradients(architecture)
     "gemnet-oc",
 ])
 def test_cpu_compiler_keeps_force_gradients(architecture):
-    from scripts.core_harness import build, forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     torch.manual_seed(142)
     model = build(architecture).double()
@@ -346,7 +346,7 @@ def test_cpu_compiler_keeps_force_gradients(architecture):
 def test_dpa3_cpu_inference_keeps_reusable_coordinate_gradients(dtype):
     from torch._functorch import config as autograd_config
     from torch._inductor import config
-    from scripts.core_harness import build, forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     torch.manual_seed(142)
     model = build("dpa3").to(dtype)
@@ -381,7 +381,7 @@ def test_dpa3_cpu_inference_keeps_reusable_coordinate_gradients(dtype):
 @pytest.mark.parametrize("architecture", ["et", "cace", "grace"])
 def test_cpu_inference_matches_force_and_repeated_energy_derivatives(architecture, dtype):
     from torch._functorch import config
-    from scripts.core_harness import build, forward, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
     torch.manual_seed(142)
     model = build(architecture).float().to(dtype)
@@ -564,7 +564,7 @@ def test_reusable_inference_uses_a_distinct_compiler_cache_tag():
 def test_compiled_force_and_vector_supervision_preserve_terminal_gradients(architecture):
     from torch._dynamo.backends.registry import lookup_backend
     from enerzyme.models.ff import get_ff_core
-    from scripts.core_harness import make_batch, random_molecules
+    from enerzyme.diagnostics.harness import make_batch, random_molecules
 
     torch.manual_seed(53)
     _, defaults, layers = get_ff_core(architecture)

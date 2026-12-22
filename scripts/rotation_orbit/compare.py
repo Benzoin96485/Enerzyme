@@ -10,7 +10,7 @@ import torch
 from enerzyme.models.equiformer_v3.defaults import DEFAULT_BUILD_PARAMS, DEFAULT_LAYER_PARAMS
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.recipe import analyze_rewrites, require_rewrites
-from scripts.core_harness import build, with_core_params
+from enerzyme.diagnostics.harness import build, with_core_params
 from .backend import compare, environment, measure
 from .ethanol import ENERGY_WEIGHT, TRAIN, VALIDATION, WIDTH, batch, digest, forward, load, losses, recipe
 from .weights import native_name

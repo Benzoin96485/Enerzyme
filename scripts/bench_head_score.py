@@ -82,7 +82,7 @@ def order_case(width, cycles):
 
 def model_case(architecture, dtype, cycles, *, layout=True, device="cuda"):
     from enerzyme.models.presets import default_params
-    from scripts.core_harness import build
+    from enerzyme.diagnostics.harness import build
 
     torch.manual_seed(41)
     params, layers = default_params(architecture)

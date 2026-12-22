@@ -14,7 +14,7 @@ from enerzyme.models.mp.recipe.bind import bind_recipe_blocks
 from enerzyme.models.presets.scalar import physnet
 from enerzyme.utils.config_handler import YamlHandler
 from recipe_line import _match, binding_pair, check_values, schema
-from scripts.core_harness import build
+from enerzyme.diagnostics.harness import build
 from test_recipe_physnet import CONFIG, _activate_branches, _batch, _evaluate
 
 

@@ -21,7 +21,7 @@ from enerzyme.models.mp.recipe import (
 from enerzyme.models.mp.recipe.contractions import check, from_op
 from enerzyme.models.mp.recipe.ir import Port, Program
 from enerzyme.models.mp.recipe.rules import matches
-from scripts.core_harness import build, make_batch, random_molecules, recipe_pipeline
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules, recipe_pipeline
 
 EXAMPLES = Path(__file__).parents[1] / "enerzyme/config/recipes"
 VECTOR = Port("edge", "1o", 4)

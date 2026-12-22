@@ -8,8 +8,8 @@ import torch
 import yaml
 
 from enerzyme.models.mp.recipe import build_recipe, check_recipe, load_recipe
-from scripts.check_compiled_forces import _activate_zero_matrices
-from scripts.core_harness import build, forward
+from enerzyme.diagnostics.audit.forces import _activate_zero_matrices
+from enerzyme.diagnostics.harness import build, forward
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme/config"

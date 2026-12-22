@@ -15,7 +15,7 @@ from unittest.mock import patch
 import torch
 
 from enerzyme.models.mace.polar import PolarFieldLayer
-from scripts.core_harness import build
+from enerzyme.diagnostics.harness import build
 from scripts.profile_layers import hcg_batch
 
 

@@ -10,8 +10,10 @@ def get_parser():
     )
     subparsers = parser.add_subparsers(title="Valid subcommands", dest="command")
     from .certification.cli import add_arguments
+    from .diagnostics.audit import add_arguments as add_audits
 
     add_arguments(subparsers)
+    add_audits(subparsers)
     subparsers.add_parser("recipe", help="inspect a recipe, its rewrites and source contracts")
 
     parser_train = subparsers.add_parser(
@@ -302,6 +304,9 @@ def main():
         from .models.mp.recipe.__main__ import main as inspect_recipe
         return inspect_recipe(sys.argv[2:])
     args = get_parser()
+    if args.command == "audit":
+        from .diagnostics.audit import run
+        return run(args)
     if args.command in ('certify', 'precision'):
         from .certification.cli import run
         return run(args)

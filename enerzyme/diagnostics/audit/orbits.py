@@ -11,9 +11,10 @@ import torch
 from enerzyme.certification._witness import rotations
 from enerzyme.certification.controls import _reindex
 from enerzyme.models.ff import build_model
-from enerzyme.models.presets import available_architectures, default_params, get_architecture
-from scripts.check_compiled_forces import _activate_zero_matrices
-from scripts.core_harness import forward, make_batch, random_molecules, role_probe_inputs, with_core_params
+from enerzyme.models.presets import default_params
+from enerzyme.diagnostics.harness import native_presets
+from enerzyme.diagnostics.audit.forces import _activate_zero_matrices
+from enerzyme.diagnostics.harness import forward, make_batch, random_molecules, role_probe_inputs, with_core_params
 
 
 def _seed(value):
@@ -98,8 +99,8 @@ def inspect(name, data, dtype, count, activation, *, core_params=None, device="c
     return row
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="enerzyme audit orbits", description=__doc__)
     parser.add_argument("presets", nargs="*")
     parser.add_argument("--rotations", type=int, default=8)
     parser.add_argument("--seed", type=int, default=42)
@@ -109,13 +110,12 @@ def main():
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--core-params", type=json.loads, help="Core options as a JSON object")
     parser.add_argument("--shard", type=int, nargs=2, default=(0, 1), metavar=("INDEX", "TOTAL"))
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     shard, total = args.shard
     if not (0 <= shard < total and args.rotations >= 1 and args.atoms >= 2):
         parser.error("Check shard, atom count and rotation count.")
     torch.set_num_threads(1)
-    names = args.presets or [n for n in available_architectures() if n != "xpainn"
-                             and get_architecture(n).family not in {"recipe", "wrapper"}]
+    names = args.presets or native_presets()
     data = make_batch(random_molecules(args.seed, [args.atoms], density=.14))
     errors = []
     for name in names[shard::total]:

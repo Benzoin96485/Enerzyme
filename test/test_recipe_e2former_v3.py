@@ -9,7 +9,7 @@ from recipe_forces import fullgraph_forces
 
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.recipe import check_recipe, load_recipe
-from scripts.core_harness import build, forward, make_batch, random_molecules
+from enerzyme.diagnostics.harness import build, forward, make_batch, random_molecules
 
 CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config"
 NAMES = ("e2former_v3", "e2former_v3_flash")

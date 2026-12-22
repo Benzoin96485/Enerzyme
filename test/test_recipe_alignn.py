@@ -5,7 +5,7 @@ import torch
 
 from recipe_line import check_values, images, models, schema
 from enerzyme.models.mp.recipe import check_recipe
-from scripts.core_harness import make_batch, random_molecules
+from enerzyme.diagnostics.harness import make_batch, random_molecules
 
 
 def _map(native, recipe, copy):

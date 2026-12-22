@@ -53,7 +53,7 @@ def radial_case(kind, edges, width, device, dtype, cycles):
 
 def et_case(device, dtype, cycles):
     from enerzyme.models.presets import default_params
-    from scripts.core_harness import build, make_batch
+    from enerzyme.diagnostics.harness import build, make_batch
 
     torch.manual_seed(127)
     xyz = torch.cartesian_prod(*(torch.arange(4, dtype=dtype) for _ in range(3))) * .9
