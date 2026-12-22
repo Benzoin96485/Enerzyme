@@ -85,10 +85,13 @@ def geometry_ports(spec):
     if "multipoles" in spec:
         options = spec["multipoles"]
         _require(
-            isinstance(options, dict) and set(options) - {"charges", "backend"} == {"cutoff"}
+            isinstance(options, dict) and set(options) - {"charges", "backend", "switch_width"} == {"cutoff"}
             and _positive(options["cutoff"]) and type(options.get("charges", False)) is bool
+            and type(options.get("switch_width", 0)) in (int, float)
+            and 0 <= options.get("switch_width", 0) <= options["cutoff"]
             and options.get("backend", "auto") in ("auto", "dense", "sparse"),
-            "multipoles needs a positive cutoff, optional boolean charges and auto, dense or sparse backend",
+            "multipoles needs a positive cutoff, 0 <= switch_width <= cutoff, optional boolean charges "
+            "and auto, dense or sparse backend",
         )
         components = 4 if options.get("charges") else 3
         ports["field_operator"] = Port("operator", f"multipole:{components}", 1)

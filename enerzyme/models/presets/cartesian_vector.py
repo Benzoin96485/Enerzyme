@@ -547,6 +547,7 @@ def visnet_pima(
     include_self: bool = True,
     activation: object = "silu",
     attn_activation: object = "silu",
+    pima_switch_width: float = 0.0,
 ) -> ComposableCore:
     from ..mp.message.vector import build_attention_stack, edge_attention_step
     from ..mp.nonlocal_ import PIMABlock
@@ -561,7 +562,7 @@ def visnet_pima(
     )
     blocks = [FnBlock(layer, edge_attention_step) for layer in layers]
     blocks.append(PIMABlock(dim_embedding, ind_num_layers, cutoff_lr, pima_charge_charge,
-                            vecnorm_type, trainable_vecnorm, pima_backend))
+                            vecnorm_type, trainable_vecnorm, pima_backend, pima_switch_width))
     return ComposableCore(
         embed, blocks, head, GraphRequires(optional_fields=("atom_vector_embedding",)),
         builder=build_attention_stack,

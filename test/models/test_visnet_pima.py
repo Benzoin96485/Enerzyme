@@ -46,6 +46,26 @@ def test_charge_signs_cutoff_and_self_pairs():
     assert torch.isfinite(torch.autograd.grad(grad.sum(), r)[0]).all()
 
 
+@pytest.mark.parametrize("charges", [False, True])
+def test_multipole_switch_is_applied_once_to_the_complete_matrix(charges):
+    v = torch.tensor([[0., 0., 0.], [2., 0., 0.], [1.5, 2., 0.], [-1.5, -2., 0.],
+                      [3., 0., 0.], [4., 0., 0.]], dtype=torch.double, requires_grad=True)
+    hard = multipole_kernel(v, 3., charges)
+    smooth = multipole_kernel(v, 3., charges, 1.)
+    expected = hard.detach().clone()
+    expected[2:4] *= .5
+    torch.testing.assert_close(smooth, expected, rtol=0., atol=0.)
+    torch.testing.assert_close(smooth[2].T, smooth[3])
+    grad, = torch.autograd.grad(smooth.sum(), v, create_graph=True)
+    curvature, = torch.autograd.grad(grad.sum(), v)
+    for response in (grad, curvature):
+        assert torch.isfinite(response).all()
+        assert not response[[0, 4, 5]].count_nonzero()
+    a, b = (multipole_kernel(v.new_tensor([[3. - h, 0., 0.]]), 3., charges, 1.).abs().max()
+            for h in (1e-4, 1e-5))
+    assert 0 < b < a / 990.
+
+
 def _edge_reference(block, x, v, i, j, r):
     # Independent edge-wise equations using unnormalized displacements.
     length = r.norm(dim=-1)[:, None, None]

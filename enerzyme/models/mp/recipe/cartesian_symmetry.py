@@ -48,6 +48,7 @@ def camp_radial(layer):
     from ..basis.radial import SpeciesPairChebyshev
 
     if (not layer.banks or len(layer.banks) != len(layer.path_counts) or "_species" in vars(layer)
+            or type(layer.switch_width) not in (float, int) or not 0 <= layer.switch_width <= layer.cutoff_sr
             or layer._input_fields != {"Za", "Dij_sr", "idx_i_sr", "idx_j_sr"}
             or layer.num_rbf != layer.dim_embedding * sum(layer.path_counts)):
         return False

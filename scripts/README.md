@@ -31,6 +31,7 @@ The following directories contain controlled experiments, upstream comparisons a
 
 ```bash
 python -m scripts.audits.spin_projection
+python -m scripts.audits.switches camp --seed 105
 python -m scripts.benchmarks.compiler.bench_cores --only schnet --systems tiny --device cpu --out tiny.json
 python -m scripts.benchmarks.operators.bench_so2_program --help
 ```

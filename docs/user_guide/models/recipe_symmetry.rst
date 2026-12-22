@@ -1045,6 +1045,8 @@ decay :math:`g=p f(r)e^{-sr}`. The separate ``density_normalize``
 instruction divides by :math:`\alpha+\beta d` and replaces an exact
 zero divisor by :math:`10^{-9}`. This gives no neighborhood bound.
 
+.. _recipe-switch-controls:
+
 CAMP contracts all indices of a lower-rank feature with the leading
 indices of another tensor. For contracted indices :math:`a` and free
 indices :math:`b`, a path sum has response
@@ -1060,6 +1062,9 @@ The radial gate has the form
 At the cutoff the input to the biased MLP :math:`h_p` vanishes.
 Its output :math:`h_p(0)` can be nonzero. Dropping that edge can
 therefore change the energy even when the one-sided forces vanish.
+The `published CAMP projection <https://github.com/wengroup/camp/blob/0a21e98da73de98969868ff3379efaf0b49aee46/src/camp/model/atomic_moment.py#L164-L208>`_
+also applies its MLP after the radial envelope. The local checkout
+control below tests this ordering with independent initializations.
 
 **TensorNet2.** For the :ref:`charge update <eq-field>`, let
 :math:`D=Q-\sum_j q_j` and :math:`S=\sum_j w_j>0`. With fixed
@@ -1074,8 +1079,13 @@ therefore change the energy even when the one-sided forces vanish.
 
 For :math:`Q=1`, two zero input charges and weights :math:`(s,0)`,
 the output sum is :math:`s/(s+\epsilon)` for :math:`s>0`. At zero
-the uniform fallback gives one. The fixed-branch check does not
-certify conservation or continuity across this switch.
+the legacy uniform fallback gives one. This branch is specific to
+Enerzyme. ``charge_balance: damped`` follows TorchMD-Net even at zero.
+``charge_balance: uniform_prior`` instead adds :math:`\epsilon/N` to each
+numerator. For this mode replace :math:`w_i` by :math:`w_i+\epsilon/N` in
+the differential, keeping :math:`S` unchanged. The charge deficit vanishes
+in real arithmetic. The fixed-branch check alone does not certify
+conservation or continuity across a switch.
 ``WeightedCoulombEnergy`` depends on both charge channels and distances.
 The all-to-all path differentiates positions within each molecule.
 The directed path reads the supplied long-range distances, including
@@ -1101,6 +1111,58 @@ Both need the displacement response for every active image, even
 when several iterations share one operator. Detaching the operator
 preserves the field value and loses the first term in the differential.
 The hard truncation permits a jump at the cutoff.
+
+**Optional switching windows.** Set ``switch_width: 1.0`` on the
+``CAMPRadial`` layer or the recipe's ``multipoles`` mapping.
+The named ViSNet-PiMA Core accepts ``pima_switch_width: 1.0``.
+Widths use the same length unit as the cutoff. Zero preserves the
+original behavior. For :math:`0<w\le r_c` define
+
+.. math::
+
+   t=\mathrm{clip}((r_c-r)/w,0,1),\quad s=t^3(10-15t+6t^2),\qquad
+   \frac{\mathrm ds}{\mathrm dr}=-30t^2(1-t)^2/w .
+
+Use :math:`s g_p` after each biased path projection or :math:`sK` on the
+whole interaction block (including induction). The derivative of the
+latter is :math:`s\,\mathrm dK+K\,\mathrm ds`. The factor and its first
+two derivatives vanish at the outer boundary. This gives a local
+:math:`C^2` extension by zero for smooth bounded gates and kernels there.
+It leaves other sites such as maximum-based normalization, coincident
+atoms, earlier graph caps and separate short-range cutoffs to check.
+This is a change to the potential. A narrow band can introduce large
+forces because :math:`\max|s'|=15/(8w)`. Choose it before fitting or
+revalidate energy and forces throughout the band.
+
+**Reproduce the boundary controls.** From a source checkout run
+
+.. code-block:: bash
+
+   python -m scripts.audits.switches camp --seed 105
+   python -m scripts.audits.switches charge
+   python -m scripts.audits.switches field
+   python -m scripts.audits.switches visnet_pima --backend recipe
+
+Use ``--source PATH`` on the first three commands in the corresponding
+publisher environment to run the pinned control. Supply a trusted local
+repository. See ``scripts/audits/switches.py`` for exact revisions.
+In the ViSNet-PiMA sources we check the
+`dipole operator <https://github.com/WangGroup-AI/AI2BMD/blob/6ce79abfdf8747e674012822a0288966119bb8ff/code/ViSNet-PIMA_test_on_Chig_and_MD22/visnet/models/utils.py#L141-L203>`_
+at 100 Å and the
+`unmasked charge branch <https://github.com/WangGroup-AI/AI2BMD/blob/6ce79abfdf8747e674012822a0288966119bb8ff/code/AI2BMD-PIMA_train/visnet/models/visnet_block.py#L186-L210>`_
+at 30 Å. On an axial pair, the largest matrix entries just inside
+are :math:`2/r_c^3` and :math:`1/r_c` respectively. The packaged
+15 Å example has a different radius. These are local kernel tests.
+No inference about a trained publisher model follows from them.
+
+The end-to-end control moves two dimers rigidly so one separation
+crosses :math:`r_c\pm10^{-9}` Å. In six untrained CPU FP64 CAMP
+examples (seeds 105, 318, 83, 117, 170 and 314), the Enerzyme energy
+gap ranged from 0.0020 to 0.0099 model units. With a 1 Å taper the gap
+rounded to zero in all six. Within the switching band the largest sampled
+force change relative to the same untapered weights was 0.0262 in
+Frobenius norm. The separate upstream CAMP runs had gaps between 0.00028
+and 0.0024 in their own units. The two sets use different parameters.
 
 Differentiate triplets, local orders and Cartesian moments
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

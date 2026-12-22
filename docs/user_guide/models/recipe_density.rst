@@ -144,6 +144,11 @@ keeps its own pair table and each path keeps its own radial MLP.
 and ``path_counts: [3, 6]``, the result has 36 columns. Update both
 ``num_rbf`` and the split widths when adding a path.
 
+Biased path projections may remain nonzero at the cutoff. To taper
+their output add ``switch_width: 1.0`` to the ``CAMPRadial`` layer
+parameters. The default is zero. See the
+:ref:`switching equations and boundary checks <recipe-switch-controls>`.
+
 For example, the following path contributes a vector to each receiver.
 The sender vector and radial gate each have ``C`` channels.
 

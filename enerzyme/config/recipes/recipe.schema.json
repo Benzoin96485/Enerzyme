@@ -124,6 +124,7 @@
       "type": "object", "additionalProperties": false, "required": ["cutoff"],
       "properties": {
         "cutoff": {"type": "number", "exclusiveMinimum": 0}, "charges": {"type": "boolean"},
+        "switch_width": {"type": "number", "minimum": 0},
         "backend": {"enum": ["auto", "dense", "sparse"]}
       }
     },

@@ -78,15 +78,18 @@ def _map(native, recipe):
     return pairs
 
 
-def _models(backend="auto", charges=False):
+def _models(backend="auto", charges=False, switch_width=0.0):
     layers, params = recipe_pipeline(CONFIG / "recipe_visnet_pima.yaml")
     defaults = deepcopy(get_ff_core("visnet_pima")[2])
     core = next(layer for layer in defaults if layer["name"] == "Core")
     core["params"].update(
         num_heads=4, num_layers=3, ind_num_layers=2, pima_backend=backend, pima_charge_charge=charges,
+        pima_switch_width=switch_width,
     )
     spec = params["recipe"]
     spec["multipoles"]["backend"] = backend
+    if switch_width:
+        spec["multipoles"]["switch_width"] = switch_width
     if charges:
         _charged(spec)
     with torch.random.fork_rng(devices=[]):
@@ -122,10 +125,11 @@ def test_charged_sparse_force_graph():
 
 @pytest.mark.parametrize("backend", ["dense", "sparse"])
 @pytest.mark.parametrize("charges", [False, True])
-def test_long_range_operator(backend, charges, monkeypatch):
+@pytest.mark.parametrize("switch_width", [0., 12.])
+def test_long_range_operator(backend, charges, switch_width, monkeypatch):
     from enerzyme.models.mp.nonlocal_ import pima
 
-    native, variants = _models(backend, charges)
+    native, variants = _models(backend, charges, switch_width)
     batch = batch_for("mixed")
     with torch.no_grad():
         batch["Ra"][0, 0] += 9
@@ -140,7 +144,7 @@ def test_long_range_operator(backend, charges, monkeypatch):
     prepare = pima.prepare_multipoles
 
     def count(*args):
-        calls.append(args[-1])
+        calls.append(args[-2:])
         return prepare(*args)
 
     monkeypatch.setattr(pima, "prepare_multipoles", count)
@@ -149,7 +153,7 @@ def test_long_range_operator(backend, charges, monkeypatch):
         torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-10)
         for p, q in pairs:
             torch.testing.assert_close(p.grad, q.grad, atol=1e-9, rtol=1e-9)
-    assert calls == [backend, backend]
+    assert calls == [(backend, switch_width)] * 2
 
 
 def test_tied_responses():

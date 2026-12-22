@@ -406,6 +406,9 @@ replace the species lookup with a producer of :code:`atom_embedding`
 ``[N, F]`` and :code:`atom_vector_embedding` ``[N, 3, F]``, and turn off
 :code:`neighbor_embedding`. Keep their coordinate dependence in the graph
 when fitting forces. Missing input vectors start at zero.
+Use ``pima_switch_width`` on the Core to taper the full matrix over
+the last part of its radius. Zero keeps a hard cutoff. See the
+:ref:`boundary checks <recipe-switch-controls>` for the trade-off.
 
 The reusable :code:`EquivariantScalar` layer reads :code:`atom_feature` and
 :code:`atom_vector_feature` of the same widths. Its first gate halves the
@@ -455,6 +458,11 @@ With :code:`architecture: cace`, pre-core layers are :code:`RangeSeparation` (no
 
 CAMP
 ----
+
+Set ``switch_width`` in the parameters of ``CAMPRadial`` to taper
+the final gates after their biased projections. Zero preserves existing
+checkpoints. Review the :ref:`boundary checks <recipe-switch-controls>`
+before selecting a positive width.
 
 With :code:`architecture: camp`, pre-core layers are :code:`RangeSeparation` (no ``cutoff_fn``) and :code:`RandomAtomEmbedding`. Each Core layer builds its own species-pair Chebyshev basis on ``r / cutoff`` and multiplies the polynomial envelope, so there is no :code:`BesselRBF` in the stack. The Core returns ``atom_feature`` ``[N, C, T]``. :code:`CAMPEnergyReadout` is a linear map on layers ``0 .. T-2`` and a SiLU MLP on layer ``T-1``. :code:`SimpleReadout` reads the last layer. :code:`EnergyReduce` and :code:`Force` are unchanged. Set Core :code:`preset` to ``water`` (the default), one of the Table S5 names, or ``custom``. ``water`` uses ``dim_embedding: 33``, ``max_v: 2``, 3 layers, and ``cutoff_sr: 5``. Pass ``atomic_numbers`` for the species-pair table and set ``avg_num_neighbors`` to the training-set mean. An isolated atom has a zero feature; put elemental references in :code:`AtomicAffine` or the datahub. Example: :code:`enerzyme/config/camp_layers_example.yaml`.
 

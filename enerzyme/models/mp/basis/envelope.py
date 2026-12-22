@@ -38,6 +38,13 @@ def scale(cutoff_fn: Callable[[Tensor, Tensor, Tensor], Tensor]):
     return scaled_transition_fn
 
 
+def validate_switch_width(width: float, cutoff: float) -> float:
+    """Zero preserves a hard cutoff. A positive width defines a final taper."""
+    if type(width) not in (int, float) or not 0 <= width <= cutoff < math.inf:
+        raise ValueError("switch_width must be a finite number between zero and the cutoff")
+    return float(width)
+
+
 def smoothstep_window(r: Tensor, cutoff: float, width: float, c3: bool) -> Tensor:
     """Switch from one to zero over the final width with C² or C³ continuity."""
     # Evaluate from the outside to avoid cancellation near the cutoff.

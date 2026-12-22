@@ -144,15 +144,53 @@ def test_multipole_spec_must_describe_the_live_operator():
     geometry.multipoles = dict(geometry.multipoles, cutoff=2.)
     with pytest.raises(ValueError, match="multipole geometry"):
         require_gradient_consistency(analyze_symmetry(model))
-    model = _model("visnet_pima", "recipe", pima_backend="sparse", pima_charge_charge=True)
+    model = _model("visnet_pima", "recipe", pima_backend="sparse", pima_charge_charge=True, pima_switch_width=2.)
     report = analyze_symmetry(model)
     require_gradient_consistency(report)
     kernel = report["values"]["geometry.multipoles"]
     assert kernel["port"]["irrep"] == "multipole:4"
     assert kernel["literal"]["backend"] == "sparse"
+    assert kernel["literal"]["switch_width"] == 2.
+    model.blocks[-1].switch_width = 0.
+    with pytest.raises(ValueError, match="multipole response"):
+        require_gradient_consistency(analyze_symmetry(model))
+    model.blocks[-1].switch_width = 2.
     model.blocks[-1].input_fields = ("idx_j", "idx_i", "vij_lr")
     with pytest.raises(ValueError):
         require_gradient_consistency(analyze_symmetry(model))
+
+
+@pytest.mark.parametrize("backend", ["native", "recipe", "inline"])
+def test_post_projection_switch_is_c2_at_cutoff(backend):
+    model = _model("camp", backend).eval()
+    radial = next(m for m in model.modules() if type(m) is L.CAMPRadialLayer)
+    radial.switch_width = 1.
+    report = analyze_symmetry(model)
+    require_gradient_consistency(report)
+    terms = [v for v in report["values"].values() if v["operation"] == "CAMPRadialLayer"]
+    assert terms[0]["literal"]["switch_width"] == 1.
+    r = torch.tensor([radial.cutoff_sr - d for d in (2., 1., .5, 0.)], dtype=torch.double, requires_grad=True)
+    args = (torch.tensor([6, 8]), r, torch.zeros(4, dtype=torch.long), torch.ones(4, dtype=torch.long))
+    gates = radial.get_rbf(*args)
+    radial.switch_width = 0.
+    reference = radial.get_rbf(*args).detach()
+    assert reference[-1].norm() > 0.
+    reference[2] *= .5
+    reference[3] = 0.
+    torch.testing.assert_close(gates, reference)
+    slope, = torch.autograd.grad(gates.sum(), r, create_graph=True)
+    curvature, = torch.autograd.grad(slope.sum(), r)
+    assert slope[-1] == 0 and curvature[-1] == 0
+
+
+@pytest.mark.parametrize("width", [-1., 6., float("inf"), float("nan"), True, "1."])
+def test_invalid_switch_width(width):
+    from enerzyme.models.mp.nonlocal_.pima import PIMABlock
+
+    with pytest.raises(ValueError, match="switch_width"):
+        L.CAMPRadialLayer(4, 8, 5., path_counts=[1], switch_width=width)
+    with pytest.raises(ValueError, match="switch_width"):
+        PIMABlock(4, 1, 5., switch_width=width)
 
 
 def test_zero_window_does_not_erase_biased_path_projections():

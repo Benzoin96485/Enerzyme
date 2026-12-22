@@ -47,6 +47,11 @@ at or above the field cutoff have zero interaction.
 
    multipoles: {cutoff: 15.0, backend: auto, charges: false}
 
+To taper the complete interaction matrix over the final length unit,
+add ``switch_width: 1.0`` inside ``multipoles``. Its default is zero.
+See the :ref:`switching equations and boundary checks <recipe-switch-controls>`
+before changing a fitted potential.
+
 ``auto`` selects a dense matrix for sufficiently occupied small systems
 and an edge reduction otherwise. ``dense`` and ``sparse`` force either
 representation. All responses reuse the operator. To tie two response

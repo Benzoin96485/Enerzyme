@@ -789,7 +789,8 @@ class _Pipeline:
                                reaction_field=layer.reaction_field, epsilon_solvent=layer.epsilon_solvent,
                                layer_weights=layer.layer_weights)
             if rule and type(layer) is L.CAMPRadialLayer:
-                literal = dict(cutoff=layer.cutoff_sr, path_counts=layer.path_counts, window_before_projection=True)
+                literal = dict(cutoff=layer.cutoff_sr, path_counts=layer.path_counts, window_before_projection=True,
+                               switch_width=layer.switch_width)
             if rule and type(layer) is L.GrimmeD4EnergyLayer:
                 literal = dict(cutoff_bohr=layer.cutoff, cuton_bohr=layer.cuton, bohr_in_R=layer.Bohr_in_R,
                                hartree_in_E=layer.Hartree_in_E, coordination_floor=1.e-8, charge_floor=1.e-8)
@@ -1172,8 +1173,9 @@ class _Pipeline:
             else:
                 block = self.core.blocks[-1]
                 _expect(type(block) is PIMABlock and block.input_fields == ("idx_i", "idx_j", "vij_lr")
-                        and options == dict(cutoff=block.cutoff, backend=block.backend,
-                                            charges=block.charge is not None),
+                        and {"switch_width": 0.0, **options} == dict(
+                            cutoff=block.cutoff, backend=block.backend, charges=block.charge is not None,
+                            switch_width=block.switch_width),
                         "The multipole response needs matching pair inputs and kernel options.")
         cache = {}
         for index, (name, program) in enumerate(programs.items()):
