@@ -111,6 +111,9 @@ Use your own model and data
 
   A standalone recipe gets a default shell. For the exact trained
   embedding, readout and physical priors use the full model definition.
+* **Prediction branch.** Use ``--test-mode`` to match ``enerzyme predict``.
+  This selects test-only layers and skips test-excluded layers. Evaluation
+  mode alone controls training behavior such as dropout.
 * **Device.** Sampling and risk tests default to CPU. Add ``--device cuda``
   to check a CUDA execution. Choose the device and precision that you
   intend to deploy. Use ``--seed`` for rotation trials. The independent

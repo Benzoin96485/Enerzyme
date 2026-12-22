@@ -160,7 +160,7 @@ def test_named_projection_uses_live_grids_and_every_weight(preset):
     from enerzyme.certification.binding import reference_model
     from enerzyme.models.mp.recipe import compile_rotation_bounds
 
-    m = load_model(preset, init_seed=100, dtype=torch.float64)
+    m = load_model(preset, init_seed=100, dtype=torch.float64, test_mode=True)
     params = list(m.state_dict())
     data = molecular_graph(molecule())
     with torch.no_grad():
@@ -171,9 +171,39 @@ def test_named_projection_uses_live_grids_and_every_weight(preset):
         next(m.parameters()).mul_(.83)
     seed = torch.get_rng_state()
     target, binding = reference_model(m, data)
+    assert target.test_mode is True
     assert binding["preset"] == preset and max(binding["identity_control"].values()) < 1e-10
     assert len(compile_rotation_bounds(target).blocks) >= 3
     assert torch.equal(seed, torch.get_rng_state()) and list(m.state_dict()) == params
+
+
+def test_rigorous_input_contract_covers_test_switches_and_precomputed_envelopes():
+    pytest.importorskip("flint")
+    from enerzyme.certification._orbit.inputs import _layers
+    from enerzyme.certification.binding import reference_model
+
+    for preset in ("efa", "equiformer_v2", "equiformer_v3"):
+        model = load_model(preset, init_seed=105, test_mode=True)
+        graph = molecular_graph(molecule())
+        target, _ = reference_model(model, graph)
+        _layers(target, coordinates=preset == "efa")
+        force = target.post_sequence[-1]
+        force.test_exclude = True
+        rejected = certify(target, graph, method="rigorous")
+        assert rejected.status == "unsupported" and "active" in rejected.evidence["reason"]
+        force.test_exclude = False
+        if preset == "efa":
+            target.pre_sequence[1].cuton = 0.5
+            rejected = certify(target, graph, method="rigorous")
+            assert rejected.status == "unsupported" and "cosine" in rejected.evidence["reason"]
+        elif preset == "equiformer_v2":
+            force._coordinate_vjp = lambda e, x: x
+            assert certify(target, graph, method="rigorous").status == "unsupported"
+            assert certify(target, gradient_consistency=True).checks["gradient_consistency"]["status"] != "certified"
+        else:
+            force._output_fields = set()
+            rejected = certify(target, graph, method="rigorous")
+            assert rejected.status == "unsupported" and "fields" in rejected.evidence["reason"]
 
 
 def test_named_grid_sensitivity_is_diagnostic():

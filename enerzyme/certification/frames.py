@@ -138,7 +138,7 @@ def _restore(line, request, frame, graph):
 
 def certify_frames(model, dataset, *, method, indices=None, output=None, resume=False, joint=False,
                    checkpoint=None, ff_id="FF01", init_seed=None, dtype=None, device=None,
-                   weights="inference", block_backend=None, **options):
+                   weights="inference", block_backend=None, test_mode=False, **options):
     """Yield one report per selected frame, in dataset order.
 
     Pass a graph iterable or an XYZ, extended XYZ, JSON or JSON Lines path.
@@ -161,7 +161,7 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
         raise ValueError("A joint test across frames requires the risk method.")
     if resume and (output is None or joint):
         raise ValueError("Resume requires a per-frame output path.")
-    model = _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend)
+    model = _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode)
     rows = frames(dataset, indices, indices is None)
     request = _request(model, method, options) if output is not None and not joint else None
     with (_journal(output, resume) if output is not None else nullcontext()) as file:

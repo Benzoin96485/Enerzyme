@@ -115,7 +115,7 @@ def _load_checkpoint(model, checkpoint, *, weights, dtype):
 
 
 def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=None, device="cpu",
-               weights="inference", block_backend=None):
+               weights="inference", block_backend=None, test_mode=False):
     """Build an eval model from a preset, Modelhub YAML or standalone recipe.
 
     Select either a checkpoint or an explicit initialization seed. By default
@@ -124,7 +124,9 @@ def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=N
     For an untrained model, cast the full stack to the default floating
     dtype, including any isolated FP64 scalar basis parameters. Configuration
     files should be trusted. Checkpoints use weights_only=True. Explicit
-    block_backend overrides the named preset's execution setting.
+    block_backend overrides the named preset's execution setting. Set
+    test_mode=True for the test_only and test_exclude branches used by
+    the predict command. This is distinct from Module.eval().
     """
     import torch
 
@@ -133,6 +135,8 @@ def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=N
 
     if (init_seed is None) == (checkpoint is None):
         raise ValueError("Provide exactly one of checkpoint and init_seed.")
+    if type(test_mode) is not bool:
+        raise ValueError("Use a boolean for test_mode.")
     if weights not in ("inference", "stored") or (checkpoint is None and weights != "inference"):
         raise ValueError("Use 'inference' or select 'stored' for an explicit checkpoint.")
     if init_seed is not None and dtype is None:
@@ -153,6 +157,10 @@ def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=N
     if checkpoint is not None:
         label = _load_checkpoint(model, checkpoint, weights=weights, dtype=dtype)
     model = model.to(device=device, dtype=dtype).eval()
+    if test_mode:
+        if not hasattr(model, "test_mode"):
+            raise ValueError("This model has no prediction test mode.")
+        model.test_mode = True
     model._certification_source = dict(architecture=name, weights=label)
     if get_architecture(name).family not in ("recipe", "wrapper"):
         model._certification_source["block_backend"] = "recipe" if hasattr(model, "block_recipe") else "native"

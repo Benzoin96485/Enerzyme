@@ -124,10 +124,12 @@ def run(args):
         parser.error("Use --dataset with optional frame selection, or --atoms for a synthetic example.")
     if args.precision_policy and args.mode != "eval":
         parser.error("The precision policy is valid for evaluation only.")
+    if args.test_mode and args.mode == "train":
+        parser.error("Choose evaluation mode for --test-mode.")
     try:
         model = load_model(args.source, checkpoint=args.checkpoint, ff_id=args.ff, init_seed=args.init_seed,
                            dtype=getattr(torch, args.dtype) if args.dtype else None, device=args.device,
-                           weights=args.weights, block_backend=args.block_backend)
+                           weights=args.weights, block_backend=args.block_backend, test_mode=args.test_mode)
         if args.precision_policy:
             from ..models.mp.rotation_precision import apply_rotation_precision
 

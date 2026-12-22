@@ -1,5 +1,6 @@
 """Check the fixed branch and construct node and edge jets for interpreted recipes."""
 
+from e3nn.o3 import Irreps
 import torch
 from torch import nn
 
@@ -12,9 +13,10 @@ from enerzyme.models.layers.reduce import EnergyReduceLayer
 from enerzyme.models.mp.basis.envelope import Envelope, cosine_transition
 from enerzyme.models.mp.equivariant.rotation import SO3RotationFused
 from enerzyme.models.mp.equivariant.rotation.wigner_jd import _Jd
-from enerzyme.models.mp.nn.guards import can_inline
+from enerzyme.models.mp.fusion import _active
 from enerzyme.models.mp.nn.mlp import DenseLayer
 from enerzyme.models.mp.recipe.core import _FeatureOutputs, _RecipeEmbed
+from enerzyme.models.mp.recipe.model_symmetry import _standard
 
 from .frames import jd_residual
 from .jets import constant, zeros
@@ -34,7 +36,20 @@ def _layers(model, *, coordinates=False):
             and tuple(map(type, post)) == (SimpleReadout, EnergyReduceLayer, ForceLayer),
             f"Expected distances, range, {radial.__name__}, embeddings, dense energies, sum and forces.")
     distance, select, basis, atoms = pre
-    readout, reduce, _ = post
+    readout, reduce, force = post
+    require(all(_active(model, layer) for layer in (*pre, *post)),
+            "Expected active layers in the selected evaluation branch.")
+    require(distance._input_fields == {"Ra", "idx_i", "idx_j", "offsets"}
+            and distance._output_fields == {"Dij", "vij"}
+            and select._input_fields == {"Dij_lr", "idx_i_lr", "idx_j_lr", "vij_lr"}
+            and select._output_fields == {"Dij_sr", "idx_i_sr", "idx_j_sr", "vij_sr", "cutoff_values_sr"}
+            and basis._input_fields == ({"Dij_sr", "cutoff_values_sr"} if coordinates else {"Dij_sr"})
+            and basis._output_fields == {"rbf"} and atoms._input_fields == {"Za"}
+            and atoms._output_fields == {"atom_embedding"} and "atom_feature" in model._output_fields
+            and readout._input_fields == {"atom_feature"} and readout._output_fields == {"Ea"}
+            and reduce._input_fields == {"Ea", "N", "Za", "batch_seg"} and reduce._output_fields == {"E", "Ea"}
+            and force._input_fields == {"E", "Ra"} and force._output_fields == {"Fa"},
+            "Unexpected fields in the embedding, readout or force layers.")
     for layer in (model, *pre, *post):
         rename = {k: v for k, v in layer._name_mapping.items() if k != v}
         expected = {}
@@ -44,11 +59,14 @@ def _layers(model, *, coordinates=False):
             expected = dict(idx_i_lr="idx_i", idx_j_lr="idx_j")
         require(rename == expected, f"Unverified field mapping for {type(layer).__name__}.")
     spec = model.recipe_spec
-    require(not model.training and all(can_inline(m) for m in model.modules()), "Use an uninstrumented eval model.")
+    require(all(not m.training and _standard(m) for m in model.modules()), "Use an uninstrumented eval model.")
     require(all(t.device.type == "cpu" and (not t.is_floating_point() or
                 (t.dtype == torch.float64 and torch.isfinite(t).all()))
                 for t in (*model.parameters(), *model.buffers())), "Expected finite CPU double constants.")
     if coordinates:
+        # A precomputed window takes precedence over the basis' fallback cutoff.
+        require(select.cutoff_fn is None or (select.cutoff_fn is cosine_transition and select.cuton == 0),
+                "The Bernstein basis requires the cosine range window from zero.")
         require(basis.apply_cutoff_fn and basis.cutoff_fn is cosine_transition and basis.cutoff_sr == spec["cutoff"]
                 and getattr(basis, "cuton", 0) == 0 and basis.n.tolist() == list(reversed(range(basis.num_rbf)))
                 and basis.v.tolist() == list(range(basis.num_rbf)), "Unexpected Bernstein basis.")
@@ -61,9 +79,13 @@ def _layers(model, *, coordinates=False):
     require(type(model.embed) is _RecipeEmbed and model.embed.field == "atom_embedding"
             and not model.embed.add_fields and not model.embed.isolated_references
             and type(model.head) is _FeatureOutputs and model.head.source == "scalar"
-            and model.head.output_mode == "feature", "Expected a direct embedding and final scalar feature.")
+            and model.head.output_mode == "feature" and model.head.scalar_field == "atom_feature"
+            and model.head.flat_layout is None and all(k != "atom_feature" for k, *_ in model.head.outputs),
+            "Expected a direct embedding and final scalar feature.")
     require(readout.head_type == "dense" and readout.ordered_output_fields == ["Ea"]
             and type(readout.head) is DenseLayer and readout.head.activation_fn is None
+            and (readout.feature_irreps is None or
+                 Irreps(readout.feature_irreps).simplify() == Irreps(f"{readout.head.weight.shape[1]}x0e"))
             and readout.head.shallow_ensemble_size == 1 and not reduce.include_affines
             and reduce.accumulation_precision == "native", "Expected one affine readout and plain atom sum.")
     return basis, atoms, readout.head

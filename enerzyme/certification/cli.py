@@ -26,6 +26,8 @@ def model_arguments(parser):
     weight.add_argument("--checkpoint", type=Path, help="tensor checkpoint, using EMA when available")
     weight.add_argument("--init-seed", type=int, help="explicitly test an untrained initialization")
     parser.add_argument("--weights", choices=("inference", "stored"), default="inference")
+    parser.add_argument("--test-mode", action="store_true",
+                        help="match the test_only and test_exclude branches of enerzyme predict")
     parser.add_argument("--dtype", choices=("float32", "float64"), help="cast weights before evaluation")
     parser.add_argument("--device", default="cpu", help="sampling device, e.g. cpu or cuda")
     parser.add_argument("--dataset", type=Path, help="XYZ, extended XYZ, graph JSON or JSON Lines")
@@ -208,7 +210,7 @@ def run(args):
         def build(dtype):
             return load_model(args.source, checkpoint=args.checkpoint, ff_id=args.ff,
                               init_seed=args.init_seed, weights=args.weights, device=args.device,
-                              block_backend=args.block_backend,
+                              block_backend=args.block_backend, test_mode=args.test_mode,
                               dtype=getattr(torch, dtype) if dtype else None)
 
         model = build(args.dtype)

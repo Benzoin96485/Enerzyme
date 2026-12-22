@@ -104,6 +104,7 @@ def _project(core):
     with _construction(105):
         target = build_model("recipe", layers, params, verbose=0).double().eval()
     target.pre_sequence, target.post_sequence = core.pre_sequence, core.post_sequence
+    target.test_mode = core.test_mode
     meta["bound_tensors"] = _transfer(core, target, binding, spec)
     return target, meta
 
@@ -114,6 +115,8 @@ def _control(model, target, data):
     expected, actual = (forward(m, data) for m in (model, target))
     gaps = {}
     for k in ("E", "Fa"):
+        if k not in expected or k not in actual:
+            raise ValueError(f"Missing prediction {k} in the native to source control.")
         a, b = expected[k].detach(), actual[k].detach()
         if a.shape != b.shape or not torch.allclose(a, b, rtol=1e-9, atol=1e-10):
             raise ValueError(f"Native to source control failed for {k}.")
@@ -131,10 +134,17 @@ def cpu_source(model):
 
 def reference_model(model, data):
     """Return a CPU double source model. Numerical controls are diagnostics only."""
+    from ..models.mp.fusion import _active
+    from ..models.mp.recipe.model_symmetry import _standard
+
     if not (hasattr(model, "recipe_spec") or hasattr(model, "_preset_source")):
         raise ValueError("Expected a recipe or a supported named Enerzyme model.")
     if getattr(model, "_preset_source", ("",))[0] not in ("", "equiformer_v2", "equiformer_v3", "efa"):
         raise ValueError(f"No whole-model rotation interpreter for {model._preset_source[0]}.")
+    if any(not _active(model, layer) for layer in (*model.pre_sequence, *model.post_sequence)):
+        raise ValueError("The reference requires all embedding, readout and force layers to be active.")
+    if not all(_standard(m) for m in model.modules()):
+        raise ValueError("A hook or overridden method changes the reference program.")
     core = cpu_source(model)
     if hasattr(core, "recipe_spec"):
         return core, dict(backend="recipe", reference_sha256=tensor_digest(

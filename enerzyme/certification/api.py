@@ -263,7 +263,8 @@ def _metadata(model, data):
     from ..models.mp.precision_identity import runtime
 
     meta = dict(architecture=getattr(model, "architecture", None) or type(model).__name__,
-                torch=str(torch.__version__), training=model.training, runtime=runtime())
+                torch=str(torch.__version__), training=model.training,
+                test_mode=getattr(model, "test_mode", None), runtime=runtime())
     meta.update(getattr(model, "_certification_source", {}))
     if data is not None:
         floats = [v for v in (*model.parameters(), *model.buffers()) if v.is_floating_point()]
@@ -277,32 +278,34 @@ def _metadata(model, data):
     return meta
 
 
-def _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend):
+def _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode):
     from torch.nn import Module
 
     if isinstance(model, (str, PathLike)):
         if method == "static" and init_seed is None and checkpoint is None:
             init_seed = 105
         return load_model(model, checkpoint=checkpoint, ff_id=ff_id, init_seed=init_seed,
-                          dtype=dtype, device=device or "cpu", weights=weights, block_backend=block_backend)
+                          dtype=dtype, device=device or "cpu", weights=weights, block_backend=block_backend,
+                          test_mode=test_mode)
     if not isinstance(model, Module):
         raise ValueError("Use a built model, preset name or YAML path.")
     if (checkpoint is not None or init_seed is not None or ff_id != "FF01" or block_backend is not None
-            or dtype is not None or device is not None or weights != "inference"):
-        raise ValueError("Choose weights, backend, dtype, device and ff_id when loading a preset or file.")
+            or dtype is not None or device is not None or weights != "inference" or test_mode is not False):
+        raise ValueError("Choose weights, backend, dtype, device, ff_id and test_mode when loading a preset or file.")
     return model
 
 
 def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=("E", "Fa"),
             tolerance=None, checkpoint=None, ff_id="FF01", init_seed=None, dtype=None, device=None,
-            weights="inference", block_backend=None, **options):
+            weights="inference", block_backend=None, test_mode=False, **options):
     """Check a built model, preset name, or path to a Modelhub or recipe YAML file.
 
     Static checks inspect the current mode. Numerical methods require eval
     mode and a single graph. The risk method also accepts a list or tuple
     of graphs for a single joint event. Use certify_frames for one report
     per frame. For a preset or file provide a checkpoint or an explicit
-    init_seed and optional torch dtype, device, weights and block_backend. A tolerance maps E
+    init_seed and optional torch dtype, device, weights, block_backend and
+    test_mode (True for the predict command). A tolerance maps E
     and/or Fa to absolute thresholds in model output units. A rigorous
     report without a threshold provides bounds without a pass decision.
 
@@ -339,7 +342,7 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
         raise ValueError("Only sampled, risk and rigorous methods accept a rotation tolerance.")
     if method == "static" and data is not None:
         raise ValueError("Static checks do not consume a frame. Choose a numerical method to evaluate data.")
-    model = _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend)
+    model = _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode)
     if method == "static":
         report = _static(model, fields, symmetry, **options)
         meta = _metadata(model, None)

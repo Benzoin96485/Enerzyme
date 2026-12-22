@@ -164,7 +164,9 @@ def _standard(module):
             return False
     return can_inline(module) and not any(
         callable(value) and (name.startswith("get_") or name in (
-            "_forward", "_get_rbf", "_neg_coordinate_grad", "_run_layers", "_execute_layers", "context"
+            "_forward", "_get_rbf", "_cutoff_column", "_neg_coordinate_grad", "_coordinate_vjp",
+            "_edge_indices", "_select_edges", "_run_layers", "_execute_layers",
+            "_scalar_atom_feature", "_split_field_outputs", "context"
         ))
         for name, value in vars(module).items()
     )
