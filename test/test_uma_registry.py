@@ -10,6 +10,20 @@ def test_ff_registers_uma_qs_string():
     assert spec.family == "wrapper"
 
 
+def test_defaults_do_not_import_optional_wrappers(monkeypatch):
+    from enerzyme.models import presets
+
+    def unexpected(name):
+        raise AssertionError(f"Configuration inspection tried to import {name}")
+
+    with monkeypatch.context() as m:
+        m.setattr(presets.importlib, "import_module", unexpected)
+        build, layers = presets.default_params("uma_flow_qs")
+        assert build == {"dim_embedding": 128} and layers == []
+        layers.append({})
+        assert not presets.default_params("uma_flow_qs")[1]
+
+
 def test_esen_exports_uma_wrapper_symbol():
     init_src = Path("enerzyme/models/esen/__init__.py").read_text()
     assert "UMAWrapperQS" in init_src
