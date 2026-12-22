@@ -95,11 +95,13 @@ class CertificationReport:
             if saved and "Fa" in self.checks:
                 lines.append(f"Saved forward  forward gap <= {saved['forward']['frobenius']}"
                              f"  backward gap <= {saved['reverse']['frobenius']}")
-                for name in ("propagated", "transfer"):
+                for name in ("propagated", "transfer", "capped_transfer"):
                     if name in saved:
                         part = saved[name]
                         lines.append(f"Backward bound on saved operands ({name})  "
                                      + (part["reason"] if "reason" in part else str(part["reverse"]["frobenius"])))
+                        if "assumption" in part:
+                            lines.append(part["assumption"])
         elif self.method == "sensitivity":
             for key, item in self.checks.items():
                 lines.append(f"{key}  max observed {item['observed']:.6g}  "

@@ -120,3 +120,24 @@ def test_recenter_charges_are_included_in_new_block():
                            array([arb(1, .5)]), arb(.75))
         assert count == 1
         assert v[0].ball.contains(2.5) and v[0].ball.contains(-.5)
+
+
+def test_posterior_caps_are_a_separate_named_condition():
+    def square(x):
+        for _ in range(4):
+            x = torch.nn.functional.silu(x) + x
+        return x.square()
+
+    report = analyze(square, elementary_units=8, adjoint_caps=True, adjoint_transfer=True)
+    saved = report["saved_forward"]
+    primary = _check(report)
+    posterior = saved["capped_transfer"]
+    assert posterior["status"] == "conditional_on_saved_forward_and_adjoint_caps"
+    assert "internal_caps" not in primary and "internal_caps" in posterior
+    assert "this run" in posterior["assumption"]
+    for metric in ("max_abs", "frobenius"):
+        assert posterior["reverse"][metric] >= saved["reverse"][metric]
+    only = analyze(square, elementary_units=8, adjoint_caps=True)["saved_forward"]
+    assert "transfer" not in only and only["capped_transfer"] == posterior
+    with pytest.raises(ValueError, match="elementary_units"):
+        analyze(square, adjoint_caps=True)

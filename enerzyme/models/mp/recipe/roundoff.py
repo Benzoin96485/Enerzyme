@@ -79,7 +79,7 @@ def _capture(model, data):
     return graph, actual
 
 
-def _saved_forward(graph, inputs, actual):
+def _saved_forward(graph, inputs, actual, *, caps=None):
     """Freeze only the live operands of the coordinate VJP at its unit seed."""
     from torch.fx.node import map_aggregate
     from .roundoff_fx import balls
@@ -105,7 +105,10 @@ def _saved_forward(graph, inputs, actual):
         def run_node(self, node):
             if node is seed:
                 saved.update({k: map_aggregate(v, store) for k, v in self.env.items()})
-            return super().run_node(node)
+            result = super().run_node(node)
+            if caps is not None and node not in saved:
+                caps.observe(node, result)
+            return result
 
     y = Capture(graph).run(inputs.detach().clone().requires_grad_())
     if any(not torch.equal(a, b) for a, b in zip(y, actual, strict=True)):
@@ -147,12 +150,12 @@ def _reverse_bound(envelope, forward):
     return dict(status="conditional_on_saved_forward", reverse=envelope, Fa=combined)
 
 
-def _transfer(graph, saved, actual, units, forward, frozen):
+def _transfer(graph, saved, actual, units, forward, frozen, *, caps=None):
     from flint import arb
     from .roundoff_fx import balls
     from .roundoff_transfer import Transfer
 
-    analysis = Transfer(graph, actual.dtype, units)
+    analysis = Transfer(graph, actual.dtype, units, caps=caps)
     _, active = analysis.run(initial_env=saved.copy())
     intervals, radii, contributions = analysis.reverse(active)
     _check_observation(intervals, actual)
@@ -162,12 +165,18 @@ def _transfer(graph, saved, actual, units, forward, frozen):
     envelope = dict(max_abs=max(map(_upper, radii.flat), default=0.),
                     frobenius=_upper(sum((r*r for r in radii.flat), arb(0)).sqrt()))
     items = sorted(((name, _upper(cost)) for name, cost in contributions.items()), key=lambda p: -p[1])
-    return dict(**_reverse_bound(envelope, forward), sites=len(analysis.tape), slots=analysis.size-1,
-                norm_refinements=analysis.refinements, largest_l1_contributions=dict(items[:10]))
+    report = dict(**_reverse_bound(envelope, forward), sites=len(analysis.tape), slots=analysis.size-1,
+                  norm_refinements=analysis.refinements, largest_l1_contributions=dict(items[:10]))
+    if caps is not None:
+        report.update(status="conditional_on_saved_forward_and_adjoint_caps",
+                      assumption="Internal VJP outputs stay within the listed absolute component caps. "
+                                 "The caps use this run and its real saved-operand replay.",
+                      internal_caps=caps.applied)
+    return report
 
 
 def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=False,
-                     adjoint_transfer=False, max_reference_bits=None):
+                     adjoint_transfer=False, adjoint_caps=False, max_reference_bits=None):
     """Enclose discrepancies from the real ATen program at a single input.
 
     By default compare only the observed outputs with the real reference.
@@ -176,7 +185,9 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     unsupported instructions stop that analysis. If needed the reference
     can retry up to twice the initial bits. Set max_reference_bits=bits for
     a fixed analysis budget. Adjoint transfer implies split_vjp and adds
-    a signed pullback of the individual rounding radii.
+    a signed pullback of the individual rounding radii. Adjoint caps
+    request a separate posterior bound assuming the recorded internal
+    adjoint magnitudes. Both transfer modes require elementary_units.
     """
     from flint import ctx
     from .roundoff_fx import Interpreter, balls
@@ -187,9 +198,9 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
         max_reference_bits = 2*bits
     if type(max_reference_bits) is not int or max_reference_bits < bits:
         raise ValueError("max_reference_bits must be an integer at least as large as bits.")
-    if type(split_vjp) is not bool or type(adjoint_transfer) is not bool:
-        raise ValueError("split_vjp and adjoint_transfer must be booleans.")
-    if adjoint_transfer and elementary_units is None:
+    if not all(type(flag) is bool for flag in (split_vjp, adjoint_transfer, adjoint_caps)):
+        raise ValueError("split_vjp, adjoint_transfer and adjoint_caps must be booleans.")
+    if (adjoint_transfer or adjoint_caps) and elementary_units is None:
         raise ValueError("Adjoint transfer requires elementary_units.")
     if elementary_units is not None and (type(elementary_units) is not int or elementary_units <= 0):
         raise ValueError("Expected a positive integer elementary error budget.")
@@ -234,10 +245,16 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
             report["propagated"]["row_scale_refinements"] = rounded.scales.tightened
             report["propagated"]["correlated_products"] = rounded.scales.products
             report["propagated"]["recomputed_norms"] = rounded.recomputed_norms
-        if split_vjp or adjoint_transfer:
-            saved = _saved_forward(graph, x, actual)
+        if split_vjp or adjoint_transfer or adjoint_caps:
+            from .roundoff_transfer import AdjointCaps
+
+            caps = AdjointCaps(graph) if adjoint_caps else None
+            saved = _saved_forward(graph, x, actual, caps=caps)
             with ctx.workprec(report["real_reference"]["bits"]):
-                _, frozen = Interpreter(graph, x.dtype, None).run(initial_env=saved.copy())
+                if caps is not None:
+                    _, frozen = caps.replay(graph, x.dtype, saved)
+                else:
+                    _, frozen = Interpreter(graph, x.dtype, None).run(initial_env=saved.copy())
                 split = dict(forward=_compare(reference[1], frozen), reverse=_compare(frozen, balls(actual[1])))
             if elementary_units is not None:
                 try:
@@ -247,10 +264,14 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
                     split["propagated"] = _reverse_bound(envelope, split["forward"])
                 except ValueError as error:
                     split["propagated"] = dict(status="unknown", reason=str(error).splitlines()[0])
-            if adjoint_transfer:
+            for name, enabled, conditions in (("transfer", adjoint_transfer, None),
+                                               ("capped_transfer", adjoint_caps, caps)):
+                if not enabled:
+                    continue
                 try:
-                    split["transfer"] = _transfer(graph, saved, actual[1], elementary_units, split["forward"], frozen)
+                    split[name] = _transfer(graph, saved, actual[1], elementary_units, split["forward"], frozen,
+                                            caps=conditions)
                 except ValueError as error:
-                    split["transfer"] = dict(status="unknown", reason=str(error).splitlines()[0])
+                    split[name] = dict(status="unknown", reason=str(error).splitlines()[0])
             report["saved_forward"] = split
     return report

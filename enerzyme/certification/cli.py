@@ -60,6 +60,8 @@ def add_arguments(subparsers):
     group.add_argument("--split-vjp", action="store_true", help="isolate rounding in the executed backward pass")
     group.add_argument("--adjoint-transfer", action="store_true",
                        help="bound signed backward paths on saved operands, requires --elementary-units")
+    group.add_argument("--adjoint-caps", action="store_true",
+                       help="also assume observed internal adjoint caps, requires --elementary-units")
 
     precision = subparsers.add_parser("precision", help="select an inference policy on independent rotations")
     _source_arguments(precision)
@@ -137,7 +139,8 @@ def _options(args):
                  risk=("pairs", "confidence", "seed", "max_probability"),
                  sampled=("pairs", "confidence", "seed"), sensitivity=("rotations", "seed", "resolution"),
                  rigorous=("bits", "witness", "search_rotations", "max_response"),
-                 roundoff=("bits", "max_reference_bits", "elementary_units", "split_vjp", "adjoint_transfer"))
+                 roundoff=("bits", "max_reference_bits", "elementary_units", "split_vjp",
+                           "adjoint_transfer", "adjoint_caps"))
     result = {}
     for option in sorted(set().union(*flags.values())):
         val = getattr(args, option)
