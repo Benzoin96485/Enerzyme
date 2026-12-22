@@ -270,7 +270,7 @@ def run(args):
         model = build(arch).float()
         state = payload["state_dict"]
         if model.state_dict().keys() != state.keys():
-            sys.path.insert(1, str(Path(__file__).resolve().parents[3] / "test"))
+            sys.path.insert(1, str(Path(__file__).resolve().parents[3] / "test/helpers"))
             from presnapshot_maps import remap_snapshot
 
             state = remap_snapshot(arch, state, payload["param_names"], model)

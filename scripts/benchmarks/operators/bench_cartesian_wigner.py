@@ -50,7 +50,7 @@ def models_and_batch(dtype, device):
     from enerzyme.models.presets import default_params
     from enerzyme.diagnostics.harness import build, make_batch
 
-    data = json.loads((Path(__file__).resolve().parents[3] / "test/pretrained_doublet.json").read_text())
+    data = json.loads((Path(__file__).resolve().parents[3] / "test/fixtures/pretrained_doublet.json").read_text())
     batch = make_batch([dict(Ra=np.asarray(data["positions"]), Za=np.asarray(data["numbers"]),
                              N=len(data["numbers"]), Q=-1., S=1.)], dtype=dtype)
     batch = {k: v.to(device) if torch.is_tensor(v) else v for k, v in batch.items()}

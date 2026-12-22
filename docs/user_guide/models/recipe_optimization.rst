@@ -472,7 +472,7 @@ can change floating-point summation order. Measure the actual speedup on your de
 The plan records port types, graph requirements, schedule, rewrites and
 parameter paths. Keep the recipe with the checkpoint. Loading native
 architecture weights requires an explicit mapping, as in
-``test/test_recipe.py``. The current vocabulary covers fixed schedules
+``test/recipes/test_recipe.py``. The current vocabulary covers fixed schedules
 over a short-range graph and its subsets. Arbitrary loops, independent
 long-range graphs and self-consistent solvers still require dedicated modules.
 

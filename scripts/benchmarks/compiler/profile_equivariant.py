@@ -44,7 +44,7 @@ ROTATION = [0.411, -0.237, 0.163]
 
 
 def molecular_batch(device):
-    source = json.loads((ROOT / "test/pretrained_doublet.json").read_text())
+    source = json.loads((ROOT / "test/fixtures/pretrained_doublet.json").read_text())
     # Keep the geometry and avoid exact polar-axis bonds in Euler rotations.
     positions = Rotation.from_rotvec(ROTATION).apply(source["positions"])
     numbers = np.array(source["numbers"])
@@ -104,7 +104,7 @@ def main():
         "device": torch.cuda.get_device_name() if args.device == "cuda" else "CPU",
         "cuda": torch.version.cuda if args.device == "cuda" else None,
         "precision": "FP32, highest matmul precision, eager",
-        "source": "test/pretrained_doublet.json",
+        "source": "test/fixtures/pretrained_doublet.json",
         "rotation_vector_rad": ROTATION,
         "charge": -1,
         "spin": 1,

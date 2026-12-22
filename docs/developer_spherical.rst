@@ -133,7 +133,7 @@ The compiler probes record ``compile_attempts`` separately from
 ``graphs``. A backend request to restart tracing increments the former.
 Only a successful backend return contributes to the graph count.
 See :file:`test/fixtures/validation/recipe_multibody_binding.json` for
-the paired measurements and :file:`test/test_recipe_multibody_binding.py`
+the paired measurements and :file:`test/bindings/test_recipe_multibody_binding.py`
 for checkpoint, gradient and topology checks.
 
 .. code-block:: bash
@@ -602,8 +602,8 @@ The full native ViSNet-PiMA still needs eager FP32 training for reference
 gradients. For CHGNet, a joint compiled training
 step used only for magnetic moments can materialize zero gradients for
 unused energy weights. The dedicated moment graph in
-:file:`test/test_recipe_chgnet.py` avoids this. The AdamW regression in
-:file:`test/test_recipe_line_binding.py` checks that weight decay leaves
+:file:`test/recipe_models/test_recipe_chgnet.py` avoids this. The AdamW regression in
+:file:`test/bindings/test_recipe_line_binding.py` checks that weight decay leaves
 the energy head and final atom update unchanged.
 
 The recipe inspection, calibration and compiled-force commands accept
@@ -619,7 +619,7 @@ calculation can otherwise make a fallback look like a compiled model.
 
    enerzyme audit forces recipe --recipe-config enerzyme/config/recipe_e2former_v3_flash.yaml --dtype float64 --probe-charge-spin --require-projection
 
-For the eight additions, :file:`test/test_recipe_directional.py` checks
+For the eight additions, :file:`test/recipes/test_recipe_directional.py` checks
 32 native-to-recipe comparisons on CPU and a V100 in FP32 and FP64.
 It resolves parameter names before moving the modules, then compares
 energies, forces, gradient values and which parameters received a
@@ -665,7 +665,7 @@ because the degree normalization uses FP32 statistics. Count this case
 separately from runs with compiled projections. These tests use small
 batches and measure numerical agreement only.
 
-Run the mapped checks with ``python -m pytest -q test/test_recipe_directional.py``.
+Run the mapped checks with ``python -m pytest -q test/recipes/test_recipe_directional.py``.
 The V3 Flash comparison includes both atom groups. The GemNet-OC checks
 include a separate CPU compiler probe with 64 and 128 Gaussian channels.
 The following safeguards apply to ordinary CPU Inductor force training.
@@ -823,7 +823,7 @@ outer fullgraph compiler can still trace the original tensor operations.
   compiled backward. Atomic TS-QDO table checks and the chain rule through
   the Hirshfeld ratios remain outside this region.
 
-``test/test_layer_fusion.py`` covers each rule and the rejected cases.
+``test/compiler/test_layer_fusion.py`` covers each rule and the rejected cases.
 ``scripts/benchmarks/compiler/bench_layer_fusion.py`` checks the joint dispatch, separate
 atomic outputs, full-model forces, gradient participation and an
 independent pure force loss. It records the first call separately.

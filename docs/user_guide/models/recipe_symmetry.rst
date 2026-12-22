@@ -1498,7 +1498,7 @@ grid values retain their local diagnostics.
   training batch. Evaluation uses fixed saved statistics. Effects of an
   update on the next batch lie outside this derivative.
 
-For a structural negative control, ``test/test_recipe_contracts.py``
+For a structural negative control, ``test/recipes/test_recipe_contracts.py``
 changes a literal in one checked program for every public spelling.
 Additional tests exercise well-typed counterexamples including unequal
 parities and a component shift before a norm.

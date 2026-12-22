@@ -410,8 +410,8 @@ Suggested commands
 
 .. code-block:: bash
 
-    python -m pytest test/test_scatter.py -q
-    python -m pytest test/test_spookynet.py -q
+    python -m pytest test/operators/test_scatter.py -q
+    python -m pytest test/models/test_spookynet.py -q
 
 PhysNet parity tests require TensorFlow and the external PhysNet reference code — skip unless you are modifying PhysNet layers.
 

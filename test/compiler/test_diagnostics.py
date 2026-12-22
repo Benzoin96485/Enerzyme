@@ -1,0 +1,124 @@
+"""Exercise the installed diagnostics on named presets, real files and live models."""
+
+import json
+from pathlib import Path
+import sys
+
+import pytest
+import torch
+
+from enerzyme import certify
+from enerzyme.certification import load_model
+from enerzyme.diagnostics import benchmark
+
+
+def _run(monkeypatch, *argv):
+    from enerzyme.cli import main
+
+    monkeypatch.setattr(sys, "argv", ["enerzyme", *map(str, argv)])
+    return main()
+
+
+def _data():
+    return dict(Za=[1, 8, 1], Ra=[[.83, .3, .12], [.1, .3, .15], [-.17, .7, .9]])
+
+
+def test_cli_catalog_and_template(tmp_path, monkeypatch, capsys):
+    assert _run(monkeypatch, "examples", "--match", "painn") == 0
+    assert "recipe_painn.yaml" in capsys.readouterr().out
+    out = tmp_path / "my_model.yaml"
+    assert _run(monkeypatch, "examples", "recipes/vector.yaml", "--output", out, "--with-schema") == 0
+    assert (tmp_path / "recipe.schema.json").exists()
+    assert certify(out, verify_rewrites=True).status == "certified"
+    for extra in [("recipes/vector.yaml", "--output", out), ("../README.md",), ("train.yaml", "--with-schema")]:
+        with pytest.raises(SystemExit, match="2"):
+            _run(monkeypatch, "examples", *extra)
+    assert _run(monkeypatch, "audit", "presets", "schnet", "--backend", "recipe") == 0
+    assert "schnet,recipe,eval" in capsys.readouterr().out
+    assert _run(monkeypatch, "audit", "migration", "painn", "--export-template", tmp_path / "template.yaml") == 0
+    assert (tmp_path / "template.yaml").is_file()
+
+
+def test_backend_override_preserves_weights(tmp_path):
+    source = load_model("schnet", init_seed=9, dtype=torch.double)
+    path = tmp_path / "weights.pt"
+    torch.save({"model_state_dict": source.state_dict()}, path)
+    m = load_model("schnet", checkpoint=path, block_backend="recipe")
+    torch.testing.assert_close(m.state_dict(), source.state_dict(), atol=0, rtol=0)
+    assert hasattr(m, "block_recipe")
+    report = certify("schnet", checkpoint=path, block_backend="recipe", verify_rewrites=True)
+    assert report.status == "certified" and report.metadata["block_backend"] == "recipe"
+    with pytest.raises(ValueError, match="named preset"):
+        load_model(Path(__file__).resolve().parents[2] / "enerzyme/config/recipe_painn.yaml",
+                   init_seed=1, block_backend="native")
+
+
+@pytest.mark.parametrize("mode", ["eval", "frozen", "train"])
+def test_benchmark_keeps_source_model_and_rng(mode):
+    model = load_model("schnet", init_seed=42)
+    parameter = next(model.parameters())
+    state = parameter.detach().clone()
+    parameter.grad = torch.ones_like(parameter)
+    rng = torch.get_rng_state()
+    data = _data()
+    result = benchmark(model, data, repeats=2, warmup=1, mode=mode)
+    assert result["mode"] == mode and len(result["samples_ms"]) == 2
+    assert result["median_ms"] > 0 and result["last_force_norm"] > 0
+    assert (result["gradients"] > 0) == (mode == "train")
+    assert not model.training and parameter.requires_grad and torch.equal(state, parameter)
+    assert torch.equal(rng, torch.get_rng_state()) and torch.all(parameter.grad == 1)
+    assert data == _data()
+
+
+def test_benchmark_frames_and_profile(tmp_path, monkeypatch, capsys):
+    path, out = tmp_path / "graphs.json", tmp_path / "timing.jsonl"
+    path.write_text(json.dumps([_data(), _data()]))
+    args = ["benchmark", "schnet", "--init-seed", 11, "--warmup", 1, "--repeats", 1]
+    assert _run(monkeypatch, *args, "--dataset", path, "--all-frames", "--output", out) == 0
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert [r["metadata"]["frame"] for r in rows] == [0, 1]
+    assert _run(monkeypatch, *args, "--atoms", 4, "--profile", 3, "--json") == 0
+    stats = json.loads(capsys.readouterr().out)
+    assert len(stats["profile"]["operations"]) == 3
+    assert stats["metadata"]["input"] == "synthetic"
+    for extra in [[], ["--atoms", 3, "--dataset", path], ["--profile", -2, "--atoms", 3],
+                  ["--atoms", 3, "--breakdown", "layers"]]:
+        with pytest.raises(SystemExit, match="2"):
+            _run(monkeypatch, *args, *extra)
+
+
+def test_layer_inventory_and_plan(tmp_path, monkeypatch, capsys):
+    assert _run(monkeypatch, "audit", "layers", "--inventory") == 0
+    inventory = json.loads(capsys.readouterr().out)
+    assert "schnet" in inventory["stacks"] and "Core" in inventory["layers"]
+    path = tmp_path / "plan.json"
+    assert _run(monkeypatch, "audit", "layers", "--only", "schnet", "--plans", "--out", path) == 0
+    assert json.loads(path.read_text())["schnet"]
+    with pytest.raises(SystemExit, match="2"):
+        _run(monkeypatch, "audit", "layers", "--only", "schnet")
+
+
+def test_calibration_and_diagnostics_with_checkpoint(tmp_path, monkeypatch):
+    path, checkpoint = tmp_path / "graphs.json", tmp_path / "weights.pt"
+    settings, out = tmp_path / "model.yaml", tmp_path / "check.json"
+    path.write_text(json.dumps([_data(), dict(_data(), Ra=[[.83, .3, .12], [.1, .3, .15], [-.1, .68, .9]])]))
+    model = load_model("schnet", init_seed=2, dtype=torch.float32)
+    torch.save(model.state_dict(), checkpoint)
+    settings.write_text("Modelhub:\n  internal_FFs:\n    mine:\n      architecture: schnet\n")
+    shared = ["--checkpoint", checkpoint, "--dataset", path, "--dtype", "float32", "--out", out]
+    args = ["calibrate", "--only", "schnet", *shared, "--frame", 0, "--repeats", 3, "--max-variants", 2]
+    assert _run(monkeypatch, *args, "--holdout", 1) == 0
+    profile = json.loads(out.read_text())
+    assert profile["weights"] == "stored" and profile["source"] == "graphs.json, frame 0"
+    assert profile["holdout"]["schnet"]["1"]["verified"]
+    diag = ["diagnose", "--config", settings, "--ff", "mine", *shared, "--conditioning"]
+    assert _run(monkeypatch, *diag, "--frame", 1) == 0
+    probe = json.loads(out.read_text())
+    assert probe["frame"] == 1 and probe["ff"] == "mine" and probe["weights"] == "stored"
+    assert probe["tensors_sha256"] == profile["tensors_sha256"]
+    assert "amplification" in probe["gradients"]
+    for bad in [(*args, "--holdout", 0), (*args, "--holdout-seeds", 1),
+                (*args, "--auto-precision", "--calibration-frames", 1, "--holdout", 1),
+                (*diag, "--out", settings), (*diag, "--frame", 2)]:
+        with pytest.raises(SystemExit, match="2"):
+            _run(monkeypatch, *bad)

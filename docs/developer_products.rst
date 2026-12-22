@@ -31,7 +31,7 @@ change rounding and require a wider accumulator, so ``factor_contraction``
 is an algebra search candidate with a workspace estimate. A free index
 retains its position even when the result is a vector or a dyad. An
 empty scatter must retain absent parameter gradients. The regression tests
-in :file:`test/test_recipe_indexed.py` cover both operand positions,
+in :file:`test/recipes/test_recipe_indexed.py` cover both operand positions,
 multi-user barriers, rotations, force training and policy replay.
 
 During search, the local kernel substitutions form a single choice.

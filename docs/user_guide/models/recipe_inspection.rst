@@ -159,9 +159,9 @@ existing semantics.
   For multi-layer changes across the Core boundary, inspect ``mp/fusion.py``
   and its field, hook and runtime guards.
 
-Start with ``test/test_compiler_guides.py`` for the examples,
-``test/test_recipe_search.py`` for graph selection and
-``test/test_recipe_binding.py`` for named checkpoints. Use
+Start with ``test/compiler/test_compiler_guides.py`` for the examples,
+``test/compiler/test_recipe_search.py`` for graph selection and
+``test/bindings/test_recipe_binding.py`` for named checkpoints. Use
 :ref:`recipe-so2-bindings` for larger spherical networks and
 :doc:`recipe_operators` for individual rows. See :doc:`recipe_examples`
 to choose a complete architecture.

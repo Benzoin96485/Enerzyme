@@ -163,7 +163,7 @@ Feed safe arguments to *both* branches before selecting a value. Check
 the analytic limit at coincidence and the derivative used in the
 force shift. ``VecLayerNorm`` evaluates FP16 and BF16 inputs in FP32
 before casting back, retaining its existing normalization floor.
-The independent boundary tests are in :file:`test/test_stable_numerics.py`.
+The independent boundary tests are in :file:`test/operators/test_stable_numerics.py`.
 
 A charge correction has a subtraction in its backward as well as in
 its forward pass. Rounding before summing the shared bias gradient

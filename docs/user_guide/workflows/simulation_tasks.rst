@@ -257,7 +257,7 @@ large models::
     export ENERZYME_MACE_POLAR_1L="$PWD/weights/mace-polar-1-l.pt"
     export ENERZYME_SO3LR_TAURI_L="$PWD/weights/so3lr-tauri-l-2606.npz"
 
-    pytest test/test_public_md_weights.py
+    pytest test/compatibility/test_public_md_weights.py
 
 Use the same variable names ending in S or M for the small or medium releases.
 The fixture contains a synthetic 16-atom molecular doublet with energy,

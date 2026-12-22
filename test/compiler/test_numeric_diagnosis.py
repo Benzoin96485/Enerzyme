@@ -1,0 +1,153 @@
+"""Numerical controls are isolated from calibration and dispatch."""
+
+import json
+
+import pytest
+import torch
+
+from enerzyme.models.mp.recipe import load_recipe
+from enerzyme.diagnostics.harness import make_batch, random_molecules
+from enerzyme.diagnostics.numerics import _select, compare, diagnose
+from ..recipes.test_recipe import HERE, full_model
+
+
+def test_locate_small_gradient_hidden_by_tensor_peak():
+    a = torch.tensor([[1e6, 0.01], [0.0, 0.0]])
+    b = torch.tensor([[1e6, -0.01], [0.0, 1e-7]])
+    result = compare(({}, {"w": a}), ({}, {"w": b}), 1e-4)
+    assert result["errors"]["gradients_scaled"] < 1e-4
+    assert not result["verified"]
+    details = result["gradients"]
+    assert details["elements"] == 4
+    assert details["outside"] == details["sign_changes_outside"] == 1
+    assert details["relative_l2"] == pytest.approx(2e-8)
+    assert details["worst"]["name"] == "w" and details["worst"]["index"] == 1
+    assert details["worst"]["error"] == result["errors"]["gradients_elementwise"]
+
+
+@pytest.mark.parametrize(
+    "bad", [{}, {"w": torch.tensor(float("nan"))}, {"w": torch.ones(2)}]
+)
+def test_invalid_snapshots_are_not_comparable(bad):
+    result = compare(({}, {"w": torch.ones(())}), ({}, bad), 1e-4)
+    assert not result["verified"] and "reason" in result["errors"]
+    assert "gradients" not in result
+    json.dumps(result, allow_nan=False)
+
+
+def test_isolated_rule():
+    def event(*ops, site=0):
+        return {
+            "workload": dict(
+                rule="recipe_contractions", operations=list(ops), site=site
+            )
+        }
+
+    with pytest.raises(ValueError, match="no isolated"):
+        _select([event("a", "b")], "a")
+    with pytest.raises(ValueError, match="ambiguous"):
+        _select([event("a"), event("a", site=2)], "a")
+    largest = event("a", "a")
+    assert (
+        _select([event("a"), largest, event("a", "a", "b")], "a") == largest["workload"]
+    )
+
+
+def test_recipe_diagnostics_preserve_model_batch_and_rng():
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(42)
+        model = (
+            full_model(load_recipe(HERE / "channel_mixing.yaml"), True).float().train()
+        )
+    batch = make_batch(random_molecules(31, [4, 3, 1]), torch.float32)
+    batch["Ra"] = batch["Ra"].detach()
+    plan = getattr(model, "layer_plan", None)
+    params = list(model.parameters())
+    params[0].grad = torch.ones_like(params[0])
+    rng = torch.random.get_rng_state()
+    result = diagnose(model, batch, "project_uvw", fp64_anchor=True)
+    assert result["comparison"]["verified"]
+    assert result["comparison"]["gradients"]["elements"] > 0
+    for arm in ("reference", "candidate"):
+        assert result[arm + "_repeats"][0]["verified"]
+        assert arm in result["first_to_warm"]
+        assert result["against_fp64"][arm]["verified"]
+    assert result["paired_repeats"][0]["verified"]
+    assert result["loss"] == "joint"
+    json.dumps(result, allow_nan=False)
+    assert torch.equal(rng, torch.random.get_rng_state())
+    assert not batch["Ra"].requires_grad
+    assert model.training and getattr(model, "layer_plan", None) is plan
+    assert torch.equal(params[0].grad, torch.ones_like(params[0]))
+    assert all(p.grad is None for p in params[1:])
+
+
+@pytest.mark.parametrize(
+    "arm,reason",
+    [
+        ("trial", "unstable candidate"),
+        ("float64", "unstable float64 reference"),
+    ],
+)
+def test_unstable_repeats_reject_an_initially_matching_trial(monkeypatch, arm, reason):
+    from enerzyme.models.mp import calibration
+    from enerzyme.diagnostics.harness import build
+
+    batch = make_batch(random_molecules(30, [8]), torch.float32)
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(241)
+        model = build("schnet").float().eval()
+    original = calibration._snapshot
+    count = 0
+
+    def drift(net, out):
+        nonlocal count
+        plan = getattr(net, "layer_plan", None)
+        trial = plan is not None and plan.policy._trial is not None
+        if (arm == "trial" and trial) or (
+            arm == "float64" and out["E"].dtype == torch.double
+        ):
+            count += 1
+            if count == 3:
+                out = dict(out, E=out["E"] + 1.0)
+        return original(net, out)
+
+    monkeypatch.setattr(calibration, "_snapshot", drift)
+    report = calibration.calibrate_layers(model, batch, repeats=3, reference="float64")
+    assert report["reference_repeat_verified"] and report["native_verified"]
+    assert not report["records"]
+    (row,) = report["skipped"]
+    assert row["reason"] == reason
+    control = (
+        row["candidate_controls"] if arm == "trial" else report["float64_controls"]
+    )
+    assert (
+        control["first_to_warm"]["verified"] and not control["warm_repeat"]["verified"]
+    )
+    assert control["warm_repeat"]["errors"]["outputs_details"]["worst"]["name"] == "E"
+    json.dumps(report, allow_nan=False)
+
+
+def test_coordinate_response_isolated_and_reproducible():
+    from enerzyme.diagnostics.harness import build
+    from enerzyme.diagnostics.numerics import conditioning
+
+    batch = make_batch(random_molecules(25, [6]), torch.float32)
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(241)
+        model = build("schnet").float().train()
+    initial = batch["Ra"].detach().clone()
+    rng = torch.random.get_rng_state()
+    report = conditioning(model, batch, direction_seed=3)
+    assert 0 < report["input_relative_l2"] < 2e-7
+    assert len(report["blocks"]) == len(model.schedule)
+    assert report["outputs"]["Fa"]["amplification"] > 0
+    assert (
+        report["gradients"]["relative_l2"] > report["repeat_gradients"]["relative_l2"]
+    )
+    assert next(model.parameters()).dtype == torch.float32
+    assert torch.equal(initial, batch["Ra"]) and torch.equal(
+        rng, torch.random.get_rng_state()
+    )
+    assert all(p.grad is None for p in model.parameters())
+    json.dumps(report, allow_nan=False)

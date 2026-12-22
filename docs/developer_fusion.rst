@@ -194,8 +194,8 @@ All these choices remain opt-in through algebraic search.
 second input must be the fixed one-hot ``attributes`` port. A learned
 mixture of the same width still needs dense contraction. Replay shares
 the original modules, and a hook on any block disables graph substitution.
-See :file:`test/test_recipe_body_order.py` for forced replay checks and
-:file:`test/test_recipe_periodic_moments.py` for the stress checks.
+See :file:`test/recipes/test_recipe_body_order.py` for forced replay checks and
+:file:`test/recipes/test_recipe_periodic_moments.py` for the stress checks.
 
 ``degree_modulate_sum`` reuses the same receiver reduction as
 ``scalar_tp_sum`` with a view of the channel-major radial weights.
@@ -289,7 +289,7 @@ to 46% and 24%. The following measurements target the remaining work.
   fractional grid coordinates and subtract home interactions. Reuse the
   core deposition only during the detached SCF solve. Rebuild all sources
   for the mixed derivative, retaining the cell and core charge dependence.
-  See ``periodic_mesh.json`` and ``test/test_periodic_mesh_field.py``.
+  See ``periodic_mesh.json`` and ``test/physics/test_periodic_mesh_field.py``.
 * For periodic point charges, ``use_fused_ewald`` keeps the lexicographic
   half of the symmetric integer box before applying the same spherical
   cutoff. The two nonzero opposite modes have conjugate structure
@@ -300,7 +300,7 @@ to 46% and 24%. The following measurements target the remaining work.
   complete layer including membership selection. On a 512-atom V100
   case with two charge channels, the FP64 force and stress loss with
   mixed derivatives took 10.60 ms versus 17.03 ms and 332 versus 830
-  MiB incremental peak. ``test/test_ewald_program.py`` covers skewed
+  MiB incremental peak. ``test/compiler/test_ewald_program.py`` covers skewed
   lattices, charged cells, multiple channels and a PhysNet pipeline.
 * In SO3LR, TS-QDO accounted for 14% of force training. The joint program
   improves warm throughput but has a substantial compilation cost.
@@ -346,7 +346,7 @@ to the grammar, type inference, JSON Schema
 and FX lowering together. Keep derived graph inputs in ``GraphRequires``.
 Compare the explicit and optimized programs using the same state dict,
 including parameter order and gradient participation. Run
-``python -m pytest test/test_recipe.py test/test_recipe_attention.py`` for native parity, mixed
+``python -m pytest test/recipes/test_recipe.py test/recipes/test_recipe_attention.py`` for native parity, mixed
 derivatives, symmetry, checkpoint and training tests.
 
 The following components are also used by native presets.
@@ -476,5 +476,5 @@ Physical accuracy requires trained weights and a separate validation set.
   5,999-atom nonperiodic graph with 5 Å and 10 Å cutoffs. Seven explicit
   int64 arrays would take 256.78 GiB. The tiled path avoids this allocation.
   The unsigned dihedral sine can still have full matrix rank, as shown by
-  ``test/test_gemnet_quad_counts.py``. A rank-two factorization of the
+  ``test/models/test_gemnet_quad_counts.py``. A rank-two factorization of the
   cosine term alone cannot remove the full pair dependence.

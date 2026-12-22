@@ -491,15 +491,15 @@ The state dict holds each parameter once. Both raw loaders and
 :func:`enerzyme.models.compat.upgrade_checkpoint` translate the old
 parameter names. The trainer also permutes EMA tensors and single-group
 optimizer slots. Group layouts that cannot be matched issue a warning
-and restart optimizer history. See :file:`test/test_radial_stack.py`.
+and restart optimizer history. See :file:`test/operators/test_radial_stack.py`.
 
 The recursive product tests check unused gradients as well as their
 values. Adjacent degree mixes and products can exchange lists of tensors
 directly. Concatenating and slicing would connect unused degrees to the
 loss and produce a zero gradient where the native model has no gradient.
 The orbital tests perturb the initially zero mappings and cover a change
-of distance basis and cutoff. See :file:`test/test_recipe_grace.py`,
-:file:`test/test_recipe_reann.py` and
+of distance basis and cutoff. See :file:`test/recipe_models/test_recipe_grace.py`,
+:file:`test/recipe_models/test_recipe_reann.py` and
 :file:`test/fixtures/validation/recipe_recursion.json`.
 
 The CAMP and DPA4C recipes expose the contraction, gating and reduction
@@ -533,7 +533,7 @@ The isolated Drude solve runs the detached Anderson iterations in
 ``enerzyme::drude_equilibrium``. The energy, forces and spring adjoint
 remain differentiable in the graph. The periodic mesh uses its own
 field evaluation. Its mixed derivatives have a separate functional
-VJP test in :file:`test/test_drude.py`.
+VJP test in :file:`test/physics/test_drude.py`.
 
 The Drude layer supplies its CPU compiler options to any enclosing
 ``ComposableCore``. The builder merges compatible settings with the
@@ -584,7 +584,7 @@ plain spherical harmonics function while ``torch.func`` is active. The
 scripted contractions can reproduce the forces while losing part of
 their derivatives with respect to the weights. Scripted harmonics can
 also try to access storage that transformed CUDA tensors do not expose.
-The test in :file:`test/test_e3nn_codegen.py` exercises this path
+The test in :file:`test/compiler/test_e3nn_codegen.py` exercises this path
 independently of Dynamo's cache state. All eight presets using dual
 dispatch matched ordinary autograd on CPU and a Tesla V100. The largest
 absolute difference in an FP64 force-loss gradient was 4.1e-14.

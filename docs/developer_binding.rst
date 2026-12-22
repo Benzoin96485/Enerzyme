@@ -30,9 +30,9 @@ evaluation code with immutable inputs and no side effects.
   Only unused values disappear after all consumers have been emitted.
 
 Exercise rewiring and the coordinate derivative with
-:file:`test/test_fixed_recipe.py`, :file:`test/test_graph_primitives.py`
-and :file:`test/test_recipe_tucip.py`. Check the force-loss backward
-of live projections with :file:`test/test_recipe_algebra.py`.
+:file:`test/recipes/test_fixed_recipe.py`, :file:`test/operators/test_graph_primitives.py`
+and :file:`test/recipe_models/test_recipe_tucip.py`. Check the force-loss backward
+of live projections with :file:`test/compiler/test_recipe_algebra.py`.
 
 To check the independent site recipe and its force-loss gradients, run
 
@@ -73,7 +73,7 @@ The original code remains available for hooks on a parent module.
 
 Use ``enerzyme audit forces painn --block-backend recipe``
 to compare a compiled bound model directly with native eager execution.
-``test/test_recipe_binding.py`` also checks parameter replacement, Adam
+``test/bindings/test_recipe_binding.py`` also checks parameter replacement, Adam
 continuation, layer fusion, isolated atoms and strict loads in both
 directions. The two NewtonNet variants use different templates and share
 their native embedding and head conventions.
@@ -82,7 +82,7 @@ The 64 defaults in the migration probe support strict checkpoint loads
 in both directions with ``block_backend: recipe``. The CPU probe checks
 energy, forces, parameter gradients and gradient participation in FP32
 and FP64. The 65th preset, TUCIP, has separate coverage in
-:file:`test/test_recipe_tucip.py`. Its named binding and shipped cloud
+:file:`test/recipe_models/test_recipe_tucip.py`. Its named binding and shipped cloud
 recipe both load the native checkpoint strictly and compare energy,
 forces and force-loss gradients in FP64.
 

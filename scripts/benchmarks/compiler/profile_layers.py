@@ -87,7 +87,7 @@ def main():
             device=torch.cuda.get_device_name(),
             seed=SEED,
             repeats=args.repeats,
-            source="test/pretrained_doublet.json" if small else f"HcgC 545 frame {args.hcg_frame}",
+            source="test/fixtures/pretrained_doublet.json" if small else f"HcgC 545 frame {args.hcg_frame}",
             atoms=len(batch["Ra"]),
             pairs=batch["idx_i"].numel(),
             rotation_vector_rad=ROTATION if small else None,

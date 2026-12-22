@@ -6,7 +6,7 @@ Vendored from https://github.com/atomicarchitects/equiformer for offline numeric
 - Branch: `master` at vendoring time
 - Local patches for offline CI (documented, minimal):
   - Optional `ocpmodels` / Bessel import stubbed (parity uses `exp` RBF only)
-  - `torch_cluster.radius_graph` may be provided by `test/equiformer_parity_utils.py` if the package is missing
+  - `torch_cluster.radius_graph` may be provided by `test/helpers/equiformer_parity_utils.py` if the package is missing
   - `NodeEmbeddingNetwork` one-hot cast uses LinearRS weight dtype (float64-safe)
 
 Refresh (enerzyme-dev + gh):

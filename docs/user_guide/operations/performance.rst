@@ -728,7 +728,7 @@ image offsets on the target card:
 
 .. code-block:: bash
 
-   python -m pytest -q test/test_e2former_triton_parity.py test/test_cuda_periodic_forces.py
+   python -m pytest -q test/parity/test_e2former_triton_parity.py test/dynamics/test_cuda_periodic_forces.py
 
 .. _hyff-performance:
 
@@ -798,10 +798,10 @@ The best mode depends on the degree distribution and the hardware. These
 numbers compare Enerzyme execution modes only. The paper measures complete
 MD steps with custom kernels on an H20.
 
-Run :file:`test/test_hyff_core.py` for symmetry, periodic offsets, isolated
+Run :file:`test/models/test_hyff_core.py` for symmetry, periodic offsets, isolated
 atoms, mixed derivatives, routing and replay. To compare short-range energies
 and forces using the same weights, put :file:`AI4Science/hyff/src` from the
-reference checkout on :code:`PYTHONPATH` and run :file:`test/test_hyff_parity.py`.
+reference checkout on :code:`PYTHONPATH` and run :file:`test/parity/test_hyff_parity.py`.
 The optional tests cover Presto, Mol-Flash, a reduced-width Mat-Pro and the
 projector-based edge-frame operator. They require no downloaded checkpoints.
 

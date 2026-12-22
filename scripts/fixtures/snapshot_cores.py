@@ -2,7 +2,7 @@
 
 Snapshots taken before a Core is rewritten let the rewritten Core be checked
 against the old numerics: load the old weights through a key map and compare
-outputs (see ``test/test_presnapshot_parity.py``). They are local artefacts and
+outputs (see ``test/compatibility/test_presnapshot_parity.py``). They are local artefacts and
 are not committed.
 
     PYTHONPATH=. python scripts/fixtures/snapshot_cores.py --out test/fixtures/presnapshot [--only a,b]

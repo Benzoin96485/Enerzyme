@@ -61,7 +61,7 @@ and returns a polar vector of the same width at each atom. To include
 monopoles, set ``charges: true`` and supply scalar charges of that width.
 The following instructions normalize both fields with shared gains, then
 return the field and scalar potential. The charged test in
-``test/test_recipe_visnet_pima.py`` also shows the source projections
+``test/recipe_models/test_recipe_visnet_pima.py`` also shows the source projections
 and the energy contraction.
 
 .. code-block:: yaml
