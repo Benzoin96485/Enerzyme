@@ -58,6 +58,10 @@ def test_adjoint_reused_with_opposite_signs_cancels_before_magnitude():
     lambda x: torch.linalg.cross(x, x.roll(1, 0)).sin(),
     lambda x: x[[0, 0, 1]].square() + x.index_select(0, torch.tensor([1, 0, 0])).cos(),
     lambda x: torch.stack([x, x.roll(1, 0)]).bmm(torch.stack([x.T, x.T])).cos(),
+    lambda x: torch.sin(x) * (x > 0),
+    lambda x: (x > 0) * torch.cos(x),
+    lambda x: torch.zeros_like(x).scatter_reduce(
+        0, torch.zeros_like(x, dtype=torch.long), x, "amax").square(),
 ])
 def test_signed_enclosures_include_observed_reverse_gap(f, dtype):
     _check(analyze(f, dtype=dtype, elementary_units=8, adjoint_transfer=True))

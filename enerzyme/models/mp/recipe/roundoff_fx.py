@@ -1,5 +1,6 @@
 """Interpret the forward and coordinate VJP in one captured ATen graph."""
 
+from math import prod
 import operator
 
 from flint import arb
@@ -23,6 +24,9 @@ def _diagonal(x, offset=0, dim1=0, dim2=1):
 
 def _dense_view(x, shape, strides):
     """Recover a storage permutation, without permitting overlapping writes."""
+    if not x.size:
+        # No addresses or writes exist to distinguish empty storage layouts.
+        return x.reshape(tuple(shape))
     order = np.argsort(strides)[::-1]
     view = x.reshape(tuple(shape[i] for i in order)).transpose(np.argsort(order))
     if any(n > 1 and s*view.itemsize != t for n, s, t in zip(shape, strides, view.strides, strict=True)):
@@ -30,6 +34,32 @@ def _dense_view(x, shape, strides):
     if x.size and not np.shares_memory(x, view):
         raise ValueError("Temporary lost storage aliasing.")
     return view
+
+
+def _fresh_storage(node):
+    """Only dense allocations with a known zero offset may be reinterpreted."""
+    aten = torch.ops.aten
+    if node.target != aten.as_strided.default:
+        return False
+    source = node.args[0]
+    if source.target == aten.copy_.default:
+        source = source.args[0]
+    return source.target in (aten.new_zeros.default, aten.zeros.default, aten.new_empty_strided.default)
+
+
+def _storage_view(x, shape, strides, offset):
+    # CopySlices can expose a leading block in another factorization,
+    # e.g. (1, L, N*C) -> (N, 1, C). Keep a view on the original storage.
+    if offset != 0:
+        raise ValueError("Unverified strided offset.")
+    if len(shape) == x.ndim and all(k <= n and (k == 1 or s*x.itemsize == t)
+                                   for k, n, s, t in zip(shape, x.shape, strides, x.strides, strict=True)):
+        return x[tuple(slice(k) for k in shape)]
+    flat = x.ravel(order="K")
+    size = prod(shape)
+    if size > flat.size or (x.size and not np.shares_memory(flat, x)):
+        raise ValueError("Expected a dense temporary with sufficient storage.")
+    return _dense_view(flat[:size], shape, strides)
 
 
 def _discrete(target, args, kwargs):
@@ -379,8 +409,8 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
     def run_node(self, n):
         self.written = n in self.mutated
         self.log_sum = n in self.log_sums
-        self.fresh_storage = (n.target == torch.ops.aten.as_strided.default and
-                              n.args[0].target in (torch.ops.aten.new_zeros.default, torch.ops.aten.zeros.default))
+        self.fresh_storage = _fresh_storage(n)
+        self.result_dtype = getattr(n.meta.get("val"), "dtype", None)
         try:
             if n not in self.tables:
                 for t in torch.utils._pytree.tree_leaves(n.meta.get("val")):
@@ -453,7 +483,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
             if self.units and self.scales.starts:
                 result = self.scales.refine(self, n, result)
             return result
-        except (ArithmeticError, IndexError, TypeError, ValueError) as exc:
+        except (ArithmeticError, AttributeError, IndexError, TypeError, ValueError) as exc:
             raise ValueError(f"{n.name} ({n.target}): {exc}") from exc
 
     def call_function(self, target, args, kwargs):
@@ -491,14 +521,9 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                 raise ValueError("Reshape lost storage aliasing.")
             return y
         if op == "as_strided":
-            if self.fresh_storage and len(args) == 4 and args[3] == 0 and x.ndim == 1:
-                return _dense_view(x, a, b)
-            # A leading slice of the dense temporary used by CopySlices.
-            if (len(args) < 4 or args[3] != 0 or len(a) != x.ndim or
-                    any(k > n or (k != 1 and s*x.itemsize != t)
-                        for k, n, s, t in zip(a, x.shape, b, x.strides, strict=True))):
+            if not self.fresh_storage or len(args) != 4:
                 raise ValueError("Unverified strided alias.")
-            return x[tuple(slice(k) for k in a)]
+            return _storage_view(x, a, b, args[3])
         if op == "new_empty_strided":
             return _dense_view(np.empty(tuple(a), dtype=object), a, b)
         if op == "empty" and kwargs.get("dtype") == torch.int64:
@@ -562,6 +587,8 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                                                       a if op.startswith("new") else x)
             val = (x if op == "scalar_tensor" else b if op == "new_full" else a if "full" in op
                    else int("ones" in op))
+            if self.result_dtype is not None and not self.result_dtype.is_floating_point:
+                return balls(torch.full(tuple(shape), val, dtype=self.result_dtype))
             return np.full(shape, self.scalar(val), dtype=object)
         if op == "constant_pad_nd":
             pads = [(0, 0)] * x.ndim
@@ -602,15 +629,18 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
         if op in ("index_add", "index_add_"):
             dest = x if op.endswith("_") else x.copy()
             return self.accumulate(dest, _along(a, b, x.ndim), args[3])
-        if op in ("scatter_", "scatter_add_", "scatter_reduce"):
+        if op in ("scatter_", "scatter_add_", "scatter_add", "scatter_reduce"):
             idx = _scatter(x, a, b)
             if op == "scatter_":
                 if not isinstance(args[3], (int, float)):
                     raise ValueError("Expected a scalar scatter fill.")
                 x[idx] = self.scalar(args[3])
                 return x
-            if op == "scatter_add_":
-                return self.accumulate(x, idx, args[3])
+            if op in ("scatter_add", "scatter_add_"):
+                dest = x if op.endswith("_") else x.copy()
+                if args[3].shape != b.shape:
+                    raise ValueError("Expected an index per scatter_add operand.")
+                return self.accumulate(dest, idx, args[3])
             if args[4] != "amax":
                 raise ValueError("Expected a maximum.")
             out = x.copy()
@@ -633,7 +663,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
             return x
         if op in ("clamp", "clamp_min"):
             y = x if a is None else _max(x, self.scalar(a))
-            return y if b is None else elementwise(arb.min, y, self.scalar(b))
+            return y if b is None else elementwise(lambda u, v: u.min(v), y, self.scalar(b))
         if op in ("mm", "bmm", "addmm"):
             return self.matmul(a, b, bias=x) if op == "addmm" else self.matmul(x, a)
         if op == "add_":
@@ -642,6 +672,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
         if op in ("add", "sub", "rsub", "mul", "div"):
             if kwargs.get("rounding_mode") is not None:
                 raise ValueError("Unsupported division mode.")
+            x = self.scalar(x)
             value = self.scalar(a)
             if self.log_sum and self.units:
                 def plus(u, v):
@@ -686,13 +717,17 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                 y = self.mul(y, x)
             return y
         if op in ("exp", "cos", "sin", "acos", "tanh", "log", "erf"):
-            return self.fn(x, getattr(arb, op))
+            return self.fn(self.scalar(x), lambda t: getattr(t, op)())
         if op == "tanh_backward":
             return self.mul(x, self.rounded(1 - self.mul(a, a)))
         if op == "atan2":
-            return self.rounded(elementwise(arb.atan2, x, a), depth=self.units or 1)
+            def angle(u, v):
+                if not isinstance(u, arb) or not isinstance(v, arb):
+                    raise ValueError("Expected real angle components.")
+                return arb.atan2(u, v)
+            return self.rounded(elementwise(angle, self.scalar(x), self.scalar(a)), depth=self.units or 1)
         if op == "sqrt":
-            return self.rounded(elementwise(arb.sqrt, x))
+            return self.rounded(elementwise(lambda t: t.sqrt(), self.scalar(x)))
         if op == "rsqrt":
             return self.inverse_deviation(x)
         if op == "reciprocal":
@@ -705,7 +740,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
             return self.normalize(op, args)
         if op == "linalg_vector_norm" and a == 2:
             norm2 = self.reduce(self.mul(x, x), b, len(args) > 3 and args[3])
-            return self.rounded(elementwise(arb.sqrt, norm2))
+            return self.rounded(elementwise(lambda t: t.sqrt(), norm2))
         if op == "linalg_cross":
             axis = kwargs.get("dim", -1)
             def pair(q, v):

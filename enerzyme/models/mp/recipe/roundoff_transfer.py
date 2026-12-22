@@ -45,7 +45,7 @@ class AdjointCaps:
         if (n in self.outputs or n.op != "call_function" or not isinstance(n.target, torch._ops.OpOverload)
                 or n.target._schema.name.split("::")[1] not in {
                     "add", "add_", "sub", "rsub", "mul", "div", "neg", "sum", "mean", "mm", "bmm",
-                    "index_add", "index_add_", "index_put", "index_put_", "scatter_add_", "linalg_cross",
+                    "index_add", "index_add_", "index_put", "index_put_", "scatter_add", "scatter_add_", "linalg_cross",
                     "native_layer_norm_backward", "_softmax_backward_data", "silu_backward", "tanh_backward",
                     "softplus_backward", "sigmoid_backward"}):
             return
@@ -111,11 +111,11 @@ def _linear(x, coefficient, *, left=False, dot=False):
     Charging both terms avoids assuming a midpoint is an exact coefficient.
     """
     indices, values, gaps = _operands(x)
-    centre = elementwise(arb.mid, coefficient)
-    radius = elementwise(arb.rad, coefficient)
+    centre = elementwise(lambda x: x.mid(), coefficient)
+    radius = elementwise(lambda x: x.rad(), coefficient)
     if not dot:
         ids = np.broadcast_to(indices, np.broadcast_shapes(indices.shape, centre.shape))
-        fresh = abs(centre)*gaps + 2*radius*elementwise(arb.abs_upper, values)
+        fresh = abs(centre)*gaps + 2*radius*elementwise(lambda x: x.abs_upper(), values)
         nominal = np.multiply(centre, centres(x))
         inherited = norm(x, centre)
 
@@ -130,7 +130,7 @@ def _linear(x, coefficient, *, left=False, dot=False):
         nominal = product(centre, centres(x))
         inherited = operator_norm(centre)*norm(x)
         if any(not t.is_zero() for t in radius.flat):
-            fresh += 2*product(radius, elementwise(arb.abs_upper, values))
+            fresh += 2*product(radius, elementwise(lambda x: x.abs_upper(), values))
         transpose = centre.swapaxes(-2, -1)
 
         def pull(pending, dual):

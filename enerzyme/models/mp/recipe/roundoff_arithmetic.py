@@ -35,7 +35,7 @@ def definite(a, b, predicate):
 
 
 def _max(a, b):
-    return elementwise(arb.max, a, b)
+    return elementwise(lambda u, v: u.max(v), a, b)
 
 
 def _sigmoid(x):
@@ -63,6 +63,10 @@ class Arithmetic:
 
     def scalar(self, x):
         if isinstance(x, np.ndarray):
+            # ATen promotes a mask before arithmetic with a floating tensor.
+            # Never pass a bool or integer as the receiver of a Cython arb method.
+            if x.dtype.kind in "iub":
+                return balls(torch.from_numpy(x.copy()).to(self.dtype))
             return x
         if self.dtype == torch.float32:
             x = float(np.float32(x))
@@ -223,8 +227,8 @@ class Arithmetic:
         x, axis, half = args
         if half:
             raise ValueError("Mixed softmax precision.")
-        shift = np.frompyfunc(arb.max, 2, 1).reduce(x, axis=axis, keepdims=True)
-        numer = self.fn(self.rounded(x - shift), arb.exp)
+        shift = np.frompyfunc(lambda a, b: a.max(b), 2, 1).reduce(x, axis=axis, keepdims=True)
+        numer = self.fn(self.rounded(x - shift), lambda t: t.exp())
         return self.mul(numer, self.divide(arb(1), self.reduce(numer, [axis], True)))
 
     def normalized_cap(self, x, eps, *, weights=None):

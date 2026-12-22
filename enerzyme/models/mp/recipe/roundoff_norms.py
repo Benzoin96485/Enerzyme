@@ -80,8 +80,8 @@ def enclose(indices, values, local, centre, inherited):
     # Inherited covers the signed linear map on the preceding balls.
     # Local covers both executions versus their unrounded centre too.
     centre = array(centre)
-    shifts = elementwise(arb.rad, centre)
-    centre = elementwise(arb.mid, centre)
+    shifts = elementwise(lambda x: x.rad(), centre)
+    centre = elementwise(lambda x: x.mid(), centre)
     fresh = array(local + shifts)
     radius = (inherited + sum((x*x for x in fresh.flat), arb(0)).sqrt()).upper()
     count = 0
@@ -95,7 +95,7 @@ def enclose(indices, values, local, centre, inherited):
 
     values = elementwise(constrain, values, centre)
     # Scalar intervals can be sharper on this block than the joint norm.
-    direct = sum((x*x for x in elementwise(arb.abs_upper, values-centre).flat), arb(0))
+    direct = sum((x*x for x in elementwise(lambda x: x.abs_upper(), values-centre).flat), arb(0))
     block = _Block(min(direct.upper(), (radius*radius).upper()))
     result = elementwise(lambda i, v, c: Slot(i, v, c, block), indices, values, centre)
     return result, count

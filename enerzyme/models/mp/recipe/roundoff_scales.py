@@ -33,7 +33,7 @@ class _Bound:
         # term must be divided by lambda**power even for a negative power.
         loss = depth*engine.tiny * self.limit**max(0, -power)
         upper = (coefficient + loss)/(1-depth*engine.u)
-        return replace(self, coefficient=elementwise(arb.upper, upper), power=power)
+        return replace(self, coefficient=elementwise(lambda x: x.upper(), upper), power=power)
 
 
 class RowScales:
@@ -101,8 +101,8 @@ class RowScales:
             if left and right and (left.source is not right.source or
                                    not np.array_equal(rows, np.broadcast_to(right.rows, result.shape))):
                 return None
-            a = left.coefficient if left else elementwise(arb.abs_upper, engine.scalar(args[0]))
-            b = right.coefficient if right else elementwise(arb.abs_upper, engine.scalar(args[1]))
+            a = left.coefficient if left else elementwise(lambda x: x.abs_upper(), engine.scalar(args[0]))
+            b = right.coefficient if right else elementwise(lambda x: x.abs_upper(), engine.scalar(args[1]))
             power = (left.power if left else 0) + (right.power if right else 0)
             return replace(ref, rows=rows).rounded(engine, a*b, power)
         if left is None:

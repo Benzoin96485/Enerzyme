@@ -473,6 +473,41 @@ def test_diagonal_permutation_and_index_offsets_keep_storage_aliases():
             Interpreter(make_fx(overlap)(x), x.dtype, 4).run(balls(x))
 
 
+def test_dense_prefix_view_and_out_of_place_scatter_keep_storage_semantics():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+
+    def fn(x):
+        b = x.new_empty_strided((1, 2, 6), (12, 6, 1)).copy_(x)
+        w = b.as_strided((3, 1, 2), (2, 6, 1), 0)
+        w.copy_(torch.ones_like(w))
+        z = x.new_empty_strided((0, 3, 5), (15, 5, 1))
+        return b, z
+
+    def scatter(x, index):
+        original = x.new_zeros(2, 2)
+        result = original.scatter_add(0, index, x)
+        return original, result
+
+    x = torch.arange(12, dtype=torch.float).view(1, 2, 6)
+    ids = torch.tensor([[0, 1], [0, 0], [1, 1]])
+    for function, args in ((fn, (x,)), (scatter, (x.view(6, 2)[:3], ids))):
+        with flint.ctx.workprec(160):
+            actual = Interpreter(make_fx(function)(*args), x.dtype, None).run(*map(balls, args))
+        for result, expected in zip(actual, function(*args)):
+            assert result.shape == expected.shape and result.tolist() == expected.tolist()
+
+    def unknown_base(x):
+        return x[:, 1:].as_strided((1, 2, 3), (6, 3, 1), 0)
+
+    def offset(x):
+        return x.new_zeros(12).as_strided((2, 3), (3, 1), 2)
+
+    for unsupported in (unknown_base, offset):
+        with pytest.raises(ValueError, match="strided"):
+            Interpreter(make_fx(unsupported)(x), x.dtype, None).run(balls(x))
+
+
 def test_discrete_sequences_and_undecided_ne_guards():
     from torch.fx.experimental.proxy_tensor import make_fx
     from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls, array
