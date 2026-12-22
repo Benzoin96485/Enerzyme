@@ -11,7 +11,7 @@ import torch
 
 def comparison_target(device, repeats=None):
     """Resolve the target for both execution and report resumption."""
-    from ..fusion_cost import target
+    from ..precision_identity import numerical_target
 
     if not isinstance(device, (str, torch.device)):
         raise ValueError("Use cpu or cuda with an optional CUDA device index for compare_device.")
@@ -30,12 +30,7 @@ def comparison_target(device, repeats=None):
         raise ValueError("Use cpu or cuda with an optional CUDA device index for compare_device.")
     if torch.is_autocast_enabled(dev.type):
         raise ValueError("Compare devices outside autocast.")
-    info = dict(target(dev), location=str(dev))
-    if dev.type == "cuda":
-        info.update(cudnn=torch.backends.cudnn.version(), cudnn_benchmark=torch.backends.cudnn.benchmark,
-                    cudnn_deterministic=torch.backends.cudnn.deterministic,
-                    cudnn_tf32=torch.backends.cudnn.allow_tf32)
-    return info
+    return dict(numerical_target(dev), location=str(dev))
 
 
 def _state(model):

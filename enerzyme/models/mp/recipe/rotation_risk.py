@@ -5,7 +5,7 @@ import math
 import numpy as np
 import torch
 
-from ..fusion_cost import target
+from ..precision_identity import numerical_target
 from .precision_report import _check_seed, _fixed_execution, _format, _haar, _pair, _tail, _validate_graph
 
 
@@ -92,8 +92,8 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, fra
                 complete=index+1 == pairs, failures=failures, thresholds=dict(thresholds),
                 exceedances=counts, maxima=maxima, worst=worst, force_norm="frobenius",
                 members=members, member_reduction="maximum_per_metric",
-                candidate=dict(**target(fmt[0]), dtype=str(fmt[1])),
-                reference=dict(**target(ref[0]), dtype=str(ref[1])) if ref else None)
+                candidate=dict(**numerical_target(fmt[0]), dtype=str(fmt[1])),
+                reference=dict(**numerical_target(ref[0]), dtype=str(ref[1])) if ref else None)
 
 
 def measure_rotation_risk(model, data, *, thresholds, reference=None, max_probability=.05,

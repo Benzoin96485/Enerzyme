@@ -53,7 +53,10 @@ def inspect(name, args, data, backend):
 
 
 def main(argv=None):
+    from ..._execution import deterministic_argument, execution
+
     parser = argparse.ArgumentParser(prog="enerzyme audit roundoff", description=__doc__)
+    deterministic_argument(parser)
     parser.add_argument("presets", nargs="*", help="Named presets, for example schnet painn")
     parser.add_argument("--all", action="store_true", help="All native presets without optional backbones. Slow.")
     parser.add_argument("--backend", choices=("native", "recipe", "both"), default="native")
@@ -108,7 +111,11 @@ def main(argv=None):
         parser.error("Install the optional 'enerzyme[certification]' extra first.")
     if not hasattr(ctx, "workprec"):
         parser.error("Use python-flint with working precision support.")
-    torch.set_num_threads(1)
+    with execution(args.deterministic, threads=1):
+        return _run(args, index, count)
+
+
+def _run(args, index, count):
     names = args.presets or native_presets()
     backends = ("native", "recipe") if args.backend == "both" else (args.backend,)
     batch = make_batch(random_molecules(args.seed, [args.atoms], density=.14))

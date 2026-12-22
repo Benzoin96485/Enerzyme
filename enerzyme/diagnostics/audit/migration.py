@@ -299,8 +299,13 @@ def main(argv=None):
     parser.add_argument("--deterministic", action="store_true",
                         help="Use deterministic algorithms for repeatable CUDA reductions.")
     args = parser.parse_args(argv)
-    if args.deterministic:
-        torch.use_deterministic_algorithms(True)
+    from ..._execution import execution
+
+    with execution(args.deterministic):
+        return _run(parser, args)
+
+
+def _run(parser, args):
     export = args.export_template
     if export and args.out and export.resolve() == args.out.resolve():
         parser.error("--export-template and --out require different paths")

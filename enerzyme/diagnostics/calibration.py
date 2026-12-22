@@ -12,6 +12,7 @@ import yaml
 from enerzyme.models.mp.calibration import _compare, _snapshot, calibrate_layers
 from enerzyme.models.mp.fusion import compile_layers, supports_recipe_search
 from enerzyme.models.mp.fusion_cost import DEFAULT_MAX_VARIANTS, FORMAT, SEARCH_STRATEGIES, FusionPolicy, trace_fusions
+from enerzyme.models.mp.precision_identity import numerical_target
 from enerzyme.certification.frames import frames
 from enerzyme.certification.inputs import _load_checkpoint, molecular_graph, tensor_digest
 from enerzyme.diagnostics.harness import (
@@ -122,7 +123,10 @@ def _guard_recipe_replay(records, trials):
 
 
 def main(argv=None):
+    from .._execution import deterministic_argument, execution
+
     parser = argparse.ArgumentParser(prog="enerzyme calibrate", description=__doc__)
+    deterministic_argument(parser)
     models = parser.add_mutually_exclusive_group(required=True)
     models.add_argument("--only", nargs="+")
     models.add_argument("--recipe", type=Path, help="standalone recipe or the FF01 pipeline in a Modelhub file")
@@ -171,6 +175,11 @@ def main(argv=None):
     parser.add_argument("--workspace-mib", type=int, default=32)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    with execution(args.deterministic):
+        return _run(parser, args)
+
+
+def _run(parser, args):
     if args.checkpoint and (args.activate_zero_matrices is not None or (args.only and len(args.only) != 1)):
         parser.error("Use --checkpoint with one model and unmodified weights.")
     if args.weights == "stored" and not args.checkpoint:
@@ -230,6 +239,7 @@ def main(argv=None):
     base_batch = _transfer(data, args.device, dtype)
     report = dict(
         format=FORMAT,
+        target=numerical_target(args.device),
         records=[],
         skipped=[],
         mode=args.mode,

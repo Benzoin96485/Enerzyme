@@ -303,6 +303,7 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     to the CPU trace. Conditional bounds apply to the CPU graph only.
     """
     from flint import ctx
+    from ..precision_identity import numerical_target
     from .precision_report import _fixed_execution
     from .roundoff_fx import Interpreter, balls
 
@@ -342,7 +343,7 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
         if any(t.dtype != x.dtype for t in actual):
             raise ValueError("Mixed output precision.")
     operations = Counter(str(n.target) for n in graph.graph.nodes if n.op == "call_function")
-    report = dict(scope="fixed_coordinate_ad", dtype=str(x.dtype), bits=bits,
+    report = dict(scope="fixed_coordinate_ad", dtype=str(x.dtype), bits=bits, target=numerical_target(x.device),
                   torch=str(torch.__version__), device=str(x.device), operations=dict(operations),
                   stored_inputs="exact_dyadic", graph="ATen forward and executed coordinate VJP",
                   control="Fixed trace, input indices, charts and Python branches.",

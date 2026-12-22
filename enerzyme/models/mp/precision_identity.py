@@ -7,6 +7,7 @@ from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
 import json
 from numbers import Integral, Real
+import os
 import platform
 
 import torch
@@ -27,6 +28,25 @@ def _versions():
 def runtime():
     """Record numerical dependencies and defaults without importing optional backends."""
     return {**_versions(), "default_dtype": str(torch.get_default_dtype())}
+
+
+def numerical_target(device):
+    """Include execution controls relevant to replay alongside the hardware."""
+    from .fusion_cost import target
+
+    info = target(device)
+    info["deterministic_warn_only"] = torch.is_deterministic_algorithms_warn_only_enabled()
+    if info["device"] == "cuda":
+        info.update(
+            cudnn=torch.backends.cudnn.version(),
+            cudnn_benchmark=torch.backends.cudnn.benchmark,
+            cudnn_deterministic=torch.backends.cudnn.deterministic,
+            cudnn_tf32=torch.backends.cudnn.allow_tf32,
+            cuda_environment={name: os.environ.get(name) for name in (
+                "CUBLAS_WORKSPACE_CONFIG", "NVIDIA_TF32_OVERRIDE", "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"
+            )},
+        )
+    return info
 
 
 def _name(obj):

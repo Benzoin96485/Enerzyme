@@ -8,10 +8,10 @@ import torch
 
 from .calibration import _copy_model
 from .fusion import compile_layers
-from .fusion_cost import program_signature, target
+from .fusion_cost import program_signature
 from .precision import _choices, _install, _plans
 from .precision_core import core_regions
-from .precision_identity import options_digest, policy_digest, runtime
+from .precision_identity import numerical_target, options_digest, policy_digest, runtime
 from .precision_tables import _restore_tables
 from .recipe.precision_report import _check_seed, _distance, _fixed_execution, _format, _prepare, _run
 from .recipe.rotation_risk import _check_frame_sampling, _events, _validate_limits, measure_rotation_risk, rotation_pairs
@@ -33,7 +33,7 @@ def _identity(model):
                 test_mode=getattr(model, "test_mode", None),
                 tensors_sha256=tensor_digest([*model.named_parameters(), *model.named_buffers()]),
                 config_sha256=getattr(model, "_certification_source", {}).get("config_sha256"),
-                target=target(device), runtime=runtime())
+                target=numerical_target(device), runtime=runtime())
 
 
 def _local_plans(net):
@@ -272,7 +272,8 @@ def apply_rotation_precision(model, report):
     """
     if (not isinstance(report, dict) or report.get("format") != _FORMAT or report.get("status") != "statistical_pass"
             or report.get("source") != _identity(model)):
-        raise ValueError("Expected a successful policy for these model tensors, program and device.")
+        raise ValueError("Expected a successful policy for these model tensors, program and device. "
+                         "Check the runtime settings, including deterministic algorithms, and recalibrate if needed.")
     if report.get("policy_sha256") != policy_digest(report):
         raise ValueError("The precision report was edited or is incomplete. Re-run calibration.")
     selected = [row for row in report["candidates"] if row["name"] == report["selected"]]

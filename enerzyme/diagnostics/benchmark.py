@@ -40,7 +40,7 @@ def benchmark(model, data, *, mode="eval", repeats=10, warmup=3, profile=0, seed
 
     from ..certification.api import _metadata
     from ..models.mp.calibration import _copy_model
-    from ..models.mp.fusion_cost import target
+    from ..models.mp.precision_identity import numerical_target
     from ..models.mp.recipe.precision_report import _format, _prepare
     from .harness import force_step, measure_steps
 
@@ -76,7 +76,7 @@ def benchmark(model, data, *, mode="eval", repeats=10, warmup=3, profile=0, seed
             raise ValueError("The training probe produced no parameter gradients.")
         if not all(torch.isfinite(x).all() for x in (energy, forces, *grads)):
             raise ValueError("Non-finite benchmark outputs or gradients.")
-        result = dict(metadata=meta, target=target(device), mode=mode, seed=seed, warmup=warmup,
+        result = dict(metadata=meta, target=numerical_target(device), mode=mode, seed=seed, warmup=warmup,
                       repeats=repeats, median_ms=median, samples_ms=samples, process_peak_mib=peak,
                       gradients=len(grads), last_energy=energy.flatten().tolist(),
                       last_force_norm=float(forces.double().norm()))

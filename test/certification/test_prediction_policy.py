@@ -74,15 +74,20 @@ def test_predict_policy_replays_ema_and_collates_once(tmp_path, monkeypatch, sou
     args = ["precision", "config.yaml", "--dtype", source, "--test-mode", "--checkpoint", str(checkpoint),
             "--dataset", "test.json", "--holdout-frames", "1", "--tolerance", "E=.01", "--tolerance", "Fa=.01",
             "--max-probability", ".5", "--max-local", "0", "--repeats", "1", "--output", "policy.json"]
-    assert _run_cli(monkeypatch, *args) == 0
+    from enerzyme._execution import execution
+
+    strict = source == "float64"
+    flags = ["--deterministic"] if strict else []
+    assert _run_cli(monkeypatch, *args, *flags) == 0
     policy = json.loads(Path("policy.json").read_text())
     assert policy["selected"] == {"float64": "fp64", "float32": "fp32"}[selected]
-    predict = ["predict", "-m", ".", "-c", "config.yaml", "--precision-policy", "policy.json"]
+    predict = ["predict", "-m", ".", "-c", "config.yaml", "--precision-policy", "policy.json", *flags]
     _run_cli(monkeypatch, *predict, "-o", "test")
     path, = Path("test").rglob("*-prediction.pkl")
     result = pd.read_pickle(path)
     model = load_model("config.yaml", checkpoint=checkpoint, dtype=getattr(torch, source), test_mode=True)
-    net = apply_rotation_precision(model, policy)
+    with execution(strict):
+        net = apply_rotation_precision(model, policy)
     fmt = _format(net)
     for key in ("E", "Fa"):
         truth = np.stack(result[key].values)

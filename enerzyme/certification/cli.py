@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+from .._execution import deterministic_argument
 from .api import METHODS, METHOD_OPTIONS, certify
 from .inputs import load_model
 from .frames import certify_frames, frames
@@ -16,6 +17,7 @@ def _source_arguments(parser):
 
 
 def model_arguments(parser):
+    deterministic_argument(parser)
     parser.add_argument("source", help="preset name, Modelhub config or standalone recipe")
     parser.add_argument("--ff", default="FF01", help="Modelhub force field ID")
     parser.add_argument("--block-backend", choices=("native", "recipe"),

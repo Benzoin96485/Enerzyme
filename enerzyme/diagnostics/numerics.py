@@ -22,7 +22,8 @@ from enerzyme.models.mp.calibration import (
     compare_snapshots as compare,
 )
 from enerzyme.models.mp.fusion import compile_layers
-from enerzyme.models.mp.fusion_cost import FusionPolicy, target, trace_fusions
+from enerzyme.models.mp.fusion_cost import FusionPolicy, trace_fusions
+from enerzyme.models.mp.precision_identity import numerical_target
 from enerzyme.diagnostics.harness import (
     build,
     clone_batch,
@@ -323,10 +324,7 @@ def diagnose(
 
 
 def main(argv=None):
-    from enerzyme.certification.frames import frames
-    from enerzyme.certification.inputs import _load_checkpoint, molecular_graph, tensor_digest
-    from enerzyme.diagnostics.calibration import _config_pipeline, _transfer
-    from enerzyme.models.presets import default_params
+    from .._execution import deterministic_argument, execution
 
     parser = argparse.ArgumentParser(prog="enerzyme diagnose", description=__doc__)
     sources = parser.add_mutually_exclusive_group(required=True)
@@ -364,7 +362,7 @@ def main(argv=None):
         default="joint",
         choices=("joint", "energy", "forces", "stress", "frozen"),
     )
-    parser.add_argument("--deterministic", action="store_true")
+    deterministic_argument(parser)
     parser.add_argument(
         "--fp64-anchor",
         action="store_true",
@@ -375,6 +373,16 @@ def main(argv=None):
     parser.add_argument("--workspace-mib", type=int, default=32)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    with execution(args.deterministic, threads=1):
+        return _run(parser, args)
+
+
+def _run(parser, args):
+    from enerzyme.certification.frames import frames
+    from enerzyme.certification.inputs import _load_checkpoint, molecular_graph, tensor_digest
+    from enerzyme.diagnostics.calibration import _config_pipeline, _transfer
+    from enerzyme.models.presets import default_params
+
     stress = args.mesh_side is not None
     if args.ff and not args.config:
         parser.error("--ff requires --config")
@@ -402,8 +410,6 @@ def main(argv=None):
         parser.error("--loss stress needs --mesh-side")
     if args.model_seed is None:
         args.model_seed = 47 if stress else 241
-    torch.set_num_threads(1)
-    torch.use_deterministic_algorithms(args.deterministic)
     dtype = getattr(torch, args.dtype)
     if stress:
         from enerzyme.diagnostics.audit.mesh import structure
@@ -464,7 +470,7 @@ def main(argv=None):
             fp64_anchor=args.fp64_anchor,
             loss=loss,
         )
-    report.update(target=target(args.device), model=name, model_seed=args.model_seed)
+    report.update(target=numerical_target(args.device), model=name, model_seed=args.model_seed)
     if args.checkpoint:
         report.update(weights=weights, tensors_sha256=digest)
     if args.config:

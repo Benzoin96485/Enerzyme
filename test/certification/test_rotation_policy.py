@@ -196,3 +196,55 @@ def test_uniform_validation_keeps_all_pilot_and_identity_checks(monkeypatch):
     assert fp64["screen"]["failures"] == 0
     assert not fp64["identity_drift"]["accepted"] and "validation" not in fp64
     apply_rotation_precision(model, json.loads(json.dumps(report, allow_nan=False)))
+
+
+def test_deterministic_cli_restores_warn_only_after_failure_and_success(tmp_path, monkeypatch):
+    from enerzyme.cli import main
+
+    dataset = tmp_path / "data.json"
+    dataset.write_text(json.dumps([DATA]))
+    policy = tmp_path / "p.json"
+    previous = (torch.are_deterministic_algorithms_enabled(), torch.is_deterministic_algorithms_warn_only_enabled())
+    source = ["schnet", "--init-seed", "24", "--dataset", str(dataset)]
+    try:
+        torch.use_deterministic_algorithms(True, warn_only=True)
+        monkeypatch.setattr(sys, "argv", [
+            "enerzyme", "precision", *source, "--tolerance", "Fa=.001", "--holdout-frames", "0",
+            "--deterministic", "--output", str(policy),
+        ])
+        with pytest.raises(SystemExit, match="2"):
+            main()
+        assert torch.is_deterministic_algorithms_warn_only_enabled() and not policy.exists()
+        monkeypatch.setattr(sys, "argv", [
+            "enerzyme", "precision", *source, "--tolerance", "Fa=.001", "--screen-pairs", "1",
+            "--repeats", "1", "--max-probability", ".5", "--max-local", "0",
+            "--deterministic", "--output", str(policy),
+        ])
+        assert main() == 0 and torch.is_deterministic_algorithms_warn_only_enabled()
+        report = json.loads(policy.read_text())
+        assert report["source"]["target"]["deterministic"] is True
+        assert report["source"]["target"]["deterministic_warn_only"] is False
+        check = ["enerzyme", "certify", *source, "--method", "sampled", "--pairs", "1",
+                 "--precision-policy", str(policy)]
+        monkeypatch.setattr(sys, "argv", check)
+        with pytest.raises(SystemExit, match="2"):
+            main()
+        monkeypatch.setattr(sys, "argv", [*check, "--deterministic"])
+        assert main() == 0 and torch.is_deterministic_algorithms_warn_only_enabled()
+    finally:
+        torch.use_deterministic_algorithms(previous[0], warn_only=previous[1])
+
+
+def test_cli_context_restores_threads_and_determinism_together():
+    from enerzyme._execution import execution
+
+    threads = torch.get_num_threads()
+    before = torch.are_deterministic_algorithms_enabled()
+    with pytest.raises(RuntimeError, match="stop"):
+        with execution(True, threads=2 if threads == 1 else 1):
+            assert torch.are_deterministic_algorithms_enabled()
+            assert not torch.is_deterministic_algorithms_warn_only_enabled()
+            assert torch.get_num_threads() != threads
+            raise RuntimeError("stop")
+    assert torch.get_num_threads() == threads
+    assert torch.are_deterministic_algorithms_enabled() == before

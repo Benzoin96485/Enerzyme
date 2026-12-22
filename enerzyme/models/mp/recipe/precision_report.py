@@ -7,7 +7,7 @@ import random
 import numpy as np
 import torch
 
-from ..fusion_cost import target
+from ..precision_identity import numerical_target
 from .roundoff import analyze_roundoff
 
 
@@ -235,9 +235,9 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
                   dict(status="unknown", scope="single_member_only", reason="Ensemble arithmetic is unsupported."))
     return dict(pairs=pairs, seed=seed, atoms=len(data["Ra"]), force_norm="frobenius",
                 members=members, member_reduction="maximum_per_metric",
-                candidate=dict(**target(fmt[0]), dtype=str(fmt[1]),
+                candidate=dict(**numerical_target(fmt[0]), dtype=str(fmt[1]),
                                autocast_dtype=str(autocast_dtype) if autocast_dtype else None),
-                reference=dict(**target(ref[0]), dtype=str(ref[1])) if ref else None,
+                reference=dict(**numerical_target(ref[0]), dtype=str(ref[1])) if ref else None,
                 roundoff=arithmetic,
                 probability=probability, observed=observed)
 

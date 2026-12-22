@@ -100,7 +100,10 @@ def inspect(name, data, dtype, count, activation, *, core_params=None, device="c
 
 
 def main(argv=None):
+    from ..._execution import deterministic_argument, execution
+
     parser = argparse.ArgumentParser(prog="enerzyme audit orbits", description=__doc__)
+    deterministic_argument(parser)
     parser.add_argument("presets", nargs="*")
     parser.add_argument("--rotations", type=int, default=8)
     parser.add_argument("--seed", type=int, default=42)
@@ -114,7 +117,14 @@ def main(argv=None):
     shard, total = args.shard
     if not (0 <= shard < total and args.rotations >= 1 and args.atoms >= 2):
         parser.error("Check shard, atom count and rotation count.")
-    torch.set_num_threads(1)
+    with execution(args.deterministic, threads=1):
+        return _run(args, shard, total)
+
+
+def _run(args, shard, total):
+    from ...models.mp.precision_identity import numerical_target
+
+    target = numerical_target(args.device)
     names = args.presets or native_presets()
     data = make_batch(random_molecules(args.seed, [args.atoms], density=.14))
     errors = []
@@ -125,7 +135,7 @@ def main(argv=None):
         except Exception as e:
             errors.append(name)
             row = dict(model=name, error=repr(e))
-        print(json.dumps(dict(row, geometry_seed=args.seed), allow_nan=False), flush=True)
+        print(json.dumps(dict(row, geometry_seed=args.seed, target=target), allow_nan=False), flush=True)
         gc.collect()
     if errors:
         raise SystemExit(f"Failed presets {errors}")

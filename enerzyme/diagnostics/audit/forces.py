@@ -307,8 +307,13 @@ def main(argv=None):
     parser.add_argument("--deterministic", action="store_true",
                         help="Use deterministic algorithms in both the eager and compiled runs.")
     args = parser.parse_args(argv)
-    if args.deterministic:
-        torch.use_deterministic_algorithms(True)
+    from ..._execution import execution
+
+    with execution(args.deterministic):
+        return _run(parser, args)
+
+
+def _run(parser, args):
     if args.activate_zero_matrices is not None and not (0 < args.activate_zero_matrices < math.inf):
         parser.error("--activate-zero-matrices expects a positive finite standard deviation")
     if args.prepared_energy_forces and args.probe_magnetic:

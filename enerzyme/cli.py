@@ -1,6 +1,8 @@
 import argparse
 import sys
 
+from ._execution import deterministic_argument, execution
+
 
 def get_parser():
     parser = argparse.ArgumentParser(
@@ -59,6 +61,7 @@ def get_parser():
     )
     parser_predict.add_argument("--precision-policy",
         help="apply an enerzyme precision --test-mode report to one active potential, one graph at a time")
+    deterministic_argument(parser_predict)
 
     parser_simulate = subparsers.add_parser(
         "simulate",
@@ -331,6 +334,11 @@ def main():
         except (ValueError, OSError, TypeError, KeyError, RuntimeError, ImportError, yaml.YAMLError) as exc:
             argparse.ArgumentParser(prog=f"enerzyme {sys.argv[1]}").error(str(exc))
     args = get_parser()
+    with execution(getattr(args, "deterministic", False)):
+        return _dispatch(args)
+
+
+def _dispatch(args):
     if args.command is None:
         return 0
     if args.command == "collect-terachem":
