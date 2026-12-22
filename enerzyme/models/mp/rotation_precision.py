@@ -1,0 +1,237 @@
+"""Offline inference precision selection with independent rotation validation."""
+
+from itertools import islice, zip_longest
+import statistics
+from time import perf_counter_ns
+
+import torch
+
+from .calibration import _copy_model
+from .fusion import compile_layers
+from .fusion_cost import program_signature, target
+from .precision import _choices, _install, _plans
+from .precision_core import core_regions
+from .precision_tables import _restore_tables
+from .recipe.precision_report import _fixed_execution, _format, _prepare, _run
+from .recipe.rotation_risk import _events, _validate_limits, measure_rotation_risk, rotation_pairs
+
+
+_FORMAT = "enerzyme.rotation_precision.v1"
+
+
+def _identity(model):
+    from ...certification.inputs import tensor_digest
+
+    device, dtype = _format(model)
+    if any(t.device != device for t in (*model.parameters(), *model.buffers())):
+        raise ValueError("All model tensors must be on the same device.")
+    return dict(program=program_signature(model), dtype=str(dtype),
+                tensors_sha256=tensor_digest([*model.named_parameters(), *model.named_buffers()]),
+                config_sha256=getattr(model, "_certification_source", {}).get("config_sha256"),
+                target=target(device))
+
+
+def _local_plans(net):
+    if not hasattr(net, "post_sequence"):
+        return
+    reductions = _plans(list(_choices(net)))
+    core = ((span,) for span in core_regions(net))
+    # Interleave reductions and opt-in Core spans so a large family
+    # of nested affine reductions cannot consume the entire pilot.
+    for pair in zip_longest(reductions, core):
+        yield from (plan for plan in pair if plan is not None)
+
+
+def _candidates(model, max_local, allow_downcast):
+    yield "original", _copy_model(model), {}
+    _, dtype = _format(model)
+    if dtype == torch.float32 or allow_downcast:
+        low = compile_layers(_copy_model(model).float(), enabled=False)
+        if dtype == torch.float64:
+            yield "fp32", low, {}
+        for index, plan in enumerate(islice(_local_plans(low), max_local)):
+            description = [r.describe(low) for r in plan]
+            yield f"local_{index}", _install(_copy_model(low), plan), dict(regions=description)
+        del low
+    high = compile_layers(_copy_model(model).double(), enabled=False)
+    if dtype != torch.float64:
+        yield "fp64", high, {}
+    # The candidate is regenerated for validation, never mutated after
+    # selection. A pilot does not retain several full models on the GPU.
+    tables = _restore_tables(high)
+    if tables["changes"]:
+        yield "fp64_tables", high, dict(tables=tables)
+
+
+def _retrieve(model, design, entry):
+    for name, net, detail in _candidates(model, design["max_local"], design["allow_downcast"]):
+        if name == entry["name"] and detail == entry["policy"]:
+            return net
+    raise ValueError("The selected precision region is no longer available.")
+
+
+def _latency(model, graphs, repeats):
+    """Warm graph evaluations, excluding graph construction and host transfers."""
+    fmt = _format(model)
+    device = fmt[0]
+    eye = torch.eye(3, dtype=torch.double)
+    samples = []
+    with _fixed_execution(fmt):
+        for _ in range(repeats):
+            elapsed = 0
+            for graph in graphs:
+                inputs = _prepare(graph, *fmt, eye)
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
+                start = perf_counter_ns()
+                out = model(inputs)
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
+                elapsed += perf_counter_ns() - start
+                del out
+            samples.append(elapsed / (1.e6 * len(graphs)))
+    return statistics.median(samples)
+
+
+def _graphs(data):
+    from ...certification.inputs import molecular_graph
+
+    return tuple(map(molecular_graph, [data] if isinstance(data, dict) else data))
+
+
+def _identity_drift(candidate, reference, graphs, limits):
+    """An extra deterministic veto at the supplied orientations."""
+    fmt, ref = _format(candidate), _format(reference)
+    eye = torch.eye(3, dtype=torch.double)
+    rows = []
+    with _fixed_execution(fmt, ref):
+        for graph in graphs:
+            e, f = _run(candidate, graph, fmt, eye)
+            e0, f0 = _run(reference, graph, ref, eye)
+            rows.append({"E": float((e-e0).abs()), "Fa": float((f-f0).norm())})
+    return dict(accepted=all(row[k] <= limit for row in rows for k, limit in limits.items()), frames=rows)
+
+
+def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None, holdouts=(),
+                               max_probability=.05, confidence=.95, pairs=None, screen_pairs=2,
+                               seed=419, max_local=4, repeats=3, allow_downcast=True):
+    """Pick a low-latency inference policy subject to a joint rotation and drift risk budget.
+
+    Pass an eval model, one graph or a collection of graphs, and nonnegative
+    absolute tolerances keyed by E and/or Fa. If omitted the same thresholds
+    limit prediction changes against the input model. Holdouts are used only
+    after screening. All pilot samples are discarded for inference. A fixed
+    number of fresh Haar pairs tests a single event across all supplied graphs
+    and metrics, with a simultaneous correction across surviving policies.
+    Also veto changes beyond the drift tolerance at the supplied orientations.
+
+    Return an independent model and a JSON-compatible record. An unresolved
+    search returns the original settings. Timing uses preconstructed inputs.
+    Inputs for the selected model must match its device and floating dtype.
+    """
+    from ...certification.inputs import tensor_digest
+
+    if (torch.is_inference_mode_enabled() or not torch.is_grad_enabled()
+            or type(max_local) is not int or not 0 <= max_local <= 128
+            or type(allow_downcast) is not bool or type(seed) is not int or not 0 <= seed < 2**63
+            or any(type(n) is not int or n < 1 for n in (screen_pairs, repeats))
+            or (pairs is not None and (type(pairs) is not int or pairs < 1))):
+        raise ValueError("Check precision search options and enable autograd.")
+    if change_tolerance is None:
+        change_tolerance = tolerance
+    if not isinstance(tolerance, dict) or not tolerance or not isinstance(change_tolerance, dict) or not (
+            tolerance.keys() <= change_tolerance.keys() <= {"E", "Fa"}):
+        raise ValueError("Give a rotation limit and a matching change limit for each requested E or Fa.")
+    rotation_pairs(max_probability, confidence)
+    limits = {"rotation_" + k: v for k, v in tolerance.items()}
+    limits.update({"change_" + k: v for k, v in change_tolerance.items()})
+    _validate_limits(limits, model)
+    graphs, extra = _graphs(data), _graphs(holdouts)
+    if not graphs:
+        raise ValueError("Provide at least one calibration graph.")
+    source = _identity(model)
+    # Separate deterministic streams. Never choose a policy or set a
+    # threshold with validation poses and then reuse those as a pilot.
+    validation_seed = seed ^ 0x5D723C19
+    design = dict(max_local=max_local, allow_downcast=allow_downcast, screen_pairs=screen_pairs,
+                  validation_seed=validation_seed, seed=seed, repeats=repeats,
+                  confidence=confidence, max_probability=max_probability, thresholds=limits,
+                  calibration_frames=len(graphs), holdout_frames=len(extra),
+                  graph_sha256=[tensor_digest((k, t) for k, t in g.items() if torch.is_tensor(t))
+                                for g in (*graphs, *extra)])
+    rows = []
+    result = dict(format=_FORMAT, status="unresolved", source=source, design=design, candidates=rows,
+                  selected=None, scope="Fixed-graph inference. Statistical evidence only.")
+    reference = _copy_model(model)
+    for name, candidate, policy in _candidates(model, max_local, allow_downcast):
+        row = dict(name=name, policy=policy)
+        rows.append(row)
+        try:
+            trial = _events(candidate, graphs, limits, reference=reference, pairs=screen_pairs, seed=seed,
+                            stop=lambda count: count > 0)
+            row["screen"] = trial
+            if not trial["failures"]:
+                row["median_ms"] = _latency(candidate, graphs, repeats)
+        except (ValueError, RuntimeError, NotImplementedError) as exc:
+            if name == "original" or isinstance(exc, torch.OutOfMemoryError):
+                raise
+            row["reason"] = str(exc).splitlines()[0]
+        finally:
+            del candidate
+    eligible = sorted((r for r in rows if "median_ms" in r), key=lambda r: r["median_ms"])
+    if not eligible:
+        result["reason"] = "No policy survived screening."
+        return _copy_model(model), result
+
+    design["comparisons"] = len(eligible)
+    minimum = rotation_pairs(max_probability, confidence, comparisons=len(eligible))
+    design["pairs"] = pairs if pairs is not None else minimum
+    if design["pairs"] < minimum:
+        result["reason"] = f"At least {minimum} validation pairs are needed even with zero failures."
+        return _copy_model(model), result
+    for row in eligible:
+        candidate = _retrieve(model, design, row)
+        try:
+            drift = _identity_drift(candidate, reference, (*graphs, *extra), change_tolerance)
+            row["identity_drift"] = drift
+            if not drift["accepted"]:
+                row["reason"] = "Prediction change at a supplied orientation exceeded the limit."
+                del candidate
+                continue
+            validation = measure_rotation_risk(
+                candidate, (*graphs, *extra), thresholds=limits, reference=reference,
+                pairs=design["pairs"], confidence=confidence, max_probability=max_probability,
+                comparisons=len(eligible), seed=validation_seed, early_reject=True,
+            )
+        except (ValueError, RuntimeError) as exc:
+            if row["name"] == "original" or isinstance(exc, torch.OutOfMemoryError):
+                raise
+            row["reason"] = str(exc).splitlines()[0]
+            del candidate
+            continue
+        row["validation"] = validation
+        if validation["accepted"]:
+            result.update(status="statistical_pass", selected=row["name"], selected_model=_identity(candidate))
+            return candidate, result
+        del candidate
+    result["reason"] = "No policy passed independent validation."
+    return _copy_model(model), result
+
+
+def apply_rotation_precision(model, report):
+    """Replay a successful policy on the same source weights and target.
+
+    The fingerprint detects changes in tensors, structure, device and runtime
+    settings. Revalidate after changing source code or input distribution.
+    """
+    if (not isinstance(report, dict) or report.get("format") != _FORMAT or report.get("status") != "statistical_pass"
+            or report.get("source") != _identity(model)):
+        raise ValueError("Expected a successful policy for these model tensors, program and device.")
+    selected = [row for row in report["candidates"] if row["name"] == report["selected"]]
+    if (len(selected) != 1 or not selected[0].get("validation", {}).get("accepted")
+            or not selected[0].get("identity_drift", {}).get("accepted")):
+        raise ValueError("Missing accepted validation record.")
+    net = _retrieve(model, report["design"], selected[0])
+    if _identity(net) != report["selected_model"]:
+        raise ValueError("Replaying the precision policy changed the selected model.")
+    return net

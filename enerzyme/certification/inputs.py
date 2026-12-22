@@ -145,7 +145,7 @@ def molecular_graph(data):
     """
     import torch
 
-    allowed = {"Ra", "Za", "idx_i", "idx_j", "offsets", "N", "batch_seg", "Q", "S"}
+    allowed = {"Ra", "Za", "idx_i", "idx_j", "offsets", "N", "batch_seg", "Q", "S", "hoh_o_mask"}
     if not isinstance(data, dict) or not {"Ra", "Za"} <= data.keys() or data.keys() - allowed:
         raise ValueError("Expected one graph with Ra, Za and no unsupported input fields.")
     x, z = _real(data["Ra"], "Ra"), _indices(data["Za"], "Za")
@@ -170,6 +170,12 @@ def molecular_graph(data):
     if offsets.shape != (len(i), 3):
         raise ValueError("Expected one Cartesian offset per directed edge.")
     graph = dict(Ra=x, Za=z, N=[n], batch_seg=batch, idx_i=i, idx_j=j, offsets=offsets)
+    if "hoh_o_mask" in data:
+        roles = torch.as_tensor(data["hoh_o_mask"], device="cpu")
+        if (roles.shape != z.shape or roles.is_complex() or not
+                ((roles == 0) | ((roles == 1) & (z == 8))).all()):
+            raise ValueError("hoh_o_mask must be binary, match Za and mark only water oxygen atoms.")
+        graph["hoh_o_mask"] = roles.bool().clone()
     for key in ("Q", "S"):
         if key in data:
             value = _real(data[key], key)

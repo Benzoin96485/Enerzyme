@@ -302,7 +302,7 @@ def main():
         from .models.mp.recipe.__main__ import main as inspect_recipe
         return inspect_recipe(sys.argv[2:])
     args = get_parser()
-    if args.command == 'certify':
+    if args.command in ('certify', 'precision'):
         from .certification.cli import run
         return run(args)
     if args.command == 'train':

@@ -8,7 +8,7 @@ from threading import RLock
 from .inputs import load_model, molecular_graph, tensor_digest
 from .report import CertificationReport
 
-METHODS = ("static", "sampled", "sensitivity", "rigorous", "roundoff")
+METHODS = ("static", "sampled", "risk", "sensitivity", "rigorous", "roundoff")
 _LOCK = RLock()
 
 
@@ -80,11 +80,29 @@ def _sampled(model, data, fields, tolerance, *, pairs=64, seed=419, confidence=.
                                checks, evidence, [probability["assumption"]])
 
 
+def _risk(model, data, fields, tolerance, *, reference=None, change_tolerance=None, pairs=None,
+          confidence=.95, seed=419, max_probability=.05):
+    from ..models.mp.recipe import measure_rotation_risk
+
+    thresholds = {"rotation_" + key: value for key, value in tolerance.items()}
+    thresholds.update({"change_" + key: value for key, value in _tolerances(fields, change_tolerance).items()})
+    evidence = measure_rotation_risk(model, data, thresholds=thresholds, reference=reference, pairs=pairs,
+                                     confidence=confidence, seed=seed, max_probability=max_probability)
+    checks = {k: dict(threshold=v, max=evidence["maxima"][k], exceedances=evidence["exceedances"][k])
+              for k, v in thresholds.items()}
+    status = "statistical_pass" if evidence["accepted"] else "inconclusive"
+    return CertificationReport("risk", status, "SO(3) joint exceedance probability on one graph, model units",
+                               checks, evidence, [evidence["assumption"]])
+
+
 def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp=False):
     from ..models.mp.recipe import analyze_roundoff
+    from ..models.mp.recipe.precision_report import _format
 
     with _precision(bits):
-        dtype = next(model.parameters()).dtype
+        device, dtype = _format(model)
+        if device.type != "cpu":
+            raise ValueError("The roundoff trace needs a CPU model.")
         inputs = {k: v.to(dtype) if hasattr(v, "dtype") and v.is_floating_point() else v for k, v in data.items()}
         report = analyze_roundoff(model, inputs, bits=bits, elementary_units=elementary_units, split_vjp=split_vjp)
     checks = {field: {"observed": report["observed"][field]} for field in fields}
@@ -154,7 +172,8 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     Additional options depend on the method. Static checks accept
     assume_spherical_activation and permutation. Sampled checks accept pairs,
     seed, confidence, reference, change_tolerance and autocast_dtype.
-    Sensitivity accepts rotations, seed and resolution. Rigorous checks
+    Risk tests accept pairs, seed, confidence, reference, change_tolerance
+    and max_probability. Sensitivity accepts rotations, seed and resolution. Rigorous checks
     accept bits, witness, search_rotations and max_response. Roundoff accepts
     bits, elementary_units and split_vjp. See the certification guide for
     assumptions and supported source programs.
@@ -171,8 +190,8 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     if not fields or len(set(fields)) != len(fields) or set(fields) - {"E", "Fa"}:
         raise ValueError("Select E, Fa or both.")
     limits = _tolerances(fields, tolerance)
-    if limits and method not in ("sampled", "rigorous"):
-        raise ValueError("Only sampled and rigorous methods accept a rotation tolerance.")
+    if limits and method not in ("sampled", "risk", "rigorous"):
+        raise ValueError("Only sampled, risk and rigorous methods accept a rotation tolerance.")
     if isinstance(model, (str, PathLike)):
         if method == "static" and init_seed is None and checkpoint is None:
             init_seed = 105
@@ -192,6 +211,8 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
         with torch.enable_grad():
             if method == "sampled":
                 report = _sampled(model, data, fields, limits, **options)
+            elif method == "risk":
+                report = _risk(model, data, fields, limits, **options)
             elif method == "roundoff":
                 report = _roundoff(model, data, fields, **options)
             elif method == "sensitivity":

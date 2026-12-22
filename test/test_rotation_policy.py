@@ -1,0 +1,115 @@
+"""Screening, fresh validation, and replay of inference precision choices."""
+
+import json
+import sys
+
+import pytest
+import torch
+
+from enerzyme import apply_rotation_precision, compile_rotation_precision
+
+
+class Harmonic(torch.nn.Module):
+    def __init__(self, *, fragile=False):
+        super().__init__()
+        self.spring = torch.nn.Parameter(torch.tensor(1., dtype=torch.float32))
+        self.fragile = fragile
+
+    def forward(self, data):
+        x = data["Ra"]
+        energy = self.spring * x.square().sum()
+        if self.fragile and self.spring.dtype == torch.float32:
+            energy = energy + 1.e-2*x[:, 0].sum()
+        f, = torch.autograd.grad(energy, x)
+        return {"E": energy[None], "Fa": -f}
+
+
+DATA = dict(Za=[1, 1], Ra=[[0., 0., 0.], [1., .13, -.2]])
+OPTIONS = dict(tolerance={"E": 1.e-4, "Fa": 1.e-4}, max_probability=.2, confidence=.9, repeats=1)
+
+
+def test_pilot_survivors_only_and_replay():
+    model = Harmonic(fragile=True).eval()
+    state = torch.get_rng_state()
+    chosen, report = compile_rotation_precision(model, DATA, change_tolerance={"E": .1, "Fa": .1}, **OPTIONS)
+    assert torch.equal(state, torch.get_rng_state())
+    assert model.spring.dtype == torch.float32 and model.spring.grad is None
+    assert report["selected"] == "fp64" and report["status"] == "statistical_pass"
+    a, b = report["candidates"]
+    assert a["screen"]["failures"] and "validation" not in a
+    assert b["screen"]["seed"] != b["validation"]["seed"]
+    assert b["validation"]["comparisons"] == 1 and b["validation"]["complete"]
+    restored = apply_rotation_precision(model, json.loads(json.dumps(report, allow_nan=False)))
+    assert chosen.spring.dtype == restored.spring.dtype == torch.float64
+    with torch.no_grad():
+        model.spring.add_(.1)
+    with pytest.raises(ValueError, match="model tensors"):
+        apply_rotation_precision(model, report)
+
+
+def test_drift_can_veto_a_more_equivariant_model():
+    model = Harmonic(fragile=True).eval()
+    result, report = compile_rotation_precision(model, DATA, **OPTIONS)
+    assert result is not model and result.spring.dtype == torch.float32
+    assert report["status"] == "unresolved" and report["selected"] is None
+    trial = report["candidates"][-1]["screen"]
+    assert trial["exceedances"]["change_Fa"] > 0 and trial["exceedances"]["rotation_Fa"] == 0
+    with pytest.raises(ValueError, match="successful"):
+        apply_rotation_precision(model, report)
+
+
+def test_confirmation_uses_holdouts_and_adjusts_all_policies(monkeypatch):
+    monkeypatch.setattr("enerzyme.models.mp.rotation_precision._latency",
+                        lambda net, *args: 1. if net.spring.dtype == torch.float32 else 2.)
+    model = Harmonic(fragile=True).eval()
+    # An anisotropic energy term disappears at zero. Only the disjoint
+    # nonzero holdout can discard the faster (FP32) candidate here.
+    zero = dict(DATA, Ra=[[0., 0., 0.], [0., 0., 0.]])
+    result, report = compile_rotation_precision(
+        model, zero, holdouts=[DATA], tolerance={"E": 1.e-4}, change_tolerance={"E": .1},
+        max_probability=.25, repeats=1,
+    )
+    assert report["selected"] == "fp64" and result.spring.dtype == torch.float64
+    assert report["design"]["comparisons"] == 2
+    a, b = report["candidates"]
+    assert a["screen"]["frames"] == 1 and a["validation"]["frames"] == 2
+    assert not a["validation"]["complete"] and a["validation"]["probability_upper"] is None
+    assert b["validation"]["alpha"] == pytest.approx(.025)
+    assert b["validation"]["pairs"] == 13
+
+
+def test_insufficient_count_or_malformed_budgets_fail_closed():
+    model = Harmonic().eval()
+    _, report = compile_rotation_precision(model, DATA, pairs=1, **OPTIONS)
+    assert report["status"] == "unresolved" and "At least" in report["reason"]
+    for opts in [dict(holdouts=[{}]), dict(tolerance={}), dict(screen_pairs=0), dict(max_probability=1.),
+                 dict(change_tolerance={"Fa": 1.}), dict(allow_downcast=1), dict(max_local=-1)]:
+        with pytest.raises(ValueError):
+            compile_rotation_precision(model, DATA, **{**OPTIONS, **opts})
+    with pytest.raises(ValueError, match="evaluation mode"):
+        compile_rotation_precision(model.train(), DATA, **OPTIONS)
+
+
+def test_cli_calibrate_and_apply(tmp_path, monkeypatch, capsys):
+    from enerzyme.cli import main
+
+    dataset = tmp_path / "data.json"
+    dataset.write_text(json.dumps([DATA, DATA]))
+    policy = tmp_path / "policy.json"
+    source = ["schnet", "--init-seed", "24", "--dataset", str(dataset)]
+    args = ["enerzyme", "precision", *source, "--holdout-frames", "1", "--tolerance", "Fa=.001",
+            "--screen-pairs", "1", "--repeats", "1", "--max-probability", ".5", "--max-local", "2"]
+    monkeypatch.setattr(sys, "argv", [*args, "--output", str(policy)])
+    assert main() == 0
+    data = json.loads(policy.read_text())
+    assert data["frames"] == [0] and data["holdout_frames"] == [1]
+    assert any(row["name"].startswith("local_") for row in data["candidates"])
+    assert "Joint exceedance" in capsys.readouterr().out
+    check = ["enerzyme", "certify", *source, "--method", "risk", "--precision-policy", str(policy),
+             "--tolerance", "Fa=.001", "--max-probability", ".5", "--seed", "12"]
+    monkeypatch.setattr(sys, "argv", check)
+    assert main() == 0 and "statistical_pass" in capsys.readouterr().out
+    for flags in (["--all-frames"], ["--frames", "1"]):
+        monkeypatch.setattr(sys, "argv", [*args, *flags])
+        with pytest.raises(SystemExit, match="2"):
+            main()

@@ -1,5 +1,6 @@
 """Separate pointwise arithmetic, random-rotation risk and device observations."""
 
+from contextlib import contextmanager
 import math
 
 import torch
@@ -107,6 +108,41 @@ def _arithmetic(model, data, fmt, autocast_dtype, units):
                 **result["propagated"])
 
 
+def _validate_graph(data):
+    if (not torch.is_grad_enabled() or torch.is_inference_mode_enabled() or torch.compiler.is_compiling()
+            or not set(data) <= {"Ra", "Za", "offsets", "idx_i", "idx_j", "batch_seg", "N", "Q", "S", "hoh_o_mask"}
+            or not torch.is_tensor(data.get("Ra")) or data["Ra"].ndim != 2 or data["Ra"].shape[1] != 3
+            or not data["Ra"].is_floating_point() or not data["Ra"].numel()
+            or any(k in data and torch.as_tensor(data[k]).numel() != 1 for k in ("Q", "S"))
+            or ("N" in data and list(data["N"]) != [len(data["Ra"])])
+            or ("batch_seg" in data and data["batch_seg"].any())):
+        raise ValueError("Expected one fixed graph with gradients enabled and no unhandled geometry.")
+
+
+@contextmanager
+def _fixed_execution(*formats):
+    devices = {f[0].index for f in formats if f and f[0].type == "cuda"}
+    with torch.random.fork_rng(devices=sorted(devices)):
+        cpu = torch.get_rng_state()
+        states = {d: torch.cuda.get_rng_state(d) for d in devices}
+        yield
+        if not torch.equal(cpu, torch.get_rng_state()) or any(
+                not torch.equal(state, torch.cuda.get_rng_state(d)) for d, state in states.items()):
+            raise ValueError("The evaluated program consumes random numbers.")
+
+
+def _pair(model, data, fmt, q1, q2, reference, ref, autocast_dtype=None):
+    e, f = _run(model, data, fmt, q1, autocast_dtype)
+    e2, f2 = _run(model, data, fmt, q2, autocast_dtype)
+    result = dict(rotation_E=float((e-e2).abs()), rotation_Fa=float((f-f2).norm()))
+    if ref:
+        er, fr = _run(reference, data, ref, q1)
+        result.update(change_E=float((e-er).abs()), change_Fa=float((f-fr).norm()))
+    if not all(map(math.isfinite, result.values())):
+        raise ValueError("Non-finite difference in precision report.")
+    return result
+
+
 def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confidence=.95,
                       thresholds=None, autocast_dtype=None, elementary_units=None):
     """Evaluate a single fixed nonperiodic graph or a graph with explicit offsets.
@@ -125,14 +161,7 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
     if (type(pairs) is not int or pairs < 1 or type(seed) is not int or not 0 < confidence < 1
             or (elementary_units is not None and (type(elementary_units) is not int or elementary_units < 1))):
         raise ValueError("Check the sample count, seed, confidence and elementary error budget.")
-    if (not torch.is_grad_enabled() or torch.is_inference_mode_enabled() or torch.compiler.is_compiling()
-            or not set(data) <= {"Ra", "Za", "offsets", "idx_i", "idx_j", "batch_seg", "N", "Q", "S"}
-            or not torch.is_tensor(data.get("Ra")) or data["Ra"].ndim != 2 or data["Ra"].shape[1] != 3
-            or not data["Ra"].is_floating_point() or not data["Ra"].numel()
-            or any(k in data and torch.as_tensor(data[k]).numel() != 1 for k in ("Q", "S"))
-            or ("N" in data and list(data["N"]) != [len(data["Ra"])])
-            or ("batch_seg" in data and data["batch_seg"].any())):
-        raise ValueError("Expected one fixed graph with gradients enabled and no unhandled geometry.")
+    _validate_graph(data)
     fmt = _format(model)
     ref = _format(reference) if reference is not None else None
     if autocast_dtype is not None and (fmt[1] != torch.float32 or autocast_dtype not in (
@@ -146,23 +175,11 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
         raise ValueError("Use known metrics with finite nonnegative thresholds.")
 
     rng = torch.Generator().manual_seed(seed)
-    devices = {f[0].index for f in (fmt, ref) if f and f[0].type == "cuda"}
-    with torch.random.fork_rng(devices=sorted(devices)):
-        cpu = torch.get_rng_state()
-        states = {d: torch.cuda.get_rng_state(d) for d in devices}
+    with _fixed_execution(fmt, ref):
         for _ in range(pairs):
-            q = _haar(rng)
-            e, f = _run(model, data, fmt, q, autocast_dtype)
-            e2, f2 = _run(model, data, fmt, _haar(rng), autocast_dtype)
-            samples["rotation_E"].append(float((e-e2).abs()))
-            samples["rotation_Fa"].append(float((f-f2).norm()))
-            if ref:
-                er, fr = _run(reference, data, ref, q)
-                samples["change_E"].append(float((e-er).abs()))
-                samples["change_Fa"].append(float((f-fr).norm()))
-        if not torch.equal(cpu, torch.get_rng_state()) or any(
-                not torch.equal(state, torch.cuda.get_rng_state(d)) for d, state in states.items()):
-            raise ValueError("The evaluated program consumes random numbers.")
+            values = _pair(model, data, fmt, _haar(rng), _haar(rng), reference, ref, autocast_dtype)
+            for key, value in values.items():
+                samples[key].append(value)
     observed, probability = _summary(samples, thresholds, confidence)
     return dict(pairs=pairs, seed=seed, atoms=len(data["Ra"]), force_norm="frobenius",
                 candidate=dict(**target(fmt[0]), dtype=str(fmt[1]),

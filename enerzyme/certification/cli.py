@@ -9,19 +9,14 @@ from .api import METHODS, certify
 from .inputs import load_model
 
 
-def add_arguments(subparsers):
-    parser = subparsers.add_parser("certify", help="check model symmetry or evaluate offline error reports")
+def _source_arguments(parser):
     parser.set_defaults(certification_parser=parser)
     parser.add_argument("source", help="preset name, Modelhub config or standalone recipe")
     parser.add_argument("--ff", default="FF01", help="Modelhub force field ID")
-    parser.add_argument("--method", choices=METHODS, default="static")
-    parser.add_argument("--observables", nargs="+", choices=("E", "Fa"), default=["E", "Fa"])
     parser.add_argument("--tolerance", action="append", default=[], metavar="FIELD=VALUE",
                         help="absolute rotation tolerance in model units, repeat for E and Fa")
-    parser.add_argument("--require-pass", action="store_true",
-                        help="exit 1 unless every selected static check or rigorous budget is certified")
-    parser.add_argument("--json", action="store_true", help="emit one JSON object per frame")
-    parser.add_argument("--output", type=Path, help="write a new JSON Lines file")
+    parser.add_argument("--json", action="store_true", help="emit machine-readable result")
+    parser.add_argument("--output", type=Path, help="write a new report file")
     weight = parser.add_mutually_exclusive_group()
     weight.add_argument("--checkpoint", type=Path, help="tensor checkpoint, using EMA when available")
     weight.add_argument("--init-seed", type=int, help="explicitly test an untrained initialization")
@@ -32,13 +27,24 @@ def add_arguments(subparsers):
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--frames", type=int, nargs="+", help="zero-based frame indices (default 0)")
     selection.add_argument("--all-frames", action="store_true", help="explicitly evaluate every frame")
+
+
+def add_arguments(subparsers):
+    parser = subparsers.add_parser("certify", help="check model symmetry or evaluate offline error reports")
+    _source_arguments(parser)
+    parser.add_argument("--method", choices=METHODS, default="static")
+    parser.add_argument("--observables", nargs="+", choices=("E", "Fa"), default=["E", "Fa"])
+    parser.add_argument("--require-pass", action="store_true",
+                        help="exit 1 unless every selected static check or rigorous budget is certified")
+    parser.add_argument("--precision-policy", type=Path, help="apply a validated Enerzyme precision policy")
     group = parser.add_argument_group("static checks")
     group.add_argument("--symmetry", choices=("SO(3)", "O(3)", "SE(3)", "E(3)"), default="SO(3)")
     group.add_argument("--permutation", action="store_true")
     group.add_argument("--assume-spherical-activation", action="store_true",
                        help="report a conditional result under explicit activation assumptions")
     group = parser.add_argument_group("sampling and grid response")
-    group.add_argument("--pairs", type=int, help="independent Haar pairs (default 64)")
+    group.add_argument("--pairs", type=int, help="independent Haar pairs (64 for sampled, automatic for risk)")
+    group.add_argument("--max-probability", type=float, help="joint failure probability budget for risk (default .05)")
     group.add_argument("--confidence", type=float, help="simultaneous confidence per frame (default .95)")
     group.add_argument("--seed", type=int, help="rotation seed, independent of initialization")
     group.add_argument("--rotations", type=int, help="poses for sensitivity analysis (default 4)")
@@ -51,6 +57,20 @@ def add_arguments(subparsers):
     group.add_argument("--max-response", action="store_true", help="also bound detached maximum responses")
     group.add_argument("--elementary-units", type=int, help="conditional CPU elementary-function error budget")
     group.add_argument("--split-vjp", action="store_true", help="isolate rounding in the executed backward pass")
+
+    precision = subparsers.add_parser("precision", help="select an inference policy on independent rotations")
+    _source_arguments(precision)
+    precision.add_argument("--change-tolerance", action="append", default=[], metavar="FIELD=VALUE",
+                           help="prediction drift budget against the original (default matches rotation limits)")
+    precision.add_argument("--holdout-frames", type=int, nargs="+", help="frames used for validation only")
+    precision.add_argument("--pairs", type=int, help="validation pair count (default computed from risk and confidence)")
+    precision.add_argument("--screen-pairs", type=int, default=2, help="pilot pair count per policy")
+    precision.add_argument("--confidence", type=float, default=.95)
+    precision.add_argument("--max-probability", type=float, default=.05)
+    precision.add_argument("--seed", type=int, default=419)
+    precision.add_argument("--max-local", type=int, default=4, help="additional local FP64 plans to screen")
+    precision.add_argument("--repeats", type=int, default=3, help="timing repeats after the pilot")
+    precision.add_argument("--no-downcast", action="store_true", help="exclude FP32 policies for FP64 models")
 
 
 def _read(path):
@@ -73,6 +93,8 @@ def _read(path):
             for src, key in (("charge", "Q"), ("multiplicity", "S")):
                 if src in atoms.info:
                     frame[key] = atoms.info[src] - int(key == "S")
+            if "hoh_o_mask" in atoms.arrays:
+                frame["hoh_o_mask"] = atoms.arrays["hoh_o_mask"]
             yield frame
     else:
         raise ValueError("Use XYZ, extended XYZ, graph JSON or JSON Lines.")
@@ -97,8 +119,19 @@ def frames(path, selected, all_frames):
         raise ValueError("Empty dataset or missing requested frame indices.")
 
 
+def _limits(items, fields):
+    result = {}
+    for item in items:
+        key, sep, value = item.partition("=")
+        if key in result or not sep or key not in fields:
+            raise ValueError("Specify E=... and/or Fa=... once per selected observable.")
+        result[key] = float(value)
+    return result
+
+
 def _options(args):
     flags = dict(static=("permutation", "assume_spherical_activation"),
+                 risk=("pairs", "confidence", "seed", "max_probability"),
                  sampled=("pairs", "confidence", "seed"), sensitivity=("rotations", "seed", "resolution"),
                  rigorous=("bits", "witness", "search_rotations", "max_response"),
                  roundoff=("bits", "elementary_units", "split_vjp"))
@@ -111,12 +144,7 @@ def _options(args):
             result[option] = val
     if args.witness is not None:
         result["witness"] = json.loads(args.witness.read_text())
-    tolerance = {}
-    for item in args.tolerance:
-        key, sep, value = item.partition("=")
-        if key in tolerance or not sep or key not in args.observables:
-            raise ValueError("Use --tolerance E=... and/or --tolerance Fa=... once per selected observable.")
-        tolerance[key] = float(value)
+    tolerance = _limits(args.tolerance, args.observables)
     if args.require_pass and not (args.method == "static" or (
             args.method == "rigorous" and tolerance.keys() == set(args.observables))):
         raise ValueError("--require-pass needs static checks or rigorous tolerances for all selected observables.")
@@ -124,25 +152,70 @@ def _options(args):
                 tolerance=tolerance, **result)
 
 
+def _select(args, model):
+    from ..models.mp.rotation_precision import compile_rotation_precision
+
+    tolerance = _limits(args.tolerance, ("E", "Fa"))
+    change = _limits(args.change_tolerance, ("E", "Fa"))
+    if not tolerance:
+        raise ValueError("Provide a tolerance such as --tolerance Fa=0.001.")
+    holdout = args.holdout_frames or []
+    if holdout and (args.all_frames or set(holdout).intersection(args.frames or [0])):
+        raise ValueError("Keep --holdout-frames separate from the pilot frames.")
+    pilot = list(frames(args.dataset, args.frames, args.all_frames))
+    extra = list(frames(args.dataset, holdout, False)) if holdout else []
+    _, report = compile_rotation_precision(
+        model, [data for _, data in pilot], holdouts=[data for _, data in extra],
+        tolerance=tolerance, change_tolerance=change or None, pairs=args.pairs,
+        max_probability=args.max_probability, confidence=args.confidence,
+        screen_pairs=args.screen_pairs, repeats=args.repeats, seed=args.seed,
+        max_local=args.max_local, allow_downcast=not args.no_downcast,
+    )
+    report.update(frames=[i for i, _ in pilot], holdout_frames=[i for i, _ in extra])
+    if args.output:
+        with args.output.open("x", encoding="utf8") as out:
+            print(json.dumps(report, allow_nan=False), file=out)
+    if args.json:
+        print(json.dumps(report, allow_nan=False))
+    elif report["selected"] is not None:
+        choice = next(r for r in report["candidates"] if r["name"] == report["selected"])
+        validation = choice["validation"]
+        print(f"{choice['name']}  {choice['median_ms']:.4g} ms/frame  "
+              f"{validation['failures']}/{validation['pairs']} failed validation pairs")
+        print(f"Joint exceedance probability <= {validation['probability_upper']} "
+              f"at {args.confidence:.3g} simultaneous confidence on the supplied frames.")
+    else:
+        print(report["reason"])
+    return int(report["selected"] is None)
+
+
 def run(args):
     import torch
     import yaml
 
     try:
-        options = _options(args)
-        if args.device != "cpu" and args.method != "sampled":
-            raise ValueError("Only the sampled method accepts a non-CPU device.")
-        if args.method == "static":
+        selecting = args.command == "precision"
+        if not selecting:
+            options = _options(args)
+            if args.device != "cpu" and args.method not in ("sampled", "risk"):
+                raise ValueError("Only sampled and risk checks accept a non-CPU device.")
+        if not selecting and args.method == "static":
             if args.dataset or args.frames or args.all_frames:
                 raise ValueError("Choose a numerical --method to evaluate a dataset.")
             if args.checkpoint is None and args.init_seed is None:
                 args.init_seed = 105
             rows = [(None, None)]
-        else:
+        elif not selecting:
             rows = frames(args.dataset, args.frames, args.all_frames)
         model = load_model(args.source, checkpoint=args.checkpoint, ff_id=args.ff,
                            init_seed=args.init_seed, weights=args.weights, device=args.device,
                            dtype=getattr(torch, args.dtype) if args.dtype else None)
+        if selecting:
+            return _select(args, model)
+        if args.precision_policy:
+            from ..models.mp.rotation_precision import apply_rotation_precision
+
+            model = apply_rotation_precision(model, json.loads(args.precision_policy.read_text()))
         status = 0
         with (args.output.open("x", encoding="utf8") if args.output else nullcontext(sys.stdout)) as out:
             for frame, data in rows:
@@ -155,5 +228,5 @@ def run(args):
                 elif args.require_pass and report.status != "certified":
                     status = max(status, 1)
         return status
-    except (OSError, ValueError, TypeError, RuntimeError, NotImplementedError, ImportError, yaml.YAMLError) as error:
+    except (OSError, ValueError, TypeError, RuntimeError, KeyError, ImportError, yaml.YAMLError) as error:
         args.certification_parser.error(str(error))

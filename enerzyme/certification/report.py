@@ -74,6 +74,13 @@ class CertificationReport:
                     line += (f"  above {item['threshold']} in {item['exceedances']} pairs"
                              f"  probability <= {item['exceedance_probability_upper']:.6g}")
                 lines.append(line)
+        elif self.method == "risk":
+            e = self.evidence
+            lines.append(f"{e['failures']}/{e['pairs']} failed pairs, joint probability "
+                         f"<= {e['probability_upper']} at {e['confidence']:.3g} confidence, "
+                         f"budget {e['max_probability']}")
+            for key, item in self.checks.items():
+                lines.append(f"{key}  max {item['max']:.6g}  tolerance {item['threshold']}")
         elif self.method == "roundoff":
             for key, item in self.checks.items():
                 line = f"{key}  observed gap <= {item['observed']['frobenius']}"
