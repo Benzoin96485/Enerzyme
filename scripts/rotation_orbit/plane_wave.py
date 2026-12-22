@@ -6,7 +6,7 @@ from math import factorial
 from flint import arb
 import numpy as np
 
-from .jets import Jet, bilinear_errors, groups, hypot, multiply, norm, zeros
+from .jets import Jet, Source, bilinear_errors, groups, hypot, multiply, norm, transport_product, zeros
 from .network import array, total
 
 
@@ -16,7 +16,7 @@ def _dyadic(values):
     return [p * (d // q) for p, q in pairs], d
 
 
-def moments(u, weights, order=26):
+def moments(u, weights, order=26, *, angular=False):
     """Exact integer Gram contractions of stored dyadics, then enclosed roots."""
     if order < 1 or u.shape != (weights.numel(), 3) or weights.ndim != 1 or not len(u):
         raise ValueError("Expected a nonempty 3D angular rule and positive expansion order.")
@@ -29,15 +29,18 @@ def moments(u, weights, order=26):
         lengths.append(x*x + y*y + z*z)
         for j in range(i+1):
             a, b, c = xyz[j]
-            dots[x*a + y*b + z*c] += w[i]*w[j]*(1 if i == j else 2)
+            key = (x*a + y*b + z*c, lengths[i]*lengths[j] if angular else 0)
+            dots[key] += w[i]*w[j]*(1 if i == j else 2)
     mass = arb(sum(map(abs, w))) / denominator
     radius = arb(max(lengths)).sqrt() / scale
+    if angular:
+        return _harmonics(dots, scale, denominator, order), mass, radius
     delta = []
     for k in range(order+1):
         # The sphere moment vanishes at odd order. At even order
         # its contraction against v^k is ||v||^k/(k+1).
         d = denominator * scale**k
-        num = sum(weight * dot**k for dot, weight in dots.items())
+        num = sum(weight * dot**k for (dot, _), weight in dots.items())
         den = d*d
         if k % 2 == 0:
             cross = sum(v * r**(k//2) for v, r in zip(w, lengths, strict=True))
@@ -46,6 +49,79 @@ def moments(u, weights, order=26):
             raise ArithmeticError("Negative squared moment distance.")
         delta.append((arb(num)/den).sqrt().upper())
     return delta, mass, radius
+
+
+def _harmonics(dots, scale, denominator, order):
+    """Angular-only value and gradient factors for each homogeneous power.
+
+    Retain the actual lengths of the stored vectors. For fixed k, degree ell
+    carries weights w_i |u_i|^k. Its Gram sum uses P_l of unit directions,
+    but all square roots cancel because k-ell is even. Include zero vectors.
+    """
+    gram = [[0]*(k+1) for k in range(order+1)]
+    for (dot, radius2), weight in dots.items():
+        # B_l = 2^ell R^ell P_l(dot/R), R = |u_i||u_j| in integer units.
+        prev, term = 1, 2*dot
+        for ell in range(1, order+1):
+            value = weight*term
+            for k in range(ell, order+1, 2):
+                gram[k][ell] += value
+                value *= radius2
+            prev, term = term, (2*(2*ell+1)*dot*term - 4*ell*radius2*prev)//(ell+1)
+
+    coeff = [arb(1)]
+    factors = [(arb(0), arb(0))]
+    for k in range(1, order+1):
+        # Multiply the expansion of x^(k-1) by x in the Legendre basis.
+        nxt = [arb(0)]*(k+1)
+        for ell, c in enumerate(coeff):
+            nxt[ell+1] += c*(ell+1)/(2*ell+1)
+            if ell:
+                nxt[ell-1] += c*ell/(2*ell+1)
+        coeff = nxt
+        value = slope = arb(0)
+        for ell in range(1, k+1):
+            if gram[k][ell] < 0:
+                raise ArithmeticError("Negative squared harmonic norm.")
+            amp = coeff[ell]*(arb(gram[k][ell])/(2**ell*(denominator*scale**k)**2)).sqrt()
+            value += amp
+            # Radial and tangential differentials are orthogonal. A unit
+            # tangent of normalized Y_l has squared norm P'_l(1).
+            slope += amp*arb(k*k+ell*(ell+1)//2).sqrt()
+        factors.append((value.upper(), slope.upper()))
+    return factors
+
+
+def _contracted(q, k, frequency, rule, distance):
+    """Sum signed channel coefficients *before* enclosing angular errors."""
+    factors, mass, rho = rule
+    order = len(factors)-1
+    endpoint = arb(2).sqrt()
+    x, y = (v.a.reshape(len(v.a), -1, 2) for v in (q, k))
+    # q^T Rot(t) k = A cos(t) + B sin(t), including the q,k tangents.
+    u = x * y[:1]
+    u[1:] += x[:1]*y[1:]
+    v = x * y[:1, :, ::-1]
+    v[1:] += x[:1]*y[1:, :, ::-1]
+    coeff = (u.sum(-1), v[..., 1]-v[..., 0])
+    powers = frequency.copy()
+    r = g = arb(0)
+    for n, (val, jac) in enumerate(factors[1:], 1):
+        if not (val == 0 and jac == 0):
+            c = coeff[n % 2] @ powers
+            r += val*distance*abs(c[0])
+            g += val*distance*norm(c[1:]) + endpoint*jac*abs(c[0])
+        powers *= frequency*distance/(n+1)
+
+    # The complex Taylor remainder has modulus <= |t|^(K+1)/(K+1)!.
+    # Its position derivative drops one order. Use each pair separately.
+    for h, omega in enumerate(frequency):
+        z = abs(omega)*rho
+        tail = mass*(z*distance)**order/factorial(order)
+        a, b = norm(x[0, h]), norm(y[0, h])
+        r += tail*z*distance*a*b/(order+1)
+        g += tail*z*(endpoint*a*b + distance*(norm(x[1:, h])*b + a*norm(y[1:, h]))/(order+1))
+    return 2*r, 2*g
 
 
 def defects(rule, frequency, distance):
@@ -68,8 +144,10 @@ def head_dot(x, y, heads):
     z = a * b[:1]
     z[1:] += a[:1]*b[1:]
     u, v = groups(x.v, heads), groups(y.v, heads)
-    r, g = bilinear_errors(x, y, u, groups(x.j, heads), v, groups(y.j, heads))
-    return Jet(z.sum(axis=-1), r, g, (u+x.r)*y.gap + (v+y.r)*x.gap)
+    sizes = u, groups(x.j, heads), v, groups(y.j, heads)
+    r, g = bilinear_errors(x, y, *sizes)
+    out = Jet(z.sum(axis=-1), r, g, (u+x.r)*y.gap + (v+y.r)*x.gap)
+    return transport_product(out, x, y, *sizes, lambda a, b: head_dot(Jet(a), Jet(b), heads).a)
 
 
 def _rotate(phase, k):
@@ -85,20 +163,50 @@ def _rotate(phase, k):
     pj = groups(phase.j.reshape(len(k.j), -1), pairs)
     kv = groups(k.v, pairs)
     r, g = bilinear_errors(phase, k, pv, pj, kv, groups(k.j, pairs))
-    return Jet(out.reshape(k.a.shape), r, g, (pv+phase.r)*k.gap)
+    result = Jet(out.reshape(k.a.shape), r, g, (pv+phase.r)*k.gap)
+    if not k.terms or not (phase.r == 0 and phase.g == 0):
+        return result
+    return result.track({s: _rotate(phase, Jet(a)).a for s, a in k.terms.items()},
+                        pv*k.rem.r, pv*k.rem.g + pj*k.rem.r)
 
 
 class PlaneWaves:
     """Collapse ERoPE at i,j to the exact finite rule at R_j - R_i."""
 
-    def __init__(self, positions, layer):
+    def __init__(self, positions, layer, *, fixed_pose=False):
         self.pos = positions
-        self.rule = moments(layer._grid_u, layer._grid_w)
+        self.fixed_pose = fixed_pose
+        if not fixed_pose:
+            self.rule = moments(layer._grid_u, layer._grid_w)
+            self.angular = moments(layer._grid_u, layer._grid_w, angular=True)
         self.u, self.w = array(layer._grid_u), array(layer._grid_w)
         self.freq = array(layer.frequencies)
         if self.freq.shape != (layer.num_features_qk//2,):
             raise ValueError("Expected one frequency per channel pair.")
         self.cache = {}
+
+    def _score(self, i, j, q, k):
+        phase = self.phase(i, j)
+        base = head_dot(q, _rotate(phase, k), 1)
+        if i == j or self.fixed_pose:
+            return base
+        r, g = _contracted(q, k, self.freq, self.angular, norm(self.pos[j]-self.pos[i]))
+        # For varying q,k the exact finite phase operator is block diagonal.
+        # Bound its norm by absolute mass, independently of channel count.
+        _, mass, rho = self.angular
+        speed = arb(2).sqrt()*rho*mass*max(abs(w).upper() for w in self.freq)
+        dr, dg = bilinear_errors(q, k, norm(q.v), norm(q.j), norm(k.v), norm(k.j))
+        out = Jet(base.a, base.r.min(r + mass*dr), base.g.min(g + mass*dg + speed*dr), base.gap)
+        # At fixed phase transport earlier score variations through the
+        # exact reference map. A new scalar source accounts for the phase
+        # change at fixed q,k. Their product stays in the remainder.
+        static = head_dot(q, _rotate(Jet(phase.a), k), 1)
+        terms = static.terms.copy()
+        unit = zeros(out.a.shape)
+        unit[0] = arb(1)
+        terms[Source(r, g)] = unit
+        return out.track(terms, static.rem.r + phase.r*dr,
+                         static.rem.g + phase.r*dg + phase.g*dr)
 
     def phase(self, i, j):
         if (i, j) in self.cache:
@@ -123,7 +231,8 @@ class PlaneWaves:
             derivative = omega * np.stack([-s @ self.u, c @ self.u], axis=1)
             a[1+3*i:4+3*i, h] = -derivative
             a[1+3*j:4+3*j, h] = derivative
-            errors.append(defects(self.rule, omega, distance))
+            if not self.fixed_pose:
+                errors.append(defects(self.rule, omega, distance))
         # Combine blocks and the two Cartesian endpoints in quadrature.
         value = hypot(v for v, _ in errors)
         gradient = arb(2).sqrt()*hypot(g for _, g in errors)
@@ -139,7 +248,7 @@ class PlaneWaves:
         for i, q in enumerate(queries):
             terms = []
             for j, (k, v) in enumerate(zip(keys, values, strict=True)):
-                weight = head_dot(q, _rotate(self.phase(i, j), k), 1).scale(scale)
+                weight = self._score(i, j, q, k).scale(scale)
                 terms.append(multiply(v, weight))
             result.append(total(terms))
         return result

@@ -92,7 +92,7 @@ def _frame(model):
 class Graph:
     """One fixed set of directed edges. Offsets rotate with the geometry."""
 
-    def __init__(self, model, data):
+    def __init__(self, model, data, *, orientation=None):
         coordinates = "sphc" in model.recipe_spec
         basis, atoms, self.readout = _layers(model, coordinates=coordinates)
         require(set(data) == {"Ra", "Za", "idx_i", "idx_j", "offsets", "batch_seg", "N"},
@@ -109,7 +109,11 @@ class Graph:
                 and all(t.dtype == torch.double and t.device.type == "cpu" and torch.isfinite(t).all()
                         for t in (pos, offsets)), "Invalid positions or image offsets.")
         self.species = species.tolist()
-        self.pos = xyz = array(pos)
+        self.fixed_pose = orientation is not None
+        xyz, shifts = array(pos), array(offsets)
+        if self.fixed_pose:
+            xyz, shifts = xyz @ orientation, shifts @ orientation
+        self.pos = xyz
         self.dim = xyz.size
         x = [constant(array(atoms.weight[z]), self.dim) for z in self.species]
         self.initial = dict(x=x)
@@ -118,15 +122,16 @@ class Graph:
         if coordinates:
             from .sphc import coordinate_inputs
             self.senders, self.receivers = dst.tolist(), src.tolist()
-            coordinate_inputs(self, model, basis, array(offsets))
+            coordinate_inputs(self, model, basis, shifts)
             return
         jd = _frame(model)
+        tables = (array(_Jd[1]), array(_Jd[2])) if self.fixed_pose else None
         self.senders, self.receivers = src.tolist(), dst.tolist()
         self.frames = []
-        for k, (i, j, off) in enumerate(zip(self.senders, self.receivers, array(offsets), strict=True)):
+        for k, (i, j, off) in enumerate(zip(self.senders, self.receivers, shifts, strict=True)):
             require(i != j, "Self edges are outside the frame domain.")
             frame, window, rbf = geometry(xyz, off, i, j, basis, jd, cutoff=model.recipe_spec["cutoff"],
-                                          power=model.recipe_spec.get("window_exponent"))
+                                          power=model.recipe_spec.get("window_exponent"), tables=tables)
             self.incoming[j].append(k)
             self.frames.append(frame)
             self.windows.append(window)

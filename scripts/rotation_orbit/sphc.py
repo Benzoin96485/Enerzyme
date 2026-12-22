@@ -11,7 +11,7 @@ from enerzyme.models.mp.basis.envelope import Envelope
 from enerzyme.models.mp.recipe.geometry import Geometry
 
 from .inputs import require
-from .jets import Jet, Linear, balls, bilinear_errors, cat, constant, maximum, multiply, norm, zeros
+from .jets import Jet, Linear, balls, bilinear_errors, cat, constant, maximum, multiply, norm, transport_product, zeros
 from .network import array
 
 SIZES = (3, 5, 7)
@@ -90,7 +90,7 @@ def coordinate_inputs(graph, model, basis, offsets):
         require(i != j, "Self edges are outside the unit-vector domain.")
         sh, window, rbf = _edge(graph.pos, off, i, j, basis)
         graph.incoming[i].append(k)
-        graph.fixed["sh"].append(sh)
+        graph.fixed["sh"].append(Jet(sh.a) if graph.fixed_pose else sh)
         graph.windows.append(window)
         graph.rbfs.append(rbf)
     require(all(graph.incoming), "Each receiver must have a nonempty neighborhood.")
@@ -99,11 +99,15 @@ def coordinate_inputs(graph, model, basis, offsets):
 def head_maps(layer, rows):
     maps = [Linear(w.T) for w in array(layer.weight)]
     gain = maximum(m.gain for m in maps)
+
+    def apply(a):
+        slices = np.split(a, layer.heads, axis=-1)
+        return np.concatenate([m.apply(s) for m, s in zip(maps, slices, strict=True)], axis=-1)
+
     result = []
     for x in rows:
-        slices = np.split(x.a, layer.heads, axis=-1)
-        a = np.concatenate([m.apply(s) for m, s in zip(maps, slices, strict=True)], axis=-1)
-        result.append(Jet(a, gain*x.r, gain*x.g, gain*x.gap))
+        out = Jet(apply(x.a), gain*x.r, gain*x.g, gain*x.gap)
+        result.append(out.transport(x, apply, gain))
     return result
 
 
@@ -116,8 +120,10 @@ def gate(x, y):
     a = x.a*b[:1]
     a[1:] += x.v*b[1:]
     u, v = _blocks(x.v), maximum(y.v)
-    r, g = bilinear_errors(x, y, u, _blocks(x.j), v, maximum(norm(col) for col in y.j.T))
-    return Jet(a, r, g, (u+x.r)*y.gap + (v+y.r)*x.gap)
+    sizes = u, _blocks(x.j), v, maximum(norm(col) for col in y.j.T)
+    r, g = bilinear_errors(x, y, *sizes)
+    out = Jet(a, r, g, (u+x.r)*y.gap + (v+y.r)*x.gap)
+    return transport_product(out, x, y, *sizes, lambda a, b: gate(Jet(a), Jet(b)).a)
 
 
 def invariants(layer, rows):
@@ -126,12 +132,17 @@ def invariants(layer, rows):
     require(torch.equal(layer.segment_sum_matrix, expected) and all(all(q == c[s][0] for q in c[s]) for s in SLICES),
             "Expected a scalar multiple of the identity in each spherical contraction.")
     k = maximum(c)
+
+    def product(a, b):
+        u = a * (c*b[0])
+        u[1:] += b[1:] * (c*a[0])
+        return np.stack([u[:, s].sum(axis=1) for s in SLICES], axis=1)
+
     result = []
     for x in rows:
-        a = x.a * (c*x.v)
-        a[1:] *= 2
         u = _blocks(x.v)
-        r, g = bilinear_errors(x, x, u, _blocks(x.j), u, _blocks(x.j))
-        result.append(Jet(np.stack([a[:, s].sum(axis=1) for s in SLICES], axis=1),
-                          k*r, k*g, 2*k*(u+x.r)*x.gap))
+        sizes = (u, _blocks(x.j))*2
+        r, g = bilinear_errors(x, x, *sizes)
+        out = Jet(product(x.a, x.a), k*r, k*g, 2*k*(u+x.r)*x.gap)
+        result.append(transport_product(out, x, x, *sizes, product, gain=k))
     return result

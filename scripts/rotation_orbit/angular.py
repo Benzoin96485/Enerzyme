@@ -75,7 +75,7 @@ class Product:
         self.sizes = bounds["band_sizes"]
         self.blocks = balls(bounds["value_by_band"])
 
-    def __call__(self, x, y, twist=None):
+    def __call__(self, x, y, twist=None, *, fixed_pose=False):
         if self.series is not None and twist is None:
             raise ValueError("a local product requires a frame speed")
 
@@ -104,7 +104,9 @@ class Product:
         r = u0 * y.r + v0 * x.r + self.gain * x.r * y.r
         g = u0 * y.g + v0 * x.g + fixed(x.j) * y.r + fixed(y.j) * x.r + self.gain * (x.g * y.r + x.r * y.g)
 
-        if self.series is not None:
+        if fixed_pose:
+            delta = extra = arb(0)
+        elif self.series is not None:
             delta, extra, speed = self.series.bound(x.a, y.a)
             pair_error = groups(x.v, channels) * y.r + groups(y.v, channels) * x.r + x.r * y.r
             extra += twist * (speed + self.speed * pair_error)

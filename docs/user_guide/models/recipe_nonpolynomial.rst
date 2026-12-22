@@ -43,6 +43,83 @@ atom positions. These experiments exclude stress, changes of
 neighbor list, switching surfaces, training and device rounding.
 See :doc:`recipe_numerics` for the separate arithmetic model.
 
+Can a rare rotation explain a large bound?
+-------------------------------------------
+
+Let :math:`D_F` be the supremum of the pairwise force difference
+above. One verified pair gives a lower bound :math:`L_F`. A second,
+tighter proof for **the same network** gives an upper bound
+:math:`U_F`. If :math:`B_F` was the previous bound, then
+
+.. math::
+
+   L_F\le D_F\le U_F,\qquad B_F-D_F\ge B_F-U_F .
+
+The last inequality identifies slack even if the worst pose was
+never sampled. The remaining interval still allows more extreme poses.
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit.orientation v2 --enclose both
+   python -m scripts.rotation_orbit.orientation efa --directions 26 > poses.json
+   python -m scripts.rotation_orbit.orientation efa --directions 26 --replay poses.json --enclose force
+
+The search starts at the identity and 2048 seeded proper rotations.
+It compares all pairs after pulling forces back and refines energy and
+force separately for 14 steps. Each step tries positive and negative
+rotations about three axes at both endpoints. It evaluates the selected
+endpoints individually. These FP64 values are search diagnostics.
+
+For the proof, the first two rows :math:`a,b` of each selected matrix
+specify an exact rotation. Normalize :math:`u=a/\|a\|` and
+:math:`w=(u\times b)/\|u\times b\|` and stack :math:`u,w\times u,w`.
+The interval interpreter rotates positions and image offsets together
+and replays the actual tables at each pose. It checks the frame choice
+and evaluates integer Wigner harmonics from sines and cosines with the
+stored :math:`J` factors. The interval of each difference belongs to
+that pair. Only its lower endpoint bounds the orbit from below.
+
+.. list-table:: Force brackets on the same four atoms, seed 105, model units
+   :header-rows: 1
+
+   * - Model
+     - Verified lower
+     - Uniform upper
+     - Previous upper
+   * - V2, stored tables
+     - 1.7800e-5
+     - 1.199e2
+     - 6.165e3
+   * - EFA, 6 directions
+     - 2.0363e-2
+     - 2.933e3
+     - 7.313e28
+   * - EFA, 26 directions
+     - 3.6741e-6
+     - 1.508e-4
+     - 1.058e3
+   * - EFA, 146 directions
+     - 3.3172e-17
+     - 6.680e-12
+     - 4.792e-9
+
+The EFA exits are :math:`0.01I`. The six-direction lower bound is over
+135 times the 26-direction upper bound. Thus even a perfect search
+on the finer rule cannot reproduce the coarse rule's largest known
+discrepancy on this input. This comparison says nothing about accuracy
+against labels or the effect of changing a trained model.
+
+On 26 directions the earlier proof overestimates the worst force
+difference by a factor of at least seven million. Keeping angular
+moments and signed channel sums reduces the upper bound to 13.3.
+Preserving the identity of each score through the network gives
+0.00144. Charging nonlinear remainders by channel gives the final
+0.000151. This still leaves a factor of about 41 between the
+verified lower and uniform upper bounds. For 146 directions the
+selected pair's FP64 force difference was :math:`3.59\,10^{-15}`,
+over a hundred times its verified real-arithmetic value. A floating
+point sample alone would give a misleading lower bound in that case.
+
 Separate edge and world grids
 -----------------------------
 
@@ -73,27 +150,27 @@ alone places no limit on this quantity.
      - ``change.Fa``
    * - 6 / 6
      - Stored
-     - 6.17e3
+     - 1.20e2
      - 1.04e-5
      - 0
    * - 6 / 16
      - FP64
-     - 9.25e2
+     - 2.66e1
      - 1.70e-9
      - 4.86e-6
    * - 16 / 6
      - FP64
-     - 3.43e3
+     - 8.06e1
      - 1.05e-5
      - 3.67e-4
    * - 24 / 24
      - FP64
-     - 2.17e-6
+     - 8.24e-7
      - 5.95e-15
      - 3.68e-4
    * - 32 / 32
      - FP64
-     - 2.32e-7
+     - 4.03e-8
      - 5.77e-15
      - 3.68e-4
 
@@ -160,6 +237,29 @@ so the angular derivative costs at most
 The interpreter combines channels in quadrature and propagates
 incoming perturbations through the live weights and normalizations.
 
+On coarse grids it also expands through degree six and charges only
+the unresolved angular modes of each monomial. For the world grid,
+include the output leg and, for a derivative, the tangent leg. Write
+:math:`b,c` for the numbers of degree-one and degree-two legs.
+After factoring out each harmonic block's constant row norm and the
+output dual scale, the squared Frobenius norm of the difference between
+the ideal grid moment and the sphere integral is
+
+.. math::
+
+   P_1(t)^bP_2(t)^c=\sum_\ell a_\ell P_\ell(t),\qquad
+   \sum_{\ell>0}a_\ell\sum_{g,h}w_gw_h P_\ell(u_g^\top u_h).
+
+This follows by taking the inner product of the two tensor products
+and applying the addition theorem on each leg. The integral removes
+the constant mode. For a longitude orbit, group features by absolute
+order and expand :math:`\cos^b(t)\cos^c(2t)`. Only nonzero multiples
+of the longitude count survive in the defect. Sum the resulting norm
+bounds over latitudes. Neither expansion changes the forward SiLU.
+For the linear part :math:`z/2` the table error uses the stored Gram
+matrix with a commuting block scalar subtracted. The remaining
+nonlinearity has derivative bounded by :math:`|z|/2`.
+
 Exercise both nonlocal residual paths
 -------------------------------------
 
@@ -179,9 +279,9 @@ experiment with synthetic weights.
 Check ``1.nonlocal0.nl`` against ``1.nonlocal0.delta`` under
 ``bounds``. Repeat for ``3.nonlocal1``. The residual branch defects
 at ``delta`` vanish at initialization. For :math:`s=0.01` on the
-four-atom example the 146-direction rule gives :math:`B_F<4.80\,10^{-9}`.
+four-atom example the 146-direction rule gives :math:`B_F<6.68\,10^{-12}`.
 With 26 directions the sampled force discrepancy reaches
-:math:`2.52\,10^{-6}` and the upper bound exceeds :math:`10^3`.
+:math:`2.52\,10^{-6}` and the upper bound is below :math:`1.51\,10^{-4}`.
 Here ``change`` compares to 146 directions at the **same** residual scale.
 The 302-direction upper bound is slightly wider than the 146-direction
 one. The analysis uses actual moment errors, including stored constants.
@@ -235,6 +335,55 @@ Both coordinate endpoints together cost a factor :math:`\sqrt2`
 for distinct atoms. A self pair has constant phase. The compiler
 propagates the result through queries, keys and values, including
 their dependence on earlier layers.
+
+Keep signed channel and path contributions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The channel pairs see the same direction set. At order :math:`k`
+the interpreter first sums the signed coefficients
+
+.. math::
+
+   c_k=\frac{1}{k!}\sum_h\omega_h^k
+   \begin{cases}
+      q_h^\top k_h & k\ \mathrm{even},\\
+      q_h^\top J k_h & k\ \mathrm{odd},
+   \end{cases}
+   \qquad J=\begin{pmatrix}0&-1\\1&0\end{pmatrix}.
+
+The common Taylor sign has no effect on the norm. Expand
+:math:`t^k=\sum_\ell a_{k\ell}P_\ell(t)`. For :math:`\ell>0` form
+
+.. math::
+
+   M_{k\ell}^2=\sum_{s,t}w_sw_t
+   (\|u_s\|\|u_t\|)^k P_\ell(\widehat u_s^\top\widehat u_t).
+
+The addition theorem makes this a squared norm. Since :math:`k-\ell`
+is even, the expression is a polynomial in dot products and squared
+lengths and can be contracted with integers. This includes the polynomial
+limit at a zero direction. Each term costs at most
+:math:`2|c_k|\|d\|^k a_{k\ell} M_{k\ell}`. For the displacement
+gradient replace :math:`\|d\|^k` by
+:math:`\|d\|^{k-1}\sqrt{k^2+\ell(\ell+1)/2}` using
+:math:`P'_\ell(1)=\ell(\ell+1)/2`. Differentiate :math:`c_k` as well.
+The complex exponential remainder still pays the absolute-mass bound.
+
+Each directed score contributes a scalar disturbance :math:`s_i`.
+The interpreter retains its signed coefficient :math:`A_i` through
+linear layers, products, smooth activations, residual sums and readout.
+
+.. math::
+
+   \Delta x &= \sum_i A_i s_i + e,\\
+   \Delta(\partial_R x) &=
+      \sum_i \big((\partial_R A_i)s_i+A_i\partial_R s_i\big)+\partial_R e .
+
+All consumers of one score share its identity. Combine their coefficients
+before taking norms. The remainder includes full products of perturbations,
+activation curvature and the interaction with earlier phase changes.
+Above 32 simultaneous sources the interpreter falls back to its scalar
+radii. It discards no error terms.
 
 The local EFA path uses a cosine envelope, a Bernstein basis and
 zero-initialized spherical coordinates in degrees one through three.

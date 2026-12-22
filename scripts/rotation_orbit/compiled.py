@@ -97,12 +97,12 @@ def _local(layer, graph, rows):
         width = a.v.shape[-1] // 2
         require(gates.v.size == 3 * width, "Unexpected number of scalar gates.")
         beta = activate(gates.part(slice(2 * width, None)), sigmoid=True)
-        z = prod(a.part(slice(width)), a.part(slice(width, None)), frame.twist)
+        z = prod(a.part(slice(width)), a.part(slice(width, None)), frame.twist, fixed_pose=graph.fixed_pose)
         result.append(multiply(z, beta) + seed(swiglu(gates, width)))
     return result
 
 
-def _grid(block, step, inputs):
+def _grid(block, step, inputs, *, fixed_pose):
     def layer(role, cls=nn.Linear):
         return _owner(block, step.operands[role], cls)
 
@@ -119,9 +119,10 @@ def _grid(block, step, inputs):
         left, right = pair.part(slice(width)), pair.part(slice(width, None))
         raw = gate_map(degree_zero)
         gate = activate(raw, sigmoid=True)
-        value = world(left, right)
+        value = world(left, right, fixed_pose=fixed_pose)
         out = degree_linear(multiply(value, gate), down, contract)
-        y = gated_grid(x, gate_map, expand, contract, left, right, gate, raw, world, value, out)
+        y = out if fixed_pose else gated_grid(
+            x, gate_map, expand, contract, left, right, gate, raw, world, value, out)
         result.append(y + seed(scalar_branch(scalar_map, down, degree_zero)))
     return result
 
@@ -167,7 +168,7 @@ def _single(block, step, graph, inputs, max_response):
     if rule == "normalized_scores":
         return _scores(block, step, graph, inputs)
     if rule == "gated_grid":
-        return _grid(block, step, inputs)
+        return _grid(block, step, inputs, fixed_pose=graph.fixed_pose)
     if rule == "s2_swiglu":
         return _local(_owner(block, op, SeparableGateS2Activation_SwiGLU_Merge), graph, inputs)
     if rule == "s2_silu":
@@ -177,7 +178,7 @@ def _single(block, step, graph, inputs, max_response):
         require(not sample.lebedev and not project.lebedev, "Expected equiangular grid maps.")
         transform = GridSiLU(sample.matrix, project.matrix, op.literal)
         twists = [frame.twist for frame in graph.frames] if transform.local else [None] * len(rows)
-        return [transform(x, twist) for x, twist in zip(rows, twists, strict=True)]
+        return [transform(x, twist, fixed_pose=graph.fixed_pose) for x, twist in zip(rows, twists, strict=True)]
     if rule == "replace_scalar":
         output = []
         for x, y in zip(*inputs, strict=True):
@@ -211,7 +212,7 @@ def _single(block, step, graph, inputs, max_response):
     if rule == "euclidean_attention":
         layer = _owner(block, op, EuclideanAttentionAggregate)
         require(block.needs_positions, "Missing ERoPE positions.")
-        return PlaneWaves(graph.pos, layer)(*inputs)
+        return PlaneWaves(graph.pos, layer, fixed_pose=graph.fixed_pose)(*inputs)
     if rule == "so3_linear":
         layer = _owner(block, op, SO3Linear)
         return [degree_linear(x, layer) for x in rows]
@@ -266,14 +267,16 @@ def _single(block, step, graph, inputs, max_response):
 
 
 @fresh_maps()
-def evaluate(model, data, record=None, *, max_response=None):
+def evaluate(model, data, record=None, *, max_response=None, orientation=None):
     """Execute the AD program by default. A list requests full maximum derivatives.
 
     Append the number of possible base maximizers per receiver/head.
     Overlapping intervals give a branch envelope, not differentiability.
+    With orientation supplied the radii cover just that pose. Keep the
+    Wigner and other representation residuals but omit changes of pose.
     """
     plan = compile_rotation_bounds(model)
-    graph = Graph(model, data)
+    graph = Graph(model, data, orientation=orientation)
     state = graph.initial
     for call, index in enumerate(plan.schedule):
         program, block = plan.blocks[index], model.blocks[index]

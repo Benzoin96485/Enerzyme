@@ -50,6 +50,23 @@ def spectral(w):
     return norm(np.asarray((g * g).entries(), dtype=object)).sqrt().sqrt().sqrt().upper()
 
 
+@dataclass(eq=False)
+class Source:
+    """One scalar perturbation shared across every consumer of this value."""
+
+    r: arb
+    g: arb
+
+
+@dataclass
+class Variation:
+    """First variations with respect to scalar sources and nonlinear remainder."""
+
+    terms: dict
+    r: arb
+    g: arb
+
+
 @dataclass
 class Jet:
     a: np.ndarray
@@ -58,6 +75,32 @@ class Jet:
     # Same orientation, different reverse programs. Populated on the
     # total-derivative pass. Their primal values coincide everywhere.
     gap: arb = arb(0)
+    variation: Variation | None = None
+
+    @property
+    def terms(self):
+        return {} if self.variation is None else self.variation.terms
+
+    @property
+    def rem(self):
+        return self if self.variation is None else self.variation
+
+    def track(self, terms, r, g):
+        # Coefficients carry their own spatial derivatives. One source
+        # may enter many paths. Sum its signed coefficients before norms.
+        if not terms or len(terms) > 32:
+            return self
+        rv, gv = r, g
+        for source, a in terms.items():
+            gain = norm(a[0])
+            rv += gain*source.r
+            gv += gain*source.g + norm(a[1:])*source.r
+        return Jet(self.a, self.r.min(rv).upper(), self.g.min(gv).upper(), self.gap, Variation(terms, r, g))
+
+    def transport(self, x, fn, gain):
+        if not x.terms:
+            return self
+        return self.track({s: fn(a) for s, a in x.terms.items()}, gain*x.rem.r, gain*x.rem.g)
 
     @property
     def v(self):
@@ -71,15 +114,22 @@ class Jet:
         return Jet(self.a.reshape(len(self.a), *shape), self.r, self.g, self.gap)
 
     def part(self, key):
-        return Jet(self.a[..., key], self.r, self.g, self.gap)
+        return Jet(self.a[..., key], self.r, self.g, self.gap).transport(self, lambda a: a[..., key], 1)
 
     def __add__(self, other):
         if self.a.shape != other.a.shape:
             raise ValueError("residual shape mismatch")
-        return Jet(self.a + other.a, self.r + other.r, self.g + other.g, self.gap + other.gap)
+        out = Jet(self.a + other.a, self.r + other.r, self.g + other.g, self.gap + other.gap)
+        if not self.terms and not other.terms:
+            return out
+        terms = self.terms.copy()
+        for s, a in other.terms.items():
+            terms[s] = terms.get(s, 0) + a
+        return out.track(terms, self.rem.r + other.rem.r, self.rem.g + other.rem.g)
 
     def scale(self, factor):
-        return Jet(self.a * factor, self.r * abs(factor), self.g * abs(factor), self.gap * abs(factor))
+        out = Jet(self.a * factor, self.r * abs(factor), self.g * abs(factor), self.gap * abs(factor))
+        return out.transport(self, lambda a: a*factor, abs(factor))
 
 
 def constant(value, dim):
@@ -89,8 +139,14 @@ def constant(value, dim):
 
 
 def cat(xs, axis=-1):
-    return Jet(np.concatenate([x.a for x in xs], axis), hypot(x.r for x in xs),
-               hypot(x.g for x in xs), hypot(x.gap for x in xs))
+    out = Jet(np.concatenate([x.a for x in xs], axis), hypot(x.r for x in xs),
+              hypot(x.g for x in xs), hypot(x.gap for x in xs))
+    if not any(x.terms for x in xs):
+        return out
+    keys = dict.fromkeys(s for x in xs for s in x.terms)
+    terms = {s: np.concatenate([x.terms[s] if s in x.terms else zeros(x.a.shape) for x in xs], axis)
+             for s in keys}
+    return out.track(terms, hypot(x.rem.r for x in xs), hypot(x.rem.g for x in xs))
 
 
 class Linear:
@@ -101,17 +157,18 @@ class Linear:
         self.bias = bias
         self.gain = spectral(self.w)
 
-    def apply(self, a):
+    def apply(self, a, *, offset=True):
         if a.shape[-1] != self.w.nrows():
             raise ValueError("incompatible linear map")
         out = matrix(a.reshape(-1, a.shape[-1])) * self.w
         b = np.array(out.entries(), dtype=object).reshape(*a.shape[:-1], self.w.ncols())
-        if self.bias is not None:
+        if offset and self.bias is not None:
             b[0] += self.bias
         return b
 
     def __call__(self, x):
-        return Jet(self.apply(x.a), self.gain * x.r, self.gain * x.g, self.gain * x.gap)
+        out = Jet(self.apply(x.a), self.gain * x.r, self.gain * x.g, self.gain * x.gap)
+        return out.transport(x, lambda a: self.apply(a, offset=False), self.gain)
 
 
 def _activation(v, *, sigmoid, slope):
@@ -135,8 +192,35 @@ def activate(x, *, sigmoid=False, slope=0):
     # A global slope cap stays useful when the input enclosure is wide.
     cap = arb(1)/4 if sigmoid else arb(11)/8
     lip = cap.min(maximum(dy.flat) + h * x.r)
-    return Jet(np.concatenate([y[None], dy * x.j]), lip * x.r,
-               lip * x.g + h * x.r * groups(x.j, dy.size), lip * x.gap)
+    out = Jet(np.concatenate([y[None], dy * x.j]), lip * x.r,
+              lip * x.g + h * x.r * groups(x.j, dy.size), lip * x.gap)
+    if not x.terms:
+        return out
+    s, ds, _ = _activation(x.v, sigmoid=True, slope=0)
+    d2 = ds*(1-2*s) if sigmoid else h*ds*(2+x.v*(1-2*s))
+    terms = {}
+    extent, speed = zeros(x.v.shape), zeros(x.v.shape)
+    for key, a in x.terms.items():
+        terms[key] = dy*a
+        terms[key][1:] += d2*a[0]*x.j
+        for idx in np.ndindex(x.v.shape):
+            magnitude = a[0][idx].abs_upper()
+            extent[idx] += magnitude*key.r
+            speed[idx] += magnitude*key.g + norm(a[(slice(1, None), *idx)])*key.r
+    # |SiLU'''| <= 9/8 and |sigmoid'''| <= 1. Bound the change
+    # of the derivative along the full input displacement separately.
+    r = lip*x.rem.r + h*x.r**2/2
+    g = lip*x.rem.g + h*x.r*x.g + groups(x.j, dy.size)*(h*x.rem.r + 9*x.r**2/16)
+    # Alternatively take the Taylor step just on the affine part. Then
+    # carry the remainder by global slope and curvature bounds. This
+    # avoids charging the largest channel displacement on every path.
+    curvature = h if sigmoid else h/2
+    full = arb(1)/4 if sigmoid else arb(11)/8
+    square = extent*extent
+    rv = full*x.rem.r + curvature*norm(square)/2
+    gv = (full*x.rem.g + curvature*x.rem.r*(groups(x.j, dy.size)+maximum(speed.flat))
+          + curvature*norm(extent*speed) + 9*norm(x.j*square)/16)
+    return out.track(terms, r.min(rv), g.min(gv))
 
 
 def normalized_scores(x, radial, projection, gain, bias, eps, slope, weights):
@@ -195,21 +279,40 @@ def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
     a = x.a.copy()
     centered = a[:, 0] if scalar_only else a
     centered -= centered.sum(axis=-1, keepdims=True) / centered.shape[-1]
-    v, j = a[0], a[1:]
+    v, j = a[0].copy(), a[1:].copy()
     d = ((v * v * weights).sum() + eps).sqrt()
     cross = (j * (weights * v)).reshape(len(j), -1).sum(-1).reshape(len(j), *([1] * v.ndim))
     a[1:] = (j - v * cross / d**2) * gain / d
     a[0] = v * gain / d + bias
     lo, hi = min(w.lower() for w in weights.flat), maximum(weights.flat)
     floor = max((d - hi.sqrt() * x.r).lower(), arb(eps).sqrt().lower())
+    # d'^2 = d^2 + 2 <Wv,e> + <We,e>. Minimize this lower
+    # quadratic over 0 <= ||e|| <= r. Retain the simpler floor too.
+    u, w = norm(v), norm(weights*v)
+    radius = x.r.min(w/lo)
+    square = (d*d - 2*w*radius + lo*radius**2).lower()
+    if square > 0:
+        floor = max(floor, square.sqrt().lower())
     # The oblique projector and its complementary rank-one projector
     # have the same gain. Kantorovich bounds the latter, with the epsilon
     # term interpolating between this projector and the identity.
     scale = maximum(gain.flat) / floor
-    lip = scale * (hi + lo) / (2 * (hi * lo).sqrt())
+    uniform = (hi + lo) / (2 * (hi * lo).sqrt())
+    # The identity contributes eps/d'^2 even if the other term has
+    # norm below one. The sum is a convex combination before bounding.
+    local = (eps + (u+x.r)*(w+hi*x.r))/floor**2
+    lip = scale * uniform.min(local)
     curvature = 3 * scale * (hi / lo).sqrt() * hi.sqrt() / floor
     r = (lip*x.r).min(norm(a[0] - bias) + maximum(gain.flat) / lo.sqrt())
     g = (lip*x.g + curvature*x.r*norm(x.j)).min(norm(a[1:]) + lip*(norm(x.j) + x.g))
+    # Apply the difference of the two normalization derivatives to
+    # the reference tangent. Keep its actual contraction with Wv.
+    delta = (hi.sqrt()*x.r).min((2*w*x.r+hi*x.r**2)/(floor+d))
+    inv = delta/(d*floor)
+    cube = inv*(1/floor**2 + 1/(d*floor) + 1/d**2)
+    mixed = x.r*(norm(cross)+(u+x.r)*norm(j*weights))/floor**3
+    change = norm(j)*inv + u*norm(cross)*cube + mixed
+    g = g.min(lip*x.g + maximum(gain.flat)*change)
     return Jet(a, r, g, lip * x.gap)
 
 
@@ -220,6 +323,18 @@ def bilinear_errors(x, y, xv, xj, yv, yj):
     return r, g
 
 
+def transport_product(out, x, y, xv, xj, yv, yj, product, gain=1):
+    """First variation of a bilinear map. Keep all mixed terms in the remainder."""
+    if not x.terms and not y.terms:
+        return out
+    terms = {s: product(a, y.a) for s, a in x.terms.items()}
+    for s, b in y.terms.items():
+        terms[s] = terms.get(s, 0) + product(x.a, b)
+    r = xv*y.rem.r + yv*x.rem.r + x.r*y.r
+    g = xv*y.rem.g + xj*y.rem.r + yv*x.rem.g + yj*x.rem.r + x.g*y.r + x.r*y.g
+    return out.track(terms, gain*r, gain*g)
+
+
 def multiply(x, y):
     """Broadcast one scalar per channel group of x, e.g. a gate or head weight."""
     n = y.v.size
@@ -228,8 +343,10 @@ def multiply(x, y):
     a = u * v[:1]
     a[1:] += u[:1] * v[1:]
     xv, yv = groups(x.v, n), maximum(y.v.flat)
-    r, g = bilinear_errors(x, y, xv, groups(x.j, n), yv, groups(y.j, n))
-    return Jet(a.reshape(x.a.shape), r, g, (xv + x.r) * y.gap + (yv + y.r) * x.gap)
+    sizes = xv, groups(x.j, n), yv, groups(y.j, n)
+    r, g = bilinear_errors(x, y, *sizes)
+    out = Jet(a.reshape(x.a.shape), r, g, (xv + x.r) * y.gap + (yv + y.r) * x.gap)
+    return transport_product(out, x, y, *sizes, lambda a, b: multiply(Jet(a), Jet(b)).a)
 
 
 def _restore_maximum(result, z, m, p0, null, gz, branches):

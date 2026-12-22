@@ -4,6 +4,7 @@ from flint import arb
 import numpy as np
 
 from enerzyme.models.mp.recipe.spherical_silu import _derivatives, _quadratic_alias, _tables, _terms
+from .alias import Alias
 from .jets import Jet, balls, groups, hypot, matrix, maximum, norm
 
 
@@ -29,7 +30,17 @@ class GridSiLU:
                          exact_through=(m if self.local else min(n, m)) - 1)
         self.scales = _tables(sampling, projection, grid, self.normalization, self.local)
         self.alias = _quadratic_alias(self.site, self.normalization)
+        self.poly = (Alias(grid, self.normalization, self.local)
+                     if self.site["exact_through"] < 14 and n*m <= 256 else None)
         self.s, self.p = (matrix(balls(t.detach().numpy())) for t in (sampling, projection))
+        # The exact linear part is an intertwiner. Remove an equivariant
+        # diagonal from the stored Gram map before bounding its residual.
+        gram = np.array((self.p*self.s).tolist(), dtype=object)
+        blocks = ([[0], [1], [2], [3, 5], [4, 6], [7, 8]] if self.local
+                  else [[0], [1, 2, 3], [4, 5, 6, 7, 8]])
+        for block in blocks:
+            gram[block, block] -= gram[block, block].sum()/len(block)
+        self.linear = norm(gram)
 
     def _envelope(self, x, error):
         """Sup and weighted L2 of the moving part at any pose in the input ball."""
@@ -66,8 +77,18 @@ class GridSiLU:
             # On six latitudes only the three degree-two legs can alias.
             value += self.alias*degree_two**2/4
             jac += self.alias*degree_two/2
-        return ((v[2] + (v[0]+v[1]).min(value)).upper(),
-                (j[2] + (j[0]+j[1]).min(jac)).upper())
+        if self.poly is not None:
+            one, two = (x[3:7], x[7:]) if self.local else (x[1:4], x[4:])
+            av, aj = self.poly.bound(x[0], norm(one)+error, norm(two)+error)
+            d = self.poly.degree
+            tail = p*point*(point/arb.pi())**(d-1)/2
+            value = value.min(av + tail*rms)
+            jac = jac.min(aj + (d+1)*tail*a)
+        # SiLU(t)-t/2 has slope at most |t|/2 and curvature at most 1/2.
+        s, a, p, ds, dp = self.scales
+        table = self.linear + (dp*(s+ds) + p*ds)*(s+ds)*radius
+        return ((v[2].min(table*radius) + (v[0]+v[1]).min(value)).upper(),
+                (j[2].min(table + p*ds*a*radius) + (j[0]+j[1]).min(jac)).upper())
 
     def _gain(self, x, gain, first):
         # Separate the derivative at the scalar mode times the identity.
@@ -84,7 +105,7 @@ class GridSiLU:
             limits.append(slope*(1+p*ds+dp*(s+ds)) + gain*deviation/2)
         return maximum(limits).min(first*gain)
 
-    def __call__(self, x, twist=None):
+    def __call__(self, x, twist=None, *, fixed_pose=False):
         if self.local != (twist is not None):
             raise ValueError("A relative frame speed is required exactly for local inputs.")
         u = _apply(self.s, x.a)
@@ -93,7 +114,7 @@ class GridSiLU:
         u[0] *= s
         a = _apply(self.p, u)
         radii = [norm(col) for col in x.v.T]
-        defects = [self._defects(col) for col in x.v.T]
+        defects = [] if fixed_pose else [self._defects(col) for col in x.v.T]
         dr = hypot(v for v, _ in defects)
         dg = hypot(j*norm(x.j[..., k]) for k, (_, j) in enumerate(defects))
         # Exact projection uses weighted L2. For its table error only a
@@ -103,7 +124,7 @@ class GridSiLU:
         first, second, _ = _derivatives([None], (s+ds)*radius, False)
         gain = p*(b+ds) + dp*(s+ds)
         lip, curve = self._gain(x, gain, first), second*gain*(s+ds)
-        if self.local:
+        if self.local and not fixed_pose:
             # Subtract the Haar average before differentiating the pulled-back
             # action. Its commutator vanishes. The generator has norm two
             # on both the output and the input of this degree-two map.

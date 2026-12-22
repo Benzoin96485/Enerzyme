@@ -20,6 +20,26 @@ python -m scripts.rotation_orbit.resolution --fp64-tables --local 24 --world 24 
 python -m scripts.rotation_orbit.directions --directions 146 --residual 0.01
 ```
 
+### Place a lower bound on the worst rotation difference
+
+```bash
+python -m scripts.rotation_orbit.orientation v2 --enclose both
+python -m scripts.rotation_orbit.orientation efa --directions 26 > pair.json
+python -m scripts.rotation_orbit.orientation efa --directions 26 --replay pair.json --enclose both --bits 320
+python -m scripts.rotation_orbit.orientation v3 --ethanol ethanol.pt model.pt --batch-size 4 --enclose force
+```
+
+Keep one JSON record per replay file. The search compares pairs of poses
+and refines the best energy and force pairs independently. Only the
+interval replay certifies a difference. The lower endpoint is a lower
+bound on the orbit diameter. Use the matching whole-orbit analysis for
+an upper bound. For ethanol multiply both endpoints by the recorded
+`scale` to compare to the physical units in `validation`.
+
+To isolate the energy head in the 50-frame training audit, run
+`python -m scripts.rotation_orbit.readout ethanol.pt model.pt`. For CUDA
+append `--device cuda` and set `CUBLAS_WORKSPACE_CONFIG=:4096:8` first.
+
 For the original EquiformerV3 cross-check run
 
 ```bash
@@ -186,6 +206,16 @@ pairwise bounds double the radii by the triangle inequality.
   $\|W^{-1/2}u\|\|W^{1/2}u\|\le(b+1/b)/2$ by the Kantorovich inequality.
   The actual matrix interpolates between that projector and the identity
   because $\|y\|\le1$.
+  For $v=Px$ an additional squared floor is the minimum of
+  $s^2-2\|Wv\|t+w_{\min}t^2$ over $0\le t\le r$. Keep the larger floor.
+  Using $d$ for this improved denominator floor, a second estimate on
+  the first derivative comes from the same convex combination,
+  $L\le a[\epsilon+(\|v\|+r)(\|Wv\|+w_{\max}r)]/d^3$.
+  The $\epsilon$ term bounds the identity component. For the Jacobian
+  difference, compare $J/s-v(v^\top WJ)/s^3$ at the two values with
+  the same centered reference tangent $J$. Bound differences of
+  $1/s$ and $1/s^3$ using the denominator floor, keeping the norm of
+  $v^\top WJ$ where it occurs. Add $Lg$ for the tangent change.
 * For a bilinear map $B$ with gain $M$ the input contribution is bounded by
   $M(\|x\|r_y+\|y\|r_x+r_xr_y)$. The derivative uses this expansion for
   $(J_x,y)$ and $(x,J_y)$. Shared gates permit maxima of the appropriate

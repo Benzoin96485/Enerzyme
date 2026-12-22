@@ -121,7 +121,7 @@ def swiglu(x, width):
     return multiply(activate(x.part(slice(width))), x.part(slice(width, 2 * width)))
 
 
-def geometry(pos, offset, i, j, basis, jd, *, cutoff=5, power=5):
+def geometry(pos, offset, i, j, basis, jd, *, cutoff=5, power=5, tables=None):
     n = pos.size
     vec = zeros((n + 1, 3))
     vec[0] = pos[j] + offset - pos[i]
@@ -135,14 +135,15 @@ def geometry(pos, offset, i, j, basis, jd, *, cutoff=5, power=5):
     c = arb(basis.coeff.item())
     rb = np.array([(c * z * z).exp() for z in dx], dtype=object)
     rbf = Jet(np.vstack([rb, dr[:, None] * (2 * c * dx * rb)]))
+    frame = Frame(vec, jd, tables=tables)
     if power is None:
         # The source program does not consume a radial window.
-        return Frame(vec, jd), None, rbf
+        return frame, None, rbf
     t = r / cutoff
     a, b, c = (power + 1) * (power + 2) // 2, power * (power + 2), power * (power + 1) // 2
     w = 1 - t**power * (a - b * t + c * t * t)
     dw = -(arb(power * a) / cutoff) * t**(power - 1) * (1 - t) ** 2 * dr
-    return Frame(vec, jd), Jet(np.hstack(([w], dw)).reshape(n + 1, 1)), rbf
+    return frame, Jet(np.hstack(([w], dw)).reshape(n + 1, 1)), rbf
 
 
 def radial(block, rbf, src, dst):

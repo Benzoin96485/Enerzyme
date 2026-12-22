@@ -99,7 +99,7 @@ the geometric assumptions.
 The following results cover 50 fixed validation geometries. Each
 ``observed`` maximum compares the original orientation with 64 sampled
 rotations in CPU FP64. The proof columns use 256-bit Arb arithmetic.
-The runtime of one propagation was about 104 seconds per CPU core at
+The runtime of one propagation was about 98 seconds per CPU core at
 the median, excluding the rotation probes and optional second pass.
 
 .. list-table::
@@ -111,20 +111,41 @@ the median, excluding the rotation probes and optional second pass.
      - Largest observed energy gap
      - Largest observed force gap
    * - Stored
-     - 3.87
-     - 407
+     - 1.75
+     - 134
      - 3.22e-6
      - 2.22e-5
    * - Rebuilt
-     - 4.25e-7
-     - 6.21e-5
+     - 1.53e-7
+     - 1.78e-5
      - 1.57e-13
      - 1.52e-12
 
-The stored-grid force bound is too loose to estimate typical errors.
+The earlier median force bounds were 407 and 6.21e-5 respectively.
+The two runs used the same checkpoint and rotation probes. The
+stored-grid force bound remains too loose to estimate typical errors.
 At the original orientations, rebuilding the grids changed the predictions
 by at most 6.47e-6 kcal/mol and 1.66e-5 kcal/mol/Å in CPU FP64.
 The force metric here is the norm over all atoms and components.
+
+Check a pair of poses independently
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit.orientation v3 --ethanol ethanol.pt model.pt --batch-size 4 > poses.json
+   python -m scripts.rotation_orbit.orientation v3 --ethanol ethanol.pt model.pt --replay poses.json --enclose both
+
+At validation offset zero with the stored grids, the largest of the
+64 original force differences was :math:`1.604\,10^{-5}` kcal/mol/Å.
+Searching over pairs and verifying their difference in interval arithmetic
+gives a lower bound of :math:`2.1431\,10^{-5}` on the orbit diameter.
+Multiply the reported model units by :math:`\sigma=26.90404\ldots`
+for this checkpoint. The uniform upper bound on that frame fell from
+432.58 to 141.77 kcal/mol/Å with the refined normalization estimates.
+The lower endpoint establishes an attainable discrepancy while leaving
+considerable uncertainty about the worst case. See
+:doc:`recipe_nonpolynomial` for the replay procedure.
 
 Check the arithmetic and the selected kernels
 ---------------------------------------------
@@ -294,6 +315,33 @@ Both unmasked routines went from about :math:`6\,10^{-7}` in FP32 to
 roughly :math:`3\,10^{-3}` under FP16 autocast. The upstream unmasked
 routine detaches its result. The test compares one forward matrix,
 and makes no claim about upstream force or training errors.
+
+Distinguish readout values from their derivatives
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: bash
+
+   export CUBLAS_WORKSPACE_CONFIG=:4096:8
+   python -m scripts.rotation_orbit.readout ethanol.pt model.pt
+   python -m scripts.rotation_orbit.readout ethanol.pt model.pt --device cuda
+
+With summed features :math:`h(R)` and affine energy
+:math:`w^\top h(R)+b`, the force is :math:`-J_h^\top w`.
+The ``values`` control rounds the features to FP16 and passes the
+incoming derivative through unchanged. The ``feature`` control has
+identical forward features but the backward cast also rounds the
+incoming weight vector. Compare these to rounding just the weights
+(``weight``), autocasting only the head (``amp``) and ordinary ``fp32``.
+
+In one deterministic 50-frame batch on both CPU and V100, ``values``
+preserved the FP32 forces exactly. The other three interventions gave
+identical forces to one another on each device. On V100 the maximum
+rotation difference over 16 rotations moved from 0.000488 to 0.000501
+kcal/mol/Å. Yet 585 of 1350 force components and 39 of 129121 force-loss
+gradient components changed by more than :math:`10^{-4}(1+|x_{\rm FP32}|)`.
+The force-loss gradients of ``amp`` and ``weight`` differed only on the
+readout weight itself (norm :math:`4.29\,10^{-6}`). Check changes from
+the reference execution as well as the rotation differences.
 
 Check stochastic symmetry separately
 -------------------------------------
