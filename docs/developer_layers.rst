@@ -4,7 +4,7 @@ Pipeline analysis and shared layer operations
 Work outside the Core
 ---------------------
 
-Use ``python -m scripts.profile_layers --inventory --out inventory.json``
+Use ``enerzyme audit layers --inventory --out inventory.json``
 to check registered default stacks. In ``test/fixtures/validation/layer_inventory.json``
 there are 67 preset names and 65 nonempty stacks. ``RangeSeparation`` appears
 in all 65. ``RandomAtomEmbedding`` appears in 54, ``BesselRBF`` in 23

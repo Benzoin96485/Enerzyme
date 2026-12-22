@@ -1,19 +1,19 @@
 """Inventory preset layer stacks and profile CUDA work before, inside and after the Core."""
 
 import argparse
-from collections import defaultdict
 from contextlib import ExitStack
 import gc
 import json
 from pathlib import Path
 import random
-from unittest.mock import patch
 
 import numpy as np
 import torch
 
-from enerzyme.diagnostics.harness import build, measure_energy_forces, hcg_batch
-from scripts.profile_equivariant import SEED, ROTATION, activities, breakdown, molecular_batch, _finite
+from enerzyme.diagnostics.audit.layers import inventory, plans
+from enerzyme.diagnostics.harness import build, measure_energy_forces, hcg_batch, force_step
+from enerzyme.diagnostics.profiling import cuda_breakdown, _finite
+from scripts.profile_equivariant import SEED, ROTATION, molecular_batch
 
 
 MODELS = (
@@ -31,43 +31,6 @@ MODELS = (
 )
 
 
-def inventory():
-    """Each preset appears once per layer name regardless of the number of instances."""
-    from enerzyme.models.presets import available_architectures, default_params
-
-    users = defaultdict(list)
-    counts = defaultdict(int)
-    stacks = {}
-    for name in available_architectures():
-        _, layers = default_params(name)
-        stack = [layer["name"] for layer in layers]
-        stacks[name] = stack
-        for kind in stack:
-            counts[kind] += 1
-        for kind in dict.fromkeys(stack):
-            users[kind].append(name)
-    return {
-        "presets": len(stacks),
-        "stacks": stacks,
-        "layers": {kind: {"calls": counts[kind], "presets": names} for kind, names in sorted(users.items())},
-    }
-
-
-def targets(model):
-    for prefix, seq in (("pre", model.pre_sequence), ("post", model.post_sequence)):
-        for k, layer in enumerate(seq):
-            yield f"{prefix}/{k}.{type(layer).__name__}", layer, "forward"
-    yield "core", model, "_forward"
-
-
-def summarize(rows):
-    groups = defaultdict(float)
-    for key, value in rows["percent"].items():
-        groups[key.split("/")[0]] += value
-    rows["phases"] = {key: round(value, 3) for key, value in groups.items()}
-    return rows
-
-
 def profile(name, batch, repeats):
     torch.manual_seed(SEED)
     random.seed(SEED)
@@ -80,26 +43,11 @@ def profile(name, batch, repeats):
             p.requires_grad_(training and enabled)
         ms, peak, out = measure_energy_forces(model, batch, training, repeats)
         _finite(model, out)
-        model.zero_grad(set_to_none=True)
-        torch.cuda.synchronize()
-        scopes = []
-        with ExitStack() as labels, torch.profiler.profile(
-            activities=[torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA]
-        ) as trace:
-            for key, module, method in targets(model):
-                scopes.append(key)
-                wrapper = torch.profiler.record_function("enerzyme/" + key)(getattr(module, method))
-                labels.enter_context(patch.object(module, method, wrapper))
-            out = model({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
-            if training:
-                (out["E"].square().mean() + out["Fa"].square().mean()).backward()
-            torch.cuda.synchronize()
-        _finite(model, (out["E"], out["Fa"]))
-        row = summarize(breakdown(activities(trace), layers=scopes))
+        row = cuda_breakdown(model, lambda: force_step(model, batch), batch["Ra"].device, "layers")
         row["median_ms"], row["peak_allocated_mib"] = round(ms, 3), round(peak, 2)
         result[label] = row
         print(name, label, row["phases"], flush=True)
-        del out, trace
+        del out
         gc.collect()
     return result
 
@@ -122,9 +70,7 @@ def main():
     if args.inventory:
         report = inventory()
     elif args.plans:
-        from enerzyme.models.mp.fusion import explain_layers
-
-        report = {name: explain_layers(build(name)) for name in args.only}
+        report = plans(args.only)
     else:
         torch.set_num_threads(2)
         torch.set_float32_matmul_precision("highest")

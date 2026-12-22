@@ -14,7 +14,7 @@ from enerzyme.certification import certify
 from enerzyme.models.mp.nonlocal_ import EFABlock
 from enerzyme.models.presets import default_params
 from enerzyme.diagnostics.harness import build, make_batch, random_molecules, with_core_params
-from .preset_orbits import _poses, _run
+from enerzyme.diagnostics.audit.orbits import _poses, _run
 
 
 def make_model(name, backend, integration, count, exits):

@@ -201,8 +201,8 @@ parameters. Run the following commands from the repository root.
 
 .. code-block:: bash
 
-   python -m scripts.profile_layers --inventory --out inventory.json
-   python -m scripts.profile_layers --plans --only physnet schnet so3lr --out plans.json
+   enerzyme audit layers --inventory --out inventory.json
+   enerzyme audit layers --plans --only physnet schnet so3lr --out plans.json
    python -m scripts.profile_layers --only schnet physnet so3lr --out small.json
    python -m scripts.profile_layers --hcg-frame 0 --out large.json
 

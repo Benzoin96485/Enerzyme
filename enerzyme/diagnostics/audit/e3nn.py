@@ -1,6 +1,6 @@
 """Compare scripted e3nn checkpoints and public dual execution on one CPU thread.
 
-Run with python -m scripts.check_e3nn_dispatch --out e3nn_dispatch.json.
+Run with enerzyme audit e3nn --out e3nn_dispatch.json.
 The backend records Dynamo graphs and executes their FX operators directly.
 """
 import argparse
@@ -81,14 +81,14 @@ def check(name):
     return result
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="enerzyme audit e3nn", description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--models", nargs="+", choices=CASES, default=list(CASES))
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     torch.set_num_threads(1)
     report = {
-        "command": "python -m scripts.check_e3nn_dispatch --out e3nn_dispatch.json",
+        "command": "enerzyme audit e3nn --out e3nn_dispatch.json",
         "torch": str(torch.__version__), "e3nn": e3nn.__version__, "device": "cpu", "threads": 1,
         "reference": "Default preset built directly with the original scripted e3nn generator, seed 21.",
         "candidate": "Public build_model, strict checkpoint load with assign=True, then deepcopy.",

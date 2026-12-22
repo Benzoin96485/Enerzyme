@@ -14,6 +14,8 @@ _CHECKS = {
     "forces": "compare eager and compiled energy, forces and parameter gradients",
     "response": "probe force response at known coordinate derivative cuts",
     "mesh": "calibrate and replay periodic mesh evaluation on a triclinic control",
+    "layers": "inspect the registry or explain individual preset layer stacks",
+    "e3nn": "compare scripted, eager and traced e3nn contractions",
 }
 
 

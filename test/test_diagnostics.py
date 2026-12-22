@@ -81,9 +81,21 @@ def test_benchmark_frames_and_profile(tmp_path, monkeypatch, capsys):
     stats = json.loads(capsys.readouterr().out)
     assert len(stats["profile"]["operations"]) == 3
     assert stats["metadata"]["input"] == "synthetic"
-    for extra in [[], ["--atoms", 3, "--dataset", path], ["--profile", -2, "--atoms", 3]]:
+    for extra in [[], ["--atoms", 3, "--dataset", path], ["--profile", -2, "--atoms", 3],
+                  ["--atoms", 3, "--breakdown", "layers"]]:
         with pytest.raises(SystemExit, match="2"):
             _run(monkeypatch, *args, *extra)
+
+
+def test_layer_inventory_and_plan(tmp_path, monkeypatch, capsys):
+    assert _run(monkeypatch, "audit", "layers", "--inventory") == 0
+    inventory = json.loads(capsys.readouterr().out)
+    assert "schnet" in inventory["stacks"] and "Core" in inventory["layers"]
+    path = tmp_path / "plan.json"
+    assert _run(monkeypatch, "audit", "layers", "--only", "schnet", "--plans", "--out", path) == 0
+    assert json.loads(path.read_text())["schnet"]
+    with pytest.raises(SystemExit, match="2"):
+        _run(monkeypatch, "audit", "layers", "--only", "schnet")
 
 
 def test_calibration_and_diagnostics_with_checkpoint(tmp_path, monkeypatch):

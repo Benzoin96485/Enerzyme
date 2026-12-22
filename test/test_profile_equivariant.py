@@ -1,7 +1,7 @@
 """Profiler accounting checks using synthetic Kineto event trees on CPU."""
 import pytest
 
-from scripts.profile_equivariant import Activity, breakdown
+from enerzyme.diagnostics.profiling import Activity, breakdown
 
 
 def cpu(name, start, end, correlation=0, seq=-1, thread=1, origin=0):

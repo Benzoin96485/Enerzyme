@@ -36,7 +36,7 @@ to opt into this dispatch. To use FX graphs even in eager execution, set
 :code:`test/fixtures/validation/e3nn_dispatch.json` include the optional
 dual mode for E2Former, E2Former-LSR, TACE, TECE, EquFlash and Equiformer.
 They check graph capture and gradients using a recording backend. Run
-:code:`python -m scripts.check_e3nn_dispatch --out e3nn_dispatch.json`
+:code:`enerzyme audit e3nn --out e3nn_dispatch.json`
 from the checkout to reproduce them.
 
 On PyTorch 2.13, ordinary CPU Inductor uses scalar C++ kernels for force

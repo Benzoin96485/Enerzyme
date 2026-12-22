@@ -26,13 +26,15 @@ def _profile(run, device, count):
     return dict(ranked_by=metric, operations=sorted(rows, key=lambda row: -row[metric])[:count])
 
 
-def benchmark(model, data, *, mode="eval", repeats=10, warmup=3, profile=0, seed=419):
+def benchmark(model, data, *, mode="eval", repeats=10, warmup=3, profile=0, seed=419, breakdown=None):
     """Measure an isolated model copy. Input construction and profiling are outside the timed loop.
 
     Modes are eval, frozen (disable parameter gradients) and train (include
     a backward pass on mean(E²)+mean(Fa²), without an optimizer update).
     CUDA timing synchronizes each sample and resets peak allocation counters.
     The process peak includes the source and benchmark model copies.
+    A breakdown by layers or approximate stages collects CUDA activities
+    on an extra step. Its percentages represent summed device activity.
     """
     import torch
 
@@ -49,6 +51,8 @@ def benchmark(model, data, *, mode="eval", repeats=10, warmup=3, profile=0, seed
     data = molecular_graph(data)
     net = _copy_model(model).eval()
     device, dtype = _format(net)
+    if breakdown is not None and (device.type != "cuda" or breakdown not in ("layers", "stages")):
+        raise ValueError("Use breakdown='layers' or 'stages' on a CUDA model with Kineto support.")
     net.train(mode == "train")
     if mode == "frozen":
         net.requires_grad_(False)
@@ -78,6 +82,10 @@ def benchmark(model, data, *, mode="eval", repeats=10, warmup=3, profile=0, seed
                       last_force_norm=float(forces.double().norm()))
         if profile:
             result["profile"] = _profile(run, device, profile)
+        if breakdown:
+            from .profiling import cuda_breakdown
+
+            result["breakdown"] = dict(group=breakdown, **cuda_breakdown(net, run, device, breakdown))
         return result
 
 
@@ -94,6 +102,8 @@ def add_arguments(subparsers):
     parser.add_argument("--repeats", type=int, default=10)
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--profile", type=int, default=0, metavar="N", help="report the N costliest operators")
+    parser.add_argument("--breakdown", choices=("layers", "stages"),
+                        help="attribute CUDA activity to execution layers or approximate computation stages")
 
 
 def _inputs(args, model):
@@ -125,7 +135,7 @@ def run(args):
         with args.output.open("x", encoding="utf8") if args.output else nullcontext() as file:
             for frame, graph in _inputs(args, model):
                 result = benchmark(model, graph, mode=args.mode, repeats=args.repeats, warmup=args.warmup,
-                                   profile=args.profile, seed=args.seed)
+                                   profile=args.profile, seed=args.seed, breakdown=args.breakdown)
                 meta = result["metadata"]
                 meta.update(frame=frame, input="synthetic" if args.atoms else "dataset")
                 if args.output or args.json:
@@ -139,6 +149,10 @@ def run(args):
                         key = result["profile"]["ranked_by"]
                         for row in result["profile"]["operations"]:
                             print(f"{row['operator']}  {row['calls']} calls  {row[key]:.4g} {key}")
+                    if args.breakdown:
+                        print("Percent of summed CUDA activity")
+                        for key, value in result["breakdown"]["percent"].items():
+                            print(f"{key}  {value:.3g}%")
     except (OSError, ValueError, TypeError, RuntimeError, KeyError, ImportError, yaml.YAMLError) as error:
         parser.error(str(error))
     return 0
