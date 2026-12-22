@@ -38,6 +38,7 @@ def _accumulate_radial(gradient, diff, distance, slope, start, stop, bohr):
 class D3Coordination(torch.autograd.Function):
     @staticmethod
     def forward(ctx, positions, radii, rows, bohr, cutoff, k1):
+        """Accumulate the D3 coordination number for each atom in row blocks."""
         ctx.save_for_backward(positions, radii)
         ctx.options = rows, bohr, cutoff, k1
         ctx.fused = cutoff is None and md_cuda_enabled(positions)
@@ -127,6 +128,7 @@ class D3Potential(torch.autograd.Function):
     """
     @staticmethod
     def forward(ctx, positions, features, r2r4, rows, bohr, cutoff, params):
+        """Apply the damped dispersion kernel to the atomic features in row blocks."""
         ctx.save_for_backward(positions, features, r2r4)
         ctx.fused = cutoff is None and md_cuda_enabled(positions)
         ctx.options = rows, bohr, cutoff, params

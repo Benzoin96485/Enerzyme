@@ -54,6 +54,7 @@ def _scalar_cubic(X, PAIR, W, OUT, DX, N, TERMS: tl.constexpr, CHANNELS: tl.cons
 class ScalarProduct(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x, pairs, weight):
+        """Evaluate the scalar cubic and retain its Jacobian for the force calculation."""
         x = x.contiguous()
         out = x.new_empty(x.shape[:2])
         jac = torch.empty_like(x)

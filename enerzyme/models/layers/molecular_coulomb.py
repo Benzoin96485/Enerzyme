@@ -41,6 +41,7 @@ class MolecularCoulombTail(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, positions, charges, radius):
+        """Compute the potential from charges outside the shielding radius."""
         q = charges.reshape(len(positions), -1).to(torch.promote_types(charges.dtype, positions.dtype))
         result = torch.empty_like(q)
         rows = molecular_block_rows(positions)
@@ -97,6 +98,7 @@ class MolecularChargePotential(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, positions, charges, batch_seg, radial_kernel, cutoff):
+        """Apply the radial kernel to charges within each molecule."""
         result = torch.empty_like(charges)
         rows = molecular_block_rows(positions, bytes_per_pair=20 * positions.element_size())
         for start in range(0, len(positions), rows):
