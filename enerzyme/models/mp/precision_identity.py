@@ -1,0 +1,68 @@
+"""Stable identities for offline precision reports and replay."""
+
+from dataclasses import fields, is_dataclass
+from enum import Enum
+from functools import partial
+from hashlib import sha256
+import json
+from numbers import Integral, Real
+
+import torch
+
+
+def _name(obj):
+    return f"{obj.__module__}.{obj.__qualname__}"
+
+
+def _dump(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _option(value):
+    """Canonicalize published layout, numerical options and operator choices."""
+    if isinstance(value, Enum):
+        return [_name(type(value)), value.name]
+    if value is None or isinstance(value, (str, bool)):
+        return value
+    if isinstance(value, Integral):
+        return int(value)
+    if isinstance(value, Real):
+        return ["real", float(value).hex()]
+    if isinstance(value, torch.dtype):
+        return ["dtype", str(value)]
+    if isinstance(value, dict):
+        return ["dict", sorted(([_option(k), _option(v)] for k, v in value.items()), key=_dump)]
+    if isinstance(value, (set, frozenset)):
+        return ["set", sorted(map(_option, value), key=_dump)]
+    if isinstance(value, (list, tuple)):
+        return [_name(type(value)), list(map(_option, value))]
+    if isinstance(value, partial):
+        return ["partial", _option(value.func), _option(value.args), _option(value.keywords)]
+    if is_dataclass(value) and not isinstance(value, type):
+        return [_name(type(value)), [[f.name, _option(getattr(value, f.name))] for f in fields(value) if f.init]]
+    if callable(value) and hasattr(value, "__qualname__") and hasattr(value, "__module__"):
+        return ["function", _name(value)]
+    # Parameters, registered buffers and module types have separate identities.
+    # Do not use repr, which can include process addresses or device ordinals.
+    return [_name(type(value))]
+
+
+def _module_options(module):
+    options = {name: _option(value) for name, value in vars(module).items()
+               if not name.startswith("_") and name != "adapted_relevant_fields"}
+    # Some reduction layers add identity aliases lazily on first use.
+    if hasattr(module, "_name_mapping"):
+        options["_aliases"] = {k: v for k, v in module._name_mapping.items() if k != v}
+    return options
+
+
+def options_digest(model):
+    """Include non-tensor choices such as cutoffs, activations and smoothing."""
+    options = {key: _module_options(layer) for key, layer in model.named_modules()}
+    return sha256(_dump(options).encode()).hexdigest()
+
+
+def policy_digest(report):
+    """Detect incomplete records or accidental edits on JSON round trips."""
+    keys = ("format", "status", "source", "design", "candidates", "selected", "selected_model")
+    return sha256(_dump({key: report.get(key) for key in keys}).encode()).hexdigest()

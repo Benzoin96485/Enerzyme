@@ -66,6 +66,33 @@ def _weights(path):
     return info
 
 
+def _match_storage(model, state):
+    """Load mixed FP32/FP64 states without rounding or promoting the whole net.
+
+    The first matrix parameter sets the input precision convention. Nonpersistent
+    buffers follow this precision. Keep per-tensor storage for persistent state,
+    including any learned scalar scales or fixed quadrature tables.
+    """
+    import torch
+
+    storage = {}
+    primary = None
+    for name, live in model.state_dict(keep_vars=True).items():
+        if not live.is_floating_point() or name not in state:
+            continue
+        dtype = state[name].dtype
+        if dtype not in (torch.float32, torch.float64):
+            raise ValueError("Specify a load dtype to convert a checkpoint outside FP32/FP64.")
+        if storage.setdefault(id(live), dtype) != dtype:
+            raise ValueError("Inconsistent checkpoint dtypes for a shared tensor.")
+        if primary is None and isinstance(live, torch.nn.Parameter) and live.ndim >= 2:
+            primary = dtype
+    primary = primary or next(iter(storage.values()), torch.float32)
+    # Use the normal module conversion path so aliases and nonpersistent
+    # harmonic tables follow the same rules as Module.to().
+    model._apply(lambda t: t.to(dtype=storage.get(id(t), primary)) if t.is_floating_point() else t)
+
+
 def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=None, device="cpu",
                weights="inference"):
     """Build an eval model from a preset, Modelhub YAML or standalone recipe.
@@ -98,9 +125,9 @@ def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=N
         info = upgrade_checkpoint(model, _weights(checkpoint))
         state = info["model_state_dict"]
         if dtype is None:
-            # Do not load a trained FP64 checkpoint through an FP32 copy.
-            dtype = torch.float64 if any(v.dtype == torch.float64 for v in state.values()) else torch.float32
-        model.to(dtype=dtype)
+            _match_storage(model, state)
+        else:
+            model.to(dtype=dtype)
         model.load_state_dict(state, strict=True)
         label = "stored"
         if weights == "inference" and "ema_state_dict" in info:

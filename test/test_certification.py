@@ -324,3 +324,22 @@ def test_unmodified_layer_examples_and_member_norms(source):
     result = certify(model, dict(molecule(), Q=0.), method="sampled", pairs=1)
     assert result.status == "sampled"
     assert result.evidence["members"] == (4 if "ensemble" in source else 1)
+
+
+def test_checkpoint_does_not_promote_an_entire_model_for_one_scalar(tmp_path):
+    from enerzyme.models.mp.recipe.precision_report import _format
+
+    source = load_model("spookynet", init_seed=105)
+    source.pre_sequence[2].double()
+    with torch.no_grad():
+        next(source.pre_sequence[2].parameters()).flatten()[0] = 1.+2.**-39
+    checkpoint = tmp_path / "mixed.pt"
+    torch.save(source.state_dict(), checkpoint)
+    model = load_model("spookynet", checkpoint=checkpoint)
+    assert _format(model)[1] == torch.float32
+    for name, tensor in source.state_dict().items():
+        other = model.state_dict()[name]
+        assert other.dtype == tensor.dtype and torch.equal(tensor, other)
+    assert certify(model, dict(molecule(), Q=1., S=1.), method="sampled", pairs=2).status == "sampled"
+    single = load_model("spookynet", checkpoint=checkpoint, dtype=torch.float32)
+    assert {p.dtype for p in single.parameters()} == {torch.float32}

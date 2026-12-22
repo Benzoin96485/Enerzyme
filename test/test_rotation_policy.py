@@ -113,3 +113,43 @@ def test_cli_calibrate_and_apply(tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(sys, "argv", [*args, *flags])
         with pytest.raises(SystemExit, match="2"):
             main()
+
+
+def test_replay_checks_options_and_completed_evidence():
+    from copy import deepcopy
+
+    model = Harmonic().eval()
+    _, report = compile_rotation_precision(model, DATA, **OPTIONS)
+    assert report["status"] == "statistical_pass"
+    with pytest.raises(ValueError, match="program"):
+        apply_rotation_precision(Harmonic(fragile=True).eval(), report)
+    with model.register_forward_hook(lambda *args: None):
+        with pytest.raises(ValueError, match="hooks"):
+            apply_rotation_precision(model, report)
+    for mutate in ("thresholds", "counts", "frames", "candidate"):
+        altered = deepcopy(report)
+        if mutate == "thresholds":
+            altered["design"]["thresholds"]["rotation_Fa"] = 1.e-8
+        elif mutate == "counts":
+            altered["design"]["pairs"] += 10
+        elif mutate == "frames":
+            altered["design"]["graph_sha256"].pop()
+        else:
+            row = next(c for c in altered["candidates"] if c["name"] == report["selected"])
+            row["validation"]["complete"] = False
+        with pytest.raises(ValueError, match="edited"):
+            apply_rotation_precision(model, altered)
+
+
+def test_replay_detects_semantic_change_on_equal_weights():
+    from dataclasses import replace
+
+    from enerzyme.certification import load_model
+    from enerzyme.models.mp.rotation_precision import _identity
+
+    model = load_model("spinconv", init_seed=105)
+    old = _identity(model)
+    model.embed.projection = replace(model.embed.projection, angular_smoothing=1.e-4)
+    new = _identity(model)
+    assert old["tensors_sha256"] == new["tensors_sha256"]
+    assert old["options_sha256"] != new["options_sha256"]
