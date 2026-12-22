@@ -179,9 +179,9 @@ def test_fp64_accumulation_and_two_downcasts_have_separate_budgets():
     _check(analyze(average, elementary_units=4, adjoint_transfer=True))
 
 
-def test_unmarked_live_promotions_and_nonreal_precision_still_refused():
+def test_unmarked_live_promotions_and_mixed_components_still_refused():
     for fn in (lambda x: (x.double()+x).float(), lambda x: x.bfloat16().float(),
-               lambda x: (x.double() + x.double()).sum(), lambda x: torch.complex(x, x).abs()):
+               lambda x: (x.double() + x.double()).sum(), lambda x: x.to(torch.complex128).abs().float()):
         with pytest.raises(ValueError, match="Mixed"):
             analyze(fn, elementary_units=4)
 
@@ -347,3 +347,33 @@ def test_roundoff_discrete_bin_certification():
     for value in (1.5, 1 << 63, -(1 << 64)):
         with pytest.raises(ValueError, match="int64 index"):
             cast.run(balls(torch.full_like(x, float(value))))
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("fn", [
+    lambda x: torch.complex(x, x).abs(),
+    lambda x: torch.angle(torch.complex(x, x+2.)),
+    lambda x: (torch.complex(x, x.sin()) @ torch.complex(x, x.cos()).mH).real,
+    lambda x: torch.view_as_real(torch.complex(x, x.cos())/(1.+x.square())).square(),
+    lambda x: torch.view_as_complex(torch.stack([x, 1.+x], -1)).conj().imag.sin(),
+])
+def test_complex_pairs_preserve_real_gradients(fn, dtype):
+    report = analyze(fn, dtype=dtype, elementary_units=8, adjoint_block_size=3)
+    assert report["propagated"]["status"] == "conditional", report["propagated"]
+    assert report["real_reference"]["complex_pairs"]
+    assert report["observed"]["Fa"]["frobenius"] < (1.e-4 if dtype == torch.float32 else 1.e-12)
+    _check(report)
+
+
+def test_unsupported_complex_cases_are_explicit():
+    def mutate(x):
+        t = torch.complex(x, 1.+x)
+        t.real.add_(1.)
+        return t.abs()
+
+    with pytest.raises(ValueError, match="read-only"):
+        analyze(mutate)
+    with pytest.raises(ValueError, match="branch cut"):
+        analyze(lambda x: torch.angle(torch.complex(-x.abs(), x-x)))
+    with pytest.raises(ValueError, match="real divisors"):
+        analyze(lambda x: (torch.complex(x, x) / torch.complex(x, x+2.)).real)

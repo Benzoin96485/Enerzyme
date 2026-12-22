@@ -7,6 +7,7 @@ import numpy as np
 import torch
 
 from .roundoff_arithmetic import Arithmetic, _max, array, balls, definite, elementwise
+from .roundoff_complex import complex_operation
 from .roundoff_groups import cosine_guard, empty_maximum, maximum_comparisons, maximum_masks, subtract_extremum
 from .roundoff_layout import Layout, _argmin, _extremum, _fresh_storage, sorted_padding
 from .roundoff_scales import RowScales
@@ -273,7 +274,10 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
                     and t.device.type == "cpu" and not t.requires_grad and not isinstance(t, torch.nn.Parameter)):
                 # These are fixed stored operands, e.g. constant Wigner tables.
                 self.tables[n] = balls(t.to(dtype))
-        self.formats = {n: dtype if n in self.tables else _node_format(n) for n in aliases}
+        formats = {n: dtype if n in self.tables else _node_format(n) for n in aliases}
+        components = {torch.complex64: torch.float32, torch.complex128: torch.float64}
+        self.complex_nodes = {n for n, t in formats.items() if t in components}
+        self.formats = {n: components.get(t, t) for n, t in formats.items()}
         self.casts = {}
         self.grids = {}
         self.wide_tables = set()
@@ -292,6 +296,12 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
                 allowed.add(result)
                 self.wide_tables.add(n)
         conversion = n.target == torch.ops.aten._to_copy.default
+        self.complex_op = n in self.complex_nodes or any(t in self.complex_nodes for t in n.all_input_nodes)
+        if self.complex_op:
+            if n in self.mutated or n.op != "call_function":
+                raise ValueError("Complex values require read-only intermediate expressions.")
+            if conversion and inputs and inputs != {result}:
+                raise ValueError("Mixed component precision in a complex conversion.")
         if (result is not None and result not in allowed) or not inputs <= allowed:
             raise ValueError("Mixed or complex intermediate precision.")
         aten = torch.ops.aten
@@ -507,6 +517,10 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
             raise ValueError("Unsupported scaled arithmetic.")
         if self.index_buffers:
             args = self.initialized_args(op, args)
+        if self.complex_op:
+            result = complex_operation(self, op, args, kwargs)
+            if result is not NotImplemented:
+                return result
         result = self.layout(target, op, args, kwargs)
         if result is not NotImplemented:
             return result
@@ -597,7 +611,9 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
         if op == "addcmul":
             factor = self.scalar(kwargs.get("value", 1))
             return self.add(x, self.mul(self.mul(factor, a), b))
-        if op == "neg":
+        if op == "_neg_view" and self.written:
+            raise ValueError("A negated view requires a read-only alias.")
+        if op in ("neg", "_neg_view"):
             return self.negative(x)
         if op == "abs":
             return abs(x)

@@ -169,6 +169,7 @@ def _reference(graph, inputs, actual, bits, limit):
                             verified_maximum_masks=exact.verified_masks,
                             cosine_guards=exact.cosine_guards, zero_residuals=exact.zero_residuals,
                             fixed_grids=sorted(n.name for n in exact.grids),
+                            complex_pairs=sorted(n.name for n in exact.complex_nodes),
                             fp64_tables=sorted(n.name for n in exact.wide_tables),
                             fp64_reductions=sorted(n.name for n in exact.wide_reductions),
                             explicit_casts={n.name: str(t) for n, t in exact.casts.items()},
@@ -313,6 +314,10 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
         inputs = balls(x)
         reference, report["observed"], report["real_reference"] = _reference(
             graph, inputs, actual, bits, max_reference_bits)
+        if report["real_reference"]["complex_pairs"]:
+            report["arithmetic"]["complex"] = (
+                "Real pairs. Use four real products or dot products and two sums for multiplication, "
+                "componentwise division by real scalars, elementary complex magnitude and phase.")
         if elementary_units is not None:
             rounded = Interpreter(graph, x.dtype, elementary_units)
             try:

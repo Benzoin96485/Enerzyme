@@ -16,11 +16,18 @@ def elementwise(fn, *args):
 
 
 def balls(x):
+    if x.is_complex():
+        from .roundoff_complex import pack
+
+        if x.dtype not in (torch.complex64, torch.complex128):
+            raise ValueError("Expected real components in FP32 or FP64.")
+        x = x.detach().resolve_conj()
+        return pack(balls(x.real), balls(x.imag))
     if not x.is_floating_point():
-        return x.detach().cpu().numpy().copy()
+        return x.detach().cpu().resolve_neg().numpy().copy()
     if x.dtype not in (torch.float32, torch.float64) or not torch.isfinite(x).all():
         raise ValueError("Expected finite real FP32 or FP64 tensors.")
-    return elementwise(arb, x.detach().cpu().numpy())
+    return elementwise(arb, x.detach().cpu().resolve_neg().numpy())
 
 
 def definite(a, b, predicate):

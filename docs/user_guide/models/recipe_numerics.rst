@@ -245,6 +245,26 @@ to FP32. See ``explicit_casts``, ``fp64_tables`` and ``fp64_reductions``.
 Implicit promotions across live operands stop the analysis. Fixed
 ``linspace`` and ``logspace`` grids use the actual CPU knots in both replays.
 
+The interpreter represents supported complex intermediates with pairs of
+real enclosures. For :math:`a+ib` and :math:`c+id`, products and matrix
+products use :math:`(ac-bd)+i(ad+bc)`. A real divisor acts on each component.
+The conditional model charges magnitude and principal phase as elementary
+functions. The phase check requires a box disjoint from the nonpositive
+real axis. Complex writes and unsupported casts stop the replay.
+
+For direct one-dimensional grouped convolution with unit stride and
+dilation, each output in a group is
+:math:`y_{o,t}=b_o+\sum_{i,s}W_{o,i,s}x_{i,t+s}`. The input pullback
+is :math:`\bar x_{i,r}=\sum_{o,s}W_{o,i,s}\bar y_{o,r-s}` with zero
+extension of :math:`\bar y`. Group normalization uses the layer
+normalization formulas over the channels and spatial positions in each
+group. Global average pooling divides a full image sum by the number of
+positions and distributes the same fraction of its adjoint to each.
+These conditional formulas assume direct kernels. A library that uses
+a different algorithm needs a separate rounding analysis. For discrete
+binning, ``floor`` must have the same integer result throughout its interval.
+An undetermined longitude at a pole can prevent even a real comparison.
+
 An interval for :math:`\operatorname{atan2}(y,x)` may straddle the
 :math:`\pm\pi` cut when :math:`x<0` and :math:`0\in Y`. Both passes
 can then use :math:`\pi+\arctan(y/x)` modulo :math:`2\pi`
