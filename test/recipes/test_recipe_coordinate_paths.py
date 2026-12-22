@@ -17,6 +17,13 @@ def _model(name):
     return build_model(name, build_params={"block_backend": "recipe"}, verbose=0).eval()
 
 
+def test_bound_fragment_guard_rechecks_the_live_assignment():
+    model = _model("e2former_lsr")
+    model.blocks[model._force_topology_block].min_nodes += 1
+    with pytest.raises(ValueError, match="fragment assignment"):
+        require_gradient_consistency(analyze_symmetry(model))
+
+
 @pytest.mark.parametrize("name", [
     "so3lr", "facto", "geodite", "tace", "efa", "so3lr_efa", "e2former", "e2former_lsr",
     "e2former_v3", "e2former_v3_flash", "visnet_lsrm",

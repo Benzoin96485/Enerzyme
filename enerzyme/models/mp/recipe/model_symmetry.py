@@ -1097,8 +1097,10 @@ class _Pipeline:
                               min_nodes=graph.min_nodes_per_group, seed=graph.kmeans_random_state)
             else:
                 from ...e2former.stages import FragmentGraph
+                from .bind_e2former import _FragmentStep
 
-                _expect(type(graph) is FragmentGraph, "Expected the bounded fragment graph.")
+                expected = FragmentGraph if self.named["backend"] == "native" else _FragmentStep
+                _expect(type(graph) is expected, "Expected the bounded fragment graph.")
                 config = dict(mode=graph.mode, center="geometric", cutoff=graph.cutoff,
                               min_nodes=graph.min_nodes, seed=graph.random_state,
                               max_neighbors=graph.max_neighbors, exclude_self=True)
