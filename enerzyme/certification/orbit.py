@@ -62,6 +62,8 @@ def rigorous(model, data, fields, tolerance, *, bits=320, witness=None, search_r
         if "preset" in binding:
             assumptions.append("The registered named adapter faithfully describes the source. "
                                "The identity-pose transfer control is empirical.")
+        if {"Q", "S"} & graph.keys():
+            assumptions.append("Fixed charge and spin metadata are unused by the verified source.")
         energy = stages.pop("energy")
         evidence = dict(bits=bits, binding=binding, interior_edges=len(graph["idx_i"]),
                         output=energy, transfers=stages)

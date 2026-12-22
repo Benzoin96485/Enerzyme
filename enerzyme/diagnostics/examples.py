@@ -1,11 +1,11 @@
-"""List or copy the configuration examples and recipe schema in an installed Enerzyme."""
+"""List or copy installed configurations, a sample trajectory and the recipe schema."""
 
 from importlib.resources import files
 
 
 def catalog():
     root = files("enerzyme").joinpath("config")
-    result = {item.name: item for item in root.iterdir() if item.name.endswith(".yaml")}
+    result = {item.name: item for item in root.iterdir() if item.name.endswith((".yaml", ".extxyz"))}
     result.update({"recipes/" + item.name: item for item in root.joinpath("recipes").iterdir()
                    if item.name.endswith(".yaml") or item.name == "recipe.schema.json"})
     return result
@@ -14,7 +14,7 @@ def catalog():
 def add_arguments(subparsers):
     from pathlib import Path
 
-    parser = subparsers.add_parser("examples", description=__doc__, help="list or copy installed YAML examples")
+    parser = subparsers.add_parser("examples", description=__doc__, help="list or copy installed model and data examples")
     parser.add_argument("name", nargs="?", help="name from the list, e.g. recipes/vector.yaml")
     parser.add_argument("--match", help="only list filenames containing this text")
     parser.add_argument("--output", type=Path, help="write a new file instead of printing its contents")

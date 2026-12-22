@@ -24,6 +24,8 @@ def _data():
 
 
 def test_cli_catalog_and_template(tmp_path, monkeypatch, capsys):
+    assert _run(monkeypatch) == 0
+    assert "certify" in capsys.readouterr().out
     assert _run(monkeypatch, "examples", "--match", "painn") == 0
     assert "recipe_painn.yaml" in capsys.readouterr().out
     out = tmp_path / "my_model.yaml"
@@ -37,6 +39,17 @@ def test_cli_catalog_and_template(tmp_path, monkeypatch, capsys):
     assert "schnet,recipe,eval" in capsys.readouterr().out
     assert _run(monkeypatch, "audit", "migration", "painn", "--export-template", tmp_path / "template.yaml") == 0
     assert (tmp_path / "template.yaml").is_file()
+
+
+def test_installed_water_walkthrough(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "water.extxyz"
+    assert _run(monkeypatch, "examples", "water.extxyz", "--output", path) == 0
+    assert _run(monkeypatch, "certify", "schnet", "--method", "sampled", "--init-seed", 105,
+                "--dataset", path, "--all-frames", "--pairs", 2, "--json") == 0
+    rows = [json.loads(row) for row in capsys.readouterr().out.splitlines()]
+    assert [row["metadata"]["frame"] for row in rows] == [0, 1, 2]
+    assert all(row["metadata"]["atoms"] == 3 and row["metadata"]["edges"] == 6 for row in rows)
+    assert len({row["metadata"]["graph_sha256"] for row in rows}) == 3
 
 
 def test_backend_override_preserves_weights(tmp_path):

@@ -95,8 +95,17 @@ class Graph:
     def __init__(self, model, data, *, orientation=None):
         coordinates = "sphc" in model.recipe_spec
         basis, atoms, self.readout = _layers(model, coordinates=coordinates)
-        require(set(data) == {"Ra", "Za", "idx_i", "idx_j", "offsets", "batch_seg", "N"},
+        scalars = {"Q", "S"} & data.keys()
+        require(set(data) - scalars == {"Ra", "Za", "idx_i", "idx_j", "offsets", "batch_seg", "N"},
                 "Unsupported input fields or external frame/window override.")
+        # _layers restricts the shell to a bare atom lookup and a scalar
+        # head. Only allow fixed graph scalars that the core cannot read.
+        if scalars:
+            require(scalars.isdisjoint((*model.requires.fields, *model.requires.optional_fields))
+                    and all(torch.is_tensor(data[k]) and data[k].shape == (1,)
+                            and data[k].dtype == torch.double and data[k].device.type == "cpu"
+                            and torch.isfinite(data[k]).all() for k in scalars),
+                    "Expected unused, finite charge and spin metadata.")
         species, pos, offsets = data["Za"], data["Ra"], data["offsets"]
         src, dst = data["idx_i"], data["idx_j"]
         n = species.numel()

@@ -27,6 +27,7 @@ setup(
         "data/periodic-table.csv", 
         "config/recipes/*.yaml",
         "config/*.yaml",
+        "config/*.extxyz",
         "config/recipes/recipe.schema.json",
         "models/layers/dispersion/grimme_d3_tables/*.npy", 
         "models/layers/dispersion/grimme_d4_tables/*.pth",

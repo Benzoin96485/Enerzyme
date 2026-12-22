@@ -187,6 +187,8 @@ def get_parser():
         help='the url of the server to shutdown')
 
     args = parser.parse_args()
+    if args.command is None:
+        parser.print_help()
     return args
 
 
@@ -324,6 +326,8 @@ def main():
         except (ValueError, OSError, TypeError, KeyError, RuntimeError, ImportError, yaml.YAMLError) as exc:
             argparse.ArgumentParser(prog=f"enerzyme {sys.argv[1]}").error(str(exc))
     args = get_parser()
+    if args.command is None:
+        return 0
     if args.command == "collect-terachem":
         from .data.terachem import convert_manifest
         try:

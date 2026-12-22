@@ -153,7 +153,7 @@ def test_named_projection_uses_live_grids_and_every_weight(preset):
 
 
 def test_named_grid_sensitivity_is_diagnostic():
-    r = certify("equiformer_v3", molecule(), init_seed=105, method="sensitivity", rotations=1)
+    r = certify("equiformer_v3", dict(molecule(), Q=0, S=0), init_seed=105, method="sensitivity", rotations=1)
     assert r.status == "linearization"
     assert r.checks["Fa"]["residual"] < 1e-10
     assert "linearization" in r.summary() and json.loads(r.to_json())["evidence"]["rotations"][0]["sites"]
@@ -181,7 +181,10 @@ def test_rigorous_controls_and_precision_restoration():
     assert r.evidence["maximum_response"]["heads"] > 0
     assert "violated" in r.summary() and json.loads(r.to_json())["evidence"]["witness"]
     assert certify("schnet", molecule(), init_seed=3, method="rigorous").status == "unsupported"
-    assert certify(m, dict(molecule(), Q=[1]), method="rigorous").status == "unsupported"
+    fixed = certify(m, dict(molecule(), Q=[1], S=2), method="rigorous", bits=192)
+    assert fixed.checks["Fa"]["upper"] == r.checks["Fa"]["upper"]
+    assert "unused" in fixed.assumptions[-1]
+    assert certify(m, dict(molecule(), Q_init_a=[0, 1, 0]), method="rigorous").status == "unsupported"
     with pytest.raises(ValueError, match="160"):
         certify(m, molecule(), method="rigorous", bits=32)
     assert ctx.prec == bits

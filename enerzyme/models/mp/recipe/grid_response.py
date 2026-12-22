@@ -118,8 +118,10 @@ def measure_grid_response(model, data, rotation, *, resolution=None):
     """
     if (torch.is_inference_mode_enabled() or not torch.is_grad_enabled() or torch.is_autocast_enabled("cpu")
             or any(m.training for m in model.modules()) or not set(data) <= {
-                "Ra", "Za", "offsets", "idx_i", "idx_j", "batch_seg", "N"
-            } or not torch.is_tensor(data.get("Ra")) or data["Ra"].dtype != torch.double
+                "Ra", "Za", "offsets", "idx_i", "idx_j", "batch_seg", "N", "Q", "S"
+            } or any(not torch.is_tensor(data[k]) or data[k].shape != (1,) or not torch.isfinite(data[k]).all()
+                     for k in {"Q", "S"} & data.keys())
+            or not torch.is_tensor(data.get("Ra")) or data["Ra"].dtype != torch.double
             or data["Ra"].ndim != 2 or data["Ra"].shape[1] != 3
             or data.get("N") != [len(data["Ra"])] or any(
                 t.device.type != "cpu" or (t.is_floating_point() and t.dtype != torch.double)
