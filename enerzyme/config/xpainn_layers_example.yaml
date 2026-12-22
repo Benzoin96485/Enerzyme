@@ -1,0 +1,33 @@
+# Optional XequiNet 23b902de embedding and interactions, with smooth invariant lengths.
+# Remove norm_smoothing for historical predictions. Validate any change on your own data.
+Modelhub:
+  internal_FFs:
+    FF01:
+      architecture: xpainn
+      active: true
+      build_params:
+        cutoff_sr: 5.0
+      layers:
+        - name: RangeSeparation
+        - name: XPaiNNEmbedding
+        - name: Core
+          params:
+            embed_basis: gfn2-xtb
+            aux_basis: aux56
+            node_dim: 128
+            edge_irreps: 128x0e + 64x1o + 32x2e
+            hidden_dim: 64
+            hidden_irreps: 64x0e + 32x1o + 16x2e
+            rbf_kernel: bessel
+            num_basis: 20
+            cutoff_fn: cosine
+            max_edges: 100
+            action_blocks: 3
+            activation: silu
+            norm_type: nonorm
+            norm_smoothing: 1.0e-5
+            output_mode: grad
+            output_dim: 1
+            node_average: false
+            default_dtype: float32
+        - name: Force

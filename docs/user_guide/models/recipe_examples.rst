@@ -107,6 +107,7 @@ See :doc:`recipe_states`.
   Source inspection of the recipe needs no XequiNet installation. Building
   the full stack imports ``XEmbedding`` for ``XPaiNNEmbedding``. The
   named ``xpainn`` preset also uses XequiNet interaction modules.
+  See :ref:`xpainn-shift` before using an existing checkpoint.
 * :download:`NewtonNet (paper) <../../../enerzyme/config/recipe_newtonnet.yaml>`
   evolves force and displacement features and accumulates a latent force.
   The :download:`repository variant <../../../enerzyme/config/recipe_newtonnet_repo.yaml>`

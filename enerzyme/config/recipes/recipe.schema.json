@@ -887,7 +887,8 @@
           "prefixItems": [
             {"$ref": "#/$defs/name"}, {"enum": ["irreps_norm", "irreps_shifted_layer_norm"]}, {"$ref": "#/$defs/name"},
             {"type": "object", "additionalProperties": false, "properties": {
-              "component_shift": {"type": "number"}, "offset": {"type": "number"}
+              "component_shift": {"type": "number"}, "offset": {"type": "number"},
+              "smoothing": {"type": "number", "exclusiveMinimum": 0}
             }}
           ]
         },

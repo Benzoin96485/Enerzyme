@@ -349,16 +349,60 @@ additional physics separately, for example :code:`AtomicAffine` and
 :code:`StandardZBLRepulsionEnergy` before :code:`EnergyReduce`, in the units
 of the training labels. See :ref:`hyff-performance` for inference and checks.
 
-External wrappers
------------------
+.. _xpainn-shift:
 
-+----------------+------------------------------------------+
-| Architecture   | Extra install                            |
-+================+==========================================+
-| XPaiNN         | :code:`XequiNet` and dependencies        |
-+----------------+------------------------------------------+
+XPaiNN with optional XequiNet components
+-----------------------------------------
 
-External models are declared under :code:`Modelhub.external_FFs` with the same :code:`active` / :code:`layers` pattern where supported.
+The Enerzyme preset assembles the embedding, individual message and
+update pairs, a scalar readout and the common force layer. See
+:ref:`xpainn-install` for the required revision. To check a new model,
+copy the :download:`named configuration <../../../enerzyme/config/xpainn_layers_example.yaml>`
+and inspect its source and bound recipe.
+
+.. code-block:: bash
+
+   enerzyme examples xpainn_layers_example.yaml --output xpainn.yaml
+   enerzyme certify xpainn.yaml --symmetry 'E(3)' --permutation --gradient-consistency --require-pass
+   enerzyme certify xpainn.yaml --symmetry 'E(3)' --block-backend recipe --verify-rewrites --require-pass
+
+**Existing checkpoints.** Omitting ``norm_smoothing`` preserves the historical
+`XequiNet implementation <https://github.com/X1X1010/XequiNet/blob/23b902debc1d21b3443056d387df6b0674b26383/xequinet/nn/o3layer.py#L13-L39>`_.
+It adds :math:`10^{-12}` to each magnetic component before taking its
+length. That shift selects a direction. A small energy difference can
+coexist with a large error in forces near a cancellation of two messages.
+Run ``enerzyme certify xpainn`` to locate the first such length.
+
+**New configurations.** The example sets ``norm_smoothing: 1.0e-5`` in
+``Core.params``. This uses :math:`\sqrt{\|x\|^2+s^2}-s` for the gates
+with :math:`s=10^{-5}`. With ``norm_type: layer`` the angular RMS also
+uses squared lengths directly and adds :math:`10^{-5}` to their mean.
+These two formulas follow the
+`revised upstream normalization <https://github.com/X1X1010/XequiNet/blob/11959d61ae128fb51a3ccacb20271849aed34313/xequinet/nn/o3layer.py#L12-L44>`_.
+The rest of the stack retains its historical API. The same parameter
+keys load in either mode. Predictions can change substantially. Test
+drift on representative structures before switching a trained model.
+
+**Reproduce a cancellation.** From the source checkout, compare three
+atoms H–O–H at :math:`(-1,0,0),(0,0,0),(1,0,0)` with their inversions.
+The first command runs the historical upstream implementation directly.
+
+.. code-block:: bash
+
+   python scripts/audits/xpainn.py --norm-type layer --offsets 0
+   python -m scripts.audits.xpainn --source native --norm-type layer --smoothing 1e-5 --offsets 0
+
+With one untrained CPU float64 initialization (seed 71), the historical
+inversion energy difference was :math:`5.55\times10^{-17}` and the largest
+component of :math:`F(X)+F(-X)` was 1.128 in model units. With the smooth
+lengths both differences vanished in that run. An oblique rotation gave
+maximum component errors 0.220 and :math:`6.2\times10^{-13}` respectively.
+These measurements describe one configuration. A real-arithmetic symmetry
+derivation leaves numerical sensitivity near zero to be checked separately.
+For the equations see :ref:`eq-ir-norm`.
+
+Additional native architectures
+---------------------------------
 
 **DimeNet** (:code:`architecture: dimenet`) is a native port of Gasteiger et al. (ICLR 2020, arXiv:2003.03123) under :code:`enerzyme/models/dimenet/`, following `gasteigerjo/dimenet <https://github.com/gasteigerjo/dimenet>`_ (MIT) **original DimeNet** (bilinear spherical Fourier–Bessel interaction — **not** DimeNet++). Shared pieces: :code:`DimeNetEnvelope` in :code:`enerzyme/models/mp/basis/envelope.py`, :code:`BesselRBF` with :code:`flavor: dimenet` (trainable frequencies × ``u(x)/x``), and :code:`HierachicalReadout` with :code:`head_type: mlp` for the paper output MLPs. The Core owns embedding-block messages, directional MP, SBF, and RBF-gated atom scatter; it emits hierarchical :code:`atom_feature` ``(N, F, num_blocks+1)``. Default stacks use :code:`HierachicalReadout` + :code:`EnergyReduce` + :code:`Force`. Angles use the paper / DimeNet++ convention at atom ``j`` (not the official TF pretrained bug at atom ``i``). Example: :code:`enerzyme/config/dimenet_layers_example.yaml`. Tests: :code:`test/model_ops/test_dimenet_ops.py`, :code:`test/models/test_dimenet_core.py`, :code:`test/parity/test_dimenet_parity_ops.py` (PyG original DimeNet). Enerzymette only needs :code:`architecture: dimenet` plus a resolved :code:`config.yaml`.
 

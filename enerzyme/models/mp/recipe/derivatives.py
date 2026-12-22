@@ -20,6 +20,7 @@ _CHAIN = frozenset("""
     weighted_channels channel_product degree_mix degree_modulate degree_scalars species_linear sparse_cg
     group_sparse_cg roll_channels
     model_input initial input feature ReadoutHead RandomAtomEmbedding OneHotAtomEmbedding
+    XPaiNNEmbeddingLayer XPaiNNHead
     NuclearEmbedding ElectronicEmbedding AtomicStateEmbeddingLayer ChargeSpinEmbeddingLayer GatherAtomEmbedding
     ZBLRepulsionEnergyLayer ScreenedZBLRepulsionEnergyLayer StandardZBLRepulsionEnergyLayer
     HirshfeldReadout TSQDODispersionEnergyLayer FACTORadialLayer FACTOEnergyReadout FACTOAtomEmbedding

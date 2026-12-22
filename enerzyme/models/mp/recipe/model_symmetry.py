@@ -56,6 +56,7 @@ _ASSUMPTIONS = [
 ]
 _RULES = {
     **physical_symmetry.RULES,
+    "packed_embedding": "Use scalar species and distances with natural-parity harmonics in one cyclic basis.",
     "sphere_invariant": "Only degree zero contributes, directly or by exact integration of an affine head.",
     "sphere_finite": "Apply the same scalar head at every node and evaluate it on a fixed sphere grid.",
     "sphere_antipodal": "Matching antipodal quadrature terms exchange under inversion.",
@@ -107,6 +108,7 @@ _SCALAR_MODULES = (nn.Sequential, nn.ModuleList, nn.Linear, DenseLayer, Swish, S
                    ReluLike, TanhLike, nn.Sigmoid, GatedMLP, VariancePreservingMLP,
                    ResidualLayer, ResidualMLP, ResidualStack, nn.Dropout, _IdentityResidual)
 _LAYER_RULE = {
+    L.XPaiNNEmbeddingLayer: "packed_embedding",
     L.SphereSampleReadout: "sphere", L.EquiformerV2FeedForwardReadout: "sphere",
     **physical_symmetry.LAYERS, L.PENNeRadialLayer: "radial",
     L.PairGaussianRBFLayer: "pair_radial", L.RoleReadout: "role_readout", BiKNNGeometryLayer: "biknn",
@@ -402,7 +404,8 @@ def _core_source(core):
         if type(core.head) is ReadoutHead:
             _expect(core.head.mode == "final" and _scalar_maps(core.head.readout),
                     "The named readout needs a final scalar head.")
-    _expect(core.requires.edge_set == "sr" and core.requires.edge_convention == spec["edge_convention"]
+    _expect(core.requires.edge_set == spec.get("edge_set", "sr")
+            and core.requires.edge_convention == spec["edge_convention"]
             and core.embed.field == "atom_embedding", "Unverified Core graph or embedding binding.")
     _expect(len({core._name_mapping[k] for k in core._output_fields}) == len(core._output_fields),
             "Multiple Core outputs write the same field.")
@@ -414,6 +417,11 @@ def _port(layer, field):
         return Port(*_RAW[field], 1)
     if field.startswith("idx_"):
         return Port("edge", "index", 1)
+    if type(layer) is L.XPaiNNEmbeddingLayer:
+        if field == "atom_embedding":
+            return Port("node", "0e", layer.embedding.node_dim)
+        if field == "edge_harmonics":
+            return _packed("edge", layer.embedding.edge_irreps)
     if field in ("vij", "vij_sr"):
         return Port("edge", "1o", 1)
     if field == "biknn_graph":
@@ -605,6 +613,16 @@ class _Pipeline:
             return
         rule = _layer_rule(layer)
         reads = set(layer._input_fields)
+        if rule == "packed_embedding":
+            from .packed_symmetry import provider
+
+            _expect(self.spec.get("edge_set") == "lr" and "_md_xpainn_harmonics" not in self.fields,
+                    "XPaiNNEmbedding requires the original directed edges and ordinary harmonic evaluation.")
+            try:
+                provider(layer, self.spec)
+            except (ImportError, KeyError, ValueError, TypeError, AttributeError) as exc:
+                raise _Unsupported(f"{location} — {exc}") from exc
+            reads.discard("_md_xpainn_harmonics")
         if rule in ("energy", "embedding_sum") and not layer.adapted_relevant_fields:
             # Match the first forward without freezing its dynamic schema.
             reads.update(layer.get_relevant_input_fields(self.fields.keys()))
@@ -760,6 +778,9 @@ class _Pipeline:
             else:
                 port = _port(layer, field) if rule else Port("unknown", "unknown", 1)
             dependencies = [inputs["Za"], inputs[field]] if rule == "affine" else list(inputs.values())
+            if rule == "packed_embedding":
+                dependencies = ([inputs["Za"]] if field == "atom_embedding" else
+                                [inputs[k] for k in ("Ra", "offsets", "idx_i", "idx_j")])
             literal = dict(polarization=layer.polarization) if rule == "drude" else None
             if rule == "weighted_coulomb":
                 literal = dict(pairs=layer.pairs, cutoff=layer.cutoff, damping_cutoff=layer.damping_cutoff,
@@ -942,6 +963,8 @@ class _Pipeline:
             if external and self.core._name_mapping.get(external, external) in self.fields:
                 return [read(external)], "provider", None
             return [read("Dij_sr")], "radial", None
+        if name == "edge_harmonics":
+            return provider([read(name)])
         if any(entry["name"] == name for entry in self.spec.get("radial_inputs", ())):
             return provider([radial(name)])
         if name == "total_charge":
@@ -1085,6 +1108,16 @@ class _Pipeline:
         from .coupling_symmetry import PRODUCTS, check_products
         from .spherical_symmetry import TABLE_OPS, checked_tables
 
+        if self.spec.get("edge_set") == "lr":
+            from .packed_symmetry import full_edges
+
+            try:
+                full_edges(self.core, self.spec, programs)
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise _Unsupported(str(exc)) from exc
+            for field in ("atom_embedding", "rbf", "edge_harmonics", "edge_envelope_weight"):
+                _expect(field in self.fields and self.values[self.fields[field][1]]["rule"] == "packed_embedding",
+                        f"Expected one verified full-edge producer for {field}.")
         if self.named and "fragments" in self.spec:
             index = self.core._force_topology_block
             _expect(type(index) is int and 0 <= index < len(self.core.blocks), "Missing fragment graph stage.")
@@ -1250,9 +1283,11 @@ class _Pipeline:
         core = self.core
         for position, layer in enumerate(core.pre_sequence):
             self.layer(layer, f"pre_sequence[{position}]")
-        self.topology = [self.read(core, k, "Core") for k in ("idx_i_sr", "idx_j_sr")]
+        original = self.spec.get("edge_set") == "lr"
+        indices = ("idx_i", "idx_j") if original else ("idx_i_sr", "idx_j_sr")
+        self.topology = [self.read(core, k, "Core") for k in indices]
         if any("cutoff" in block for block in self.spec["blocks"].values()):
-            self.topology.append(self.read(core, "Dij_sr", "Core"))
+            self.topology.append(self.read(core, "Dij_lr" if original else "Dij_sr", "Core"))
         source = _analyze_source(self.spec, self, sites=sites)
         _expect("unsupported" not in source, source.get("unsupported"))
         if self.named is not None:
@@ -1281,6 +1316,15 @@ class _Pipeline:
                           "Core.head", "feature", "feature", issue)
             if field in core._output_fields:
                 self.fields[core._name_mapping[field]] = field, key
+        if self.named and self.named["preset"] == "xpainn":
+            _expect(self.values["Core.atom_feature"]["port"] == asdict(Port("node", "0e", self.spec["channels"])),
+                    "Expected even scalar inputs to the XPaiNN head.")
+            atomic = _record(self.values, "Core.Ea", Port("node", "0e", 1), ["Core.atom_feature"],
+                             "Core.head", "XPaiNNHead", "readout", None)
+            inputs = [atomic, self.read(core, "batch_seg", "Core"), self.read(core, "N", "Core")]
+            energy = _record(self.values, "Core.E", Port("graph", "0e", 1), inputs,
+                             "Core.head", "XPaiNNHead", "energy", None)
+            self.fields["E"] = "E", energy
         if type(core.head) is ReadoutHead and "readout" not in self.spec:
             for field in core.head.fields:
                 key = _record(self.values, f"Core.{field}", _port(core.head, field), ["Core.atom_feature"],
@@ -1385,6 +1429,10 @@ def analyze_model(core, *, stress=False, sites=None, bound_spherical_products=Fa
         report["architecture"] = report["binding"]["preset"]
         assumptions.append("The registered preset adapter describes the native embedding, interactions, "
                            "state transfers and feature head. Lowering and runtime kernels are separate obligations.")
+    if report.get("graph", {}).get("edge_set") == "lr":
+        from .packed_symmetry import ASSUMPTION
+
+        assumptions.append(ASSUMPTION)
     if "input.Q_init_a" in report.get("values", {}):
         report["assumptions"].append(
             "Q_init_a, when supplied, is a coordinate-independent scalar per atom. Require converged molecular "

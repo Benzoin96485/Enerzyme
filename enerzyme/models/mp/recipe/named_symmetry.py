@@ -38,7 +38,7 @@ def _inspection_copy(core):
 
 def specialize(core):
     preset, backend, cutoff = checked_source(core)
-    if preset not in BINDINGS or preset == "xpainn":
+    if preset not in BINDINGS:
         raise ValueError(f"No native source contract for {preset}.")
     if backend == "native":
         # Use the existing adapters on an isolated module tree. They specialize
@@ -52,6 +52,10 @@ def specialize(core):
     if binding["preset"] != preset or binding["schedule"] != core.schedule:
         raise ValueError("The specialized schedule differs from the named Core.")
     spec = binding["template"]
+    if preset == "xpainn":
+        from .packed_symmetry import named
+
+        named(core, spec)
     convention = core.requires.edge_convention
     # TACEEmbed packs (receiver, sender). The interaction uses the
     # first endpoint as j and the second as i (bind_cluster).

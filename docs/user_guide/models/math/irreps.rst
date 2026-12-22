@@ -144,13 +144,25 @@ Compare two copies and normalize a direct sum
 
 ``irreps_dot``, ``irreps_norm``, ``irreps_layer_norm``, ``irreps_batch_norm``, ``irreps_rms_norm``, ``irreps_shifted_layer_norm``
 
-Dot and length return one scalar per copy. Optional component shift
+Dot and length return one scalar per copy. The component shift
 :math:`\delta` and output offset :math:`b` default to zero.
+The optional ``smoothing`` radius :math:`s` must be positive with a
+finite, normal float32 square. Omitting it sets :math:`s=0`.
 
 .. math::
 
    D_c=\sum_m X_{mc}Y_{mc},\qquad
-   r_c=\sqrt{\sum_m(X_{mc}+\delta)^2}+b .
+   r_c(X;s)=\sqrt{\sum_m(X_{mc}+\delta)^2+s^2}+b .
+
+For a smooth invariant length choose :math:`\delta=0` and :math:`s>0`.
+With :math:`b=-s` the gate vanishes at zero. For a single copy,
+
+.. math::
+
+   \nabla r(x;s)=\frac{x}{\sqrt{\|x\|^2+s^2}},\qquad
+   \|\nabla^2 r(x;s)\|_2\leq s^{-1}.
+
+This curvature can amplify small numerical errors near zero.
 
 For a single copy of dimension :math:`d=2\ell+1`, let
 :math:`u=\delta\mathbf 1_d`. A nonzero :math:`u` selects a direction
@@ -163,7 +175,7 @@ action :math:`T` the reverse triangle inequality gives
    |r(Tx)-r(x)|\le\|T^\top u-u\|_2\le 2\sqrt d\,|\delta|.
 
 Small value errors alone give little control over forces. For odd
-parity, take :math:`T=-I` and :math:`\delta\ne0`. At :math:`x=0`
+parity, take :math:`T=-I`, :math:`s=0` and :math:`\delta\ne0`. At :math:`x=0`
 the value difference vanishes, yet
 
 .. math::
@@ -192,9 +204,14 @@ denominator per normalization group gives
   and components. The explicit ``block`` variant instead uses
   :math:`w_{bmc}=1/(B d_b^2)` for :math:`B` blocks. The channel-balanced variant
   averages each channel over the degrees where it exists.
-* ``irreps_shifted_layer_norm`` centers scalar channels and uses
-  :math:`\nu=\langle r_c(U)^2\rangle_c` with the shifted lengths above,
-  replacing exact zero by one before taking the reciprocal root.
+* ``irreps_shifted_layer_norm`` centers even scalar channels and uses
+  :math:`\nu=\langle r_c(U;0)^2\rangle_c`. Here ``smoothing`` applies
+  to the joint RMS denominator, so :math:`\epsilon=s^2`. With
+  :math:`\delta=b=0` and :math:`s>0` the implementation contracts squared
+  lengths directly, preserving derivatives at zero. If smoothing is
+  omitted and the entire row has zero norm, the unscaled row passes
+  through. An offset inside the RMS can still introduce a cusp in a
+  single length. See the :ref:`XPaiNN trimer control <xpainn-shift>`.
 
 .. _eq-ladder:
 

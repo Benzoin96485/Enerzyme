@@ -211,3 +211,93 @@ def test_zero_shifted_norm_and_force_derivatives(dtype):
     torch.testing.assert_close(dx[0], x.new_tensor([0, 0, 1, 1, 1]))
     grads = torch.autograd.grad(dx.square().sum() + y.square().sum(), (x, *layer.parameters()))
     assert all(grad.isfinite().all() for grad in grads)
+
+
+@pytest.mark.parametrize("norm", ["nonorm", "layer", "batch"])
+def test_smooth_lengths_export_and_preserve_legacy_weight_paths(norm):
+    legacy, _ = _pair(norm_type=norm)
+    native, bound = _pair(norm_type=norm, norm_smoothing=1e-6)
+    for model in (native, bound):
+        model.load_state_dict(legacy.state_dict(), strict=True)
+        legacy.load_state_dict(model.state_dict(), strict=True)
+    recipe, pairs = _export(native, bound)
+    for step in bound.block_recipe["template"]["blocks"].values():
+        options = [op[-1] for op in step["ops"] if op[1] in ("irreps_norm", "irreps_shifted_layer_norm")]
+        norms = [{"smoothing": 1e-5 ** .5, "offset": 0.}] * (2 if norm == "layer" else 0)
+        assert options == norms + [{"smoothing": 1e-6, "offset": -1e-6}]
+    data = make_batch(random_molecules(73, [4, 3, 1]))
+    _compare(native, bound, data)
+    _compare(native, recipe, data, pairs=pairs)
+    if norm != "batch":
+        _compare(native, bound, data, compiled=True)
+
+
+@pytest.mark.parametrize("norm", ["nonorm", "layer", "batch"])
+def test_xpainn_source_reports_the_live_shift_and_scalar_head(norm):
+    from enerzyme.models.mp.recipe import (analyze_rewrites, analyze_symmetry, require_gradient_consistency,
+                                           require_rewrites, require_symmetry)
+
+    for radius in (None, 1e-5):
+        native, bound = _pair(norm_type=norm, norm_smoothing=radius)
+        exported, _ = _export(native, bound)
+        require_rewrites(analyze_rewrites(bound))
+        for model in (native, bound, exported):
+            model.eval()
+            state, modules = list(model.state_dict()), list(model.named_modules())
+            report = analyze_symmetry(model)
+            assert list(model.state_dict()) == state and list(model.named_modules()) == modules
+            assert report["graph"]["edge_set"] == "lr"
+            assert any("XequiNet" in a for a in report["assumptions"])
+            assert not any(".missing." in k for k in report["values"])
+            require_gradient_consistency(report)
+            require_symmetry(report, "translation", "permutation")
+            for output in ("E", "Fa"):
+                if radius is None:
+                    with pytest.raises(ValueError, match="component_shift"):
+                        require_symmetry(report, "E(3)", output=output)
+                else:
+                    require_symmetry(report, "E(3)", output=output)
+
+
+def test_xpainn_checks_live_basis_shifts_scalar_indices_and_activation_hooks():
+    from enerzyme.models.mp.recipe import analyze_symmetry
+
+    native, bound = _pair(norm_type="layer", norm_smoothing=1e-5)
+    exported, _ = _export(native, bound)
+    with native.head.output.out_mlp.register_forward_hook(lambda *_: None):
+        assert not analyze_symmetry(native)["outputs"]
+    basis = native.embed.embedding.sph_harm
+    original = basis.sph_func
+    basis.sph_func = lambda *args: -original(*args)
+    assert "natural-parity" in analyze_symmetry(native)["unsupported"]
+    basis.sph_func = original
+    native.embed.embedding.sph_harm._ls_list[0] = 1
+    assert "natural-parity" in analyze_symmetry(native)["unsupported"]
+    with torch.no_grad():
+        bound.blocks[0].message.o3norm.scalar_index[0] = 7
+    assert "even scalars" in analyze_symmetry(bound)["unsupported"]
+    exported.blocks[0].fn.op_update_moments.component_shift = .1
+    assert "source shifts" in analyze_symmetry(exported)["unsupported"]
+
+
+def test_xpainn_full_trimer_source_obstruction_is_observable_in_the_published_code():
+    pytest.importorskip("xequinet.nn.model")
+    from scripts.audits.xpainn import make_model, measure
+
+    previous = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        x = torch.tensor([[-1., 0., 0.], [0., 0., 0.], [1., 0., 0.]])
+        for source in ("upstream", "native", "recipe"):
+            model = make_model(source, "layer", 71, None).eval()
+            legacy = measure(model, source, x)
+            assert legacy["inversion_energy"] < 1e-10
+            assert legacy["inversion_force"] > 1e-4
+            if source != "upstream":
+                smooth = make_model(source, "layer", 71, 1e-5).eval()
+                smooth.load_state_dict(model.state_dict(), strict=True)
+                corrected = measure(smooth, source, x)
+                assert corrected["inversion_force"] < 1e-10
+                assert corrected["rotation_force"] < 1e-7
+    finally:
+        torch.set_default_dtype(previous)

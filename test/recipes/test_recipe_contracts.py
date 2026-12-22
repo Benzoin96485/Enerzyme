@@ -205,3 +205,34 @@ def test_graph_masks_require_correspondence_only_when_active():
     with pytest.raises(ValueError, match="conditional.*graph mask"):
         require_symmetry(analyze_symmetry(model.train()), "permutation")
     require_symmetry(analyze_symmetry(model.eval()), "E(3)", "permutation")
+
+
+@pytest.mark.parametrize("kind", ["irreps_norm", "irreps_shifted_layer_norm"])
+def test_smooth_copy_lengths_are_radial_including_zero(kind):
+    spec = _moment(kind, "1x1o", 0)
+    options = spec["blocks"]["norm"]["ops"][0][-1]
+    rho = .03125
+    options.update(smoothing=rho, offset=-rho if kind == "irreps_norm" else 0.)
+    require_symmetry(analyze_symmetry(spec), "E(3)", "permutation")
+    x = torch.tensor([[0., 0., 0.], [0., -1., 2.]], dtype=torch.float64, requires_grad=True)
+    values, scaled = _run_moment(spec, x)
+    length = (x.square().sum(-1, keepdim=True) + rho ** 2).sqrt() - rho
+    if kind == "irreps_norm":
+        actual, expected = values, length
+    else:
+        actual, expected = scaled, x / (x.square().sum(-1, keepdim=True) + rho ** 2).sqrt()
+
+    def derivatives(y):
+        grad, = torch.autograd.grad(y.sum(), x, create_graph=True)
+        hess, = torch.autograd.grad(grad.sum(), x)
+        return y, grad, hess
+
+    torch.testing.assert_close(derivatives(actual), derivatives(expected), rtol=1e-12, atol=1e-12)
+    options.update(component_shift=1e-12)
+    # The shifted normalization only returns moments to the next block.
+    # This one-step example does not consume them in its scalar readout.
+    assert analyze_symmetry(spec)["values"]["0.norm.out"]["checks"]["rotation"] == "violated"
+    for invalid in (0, -1, 1e-30, 1e30, float("inf"), True):
+        options.update(smoothing=invalid)
+        with pytest.raises(ValueError, match="smoothing"):
+            build_recipe(spec)

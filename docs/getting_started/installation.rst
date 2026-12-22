@@ -59,7 +59,7 @@ from the repository root.
 
 Some workflows need extra packages or external programs that are **not** installed by default:
 
-- **XPaiNN models** — :code:`XequiNet`, SciPy, PySCF, pydantic
+- **XPaiNN models** — :ref:`XequiNet 0.3.6 and its dependencies <xpainn-install>`
 - **PLUMED enhanced sampling** — :code:`py-plumed` and a PLUMED-enabled build
 - **QM annotation with TeraChem** — TeraChem (licensed)
 - **Bond assignment** — QuantumPDB https://github.com/hjkgrp/quantumPDB (optional but recommended)
@@ -78,3 +78,28 @@ Verify the installation
     enerzyme simulate -h
 
 If all commands print help text without import errors, the core install is ready.
+
+.. _xpainn-install:
+
+Optional XPaiNN components
+--------------------------
+
+The named XPaiNN preset imports specific classes from
+`XequiNet 0.3.6 <https://github.com/X1X1010/XequiNet/tree/23b902debc1d21b3443056d387df6b0674b26383>`_.
+Later releases changed the interface. In an environment with Enerzyme
+installed, use the following commands to make that revision and its basis
+files available for the current shell. Keep this separate from any
+environment that needs a newer XequiNet.
+
+.. code-block:: bash
+
+   python -m pip install pyscf pydantic pytorch-warmup
+   git clone https://github.com/X1X1010/XequiNet.git xequinet-legacy
+   git -C xequinet-legacy checkout --detach 23b902debc1d21b3443056d387df6b0674b26383
+   export PYTHONPATH="$PWD/xequinet-legacy${PYTHONPATH:+:$PYTHONPATH}"
+   python -c "from xequinet.nn.model import XPaiNN"
+   enerzyme audit presets xpainn
+
+The historical model can break rotation and inversion symmetry in the
+force. See the :ref:`XPaiNN normalization choices <xpainn-shift>` before
+using a checkpoint.

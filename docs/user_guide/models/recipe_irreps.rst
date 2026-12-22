@@ -204,7 +204,8 @@ The same layout can be supplied by an embedding on edges.
 periodic image offsets. Keep all edge features in this order. The
 short-range field ``cutoff_values_sr`` belongs to a different index set.
 XequiNet evaluates its cosine on every supplied edge, so truncating the
-list can change predictions. Install XequiNet to use ``XPaiNNEmbedding``.
+list can change predictions. Use the :ref:`compatible XequiNet version <xpainn-install>`
+for ``XPaiNNEmbedding``.
 Its ``edge_irreps`` parameter selects the emitted harmonic layout.
 
 * ``irreps_scale`` accepts one weight per row or one per irrep copy.
@@ -213,7 +214,9 @@ Its ``edge_irreps`` parameter selects the emitted harmonic layout.
   ``component_shift`` precedes the norm and ``offset`` follows it.
   The XPaiNN example reproduces its small component shift. See the
   :ref:`value bound and derivative counterexample <eq-ir-norm>`.
-  For a strictly invariant gate, see
+  For a smooth invariant gate use
+  ``[length, irreps_norm, v_map, {smoothing: 1.0e-5, offset: -1.0e-5}]``.
+  For a second invariant example see
   :download:`moment_normalization.yaml <../../../enerzyme/config/recipes/moment_normalization.yaml>`.
   It applies a sigmoid to the unshifted lengths and scales each complete
   copy before taking a dot product.
@@ -221,6 +224,8 @@ Its ``edge_irreps`` parameter selects the emitted harmonic layout.
   ``irreps_shifted_layer_norm`` centers even scalars, normalizes each row by
   the root mean square of its irrep lengths and learns one weight per copy.
   It accepts the same two shifts as ``irreps_norm``. Use ``{}`` for zero shifts.
+  Set ``{smoothing: 0.0031622776601683794}`` to add :math:`10^{-5}` to
+  the mean square before taking the reciprocal root.
 * ``index_add_receiver`` preserves the autograd path on an empty graph.
   An optimizer can treat a zero gradient differently from a missing one.
   In ``[atoms, index_add_receiver, scalar, x]``, accumulation starts from

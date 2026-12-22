@@ -186,6 +186,11 @@ def check_named(program, pipeline, name):
 def check_inline(program, fn):
     for op in program.ops:
         kind, opt = op.kind, op.literal
+        if kind in ("irreps_norm", "irreps_shifted_layer_norm"):
+            from .packed_symmetry import inline
+
+            inline(op, program, fn.get_submodule("op_" + op.name.lstrip("_")))
+            continue
         if kind not in (*_STF, "channel_gram", "gaunt_bispectrum", "vector_tensor_invariants",
                         "orthonormal_probe", "descriptor_calibration", "species_mlp"):
             continue

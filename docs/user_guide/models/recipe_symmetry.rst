@@ -718,7 +718,10 @@ An inversion claim needs its own parity argument.
 To reproduce the audit from the repository root, run
 ``enerzyme audit presets > audit.csv``. The default selection
 covers native presets with in-tree implementations, excluding wrappers and
-the external XPaiNN dependency. Each row describes one backend and mode.
+the optional XequiNet dependency. With the :ref:`pinned package <xpainn-install>`,
+run ``enerzyme audit presets xpainn`` separately. The
+:ref:`XPaiNN example <xpainn-shift>` compares both normalization rules.
+Each row describes one backend and mode.
 ``source`` requires both energy and force and includes atom permutations.
 ``with_spherical_assumption`` records a separate opt-in result. The script
 performs static checks and leaves measured force errors to numerical tests.
