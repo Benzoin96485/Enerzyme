@@ -159,11 +159,15 @@ Supply the molecular charge and spin multiplicity. The presets cover S, M and L 
 
 Convert each checkpoint once, using the publisher's Python environment
 to decode its serialization format. The converter verifies the release file's
-SHA-256 and writes ordinary tensors. Run the two commands with separate
-Python executables for MACE and SO3LR respectively::
+SHA-256 and writes ordinary tensors. Pass the two Python executables
+created in :doc:`/getting_started/pretrained_md` to the installed CLI.
 
-    python scripts/checkpoints/convert_public_md_weights.py mace-polar-1-s MACE-POLAR-1-S.model mace-1s.pt
-    python scripts/checkpoints/convert_public_md_weights.py so3lr-tauri-m-2606 so3lr-tauri-m-2606 tauri.npz
+.. code-block:: bash
+
+    enerzyme pretrained --reader .mace-reader/bin/python convert \
+      mace-polar-1-s MACE-POLAR-1-S.model mace-1s.pt
+    enerzyme pretrained --reader .tauri-reader/bin/python convert \
+      so3lr-tauri-m-2606 so3lr-tauri-m-2606 tauri.npz
 
 For SO3LR the source can also be the complete release directory or the
 ``params.pkl`` file inside that directory. Simulation uses the Enerzyme
@@ -261,6 +265,48 @@ large models::
 
 Use the same variable names ending in S or M for the small or medium releases.
 The fixture contains a synthetic 16-atom molecular doublet with energy,
-Cartesian forces and atomic charges from each model's official calculator. The check_pretrained_md.py
-script also compares identical starting structures, a deterministic
-perturbation and independent short Velocity Verlet trajectories.
+Cartesian forces and atomic charges from each model's official calculator.
+
+.. _compare-public-calculators:
+
+Compare two calculators
+-----------------------
+
+The following CPU check reuses the first frame of the bundled water
+example and the MACE files from :doc:`/getting_started/pretrained_md`.
+The two readers each evaluate the original geometry and a deterministic
+perturbation. Run in a new directory containing the weights and reader.
+
+.. code-block:: bash
+
+   enerzyme examples water.extxyz --output sample.extxyz
+   args=(--model mace-polar-1-s --precision float64 --device cpu --steps 0 sample.extxyz)
+   enerzyme pretrained --reader .mace-reader/bin/python record \
+     --backend upstream --checkpoint weights/MACE-POLAR-1-S.model \
+     --output publisher "${args[@]}"
+   enerzyme pretrained record --backend enerzyme --checkpoint weights/mace-1s.pt \
+     --output native "${args[@]}"
+   enerzyme pretrained compare publisher native --energy-mev 1e-5 \
+     --force-max 1e-7 --force-rms 1e-7 --position-max 1e-8 --output gaps.json
+
+To compare short trajectories, supply an ASE file with initial momenta
+and set ``--steps 3 --dt 0.1`` in both calls. Each calculator integrates
+independently with Velocity Verlet. The comparison requires matching
+species, masses, electronic state and fixed poses, plus the same long-range
+cutoff for Tauri. A missing charge defaults to zero and missing multiplicity
+to one. Set these explicitly in the input for charged or open-shell molecules.
+Trajectories also
+require identical initial momenta and time steps. ``fixed`` and
+``trajectory`` in the JSON separate the two experiments. Limits apply
+to the largest energy change in meV per atom, maximum and RMS Cartesian
+force differences in eV/Å, and maximum Cartesian position difference
+in Å. The command returns 1 if a limit is exceeded. The illustrative
+budgets here are for small double precision controls. Each case lists
+the two backends, precisions and field choices. When upgrading from the
+older comparison script, record both sides again to capture this metadata.
+
+On converted MACE-POLAR M and L, use
+``--electrostatics-backend analytic`` with the Enerzyme backend to
+measure the effect of changing the electrostatic field. This can
+move predictions relative to the release. The default keeps the
+published displaced-charge evaluation.

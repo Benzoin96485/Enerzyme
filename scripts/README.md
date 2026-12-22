@@ -11,6 +11,7 @@ For a model or checkpoint, start with the installed commands. The [user guide](.
 | Compare fusion strategies or isolate numerical errors | `enerzyme calibrate --help` and `enerzyme diagnose --help` |
 | Inspect presets, kernels and compiler rules | `enerzyme audit --help` |
 | Import existing TeraChem labels | `enerzyme collect-terachem --help` |
+| Convert publisher weights and compare trajectories | `enerzyme pretrained --help` |
 
 The following directories contain controlled experiments, upstream comparisons and maintenance tools. Run module commands from the repository root. Some publisher checks require a separate installation of the upstream package or an explicit path to a pinned source. Inspect the module's instructions before running it.
 
@@ -24,7 +25,6 @@ The following directories contain controlled experiments, upstream comparisons a
 | [benchmarks/compiler](benchmarks/compiler/) | Paired checkouts, archived performance gates, graph rewrites and fixed profiler workloads |
 | [benchmarks/dynamics](benchmarks/dynamics/) | Molecular dynamics, public potentials and shared HcgC geometries |
 | [benchmarks/training](benchmarks/training/) | Synchronized single and multi-process training |
-| [checkpoints](checkpoints/) | Export publisher weights in their own environment and compare matched predictions |
 | [fixtures](fixtures/) | Regenerate snapshots on a specified historical checkout |
 
 ## Examples

@@ -9,23 +9,22 @@ For MACE-POLAR and SO3LR-Tauri, convert the checkpoint once as described below.
 Prepare a working directory
 ---------------------------
 
-Start in the Enerzyme source checkout that contains
-``scripts/checkpoints/convert_public_md_weights.py``, with that checkout installed in your
-Enerzyme environment (see :doc:`installation`). The commands below assume
+Start in your Enerzyme environment (see :doc:`installation`).
+The commands below assume
 Linux with Bash, Git, curl and Python 3.12 for the checkpoint readers.
 They create an isolated reader for each publisher. Your active Enerzyme
 environment runs the MD.
 
 .. code-block:: bash
 
-    export ENERZYME_SRC="$PWD"
     mkdir -p pretrained-run/weights
     cd pretrained-run
-    cp "$ENERZYME_SRC"/example/pretrained_md/{mace,tauri}.yaml .
+    enerzyme examples pretrained_md/mace.yaml --output mace.yaml
+    enerzyme examples pretrained_md/tauri.yaml --output tauri.yaml
 
 Individual downloads are available for
-:download:`mace.yaml <../../example/pretrained_md/mace.yaml>` and
-:download:`tauri.yaml <../../example/pretrained_md/tauri.yaml>`.
+:download:`mace.yaml <../../enerzyme/config/pretrained_md/mace.yaml>` and
+:download:`tauri.yaml <../../enerzyme/config/pretrained_md/tauri.yaml>`.
 If you already have Enerzyme's converted checkpoint, place it at the
 ``checkpoint`` path in the matching YAML and go straight to the MD step.
 
@@ -44,7 +43,7 @@ The reader uses CPU PyTorch and MACE's polar dependencies.
     .mace-reader/bin/python -m pip install 'torch==2.7.1' --index-url https://download.pytorch.org/whl/cpu
     .mace-reader/bin/python -m pip install \
       'mace-torch[polar] @ git+https://github.com/ACEsuit/mace.git@1f44a4b3e81c316ae9f03a646f21c66766d1ef01'
-    .mace-reader/bin/python "$ENERZYME_SRC/scripts/checkpoints/convert_public_md_weights.py" \
+    enerzyme pretrained --reader .mace-reader/bin/python convert \
       mace-polar-1-s weights/MACE-POLAR-1-S.model weights/mace-1s.pt
 
 **SO3LR-Tauri-M-2606.** The
@@ -57,7 +56,7 @@ name selects the June 2026 medium release and its theory head 5.
     python3.12 -m venv .tauri-reader
     GIT_LFS_SKIP_SMUDGE=1 .tauri-reader/bin/python -m pip install \
       'so3lr @ git+https://github.com/general-molecular-simulations/so3lr.git@fde6adb21e596b213fa5cd6f0a67216d4ccb164b'
-    JAX_PLATFORMS=cpu .tauri-reader/bin/python "$ENERZYME_SRC/scripts/checkpoints/convert_public_md_weights.py" \
+    JAX_PLATFORMS=cpu enerzyme pretrained --reader .tauri-reader/bin/python convert \
       so3lr-tauri-m-2606 so3lr-tauri-m-2606 weights/tauri.npz
 
 Each converter checks the publisher's checkpoint SHA-256 before decoding.
@@ -98,10 +97,10 @@ of each family. Set ``size=s`` or ``size=m`` to select another size.
     release_file="MACE-POLAR-1-${size^^}.model"
     curl -fL -o "weights/$release_file" \
       "https://github.com/ACEsuit/mace-foundations/releases/download/mace_polar_1/$release_file"
-    .mace-reader/bin/python "$ENERZYME_SRC/scripts/checkpoints/convert_public_md_weights.py" \
+    enerzyme pretrained --reader .mace-reader/bin/python convert \
       "$mace_name" "weights/$release_file" "weights/$mace_name.pt"
     tauri_name="so3lr-tauri-${size}-2606"
-    JAX_PLATFORMS=cpu .tauri-reader/bin/python "$ENERZYME_SRC/scripts/checkpoints/convert_public_md_weights.py" \
+    JAX_PLATFORMS=cpu enerzyme pretrained --reader .tauri-reader/bin/python convert \
       "$tauri_name" "$tauri_name" "weights/$tauri_name.npz"
 
 For these large models, replace the ``pretrained`` mapping inside ``Simulation``
@@ -159,6 +158,8 @@ to an ASE-readable structure containing nuclei, and set ``System.charge``
 and ``System.multiplicity`` to its electronic state. For example, the
 prepared 2FP2 cluster used charge −3 and multiplicity 1. For MD use an
 appropriate relaxed starting geometry and set ``n_step`` for the intended run.
+To check a converted checkpoint against the publisher on the same inputs,
+follow :ref:`compare-public-calculators`.
 
 Choose the accelerated path on H200
 -----------------------------------
@@ -328,8 +329,9 @@ The checkpoint stays on the host while Enerzyme mixes the 64 experts for
 the current composition and electronic state. Only the active network runs
 on the accelerator.
 
-Copy :download:`uma.yaml <../../example/pretrained_md/uma.yaml>` into the
-working directory. Set ``System.structure_file`` to an XYZ or extended XYZ
+Run ``enerzyme examples pretrained_md/uma.yaml --output uma.yaml`` or
+download :download:`uma.yaml <../../enerzyme/config/pretrained_md/uma.yaml>`.
+Set ``System.structure_file`` to an XYZ or extended XYZ
 that contains physical nuclei. Set ``System.charge`` to the integer net
 charge and ``System.multiplicity`` to the spin multiplicity (2S+1).
 For the 27,178-atom 2FP2 benchmark these values are −3 and 1.

@@ -13,11 +13,13 @@ def get_parser():
     from .diagnostics.audit import add_arguments as add_audits
     from .diagnostics.benchmark import add_arguments as add_benchmarks
     from .diagnostics.examples import add_arguments as add_examples
+    from .diagnostics.pretrained import add_arguments as add_pretrained
 
     add_arguments(subparsers)
     add_audits(subparsers)
     add_benchmarks(subparsers)
     add_examples(subparsers)
+    add_pretrained(subparsers)
     subparsers.add_parser("recipe", help="inspect a recipe, its rewrites and source contracts")
     subparsers.add_parser("calibrate", help="measure and validate layer fusions on a workload")
     subparsers.add_parser("diagnose", help="diagnose conditioning and individual compiler rewrites")
@@ -344,6 +346,9 @@ def main():
         return run(args)
     if args.command == "examples":
         from .diagnostics.examples import run
+        return run(args)
+    if args.command == "pretrained":
+        from .diagnostics.pretrained import run
         return run(args)
     if args.command in ('certify', 'precision'):
         from .certification.cli import run

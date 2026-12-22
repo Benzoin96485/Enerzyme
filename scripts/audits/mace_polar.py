@@ -9,7 +9,7 @@ import numpy as np
 from ase import Atoms
 from scipy.spatial.transform import Rotation
 
-from scripts.checkpoints.convert_public_md_weights import RELEASE_DIGESTS, verify_release
+from enerzyme.diagnostics.pretrained import RELEASE_DIGESTS, verify_release
 
 
 def poses(count):

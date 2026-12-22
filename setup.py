@@ -26,6 +26,7 @@ setup(
     package_data={"enerzyme": [
         "data/periodic-table.csv", 
         "config/recipes/*.yaml",
+        "config/pretrained_md/*.yaml",
         "config/*.yaml",
         "config/*.extxyz",
         "config/recipes/recipe.schema.json",

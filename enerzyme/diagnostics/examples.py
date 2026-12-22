@@ -6,8 +6,9 @@ from importlib.resources import files
 def catalog():
     root = files("enerzyme").joinpath("config")
     result = {item.name: item for item in root.iterdir() if item.name.endswith((".yaml", ".extxyz"))}
-    result.update({"recipes/" + item.name: item for item in root.joinpath("recipes").iterdir()
-                   if item.name.endswith(".yaml") or item.name == "recipe.schema.json"})
+    for group in ("recipes", "pretrained_md"):
+        result.update({group + "/" + item.name: item for item in root.joinpath(group).iterdir()
+                       if item.name.endswith(".yaml") or item.name == "recipe.schema.json"})
     return result
 
 
