@@ -55,3 +55,4 @@ Reuse a model or optimize execution
    recipe_bindings
    recipe_optimization
    recipe_inference
+   recipe_continuity_sources

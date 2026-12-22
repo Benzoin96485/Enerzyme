@@ -15,6 +15,10 @@ See :doc:`tucip` for the molecular Gaussian cloud model and its two YAML entry p
 See :doc:`named_models` to inspect the resolved model, enable compiler
 optimizations and keep using the same layer list and checkpoints.
 
+For differences between published and local cutoff behavior, see
+:doc:`recipe_continuity_sources`. It distinguishes reference mechanisms
+from implementation choices in EquFlashV2, M3GNet and MatterSim.
+
 The :doc:`recipe` preset exposes the operations inside the Core to YAML.
 It supports named state, repeated blocks, several interaction radii and
 scalar or equivariant features with a checked execution plan.

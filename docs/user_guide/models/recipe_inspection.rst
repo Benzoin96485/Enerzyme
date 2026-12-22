@@ -410,6 +410,12 @@ Reading the result
   opaque row mixing or a custom incidence map. A report with both
   risks and unknowns retains both in ``checks`` and reports ``risk`` overall.
 
+Before assigning a finding to a published model, check
+:doc:`recipe_continuity_sources`. It compares each flagged YAML with the
+reference path. For example, the MD17 experiment below uses Enerzyme's
+biased EquFlashV2 radial network. The public OAM weights use a bias-free
+network.
+
 The ``neighbor_cap`` finding is independent of the radial window. Two edges
 can exchange rank :math:`K` strictly inside the cutoff, where both weights
 are finite. The original `eSCN setup <https://proceedings.mlr.press/v202/passaro23a/passaro23a.pdf#page=5>`_

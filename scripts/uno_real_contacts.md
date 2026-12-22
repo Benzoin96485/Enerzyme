@@ -6,6 +6,43 @@
 - **公开 EquFlashV2-OAM。** 作者的径向网络无偏置。周期硅和 LiF 的 16 个定点复算没有检出超出舍入量级的跳变。MgO 在测试时段内没有切换。
 - **公开 EquiformerV3 MPTrj。** 退出或进入的边确实能改变分段最大值。在 505 次切换上，估计的最大值平移影响很小。20 个定点复算的保留边权重差均小于 3e-16。保留结构警告，报告实际影响时同时给出分数差和分母。
 
+## 28 份告警的来源
+
+[逐项核对表](../docs/user_guide/models/recipe_continuity_sources.rst)记录了每份 YAML 的触发路径、参考实现版本和适用边界。基线为 `308848c`，采用默认一阶检查。同一份配置只计一次。静态检查回答的是是否具备局部连续性的充分条件，不能据此判定迁移出错或某个公开检查点存在可测的能量跳变。
+
+| 来源 | 配置数 | 处理方式 |
+| --- | ---: | --- |
+| 在指定上游代码中也能找到相应操作 | 19 | 保留原语义。比较时注明截断半径、邻居上限、径向投影及归一化方式等实际条件。仅核对触发路径，未据此认定整网等价。 |
+| 需要区分本地实现、论文和发布版本 | 3 | 分别记录下列差异。凡涉及原方法的论文结论，先明确比较目标。 |
+| 本地设计 | 6 | AllScAIP 是实验性改写，另外五份是独立算子示例。均不据此评价上游架构。 |
+
+- **EquFlashV2。** 具名模型和 recipe 都用了带偏置的径向网络。[GGNN 两种卷积](https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/convolution.py#L131-L210)均使用 e3nn 的无偏置网络。下文的 MD17 结果只说明本地变体的行为。给消息额外乘窗和恢复参考径向网络是两种不同实验。
+- **M3GNet。** [原论文](https://doi.org/10.1038/s43588-022-00349-3)与[原版代码](https://github.com/materialyzeai/m3gnet/blob/c00c1be927ea60ab9708ac55c99953a7651d6f27/m3gnet/models/_m3gnet.py#L147-L159)采用平滑的两体基。[MatGL 的默认配置](https://github.com/materialyzeai/matgl/blob/12de876b2a4a557142bc07ffc9e9e95fe24d105b/src/matgl/models/_m3gnet.py#L55-L102)关闭了平滑选项。本地跟随后者，5 Å 处基函数值趋零，导数可以非零。4 Å 的三体窗不改变这个结论。
+- **MatterSim。** 本地配置交错使用 M3GNet 和 Graphormer，论文补充材料 S1.2 和 S1.3 分开描述这两套架构。[公开 M3GNet](https://github.com/microsoft/mattersim/blob/65aab86a76f60bce5802f749ca99d5b0dab81a0c/src/mattersim/forcefield/m3gnet/m3gnet.py#L35-L51)使用平滑两体基。Graphormer 式 (3) 没有指定中心性线性层的偏置，本地启用了偏置。式 (4) 在 softmax 后乘窗，分母是否跳变还取决于参与归一化的键集合。三条告警均不能直接套到公开权重上。
+
+### EquFlashV2 径向层对照
+
+下面只替换两个块中从 `r1` 到 `weights` 的五条指令。CPU 使用 e3nn 0.5.6，固定种子分别初始化，转双精度后探测三原子体系。两侧位移各为 1e-5 Å 时，绝对功残差由 7.89e-2 降至 4.95e-15，单位为模型能量。这是结构对照，两次初始化不共享权重。它既不测重训精度，也不转换已有检查点。
+
+```python
+import torch
+from scripts.audit_topology_limits import CONFIG, build_model, contact_scan, load_model_document
+
+for reference_radial in (False, True):
+    _, entry = load_model_document(CONFIG / "recipe_equflashv2.yaml")
+    params = entry["build_params"]
+    if reference_radial:
+        for name in ("hidden", "final"):
+            ops = params["recipe"]["blocks"][name]["ops"]
+            i = next(j for j, op in enumerate(ops) if op[0] == "r1")
+            assert [op[0] for op in ops[i:i+5]] == ["r1", "a1", "r2", "a2", "weights"]
+            ops[i:i+5] = [["weights", "radial_mlp", "rbf", {"widths": [32, 32, "3C"], "style": "e3nn"}]]
+    torch.manual_seed(2026)
+    model = build_model("recipe", entry["layers"], params, verbose=0).double().eval()
+    result = contact_scan(model, 6.)
+    print(reference_radial, result["audit"]["status"], result["curves"][-1])
+```
+
 ## 编译器如何给出建议
 
 对 101 份配置执行一阶静态诊断，68 份达到局部充分条件，28 份存在结构风险，5 份需要上游输入条件。相比初次检查，原有的 54 份通过和 26 份风险均保留。原来证据不足的 21 份中有 14 份满足局部条件，2 份检出结构风险。
@@ -106,7 +143,7 @@ $$
 | [EquFlashV2](https://github.com/SamsungDS/GGNN#checkpoints) | [OAM](https://ndownloader.figshare.com/files/65435007) | `068ce25767d5064fae41ffac352484ae59a8544ee671607a09dffdc6d62402a2` |
 
 - EquiformerV3 使用 7 层、8 个头、最大阶 4、磁量子数上限 2，保留训练时的径向宽度、能量缩放和元素参考能。用确定性横轴建立边局部坐标系，避免删除一行后给其他边重新抽样。与[固定的上游模块](../test/fixtures/equiformer_v3_upstream)使用相同的坐标系，在三种受扰动的 8 原子晶胞上比较。固定晶胞下自镜像位移恒定，参考实现对这些位移停止坐标梯度，避免极轴方位角导数未定义。总能量一致，最大力分量差 1.38e-14 eV/Å。
-- EquFlashV2-OAM 使用 10 层、128 通道、最大阶 4。[作者的卷积](https://github.com/SamsungDS/GGNN/blob/main/GGNN/model/EquFlashV2/nn/convolution.py)以无偏置网络生成张量积权重，隐藏层保留各条耦合路径直至线性混合。[双线性门控](https://github.com/SamsungDS/GGNN/blob/main/GGNN/model/EquFlashV2/nn/nonlinears.py)的权重顺序与输出顺序不同。适配器在 e3nn 中显式保留这两个顺序。[独立核对](check_crystal_models.py)在三种受扰动的 2 原子原胞上，用另一种分量布局和逐路径 Clebsch–Gordan 收缩实现，最大总能量差 2.74e-9 eV，最大力分量差 1.39e-10 eV/Å。两者共用球谐与径向激活库。这里未直接核对作者的 cuEquivariance CUDA 执行器。
+- EquFlashV2-OAM 使用 10 层、128 通道、最大阶 4。[作者的卷积](https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/convolution.py)以无偏置网络生成张量积权重，隐藏层保留各条耦合路径直至线性混合。[双线性门控](https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/nonlinears.py)的权重顺序与输出顺序不同。适配器在 e3nn 中显式保留这两个顺序。[独立核对](check_crystal_models.py)在三种受扰动的 2 原子原胞上，用另一种分量布局和逐路径 Clebsch–Gordan 收缩实现，最大总能量差 2.74e-9 eV，最大力分量差 1.39e-10 eV/Å。两者共用球谐与径向激活库。这里未直接核对作者的 cuEquivariance CUDA 执行器。
 
 ### 周期镜像和定点复算
 
@@ -187,4 +224,4 @@ python -m pytest -q test/test_continuity_calibration.py test/test_real_contacts.
 | `*-contacts.json`、`*-peak.json` | 同坐标双拓扑复算及两侧位移探针 |
 | `*-parity.json` | 两种实现的初始能量和最大力分量差 |
 
-目前应优先让新设计在训练阶段明确选择径向投影后的窗，保留已有权重的计算语义。若评估注意力归一化的风险，应先收集目标分布的分数差和分母，再决定是否需要额外的数值实验。发生接近空邻域、邻居数上限导致替换或晶胞变化时，这组固定密度结果不提供保证。
+复现已有模型时，保留原始配置和权重的计算语义。上游已有的风险记录触发条件和实测影响，不列入当前修复计划。若相同参考版本、参数和输入下只有本地实现新增风险，优先复查迁移路径。已有加窗、放宽上限等对照仅用于归因。接近空邻域、邻居替换和晶胞变化需要各自的证据。
