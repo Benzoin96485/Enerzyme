@@ -48,13 +48,17 @@ def _fresh_storage(node):
 def _storage_view(x, shape, strides, offset):
     # CopySlices can expose a leading block in another factorization,
     # e.g. (1, L, N*C) -> (N, 1, C). Keep a view on the original storage.
-    if len(shape) == x.ndim and x.size:
+    if 0 < len(shape) <= x.ndim and x.size:
         steps = [s//x.itemsize for s in x.strides]
         starts = [(offset//s) % n if s else 0 for s, n in zip(steps, x.shape)]
+        drop = x.ndim - len(shape)
+        sizes = tuple(shape) + (1,)*drop
+        increments = (*strides, *steps[len(shape):])
         if (sum(a*b for a, b in zip(starts, steps)) == offset
                 and all(i+k <= n and (k == 1 or s == t)
-                        for i, k, n, s, t in zip(starts, shape, x.shape, strides, steps, strict=True))):
-            return x[tuple(slice(i, i+k) for i, k in zip(starts, shape))]
+                        for i, k, n, s, t in zip(starts, sizes, x.shape, increments, steps, strict=True))):
+            result = x[tuple(slice(i, i+k) for i, k in zip(starts, sizes))]
+            return result.squeeze(axis=tuple(range(len(shape), x.ndim))) if drop else result
     if offset != 0:
         raise ValueError("Unverified strided offset.")
     flat = x.ravel(order="K")

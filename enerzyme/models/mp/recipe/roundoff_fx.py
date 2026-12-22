@@ -219,6 +219,15 @@ def _normalized_path(node, mutated):
     return dot, scale, add.args[1]
 
 
+def _node_format(node):
+    """A forward or backward ATen instruction has at most one real result format."""
+    formats = {t.dtype for t in torch.utils._pytree.tree_leaves(node.meta.get("val"))
+               if torch.is_tensor(t) and (t.is_floating_point() or t.is_complex())}
+    if len(formats) > 1:
+        raise ValueError(f"{node.name} has mixed result formats.")
+    return next(iter(formats), None)
+
+
 class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
     """Track balls, tensor aliases and exact discrete indices independently."""
 
@@ -263,6 +272,41 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
                     and t.device.type == "cpu" and not t.requires_grad and not isinstance(t, torch.nn.Parameter)):
                 # These are fixed stored operands, e.g. constant Wigner tables.
                 self.tables[n] = balls(t.to(dtype))
+        self.formats = {n: dtype if n in self.tables else _node_format(n) for n in aliases}
+        self.casts = {}
+        self.grids = {}
+        self.wide_tables = set()
+        self.wide_reductions = set()
+
+    def _select_format(self, n):
+        """Permit binary64 subgraphs entered and left by explicit casts only."""
+        base = self.storage_dtype
+        result = self.formats[n]
+        inputs = {self.formats[t] for t in n.all_input_nodes} - {None}
+        allowed = {base, torch.float64} if n.op == "call_function" else {base}
+        if base == torch.float32 and result == torch.float64 and n.op == "get_attr" and n not in self.mutated:
+            t = self.fetch_attr(n.target)
+            if (torch.is_tensor(t) and t.dtype == result and t.device.type == "cpu" and
+                    not t.requires_grad and not isinstance(t, torch.nn.Parameter)):
+                allowed.add(result)
+                self.wide_tables.add(n)
+        conversion = n.target == torch.ops.aten._to_copy.default
+        if (result is not None and result not in allowed) or not inputs <= allowed:
+            raise ValueError("Mixed or complex intermediate precision.")
+        aten = torch.ops.aten
+        if (n.target in (aten.sum.dim_IntList, aten.sum.default, aten.mean.dim, aten.mean.default)
+                and n.kwargs.get("dtype") == result == torch.float64 and inputs == {torch.float32}):
+            self.wide_reductions.add(n)
+        elif not conversion and len(inputs | ({result} if result is not None else set())) > 1:
+            raise ValueError("Mixed operands without an explicit cast.")
+        dtype = result or next(iter(inputs), base)
+        if dtype != self.dtype:
+            self.set_format(dtype)
+        if (conversion and inputs and result is not None and result not in inputs
+                and n.args[0] not in self.tables):
+            if n.kwargs.get("dtype") != result:
+                raise ValueError("Missing explicit target format.")
+            self.casts[n] = result
 
     def run(self, *args, **kwargs):
         # A cut with external saved operands does not preserve correlations
@@ -345,10 +389,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
         self.overwritten = (n.target == torch.ops.aten.full.default and n.args[1] == np.inf
                             and len(n.users) == 1 and next(iter(n.users)).target == torch.ops.aten.index_put_.default)
         try:
-            if n not in self.tables:
-                for t in torch.utils._pytree.tree_leaves(n.meta.get("val")):
-                    if torch.is_tensor(t) and (t.is_complex() or (t.is_floating_point() and t.dtype != self.dtype)):
-                        raise ValueError("Mixed or complex intermediate precision.")
+            self._select_format(n)
             if self.units:
                 self._moment(n)
                 if n in self.norm_operands:
@@ -367,6 +408,18 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
             elif n.target == torch.ops.aten._to_copy.default and n.args[0] in self.tables:
                 # A cut at the VJP seed may have saved the unconverted source.
                 result = self.tables[n.args[0]].copy()
+            elif n in self.casts:
+                x = self.env[n.args[0]]
+                if np.ma.is_masked(x):
+                    raise ValueError("Conversion of an uninitialized buffer.")
+                result = x.copy() if self.dtype == torch.float64 else self.narrow(x)
+            elif n.target in (torch.ops.aten.linspace.default, torch.ops.aten.logspace.default):
+                if n.all_input_nodes or self.result_dtype != self.dtype:
+                    raise ValueError("Expected a fixed real-valued grid.")
+                # The concrete CPU table, like a stored input, is held
+                # identical in both programs. Do not approximate its knots.
+                self.grids[n] = balls(n.target(*n.args, **n.kwargs))
+                result = self.grids[n].copy()
             elif n in self.periodic:
                 args, _ = self.fetch_args_kwargs_from_env(n)
                 # Carry each error on the lifted representative. At a cut
@@ -602,6 +655,10 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
             return self.activate(op, args)
         if op in ("_softmax", "_softmax_backward_data"):
             return self.softmax(op, args)
+        if op == "_safe_softmax":
+            if any(not t.is_finite() for t in x.flat):
+                raise ValueError("The finite softmax rule cannot cover nonfinite masked rows.")
+            return self.softmax("_softmax", (x, a, False))
         if op in ("native_layer_norm", "native_layer_norm_backward"):
             return self.normalize(op, args)
         if op == "linalg_vector_norm" and a == 2:

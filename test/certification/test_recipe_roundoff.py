@@ -753,3 +753,36 @@ def test_shifted_masked_exponential_and_scratch_pads():
         else:
             with pytest.raises(ValueError, match="uninitialized"):
                 engine.run(balls(x), balls(indices))
+
+
+def test_selected_strided_prefix_with_two_fixed_indices():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+
+    def fn(x):
+        v = x.new_empty_strided(x.shape, (8, 4, 1)).copy_(x)
+        v.as_strided((3,), (8,), 4).fill_(-1.)
+        return v
+
+    x = torch.arange(24, dtype=torch.float32).view(3, 2, 4)
+    engine = Interpreter(make_fx(fn)(x), x.dtype, None)
+    assert engine.run(balls(x)).tolist() == fn(x).tolist()
+
+
+def test_zero_and_fractional_powers_do_not_keep_a_shared_inverse():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+
+    def fn(x, weights, gain):
+        means = x.square().mean(-1, True).permute(2, 1, 0)
+        inv = torch.rsqrt(torch.bmm(weights, means).view(2, 1, 1)+1.e-5)
+        return x * (inv * gain), inv.pow(0), inv.pow(.5)
+
+    args = torch.full((2, 2, 3), 100.), torch.full((1, 1, 2), .5), torch.ones(1, 2, 3)
+    engine = Interpreter(make_fx(fn)(*args), torch.float32, 4)
+    _, one, root = engine.run(*map(balls, args))
+    assert all(t.contains(1) for t in one.flat)
+    assert all(t.contains(q) for t, q in zip(root.flat, fn(*args)[2].flatten().tolist(), strict=True))
+    assert engine.scales.starts
+    assert all(k.target != torch.ops.aten.pow.Tensor_Scalar or k.args[1] not in (0, .5)
+               for k in engine.scales.bounds)

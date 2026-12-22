@@ -56,10 +56,19 @@ class Arithmetic:
     def __init__(self, dtype, units):
         self.units = units
         self.softplus_hulls = 0
+        self.storage_dtype = dtype
+        self.set_format(dtype)
+
+    def set_format(self, dtype):
+        """Use the active instruction format for scalars and local budgets."""
         self.dtype = dtype
         self.u = arb(2) ** (-24 if dtype == torch.float32 else -53)
         self.tiny = self.u * arb(torch.finfo(dtype).tiny)
         self.limit = arb(torch.finfo(dtype).max)
+
+    def narrow(self, x):
+        """An explicit binary64 to binary32 conversion in a binary32 trace."""
+        return self.rounded(x).copy()
 
     def scalar(self, x):
         if isinstance(x, np.ndarray):

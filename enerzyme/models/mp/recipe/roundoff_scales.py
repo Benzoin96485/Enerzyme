@@ -113,6 +113,10 @@ class RowScales:
             coeff = engine.call_function(node.target, (left.coefficient, *args[1:]), kwargs)
             return replace(left, rows=rows, coefficient=coeff)
         if op == "pow":
+            # Only repeated multiplication preserves this integer power
+            # representation. In particular x**0 no longer carries x.
+            if type(args[1]) not in (int, float) or args[1] not in range(1, 17):
+                return None
             out = left
             for _ in range(int(args[1])-1):
                 out = out.rounded(engine, out.coefficient*left.coefficient, out.power+left.power)

@@ -147,3 +147,83 @@ def test_posterior_caps_are_a_separate_named_condition():
     assert "transfer" not in only and only["capped_transfer"] == posterior
     with pytest.raises(ValueError, match="elementary_units"):
         analyze(square, adjoint_caps=True)
+
+
+def test_fp64_accumulation_and_two_downcasts_have_separate_budgets():
+    def fn(x):
+        return (x.double()*(1+2.**-25)).float()
+
+    report = analyze(fn, elementary_units=4, adjoint_transfer=True)
+    detail = report["real_reference"]["explicit_casts"]
+    assert list(detail.values()).count("torch.float32") == 2
+    assert list(detail.values()).count("torch.float64") == 2
+    assert report["observed"]["Fa"]["max_abs"] == 2.**-25
+    assert report["saved_forward"]["reverse"]["max_abs"] == 2.**-25
+    assert report["saved_forward"]["forward"]["max_abs"] == 0
+    assert 2.**-25 <= _check(report)["reverse"]["max_abs"] < 1.e-7
+    assert report["propagated"]["status"] == "conditional"
+
+    def average(x):
+        return x.double().mean(-1).float()
+
+    _check(analyze(average, elementary_units=4, adjoint_transfer=True))
+
+
+def test_unmarked_live_promotions_and_nonreal_precision_still_refused():
+    for fn in (lambda x: (x.double()+x).float(), lambda x: x.bfloat16().float(),
+               lambda x: (x.double() + x.double()).sum(), lambda x: torch.complex(x, x).abs()):
+        with pytest.raises(ValueError, match="Mixed"):
+            analyze(fn, elementary_units=4)
+
+
+def test_fixed_linspace_knots_are_recorded_as_operands():
+    report = analyze(lambda x: (x - torch.linspace(0., .7, 3)).square(),
+                     elementary_units=4, adjoint_transfer=True)
+    assert report["real_reference"]["fixed_grids"] == ["linspace"]
+    _check(report)
+
+
+def test_explicit_wide_reduction_and_frozen_fp64_operand():
+    table = torch.tensor([1., 2., 3.], dtype=torch.double)
+
+    def fn(x):
+        return (x.sum(-1, keepdim=True, dtype=torch.double)*table).float()
+
+    report = analyze(fn, elementary_units=4, adjoint_transfer=True)
+    assert report["real_reference"]["fp64_reductions"]
+    assert report["real_reference"]["fp64_tables"]
+    _check(report)
+
+
+def test_reference_retries_finite_balls_wider_than_the_json_format():
+    def cancellation(x):
+        return ((x/3*3-x)*2.**100).exp()
+
+    with pytest.raises(ValueError, match="reporting range"):
+        analyze(cancellation, dtype=torch.double, bits=80, max_reference_bits=80)
+    improved = analyze(cancellation, dtype=torch.double, bits=80, max_reference_bits=320)
+    attempts = improved["real_reference"]["attempts"]
+    assert attempts[0] == dict(bits=80, reason="finite_enclosure_outside_reporting_range")
+    assert improved["observed"]["Fa"]["resolved"]
+
+
+def test_optional_split_failure_keeps_the_complete_reference():
+    class NoCut(torch.nn.Module):
+        def forward(self, fields):
+            x = fields["Ra"]
+            return {"E": x.sum().reshape(1), "Fa": -torch.ones_like(x)}
+
+    model = NoCut().eval()
+    report = analyze_roundoff(model, {"Ra": torch.rand(2, 3)}, split_vjp=True, elementary_units=4)
+    assert report["saved_forward"]["status"] == "unknown"
+    assert "unit seed" in report["saved_forward"]["reason"]
+    assert report["propagated"]["status"] == "conditional"
+    assert report["observed"]["Fa"]["frobenius"] == 0
+
+
+def test_finite_safe_softmax_and_fixed_log_grid():
+    def fn(x):
+        return torch.ops.aten._safe_softmax.default(x, -1) * torch.logspace(-2., 1., 3)
+    report = analyze(fn, elementary_units=4, adjoint_transfer=True)
+    assert report["real_reference"]["fixed_grids"] == ["logspace"]
+    _check(report)

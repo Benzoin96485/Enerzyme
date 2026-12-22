@@ -210,6 +210,16 @@ class Transfer(Interpreter):
 
         return self._record(-a, gap, pull, -centres(x), norm(x))
 
+    def narrow(self, x):
+        if not _active(x):
+            return super().narrow(x)
+        i, a, gap = _operands(x)
+
+        def pull(pending, dual):
+            _push(pending, i, dual)
+
+        return self._round(a, gap, pull, centres(x), norm(x))
+
     def mul(self, x, y):
         if not _active(x):
             if not _active(y):

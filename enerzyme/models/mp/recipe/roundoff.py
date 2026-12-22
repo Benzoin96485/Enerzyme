@@ -10,6 +10,10 @@ from math import inf, isfinite, nextafter
 import torch
 
 
+class _ReportOverflow(ValueError):
+    """A finite Arb enclosure is too wide for a binary64 report."""
+
+
 def _upper(x):
     from flint import arb
 
@@ -17,6 +21,8 @@ def _upper(x):
     value = float(hi)
     if arb(value) < hi:
         value = nextafter(value, inf)
+    if value == inf and hi.is_finite():
+        raise _ReportOverflow("Finite error enclosure exceeds the reporting range. Increase reference precision.")
     if not isfinite(value) or value < 0:
         raise ValueError("Expected a finite error enclosure.")
     return value
@@ -142,8 +148,15 @@ def _reference(graph, inputs, actual, bits, limit):
         with ctx.workprec(bits):
             exact = Interpreter(graph, dtype, None)
             reference = exact.run(inputs.copy())
-            observed = {k: _compare(y, balls(z), observed=True)
-                        for k, y, z in zip(("E", "Fa"), reference, actual, strict=True)}
+            try:
+                observed = {k: _compare(y, balls(z), observed=True)
+                            for k, y, z in zip(("E", "Fa"), reference, actual, strict=True)}
+            except _ReportOverflow:
+                if bits == limit:
+                    raise
+                attempts.append(dict(bits=bits, reason="finite_enclosure_outside_reporting_range"))
+                bits = min(limit, bits + max(64, bits//2))
+                continue
             # A resolution diagnostic, never used to shrink either endpoint.
             for item, value in zip(observed.values(), actual, strict=True):
                 scale = max(1., float(value.abs().max())) if value.numel() else 1.
@@ -155,6 +168,10 @@ def _reference(graph, inputs, actual, bits, limit):
                             periodic_angles=sorted(n.name for n in exact.periodic),
                             verified_maximum_masks=exact.verified_masks,
                             cosine_guards=exact.cosine_guards, zero_residuals=exact.zero_residuals,
+                            fixed_grids=sorted(n.name for n in exact.grids),
+                            fp64_tables=sorted(n.name for n in exact.wide_tables),
+                            fp64_reductions=sorted(n.name for n in exact.wide_reductions),
+                            explicit_casts={n.name: str(t) for n, t in exact.casts.items()},
                             stored_casts=sorted(n.name for n in exact.tables))
                 return reference, observed, info
         bits = min(limit, bits + max(64, bits//2))
@@ -190,6 +207,40 @@ def _transfer(graph, saved, actual, units, forward, frozen, *, caps=None):
                                  "The caps use this run and its real saved-operand replay.",
                       internal_caps=caps.applied)
     return report
+
+
+def _split(graph, x, actual, reference, reference_bits, elementary_units, *, adjoint_transfer, adjoint_caps):
+    """Measure and optionally bound the two sides of the saved-operand cut."""
+    from flint import ctx
+    from .roundoff_fx import Interpreter, balls
+    from .roundoff_transfer import AdjointCaps
+
+    caps = AdjointCaps(graph) if adjoint_caps else None
+    saved = _saved_forward(graph, x, actual, caps=caps)
+    with ctx.workprec(reference_bits):
+        if caps is not None:
+            _, frozen = caps.replay(graph, x.dtype, saved)
+        else:
+            _, frozen = Interpreter(graph, x.dtype, None).run(initial_env=saved.copy())
+        split = dict(forward=_compare(reference[1], frozen), reverse=_compare(frozen, balls(actual[1])))
+    if elementary_units is not None:
+        try:
+            _, propagated = Interpreter(graph, x.dtype, elementary_units).run(initial_env=saved.copy())
+            _check_observation(propagated, actual[1])
+            envelope = _compare(frozen, propagated)
+            split["propagated"] = _reverse_bound(envelope, split["forward"])
+        except ValueError as error:
+            split["propagated"] = dict(status="unknown", reason=str(error).splitlines()[0])
+    for name, enabled, conditions in (("transfer", adjoint_transfer, None),
+                                       ("capped_transfer", adjoint_caps, caps)):
+        if not enabled:
+            continue
+        try:
+            split[name] = _transfer(graph, saved, actual[1], elementary_units, split["forward"], frozen,
+                                    caps=conditions)
+        except ValueError as error:
+            split[name] = dict(status="unknown", reason=str(error).splitlines()[0])
+    return split
 
 
 def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=False,
@@ -232,6 +283,8 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     with torch.random.fork_rng(devices=[]):
         state = torch.get_rng_state()
         graph, actual = _capture(model, data)
+        if any(t.dtype != x.dtype for t in actual):
+            raise ValueError("Mixed output precision.")
         if not torch.equal(state, torch.get_rng_state()):
             raise ValueError("Stochastic execution is outside the fixed-graph contract.")
     operations = Counter(str(n.target) for n in graph.graph.nodes if n.op == "call_function")
@@ -240,6 +293,8 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
                   stored_inputs="exact_dyadic", graph="ATen forward and executed coordinate VJP",
                   control="Fixed trace, input indices, charts and Python branches.",
                   arithmetic=dict(accumulation=str(x.dtype), reduction="any binary tree",
+                                  local_format="explicit FP64 regions allowed inside FP32, "
+                                               "round on return to FP32",
                                   fma="optional inside dot products", reassociation="reductions only",
                                   powers="successive products for integer exponents 1..16, "
                                          "positive-base elementary power otherwise",
@@ -268,32 +323,11 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
             report["propagated"]["correlated_products"] = rounded.scales.products
             report["propagated"]["recomputed_norms"] = rounded.recomputed_norms
         if split_vjp or adjoint_transfer or adjoint_caps:
-            from .roundoff_transfer import AdjointCaps
-
-            caps = AdjointCaps(graph) if adjoint_caps else None
-            saved = _saved_forward(graph, x, actual, caps=caps)
-            with ctx.workprec(report["real_reference"]["bits"]):
-                if caps is not None:
-                    _, frozen = caps.replay(graph, x.dtype, saved)
-                else:
-                    _, frozen = Interpreter(graph, x.dtype, None).run(initial_env=saved.copy())
-                split = dict(forward=_compare(reference[1], frozen), reverse=_compare(frozen, balls(actual[1])))
-            if elementary_units is not None:
-                try:
-                    _, propagated = Interpreter(graph, x.dtype, elementary_units).run(initial_env=saved.copy())
-                    _check_observation(propagated, actual[1])
-                    envelope = _compare(frozen, propagated)
-                    split["propagated"] = _reverse_bound(envelope, split["forward"])
-                except ValueError as error:
-                    split["propagated"] = dict(status="unknown", reason=str(error).splitlines()[0])
-            for name, enabled, conditions in (("transfer", adjoint_transfer, None),
-                                               ("capped_transfer", adjoint_caps, caps)):
-                if not enabled:
-                    continue
-                try:
-                    split[name] = _transfer(graph, saved, actual[1], elementary_units, split["forward"], frozen,
-                                            caps=conditions)
-                except ValueError as error:
-                    split[name] = dict(status="unknown", reason=str(error).splitlines()[0])
-            report["saved_forward"] = split
+            try:
+                report["saved_forward"] = _split(
+                    graph, x, actual, reference, report["real_reference"]["bits"], elementary_units,
+                    adjoint_transfer=adjoint_transfer, adjoint_caps=adjoint_caps)
+            except ValueError as error:
+                # A failed extra cut does not invalidate the complete trace.
+                report["saved_forward"] = dict(status="unknown", reason=str(error).splitlines()[0])
     return report

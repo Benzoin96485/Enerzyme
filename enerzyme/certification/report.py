@@ -96,7 +96,9 @@ class CertificationReport:
                     line += f"  conditional bound {item['conditional']['frobenius']}"
                 lines.append(line)
             saved = self.evidence.get("saved_forward")
-            if saved and "Fa" in self.checks:
+            if saved and "Fa" in self.checks and saved.get("status") == "unknown":
+                lines.append(f"Saved forward unavailable  {saved['reason']}")
+            elif saved and "Fa" in self.checks:
                 lines.append(f"Saved forward  forward gap <= {saved['forward']['frobenius']}"
                              f"  backward gap <= {saved['reverse']['frobenius']}")
                 for name in ("propagated", "transfer", "capped_transfer"):
