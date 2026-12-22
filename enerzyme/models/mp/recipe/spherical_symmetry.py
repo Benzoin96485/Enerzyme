@@ -128,7 +128,7 @@ def decision(site, assume):
     return rule, ("unknown", missing, "Finite spherical sampling via s2_grid and projection: " + reason)
 
 
-def checked_tables(program, fn, *, paths=None, weights=None):
+def checked_tables(program, fn, *, paths=None, weights=None, antipodal=None):
     """Check the live lowered bindings, including fused sample-after-concat ownership.
 
     Return the stored tables for each complete projection. Never infer a
@@ -173,8 +173,10 @@ def checked_tables(program, fn, *, paths=None, weights=None):
             from .polar import _LebedevProduct
 
             key = op.name
-            layer = resolve(key)
-            if type(layer) is not _LebedevProduct:
+            # A checked polar embedding shares one set of antipodal
+            # tables across its interactions. Inline blocks own theirs.
+            layer = antipodal if antipodal is not None else resolve(key)
+            if antipodal is None and type(layer) is not _LebedevProduct:
                 raise ValueError(f"Unverified antipodal product at {key}.")
             expected = _LebedevProduct(sphere.lmax)
             for name in ("even", "odd", "weights"):
@@ -187,10 +189,10 @@ def checked_tables(program, fn, *, paths=None, weights=None):
             # Expand the compressed pairs only for certification. Use the
             # same weighted transpose as grid_product before halving each
             # pair weight in double precision. Bound the bilinear part.
-            even, odd, weights = (t.detach().cpu() for t in (layer.even, layer.odd, layer.weights))
+            even, odd, mass = (t.detach().cpu() for t in (layer.even, layer.odd, layer.weights))
             restore = layer.restore.cpu()
             sample = torch.cat((torch.cat((even, odd), 1), torch.cat((even, -odd), 1)), 0)[:, restore]
-            project = (sample.T * weights.repeat(2)).double() * 0.5
+            project = (sample.T * mass.repeat(2)).double() * 0.5
             pairs[key] = sample, project
             continue
         if op.kind not in GRIDS:

@@ -10,7 +10,7 @@ from ..nn.shell import RadialChannelMix, ShellDecay, ShellFilter, ShellScale
 
 def _require(valid, label):
     if not valid:
-        raise ValueError(f"Unverified Cartesian map or table {label}.")
+        raise ValueError(f"Unverified map or table {label}.")
 
 
 def _table(actual, reference, name):

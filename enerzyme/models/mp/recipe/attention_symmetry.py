@@ -165,6 +165,10 @@ def _valid(layer, op, program, named):
 def check(program, pipeline, name, index):
     for op in program.ops:
         if op.kind in _BOUND:
+            if op.kind == "so2_modulate" and pipeline.polar_provider is not None:
+                if not _valid(pipeline.polar_provider.radial, op, program, True):
+                    raise ValueError(f"Unverified polar radial orders at {op.name}.")
+                continue
             if (op.kind == "so2_modulate" and pipeline.named
                     and pipeline.named["backend"] == "native"
                     and pipeline.binding["bindings"][name].get(op.name) == "modulation"):

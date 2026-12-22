@@ -177,9 +177,10 @@ def check_named(program, pipeline, name):
         if op.kind == "cartesian_harmonics":
             _descriptor(core.blocks[0], op.literal["lmax"])
         if op.kind == "species_mlp" and "ops" not in op.literal:
-            path = pipeline.binding["bindings"][name][op.name]
-            for owner in pipeline.owners[pipeline.spec["schedule"].index(name)]:
-                _bank(core.get_submodule(owner).get_submodule(path), op.literal, inline=False)
+            # A combined source program can use a different bank on
+            # every shell. Resolve each instruction on its actual owner.
+            layer = pipeline.bound_operand(name, pipeline.spec["schedule"].index(name), op)
+            _bank(layer, op.literal, inline=False)
 
 
 def check_inline(program, fn):

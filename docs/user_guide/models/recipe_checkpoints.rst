@@ -269,6 +269,15 @@ farther. Use the matching ``AtomicStateEmbedding`` fields and radial family.
   :download:`polar quadrature example <../../../enerzyme/config/recipes/polar_quadrature.yaml>`
   combines degree projections, SO(2) orders and a Lebedev product.
 
+Run ``enerzyme certify enerzyme/config/hyff_layers_example.yaml --symmetry 'E(3)' --permutation``
+from a source checkout to inspect Mol-Flash. The source check follows
+each species expert to the shell that owns it. For the Pro variants
+it checks the shared polar and antipodal tables, signed orders and
+per-degree gates. A product of two fields of maximum degree :math:`L`
+has degree at most :math:`2L`. Projection onto degree :math:`L` needs a
+quadrature exact through :math:`3L`. The source result assumes the
+ideal rule. Use numerical checks for the stored tables and arithmetic.
+
 Exporting vector and Cartesian updates
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

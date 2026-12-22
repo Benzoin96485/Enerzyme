@@ -39,6 +39,10 @@ def check_frame(pipeline, programs):
     if pipeline.spec.get("sphere_backend") == "polar":
         from .polar import PolarRequest
 
+        if pipeline.named is not None:
+            from .polar_symmetry import check_named
+
+            return check_named(pipeline, programs)
         frames = [getattr(block, "frame", None)
                   for program, block in zip(programs.values(), pipeline.core.blocks, strict=True)
                   if any(op.kind in ("rotate", "rotate_inv", "rotate_transpose") for op in program.ops)]

@@ -180,3 +180,51 @@ def test_gradient_cli_requires_a_model(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", args + ["--model-symmetry"])
     main()
     require_gradient_consistency(json.loads(capsys.readouterr().out))
+
+
+def _hyff(preset, backend, **options):
+    from enerzyme.models.hyff import build_params
+
+    params = dict(build_params(preset), dim_embedding=11, max_Za=12, num_rbf=7, tensor_channels=4,
+                  edge_channels=3, mlp_hidden=9, radial_hidden=15, ffn_channels=6, block_backend=backend)
+    return build_model("hyff", build_params=dict(params, **options), verbose=0).double().eval()
+
+
+@pytest.mark.parametrize("preset", ["andante", "largo", "mol-flash", "mat-flash", "mol-pro", "mat-pro"])
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_hyff_shared_inputs_and_shell_owners(preset, backend):
+    from enerzyme.models.mp.recipe.derivatives import _live
+
+    model = _hyff(preset, backend)
+    report = analyze_symmetry(model)
+    require_symmetry(report, "E(3)", "permutation")
+    require_gradient_consistency(report)
+    if backend == "recipe":
+        require_rewrites(analyze_rewrites(model))
+    live = _live(report["values"], report["outputs"]["E"]["inputs"])
+    fields = {key.partition(".")[2] for key in live if key.startswith("pre_sequence")}
+    assert {"atom_embedding", "rbf"} <= fields
+    if preset.endswith("flash"):
+        assert {"element_embedding", "graph_state"} <= fields
+        model.blocks[1].expert.condition = torch.nn.Linear(1, 1)
+        assert analyze_symmetry(model).get("unsupported")
+    if preset.endswith("pro"):
+        assert "electronic_state" in fields
+        assert len(report["spherical_quadrature"]) == len(model.blocks)
+    if preset == "largo":
+        assert "graph_state" in fields
+
+
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_polar_pro_checks_shared_order_projection_and_weight_tables(backend):
+    model = _hyff("mat-pro", backend, lmax=3, mmax=1)
+    require_symmetry(analyze_symmetry(model), "E(3)")
+    for table in (model.embed.rows, model.embed.radial, model.blocks[3].degree,
+                  model.embed.restore, model.embed.even, model.embed.weights):
+        before = table.clone()
+        table.view(-1)[0] += 1
+        assert analyze_symmetry(model).get("unsupported")
+        table.copy_(before)
+    require_symmetry(analyze_symmetry(model), "E(3)")
+    model.blocks[1].transverse[0].weight_type = "w1_w1"
+    assert analyze_symmetry(model).get("unsupported")

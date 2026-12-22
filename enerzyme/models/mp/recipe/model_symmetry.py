@@ -1053,7 +1053,7 @@ class _Pipeline:
 
         try:
             with torch.device("cpu"):
-                focus_symmetry.check_frame(self, programs)
+                self.polar_provider = focus_symmetry.check_frame(self, programs)
                 residual_symmetry.check_head(self)
         except (ValueError, AttributeError, KeyError, TypeError) as error:
             raise _Unsupported(str(error)) from error
@@ -1122,7 +1122,8 @@ class _Pipeline:
                 owner = self.core.get_submodule(next(iter(owners)))
                 try:
                     weights = self.grid_weights.setdefault(name, {}) if self.spherical_radius is not None else None
-                    self.product_tables[name] = checked_tables(program, owner, paths=paths, weights=weights)
+                    self.product_tables[name] = checked_tables(program, owner, paths=paths, weights=weights,
+                                                               antipodal=self.polar_provider)
                 except ValueError as error:
                     raise _Unsupported(f"Block {name} — {error}") from error
             return
