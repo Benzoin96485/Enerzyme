@@ -127,7 +127,7 @@ def _shifted_exp(t):
 
 
 def _winner_path(node, mutated):
-    """Identify a windowed, maximum-shifted sum gathered by the same ids."""
+    """Identify a maximum-shifted sum gathered by the same ids, with optional window."""
     aten = torch.ops.aten
 
     def match(n, op):
@@ -145,14 +145,18 @@ def _winner_path(node, mutated):
     zero, _, index, product = acc.args
     # Only one write, with no other aliases before the out-of-place add.
     if (zero.target != aten.zeros.default or len(zero.users) != 1 or len(acc.users) != 1
-            or not match(index, aten.expand.default) or not match(product, aten.mul.Tensor)):
+            or not match(index, aten.expand.default)):
         return None
     col = index.args[0]
     if (not match(col, aten.unsqueeze.default) or col.args[0] is not ids or col.args[1] not in (-1, 1)):
         return None
-    exp, win = product.args
-    if (not match(exp, aten.exp.default) or not _maximum_shift(exp.args[0], mutated)
-            or not isinstance(win, torch.fx.Node) or win in mutated):
+    if match(product, aten.mul.Tensor):
+        exp, win = product.args
+        if not isinstance(win, torch.fx.Node) or win in mutated:
+            return None
+    else:
+        exp = product
+    if not match(exp, aten.exp.default) or not _maximum_shift(exp.args[0], mutated):
         return None
     peak = exp.args[0].args[1]
     if peak.args[2] is not ids or peak.args[0].kwargs.get("include_self", True):
@@ -184,7 +188,7 @@ def _moment_order(node, mutated):
     """Return the producer and the exact index permutation across views."""
     aten = torch.ops.aten
     views = []
-    while node.target in (aten.view.default, aten._unsafe_view.default, aten.permute.default,
+    while node.target in (aten.view.default, aten._unsafe_view.default, aten.permute.default, aten.clone.default,
                           aten.unsqueeze.default):
         if node in mutated:
             return None, None
@@ -363,13 +367,17 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
 
     def _moment(self, node):
         """Track signs of squares through views, means and positive weighted sums."""
-        if node in self.mutated or node.op != "call_function":
+        if (node in self.mutated or node.op != "call_function"
+                or self.result_dtype != self.dtype or self.complex_op):
             return
         aten = torch.ops.aten
         op, args = node.target, node.args
         if node in self.winners.values():
-            window = self.env[args[1]]
-            self.window_bounds[node] = min(v.lower() for v in window.flat), max(v.upper() for v in window.flat)
+            if op == aten.exp.default:
+                self.window_bounds[node] = arb(1), arb(1)
+            else:
+                window = self.env[args[1]]
+                self.window_bounds[node] = min(v.lower() for v in window.flat), max(v.upper() for v in window.flat)
         if node in self.winners and self.winners[node] in self.window_bounds:
             lo, hi = self.window_bounds[self.winners[node]]
             depth = int(np.unique(self.env[args[2]], return_counts=True)[1].max()) + 1
@@ -390,12 +398,18 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
                     # sum >= (1-gamma)*a - offset. Negative terms are
                     # bounded by the absolute elementary underflow loss.
                     self.winner_caps[node] = ((1+offset/floor)/(1-gamma)).max(loss/floor).upper()
-        if op == aten.pow.Tensor_Scalar and args[1] == 2:
+        if ((op == aten.pow.Tensor_Scalar and args[1] == 2)
+                or (op == aten.mul.Tensor and args[0] is args[1] and not self.complex_op)):
             self.nonnegative.add(node)
         elif op in (aten.unsqueeze.default, aten.permute.default, aten.view.default,
-                    aten._unsafe_view.default, aten.mean.dim, aten.sum.dim_IntList):
+                    aten._unsafe_view.default, aten.clone.default, aten.detach.default,
+                    aten.expand.default, aten.transpose.int, aten.squeeze.dim, aten.slice.Tensor):
             if args[0] in self.nonnegative:
                 self.nonnegative.add(node)
+            if args[0] in self.floors:
+                self.floors[node] = self.floors[args[0]]
+        elif op in (aten.mean.dim, aten.sum.dim_IntList) and args[0] in self.nonnegative:
+            self.nonnegative.add(node)
         elif op in (aten.bmm.default, aten.mm.default) and any(a in self.nonnegative for a in args):
             if all(a in self.nonnegative or all(v >= 0 for v in self.env[a].flat) for a in args):
                 self.nonnegative.add(node)
@@ -404,7 +418,19 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
             # The actual products and reductions of nonnegative terms
             # stay nonnegative under round-to-nearest, including underflow.
             # Adding a representable epsilon can never round below it.
-            self.floors[node] = self.scalar(args[1])
+            floor = self.scalar(args[1])
+            if floor >= 0:
+                self.nonnegative.add(node)
+                self.floors[node] = floor
+        elif op == aten.sqrt.default and args[0] in self.nonnegative:
+            self.nonnegative.add(node)
+            floor = self.floors.get(args[0], arb(0)).sqrt()
+            self.floors[node] = (floor-self.error_budget(1)(floor)).lower().max(arb(0))
+        elif (op == aten.mul.Tensor and args[0] in self.floors
+              and type(args[1]) in (float, int) and args[1] > 0):
+            floor = self.floors[args[0]]*self.scalar(args[1])
+            self.floors[node] = (floor-self.error_budget(1)(floor)).lower().max(arb(0))
+            self.nonnegative.add(node)
 
     def run_node(self, n):
         self.written = n in self.mutated
@@ -458,6 +484,8 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
                 result = self.rounded(elementwise(_periodic_angle, *args), depth=self.units or 1)
             elif n.target == torch.ops.aten.rsqrt.default and n.args[0] in self.floors:
                 result = self.inverse_deviation(self.env[n.args[0]], self.floors[n.args[0]])
+            elif n.target == torch.ops.aten.sqrt.default and n.args[0] in self.nonnegative:
+                result = self.root(self.env[n.args[0]], self.floors.get(n.args[0], arb(0)))
             elif n in self.masked_ratios and not self.complex_op:
                 # The input VJP of a norm commonly masks 0/0 this way.
                 # No unmasked reader can observe the dummy quotient.
@@ -465,6 +493,21 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
                 x, y = self.initialized_args("div", args)
                 mask = definite(y, arb(0), operator.eq)
                 result = self.divide(np.where(mask, arb(0), x), np.where(mask, arb(1), y))
+            elif (n.target == torch.ops.aten.div.Tensor and not n.kwargs and not self.complex_op
+                  and self.floors.get(n.args[1], arb(0)) > 0):
+                args, _ = self.fetch_args_kwargs_from_env(n)
+                x, y = self.initialized_args("div", args)
+                floor = self.floors[n.args[1]]
+                if all(t > 0 for t in y.flat):
+                    result = self.divide(self.scalar(x), y)
+                else:
+                    # The reciprocal is a coefficient in the analysis. Only
+                    # the original division incurs a rounding charge.
+                    def inverse(t):
+                        if not t.is_finite() or t.upper() < floor:
+                            raise ValueError("Invalid positive denominator.")
+                        return 1/t if t > 0 else (1/t.upper()).union(1/floor)
+                    result = self.mul(self.scalar(x), elementwise(inverse, y))
             elif n.target == torch.ops.aten.div.Tensor and n.args[1] in self.winner_floors:
                 x, y = (self.env[a] for a in n.args)
                 floor = self.winner_floors[n.args[1]]
@@ -714,7 +757,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
             return convolution(self, args, op.endswith("_backward"))
         if op == "linalg_vector_norm" and a == 2:
             norm2 = self.reduce(self.mul(x, x), b, len(args) > 3 and args[3])
-            return self.rounded(elementwise(lambda t: t.sqrt(), norm2))
+            return self.root(norm2, arb(0))
         if op == "linalg_cross":
             axis = kwargs.get("dim", -1)
             def pair(q, v):

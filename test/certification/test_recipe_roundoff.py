@@ -350,12 +350,14 @@ def test_scatter_denominator_needs_an_actual_winner_per_group():
 
     x = torch.ones(3, 2)
     ids = torch.tensor([0, 1, 1])
-    for mismatch in ("none", "include_self", "index", "read", "zero_window"):
+    for mismatch in ("none", "bare", "include_self", "index", "read", "zero_window"):
         def attention(scores, i, j, win):
             index = i.view(-1, 1).expand(3, 2)
             m = scores.new_zeros((2, 2)).scatter_reduce(
                 0, index, scores.detach(), "amax", include_self=mismatch == "include_self")
-            a = (scores - m.index_select(0, i)).exp() * win
+            a = (scores - m.index_select(0, i)).exp()
+            if mismatch != "bare":
+                a = a * win
             rows = (j if mismatch == "index" else i).unsqueeze(-1).expand(3, 2)
             z = torch.zeros(2, 2).scatter_add_(0, rows, a) + 1.e-16
             return a / z.index_select(0, j if mismatch == "read" else i)
@@ -367,7 +369,7 @@ def test_scatter_denominator_needs_an_actual_winner_per_group():
         with flint.ctx.workprec(160):
             engine = Interpreter(make_fx(attention)(x, *args), x.dtype, 4)
             inputs = (array([[flint.arb(0, 200)]*2]*3), *map(balls, args))
-            if mismatch == "none":
+            if mismatch in ("none", "bare"):
                 out = engine.run(*inputs)
                 assert len(engine.winner_floors) == 1
                 assert all(t.contains(1) and t.contains(0) and t.upper() < 1.01 for t in out.flat)
@@ -859,3 +861,42 @@ def test_installed_roundoff_audit_records_independent_coverage(monkeypatch, caps
     monkeypatch.setattr("sys.argv", ["enerzyme", "audit", "roundoff", "schnet", "--adjoint-transfer"])
     with pytest.raises(SystemExit, match="2"):
         main()
+
+
+def test_moment_floors_survive_clones_and_sqrt_but_reject_independent_factors():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array
+
+    def root(x):
+        t = (x*x).clone().permute(1, 0).contiguous().sum(-1)
+        return torch.ones_like(t)/(2*(t+1.e-6).sqrt().detach())
+
+    def wrong(x, y):
+        return (torch.sum(x*y, -1)+1.e-6).sqrt()
+
+    def mutate(x):
+        y = x*x
+        y.add_(-1.)
+        return (y.sum(-1)+1.e-6).sqrt()
+
+    x = torch.ones(3, 2)
+    wide = array([[flint.arb(0., 1.e6)]*2]*3)
+    with flint.ctx.workprec(160):
+        calc = Interpreter(make_fx(root)(x), x.dtype, 4)
+        r = calc.run(wide)
+        for sample in (x, x*0., x*1.e6):
+            assert all(t.contains(float(v)) for t, v in zip(r.flat, root(sample), strict=True))
+        for fn, values, inputs in ((wrong, (x, x.clone()), (wide, wide.copy())), (mutate, (x,), (wide,))):
+            with pytest.raises(ValueError, match="Unbounded"):
+                Interpreter(make_fx(fn)(*values), x.dtype, 4).run(*inputs)
+
+
+def test_vector_norm_zero_interval_uses_a_proved_nonnegative_sum():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array
+
+    fn = lambda x: torch.linalg.vector_norm(x, dim=-1)
+    x = torch.ones(1, 3)
+    wide = array([[flint.arb(0, 2)]*3])
+    result = Interpreter(make_fx(fn)(x), x.dtype, 4).run(wide)
+    assert result.item().contains(0) and result.item().contains(float(fn(x*2)))

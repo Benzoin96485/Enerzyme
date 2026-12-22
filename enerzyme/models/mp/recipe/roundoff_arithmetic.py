@@ -128,6 +128,17 @@ class Arithmetic:
         # Explicitly charge a user-supplied elementary-function error.
         return self.rounded(elementwise(function, x), depth=self.units or 1)
 
+    def root(self, x, floor):
+        """A nonnegative moment can have a slightly negative Arb lower endpoint."""
+        def evaluate(t):
+            if not t.is_finite() or t.upper() < floor:
+                raise ValueError("Invalid second moment enclosure.")
+            if t >= floor:
+                return t.sqrt()
+            return floor.sqrt().union(t.upper().sqrt())
+
+        return self.rounded(elementwise(evaluate, x))
+
     def inverse_deviation(self, x, floor=None):
         """A separately proved floor can be lost in a wide symmetric Arb ball."""
         def inverse(t):
