@@ -14,6 +14,57 @@ def _along(axis, indices, ndim):
     return (slice(None),) * (axis % ndim) + (indices,)
 
 
+def _diagonal(x, offset=0, dim1=0, dim2=1):
+    result = np.diagonal(x, offset=offset, axis1=dim1, axis2=dim2)
+    if x.flags.writeable:
+        result.flags.writeable = True
+    return result
+
+
+def _dense_view(x, shape, strides):
+    """Recover a storage permutation, without permitting overlapping writes."""
+    order = np.argsort(strides)[::-1]
+    view = x.reshape(tuple(shape[i] for i in order)).transpose(np.argsort(order))
+    if any(n > 1 and s*view.itemsize != t for n, s, t in zip(shape, strides, view.strides, strict=True)):
+        raise ValueError("Expected a dense temporary.")
+    if x.size and not np.shares_memory(x, view):
+        raise ValueError("Temporary lost storage aliasing.")
+    return view
+
+
+def _discrete(target, args, kwargs):
+    """Reuse ATen index semantics only when every operand and result is discrete."""
+    def tensor(x):
+        if isinstance(x, np.ndarray) and x.dtype.kind in "iub":
+            return torch.from_numpy(x.copy())
+        if x is None or type(x) in (int, bool):
+            return x
+        raise ValueError("Expected a proved integer or boolean operand.")
+
+    values = target(*(tensor(x) for x in args), **kwargs)
+
+    def result(x):
+        if x.is_floating_point() or x.is_complex():
+            raise ValueError("Expected an exact discrete operation.")
+        return balls(x)
+
+    return tuple(map(result, values)) if isinstance(values, tuple) else result(values)
+
+
+def _masked_log_sums(nodes, mutated):
+    """Permit a -inf sentinel only along additions terminating in exp."""
+    aten = torch.ops.aten
+    allowed = set()
+    for n in reversed(nodes):
+        if n in mutated or not n.users:
+            continue
+        if n.target == aten.add.Tensor or (n.target == aten.masked_fill.Scalar and n.args[2] == -np.inf):
+            if all(u.target == aten.exp.default or (u.target == aten.add.Tensor and u in allowed)
+                   for u in n.users):
+                allowed.add(n)
+    return allowed
+
+
 def _key(indices):
     return tuple(slice(None) if i is None else i for i in indices)
 
@@ -237,6 +288,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                     writes.add(aliases[node.args[0]])
             aliases[node] = base
         self.mutated = {n for n, base in aliases.items() if base in writes}
+        self.log_sums = _masked_log_sums(aliases, self.mutated)
         self.winners = {n: source for n in aliases if (source := _winner_path(n, self.mutated)) is not None}
         self.recomputed = {n: source for n in aliases if (source := _saved_norm(n, self.mutated)) is not None}
         self.normalized = {n: path for n in aliases if (path := _normalized_path(n, self.mutated)) is not None}
@@ -273,6 +325,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
         self.norm_caps = []
         self.nonnegative = set()
         self.floors = {}
+        self.index_buffers = False
         return super().run(*args, **kwargs)
 
     def get_attr(self, target, args, kwargs):
@@ -325,6 +378,9 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
 
     def run_node(self, n):
         self.written = n in self.mutated
+        self.log_sum = n in self.log_sums
+        self.fresh_storage = (n.target == torch.ops.aten.as_strided.default and
+                              n.args[0].target in (torch.ops.aten.new_zeros.default, torch.ops.aten.zeros.default))
         try:
             if n not in self.tables:
                 for t in torch.utils._pytree.tree_leaves(n.meta.get("val")):
@@ -410,6 +466,18 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
             raise ValueError("Explicit output buffers are unsupported.")
         if kwargs.get("alpha", 1) != 1 or kwargs.get("beta", 1) != 1:
             raise ValueError("Unsupported scaled arithmetic.")
+        if self.index_buffers:
+            def initialized(x):
+                if not np.ma.isMaskedArray(x):
+                    return x
+                if np.ma.is_masked(x):
+                    raise ValueError("Read from an uninitialized index buffer.")
+                return x.data
+
+            # Index offsets can be assembled by writing the initial 0
+            # and the cumulative counts through two disjoint views.
+            i = int(op in ("select", "slice", "copy_"))
+            args = (*args[:i], *torch.fx.node.map_aggregate(args[i:], initialized))
         x = args[0]
         a = args[1] if len(args) > 1 else None
         b = args[2] if len(args) > 2 else None
@@ -423,6 +491,8 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                 raise ValueError("Reshape lost storage aliasing.")
             return y
         if op == "as_strided":
+            if self.fresh_storage and len(args) == 4 and args[3] == 0 and x.ndim == 1:
+                return _dense_view(x, a, b)
             # A leading slice of the dense temporary used by CopySlices.
             if (len(args) < 4 or args[3] != 0 or len(a) != x.ndim or
                     any(k > n or (k != 1 and s*x.itemsize != t)
@@ -430,14 +500,15 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                 raise ValueError("Unverified strided alias.")
             return x[tuple(slice(k) for k in a)]
         if op == "new_empty_strided":
-            order = np.argsort(b)[::-1]
-            temp = np.empty(tuple(a[i] for i in order), dtype=object).transpose(np.argsort(order))
-            if any(n > 1 and s*temp.itemsize != t for n, s, t in zip(a, b, temp.strides, strict=True)):
-                raise ValueError("Expected a dense temporary.")
-            return temp
+            return _dense_view(np.empty(tuple(a), dtype=object), a, b)
+        if op == "empty" and kwargs.get("dtype") == torch.int64:
+            self.index_buffers = True
+            return np.ma.masked_all(tuple(x), dtype=np.int64)
         if op == "copy_":
             x[...] = a
             return x
+        if op == "roll":
+            return np.roll(x, tuple(a) if b else a[0], axis=tuple(b) if b else None)
         if op == "t":
             return x.T
         if op == "transpose":
@@ -450,8 +521,12 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
             return np.expand_dims(x, a)
         if op == "squeeze":
             return np.squeeze(x, axis=a) if a is None or x.shape[a] == 1 else x
-        if op in ("cat", "stack"):
-            return (np.concatenate if op == "cat" else np.stack)(x, axis=a or 0)
+        if op == "cat":
+            # ATen ignores 1D empty placeholders even on higher-rank axes.
+            pieces = [part for part in x if part.shape != (0,)]
+            return np.concatenate(pieces or x, axis=a or 0)
+        if op == "stack":
+            return np.stack(x, axis=a or 0)
         if op in ("split", "split_with_sizes"):
             dim = b or 0
             cuts = range(a, x.shape[dim], a) if op == "split" else np.cumsum(a)[:-1]
@@ -459,7 +534,18 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
         if op == "unbind":
             return tuple(np.moveaxis(x, a or 0, 0))
         if op == "nonzero":
+            if x.dtype.kind not in "iub":
+                raise ValueError("Expected a discrete nonzero mask.")
             return np.argwhere(x)
+        if op in ("bitwise_and", "bitwise_not", "any", "bincount", "cumsum", "sort",
+                  "repeat_interleave", "floor_divide", "remainder") or (
+                op in ("add", "sub", "mul", "eq", "ne", "lt", "le", "ge", "gt") and
+                np.asarray(x).dtype.kind in "iub" and np.asarray(a).dtype.kind in "iub"):
+            return _discrete(target, args, kwargs)
+        if op == "_to_copy" and x.dtype.kind in "iub" and kwargs.get("dtype") == self.dtype:
+            return balls(torch.from_numpy(x.copy()).to(self.dtype))
+        if op == "eye" and kwargs.get("dtype") == self.dtype:
+            return balls(torch.eye(*args, **kwargs))
         if op == "argmin":
             if a is None or b:
                 raise ValueError("Expected argmin along one axis without keepdim.")
@@ -493,7 +579,15 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
         if op == "slice":
             return x[_along(a, slice(*args[2:]), x.ndim)]
         if op == "select":
-            return x[_along(a, b, x.ndim)]
+            # A scalar select is still an alias, including writes to offsets.
+            pos = b if b >= 0 else x.shape[a] + b
+            return x[_along(a, slice(pos, pos+1), x.ndim)].squeeze(axis=a)
+        if op == "diagonal":
+            return _diagonal(x, *args[1:])
+        if op == "diagonal_backward":
+            out = np.full(a, arb(0), dtype=object)
+            _diagonal(out, *args[2:])[...] = x
+            return out
         if op in ("slice_backward", "select_backward"):
             out = np.full(a, arb(0), dtype=object)
             index = slice(*args[3:]) if op == "slice_backward" else args[3]
@@ -505,8 +599,9 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                 return self.accumulate(out, _key(a), b)
             out[_key(a)] = b
             return out
-        if op == "index_add":
-            return self.accumulate(x.copy(), _along(a, b, x.ndim), args[3])
+        if op in ("index_add", "index_add_"):
+            dest = x if op.endswith("_") else x.copy()
+            return self.accumulate(dest, _along(a, b, x.ndim), args[3])
         if op in ("scatter_", "scatter_add_", "scatter_reduce"):
             idx = _scatter(x, a, b)
             if op == "scatter_":
@@ -527,9 +622,11 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
             return np.where(x, a, b)
         if op in ("masked_fill", "masked_fill_"):
             y = x if op.endswith("_") else x.copy()
-            np.copyto(y, self.scalar(b), where=a)
+            np.copyto(y, arb.neg_inf() if self.log_sum and b == -np.inf else self.scalar(b), where=a)
             return y
-        if op in ("lt", "le", "ge", "gt", "eq"):
+        if op in ("lt", "le", "ge", "gt", "eq", "ne"):
+            if op == "ne":
+                return np.logical_not(definite(x, self.scalar(a), operator.eq))
             return definite(x, self.scalar(a), getattr(operator, op))
         if op == "logical_and_":
             x &= a
@@ -539,10 +636,21 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
             return y if b is None else elementwise(arb.min, y, self.scalar(b))
         if op in ("mm", "bmm", "addmm"):
             return self.matmul(a, b, bias=x) if op == "addmm" else self.matmul(x, a)
+        if op == "add_":
+            x[...] = self.rounded(x + self.scalar(a))
+            return x
         if op in ("add", "sub", "rsub", "mul", "div"):
             if kwargs.get("rounding_mode") is not None:
                 raise ValueError("Unsupported division mode.")
             value = self.scalar(a)
+            if self.log_sum and self.units:
+                def plus(u, v):
+                    if (u == arb.neg_inf() and (v.is_finite() or v == arb.neg_inf())) or (
+                            v == arb.neg_inf() and u.is_finite()):
+                        return arb.neg_inf()
+                    return self.rounded(u + v).item()
+
+                return elementwise(plus, x, value)
             if op == "rsub":
                 return self.rounded(value - x)
             return self.rounded(getattr(operator, "truediv" if op == "div" else op)(x, value))
@@ -556,14 +664,27 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
         if op in ("sum", "mean"):
             return self.reduce(x, a, b or False, mean=op == "mean")
         if op == "pow":
+            if a == 0:
+                return np.full(x.shape, arb(1), dtype=object)
+            if type(a) is float and not a.is_integer():
+                exponent = self.scalar(a)
+
+                def power(t):
+                    if not t > 0:
+                        raise ValueError("Fractional power needs a positive base.")
+                    return t ** exponent
+
+                return self.fn(x, power)
             if a not in (1, 2, 3, 4, 5, 6):
                 raise ValueError("Expected a small positive integer exponent.")
             y = x
             for _ in range(int(a)-1):
                 y = self.mul(y, x)
             return y
-        if op in ("exp", "cos", "sin", "acos", "tanh", "log"):
+        if op in ("exp", "cos", "sin", "acos", "tanh", "log", "erf"):
             return self.fn(x, getattr(arb, op))
+        if op == "tanh_backward":
+            return self.mul(x, self.rounded(1 - self.mul(a, a)))
         if op == "atan2":
             return self.rounded(elementwise(arb.atan2, x, a), depth=self.units or 1)
         if op == "sqrt":

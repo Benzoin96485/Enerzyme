@@ -89,8 +89,8 @@ def test_unknown_guard_and_unverified_kernel_are_never_zero():
     report = _report(lambda x: torch.where(x + v - v > 0, x, -x), [1., 0., 0.], elementary_units=4)
     assert report["propagated"]["status"] == "unknown"
     assert "guard" in report["propagated"]["reason"]
-    with pytest.raises(ValueError, match="erf"):
-        _report(torch.erf, [1.])
+    with pytest.raises(ValueError, match="atan"):
+        _report(torch.atan, [1.])
     with pytest.raises(ValueError, match="positive integer"):
         _report(torch.exp, [1.], elementary_units=0)
     with pytest.raises(ValueError, match="Mixed"):
@@ -434,3 +434,91 @@ def test_lowered_network_pair(dtype):
     assert plain["operations"] != optimized["operations"]
     assert optimized["observed_order_difference"]["Fa"] <= sum(
         r["propagated"]["Fa"]["frobenius"] for r in (plain, optimized))
+
+
+def test_diagonal_permutation_and_index_offsets_keep_storage_aliases():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+
+    def fn(x, ids):
+        b = x.new_zeros(12)
+        v = b.as_strided((2, 3, 2), (2, 4, 1), 0)
+        v.diagonal(1, 1, 2).copy_(x)
+        offsets = torch.empty(4, dtype=torch.long)
+        offsets[0] = 0
+        offsets[1:] = torch.bincount(ids, minlength=3).cumsum(0)
+        order = torch.sort(ids, stable=True).indices
+        return b, offsets[order], torch.repeat_interleave(ids)
+
+    x = torch.tensor([[.5], [-1.5]])
+    ids = torch.tensor([1, 0, 2, 1])
+    with flint.ctx.workprec(160):
+        engine = Interpreter(make_fx(fn)(x, ids), x.dtype, 4)
+        actual = engine.run(balls(x), balls(ids))
+        for result, expected in zip(actual, fn(x, ids), strict=True):
+            assert result.tolist() == expected.tolist()
+
+        def holes(x):
+            a = torch.empty(4, dtype=torch.long)
+            a[1:] = x[:3]
+            return a[x]
+
+        with pytest.raises(ValueError, match="uninitialized"):
+            Interpreter(make_fx(holes)(ids), x.dtype, 4).run(balls(ids))
+
+        def overlap(x):
+            return x.new_zeros(4).as_strided((2, 2), (1, 1), 0)
+
+        with pytest.raises(ValueError, match="dense"):
+            Interpreter(make_fx(overlap)(x), x.dtype, 4).run(balls(x))
+
+
+def test_discrete_sequences_and_undecided_ne_guards():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls, array
+
+    def choose(x, i):
+        mask = (i % 3 != 0) & ~(i // 2 == 1)
+        return x * mask.any(1).float()
+
+    x = torch.tensor([.5, 1.5])
+    ids = torch.arange(6).view(2, 3)
+    engine = Interpreter(make_fx(choose)(x, ids), x.dtype, 4)
+    result = engine.run(balls(x), balls(ids))
+    assert all(v.contains(y) for v, y in zip(result, choose(x, ids).tolist(), strict=True))
+    test = Interpreter(make_fx(lambda x: x != 0)(x), x.dtype, 4)
+    with pytest.raises(ValueError, match="Undecided"):
+        test.run(array([flint.arb(0, .1), flint.arb(1)]))
+
+
+def test_masked_log_sum_only_allows_sentinel_before_exponential():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+
+    x = torch.tensor([.1, .2, .3])
+    mask = torch.tensor([False, True, False])
+
+    def shift(x):
+        return x + x.masked_fill(mask, -torch.inf)
+
+    def fn(x):
+        return (shift(x) + x).exp()
+    result = Interpreter(make_fx(fn)(x), x.dtype, 8).run(balls(x))
+    assert result[1].is_zero()
+    assert all(v.contains(y) for v, y in zip(result, fn(x).tolist(), strict=True))
+    with pytest.raises(ValueError, match="Nonfinite"):
+        Interpreter(make_fx(shift)(x), x.dtype, 8).run(balls(x))
+
+
+def test_error_function_and_fractional_power_vjp():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array
+
+    def fn(x):
+        y = torch.cat((x.new_zeros(0), x), 1)
+        return y.tanh().erf() * torch.roll(y, shifts=1, dims=1) + y.pow(.23)
+
+    _check(_report(fn, [.25, 1.5, 2.], elementary_units=8, split_vjp=True))
+    graph = make_fx(lambda x: x.pow(.23))(torch.ones(1))
+    with pytest.raises(ValueError, match="positive base"):
+        Interpreter(graph, torch.float32, 4).run(array([flint.arb(1, 2)]))
