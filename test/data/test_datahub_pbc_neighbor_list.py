@@ -302,3 +302,24 @@ def test_full_neighbor_list_rejects_a_periodic_dataset(tmp_path):
     with pytest.raises(ValueError, match="Periodic.*cutoff"):
         SingleDataHub(dump_dir=str(tmp_path), data_path=str(path), data_format="pickle",
                       features=["N", "Ra", "Za", "pbc", "cell"], targets={}, neighbor_list="full")
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize("frames,shared", [(1, True), (3, True), (3, False)])
+@pytest.mark.parametrize("kind", ["npz", "pickle"])
+def test_minimal_geometry_infers_atom_count_and_keeps_frame_axis(tmp_path, compressed, frames, shared, kind):
+    r = np.random.default_rng(143).normal(size=(frames, 3, 3))
+    z = np.tile([8, 1, 1], (1 if shared else frames, 1))
+    path = tmp_path / f"water.{kind}"
+    if kind == "npz":
+        np.savez(path, Za=z, Ra=r)
+    else:
+        with path.open("wb") as out:
+            pickle.dump(dict(Za=z.tolist(), Ra=r.tolist()), out)
+    hub = SingleDataHub(dump_dir=str(tmp_path), data_format=kind, data_path=str(path),
+                        features=["Za", "Ra"], targets={}, neighbor_list="full",
+                        compressed=compressed, preload=False)
+    rows = 1 if compressed else frames
+    np.testing.assert_array_equal(hub.data["Za"][:], np.tile([8, 1, 1], (rows, 1)))
+    np.testing.assert_array_equal(hub.data["N"][:], np.full(rows, 3))
+    np.testing.assert_array_equal(hub.data["Ra"][:], r)
