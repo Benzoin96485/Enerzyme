@@ -86,3 +86,37 @@ def test_transfer_and_precision_options_are_checked():
         analyze(torch.sin, bits=160, max_reference_bits=80)
     with pytest.raises(ValueError, match="booleans"):
         analyze(torch.sin, split_vjp="yes")
+
+
+def test_norm_enclosure_counts_broadcasts_and_overlapping_gathers():
+    import numpy as np
+    from enerzyme.models.mp.recipe.roundoff_arithmetic import array
+    from enerzyme.models.mp.recipe.roundoff_norms import enclose, norm, operator_norm
+
+    arb = flint.arb
+    with flint.ctx.workprec(160):
+        zero = array([arb(0)]*2)
+        v, count = enclose(np.arange(2), array([arb(0, 5)]*2), zero, zero, arb(2))
+        assert count == 2 and norm(v) == 2
+        weights = array([[arb(3), arb(1)], [arb(-4), arb(1)]])
+        assert norm(v, weights) == 10
+        assert norm(v[[0, 1, 0, 0, 0]]) == 4
+        w, _ = enclose(np.arange(2, 4), array([arb(0, 3)]*2), zero, zero, arb(1))
+        joined = norm(np.concatenate([v, w]))
+        assert joined >= arb(5).sqrt().lower() and joined < 2.24
+        a = array([[arb(3), arb(-4)], [arb(4), arb(3)]])
+        assert operator_norm(a) == 5
+        assert operator_norm(np.stack([a, a*2])) == 10
+
+
+def test_recenter_charges_are_included_in_new_block():
+    import numpy as np
+    from enerzyme.models.mp.recipe.roundoff_arithmetic import array
+    from enerzyme.models.mp.recipe.roundoff_norms import enclose
+
+    arb = flint.arb
+    with flint.ctx.workprec(160):
+        v, count = enclose(np.arange(1), array([arb(0, 5)]), array([arb(.25)]),
+                           array([arb(1, .5)]), arb(.75))
+        assert count == 1
+        assert v[0].ball.contains(2.5) and v[0].ball.contains(-.5)

@@ -163,7 +163,7 @@ def _transfer(graph, saved, actual, units, forward, frozen):
                     frobenius=_upper(sum((r*r for r in radii.flat), arb(0)).sqrt()))
     items = sorted(((name, _upper(cost)) for name, cost in contributions.items()), key=lambda p: -p[1])
     return dict(**_reverse_bound(envelope, forward), sites=len(analysis.tape), slots=analysis.size-1,
-                largest_l1_contributions=dict(items[:10]))
+                norm_refinements=analysis.refinements, largest_l1_contributions=dict(items[:10]))
 
 
 def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=False,
