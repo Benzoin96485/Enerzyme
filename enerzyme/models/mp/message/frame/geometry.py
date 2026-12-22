@@ -13,6 +13,8 @@ resulting scalars invariant under reflections (Du et al., Eq. 11).
 
 from __future__ import annotations
 
+import math
+
 import torch
 from torch import Tensor
 
@@ -112,15 +114,40 @@ def unit_vector(vec: Tensor, eps: float) -> Tensor:
     return vec / (norm + eps)
 
 
-def scalarize(vectors: Tensor, frame: Tensor) -> Tensor:
+def projection_width(width: float) -> float:
+    if type(width) not in (int, float) or not math.isfinite(width) or width < 0:
+        raise ValueError("projection_smoothing must be a nonnegative finite number")
+    return float(width)
+
+
+def axial_magnitude(value: Tensor, width: float = 0.) -> Tensor:
+    """Even C2 replacement near zero with an unchanged exterior and origin.
+
+    The polynomial in (value / width)^2 matches the absolute value,
+    slope and zero curvature at both ends. Clamp before squaring so
+    inactive branches cannot overflow for large projections.
+    """
+    if width == 0.:
+        return value.abs()
+    t = value.float() if value.dtype in (torch.float16, torch.bfloat16) else value
+    if not torch.jit.is_scripting():
+        if not (torch.finfo(t.dtype).tiny <= width <= torch.finfo(t.dtype).max):
+            raise ValueError("projection_smoothing is outside the normal range of the working dtype")
+    z = (t.clamp(-width, width) / width).square()
+    inside = width * (z * (15. + z * (3.*z - 10.)) * .125)
+    magnitude = t.abs()
+    return torch.where(magnitude < width, inside, magnitude).to(value.dtype)
+
+
+def scalarize(vectors: Tensor, frame: Tensor, projection_smoothing: float = 0.) -> Tensor:
     """Project ``vectors`` ``[..., 3, F]`` onto ``frame`` ``[..., 3, 3]``.
 
     The middle component is the projection on the pseudovector axis and is
-    replaced by its absolute value.
+    replaced by its magnitude, optionally smoothed near zero.
     """
     projected = torch.einsum("...cf,...ca->...af", vectors, frame)
     return torch.stack(
-        (projected[..., 0, :], projected[..., 1, :].abs(), projected[..., 2, :]),
+        (projected[..., 0, :], axial_magnitude(projected[..., 1, :], projection_smoothing), projected[..., 2, :]),
         dim=-2,
     )
 

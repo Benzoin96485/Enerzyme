@@ -1579,7 +1579,16 @@
           "prefixItems": [
             {"$ref": "#/$defs/name"}, {"const": "frame_pair"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
             {"type": "object", "additionalProperties": false, "required": ["order", "normalize"],
-             "properties": {"order": {"enum": ["sender_receiver", "receiver_sender"]}, "normalize": {"type": "boolean"}}}
+             "properties": {"order": {"enum": ["sender_receiver", "receiver_sender"]}, "normalize": {"type": "boolean"},
+                            "projection_smoothing": {"type": "number", "minimum": 0}}}
+          ]
+        },
+        {
+          "minItems": 5, "maxItems": 5,
+          "prefixItems": [
+            {"$ref": "#/$defs/name"}, {"const": "frame_reduce"}, {"$ref": "#/$defs/name"}, {"$ref": "#/$defs/name"},
+            {"type": "object", "additionalProperties": false, "required": ["projection_smoothing"],
+             "properties": {"projection_smoothing": {"type": "number", "minimum": 0}}}
           ]
         },
         {

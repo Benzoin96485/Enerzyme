@@ -151,3 +151,30 @@ def test_phase_training_masks_are_fixed_only_for_the_pullback():
             return phase(*args)
 
     assert torch.autograd.gradcheck(replay, inputs)
+
+
+@pytest.mark.parametrize("name", ["leftnet", "alphanet"])
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_planar_axial_cusps(name, backend):
+    from scripts.audits.planar_frames import geometry, rotations, evaluator
+
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(105)
+        ordinary = _model(name, backend).eval()
+        smooth = _model(name, backend, projection_smoothing=1.e-4).eval()
+    smooth.load_state_dict(ordinary.state_dict())
+    old, new = map(analyze_symmetry, (ordinary, smooth))
+    cusps = old["derivatives"]["continuity"]["axial_cusps"]
+    assert {old["values"][k]["operation"] for k in cusps} == {"frame_pair"}
+    assert "axial_cusps" not in new["derivatives"]["continuity"]
+    require_symmetry(new, "E(3)")
+    require_gradient_consistency(new)
+    p, z = geometry(4, torch.float64)
+    run = evaluator(name, smooth, None, p, z)
+    base = run(p)
+    exact = evaluator(name, ordinary, None, p, z)(p)
+    torch.testing.assert_close(base, exact, rtol=0., atol=1.e-10)
+    for q in rotations(4, torch.float64):
+        tilted = run(p @ q)
+        torch.testing.assert_close(tilted["E"], base["E"], atol=1.e-11, rtol=0.)
+        torch.testing.assert_close(tilted["gradient"], base["gradient"] @ q, atol=1.e-8, rtol=0.)

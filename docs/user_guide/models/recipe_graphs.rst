@@ -325,6 +325,9 @@ Use both edge fields on the full short-range graph.
   take the absolute value on the pseudovector axis. A collinear node
   position and neighbor centroid have no transverse axes. Isolated atoms
   and centroids coincident with the atom use an identity frame.
+  Both ``frame_pair`` and ``frame_reduce`` accept an optional
+  ``projection_smoothing`` in their final mapping. See
+  :ref:`recipe-planar-projections` for the formula and the effect on forces.
 * ``[out, scale, values, inv_sqrt_C]`` divides by the square root of the
   embedding width. ``[out, layer_norm, values, {affine: false}]`` omits the
   affine parameters. The same mapping accepts a positive ``eps``.

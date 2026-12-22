@@ -80,9 +80,9 @@ _RULES = {
     "monomial": "Use independent components of symmetric tensor powers, with multiplicities in the metric.",
     "shell_invariants": "Multinomial weights reconstruct full contractions of the symmetric Cartesian tensors.",
     "edge_frame": "Center coordinates on the molecule or neighborhood. The two cross products give axial and polar axes.",
-    "frame_pair": "Project each polar endpoint on polar, axial and polar axes. Take the absolute axial component.",
-    "frame_reduce": "The central projection on the axial axis changes sign under inversion. Its absolute "
-                    "value and both polar projections are scalars in a co-transforming node frame.",
+    "frame_pair": "The two polar projections and the even magnitude of the axial projection are invariant.",
+    "frame_reduce": "The central projection changes sign under inversion. Both the absolute value "
+                    "and its even C2 smoothing are scalars in a co-transforming node frame.",
     "axial_linear": "In a bond frame, a shared real map on each signed order pair commutes with changes "
                     "of transverse axes. Conjugate the result back to the global frame.",
     "degree_projection": "The RMS over a complete degree and all channels is invariant. Apply the same "

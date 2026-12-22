@@ -16,7 +16,7 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from ...nn.md_kernels import md_cuda_enabled
-from .geometry import reduce_nodes, scalarize
+from .geometry import projection_width, reduce_nodes, scalarize
 
 
 def init_linears(module: nn.Module) -> None:
@@ -89,8 +89,10 @@ class FramePair(nn.Module):
         endpoint: str,
         *,
         structure: StructureVector | None = None,
+        projection_smoothing: float = 0.,
     ) -> None:
         super().__init__()
+        self.projection_smoothing = projection_width(projection_smoothing)
         if endpoint not in {"source_target", "target_source"}:
             raise ValueError(
                 f"endpoint must be 'source_target' or 'target_source', got {endpoint!r}"
@@ -141,7 +143,7 @@ class FramePair(nn.Module):
         )
 
     def _endpoint_dense(self, environment: Tensor, frame: Tensor, nodes: Tensor) -> Tensor:
-        projected = scalarize(environment[nodes], frame)
+        projected = scalarize(environment[nodes], frame, self.projection_smoothing)
         axes = projected.transpose(1, 2)
         if (torch.compiler.is_compiling() and axes.is_cuda and not self.training
                 and axes.dtype in (torch.float32, torch.float64)
@@ -192,9 +194,11 @@ class FramePair(nn.Module):
 class LocalSubstructure(FramePair):
     """Shared environment construction and windowed edge weights for the frame presets."""
 
-    def __init__(self, hidden: int, normalize: bool, scale: bool, endpoint: str) -> None:
+    def __init__(self, hidden: int, normalize: bool, scale: bool, endpoint: str,
+                 projection_smoothing: float = 0.) -> None:
         # Keep the original initialization order and parameter paths.
-        super().__init__(hidden, scale, endpoint, structure=StructureVector(hidden, normalize))
+        super().__init__(hidden, scale, endpoint, structure=StructureVector(hidden, normalize),
+                         projection_smoothing=projection_smoothing)
 
     def forward(
         self,

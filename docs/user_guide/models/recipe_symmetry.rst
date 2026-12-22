@@ -1516,6 +1516,60 @@ measures a trained model's typical energy or force error.
    python -m scripts.audits.check_alphanet_transition
    python scripts/audits/check_alphanet_transition.py --upstream /path/to/AlphaNet
 
+.. _recipe-planar-projections:
+
+Planar molecules and axial projections
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The edge axis :math:`n` normal to a molecular plane can be perfectly
+well defined while :math:`t=v^\mathsf T n=0` for an in-plane vector.
+The absolute value in the
+`LEFTNet <https://github.com/yuanqidu/LeftNet/blob/504bf78899c21e05c772b1acaa9316c377282731/model.py#L424-L446>`_
+and `AlphaNet <https://github.com/zmyybc/AlphaNet/blob/621bc5f38e92e73f3c018f428841af43b778e3c8/alphanet/models/alphanet.py#L545-L555>`_
+edge projections is reflection invariant. Its derivative at zero is
+undefined. An exactly planar input and a rotated copy with tiny projections
+of either sign can therefore give equal energies and very different
+forces. Increasing arithmetic precision alone can leave this problem
+intact. Check ``derivatives.continuity.axial_cusps`` for affected operations
+in a structural report. A listed site is a potential problem. Whether
+the composite energy has a cusp depends on its other factors.
+
+For a new model try ``projection_smoothing: 1.e-4`` in the named Core,
+or supply it in the optional mapping on each ``frame_pair`` and
+``frame_reduce``. A positive width :math:`\delta` in projection units
+replaces :math:`|t|` by an even :math:`C^2` function
+
+.. math::
+
+   \phi_\delta(t)=\begin{cases}
+       \delta z (15-10z+3z^2)/8,\quad z=(t/\delta)^2 & |t|<\delta,\\
+       |t| & |t|\ge\delta.
+   \end{cases}
+
+The value and slope vanish at the origin. The curvature there is
+:math:`15/(4\delta)`, so very narrow widths can make the forces stiff.
+The default width zero preserves existing checkpoints. Compare prediction
+drift off the plane before adopting a positive width. Smoothing leaves
+frame degeneracies, chart switches and any Cartesian L1 transition
+unchanged.
+
+From a source checkout, compare rotations and both sides of a small
+displacement normal to the plane with the same initial weights.
+
+.. code-block:: bash
+
+   python -m scripts.audits.planar_frames leftnet --tilt
+   python -m scripts.audits.planar_frames alphanet --backend recipe --tilt
+
+Use ``--upstream PATH`` with a trusted checkout of the linked revision
+in its own environment. Width zero runs that model unchanged. Positive
+widths apply a hook only at the input of the projection MLP. For LEFTNet,
+``centered`` uses the negative gradient in centered coordinates,
+``gradient`` also differentiates the centering step, and ``md17`` combines
+``centered`` with one thousandth of the direct force in the
+`training script <https://github.com/yuanqidu/LeftNet/blob/504bf78899c21e05c772b1acaa9316c377282731/main_md17.py#L87-L96>`_
+before dataset scaling. These controls use random weights.
+
 Audit one instruction at a time
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

@@ -254,7 +254,11 @@ def analyze_derivatives(report):
         if focus or node["operation"] == "degree_rms":
             result["fp32_reductions"].append(key)
         fallback = node["rule"] == "balance" and (node.get("literal") or {}).get("fallback") == "uniform"
-        if (node["rule"] in _SWITCHES or extrema or selection or fallback
+        axial = (node["rule"] in ("frame_pair", "frame_reduce")
+                 and not (node.get("literal") or {}).get("projection_smoothing"))
+        if axial:
+            result["continuity"].setdefault("axial_cusps", []).append(key)
+        if (node["rule"] in _SWITCHES or extrema or selection or fallback or axial
                 or focus or fractional or node["operation"] in (
                     "GRACERadialLayer", "performer", "GrimmeD4EnergyLayer",
                     "slot_invariants", "mps_phase", "complex_contract",
@@ -271,6 +275,11 @@ def analyze_derivatives(report):
                 diagnostic["max_response"] = maximum_response(node)
             problems.append(diagnostic)
 
+    if result["continuity"].get("axial_cusps"):
+        result["assumptions"].append(
+            "Exclude zero axial projections at unsmoothed absolute values unless the composite "
+            "derivative there exists and agrees with the selected pullback. Check planar geometries."
+        )
     kinds = {issue["kind"] for issue in problems}
     if not kinds:
         result["gradient_consistency"] = "certified"

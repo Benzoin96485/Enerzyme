@@ -16,10 +16,10 @@ from ..compiler.test_recipe_algebra import profile
 from ..recipe_models.test_recipe_leftnet import CONFIG, _batch, _evaluate
 
 
-def _pair(mode="l2"):
+def _pair(mode="l2", smoothing=0.):
     native, bound = binding_pair(
         "leftnet", build_params=dict(dim_embedding=11, num_rbf=5, cutoff_sr=4.5),
-        fte_scalarization=mode, num_layers=2, eps=0.1,
+        fte_scalarization=mode, num_layers=2, eps=0.1, projection_smoothing=smoothing,
     )
     # A visibly damped direction distinguishes the frame axis from the unit bond.
     assert bound.block_recipe["template"]["local_frame"]["eps"] == 0.1
@@ -39,13 +39,18 @@ def _compare(native, model, batch, pairs=None):
         torch.testing.assert_close(q.grad, p.grad, atol=1e-9, rtol=1e-9)
 
 
-@pytest.mark.parametrize("mode", ["l2", "frame"])
-def test_frame_weights_shared_across_bound_and_exported_interactions(mode):
-    native, bound = _pair(mode)
+@pytest.mark.parametrize("mode,smoothing", [("l2", 0.), ("frame", 0.), ("frame", .04)])
+def test_frame_weights_shared_across_bound_and_exported_interactions(mode, smoothing):
+    native, bound = _pair(mode, smoothing)
     layers, params = recipe_pipeline(CONFIG)
     spec = json.loads(json.dumps(bound.block_recipe["template"]))
     schema("leftnet")[0].validate(spec)
     assert spec["schedule"] == ["environment", "layer0", "layer1"]
+    if smoothing:
+        axes = {op[1]: op[-1] for block in spec["blocks"].values() for op in block["ops"]
+                if op[1] in ("frame_pair", "frame_reduce")}
+        assert axes["frame_pair"]["projection_smoothing"] == smoothing
+        assert axes["frame_reduce"] == {"projection_smoothing": smoothing}
     params.update(recipe=spec, dim_embedding=spec["channels"], num_rbf=spec["num_rbf"], cutoff_sr=spec["cutoff"])
     recipe = build("recipe", layers, params).double()
     pairs = copy_frame_layers(native, recipe)
@@ -83,9 +88,9 @@ def test_projection_cache_native_hooks_and_checkpoint(monkeypatch):
         assert len(reads) == 3
 
 
-@pytest.mark.parametrize("mode", ["l2", "frame"])
-def test_scaled_transport_replay_and_fullgraph(mode):
-    native, bound = _pair(mode)
+@pytest.mark.parametrize("mode,smoothing", [("l2", 0.), ("frame", 0.), ("frame", .04)])
+def test_scaled_transport_replay_and_fullgraph(mode, smoothing):
+    native, bound = _pair(mode, smoothing)
     batch = _batch("batch", "cpu")
     compile_layers(bound, policy=FusionPolicy(algebra=True))
     assert bound.layer_plan.recipe_search.describe() == explain_rewrites(bound, algebra=True)

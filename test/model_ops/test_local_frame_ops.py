@@ -237,3 +237,39 @@ def test_frame_message_replay_respects_available_capacity(monkeypatch):
         monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _: properties)
         assert block._recompute_message(None, edge) is expected
     assert block._recompute_message(None, edge.to(torch.float64))
+
+
+def test_axial_smoothing_is_even_c2_and_unchanged_outside_its_band():
+    from enerzyme.models.mp.message.frame.geometry import axial_magnitude
+
+    width = .125
+    value = torch.tensor([-1., -width, -.05, 0., .05, width, 1.], dtype=torch.double, requires_grad=True)
+    smooth = axial_magnitude(value, width)
+    slope, = torch.autograd.grad(smooth.sum(), value, create_graph=True)
+    curvature, = torch.autograd.grad(slope.sum(), value)
+    assert torch.equal(smooth, smooth.flip(0))
+    assert torch.equal(slope, -slope.flip(0))
+    assert torch.equal(curvature, curvature.flip(0))
+    assert smooth[3] == slope[3] == 0
+    assert curvature[3] == 3.75/width
+    outside = value.abs() >= width
+    assert torch.equal(smooth[outside], value[outside].abs())
+    assert torch.equal(slope[outside], value[outside].sign())
+    assert not curvature[outside].count_nonzero()
+    assert torch.equal(axial_magnitude(value), value.abs())
+    assert torch.equal(torch.jit.script(axial_magnitude)(value, width), smooth)
+    with pytest.raises(ValueError, match="normal range"):
+        axial_magnitude(value.float(), 1.e-60)
+    assert torch.autograd.gradcheck(lambda x: axial_magnitude(x, width), (value,))
+    assert torch.autograd.gradgradcheck(lambda x: axial_magnitude(x, width), (value,), eps=1.e-8, atol=1.e-5)
+    for dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
+        high = torch.tensor([1.e4, -1.e4], dtype=dtype, requires_grad=True)
+        result = axial_magnitude(high, 1.e-6)
+        assert torch.equal(result, high.abs())
+        assert torch.equal(torch.autograd.grad(result.sum(), high)[0], high.sign())
+
+
+@pytest.mark.parametrize("width", [-.1, True, float("nan"), float("inf")])
+def test_projection_smoothing_rejects_invalid_values(width):
+    with pytest.raises(ValueError, match="projection_smoothing"):
+        LocalSubstructure(8, True, False, "source_target", projection_smoothing=width)

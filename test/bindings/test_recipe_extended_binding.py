@@ -43,19 +43,21 @@ def _verify(native, variants, batch, evaluate):
                                        atol=1.e-9, rtol=1.e-9)
 
 
-@pytest.mark.parametrize("mode", ["l1", "l2"])
-def test_alphanet_temporal_state(mode):
+@pytest.mark.parametrize("mode,smoothing", [("l1", 0.), ("l2", 0.), ("l2", .07)])
+def test_alphanet_temporal_state(mode, smoothing):
     from ..recipe_models.test_recipe_alphanet import _batch, _evaluate, _gradients, _match
 
     native, bound = binding_pair(
         "alphanet", build_params=dict(dim_embedding=12, num_rbf=5), num_layers=2, head=2,
         main_chi1=4, mp_chi1=3, chi2=2, hidden_channels_chi=10, reduce_mode="mean",
         has_norm_before_flag=False, has_norm_after_flag=True, fte_scalarization=mode, eps=1.e-5,
+        projection_smoothing=smoothing,
     )
     assert bound._force_training_backends == {("cuda", torch.float32): "aot_eager"}
     borrowed = _paired(native, bound)
     recipe = _export(bound)
     assert recipe.is_parity == (mode == "l2")
+    assert recipe.blocks[0].fn.op_pair.projection_smoothing == smoothing
     pairs = _match(native, recipe)
     for isolated in (False, True):
         batch = _batch("cpu", isolated)

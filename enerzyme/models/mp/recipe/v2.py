@@ -402,6 +402,10 @@ def instruction(names, kind, inputs, ports, channels, sphere, sphc, slot_options
     if kind == "irreps_rms_norm" and len(inputs) == 2:
         literal = inputs.pop()
         _require(isinstance(literal, dict), "irreps_rms_norm options must be a mapping")
+    if kind == "frame_reduce" and len(inputs) == 3:
+        literal = inputs.pop()
+        _require(isinstance(literal, dict) and set(literal) == {"projection_smoothing"},
+                 "frame_reduce accepts a projection_smoothing option")
     if kind == "equilibrate_charge" and len(inputs) == 4:
         from ...layers.electrostatics import CHARGE_BALANCE_MODES
 
@@ -528,13 +532,17 @@ def _infer(kind, args, opt, channels, sphere, sphc):
     if kind in ("frame_pair", "frame_reduce"):
         vectors, frame = args
         _require(vectors == Port("node", "1o", vectors.width), f"{kind} requires polar node vectors")
+        if isinstance(opt, dict) and "projection_smoothing" in opt:
+            width = opt["projection_smoothing"]
+            _require(type(width) in (int, float) and math.isfinite(width) and width >= 0,
+                     "projection_smoothing must be a nonnegative finite number")
         if kind == "frame_reduce":
             _require(frame == Port("node", "frame", 3, 3), "frame_reduce needs a node frame")
-            return [Port("node", "0e", vectors.width)], None
+            return [Port("node", "0e", vectors.width)], opt
         _require(frame == Port("edge", "frame", 3, 3), "frame_pair needs an edge frame")
         _require(
             isinstance(opt, dict)
-            and set(opt) == {"order", "normalize"}
+            and set(opt) - {"projection_smoothing"} == {"order", "normalize"}
             and opt["order"] in ("sender_receiver", "receiver_sender")
             and type(opt["normalize"]) is bool,
             "frame_pair needs order sender_receiver or receiver_sender and boolean normalize",

@@ -34,7 +34,7 @@ def _recompute_message(message, weight):
 class FrameEmbed(Embed):
     input_fields = ("atom_embedding", "Ra", "batch_seg")
 
-    def __init__(self, width, num_rbf, cutoff, scalarization, eps, quantum=False):
+    def __init__(self, width, num_rbf, cutoff, scalarization, eps, quantum=False, projection_smoothing=0.):
         super().__init__()
         self.width = width
         self.num_rbf = num_rbf
@@ -44,7 +44,7 @@ class FrameEmbed(Embed):
         self.quantum = quantum
         self.embed_norm = nn.LayerNorm(width, elementwise_affine=False) if quantum else None
         self.radial = RadialFilter(num_rbf, width)
-        self.lse = LocalSubstructure(width, normalize=quantum, scale=quantum,
+        self.lse = LocalSubstructure(width, normalize=quantum, scale=quantum, projection_smoothing=projection_smoothing,
                                      endpoint="target_source" if quantum else "source_target")
 
     def radial_projection(self):
