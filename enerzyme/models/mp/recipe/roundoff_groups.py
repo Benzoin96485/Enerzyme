@@ -24,6 +24,20 @@ def _comparison(node, mutated):
     operand, peak = (_origin(x, mutated) for x in node.args)
     if operand is None or peak is None:
         return None
+    for value, source in ((operand, peak), (peak, operand)):
+        reduction = value
+        if value.target == aten.view.default:
+            reduction = _origin(value.args[0], mutated)
+        if (reduction is not None and reduction.target == aten.amax.default and reduction.args[0] is source
+                and torch.is_tensor(source.meta.get("val")) and torch.is_tensor(value.meta.get("val"))):
+            # Restoring the reduced axes as singleton dimensions is the
+            # only reshape which preserves every comparison by broadcast.
+            shape = list(source.meta["val"].shape)
+            axes = reduction.args[1] if len(reduction.args) > 1 else ()
+            for axis in axes or range(len(shape)):
+                shape[axis] = 1
+            if list(value.meta["val"].shape) == shape:
+                return reduction, 1
     gather = peak if peak.target == aten.gather.default else None
     if gather is not None:
         peak = _origin(gather.args[0], mutated)
@@ -111,13 +125,22 @@ def winner_masks(base, axis, index, source, *, include_self=True):
 
 
 def maximum_masks(peak, args, kwargs):
-    if peak.target != torch.ops.aten.max.default:
+    if peak.target == torch.ops.aten.scatter_reduce.two:
         return winner_masks(*args[:4], **kwargs)
     values = args[0]
-    _, winners = _winners(values.reshape(-1))
-    if winners is None:
-        return None
-    return None, np.asarray(winners, dtype=bool).reshape(values.shape)
+    axes = args[1] if len(args) > 1 else ()
+    axes = {i % values.ndim for i in axes} if axes and values.ndim else set(range(values.ndim))
+    order = sorted(range(values.ndim), key=lambda i: i in axes)
+    width = int(np.prod([values.shape[i] for i in axes]))
+    rows = values.transpose(order).reshape(-1, width)
+    masks = np.empty(rows.shape, dtype=bool)
+    for i, row in enumerate(rows):
+        _, winners = _winners(row)
+        if winners is None:
+            return None
+        masks[i] = winners
+    result = masks.reshape(tuple(values.shape[i] for i in order))
+    return None, result.transpose(np.argsort(order))
 
 
 def subtract_extremum(node, mutated):

@@ -6,6 +6,7 @@ from importlib import import_module
 _CHECKS = {
     "presets": "report symmetry, gradient and static IR contracts for named models",
     "orbits": "compare untrained native and recipe E/F under transformations",
+    "roundoff": "check CPU forward and coordinate VJP coverage on matched synthetic inputs",
     "contracts": "audit the operator vocabulary against packaged recipes",
     "rewrites": "verify selected static and search-space rewrites",
     "migration": "compare backends and export an editable preset template",

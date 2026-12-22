@@ -786,3 +786,76 @@ def test_zero_and_fractional_powers_do_not_keep_a_shared_inverse():
     assert engine.scales.starts
     assert all(k.target != torch.ops.aten.pow.Tensor_Scalar or k.args[1] not in (0, .5)
                for k in engine.scales.bounds)
+
+
+@pytest.mark.parametrize("axes", [(0,), (0, 2)])
+def test_amax_tie_counts_and_restored_axis_identity(axes):
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+
+    x = torch.tensor([[[.1, .2], [.3, .4]], [[.2, .3], [.5, .6]]])
+    shape = [1 if i in axes else 2 for i in range(3)]
+
+    def fn(x):
+        y = x.exp()
+        peak = y.amax(axes).detach().reshape(shape)
+        chosen = peak == y
+        return chosen, chosen.sum(axes, True)
+
+    engine = Interpreter(make_fx(fn)(x), x.dtype, 4)
+    results = engine.run(balls(x))
+    assert engine.verified_masks
+    for a, b in zip(results, fn(x), strict=True):
+        assert a.tolist() == b.tolist()
+
+    def wrong(x):
+        y = x.exp()
+        peak = y.amax(axes).detach().reshape((2, 1, 1) if len(axes) == 2 else (2, 1, 2))
+        return peak == y
+
+    engine = Interpreter(make_fx(wrong)(x), x.dtype, 4)
+    assert not engine.comparisons
+
+
+def test_sorted_infinite_padding_is_confined_to_known_guards():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+
+    def sort(x, exclude):
+        return x.masked_fill(exclude, torch.inf).sort()
+
+    def filtered(x, exclude):
+        values, ids = sort(x, exclude)
+        return values[values <= 5.], ids
+
+    def leak(x, exclude):
+        values, _ = sort(x, exclude)
+        return values[~exclude]
+
+    x = torch.tensor([[1., 4., 3.], [2., 4., 8.]])
+    exclude = torch.eye(2, 3, dtype=torch.bool)
+    args = balls(x), balls(exclude)
+    engine = Interpreter(make_fx(filtered)(x, exclude), x.dtype, 4)
+    assert [t.tolist() for t in engine.run(*args)] == [t.tolist() for t in filtered(x, exclude)]
+    with pytest.raises(ValueError, match="Nonfinite"):
+        Interpreter(make_fx(leak)(x, exclude), x.dtype, 4).run(*args)
+
+
+def test_installed_roundoff_audit_records_independent_coverage(monkeypatch, capsys):
+    from enerzyme.cli import main
+
+    monkeypatch.setattr("sys.argv", ["enerzyme", "audit", "roundoff", "schnet", "--atoms", "2",
+                                    "--backend", "both", "--elementary-units", "4", "--split-vjp"])
+    assert main() == 0
+    results = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [row["backend"] for row in results] == ["native", "recipe"]
+    for row in results:
+        assert row["coverage"]["reference"] == {"E": "resolved", "Fa": "resolved"}
+        assert row["coverage"]["joint"] == "conditional"
+        assert row["coverage"]["backward"]["propagated"] == "conditional_on_saved_forward"
+        assert row["report"]["status"] == "conditional"
+    assert results[0]["report"]["checks"] == results[1]["report"]["checks"]
+
+    monkeypatch.setattr("sys.argv", ["enerzyme", "audit", "roundoff", "schnet", "--adjoint-transfer"])
+    with pytest.raises(SystemExit, match="2"):
+        main()

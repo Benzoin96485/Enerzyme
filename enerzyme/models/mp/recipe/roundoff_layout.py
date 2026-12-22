@@ -1,12 +1,44 @@
 """Index, storage and selection rules shared by real and rounded replay."""
 
 from math import prod
+import operator
 
 from flint import arb
 import numpy as np
 import torch
 
 from .roundoff_arithmetic import balls
+
+
+def sorted_padding(node, mutated):
+    """Only observe sorted +inf pads through a finite cutoff and its own filter."""
+    aten = torch.ops.aten
+    if node.target != aten.masked_fill.Scalar or node.args[2] != np.inf or node in mutated:
+        return False
+    for order in node.users:
+        if order.target not in (aten.sort.default, aten.sort.stable) or order in mutated:
+            return False
+        for pair in order.users:
+            if pair.target != operator.getitem or pair in mutated:
+                return False
+            if pair.args[1] == 1:
+                continue
+            if pair.args[1] != 0:
+                return False
+            pending = [pair]
+            while pending:
+                values = pending.pop()
+                guards = {u for u in values.users if u not in mutated and u.target in (aten.lt.Scalar, aten.le.Scalar)
+                          and type(u.args[1]) in (float, int) and np.isfinite(u.args[1])}
+                for user in values.users:
+                    if user.target == aten.alias.default and user not in mutated:
+                        pending.append(user)
+                    elif user in guards:
+                        continue
+                    elif (user.target != aten.index.Tensor or user.args[0] is not values
+                          or len(user.args[1]) != 1 or user.args[1][0] not in guards):
+                        return False
+    return bool(node.users)
 
 
 def _along(axis, indices, ndim):
@@ -73,6 +105,8 @@ def _discrete(target, args, kwargs):
     def tensor(x):
         if isinstance(x, np.ndarray) and x.dtype.kind in "iub":
             return torch.from_numpy(x.copy())
+        if isinstance(x, (list, tuple)) and all(type(i) is int for i in x):
+            return list(x)
         if x is None or type(x) in (int, bool):
             return x
         raise ValueError("Expected a proved integer or boolean operand.")

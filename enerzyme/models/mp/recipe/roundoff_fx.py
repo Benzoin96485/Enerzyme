@@ -8,7 +8,7 @@ import torch
 
 from .roundoff_arithmetic import Arithmetic, _max, array, balls, definite, elementwise
 from .roundoff_groups import cosine_guard, empty_maximum, maximum_comparisons, maximum_masks, subtract_extremum
-from .roundoff_layout import Layout, _argmin, _extremum, _fresh_storage
+from .roundoff_layout import Layout, _argmin, _extremum, _fresh_storage, sorted_padding
 from .roundoff_scales import RowScales
 
 
@@ -382,6 +382,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
         self.written = n in self.mutated
         self.log_sum = n in self.log_sums
         self.fresh_storage = _fresh_storage(n)
+        self.sorted_padding = sorted_padding(n, self.mutated)
         self.result_dtype = getattr(n.meta.get("val"), "dtype", None)
         self.inactive_fill = (n.target == torch.ops.aten.full_like.default and n not in self.mutated
                               and n.users and all(u.target == torch.ops.aten.where.self for u in n.users))
@@ -518,6 +519,9 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
             return result
         if op in ("masked_fill", "masked_fill_"):
             y = x if op.endswith("_") else x.copy()
+            if self.sorted_padding:
+                np.copyto(y, arb.pos_inf(), where=a)
+                return y
             if b == -np.inf and not np.any(a):
                 return y
             np.copyto(y, arb.neg_inf() if self.log_sum and b == -np.inf else self.scalar(b), where=a)
