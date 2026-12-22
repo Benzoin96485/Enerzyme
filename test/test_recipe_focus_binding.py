@@ -103,6 +103,7 @@ def _standalone(native, bound):
 @pytest.mark.parametrize(
     "name,options",
     [
+        ("dpa4", dict(ffn_grid_mode="product")),
         ("dpa4", dict(n_focus=2, focus_dim=5, n_atten_head=3, radial_so2_rank=2, ffn_blocks=2, lmax=3, mmax=2)),
         (
             "dpa4",
@@ -132,6 +133,28 @@ def test_bound_and_exported(name, options):
     _check(native, model, data)
     _check(native, standalone, data, pairs)
     torch.testing.assert_close(_step(model, data, False), _step(native, data, False))
+
+
+def test_product_grid_is_explicit_and_uses_dual_tables():
+    from enerzyme.models.mp.recipe import analyze_rewrites, analyze_symmetry, require_rewrites
+
+    legacy, _ = _pair("dpa4")
+    native, bound = _pair("dpa4", ffn_grid_mode="product")
+    require_rewrites(analyze_rewrites(bound))
+    for model in (native, bound):
+        report = analyze_symmetry(model.eval(), bound_spherical_products=True)
+        sites = list(report["spherical_quadrature"].values())
+        assert len(sites) == 2
+        for site in sites:
+            assert site["integrand_band"] == 6 <= site["exact_through"]
+            assert "rotation" in site["exact_actions"]
+            assert site["product_bound"]["unit_value_bound"] > 0
+    with pytest.raises(RuntimeError, match="grid_proj"):
+        native.load_state_dict(legacy.state_dict(), strict=True)
+    with pytest.raises(ValueError, match="ffn_grid_mode"):
+        _pair("dpa4", ffn_grid_mode="unknown")
+    with pytest.raises(ValueError, match="Lebedev"):
+        _pair("dpa4", ffn_grid_mode="product", ffn_so3_grid=False)
 
 
 @pytest.mark.parametrize("mode", ["none", "degree_channel"])

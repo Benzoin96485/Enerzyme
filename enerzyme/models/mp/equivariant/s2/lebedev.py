@@ -178,12 +178,15 @@ def load_lebedev_rule(precision: int) -> Tuple[np.ndarray, np.ndarray]:
 class S2LebedevProjector(nn.Module):
     """Project packed SO(3) coefficients to/from a Lebedev S² grid.
 
-    Uses e3nn-layout real spherical harmonics (component normalization) so the
-    synthesis/analysis pair is consistent for DPA4-style grid FFNs.
+    The historical component convention gives a degree gain of 2*l+1.
+    Choose norm for dual synthesis and analysis in the ideal rule.
     """
 
-    def __init__(self, lmax: int, precision: Optional[int] = None) -> None:
+    def __init__(self, lmax: int, precision: Optional[int] = None, *, normalization: str = "component") -> None:
         super().__init__()
+        if normalization not in ("component", "norm"):
+            raise ValueError("Expected component or norm Lebedev harmonics.")
+        self.normalization = normalization
         self.lmax = int(lmax)
         if self.lmax < 0:
             raise ValueError("`lmax` must be non-negative")
@@ -198,7 +201,7 @@ class S2LebedevProjector(nn.Module):
                 pts,
                 degrees,
                 layout="e3nn",
-                normalization="component",
+                normalization=normalization,
                 normalize_input=True,
             ).cpu().numpy().astype(np.float64)
 
@@ -216,10 +219,11 @@ class S2LebedevProjector(nn.Module):
             harmonics * (weights[:, None] * scale * degree_factors[None, :])
         ).T
 
-        self.register_buffer("to_grid_mat", torch.tensor(to_grid, dtype=torch.float32))
-        self.register_buffer(
-            "from_grid_mat", torch.tensor(from_grid, dtype=torch.float32)
-        )
+        # Preserve old checkpoints verbatim. Reconstruct the alternative
+        # tables from their declared layout, never from legacy state keys.
+        legacy = normalization == "component"
+        self.register_buffer("to_grid_mat", torch.tensor(to_grid, dtype=torch.float32), persistent=legacy)
+        self.register_buffer("from_grid_mat", torch.tensor(from_grid, dtype=torch.float32), persistent=legacy)
         self.grid_size = int(to_grid.shape[0])
         self.precision = prec
 

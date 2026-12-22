@@ -36,12 +36,17 @@ def infer(kind, args, opt, sphere):
         return [a], None
     if kind == "s2_grid":
         _require(a.irrep in ("sphere", "local"), "s2_grid needs global or local coefficients")
-        if opt == {"quadrature": "lebedev"}:
+        if isinstance(opt, dict) and opt.get("quadrature") == "lebedev":
             from ..equivariant.s2.lebedev import LEBEDEV_PRECISION_TO_NPOINTS, resolve_lebedev_precision
 
             _require(a.irrep == "sphere", "Lebedev quadrature needs a global sphere")
+            norm = opt.get("normalization", "component")
+            _require(set(opt) <= {"quadrature", "normalization"} and norm in ("component", "norm"),
+                     "Lebedev quadrature takes only component or norm normalization")
             size = LEBEDEV_PRECISION_TO_NPOINTS[resolve_lebedev_precision(sphere.lmax)]
-            return [replace(a, irrep="grid:sphere:lebedev", coefficients=size)], dict(opt)
+            layout = "grid:sphere:lebedev" + (":norm" if norm == "norm" else "")
+            options = dict(opt) if norm == "norm" else dict(quadrature="lebedev")
+            return [replace(a, irrep=layout, coefficients=size)], options
         _require(
             isinstance(opt, dict)
             and set(opt) <= {"normalization", "resolution", "rescale_by_mmax", "table_dtype"}
@@ -80,8 +85,11 @@ def infer(kind, args, opt, sphere):
         )
     if kind == "s2_project":
         _require(a.irrep.startswith("grid:"), "s2_project requires grid samples")
-        if a.irrep == "grid:sphere:lebedev":
-            return [replace(a, irrep="sphere", coefficients=sphere.global_size)], dict(quadrature="lebedev")
+        if a.irrep in ("grid:sphere:lebedev", "grid:sphere:lebedev:norm"):
+            options = dict(quadrature="lebedev")
+            if a.irrep.endswith(":norm"):
+                options["normalization"] = "norm"
+            return [replace(a, irrep="sphere", coefficients=sphere.global_size)], options
         _, source, norm, lat, lon, *flags = a.irrep.split(":")
         local = source == "local"
         size = sphere.local_size if local else sphere.global_size
@@ -101,7 +109,7 @@ class _GridMap(nn.Module):
         if self.lebedev:
             from ..equivariant.s2.lebedev import S2LebedevProjector
 
-            grid = S2LebedevProjector(sphere.lmax)
+            grid = S2LebedevProjector(sphere.lmax, normalization=options.get("normalization", "component"))
         else:
             from ..equivariant.s2.grid import SO3Grid
 

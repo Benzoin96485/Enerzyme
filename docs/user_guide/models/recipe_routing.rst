@@ -102,6 +102,24 @@ and in the message weights. The spherical feed-forward step uses
 ``s2_grid`` with ``quadrature: lebedev``, an explicit gated activation
 and ``s2_project``.
 
+The default ``ffn_grid_mode: swiglu`` preserves existing models.
+For a new model using a polynomial S² product, put the following
+under the DPA4 Core's ``params``.
+
+.. code-block:: yaml
+
+   ffn_so3_grid: true
+   lebedev_quadrature: true
+   ffn_grid_mode: product
+
+This selects ``norm`` harmonics and replaces
+:math:`a\,\mathrm{SiLU}(b)` by :math:`ab`. The exported recipe uses
+the ordinary grid, split, product and projection instructions in
+:doc:`recipe_spherical`. This changes predictions. The new tables are
+reconstructed from the layout and a strict load rejects the historical
+table keys. Keep the original mode for old checkpoints. See
+:ref:`dpa4-grid-witness` for the comparison with DeePMD-kit.
+
 The DPA4 preset and both supplied examples select ``inverse_rescale: degree``.
 For a custom layer list, set this under the named Core's ``params``.
 In an inline recipe the same option goes next to ``sphere_backend``.

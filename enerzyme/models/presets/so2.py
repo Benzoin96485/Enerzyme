@@ -535,6 +535,7 @@ def dpa4(
     use_fused_edges: bool = False,
     built_layers=None,
     inverse_rescale: str = "retained",
+    ffn_grid_mode: str = "swiglu",
 ) -> ComposableCore:
     """Combine radial focus channels with geometric and environment node embeddings."""
     from ..dpa4.embedding import (EnvironmentInitialEmbedding, FocusEmbed, GeometricInitialEmbedding,
@@ -604,6 +605,7 @@ def dpa4(
             ffn_neurons=ffn_neurons,
             ffn_blocks=ffn_blocks,
             ffn_so3_grid=ffn_so3_grid,
+            ffn_grid_mode=ffn_grid_mode,
             lebedev_quadrature=lebedev_quadrature,
             glu_activation=glu_activation,
             sandwich_norm=sandwich_norm,

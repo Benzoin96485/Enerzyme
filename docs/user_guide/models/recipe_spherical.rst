@@ -310,7 +310,7 @@ truncation scale used by ``rotate_inv``. They agree at full order.
 list, so a parameter can receive zero gradients where ``sum_receiver``
 would leave the gradient absent.
 
-``s2_grid`` accepts global or local coefficients and uses ``integral`` or
+The regular ``s2_grid`` accepts global or local coefficients and uses ``integral`` or
 ``component`` normalization. ``s2_project`` returns to the original frame
 and order layout. The optional resolution gives latitude and longitude
 counts. Use an even latitude count of at least ``2(lmax+1)`` and a
@@ -323,3 +323,26 @@ For a local grid, ``rescale_by_mmax: true`` compensates for the dropped
 orders when ``mmax < lmax``. The reverse projection uses the same option.
 ``sigmoid``, ``gelu`` and ``silu`` operate pointwise. Two matching grids
 of equal width can also be multiplied with ``mul``.
+
+For global coefficients, a Lebedev rule also supports a polynomial
+product. For example, let ``up`` have twice the desired channel count.
+
+.. code-block:: yaml
+
+   - [samples, s2_grid, up, {quadrature: lebedev, normalization: norm}]
+   - [[left, right], split, samples]
+   - [product, mul, left, right]
+   - [out, s2_project, product]
+
+For :math:`L=\ell_{\max}`, synthesis matrix
+:math:`S_{g,\ell m}=Y_{\ell m}(u_g)/\sqrt{L+1}`, probability weights
+:math:`w_g` and :math:`P_{\ell m,g}=(L+1)(2\ell+1)w_g S_{g,\ell m}`,
+this computes
+:math:`P[(Sx)\odot(Sy)]`. With ``norm`` harmonics the ideal rule gives
+:math:`PS=I` when it integrates the basis pairs. The default Lebedev
+``component`` convention gives :math:`(PS)_\ell=(2\ell+1)I`.
+The degree gains commute with rotations but change the outputs.
+The product additionally requires exactness through the sum of both
+input degrees and the output degree. At :math:`\ell_{\max}=2` this
+is six and the 26-point rule integrates through seven. Stored table
+errors still apply. See :ref:`dpa4-grid-witness`.

@@ -38,6 +38,26 @@ def _check(bound, s, p, fn, width):
     if local:
         y, tangent = torch.autograd.functional.jvp(project, x, generator @ x)
         assert (tangent - generator @ y).norm() < bound["twist_bound"]
+    proof = bound["witness"]
+    assert proof["status"] == "local_counterexample"
+    assert 0 < proof["stored_lower"] <= bound["value_bound"]
+    # Rebuild the specified y-axis action independently of the interval
+    # code. Positive and negative orders exchange places in the local layout.
+    first = _generators(2, 2 if local else None)[0]
+    generator.zero_()
+    for i, row in enumerate(first):
+        for j, factor, _ in row:
+            generator[i, j] = factor / _SCALE
+    cos, sin, den = proof["cos_sin"]
+    angle = torch.atan2(s.new_tensor(sin/den), s.new_tensor(cos/den))
+    action = torch.matrix_exp((-angle if local else angle)*generator)
+    seed = s.new_tensor(proof["input_numerators"])*proof["input_scale"]/proof["input_divisor"]
+    x = s.new_zeros(9, width)
+    x[:, 0] = seed
+    if proof["columns"] == "first_per_half":
+        x[:, width//2] = seed
+    assert x.norm() <= bound["radius"]
+    assert defect(x).norm().item() == pytest.approx(proof["stored_lower"], rel=1.e-7, abs=2.e-14)
     for suffix in ("value", "jacobian"):
         terms = [bound[f"{k}_{suffix}"] for k in ("alias", "remainder", "table")]
         assert all(a >= 0 for a in terms)
@@ -61,6 +81,8 @@ def test_silu_direct_and_local(dense):
         assert (item["alias_value"] > 0) == (name == "coeff" and not dense)
         assert item["value_bound"] < (1e-8 if dense else .052)
         assert item["jacobian_bound"] < (2e-7 if dense else .2)
+        if not dense:
+            assert item["witness"]["ideal_lower"] > 0
         _check(item, table.matrix, getattr(fn, "op_" + name).matrix, torch.nn.functional.silu, 1)
     if not dense:
         zero = analyze_symmetry(model, spherical_radius=0)
@@ -90,6 +112,7 @@ def test_grid_mlp_uses_the_reachable_live_weights():
     with torch.no_grad():
         fn.op_g0.weight.zero_()
     assert inspect()["jacobian_bound"] == 0
+    assert inspect()["witness"]["status"] == "inconclusive"
     fn.op_g0.bias = torch.nn.Parameter(torch.ones(fn.op_g0.out_features))
     assert inspect()["status"] == "unsupported"
 
@@ -127,6 +150,24 @@ def test_unsupported_map_cannot_inherit_the_bound():
     assert sites["1.first.coeff"]["silu_bound"]["status"] == "unsupported"
     assert sites["1.first.projected"]["silu_bound"]["status"] == "bounded"
     assert report["outputs"]["Fa"]["checks"]["rotation"] == "assumed"
+
+
+def test_norm_lebedev_grid_uses_its_own_ideal_rule_for_swiglu():
+    from enerzyme.models.ff import build_model
+    from test_model_symmetry import _entry
+
+    entry = _entry("dpa4")
+    params = entry["build_params"]
+    for name in ("first", "second"):
+        for op in params["recipe"]["blocks"][name]["ops"]:
+            if op[1] == "s2_grid":
+                op[3]["normalization"] = "norm"
+    model = build_model("recipe", entry["layers"], params, verbose=0).double().eval()
+    site = analyze_symmetry(model, spherical_radius=1.)["spherical_quadrature"]["1.first.coefficients"]
+    bound = site["silu_bound"]
+    assert bound["sampling_error"] < 1.e-6 and bound["projection_error"] < 1.e-5
+    assert bound["witness"]["ideal_lower"] > 0
+    assert bound["witness"]["stored_lower"] == pytest.approx(.000775963, rel=1.e-5)
 
 
 @pytest.mark.parametrize("normalization", ["component", "integral"])

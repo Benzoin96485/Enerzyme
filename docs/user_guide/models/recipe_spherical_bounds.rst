@@ -60,6 +60,18 @@ The supported degree is two with full orders on the sampled sphere.
 The calculation excludes runtime casting, kernel rounding and frame
 switches. It does not establish an energy or force tolerance by itself.
 
+At a positive ``spherical_radius`` the SiLU report also tries a
+``witness``. For :math:`s=\min(R,1)` it places
+:math:`s(1,2,0,1,2,-1,1,-2,2)^\top/8` in the first column, or the
+first column of each half for a gate. Even the two-column input has
+squared norm :math:`40s^2/64\le R^2`. Rotate about the polar axis
+with cosine :math:`3/5` and sine :math:`4/5`. The interval evaluation
+returns lower bounds on the value discrepancy for stored matrices
+(``stored_lower``) and the ideal finite rule (``ideal_lower``).
+A positive ideal value witnesses a defect even with exact tables.
+Zero is inconclusive. No claim is made that a preceding layer can
+produce this particular input.
+
 Read the error budget
 ---------------------
 

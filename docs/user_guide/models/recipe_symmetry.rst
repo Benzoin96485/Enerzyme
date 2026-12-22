@@ -194,6 +194,46 @@ commutator. These are local messages. The result gives no error estimate
 for a trained energy or force. Finite spherical sampling still requires
 an independent argument.
 
+.. _dpa4-grid-witness:
+
+Isolate the DPA4 spherical activation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: console
+
+   python -m scripts.check_dpa4_grid
+   python -m scripts.check_dpa4_grid --implementation deepmd
+
+Run the second command in the corresponding DeePMD-kit environment.
+The test uses one degree-two channel, identical inputs to the two
+halves and the rotation from :doc:`recipe_spherical_bounds`.
+It measures :math:`\|f(D(Q)x)-D(Q)f(x)\|_F` in FP64 after constructing
+the 26-point tables in FP32. The isolated
+`upstream product <https://github.com/deepmodeling/deepmd-kit/blob/55ad04c71e172cdc7b6fe2997e26e6c500cdfc5b/deepmd/pt/model/descriptor/sezm_nn/grid_net.py#L181-L233>`_
+uses the `norm projector <https://github.com/deepmodeling/deepmd-kit/blob/55ad04c71e172cdc7b6fe2997e26e6c500cdfc5b/deepmd/pt/model/descriptor/sezm_nn/projection.py#L326-L363>`_.
+
+.. list-table:: Measured local rotation differences
+   :header-rows: 1
+
+   * - Harmonics
+     - Sampled SwiGLU
+     - Product
+   * - Component
+     - 1.89e-2
+     - 4.75e-8
+   * - Norm
+     - 7.76e-4
+     - 3.01e-9
+
+The isolated upstream S² product gave 3.01e-9, falling to 4.60e-16
+with FP64 tables. The historical Enerzyme grid path sampled SwiGLU.
+The `original upstream activation <https://github.com/deepmodeling/deepmd-kit/blob/ccaa551a5b9596d9b8c93ead915bf034d97bf11f/deepmd/pt/model/descriptor/sezm_nn/activation.py#L626-L641>`_
+uses SwiGLU on scalars. Upstream also has
+`different grid dispatch <https://github.com/deepmodeling/deepmd-kit/blob/55ad04c71e172cdc7b6fe2997e26e6c500cdfc5b/deepmd/pt/model/descriptor/sezm_nn/ffn.py#L205-L234>`_
+and scalar gates. This comparison is limited to the S² operator.
+The opt-in product in :doc:`recipe_routing` changes the model and
+leaves frame, parity and full force checks separate.
+
 What the rules establish
 ------------------------
 

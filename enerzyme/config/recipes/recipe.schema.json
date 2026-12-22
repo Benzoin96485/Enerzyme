@@ -935,7 +935,8 @@
           "minItems": 4, "maxItems": 4,
           "prefixItems": [
             {"$ref": "#/$defs/name"}, {"const": "s2_grid"}, {"$ref": "#/$defs/name"},
-            {"const": {"quadrature": "lebedev"}}
+            {"type": "object", "required": ["quadrature"], "additionalProperties": false,
+             "properties": {"quadrature": {"const": "lebedev"}, "normalization": {"enum": ["component", "norm"]}}}
           ]
         },
         {

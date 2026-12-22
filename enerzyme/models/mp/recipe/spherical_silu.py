@@ -50,7 +50,7 @@ def _reference(grid, normalization, local):
     """Ideal rows and dual columns. The measure has total mass one."""
     if grid["family"] == "lebedev":
         points = _lebedev()
-        factors = [arb(i).sqrt() for i in (1, 3, 5)]
+        factors = [arb(1)]*3 if normalization == "norm" else [arb(i).sqrt() for i in (1, 3, 5)]
         dual = (3, 9, 15)
     else:
         points = _latitudes(*grid["resolution"])
@@ -74,9 +74,9 @@ def _reference(grid, normalization, local):
 def _tables(sampling, projection, grid, normalization, local):
     # s: maximum row norm. a and p: synthesis and analysis norms for
     # weighted L2, from the diagonal ideal Gram matrix (exact through 4).
-    if grid["family"] == "lebedev":
+    if grid["family"] == "lebedev" and normalization != "norm":
         s, a, p = arb(3).sqrt(), 1 / arb(3).sqrt(), 5 * arb(3).sqrt()
-    elif normalization == "component":
+    elif normalization in ("component", "norm"):
         s, a, p = arb(1), 1 / arb(3).sqrt(), arb(15).sqrt()
     else:
         p = (4 * arb.pi()).sqrt()
@@ -206,7 +206,7 @@ def _pointwise(values, key, weights):
             weight = weights.get(root.rsplit(".", 1)[-1])
             if weight is None:
                 raise ValueError(f"Missing bias-free channel map for {root}.")
-            chain.append(_linear_gain(weight))
+            chain.append(weight)
         root, = values[root]["inputs"]
     if None not in chain:
         raise ValueError("No supported SiLU path.")
@@ -271,6 +271,53 @@ def _bound(site, sampling, projection, normalization, radius, scope, chain):
     return result
 
 
+def _witness(site, normalization, sampling, projection, radius, scope, chain):
+    """Test a single admissible input. The upstream graph need not produce it."""
+    local = site["frame"] == "local"
+    pairs = ((3, 5), (4, 6), (7, 8)) if local else ((1, 3), (5, 7), (4, 8))
+    # A y-axis rotation and its second harmonic in the real tesseral basis.
+    action = arb_mat(9, 9)
+    for i in range(9):
+        action[i, i] = arb(1)
+    for (i, j), c, s in zip(pairs, (15, 15, -7), (20, 20, 24), strict=True):
+        action[i, i] = action[j, j] = arb(c)/25
+        action[i, j], action[j, i] = arb(s)/25, -arb(s)/25
+    # Squared norm 20/64 per active column, with at most two columns.
+    seed = [1, 2, 0, 1, 2, -1, 1, -2, 2]
+    size = min(radius, 1.)
+    x = arb_mat([[arb(i)*arb(size)/8] for i in seed])
+    maps = [None if w is None else arb_mat(w.detach().tolist()).transpose() for w in chain]
+
+    def apply(a):
+        if scope == "channel_pair":
+            # Same first column in each half. All other columns are zero.
+            return arb_mat(a.nrows(), 1, [t*t/(1+(-t).exp()) for t in a.entries()])
+        sparse = True
+        for w in maps:
+            if w is None:
+                a = arb_mat(a.nrows(), a.ncols(), [t/(1+(-t).exp()) for t in a.entries()])
+            elif sparse:
+                a = a * arb_mat([[w[0, j] for j in range(w.ncols())]])
+                sparse = False
+            else:
+                a = a*w
+        return a
+
+    def lower(s, p):
+        diff = p*apply(s*(action*x)) - action*(p*apply(s*x))
+        lo = sum(t.abs_lower()**2 for t in diff.entries()).sqrt().lower()
+        value = float(lo)
+        return nextafter(value, 0.) if arb(value) > lo else value
+
+    stored = lower(arb_mat(sampling.detach().tolist()), arb_mat(projection.detach().tolist()))
+    rows, cols = zip(*_reference(site["grid"], normalization, local), strict=True)
+    ideal = lower(arb_mat(list(rows)), arb_mat(list(cols)).transpose())
+    return dict(status="local_counterexample" if stored > 0 else "inconclusive",
+                input_numerators=seed, input_scale=size, input_divisor=8, cos_sin=[3, 4, 5],
+                columns="first_per_half" if scope == "channel_pair" else "first",
+                stored_lower=stored, ideal_lower=ideal)
+
+
 def silu_bound(site, values, key, sphere, tables, weights, radius):
     """Bound a checked site. Reject unsupported paths without changing categorical checks."""
     grid = site["grid"]
@@ -286,4 +333,8 @@ def silu_bound(site, values, key, sphere, tables, weights, radius):
         raise ValueError("Missing checked synthesis and projection matrices.")
     with ctx.workprec(max(128, ctx.prec)):
         scope, chain = _pointwise(values, key, weights)
-        return _bound(site, *tables, normalization, radius, scope, chain)
+        gains = [None if w is None else _linear_gain(w) for w in chain]
+        result = _bound(site, *tables, normalization, radius, scope, gains)
+        if radius > 0:
+            result["witness"] = _witness(site, normalization, *tables, radius, scope, chain)
+        return result

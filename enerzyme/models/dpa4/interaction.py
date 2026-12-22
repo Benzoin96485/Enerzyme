@@ -22,7 +22,7 @@ from .so2 import EdgeCache, SO2Convolution
 class EquivariantFFN(nn.Module):
     """Equivariant feed-forward network.
 
-    ``SO3FocusLinear`` → gated / Lebedev-grid SwiGLU → zero-init ``SO3FocusLinear``.
+    ``SO3FocusLinear`` → gate, sampled SwiGLU or product → zero-init ``SO3FocusLinear``.
     """
 
     def __init__(
@@ -34,9 +34,13 @@ class EquivariantFFN(nn.Module):
         activation: str = "silu",
         ffn_so3_grid: bool = False,
         lebedev_quadrature: bool = True,
+        ffn_grid_mode: str = "swiglu",
     ) -> None:
         super().__init__()
-        del lebedev_quadrature  # always Lebedev when grid path is enabled
+        if ffn_grid_mode not in ("swiglu", "product"):
+            raise ValueError("ffn_grid_mode must be swiglu or product")
+        if ffn_grid_mode == "product" and not (ffn_so3_grid and lebedev_quadrature):
+            raise ValueError("The product mode needs the Lebedev grid path.")
         self.lmax = lmax
         self.channels = channels
         self.hidden_channels = hidden_channels
@@ -48,8 +52,9 @@ class EquivariantFFN(nn.Module):
             self.so3_linear_1 = SO3FocusLinear(
                 lmax, channels, 2 * hidden_channels, n_focus=1
             )
-            self.grid_proj = S2LebedevProjector(lmax)
-            self.grid_act = SwiGLU()
+            product = ffn_grid_mode == "product"
+            self.grid_proj = S2LebedevProjector(lmax, normalization="norm" if product else "component")
+            self.grid_act = None if product else SwiGLU()
         else:
             out_ch = 2 * hidden_channels if glu_activation else hidden_channels
             self.so3_linear_1 = SO3FocusLinear(
@@ -75,7 +80,11 @@ class EquivariantFFN(nn.Module):
             n, d, f, _ = h.shape
             h_flat = h.reshape(n * f, d, -1)
             g = self.grid_proj.to_grid(h_flat)
-            g = self.grid_act(g)
+            if self.grid_act is None:
+                left, right = g.chunk(2, dim=-1)
+                g = left * right
+            else:
+                g = self.grid_act(g)
             h = self.grid_proj.from_grid(g).reshape(n, d, f, nc)
         elif self.glu_activation:
             nc = self.hidden_channels
@@ -115,6 +124,7 @@ class SeZMInteractionBlock(nn.Module):
         sandwich_norm: Optional[list] = None,
         message_node_so3: bool = False,
         inverse_rescale: str = "retained",
+        ffn_grid_mode: str = "swiglu",
     ) -> None:
         super().__init__()
         self.lmax = lmax
@@ -175,6 +185,7 @@ class SeZMInteractionBlock(nn.Module):
                     activation=activation,
                     ffn_so3_grid=ffn_so3_grid,
                     lebedev_quadrature=lebedev_quadrature,
+                    ffn_grid_mode=ffn_grid_mode,
                 )
             )
 

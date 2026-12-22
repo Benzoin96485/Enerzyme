@@ -12,6 +12,16 @@ from scripts.core_harness import build, forward, make_batch, random_molecules, r
 RECIPE = Path(__file__).resolve().parents[1] / "enerzyme" / "config" / "recipe_dpa4.yaml"
 
 
+def test_s2_angular_product_and_normalization_controls():
+    from scripts.check_dpa4_grid import probe
+
+    for basis, expected in (("component", [1., 3., 5.]), ("norm", [1., 1., 1.])):
+        product = probe(basis+"_product")
+        assert product["degree_gains"] == pytest.approx(expected, abs=1.e-6)
+        assert product["rotation_difference"] < 1.e-6
+        assert probe(basis+"_swiglu")["rotation_difference"] > 1.e-5
+
+
 def _recipe(optimize=True):
     layers, params = recipe_pipeline(RECIPE)
     return build("recipe", layers, dict(params, optimize=optimize)).double()
