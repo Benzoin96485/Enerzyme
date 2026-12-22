@@ -11,6 +11,8 @@ from dataclasses import dataclass
 import numpy as np
 from flint import arb, arb_mat
 
+from .._spectral import spectral
+
 
 def balls(values):
     return np.array([arb(float(x)) for x in np.ravel(values)], dtype=object).reshape(np.shape(values))
@@ -53,15 +55,6 @@ def channel_remainder(r, g, count):
 
 def matrix(x):
     return arb_mat(*x.shape, x.ravel().tolist())
-
-
-def spectral(w):
-    """Schatten-16 bound. Form the smaller Gram matrix first."""
-    if w.nrows() < w.ncols():
-        w = w.transpose()
-    g = w.transpose() * w
-    g = g * g
-    return norm(np.asarray((g * g).entries(), dtype=object)).sqrt().sqrt().sqrt().upper()
 
 
 @dataclass(eq=False)

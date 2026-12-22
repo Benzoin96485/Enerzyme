@@ -12,6 +12,7 @@ from math import prod
 from flint import arb, arb_mat
 import numpy as np
 
+from ....certification._spectral import spectral
 from .roundoff_arithmetic import array, elementwise
 
 
@@ -55,18 +56,13 @@ def norm(x, weights=None):
 
 
 def _spectral(matrix):
-    """Use ||(W.T W)^4||_inf^(1/8), enclosing the Gram powers in Arb."""
+    """Limit dense Gram work for large batched execution traces."""
     m, n = matrix.shape
     if not m or not n:
         return arb(0)
     if min(m, n) == 1 or m*n*min(m, n) > 256**3:
-        return sum((x*x for x in matrix.flat), arb(0)).sqrt().upper()
-    w = arb_mat(matrix.tolist())
-    gram = w*w.transpose() if m < n else w.transpose()*w
-    squared = gram*gram
-    fourth = squared*squared
-    peak = max(sum(map(abs, row), arb(0)).upper() for row in fourth.tolist())
-    return peak.sqrt().sqrt().sqrt().upper()
+        return sum((x.abs_upper()**2 for x in matrix.flat), arb(0)).sqrt().upper()
+    return spectral(arb_mat(matrix.tolist()))
 
 
 def operator_norm(weights):
