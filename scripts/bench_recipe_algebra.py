@@ -19,7 +19,7 @@ from enerzyme.models.mp.calibration import _compare, _snapshot
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FusionPolicy, program_signature, target, trace_fusions
 from enerzyme.models.mp.recipe import load_recipe
-from scripts.calibrate_layers import _transfer
+from enerzyme.diagnostics.calibration import _transfer
 from enerzyme.diagnostics.harness import build, make_batch, random_molecules
 
 
@@ -32,7 +32,7 @@ def compare(graph, algebra, repeats):
             raise ValueError(f"profiles differ in {key}")
     match = re.fullmatch(r"(\d+) atoms, seed 25", graph["source"])
     if not match or graph["weights"] != "Initialized defaults, seed 241":
-        raise ValueError("expected initialized scripts.calibrate_layers --recipe --atoms profiles")
+        raise ValueError("expected initialized enerzyme calibrate --recipe --atoms profiles")
     profiles = [graph, algebra]
     rows = [row for p in profiles for row in p["records"] + p["skipped"]]
     first = rows[0]

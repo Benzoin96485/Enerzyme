@@ -78,7 +78,7 @@ To preview a preset on initialized weights, run
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --only schnet --mode train \
+   enerzyme calibrate --only schnet --mode train \
        --auto-precision --atoms 8 --calibration-seeds 2 --holdout-seeds 44 \
        --out profile.json
 
@@ -330,7 +330,7 @@ from the checkout. The two holdout frames are timed after selection.
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --only so3lr penne --device cuda \
+   enerzyme calibrate --only so3lr penne --device cuda \
        --mode train --hcg-frame 0 --holdout 3 6 --repeats 8 \
        --expected-calls 10000 --out local.json
 
@@ -406,7 +406,7 @@ For example, to test Equiformer with a 64 MiB workspace budget, run
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --only equiformer --block-backend recipe \
+   enerzyme calibrate --only equiformer --block-backend recipe \
        --device cuda --dtype float32 --atoms 36 --algebra --max-variants 12 \
        --workspace-mib 64 --expected-calls 500 --repeats 8 --replay \
        --holdout-seeds 245 81 --out local.json
@@ -461,7 +461,7 @@ on the inputs used to compute stress.
    compile_layers(model, policy=FusionPolicy(profile, expected_calls=100))
 
 To reproduce the check on a synthetic 27-atom triclinic cell, run
-``python -m scripts.calibrate_periodic_mesh --device cpu --side 3 --out mesh.json``.
+``enerzyme audit mesh --device cpu --side 3 --out mesh.json``.
 This script also replays the profile on displaced coordinates. In
 ``test/fixtures/validation/periodic_mesh_policy.json``, the FP64 training
 trial passed on both hosts. The FP32 training trial exceeded the

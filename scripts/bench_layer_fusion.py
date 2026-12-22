@@ -15,7 +15,7 @@ import torch
 from enerzyme.models.mp import fusion
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.diagnostics.harness import build
-from scripts.profile_layers import hcg_batch
+from enerzyme.diagnostics.harness import hcg_batch
 
 
 def timed(step, cuda):

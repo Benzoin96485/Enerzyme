@@ -175,7 +175,7 @@ a real batch containing those fields.
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --config "$cfg" --ff FF01 \
+   enerzyme calibrate --config "$cfg" --ff FF01 \
      --mode train --dtype float64 --atoms 12 --repeats 5 \
      --algebra --max-variants 8 --expected-calls 1000 --replay \
      --holdout-seeds 33 26 --out local.json

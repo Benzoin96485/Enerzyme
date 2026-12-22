@@ -189,7 +189,7 @@ def test_replay(name, site, strategy):
 
 
 def test_replay_uses_unmodified_interactions_before_a_policy_is_installed(monkeypatch):
-    from scripts import calibrate_layers
+    from enerzyme.diagnostics import calibration as calibrate_layers
 
     _, model = _pair("equiformer_v2")
     plans = []

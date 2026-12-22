@@ -15,38 +15,9 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from enerzyme.data.neighbor_list import cutoff_neighbor_list
+from enerzyme.diagnostics.audit.mesh import structure
 from enerzyme.models.layers import drude
 from enerzyme.diagnostics.harness import build
-
-
-def structure(side, device, dtype):
-    rng = np.random.default_rng(89 + side)
-    cell = side * np.array([[3.05, 0.0, 0.0], [0.52, 2.96, 0.0], [-0.33, 0.21, 2.89]])
-    grid = np.indices((side,) * 3).reshape(3, -1).T
-    x = (grid + rng.uniform(0.25, 0.75, grid.shape)) / side @ cell
-    q = rng.uniform(-0.4, 0.4, len(x))
-    i, j, offset = cutoff_neighbor_list(x, 9.0, cell=cell, pbc=True)
-    shift = np.rint(offset @ np.linalg.inv(cell))
-    np.testing.assert_allclose(shift @ cell, offset, atol=1.0e-10)
-
-    def f(x):
-        return torch.tensor(x, device=device, dtype=dtype)
-
-    def indices(x):
-        return torch.tensor(x, device=device, dtype=torch.long)
-
-    z = indices(rng.choice([1, 6, 7, 8], size=len(x)))
-    batch = dict(
-        Za=z,
-        N=[len(x)],
-        batch_seg=torch.zeros_like(z),
-        idx_i=indices(i),
-        idx_j=indices(j),
-        Q_init_a=f(q - q.mean()),
-        pbc=torch.ones(3, dtype=torch.bool, device=device),
-    )
-    return batch, f(x), f(cell), f(shift)
 
 
 def compare(fn, cycles, cuda):

@@ -84,3 +84,29 @@ def test_benchmark_frames_and_profile(tmp_path, monkeypatch, capsys):
     for extra in [[], ["--atoms", 3, "--dataset", path], ["--profile", -2, "--atoms", 3]]:
         with pytest.raises(SystemExit, match="2"):
             _run(monkeypatch, *args, *extra)
+
+
+def test_calibration_and_diagnostics_with_checkpoint(tmp_path, monkeypatch):
+    path, checkpoint = tmp_path / "graphs.json", tmp_path / "weights.pt"
+    settings, out = tmp_path / "model.yaml", tmp_path / "check.json"
+    path.write_text(json.dumps([_data(), dict(_data(), Ra=[[.83, .3, .12], [.1, .3, .15], [-.1, .68, .9]])]))
+    model = load_model("schnet", init_seed=2, dtype=torch.float32)
+    torch.save(model.state_dict(), checkpoint)
+    settings.write_text("Modelhub:\n  internal_FFs:\n    mine:\n      architecture: schnet\n")
+    shared = ["--checkpoint", checkpoint, "--dataset", path, "--dtype", "float32", "--out", out]
+    args = ["calibrate", "--only", "schnet", *shared, "--frame", 0, "--repeats", 3, "--max-variants", 2]
+    assert _run(monkeypatch, *args, "--holdout", 1) == 0
+    profile = json.loads(out.read_text())
+    assert profile["weights"] == "stored" and profile["source"] == "graphs.json, frame 0"
+    assert profile["holdout"]["schnet"]["1"]["verified"]
+    diag = ["diagnose", "--config", settings, "--ff", "mine", *shared, "--conditioning"]
+    assert _run(monkeypatch, *diag, "--frame", 1) == 0
+    probe = json.loads(out.read_text())
+    assert probe["frame"] == 1 and probe["ff"] == "mine" and probe["weights"] == "stored"
+    assert probe["tensors_sha256"] == profile["tensors_sha256"]
+    assert "amplification" in probe["gradients"]
+    for bad in [(*args, "--holdout", 0), (*args, "--holdout-seeds", 1),
+                (*args, "--auto-precision", "--calibration-frames", 1, "--holdout", 1),
+                (*diag, "--out", settings), (*diag, "--frame", 2)]:
+        with pytest.raises(SystemExit, match="2"):
+            _run(monkeypatch, *bad)

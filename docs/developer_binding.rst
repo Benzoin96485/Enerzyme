@@ -211,7 +211,7 @@ Run the CUDA FX probe or recalibrate the two reductions with
 
    enerzyme audit forces equiformer --block-backend recipe \
        --e3nn-codegen fx --device cuda --mode training --require-projection
-   python -m scripts.calibrate_layers --only penne camp --block-backend recipe \
+   enerzyme calibrate --only penne camp --block-backend recipe \
        --algebra --mode train --dtype float64 --device cpu --atoms 12 \
        --repeats 6 --expected-calls 1000 --replay --max-variants 8 --out calibration.json
 

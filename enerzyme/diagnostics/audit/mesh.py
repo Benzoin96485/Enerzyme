@@ -1,7 +1,7 @@
 """Calibrate periodic PENNe, then replay a serialized policy on a displaced atom.
 
-python -m scripts.calibrate_periodic_mesh --device cpu --out cpu.json
-python -m scripts.calibrate_periodic_mesh --device cuda --out cuda.json
+enerzyme audit mesh --device cpu --out cpu.json
+enerzyme audit mesh --device cuda --out cuda.json
 """
 
 import argparse
@@ -17,8 +17,37 @@ import torch
 from enerzyme.models.mp.calibration import _compare, _snapshot, _stress, calibrate_layers
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
-from scripts.bench_periodic_mesh import structure
+from enerzyme.data.neighbor_list import cutoff_neighbor_list
 from enerzyme.diagnostics.harness import build
+
+
+def structure(side, device, dtype):
+    rng = np.random.default_rng(89 + side)
+    cell = side * np.array([[3.05, 0.0, 0.0], [0.52, 2.96, 0.0], [-0.33, 0.21, 2.89]])
+    grid = np.indices((side,) * 3).reshape(3, -1).T
+    x = (grid + rng.uniform(0.25, 0.75, grid.shape)) / side @ cell
+    q = rng.uniform(-0.4, 0.4, len(x))
+    i, j, offset = cutoff_neighbor_list(x, 9.0, cell=cell, pbc=True)
+    shift = np.rint(offset @ np.linalg.inv(cell))
+    np.testing.assert_allclose(shift @ cell, offset, atol=1.0e-10)
+
+    def f(x):
+        return torch.tensor(x, device=device, dtype=dtype)
+
+    def indices(x):
+        return torch.tensor(x, device=device, dtype=torch.long)
+
+    z = indices(rng.choice([1, 6, 7, 8], size=len(x)))
+    batch = dict(
+        Za=z,
+        N=[len(x)],
+        batch_seg=torch.zeros_like(z),
+        idx_i=indices(i),
+        idx_j=indices(j),
+        Q_init_a=f(q - q.mean()),
+        pbc=torch.ones(3, dtype=torch.bool, device=device),
+    )
+    return batch, f(x), f(cell), f(shift)
 
 
 def replay(model, batch, profile, calls, repeats):
@@ -73,8 +102,8 @@ def replay(model, batch, profile, calls, repeats):
     )
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="enerzyme audit mesh", description=__doc__)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--dtype", nargs="+", choices=("float32", "float64"), default=["float32", "float64"])
     parser.add_argument("--side", type=int, default=3)
@@ -82,7 +111,7 @@ def main():
     parser.add_argument("--repeats", type=int, default=6)
     parser.add_argument("--expected-calls", type=int, default=100)
     parser.add_argument("--out", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.side < 2 or args.expected_calls < 1 or args.repeats < 3:
         parser.error("Use --side >= 2, --expected-calls >= 1 and --repeats >= 3")
     torch.set_num_threads(1)

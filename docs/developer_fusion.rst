@@ -255,7 +255,7 @@ selection in the Drude layer can inspect the actual periodic mesh before
 making a decision. See ``test_periodic_mesh_policy.py`` for the SCF
 failure, instrumentation and replay contracts.
 
-``scripts/calibrate_layers.py`` can reserve geometries for the final
+``enerzyme calibrate`` can reserve geometries for the final
 replay. ``fusion_cost.json`` records timings and rejected trials. On the
 same 1,306 by 128 SchNet basis, grouping affine projections reduced a
 one-thread CPU training step from 215.86 to 167.92 ms. The V100 step went

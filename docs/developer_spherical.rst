@@ -265,7 +265,7 @@ for a copy of the two signs when only one degree remains.
        --probe-device cpu --probe-device cuda --deterministic
    enerzyme audit forces equiformer_v3 --block-backend recipe \
        --device cuda --mode training --dtype float32 --atol 5e-4 --rtol 5e-4 --require-projection
-   python -m scripts.calibrate_layers --only escn esen equiformer_v3 --block-backend recipe \
+   enerzyme calibrate --only escn esen equiformer_v3 --block-backend recipe \
        --mode train --algebra --max-variants 12 --reference float64 --dtype float32 \
        --device cuda --repeats 8 --atoms 24 --expected-calls 1000 --replay --out policy.json
 
@@ -334,7 +334,7 @@ for joint coordinate derivatives.
    enerzyme audit forces tece --block-backend recipe \
        --device cuda --mode inference --dtype float64 --atol 1e-8 --rtol 1e-8 \
        --activate-zero-matrices 0.04 --e3nn-codegen dual --require-projection
-   python -m scripts.calibrate_layers --only equiformer_v2 dpa4 dpa4c tace tece \
+   enerzyme calibrate --only equiformer_v2 dpa4 dpa4c tace tece \
        --block-backend recipe --mode train --algebra --max-variants 12 \
        --activate-zero-matrices 0.04 --reference float64 --dtype float32 \
        --device cuda --repeats 8 --atoms 16 --expected-calls 1000 --replay --out policy.json
@@ -403,7 +403,7 @@ commands to exercise the same option on each side of a comparison.
 .. code-block:: bash
 
    python -m scripts.bench_recipe_binding tace --core-params '{"tensor_basis":"cartesian"}' --training
-   python -m scripts.calibrate_layers --only tace --core-params '{"tensor_basis":"cartesian"}' \
+   enerzyme calibrate --only tace --core-params '{"tensor_basis":"cartesian"}' \
        --block-backend recipe --mode train --algebra --reference float64 --replay --out policy.json
 
 :file:`test/fixtures/validation/recipe_vector_tensor_binding.json`

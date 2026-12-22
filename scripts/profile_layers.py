@@ -12,7 +12,7 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from enerzyme.diagnostics.harness import build, measure_energy_forces
+from enerzyme.diagnostics.harness import build, measure_energy_forces, hcg_batch
 from scripts.profile_equivariant import SEED, ROTATION, activities, breakdown, molecular_batch, _finite
 
 
@@ -102,26 +102,6 @@ def profile(name, batch, repeats):
         del out, trace
         gc.collect()
     return result
-
-
-def hcg_batch(frame, device):
-    from scripts.hcg_md_frames import trajectory
-
-    z, frames = trajectory(545)
-    n = len(z)
-    positions = torch.tensor(frames[frame], device=device)
-    numbers = torch.tensor(z, dtype=torch.long, device=device)
-    i, j = torch.where(~torch.eye(n, device=device, dtype=torch.bool))
-    return dict(
-        Ra=positions,
-        Za=numbers,
-        idx_i=i,
-        idx_j=j,
-        batch_seg=torch.zeros_like(numbers),
-        N=[n],
-        Q=positions.new_zeros(1),
-        S=positions.new_ones(1),
-    )
 
 
 def main():

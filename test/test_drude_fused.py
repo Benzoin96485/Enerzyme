@@ -91,7 +91,7 @@ def test_graph_retry_and_skin_expiry():
     from enerzyme.models.ff import build_model
     from enerzyme.models.penne.inference import MolecularReplay
     from enerzyme.models.presets import default_params
-    from scripts.profile_layers import hcg_batch
+    from enerzyme.diagnostics.harness import hcg_batch
 
     torch.manual_seed(41)
     params, layers = default_params("penne")

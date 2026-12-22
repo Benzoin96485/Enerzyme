@@ -7,7 +7,7 @@ import torch
 
 from enerzyme.models.mp.recipe import load_recipe
 from enerzyme.diagnostics.harness import make_batch, random_molecules
-from scripts.diagnose_numerics import _select, compare, diagnose
+from enerzyme.diagnostics.numerics import _select, compare, diagnose
 from test_recipe import HERE, full_model
 
 
@@ -130,7 +130,7 @@ def test_unstable_repeats_reject_an_initially_matching_trial(monkeypatch, arm, r
 
 def test_coordinate_response_isolated_and_reproducible():
     from enerzyme.diagnostics.harness import build
-    from scripts.diagnose_numerics import conditioning
+    from enerzyme.diagnostics.numerics import conditioning
 
     batch = make_batch(random_molecules(25, [6]), torch.float32)
     with torch.random.fork_rng(devices=[]):

@@ -13,6 +13,7 @@ _CHECKS = {
     "search": "compare the rewrite candidates reached at different budgets",
     "forces": "compare eager and compiled energy, forces and parameter gradients",
     "response": "probe force response at known coordinate derivative cuts",
+    "mesh": "calibrate and replay periodic mesh evaluation on a triclinic control",
 }
 
 

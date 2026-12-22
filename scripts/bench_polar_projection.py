@@ -16,7 +16,7 @@ import torch
 
 from enerzyme.models.mace.polar import PolarFieldLayer
 from enerzyme.diagnostics.harness import build
-from scripts.profile_layers import hcg_batch
+from enerzyme.diagnostics.harness import hcg_batch
 
 
 def case(frame, repeats):

@@ -76,7 +76,7 @@ def test_recipe_shortlist_tracks_program_horizon_and_budget():
 
 
 def test_holdout_rejects_gradient_drift_with_identical_predictions(monkeypatch):
-    from scripts import calibrate_layers as cli
+    from enerzyme.diagnostics import calibration as cli
 
     model = build("schnet").double().train()
     data = make_batch(random_molecules(3, [5]), torch.double)
@@ -95,7 +95,7 @@ def test_holdout_rejects_gradient_drift_with_identical_predictions(monkeypatch):
 
 
 def test_failed_recipe_replay_disables_the_runner_up_too():
-    from scripts.calibrate_layers import _guard_recipe_replay
+    from enerzyme.diagnostics.calibration import _guard_recipe_replay
 
     key = dict(rule="recipe_contractions", program="encoder")
     graphs = [record(workload=dict(key, graph_id=name)) for name in ("winner", "runner_up")]

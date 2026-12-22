@@ -121,7 +121,7 @@ To time a standalone program, run the following in the checkout. Use
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --recipe "$recipes/so2_bottleneck.yaml" \
+   enerzyme calibrate --recipe "$recipes/so2_bottleneck.yaml" \
      --mode train --atoms 12 --dtype float64 --repeats 5 --algebra \
      --max-variants 8 --expected-calls 1000 --replay --out so2-profile.json
 

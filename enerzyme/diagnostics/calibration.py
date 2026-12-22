@@ -1,7 +1,4 @@
-"""Calibrate complete force steps on this host using initialized models.
-
-For trained weights and real data call calibrate_layers(model, batch) directly.
-"""
+"""Calibrate complete force steps on a synthetic control or a selected molecular graph."""
 
 import argparse
 import json
@@ -15,8 +12,12 @@ import yaml
 from enerzyme.models.mp.calibration import _compare, _snapshot, calibrate_layers
 from enerzyme.models.mp.fusion import compile_layers, supports_recipe_search
 from enerzyme.models.mp.fusion_cost import DEFAULT_MAX_VARIANTS, FORMAT, SEARCH_STRATEGIES, FusionPolicy, trace_fusions
-from enerzyme.diagnostics.harness import build, make_batch, measure_energy_forces, random_molecules, recipe_pipeline, role_probe_inputs, with_core_params
-from scripts.profile_layers import hcg_batch
+from enerzyme.certification.frames import frames
+from enerzyme.certification.inputs import _load_checkpoint, molecular_graph, tensor_digest
+from enerzyme.diagnostics.harness import (
+    build, hcg_batch, make_batch, measure_energy_forces, random_molecules, recipe_pipeline, role_probe_inputs,
+    with_core_params,
+)
 
 
 def _transfer(data, device, dtype):
@@ -26,10 +27,27 @@ def _transfer(data, device, dtype):
     }
 
 
+def _config_pipeline(path, ff_id):
+    """Build a new baseline without replaying another host's fusion profile."""
+    from enerzyme.models.mp.recipe.ir import load_model_document
+
+    _, entry = load_model_document(path, ff_id)
+    if entry is None:
+        raise ValueError("--config needs a Modelhub document (use --recipe for a standalone recipe)")
+    params = entry.get("build_params")
+    if params and "fuse_layers" in params:
+        params = dict(params, fuse_layers=False)
+    return entry["architecture"], entry.get("layers"), params
+
+
 def _validation_inputs(args, model, dtype):
     """Stream ordinary replays. Only a precision search needs them before timing."""
-    for frame in dict.fromkeys(args.holdout or ()):
-        yield "holdout", frame, _transfer(hcg_batch(frame, "cpu"), args.device, dtype)
+    if args.dataset and args.holdout:
+        for frame, data in frames(args.dataset, args.holdout, False):
+            yield "holdout", frame, _transfer(molecular_graph(data), args.device, dtype)
+    else:
+        for frame in dict.fromkeys(args.holdout or ()):
+            yield "holdout", frame, _transfer(hcg_batch(frame, "cpu", args.hcg_data), args.device, dtype)
     for seed in dict.fromkeys(args.holdout_seeds or ()):
         sample = make_batch(random_molecules(seed, [args.atoms]), dtype)
         yield "holdout_seeds", seed, role_probe_inputs(model, _transfer(sample, args.device, dtype))
@@ -103,13 +121,15 @@ def _guard_recipe_replay(records, trials):
     return failed
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="enerzyme calibrate", description=__doc__)
     models = parser.add_mutually_exclusive_group(required=True)
     models.add_argument("--only", nargs="+")
     models.add_argument("--recipe", type=Path, help="standalone recipe or the FF01 pipeline in a Modelhub file")
     models.add_argument("--config", type=Path, help="Modelhub YAML with the model settings to calibrate")
     parser.add_argument("--ff", help="force field ID in --config (default FF01)")
+    parser.add_argument("--checkpoint", type=Path, help="load a tensor checkpoint for one model")
+    parser.add_argument("--weights", choices=("inference", "stored"), default="inference")
     parser.add_argument("--core-params", type=json.loads, help="JSON overrides for a single named preset Core.")
     parser.add_argument("--block-backend", choices=("native", "recipe"), help="block implementation for --only")
     parser.add_argument("--mode", choices=("train", "eval", "frozen"), default="frozen")
@@ -123,7 +143,12 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--atoms", type=int, default=64)
     source.add_argument("--hcg-frame", type=int, choices=range(7))
-    parser.add_argument("--holdout", type=int, nargs="+", choices=range(7), help="replay on other HcgC frames")
+    source.add_argument("--dataset", type=Path, help="XYZ, extended XYZ, graph JSON or JSON Lines")
+    parser.add_argument("--frame", type=int, help="zero-based dataset index (default 0)")
+    parser.add_argument("--hcg-data", type=Path, help="path to the historical HcgC benchmark NPZ")
+    parser.add_argument("--holdout", type=int, nargs="+", help="replay on separate dataset or HcgC frames")
+    parser.add_argument("--calibration-frames", type=int, nargs="+",
+                        help="additional dataset frames for --auto-precision, disjoint from holdouts")
     parser.add_argument("--holdout-seeds", type=int, nargs="+",
                         help="replay on independent molecules of the same size, without recalibration")
     parser.add_argument(
@@ -137,7 +162,7 @@ def main():
     )
     parser.add_argument("--repeats", type=int, default=8)
     parser.add_argument("--activate-zero-matrices", type=float, metavar="STD",
-                        help="Probe initially dormant projections with the same seeded weights as check_compiled_forces.")
+                        help="Probe initially dormant projections with the same seeded weights as enerzyme audit forces.")
     parser.add_argument("--algebra", action="store_true", help="include transport, irreps and SO(2) identities")
     parser.add_argument("--search-strategy", choices=SEARCH_STRATEGIES,
                         help="candidate order (coverage with --algebra, otherwise breadth_first)")
@@ -145,7 +170,23 @@ def main():
     parser.add_argument("--expected-calls", type=int, default=1, help="horizon for the printed decision")
     parser.add_argument("--workspace-mib", type=int, default=32)
     parser.add_argument("--out", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.checkpoint and (args.activate_zero_matrices is not None or (args.only and len(args.only) != 1)):
+        parser.error("Use --checkpoint with one model and unmodified weights.")
+    if args.weights == "stored" and not args.checkpoint:
+        parser.error("--weights stored requires --checkpoint.")
+    if args.hcg_data and args.hcg_frame is None:
+        parser.error("--hcg-data requires --hcg-frame.")
+    if args.dataset is None and (args.frame is not None or args.calibration_frames):
+        parser.error("--frame and --calibration-frames need --dataset.")
+    if args.dataset and (args.calibration_seeds or args.holdout_seeds):
+        parser.error("Use --calibration-frames and --holdout with a dataset.")
+    if args.dataset and args.frame is None:
+        args.frame = 0
+    if args.calibration_frames and not args.auto_precision:
+        parser.error("--calibration-frames needs --auto-precision.")
+    if any(p and p.resolve() == args.out.resolve() for p in (args.dataset, args.checkpoint, args.hcg_data)):
+        parser.error("The output must differ from the input files.")
     if args.auto_precision and (args.dtype != "float32" or args.reference == "native"):
         parser.error("--auto-precision requires --dtype float32 and --reference float64")
     if args.reference is None:
@@ -158,8 +199,13 @@ def main():
         parser.error("--block-backend requires named presets via --only")
     if args.core_params is not None and (not args.only or len(args.only) != 1):
         parser.error("--core-params requires one named preset via --only")
-    if args.holdout and (args.hcg_frame is None or args.hcg_frame in args.holdout):
-        parser.error("--holdout needs --hcg-frame and separate test frames")
+    index = args.frame if args.dataset else args.hcg_frame
+    requested = [index, *(args.holdout or ()), *(args.calibration_frames or ())]
+    if len(requested) > 1 and index is None:
+        parser.error("--holdout needs --dataset or --hcg-frame")
+    if index is not None and (min(requested) < 0 or len(set(requested)) != len(requested)
+                              or (args.hcg_frame is not None and max(requested) >= 7)):
+        parser.error("Use distinct in-range calibration and holdout indices.")
     if args.holdout_seeds and (args.hcg_frame is not None or any(s < 0 or s == 25 for s in args.holdout_seeds)):
         parser.error("--holdout-seeds needs synthetic inputs and nonnegative seeds other than calibration seed 25")
     seeds = tuple(dict.fromkeys(args.calibration_seeds or ()))
@@ -171,10 +217,16 @@ def main():
     if args.activate_zero_matrices is not None and not 0 < args.activate_zero_matrices < float("inf"):
         parser.error("--activate-zero-matrices expects a positive finite standard deviation")
     dtype = getattr(torch, args.dtype)
-    if args.hcg_frame is None:
-        data = make_batch(random_molecules(25, [args.atoms]), dtype)
+    if args.dataset:
+        _, raw = next(frames(args.dataset, [args.frame], False))
+        data = molecular_graph(raw)
+        source = f"{args.dataset.name}, frame {args.frame}"
+    elif args.hcg_frame is not None:
+        data = hcg_batch(args.hcg_frame, "cpu", args.hcg_data)
+        source = f"HcgC 545 frame {args.hcg_frame}"
     else:
-        data = hcg_batch(args.hcg_frame, "cpu")
+        data = make_batch(random_molecules(25, [args.atoms]), dtype)
+        source = f"{args.atoms} atoms, seed 25"
     base_batch = _transfer(data, args.device, dtype)
     report = dict(
         format=FORMAT,
@@ -182,7 +234,7 @@ def main():
         skipped=[],
         mode=args.mode,
         reference=args.reference,
-        source=f"HcgC 545 frame {args.hcg_frame}" if args.hcg_frame is not None else f"{args.atoms} atoms, seed 25",
+        source=source,
         weights="Initialized defaults, seed 241",
         expected_calls=args.expected_calls,
     )
@@ -195,24 +247,14 @@ def main():
         report["block_backend"] = args.block_backend
     names = dict.fromkeys(args.only or ["recipe"])
     if args.config:
-        from enerzyme.models.mp.recipe.ir import load_model_document
-
         ff_id = args.ff or "FF01"
         try:
-            _, entry = load_model_document(args.config, ff_id)
+            name, layers, params = _config_pipeline(args.config, ff_id)
         except (OSError, ValueError, yaml.YAMLError) as error:
             parser.error(str(error))
-        if entry is None:
-            parser.error("--config needs a Modelhub document (use --recipe for a standalone recipe)")
-        names = [entry["architecture"]]
-        layers = entry.get("layers")
-        params = entry.get("build_params")
-        # Calibration installs its own reference and trial plans. A previous
-        # profile may no longer exist, especially after a move to a new host.
-        if params and "fuse_layers" in params:
-            params = dict(params, fuse_layers=False)
+        names = [name]
         report.update(
-            config=args.config.name, ff=ff_id, architecture=entry["architecture"],
+            config=args.config.name, ff=ff_id, architecture=name,
             weights="Initialized from model configuration, seed 241",
         )
     for name in names:
@@ -231,7 +273,10 @@ def main():
         model = build(name, layers, params)
         if args.config and name != "recipe":
             report["block_backend"] = "recipe" if hasattr(model, "block_recipe") else "native"
-        batch = role_probe_inputs(model, base_batch) if args.hcg_frame is None else base_batch
+        batch = role_probe_inputs(model, base_batch) if index is None else base_batch
+        if args.checkpoint:
+            report["weights"] = _load_checkpoint(model, args.checkpoint, weights=args.weights, dtype=dtype)
+            report["tensors_sha256"] = tensor_digest([*model.named_parameters(), *model.named_buffers()])
         if args.activate_zero_matrices is not None:
             from enerzyme.diagnostics.audit.forces import _activate_zero_matrices
 
@@ -247,11 +292,16 @@ def main():
             validation = list(validation)
             extra = [role_probe_inputs(model, _transfer(make_batch(random_molecules(seed, [args.atoms]), dtype),
                                                         args.device, dtype)) for seed in seeds]
+            if args.calibration_frames:
+                extra.extend(_transfer(molecular_graph(frame), args.device, dtype)
+                             for _, frame in frames(args.dataset, args.calibration_frames, False))
             model, precision = compile_precision(
                 model, batch, calibration_batches=extra, holdouts=[data for _, _, data in validation],
                 tolerance=1e-4 if args.tolerance is None else args.tolerance, max_variants=args.max_variants,
             )
             precision["calibration_seeds"] = list(seeds)
+            if args.dataset:
+                precision["calibration_frames"] = [index, *sorted(args.calibration_frames or ())]
             precision["validation_inputs"] = [f"{kind}.{key}" for kind, key, _ in validation]
             report.setdefault("precision", {})[name] = precision
             print(name, "precision", precision["status"], precision.get("reason", precision["selected"]), flush=True)

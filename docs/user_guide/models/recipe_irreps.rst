@@ -175,7 +175,7 @@ projection. An explicit path list must populate every declared slot.
    spec=enerzyme/config/recipes/channel_mixing.yaml
    python -m enerzyme.models.mp.recipe "$spec" --contractions
    python -m enerzyme.models.mp.recipe "$spec" --variants --algebra
-   python -m scripts.calibrate_layers --recipe "$spec" --device cpu --atoms 32 \
+   enerzyme calibrate --recipe "$spec" --device cpu --atoms 32 \
        --algebra --repeats 8 --expected-calls 500 --replay --holdout-seeds 295 81 \
        --out local.json
 

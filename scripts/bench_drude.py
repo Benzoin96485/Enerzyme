@@ -17,7 +17,7 @@ import torch
 
 from enerzyme.models.layers import drude
 from enerzyme.diagnostics.harness import build
-from scripts.profile_layers import hcg_batch
+from enerzyme.diagnostics.harness import hcg_batch
 
 
 @contextmanager
@@ -246,7 +246,7 @@ def main():
     torch.set_float32_matmul_precision("highest")
     report = dict(device=torch.cuda.get_device_name(), torch=str(torch.__version__),
                   cuda=torch.version.cuda, triton=triton.__version__, precision="FP32 eager",
-                  source="HcgC 545 from scripts.profile_layers.hcg_batch, prefix for smaller counts",
+                  source="HcgC 545 from enerzyme.diagnostics.harness.hcg_batch, prefix for smaller counts",
                   frame=args.frame, model="PENNe with initial random weights", seed=args.seed, repeats=args.repeats,
                   reference="Original upper-triangle checkpointed pair tiles and blocked SCF field",
                   candidate="DrudeEnergy fused_pairs=true, FP64 pair and field calculations, FP32 I/O",

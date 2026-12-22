@@ -236,7 +236,7 @@ def test_reference_failures_and_invalid_inputs():
 
 
 def test_cli_runs_precision_before_fusion(monkeypatch, tmp_path):
-    from scripts.calibrate_layers import main
+    from enerzyme.diagnostics.calibration import main
 
     path = tmp_path / "profile.json"
     args = [

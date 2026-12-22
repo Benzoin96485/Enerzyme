@@ -109,7 +109,7 @@ The preset's default plan stays unchanged.
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --only dimenet --block-backend recipe \
+   enerzyme calibrate --only dimenet --block-backend recipe \
        --mode train --device cpu --dtype float64 --atoms 12 --repeats 8 \
        --algebra --max-variants 12 --workspace-mib 32 --expected-calls 1000 \
        --replay --out dimenet-profile.json
@@ -475,7 +475,7 @@ representative graph sizes before selecting a rewrite.
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --only nequip --block-backend recipe \
+   enerzyme calibrate --only nequip --block-backend recipe \
        --mode train --algebra --atoms 48 --reference float64 --out nequip.json
 
 ALIGNN and CHGNet

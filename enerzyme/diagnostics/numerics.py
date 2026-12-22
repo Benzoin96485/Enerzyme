@@ -1,6 +1,6 @@
 """Diagnose one measured rewrite without admitting it to a fusion profile.
 
-Use python -m scripts.diagnose_numerics --help for synthetic controls.
+Use enerzyme diagnose --help for synthetic controls.
 For a trained model use diagnose(model, batch, operation) on a real batch.
 """
 
@@ -322,18 +322,24 @@ def diagnose(
     return report
 
 
-def main():
-    from scripts.calibrate_layers import _transfer
+def main(argv=None):
+    from enerzyme.certification.frames import frames
+    from enerzyme.certification.inputs import _load_checkpoint, molecular_graph, tensor_digest
+    from enerzyme.diagnostics.calibration import _config_pipeline, _transfer
     from enerzyme.models.presets import default_params
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="enerzyme diagnose", description=__doc__)
     sources = parser.add_mutually_exclusive_group(required=True)
-    sources.add_argument("--only", help="named model using block_backend=recipe")
+    sources.add_argument("--only", help="named model (recipe backend for isolated rewrites)")
     sources.add_argument("--recipe", type=Path)
+    sources.add_argument("--config", type=Path, help="Modelhub YAML with the model to probe")
+    parser.add_argument("--ff", help="force field ID in --config (default FF01)")
+    parser.add_argument("--checkpoint", type=Path, help="load a tensor checkpoint")
+    parser.add_argument("--weights", choices=("inference", "stored"), default="inference")
     sources.add_argument(
         "--mesh-side",
         type=int,
-        help="PENNe periodic stress probe from calibrate_periodic_mesh",
+        help="PENNe periodic stress probe from enerzyme audit mesh",
     )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--operation", help="isolated rewrite name or layer fusion rule")
@@ -347,7 +353,10 @@ def main():
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float64")
     parser.add_argument("--model-seed", type=int)
     parser.add_argument("--seed", type=int, default=25)
-    parser.add_argument("--atoms", type=int, default=12)
+    data_source = parser.add_mutually_exclusive_group()
+    data_source.add_argument("--atoms", type=int, default=12)
+    data_source.add_argument("--dataset", type=Path, help="XYZ, extended XYZ, graph JSON or JSON Lines")
+    parser.add_argument("--frame", type=int, help="zero-based dataset index (default 0)")
     parser.add_argument("--core-params", type=json.loads)
     parser.add_argument("--e3nn-codegen", choices=("default", "dual", "fx"))
     parser.add_argument(
@@ -365,8 +374,18 @@ def main():
     parser.add_argument("--max-variants", type=int, default=16)
     parser.add_argument("--workspace-mib", type=int, default=32)
     parser.add_argument("--out", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     stress = args.mesh_side is not None
+    if args.ff and not args.config:
+        parser.error("--ff requires --config")
+    if args.frame is not None and not args.dataset:
+        parser.error("--frame requires --dataset")
+    if args.dataset and stress:
+        parser.error("--mesh-side generates its own periodic structure")
+    if args.weights == "stored" and not args.checkpoint:
+        parser.error("--weights stored requires --checkpoint")
+    if any(p and p.resolve() == args.out.resolve() for p in (args.recipe, args.config, args.checkpoint, args.dataset)):
+        parser.error("The output must differ from the input files.")
     if stress and args.mesh_side < 2:
         parser.error("--mesh-side must be at least 2")
     if (
@@ -387,17 +406,18 @@ def main():
     torch.use_deterministic_algorithms(args.deterministic)
     dtype = getattr(torch, args.dtype)
     if stress:
-        from scripts.bench_periodic_mesh import structure
+        from enerzyme.diagnostics.audit.mesh import structure
 
         batch, xyz, cell, shifts = structure(args.mesh_side, args.device, dtype)
         batch.update(Ra=xyz, cell=cell, offsets=shifts @ cell)
         name, layers, params = "penne", None, None
     else:
-        batch = _transfer(
-            make_batch(random_molecules(args.seed, [args.atoms]), dtype),
-            args.device,
-            dtype,
-        )
+        if args.dataset:
+            args.frame, raw = next(frames(args.dataset, [args.frame or 0], False))
+            graph = molecular_graph(raw)
+        else:
+            graph = make_batch(random_molecules(args.seed, [args.atoms]), dtype)
+        batch = _transfer(graph, args.device, dtype)
         if args.only:
             name = args.only
             params, layers = default_params(name)
@@ -409,18 +429,24 @@ def main():
             if args.e3nn_codegen:
                 params["e3nn_codegen"] = args.e3nn_codegen
             layers = with_core_params(name, layers, args.core_params)
+        elif args.config:
+            name, layers, params = _config_pipeline(args.config, args.ff or "FF01")
         else:
             name = "recipe"
             layers, params = recipe_pipeline(args.recipe)
     torch.manual_seed(args.model_seed)
     np.random.seed(args.model_seed)
     random.seed(args.model_seed)
-    model = build(name, layers, params).to(device=args.device, dtype=dtype)
+    model = build(name, layers, params)
+    if args.checkpoint:
+        weights = _load_checkpoint(model, args.checkpoint, weights=args.weights, dtype=dtype)
+        digest = tensor_digest([*model.named_parameters(), *model.named_buffers()])
+    model.to(device=args.device, dtype=dtype)
     if args.loss == "frozen":
         model.eval().requires_grad_(False)
     else:
         model.train()
-    data = role_probe_inputs(model, batch)
+    data = batch if args.dataset else role_probe_inputs(model, batch)
     loss = args.loss if model.training else "joint"
     if args.conditioning:
         report = conditioning(
@@ -439,8 +465,14 @@ def main():
             loss=loss,
         )
     report.update(target=target(args.device), model=name, model_seed=args.model_seed)
+    if args.checkpoint:
+        report.update(weights=weights, tensors_sha256=digest)
+    if args.config:
+        report.update(config=args.config.name, ff=args.ff or "FF01")
     if stress:
         report.update(mesh_side=args.mesh_side)
+    elif args.dataset:
+        report.update(dataset=args.dataset.name, frame=args.frame, core_params=args.core_params)
     else:
         report.update(seed=args.seed, atoms=args.atoms, core_params=args.core_params)
     if args.e3nn_codegen:

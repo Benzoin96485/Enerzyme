@@ -19,6 +19,8 @@ def get_parser():
     add_benchmarks(subparsers)
     add_examples(subparsers)
     subparsers.add_parser("recipe", help="inspect a recipe, its rewrites and source contracts")
+    subparsers.add_parser("calibrate", help="measure and validate layer fusions on a workload")
+    subparsers.add_parser("diagnose", help="diagnose conditioning and individual compiler rewrites")
 
     parser_train = subparsers.add_parser(
         "train",
@@ -307,6 +309,16 @@ def main():
     if sys.argv[1:2] == ["recipe"]:
         from .models.mp.recipe.__main__ import main as inspect_recipe
         return inspect_recipe(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] in ("calibrate", "diagnose"):
+        import yaml
+        try:
+            if sys.argv[1] == "calibrate":
+                from .diagnostics.calibration import main as run_check
+            else:
+                from .diagnostics.numerics import main as run_check
+            return run_check(sys.argv[2:]) or 0
+        except (ValueError, OSError, TypeError, KeyError, RuntimeError, ImportError, yaml.YAMLError) as exc:
+            argparse.ArgumentParser(prog=f"enerzyme {sys.argv[1]}").error(str(exc))
     args = get_parser()
     if args.command == "audit":
         from .diagnostics.audit import run

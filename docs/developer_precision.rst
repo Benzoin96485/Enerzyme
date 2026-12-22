@@ -6,7 +6,7 @@ Numerical validation and local precision
 Diagnosing numerical differences
 --------------------------------
 
-Use ``scripts.diagnose_numerics`` to investigate a rejected rule without
+Use ``enerzyme diagnose`` to investigate a rejected rule without
 writing a profile. It selects the isolated candidate with the most sites
 for that rule within the search budget. A tie between different plans,
 a missing candidate or a fallback raises an error. The rest of the model
@@ -14,9 +14,9 @@ uses the same calibration baseline on both sides. For example, run
 
 .. code-block:: bash
 
-   python -m scripts.diagnose_numerics --mesh-side 3 --dtype float32 \
+   enerzyme diagnose --mesh-side 3 --dtype float32 \
        --operation drude_mesh_field --fp64-anchor --out mesh.json
-   CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m scripts.diagnose_numerics \
+   CUBLAS_WORKSPACE_CONFIG=:4096:8 enerzyme diagnose \
        --only equflash --device cuda --dtype float64 --deterministic \
        --atoms 64 --seed 1016 --operation reduce_product --max-variants 7 \
        --workspace-mib 11500 --loss forces --out force.json
@@ -28,7 +28,7 @@ batch, with autograd enabled and the model in its intended mode.
 
 .. code-block:: python
 
-   from scripts.diagnose_numerics import diagnose
+   from enerzyme.diagnostics.numerics import diagnose
 
    report = diagnose(model, batch, "project_uvu", repeats=4, fp64_anchor=True)
    print(report["comparison"]["gradients"])
@@ -113,7 +113,7 @@ runs both sides in double precision. For example, run
 
 .. code-block:: bash
 
-   CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m scripts.diagnose_numerics \
+   CUBLAS_WORKSPACE_CONFIG=:4096:8 enerzyme diagnose \
        --only equflash --atoms 64 --seed 1016 --dtype float32 \
        --device cuda --deterministic --conditioning --direction-seed 0 \
        --out response.json
@@ -334,7 +334,7 @@ The return value is a clean copy without a fusion plan. Build the optimizer
 on that copy, or merge the selected layer arguments into the original
 configuration and reload the same checkpoint. A precision change changes
 the program signature. Calibrate fusions again on the accepted baseline.
-``scripts.calibrate_layers --auto-precision`` performs these two phases
+``enerzyme calibrate --auto-precision`` performs these two phases
 in order with initialized parameters and the mean training loss. The
 second phase still checks both its baseline and the FP64 reference.
 An unverified precision result produces no fusion records for that model.

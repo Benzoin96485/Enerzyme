@@ -188,3 +188,30 @@ def measure_steps(run, device, repeats, *, warmup=3, samples=None):
     if samples is not None:
         samples.extend(times)
     return statistics.median(times), memory, outputs
+
+
+def hcg_batch(frame, device, path=None):
+    """Read the historical HcgC benchmark input when its fixture is available."""
+    from pathlib import Path
+
+    path = Path(path or "test/fixtures/validation/hcg_md_frames.npz")
+    if not path.is_file():
+        raise ValueError("Supply the HcgC fixture with --hcg-data or choose --dataset for your own frames.")
+    with np.load(path, allow_pickle=False) as data:
+        z, frames = data["Z_545"], data["R_545"]
+    if not 0 <= frame < len(frames):
+        raise ValueError("HcgC frame index out of range.")
+    n = len(z)
+    positions = torch.tensor(frames[frame], device=device)
+    numbers = torch.tensor(z, dtype=torch.long, device=device)
+    i, j = torch.where(~torch.eye(n, device=device, dtype=torch.bool))
+    return dict(
+        Ra=positions,
+        Za=numbers,
+        idx_i=i,
+        idx_j=j,
+        batch_seg=torch.zeros_like(numbers),
+        N=[n],
+        Q=positions.new_zeros(1),
+        S=positions.new_ones(1),
+    )

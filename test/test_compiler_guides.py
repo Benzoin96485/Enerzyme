@@ -15,7 +15,7 @@ from enerzyme.models.presets import default_params
 from enerzyme.utils import YamlHandler
 from example.compiler.verify import build as build_example
 from example.compiler.verify import verify
-from scripts.calibrate_layers import main as calibrate
+from enerzyme.diagnostics.calibration import main as calibrate
 from enerzyme.diagnostics.harness import forward, make_batch, random_molecules
 
 
