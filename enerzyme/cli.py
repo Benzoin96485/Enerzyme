@@ -21,6 +21,10 @@ def get_parser():
     subparsers.add_parser("recipe", help="inspect a recipe, its rewrites and source contracts")
     subparsers.add_parser("calibrate", help="measure and validate layer fusions on a workload")
     subparsers.add_parser("diagnose", help="diagnose conditioning and individual compiler rewrites")
+    terachem = subparsers.add_parser("collect-terachem", help="convert existing TeraChem labels into a pickle")
+    terachem.add_argument("manifest", help="JSON list of file groups relative to this manifest")
+    terachem.add_argument("--output", required=True, help="new Datahub pickle file")
+    terachem.add_argument("--charge", type=int, help="total charge of each structure")
 
     parser_train = subparsers.add_parser(
         "train",
@@ -320,6 +324,14 @@ def main():
         except (ValueError, OSError, TypeError, KeyError, RuntimeError, ImportError, yaml.YAMLError) as exc:
             argparse.ArgumentParser(prog=f"enerzyme {sys.argv[1]}").error(str(exc))
     args = get_parser()
+    if args.command == "collect-terachem":
+        from .data.terachem import convert_manifest
+        try:
+            rows = convert_manifest(args.manifest, args.output, args.charge)
+        except (ValueError, OSError, TypeError, KeyError) as exc:
+            argparse.ArgumentParser(prog="enerzyme collect-terachem").error(str(exc))
+        print(f"Wrote {len(rows)} structures to {args.output}")
+        return 0
     if args.command == "audit":
         from .diagnostics.audit import run
         return run(args)

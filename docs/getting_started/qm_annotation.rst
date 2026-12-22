@@ -91,4 +91,4 @@ Related workflows
 -----------------
 
 - Extract uncertain fragments before expensive QM: :doc:`fragment_extraction`
-- Convert existing TeraChem outputs without re-running QC: :doc:`preparing_dataset` (:code:`scripts/picklizer.py`)
+- Convert existing TeraChem outputs with :code:`enerzyme collect-terachem`. See :doc:`preparing_dataset`.
