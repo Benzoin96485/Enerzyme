@@ -305,3 +305,22 @@ def test_cli_response_and_precision_drift(tmp_path, monkeypatch, capsys):
     for opts in (["--change-tolerance", "Fa=1"], ["--slope-step", "1e-5"]):
         with pytest.raises(SystemExit, match="2"):
             run("schnet", "sampled", *opts)
+
+
+@pytest.mark.parametrize("source", [
+    "escn_layers_example.yaml", "escn_sphere_readout_example.yaml", "tace_layers_example.yaml",
+    "tace_cartesian_layers_example.yaml", "tece_layers_example.yaml", "equiformer_shallow_ensemble_example.yaml",
+    "equiformer_v2_shallow_ensemble_example.yaml", "recipes/slot_invariants.yaml",
+])
+def test_unmodified_layer_examples_and_member_norms(source):
+    model = load_model(CONFIG / source, init_seed=105)
+    report = certify(model)
+    assert report.status != "unsupported"
+    if source.endswith("slot_invariants.yaml"):
+        assert report.status == "certified"
+        model.embed.graph_params.use_node_path = True
+        assert certify(model).status == "unsupported"
+        model.embed.graph_params.use_node_path = False
+    result = certify(model, dict(molecule(), Q=0.), method="sampled", pairs=1)
+    assert result.status == "sampled"
+    assert result.evidence["members"] == (4 if "ensemble" in source else 1)

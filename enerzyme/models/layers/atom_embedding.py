@@ -220,6 +220,11 @@ ELECTRON_CONFIG = ELECTRON_CONFIG / np.max(ELECTRON_CONFIG, axis=0)
 class NuclearEmbedding(BaseAtomEmbedding):
     def __init__(self, max_Za: int, dim_embedding: int, zero_init: bool=True, use_electron_config: bool=True) -> None:
         super().__init__(max_Za, dim_embedding)
+        if use_electron_config and max_Za >= len(ELECTRON_CONFIG):
+            raise ValueError(
+                f"NuclearEmbedding provides electron configurations through Z={len(ELECTRON_CONFIG)-1}. "
+                "Reduce max_Za or use_electron_config=False for a learned element table."
+            )
         self.register_parameter(
             "element_embedding", Parameter(Tensor(max_Za + 1, dim_embedding))
         )

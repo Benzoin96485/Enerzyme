@@ -212,3 +212,10 @@ def test_embedded_module_hooks_keep_per_atom_and_per_edge_calls():
         assert observed == [(pair.center, (40, 3))]
         expected = torch.cat([pair.center(z), pair.neighbor(z)], -1) * pair.basis(rbf)
         torch.testing.assert_close(actual, expected)
+
+
+def test_nuclear_config_range_and_explicit_learned_table():
+    with pytest.raises(ValueError, match="Z=86"):
+        NuclearEmbedding(94, 8)
+    learned = NuclearEmbedding(94, 8, use_electron_config=False).eval()
+    assert learned.get_embedding(torch.tensor([85, 94])).shape == (2, 8)

@@ -108,6 +108,10 @@ def modelhub_entry(config, ff_id="FF01", *, allow_named=False):
     Recipe template consumers require an inline recipe. Inspection and
     calibration also accept ordinary presets, including omitted defaults.
     """
+    if (allow_named and isinstance(config, dict) and "architecture" in config
+            and set(config) <= {"architecture", "layers", "build_params", "active", "suffix", "loss"}):
+        # A single, self-contained layer stack has no other IDs.
+        config = {"Modelhub": {"internal_FFs": {"FF01": config}}}
     if not isinstance(config, dict) or "Modelhub" not in config:
         return None
     hub = config["Modelhub"]

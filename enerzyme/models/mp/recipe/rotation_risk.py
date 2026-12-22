@@ -50,12 +50,16 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None):
     maxima = dict.fromkeys(thresholds, 0.)
     failures = 0
     worst = {}
+    members = None
     with _fixed_execution(fmt, ref):
         for index in range(pairs):
             q1, q2 = _haar(rng), _haar(rng)
             hit = set()
             for frame, data in enumerate(graphs):
-                row = _pair(model, data, fmt, q1, q2, reference, ref)
+                row, size = _pair(model, data, fmt, q1, q2, reference, ref)
+                if members is not None and size != members:
+                    raise ValueError("The number of ensemble members changed between samples.")
+                members = size
                 for metric, limit in thresholds.items():
                     value = row[metric]
                     if value > limit:
@@ -71,6 +75,7 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None):
     return dict(pairs=index+1, planned_pairs=pairs, seed=seed, frames=len(graphs),
                 complete=index+1 == pairs, failures=failures, thresholds=dict(thresholds),
                 exceedances=counts, maxima=maxima, worst=worst, force_norm="frobenius",
+                members=members, member_reduction="maximum_per_metric",
                 candidate=dict(**target(fmt[0]), dtype=str(fmt[1])),
                 reference=dict(**target(ref[0]), dtype=str(ref[1])) if ref else None)
 

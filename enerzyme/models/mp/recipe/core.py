@@ -870,10 +870,6 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
         steps = sum("spin_frame" in blocks[index].fixed_inputs for index in schedule)
         embedding.spin = request(spec, steps)
         requires = replace(requires, topology=(*requires.topology, embedding.spin))
-    if "biknn" in spec:
-        # A recipe with only local attention needs no all-pairs radial bias.
-        embedding.graph_params.use_node_path = "sinc_attention" in kinds
-        embedding.graph_params.use_freq_mask &= "slot_attention" in kinds
     if embedding.isolated_references and source == "x":
         from .isolated import isolated_nodes, isolated_shift
 

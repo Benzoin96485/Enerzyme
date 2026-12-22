@@ -42,11 +42,24 @@ def _run(model, data, fmt, q, autocast_dtype=None):
     with torch.autocast(fmt[0].type, dtype=autocast_dtype, enabled=autocast_dtype is not None):
         out = model(args)
     e, f = (out[k].detach().cpu().double() for k in ("E", "Fa"))
-    if e.numel() != 1 or f.shape != data["Ra"].shape:
-        raise ValueError("Expected one molecular energy and one force vector per atom.")
+    if e.numel() == 1 and f.shape == data["Ra"].shape:
+        e, f = e.reshape(1), f.unsqueeze(0)
+    elif e.ndim == 2 and e.shape[0] == 1 and e.shape[1] and f.shape == (*data["Ra"].shape, e.shape[1]):
+        # Enerzyme's shallow ensemble has a trailing member dimension.
+        # Pull all forces back before computing any error norms.
+        e, f = e[0], f.movedim(-1, 0)
+    else:
+        raise ValueError("Expected one molecular energy and one force vector per atom per member.")
     if not torch.isfinite(e).all() or not torch.isfinite(f).all():
         raise ValueError("Non-finite energy or force in precision report.")
-    return e.reshape(()), f @ q.T
+    return e, f @ q.T
+
+
+def _distance(e, f, other_e, other_f):
+    """Separate worst-member errors. A mean could conceal equal and opposite defects."""
+    if e.shape != other_e.shape or f.shape != other_f.shape:
+        raise ValueError("Expected matching numbers of energy and force members.")
+    return float((e-other_e).abs().max()), float((f-other_f).flatten(1).norm(dim=1).max())
 
 
 def _haar(generator):
@@ -140,13 +153,15 @@ def _fixed_execution(*formats):
 def _pair(model, data, fmt, q1, q2, reference, ref, autocast_dtype=None):
     e, f = _run(model, data, fmt, q1, autocast_dtype)
     e2, f2 = _run(model, data, fmt, q2, autocast_dtype)
-    result = dict(rotation_E=float((e-e2).abs()), rotation_Fa=float((f-f2).norm()))
+    energy, forces = _distance(e, f, e2, f2)
+    result = dict(rotation_E=energy, rotation_Fa=forces)
     if ref:
         er, fr = _run(reference, data, ref, q1)
-        result.update(change_E=float((e-er).abs()), change_Fa=float((f-fr).norm()))
+        energy, forces = _distance(e, f, er, fr)
+        result.update(change_E=energy, change_Fa=forces)
     if not all(map(math.isfinite, result.values())):
         raise ValueError("Non-finite difference in precision report.")
-    return result
+    return result, e.numel()
 
 
 def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confidence=.95,
@@ -157,7 +172,9 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
     independent pairs of rotations. With a reference, also measure changes
     at the first orientation of each pair. Threshold keys are rotation_E,
     rotation_Fa and, with a reference, change_E and change_Fa. Use the
-    output units of the model. Autocast applies only to the candidate.
+    output units of the model. For a shallow ensemble use the maximum
+    across members separately for each metric. Autocast applies only
+    to the candidate.
 
     A positive elementary_units requests a separate conditional CPU rounding
     bound at the original pose. It does not cover the whole rotation orbit.
@@ -181,17 +198,25 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
         raise ValueError("Use known metrics with finite nonnegative thresholds.")
 
     rng = torch.Generator().manual_seed(seed)
+    members = None
     with _fixed_execution(fmt, ref):
         for _ in range(pairs):
-            values = _pair(model, data, fmt, _haar(rng), _haar(rng), reference, ref, autocast_dtype)
+            values, size = _pair(model, data, fmt, _haar(rng), _haar(rng), reference, ref, autocast_dtype)
+            if members is not None and size != members:
+                raise ValueError("The number of ensemble members changed between samples.")
+            members = size
             for key, value in values.items():
                 samples[key].append(value)
     observed, probability = _summary(samples, thresholds, confidence)
+    arithmetic = (_arithmetic(model, data, fmt, autocast_dtype, elementary_units)
+                  if members == 1 or elementary_units is None else
+                  dict(status="unknown", scope="single_member_only", reason="Ensemble arithmetic is unsupported."))
     return dict(pairs=pairs, seed=seed, atoms=len(data["Ra"]), force_norm="frobenius",
+                members=members, member_reduction="maximum_per_metric",
                 candidate=dict(**target(fmt[0]), dtype=str(fmt[1]),
                                autocast_dtype=str(autocast_dtype) if autocast_dtype else None),
                 reference=dict(**target(ref[0]), dtype=str(ref[1])) if ref else None,
-                roundoff=_arithmetic(model, data, fmt, autocast_dtype, elementary_units),
+                roundoff=arithmetic,
                 probability=probability, observed=observed)
 
 
@@ -202,6 +227,8 @@ def format_precision_report(report):
                                     policy.get("autocast_dtype")) if s)
 
     lines = [f"Execution on {label(report['candidate'])} with {report['atoms']} atoms in model units"]
+    if report.get("members", 1) > 1:
+        lines.append(f"Maximum per metric over {report['members']} ensemble members.")
     if report["reference"] is not None:
         lines.append(f"Prediction changes use {label(report['reference'])} as reference.")
     arithmetic = report["roundoff"]

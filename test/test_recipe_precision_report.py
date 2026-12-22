@@ -102,3 +102,27 @@ def test_cuda_report_never_borrows_cpu_contract():
     assert report["roundoff"]["status"] == "unknown"
     assert report["candidate"]["device"] == "cuda"
     assert report["reference"]["device"] == "cpu"
+
+
+class _Cancelling(_Toy):
+    def forward(self, data):
+        x = data["Ra"]
+        term = x[:, 0].sum() * self.weight
+        force, = torch.autograd.grad(term, x)
+        return dict(E=torch.stack((term, -term))[None], Fa=torch.stack((-force, force), -1))
+
+
+def test_maximum_over_ensemble_members_does_not_cancel_predictions():
+    from enerzyme.models.mp.recipe import measure_rotation_risk
+
+    data = _data()
+    model = _Cancelling().eval()
+    report = measure_precision(model, data, pairs=6, reference=_Cancelling(2.).eval())
+    assert report["members"] == 2
+    assert report["observed"]["rotation_Fa"]["max"] > .1
+    assert report["observed"]["change_Fa"]["max"] == pytest.approx(1.)
+    assert "2 ensemble members" in format_precision_report(report)
+    risk = measure_rotation_risk(model, data, thresholds={"rotation_E": .01}, pairs=5)
+    assert risk["members"] == 2 and risk["failures"] > 0
+    with pytest.raises(ValueError, match="members"):
+        measure_precision(model, data, pairs=1, reference=_Toy().eval())

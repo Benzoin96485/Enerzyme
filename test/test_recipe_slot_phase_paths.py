@@ -136,7 +136,11 @@ def test_phase_training_masks_are_fixed_only_for_the_pullback():
     require_gradient_consistency(report)
     with pytest.raises(ValueError, match="stochastic masks"):
         require_symmetry(report, "permutation")
-    assert report["derivatives"]["force_equivariance"]["rotation"] == "unknown"
+    assert report["derivatives"]["force_equivariance"]["rotation"] == "conditional"
+    phases = [v for v in report["values"].values() if v["operation"] == "mps_phase"]
+    assert phases and all(v["mask_contract"]["masks"] == ["real", "imaginary"] for v in phases)
+    with pytest.raises(ValueError, match="conditional.*stochastic masks"):
+        require_symmetry(report, "rotation", output="Fa")
     torch.manual_seed(18)
     phase = MPSPhase(4, 3, hidden=4, heads=2, channels=3, rank=2, dropout=True).double()
     inputs = tuple(torch.randn(2, size, requires_grad=True, dtype=torch.double) for size in (4, 3))

@@ -12,7 +12,7 @@ from .fusion_cost import program_signature, target
 from .precision import _choices, _install, _plans
 from .precision_core import core_regions
 from .precision_tables import _restore_tables
-from .recipe.precision_report import _fixed_execution, _format, _prepare, _run
+from .recipe.precision_report import _distance, _fixed_execution, _format, _prepare, _run
 from .recipe.rotation_risk import _events, _validate_limits, measure_rotation_risk, rotation_pairs
 
 
@@ -108,7 +108,8 @@ def _identity_drift(candidate, reference, graphs, limits):
         for graph in graphs:
             e, f = _run(candidate, graph, fmt, eye)
             e0, f0 = _run(reference, graph, ref, eye)
-            rows.append({"E": float((e-e0).abs()), "Fa": float((f-f0).norm())})
+            energy, forces = _distance(e, f, e0, f0)
+            rows.append({"E": energy, "Fa": forces})
     return dict(accepted=all(row[k] <= limit for row in rows for k, limit in limits.items()), frames=rows)
 
 
