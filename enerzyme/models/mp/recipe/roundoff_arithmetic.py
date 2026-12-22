@@ -70,9 +70,8 @@ class Arithmetic:
             raise ValueError("Nonfinite scalar operand.")
         return arb(x)
 
-    def rounded(self, value, *, scale=None, depth=1, count=None):
-        if self.units is None:
-            return array(value)
+    def error_budget(self, depth, count=None):
+        """Fresh local radius, independent of the uncertainty at the inputs."""
         if depth*self.u >= 1:
             raise ValueError("Rounding budget exceeds the small-error regime.")
         # Cover a path of depth d in a tree with m arithmetic steps.
@@ -81,16 +80,27 @@ class Arithmetic:
         gamma = depth*self.u / den
         offset = (depth if count is None else count)*self.tiny / den
 
-        def enclose(x, magnitude):
+        def radius(magnitude):
             peak = magnitude.abs_upper()
             if not peak.is_finite():
                 raise ValueError("Unbounded operand or singular denominator.")
             if peak.is_zero():
-                return x
+                return arb(0)
             error = gamma*peak + offset
             if not (peak + error <= self.limit):
                 raise ValueError("Possible overflow in rounding model.")
-            return x + arb(0, error.upper())
+            return error.upper()
+
+        return radius
+
+    def rounded(self, value, *, scale=None, depth=1, count=None):
+        if self.units is None:
+            return array(value)
+        budget = self.error_budget(depth, count)
+
+        def enclose(x, magnitude):
+            error = budget(magnitude)
+            return x if error.is_zero() else x + arb(0, error)
 
         return elementwise(enclose, value, value if scale is None else scale)
 
@@ -114,6 +124,12 @@ class Arithmetic:
             return (1 / t.upper().sqrt()).union(1 / floor.sqrt())
 
         return self.fn(x, inverse)
+
+    def add(self, x, y, *, subtract=False):
+        return self.rounded(np.subtract(x, y) if subtract else np.add(x, y))
+
+    def negative(self, x):
+        return -x
 
     def mul(self, x, y):
         return self.rounded(np.multiply(x, y))
@@ -203,7 +219,7 @@ class Arithmetic:
         if op == "_softmax_backward_data":
             grad, out, axis, _ = args
             average = self.reduce(self.mul(grad, out), [axis], True)
-            return self.mul(out, self.rounded(grad - average))
+            return self.mul(out, self.add(grad, average, subtract=True))
         x, axis, half = args
         if half:
             raise ValueError("Mixed softmax precision.")
@@ -274,7 +290,8 @@ class Arithmetic:
             g = self.mul(grad, weight) if weight is not None else grad
             a = self.reduce(g, [-1], True, mean=True)
             b = self.reduce(self.mul(g, z), [-1], True, mean=True)
-            return self.mul(inv, self.rounded(self.rounded(g - a) - self.mul(z, b))), None, None
+            residual = self.add(self.add(g, a, subtract=True), self.mul(z, b), subtract=True)
+            return self.mul(inv, residual), None, None
         x, shape, weight, bias, eps = args
         if len(shape) != 1:
             raise ValueError("Expected a one-axis layer norm.")

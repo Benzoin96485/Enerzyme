@@ -113,19 +113,84 @@ def _saved_forward(graph, inputs, actual):
     return saved
 
 
-def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=False):
+def _reference(graph, inputs, actual, bits, limit):
+    """Do not mistake a wide real reference for a large observed error."""
+    from flint import ctx
+    from .roundoff_fx import Interpreter, balls
+
+    attempts = []
+    dtype = actual[1].dtype
+    while True:
+        with ctx.workprec(bits):
+            exact = Interpreter(graph, dtype, None)
+            reference = exact.run(inputs.copy())
+            observed = {k: _compare(y, balls(z), observed=True)
+                        for k, y, z in zip(("E", "Fa"), reference, actual, strict=True)}
+            # A resolution diagnostic, never used to shrink either endpoint.
+            for item, value in zip(observed.values(), actual, strict=True):
+                scale = max(1., float(value.abs().max())) if value.numel() else 1.
+                item["resolved"] = item["reference_radius"] <= max(
+                    .01*item["frobenius_lower"], scale*torch.finfo(dtype).eps**2)
+            attempts.append(dict(bits=bits, radius={k: x["reference_radius"] for k, x in observed.items()}))
+            if bits == limit or all(x["resolved"] for x in observed.values()):
+                info = dict(bits=bits, attempts=attempts, max_bits=limit,
+                            periodic_angles=sorted(n.name for n in exact.periodic),
+                            stored_casts=sorted(n.name for n in exact.tables))
+                return reference, observed, info
+        bits = min(limit, bits + max(64, bits//2))
+
+
+def _reverse_bound(envelope, forward):
+    from flint import arb
+
+    combined = {k: _upper(arb(value) + forward[k]) for k, value in envelope.items()}
+    return dict(status="conditional_on_saved_forward", reverse=envelope, Fa=combined)
+
+
+def _transfer(graph, saved, actual, units, forward, frozen):
+    from flint import arb
+    from .roundoff_fx import balls
+    from .roundoff_transfer import Transfer
+
+    analysis = Transfer(graph, actual.dtype, units)
+    _, active = analysis.run(initial_env=saved.copy())
+    intervals, radii, contributions = analysis.reverse(active)
+    _check_observation(intervals, actual)
+    for a, b, r in zip(balls(actual).flat, frozen.flat, radii.flat, strict=True):
+        if (a-b).abs_lower() > r.upper():
+            raise ValueError("The observed VJP contradicts the signed error model.")
+    envelope = dict(max_abs=max(map(_upper, radii.flat), default=0.),
+                    frobenius=_upper(sum((r*r for r in radii.flat), arb(0)).sqrt()))
+    items = sorted(((name, _upper(cost)) for name, cost in contributions.items()), key=lambda p: -p[1])
+    return dict(**_reverse_bound(envelope, forward), sites=len(analysis.tape), slots=analysis.size-1,
+                largest_l1_contributions=dict(items[:10]))
+
+
+def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=False,
+                     adjoint_transfer=False, max_reference_bits=None):
     """Enclose discrepancies from the real ATen program at a single input.
 
     By default compare only the observed outputs with the real reference.
     Supply a positive integer elementary-function error budget in units of
     roundoff for a second, conditional propagation. Unresolved guards or
-    unsupported instructions stop that analysis. See the numerical guide.
+    unsupported instructions stop that analysis. If needed the reference
+    can retry up to twice the initial bits. Set max_reference_bits=bits for
+    a fixed analysis budget. Adjoint transfer implies split_vjp and adds
+    a signed pullback of the individual rounding radii.
     """
-    from flint import arb, ctx
+    from flint import ctx
     from .roundoff_fx import Interpreter, balls
 
     if type(bits) is not int or bits < 80:
         raise ValueError("Use at least 80 bits of working precision.")
+    if max_reference_bits is None:
+        max_reference_bits = 2*bits
+    if type(max_reference_bits) is not int or max_reference_bits < bits:
+        raise ValueError("max_reference_bits must be an integer at least as large as bits.")
+    if type(split_vjp) is not bool or type(adjoint_transfer) is not bool:
+        raise ValueError("split_vjp and adjoint_transfer must be booleans.")
+    if adjoint_transfer and elementary_units is None:
+        raise ValueError("Adjoint transfer requires elementary_units.")
     if elementary_units is not None and (type(elementary_units) is not int or elementary_units <= 0):
         raise ValueError("Expected a positive integer elementary error budget.")
     x = data["Ra"]
@@ -151,14 +216,8 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
                                   subnormals="gradual", elementary_units=elementary_units))
     with ctx.workprec(bits):
         inputs = balls(x)
-        exact = Interpreter(graph, x.dtype, None)
-        reference = exact.run(inputs.copy())
-        report["real_reference"] = dict(
-            periodic_angles=sorted(n.name for n in exact.periodic),
-            stored_casts=sorted(n.name for n in exact.tables),
-        )
-        report["observed"] = {k: _compare(y, balls(z), observed=True)
-                              for k, y, z in zip(("E", "Fa"), reference, actual, strict=True)}
+        reference, report["observed"], report["real_reference"] = _reference(
+            graph, inputs, actual, bits, max_reference_bits)
         if elementary_units is not None:
             rounded = Interpreter(graph, x.dtype, elementary_units)
             try:
@@ -175,18 +234,23 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
             report["propagated"]["row_scale_refinements"] = rounded.scales.tightened
             report["propagated"]["correlated_products"] = rounded.scales.products
             report["propagated"]["recomputed_norms"] = rounded.recomputed_norms
-        if split_vjp:
+        if split_vjp or adjoint_transfer:
             saved = _saved_forward(graph, x, actual)
-            _, frozen = Interpreter(graph, x.dtype, None).run(initial_env=saved.copy())
-            split = dict(forward=_compare(reference[1], frozen), reverse=_compare(frozen, balls(actual[1])))
+            with ctx.workprec(report["real_reference"]["bits"]):
+                _, frozen = Interpreter(graph, x.dtype, None).run(initial_env=saved.copy())
+                split = dict(forward=_compare(reference[1], frozen), reverse=_compare(frozen, balls(actual[1])))
             if elementary_units is not None:
                 try:
                     _, propagated = Interpreter(graph, x.dtype, elementary_units).run(initial_env=saved.copy())
                     _check_observation(propagated, actual[1])
                     envelope = _compare(frozen, propagated)
-                    combined = {k: _upper(arb(value) + split["forward"][k]) for k, value in envelope.items()}
-                    split["propagated"] = dict(status="conditional_on_saved_forward", reverse=envelope, Fa=combined)
+                    split["propagated"] = _reverse_bound(envelope, split["forward"])
                 except ValueError as error:
                     split["propagated"] = dict(status="unknown", reason=str(error).splitlines()[0])
+            if adjoint_transfer:
+                try:
+                    split["transfer"] = _transfer(graph, saved, actual[1], elementary_units, split["forward"], frozen)
+                except ValueError as error:
+                    split["transfer"] = dict(status="unknown", reason=str(error).splitlines()[0])
             report["saved_forward"] = split
     return report

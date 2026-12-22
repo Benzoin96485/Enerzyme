@@ -637,7 +637,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
         if op in ("mm", "bmm", "addmm"):
             return self.matmul(a, b, bias=x) if op == "addmm" else self.matmul(x, a)
         if op == "add_":
-            x[...] = self.rounded(x + self.scalar(a))
+            x[...] = self.add(x, self.scalar(a))
             return x
         if op in ("add", "sub", "rsub", "mul", "div"):
             if kwargs.get("rounding_mode") is not None:
@@ -652,13 +652,17 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
 
                 return elementwise(plus, x, value)
             if op == "rsub":
-                return self.rounded(value - x)
-            return self.rounded(getattr(operator, "truediv" if op == "div" else op)(x, value))
+                return self.add(value, x, subtract=True)
+            if op == "div":
+                return self.divide(x, value)
+            if op == "mul":
+                return self.mul(x, value)
+            return self.add(x, value, subtract=op == "sub")
         if op == "addcmul":
             factor = self.scalar(kwargs.get("value", 1))
-            return self.rounded(x + self.mul(self.mul(factor, a), b))
+            return self.add(x, self.mul(self.mul(factor, a), b))
         if op == "neg":
-            return -x
+            return self.negative(x)
         if op == "abs":
             return abs(x)
         if op in ("sum", "mean"):
@@ -706,5 +710,5 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
             axis = kwargs.get("dim", -1)
             def pair(q, v):
                 return self.mul(np.roll(q, -1, axis=axis), np.roll(v, -2, axis=axis))
-            return self.rounded(pair(x, a) - pair(a, x))
+            return self.add(pair(x, a), pair(a, x), subtract=True)
         raise ValueError("No real-arithmetic rule for this operation.")

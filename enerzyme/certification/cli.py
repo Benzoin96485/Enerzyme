@@ -56,7 +56,10 @@ def add_arguments(subparsers):
     pair.add_argument("--search-rotations", type=int, help="search for witnesses and enclose both poses")
     group.add_argument("--max-response", action="store_true", help="also bound detached maximum responses")
     group.add_argument("--elementary-units", type=int, help="conditional CPU elementary-function error budget")
+    group.add_argument("--max-reference-bits", type=int, help="real reference retry limit (default twice --bits)")
     group.add_argument("--split-vjp", action="store_true", help="isolate rounding in the executed backward pass")
+    group.add_argument("--adjoint-transfer", action="store_true",
+                       help="bound signed backward paths on saved operands, requires --elementary-units")
 
     precision = subparsers.add_parser("precision", help="select an inference policy on independent rotations")
     _source_arguments(precision)
@@ -134,7 +137,7 @@ def _options(args):
                  risk=("pairs", "confidence", "seed", "max_probability"),
                  sampled=("pairs", "confidence", "seed"), sensitivity=("rotations", "seed", "resolution"),
                  rigorous=("bits", "witness", "search_rotations", "max_response"),
-                 roundoff=("bits", "elementary_units", "split_vjp"))
+                 roundoff=("bits", "max_reference_bits", "elementary_units", "split_vjp", "adjoint_transfer"))
     result = {}
     for option in sorted(set().union(*flags.values())):
         val = getattr(args, option)

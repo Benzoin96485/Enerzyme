@@ -82,11 +82,24 @@ class CertificationReport:
             for key, item in self.checks.items():
                 lines.append(f"{key}  max {item['max']:.6g}  tolerance {item['threshold']}")
         elif self.method == "roundoff":
+            lines.append(f"Real reference  {self.evidence['real_reference']['bits']} bits")
             for key, item in self.checks.items():
-                line = f"{key}  observed gap <= {item['observed']['frobenius']}"
+                result = item["observed"]
+                line = f"{key}  observed gap [{result['frobenius_lower']}, {result['frobenius']}]"
+                if not result["resolved"]:
+                    line += "  unresolved reference, increase --max-reference-bits"
                 if "conditional" in item:
                     line += f"  conditional bound {item['conditional']['frobenius']}"
                 lines.append(line)
+            saved = self.evidence.get("saved_forward")
+            if saved and "Fa" in self.checks:
+                lines.append(f"Saved forward  forward gap <= {saved['forward']['frobenius']}"
+                             f"  backward gap <= {saved['reverse']['frobenius']}")
+                for name in ("propagated", "transfer"):
+                    if name in saved:
+                        part = saved[name]
+                        lines.append(f"Backward bound on saved operands ({name})  "
+                                     + (part["reason"] if "reason" in part else str(part["reverse"]["frobenius"])))
         elif self.method == "sensitivity":
             for key, item in self.checks.items():
                 lines.append(f"{key}  max observed {item['observed']:.6g}  "

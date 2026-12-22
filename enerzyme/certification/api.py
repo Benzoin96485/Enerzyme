@@ -95,7 +95,8 @@ def _risk(model, data, fields, tolerance, *, reference=None, change_tolerance=No
                                checks, evidence, [evidence["assumption"]])
 
 
-def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp=False):
+def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp=False,
+              adjoint_transfer=False, max_reference_bits=None):
     from ..models.mp.recipe import analyze_roundoff
     from ..models.mp.recipe.precision_report import _format
 
@@ -104,7 +105,9 @@ def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp
         if device.type != "cpu":
             raise ValueError("The roundoff trace needs a CPU model.")
         inputs = {k: v.to(dtype) if hasattr(v, "dtype") and v.is_floating_point() else v for k, v in data.items()}
-        report = analyze_roundoff(model, inputs, bits=bits, elementary_units=elementary_units, split_vjp=split_vjp)
+        report = analyze_roundoff(model, inputs, bits=bits, elementary_units=elementary_units,
+                                  split_vjp=split_vjp, adjoint_transfer=adjoint_transfer,
+                                  max_reference_bits=max_reference_bits)
     checks = {field: {"observed": report["observed"][field]} for field in fields}
     propagated = report.get("propagated", {})
     if propagated.get("status") == "conditional":
@@ -112,7 +115,10 @@ def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp
             checks[k]["conditional"] = propagated[k]
     if propagated.get("reason"):
         report["reason"] = propagated["reason"]
-    return CertificationReport("roundoff", propagated.get("status", "observed"),
+    status = propagated.get("status", "observed")
+    if status == "observed" and not all(x["observed"]["resolved"] for x in checks.values()):
+        status = "undetermined"
+    return CertificationReport("roundoff", status,
                                "One CPU pose vs real ATen trace and executed coordinate VJP, model units",
                                checks, report, [report["control"]])
 
@@ -175,7 +181,7 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     Risk tests accept pairs, seed, confidence, reference, change_tolerance
     and max_probability. Sensitivity accepts rotations, seed and resolution. Rigorous checks
     accept bits, witness, search_rotations and max_response. Roundoff accepts
-    bits, elementary_units and split_vjp. See the certification guide for
+    bits, max_reference_bits, elementary_units, split_vjp and adjoint_transfer. See the certification guide for
     assumptions and supported source programs.
     """
     import torch
