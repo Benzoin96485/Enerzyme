@@ -57,6 +57,8 @@ def get_parser():
     parser_predict.add_argument('-mc', '--model_config_path', type=str, default=None,
         help='the model configuration file'
     )
+    parser_predict.add_argument("--precision-policy",
+        help="apply an enerzyme precision --test-mode report to one active potential, one graph at a time")
 
     parser_simulate = subparsers.add_parser(
         "simulate",
@@ -210,7 +212,8 @@ def predict(args):
         output_dir=args.output_dir,
         config_path=args.config_path,
         model_config_path=args.model_config_path,
-        simple_predict=args.simple_predict
+        simple_predict=args.simple_predict,
+        precision_policy=args.precision_policy,
     )
     molpredict.predict()
 
@@ -358,7 +361,12 @@ def main():
     if args.command == 'train':
         train(args)
     elif args.command == 'predict':
-        predict(args)   
+        try:
+            predict(args)
+        except (ValueError, OSError, RuntimeError) as error:
+            if not args.precision_policy:
+                raise
+            argparse.ArgumentParser(prog="enerzyme predict").error(str(error))
     elif args.command == 'simulate':
         simulate(args)
     elif args.command == 'collect':

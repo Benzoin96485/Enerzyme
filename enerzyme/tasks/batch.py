@@ -284,6 +284,7 @@ def _decorate_batch_input(
     otf_graph: bool = True,
     generator_config: Optional[Dict[str, Any]] = None,
     generator_training: bool = True,
+    target_dtype: Optional[torch.dtype] = None,
 ) -> Tuple[Dict[str, Tensor], Dict[str, Tensor]]:
     if len(batch[0]) == 3:
         features, targets, data_keys = zip(*batch)
@@ -329,16 +330,17 @@ def _decorate_batch_input(
             batch_features["offsets"] = torch.tensor(np.concatenate(batch_offsets), dtype=dtype)
 
     if targets[0] is not None:
+        label_dtype = target_dtype or dtype
         for k in targets[0]:
             if is_atomic(k): 
                 batch_targets[k] = torch.as_tensor(
                     np.concatenate([target[k][:features[i]["N"]] for i, target in enumerate(targets)]), 
-                    dtype=torch.long if is_int(k) else dtype
+                    dtype=torch.long if is_int(k) else label_dtype
                 )
             else:
                 batch_targets[k] = torch.as_tensor(
                     np.array([target[k] for target in targets]), 
-                    dtype=torch.long if is_int(k) else dtype,
+                    dtype=torch.long if is_int(k) else label_dtype,
                 )
         batch_targets["data_key"] = data_keys
     if _generator_is_enabled(generator_config):
@@ -358,11 +360,13 @@ class CollateBatch:
     otf_graph: bool
     generator_config: Optional[Dict[str, Any]]
     generator_training: bool
+    target_dtype: Optional[torch.dtype] = None
 
     def __call__(self, batch):
-        collate = _decorate_pyg_batch_input if self.pyg else _decorate_batch_input
-        return collate(batch, self.dtype, self.device, self.otf_graph,
-                       self.generator_config, self.generator_training)
+        args = (batch, self.dtype, self.device, self.otf_graph, self.generator_config, self.generator_training)
+        if self.pyg:
+            return _decorate_pyg_batch_input(*args)
+        return _decorate_batch_input(*args, target_dtype=self.target_dtype)
 
 
 def _atomic_numpy_parts(tensor: Tensor, counts) -> List[np.ndarray]:

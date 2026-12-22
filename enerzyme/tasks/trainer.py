@@ -23,7 +23,7 @@ import numpy as np
 from .splitter import Splitter
 from .batch import (
     CollateBatch, _decorate_batch_input, _decorate_pyg_batch_input, _decorate_batch_output,
-    _to_device, _pyg_to_device,
+    _to_device, _pyg_to_device, _generator_is_enabled,
 )
 from .generator_ode import generator_ode_predict_enabled, generator_predict_forward
 from .monitor import Monitor
@@ -1070,29 +1070,60 @@ class Trainer:
     def _early_stop_choice(self, wait, min_loss, metric_score, save_handle, patience, epoch):
         return self.metrics._early_stop_choice(wait, min_loss, metric_score, save_handle, patience, epoch)
     
-    def predict(self, model: Module, dataset: Dataset, loss_terms: Iterable[Callable], dump_dir: str, transform: Transform, epoch: int=1, load_model: bool=False, model_rank: Optional[str]=None, test_mode: bool=False) -> Dict[Literal["y_pred", "y_truth", "val_loss", "metric_score"], Any]:
+    def predict(self, model: Module, dataset: Dataset, loss_terms: Iterable[Callable], dump_dir: str,
+                transform: Transform, epoch: int=1, load_model: bool=False, model_rank: Optional[str]=None,
+                test_mode: bool=False, *, precision_policy=None) -> Dict[Literal["y_pred", "y_truth", "val_loss", "metric_score"], Any]:
         self._set_seed(self.seed)
         if self.lightning:
             self.device = native_device_for_launch(self._launch, self.lightning_cuda and torch.cuda.is_available())
         with self._distributed_session():
             return self._predict(model, dataset, loss_terms, dump_dir, transform, epoch,
-                                 load_model, model_rank, test_mode, gather_outputs=True)
+                                 load_model, model_rank, test_mode, gather_outputs=True, precision_policy=precision_policy)
 
     def _predict(self, model, dataset, loss_terms, dump_dir, transform, epoch=1,
-                 load_model=False, model_rank=None, test_mode=False, *, gather_outputs):
+                 load_model=False, model_rank=None, test_mode=False, *, gather_outputs, precision_policy=None):
         from ..models.loss import EvaluationLoss
 
         raw_model = _unwrap_ddp(model)
         raw_model = raw_model.to(device=self.device, dtype=self.dtype)
-        if load_model == True:
+        if precision_policy is not None and (not load_model or not test_mode or model_rank is not None
+                                             or self.pyg or _generator_is_enabled(self.generator_config)):
+            raise ValueError("Precision replay requires ordinary single-model checkpoint prediction.")
+        if load_model:
             from ..models import get_pretrain_path
             pretrain_path = get_pretrain_path(dump_dir, "best", model_rank)
-            if pretrain_path is not None:
+            if precision_policy is not None:
+                from ..certification.inputs import _load_checkpoint
+
+                if pretrain_path is None:
+                    raise ValueError("Cannot apply a precision policy without a prediction checkpoint.")
+                _load_checkpoint(raw_model, pretrain_path, weights="inference", dtype=self.dtype)
+            elif pretrain_path is not None:
                 self.load_state_dict(raw_model, pretrain_path=pretrain_path, inference=True)
             else:
                 if self._is_rank0:
                     logger.warning(f"Pretrained model not found at {dump_dir}, using random weights")
             
+        raw_model = raw_model.eval()
+        raw_model.test_mode = test_mode
+        collate = self._collate_batch(generator_training=False)
+        batch_size = self.inference_batch_size
+        if precision_policy is not None:
+            from ..models.mp.rotation_precision import apply_rotation_precision
+            from ..models.mp.recipe.precision_report import _format
+
+            try:
+                selected = apply_rotation_precision(raw_model, precision_policy)
+            finally:
+                raw_model.test_mode = False
+            raw_model = selected
+            # Cast once when constructing the batch. An initial FP32 cast can
+            # lose input precision before an FP64 policy sees the coordinates.
+            collate.target_dtype = collate.dtype
+            collate.dtype = _format(raw_model)[1]
+            batch_size = 1
+            logger.info(f"Precision policy {precision_policy['selected']}, inputs {collate.dtype}, "
+                        "one graph per step. The statistical budget applies only to the calibration graphs.")
         use_ddp = is_distributed_runtime()
         shard_indices: List[int] = []
         if use_ddp:
@@ -1105,17 +1136,15 @@ class Trainer:
         pin_memory = use_ddp and self.device.type == "cuda"
         dataloader = DataLoader(
             dataset=eval_dataset,
-            batch_size=self.inference_batch_size,
+            batch_size=batch_size,
             shuffle=False,
-            collate_fn=self._collate_batch(generator_training=False),
+            collate_fn=collate,
             **self._dataloader_kwargs(
                 self.num_workers,
                 pin_memory=pin_memory,
                 distributed=use_ddp,
             ),
         )
-        raw_model = raw_model.eval()
-        raw_model.test_mode = test_mode
         batch_bar = self._progress_bar(total=len(dataloader), dynamic_ncols=True, position=0, leave=False, desc='val', ncols=5)
         eval_loss = EvaluationLoss(loss_terms) if not load_model else None
         val_loss = []

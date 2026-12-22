@@ -30,6 +30,7 @@ def _identity(model):
     if any(not can_inline(m) for m in model.modules()):
         raise ValueError("Use a model without hooks or overridden forwards for precision replay.")
     return dict(program=program_signature(model), options_sha256=options_digest(model), dtype=str(dtype),
+                test_mode=getattr(model, "test_mode", None),
                 tensors_sha256=tensor_digest([*model.named_parameters(), *model.named_buffers()]),
                 config_sha256=getattr(model, "_certification_source", {}).get("config_sha256"),
                 target=target(device), runtime=runtime())

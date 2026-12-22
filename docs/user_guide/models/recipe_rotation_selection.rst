@@ -30,6 +30,9 @@ with fresh poses, and the last profiles one frame. Keep ``--device``,
 ``--dtype``, the model source and checkpoint choices the same across
 commands. Replace the example graphs and untrained weights before using
 the result in production. A policy can legitimately choose ``original``.
+For a trained model, :doc:`../../getting_started/prediction` walks through
+selecting a policy with ``--test-mode`` and applying it directly with
+``enerzyme predict --precision-policy``.
 
 The selector works in evaluation mode on the supplied model. It can try
 FP32, FP64, local FP64 regions identified by the compiler, and FP64 with
