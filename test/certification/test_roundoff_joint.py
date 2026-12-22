@@ -200,3 +200,53 @@ def test_scalar_length_and_underflow_regime():
                 elementary_units=4, joint_block_size=1)["propagated"]
     assert r["status"] == "conditional"
     assert not r["regularized_lengths"]["roots"]
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_shared_moment_signs_survive_root_and_inverse_root(dtype):
+    from enerzyme.models.mp.recipe.roundoff_fx import balls
+    from enerzyme.models.mp.recipe.roundoff_joint import Joint
+
+    def expression(x):
+        a = 2*x
+        t = (a*a).sum(-1)+.125
+        u, v = t.sqrt(), t.rsqrt()
+        return u, v, u*v
+
+    x = torch.tensor([[.375, -.5]], dtype=dtype)
+    with flint.ctx.workprec(240):
+        engine = Joint(make_fx(expression)(x), dtype, 4, 2)
+        outputs = engine.run(balls(x))
+        bounds = [engine.reverse(t)[0].item().upper() for t in outputs]
+        centre = flint.arb(1.6875).sqrt()
+        ideal = (centre, 1/centre, flint.arb(1))
+        # Endpoint choices of independently injected local errors. Use
+        # the elementary budget at rsqrt and one unit at sqrt.
+        for signs in product((-1, 1), repeat=9):
+            q = [1+s*engine.u*(4 if i == 7 else 1) for i, s in enumerate(signs)]
+            a, b = .75*q[0], -q[1]
+            t = ((a*a*q[2]+b*b*q[3])*q[4]+.125)*q[5]
+            u, v = t.sqrt()*q[6], q[7]/t.sqrt()
+            for k, value in enumerate((u, v, u*v*q[8])):
+                assert outputs[k].item().contains(value)
+                assert bounds[k] >= (value-ideal[k]).abs_upper()
+        # In sqrt(t)*rsqrt(t) the moment's first variation cancels.
+        assert bounds[2] < 6.1*engine.u
+
+
+@pytest.mark.parametrize("inverse", [False, True])
+def test_root_map_retains_untracked_input_gap_and_zero_centre_fallback(inverse):
+    import numpy as np
+    from enerzyme.models.mp.recipe.roundoff_joint import Joint
+
+    arb = flint.arb
+    with flint.ctx.workprec(192):
+        graph = make_fx(lambda x: x+1)(torch.ones(1))
+        engine = Joint(graph, torch.float32, 4, 2)
+        engine.run(np.array([arb(1)]))
+        for v in (arb(1, .75), arb(0, 2)):
+            result = engine._root_map(np.array([v]), arb(.0625), inverse)
+            for t in (arb(.25), arb(1), arb(1.75)):
+                z = 1/t.sqrt() if inverse else t.sqrt()
+                assert result.item().contains(z)
+            assert engine.reverse(result)[0].item() >= abs(arb(.25).sqrt()-1)

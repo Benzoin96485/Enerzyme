@@ -92,7 +92,7 @@ class Joint(Interpreter):
         sources = elementwise(lambda v: v.slot if isinstance(v, _Cell) else v, output)
         return self.tape.reverse(sources)
 
-    def _record(self, value, nominal, residual, sources, *, scale=None, depth=1, count=None):
+    def _record(self, value, nominal, residual, sources, *, scale=None, depth=1, count=None, difference=None):
         value = array(value)
         if not value.size:
             return value
@@ -101,7 +101,7 @@ class Joint(Interpreter):
         # the two expansions cancels the (possibly inexact) common centre.
         error = elementwise(self.error_budget(depth, count), value if scale is None else scale)
         intervals = elementwise(lambda v, e: arb(v) if e.is_zero() else v+arb(0, e), value, error)
-        return self.support(intervals, nominal, residual, sources, error)
+        return self.support(intervals, nominal, residual, sources, error, difference=difference)
 
     def support(self, intervals, nominal, residual, sources, error, *, difference=None):
         residual = np.broadcast_to(array(residual), intervals.shape)
@@ -130,6 +130,36 @@ class Joint(Interpreter):
     def narrow(self, x):
         a = _Operand(x)
         return self._record(a.x, a.centre, a.gap, a.source())
+
+    def _root_map(self, x, floor, inverse):
+        """Keep the signed dependence on a shared moment, including its VJP."""
+        a = _Operand(x)
+        value = self._root_values(a.x, floor, inverse=inverse)
+        depth = self.units if inverse else 1
+        if any(not v > 0 for v in a.centre.flat):
+            return self.rounded(value, depth=depth)
+        lower = elementwise(lambda v: max(floor.lower(), v.lower()).sqrt(), a.x)
+        centre = elementwise(lambda v: v.sqrt(), a.centre)
+        # Put h = sqrt(t), c = sqrt(t0). The root remainder is
+        # -(t-t0)^2/[2c(h+c)^2]. The inverse root remainder has
+        # the opposite sign and an additional (h+2c)/(h c^2).
+        residual = (a.dev/(lower+centre))**2/(2*centre)
+        if inverse:
+            nominal = 1/centre
+            slope = -nominal/(2*a.centre)
+            residual *= (1+2*centre/lower)/a.centre
+        else:
+            nominal, slope = centre, 1/(2*centre)
+        gap = abs(slope)*a.gap
+        # Both exact remainders are on the same side of zero.
+        return self._record(value, nominal, residual+gap, a.source(slope), depth=depth,
+                            difference=residual+2*gap)
+
+    def root(self, x, floor):
+        return self._root_map(x, floor, False)
+
+    def inverse_deviation(self, x, floor=None):
+        return self._root_map(x, floor if floor is not None and floor > 0 else _ZERO, True)
 
     def mul(self, x, y):
         a, b = _Operand(x), _Operand(y)

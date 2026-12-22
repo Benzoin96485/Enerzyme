@@ -128,33 +128,30 @@ class Arithmetic:
         # Explicitly charge a user-supplied elementary-function error.
         return self.rounded(elementwise(function, x), depth=self.units or 1)
 
-    def root(self, x, floor):
+    @staticmethod
+    def _root_values(x, floor, *, inverse):
         """A nonnegative moment can have a slightly negative Arb lower endpoint."""
         def evaluate(t):
+            if inverse and floor <= 0 and not t > 0:
+                raise ValueError("Inverse square root needs a strictly positive interval.")
             if not t.is_finite() or t.upper() < floor:
                 raise ValueError("Invalid second moment enclosure.")
             if t >= floor:
-                return t.sqrt()
+                return 1/t.sqrt() if inverse else t.sqrt()
+            if inverse:
+                # Do not invert a hull of [eps, 1e9] that includes zero.
+                return (1/t.upper().sqrt()).union(1/floor.sqrt())
             return floor.sqrt().union(t.upper().sqrt())
 
-        return self.rounded(elementwise(evaluate, x))
+        return elementwise(evaluate, x)
+
+    def root(self, x, floor):
+        return self.rounded(self._root_values(x, floor, inverse=False))
 
     def inverse_deviation(self, x, floor=None):
         """A separately proved floor can be lost in a wide symmetric Arb ball."""
-        def inverse(t):
-            if floor is None or not floor > 0:
-                if not t > 0:
-                    raise ValueError("Inverse square root needs a strictly positive interval.")
-                return 1 / t.sqrt()
-            # Evaluate monotone endpoints before forming the output hull.
-            # A hull of [eps, 1e9] may itself contain zero.
-            if not t.is_finite() or t.upper() < floor:
-                raise ValueError("Invalid second moment enclosure.")
-            if t > floor:
-                return 1 / t.sqrt()
-            return (1 / t.upper().sqrt()).union(1 / floor.sqrt())
-
-        return self.fn(x, inverse)
+        bound = floor if floor is not None and floor > 0 else arb(0)
+        return self.rounded(self._root_values(x, bound, inverse=True), depth=self.units or 1)
 
     def add(self, x, y, *, subtract=False):
         return self.rounded(np.subtract(x, y) if subtract else np.add(x, y))
@@ -328,7 +325,7 @@ class Arithmetic:
             grad, x, shape, mean, inv, weight, bias, mask = args
             if list(mask) != [True, False, False] or len(shape) != 1:
                 raise ValueError("Expected a one-axis layer-norm input VJP.")
-            z = self.mul(self.rounded(x - mean), inv)
+            z = self.mul(self.add(x, mean, subtract=True), inv)
             if saved_cap is not None:
                 # Two evaluations of x-mean can round independently. If
                 # c_f and c_b use the same operands, |c_b| is bounded by
@@ -347,11 +344,11 @@ class Arithmetic:
         if len(shape) != 1:
             raise ValueError("Expected a one-axis layer norm.")
         mean = self.reduce(x, [-1], True, mean=True)
-        centered = self.rounded(x - mean)
+        centered = self.add(x, mean, subtract=True)
         variance = self.reduce(self.mul(centered, centered), [-1], True, mean=True)
         eps = self.scalar(eps)
-        inv = self.inverse_deviation(self.rounded(variance + eps), eps)
+        inv = self.inverse_deviation(self.add(variance, eps), eps)
         y = self.cap_normalized(self.mul(centered, inv), centered, eps)
         if weight is not None:
             y = self.mul(y, weight)
-        return (self.rounded(y + bias) if bias is not None else y), mean, inv
+        return (self.add(y, bias) if bias is not None else y), mean, inv

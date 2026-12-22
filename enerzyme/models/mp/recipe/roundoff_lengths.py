@@ -39,7 +39,9 @@ def _length(root, mutated):
     if not _op(root, aten.sqrt.default, mutated):
         return None
     add = root.args[0]
-    if not _op(add, aten.add.Tensor, mutated):
+    # A separate length bound would charge the reduction twice if
+    # another consumer (e.g. rsqrt) shares this same rounded moment.
+    if not _op(add, aten.add.Tensor, mutated) or len(add.users) != 1:
         return None
     total, eps = add.args
     if (type(eps) not in (float, int) or eps <= 0 or not _op(total, aten.sum.dim_IntList, mutated)
