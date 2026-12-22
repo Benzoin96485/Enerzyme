@@ -36,6 +36,7 @@ class GridSiLU:
         # The exact linear part is an intertwiner. Remove an equivariant
         # diagonal from the stored Gram map before bounding its residual.
         gram = np.array((self.p*self.s).tolist(), dtype=object)
+        self.identity_error = norm(gram - np.eye(9, dtype=int))
         blocks = ([[0], [1], [2], [3, 5], [4, 6], [7, 8]] if self.local
                   else [[0], [1, 2, 3], [4, 5, 6, 7, 8]])
         for block in blocks:
@@ -96,14 +97,16 @@ class GridSiLU:
         s, b, p, ds, dp = self.scales
         scalar = 1/arb(3).sqrt() if self.normalization == "component" else b
         nonscalar = (s*s - scalar*scalar).sqrt()
-        limits = []
+        limits, slopes, variations = [], [], []
         for col in x.v.T:
             z = scalar*col[0]
             q = 1/(1+(-z).exp())
-            slope = abs(q + z*q*(1-q))
+            slopes.append(q + z*q*(1-q))
+            slope = abs(slopes[-1])
             deviation = nonscalar*norm(col[1:]) + ds*norm(col) + (s+ds)*x.r
             limits.append(slope*(1+p*ds+dp*(s+ds)) + gain*deviation/2)
-        return maximum(limits).min(first*gain)
+            variations.append(slope*self.identity_error + gain*deviation/2)
+        return maximum(limits).min(first*gain), np.array(slopes, dtype=object), maximum(variations)
 
     def __call__(self, x, twist=None, *, fixed_pose=False, trace=False):
         if self.local != (twist is not None):
@@ -123,7 +126,8 @@ class GridSiLU:
         radius = maximum(radii) + x.r
         first, second, third = _derivatives([None], (s+ds)*radius, False)
         gain = p*(b+ds) + dp*(s+ds)
-        lip, curve = self._gain(x, gain, first), second*gain*(s+ds)
+        lip, slopes, drift = self._gain(x, gain, first)
+        curve = second*gain*(s+ds)
         if self.local and not fixed_pose:
             # Subtract the Haar average before differentiating the pulled-back
             # action. Its commutator vanishes. The generator has norm two
@@ -137,6 +141,14 @@ class GridSiLU:
             return out
         if not self.local:
             perturbed = [self._defects(col, x.r) for col in x.v.T]
+            if x.bands is not None:
+                # The channel diagonal at the constant mode commutes
+                # with every rotation. The remainder covers the full
+                # rotated Jacobian minus that diagonal, plus the change
+                # of pose at the reference input and its tangent.
+                error_r = dr + drift*x.r
+                error_g = dg + drift*x.g + curve*x.r*speed
+                x.bands.diagonal(slopes, error_r, error_g).attach(out)
 
         def pullback(z):
             # Rematerialize the sampled field. Keeping all grid-point

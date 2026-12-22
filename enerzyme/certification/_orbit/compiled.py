@@ -197,6 +197,8 @@ def _single(block, step, graph, inputs, max_response):
             a = x.a.copy()
             a[:, 0] = y.a
             out = Jet(a, hypot([x.r, y.r]), hypot([x.g, y.g]), hypot([x.gap, y.gap]))
+            if x.bands is not None and y.bands is not None and x.bands.domain is y.bands.domain:
+                x.bands.replace_scalar(y.bands).attach(out)
             output.append(out.connect((x, y), pullback))
         return output
     if rule == "radial_mlp":

@@ -100,6 +100,7 @@ class Jet:
     # total-derivative pass. Their primal values coincide everywhere.
     gap: arb = arb(0)
     variation: Variation | None = None
+    bands: object = None
 
     @property
     def terms(self):
@@ -164,7 +165,12 @@ class Jet:
             raise ValueError("residual shape mismatch")
         out = Jet(self.a + other.a, self.r + other.r, self.g + other.g, self.gap + other.gap)
         if not self.terms and not other.terms:
-            return out.connect((self, other), lambda z: (z, z))
+            out.connect((self, other), lambda z: (z, z))
+            if self.bands is not None or other.bands is not None:
+                from .bands import residual
+
+                return residual(self, other, out)
+            return out
         terms = self.terms.copy()
         for s, a in other.terms.items():
             terms[s] = terms.get(s, 0) + a
@@ -221,6 +227,8 @@ class Linear:
                             lambda z: self.apply(z, transpose=True))
         if out.traced and x.v.ndim == 1:
             out.variation.affine = self
+            if x.bands is not None:
+                x.bands.linear((self.w,), self.gain).attach(out)
         return out
 
 
@@ -287,6 +295,12 @@ def activate(x, *, sigmoid=False, slope=0):
         return r.min(gain*sat_r), g.min(gain*sat_g + norm(z[1:])*sat_r)
 
     if x.traced:
+        if x.bands is not None and x.v.ndim == 1:
+            # Freeze the derivative at this coordinate. Its drift times
+            # the input displacement is included in the tangent remainder.
+            r = curvature*x.r**2/2
+            g = curvature*x.r*(x.g+groups(x.j, dy.size))
+            x.bands.diagonal(dy, r, g).attach(out)
         return out.connect((x,), lambda z: (dual_product(z, slope_jet),), remainder, "activation")
     terms = {}
     extent, speed = zeros(x.v.shape), zeros(x.v.shape)
@@ -440,6 +454,12 @@ def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
     # t = 2 <W unit, eta> + q, q = <W eta, eta>.
     rv, gv = x.r/d, x.g/d + x.r*norm(inv_d[1:])
     q, dq = hi*rv**2, 2*hi*rv*gv
+    if scalar_only and x.bands is not None and weights.shape == (9, 1):
+        # The scalar centering commutes with these per-row weights.
+        value, speed = x.bands.bound(weights)
+        eta = value/d
+        q = q.min(eta**2)
+        dq = dq.min(2*eta*(speed/d + value*norm(inv_d[1:])))
     wx = norm(weights*unit[0])
     radial = wx*rv
     d_radial = norm(weights*unit[1:])*rv + wx*gv
@@ -475,7 +495,12 @@ def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
             u, du = u.min(pr), du.min(pg)
         return u*b + abs(dot[0])*c, du*b + u*db + norm(dot[1:])*c + abs(dot[0])*dc
 
-    return out.connect((x,), pullback, remainder, "normalization")
+    out.connect((x,), pullback, remainder, "normalization")
+    if scalar_only:
+        from .bands import normalized
+
+        normalized(x, gain, d, norm(inv_d[1:]), unit, rv, gv, b, db, out)
+    return out
 
 
 def bilinear_errors(x, y, xv, xj, yv, yj):

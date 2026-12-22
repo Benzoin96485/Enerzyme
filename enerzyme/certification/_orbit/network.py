@@ -54,6 +54,8 @@ def degree_linear(x, mod, layers=None, *, folded_bias=False):
         return (np.concatenate([layer.apply(z[:, k*k:(k+1)**2], transpose=True)
                                 for k, layer in enumerate(layers)], 1),)
 
+    if x.bands is not None:
+        x.bands.linear(tuple(layer.w for layer in layers), gain).attach(out)
     return out.connect((x,), pullback)
 
 
@@ -119,7 +121,8 @@ def sphere_norm(x, mod):
 def seed(x):
     a = zeros((len(x.a), 9, x.v.size))
     a[:, 0] = x.a
-    return Jet(a, x.r, x.g, x.gap).connect((x,), lambda z: (z[:, 0],))
+    out = Jet(a, x.r, x.g, x.gap).connect((x,), lambda z: (z[:, 0],))
+    return x.bands.seed().attach(out) if x.bands is not None else out
 
 
 def scalar(x):
@@ -128,7 +131,8 @@ def scalar(x):
         a[:, 0] = z
         return (a,)
 
-    return Jet(x.a[:, 0], x.r, x.g, x.gap).connect((x,), pullback)
+    out = Jet(x.a[:, 0], x.r, x.g, x.gap).connect((x,), pullback)
+    return x.bands.scalar().attach(out) if x.bands is not None else out
 
 
 def swiglu(x, width):
@@ -263,6 +267,9 @@ def scalar_branch(layer, contraction, x):
                  (lip + variation) * x.gap)
     if x.traced:
         result.variation = down(swiglu(z, len(s))).variation
+        if x.bands is not None:
+            maps = (derivative.transpose()*down.w,)
+            x.bands.linear(maps, lip, variation*x.r/2, variation*x.g+tangent).attach(result)
     return result
 
 
