@@ -418,23 +418,23 @@ def test_energy_from_atomic_properties():
 
 
 def test_energy_and_forces():
-    torch.autograd.set_detect_anomaly(True)
-    physnet_torch, physnet_tf = initialize()
-    output = physnet_torch({
-        "Za": torch.from_numpy(Z.copy()),
-        "Ra": torch.tensor(R, requires_grad=True),
-        "idx_i": torch.from_numpy(idx_i),
-        "idx_j": torch.from_numpy(idx_j),
-        "Q": torch.tensor(Q_tot),
-        "offsets": torch.from_numpy(offsets)
-    })
-    e_torch = output["E"].detach().numpy()
-    f_torch = output["Fa"].detach().numpy()
-    with tf.Session() as sess:
-        R_tf = tf.Variable(R)
-        sess.run(tf.global_variables_initializer())
-        e_tf, f_tf = physnet_tf.energy_and_forces(Z, R_tf, idx_i, idx_j, Q_tot, offsets=offsets)
-        e_tf = e_tf.eval()
-        f_tf = f_tf.eval()
-    assert_allclose(e_torch, e_tf, rtol=1e-7, atol=1e-7)
-    assert_allclose(f_torch, f_tf, rtol=1e-7, atol=1e-7)
+    with torch.autograd.set_detect_anomaly(True):
+        physnet_torch, physnet_tf = initialize()
+        output = physnet_torch({
+            "Za": torch.from_numpy(Z.copy()),
+            "Ra": torch.tensor(R, requires_grad=True),
+            "idx_i": torch.from_numpy(idx_i),
+            "idx_j": torch.from_numpy(idx_j),
+            "Q": torch.tensor(Q_tot),
+            "offsets": torch.from_numpy(offsets)
+        })
+        e_torch = output["E"].detach().numpy()
+        f_torch = output["Fa"].detach().numpy()
+        with tf.Session() as sess:
+            R_tf = tf.Variable(R)
+            sess.run(tf.global_variables_initializer())
+            e_tf, f_tf = physnet_tf.energy_and_forces(Z, R_tf, idx_i, idx_j, Q_tot, offsets=offsets)
+            e_tf = e_tf.eval()
+            f_tf = f_tf.eval()
+        assert_allclose(e_torch, e_tf, rtol=1e-7, atol=1e-7)
+        assert_allclose(f_torch, f_tf, rtol=1e-7, atol=1e-7)

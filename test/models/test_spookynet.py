@@ -449,17 +449,17 @@ def test_atomic_properties():
 
 
 def test_forward():
-    torch.autograd.set_detect_anomaly(True)
-    f1, f2 = initialize()
-    E2, Fa2, M22, _, ea, qa, ea_rep, ea_ele, ea_vdw, *_ = f2.forward(Za, Q, S, R.requires_grad_(), idx_i, idx_j)
-    net_input = {"Ra": R.requires_grad_(), "idx_i": idx_i, "idx_j": idx_j, "Za": Za, "Q": Q, "S": S}
-    output = f1(net_input)
-    E1 = output["E"]
-    Fa1 = output["Fa"]
-    M21 = output["M2"]
-    assert_tensor_allclose(E1, E2)
-    assert_tensor_allclose(Fa1, Fa2)
-    assert_tensor_allclose(M21, M22)
+    with torch.autograd.set_detect_anomaly(True):
+        f1, f2 = initialize()
+        E2, Fa2, M22, _, ea, qa, ea_rep, ea_ele, ea_vdw, *_ = f2.forward(Za, Q, S, R.requires_grad_(), idx_i, idx_j)
+        net_input = {"Ra": R.requires_grad_(), "idx_i": idx_i, "idx_j": idx_j, "Za": Za, "Q": Q, "S": S}
+        output = f1(net_input)
+        E1 = output["E"]
+        Fa1 = output["Fa"]
+        M21 = output["M2"]
+        assert_tensor_allclose(E1, E2)
+        assert_tensor_allclose(Fa1, Fa2)
+        assert_tensor_allclose(M21, M22)
 
 if __name__ == "__main__":
     test_forward()
