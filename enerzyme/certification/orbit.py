@@ -23,10 +23,13 @@ def _interior(data, cutoff):
 
 
 def _poses(witness):
-    import torch
+    from .inputs import _real
 
-    q = torch.as_tensor(witness, dtype=torch.double, device="cpu").detach()
-    if q.shape != (2, 3, 3) or not torch.isfinite(q).all():
+    try:
+        q = _real(witness, "witness")
+    except (TypeError, RuntimeError, ValueError) as error:
+        raise ValueError("A witness needs two finite real 3 by 3 sets of rotation seeds.") from error
+    if q.shape != (2, 3, 3):
         raise ValueError("A witness needs two finite 3 by 3 sets of rotation seeds.")
     return q.tolist()
 
@@ -47,10 +50,14 @@ def rigorous(model, data, fields, tolerance, *, bits=320, witness=None, search_r
         "The force follows the implemented derivative rules, including any detached maxima.",
     ]
     with _precision(bits):
-        from ._orbit.proof import compiled_reference, enclose
+        from ._orbit.proof import compiled_reference, enclose, rotation
         from ._witness import search
         from .binding import reference_model
 
+        if witness is not None:
+            # Reject singular seeds before doing the full all-rotation calculation.
+            for pose in witness:
+                rotation(pose)
         try:
             target, binding = reference_model(model, data)
             graph = _interior(data, target.recipe_spec["cutoff"])

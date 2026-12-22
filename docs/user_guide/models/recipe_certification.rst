@@ -102,6 +102,12 @@ Use your own model and data
   uses the exponential moving average when present. ``--weights stored``
   chooses the raw weights. An explicit ``--dtype float64`` casts the
   stack. It cannot restore digits lost in stored tables.
+  Match the species table, widths and layer order to the training run.
+  The loader checks the upgraded tensor shapes before any transfer-learning
+  resize, requires consistent values for shared parameters and checks the
+  moving-average shapes before copying them. Non-finite values, including
+  overflow on a requested cast, stop the check. If you intend to extend a
+  species table, finish that transfer and save the new model first.
 * **Custom model.** To try a standalone recipe, copy and check it locally.
 
   .. code-block:: bash
@@ -237,6 +243,12 @@ includes its identity-pose numerical control. ``bounded`` gives an
 interval without a budget. ``undetermined`` means the interval or rules
 leave the question open. Use ``--search-rotations 64`` with ``rigorous``
 to try to prove a violation by enclosing a specific pair of poses.
+Alternatively, pass ``--witness pair.json`` with two real 3 by 3 arrays.
+The first two rows of each must be independent. The interpreter normalizes
+the first, takes its normalized cross product with the second, and
+completes a right-handed frame. These rows specify an exact rotation
+even when the supplied numbers were rounded. The third row only keeps
+the conventional matrix shape. The replay computes fresh intervals.
 ``unsupported`` means a required rule, branch or layout is unavailable.
 
 The roundoff example assumes a budget of four elementary-function units

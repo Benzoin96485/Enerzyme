@@ -21,6 +21,8 @@ def evaluate(model, data, poses):
         graph[key] = (data[key] + n*ids[:, None]).flatten()
     out = forward(model, graph)
     forces = out["Fa"].detach().reshape(size, n, 3) @ poses.transpose(1, 2)
+    if not torch.isfinite(forces).all() or not torch.isfinite(out["E"]).all():
+        raise ValueError("Non-finite model outputs in rotation witness search.")
     return out["E"].detach().reshape(size), forces.flatten(1)
 
 
@@ -29,6 +31,8 @@ def farthest(points):
     best, pair = -1., None
     for i, chunk in enumerate(points.split(128)):
         d = torch.cdist(chunk, points, compute_mode="donot_use_mm_for_euclid_dist")
+        if not torch.isfinite(d).all():
+            raise ValueError("Non-finite distances in rotation witness search.")
         row, col = divmod(int(d.argmax()), len(points))
         if d[row, col] > best:
             best, pair = float(d[row, col]), (128*i+row, col)

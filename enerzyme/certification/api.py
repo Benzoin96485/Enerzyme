@@ -266,11 +266,11 @@ def _metadata(model, data):
                 torch=str(torch.__version__), training=model.training,
                 test_mode=getattr(model, "test_mode", None), runtime=runtime())
     meta.update(getattr(model, "_certification_source", {}))
+    meta["tensors_sha256"] = tensor_digest([*model.named_parameters(), *model.named_buffers()])
     if data is not None:
         floats = [v for v in (*model.parameters(), *model.buffers()) if v.is_floating_point()]
         meta.update(force_norm="frobenius", units="model",
-                    devices=sorted({str(v.device) for v in floats}), dtypes=sorted({str(v.dtype) for v in floats}),
-                    tensors_sha256=tensor_digest([*model.named_parameters(), *model.named_buffers()]))
+                    devices=sorted({str(v.device) for v in floats}), dtypes=sorted({str(v.dtype) for v in floats}))
         if isinstance(data, tuple):
             meta["graphs"] = [_graph_metadata(g) for g in data]
         else:
@@ -344,8 +344,8 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
         raise ValueError("Static checks do not consume a frame. Choose a numerical method to evaluate data.")
     model = _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode)
     if method == "static":
-        report = _static(model, fields, symmetry, **options)
         meta = _metadata(model, None)
+        report = _static(model, fields, symmetry, **options)
     else:
         if any(m.training for m in model.modules()) or torch.is_inference_mode_enabled():
             raise ValueError("Use model.eval() outside inference_mode for numerical checks.")

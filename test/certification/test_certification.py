@@ -74,6 +74,58 @@ def test_modelhub_checkpoint_ema_and_unrounded_fp64(tmp_path):
         load_model(cfg, ff_id="potential", checkpoint=ckpt)
 
 
+def test_checkpoint_cannot_resize_species_tables_or_broadcast_ema(tmp_path):
+    from torch_ema import ExponentialMovingAverage
+
+    m = load_model("schnet", init_seed=9)
+    path = tmp_path / "invalid.pt"
+    state = m.state_dict()
+    name = next(k for k in state if k.endswith("embedding.weight"))
+    table = state[name]
+    for value in (table[:-1], torch.cat([table, table[:1]])):
+        torch.save({**state, name: value}, path)
+        with pytest.raises(ValueError, match="shape.*embedding"):
+            load_model("schnet", checkpoint=path)
+    avg = ExponentialMovingAverage(m.parameters(), decay=.9).state_dict()
+    avg["shadow_params"][0] = torch.tensor(1.)
+    torch.save(dict(model_state_dict=state, ema_state_dict=avg), path)
+    with pytest.raises(ValueError, match="shape for EMA"):
+        load_model("schnet", checkpoint=path)
+    assert certify("schnet", checkpoint=path, weights="stored").status == "certified"
+    avg["shadow_params"] = []
+    torch.save(dict(model_state_dict=state, ema_state_dict=avg), path)
+    with pytest.raises(ValueError, match="EMA shadow"):
+        load_model("schnet", checkpoint=path)
+
+
+def test_conflicting_aliases_and_nonfinite_state_are_rejected(tmp_path):
+    m = load_model("spookynet", init_seed=9, dtype=torch.double)
+    path = tmp_path / "invalid.pt"
+    seen = set()
+    for name, value in m.state_dict(keep_vars=True).items():
+        if id(value) in seen and value.is_floating_point():
+            break
+        seen.add(id(value))
+    else:
+        pytest.fail("Expected a tied tensor")
+    state = m.state_dict()
+    torch.save({**state, name: value.detach() + 1}, path)
+    with pytest.raises(ValueError, match="shared tensor"):
+        load_model("spookynet", checkpoint=path)
+    with torch.no_grad():
+        next(m.parameters()).fill_(1e77)
+    torch.save(m.state_dict(), path)
+    with pytest.raises(ValueError, match="Non-finite.*float32"):
+        load_model("spookynet", checkpoint=path, dtype=torch.float32)
+    with torch.no_grad():
+        next(m.parameters()).fill_(torch.nan)
+    with pytest.raises(ValueError, match="Non-finite"):
+        certify(m)
+    torch.save(m.state_dict(), path)
+    with pytest.raises(ValueError, match="Non-finite"):
+        load_model("spookynet", checkpoint=path)
+
+
 def test_inputs_are_single_fixed_graphs_with_explicit_offsets():
     graph = molecular_graph(molecule())
     assert graph["Ra"][0, 0].item() == .17 and graph["offsets"].shape == (6, 3)
@@ -211,6 +263,17 @@ def test_named_grid_sensitivity_is_diagnostic():
     assert r.status == "linearization"
     assert r.checks["Fa"]["residual"] < 1e-10
     assert "linearization" in r.summary() and json.loads(r.to_json())["evidence"]["rotations"][0]["sites"]
+
+
+def test_rigorous_witness_must_be_finite_real_and_nondegenerate():
+    m = load_model("schnet", init_seed=105)
+    for dtype in (torch.complex128, torch.bool):
+        seeds = torch.eye(3).repeat(2, 1, 1).to(dtype)
+        with pytest.raises(ValueError, match="witness"):
+            certify(m, molecule(), method="rigorous", witness=seeds)
+    pytest.importorskip("flint")
+    with pytest.raises(ValueError, match="Degenerate"):
+        certify(m, molecule(), method="rigorous", witness=torch.zeros(2, 3, 3))
 
 
 def test_rigorous_controls_and_precision_restoration():

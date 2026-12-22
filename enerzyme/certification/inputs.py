@@ -93,6 +93,38 @@ def _match_storage(model, state):
     model._apply(lambda t: t.to(dtype=storage.get(id(t), primary)) if t.is_floating_point() else t)
 
 
+def _check_tensor(name, value, expected):
+    import torch
+
+    if not torch.is_tensor(value) or value.is_meta or value.layout != torch.strided:
+        raise ValueError(f"Expected a dense stored tensor for {name}.")
+    if value.shape != expected.shape:
+        raise ValueError(f"Checkpoint shape for {name} is {tuple(value.shape)}, "
+                         f"expected {tuple(expected.shape)}. Check the model configuration and element table.")
+    if expected.is_floating_point():
+        if not value.is_floating_point():
+            raise ValueError(f"Expected a floating-point tensor for {name}.")
+    elif expected.dtype != value.dtype:
+        raise ValueError(f"Expected {expected.dtype} for {name}, got {value.dtype}.")
+    if (value.is_floating_point() or value.is_complex()) and not torch.isfinite(value.to(expected.dtype)).all():
+        raise ValueError(f"Non-finite checkpoint values for {name} at {expected.dtype}.")
+
+
+def _check_state(model, state):
+    """Check upgraded tensors before hooks intended for transfer learning can resize them."""
+    import torch
+
+    aliases = {}
+    for name, expected in model.state_dict(keep_vars=True).items():
+        if name not in state:
+            raise ValueError(f"Missing checkpoint tensor {name}. Check the model configuration.")
+        supplied = state[name]
+        _check_tensor(name, supplied, expected)
+        other = aliases.setdefault(id(expected), name)
+        if other != name and (state[other].dtype != supplied.dtype or not torch.equal(state[other], supplied)):
+            raise ValueError(f"Conflicting checkpoint values for a shared tensor ({other}, {name}).")
+
+
 def _load_checkpoint(model, checkpoint, *, weights, dtype):
     """Apply the same strict storage and EMA rules to all offline diagnostics."""
     from ..models.compat import upgrade_checkpoint
@@ -103,12 +135,23 @@ def _load_checkpoint(model, checkpoint, *, weights, dtype):
         _match_storage(model, state)
     else:
         model.to(dtype=dtype)
+    _check_state(model, state)
     model.load_state_dict(state, strict=True)
     if weights == "inference" and "ema_state_dict" in info:
         from torch_ema import ExponentialMovingAverage
 
+        record = info["ema_state_dict"]
+        shadows = record.get("shadow_params") if isinstance(record, dict) else None
+        parameters = list(model.named_parameters())
+        if not isinstance(shadows, list) or len(shadows) != len(parameters):
+            raise ValueError("Expected one EMA shadow tensor per model parameter.")
+        for (name, param), shadow in zip(parameters, shadows):
+            _check_tensor(f"EMA {name}", shadow, param)
         ema = ExponentialMovingAverage(model.parameters(), decay=1)
-        ema.load_state_dict(info["ema_state_dict"])
+        try:
+            ema.load_state_dict(record)
+        except (KeyError, TypeError, AssertionError, ValueError) as error:
+            raise ValueError(f"Invalid EMA state ({error}).") from error
         ema.copy_to()
         return "EMA"
     return "stored"
@@ -260,11 +303,15 @@ def molecular_graph(data):
 
 
 def tensor_digest(items):
-    """Fingerprint actual values, including nonpersistent numerical tables."""
+    """Fingerprint actual values, rejecting non-finite weights or numerical tables."""
+    import torch
+
     h = sha256()
     for name, value in sorted(items):
         h.update(repr((name, tuple(value.shape), str(value.dtype))).encode())
-        import torch
-        raw = value.detach().cpu().contiguous().reshape(-1).view(torch.uint8)
+        data = value.detach().cpu().contiguous().reshape(-1)
+        if (data.is_floating_point() or data.is_complex()) and not torch.isfinite(data).all():
+            raise ValueError(f"Non-finite tensor values for {name}.")
+        raw = data.view(torch.uint8)
         h.update(raw.numpy())
     return h.hexdigest()
