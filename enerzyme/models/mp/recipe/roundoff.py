@@ -170,6 +170,7 @@ def _reference(graph, inputs, actual, bits, limit):
                             cosine_guards=exact.cosine_guards, zero_residuals=exact.zero_residuals,
                             fixed_grids=sorted(n.name for n in exact.grids),
                             complex_pairs=sorted(n.name for n in exact.complex_nodes),
+                            masked_ratios=sorted(n.name for n in exact.masked_ratios),
                             fp64_tables=sorted(n.name for n in exact.wide_tables),
                             fp64_reductions=sorted(n.name for n in exact.wide_reductions),
                             explicit_casts={n.name: str(t) for n, t in exact.casts.items()},

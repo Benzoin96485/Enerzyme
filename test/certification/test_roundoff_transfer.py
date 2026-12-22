@@ -377,3 +377,42 @@ def test_unsupported_complex_cases_are_explicit():
         analyze(lambda x: torch.angle(torch.complex(-x.abs(), x-x)))
     with pytest.raises(ValueError, match="real divisors"):
         analyze(lambda x: (torch.complex(x, x) / torch.complex(x, x+2.)).real)
+
+
+def test_zero_norm_pullback_does_not_expose_its_masked_quotient():
+    def fn(x):
+        return torch.linalg.vector_norm(torch.stack((x, x-x)), dim=-1)
+
+    report = analyze(fn, elementary_units=4, adjoint_block_size=2, adjoint_caps=True)
+    assert report["real_reference"]["masked_ratios"]
+    _check(report)
+    assert report["saved_forward"]["propagated"]["status"] == "conditional_on_saved_forward"
+    assert report["saved_forward"]["capped_transfer"]["status"].endswith("adjoint_caps")
+
+
+def test_masked_quotient_rejects_wrong_or_modified_guard_and_unmasked_uses():
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    x = torch.tensor([1., 2.])
+    d = torch.tensor([0., .5])
+    for change in ("none", "wrong", "modified", "leak"):
+        def fn(x, d):
+            y = x/d
+            mask = (x == 0) if change == "wrong" else (d == 0)
+            if change == "modified":
+                mask.logical_or_(x < 1.)
+            safe = y.masked_fill(mask, 3.)
+            return safe + y if change == "leak" else safe
+
+        engine = Interpreter(make_fx(fn)(x, d), x.dtype, 4)
+        if change == "none":
+            value = engine.run(balls(x), balls(d))
+            assert value[0] == 3 and value[1].contains(4.)
+            denom = balls(d)
+            denom[0] = flint.arb(0, 1.e-5)
+            with pytest.raises(ValueError, match="Undecided interval guard"):
+                engine.run(balls(x), denom)
+        else:
+            with pytest.raises(ValueError, match="Unbounded operand"):
+                engine.run(balls(x), balls(d))

@@ -51,7 +51,9 @@ class AdjointCaps:
             return
         t = _result(result)
         if torch.is_tensor(t) and t.is_floating_point() and t.numel():
-            self.measured[n] = float(t.detach().abs().max())
+            peak = float(t.detach().abs().max())
+            if math.isfinite(peak):
+                self.measured[n] = peak
 
     def replay(self, graph, dtype, saved):
         from .roundoff import _upper

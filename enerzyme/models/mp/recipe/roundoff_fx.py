@@ -73,6 +73,22 @@ def _periodic_angle(y, x):
     return arb.atan2(y, x)
 
 
+def _masked_ratio(node, mutated):
+    """Recognize a quotient used only after filling the zero-denominator rows."""
+    aten = torch.ops.aten
+    if (node.target != aten.div.Tensor or node.kwargs or len(node.users) != 1
+            or not all(isinstance(n, torch.fx.Node) and torch.is_tensor(n.meta.get("val"))
+                       and n.meta["val"].is_floating_point() for n in node.args)):
+        return False
+    fill = next(iter(node.users))
+    if fill.target not in (aten.masked_fill.Scalar, aten.masked_fill_.Scalar) or fill.args[0] is not node:
+        return False
+    mask = fill.args[1]
+    return (isinstance(mask, torch.fx.Node) and mask.target == aten.eq.Scalar
+            and mask.args[0] is node.args[1] and type(mask.args[1]) in (int, float) and mask.args[1] == 0
+            and node.args[1] not in mutated and mask not in mutated)
+
+
 def _maximum_shift(node, mutated):
     """Prove that each row subtracts a maximum containing that same row."""
     aten = torch.ops.aten
@@ -251,6 +267,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
             aliases[node] = base
         self.mutated = {n for n, base in aliases.items() if base in writes}
         self.comparisons = maximum_comparisons(aliases, self.mutated)
+        self.masked_ratios = {n for n in aliases if _masked_ratio(n, self.mutated)}
         self.extrema = {n: m for n in aliases if (m := subtract_extremum(n, self.mutated)) is not None}
         self.cosines = {n for n in aliases if not self.units and cosine_guard(n, self.mutated)}
         self.log_sums = _masked_log_sums(aliases, self.mutated)
@@ -441,6 +458,13 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
                 result = self.rounded(elementwise(_periodic_angle, *args), depth=self.units or 1)
             elif n.target == torch.ops.aten.rsqrt.default and n.args[0] in self.floors:
                 result = self.inverse_deviation(self.env[n.args[0]], self.floors[n.args[0]])
+            elif n in self.masked_ratios and not self.complex_op:
+                # The input VJP of a norm commonly masks 0/0 this way.
+                # No unmasked reader can observe the dummy quotient.
+                args, _ = self.fetch_args_kwargs_from_env(n)
+                x, y = self.initialized_args("div", args)
+                mask = definite(y, arb(0), operator.eq)
+                result = self.divide(np.where(mask, arb(0), x), np.where(mask, arb(1), y))
             elif n.target == torch.ops.aten.div.Tensor and n.args[1] in self.winner_floors:
                 x, y = (self.env[a] for a in n.args)
                 floor = self.winner_floors[n.args[1]]
