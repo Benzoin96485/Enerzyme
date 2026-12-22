@@ -53,6 +53,8 @@ def test_adjoint_reused_with_opposite_signs_cancels_before_magnitude():
     lambda x: torch.nn.functional.layer_norm(x, (3,)).cos(),
     lambda x: torch.nn.functional.silu(x)*torch.tanh(x),
     lambda x: torch.nn.functional.softplus(x) / (x.square()+1.),
+    lambda x: torch.nn.functional.softplus(x, beta=.5) * torch.nn.functional.gelu(x),
+    lambda x: torch.add(x.relu(), x.exp(), alpha=-.3),
     lambda x: (x.T @ x).square() + (x.T @ x)*x.sum(),
     lambda x: (x.expand(4, -1, -1).mean(0) * x.sigmoid()).square(),
     lambda x: torch.linalg.cross(x, x.roll(1, 0)).sin(),

@@ -557,3 +557,199 @@ def test_error_function_and_fractional_power_vjp():
     graph = make_fx(lambda x: x.pow(.23))(torch.ones(1))
     with pytest.raises(ValueError, match="positive base"):
         Interpreter(graph, torch.float32, 4).run(array([flint.arb(1, 2)]))
+
+
+@pytest.mark.parametrize("function", [
+    lambda x: torch.nn.functional.softplus(x, beta=.5, threshold=.7),
+    lambda x: torch.nn.functional.gelu(x),
+    lambda x: torch.relu(x) + torch.expm1(x),
+    lambda x: torch.add(x, x.square(), alpha=.3),
+    lambda x: x.pow(10) + x.abs().pow(x),
+    lambda x: x.sort(dim=1).values.sin(),
+    lambda x: x.max(dim=1).values.sin(),
+])
+def test_activation_and_indexed_reverse_rules(function):
+    _check(_report(function, [-.2, .7, 2.], elementary_units=8, split_vjp=True))
+
+
+def test_sinc_absolute_budget_at_zeroes_and_unsupported_gelu_variant():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+
+    x = torch.tensor([0., 1., 1.00001, 2., 3.])
+    result = Interpreter(make_fx(torch.sinc)(x), x.dtype, 8).run(balls(x))
+    assert all(v.contains(y) for v, y in zip(result, x.sinc().tolist(), strict=True))
+    assert result[1].rad() > 1.e-7
+    with pytest.raises(ValueError, match="exact GELU"):
+        _report(lambda x: torch.nn.functional.gelu(x, approximate="tanh"), [1.])
+
+
+@pytest.mark.parametrize("include_self", [False, True])
+def test_group_maximum_vjp_reuses_winning_occurrence(include_self):
+    def fn(x):
+        base = x.new_full((1, 2), 1. if include_self else -torch.inf)
+        index = torch.tensor([[0, 1, 0]])
+        return base.scatter_reduce(1, index, x.exp(), "amax", include_self=include_self).square()
+
+    report = _report(fn, [.1, -.4, .3], elementary_units=8, split_vjp=True)
+    _check(report)
+    assert report["real_reference"]["verified_maximum_masks"]
+    assert report["propagated"]["verified_maximum_masks"] == report["real_reference"]["verified_maximum_masks"]
+
+
+def test_group_maxima_require_identity_and_separation():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls, array
+
+    def run(values, *, other=False, change_ids=False, mutate=False):
+        x = torch.tensor([.2, .3, .4])
+        first = torch.tensor([0, 1, 0])
+        second = torch.tensor([0, 1, 0])
+
+        def f(x, y, i, j):
+            peak = x.new_zeros(2).scatter_reduce(0, i, x, "amax")
+            if mutate:
+                x.fill_(1.)
+            return (y if other else x) == peak.detach().gather(0, j if change_ids else i)
+
+        engine = Interpreter(make_fx(f)(x.clone(), x.clone(), first, second), x.dtype, 4)
+        result = engine.run(array(values), array(values), balls(first), balls(second))
+        return result.tolist(), len(engine.verified_masks)
+
+    arb = flint.arb
+    vals = [arb(.1), arb(.3, .1), arb(.4, .1)]
+    assert run(vals) == ([False, True, True], 1)
+    assert run([arb(2), arb(-1), arb(2)]) == ([True, False, True], 1)
+    for kwargs in (dict(other=True), dict(change_ids=True)):
+        with pytest.raises(ValueError, match="Undecided"):
+            run(vals, **kwargs)
+    assert run(vals, mutate=True) == ([False, False, False], 0)
+    with pytest.raises(ValueError, match="Undecided"):
+        run([arb(.4, .1), arb(0), arb(.4, .1)])
+
+
+def test_indexed_writes_must_cover_storage_and_keep_aliases():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+
+    x = torch.arange(15, dtype=torch.float).reshape(3, 5)
+    ids = torch.tensor([2, 0])
+    middle = torch.tensor([1])
+
+    def write(x, ids):
+        buf = x.new_empty(x.shape)
+        buf.index_copy_(0, ids, x[:2])
+        buf.index_fill_(0, middle, -1.)
+        z = x.new_empty_strided(x.shape, (5, 1)).copy_(buf)
+        z.as_strided((3, 2), (5, 1), 3).fill_(7.)
+        return z + x
+
+    def hole(x, ids):
+        return x.new_empty(x.shape).index_copy_(0, ids, x[:2]) + x
+
+    def run(fn, rows):
+        return Interpreter(make_fx(fn)(x, rows), x.dtype, None).run(balls(x), balls(rows))
+
+    assert run(write, ids).tolist() == write(x, ids).tolist()
+    with pytest.raises(ValueError, match="uninitialized"):
+        run(hole, ids)
+    with pytest.raises(ValueError, match="Repeated"):
+        run(write, torch.tensor([0, 0]))
+
+
+def test_order_guards_and_nontrivial_reduction_axis():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls, array
+
+    def order(x):
+        i = torch.triu_indices(3, 3)
+        return x.max(0).indices, x.min(1, keepdim=True).indices, x.sort(dim=1, stable=True).indices, i
+
+    x = torch.tensor([[[1., 3.], [5., 2.], [4., 1.]], [[-1., 6.], [6., 3.], [3., 6.]]])
+    result = Interpreter(make_fx(order)(x), x.dtype, None).run(balls(x))
+    assert [u.tolist() for u in result] == [u.tolist() for u in order(x)]
+    with pytest.raises(ValueError, match="Ambiguous"):
+        Interpreter(make_fx(lambda z: z.sort())(x.flatten()[:2]), x.dtype, 8).run(
+            array([flint.arb(2), flint.arb(2)]))
+
+
+def test_extreme_residuals_require_the_same_operand():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+
+    def fn(x, y):
+        t = x.exp()
+        v = t.min(-1, keepdim=True).values
+        return t - v, y.exp() - v
+
+    x = torch.tensor([[.2, -.3], [-.4, .2]])
+    for units in (None, 4):
+        engine = Interpreter(make_fx(fn)(x, x.clone()), x.dtype, units)
+        own, other = engine.run(balls(x), balls(x))
+        assert len(engine.zero_residuals) == 1
+        assert own[0, 1].is_zero() and own[1, 0].is_zero()
+        assert other[0, 1].rad() > 0 and other[1, 0].rad() > 0
+
+    _check(_report(lambda x: torch.relu(x.exp()-x.exp().detach().min(-1, keepdim=True).values + .1),
+                   [.2, -.3, 1.], elementary_units=4, split_vjp=True))
+    _check(_report(lambda x: torch.block_diag(x, x.sin()).max(), [.2, -.3, 1.],
+                   elementary_units=4, split_vjp=True))
+
+
+def test_real_cosine_range_proof_is_separate_from_roundoff():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+
+    def fn(x, y, z):
+        num = -(x*y).sum(-1)
+
+        def length(t):
+            return torch.linalg.vector_norm(t, dim=-1).clamp_min(1.e-12)
+
+        result = num / (length(x)*length(y))
+        other = num / (length(x)*length(z))
+        return result <= 1, result >= -1, other <= 1
+
+    x = torch.tensor([[1., 1., 0.]])
+    args = (x, -x, x*.5)
+    g = make_fx(fn)(*args)
+    engine = Interpreter(g, x.dtype, None)
+    assert [t.item() for t in engine.run(*map(balls, args))] == [True, True, False]
+    assert len(engine.cosine_guards) == 2
+    bound = Interpreter(g, x.dtype, 4)
+    with pytest.raises(ValueError, match="Undecided"):
+        bound.run(*map(balls, args))
+    assert not bound.cosine_guards
+
+
+def test_shifted_masked_exponential_and_scratch_pads():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+
+    def fn(x, ids, keep):
+        raw = x.masked_fill(~keep, -torch.inf)
+        rows = ids.view(-1, 1).expand_as(raw)
+        base = x.new_full((2, 2), -2.)
+        peak = base.scatter_reduce(0, rows, raw.detach(), "amax")
+        return (raw - peak.index_select(0, ids)).exp()
+
+    x = torch.tensor([[.4, -.2], [1., -1.], [8., 8.]])
+    ids = torch.tensor([0, 1, 0])
+    keep = torch.tensor([[True], [True], [False]])
+    for units in (None, 4):
+        y = Interpreter(make_fx(fn)(x, ids, keep), x.dtype, units).run(*map(balls, (x, ids, keep)))
+        assert all(q.is_zero() for q in y[2])
+        assert all(q.contains(1) for q in y[:2].flat)
+
+    def fresh(x, i):
+        z = torch.full(x.shape, torch.inf)
+        z[i] = x[i]
+        return z + x
+
+    for indices in (torch.tensor([0, 1, 2]), torch.tensor([0, 2])):
+        engine = Interpreter(make_fx(fresh)(x, indices), x.dtype, None)
+        if len(indices) == 3:
+            assert engine.run(balls(x), balls(indices)).tolist() == (2*x).tolist()
+        else:
+            with pytest.raises(ValueError, match="uninitialized"):
+                engine.run(balls(x), balls(indices))

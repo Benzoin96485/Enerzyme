@@ -81,8 +81,11 @@ def _capture(model, data):
 
 def _saved_forward(graph, inputs, actual, *, caps=None):
     """Freeze only the live operands of the coordinate VJP at its unit seed."""
+    import numpy as np
+    from flint import arb
     from torch.fx.node import map_aggregate
-    from .roundoff_fx import balls
+    from .roundoff_fx import Interpreter, balls
+    from .roundoff_groups import empty_maximum
 
     nodes = list(graph.graph.nodes)
     energy, _ = nodes[-1].args[0]
@@ -92,6 +95,7 @@ def _saved_forward(graph, inputs, actual, *, caps=None):
         raise ValueError("Expected a unique unit seed on the summed energy.")
     seed, = candidates
     saved = dict.fromkeys(nodes[:nodes.index(seed)])
+    replay = None
 
     def store(t):
         if not torch.is_tensor(t):
@@ -103,8 +107,19 @@ def _saved_forward(graph, inputs, actual, *, caps=None):
 
     class Capture(torch.fx.Interpreter):
         def run_node(self, node):
+            nonlocal replay
             if node is seed:
-                saved.update({k: map_aggregate(v, store) for k, v in self.env.items()})
+                for key, value in self.env.items():
+                    if key.target == torch.ops.aten.new_full.default and key.args[2] == -np.inf:
+                        if replay is None:
+                            replay = Interpreter(graph, inputs.dtype, None)
+                        if (key in replay.mutated or not empty_maximum(key, replay.comparisons)
+                                or not torch.isneginf(value).all()):
+                            raise ValueError("Unverified nonfinite saved operand.")
+                        saved[key] = np.full(tuple(value.shape), arb.neg_inf(), dtype=object)
+                        saved[key].flags.writeable = False
+                    else:
+                        saved[key] = map_aggregate(value, store)
             result = super().run_node(node)
             if caps is not None and node not in saved:
                 caps.observe(node, result)
@@ -138,6 +153,8 @@ def _reference(graph, inputs, actual, bits, limit):
             if bits == limit or all(x["resolved"] for x in observed.values()):
                 info = dict(bits=bits, attempts=attempts, max_bits=limit,
                             periodic_angles=sorted(n.name for n in exact.periodic),
+                            verified_maximum_masks=exact.verified_masks,
+                            cosine_guards=exact.cosine_guards, zero_residuals=exact.zero_residuals,
                             stored_casts=sorted(n.name for n in exact.tables))
                 return reference, observed, info
         bits = min(limit, bits + max(64, bits//2))
@@ -224,6 +241,9 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
                   control="Fixed trace, input indices, charts and Python branches.",
                   arithmetic=dict(accumulation=str(x.dtype), reduction="any binary tree",
                                   fma="optional inside dot products", reassociation="reductions only",
+                                  powers="successive products for integer exponents 1..16, "
+                                         "positive-base elementary power otherwise",
+                                  absolute_elementary_scales=dict(sinc=1, gelu_cdf=1, gelu_slope=2),
                                   subnormals="gradual", elementary_units=elementary_units))
     with ctx.workprec(bits):
         inputs = balls(x)
@@ -240,6 +260,8 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
             except ValueError as error:
                 report["propagated"] = dict(status="unknown", reason=str(error).splitlines()[0])
             report["propagated"]["softplus_hulls"] = rounded.softplus_hulls
+            report["propagated"]["verified_maximum_masks"] = rounded.verified_masks
+            report["propagated"]["zero_residuals"] = rounded.zero_residuals
             report["propagated"]["winner_floors"] = sorted(n.name for n in rounded.winner_floors)
             report["propagated"]["weighted_norms"] = rounded.norm_caps
             report["propagated"]["row_scale_refinements"] = rounded.scales.tightened

@@ -145,7 +145,10 @@ class Arithmetic:
         axes = tuple(dims) if dims else tuple(range(x.ndim))
         size = math.prod(x.shape[d] for d in axes)
         if not size:
-            raise ValueError("Empty reduction in rounding analysis.")
+            if mean:
+                raise ValueError("Undefined empty mean.")
+            shape = np.sum(np.empty(x.shape), axis=axes, keepdims=keep).shape
+            return np.full(shape, arb(0), dtype=object)
         value = x.sum(axis=axes, keepdims=keep)
         if self.units and size > 1:
             scale = abs(x).sum(axis=axes, keepdims=keep)
@@ -186,8 +189,8 @@ class Arithmetic:
         if op.startswith("softplus"):
             beta = args[2] if op.endswith("_backward") else (args[1] if len(args) > 1 else 1)
             threshold = args[3] if op.endswith("_backward") else (args[2] if len(args) > 2 else 20)
-            if beta != 1:
-                raise ValueError("Expected unit softplus beta.")
+            if type(beta) not in (int, float) or not self.scalar(beta) > 0:
+                raise ValueError("Expected positive softplus beta.")
             cut = self.scalar(threshold)
             backward = op == "softplus_backward"
 
@@ -207,8 +210,25 @@ class Arithmetic:
                     return smooth.union(arb(1) if backward else cut.union(t.upper()))
                 return smooth
 
-            result = elementwise(branch, x)
-            return self.mul(args[0], result) if backward else result
+            scaled = x if beta == 1 else self.mul(x, self.scalar(beta))
+            result = elementwise(branch, scaled)
+            if backward:
+                return self.mul(args[0], result)
+            return result if beta == 1 else self.divide(result, self.scalar(beta))
+        if op in ("gelu", "gelu_backward"):
+            # Bound the CDF and slope as complete elementary functions.
+            # A relative budget on erf alone would miss cancellation in 1+erf.
+            root = arb(2).sqrt()
+            scale = (2*arb.pi()).sqrt()
+            backward = op == "gelu_backward"
+
+            def coefficient(t):
+                cdf = (1 + (t / root).erf()) / 2
+                return cdf + t*(-t*t/2).exp()/scale if backward else cdf
+
+            factor = elementwise(coefficient, x)
+            factor = self.rounded(factor, scale=arb(2 if backward else 1), depth=self.units or 1)
+            return self.mul(args[0], factor)
         if op == "sigmoid_backward":
             return self.mul(args[0], self.mul(x, self.rounded(1 - x)))
         s = self.fn(x, _sigmoid)

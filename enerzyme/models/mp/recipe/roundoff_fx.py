@@ -1,6 +1,5 @@
 """Interpret the forward and coordinate VJP in one captured ATen graph."""
 
-from math import prod
 import operator
 
 from flint import arb
@@ -8,111 +7,31 @@ import numpy as np
 import torch
 
 from .roundoff_arithmetic import Arithmetic, _max, array, balls, definite, elementwise
+from .roundoff_groups import cosine_guard, empty_maximum, maximum_comparisons, maximum_masks, subtract_extremum
+from .roundoff_layout import Layout, _argmin, _extremum, _fresh_storage
 from .roundoff_scales import RowScales
 
 
-def _along(axis, indices, ndim):
-    return (slice(None),) * (axis % ndim) + (indices,)
-
-
-def _diagonal(x, offset=0, dim1=0, dim2=1):
-    result = np.diagonal(x, offset=offset, axis1=dim1, axis2=dim2)
-    if x.flags.writeable:
-        result.flags.writeable = True
-    return result
-
-
-def _dense_view(x, shape, strides):
-    """Recover a storage permutation, without permitting overlapping writes."""
-    if not x.size:
-        # No addresses or writes exist to distinguish empty storage layouts.
-        return x.reshape(tuple(shape))
-    order = np.argsort(strides)[::-1]
-    view = x.reshape(tuple(shape[i] for i in order)).transpose(np.argsort(order))
-    if any(n > 1 and s*view.itemsize != t for n, s, t in zip(shape, strides, view.strides, strict=True)):
-        raise ValueError("Expected a dense temporary.")
-    if x.size and not np.shares_memory(x, view):
-        raise ValueError("Temporary lost storage aliasing.")
-    return view
-
-
-def _fresh_storage(node):
-    """Only dense allocations with a known zero offset may be reinterpreted."""
-    aten = torch.ops.aten
-    if node.target != aten.as_strided.default:
-        return False
-    source = node.args[0]
-    if source.target == aten.copy_.default:
-        source = source.args[0]
-    return source.target in (aten.new_zeros.default, aten.zeros.default, aten.new_empty_strided.default)
-
-
-def _storage_view(x, shape, strides, offset):
-    # CopySlices can expose a leading block in another factorization,
-    # e.g. (1, L, N*C) -> (N, 1, C). Keep a view on the original storage.
-    if offset != 0:
-        raise ValueError("Unverified strided offset.")
-    if len(shape) == x.ndim and all(k <= n and (k == 1 or s*x.itemsize == t)
-                                   for k, n, s, t in zip(shape, x.shape, strides, x.strides, strict=True)):
-        return x[tuple(slice(k) for k in shape)]
-    flat = x.ravel(order="K")
-    size = prod(shape)
-    if size > flat.size or (x.size and not np.shares_memory(flat, x)):
-        raise ValueError("Expected a dense temporary with sufficient storage.")
-    return _dense_view(flat[:size], shape, strides)
-
-
-def _discrete(target, args, kwargs):
-    """Reuse ATen index semantics only when every operand and result is discrete."""
-    def tensor(x):
-        if isinstance(x, np.ndarray) and x.dtype.kind in "iub":
-            return torch.from_numpy(x.copy())
-        if x is None or type(x) in (int, bool):
-            return x
-        raise ValueError("Expected a proved integer or boolean operand.")
-
-    values = target(*(tensor(x) for x in args), **kwargs)
-
-    def result(x):
-        if x.is_floating_point() or x.is_complex():
-            raise ValueError("Expected an exact discrete operation.")
-        return balls(x)
-
-    return tuple(map(result, values)) if isinstance(values, tuple) else result(values)
-
-
 def _masked_log_sums(nodes, mutated):
-    """Permit a -inf sentinel only along additions terminating in exp."""
+    """Allow -inf on paths to exp, including a verified maximum shift."""
     aten = torch.ops.aten
     allowed = set()
     for n in reversed(nodes):
         if n in mutated or not n.users:
             continue
+        if (_maximum_shift(n, mutated) and all(u.target == aten.exp.default for u in n.users)
+                and n.args[0].target == aten.masked_fill.Scalar and n.args[0].args[2] == -np.inf):
+            scores = n.args[0]
+            peak = n.args[1].args[0]
+            source = peak.args[3]
+            if (all(u in (n, peak, source) for u in scores.users)
+                    and (source is scores or all(u is peak for u in source.users))):
+                allowed.update((n, scores))
         if n.target == aten.add.Tensor or (n.target == aten.masked_fill.Scalar and n.args[2] == -np.inf):
             if all(u.target == aten.exp.default or (u.target == aten.add.Tensor and u in allowed)
                    for u in n.users):
                 allowed.add(n)
     return allowed
-
-
-def _key(indices):
-    return tuple(slice(None) if i is None else i for i in indices)
-
-
-def _scatter(x, axis, indices):
-    grid = list(np.indices(indices.shape, sparse=True))
-    grid[axis] = indices
-    return tuple(grid)
-
-
-def _argmin(x, axis):
-    y = x.swapaxes(axis, -1)
-    idx = np.argmin(y, axis=-1)
-    for row, i in zip(y.reshape(-1, y.shape[-1]), idx.flat, strict=True):
-        if any(not (row[i] < z or (j > i and row[i] == z))
-               for j, z in enumerate(row) if j != i):
-            raise ValueError("Ambiguous helper axis.")
-    return idx
 
 
 def _periodic_uses(angle, mutated):
@@ -182,6 +101,8 @@ def _maximum_shift(node, mutated):
 
 
 def _shifted_exp(t):
+    if t == arb.neg_inf():
+        return arb(0)
     if not t.is_finite() or t > 0:
         raise ValueError("Invalid maximum-shifted interval.")
     return t.lower().exp().union(t.upper().min(arb(0)).exp())
@@ -298,7 +219,7 @@ def _normalized_path(node, mutated):
     return dot, scale, add.args[1]
 
 
-class Interpreter(torch.fx.Interpreter, Arithmetic):
+class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
     """Track balls, tensor aliases and exact discrete indices independently."""
 
     def __init__(self, graph, dtype, units):
@@ -318,6 +239,9 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                     writes.add(aliases[node.args[0]])
             aliases[node] = base
         self.mutated = {n for n, base in aliases.items() if base in writes}
+        self.comparisons = maximum_comparisons(aliases, self.mutated)
+        self.extrema = {n: m for n in aliases if (m := subtract_extremum(n, self.mutated)) is not None}
+        self.cosines = {n for n in aliases if not self.units and cosine_guard(n, self.mutated)}
         self.log_sums = _masked_log_sums(aliases, self.mutated)
         self.winners = {n: source for n in aliases if (source := _winner_path(n, self.mutated)) is not None}
         self.recomputed = {n: source for n in aliases if (source := _saved_norm(n, self.mutated)) is not None}
@@ -356,6 +280,10 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
         self.nonnegative = set()
         self.floors = {}
         self.index_buffers = False
+        self.masks = {}
+        self.verified_masks = []
+        self.cosine_guards = []
+        self.zero_residuals = []
         return super().run(*args, **kwargs)
 
     def get_attr(self, target, args, kwargs):
@@ -411,6 +339,11 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
         self.log_sum = n in self.log_sums
         self.fresh_storage = _fresh_storage(n)
         self.result_dtype = getattr(n.meta.get("val"), "dtype", None)
+        self.inactive_fill = (n.target == torch.ops.aten.full_like.default and n not in self.mutated
+                              and n.users and all(u.target == torch.ops.aten.where.self for u in n.users))
+        self.empty_max = n not in self.mutated and empty_maximum(n, self.comparisons)
+        self.overwritten = (n.target == torch.ops.aten.full.default and n.args[1] == np.inf
+                            and len(n.users) == 1 and next(iter(n.users)).target == torch.ops.aten.index_put_.default)
         try:
             if n not in self.tables:
                 for t in torch.utils._pytree.tree_leaves(n.meta.get("val")):
@@ -420,7 +353,16 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                 self._moment(n)
                 if n in self.norm_operands:
                     self.norm_inputs[n] = self.env[n.args[self.norm_operands[n]]].copy()
-            if n in self.tables:
+            if self.complete_trace and n in self.cosines:
+                values = self.env[n.args[0]]
+                if any(not v.is_finite() for v in values.flat):
+                    raise ValueError("Unbounded normalized dot product.")
+                result = np.ones(values.shape, dtype=bool)
+                self.cosine_guards.append(n.name)
+            elif n in self.masks:
+                result = self.masks.pop(n).copy()
+                self.verified_masks.append(n.name)
+            elif n in self.tables:
                 result = self.tables[n]
             elif n.target == torch.ops.aten._to_copy.default and n.args[0] in self.tables:
                 # A cut at the VJP seed may have saved the unconverted source.
@@ -463,6 +405,17 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                 result = self.fn(self.env[n.args[0]], _shifted_exp)
             else:
                 result = super().run_node(n)
+            if n in self.comparisons:
+                args, kwargs = self.fetch_args_kwargs_from_env(n)
+                masks = maximum_masks(n, args, kwargs)
+                if masks is not None:
+                    self.masks.update({k: masks[i] for k, i in self.comparisons[n].items()})
+            if self.complete_trace and n in self.extrema:
+                axis, maximum = self.extrema[n]
+                x = self.env[n.args[0]]
+                indices = np.expand_dims(_argmin(-x if maximum else x, axis), axis)
+                np.put_along_axis(result, indices, arb(0), axis)
+                self.zero_residuals.append(n.name)
             if self.units and n in self.normalized:
                 dot, scale, eps = self.normalized[n]
                 if dot in self.norm_inputs and scale in self.norm_inputs:
@@ -494,175 +447,63 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
         op = target._schema.name.split("::")[1]
         if target._schema.is_mutable and not op.endswith("_"):
             raise ValueError("Explicit output buffers are unsupported.")
-        if kwargs.get("alpha", 1) != 1 or kwargs.get("beta", 1) != 1:
+        scaled = kwargs.get("alpha", 1) != 1
+        if kwargs.get("beta", 1) != 1 or (scaled and (op not in ("add", "sub") or self.log_sum)):
             raise ValueError("Unsupported scaled arithmetic.")
         if self.index_buffers:
-            def initialized(x):
-                if not np.ma.isMaskedArray(x):
-                    return x
-                if np.ma.is_masked(x):
-                    raise ValueError("Read from an uninitialized index buffer.")
-                return x.data
-
-            # Index offsets can be assembled by writing the initial 0
-            # and the cumulative counts through two disjoint views.
-            i = int(op in ("select", "slice", "copy_"))
-            args = (*args[:i], *torch.fx.node.map_aggregate(args[i:], initialized))
+            args = self.initialized_args(op, args)
+        result = self.layout(target, op, args, kwargs)
+        if result is not NotImplemented:
+            return result
         x = args[0]
         a = args[1] if len(args) > 1 else None
         b = args[2] if len(args) > 2 else None
-        if op in ("alias", "detach"):
-            return x
-        if op in ("clone", "lift_fresh_copy"):
-            return x.copy(order="C" if kwargs.get("memory_format") == torch.contiguous_format else "K")
-        if op in ("view", "_unsafe_view"):
-            y = x.reshape(tuple(a))
-            if self.written and x.size and not np.shares_memory(x, y):
-                raise ValueError("Reshape lost storage aliasing.")
-            return y
-        if op == "as_strided":
-            if not self.fresh_storage or len(args) != 4:
-                raise ValueError("Unverified strided alias.")
-            return _storage_view(x, a, b, args[3])
-        if op == "new_empty_strided":
-            return _dense_view(np.empty(tuple(a), dtype=object), a, b)
-        if op == "empty" and kwargs.get("dtype") == torch.int64:
-            self.index_buffers = True
-            return np.ma.masked_all(tuple(x), dtype=np.int64)
-        if op == "copy_":
-            x[...] = a
-            return x
-        if op == "roll":
-            return np.roll(x, tuple(a) if b else a[0], axis=tuple(b) if b else None)
-        if op == "t":
-            return x.T
-        if op == "transpose":
-            return x.swapaxes(a, b)
-        if op == "permute":
-            return x.transpose(tuple(a))
-        if op == "expand":
-            return np.broadcast_to(x, tuple(x.shape[i-len(a)] if s == -1 else s for i, s in enumerate(a)))
-        if op == "unsqueeze":
-            return np.expand_dims(x, a)
-        if op == "squeeze":
-            return np.squeeze(x, axis=a) if a is None or x.shape[a] == 1 else x
-        if op == "cat":
-            # ATen ignores 1D empty placeholders even on higher-rank axes.
-            pieces = [part for part in x if part.shape != (0,)]
-            return np.concatenate(pieces or x, axis=a or 0)
-        if op == "stack":
-            return np.stack(x, axis=a or 0)
-        if op in ("split", "split_with_sizes"):
-            dim = b or 0
-            cuts = range(a, x.shape[dim], a) if op == "split" else np.cumsum(a)[:-1]
-            return np.split(x, list(cuts), axis=dim)
-        if op == "unbind":
-            return tuple(np.moveaxis(x, a or 0, 0))
-        if op == "nonzero":
-            if x.dtype.kind not in "iub":
-                raise ValueError("Expected a discrete nonzero mask.")
-            return np.argwhere(x)
-        if op in ("bitwise_and", "bitwise_not", "any", "bincount", "cumsum", "sort",
-                  "repeat_interleave", "floor_divide", "remainder") or (
-                op in ("add", "sub", "mul", "eq", "ne", "lt", "le", "ge", "gt") and
-                np.asarray(x).dtype.kind in "iub" and np.asarray(a).dtype.kind in "iub"):
-            return _discrete(target, args, kwargs)
-        if op == "_to_copy" and x.dtype.kind in "iub" and kwargs.get("dtype") == self.dtype:
-            return balls(torch.from_numpy(x.copy()).to(self.dtype))
-        if op == "eye" and kwargs.get("dtype") == self.dtype:
-            return balls(torch.eye(*args, **kwargs))
-        if op == "argmin":
-            if a is None or b:
-                raise ValueError("Expected argmin along one axis without keepdim.")
-            return _argmin(x, a)
-        if op == "arange":
-            if not all(type(k) is int and abs(k) <= 2**24 for k in args):
-                raise ValueError("Expected an exactly representable integer range.")
-            if kwargs.get("dtype") not in (None, torch.int32, torch.int64, self.dtype):
-                raise ValueError("Unexpected index type.")
-            return balls(torch.arange(*args, **kwargs))
-        if op in ("zeros", "ones", "new_zeros", "new_ones", "new_full", "full", "full_like",
-                  "zeros_like", "ones_like", "scalar_tensor"):
-            shape = () if op == "scalar_tensor" else (x.shape if op.endswith("like") else
-                                                      a if op.startswith("new") else x)
-            val = (x if op == "scalar_tensor" else b if op == "new_full" else a if "full" in op
-                   else int("ones" in op))
-            if self.result_dtype is not None and not self.result_dtype.is_floating_point:
-                return balls(torch.full(tuple(shape), val, dtype=self.result_dtype))
-            return np.full(shape, self.scalar(val), dtype=object)
-        if op == "constant_pad_nd":
-            pads = [(0, 0)] * x.ndim
-            for i in range(len(a)//2):
-                pads[-1-i] = tuple(a[i*2:i*2+2])
-            crop = tuple(slice(max(0, -lo), min(hi, 0) or None) for lo, hi in pads)
-            pad = [(max(0, lo), max(0, hi)) for lo, hi in pads]
-            return np.pad(x[crop], pad, constant_values=self.scalar(b or 0))
-        if op in ("index", "embedding", "index_select", "gather"):
-            if op == "index":
-                return x[_key(a)]
-            if op == "embedding":
-                return x[a]
-            return np.take(x, b, axis=a) if op == "index_select" else np.take_along_axis(x, b, axis=a)
-        if op == "slice":
-            return x[_along(a, slice(*args[2:]), x.ndim)]
-        if op == "select":
-            # A scalar select is still an alias, including writes to offsets.
-            pos = b if b >= 0 else x.shape[a] + b
-            return x[_along(a, slice(pos, pos+1), x.ndim)].squeeze(axis=a)
-        if op == "diagonal":
-            return _diagonal(x, *args[1:])
-        if op == "diagonal_backward":
-            out = np.full(a, arb(0), dtype=object)
-            _diagonal(out, *args[2:])[...] = x
-            return out
-        if op in ("slice_backward", "select_backward"):
-            out = np.full(a, arb(0), dtype=object)
-            index = slice(*args[3:]) if op == "slice_backward" else args[3]
-            out[_along(b, index, len(a))] = x
-            return out
-        if op in ("index_put", "index_put_"):
-            out = x if op.endswith("_") else x.copy()
-            if len(args) > 3 and args[3]:
-                return self.accumulate(out, _key(a), b)
-            out[_key(a)] = b
-            return out
-        if op in ("index_add", "index_add_"):
-            dest = x if op.endswith("_") else x.copy()
-            return self.accumulate(dest, _along(a, b, x.ndim), args[3])
-        if op in ("scatter_", "scatter_add_", "scatter_add", "scatter_reduce"):
-            idx = _scatter(x, a, b)
-            if op == "scatter_":
-                if not isinstance(args[3], (int, float)):
-                    raise ValueError("Expected a scalar scatter fill.")
-                x[idx] = self.scalar(args[3])
-                return x
-            if op in ("scatter_add", "scatter_add_"):
-                dest = x if op.endswith("_") else x.copy()
-                if args[3].shape != b.shape:
-                    raise ValueError("Expected an index per scatter_add operand.")
-                return self.accumulate(dest, idx, args[3])
-            if args[4] != "amax":
-                raise ValueError("Expected a maximum.")
-            out = x.copy()
-            if not kwargs.get("include_self", True):
-                out[idx] = None
-            np.frompyfunc(lambda u, v: v if u is None else u.max(v), 2, 1).at(out, idx, args[3])
-            return out
         if op == "where":
-            return np.where(x, a, b)
+            result = np.where(x, a, b)
+            if any(isinstance(t, arb) and not t.is_finite() for t in result.flat):
+                raise ValueError("Nonfinite masked value selected.")
+            return result
         if op in ("masked_fill", "masked_fill_"):
             y = x if op.endswith("_") else x.copy()
+            if b == -np.inf and not np.any(a):
+                return y
             np.copyto(y, arb.neg_inf() if self.log_sum and b == -np.inf else self.scalar(b), where=a)
             return y
+        if op == "isnan":
+            if any(not t.is_finite() for t in x.flat):
+                raise ValueError("Unproved finiteness in a NaN guard.")
+            return np.zeros(x.shape, dtype=bool)
         if op in ("lt", "le", "ge", "gt", "eq", "ne"):
+            if op in ("ne", "eq") and type(a) is float and a == -np.inf:
+                if any(not v.is_finite() for v in x.flat):
+                    raise ValueError("Unproved finiteness for -inf comparison.")
+                return np.full(x.shape, op == "ne", dtype=bool)
             if op == "ne":
                 return np.logical_not(definite(x, self.scalar(a), operator.eq))
             return definite(x, self.scalar(a), getattr(operator, op))
-        if op == "logical_and_":
-            x &= a
+        if op in ("logical_and_", "logical_or_"):
+            if x.dtype.kind != "b" or a.dtype.kind != "b":
+                raise ValueError("Expected boolean operands.")
+            x[...] = x & a if op == "logical_and_" else x | a
             return x
-        if op in ("clamp", "clamp_min"):
-            y = x if a is None else _max(x, self.scalar(a))
+        if op in ("min", "max") and len(args) in (2, 3):
+            if not isinstance(a, int):
+                raise ValueError("Expected a reduction axis.")
+            return _extremum(x, a, b or False, op == "max")
+        if op == "maximum":
+            return _max(x, a)
+        if op in ("amax", "max") and (op == "amax" or len(args) == 1):
+            if not x.size:
+                raise ValueError("Expected a nonempty maximum.")
+            out = x
+            axes = sorted((i % x.ndim for i in a), reverse=True) if a else reversed(range(x.ndim))
+            for axis in axes:
+                out = np.frompyfunc(lambda u, v: u.max(v), 2, 1).reduce(out, axis=axis, keepdims=b or False)
+            return out
+        if op in ("clamp", "clamp_min", "clamp_max"):
+            if op == "clamp_max":
+                a, b = None, a
+            y = x if a is None else _max(self.scalar(x), self.scalar(a))
             return y if b is None else elementwise(lambda u, v: u.min(v), y, self.scalar(b))
         if op in ("mm", "bmm", "addmm"):
             return self.matmul(a, b, bias=x) if op == "addmm" else self.matmul(x, a)
@@ -676,12 +517,18 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
             value = self.scalar(a)
             if self.log_sum and self.units:
                 def plus(u, v):
+                    if op == "sub":
+                        if u == arb.neg_inf() and v.is_finite():
+                            return arb.neg_inf()
+                        return self.rounded(u - v).item()
                     if (u == arb.neg_inf() and (v.is_finite() or v == arb.neg_inf())) or (
                             v == arb.neg_inf() and u.is_finite()):
                         return arb.neg_inf()
                     return self.rounded(u + v).item()
 
                 return elementwise(plus, x, value)
+            if scaled:
+                value = self.mul(value, self.scalar(kwargs["alpha"]))
             if op == "rsub":
                 return self.add(value, x, subtract=True)
             if op == "div":
@@ -699,6 +546,12 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
         if op in ("sum", "mean"):
             return self.reduce(x, a, b or False, mean=op == "mean")
         if op == "pow":
+            if isinstance(a, np.ndarray):
+                def positive_power(base, exponent):
+                    if not base > 0:
+                        raise ValueError("Tensor exponent needs a strictly positive base.")
+                    return base ** exponent
+                return self.rounded(elementwise(positive_power, x, a), depth=self.units or 1)
             if a == 0:
                 return np.full(x.shape, arb(1), dtype=object)
             if type(a) is float and not a.is_integer():
@@ -710,14 +563,24 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                     return t ** exponent
 
                 return self.fn(x, power)
-            if a not in (1, 2, 3, 4, 5, 6):
+            if a not in range(1, 17):
                 raise ValueError("Expected a small positive integer exponent.")
             y = x
             for _ in range(int(a)-1):
                 y = self.mul(y, x)
             return y
-        if op in ("exp", "cos", "sin", "acos", "tanh", "log", "erf"):
+        if op in ("exp", "expm1", "cos", "sin", "acos", "asin", "tanh", "log", "erf"):
             return self.fn(self.scalar(x), lambda t: getattr(t, op)())
+        if op == "sinc":
+            # PyTorch uses the normalized sinc. Use an absolute budget at its roots.
+            value = elementwise(lambda t: t.sinc_pi(), x)
+            return self.rounded(value, scale=arb(1), depth=self.units or 1)
+        if op == "sgn":
+            return elementwise(lambda t: t.sgn(), x)
+        if op == "relu":
+            return _max(x, arb(0))
+        if op == "threshold_backward":
+            return np.where(definite(a, self.scalar(b), operator.gt), x, arb(0))
         if op == "tanh_backward":
             return self.mul(x, self.rounded(1 - self.mul(a, a)))
         if op == "atan2":
@@ -732,7 +595,10 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
             return self.inverse_deviation(x)
         if op == "reciprocal":
             return self.divide(arb(1), x)
-        if op in ("sigmoid", "silu", "softplus", "silu_backward", "softplus_backward", "sigmoid_backward"):
+        if op in ("gelu", "gelu_backward") and kwargs.get("approximate", "none") != "none":
+            raise ValueError("Only the exact GELU formula is supported.")
+        if op in ("sigmoid", "silu", "softplus", "gelu", "silu_backward", "softplus_backward",
+                  "gelu_backward", "sigmoid_backward"):
             return self.activate(op, args)
         if op in ("_softmax", "_softmax_backward_data"):
             return self.softmax(op, args)
