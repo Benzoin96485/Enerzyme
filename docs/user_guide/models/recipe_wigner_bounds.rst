@@ -72,6 +72,20 @@ Scope and precision
 Construct the comparison frame
 ------------------------------
 
+For TECE, set ``rotation_type: polar`` on the named Core or next to
+``sphere_backend: recursive`` inside the recipe to use a least-aligned
+axis. The default ``quaternion`` chart smoothly regularizes the edge
+length. Changing the chart leaves the recursive coefficient tables and
+inverse degree gains in place. The separate ``sphere_backend: polar``
+uses an unscaled adjoint. For a truncated expansion these choices can
+have different gains.
+
+In the recursive polar variant the checker can prove proper rotations
+with ideal tables, above the :math:`10^{-12}` length clamp and on a fixed
+smooth branch. The stored-table calculation still bounds coefficient
+errors. TECE's rotary phases also require a separate reflection check.
+Compare force drift before applying either change to a checkpoint.
+
 For the polar chart, use the exact frame itself. On unclamped unit
 directions :math:`u` the helper axis :math:`h_0` with smallest absolute
 component satisfies :math:`\|u\times h_0\|\ge\sqrt{2/3}`.

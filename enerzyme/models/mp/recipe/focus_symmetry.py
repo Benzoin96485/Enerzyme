@@ -35,7 +35,41 @@ def _order_tables(module, sphere, mode, actual):
 
 
 def check_frame(pipeline, programs):
+    from ..equivariant.rotation.wigner_cg import WignerD
+
     embed = pipeline.core.embed
+    if pipeline.named is None and isinstance(getattr(embed, "rotation", None), WignerD):
+        _check(pipeline.spec.get("sphere_backend") == embed.rotation.wigner_type,
+               "declared Wigner backend")
+    if pipeline.spec.get("sphere_backend") == "recursive":
+        from ..equivariant.cg import wigner_3j
+        from ..graph import RotationRequest
+        from .frame_bounds import _recursive_tables
+
+        sphere = next((p.sphere for p in programs.values() if p.sphere is not None), None)
+        if sphere is None or not any(op.kind in ("rotate", "rotate_inv", "rotate_transpose")
+                                     for p in programs.values() for op in p.ops):
+            return
+        layer = embed.rotation if pipeline.named is None else embed.wigner
+        _check(type(layer) is WignerD and layer.wigner_type == "recursive"
+               and layer.rotation_type == pipeline.spec.get("rotation_type", "quaternion"),
+               "recursive frame convention")
+        if layer.rotation_type != "polar":
+            return
+        _check(not {"edge_frame", "project", "_rotation_to_wigner_matrix",
+                    "_rotation_to_wigner_matrix_recursive"} & vars(layer).keys(), "polar frame methods")
+        if pipeline.named is None:
+            expected = RotationRequest(sphere.lmax, layer, sphere.mmax, sphere.edge_sign, "edge_rot_mat")
+            for p, block in zip(programs.values(), pipeline.core.blocks, strict=True):
+                if any(op.kind in ("rotate", "rotate_inv", "rotate_transpose") for op in p.ops):
+                    _check(type(block.frame) is RotationRequest and block.frame == expected, "recursive polar frame")
+        tables, _ = _recursive_tables(layer, sphere.lmax, sphere.mmax)
+        for degree, table in tables.items():
+            expected = wigner_3j(1, degree-1, degree, dtype=torch.float64, device="cpu")
+            if not table.is_meta and torch.equal(table.detach().cpu(), expected.float().to(table.dtype)):
+                expected = expected.float()
+            _table(table, expected, f"recursive polar CG_{degree}")
+        return
     if pipeline.spec.get("sphere_backend") == "polar":
         from .polar import PolarRequest
 

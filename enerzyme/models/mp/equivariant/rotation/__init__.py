@@ -46,7 +46,9 @@ def edge_rotation(unit, lmax, backend="cg", *, frame=None, mmax=None):
     if internal:
         if isinstance(backend, WignerDCalculator):
             frame = backend.cartesian_frame(build_edge_quaternion(unit))
-        elif backend == "cg" or isinstance(backend, WignerD):
+        elif isinstance(backend, WignerD):
+            frame = backend.edge_frame(unit)
+        elif backend == "cg":
             frame = init_edge_rot_mat_quaternion(unit)
         else:
             frame = init_edge_rot_mat(unit)

@@ -189,3 +189,76 @@ def test_polar_frame_cancels_a_coordinate_dependent_roll_and_its_pullback(monkey
     reflected = _forward(model, dict(data, Ra=-data["Ra"], offsets=-data["offsets"]))
     torch.testing.assert_close(reflected["E"], reference["E"], rtol=1e-10, atol=1e-10)
     torch.testing.assert_close(reflected["Fa"], -reference["Fa"], rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.parametrize("backend", ["native", "recipe", "inline"])
+def test_recursive_polar_frame_certifies_proper_rotations_only(backend):
+    from enerzyme.models.mp.precision_tables import rebuild_precision_tables
+    from test_model_symmetry import _batch, _entry, _forward
+
+    torch.manual_seed(10)
+    if backend == "inline":
+        spec = _entry("tece")["build_params"]["recipe"]
+        model = _model("tece", recipe=dict(spec, rotation_type="polar"))
+    else:
+        model = _model("tece", backend, rotation_type="polar")
+    model = rebuild_precision_tables(model)[0].eval()
+    report = analyze_symmetry(model, frame_min_length=1.)
+    require_symmetry(report, "SE(3)", "permutation", output="Fa")
+    assert report["outputs"]["Fa"]["checks"]["inversion"] == "violated"
+    frame, = report["frame_bounds"]
+    assert frame["chart"] == "polar" and frame["backend"] == "recursive"
+    assert frame["degrees"][2]["geometry"] == 0 and frame["value_bound"] < 1.e-13
+    data = _batch()
+    rotation, _ = torch.linalg.qr(torch.randn(3, 3, dtype=torch.double))
+    rotation[:, -1] *= rotation.det().sign()
+    a = _forward(model, data)
+    b = _forward(model, dict(data, Ra=data["Ra"] @ rotation, offsets=data["offsets"] @ rotation))
+    torch.testing.assert_close(a["E"], b["E"], rtol=1.e-11, atol=1.e-11)
+    torch.testing.assert_close(a["Fa"] @ rotation, b["Fa"], rtol=1.e-11, atol=1.e-11)
+
+    layer = model.embed.rotation if backend == "inline" else model.embed.wigner
+    layer.CG_2[0, 0, 1] += .001
+    with pytest.raises(ValueError, match="recursive polar CG_2"):
+        require_symmetry(analyze_symmetry(model), "rotation")
+
+
+def test_polar_recursion_preserves_the_degree_gain_but_rejects_partial_gains():
+    from enerzyme.models.mp.equivariant.rotation import WignerD, edge_rotation
+
+    model = _model("tece", "native", rotation_type="polar", mmax=1)
+    report = analyze_symmetry(model, frame_min_length=1.)
+    require_symmetry(report, "rotation")
+    bound, = report["frame_bounds"]
+    assert bound["inverse"]["degrees"][2]["gain_max"] == pytest.approx((5/3)**.5)
+    rotation = model.embed.wigner
+    unit = torch.eye(3, dtype=torch.double)
+    frame = rotation.edge_frame(unit)
+    torch.testing.assert_close(frame[:, 1], unit)
+    torch.testing.assert_close(torch.linalg.det(frame), torch.ones(3, dtype=torch.double))
+    for a, b in zip(rotation.get_wigner(unit), edge_rotation(unit, 2, rotation, mmax=1)):
+        torch.testing.assert_close(a, b)
+    rotation.wigner_inv_rescale[0, 6, 2] += .1
+    with pytest.raises(ValueError, match="single inverse gain"):
+        require_symmetry(analyze_symmetry(model), "rotation")
+    with pytest.raises(ValueError, match="rotation_type"):
+        WignerD(1, 2, wigner_type="direct", rotation_type="polar")
+
+
+def test_recursive_chart_schema_and_stale_binding():
+    from enerzyme.models.mp.recipe import check_recipe
+
+    model = _model("tece")
+    spec = model.recipe_spec
+    spec["rotation_type"] = "polar"
+    with pytest.raises(ValueError, match="recursive frame convention"):
+        require_symmetry(analyze_symmetry(model), "rotation")
+    check_recipe(spec)
+    invalid = dict(spec, sphere_backend="fused")
+    with pytest.raises(ValueError, match="rotation_type"):
+        check_recipe(invalid)
+    jsonschema = pytest.importorskip("jsonschema")
+    schema = json.loads((HERE / "recipe.schema.json").read_text())
+    jsonschema.validate(spec, schema)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(invalid, schema)

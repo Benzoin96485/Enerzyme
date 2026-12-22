@@ -838,7 +838,8 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
                     premises = site["inputs"]
                 if op.kind in _FRAME_OPS:
                     backend = spec.get("sphere_backend", "fused")
-                    if backend in ("recursive", "quaternion"):
+                    polar_recursive = backend == "recursive" and spec.get("rotation_type") == "polar"
+                    if not polar_recursive and backend in ("recursive", "quaternion"):
                         issue = ("conditional", ("rotation", "inversion"),
                                  "Smooth quaternion normalization needs exact axis alignment and orthogonality. "
                                  "A positive epsilon perturbs both identities.")
@@ -855,7 +856,7 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
                                      "The retained-row inverse gain scales only part of a global degree. "
                                      "It does not commute with rotations mixing retained and omitted orders. "
                                      "Use inverse_rescale=degree for a uniform gain within every degree.")
-                    elif backend not in ("polar", "fused"):
+                    elif not polar_recursive and backend not in ("polar", "fused"):
                         rule, issue = None, ("unknown", ACTIONS, "Unverified edge frame convention.")
                 literal = op.literal
                 if op.kind == "rotate_inv" and spec.get("sphere_backend") == "quaternion":
@@ -868,6 +869,8 @@ def _trace(spec, state, programs, values, pipeline=None, *, quadrature, sites=No
                                    f"blocks.{name}.{position}", op.kind, rule, issue, literal, premises=premises)
                 if op.kind in _FRAME_OPS:
                     values[env[out]]["frame_backend"] = backend
+                    if polar_recursive:
+                        values[env[out]]["rotation_type"] = "polar"
                 if rows.padding(op, values, inputs):
                     values[env[out]]["zero_on_padding"] = True
                 if site is not None:
@@ -933,11 +936,12 @@ def _frame_evidence(report):
         "forces must track the coordinates differentiably, away from chart singularities and clamps."
     )
     report["frames"] = dict(group="SO(2)", independent_per_edge=True, **report["graph"]["sphere"])
-    if any(v.get("frame_backend") == "polar" for v in values.values()):
+    scaled_polar = any(v.get("rotation_type") == "polar" for v in values.values())
+    if scaled_polar or any(v.get("frame_backend") == "polar" for v in values.values()):
         report["frames"]["polar"] = dict(
-            axis="y", order_pairs=["+m", "-m"], inverse="adjoint",
+            axis="y", order_pairs=["+m", "-m"], inverse="degree_scaled_adjoint" if scaled_polar else "adjoint",
             proof="The least-aligned helper gives a proper frame. Any other choice differs by a roll. "
-                  "Selecting whole signed pairs and applying the adjoint intertwine this action.",
+                  "Selecting whole signed pairs, applying the adjoint and uniform degree gains intertwine it.",
         )
         report["assumptions"].append(
             "Polar frames require bond lengths above the 1e-12 unit-direction clamp and ideal CG tables. "

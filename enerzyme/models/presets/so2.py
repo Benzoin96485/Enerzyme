@@ -674,6 +674,7 @@ def tece(
     wigner_type: Literal["recursive", "direct"] = "recursive",
     bias: bool = True,
     agnostic_product: bool = False,
+    rotation_type: Literal["quaternion", "polar"] = "quaternion",
 ):
     """Compose edge updates, uvSO(2) interactions and cluster-expansion products."""
     from e3nn.o3 import Irreps, SphericalHarmonics
@@ -721,7 +722,7 @@ def tece(
         normalization="component",
     )
     wigner = WignerD(
-        mmax=mmax, lmax=Lmax, wigner_type=wigner_type
+        mmax=mmax, lmax=Lmax, wigner_type=wigner_type, rotation_type=rotation_type
     )
 
     edge_embedding_mod = EDGE_EMBEDDING[edge_embedding](

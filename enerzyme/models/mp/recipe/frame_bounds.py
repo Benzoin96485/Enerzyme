@@ -250,9 +250,10 @@ def model_frame_bounds(core, report, min_length):
                 bound = wigner_frame_bound(min_length, degree, polar=backend == "polar", coefficients=tables)
                 gains = [[Fraction(1)]]*(degree+1)
             elif backend == "recursive":
-                tables, gains = _recursive_tables(getattr(core.embed, "rotation", None)
-                                                  or getattr(core.embed, "wigner", None), degree, order)
-                bound = wigner_frame_bound(min_length, degree, coefficients=tables)
+                layer = getattr(core.embed, "rotation", None) or getattr(core.embed, "wigner", None)
+                tables, gains = _recursive_tables(layer, degree, order)
+                bound = wigner_frame_bound(min_length, degree, coefficients=tables,
+                                           polar=layer.rotation_type == "polar")
             elif backend == "quaternion":
                 if degree not in (1, 2):
                     raise ValueError("Quaternion JD comparison requires degree one or two.")

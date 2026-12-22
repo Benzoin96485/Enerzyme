@@ -6,6 +6,9 @@
   "required": ["schema", "channels", "num_rbf", "cutoff", "edge_convention", "vectors", "blocks", "schedule"],
   "dependentRequired": {"sphere_backend": ["sphere"], "sphere_channels": ["sphere"]},
   "dependentSchemas": {
+    "rotation_type": {"required": ["sphere_backend"], "properties": {
+      "schema": {"const": 2}, "sphere_backend": {"const": "recursive"}
+    }},
     "inverse_rescale": {"required": ["sphere_backend"], "properties": {
       "schema": {"const": 2}, "sphere_backend": {"const": "quaternion"}
     }},
@@ -86,6 +89,7 @@
       }
     },
     "inverse_rescale": {"enum": ["retained", "degree"]},
+    "rotation_type": {"enum": ["quaternion", "polar"]},
     "sphere_backend": {"enum": ["fused", "recursive", "direct", "quaternion", "polar"]},
     "harmonics_sign": {"enum": [-1, 1]},
     "normalize_harmonics": {"type": "boolean"},

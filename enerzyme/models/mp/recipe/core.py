@@ -641,7 +641,8 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
         else:
             from ..equivariant import WignerD
 
-            rotation = WignerD(sphere.mmax, sphere.lmax, wigner_type=backend)
+            rotation = WignerD(sphere.mmax, sphere.lmax, wigner_type=backend,
+                               rotation_type=spec.get("rotation_type", "quaternion"))
         if frame is None:
             frame = RotationRequest(sphere.lmax, rotation, sphere.mmax, sphere.edge_sign, "edge_rot_mat")
     calls = Counter(spec["schedule"])
@@ -945,6 +946,7 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
                     "multipoles",
                     "sphc",
                     "sphere_backend",
+                    "rotation_type",
                     "inverse_rescale",
                     "sphere_channels",
                     "harmonics_sign",

@@ -182,6 +182,9 @@ def check_options(spec):
     if "inverse_rescale" in spec:
         _require(spec.get("sphere_backend") == "quaternion" and spec["inverse_rescale"] in ("retained", "degree"),
                  "inverse_rescale requires a quaternion sphere and either retained or degree")
+    if "rotation_type" in spec:
+        _require(spec.get("sphere_backend") == "recursive" and spec["rotation_type"] in ("quaternion", "polar"),
+                 "rotation_type requires the recursive sphere backend and either quaternion or polar")
     if "sphere_backend" in spec:
         _require(
             "sphere" in spec and spec["sphere_backend"] in ("fused", "recursive", "direct", "quaternion", "polar"),
