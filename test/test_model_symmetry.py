@@ -371,3 +371,22 @@ def test_model_cli_and_output_selection(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit) as error:
         main()
     assert error.value.code == 2 and "unknown model output" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["recipe_facto", "recipe_gemnet", "recipe_gemnet_q", "recipes/electronic"])
+def test_geometry_and_electronic_paths_have_gradient_contracts(name):
+    from enerzyme.certification import load_model
+
+    model = load_model(CONFIG/f"{name}.yaml", init_seed=42)
+    report = analyze_symmetry(model)
+    assert report["derivatives"]["gradient_consistency"] == "certified"
+    if name == "recipe_facto":
+        embed = next(m for m in model.pre_sequence if type(m) is L.FACTOAtomEmbedding)
+        embed.projection.embedding_table = lambda: torch.zeros(94, 64)
+    elif "gemnet" in name:
+        radial = next(m for m in model.pre_sequence if type(m) is L.SphericalBesselRadialLayer)
+        radial.num_rbf += 1
+    else:
+        model._name_mapping["charge_embedding"] = "Ra"
+    stale = analyze_symmetry(model)
+    assert stale["derivatives"]["gradient_consistency"] == "unknown"

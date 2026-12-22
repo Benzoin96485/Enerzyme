@@ -10,6 +10,7 @@ from .calibration import _copy_model
 
 def _grids(model):
     from .equivariant.s2.grid import SO3Grid
+    from .equivariant.s2.sample_readout import SphereSampleReadout, _sample_tables
     from .recipe.spherical import _GridMap
 
     @lru_cache(maxsize=None)
@@ -18,6 +19,13 @@ def _grids(model):
                        rescale_by_mmax=rescale, use_m_primary=local, table_dtype=dtype)
 
     for prefix, layer in model.named_modules():
+        if type(layer) is SphereSampleReadout and layer.quadrature == "lebedev":
+            tables = _sample_tables("lebedev", layer.num_sphere_samples, layer.lmax)
+            for attr, new in zip(("sphere_points", "integration_weights", "sphharm_weights"), tables):
+                current = getattr(layer, attr)
+                if current is not None:
+                    yield "lebedev", prefix, attr, current, new.float(), new
+            continue
         if type(layer) is SO3Grid:
             spec = (layer.lmax, layer.mmax, layer.normalization,
                     (layer.lat_resolution, layer.long_resolution),

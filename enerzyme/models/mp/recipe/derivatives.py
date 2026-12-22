@@ -22,10 +22,11 @@ _CHAIN = frozenset("""
     model_input initial input feature ReadoutHead RandomAtomEmbedding OneHotAtomEmbedding
     NuclearEmbedding ElectronicEmbedding AtomicStateEmbeddingLayer ChargeSpinEmbeddingLayer GatherAtomEmbedding
     ZBLRepulsionEnergyLayer ScreenedZBLRepulsionEnergyLayer StandardZBLRepulsionEnergyLayer
-    HirshfeldReadout TSQDODispersionEnergyLayer FACTORadialLayer FACTOEnergyReadout
+    HirshfeldReadout TSQDODispersionEnergyLayer FACTORadialLayer FACTOEnergyReadout FACTOAtomEmbedding
     IsolatedAtomResidualLayer RadialWindowLayer RoleReadout
     DistanceLayer RangeSeparationLayer GaussianRBFLayer BesselRBFLayer EdgeEnvelopeLayer ExpNormalSmearing
     BernsteinRBFLayer SphericalBesselRBFLayer ExponentialGaussianRBFLayer ExponentialBernsteinRBFLayer
+    SphericalBesselRadialLayer final SphereSampleReadout EquiformerV2FeedForwardReadout
     residual_stack residual_mlp per_block sum_taps learned_sum vector_rejection performer GrimmeD4EnergyLayer
     BiKNNGeometryLayer slot_gather slot_split slot_join slot_mean slot_reverse slot_invariants
     slot_attention sinc_attention learned_scale mps_phase complex_contract rotary
@@ -255,7 +256,7 @@ def analyze_derivatives(report):
                 or focus or fractional or node["operation"] in (
                     "GRACERadialLayer", "performer", "GrimmeD4EnergyLayer",
                     "slot_invariants", "mps_phase", "complex_contract",
-                    "channel_max", "SubgraphRadialLayer", "CAMPRadialLayer", "cartesian_dyad",
+                    "channel_max", "SubgraphRadialLayer", "SphericalBesselRadialLayer", "CAMPRadialLayer", "cartesian_dyad",
                     "DPA3RadialLayer", "DPA4RadialLayer", "DPA4CRadialLayer", "HyFFRadialLayer",
                     "clamp", "where_lt", "switch_window", "degree_rms")):
             result["continuity"]["sites"].append(key)

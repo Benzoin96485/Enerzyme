@@ -35,7 +35,7 @@ from ..nn.guards import can_inline
 from ..nn.mlp import DenseLayer, GatedMLP, ResidualLayer, ResidualMLP, ResidualStack, VariancePreservingMLP
 from ..update import ResidualUpdate
 from .bind import _scalar_source, _ScalarStep, _vector_source, _VectorStep
-from . import neighbors, physical_symmetry
+from . import neighbors, physical_symmetry, spherical_readout
 from .core import (RecipeBlock, _EdgeOutput, _ElementEmbed, _FeatureOutputs, _FragmentEmbed,
                    _NeighborhoodEmbed, _RecipeEmbed, _ReferenceHead, _SpinBlock, _SpinEmbed,
                    _RoutedBlock, _BiKNNEmbed)
@@ -56,6 +56,9 @@ _ASSUMPTIONS = [
 ]
 _RULES = {
     **physical_symmetry.RULES,
+    "sphere_invariant": "Only degree zero contributes, directly or by exact integration of an affine head.",
+    "sphere_finite": "Apply the same scalar head at every node and evaluate it on a fixed sphere grid.",
+    "sphere_antipodal": "Matching antipodal quadrature terms exchange under inversion.",
     "role_readout": "Apply separate scalar heads within each partition, then restore the original atom order.",
     "biknn": "Select neighbors by scalar distance. The resulting table contains both scalar and angular features.",
     "raw": "Coordinates transform as points. Offsets are polar vectors. Labels and row maps reindex.",
@@ -104,6 +107,7 @@ _SCALAR_MODULES = (nn.Sequential, nn.ModuleList, nn.Linear, DenseLayer, Swish, S
                    ReluLike, TanhLike, nn.Sigmoid, GatedMLP, VariancePreservingMLP,
                    ResidualLayer, ResidualMLP, ResidualStack, nn.Dropout, _IdentityResidual)
 _LAYER_RULE = {
+    L.SphereSampleReadout: "sphere", L.EquiformerV2FeedForwardReadout: "sphere",
     **physical_symmetry.LAYERS, L.PENNeRadialLayer: "radial",
     L.PairGaussianRBFLayer: "pair_radial", L.RoleReadout: "role_readout", BiKNNGeometryLayer: "biknn",
     L.DistanceLayer: "distance", L.RangeSeparationLayer: "range",
@@ -171,6 +175,12 @@ def _scalar_maps(module):
 
 def _embedding_contract(layer):
     """Check the live scalar paths, including user-selectable activation factories."""
+    if type(layer) is L.FACTOAtomEmbedding:
+        from ...facto.descriptors import DescriptorProjection
+
+        return (type(layer.projection) is DescriptorProjection
+                and "embedding_table" not in vars(layer.projection)
+                and type(layer.projection.linear) is nn.Linear and layer._input_fields == {"Za"})
     if type(layer) is L.NuclearEmbedding:
         return ("_table" not in vars(layer) and
                 (not layer.use_electron_config or type(layer.config_linear) is nn.Linear))
@@ -455,6 +465,9 @@ def _layer_rule(layer):
         return None
     if not all(_standard(m) for m in layer.modules()):
         return None
+    if rule == "sphere":
+        kind = spherical_readout.contract(layer, _scalar_maps)
+        return "sphere_" + kind if kind else None
     if rule == "role_readout" and not (
         len(layer.heads) == 2 and layer._output_fields <= {"Ea", "Qa"}
         and all(type(h) is L.SimpleReadout and _scalar_maps(h.head) for h in layer.heads)
@@ -516,6 +529,10 @@ def _layer_rule(layer):
         if any(s not in allowed for s in projection.bias_slices):
             return None
     if type(layer) is PathRadialLayer and type(layer.basis) is not SphericalFourierBesselBasis:
+        return None
+    if type(layer) is L.SphericalBesselRadialLayer and (
+            type(layer.basis) is not SphericalBesselRadial or layer._input_fields != {"Dij_sr"}
+            or layer.basis.num_radial * layer.basis.angular_dim != layer.num_rbf):
         return None
     if type(layer) is SubgraphRadialLayer and (
             type(layer.basis) is not SphericalBesselRadial or layer._output_fields != {layer.field}):
@@ -629,6 +646,10 @@ class _Pipeline:
                 if role == "electron_embedding":
                     expected = role
             inputs[k] = self.read(layer, k, location, expected=expected)
+        if rule and rule.startswith("sphere_"):
+            source = self.values[inputs["atom_sphere_feature"]]
+            _expect(source["port"] == asdict(spherical_readout.input_port(layer)),
+                    "Spherical readout needs a single matching full degree-major node field.")
         if rule == "weighted_coulomb":
             port = self.values[inputs["charge_channels"]]["port"]
             weights = layer.layer_weights
@@ -687,6 +708,9 @@ class _Pipeline:
             issue = None
             if rule is None:
                 issue = ("unknown", ACTIONS, f"No verified layer contract for {info['operation']} producing {target}.")
+            elif rule in ("sphere_finite", "sphere_antipodal"):
+                actions = ("rotation",) if rule == "sphere_antipodal" else ("rotation", "inversion")
+                issue = ("unknown", actions, "The finite sphere grid has no exact integration rule for this head.")
             elif physical:
                 issue = problem
                 if issue is None and field == "dipole":
@@ -862,10 +886,14 @@ class _Pipeline:
                     self.values[k]["port"] == asdict(Port("node", "0e", 1)) for k in keys):
                 return keys, "channels", None
             return keys, None, ("unknown", ACTIONS, "Expected two scalar virtual-site inputs.")
+        if name in ("charge_embedding", "spin_embedding"):
+            role = self.fields.get(self.core._name_mapping.get(name, name), (None,))[0]
+            expected = "electron_embedding" if role == "electron_embedding" else name
+            return provider([self.read(self.core, name, "Core", expected=expected)])
         if name == "rbf" and self.binding is not None:
             source = self.binding.get("radial_sources", {}).get(name, name)
             return provider([self.read(self.core, source, "Core", expected="rbf")])
-        if name in ("rbf", "atom_embedding", "edge_embedding", "edge_radial_features", "charge_embedding"):
+        if name in ("rbf", "atom_embedding", "edge_embedding", "edge_radial_features"):
             return provider([read(name)])
         if name == "atom_vector_embedding":
             if self.core._name_mapping.get(name, name) not in self.fields:

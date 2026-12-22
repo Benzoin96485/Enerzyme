@@ -2,27 +2,26 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+import subprocess
 import sys
 
+import pytest
 import torch
 
-sys.path.extend(["..", "."])
+CONFIG = Path(__file__).resolve().parents[1] / "enerzyme/config"
 
 
 def test_so3_import_does_not_require_layers_cycle():
     """``so3`` package init must stay free of eager SphereSampleReadout import."""
-    import importlib
-
-    for name in list(sys.modules):
-        if name.startswith("enerzyme.models"):
-            del sys.modules[name]
-
-    so3 = importlib.import_module("enerzyme.models.mp.equivariant")
-    assert "SphereSampleReadout" not in so3.__dict__
-    # Lazy export still works for callers / tests.
-    assert so3.SphereSampleReadout.__name__ == "SphereSampleReadout"
-    layers = importlib.import_module("enerzyme.models.layers")
-    assert layers.SphereSampleReadout is so3.SphereSampleReadout
+    # A full module reset invalidates exact class identities in other tests.
+    subprocess.run([sys.executable, "-c", """
+import enerzyme.models.mp.equivariant as so3
+assert "SphereSampleReadout" not in so3.__dict__
+assert so3.SphereSampleReadout.__name__ == "SphereSampleReadout"
+import enerzyme.models.layers as layers
+assert layers.SphereSampleReadout is so3.SphereSampleReadout
+"""], check=True, cwd=CONFIG.parents[1])
 
 
 def test_sphere_sample_readout_scalar_shapes():
@@ -198,3 +197,117 @@ def test_sphere_sample_with_core_energy_rotation_invariance():
     )
     e1 = readout.get_output(atom_sphere_feature=out1["atom_sphere_feature"])["Ea"]
     assert torch.allclose(e0, e1, atol=1e-4, rtol=1e-4)
+
+
+def _head(**kwargs):
+    from enerzyme.models.mp.equivariant import SphereSampleReadout
+
+    return SphereSampleReadout({"Ea"}, [], lmax=1, sphere_channels=1, **kwargs).double()
+
+
+def test_legacy_checkpoint_and_explicit_lebedev():
+    from enerzyme.models.mp.precision_tables import rebuild_precision_tables
+
+    legacy = _head()
+    assert legacy.num_sphere_samples == 128 and "integration_weights" not in legacy.state_dict()
+    _head(quadrature="fibonacci").load_state_dict(legacy.state_dict())
+    new = _head(quadrature="lebedev")
+    assert new.num_sphere_samples == 110
+    with pytest.raises(RuntimeError, match="integration_weights"):
+        new.load_state_dict(_head(num_sphere_samples=110).state_dict())
+    with pytest.raises(RuntimeError, match="integration_weights"):
+        _head(num_sphere_samples=110).load_state_dict(new.state_dict())
+    # A failing torch load can already have copied some buffers.
+    new = _head(quadrature="lebedev")
+    canonical = new.sphharm_weights.clone()
+    new.float()
+    restored, report = rebuild_precision_tables(new)
+    assert torch.equal(canonical, restored.sphharm_weights)
+    assert {item["kind"] for item in report["changes"]} == {"lebedev"}
+    new.integration_weights[0] += .001
+    restored, report = rebuild_precision_tables(new)
+    assert torch.equal(new.integration_weights.double(), restored.integration_weights)
+    assert report["unmatched"] == ["integration_weights"]
+
+
+@pytest.mark.parametrize("kwargs", [
+    dict(quadrature="missing"), dict(quadrature="lebedev", num_sphere_samples=128),
+    dict(num_sphere_samples=0), dict(num_sphere_samples=1.5), dict(num_sphere_samples=True),
+])
+def test_invalid_quadrature(kwargs):
+    with pytest.raises(ValueError):
+        _head(**kwargs)
+
+
+def test_weighted_scalar_and_vector_quadrature():
+    head = _head(quadrature="lebedev", num_sphere_samples=14, head_type="dense",
+                 vector_output_fields={"vector"}, use_bias=False)
+    for parameter in head.parameters():
+        parameter.data.fill_(1.)
+    x = torch.randn(2, 4, 1, dtype=torch.double, requires_grad=True)
+    values = head.get_output(x)
+    # Integral of n_i n_j is delta_ij / 3 with probability normalization.
+    torch.testing.assert_close(values["Ea"], x[:, 0, 0] / (4*torch.pi)**.5)
+    torch.testing.assert_close(values["vector"], x[:, 1:, 0] / (12*torch.pi)**.5)
+    assert torch.autograd.gradcheck(lambda x: tuple(head.get_output(x).values()), (x,))
+
+
+def test_l1_nonlinear_readout_has_a_finite_grid_residual():
+    from scripts.audits.escn_readout import native
+
+    old = native("fibonacci", 128)
+    new = native("lebedev", 110)
+    assert old["rotation_gradient"] > 1.e-5 and old["inversion_gradient"] > 1.e-6
+    assert new["rotation_gradient"] < 1.e-13
+    assert abs(old["energy"]-new["energy"]) > 1.e-6
+
+
+def _report(model):
+    from enerzyme.models.mp.recipe import analyze_symmetry
+
+    report = analyze_symmetry(model)
+    return report["values"]["post_sequence[0].Ea"], report["derivatives"]["gradient_consistency"]
+
+
+def test_finite_quadrature_and_energy_gradient_are_separate_contracts():
+    from enerzyme.certification import load_model
+    from enerzyme.models.mp.equivariant import SphereSampleReadout
+
+    model = load_model(CONFIG/"escn_sphere_readout_example.yaml", init_seed=42)
+    node, gradient = _report(model)
+    assert node["issue"]["actions"] == ["rotation", "inversion"] and gradient == "certified"
+    for head, rule in (("escn_mlp", "sphere_antipodal"), ("dense", "sphere_invariant")):
+        readout = SphereSampleReadout({"Ea", "Qa"}, [model], head_type=head, quadrature="lebedev")
+        model.post_sequence[0] = readout.eval()
+        node, gradient = _report(model)
+        assert node["rule"] == rule and gradient == "certified"
+        if head == "escn_mlp":
+            assert node["issue"]["actions"] == ["rotation"]
+        else:
+            assert "issue" not in node
+        readout.sphharm_weights[0, 1] += .1
+        node, gradient = _report(model)
+        assert node["rule"] is None and gradient == "unknown"
+    readout._sample = lambda x: x.detach()
+    assert _report(model)[1] == "unknown"
+
+
+def test_ffn_scalar_is_independent_of_higher_degrees():
+    from enerzyme.certification import load_model
+
+    model = load_model(CONFIG/"equiformer_v2_ffn_readout_example.yaml", init_seed=42).double()
+    layer = model.post_sequence[0]
+    node, gradient = _report(model)
+    assert node["rule"] == "sphere_invariant" and "issue" not in node
+    assert gradient == "conditional"  # There is a separate detached max in the Core.
+    x = torch.randn(2, 9, layer.sphere_channels, dtype=torch.double, requires_grad=True)
+    y = layer.get_output(x)["Ea"]
+    h = layer.ffn
+    expected = torch.nn.functional.linear(torch.nn.functional.silu(h.gating_linear(x[:, 0])),
+                                          h.so3_linear_2.weight[0], h.so3_linear_2.bias)
+    torch.testing.assert_close(y, expected.flatten())
+    actual, = torch.autograd.grad(y.sum(), x)
+    assert not actual[:, 1:].count_nonzero() and actual[:, 0].count_nonzero()
+    h.s2_act.scalar_act = torch.nn.Identity()
+    node, gradient = _report(model)
+    assert node["rule"] is None and gradient == "unknown"

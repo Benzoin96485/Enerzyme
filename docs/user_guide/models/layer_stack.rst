@@ -205,7 +205,37 @@ direct force head). Opt-in :code:`SphereSampleReadout` integrates
 pattern) into any named atomic scalar fields (:code:`Ea`, :code:`Qa`, …); use
 :code:`vector_output_fields: [Fa]` (and omit :code:`Force`) for the paper-style
 direct vector path. See :code:`enerzyme/config/escn_sphere_readout_example.yaml`.
-Do not confuse with :code:`uma_qs` (Meta UMA under :code:`esen/`) or with :code:`esen` (native Fu et al. 2025).
+
+For a spherical field with coefficients :math:`x_{i\ell m}`, the sampled
+head computes
+
+.. math::
+
+   z_{is} = \sum_{\ell,m} Y_{\ell m}(p_s)\,x_{i\ell m}, \qquad
+   E_i = \sum_s w_s h(z_{is}), \qquad
+   v_i = \sum_s w_s g(z_{is})\,p_s .
+
+The original head uses 128 density-scaled Fibonacci points :math:`p_s`
+and uniform weights. To evaluate an alternative quadrature, replace
+the entire ``SphereSampleReadout`` entry in the example with
+
+.. code-block:: yaml
+
+   - name: SphereSampleReadout
+     params:
+       output_fields: [Ea, Qa]
+       head_type: escn_mlp
+       quadrature: lebedev
+       num_sphere_samples: 110
+
+This rule uses unit directions with separate weights and integrates
+polynomials through degree 17. A SiLU head has no general finite bandwidth.
+Its rotation residual can shrink considerably even when the predicted force
+also shifts. Check both on held-out configurations. Keep the original rule
+for old checkpoints. For a controlled experiment, copy the learned
+``scalar_head`` and any ``vector_heads`` into a fresh head and retain its own
+quadrature buffers. The optional vector output has no energy-gradient
+guarantee. The usual ``Force`` layer differentiates the sampled scalar energy.
 
 eSEN
 ----
@@ -224,6 +254,11 @@ applies the paper sphere FFN energy head to :code:`atom_sphere_feature` after an
 **EquiformerV2** Core (it looks up :code:`SO3_grid` on that Core and is **not**
 wired for :code:`EquiformerV3Core` / :code:`E2FormerCore`; use :code:`SimpleReadout`
 with those for now).
+With a single resolution and the default separable V2 activation, the
+degree-zero output of this head is
+:math:`W^{(2)}_0 \operatorname{SiLU}(W_g x_{i00} + b_g) + b^{(2)}`.
+The grid branch only supplies higher degrees here. Grid operations inside
+the Core require independent checks.
 Shared :code:`so3` primitives provide component-normalized
 grids, :code:`mmax < lmax` rotate-back rescale, and EquiformerV3 additions
 (merged LN, SwiGLU-S², :code:`PolynomialEnvelope` / :code:`GraphSoftmax`).
