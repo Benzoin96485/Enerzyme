@@ -7,6 +7,10 @@ execution policy may move it away from a reference. Both tests use the
 norm over **all atoms and components**. A per-component MAE has a
 different scale.
 
+For a command-line walkthrough using bundled data see
+:doc:`recipe_certification`. To compare policies under a joint risk
+budget, follow :doc:`recipe_rotation_selection`.
+
 Compare a model with a reference
 --------------------------------
 

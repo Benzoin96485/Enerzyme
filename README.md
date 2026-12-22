@@ -75,6 +75,8 @@ The [architecture registry](enerzyme/models/presets/builtin.py) maps each YAML n
 
 ### Choosing and optimizing a model
 
+- **Check a potential.** Run `enerzyme certify schnet --gradient-consistency` after installation. The [water walkthrough](docs/user_guide/models/recipe_certification.rst) compares energies and forces before and after a rotation. [Select inference precision](docs/user_guide/models/recipe_rotation_selection.rst) under separate rotation and prediction-change budgets.
+
 - **Use a named model.** Keep `architecture`, `layers` and `Core.params`. [Run a two-interaction PaiNN](example/L3-COMT-aselmdb-smoke/config/train_otf_batch_painn.yaml) or follow the [guide to optional compiler settings](docs/user_guide/models/named_models.rst). Inspect your own configuration with `python -m enerzyme.models.mp.recipe train.yaml --ff FF01`.
 - **Design a new interaction.** The [compiler tutorial](docs/user_guide/models/recipe_tutorial.rst) walks through scalar messages, vectors, attention and SO(2) rotations. [Combine the last two in one YAML file](example/compiler/attention_so2.yaml) and run an [executable check of energies, forces and gradients](example/compiler/verify.py).
 

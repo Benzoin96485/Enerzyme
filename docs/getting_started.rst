@@ -1,6 +1,10 @@
 Getting Started
 ===============
 
+To try Enerzyme on the CPU before training a model, follow
+:doc:`user_guide/models/recipe_certification`. It uses a small water
+example shipped with the package and starts with a single command.
+
 Enerzyme trains neural network potentials (NNPs) for enzymatic and molecular systems, then uses them for prediction, simulation, and active learning. The tutorials below follow a typical workflow:
 
 .. code-block:: text

@@ -7,6 +7,8 @@ implementation drops a coordinate derivative. Conversely, an exactly
 differentiated energy can depend on orientation. Start with
 :doc:`recipe_symmetry` for the source contracts. The two diagnostics below
 leave those verdicts unchanged.
+For working ``enerzyme certify`` commands and the optional dependencies
+see :doc:`recipe_certification`.
 
 Replay a missing coordinate derivative
 ---------------------------------------

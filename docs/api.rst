@@ -1,6 +1,32 @@
 API Documentation
 =================
 
+Offline model checks
+--------------------
+
+For examples see :doc:`user_guide/models/recipe_certification` and
+:doc:`user_guide/models/recipe_rotation_selection`.
+
+.. autofunction:: enerzyme.certify
+
+.. autofunction:: enerzyme.certify_frames
+
+.. autoclass:: enerzyme.certification.CertificationReport
+   :members: summary, to_dict, to_json
+
+.. autofunction:: enerzyme.certification.load_model
+
+.. autofunction:: enerzyme.certification.molecular_graph
+
+.. autofunction:: enerzyme.compile_rotation_precision
+
+.. autofunction:: enerzyme.apply_rotation_precision
+
+.. autofunction:: enerzyme.diagnostics.benchmark
+
+Package reference
+-----------------
+
 .. autosummary::
    :toctree: autosummary
    :recursive:

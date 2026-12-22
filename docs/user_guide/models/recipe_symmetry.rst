@@ -7,6 +7,8 @@ both fit in a scalar port. Only the length stays fixed under every
 rotation. The source checker follows the computations that produce each
 field and tests the required transformation laws separately.
 For an assembled force field, go to :ref:`model-symmetry`.
+For a first CLI check on either implementation of a named Core,
+follow :doc:`recipe_certification`.
 
 Inspect a recipe
 ----------------

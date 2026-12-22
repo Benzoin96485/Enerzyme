@@ -8,6 +8,9 @@ Use :doc:`user_guide/models/named_models` to tune a preset or follow
 :doc:`user_guide/models/recipe_tutorial` to write your own network.
 The :doc:`user_guide/models/recipe_operators` index links each instruction
 to its equation and a complete configuration.
+Use :doc:`user_guide/models/recipe_certification` to check a trained
+model or :doc:`user_guide/models/recipe_rotation_selection` to choose
+an inference precision on your device.
 
 .. toctree::
    :maxdepth: 2
@@ -33,6 +36,8 @@ to its equation and a complete configuration.
    user_guide/models/modelhub_reference
    user_guide/models/layer_stack
    user_guide/models/named_models
+   user_guide/models/recipe_certification
+   user_guide/models/recipe_rotation_selection
    user_guide/models/recipe
    user_guide/models/architecture_catalog
    user_guide/models/tucip

@@ -5,9 +5,10 @@ Two sources of rotation error survive exact arithmetic. A finite
 spherical transform can alias a nonlinear activation. A finite sum
 of plane waves can resolve a displacement differently after rotation.
 The following experiments keep the actual tables in the network.
-They use ``compile_rotation_bounds``
-and the optional Arb interpreter from the checkout. Install
-``python-flint`` before running them.
+They use ``compile_rotation_bounds`` and the packaged Arb interpreter.
+Follow :doc:`recipe_certification` for installation and a first
+``enerzyme certify --method rigorous`` run. The experiment drivers
+on this page require a source checkout.
 
 Read a result
 -------------

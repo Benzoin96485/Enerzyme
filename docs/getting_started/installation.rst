@@ -1,7 +1,8 @@
 Installation
 ============
 
-This guide covers installing Enerzyme from source on the :code:`main` branch.
+Use the source revision that matches the documentation you are reading.
+For development documentation, check out ``devel`` after cloning.
 
 Clone the repository
 --------------------
@@ -45,6 +46,16 @@ From the repository root:
 
 Optional dependencies
 ---------------------
+
+The :doc:`offline checks <../user_guide/models/recipe_certification>`
+work with the base installation for source analysis, sampling, risk,
+response diagnostics and precision selection. For the optional Arb
+interpreter used by ``rigorous`` and ``roundoff``, run the following
+from the repository root.
+
+.. code-block:: bash
+
+    python -m pip install -e '.[certification]'
 
 Some workflows need extra packages or external programs that are **not** installed by default:
 

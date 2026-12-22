@@ -7,6 +7,9 @@ change a prediction in real arithmetic? What changes when a device
 executes the model? Keep the weights, geometry, units and atom order
 fixed across the last two comparisons.
 
+For a model you already trained, start with :doc:`recipe_certification`.
+This page gives the study design and source-checkout reproduction steps.
+
 Prepare a development checkpoint
 --------------------------------
 

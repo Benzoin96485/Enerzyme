@@ -1,0 +1,237 @@
+Check a potential before deployment
+===================================
+
+Use this walkthrough to check a named model, a training configuration or a
+recipe. You can start with an installed copy of Enerzyme and an empty
+directory. The commands use three toy water geometries and untrained
+weights so you can check the workflow before loading your own checkpoint.
+
+1. Check the model definition
+-----------------------------
+
+.. code-block:: bash
+
+   enerzyme certify schnet --block-backend recipe \
+     --gradient-consistency --verify-rewrites --require-pass
+
+Read the first three lines. The method is ``static``, the scope is the
+source model in real arithmetic with ideal tables, and the weights are
+untrained. You should see ``certified`` for ``E`` (total energy), ``Fa``
+(atomic forces), the coordinate derivative and the checked rewrites.
+These conclusions rely on the registered operator contracts. They say
+nothing about accuracy against quantum chemistry labels.
+
+By default this checks proper rotations, :math:`SO(3)`. Add
+``--symmetry 'E(3)' --permutation`` to include inversion, translation and
+relabeling. To inspect an assumption, compare the following reports.
+
+.. code-block:: bash
+
+   enerzyme certify equiformer_v2
+   enerzyme certify equiformer_v2 --assume-spherical-activation --json
+
+A finite spherical grid can change the output under rotation. The second
+command asks what follows *if* the relevant activations are exact. Its
+``conditional`` result records the sites in
+``evidence.spherical_assumptions``. It cannot pass ``--require-pass``.
+See :doc:`recipe_symmetry` for the rules.
+
+2. Measure the actual execution
+-------------------------------
+
+.. code-block:: bash
+
+   enerzyme examples water.extxyz --output water.extxyz
+   enerzyme certify schnet --init-seed 105 --dataset water.extxyz \
+     --method sampled --pairs 8 --symmetry 'E(3)' --permutation
+
+The CLI reads the first frame by default. It rotates the molecule twice
+per trial, predicts on each pose, and rotates the force vectors back
+before comparing them. For row vectors, write :math:`X` for the
+coordinates, :math:`R,S` for the rotations and :math:`F` for the force.
+The two reported discrepancies are
+
+.. math::
+
+   d_E = |E(XR)-E(XS)|,\qquad
+   d_F = \| F(XR)R^\top - F(XS)S^\top \|_{\mathrm F}.
+
+``rotation_Fa`` takes the square root of the sum of squared component
+differences over **all atoms**. The same formula applies to Cartesian
+image offsets under rotation. For an ensemble the report uses the worst
+member. All tolerances are absolute in model output units. Larger systems
+can need different budgets. See :doc:`../concepts/units_and_fields`.
+
+Use ``max`` and ``p95`` to locate a problem. Eight pairs are enough to
+exercise the command. A sample maximum gives no worst-case guarantee.
+Fixed controls use the original pose for comparison. A large ``repeat``
+gap suggests checking repeatability first. A gap confined to atom or edge
+reordering suggests inspecting tie breaking, clustering or accumulation
+order. Fixed controls are outside the rotation probability calculation.
+
+3. Test a predeclared budget
+----------------------------
+
+Suppose that an energy or force change above 0.001 on **any** of these
+three frames counts as a failure. Test a 5% probability budget at 95%
+confidence with a fresh random seed.
+
+.. code-block:: bash
+
+   enerzyme certify schnet --init-seed 105 --dataset water.extxyz \
+     --method risk --all-frames --joint-frames --seed 812 \
+     --tolerance E=0.001 --tolerance Fa=0.001 --require-statistical-pass
+
+With zero failures in 59 independent pairs, the one-sided upper limit is
+about 0.04951. The unit of replication is a pair of rotations shared by
+the three graphs. This result concerns random orientations of the chosen
+graphs. It makes no prediction about the next frame of a trajectory.
+:doc:`recipe_rotation_selection` explains the event, sample size and
+selection of a faster precision policy.
+
+Use your own model and data
+---------------------------
+
+* **Named model.** Replace ``schnet`` with the preset name. Leave out
+  ``--block-backend`` to keep the configured implementation. A recipe
+  backend keeps the named parameters and exposes its rewrite plan.
+* **Trained model.** Supply a trusted Modelhub YAML file as the first
+  argument and replace ``--init-seed 105`` with ``--checkpoint PATH``.
+  Select the force field with ``--ff FF01``. The loader uses a strict
+  tensor state dictionary, preserves stored FP32/FP64 precision and
+  uses the exponential moving average when present. ``--weights stored``
+  chooses the raw weights. An explicit ``--dtype float64`` casts the
+  stack. It cannot restore digits lost in stored tables.
+* **Custom model.** To try a standalone recipe, copy and check it locally.
+
+  .. code-block:: bash
+
+     enerzyme examples recipes/vector.yaml --output model.yaml --with-schema
+     enerzyme certify model.yaml --verify-rewrites
+
+  A standalone recipe gets a default shell. For the exact trained
+  embedding, readout and physical priors use the full model definition.
+* **Device.** Sampling and risk tests default to CPU. Add ``--device cuda``
+  to check a CUDA execution. Choose the device and precision that you
+  intend to deploy. Use ``--seed`` for rotation trials. The independent
+  ``--init-seed`` controls untrained weights.
+* **Frames.** Provide a nonperiodic XYZ or extended XYZ file. The reader
+  accepts ``charge`` and ``multiplicity`` (alias ``spin`` for multiplicity)
+  and maps multiplicity to ``S = multiplicity - 1``. Specify
+  ``--frames 0 2`` or ``--all-frames`` to change the selection. Inputs
+  must already use the model's length convention.
+
+For explicit neighbors, use one JSON graph, a JSON list of graphs or one
+graph per JSON Lines record. Each graph holds one structure. This example
+specifies both directed edges of a dimer.
+
+.. code-block:: json
+
+   {"Za":[1,1],"Ra":[[0,0,0],[0.74,0,0]],"idx_i":[0,1],"idx_j":[1,0],
+    "offsets":[[0,0,0],[0,0,0]],"Q":0,"S":0}
+
+Omitting the edge arrays constructs all directed non-self pairs. Supply
+both zero-based index arrays and Cartesian image offsets for periodic
+neighbors. The CLI rejects periodic XYZ to avoid silently losing images.
+No cell search or unit conversion takes place. Supply ``Q`` and ``S``
+directly in graph files. Model-specific per-atom fields include
+``Q_init_a``, ``S_init_a``, ``hoh_o_mask`` and ``cluster_ids``.
+
+Save a report and continue later
+--------------------------------
+
+.. code-block:: bash
+
+   enerzyme certify schnet --init-seed 105 --dataset water.extxyz \
+     --method sampled --pairs 4 --all-frames --output water.jsonl
+   enerzyme certify schnet --init-seed 105 --dataset water.extxyz \
+     --method sampled --pairs 4 --all-frames --output water.jsonl --resume
+
+Each completed frame is flushed as a JSON record. ``--resume`` checks the
+request and completed prefix, then appends only missing rows. Keep the
+same code, environment, options, weights and dataset order. Use a new
+file if they change. A truncated last line is rejected. Keep a copy of
+the file and recover only complete records before resuming. A joint risk
+test loads the selected graphs together and produces a single record.
+
+Use ``--json`` for machine-readable standard output. New files use
+exclusive creation. In automation, choose the exit condition explicitly.
+``--require-pass`` requires ``certified`` for static checks or for every
+selected rigorous budget. ``--require-statistical-pass`` requires a
+``statistical_pass`` from ``risk``. An unmet gate returns 1. Invalid or
+unsupported requests return 2. Without a gate, read the result even when
+the command succeeds.
+
+Use Python
+----------
+
+.. code-block:: python
+
+   from enerzyme import certify, certify_frames
+   from enerzyme.certification import load_model
+
+   model = load_model("schnet", init_seed=105)
+   print(certify(model, gradient_consistency=True).summary())
+   for report in certify_frames(model, "water.extxyz", method="sampled", pairs=8):
+       print(report.metadata["frame"], report.checks["rotation_Fa"]["max"])
+
+The Python iterator visits all frames by default. Pass ``indices=[0]``
+for just the first. Use ``certify(model, graph, method="sampled")``
+for a single dictionary. Numerical checks need an evaluation model
+outside ``torch.inference_mode()`` so they can differentiate energy.
+The report exposes ``checks``, ``assumptions``, ``evidence``,
+``metadata``, ``scope`` and ``status``. Archive ``report.to_json()``
+for the detailed evidence.
+
+Investigate a discrepancy
+--------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 36 49
+
+   * - Method
+     - Question
+     - Interpretation
+   * - ``response``
+     - Does a stopped derivative affect the force?
+     - Estimate omitted responses along a fixed branch. See :doc:`recipe_checkpoint_audit`.
+   * - ``sensitivity``
+     - Which grid paths drive a rotation gap?
+     - Estimate signed first-order contributions and measure the residual at sampled poses.
+   * - ``rigorous``
+     - Can every rotation of this graph meet my budget?
+     - Enclose the real source with stored constants and its executed derivative. See :doc:`recipe_nonpolynomial`.
+   * - ``roundoff``
+     - How much does arithmetic change this pose?
+     - Compare one CPU execution to its real trace. Additional bounds carry arithmetic assumptions. See :doc:`recipe_numerics`.
+
+The following commands reuse ``water.extxyz``. The last two require the
+optional :doc:`certification dependencies <../../getting_started/installation>`.
+Start with one small graph. A rigorous check can take minutes per frame.
+
+.. code-block:: bash
+
+   enerzyme certify penne --init-seed 105 --dataset water.extxyz \
+     --method response --slope-step 1e-5
+   enerzyme certify equiformer_v2 --init-seed 105 --dataset water.extxyz \
+     --method sensitivity --rotations 2
+   enerzyme certify equiformer_v3 --init-seed 105 --dataset water.extxyz \
+     --method rigorous --bits 256 --observables Fa --tolerance Fa=1e-5
+   enerzyme certify schnet --init-seed 105 --dataset water.extxyz \
+     --method roundoff --bits 192 --elementary-units 4 \
+     --adjoint-transfer --adjoint-caps
+
+The orbit interpreter supports specific V2, V3 and EFA programs with
+verified geometry, embedding, interactions and energy heads. A named
+adapter also relies on the registered mapping to the source. The report
+includes its identity-pose numerical control. ``bounded`` gives an
+interval without a budget. ``undetermined`` means the interval or rules
+leave the question open. Use ``--search-rotations 64`` with ``rigorous``
+to try to prove a violation by enclosing a specific pair of poses.
+``unsupported`` means a required rule, branch or layout is unavailable.
+
+The roundoff example assumes a budget of four elementary-function units
+and additional a posteriori bounds on adjoints. Inspect the assumptions
+before using a number. Neither analysis covers all rounding errors in a
+compiled CUDA execution or continuity through a neighbor switch.

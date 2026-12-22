@@ -8,6 +8,10 @@ If you want to keep a trained model and change how it executes, use :doc:`named_
 Learn by building
 -----------------
 
+After the first three lessons, :doc:`recipe_certification` uses the
+installed CLI to check a complete model, including its force outputs.
+See :doc:`recipe_rotation_selection` to select precision for inference.
+
 .. toctree::
    :maxdepth: 1
 
