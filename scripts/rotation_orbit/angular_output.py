@@ -106,10 +106,20 @@ def _group(group):
     return r+tail_r, g+tail_g
 
 
-def adjoints(result):
-    """Pull one scalar cotangent and its coordinate derivative through the DAG."""
-    if result.v.shape != (1,):
-        raise ValueError("Expected one scalar output.")
+def adjoints(result, *, seed=None, stop=None):
+    """Pull a scalar functional and its coordinate derivative through the DAG."""
+    if seed is None:
+        if result.v.shape != (1,):
+            raise ValueError("Expected one scalar output.")
+        seed = zeros(result.a.shape)
+        seed[0] = arb(1)
+    if seed.shape != result.a.shape:
+        raise ValueError("Expected the output layout for the coordinate cotangent.")
+
+    def active(node):
+        return (node.variation is not None and node.traced == result.traced
+                and (stop is None or not stop(node)))
+
     order, seen = [], set()
     stack = [(result, False)]
     while stack:
@@ -119,23 +129,21 @@ def adjoints(result):
         elif id(node) not in seen:
             seen.add(id(node))
             stack.append((node, True))
-            if node.variation is not None and node.traced == result.traced:
+            if active(node):
                 stack.extend((p, False) for p in reversed(node.variation.parents))
-    one = zeros(result.a.shape)
-    one[0] = arb(1)
-    pending = {id(result): one}
+    pending = {id(result): seed}
     for node in reversed(order):
         z = pending.pop(id(node))
         yield node, z
         info = node.variation
-        if info is not None and info.parents and node.traced == result.traced:
+        if active(node) and info.parents:
             for parent, adjoint in zip(info.parents, info.pullback(z), strict=True):
                 if adjoint.shape != parent.a.shape:
                     raise ValueError("Invalid coordinate pullback layout.")
                 pending[id(parent)] = pending.get(id(parent), 0) + adjoint
 
 
-def reverse_remainder(result, *, budget=None):
+def reverse_remainder(result, *, budget=None, seed=None, stop=None):
     """Sum downstream adjoints before taking norms. Each residual is
     e_z = sum_i J_i e_i + h_z, where h_z is a proved local remainder.
     An unrecorded input or opaque region pays its whole remaining radius.
@@ -151,14 +159,14 @@ def reverse_remainder(result, *, budget=None):
             a, b = budget.get(label, (arb(0), arb(0)))
             budget[label] = a+r, b+g
 
-    for node, z in adjoints(result):
+    for node, z in adjoints(result, seed=seed, stop=stop):
         info = node.variation
         if node.traced != result.traced:
             # The affine tape excludes sources already charged separately.
             # A tensor trace crossing that boundary needs the entire radius.
             r, g = node.r, node.g
             label = "input"
-        elif info is None or not info.parents:
+        elif info is None or not info.parents or (stop is not None and stop(node)):
             r, g = node.rem.r, node.rem.g
             label = "input"
         else:
@@ -178,6 +186,21 @@ def reverse_remainder(result, *, budget=None):
 
         charge("world_grid", *world_bound(shared))
     return value.upper(), gradient.upper()
+
+
+def projected_error(x, seed):
+    """Enclose <seed, delta x> and its derivative on a local tensor trace.
+
+    Stop at earlier normalizations to avoid nesting these queries. At
+    every cut use the complete forward radius, including grid sources.
+    """
+    if not x.traced:
+        raise ValueError("A projected error requires a tensor trace.")
+
+    def stop(node):
+        return node.variation.kind in ("normalization", "attention", "frame", "local_grid", "local_silu")
+
+    return reverse_remainder(x, seed=seed, stop=stop)
 
 
 def output_bounds(result):

@@ -103,8 +103,7 @@ def _local(layer, graph, rows):
         width = a.v.shape[-1] // 2
         require(gates.v.size == 3 * width, "Unexpected number of scalar gates.")
         beta = activate(gates.part(slice(2 * width, None)), sigmoid=True)
-        z = prod(a.part(slice(width)), a.part(slice(width, None)), frame.twist,
-                 fixed_pose=graph.fixed_pose, trace=graph.trace)
+        z = prod.split(a, frame.twist, fixed_pose=graph.fixed_pose, trace=graph.trace)
         result.append(multiply(z, beta) + seed(swiglu(gates, width)))
     return result
 
@@ -126,7 +125,7 @@ def _grid(block, step, inputs, *, fixed_pose, trace):
         left, right = pair.part(slice(width)), pair.part(slice(width, None))
         raw = gate_map(degree_zero)
         gate = activate(raw, sigmoid=True)
-        value = world(left, right, fixed_pose=fixed_pose, trace=trace)
+        value = world.split(pair, fixed_pose=fixed_pose, trace=trace)
         out = degree_linear(multiply(value, gate), down, contract)
         y = out if fixed_pose else gated_grid(
             x, gate_map, expand, contract, left, right, gate, raw, world, value, out)

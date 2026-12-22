@@ -210,6 +210,118 @@ def test_weighted_rms_requires_its_own_rows(permuted):
         assert zeros[0, 0, 0].upper() > 100.
 
 
+@pytest.mark.parametrize("transpose", [True, False])
+def test_inverse_cubes_only_cancel_powers_on_their_own_rows(transpose):
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+
+    def calculation(x, weights, gain):
+        means = x.square().mean(-1, True).permute(2, 1, 0)
+        inv = torch.rsqrt(torch.bmm(weights, means).view(2, 1, 1) + 1.e-5)
+        out = x * (inv * gain)
+        dot = ((x * gain) * gain).sum([1, 2], True)
+        cube = inv.detach().pow(3)
+        adjoint = (dot * -.5) * cube
+        row = torch.bmm(weights.transpose(1, 2), adjoint.view(1, 1, 2)).permute(2, 1, 0)
+        scaled = row.expand(2, 2, 3) / 3
+        factor = x.transpose(0, 1) if transpose else x
+        return out, scaled * (factor.pow(1.) * 2.)
+
+    x = torch.ones(2, 2, 3)
+    weights = torch.full((1, 1, 2), .5)
+    gain = torch.ones(1, 2, 3)
+    with flint.ctx.workprec(160):
+        engine = Interpreter(make_fx(calculation)(x, weights, gain), x.dtype, 4)
+        wide = array([flint.arb(0, 1.e7)]*12).reshape(2, 2, 3)
+        _, back = engine.run(wide, balls(weights), balls(gain))
+        assert engine.scales.tightened
+        assert (back[0, 1, 0].upper() > 1.e8) == transpose
+        for v in (0., .002, 1., 1.e5):
+            values = x.clone()
+            values[0] = v
+            values[1] = 1.e6
+            expected = calculation(values, weights, gain)[1]
+            assert all(t.contains(float(y)) for t, y in zip(back.flat, expected.flatten(), strict=True))
+        # An earlier run must never supply a scale after its proof fails.
+        engine.run(wide, balls(weights*0), balls(gain))
+        assert not engine.scales.tightened
+
+
+@pytest.mark.parametrize("other_row", [False, True])
+def test_pre_rounding_product_cap_requires_row_alignment(other_row):
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+
+    def calculation(x, weights, gain):
+        means = x.square().mean(-1, True).permute(2, 1, 0)
+        inv = torch.rsqrt(torch.bmm(weights, means).view(2, 1, 1) + 1.e-5)
+        factor = x.transpose(0, 1) if other_row else x
+        return x * (inv * gain), (factor * 1.e18) * inv.detach().pow(3)
+
+    x, w, gain = torch.ones(2, 2, 3), torch.full((1, 1, 2), .5), torch.ones(1, 2, 3)
+    with flint.ctx.workprec(160):
+        engine = Interpreter(make_fx(calculation)(x, w, gain), x.dtype, 4)
+        wide = array([flint.arb(0, 1.e15)]*12).reshape(2, 2, 3)
+        if other_row:
+            # One row can be huge while the other has inverse 1/sqrt(eps).
+            with pytest.raises(ValueError, match="overflow"):
+                engine.run(wide, balls(w), balls(gain))
+        else:
+            _, result = engine.run(wide, balls(w), balls(gain))
+            assert engine.scales.products
+            assert all(t.abs_upper() < 1.e24 for t in result.flat)
+            assert result[0, 0, 0].contains(float(calculation(x, w, gain)[1][0, 0, 0]))
+
+
+@pytest.mark.parametrize("unrelated", [False, True])
+def test_scalar_product_after_squeeze_requires_the_same_inverse_source(unrelated):
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+
+    def calculation(x, y, weights, gain):
+        def rms(t):
+            means = t.square().mean(-1, True).permute(2, 1, 0)
+            inv = torch.rsqrt(torch.bmm(weights, means).view(1, 1, 1) + 1.e-5)
+            return t * (inv * gain), inv.squeeze()
+
+        a, s = rms(x)
+        b, t = rms(y)
+        return a, b, (x.squeeze() * 1.e18) * (t if unrelated else s).pow(3)
+
+    x = torch.ones(1, 1, 1)
+    with flint.ctx.workprec(160):
+        engine = Interpreter(make_fx(calculation)(x, x.clone(), x.clone(), x.clone()), x.dtype, 4)
+        wide = array([[[flint.arb(0, 1.e15)]]])
+        if unrelated:
+            with pytest.raises(ValueError, match="overflow"):
+                engine.run(wide, wide.copy(), balls(x), balls(x))
+        else:
+            _, _, back = engine.run(wide, wide.copy(), balls(x), balls(x))
+            assert back.shape == () and back.item().abs_upper() < 1.e24
+
+
+@pytest.mark.parametrize("mismatch", [True, False])
+def test_recomputed_layer_norm_uses_the_same_input_and_statistics(mismatch):
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+
+    def calculation(x, other, grad):
+        _, mean, inv = torch.native_layer_norm(x, [3], None, None, 1.e-5)
+        return torch.ops.aten.native_layer_norm_backward.default(
+            grad, other if mismatch else x, [3], mean, inv, None, None, [True, False, False])[0]
+
+    x, other, grad = torch.ones(2, 3), torch.zeros(2, 3), torch.eye(3)[:2]
+    with flint.ctx.workprec(160):
+        engine = Interpreter(make_fx(calculation)(x, other, grad), x.dtype, 4)
+        wide = array([[flint.arb(0, 1.e4)]*3]*2)
+        back = engine.run(wide, wide.copy(), balls(grad))
+        assert bool(engine.recomputed_norms) != mismatch
+        assert (back[0, 0].upper() > 1.e6) == mismatch
+        for values in (x, grad, grad*1.e3):
+            expected = calculation(values, other, grad)
+            assert all(t.contains(float(y)) for t, y in zip(back.flat, expected.flatten(), strict=True))
+
+
 def test_shifted_exp_needs_identical_rows_and_receivers():
     from torch.fx.experimental.proxy_tensor import make_fx
     from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
@@ -262,6 +374,27 @@ def test_scatter_denominator_needs_an_actual_winner_per_group():
             else:
                 with pytest.raises(ValueError, match="singular"):
                     engine.run(*inputs)
+
+
+def test_windowed_ratio_caps_only_its_own_numerator():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+
+    def attention(scores, ids, win):
+        index = ids.view(-1, 1).expand(3, 2)
+        peak = torch.zeros(2, 2).scatter_reduce(0, index, scores.detach(), "amax", include_self=False)
+        a = (scores-peak.index_select(0, ids)).exp()*win
+        rows = ids.unsqueeze(-1).expand(3, 2)
+        d = (torch.zeros(2, 2).scatter_add_(0, rows, a)+1.e-16).index_select(0, ids)
+        return a/d, (a*10)/d
+
+    x, ids = torch.ones(3, 2), torch.tensor([0, 1, 1])
+    window = torch.tensor([[1.e-5], [1.], [.01]])
+    with flint.ctx.workprec(160):
+        engine = Interpreter(make_fx(attention)(x, ids, window), x.dtype, 4)
+        own, other = engine.run(array([[flint.arb(0, 200)]*2]*3), balls(ids), balls(window))
+        assert all(t.upper() < 1.001 for t in own.flat)
+        assert other[1, 0].upper() > 100 and other[0, 1].contains(10)
 
 
 def test_interval_overlap_is_not_a_tie_and_subnormal_error_is_charged():

@@ -56,14 +56,15 @@ def test_stored_frame_and_full_differential_match_torch(swapped):
         torch.testing.assert_close(w[1:], jac.movedim(-1, 0), rtol=1e-13, atol=1e-13)
 
 
-def test_efa_pose_pair_is_inside_the_orbit_bound():
+@pytest.mark.parametrize("site", [None, 0, 1])
+def test_efa_pose_pair_is_inside_the_orbit_bound(site):
     from scripts.rotation_orbit.__main__ import build_recipe_model, compiled_reference, example
     from scripts.rotation_orbit.directions import EFA, excite, variant
     from scripts.rotation_orbit.orientation import enclose, evaluate
     from scripts.rotation_orbit.validation import rotations
 
     model = build_recipe_model(EFA)
-    excite(model, .01)
+    excite(model, .01, site=site)
     model = variant(model, 26)
     data = example("image")
     pair = torch.stack(list(rotations(2)))
@@ -72,6 +73,9 @@ def test_efa_pose_pair_is_inside_the_orbit_bound():
         result = enclose(model, data, pair.numpy())
         report = {}
         compiled_reference(model, data, report)
+    for i, call in enumerate((1, 3)):
+        exit_bound = report[f"{call}.nonlocal{i}.delta"]["jacobian"]
+        assert (exit_bound > 0) == (site is None or site == i)
     for name, key, values in (("energy", "value", e), ("force", "jacobian", f)):
         lo, hi = result[name]
         assert 0 < lo <= hi <= report["energy"][key] < 1.e-2

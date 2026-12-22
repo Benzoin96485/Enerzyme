@@ -7,6 +7,7 @@ import numpy as np
 import torch
 
 from .roundoff_arithmetic import Arithmetic, _max, array, balls, definite, elementwise
+from .roundoff_scales import RowScales
 
 
 def _along(axis, indices, ndim):
@@ -142,6 +143,23 @@ def _winner_path(node, mutated):
     return product
 
 
+def _saved_norm(node, mutated):
+    """A recomputed centered value must use its own saved mean and inverse."""
+    if node.target != torch.ops.aten.native_layer_norm_backward.default:
+        return None
+    _, x, shape, mean, inv, *_ = node.args
+    if (not all(isinstance(n, torch.fx.Node) and n.target == operator.getitem and n not in mutated
+                for n in (mean, inv)) or mean.args[1] != 1 or inv.args[1] != 2):
+        return None
+    source = mean.args[0]
+    if (isinstance(source, torch.fx.Node) and source is inv.args[0]
+            and source.target == torch.ops.aten.native_layer_norm.default
+            and source not in mutated and x not in mutated and source.args[0] is x
+            and list(source.args[1]) == list(shape)):
+        return source
+    return None
+
+
 def _moment_order(node, mutated):
     """Return the producer and the exact index permutation across views."""
     aten = torch.ops.aten
@@ -220,6 +238,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
             aliases[node] = base
         self.mutated = {n for n, base in aliases.items() if base in writes}
         self.winners = {n: source for n in aliases if (source := _winner_path(n, self.mutated)) is not None}
+        self.recomputed = {n: source for n in aliases if (source := _saved_norm(n, self.mutated)) is not None}
         self.normalized = {n: path for n in aliases if (path := _normalized_path(n, self.mutated)) is not None}
         self.norm_operands = {k: i for dot, scale, _ in self.normalized.values()
                               for k, i in ((dot, 0), (scale, 1))}
@@ -240,8 +259,15 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                 self.tables[n] = balls(t.to(dtype))
 
     def run(self, *args, **kwargs):
+        # A cut with external saved operands does not preserve correlations
+        # with the original numerator unless the entire proof is replayed.
+        self.complete_trace = not kwargs.get("initial_env")
+        self.scales = RowScales(self.normalized if self.units and self.complete_trace else {})
         self.softplus_hulls = 0
         self.winner_floors = {}
+        self.winner_caps = {}
+        self.saved_norm_caps = {}
+        self.recomputed_norms = []
         self.window_bounds = {}
         self.norm_inputs = {}
         self.norm_caps = []
@@ -273,10 +299,14 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                 winner = (1-2*self.u)*lo*one - 2*self.tiny
                 loss = (1+2*self.u)*hi*em + 2*self.tiny
                 gamma = depth*self.u/(1-depth*self.u)
-                floor = ((1-gamma)*winner - (1+gamma)*depth*loss
-                         - depth*self.tiny/(1-depth*self.u)).lower()
+                offset = (1+gamma)*depth*loss + depth*self.tiny/(1-depth*self.u)
+                floor = ((1-gamma)*winner - offset).lower()
                 if winner > 0 and floor > 0:
                     self.winner_floors[node] = floor
+                    # An individual nonnegative term a satisfies
+                    # sum >= (1-gamma)*a - offset. Negative terms are
+                    # bounded by the absolute elementary underflow loss.
+                    self.winner_caps[node] = ((1+offset/floor)/(1-gamma)).max(loss/floor).upper()
         if op == aten.pow.Tensor_Scalar and args[1] == 2:
             self.nonnegative.add(node)
         elif op in (aten.unsqueeze.default, aten.permute.default, aten.view.default,
@@ -329,7 +359,19 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                         raise ValueError("Inconsistent grouped sum floor.")
                     return a * (1 / b.upper()).union(1 / floor)
 
-                result = self.rounded(elementwise(ratio, x, y))
+                quotients = elementwise(ratio, x, y)
+                if n.args[0] is self.winners[n.args[1]]:
+                    bound = arb(0, self.winner_caps[n.args[1]])
+                    quotients = elementwise(lambda t: t if bound.contains(t) else t.intersection(bound), quotients)
+                result = self.rounded(quotients)
+            elif n in self.recomputed and self.recomputed[n] in self.saved_norm_caps:
+                args, _ = self.fetch_args_kwargs_from_env(n)
+                cap = self.saved_norm_caps[self.recomputed[n]]
+                result = self.normalize("native_layer_norm_backward", args, saved_cap=cap)
+                self.recomputed_norms.append(n.name)
+            elif (n.target == torch.ops.aten.mul.Tensor and not n.kwargs and n not in self.mutated
+                  and all(k in self.scales.bounds for k in n.args)):
+                result = self.scales.product(self, n)
             elif (self.units and n.target == torch.ops.aten.exp.default
                   and _maximum_shift(n.args[0], self.mutated)):
                 result = self.fn(self.env[n.args[0]], _shifted_exp)
@@ -341,11 +383,19 @@ class Interpreter(torch.fx.Interpreter, Arithmetic):
                     result = self.cap_normalized(result, self.env[n.args[0]], self.scalar(eps),
                                                  weights=self.norm_inputs[dot], gain=self.norm_inputs[scale])
                     self.norm_caps.append(n.name)
+            if self.units and self.complete_trace and n in self.recomputed.values():
+                x = self.env[n.args[0]]
+                centered = self.rounded(x - result[1])
+                cap = self.normalized_cap(centered, self.scalar(n.args[4]))
+                if cap is not None:
+                    self.saved_norm_caps[n] = cap
             if n.op == "call_function" and isinstance(result, arb):
                 result = array(result)
             expected = n.meta.get("val")
             if torch.is_tensor(expected) and np.shape(result) != tuple(expected.shape):
                 raise ValueError("The interpreted shape differs from the captured trace.")
+            if self.units and self.scales.starts:
+                result = self.scales.refine(self, n, result)
             return result
         except (ArithmeticError, IndexError, TypeError, ValueError) as exc:
             raise ValueError(f"{n.name} ({n.target}): {exc}") from exc

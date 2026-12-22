@@ -7,6 +7,45 @@ import torch
 flint = pytest.importorskip("flint")
 
 
+def test_reference_anisotropy_keeps_lengths_both_endpoints_and_coefficients():
+    from scripts.rotation_orbit.jets import balls
+    from scripts.rotation_orbit.plane_wave import _reference_polynomial
+
+    rng = torch.Generator().manual_seed(18)
+    x = torch.randn(3, 3, generator=rng, dtype=torch.double)
+    u = torch.tensor([[0., 0., 0.], [0., 1.2, 0.], [2., 0., .3]], dtype=torch.double)
+    w = torch.tensor([.4, -.2, .8], dtype=torch.double)
+    coeff = torch.randn(4, 10, generator=rng, dtype=torch.double)
+
+    def actual(y):
+        d = y[0]-y[2]
+        dot, square = u @ d, u.square().sum(-1)*d.square().sum()
+        modes = torch.stack([dot, dot**2-square/3, dot**3, dot**4-square**2/5])
+        return (coeff[:, 0]+coeff[:, 1:] @ (y-x).flatten()) @ (modes @ w)
+
+    with flint.ctx.workprec(192):
+        a = {n+1: balls(row.numpy()) for n, row in enumerate(coeff)}
+        r, g = _reference_polynomial(a, balls((x[0]-x[2]).numpy()), balls(u.numpy()), balls(w.numpy()), 2, 0)
+    assert float(r) == pytest.approx(abs(float(actual(x))), rel=1.e-13)
+    assert float(g) == pytest.approx(float(torch.autograd.functional.jacobian(actual, x).norm()), rel=1.e-13)
+
+
+def test_frequency_specific_mixed_phase_includes_perturbations_of_both_legs():
+    from scripts.rotation_orbit.jets import Jet, balls, norm
+    from scripts.rotation_orbit.plane_wave import _mixed_phase, _rotate, head_dot
+
+    rng = np.random.default_rng(17)
+    with flint.ctx.workprec(192):
+        a, b, da, db = [balls(rng.normal(size=(7, 6))) for _ in range(4)]
+        phase = Jet(balls(rng.normal(size=(7, 3, 2))*np.array([0., .2, 3.])[:, None]))
+        errors = [(norm(phase.v[h]), norm(phase.j[:, h])) for h in range(3)]
+        x, y = [Jet(t, norm(dt[0]), norm(dt[1:])) for t, dt in ((a, da), (b, db))]
+        r, g = _mixed_phase(x, y, errors)
+        delta = head_dot(Jet(a+da), _rotate(phase, Jet(b+db)), 1).a - head_dot(Jet(a), _rotate(phase, Jet(b)), 1).a
+        assert norm(delta[0]) <= r and norm(delta[1:]) <= g
+        assert _mixed_phase(x, y, [errors[0]]*3) == (0, 0)
+
+
 def test_signed_gram_and_mixed_kernel_match_cartesian_quadrupoles():
     from scripts.rotation_orbit.angular_output import Wave, _direction, _group
     from scripts.rotation_orbit.jets import balls
@@ -59,9 +98,29 @@ def test_odd_reverse_edges_cancel_only_for_a_common_table():
         assert output_bounds(out)["tables"] == 1
 
 
+@pytest.mark.parametrize("sigmoid", [False, True])
+def test_saturated_slope_still_encloses_a_large_moving_perturbation(sigmoid):
+    from scripts.rotation_orbit.jets import Jet, activate, balls, dual_product, norm
+
+    rng = np.random.default_rng(815)
+    with flint.ctx.workprec(192):
+        a = balls(rng.normal(size=(4, 5)))
+        z = balls(rng.normal(size=a.shape))
+        delta = balls(100*rng.normal(size=a.shape))
+        x = Jet(a, norm(delta[0]), norm(delta[1:])).connect((), None, injection=lambda *_: (0, 0))
+        out = activate(x, sigmoid=sigmoid)
+        diff = activate(Jet(a+delta), sigmoid=sigmoid).a - out.a
+        w, = out.variation.pullback(z)
+        residual = (dual_product(z, diff)-dual_product(w, delta)).sum(-1)
+        r, g = out.variation.local(z)
+        assert abs(residual[0]) <= r <= 2*norm(z[0])*x.r
+        assert norm(residual[1:]) <= g
+
+
 def test_shared_nonlinear_remainder_cancels_before_norm():
     from scripts.rotation_orbit.angular_output import reverse_remainder
     from scripts.rotation_orbit.jets import Jet, Linear, Source, activate, balls, cat, multiply
+    from scripts.rotation_orbit.plane_wave import _scalar_remainder
 
     with flint.ctx.workprec(160):
         arb = flint.arb
@@ -72,6 +131,9 @@ def test_shared_nonlinear_remainder_cancels_before_norm():
         y = Linear(balls([[1., -1.]]))(cat([a, a]))
         assert y.rem.r > 0 and y.rem.g > 0
         assert reverse_remainder(y) == (0, 0)
+        tight = _scalar_remainder(y)
+        assert tight.rem.r == tight.rem.g == 0
+        assert tight.terms.keys() == y.terms.keys() and tight.variation.parents == y.variation.parents
         r, g = reverse_remainder(a)
         for f in (-.01, .01):
             for j in (-.02, .02):

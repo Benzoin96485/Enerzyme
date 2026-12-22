@@ -300,6 +300,19 @@ group then contains at least one zero shifted score. In real arithmetic
 The rounded ``winner_floors`` use a positive window lower bound, the
 elementary allowance at zero and reduction errors, including possible
 negative tails from the absolute underflow allowance on the other terms.
+Let :math:`D\ge F>0` be the gathered denominator with its verified floor.
+If the numerator :math:`a` is the exact same trace value accumulated
+into this group, the reduction proof supplies
+:math:`D\ge(1-\gamma_d)a-b` for :math:`a\ge0`. Here :math:`b` covers
+the sum of negative tails and absolute rounding errors. With
+:math:`a\ge-\ell` this also bounds the ratio before the division rounds,
+
+.. math::
+
+   |a/D|\le\max\left(\frac{1+b/F}{1-\gamma_d},\frac{\ell}{F}\right).
+
+Another numerator divided by the same denominator can use the floor
+alone. Even a scaled copy needs its own numerator bound.
 
 For ``weighted_norms`` the interpreter checks the index permutation
 between a feature and its contribution to the second moment. Before
@@ -318,6 +331,49 @@ At each rounded step with depth :math:`d` and count :math:`b`, apply
 :math:`\gamma_d=du/(1-du)`. When :math:`c>0, a\le0`, use
 :math:`|x_{\ell i}|/\sqrt m\le 1/\sqrt c` before charging reciprocal
 square root, gain and final product errors.
+
+Keep the row correlation through the reverse pass
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The derivative of reciprocal square root contains the cube of the
+saved inverse. Treating that cube and the feature that generated it
+as independent permits both to be large simultaneously. Let :math:`X_j`
+be the largest absolute feature in row :math:`j`, :math:`s_j` its
+rounded inverse deviation, :math:`M` an upper bound on all :math:`|s_j|`
+and :math:`X_j|s_j|\le C` the preceding normalization estimate. For
+positive :math:`C,M` introduce an auxiliary row variable
+
+.. math::
+
+   a=C/M,\qquad t_j=\max(1,X_j/a),\qquad
+   X_j\le a t_j,\qquad |s_j|\le M/t_j .
+
+The interpreter stores inequalities :math:`|v_i|\le c_i t_{j(i)}^p`.
+Propagate the exact row indices through views and broadcasts. Products
+of matching rows add powers. Sums require one row per result. For a
+sum of depth :math:`d` with :math:`1\le t_j\le L`, charge
+
+.. math::
+
+   c_{\rm rounded}\le
+     \frac{\sum_i c_i+d\eta L^{\max(0,-p)}}{1-du}.
+
+For a product use the product of coefficients and :math:`d=1`.
+The power of :math:`L` covers gradual underflow even on an inverse
+power. If the combined power is nonpositive, the coefficient alone
+bounds the magnitude. ``correlated_products`` records intersections
+before the operation's overflow check. ``row_scale_refinements`` records
+tightening after rounding. A different source or row, a write through
+an alias, or a cut at externally saved operands precludes this
+cancellation. Intermediate overflow checks remain active.
+
+For native layer normalization, ``recomputed_norms`` requires a common
+input, shape and both saved statistics from the same forward operation.
+Forward and backward can round :math:`x-\mu` separately. If their
+results are :math:`c_f,c_b`, then
+:math:`|c_b|\le(|c_f|+2\eta)/(1-2u)`. Apply the forward product cap to
+the first term and charge the remaining inverse-scaled absolute error
+and final multiplication separately.
 
 Unit-beta softplus has a threshold :math:`T`. If a rounded input interval
 :math:`[a,b]` crosses it, enclose both one-sided branches. Take the hull
@@ -364,7 +420,10 @@ EquiformerV3 control has a conditional force bound of about
 :math:`1.12\,10^{31}` in model units. The FP32 SchNet control now
 encloses 256 threshold crossings and gives about :math:`1.41\,10^{12}`.
 For the trained FP32 V3 ethanol example at validation offset zero, the
-two normalization checks get through the forward pass. The reverse
-product ``mul_78`` still reaches a possible overflow in its interval.
-Report ``unknown`` here. This finding does not establish overflow in
-an execution.
+row and ratio checks get past the earlier reverse product ``mul_78``.
+The first unresolved overflow check is now ``mul_110`` in the pinned
+CPU trace. It multiplies a reduced adjoint by the cube of a saved
+inverse. The force difference in the measured run is about
+:math:`3.09\,10^{-6}` in model units. The propagated result remains
+``unknown``. A possible interval overflow does not establish an
+overflow in an execution.

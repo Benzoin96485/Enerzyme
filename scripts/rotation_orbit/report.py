@@ -12,7 +12,7 @@ import torch
 
 from enerzyme.models.mp.recipe import format_precision_report, measure_grid_response, measure_precision
 from .__main__ import CONFIG, build_recipe_model, compiled_reference, example, tables
-from .directions import EFA, excite, variant
+from .directions import EFA, add_site_option, excite, variant
 from .ethanol import TRAIN, VALIDATION, batch, digest, load
 from .orientation import enclose
 from .resolution import V2
@@ -34,9 +34,9 @@ def _cases(args):
         model = build_recipe_model(path)
         meta = dict(recipe=digest(path), scale=1.)
         if args.model == "efa":
-            excite(model, args.residual)
+            excite(model, args.residual, site=args.residual_site)
             model = variant(model, args.directions)
-            meta.update(directions=args.directions, residual=args.residual)
+            meta.update(directions=args.directions, residual=args.residual, residual_site=args.residual_site)
         if args.rebuild:
             tables(model, True)
         yield model, example("molecule"), meta
@@ -85,6 +85,8 @@ def _summary(row):
     lines = [f"{row['model']} in model units, scale {row['scale']:.9g}"]
     if "validation" in row:
         lines.append(f"Validation frame {row['validation']} with index {row['index']}")
+    if row.get("residual_site") is not None:
+        lines.append(f"Only EFA exit {row['residual_site']} uses residual scale {row['residual']}")
     if "real_orbit" in row:
         x = row["real_orbit"]
         lines.append(f"Uniform rotation bound on the fixed real branch of the reference, "
@@ -119,6 +121,7 @@ def main():
     p.add_argument("--rebuild", action="store_true", help="Rebuild both V3 grids in double precision")
     p.add_argument("--directions", type=int, default=26)
     p.add_argument("--residual", type=float, default=.01)
+    add_site_option(p)
     p.add_argument("--orbit", action="store_true", help="Run the independent real-arithmetic certificate")
     p.add_argument("--witness", type=Path, help="Re-evaluate force_search poses from one orientation JSON record")
     p.add_argument("--bits", type=int, default=192)
@@ -134,6 +137,8 @@ def main():
     p.add_argument("--change-threshold", type=float, help="Change from CPU FP64 in model units")
     p.add_argument("--elementary-units", type=int, help="Also request a conditional CPU rounding bound")
     args = p.parse_args()
+    if args.residual_site is not None and args.model != "efa":
+        p.error("--residual-site requires EFA.")
     if ((args.ethanol or args.rebuild) and args.model != "v3") or (not args.ethanol and args.validation != [0]):
         p.error("Use V3 for ethanol or rebuilt tables, with a checkpoint for validation frames.")
     if not all(0 <= k < VALIDATION for k in args.validation):

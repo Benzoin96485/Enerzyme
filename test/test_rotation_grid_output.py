@@ -10,6 +10,69 @@ flint = pytest.importorskip("flint")
 V2 = V3.with_name("recipe_equiformer_v2.yaml")
 
 
+def test_moving_projection_combines_fanout_and_charges_cut_radius():
+    from scripts.rotation_orbit.angular_output import projected_error
+    from scripts.rotation_orbit.jets import Jet, balls
+
+    with flint.ctx.workprec(160):
+        a = balls([[1., 2.], [2., 3.]])
+        seed = balls([[3., 4.], [0., -2.]])
+        src = Jet(a, flint.arb(2), flint.arb(3)).connect((), None, injection=lambda *_: (0, 0))
+        assert projected_error(src+src.scale(-1), seed) == (0, 0)
+        # A cut may hide an injected source. The local remainder alone is zero.
+        cut = Jet(a, src.r, src.g).connect((src,), lambda z: (z,), kind="attention")
+        assert projected_error(cut, seed) == (10, 19)
+        with pytest.raises(ValueError, match="layout"):
+            projected_error(src, seed[:, :1])
+        with pytest.raises(ValueError, match="tensor trace"):
+            projected_error(Jet(a), seed)
+
+
+@pytest.mark.parametrize("radius", [1.e-5, .2, 20.])
+def test_shared_gate_mixed_remainder_including_unused_channels(radius):
+    from scripts.rotation_orbit.jets import Jet, balls, dual_product, norm
+    from scripts.rotation_orbit.network import swiglu
+
+    rng = np.random.default_rng(811)
+    with flint.ctx.workprec(192):
+        x = balls(rng.normal(size=(6, 12)))
+        dx = balls(radius*rng.normal(size=x.shape))
+        z = balls(rng.normal(size=(6, 4)))
+        src = Jet(x, norm(dx[0]), norm(dx[1:])).connect((), None, injection=lambda *_: (0, 0))
+        out = swiglu(src, 4)
+        delta = swiglu(Jet(x+dx), 4).a-out.a
+        assert norm(delta[0]) <= out.r and norm(delta[1:]) <= out.g
+        w, = out.variation.pullback(z)
+        assert norm(w[:, 8:]) == 0
+        residual = dual_product(z, delta).sum(-1) - dual_product(w, dx).sum(-1)
+        r, g = out.variation.local(z)
+        assert abs(residual[0]) <= r and norm(residual[1:]) <= g
+
+
+def test_split_product_only_shares_one_ball_across_disjoint_slices():
+    from scripts.rotation_orbit.angular import Product
+    from scripts.rotation_orbit.jets import Jet, balls, norm
+
+    rng = np.random.default_rng(113)
+    with flint.ctx.workprec(160):
+        # A scalar-only table has no orientation defect.
+        s = balls(np.eye(9)[:1])
+        product = Product(s, s.T, dict(unit_value_bound=0, band_sizes=[1, 3, 5],
+                                       value_by_band=np.zeros((3, 3, 3))))
+        x, dx = [balls(rng.normal(size=(3, 9, 6))) for _ in range(2)]
+        src = Jet(x, norm(dx[0]), norm(dx[1:]))
+        together = product.split(src, trace=True)
+        separate = product(src.part(slice(3)), src.part(slice(3, None)), trace=True)
+        assert together.r < separate.r and together.g < separate.g
+        delta = product.split(Jet(x+dx)).a - together.a
+        assert norm(delta[0]) <= together.r and norm(delta[1:]) <= together.g
+        cross = product.split(Jet(dx)).a
+        r, g = together.variation.local
+        assert norm(cross[0]) <= r and norm(cross[1:]) <= g
+        with pytest.raises(ValueError, match="even"):
+            product.split(src.part(slice(5)))
+
+
 @pytest.mark.parametrize("path", [V2, V3])
 def test_projector_scalings_match_coordinate_adjoint_through_two_blocks(path):
     from enerzyme.models.mp.recipe.grid_response import _sites

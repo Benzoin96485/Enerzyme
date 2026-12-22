@@ -20,11 +20,13 @@ from .jets import (
     balls,
     cat,
     constant,
+    dual_product,
     graph_attention,
     groups,
     matrix,
     maximum,
     multiply,
+    norm,
     normalize,
     normalized_scores,
     spectral,
@@ -137,7 +139,54 @@ def scalar(x):
 
 
 def swiglu(x, width):
-    return multiply(activate(x.part(slice(width))), x.part(slice(width, 2 * width)))
+    if x.v.ndim != 1 or width <= 0 or x.v.size < 2 * width:
+        raise ValueError("Expected two disjoint channel slices.")
+    u, v = x.part(slice(width)), x.part(slice(width, 2 * width))
+    phi = activate(u)
+    out = multiply(phi, v)
+    # Both legs are slices of one perturbation ball. The Hessian of
+    # phi(u)*v has blocks [[phi''(u)*v, phi'(u)], [phi'(u), 0]].
+    # Contract each block with its own output weight before maximizing.
+    sig = np.array([1/(1+(-t).exp()) for t in u.v], dtype=object)
+    slope = sig + u.v*sig*(1-sig)
+    slope_j = sig*(1-sig)*(2+u.v*(1-2*sig))*u.j
+    first = dual_product(np.vstack([slope, slope_j]), v.a)
+
+    def pullback(z):
+        grad = zeros(x.a.shape)
+        grad[:, :width] = dual_product(z, first)
+        grad[:, width:2*width] = dual_product(z, phi.a)
+        return (grad,)
+
+    def block(a, b):
+        return (a+(a*a+4*b*b).sqrt())/2
+
+    sizes = []
+    for i in range(width):
+        m = v.v[i].abs_upper()+x.r
+        p = (slope[i].abs_upper()+x.r/2).min(arb(11)/8)
+        du, dv = norm(u.j[:, i]), norm(v.j[:, i])
+        sizes.append((block(m/2, p), block(dv/2 + 9*m*du/8, du/2)))
+
+    # The shared input also tightens the forward radius. A row of the
+    # derivative uses just the corresponding pair of channels.
+    rows = np.stack([first, phi.a], axis=1)
+    gain = groups(rows[0], width)
+    tangent = groups(rows[1:], width)
+    h = maximum(pair[0] for pair in sizes)
+    dh = maximum(pair[1] for pair in sizes)
+    out.r = out.r.min(gain*x.r + h*x.r**2/2).upper()
+    out.g = out.g.min(gain*x.g + tangent*x.r + h*x.r*x.g + dh*x.r**2/2).upper()
+    if not x.traced:
+        return out
+
+    def remainder(z):
+        h = maximum(z[0, i]*bound for i, (bound, _) in enumerate(sizes))
+        dh = maximum(norm(z[1:, i])*bound + abs(z[0, i])*tangent
+                     for i, (bound, tangent) in enumerate(sizes))
+        return h*x.r**2/2, h*x.r*x.g + dh*x.r**2/2
+
+    return out.connect((x,), pullback, remainder, "gated_product")
 
 
 def geometry(pos, offset, i, j, basis, jd, *, cutoff=5, power=5, tables=None):
@@ -216,7 +265,7 @@ def edge(block, pair, rad, frame, local):
         array(block.op_alpha_dot.weight),
     )
     beta = activate(scalar_gates.part(slice(2 * width, None)), sigmoid=True)
-    z = local(a.part(slice(width)), a.part(slice(width, None)), frame.twist)
+    z = local.split(a, frame.twist)
     act = multiply(z, beta) + seed(swiglu(scalar_gates, width))
     return scores, order_linear(act, block.op_so2_linear_2)
 
@@ -274,7 +323,7 @@ def ffn(block, residual, world):
     split = degree_linear(x, block.op_up, up, folded_bias=True)
     width = split.v.shape[-1] // 2
     left, right = split.part(slice(width)), split.part(slice(width, None))
-    a = world(left, right)
+    a = world.split(split)
     gate_map = linear(block.op_gate)
     raw = gate_map(scalar(x))
     gate = activate(raw, sigmoid=True)

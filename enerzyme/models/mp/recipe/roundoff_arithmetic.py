@@ -211,14 +211,14 @@ class Arithmetic:
         numer = self.fn(self.rounded(x - shift), arb.exp)
         return self.mul(numer, self.divide(arb(1), self.reduce(numer, [axis], True)))
 
-    def cap_normalized(self, result, x, eps, *, weights=None, gain=None):
-        """Keep x_i in its own weighted mean of squares, even on wide balls."""
+    def normalized_cap(self, x, eps, *, weights=None):
+        """Bound |x_i| times its rounded inverse deviation before affine gain."""
         if not self.units or not x.size:
-            return result
+            return None
         width = x.shape[-1]
         rows = 0 if weights is None else weights.size
         if max(width, rows, self.units)*self.u >= arb(1)/2:
-            return result
+            return None
 
         def lower(coef, loss, depth, count=None):
             # If a nonnegative sum is >= coef*x_i^2 - loss, charge its
@@ -233,28 +233,44 @@ class Arithmetic:
         if weights is not None:
             w = min(t.lower() for t in weights.flat)
             if not w > 0:
-                return result
+                return None
             c, loss = lower(w*c, w*loss, rows, 2*rows-1)
         # Before the epsilon addition the moment is >= c*x_i^2 - loss.
         c, loss = lower(c, loss-eps, 1)
         if not (c > 0 and loss <= 0):
-            return result
+            return None
         peak = max(v.abs_upper() for v in x.flat)
         # |x_i|/sqrt(moment + eps) <= 1/sqrt(c). The elementary
         # error and the optional affine gain precede the final multiply.
-        cap = (1/c.sqrt() + self.units*self.tiny*peak)/(1-self.units*self.u)
+        return ((1/c.sqrt() + self.units*self.tiny*peak)/(1-self.units*self.u)).upper()
+
+    def cap_normalized(self, result, x, eps, *, weights=None, gain=None):
+        """Keep x_i in its own weighted mean of squares, even on wide balls."""
+        cap = self.normalized_cap(x, eps, weights=weights)
+        if cap is None:
+            return result
         if gain is not None:
+            peak = max(v.abs_upper() for v in x.flat)
             cap = (cap*max(t.abs_upper() for t in gain.flat)+self.tiny*peak)/(1-self.u)
         cap = (cap+self.tiny)/(1-self.u)
         bound = arb(0, cap.upper())
         return elementwise(lambda t: t if t.abs_upper() <= cap else t.intersection(bound), result)
 
-    def normalize(self, op, args):
+    def normalize(self, op, args, *, saved_cap=None):
         if op == "native_layer_norm_backward":
             grad, x, shape, mean, inv, weight, bias, mask = args
             if list(mask) != [True, False, False] or len(shape) != 1:
                 raise ValueError("Expected a one-axis layer-norm input VJP.")
             z = self.mul(self.rounded(x - mean), inv)
+            if saved_cap is not None:
+                # Two evaluations of x-mean can round independently. If
+                # c_f and c_b use the same operands, |c_b| is bounded by
+                # (|c_f| + 2*tiny)/(1-2*u). Charge the final multiply too.
+                peak = max(t.abs_upper() for t in inv.flat)
+                magnitude = (saved_cap+2*self.tiny*peak)/(1-2*self.u)
+                cap = ((magnitude+self.tiny)/(1-self.u)).upper()
+                bound = arb(0, cap)
+                z = elementwise(lambda t: t if t.abs_upper() <= cap else t.intersection(bound), z)
             g = self.mul(grad, weight) if weight is not None else grad
             a = self.reduce(g, [-1], True, mean=True)
             b = self.reduce(self.mul(g, z), [-1], True, mean=True)

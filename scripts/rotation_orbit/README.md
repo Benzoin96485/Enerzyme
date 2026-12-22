@@ -59,6 +59,13 @@ To decide a force tolerance using the pair saved above, run
 python -m scripts.rotation_orbit.report efa --orbit --pairs 0 --force-threshold 2e-5 --witness pair.json --format text
 ```
 
+To isolate a nonlocal path, add `--residual-site 0` or `--residual-site 1`
+to that report. Keep the same pose seeds and vary `--directions` over
+6, 26 and 146. Omit the site for both paths and set `--residual 0`
+for the closed control. The two single-site controls use fresh weights
+and the same initialization seed. A replay with `orientation --replay`
+requires matching settings, including the site.
+
 The report takes only the two force poses from the file and recomputes
 their enclosures. `real_orbit.force_budget` reports `certified` when
 the uniform upper endpoint meets the tolerance, `violated` when the

@@ -247,22 +247,32 @@ def activate(x, *, sigmoid=False, slope=0):
     y, dy, h = _activation(x.v, sigmoid=sigmoid, slope=slope)
     # A global slope cap stays useful when the input enclosure is wide.
     cap = arb(1)/4 if sigmoid else arb(11)/8
-    lip = cap.min(maximum(dy.flat) + h * x.r)
+    curvature = h if sigmoid else h/2
+    lip = cap.min(maximum(dy.flat) + curvature * x.r)
     out = Jet(np.concatenate([y[None], dy * x.j]), lip * x.r,
-              lip * x.g + h * x.r * groups(x.j, dy.size), lip * x.gap)
+              lip * x.g + curvature * x.r * groups(x.j, dy.size), lip * x.gap)
     if x.variation is None:
         return out
     s, ds, _ = _activation(x.v, sigmoid=True, slope=0)
     d2 = ds*(1-2*s) if sigmoid else h*ds*(2+x.v*(1-2*s))
-    curvature = h if sigmoid else h/2
     slope_jet = np.concatenate([dy[None], d2*x.j])
     local = (curvature*x.r**2/2, curvature*x.r*x.g + 9*groups(x.j, dy.size)*x.r**2/16)
-    if x.traced:
-        # Pointwise channels here are single elements, including when
-        # the input has several leading coefficient axes.
-        def remainder(z):
-            return channel_remainder(*local, dy.size)(z.reshape(len(z), -1))
 
+    # A large perturbation cannot keep increasing the slope. SiLU' lies
+    # in [-3/8, 11/8], including a convex blend with the identity.
+    width = arb(1)/4 if sigmoid else arb(7)/4
+    change = width.min(curvature*x.r)
+    sat_r = width*x.r
+    sat_g = change*x.g + 2*curvature*x.r*groups(x.j, dy.size)
+
+    def remainder(z):
+        # A quadratic bound uses the largest channel gain. A saturated
+        # linear estimate needs the full dual norm instead.
+        r, g = channel_remainder(*local, dy.size)(z.reshape(len(z), -1))
+        gain = norm(z[0])
+        return r.min(gain*sat_r), g.min(gain*sat_g + norm(z[1:])*sat_r)
+
+    if x.traced:
         return out.connect((x,), lambda z: (dual_product(z, slope_jet),), remainder, "activation")
     terms = {}
     extent, speed = zeros(x.v.shape), zeros(x.v.shape)
@@ -275,8 +285,8 @@ def activate(x, *, sigmoid=False, slope=0):
             speed[idx] += magnitude*key.g + norm(a[(slice(1, None), *idx)])*key.r
     # |SiLU'''| <= 9/8 and |sigmoid'''| <= 1. Bound the change
     # of the derivative along the full input displacement separately.
-    r = lip*x.rem.r + h*x.r**2/2
-    g = lip*x.rem.g + h*x.r*x.g + groups(x.j, dy.size)*(h*x.rem.r + 9*x.r**2/16)
+    r = lip*x.rem.r + local[0].min(sat_r)
+    g = lip*x.rem.g + local[1].min(sat_g) + curvature*groups(x.j, dy.size)*x.rem.r
     # Alternatively take the Taylor step just on the affine part. Then
     # carry the remainder by global slope and curvature bounds. This
     # avoids charging the largest channel displacement on every path.
@@ -288,7 +298,7 @@ def activate(x, *, sigmoid=False, slope=0):
     # The reverse pass uses the Taylor remainder on the *whole*
     # perturbation. The forward channel-wise bound above is independent.
     return out.track(terms, r.min(rv), g.min(gv), parents=(x,),
-                     pullback=lambda z: (dual_product(z, slope_jet),), local=local)
+                     pullback=lambda z: (dual_product(z, slope_jet),), local=remainder)
 
 
 def normalized_scores(x, radial, projection, gain, bias, eps, slope, weights):
@@ -401,13 +411,15 @@ def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
     base = np.concatenate([v[None], j])
     unit = dual_product(base, inv_d)
 
+    def center(y):
+        part = y[:, 0] if scalar_only else y
+        part -= part.sum(axis=-1, keepdims=True)/part.shape[-1]
+        return y
+
     def pullback(z):
         w = dual_product(z*gain, inv_d)
         inner = dual_product(w, unit).reshape(len(z), -1).sum(axis=1).reshape(shape)
-        y = w - dual_product(unit*weights, inner)
-        part = y[:, 0] if scalar_only else y
-        part -= part.sum(axis=-1, keepdims=True)/part.shape[-1]
-        return (y,)
+        return (center(w - dual_product(unit*weights, inner)),)
 
     # eta is the centered input displacement divided by the reference d.
     # The new denominator divided by d is sqrt(1+t), where
@@ -415,11 +427,25 @@ def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
     rv, gv = x.r/d, x.g/d + x.r*norm(inv_d[1:])
     q, dq = hi*rv**2, 2*hi*rv*gv
     wx = norm(weights*unit[0])
-    t = 2*wx*rv + q
-    dt = 2*(norm(weights*unit[1:])*rv + wx*gv) + dq
+    radial = wx*rv
+    d_radial = norm(weights*unit[1:])*rv + wx*gv
+    if scalar_only:
+        from .angular_output import projected_error
+
+        # Both directions depend on the same centered tensor. Transport
+        # each functional back to the preceding branch boundary, keeping
+        # all paths into that tensor together before charging its radius.
+        def project(w):
+            return projected_error(x, center(dual_product(w, inv_d)))
+
+        pr, pg = project(weights*unit)
+        radial, d_radial = radial.min(pr), d_radial.min(pg)
+    t, dt = 2*radial + q, 2*d_radial + dq
     # Enclose f(t)-1 and f(t)-1+(t-q)/2 separately, f(t)=1/sqrt(1+t).
     # The factored forms avoid subtracting nearly equal quantities.
     s = floor/d
+    if 2*radial < 1:
+        s = s.max((1-2*radial).sqrt())
     b, db = t/(s*(1+s)), dt/(2*s**3)
     c = t**2*(s+2)/(2*s*(1+s)**2) + q/2
     dc = t*dt*(1+s+s*s)/(2*s**3*(1+s)) + dq/2
@@ -430,6 +456,9 @@ def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
         dot = dual_product(w, unit).reshape(len(z), -1).sum(axis=1)
         u = norm(w[0])*rv
         du = norm(w[1:])*rv + norm(w[0])*gv
+        if scalar_only:
+            pr, pg = project(w)
+            u, du = u.min(pr), du.min(pg)
         return u*b + abs(dot[0])*c, du*b + u*db + norm(dot[1:])*c + abs(dot[0])*dc
 
     return out.connect((x,), pullback, remainder, "normalization")

@@ -11,7 +11,7 @@ import torch
 
 from .__main__ import build_recipe_model, example, upward
 from .compiled import evaluate as reference
-from .directions import EFA, excite, variant
+from .directions import EFA, add_site_option, excite, variant
 from .ethanol import TRAIN, VALIDATION, batch, digest, forward, load
 from .jets import balls
 from .resolution import V2
@@ -126,6 +126,7 @@ def main():
     p.add_argument("--case", choices=("molecule", "image"), default="molecule")
     p.add_argument("--directions", type=int, default=26)
     p.add_argument("--residual", type=float, default=.01)
+    add_site_option(p)
     p.add_argument("--ethanol", type=Path, nargs=2, metavar=("DATA", "CHECKPOINT"))
     p.add_argument("--validation", type=int, help="Ethanol validation offset for V3 (default 0)")
     p.add_argument("--rotations", type=int, default=2048)
@@ -135,6 +136,8 @@ def main():
     p.add_argument("--enclose", choices=("energy", "force", "both"))
     p.add_argument("--bits", type=int, default=192)
     args = p.parse_args()
+    if args.residual_site is not None and args.model != "efa":
+        p.error("--residual-site requires EFA.")
     if args.validation is not None and (args.model != "v3" or not 0 <= args.validation < VALIDATION):
         p.error(f"--validation requires V3 and an offset in [0, {VALIDATION}).")
     torch.set_num_threads(1)
@@ -153,9 +156,9 @@ def main():
         meta.update(recipe=digest(path))
         model = build_recipe_model(path)
         if args.model == "efa":
-            excite(model, args.residual)
+            excite(model, args.residual, site=args.residual_site)
             model = variant(model, args.directions)
-            meta.update(residual=args.residual, directions=args.directions)
+            meta.update(residual=args.residual, residual_site=args.residual_site, directions=args.directions)
     model.eval()
     if args.replay:
         saved = json.loads(args.replay.read_text())

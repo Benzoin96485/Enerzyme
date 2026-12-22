@@ -3,7 +3,7 @@
 import numpy as np
 from flint import arb
 
-from .jets import Jet, balls, bilinear_errors, dual_product, groups, hypot, matrix, norm, spectral
+from .jets import Jet, balls, bilinear_errors, dual_product, groups, hypot, matrix, maximum, norm, spectral
 
 
 def envelope(x, y, blocks, sizes):
@@ -111,6 +111,19 @@ class Product:
                           else object())
 
     def __call__(self, x, y, twist=None, *, fixed_pose=False, trace=False):
+        return self._apply(x, y, twist, fixed_pose, trace, paired=False)
+
+    def split(self, xy, twist=None, *, fixed_pose=False, trace=False):
+        """Use the common Frobenius ball only for disjoint halves of one input."""
+        if xy.v.ndim != 2 or xy.v.shape[0] != 9:
+            raise ValueError("Expected nine spherical coefficients per channel.")
+        width, odd = divmod(xy.v.shape[-1], 2)
+        if not width or odd:
+            raise ValueError("Expected an even nonempty pair of channel blocks.")
+        x, y = xy.part(slice(width)), xy.part(slice(width, None))
+        return self._apply(x, y, twist, fixed_pose, trace, paired=True)
+
+    def _apply(self, x, y, twist, fixed_pose, trace, *, paired):
         if self.series is not None and twist is None:
             raise ValueError("a local product requires a frame speed")
 
@@ -136,15 +149,32 @@ class Product:
             )
 
         u0, v0 = fixed(x.v), fixed(y.v)
-        r = u0 * y.r + v0 * x.r + self.gain * x.r * y.r
-        g = u0 * y.g + v0 * x.g + fixed(x.j) * y.r + fixed(y.j) * x.r + self.gain * (x.g * y.r + x.r * y.g)
+        quad, dquad = x.r*y.r, x.g*y.r + x.r*y.g
+        pair, tangent = bilinear_errors(x, y, groups(x.v, channels), groups(x.j, channels),
+                                        groups(y.v, channels), groups(y.j, channels))
+        if paired:
+            # ||dx||^2+||dy||^2 <= r^2. Apply Cauchy-Schwarz also to
+            # d(dx*dy) and to the two columns of the first variation.
+            quad, dquad = x.r**2/2, x.r*x.g
+            size = groups(np.stack([x.v, y.v]), channels)
+            speed = groups(np.stack([x.j, y.j]), channels)
+            pair, tangent = size*x.r + quad, size*x.g + speed*x.r + dquad
+            # Symmetry in the input slots gives a 9 by 18 block per
+            # channel. The rotated Jacobian also pays the table defect.
+            blocks = np.concatenate([(self.tensor @ v).reshape(9, 9, -1) for v in (y.v, x.v)], 1)
+            direct = maximum(spectral(matrix(b)) for b in blocks.transpose(2, 0, 1))
+            first = hypot([u0, v0]).min(direct + self.defect*size)
+            r = first*x.r + self.gain*quad
+            g = first*x.g + hypot([fixed(x.j), fixed(y.j)])*x.r + self.gain*dquad
+        else:
+            r = u0*y.r + v0*x.r + self.gain*quad
+            g = u0*y.g + v0*x.g + fixed(x.j)*y.r + fixed(y.j)*x.r + self.gain*dquad
 
         if fixed_pose:
             delta = extra = arb(0)
         elif self.series is not None:
             delta, extra, speed = self.series.bound(x.a, y.a)
-            pair_error = groups(x.v, channels) * y.r + groups(y.v, channels) * x.r + x.r * y.r
-            extra += twist * (speed + self.speed * pair_error)
+            extra += twist * (speed + self.speed * pair)
         else:
             delta = envelope(x.v, y.v, self.blocks, self.sizes)
             extra = envelope(x.j, y.v, self.blocks, self.sizes) + envelope(x.v, y.j, self.blocks, self.sizes)
@@ -170,10 +200,8 @@ class Product:
 
         # T_Q(x+dx,y+dy) - T(x,y). The linearization uses T at
         # the reference. Pay the change of tensor on all mixed terms.
-        pair, tangent = bilinear_errors(x, y, groups(x.v, channels), groups(x.j, channels),
-                                        groups(y.v, channels), groups(y.j, channels))
-        rv = self.gain*x.r*y.r + self.defect*pair
-        gv = self.gain*(x.r*y.g + x.g*y.r) + self.defect*tangent
+        rv = self.gain*quad + self.defect*pair
+        gv = self.gain*dquad + self.defect*tangent
         if self.series is not None:
             gv += twist*self.speed*pair
         kind = "local_grid" if self.series is not None else "world_grid"

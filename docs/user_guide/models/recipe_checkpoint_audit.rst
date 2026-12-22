@@ -107,10 +107,11 @@ the geometric assumptions.
 The following results cover 50 fixed validation geometries. Each
 ``observed`` maximum compares the original orientation with 64 sampled
 rotations in CPU FP64. The proof columns use 256-bit Arb arithmetic.
-The median run took 202 seconds on one CPU core for the forward and
+The median run took 269 seconds on one CPU core for the forward and
 reverse estimates together, excluding rotation probes and the optional
-maximum-response pass. Forward propagation alone took about 98 seconds
-in the earlier run.
+maximum-response pass. The earlier reverse calculation took 202 seconds
+and an earlier forward-only run took about 98 seconds. These are
+offline verification costs.
 
 .. list-table::
    :header-rows: 1
@@ -121,20 +122,23 @@ in the earlier run.
      - Largest observed energy gap
      - Largest observed force gap
    * - Stored
-     - 5.76e-3
-     - 0.737
+     - 5.58e-4
+     - 0.0656
      - 3.22e-6
      - 2.22e-5
    * - Rebuilt
-     - 4.60e-12
-     - 2.07e-10
+     - 3.92e-12
+     - 1.74e-10
      - 1.57e-13
      - 1.52e-12
 
-With the same checkpoint the forward estimates alone gave median force
-bounds of 134 and 1.78e-5, respectively. Taking the ratio of old to new
-on each frame gives median reductions of 180 and 86,841. The largest
-rebuilt force bound across the 50 frames is below 2.28e-10 kcal/mol/Å.
+The current forward estimates alone have median force bounds of 68.29
+and 4.96e-6, respectively. The previous reverse calculation treated
+the two inputs to a gated product independently and used the full
+feature radius for each normalization projection. It gave median bounds
+of 0.7372 and 2.070e-10. Taking the ratio of previous to current bounds
+on each frame gives median reductions of 11.35 and 1.19. The largest
+rebuilt force bound across the 50 frames is below 1.91e-10 kcal/mol/Å.
 
 At the original orientations, rebuilding the grids changed the predictions
 by at most 6.47e-6 kcal/mol and 1.66e-5 kcal/mol/Å in CPU FP64.
@@ -158,14 +162,16 @@ gives a lower bound of :math:`2.1431\,10^{-5}` on the orbit diameter.
 Multiply the reported model units by :math:`\sigma=26.90404\ldots`
 for this checkpoint. The stored-grid force bound on that frame fell
 from 432.58 to 141.77 kcal/mol/Å with the refined normalization estimates
-and to 0.8322 with the reverse pass. Products and normalization still
-contribute about 0.3714 and 0.2600 respectively to that bound. These
-are upper estimates of remainder terms. They do not identify the
-physical source of the observed difference.
+and to 0.8322 with the earlier reverse pass. Tracking shared inputs
+and projected perturbations gives 0.07440. Of this, 0.04774 comes from
+the gated product remainder and 0.01138 from normalization. The gated
+product gives the largest contribution on all 50 stored-grid frames.
+These are upper estimates of remainder terms. They do not identify
+the physical source of the observed difference.
 
 At a tolerance of :math:`10^{-5}` kcal/mol/Å the verified pair rules out
 the stored tables. Reusing the weights and rebuilding the grids yields
-an upper bound of :math:`2.10\,10^{-10}` on this frame. See
+an upper bound of :math:`1.772\,10^{-10}` on this frame. See
 :doc:`recipe_precision_report` for commands that check both decisions
 using the same pose seeds.
 

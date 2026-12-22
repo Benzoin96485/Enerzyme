@@ -6,8 +6,8 @@ from math import factorial
 from flint import arb
 import numpy as np
 
-from .angular_output import Wave
-from .jets import Jet, bilinear_errors, dual_product, groups, hypot, multiply, norm, transport_product, zeros
+from .angular_output import Wave, reverse_remainder
+from .jets import Jet, bilinear_errors, dual_product, groups, hypot, maximum, multiply, norm, transport_product, zeros
 from .network import array, total
 
 
@@ -95,8 +95,28 @@ def _harmonics(dots, scale, denominator, order, bands):
     return factors
 
 
-def _contracted(q, k, frequency, rule, distance):
+def _reference_polynomial(coeff, d, u, w, i, j):
+    """Evaluate the nonconstant angular part at the actual reference pose."""
+    dot = u @ d
+    length2 = (u*u).sum(-1)
+    rho2 = length2*(d @ d)
+    out = zeros(next(iter(coeff.values())).shape)
+    for n, a in coeff.items():
+        value = w @ (dot**n)
+        grad = (n*w*dot**(n-1)) @ u
+        if n % 2 == 0:
+            # Haar average of (u.Qd)^n, using the actual stored lengths.
+            value -= (w @ (rho2**(n//2)))/(n+1)
+            grad -= n*(w @ (length2*rho2**(n//2-1)))*d/(n+1)
+        out += value*a
+        out[1+3*i:4+3*i] -= a[0]*grad
+        out[1+3*j:4+3*j] += a[0]*grad
+    return abs(out[0]).upper(), norm(out[1:])
+
+
+def _contracted(q, k, frequency, rule, d, u_grid, w_grid, i, j):
     """Sum signed channel coefficients *before* enclosing angular errors."""
+    distance = norm(d)
     factors, mass, rho = rule
     order = len(factors)-1
     endpoint = arb(2).sqrt()
@@ -129,7 +149,10 @@ def _contracted(q, k, frequency, rule, distance):
         a, b = norm(x[0, h]), norm(y[0, h])
         tr += tail*z*distance*a*b/(order+1)
         tg += tail*z*(endpoint*a*b + distance*(norm(x[1:, h])*b + a*norm(y[1:, h]))/(order+1))
-    return 2*(r+tr), 2*(g+tg), signed, (2*tr, 2*tg)
+    # Only one pose varies in the perturbation of a single score. The
+    # output comparison still cancels the common reference polynomial.
+    r0, g0 = _reference_polynomial(signed, d, u_grid, w_grid, i, j) if signed else (r, g)
+    return r+r.min(r0)+2*tr, g+g.min(g0)+2*tg, signed, (2*tr, 2*tg)
 
 
 def defects(rule, frequency, distance):
@@ -162,6 +185,25 @@ def head_dot(x, y, heads):
     return transport_product(out, x, y, *sizes, lambda a, b: head_dot(Jet(a), Jet(b), heads).a, pullback)
 
 
+def _mixed_phase(q, k, errors):
+    """Bound all products between a phase defect and perturbed operands.
+
+    One channel pair sees one complex multiplier. Use its individual
+    defect on each reference leg and the largest one on the cross term.
+    The derivative radii include both Cartesian endpoints.
+    """
+    r, g = (np.asarray(a, dtype=object)[:, None] for a in zip(*errors, strict=True))
+    p, dp = maximum(r.flat), maximum(g.flat)
+    value = p*q.r*k.r
+    jac = dp*q.r*k.r + p*(q.g*k.r + q.r*k.g)
+    for x, y in ((q, k), (k, q)):
+        a = x.a.reshape(len(x.a), -1, 2)
+        bound = norm(r*a[0])
+        value += bound*y.r
+        jac += bound*y.g + (norm(r*a[1:]) + norm(g*a[0]))*y.r
+    return value, jac
+
+
 def _rotate(phase, k):
     """One complex multiplier per pair, with position tangents on both endpoints."""
     a = k.a.reshape(len(k.a), -1, 2)
@@ -187,6 +229,16 @@ def _rotate(phase, k):
                         pv*k.rem.r, pv*k.rem.g + pj*k.rem.r, parents=(k,), pullback=pullback)
 
 
+def _scalar_remainder(x):
+    """Re-evaluate a scalar bottleneck before it fans out to many channels."""
+    if not x.terms:
+        return x
+    r, g = reverse_remainder(x)
+    info = x.variation
+    return x.track(x.terms, r.min(info.r), g.min(info.g), parents=info.parents,
+                   pullback=info.pullback, local=info.local)
+
+
 class PlaneWaves:
     """Collapse ERoPE at i,j to the exact finite rule at R_j - R_i."""
 
@@ -203,14 +255,17 @@ class PlaneWaves:
         if self.freq.shape != (layer.num_features_qk//2,):
             raise ValueError("Expected one frequency per channel pair.")
         self.cache = {}
+        self.errors = {}
 
     def _score(self, i, j, q, k):
         phase = self.phase(i, j)
         base = head_dot(q, _rotate(phase, k), 1)
-        if i == j or self.fixed_pose:
+        if self.fixed_pose:
             return base
+        if i == j:
+            return _scalar_remainder(base)
         d = self.pos[j]-self.pos[i]
-        r, g, coeff, tail = _contracted(q, k, self.freq, self.angular, norm(d))
+        r, g, coeff, tail = _contracted(q, k, self.freq, self.angular, d, self.u, self.w, i, j)
         # For varying q,k the exact finite phase operator is block diagonal.
         # Bound its norm by absolute mass, independently of channel count.
         _, mass, rho = self.angular
@@ -225,7 +280,8 @@ class PlaneWaves:
         unit = zeros(out.a.shape)
         unit[0] = arb(1)
         terms[Wave(r, g, self.table, self.bands, i, j, d, coeff, tail)] = unit
-        mixed = phase.r*dr, phase.r*dg + phase.g*dr
+        mixed = _mixed_phase(q, k, self.errors[tuple(sorted((i, j)))])
+        static = _scalar_remainder(static)
         return out.track(terms, static.rem.r + mixed[0], static.rem.g + mixed[1],
                          parents=(static,), pullback=lambda z: (z,), local=mixed)
 
@@ -245,6 +301,7 @@ class PlaneWaves:
         for h, omega in enumerate(self.freq):
             if i == j or omega == 0:
                 a[0, h, 0] = self.w.sum()
+                errors.append((arb(0), arb(0)))
                 continue
             sin, cos = zip(*[(omega*d).sin_cos() for d in dots], strict=True)
             c, s = self.w * cos, self.w * sin
@@ -257,6 +314,8 @@ class PlaneWaves:
         # Combine blocks and the two Cartesian endpoints in quadrature.
         value = hypot(v for v, _ in errors)
         gradient = arb(2).sqrt()*hypot(g for _, g in errors)
+        if not self.fixed_pose:
+            self.errors[i, j] = [(v, arb(2).sqrt()*g) for v, g in errors]
         self.cache[i, j] = Jet(a, value, gradient)
         return self.cache[i, j]
 

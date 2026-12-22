@@ -8,6 +8,20 @@ from enerzyme.models.mp.nonlocal_.attention import EuclideanAttentionAggregate
 flint = pytest.importorskip("flint")
 
 
+def test_invalid_exit_cannot_partially_change_the_control():
+    from scripts.rotation_orbit.__main__ import build_recipe_model
+    from scripts.rotation_orbit.directions import EFA, excite
+
+    model = build_recipe_model(EFA)
+    with pytest.raises(ValueError, match="residual site"):
+        excite(model, .01, site=2)
+    excite(model, .01, site=1)
+    with pytest.raises(ValueError, match="fresh"):
+        excite(model, .01, site=0)
+    assert model.blocks[1].fn.op_delta.weight.count_nonzero() == 0
+    assert model.blocks[3].fn.op_delta.weight.count_nonzero() > 0
+
+
 def test_exact_moments_include_signed_weights_and_radii():
     from scripts.rotation_orbit.plane_wave import defects, moments
 

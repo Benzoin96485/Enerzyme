@@ -86,39 +86,41 @@ that pair. Only its lower endpoint bounds the orbit from below.
    * - Model
      - Verified lower
      - Uniform upper
-     - Previous upper
+     - Earlier reverse upper
    * - V2, stored tables
      - 1.7800e-5
+     - 0.6374
      - 5.803
-     - 6.165e3
    * - EFA, 6 directions
      - 2.0363e-2
+     - 20.63
      - 2.933e3
-     - 7.313e28
    * - EFA, 26 directions
      - 3.6741e-6
+     - 1.083e-5
      - 1.152e-5
-     - 1.058e3
    * - EFA, 146 directions
      - 3.3172e-17
      - 4.835e-16
-     - 4.792e-9
+     - 4.835e-16
 
 The EFA exits are :math:`0.01I`. The six-direction lower bound is over
-1,760 times the 26-direction upper bound. Thus even a perfect search
+1,870 times the 26-direction upper bound. Thus even a perfect search
 on the finer rule cannot reproduce the coarse rule's largest known
 discrepancy on this input. This comparison says nothing about accuracy
 against labels or the effect of changing a trained model.
 
-On 26 directions the earlier proof overestimates the worst force
-difference by a factor of at least 91 million. Keeping angular
+On 26 directions the initial independent estimate of 1,058 exceeds
+the current upper bound by over 97 million times. Keeping angular
 moments and signed channel sums reduces the upper bound to 13.3.
 Preserving the identity of each score through the network gives
 0.00144. Charging nonlinear remainders by channel gives 0.000151.
 Using a common rotation gives 0.000101. Weighting remainders by
-the output adjoint then gives 0.00001152. This leaves a factor of
-about 3.13 between the verified lower and uniform upper bounds.
-On six directions the remainder still dominates. For 146 directions the
+the output adjoint then gives 0.00001152. Evaluating the known pose
+and retaining individual frequency errors gives 0.00001083. The
+unrounded upper and lower bounds differ by a factor of 2.95.
+On six directions the nonlinear remainder still accounts for over
+99% of the upper bound. For 146 directions the
 selected pair's FP64 force difference was :math:`3.59\,10^{-15}`,
 over a hundred times its verified real-arithmetic value. A floating
 point sample alone would give a misleading lower bound in that case.
@@ -153,27 +155,27 @@ alone places no limit on this quantity.
      - ``change.Fa``
    * - 6 / 6
      - Stored
-     - 5.803
+     - 0.6374
      - 1.04e-5
      - 0
    * - 6 / 16
      - FP64
-     - 4.307e-2
+     - 1.167e-2
      - 1.70e-9
      - 4.86e-6
    * - 16 / 6
      - FP64
-     - 3.414
+     - 0.3803
      - 1.05e-5
      - 3.67e-4
    * - 24 / 24
      - FP64
-     - 3.022e-11
+     - 3.018e-11
      - 5.95e-15
      - 3.68e-4
    * - 32 / 32
      - FP64
-     - 4.340e-12
+     - 4.308e-12
      - 5.77e-15
      - 3.68e-4
 
@@ -183,10 +185,11 @@ the sample maximum. Refining the local grid changes the predicted
 force more. The extra ``max_response`` pass also bounds the effect of
 differentiating the receiver maximum instead of holding it fixed.
 
-The default forward force bound was 119.88. Weighting the local errors
-by the scalar output gives 5.803, of which normalization accounts for
-about 5.45. For the rebuilt 24 / 24 grids the corresponding change
-is from :math:`8.231\,10^{-7}` to :math:`3.022\,10^{-11}`.
+The default forward force bound is 117.34. Weighting the local errors
+by the scalar output and projecting the normalization inputs gives
+0.6374. Normalization and activation account for about 0.2914 and
+0.2352 respectively. For the rebuilt 24 / 24 grids the corresponding
+change is from :math:`8.167\,10^{-7}` to :math:`3.018\,10^{-11}`.
 The measured change of prediction is much larger than the rotation
 bound. Specify both tolerances before choosing a table.
 
@@ -307,6 +310,51 @@ adjoint before norms are taken. A quadratic term bounded by
 
 For the derivative apply the same estimate to each product-rule term.
 
+Two slices of one input
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For two disjoint slices :math:`x,y` of a tensor with perturbation radii
+:math:`r,g`, the squared value norms sum to at most :math:`r^2`.
+The squared coordinate derivative norms likewise sum to at most
+:math:`g^2`. Hence
+
+.. math::
+
+   \|\delta x\|\|\delta y\| &\le r^2/2,\\
+   \|\nabla\delta x\|_F\|\delta y\|+
+   \|\delta x\|\|\nabla\delta y\|_F &\le rg .
+
+Use these estimates in the bilinear grid product below. For the linear
+term use the operator norm of the two input blocks side by side, adding
+the tensor defect on the reference features. Independent inputs retain
+separate radii.
+
+For a scalar gate :math:`f_i=\phi(u_i)v_i` with :math:`\phi=\mathrm{SiLU}`,
+the Hessian splits into two-channel blocks. Set
+
+.. math::
+
+   H_i=\begin{pmatrix}\phi''(u_i)v_i&\phi'(u_i)\\
+                       \phi'(u_i)&0\end{pmatrix},\qquad
+   B(a,b)=\frac{a+\sqrt{a^2+4b^2}}{2}.
+
+With :math:`m_i=|v_i|+r` and :math:`p_i=\min(11/8,|\phi'(u_i)|+r/2)`,
+the block norm along the segment is at most :math:`h_i=B(m_i/2,p_i)`.
+Write :math:`U_i=\|\nabla u_i\|` and :math:`V_i=\|\nabla v_i\|`.
+The derivative of the block in the reference tangent is bounded by
+:math:`b_i=B(V_i/2+9m_iU_i/8,U_i/2)`, using the global second and
+third derivative bounds :math:`1/2` and :math:`9/8`. Contract with
+the moving adjoint before taking the maximum,
+
+.. math::
+
+   H=\max_i|\lambda_i|h_i,\qquad
+   D=\max_i(\|\nabla\lambda_i\|h_i+|\lambda_i|b_i).
+
+Taylor's formula gives :math:`Hr^2/2` for the contracted remainder
+and :math:`Hrg+Dr^2/2` for its coordinate derivative. The first
+derivative term charges the change of slope on the perturbed tangent.
+
 World and edge grid products
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -375,6 +423,24 @@ These keep the second-order cancellation explicit. Differentiate
 both coefficients, including the moving adjoint and the derivative
 of :math:`1/d` in :math:`\eta`.
 
+The scalar-centered spherical normalization needs only two projections
+of the input error in this expression. Let :math:`C` subtract the mean
+of the scalar channels. Pull back the two seeds
+:math:`C^\top Wu/d` and :math:`C^\top w/d` and their coordinate
+derivatives through the preceding operations. For either seed :math:`a`
+the target is
+
+.. math::
+
+   a^\top\delta x,\qquad
+   (\partial_R a)^\top\delta x+(\partial_R\delta x)^\top a .
+
+Signed paths meet before applying the norm. At a previous normalization,
+attention, frame or local grid, stop and pay its full forward radius.
+If :math:`|u^\top W\eta|\le A<1/2` the nonnegative quadratic term
+also gives :math:`s\ge\sqrt{1-2A}`. Keep the better of this lower bound
+and the existing denominator floor.
+
 Let :math:`p` denote the real-edge probabilities with an additional
 null entry for the stabilization constant. For fixed shift,
 :math:`J(p)=\operatorname{diag}(p)-pp^\top` on the real edges has
@@ -435,10 +501,65 @@ Check ``1.nonlocal0.nl`` against ``1.nonlocal0.delta`` under
 at ``delta`` vanish at initialization. For :math:`s=0.01` on the
 four-atom example the 146-direction rule gives :math:`B_F<4.835\,10^{-16}`.
 With 26 directions the sampled force discrepancy reaches
-:math:`2.52\,10^{-6}` and the upper bound is below :math:`1.152\,10^{-5}`.
+:math:`2.52\,10^{-6}` and the upper bound is below :math:`1.083\,10^{-5}`.
 Here ``change`` compares to 146 directions at the **same** residual scale.
 The 302-direction upper bound is wider than the 146-direction
 one. The analysis uses actual moment errors, including stored constants.
+
+Can one nonlocal branch affect the readout?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``--residual-site`` with ``directions``, ``orientation`` or ``report`` to
+activate just one exit, numbered from zero in order of first use.
+Keep the pose seeds fixed for a comparison across interventions.
+``orientation --replay`` checks the original experiment settings.
+``report --witness`` takes only the seeds and re-evaluates both poses
+with the selected settings.
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit.orientation efa --directions 26 > poses.json
+   for n in 6 26 146; do
+       for site in 0 1; do
+           python -m scripts.rotation_orbit.report efa --directions "$n" \
+               --residual .01 --residual-site "$site" --orbit --pairs 0 \
+               --witness poses.json --bits 192 --format text
+       done
+   done
+
+.. list-table:: Verified force differences for this one pair, rounded to three significant digits
+   :header-rows: 1
+
+   * - Directions
+     - Both closed
+     - Only site 0
+     - Only site 1
+     - Both active
+   * - 6
+     - 2.14e-19
+     - 3.19e-3
+     - 1.19e-2
+     - 1.22e-2
+   * - 26
+     - 2.14e-19
+     - 2.07e-6
+     - 2.24e-6
+     - 3.67e-6
+   * - 146
+     - 2.14e-19
+     - 6.78e-18
+     - 2.47e-17
+     - 2.73e-17
+
+The closed exits remove the nonlocal contribution. The local spherical
+path still uses stored constants. To isolate the effect of changing
+directions, let :math:`D_n` be the vector of pulled-back force differences
+for the two poses at fixed weights. Then
+:math:`\|D_{26}-D_{146}\|\ge L_{26}-U_{146}`. With either exit alone,
+the right side exceeds :math:`2.06\,10^{-6}`, even using the uniform
+146-direction upper bound. Both paths can therefore transmit a table
+change to this output. The two effects need not add linearly. These
+interventions do not characterize a trained checkpoint.
 
 From a direction table to a force bound
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -505,7 +626,8 @@ the interpreter first sums the signed coefficients
    \end{cases}
    \qquad J=\begin{pmatrix}0&-1\\1&0\end{pmatrix}.
 
-The common Taylor sign has no effect on the norm. Expand
+The Taylor sign :math:`(-1)^{\lfloor k/2\rfloor}` has no effect on
+the norm of an individual order. Expand
 :math:`t^k=\sum_\ell a_{k\ell}P_\ell(t)`. For :math:`\ell>0` form
 
 .. math::
@@ -522,6 +644,39 @@ gradient replace :math:`\|d\|^k` by
 :math:`\|d\|^{k-1}\sqrt{k^2+\ell(\ell+1)/2}` using
 :math:`P'_\ell(1)=\ell(\ell+1)/2`. Differentiate :math:`c_k` as well.
 The complex exponential remainder still pays the absolute-mass bound.
+
+The perturbation of one score compares a moving pose with a known
+reference. At the reference evaluate the signed polynomial directly,
+subtracting its rotation average,
+
+.. math::
+
+   H_k(d)&=\sum_s w_s\left[(u_s^\top d)^k
+        -{\bf 1}_{2\mid k}\frac{(\|u_s\|^2\|d\|^2)^{k/2}}{k+1}\right],\\
+   P(d)&=\sum_{k=1}^K(-1)^{\lfloor k/2\rfloor}c_k H_k(d).
+
+If :math:`M` bounds the polynomial at any pose and :math:`T` bounds
+one exponential tail, use :math:`M+\min(M,|P(d)|)+2T` for the
+change. Apply the same rule to the gradient, differentiating both
+:math:`c_k` and the two endpoints in :math:`d`. In the final pairwise
+linear term the two copies of the reference cancel.
+
+When earlier layers perturb queries and keys, write :math:`p_h` for
+the modulus bound on the phase change at frequency :math:`h` and
+:math:`p_*=\max_h p_h`. Keep the channel-specific factors in the
+terms with a known operand. The extra mixed error is at most
+
+.. math::
+
+   \|p q\|_F r_k+\|p k\|_F r_q+p_* r_q r_k .
+
+Here :math:`p` scales each real channel pair. In the derivative of
+the first term charge :math:`\|p q\|_F g_k+
+(\|p\nabla q\|_F+\|p' q\|_F)r_k` with :math:`p'_h` bounding the
+phase gradient on both endpoints. Exchange the operands for the
+second term and apply the product rule with :math:`\max_h p'_h`
+to the last. Re-evaluate the fixed-phase scalar remainder by reverse
+accumulation before the score is broadcast to value channels.
 
 Each directed score contributes a scalar disturbance :math:`s_i`.
 The interpreter retains its signed coefficient :math:`A_i` through
@@ -600,6 +755,19 @@ radii :math:`r,g` and reference input :math:`x`, use
 
    r_z\le Hr^2/2,\qquad
    g_z\le Hrg+(T/2)r^2\max_c\|\nabla_R x_c\|.
+
+For a wide perturbation, let :math:`W` bound the range of the slope.
+Use :math:`(H,W)=(1/2,7/4)` for SiLU and :math:`(1/4,1/4)` for
+sigmoid. Integrating the change of slope and differentiating the
+residual gives an alternative,
+
+.. math::
+
+   r_z\le Wr,\qquad
+   g_z\le \min(W,Hr)g+2Hr\max_c\|\nabla_R x_c\| .
+
+For this linear estimate use the full adjoint norm. The maximum
+channel weight alone suffices only for the quadratic estimate.
 
 Start from scalar energy with :math:`\lambda_E=1` and
 :math:`\partial_R\lambda_E=0`. Propagate

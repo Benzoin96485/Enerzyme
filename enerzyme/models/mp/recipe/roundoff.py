@@ -172,6 +172,9 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
             report["propagated"]["softplus_hulls"] = rounded.softplus_hulls
             report["propagated"]["winner_floors"] = sorted(n.name for n in rounded.winner_floors)
             report["propagated"]["weighted_norms"] = rounded.norm_caps
+            report["propagated"]["row_scale_refinements"] = rounded.scales.tightened
+            report["propagated"]["correlated_products"] = rounded.scales.products
+            report["propagated"]["recomputed_norms"] = rounded.recomputed_norms
         if split_vjp:
             saved = _saved_forward(graph, x, actual)
             _, frozen = Interpreter(graph, x.dtype, None).run(initial_env=saved.copy())
