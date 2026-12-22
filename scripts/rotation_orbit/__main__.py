@@ -65,7 +65,10 @@ def tables(model, precise):
                 2, 2, resolution=8, use_m_primary=local, table_dtype=torch.double if precise else None
             ).double()
             if local:
-                f.op_act.so3_grid = grid
+                # Preserve the registered layer, including eval mode and
+                # any references captured when building the program.
+                f.op_act.so3_grid.to_grid_mat = grid.to_grid_mat
+                f.op_act.so3_grid.from_grid_mat = grid.from_grid_mat
             else:
                 f.op_grid.matrix = grid.to_grid_mat
                 f.op_coefficients.matrix = grid.from_grid_mat

@@ -38,6 +38,22 @@ def test_batch_rejects_noninterior_pairs():
                                z=torch.ones(2, dtype=torch.long)), [0])
 
 
+def test_grid_replay_keeps_the_bound_eval_program(example):
+    pytest.importorskip("flint")
+    from enerzyme.certification._orbit.inputs import Graph
+    from scripts.rotation_orbit.__main__ import tables
+
+    model = ethanol.recipe().eval()
+    grid = model.blocks[1].fn.op_act.so3_grid
+    default = grid.to_grid_mat.clone()
+    tables(model, True)
+    assert grid is model.blocks[1].fn.op_act.so3_grid and not grid.training
+    assert not torch.equal(grid.to_grid_mat, default)
+    Graph(model, example[0])
+    tables(model, False)
+    assert torch.equal(grid.to_grid_mat, default)
+
+
 def test_identical_weights_and_mixed_gradients(example):
     inputs, labels = example
     assert inputs["idx_i"].shape == (72,)
