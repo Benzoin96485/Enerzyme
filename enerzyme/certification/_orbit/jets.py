@@ -499,7 +499,11 @@ def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
     if scalar_only:
         from .bands import normalized
 
-        normalized(x, gain, d, norm(inv_d[1:]), unit, rv, gv, b, db, out)
+        # beta = -<ell, delta x> + residual, |residual| <= c.
+        # Store the reference derivative of ell for the same coordinate
+        # tangent budget used in the pullback above.
+        ell = center(dual_product(weights*unit, inv_d))
+        normalized(x, gain, d, norm(inv_d[1:]), unit, rv, gv, b, db, out, ell, c, dc)
     return out
 
 

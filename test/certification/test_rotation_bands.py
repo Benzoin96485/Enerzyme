@@ -90,3 +90,69 @@ def test_maps_can_cancel_but_unrelated_denominators_cannot():
         assert combined.r < a.r/1000
         assert (a + branch()).bands is None
         assert seed(a).bands.maps[1].nrows() == 3
+
+
+@pytest.mark.parametrize("sign", [1., -1.])
+def test_denominator_direction_keeps_its_sign_in_the_residual(sign):
+    from enerzyme.certification._orbit.jets import Jet, balls, norm, normalize
+
+    with flint.ctx.workprec(192):
+        x = np.zeros((3, 9, 2))
+        x[0, 1, 0] = 2.
+        w = balls(np.ones((9, 1)))
+        gain = balls(np.full((9, 2), sign))
+        bias = balls(np.zeros((9, 2)))
+
+        def block(src):
+            return src + normalize(src, w, gain, bias, 1.e-9, scalar_only=True)
+
+        # A perturbation parallel to the active row mostly changes the
+        # denominator. A transverse one survives the projection. Reversing
+        # the gain exchanges cancellation and reinforcement in the skip.
+        h = 1.e-7
+        src = Jet(balls(x), flint.arb(h), flint.arb(h)).connect((), None, injection=lambda *_: (0, 0))
+        out = block(src)
+        b = out.bands
+        old = max(b.gains)*src.r + norm(b.h)*b.domain.beta + b.r
+        if sign > 0:
+            assert b.bound()[0] < .85*old
+        for j in range(2):
+            a = x.copy()
+            a[0, 1, j] += h/2
+            a[1, 1, j] = h
+            moved = block(Jet(balls(a)))
+            delta = moved.a-out.a
+            assert norm(delta[0]) <= out.r
+            assert norm(delta[1:]) <= out.g
+            if sign < 0 and j == 0:
+                assert norm(delta[1:]) > .99*h
+
+
+@pytest.mark.parametrize("size", [1.e-6, .1, 2.])
+def test_rank_two_norm_includes_dual_motion_under_anisotropic_weights(size):
+    from enerzyme.certification._orbit.jets import Jet, Linear, balls, norm, normalize
+    from enerzyme.certification._orbit.network import degree_linear, scalar
+
+    rng = np.random.default_rng(7329)
+    with flint.ctx.workprec(192):
+        for _ in range(5):
+            u = balls(rng.normal(size=(6, 9, 4)))
+            delta = balls(size*rng.normal(size=u.shape))
+            src = Jet(u, norm(delta[0]), norm(delta[1:])).connect((), None, injection=lambda *_: (0, 0))
+            weights = balls(np.repeat([.6, .2, .01], [1, 3, 5])[:, None])
+            scale = balls(np.repeat([.2, .7, .1], [1, 3, 5])[:, None])
+            gain = balls(np.repeat(rng.normal(size=(3, 4)), [1, 3, 5], axis=0))
+            grow = [Linear(balls(rng.normal(size=(7, 4)))) for _ in range(3)]
+            layer = SimpleNamespace(bias=None)
+
+            def branch(x):
+                a = normalize(x, weights, gain, balls(np.zeros((9, 4))), .01, scalar_only=True)
+                return degree_linear(a, layer, grow)
+
+            out, alt = branch(src), branch(Jet(u+delta))
+            y = scalar(out)
+            d = scalar(alt).a-y.a
+            assert norm(d[0]) <= y.r and norm(d[1:]) <= y.g
+            r, g = out.bands.bound(scale)
+            actual = (alt.a-out.a)*np.vectorize(lambda t: t.sqrt())(scale)
+            assert norm(actual[0]) <= r and norm(actual[1:]) <= g

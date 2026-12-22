@@ -40,6 +40,9 @@ class _Domain:
     x: object
     beta: arb
     tangent: arb
+    ell: np.ndarray
+    residual: arb
+    drift: arb
 
 
 @dataclass
@@ -59,13 +62,41 @@ class Bands:
         x = self.domain.x
         if weights is None:
             op, hv, tail = maximum(self.gains), norm(self.h), arb(1)
+            weighted = self.h
         else:
             scale = [w.sqrt() for w in weights[:, 0]]
             op = maximum(maximum(scale[k*k:(k+1)**2])*w for k, w in enumerate(self.gains))
             hv = norm(self.h*np.asarray(scale, dtype=object)[:, None])
             tail = maximum(scale)
-        return ((op*x.r + hv*self.domain.beta + tail*self.r).upper(),
-                (op*x.g + hv*self.domain.tangent + tail*self.g).upper())
+            weighted = weights*self.h
+        r = op*x.r + hv*self.domain.beta
+        g = op*x.g + hv*self.domain.tangent
+        if hv > 0 and (x.r > 0 or x.g > 0):
+            # The common scalar is beta = -ell.T @ delta x + rem.
+            # In the weighted Gram matrix this adds ell v.T + v ell.T,
+            # v = ||h||_W^2 ell/2 - A.T W h. Its largest eigenvalue is
+            # at most ell.T v + ||ell|| ||v||, including a rank drop.
+            mu = _apply(weighted, tuple(a.transpose() for a in self.maps))
+            if self.h.ndim == 1:
+                full = zeros(x.v.shape)
+                full[0] = mu
+                mu = full
+            ell = self.domain.ell
+            v = ell*(hv**2/2) - mu
+            correction = ((ell*v).sum()+norm(ell)*norm(v)).upper()
+            gain = (op**2+correction).upper().sqrt()
+            r = r.min(gain*x.r + hv*self.domain.residual)
+            g = g.min(gain*x.g + hv*self.domain.drift)
+            # Another bound keeps the cross term but uses the direct
+            # projected estimates of beta and its coordinate derivative.
+            cross = norm(mu)
+
+            def combine(delta, b):
+                return ((op*delta)**2 + 2*cross*delta*b + (hv*b)**2).upper().sqrt()
+
+            r = r.min(combine(x.r, self.domain.beta))
+            g = g.min(combine(x.g, self.domain.tangent))
+        return (r+tail*self.r).upper(), (g+tail*self.g).upper()
 
     def attach(self, out):
         r, g = self.bound()
@@ -100,7 +131,7 @@ class Bands:
                      y.gains+self.gains[1:])
 
 
-def normalized(x, gain, d, inv_speed, unit, rv, gv, b, db, out):
+def normalized(x, gain, d, inv_speed, unit, rv, gv, b, db, out, ell, c, dc):
     """Initialize at a degree-two normalization with centered scalar channels."""
     if (x.v.ndim != 2 or x.v.shape[0] != 9 or gain.shape != x.v.shape
             or any(not all(a == b for a, b in zip(row, gain[i], strict=True))
@@ -115,7 +146,8 @@ def normalized(x, gain, d, inv_speed, unit, rv, gv, b, db, out):
     # G eta beta. For its derivative add the two frozen-map drifts.
     r = cap*rv*b
     g = cap*(inv_speed*x.r + gv*b + rv*db) + norm(gain*unit[1:])*b
-    return Bands(_Domain(x, b, db), maps, gain*unit[0], r, g, gains).attach(out)
+    domain = _Domain(x, b, db, ell[0], c, dc+norm(ell[1:])*x.r)
+    return Bands(domain, maps, gain*unit[0], r, g, gains).attach(out)
 
 
 def residual(x, y, out):
