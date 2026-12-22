@@ -98,6 +98,8 @@ def add_arguments(subparsers):
     precision.add_argument("--seed", type=int, default=419)
     precision.add_argument("--max-local", type=int, default=4, help="additional local FP64 plans to screen")
     precision.add_argument("--repeats", type=int, default=3, help="timing repeats after the pilot")
+    precision.add_argument("--min-latency-gain", type=float, default=0., metavar="FRACTION",
+                           help="prefer a qualifying original unless median latency falls by this fraction")
     precision.add_argument("--no-downcast", action="store_true", help="exclude FP32 policies for FP64 models")
 
 
@@ -170,7 +172,7 @@ def _select(args, model):
         tolerance=tolerance, change_tolerance=change or None, pairs=args.pairs,
         max_probability=args.max_probability, confidence=args.confidence,
         screen_pairs=args.screen_pairs, repeats=args.repeats, seed=args.seed,
-        max_local=args.max_local, allow_downcast=not args.no_downcast,
+        max_local=args.max_local, allow_downcast=not args.no_downcast, min_latency_gain=args.min_latency_gain,
     )
     report.update(frames=[i for i, _ in pilot], holdout_frames=[i for i, _ in extra])
     if args.output:
@@ -183,6 +185,9 @@ def _select(args, model):
         validation = choice["validation"]
         print(f"{choice['name']}  {choice['median_ms']:.4g} ms/frame  "
               f"{validation['failures']}/{validation['pairs']} failed validation pairs")
+        if "latency_gain" in choice:
+            print(f"Measured median latency reduction vs original  {choice['latency_gain']:.2%}  "
+                  f"(selected MAD {choice['mad_ms']:.3g} ms/frame)")
         print(f"Joint exceedance probability <= {validation['probability_upper']} "
               f"at {args.confidence:.3g} simultaneous confidence on the supplied frames.")
     else:

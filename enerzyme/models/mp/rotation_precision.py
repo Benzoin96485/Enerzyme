@@ -94,7 +94,23 @@ def _latency(model, graphs, repeats):
                 elapsed += perf_counter_ns() - start
                 del out
             samples.append(elapsed / (1.e6 * len(graphs)))
-    return statistics.median(samples)
+    return samples
+
+
+def _validation_order(rows, min_latency_gain):
+    """Keep the source ahead of marginal alternatives while it is viable."""
+    eligible = sorted((r for r in rows if "median_ms" in r), key=lambda r: r["median_ms"])
+    if "median_ms" in rows[0]:
+        original = rows[0]
+        baseline = original["median_ms"]
+        for row in eligible:
+            row["latency_gain"] = 1 - row["median_ms"] / baseline
+        # rows[0] is the first policy generated. Stable sorting breaks
+        # equal-latency ties in its favour. Keep slower policies available
+        # if the source itself fails the independent risk test.
+        eligible.sort(key=lambda row: row is not original and
+                      row["median_ms"] > baseline * (1 - min_latency_gain))
+    return eligible
 
 
 def _graphs(data):
@@ -119,7 +135,7 @@ def _identity_drift(candidate, reference, graphs, limits):
 
 def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None, holdouts=(),
                                max_probability=.05, confidence=.95, pairs=None, screen_pairs=2,
-                               seed=419, max_local=4, repeats=3, allow_downcast=True):
+                               seed=419, max_local=4, repeats=3, allow_downcast=True, min_latency_gain=0.):
     """Pick a low-latency inference policy subject to a joint rotation and drift risk budget.
 
     Pass an eval model, one graph or a collection of graphs, and nonnegative
@@ -132,10 +148,15 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
 
     Return an independent model and a JSON-compatible record. An unresolved
     search returns the original settings. Timing uses preconstructed inputs.
+    With min_latency_gain=0.05 the search prefers a qualifying original
+    unless another qualifying policy lowers measured median latency by at
+    least 5%. The timing margin is a preference, with no speed guarantee.
     Inputs for the selected model must match its device and floating dtype.
     """
     from ...certification.inputs import tensor_digest
 
+    if type(min_latency_gain) not in (int, float) or not 0 <= min_latency_gain < 1:
+        raise ValueError("min_latency_gain must be a fraction in [0, 1).")
     if (torch.is_inference_mode_enabled() or not torch.is_grad_enabled()
             or type(max_local) is not int or not 0 <= max_local <= 128
             or type(allow_downcast) is not bool or type(seed) is not int or not 0 <= seed < 2**63
@@ -159,6 +180,7 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     # threshold with validation poses and then reuse those as a pilot.
     validation_seed = seed ^ 0x5D723C19
     design = dict(max_local=max_local, allow_downcast=allow_downcast, screen_pairs=screen_pairs,
+                  min_latency_gain=min_latency_gain,
                   validation_seed=validation_seed, seed=seed, repeats=repeats,
                   confidence=confidence, max_probability=max_probability, thresholds=limits,
                   calibration_frames=len(graphs), holdout_frames=len(extra),
@@ -176,14 +198,20 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
                             stop=lambda count: count > 0)
             row["screen"] = trial
             if not trial["failures"]:
-                row["median_ms"] = _latency(candidate, graphs, repeats)
+                samples = _latency(candidate, graphs, repeats)
+                median = statistics.median(samples)
+                if median <= 0:
+                    raise ValueError("Invalid latency measurement.")
+                row.update(samples_ms=samples, median_ms=median,
+                           mad_ms=statistics.median(abs(t - median) for t in samples))
         except (ValueError, RuntimeError, NotImplementedError) as exc:
             if name == "original" or isinstance(exc, torch.OutOfMemoryError):
                 raise
             row["reason"] = str(exc).splitlines()[0]
         finally:
             del candidate
-    eligible = sorted((r for r in rows if "median_ms" in r), key=lambda r: r["median_ms"])
+    eligible = _validation_order(rows, min_latency_gain)
+    design["validation_order"] = [r["name"] for r in eligible]
     if not eligible:
         result["reason"] = "No policy survived screening."
         return _copy_model(model), result

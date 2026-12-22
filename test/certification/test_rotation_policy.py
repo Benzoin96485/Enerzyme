@@ -60,14 +60,14 @@ def test_drift_can_veto_a_more_equivariant_model():
 
 def test_confirmation_uses_holdouts_and_adjusts_all_policies(monkeypatch):
     monkeypatch.setattr("enerzyme.models.mp.rotation_precision._latency",
-                        lambda net, *args: 1. if net.spring.dtype == torch.float32 else 2.)
+                        lambda net, *args: [1. if net.spring.dtype == torch.float32 else 2.])
     model = Harmonic(fragile=True).eval()
     # An anisotropic energy term disappears at zero. Only the disjoint
     # nonzero holdout can discard the faster (FP32) candidate here.
     zero = dict(DATA, Ra=[[0., 0., 0.], [0., 0., 0.]])
     result, report = compile_rotation_precision(
         model, zero, holdouts=[DATA], tolerance={"E": 1.e-4}, change_tolerance={"E": .1},
-        max_probability=.25, repeats=1,
+        max_probability=.25, repeats=1, min_latency_gain=.1,
     )
     assert report["selected"] == "fp64" and result.spring.dtype == torch.float64
     assert report["design"]["comparisons"] == 2
@@ -76,6 +76,21 @@ def test_confirmation_uses_holdouts_and_adjusts_all_policies(monkeypatch):
     assert not a["validation"]["complete"] and a["validation"]["probability_upper"] is None
     assert b["validation"]["alpha"] == pytest.approx(.025)
     assert b["validation"]["pairs"] == 13
+    assert b["latency_gain"] == -1.
+
+
+@pytest.mark.parametrize("gain,expected", [(0., "fp64"), (.05, "original")])
+def test_latency_margin_only_changes_order(monkeypatch, gain, expected):
+    monkeypatch.setattr("enerzyme.models.mp.rotation_precision._latency",
+                        lambda net, *args: [9., 10., 11.] if net.spring.dtype == torch.float32 else [9., 9.9, 10.])
+    _, report = compile_rotation_precision(Harmonic().eval(), DATA, min_latency_gain=gain,
+                                          **{**OPTIONS, "repeats": 3})
+    assert report["selected"] == report["design"]["validation_order"][0] == expected
+    assert report["design"]["comparisons"] == 2
+    a, b = report["candidates"]
+    assert a["median_ms"] == 10. and a["mad_ms"] == 1.
+    assert b["median_ms"] == 9.9 and b["latency_gain"] == pytest.approx(.01)
+    assert len(b["samples_ms"]) == 3
 
 
 def test_insufficient_count_or_malformed_budgets_fail_closed():
@@ -83,7 +98,8 @@ def test_insufficient_count_or_malformed_budgets_fail_closed():
     _, report = compile_rotation_precision(model, DATA, pairs=1, **OPTIONS)
     assert report["status"] == "unresolved" and "At least" in report["reason"]
     for opts in [dict(holdouts=[{}]), dict(tolerance={}), dict(screen_pairs=0), dict(max_probability=1.),
-                 dict(change_tolerance={"Fa": 1.}), dict(allow_downcast=1), dict(max_local=-1)]:
+                 dict(change_tolerance={"Fa": 1.}), dict(allow_downcast=1), dict(max_local=-1),
+                 dict(min_latency_gain=True), dict(min_latency_gain=float("nan")), dict(min_latency_gain=1)]:
         with pytest.raises(ValueError):
             compile_rotation_precision(model, DATA, **{**OPTIONS, **opts})
     with pytest.raises(ValueError, match="evaluation mode"):
@@ -98,11 +114,13 @@ def test_cli_calibrate_and_apply(tmp_path, monkeypatch, capsys):
     policy = tmp_path / "policy.json"
     source = ["schnet", "--init-seed", "24", "--dataset", str(dataset)]
     args = ["enerzyme", "precision", *source, "--holdout-frames", "1", "--tolerance", "Fa=.001",
-            "--screen-pairs", "1", "--repeats", "1", "--max-probability", ".5", "--max-local", "2"]
+            "--screen-pairs", "1", "--repeats", "1", "--max-probability", ".5", "--max-local", "2",
+            "--min-latency-gain", ".1"]
     monkeypatch.setattr(sys, "argv", [*args, "--output", str(policy)])
     assert main() == 0
     data = json.loads(policy.read_text())
     assert data["frames"] == [0] and data["holdout_frames"] == [1]
+    assert data["design"]["min_latency_gain"] == .1
     assert any(row["name"].startswith("local_") for row in data["candidates"])
     assert "Joint exceedance" in capsys.readouterr().out
     check = ["enerzyme", "certify", *source, "--method", "risk", "--precision-policy", str(policy),
