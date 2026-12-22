@@ -389,6 +389,25 @@ def normalized_scores(x, radial, projection, gain, bias, eps, slope, weights):
     return out
 
 
+def _inverse_tail(s, radial, q, b, speed, motion):
+    """Remainder of the shared inverse length and its coordinate derivative.
+
+    In weighted coordinates let p be the reference direction, z the
+    displacement, L=<p,z>, Q=||z||^2 and S^2=1+2L+Q. Use S>=s,
+    |L|<=radial, Q<=q and |1/S-1|<=b. The two speed bounds enclose
+    ||z'|| and ||<p',z>|| respectively.
+    """
+    # Convexity gives c = 1/S - 1 + L >= -Q/2. Since L^2 <= Q,
+    # S >= 1+L. For L >= 0, c <= L^2/(1+L). For L < 0,
+    # S*c = 1-(1-L)*S <= L^2. Cover both sides of zero.
+    c = (radial**2/s.min(arb(1))).max(q/2)
+    # The coefficient of z' is ((S^3-1)p-z)/S^3. Its squared norm
+    # is <= Q/S^3 + (1/S-1)^2 (1+1/S+1/S^2) since ||p||<=1.
+    factor = 1+1/s+1/s**2
+    dc = (q/s**3+b**2*factor).upper().sqrt()*speed + b*factor*motion
+    return c, dc
+
+
 def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
     """One weighted RMS denominator. Center the last axis or just the l=0 row."""
     if not (min(w.lower() for w in weights.flat) > 0 and eps > 0):
@@ -453,16 +472,19 @@ def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
     # The new denominator divided by d is sqrt(1+t), where
     # t = 2 <W unit, eta> + q, q = <W eta, eta>.
     rv, gv = x.r/d, x.g/d + x.r*norm(inv_d[1:])
-    q, dq = hi*rv**2, 2*hi*rv*gv
+    q, weighted_speed = hi*rv**2, hi.sqrt()*gv
     if scalar_only and x.bands is not None and weights.shape == (9, 1):
         # The scalar centering commutes with these per-row weights.
         value, speed = x.bands.bound(weights)
         eta = value/d
         q = q.min(eta**2)
-        dq = dq.min(2*eta*(speed/d + value*norm(inv_d[1:])))
+        weighted_speed = weighted_speed.min(speed/d + value*norm(inv_d[1:]))
+    extent = q.upper().sqrt()
+    dq = 2*extent*weighted_speed
     wx = norm(weights*unit[0])
-    radial = wx*rv
-    d_radial = norm(weights*unit[1:])*rv + wx*gv
+    radial = (wx*rv).min(extent)
+    motion = norm(weights*unit[1:])*rv
+    d_radial = motion + (wx*gv).min(weighted_speed)
     if scalar_only:
         from .angular_output import projected_error
 
@@ -477,12 +499,15 @@ def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
     t, dt = 2*radial + q, 2*d_radial + dq
     # Enclose f(t)-1 and f(t)-1+(t-q)/2 separately, f(t)=1/sqrt(1+t).
     # The factored forms avoid subtracting nearly equal quantities.
-    s = floor/d
-    if 2*radial < 1:
-        s = s.max((1-2*radial).sqrt())
+    s = (floor/d).max(1-radial)
     b, db = t/(s*(1+s)), dt/(2*s**3)
-    c = t**2*(s+2)/(2*s*(1+s)**2) + q/2
-    dc = t*dt*(1+s+s*s)/(2*s**3*(1+s)) + dq/2
+    # Separate shortening and lengthening. The latter uses the
+    # largest possible S. For the derivative use ||p+z|| <= S.
+    high = (1+t).sqrt()
+    b = b.min((1/s-1).max(t/(high*(high+1))))
+    db = db.min(weighted_speed/s**2 + motion/s**3)
+    c, correlated = _inverse_tail(s, radial, q, b, weighted_speed, motion)
+    dc = (t*dt*(1+s+s*s)/(2*s**3*(1+s)) + dq/2).min(correlated)
 
     def remainder(z):
         # Contract before charging the scalar change of denominator.

@@ -156,3 +156,36 @@ def test_rank_two_norm_includes_dual_motion_under_anisotropic_weights(size):
             r, g = out.bands.bound(scale)
             actual = (alt.a-out.a)*np.vectorize(lambda t: t.sqrt())(scale)
             assert norm(actual[0]) <= r and norm(actual[1:]) <= g
+
+
+@pytest.mark.parametrize("size", [1.e-11, .03, .999999, 1., 1.01, 8.])
+def test_inverse_tail_and_its_tangent_include_nearly_vanishing_lengths(size):
+    from enerzyme.certification._orbit.jets import _inverse_tail, balls, norm
+
+    rng = np.random.default_rng(672)
+    with flint.ctx.workprec(224):
+        for position in ("parallel", "opposed", "orthogonal", "random", "zero"):
+            p = balls([1.-1.e-13, 0., 0.])
+            z = balls([size, 0., 0.])
+            if position == "opposed":
+                z = -z
+            elif position == "orthogonal":
+                z = np.roll(z, 1)
+            elif position == "random":
+                p = p*flint.arb(.8)
+                z = balls(size*rng.normal(size=3))
+            elif position == "zero":
+                p = balls(np.zeros(3))
+            dp, dz = balls(rng.normal(size=(2, 4, 3)))
+            l, q = p@z, z@z
+            s = (1+2*l+q).sqrt()
+            beta = 1/s-1
+            dl = dp@z+dz@p
+            dc = dl-(dl+dz@z)/s**3
+            c_bound, dc_bound = _inverse_tail(
+                s.lower(), l.abs_upper(), q.upper(), beta.abs_upper(), norm(dz), norm(dp@z)
+            )
+            # Intervals can overlap at a tight endpoint. Require an
+            # upper enclosure within a tolerance much smaller than z^2.
+            assert abs(beta+l) <= c_bound+flint.arb("1e-44")
+            assert norm(dc) <= dc_bound+flint.arb("1e-33")
