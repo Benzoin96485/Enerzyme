@@ -1,11 +1,11 @@
 import argparse
 import sys
-from .utils.base_logger import logger
 
 
 def get_parser():
     parser = argparse.ArgumentParser(
-        description="Enerzyme cli",
+        prog="enerzyme",
+        description="Train, inspect and run interatomic potentials.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     subparsers = parser.add_subparsers(title="Valid subcommands", dest="command")
@@ -348,6 +348,8 @@ def main():
     if args.command in ('certify', 'precision'):
         from .certification.cli import run
         return run(args)
+    from .utils.base_logger import logger
+
     if args.command == 'train':
         train(args)
     elif args.command == 'predict':

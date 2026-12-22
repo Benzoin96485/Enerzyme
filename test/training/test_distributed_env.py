@@ -471,6 +471,24 @@ def test_logger_uses_shared_file_name_on_all_ranks(monkeypatch, tmp_path):
     assert created == []
 
 
+def test_logger_waits_for_the_first_record(monkeypatch, tmp_path):
+    from enerzyme.utils import base_logger
+
+    monkeypatch.setattr(base_logger, "is_global_zero", lambda: True)
+    log = base_logger.Logger("enerzyme-lazy-file-test")
+    folder = tmp_path / "logs"
+    log.log_path = str(folder)
+    logger = log.get_logger()
+    try:
+        assert not folder.exists()
+        logger.info("first record")
+        assert "first record" in (folder / log.log_file_name).read_text()
+    finally:
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+            handler.close()
+
+
 @pytest.mark.parametrize(("mode", "visible", "expected"), [("torchrun", 2, 1), ("slurm_srun", 1, 0)])
 def test_cuda_binding_respects_visibility_and_transport(monkeypatch, mode, visible, expected):
     import torch
