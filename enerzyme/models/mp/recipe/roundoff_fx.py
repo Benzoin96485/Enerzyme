@@ -10,6 +10,7 @@ from .roundoff_arithmetic import Arithmetic, _max, array, balls, definite, eleme
 from .roundoff_groups import cosine_guard, empty_maximum, maximum_comparisons, maximum_masks, subtract_extremum
 from .roundoff_layout import Layout, _argmin, _extremum, _fresh_storage, sorted_padding
 from .roundoff_scales import RowScales
+from .roundoff_spatial import convolution, global_average, group_norm
 
 
 def _masked_log_sums(nodes, mutated):
@@ -665,6 +666,12 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
             return self.softmax("_softmax", (x, a, False))
         if op in ("native_layer_norm", "native_layer_norm_backward"):
             return self.normalize(op, args)
+        if op in ("native_group_norm", "native_group_norm_backward"):
+            return group_norm(self, args, op.endswith("_backward"))
+        if op in ("avg_pool2d", "avg_pool2d_backward"):
+            return global_average(self, args, op.endswith("_backward"))
+        if op in ("convolution", "convolution_backward"):
+            return convolution(self, args, op.endswith("_backward"))
         if op == "linalg_vector_norm" and a == 2:
             norm2 = self.reduce(self.mul(x, x), b, len(args) > 3 and args[3])
             return self.rounded(elementwise(lambda t: t.sqrt(), norm2))

@@ -295,3 +295,55 @@ def test_directional_transfer_is_available_without_posterior_caps():
     result = _check(analyze(fn, elementary_units=4, adjoint_block_size=2))
     assert result["ellipsoids"]["rows"] > 0
     assert "internal_caps" not in result
+
+
+@pytest.mark.parametrize("affine", [True, False])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_grouped_convolution_and_group_norm_input_vjp(affine, dtype):
+    F = torch.nn.functional
+    weight = torch.linspace(-.5, .5, 4*2*2, dtype=dtype).reshape(4, 2, 2)
+    bias = torch.tensor([.3, -.1, .75, 2.], dtype=dtype) if affine else None
+    scale = torch.tensor([1.5, -.4, .25, .5], dtype=dtype) if affine else None
+
+    def fn(x):
+        signal = torch.stack([x, x.sin()], dim=1).reshape(1, 4, 3)
+        y = F.conv1d(signal, weight, bias, groups=2)
+        y = F.group_norm(y, 2, scale, bias)
+        z = F.avg_pool2d(y.unsqueeze(-2), (1, 2))
+        return z.cos() * z
+
+    r = analyze(fn, dtype=dtype, elementary_units=8, adjoint_block_size=3)
+    assert r["propagated"]["status"] == "conditional", r["propagated"]
+    assert r["observed"]["Fa"]["frobenius"] < (1.e-4 if dtype == torch.float32 else 1.e-12)
+    _check(r)
+
+
+def test_incomplete_spatial_contracts_are_reported():
+    F = torch.nn.functional
+    weight = torch.ones(2, 2, 2)
+    with pytest.raises(ValueError, match="unit-stride"):
+        analyze(lambda x: F.conv1d(x.unsqueeze(0), weight, stride=2))
+    with pytest.raises(ValueError, match="global average"):
+        analyze(lambda x: F.avg_pool2d(x[None, None], (1, 2)))
+    with pytest.raises(ValueError, match="default divisor"):
+        analyze(lambda x: F.avg_pool2d(x[None, None], (2, 3), divisor_override=2))
+
+
+def test_roundoff_discrete_bin_certification():
+    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    def indices(x):
+        return x.floor().long() % 3
+
+    x = torch.tensor([1.4, -1.1, 0., 2.3])
+    engine = Interpreter(make_fx(indices)(x), x.dtype, 4)
+    assert engine.run(balls(x)).tolist() == indices(x).tolist()
+    y = balls(x)
+    y[2] = flint.arb(0, .01)
+    with pytest.raises(ValueError, match="Ambiguous floor"):
+        engine.run(y)
+    cast = Interpreter(make_fx(lambda t: t.long())(x), x.dtype, None)
+    for value in (1.5, 1 << 63, -(1 << 64)):
+        with pytest.raises(ValueError, match="int64 index"):
+            cast.run(balls(torch.full_like(x, float(value))))

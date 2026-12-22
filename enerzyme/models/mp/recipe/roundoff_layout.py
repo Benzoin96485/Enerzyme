@@ -7,7 +7,20 @@ from flint import arb
 import numpy as np
 import torch
 
-from .roundoff_arithmetic import balls
+from .roundoff_arithmetic import balls, elementwise
+
+
+def _integer(value):
+    if not isinstance(value, arb) or not value.is_integer() or not (-2**63 <= value < 2**63):
+        raise ValueError("Expected a uniquely determined int64 index.")
+    return int(value.unique_fmpz())
+
+
+def _floor(value):
+    result = value.floor()
+    if not result.is_integer():
+        raise ValueError("Ambiguous floor at a bin boundary.")
+    return result
 
 
 def sorted_padding(node, mutated):
@@ -288,6 +301,10 @@ class Layout:
             return _discrete(target, args, kwargs)
         if op == "_to_copy" and x.dtype.kind in "iub" and kwargs.get("dtype") == self.dtype:
             return balls(torch.from_numpy(x.copy()).to(self.dtype))
+        if op == "floor" and x.dtype == object:
+            return elementwise(_floor, x)
+        if op == "_to_copy" and x.dtype == object and kwargs.get("dtype") == torch.long:
+            return elementwise(_integer, x).astype(np.int64)
         if op == "eye" and kwargs.get("dtype") == self.dtype:
             return balls(torch.eye(*args, **kwargs))
         if op == "argmin":
