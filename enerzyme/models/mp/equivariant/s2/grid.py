@@ -56,8 +56,8 @@ class SO3Grid(nn.Module):
     persistent : bool
         Include the fixed quadrature matrices in the checkpoint.
     table_dtype : torch.dtype, optional
-        Pass torch.float64 to construct both transforms in double precision
-        independently of the default parameter dtype.
+        Use torch.float64 for a double quadrature and weighted dual, or
+        torch.float32 to reproduce legacy tables regardless of parameter dtype.
     """
 
     def __init__(
@@ -99,9 +99,9 @@ class SO3Grid(nn.Module):
             self.lat_resolution = int(resolution_list[0])
             self.long_resolution = int(resolution_list[1])
 
-        if table_dtype is not None:
-            if table_dtype != torch.float64:
-                raise ValueError("table_dtype must be torch.float64 or None")
+        if table_dtype not in (None, torch.float32, torch.float64):
+            raise ValueError("table_dtype must be torch.float32, torch.float64 or None")
+        if table_dtype == torch.float64:
             if (self.lat_resolution % 2 or self.lat_resolution < 2 * (self.lmax + 1)
                     or self.long_resolution <= 2 * self.mmax):
                 raise ValueError("double tables need even latitude >= 2(lmax+1) and longitude > 2*mmax")
@@ -136,6 +136,7 @@ class SO3Grid(nn.Module):
                 self.lmax,
                 normalization=normalization,
                 device="cpu",
+                dtype=table_dtype,
             )
             from_grid_mat = torch.einsum("am,mbi->bai", from_grid.sha, from_grid.shb).detach()
             to_grid_mat = to_grid_mat[:, :, kept]

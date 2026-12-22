@@ -157,11 +157,13 @@ def checked_tables(program, fn, *, paths=None, weights=None):
                 pass
         return None
 
-    def check(matrix, expected):
+    def check(matrix, expected, precise=None):
         if (not isinstance(matrix, torch.Tensor) or not matrix.is_floating_point()
                 or matrix.requires_grad or matrix.device.type == "meta"
                 or not torch.isfinite(expected.to(dtype=matrix.dtype)).all()
-                or not torch.equal(matrix.detach().cpu(), expected.to(dtype=matrix.dtype))):
+                or not (torch.equal(matrix.detach().cpu(), expected.to(dtype=matrix.dtype))
+                        or (precise is not None
+                            and torch.equal(matrix.detach().cpu(), precise().to(dtype=matrix.dtype))))):
             raise ValueError(f"Noncanonical spherical table at {key}.")
 
     sphere = program.sphere
@@ -219,8 +221,12 @@ def checked_tables(program, fn, *, paths=None, weights=None):
                 raise ValueError(f"Unverified spherical gate or grid dropout at {key}.")
             grid = layer.so3_grid
             expected = SO3Grid(sphere.lmax, sphere.mmax, resolution_list=opt["grid"], use_m_primary=True)
-            check(grid.to_grid_mat, expected.to_grid_mat)
-            check(grid.from_grid_mat, expected.from_grid_mat)
+            def precise_gate():
+                return SO3Grid(sphere.lmax, sphere.mmax, resolution_list=opt["grid"],
+                               use_m_primary=True, table_dtype=torch.float64)
+
+            check(grid.to_grid_mat, expected.to_grid_mat, lambda: precise_gate().to_grid_mat)
+            check(grid.from_grid_mat, expected.from_grid_mat, lambda: precise_gate().from_grid_mat)
             pairs[op.name] = (grid.to_grid_mat, grid.from_grid_mat)
         else:
             forward = op.kind == "s2_grid"
@@ -246,7 +252,16 @@ def checked_tables(program, fn, *, paths=None, weights=None):
                 matrix = layer.matrix
             else:
                 raise ValueError(f"Unverified spherical projector at {key}.")
-            check(matrix, _GridMap(sphere, forward, **opt).matrix)
+            # A precision pass may regenerate the same quadrature with
+            # FP64 coefficients. Require an exact canonical match, including
+            # layout, normalization and sample count. An explicitly precise
+            # source must never accept a legacy widened FP32 table.
+            precise = None
+            if "table_dtype" not in opt and opt.get("quadrature") != "lebedev":
+                def precise():
+                    return _GridMap(sphere, forward, **opt, table_dtype="float64").matrix
+
+            check(matrix, _GridMap(sphere, forward, **opt).matrix, precise)
             if forward:
                 layout = program.ports[op.name].irrep
                 if layout in samples and samples[layout].dtype != matrix.dtype:

@@ -113,6 +113,10 @@ class _GridMap(nn.Module):
         else:
             from ..equivariant.s2.grid import SO3Grid
 
+            self.grid_spec = (sphere.lmax, sphere.mmax if options["local"] else sphere.lmax,
+                              options["normalization"], tuple(options["resolution"]),
+                              options["rescale_by_mmax"], options["local"])
+            self.to_grid = to_grid
             grid = SO3Grid(
                 sphere.lmax,
                 sphere.mmax if options["local"] else sphere.lmax,

@@ -1,0 +1,115 @@
+"""Recover FP64 fixed harmonic tables without changing learned coefficients."""
+
+from functools import lru_cache
+import re
+
+import torch
+
+from .calibration import _copy_model
+
+
+def _grids(model):
+    from .equivariant.s2.grid import SO3Grid
+    from .recipe.spherical import _GridMap
+
+    @lru_cache(maxsize=None)
+    def build(degree, order, norm, shape, rescale, local, dtype):
+        return SO3Grid(degree, order, normalization=norm, resolution_list=list(shape),
+                       rescale_by_mmax=rescale, use_m_primary=local, table_dtype=dtype)
+
+    for prefix, layer in model.named_modules():
+        if type(layer) is SO3Grid:
+            spec = (layer.lmax, layer.mmax, layer.normalization,
+                    (layer.lat_resolution, layer.long_resolution),
+                    layer.rescale_by_mmax, layer.use_m_primary)
+            names = [("to_grid_mat", "to_grid_mat"), ("from_grid_mat", "from_grid_mat")]
+        elif type(layer) is _GridMap and not layer.lebedev and hasattr(layer, "grid_spec"):
+            spec = layer.grid_spec
+            names = [("matrix", "to_grid_mat" if layer.to_grid else "from_grid_mat")]
+        else:
+            continue
+        # Some native stacks also store unused, under-resolved projectors.
+        degree, order, _, (lat, lon), _, _ = spec
+        if lat % 2 or lat < 2 * (degree + 1) or lon <= 2 * order:
+            continue
+        for attr, ref in names:
+            current = getattr(layer, attr)
+            if current.dtype != torch.float64 or current.requires_grad:
+                continue
+            old = getattr(build(*spec, torch.float32), ref)
+            new = getattr(build(*spec, torch.float64), ref)
+            yield "spherical", prefix, attr, current, old, new
+
+
+def _couplings(model):
+    from e3nn import o3
+
+    from .equivariant.cg import wigner_3j
+    from .equivariant.e3nn.symmetric_contraction import SymmetricContraction
+    from .equivariant.e3nn.tools import U_matrix_real
+    from .equivariant.product_ladder import SparseCGProduct
+    from .equivariant.rotation.wigner_cg import WignerD
+
+    @lru_cache(maxsize=None)
+    def symmetric(inputs, output, degree, dtype):
+        return U_matrix_real(inputs, o3.Irreps(str(output)), degree, dtype=dtype)[-1]
+
+    def wigner(name, t, degrees):
+        reference = wigner_3j(*degrees, dtype=torch.float64, device="cpu")
+        return "wigner", prefix, name, t, reference.float(), reference
+
+    for prefix, layer in model.named_modules():
+        if isinstance(layer, o3.TensorProduct):
+            for name, table in layer.named_buffers():
+                match = re.fullmatch(r"_w3j_(\d+)_(\d+)_(\d+)", name.split(".")[-1])
+                if match:
+                    yield wigner(name, table, tuple(map(int, match.groups())))
+        elif type(layer) is WignerD and layer.wigner_type == "recursive":
+            for k in range(2, layer.lmax + 1):
+                yield wigner(f"CG_{k}", getattr(layer, f"CG_{k}"), (1, k - 1, k))
+        elif type(layer) is SparseCGProduct:
+            for i, degrees in enumerate(layer.paths):
+                yield wigner(f"cg_{i}", getattr(layer, f"cg_{i}"), degrees)
+        elif type(layer) is SymmetricContraction:
+            for i, (part, (_, ir)) in enumerate(zip(layer.contractions, layer.irreps_out, strict=True)):
+                for degree in range(1, part.correlation + 1):
+                    name = f"contractions.{i}.U_matrix_{degree}"
+                    table = part.U_tensors(degree)
+                    args = part.coupling_irreps, ir, degree
+                    yield ("symmetric", prefix, name, table,
+                           symmetric(*args, torch.float32), symmetric(*args, torch.float64))
+
+
+def _restore_tables(model):
+    """In-place on a private copy only. Never replace an edited checkpoint tensor."""
+    changes, skipped, seen = [], [], set()
+    with torch.no_grad(), torch.device("cpu"):
+        for walk in (_grids, _couplings):
+            for kind, owner, attr, current, old, new in walk(model):
+                if id(current) in seen or current.dtype != torch.float64 or current.requires_grad:
+                    continue
+                seen.add(id(current))
+                key = f"{owner}.{attr}" if owner else attr
+                live = current.detach().cpu()
+                if torch.equal(live, new):
+                    continue
+                if not (torch.equal(live, old.double()) and new.shape == live.shape
+                        and new.dtype == torch.float64 and torch.isfinite(new).all()):
+                    skipped.append(key)
+                    continue
+                changes.append(dict(table=key, kind=kind, max_change=float((new - live).abs().max())))
+                current.copy_(new)
+    return dict(changes=changes, unmatched=skipped)
+
+
+def rebuild_precision_tables(model):
+    """Return a fresh FP64 model and a record of regenerated fixed coefficients.
+
+    Regenerate only recognized FP32 rounding patterns, including those already
+    widened by model.double(). Keep the same shapes, learned parameters, grid
+    resolutions and angular conventions. Report custom tables left untouched.
+    This changes floating predictions and needs a separate accuracy check.
+    Reapply after loading weights to include nonpersistent buffers.
+    """
+    result = _copy_model(model).double()
+    return result, _restore_tables(result)
