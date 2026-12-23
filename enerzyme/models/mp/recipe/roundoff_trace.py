@@ -266,7 +266,7 @@ class TraceControl:
     argument so a second frame can have different offsets, species or edges.
     """
 
-    def __init__(self, model, graphs, fmt, *, mode="trace"):
+    def __init__(self, model, graphs, fmt, *, mode="trace", split_vjp=False):
         self.model, self.fmt, self.mode = model, fmt, mode
         self.sources = {}
         self.layout = {}
@@ -279,10 +279,11 @@ class TraceControl:
         self.info = dict(mode=mode, dtype="torch.float64", graphs=0, checked_poses=0,
                          scope="Measured difference from a promoted ATen trace with rounded literals. "
                                "Control replay checked at each comparison pose. No exact-arithmetic bound.")
-        if mode == "split_trace":
+        self.info["split_vjp"] = split_vjp
+        if split_vjp:
             self.info["scope"] += (" Also promote only the reverse pass at the summed energy seed. "
                                    "forward_Fa compares the two promoted forces, reverse_Fa compares "
-                                   "the measured force with the saved-operand replay.")
+                                   "the original control force with the saved-operand replay.")
         if mode == "eager_trace":
             if fmt[0].type == "cuda":
                 self.model = _unfused_copy(model)
@@ -313,7 +314,7 @@ class TraceControl:
         low.graph.eliminate_dead_code()
         low.recompile()
         high, _ = lift(low)
-        saved = lift(low, saved=True)[0] if self.mode == "split_trace" else None
+        saved = lift(low, saved=True)[0] if self.info["split_vjp"] else None
         with torch.no_grad():
             self._verify(low(*arguments()), reference)
             checked_result(_Verify(high).run(*arguments()), reference)

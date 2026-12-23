@@ -13,7 +13,7 @@ METHOD_OPTIONS = {
     "static": ("permutation", "assume_spherical_activation", "gradient_consistency", "verify_rewrites",
                "bound_spherical_products", "spherical_radius", "frame_min_length"),
     "sampled": ("pairs", "confidence", "seed", "reference", "change_tolerance", "autocast_dtype",
-                "permutation", "compare_fp64", "fp64_tolerance", "fp64_mode"),
+                "permutation", "compare_fp64", "fp64_tolerance", "fp64_mode", "split_vjp"),
     "risk": ("pairs", "confidence", "seed", "reference", "change_tolerance",
              "max_probability", "frame_sampling", "fp64_tolerance", "fp64_mode"),
     "response": ("direction", "step", "seed"),
@@ -66,7 +66,8 @@ def _validate_options(method, options):
         _fp64_mode(options["fp64_mode"], True)
         if method == "roundoff" and options["fp64_mode"] not in ("model", "trace"):
             raise ValueError("Roundoff supports fp64_mode='model' or 'trace'.")
-        if not (options.get("compare_fp64") or options.get("fp64_tolerance")):
+        split = method == "sampled" and options.get("split_vjp")
+        if not (options.get("compare_fp64") or options.get("fp64_tolerance") or split):
             raise ValueError("Select compare_fp64 or fp64_tolerance to use fp64_mode.")
 
 
@@ -156,7 +157,7 @@ def _fp64_limits(fields, tolerance, mode):
 
 def _sampled(model, data, fields, tolerance, *, group, permutation=False, pairs=64, seed=419, confidence=.95,
              reference=None, change_tolerance=None, autocast_dtype=None, compare_fp64=False, fp64_tolerance=None,
-             fp64_mode="model"):
+             fp64_mode="model", split_vjp=False):
     from ..models.mp.recipe import measure_precision
     from ..models.mp.recipe.symmetry import GROUPS
     from .controls import fixed_controls
@@ -164,12 +165,14 @@ def _sampled(model, data, fields, tolerance, *, group, permutation=False, pairs=
     limits = _tolerances(fields, change_tolerance)
     if limits and reference is None:
         raise ValueError("Prediction changes need a reference model.")
+    if split_vjp and "Fa" not in fields:
+        raise ValueError("Include Fa when sampling with split_vjp.")
     thresholds = {f"rotation_{key}": val for key, val in tolerance.items()}
     thresholds.update({f"change_{key}": val for key, val in limits.items()})
     thresholds.update(_fp64_limits(fields, fp64_tolerance, fp64_mode))
     evidence = measure_precision(model, data, pairs=pairs, seed=seed, confidence=confidence,
                                  reference=reference, thresholds=thresholds, autocast_dtype=autocast_dtype,
-                                 compare_fp64=compare_fp64, fp64_mode=fp64_mode)
+                                 compare_fp64=compare_fp64, fp64_mode=fp64_mode, split_vjp=split_vjp)
     probability = evidence["probability"]
     checks = {k: {**v, **probability["limits"][k]} for k, v in evidence["observed"].items()
               if k.split("_")[-1] in fields}
@@ -393,9 +396,11 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     and risk accept fp64_tolerance for an extra comparison on the candidate's
     stored tensors and inputs. Use fp64_mode="trace" with sampled, risk
     or roundoff for a promoted ATen replay with the original scalar
-    precision. For sampled and risk, "split_trace" adds forward_Fa and
-    reverse_Fa comparisons at the summed energy seed. "eager_trace"
-    requests eager kernels and math SDPA only on the control path.
+    precision. For sampled and risk, "eager_trace" requests eager kernels
+    and math SDPA only on the control path. In both trace modes,
+    forward_Fa and reverse_Fa limits or split_vjp in sampled mode add
+    comparisons at the summed energy seed. Use dispatch_E and dispatch_Fa
+    to limit effects of the additional dispatch change with eager_trace.
     Response accepts direction, step and seed.
     Sensitivity accepts rotations, seed and resolution. Rigorous checks
     accept bits, witness, search_rotations and max_response. Trace estimates

@@ -50,7 +50,7 @@ def test_split_trace_detects_errors_that_cancel_in_the_total_force(device):
     from enerzyme import apply_rotation_precision, compile_rotation_precision
 
     model = OppositeErrors().eval().to(device)
-    settings = dict(fp64_mode="split_trace", fp64_tolerance={"forward_Fa": .5, "reverse_Fa": .5})
+    settings = dict(fp64_mode="trace", fp64_tolerance={"forward_Fa": .5, "reverse_Fa": .5})
     sample = certify(model, DATA, method="sampled", pairs=5, **settings)
     assert sample.checks["fp64_Fa"]["max"] == 0.
     assert sample.evidence["fp64_control"]["graphs"] == 1
@@ -77,11 +77,13 @@ def test_split_trace_needs_a_force_field_and_a_reverse_cut():
     settings = dict(method="risk", pairs=2, fp64_tolerance={"reverse_Fa": .1})
     model = Independent().eval()
     with pytest.raises(ValueError, match="observables"):
-        certify(model, DATA, fp64_mode="trace", **settings)
+        certify(model, DATA, fp64_mode="model", **settings)
     with pytest.raises(ValueError, match="observables"):
-        certify(model, DATA, fp64_mode="split_trace", observables=("E",), **settings)
+        certify(model, DATA, fp64_mode="trace", observables=("E",), **settings)
     with pytest.raises(ValueError, match="unit seed"):
-        certify(model, DATA, fp64_mode="split_trace", **settings)
+        certify(model, DATA, fp64_mode="trace", **settings)
+    with pytest.raises(ValueError, match="fp64_mode"):
+        certify(model, DATA, method="sampled", pairs=2, split_vjp=True)
 
 
 def test_lift_keeps_packaged_precision_and_program_branch():
@@ -268,7 +270,8 @@ def test_trace_mode_is_recorded_by_cli_sampling_risk_and_precision(tmp_path, mon
     assert picked["design"]["fp64_mode"] == "trace" and picked["selected"]
     with pytest.raises(SystemExit, match="2"):
         run("precision", "--tolerance", "Fa=.01")
-    base[base.index("trace")] = "split_trace"
+    sample = run("certify", "--method", "sampled", "--split-vjp", "--pairs", "1")
+    assert "fp64_reverse_Fa" in sample["checks"]
     limits = ["--fp64-tolerance", "reverse_Fa=.01", "--max-probability", ".5"]
     risk = run("certify", "--method", "risk", *limits)
     assert set(risk["checks"]) == {"fp64_reverse_Fa"}
@@ -294,6 +297,11 @@ def test_eager_control_measures_the_actual_candidate_and_restores_dispatch():
     control = r.evidence["fp64_control"]
     assert control["mode"] == "eager_trace" and control["checked_poses"] == 5
     assert control["eager_path_max"] == pytest.approx({"E": 1., "Fa": 2.})
+    limits = dict(dispatch_E=.5, dispatch_Fa=.5, reverse_Fa=1.e-5, forward_Fa=1.e-5)
+    split = certify(model, DATA, **dict(options, fp64_tolerance=limits))
+    assert split.evidence["exceedances"] == {
+        "fp64_dispatch_E": 5, "fp64_dispatch_Fa": 5, "fp64_reverse_Fa": 0, "fp64_forward_Fa": 0}
+    assert split.evidence["fp64_control"]["split_vjp"]
     with md_inference_kernels(False):
         assert certify(model, DATA, **options).evidence["failures"] == 0
         assert not allow_eager_kernels()

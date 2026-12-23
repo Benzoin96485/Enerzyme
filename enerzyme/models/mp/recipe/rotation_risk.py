@@ -7,7 +7,7 @@ import torch
 
 from ..precision_identity import numerical_target
 from .precision_report import (
-    _check_seed, _control, _fixed_execution, _format, _fp64_fields, _haar, _pair, _tail, _validate_graph,
+    _check_seed, _control, _fixed_execution, _format, _fp64_fields, _haar, _needs_split, _pair, _tail, _validate_graph,
 )
 
 
@@ -56,7 +56,7 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, fra
     fmt = _format(model)
     ref = _format(reference) if reference is not None else None
     check = any(k.startswith("fp64_") for k in thresholds)
-    promoted, control = _control(model, graphs, check, fp64_mode)
+    promoted, control = _control(model, graphs, check, fp64_mode, split_vjp=_needs_split(thresholds))
     rng = torch.Generator().manual_seed(seed)
     # Local generators keep the pose stream identical across designs.
     # Draw with replacement so the failure indicators are iid under
@@ -115,8 +115,10 @@ def measure_rotation_risk(model, data, *, thresholds, reference=None, max_probab
     first pose. The promoted copy retains the candidate's stored inputs
     and tensors. These measurements have no exact-arithmetic guarantee.
     Select fp64_mode="trace" for an ATen replay with rounded literals.
-    Select "split_trace" for additional fp64_forward_Fa and
-    fp64_reverse_Fa limits at the saved-operand cut.
+    Both trace modes support fp64_forward_Fa and fp64_reverse_Fa limits
+    at the saved-operand cut. With eager_trace the cut applies to the
+    eager control. Use fp64_dispatch_E and fp64_dispatch_Fa to check
+    the additional dispatch gap.
     Use "eager_trace" to request eager kernels and math SDPA in the control alone.
     Confidence applies to this single union event, conditional on the
     graphs, weights and execution policy. 'comparisons' allocates equal

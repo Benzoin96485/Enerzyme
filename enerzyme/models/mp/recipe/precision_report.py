@@ -81,8 +81,10 @@ def _promoted(model):
     return control, info
 
 
-def _control(model, graphs, enabled, mode, autocast_dtype=None):
+def _control(model, graphs, enabled, mode, autocast_dtype=None, *, split_vjp=False):
     _fp64_mode(mode, enabled)
+    if split_vjp and mode == "model":
+        raise ValueError("For split_vjp use fp64_mode='trace' or 'eager_trace'.")
     if not enabled:
         return None, None
     if mode == "model":
@@ -91,21 +93,28 @@ def _control(model, graphs, enabled, mode, autocast_dtype=None):
         raise ValueError("FP64 trace control requires execution outside autocast.")
     from .roundoff_trace import TraceControl
 
-    control = TraceControl(model, graphs, _format(model), mode=mode)
+    control = TraceControl(model, graphs, _format(model), mode=mode, split_vjp=split_vjp)
     return control, control.info
 
 
 def _fp64_mode(mode, enabled):
-    if mode not in ("model", "trace", "split_trace", "eager_trace"):
-        raise ValueError("Use fp64_mode='model', 'trace', 'split_trace' or 'eager_trace'.")
+    if mode not in ("model", "trace", "eager_trace"):
+        raise ValueError("Use fp64_mode='model', 'trace' or 'eager_trace'.")
     if not enabled and mode != "model":
         raise ValueError("Select an FP64 comparison or fp64_tolerance to use a trace fp64_mode.")
 
 
-def _fp64_fields(mode, fields=("E", "Fa")):
-    if mode == "split_trace" and "Fa" in fields:
-        return (*fields, "forward_Fa", "reverse_Fa")
-    return tuple(fields)
+def _fp64_fields(mode, fields=("E", "Fa"), *, split_vjp=True):
+    out = list(fields)
+    if mode == "eager_trace":
+        out.extend("dispatch_"+k for k in fields)
+    if split_vjp and mode in ("trace", "eager_trace") and "Fa" in fields:
+        out.extend(("forward_Fa", "reverse_Fa"))
+    return tuple(out)
+
+
+def _needs_split(thresholds):
+    return bool(thresholds.keys() & {"fp64_forward_Fa", "fp64_reverse_Fa"})
 
 
 def _promoted_inputs(inputs, *, widen=True):
@@ -126,6 +135,7 @@ def _first_pose(model, data, fmt, q, promoted, autocast_dtype=None):
 
     inputs = _prepare(data, *fmt, q)
     frozen = None
+    gaps = {}
     if isinstance(promoted, TraceControl):
         shape = inputs["Ra"].shape
         if promoted.mode == "eager_trace":
@@ -141,26 +151,26 @@ def _first_pose(model, data, fmt, q, promoted, autocast_dtype=None):
             # TorchScript fusion groups can expose only the allocation
             # of their output to make_fx, with no corresponding writes.
             with md_inference_kernels(False), sdpa_kernel(SDPBackend.MATH), torch.jit.optimized_execution(False):
-                low, high, _ = promoted.compare(data, copied)
-            gaps = _distance(e, f, *_aligned(low, shape, q))
+                low, high, frozen = promoted.compare(data, copied)
+            el, fl = _aligned(low, shape, q)
             maxima = promoted.info["eager_path_max"]
-            for key, gap in zip(("E", "Fa"), gaps, strict=True):
+            for key, gap in zip(("E", "Fa"), _distance(e, f, el, fl), strict=True):
                 maxima[key] = max(maxima[key], gap)
+                gaps["fp64_dispatch_"+key] = gap
         else:
             low, high, frozen = promoted.compare(data, inputs)
-            e, f = _aligned(low, shape, q)
+            el, fl = e, f = _aligned(low, shape, q)
         eh, fh = _aligned(high, shape, q, require_double=True)
+        if frozen is not None:
+            es, fs = _aligned(frozen, shape, q, require_double=True)
+            gaps["fp64_forward_Fa"] = _distance(es, fs, eh, fh)[1]
+            gaps["fp64_reverse_Fa"] = _distance(el, fl, es, fs)[1]
     else:
         high = _promoted_inputs(inputs)
         e, f = _evaluate(model, inputs, q, autocast_dtype)
         eh, fh = _evaluate(promoted, high, q, require_double=True)
     energy, forces = _distance(e, f, eh, fh)
-    gaps = dict(fp64_E=energy, fp64_Fa=forces)
-    if frozen is not None:
-        es, fs = _aligned(frozen, shape, q, require_double=True)
-        gaps["fp64_forward_Fa"] = _distance(es, fs, eh, fh)[1]
-        gaps["fp64_reverse_Fa"] = _distance(e, f, es, fs)[1]
-    return e, f, gaps
+    return e, f, dict(fp64_E=energy, fp64_Fa=forces, **gaps)
 
 
 def _distance(e, f, other_e, other_f):
@@ -297,7 +307,7 @@ def _pair(model, data, fmt, q1, q2, reference, ref, autocast_dtype=None, *, prom
 
 def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confidence=.95,
                       thresholds=None, autocast_dtype=None, elementary_units=None, compare_fp64=False,
-                      fp64_mode="model"):
+                      fp64_mode="model", split_vjp=False):
     """Evaluate a single fixed nonperiodic graph or a graph with explicit offsets.
 
     The candidate's energy and pulled-back forces are compared across
@@ -311,11 +321,13 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
     the candidate's own stored parameters, tables and rounded inputs.
     With fp64_mode="trace", lift the executed ATen operators and retain
     the original precision of literals. This requires a repeatable replay.
-    With "split_trace", also compare with a replay widened only from
-    the reverse seed. Use fp64_forward_Fa and fp64_reverse_Fa to test
-    the saved-operand and reverse arithmetic effects separately.
     With "eager_trace", use eager kernels and math SDPA only in the control.
-    The gap then includes any difference between these execution paths.
+    The total gap includes changes in dispatch. The fp64_dispatch_E and
+    fp64_dispatch_Fa gaps isolate those changes before promotion.
+    With either trace mode, split_vjp or a forward or reverse limit also
+    compares with a replay widened only from the reverse seed. Use
+    fp64_forward_Fa and fp64_reverse_Fa to test the saved-operand and
+    reverse arithmetic effects separately within the control path.
 
     A positive elementary_units requests a separate conditional CPU rounding
     bound at the original pose. It does not cover the whole rotation orbit.
@@ -336,10 +348,11 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
     if ref:
         samples.update(change_E=[], change_Fa=[])
     thresholds = dict(thresholds or {})
-    if type(compare_fp64) is not bool:
-        raise ValueError("compare_fp64 must be a boolean.")
-    metrics = ["fp64_"+k for k in _fp64_fields(fp64_mode)]
-    if compare_fp64 or thresholds.keys() & metrics:
+    if type(compare_fp64) is not bool or type(split_vjp) is not bool:
+        raise ValueError("compare_fp64 and split_vjp must be booleans.")
+    split_vjp = split_vjp or _needs_split(thresholds)
+    metrics = ["fp64_"+k for k in _fp64_fields(fp64_mode, split_vjp=split_vjp)]
+    if compare_fp64 or split_vjp or thresholds.keys() & metrics:
         compare_fp64 = True
         samples.update((k, []) for k in metrics)
     if any(k not in samples or type(v) not in (int, float) or not math.isfinite(v) or v < 0
@@ -347,7 +360,7 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
         raise ValueError("Use known metrics with finite nonnegative thresholds.")
 
     rng = torch.Generator().manual_seed(seed)
-    promoted, control = _control(model, (data,), compare_fp64, fp64_mode, autocast_dtype)
+    promoted, control = _control(model, (data,), compare_fp64, fp64_mode, autocast_dtype, split_vjp=split_vjp)
     members = None
     with _fixed_execution(fmt, ref, models=(model, reference, promoted)):
         for _ in range(pairs):

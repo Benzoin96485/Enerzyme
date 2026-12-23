@@ -15,10 +15,10 @@ def _source_arguments(parser):
                         help="absolute rotation tolerance in model units, repeat for E and Fa")
     parser.add_argument("--fp64-tolerance", action="append", default=[], metavar="FIELD=VALUE",
                         help="limit E and Fa gaps on the same rounded inputs. "
-                             "split_trace also accepts forward_Fa and reverse_Fa")
-    parser.add_argument("--fp64-mode", choices=("model", "trace", "split_trace", "eager_trace"),
+                             "Trace modes also accept forward_Fa and reverse_Fa. "
+                             "eager_trace adds dispatch_E and dispatch_Fa")
+    parser.add_argument("--fp64-mode", choices=("model", "trace", "eager_trace"),
                         help="promote a model copy (default) or lift ATen operations. "
-                             "split_trace also lifts the backward pass on saved operands. "
                              "eager_trace requests eager kernels and math attention only in the statistical control")
     model_arguments(parser)
 
@@ -103,7 +103,8 @@ def add_arguments(subparsers):
     group.add_argument("--max-reference-bits", type=int, help="real reference retry limit (default twice --bits)")
     group.add_argument("--compare-device", help="also measure cpu or cuda outputs against the real CPU trace")
     group.add_argument("--compare-repeats", type=int, help="repeat the device comparison this many times")
-    group.add_argument("--split-vjp", action="store_true", help="isolate rounding in the executed backward pass")
+    group.add_argument("--split-vjp", action="store_true",
+                       help="isolate the reverse pass in trace, roundoff or sampled with a trace control")
     group.add_argument("--adjoint-transfer", action="store_true",
                        help="bound signed backward paths on saved operands, requires --elementary-units")
     group.add_argument("--adjoint-block-size", type=int,
