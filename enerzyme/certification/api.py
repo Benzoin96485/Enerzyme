@@ -1,6 +1,7 @@
 """High-level offline certification for Enerzyme models."""
 
 import math
+import sys
 from contextlib import contextmanager
 from os import PathLike
 from threading import RLock
@@ -9,7 +10,8 @@ from .inputs import load_model, model_digest, molecular_graph, tensor_digest
 from .report import CertificationReport
 
 METHOD_OPTIONS = {
-    "static": ("permutation", "assume_spherical_activation", "gradient_consistency", "verify_rewrites"),
+    "static": ("permutation", "assume_spherical_activation", "gradient_consistency", "verify_rewrites",
+               "bound_spherical_products", "spherical_radius", "frame_min_length"),
     "sampled": ("pairs", "confidence", "seed", "reference", "change_tolerance", "autocast_dtype",
                 "permutation", "compare_fp64", "fp64_tolerance", "fp64_mode"),
     "risk": ("pairs", "confidence", "seed", "reference", "change_tolerance",
@@ -23,7 +25,8 @@ METHOD_OPTIONS = {
                  "compare_repeats", "compare_fp64", "fp64_mode"),
 }
 METHODS = tuple(METHOD_OPTIONS)
-_BOOLEAN_OPTIONS = {*METHOD_OPTIONS["static"], "max_response", "split_vjp", "adjoint_transfer",
+_BOOLEAN_OPTIONS = {"permutation", "assume_spherical_activation", "gradient_consistency", "verify_rewrites",
+                    "bound_spherical_products", "max_response", "split_vjp", "adjoint_transfer",
                     "adjoint_caps", "compare_fp64"}
 _LOCK = RLock()
 
@@ -39,6 +42,12 @@ def _validate_options(method, options):
     for key in _BOOLEAN_OPTIONS.intersection(options):
         if type(options[key]) is not bool:
             raise ValueError(f"Expected a boolean for {key}.")
+    for key in ("spherical_radius", "frame_min_length"):
+        x = options.get(key)
+        if x is not None and (type(x) not in (int, float) or not 0 <= x <= sys.float_info.max
+                              or (key == "frame_min_length" and not x)):
+            sign = "positive" if key == "frame_min_length" else "nonnegative"
+            raise ValueError(f"{key} must be finite and {sign}.")
     if "seed" in options and not (method == "response" and options["seed"] is None):
         from ..models.mp.recipe.precision_report import _check_seed
 
@@ -78,12 +87,16 @@ def _precision(bits):
 
 
 def _static(model, fields, group, *, assume_spherical_activation=False, permutation=False,
-            gradient_consistency=False, verify_rewrites=False):
+            gradient_consistency=False, verify_rewrites=False, bound_spherical_products=False,
+            spherical_radius=None, frame_min_length=None):
     from ..models.mp.recipe import (analyze_rewrites, analyze_symmetry, require_gradient_consistency,
                                     require_rewrites, require_symmetry)
     from ..models.mp.recipe.symmetry import GROUPS
 
-    report = analyze_symmetry(model, assume_spherical_activation=assume_spherical_activation)
+    with _LOCK:
+        report = analyze_symmetry(model, assume_spherical_activation=assume_spherical_activation,
+                                  bound_spherical_products=bound_spherical_products,
+                                  spherical_radius=spherical_radius, frame_min_length=frame_min_length)
     actions = GROUPS[group] + (("permutation",) if permutation else ())
     checks = {}
     for field in fields:
@@ -101,6 +114,13 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
     evidence = dict(gradient_consistency=derivative["gradient_consistency"],
                     derivative_diagnostics=derivative["diagnostics"], continuity=derivative["continuity"],
                     spherical_assumptions=report.get("spherical_activation_assumptions", {}))
+    if bound_spherical_products or spherical_radius is not None or frame_min_length is not None:
+        evidence["local_bounds"] = dict(
+            scope="Local maps with stored coefficients in real arithmetic. No whole-model error budget.",
+            spherical_radius=spherical_radius, frame_min_length=frame_min_length,
+            bound_spherical_products=bound_spherical_products,
+            spherical_quadrature=report.get("spherical_quadrature", {}), frames=report.get("frame_bounds", []),
+        )
     if gradient_consistency:
         try:
             require_gradient_consistency(report)
@@ -357,7 +377,9 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
 
     Additional options depend on the method. Static checks accept
     assume_spherical_activation, permutation, gradient_consistency and
-    verify_rewrites. Sampled checks accept pairs, seed, confidence, reference,
+    verify_rewrites. For optional local bounds on stored operators, pass
+    bound_spherical_products, spherical_radius or frame_min_length. These
+    leave the ideal source verdict unchanged. Sampled checks accept pairs, seed, confidence, reference,
     change_tolerance, autocast_dtype, compare_fp64 and permutation. Extra group actions
     in sampled mode are separate fixed controls without probability limits.
     Risk tests accept pairs, seed, confidence, reference, change_tolerance,

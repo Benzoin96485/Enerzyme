@@ -70,6 +70,12 @@ def add_arguments(subparsers):
                        help="include static IR rewrites of an inline or bound recipe in the verdict")
     group.add_argument("--assume-spherical-activation", action="store_true",
                        help="report a conditional result under explicit activation assumptions")
+    group.add_argument("--bound-spherical-products", action="store_true",
+                       help="bound local bilinear products using the stored spherical tables")
+    group.add_argument("--spherical-radius", type=float, metavar="R",
+                       help="bound supported local spherical SiLU paths on a coefficient ball of radius R")
+    group.add_argument("--frame-min-length", type=float, metavar="L",
+                       help="bound Wigner maps assuming chart input lengths of at least L")
     group = parser.add_argument_group("sampling and response diagnostics")
     group.add_argument("--pairs", type=int, help="independent Haar pairs (64 for sampled, automatic for risk)")
     group.add_argument("--max-probability", type=float, help="joint failure probability budget for risk (default .05)")

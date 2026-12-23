@@ -61,6 +61,8 @@ class CertificationReport:
                 lines.append(f"{key}  {item['status']}" + (f"  {item['reason']}" if item.get("reason") else ""))
             if "gradient_consistency" in self.evidence and "gradient_consistency" not in self.checks:
                 lines.append(f"Energy gradient  {self.evidence['gradient_consistency']}")
+            if "local_bounds" in self.evidence:
+                lines.extend(_local_summary(self.evidence["local_bounds"]))
         elif self.method == "rigorous":
             for key, item in self.checks.items():
                 # JSON carries the exact floating endpoints. Use round-trip decimals here too.
@@ -159,3 +161,33 @@ class CertificationReport:
         if self.evidence.get("reason"):
             lines.append(self.evidence["reason"])
         return "\n".join(lines)
+
+
+def _local_summary(evidence):
+    yield evidence["scope"]
+    radius, length = evidence["spherical_radius"], evidence["frame_min_length"]
+    if radius is not None:
+        yield f"Assumed coefficient radius  {radius}"
+    if length is not None:
+        yield f"Assumed minimum chart input length  {length}"
+    emitted = False
+    for key, site in evidence["spherical_quadrature"].items():
+        for kind, prefix in (("silu_bound", ""), ("product_bound", "unit_")):
+            if kind in site:
+                emitted = True
+                item = site[kind]
+                if "reason" in item:
+                    yield f"{key}  {item['status']}  {item['reason']}"
+                else:
+                    label = "unit product" if prefix else "SiLU"
+                    yield (f"{key}  {label}  {item['group']}  value <= {item[prefix + 'value_bound']}"
+                           f"  Jacobian <= {item[prefix + 'jacobian_bound']}")
+    for frame in evidence["frames"]:
+        emitted = True
+        if frame["status"] == "bounded":
+            yield (f"{frame['backend']} frame  value <= {frame['value_bound']}"
+                   f"  Jacobian <= {frame['jacobian_bound']}")
+        else:
+            yield f"{frame['backend']} frame  {frame['status']}  {frame['reason']}"
+    if not emitted:
+        yield "No matching local bounds reported."

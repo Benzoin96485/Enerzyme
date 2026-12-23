@@ -190,6 +190,11 @@ def test_method_options_agree_with_public_backends():
     (dict(method="roundoff", adjoint_caps="no"), "boolean"),
     (dict(method="risk", seed=2**32), "32-bit"),
     (dict(verify_rewrites=1), "boolean"),
+    (dict(bound_spherical_products=1), "boolean"),
+    (dict(spherical_radius=-1), "nonnegative"),
+    (dict(spherical_radius=float("nan")), "nonnegative"),
+    (dict(frame_min_length=0), "positive"),
+    (dict(frame_min_length=True), "positive"),
     (dict(observables=None), "Select"),
 ])
 def test_decline_options_before_opening_a_checkpoint(tmp_path, opts, match):
@@ -521,3 +526,42 @@ def test_checkpoint_does_not_promote_an_entire_model_for_one_scalar(tmp_path):
     assert certify(model, dict(molecule(), Q=1., S=1.), method="sampled", pairs=2).status == "sampled"
     single = load_model("spookynet", checkpoint=checkpoint, dtype=torch.float32)
     assert {p.dtype for p in single.parameters()} == {torch.float32}
+
+
+def test_local_products_and_frames_are_separate_from_the_static_verdict():
+    model = load_model("equiformer_v3", init_seed=105, dtype=torch.double)
+    strict = certify(model)
+    report = certify(model, bound_spherical_products=True)
+    assert (report.status, report.checks) == (strict.status, strict.checks)
+    assert "local_bounds" not in strict.evidence
+    evidence = json.loads(report.to_json())["evidence"]["local_bounds"]
+    assert "No whole-model" in evidence["scope"]
+    assert {q["product_bound"]["group"] for q in evidence["spherical_quadrature"].values()} == {"SO(2)", "SO(3)"}
+    assert "unit product" in report.summary()
+    frames = certify("dpa4", frame_min_length=.01)
+    assert "Assumed minimum chart input length  0.01" in frames.summary()
+    assert "quaternion frame  value" in frames.summary()
+    assert frames.evidence["local_bounds"]["frames"][0]["status"] == "bounded"
+    assert "No matching" in certify("schnet", frame_min_length=1.).summary()
+
+
+def test_static_cli_shows_local_silu_bound_with_assumptions(monkeypatch, capsys):
+    pytest.importorskip("flint")
+    from enerzyme.cli import main
+
+    opts = ["enerzyme", "certify", "dpa4", "--spherical-radius", ".5", "--frame-min-length", "0.1",
+            "--assume-spherical-activation", "--bound-spherical-products"]
+    monkeypatch.setattr(sys, "argv", opts)
+    assert main() == 0
+    out = capsys.readouterr().out
+    assert "Assumed coefficient radius  0.5" in out and "SiLU  SO(3)" in out
+    monkeypatch.setattr(sys, "argv", opts + ["--json"])
+    assert main() == 0
+    row = json.loads(capsys.readouterr().out)
+    local = row["evidence"]["local_bounds"]
+    assert local["bound_spherical_products"] and local["frame_min_length"] == .1
+    assert all(s["silu_bound"]["radius"] == .5 for s in local["spherical_quadrature"].values())
+    assert row["status"] != "certified"
+    monkeypatch.setattr(sys, "argv", opts[:4] + ["0", "--method", "sampled"])
+    with pytest.raises(SystemExit):
+        main()
