@@ -112,6 +112,8 @@ def test_joint_options_and_saved_operands_are_distinct():
     r = analyze(torch.sin, elementary_units=4, joint_block_size=3, adjoint_block_size=2)
     assert r["propagated"]["ellipsoids"]["block_size"] == 3
     assert r["saved_forward"]["transfer"]["ellipsoids"]["block_size"] == 2
+    assert r["propagated"]["ellipsoids"]["partition"] == "whole_axes"
+    assert r["saved_forward"]["transfer"]["ellipsoids"]["partition"] == "contiguous"
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])

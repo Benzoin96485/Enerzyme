@@ -31,7 +31,7 @@ class Joint(Linearized):
 
     def run(self, x):
         self.tape = Tape()
-        self.joint = Ellipsoids(self.block_size)
+        self.joint = Ellipsoids(self.block_size, whole_axes=True)
         self.lengths = Lengths(self.module.graph.nodes, self.mutated)
         return super().run(x)
 

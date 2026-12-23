@@ -354,7 +354,8 @@ def test_directional_join_with_a_direct_path_can_cancel_an_entire_row():
 @pytest.mark.parametrize("width,sizes", [
     (1, [1]*12), (3, [3, 1]*3), (4, [4]*3), (5, [5, 5, 2]), (10, [10, 2]), (64, [12]),
 ])
-def test_directional_blocks_fold_split_channels_and_preserve_signed_maps(width, sizes):
+@pytest.mark.parametrize("whole_axes", [False, True])
+def test_directional_blocks_fold_split_channels_and_preserve_signed_maps(width, sizes, whole_axes):
     import numpy as np
     from enerzyme.models.mp.recipe.roundoff.ellipsoids import _Row, _blocks
     from enerzyme.models.mp.recipe.roundoff.norms import Slot
@@ -380,11 +381,24 @@ def test_directional_blocks_fold_split_channels_and_preserve_signed_maps(width, 
         np.add.at(values.reshape(-1), targets, -col[sel])
         expected.append(values.reshape(-1))
     expected = np.column_stack(expected)
-    pieces = list(_blocks(shape, width, terms))
+    pieces = list(_blocks(shape, width, terms, whole_axes=whole_axes))
+    if whole_axes and 4 < width < 12:
+        sizes = [4]*3
     assert [s.stop-s.start for s, _ in pieces] == sizes*2
     assert [i for s, _ in pieces for i in range(s.start, s.stop)] == list(range(24))
     for s, maps in pieces:
         assert maps[origin] == flint.arb_mat(expected[s].tolist())
+
+
+def test_joint_channel_groups_fold_a_complete_trailing_axis_only():
+    from enerzyme.models.mp.recipe.roundoff.ellipsoids import _blocks
+
+    def sizes(width, whole_axes):
+        return [s.stop-s.start for s, _ in _blocks((6, 8, 5, 1), width, [], whole_axes=whole_axes)]
+
+    assert sizes(32, False) == [32, 8]*6
+    assert sizes(32, True) == [5]*48
+    assert sizes(40, True) == [40]*6
 
 
 @pytest.mark.parametrize("affine", [True, False])

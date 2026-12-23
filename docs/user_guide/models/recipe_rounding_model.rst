@@ -426,6 +426,14 @@ share the arithmetic assumptions above. They have no hypothesis about
 the observed forward values. Add ``--adjoint-block-size`` separately to
 compare with the saved-operand experiment.
 
+The joint pass folds another trailing axis only when it fits in full
+within the block. It splits an innermost axis longer than the budget.
+For example, shape :math:`(6,8,5,1)` at width 32 gives 48 blocks
+of five. This keeps repeated groups aligned as their uncertainty
+feeds later nonlinearities. The two passes record their partitions as
+``whole_axes`` and ``contiguous`` under ``ellipsoids.partition``.
+Neither grouping assumes independence between blocks.
+
 Let :math:`c` be a binary centre, :math:`h` the deviation from it in
 either execution, and :math:`|h|\le M`. At each primitive find a linear
 map :math:`A` and componentwise residual bound :math:`b` such that

@@ -77,18 +77,19 @@ def _source_rows(shape, x, coefficient, targets):
             yield ((int(indices[k]) % size, src.flat[k], weight.flat[k]) for k in order[first:last])
 
 
-def _blocks(shape, width, sources):
+def _blocks(shape, width, sources, *, whole_axes=False):
     """Stream contiguous output groups, including split channel dimensions.
 
     A transpose can leave a magnetic component or a singleton on the
-    last axis. Keep folding trailing axes until a full block fits. Preserve
-    the leading axis of a matrix or higher-rank tensor to avoid joining
-    independent rows solely because an atom or edge count happens to fit.
+    last axis. The saved-operand transfer fills blocks across trailing
+    axes. For a joint pass, fold an extra axis only if it fits intact,
+    keeping each group aligned with its repeated nonlinear operations.
+    Both preserve the leading axis of a matrix or higher-rank tensor.
     """
     inner = shape[-1] if shape else 1
     span = inner
     for extent in reversed(shape[1:-1]):
-        if span >= width:
+        if span >= width or (whole_axes and span * extent > width):
             break
         span *= extent
     rows = [_source_rows(shape, *spec) for spec in sources]
@@ -223,14 +224,16 @@ class _Branches:
 class Ellipsoids:
     """Propagate short channel blocks. Distinct rows may be arbitrarily correlated."""
 
-    def __init__(self, width):
+    def __init__(self, width, *, whole_axes=False):
         self.width = width
+        self.whole_axes = whole_axes
         self.rows = self.maps = self.tightened = self.resets = 0
         self.recentered = 0
         self.branches = _Branches()
 
     def stats(self):
-        return dict(block_size=self.width, rows=self.rows, maps=self.maps,
+        return dict(block_size=self.width, partition="whole_axes" if self.whole_axes else "contiguous",
+                    rows=self.rows, maps=self.maps,
                     tightened=self.tightened, resets=self.resets, recentered=self.recentered,
                     joins=self.branches.joins, selected=self.branches.selected)
 
@@ -239,7 +242,7 @@ class Ellipsoids:
             return
         shape = slots.shape
         local, nominal = array(local).reshape(shape), array(nominal).reshape(shape)
-        for section, maps in _blocks(shape, self.width, sources):
+        for section, maps in _blocks(shape, self.width, sources, whole_axes=self.whole_axes):
             self.rows += 1
             self.maps += len(maps)
             terms = [(x.abs_upper()+y.rad()).upper()
