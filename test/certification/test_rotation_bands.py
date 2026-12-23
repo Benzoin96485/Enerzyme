@@ -11,7 +11,8 @@ flint = pytest.importorskip("flint")
 @pytest.mark.parametrize("size", [1.e-7, .03, .5])
 @pytest.mark.parametrize("pose", [False, True])
 def test_shared_normalization_through_grid_scalar_and_residual(size, pose):
-    from enerzyme.certification._orbit.jets import Jet, Linear, activate, balls, dual_product, norm, normalize
+    from enerzyme.certification._orbit.jets import Jet, Linear, activate, balls, dual_product, norm
+    from enerzyme.certification._orbit.normalization import normalize
     from enerzyme.certification._orbit.network import degree_linear, scalar
     from enerzyme.certification._orbit.silu_grid import GridSiLU
     from enerzyme.models.mp.equivariant.s2.grid import SO3Grid
@@ -72,7 +73,8 @@ def test_shared_normalization_through_grid_scalar_and_residual(size, pose):
 
 
 def test_maps_can_cancel_but_unrelated_denominators_cannot():
-    from enerzyme.certification._orbit.jets import Jet, Linear, balls, normalize
+    from enerzyme.certification._orbit.jets import Jet, Linear, balls
+    from enerzyme.certification._orbit.normalization import normalize
     from enerzyme.certification._orbit.network import scalar, seed
 
     with flint.ctx.workprec(160):
@@ -94,7 +96,8 @@ def test_maps_can_cancel_but_unrelated_denominators_cannot():
 
 @pytest.mark.parametrize("sign", [1., -1.])
 def test_denominator_direction_keeps_its_sign_in_the_residual(sign):
-    from enerzyme.certification._orbit.jets import Jet, balls, norm, normalize
+    from enerzyme.certification._orbit.jets import Jet, balls, norm
+    from enerzyme.certification._orbit.normalization import normalize
 
     with flint.ctx.workprec(192):
         x = np.zeros((3, 9, 2))
@@ -130,7 +133,8 @@ def test_denominator_direction_keeps_its_sign_in_the_residual(sign):
 
 @pytest.mark.parametrize("size", [1.e-6, .1, 2.])
 def test_rank_two_norm_includes_dual_motion_under_anisotropic_weights(size):
-    from enerzyme.certification._orbit.jets import Jet, Linear, balls, norm, normalize
+    from enerzyme.certification._orbit.jets import Jet, Linear, balls, norm
+    from enerzyme.certification._orbit.normalization import normalize
     from enerzyme.certification._orbit.network import degree_linear, scalar
 
     rng = np.random.default_rng(7329)
@@ -160,7 +164,8 @@ def test_rank_two_norm_includes_dual_motion_under_anisotropic_weights(size):
 
 @pytest.mark.parametrize("size", [1.e-11, .03, .999999, 1., 1.01, 8.])
 def test_inverse_tail_and_its_tangent_include_nearly_vanishing_lengths(size):
-    from enerzyme.certification._orbit.jets import _inverse_tail, balls, norm
+    from enerzyme.certification._orbit.jets import balls, norm
+    from enerzyme.certification._orbit.normalization import _inverse_tail
 
     rng = np.random.default_rng(672)
     with flint.ctx.workprec(224):

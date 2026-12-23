@@ -154,7 +154,8 @@ def test_joint_score_includes_radial_tangent_and_head_centering(zero_radial):
 
 
 def test_weighted_normalization_encloses_value_and_jacobian_perturbations():
-    from enerzyme.certification._orbit.jets import Jet, balls, normalize
+    from enerzyme.certification._orbit.jets import Jet, balls
+    from enerzyme.certification._orbit.normalization import normalize
 
     rng = np.random.default_rng(13)
     a, e = rng.normal(size=(2, 4, 3, 8))

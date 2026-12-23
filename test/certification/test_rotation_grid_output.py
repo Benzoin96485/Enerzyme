@@ -120,8 +120,10 @@ def test_projector_scalings_match_coordinate_adjoint_through_two_blocks(path):
 
 
 @pytest.mark.parametrize("scalar_only", [False, True])
-def test_normalization_remainder_includes_denominator_and_moving_cotangent(scalar_only):
-    from enerzyme.certification._orbit.jets import Jet, balls, dual_product, norm, normalize
+@pytest.mark.parametrize("direction", ["generic", "parallel", "tangent", "constant"])
+def test_normalization_remainder_includes_denominator_and_moving_cotangent(scalar_only, direction):
+    from enerzyme.certification._orbit.jets import Jet, balls, dual_product, norm
+    from enerzyme.certification._orbit.normalization import normalize
 
     rng = np.random.default_rng(321)
     shape = (5, 9, 4) if scalar_only else (5, 4)
@@ -129,8 +131,19 @@ def test_normalization_remainder_includes_denominator_and_moving_cotangent(scala
     params = weights, balls(rng.normal(size=shape[1:])), balls(rng.normal(size=shape[1:])), 1.e-6
     with flint.ctx.workprec(160):
         x, z = [balls(rng.normal(size=shape)) for _ in range(2)]
-        for radius in (.0001, .05):
+        if direction == "constant":
+            x[0].fill(flint.arb(0))
+        for radius in (.0001, .05, 1., 2.):
             dx = balls(rng.normal(size=shape)*radius)
+            if direction == "parallel":
+                dx[0] = -x[0]*radius
+            if direction == "tangent":
+                def center(y):
+                    w = y[0] if scalar_only else y
+                    w -= w.sum()/w.size
+                center(x[0])
+                center(dx[0])
+                dx[0] -= x[0]*(weights*x[0]*dx[0]).sum()/(weights*x[0]**2).sum()
             src = Jet(x, norm(dx[0]), norm(dx[1:])).connect((), None, injection=lambda *_: (0, 0))
             base = normalize(src, *params, scalar_only=scalar_only)
             moved = normalize(Jet(x+dx), *params, scalar_only=scalar_only)
@@ -139,6 +152,8 @@ def test_normalization_remainder_includes_denominator_and_moving_cotangent(scala
             residual = (dual_product(z, moved.a-base.a)-dual_product(w, dx)).reshape(len(x), -1).sum(-1)
             r, g = tape.local(z)
             assert abs(residual[0]) <= r and norm(residual[1:]) <= g
+            assert norm(moved.v-base.v) <= base.r
+            assert norm(moved.j-base.j) <= base.g
 
 
 def test_null_logit_shift_and_message_variation_with_tied_winners():

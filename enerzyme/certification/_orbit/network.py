@@ -21,10 +21,10 @@ from .jets import (
     maximum,
     multiply,
     norm,
-    normalize,
     spectral,
     zeros,
 )
+from .normalization import normalize
 
 
 def array(t):

@@ -424,12 +424,48 @@ These keep the second-order cancellation explicit. Differentiate
 both coefficients, including the moving adjoint and the derivative
 of :math:`1/d` in :math:`\eta`.
 
-The scalar-centered spherical normalization needs only two projections
-of the input error in this expression. Let :math:`C` subtract the mean
-of the scalar channels. Pull back the two seeds
-:math:`C^\top Wu/d` and :math:`C^\top w/d` and their coordinate
-derivatives through the preceding operations. For either seed :math:`a`
-the target is
+The same remainder has a useful geometric form. Augment the weighted
+vectors by the coordinate that contains :math:`\epsilon`,
+
+.. math::
+
+   p=(\sqrt W u,\sqrt\epsilon/d),\quad z=(\sqrt W\eta,0),\quad
+   L=p^\top z,\quad \mu=(p+z)/s,\quad D=1-p^\top\mu .
+
+Both :math:`p` and :math:`\mu` are unit vectors. The exact remainder
+of the unit-vector map is :math:`(f-1)(z-Lp)-Dp`. Thus with
+:math:`h=w^\top u` and :math:`w_\perp=w-hWu` the contracted
+remainder is :math:`(f-1)w_\perp^\top\eta-hD`. The radial part has
+the bounds
+
+.. math::
+
+   D &= \frac{q-(s-1)^2}{2s}\le\min(2,q/(2s)),\\
+   \|D'\| &\le \frac{\sqrt q\|z'\|+
+      \min(\sqrt q,(|L|+q)/s)\|(p')^\top z\|}{s^2}.
+
+When :math:`q<1`, maximizing the first expression over positive
+:math:`s` also gives :math:`D\le q/(1+\sqrt{1-q})`. For the
+derivative, the coefficient of :math:`z'` has numerator
+:math:`(1+L)z-(L+q)p`, of norm :math:`s\sqrt{q-L^2}`, over
+:math:`s^3`. The other term uses :math:`p^\top p'=0`. The value
+radius can also use :math:`\|\mu-p\|=\sqrt{2D}`. The tangent
+difference is bounded by
+
+.. math::
+
+   \|\mu'-p'\| \le \|z'\|/s+
+   \sqrt{(f-1)^2\|p'\|^2+\|(p')^\top z\|^2/s^2}
+
+by splitting :math:`p'` along and perpendicular to :math:`\mu`.
+Undo the weighting with the gain of the diagonal affine map times
+:math:`W^{-1/2}`.
+
+Let :math:`C` subtract the mean of the scalar channels. Pull back the
+two seeds :math:`C^\top Wu/d` and :math:`C^\top w_\perp/d` and
+their coordinate derivatives through the preceding operations. The
+identity :math:`w=w_\perp+hWu` also bounds the first remainder
+without a third traversal. For either seed :math:`a` the target is
 
 .. math::
 
@@ -438,9 +474,9 @@ the target is
 
 Signed paths meet before applying the norm. At a previous normalization,
 attention, frame or local grid, stop and pay its full forward radius.
-If :math:`|u^\top W\eta|\le A<1/2` the nonnegative quadratic term
-also gives :math:`s\ge\sqrt{1-2A}`. Keep the better of this lower bound
-and the existing denominator floor.
+If :math:`|u^\top W\eta|\le A`, projection onto :math:`p` gives
+:math:`s\ge1-A`. Keep the better of this lower bound and the existing
+denominator floor.
 
 Heads with a radial gate
 ^^^^^^^^^^^^^^^^^^^^^^^^

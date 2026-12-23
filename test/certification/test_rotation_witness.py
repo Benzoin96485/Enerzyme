@@ -107,7 +107,8 @@ def test_shared_score_has_one_signed_coefficient_through_a_smooth_branch():
 
 
 def test_regularized_oblique_normalization_keeps_the_identity_term():
-    from enerzyme.certification._orbit.jets import Jet, balls, norm, normalize
+    from enerzyme.certification._orbit.jets import Jet, balls, norm
+    from enerzyme.certification._orbit.normalization import normalize
 
     # The rank-one term has norm sqrt(164)/15 < 1. The regularized
     # complement applied to this unit tangent nevertheless expands it.
