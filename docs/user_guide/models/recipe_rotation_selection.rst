@@ -140,11 +140,10 @@ with ``--precision-policy``. When calling a mixed model yourself, supply
 a graph dictionary with all floating fields in FP64, outside autocast.
 Keep the original coordinate precision when reading data. Casting back
 cannot recover lost digits. Use statistical risk and trace replay with
-both policies. If a CPU search selects ``fp32_fp64_geometry``, you can
-also check its explicit casts with ``--method roundoff`` or freeze the
-forward calculation with ``--method vjp``. See
-:ref:`geometry-cast-roundoff`. The more permissive ``fp32_fp64_inputs``
-policy can involve implicit promotions and has no such rounding contract.
+both policies. For a CPU policy, use ``--method roundoff`` to check
+the arithmetic at one pose or ``--method vjp`` to freeze the forward
+calculation. See :ref:`geometry-cast-roundoff`. Both methods require
+supported operations and reject implicit narrowing.
 
 Include forward and backward error in the search
 -------------------------------------------------

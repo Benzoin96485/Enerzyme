@@ -538,6 +538,43 @@ As with uniform storage, a bound at a single CPU pose has no implication
 for the entire rotation orbit or the execution on a GPU.
 
 
+Wide inputs without a geometry boundary
+---------------------------------------
+
+The same commands also accept a CPU ``fp32_fp64_inputs`` policy.
+Here the graph inputs are binary64 and the stored model tensors are
+binary32. Energy may have either format. Coordinate forces must return
+in binary64. Read ``output_dtypes`` and ``arithmetic.input_policy``
+in the evidence.
+
+With this policy a binary32 operand :math:`a` can meet a binary64
+operand :math:`b` in the same operation. For example, for a binary64
+product the local model is
+
+.. math::
+
+   \widehat p = \operatorname{round}_{64}(\operatorname{widen}(a)b),
+   \qquad |\widehat p-ab| \leq \rho_{64}(|ab|,1,1).
+
+Every finite binary32 number has an exact binary64 representation,
+so widening costs zero. The input interval for :math:`a` still carries
+any previous errors. This rule applies when the recorded result is
+binary64 for real tensor addition, subtraction, multiplication, division,
+positive-base tensor powers and branch selection (``where``). The usual
+power budget or branch check applies after widening. The report lists
+the sites under ``real_reference.fp64_promotions``. Reductions with an
+explicit binary64 target have a separate list, ``fp64_reductions``.
+
+For instance, a length-one binary32 tensor multiplied by a
+zero-dimensional binary64 tensor can yield binary32. An implicit
+narrowing of this kind stops the check. A recorded conversion to
+binary32 is charged explicitly, including in the backward pass.
+The unit test uses :math:`E=(C(xa))^2` at :math:`a=1` and
+:math:`x=1+2^{-25}`. The observed energy and force gaps are
+:math:`2^{-24}+2^{-50}` and :math:`2^{-24}` even if the result of
+:math:`C` is widened again before squaring.
+
+
 Track directions through both passes
 -------------------------------------
 

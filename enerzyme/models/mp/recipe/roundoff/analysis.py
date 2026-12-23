@@ -208,6 +208,7 @@ def _reference(graph, inputs, actual, bits, limit, comparison, *, saved=None, ca
                             fixed_grids=sites(exact.grids), complex_pairs=sites(exact.complex_nodes),
                             masked_ratios=sites(exact.masked_ratios), fp64_tables=sites(exact.wide_tables),
                             fp64_reductions=sites(exact.wide_reductions),
+                            fp64_promotions=sites(exact.wide_promotions),
                             explicit_casts={n.name: str(t) for n, t in exact.casts.items()
                                             if saved is None or n not in saved},
                             stored_casts=sites(exact.tables))
@@ -326,26 +327,32 @@ def _split(graph, x, actual, report, reference, elementary_units, *,
 
 
 def _operand_formats(model, data):
-    """Allow one typed FP64 prefix before an FP32 body. Check every stored operand."""
+    """Check stored operands and identify optional mixed graph inputs."""
     dtype = data["Ra"].dtype
     marker = getattr(model, "_precision_after_geometry", None)
-    mixed = marker is not None and marker.dtype == torch.float32
-    if mixed:
+    wide = getattr(model, "precision_input_dtype", None) == torch.float64
+    policy, prefix = None, set()
+    tensors = (*model.parameters(), *model.buffers())
+    if marker is not None and marker.dtype == torch.float32:
         from ...precision_regions import geometry_boundary
 
-        if (dtype != torch.float64 or getattr(model, "precision_input_dtype", None) != torch.float64
-                or not geometry_boundary(model)):
+        if dtype != torch.float64 or not wide or not geometry_boundary(model):
             raise ValueError("Expected an explicit FP64 geometry boundary with FP64 graph inputs.")
         first = model.pre_sequence[0]
         prefix = {id(t) for t in (*first.parameters(), *first.buffers())}
-    for t in (*model.parameters(), *model.buffers()):
-        expected = torch.float32 if mixed and id(t) not in prefix else dtype
+        policy = "fp32_fp64_geometry"
+    elif marker is None and wide and any(t.dtype == torch.float32 for t in tensors):
+        if dtype != torch.float64:
+            raise ValueError("Expected FP64 inputs for the wide-input policy.")
+        policy = "fp32_fp64_inputs"
+    for t in tensors:
+        expected = torch.float32 if policy and id(t) not in prefix else dtype
         if t.is_floating_point() and (t.dtype != expected or t.device.type != "cpu"):
             raise ValueError("Mixed input, table or parameter precision.")
     if any(t.is_floating_point() and (t.dtype != dtype or t.device.type != "cpu")
            for t in data.values() if torch.is_tensor(t)):
         raise ValueError("Mixed input, table or parameter precision.")
-    return mixed
+    return policy
 
 
 def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=False,
@@ -358,9 +365,9 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     Supply a positive integer elementary-function error budget in units of
     roundoff for a second, conditional propagation. Unresolved guards or
     unsupported instructions stop that analysis. If needed the reference
-    can retry up to twice the initial bits. The explicit FP64 geometry
-    policy treats each narrowing of a live floating input as arithmetic.
-    Implicit mixed operands are unsupported. Set max_reference_bits=bits for
+    can retry up to twice the initial bits. Mixed input policies charge
+    explicit narrowing and check the format of each ATen operation.
+    Implicit narrowing is unsupported. Set max_reference_bits=bits for
     a fixed analysis budget. Adjoint transfer implies split_vjp and adds
     a signed pullback of the individual rounding radii. Adjoint caps
     request a separate posterior bound assuming the recorded internal
@@ -414,7 +421,6 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
             or torch.compiler.is_compiling() or not torch.is_grad_enabled()):
         raise ValueError("Expected eager CPU FP32 or FP64 evaluation with gradients and no autocast.")
     mixed = _operand_formats(model, data)
-    energy_dtype = torch.float32 if mixed else x.dtype
     comparison = ()
     if compare_device is not None:
         from .device import execute, summarize
@@ -426,9 +432,15 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     with _fixed_execution(models=(model,)):
         graph, actual = _capture(model, data)
         if mixed:
-            graph.meta["fp64_geometry"] = True
-        if actual[0].dtype != energy_dtype or actual[1].dtype != x.dtype:
+            graph.meta["mixed_policy"] = mixed
+        energy_dtype = actual[0].dtype
+        allowed = {torch.float32} if mixed else {x.dtype}
+        if mixed == "fp32_fp64_inputs":
+            allowed.add(torch.float64)
+        if energy_dtype not in allowed or actual[1].dtype != x.dtype:
             raise ValueError("Mixed output precision.")
+        if any(energy.dtype != energy_dtype for energy, _ in comparison):
+            raise ValueError("Device execution changed the energy format.")
         if compare_fp64:
             from .device import gap, promoted_observation
 
@@ -463,11 +475,12 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
         from ..precision_report import _dtypes
 
         report.update(_dtypes(model, (x.device, x.dtype)), output_dtypes=dict(E=str(energy_dtype), Fa=str(x.dtype)))
+        description = ("FP64 geometry with FP32 body." if mixed == "fp32_fp64_geometry" else
+                       "FP64 inputs with FP32 storage. Eligible real binary operations widen exactly.")
         report["arithmetic"].update(
-            accumulation="operator dtype",
-            local_format="FP64 geometry with FP32 body. Explicit downcasts round in FP32. "
-                         "The real replay starts before graph input conversions.",
-        )
+            accumulation="operator dtype", input_policy=mixed,
+            local_format=description + " Explicit downcasts round in FP32. "
+                         "The real replay starts before graph input conversions.")
     if "fixed_choices" in graph.meta:
         from .choices import SCOPE
 

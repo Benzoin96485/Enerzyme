@@ -116,6 +116,81 @@ def test_geometry_checks_narrowing_overflow_and_rejects_implicit_promotion():
         certify(model, dict(data, Q=1.), method="roundoff")
 
 
+def _wide_input_model(fn):
+    scale = torch.ones(1, dtype=torch.float32)
+    model = _Energy(lambda x: fn(x, scale)).eval()
+    model.register_buffer("scale", scale)
+    model.precision_input_dtype = torch.float64
+    return model
+
+
+@pytest.mark.parametrize("wide_energy", [True, False])
+def test_wide_inputs_charge_narrowing_but_widen_binary32_operands_exactly(wide_energy):
+    eps = 2.**-25
+    data = {"Ra": torch.tensor([[1.+eps, 0., 0.]], dtype=torch.float64)}
+
+    def fn(x, scale):
+        y = (x * scale).float()
+        return (y.double() if wide_energy else y).square()
+
+    report = analyze_roundoff(
+        _wide_input_model(fn), data, elementary_units=4, split_vjp=True,
+        adjoint_block_size=4, joint_block_size=4, compare_device="cpu", compare_fp64=True, fp64_mode="trace",
+    )
+    assert report["arithmetic"]["input_policy"] == "fp32_fp64_inputs"
+    assert report["output_dtypes"]["E"] == ("torch.float64" if wide_energy else "torch.float32")
+    assert report["real_reference"]["fp64_promotions"]
+    assert report["real_reference"]["explicit_casts"]
+    for key, gap in (("E", 2*eps+eps*eps), ("Fa", 2*eps)):
+        assert report["observed"][key]["frobenius"] == pytest.approx(gap, abs=1.e-20)
+        assert report["propagated"][key]["frobenius"] >= gap
+        assert report["fp64_control"]["vs_real"][key]["frobenius"] == 0.
+    assert report["saved_forward"]["transfer"]["Fa"]["frobenius"] >= 2*eps
+
+
+def test_wide_inputs_require_an_explicit_policy_and_never_infer_a_narrowing():
+    data = {"Ra": torch.ones((1, 3), dtype=torch.float64)}
+    model = _wide_input_model(lambda x, scale: x[0, 0] * scale)
+    # A 0-d double with a binary32 vector has a binary32 result.
+    with pytest.raises(ValueError, match="Mixed operands"):
+        analyze_roundoff(model, data)
+    with pytest.raises(ValueError, match="Expected FP64 inputs"):
+        analyze_roundoff(model, {"Ra": data["Ra"].float()})
+    del model.precision_input_dtype
+    with pytest.raises(ValueError, match="Mixed input"):
+        analyze_roundoff(model, data)
+
+
+def test_wide_inputs_preserve_powers_and_selection_in_double_precision():
+    def fn(x, w):
+        ratio = (x + w) / (x - w)
+        return torch.where(x > 0, ratio.pow(w), w)
+
+    data = {"Ra": torch.full((1, 3), 3., dtype=torch.float64)}
+    result = analyze_roundoff(_wide_input_model(fn), data, elementary_units=4)
+    # w=1. Each ratio is 2 and its negative coordinate derivative is 1/2.
+    assert result["propagated"]["status"] == "conditional"
+    sites = result["real_reference"]["fp64_promotions"]
+    assert {"add", "sub", "pow", "where"} <= {name.split("_")[0] for name in sites}
+    assert result["observed"]["E"]["frobenius"] == 0.
+    assert result["observed"]["Fa"]["frobenius"] == 0.
+
+
+def test_device_and_cpu_must_report_the_same_energy_format(monkeypatch):
+    from enerzyme.models.mp.recipe.roundoff import device
+
+    execute = device.execute
+
+    def changed(*args):
+        info, values = execute(*args)
+        return info, [(e.double(), f) for e, f in values]
+
+    monkeypatch.setattr(device, "execute", changed)
+    model = _wide_input_model(lambda x, w: (x * w).float())
+    with pytest.raises(ValueError, match="Device execution changed the energy format"):
+        analyze_roundoff(model, {"Ra": torch.ones((1, 3), dtype=torch.float64)}, compare_device="cpu")
+
+
 def _check(report):
     json.dumps(report, allow_nan=False)
     assert report["propagated"]["status"] == "conditional"

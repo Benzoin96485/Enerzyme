@@ -260,8 +260,8 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
 
     def __init__(self, graph, dtype, units):
         torch.fx.Interpreter.__init__(self, graph)
-        self.fp64_geometry = graph.meta.get("fp64_geometry", False)
-        if self.fp64_geometry:
+        self.mixed_policy = graph.meta.get("mixed_policy")
+        if self.mixed_policy:
             dtype = torch.float32
         Arithmetic.__init__(self, dtype, units)
         # A different temporary layout can cause NumPy to copy a read-only
@@ -296,7 +296,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
         for n in aliases:
             # Fixed FP64 graph inputs such as charge can appear as get_attr.
             # Their explicit conversions belong to the mixed computation.
-            if self.fp64_geometry or n.op != "get_attr" or n in self.mutated or not n.users:
+            if self.mixed_policy or n.op != "get_attr" or n in self.mutated or not n.users:
                 continue
             if not all(u.target == torch.ops.aten._to_copy.default and u.kwargs.get("dtype") == dtype
                        and set(u.kwargs) <= {"device", "dtype"}
@@ -315,22 +315,23 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
         self.grids = {}
         self.wide_tables = set()
         self.wide_reductions = set()
+        self.wide_promotions = set()
 
     def _select_format(self, n):
-        """Permit binary64 subgraphs entered and left by explicit casts only."""
+        """Check every change of working precision before charging arithmetic."""
         base = self.storage_dtype
         result = self.formats[n]
         inputs = {self.formats[t] for t in n.all_input_nodes} - {None}
         allowed = {base, torch.float64} if n.op == "call_function" else {base}
-        if self.fp64_geometry and n.op == "output":
-            # Packing the checked (FP32 energy, FP64 force) pair has no arithmetic.
+        if self.mixed_policy and n.op == "output":
+            # Packing the checked energy and force pair has no arithmetic.
             return
-        if self.fp64_geometry and n.op == "placeholder":
+        if self.mixed_policy and n.op == "placeholder":
             allowed = {torch.float64}
         if base == torch.float32 and result == torch.float64 and n.op == "get_attr" and n not in self.mutated:
             t = self.fetch_attr(n.target)
             if (torch.is_tensor(t) and t.dtype == result and t.device.type == "cpu" and
-                    (self.fp64_geometry or not t.requires_grad and not isinstance(t, torch.nn.Parameter))):
+                    (self.mixed_policy or not t.requires_grad and not isinstance(t, torch.nn.Parameter))):
                 allowed.add(result)
                 self.wide_tables.add(n)
         conversion = n.target == torch.ops.aten._to_copy.default
@@ -346,6 +347,14 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
         if (n.target in (aten.sum.dim_IntList, aten.sum.default, aten.mean.dim, aten.mean.default)
                 and n.kwargs.get("dtype") == result == torch.float64 and inputs == {torch.float32}):
             self.wide_reductions.add(n)
+        elif (self.mixed_policy == "fp32_fp64_inputs" and not self.complex_op
+              and result == torch.float64 and inputs == {torch.float32, torch.float64}
+              and n.target in (aten.add.Tensor, aten.sub.Tensor, aten.mul.Tensor, aten.div.Tensor,
+                               aten.pow.Tensor_Tensor, aten.where.self)):
+            # Both real operands enter the binary64 operation exactly.
+            # A 0-d double can instead narrow to a vector's format.
+            # That case has a binary32 result and remains unsupported.
+            self.wide_promotions.add(n)
         elif not conversion and len(inputs | ({result} if result is not None else set())) > 1:
             raise ValueError("Mixed operands without an explicit cast.")
         dtype = result or next(iter(inputs), base)
