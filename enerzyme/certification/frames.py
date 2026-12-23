@@ -157,7 +157,7 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
     frame_sampling="uniform" with joint=True to test mean risk on
     those frames. Otherwise confidence statements apply to each frame
     individually. For method="trace", reuse_trace=True caches at most
-    four CPU trace layouts for this stream. It checks each original
+    four trace layouts for this stream. It checks each original
     replay and recaptures on a mismatch. The estimate remains empirical.
     """
     _validate_options(method, options)
@@ -178,9 +178,10 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
     control = None
     if reuse_trace:
         from ..models.mp.recipe.precision_report import _format
-        from ..models.mp.recipe.roundoff.trace import TraceControl
+        from ..models.mp.recipe.roundoff.control import TraceControl
 
-        control = TraceControl(model, (), _format(model), split_vjp=options.get("split_vjp", False))
+        control = TraceControl(model, (), _format(model), mode=options.get("fp64_mode", "trace"),
+                               split_vjp=options.get("split_vjp", False))
     settings = dict(options, reuse_trace=True) if reuse_trace else options
     request = _request(model, method, settings) if reuse_trace or (output is not None and not joint) else None
     with (_journal(output, resume) if output is not None else nullcontext()) as file:

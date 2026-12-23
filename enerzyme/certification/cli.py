@@ -18,8 +18,8 @@ def _source_arguments(parser):
                              "Trace modes also accept forward_Fa and reverse_Fa. "
                              "eager_trace adds dispatch_E and dispatch_Fa")
     parser.add_argument("--fp64-mode", choices=("model", "trace", "eager_trace"),
-                        help="promote a model copy (default) or lift ATen operations. "
-                             "eager_trace requests eager kernels and math attention only in the statistical control")
+                        help="promote a model copy or lift ATen operations. The trace method uses trace by default. "
+                             "eager_trace requests eager kernels and math attention only in the comparison")
     model_arguments(parser)
 
 
@@ -254,8 +254,8 @@ def run(args):
             options = _options(args)
             if args.device != "cpu" and args.method == "roundoff":
                 raise ValueError("Keep the trace on CPU and use --compare-device for measurements.")
-            if args.device != "cpu" and args.method not in ("sampled", "risk"):
-                raise ValueError("Only sampled and risk checks accept a non-CPU device.")
+            if args.device != "cpu" and args.method not in ("sampled", "risk", "trace"):
+                raise ValueError("Only sampled, risk and trace checks accept a non-CPU device.")
         if not selecting and args.method == "static":
             if args.dataset or args.frames or args.all_frames:
                 raise ValueError("Choose a numerical --method to evaluate a dataset.")

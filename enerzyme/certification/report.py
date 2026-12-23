@@ -102,6 +102,8 @@ class CertificationReport:
                 lines.append(f"ATen trace  {self.evidence['reuse']['action']}")
             for key, item in self.checks.items():
                 lines.append(f"{key}  estimated gap {item['frobenius']:.6g}  max component {item['max_abs']:.6g}")
+                if "dispatch" in self.evidence:
+                    lines.append(f"{key}  gap from changing kernels {self.evidence['dispatch'][key]['frobenius']:.6g}")
             saved = self.evidence.get("saved_forward")
             if saved and "Fa" in self.checks:
                 lines.append(f"Fa  estimated contributions from saved operands {saved['forward']['frobenius']:.6g}"

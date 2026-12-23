@@ -19,7 +19,7 @@ METHOD_OPTIONS = {
     "response": ("direction", "step", "seed"),
     "sensitivity": ("rotations", "seed", "resolution"),
     "rigorous": ("bits", "witness", "search_rotations", "max_response"),
-    "trace": ("split_vjp",),
+    "trace": ("split_vjp", "fp64_mode"),
     "roundoff": ("bits", "max_reference_bits", "elementary_units", "split_vjp", "adjoint_transfer",
                  "adjoint_caps", "adjoint_block_size", "joint_block_size", "compare_device",
                  "compare_repeats", "compare_fp64", "fp64_mode"),
@@ -64,6 +64,10 @@ def _validate_options(method, options):
         from ..models.mp.recipe.precision_report import _fp64_mode
 
         _fp64_mode(options["fp64_mode"], True)
+        if method == "trace":
+            if options["fp64_mode"] == "model":
+                raise ValueError("Use fp64_mode='trace' or 'eager_trace' for trace estimates.")
+            return
         if method == "roundoff" and options["fp64_mode"] not in ("model", "trace"):
             raise ValueError("Roundoff supports fp64_mode='model' or 'trace'.")
         split = method == "sampled" and options.get("split_vjp")
@@ -205,13 +209,20 @@ def _risk(model, data, fields, tolerance, *, reference=None, change_tolerance=No
                                checks, evidence, [evidence["assumption"]])
 
 
-def _trace(model, data, fields, control, *, split_vjp=False):
-    from ..models.mp.recipe.roundoff.trace import estimate_roundoff
+def _trace(model, data, fields, control, *, split_vjp=False, fp64_mode="trace"):
+    from ..models.mp.recipe.roundoff.control import estimate_roundoff
 
-    inputs = {k: v.float() if hasattr(v, "dtype") and v.is_floating_point() else v for k, v in data.items()}
-    report = estimate_roundoff(model, inputs, split_vjp=split_vjp, control=control)
+    if split_vjp and "Fa" not in fields:
+        raise ValueError("Include Fa when estimating split_vjp.")
+    report = estimate_roundoff(model, data, mode=fp64_mode, split_vjp=split_vjp, control=control)
+    device = report["target"]["device"].upper()
+    scope = f"One {device} pose, FP32 vs FP64 replay of the recorded forward and coordinate VJP"
+    if fp64_mode == "eager_trace":
+        scope += ". The total includes the change to eager kernels. The split uses those kernels."
+    if report["members"] > 1:
+        scope += f". Maximum over {report['members']} ensemble members."
     return CertificationReport(
-        "trace", "estimated", "One CPU pose, FP32 vs FP64 replay of the recorded forward and coordinate VJP",
+        "trace", "estimated", scope,
         {key: report["estimated"][key] for key in fields}, report,
         ["An empirical difference in model units. It gives no upper bound against exact arithmetic."],
     )
@@ -403,7 +414,7 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     and risk accept fp64_tolerance for an extra comparison on the candidate's
     stored tensors and inputs. Use fp64_mode="trace" with sampled, risk
     or roundoff for a promoted ATen replay with the original scalar
-    precision. For sampled and risk, "eager_trace" requests eager kernels
+    precision. For trace, sampled and risk, "eager_trace" requests eager kernels
     and math SDPA only on the control path. In both trace modes,
     forward_Fa and reverse_Fa limits or split_vjp in sampled mode add
     comparisons at the summed energy seed. Use dispatch_E and dispatch_Fa
@@ -411,7 +422,9 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     Response accepts direction, step and seed.
     Sensitivity accepts rotations, seed and resolution. Rigorous checks
     accept bits, witness, search_rotations and max_response. Trace estimates
-    FP32 arithmetic differences on CPU, with optional split_vjp. Roundoff accepts
+    FP32 gaps on CPU or CUDA with optional split_vjp. Its default fp64_mode
+    is "trace". The eager variant measures the dispatch change separately.
+    Shallow ensembles use the maximum member norm. Roundoff accepts
     bits, max_reference_bits, elementary_units, split_vjp, adjoint_transfer, adjoint_block_size,
     joint_block_size, adjoint_caps, compare_fp64, compare_device and compare_repeats. See the certification guide for
     assumptions and supported source programs.

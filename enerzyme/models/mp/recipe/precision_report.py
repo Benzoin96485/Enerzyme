@@ -31,7 +31,7 @@ def _prepare(data, device, dtype, q):
     prepared = {}
     for k, x in data.items():
         if torch.is_tensor(x):
-            if k in ("Ra", "offsets"):
+            if q is not None and k in ("Ra", "offsets"):
                 x = x.detach().cpu().double() @ q
             prepared[k] = x.to(device=device, dtype=dtype if x.is_floating_point() else x.dtype)
         else:
@@ -65,7 +65,7 @@ def _aligned(out, positions, q, *, require_double=False):
         raise ValueError("Expected one molecular energy and one force vector per atom per member.")
     if not torch.isfinite(e).all() or not torch.isfinite(f).all():
         raise ValueError("Non-finite energy or force in precision report.")
-    return e, f @ q.T
+    return e, f if q is None else f @ q.T
 
 
 def _promoted(model):
@@ -91,7 +91,7 @@ def _control(model, graphs, enabled, mode, autocast_dtype=None, *, split_vjp=Fal
         return _promoted(model)
     if autocast_dtype is not None:
         raise ValueError("FP64 trace control requires execution outside autocast.")
-    from .roundoff.trace import TraceControl
+    from .roundoff.control import TraceControl
 
     control = TraceControl(model, graphs, _format(model), mode=mode, split_vjp=split_vjp)
     return control, control.info
@@ -131,35 +131,23 @@ def _first_pose(model, data, fmt, q, promoted, autocast_dtype=None):
     if promoted is None:
         e, f = _run(model, data, fmt, q, autocast_dtype)
         return e, f, {}
-    from .roundoff.trace import TraceControl
+    from .roundoff.control import TraceControl
 
     inputs = _prepare(data, *fmt, q)
     frozen = None
     gaps = {}
     if isinstance(promoted, TraceControl):
         shape = inputs["Ra"].shape
+        candidate, low, high, frozen = promoted.evaluate(data, inputs)
+        e, f = _aligned(candidate, shape, q)
         if promoted.mode == "eager_trace":
-            from torch.nn.attention import SDPBackend, sdpa_kernel
-
-            from ..nn.md_kernels import md_inference_kernels
-
-            # Keep the measured model's actual dispatch, including kernels
-            # that write directly to CUDA memory outside ATen. A fused
-            # attention backend may have no FP64 implementation.
-            copied = _promoted_inputs(inputs, widen=False)
-            e, f = _evaluate(model, inputs, q)
-            # TorchScript fusion groups can expose only the allocation
-            # of their output to make_fx, with no corresponding writes.
-            with md_inference_kernels(False), sdpa_kernel(SDPBackend.MATH), torch.jit.optimized_execution(False):
-                low, high, frozen = promoted.compare(data, copied)
             el, fl = _aligned(low, shape, q)
             maxima = promoted.info["eager_path_max"]
             for key, gap in zip(("E", "Fa"), _distance(e, f, el, fl), strict=True):
                 maxima[key] = max(maxima[key], gap)
                 gaps["fp64_dispatch_"+key] = gap
         else:
-            low, high, frozen = promoted.compare(data, inputs)
-            el, fl = e, f = _aligned(low, shape, q)
+            el, fl = e, f
         eh, fh = _aligned(high, shape, q, require_double=True)
         if frozen is not None:
             es, fs = _aligned(frozen, shape, q, require_double=True)

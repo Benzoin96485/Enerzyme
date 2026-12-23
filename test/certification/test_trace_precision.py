@@ -94,6 +94,10 @@ def test_lift_keeps_packaged_precision_and_program_branch():
     assert result.status == "estimated" and "estimated gap" in result.summary()
     assert result.evidence["graph"]["literal_sites"]
     assert all(x["frobenius"] == 0. for x in result.checks.values())
+    with pytest.raises(ValueError, match="fp64_mode"):
+        certify(model, DATA, method="trace", fp64_mode="model")
+    with pytest.raises(ValueError, match="Include Fa"):
+        certify(model, DATA, method="trace", observables=("E",), split_vjp=True)
     with pytest.raises(ValueError, match="CPU FP32"):
         certify(model.double(), DATA, method="trace")
 
@@ -120,6 +124,18 @@ def test_lift_preserves_fixed_grids_and_rounds_large_scalar_operands():
     assert result.evidence["graph"]["fixed_grids"]
     assert result.checks["Fa"]["frobenius"] == 0.
     assert result.checks["E"]["frobenius"] == pytest.approx(.1)
+
+
+def test_trace_does_not_average_away_opposing_member_errors():
+    class Ensemble(LostUnit):
+        def forward(self, inputs):
+            y = super().forward(inputs)
+            return {k: torch.stack((v, -v, 2*v), dim=-1) for k, v in y.items()}
+
+    report = certify(Ensemble().eval(), DATA, method="trace")
+    assert report.evidence["members"] == 3 and "3 ensemble members" in report.summary()
+    assert report.checks["Fa"]["member_norms"] == [2., 2., 4.]
+    assert report.checks["Fa"]["frobenius"] == 4.
 
 
 def test_trace_and_model_proxies_can_be_checked_against_the_real_cpu_trace():
@@ -376,6 +392,38 @@ def test_eager_control_measures_the_actual_candidate_and_restores_dispatch():
     assert allow_eager_kernels()
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="needs a CUDA device"))])
+def test_pose_and_stream_report_dispatch_before_reverse_arithmetic(device, tmp_path):
+    from enerzyme import certify_frames
+    from enerzyme.models.mp.nn.md_kernels import allow_eager_kernels
+
+    class Branch(LiteralSpring):
+        def forward(self, inputs):
+            x = inputs["Ra"]
+            scale = 2 if allow_eager_kernels() else 1
+            energy = (scale*x.square()).sum().reshape(1)
+            return dict(E=energy, Fa=-torch.autograd.grad(energy.sum(), x)[0])
+
+    settings = dict(method="trace", split_vjp=True, fp64_mode="eager_trace")
+    model = Branch().eval().to(device)
+    path = tmp_path / "trace.jsonl"
+    frames = [DATA, dict(DATA, Ra=[[.5, 0., 0.], [0., 0., 0.]])]
+    stored = list(certify_frames(model, frames, **settings, output=path, reuse_trace=True))
+    assert [r.evidence["reuse"]["action"] for r in stored] == ["captured", "reused"]
+    for graph, report, gap in zip(frames, stored, (2., 1.), strict=True):
+        separate = certify(model, graph, **settings)
+        assert "gap from changing kernels" in separate.summary()
+        assert report.status == "estimated" and device.upper() in report.scope
+        assert report.checks == separate.checks == report.evidence["dispatch"]
+        assert report.checks["Fa"]["frobenius"] == gap
+        assert all(report.evidence["saved_forward"][key]["frobenius"] == 0. for key in ("forward", "reverse"))
+        assert allow_eager_kernels()
+    with pytest.raises(ValueError):
+        list(certify_frames(model, frames, **dict(settings, fp64_mode="trace"),
+                            output=path, resume=True, reuse_trace=True))
+
+
 def test_eager_control_restores_attention_and_jit_on_rejection():
     from torch.backends.cuda import flash_sdp_enabled, math_sdp_enabled
     from torch.nn.attention import SDPBackend, sdpa_kernel
@@ -450,7 +498,7 @@ def test_private_eager_control_retains_frozen_tensors_and_leaves_the_source_hot(
     from enerzyme.certification import load_model
     from enerzyme.certification.inputs import model_digest
     from enerzyme.models.mp.recipe.precision_report import _format, _run
-    from enerzyme.models.mp.recipe.roundoff.trace import _unfused_copy
+    from enerzyme.models.mp.recipe.roundoff.control import _unfused_copy
     from enerzyme.certification import molecular_graph
 
     simple = LiteralSpring().eval()
