@@ -83,9 +83,16 @@ class _EuclideanAttentionKernel(Module):
         previous_dtype = self._grid_u.dtype
         super()._apply(fn, recurse)
         if self.integration == "lebedev" and torch.finfo(self._grid_u.dtype).bits > torch.finfo(previous_dtype).bits:
-            self._grid_u, self._grid_w = lebedev_tensors(
+            tables = lebedev_tensors(
                 self.lebedev_num, device=self._grid_u.device, dtype=self._grid_u.dtype
             )
+            # A caller may supply a custom grid or weights. Only recover
+            # coefficients whose previous rounding pattern is canonical.
+            for name, exact in zip(("_grid_u", "_grid_w"), tables, strict=True):
+                current = getattr(self, name)
+                if current.shape == exact.shape and not current.requires_grad:
+                    canonical = (current == exact.to(previous_dtype).to(current.dtype)).all()
+                    setattr(self, name, torch.where(canonical, exact, current))
         return self
 
     def _aggregate(

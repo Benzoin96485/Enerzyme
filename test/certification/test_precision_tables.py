@@ -56,3 +56,38 @@ def test_custom_spherical_grid_keeps_layout_and_constants_without_global_dtype_c
     for name in ("to_grid_mat", "from_grid_mat"):
         assert grid.get_buffer(name).dtype == torch.float32
         assert torch.equal(result.get_buffer(name), reference.get_buffer(name))
+
+
+@pytest.mark.parametrize("name,kind", [("efa", "lebedev"), ("grace", "wigner")])
+def test_policy_separates_storage_exact_promotion_from_automatic_rebuild(name, kind):
+    from enerzyme.models.mp.rotation_precision import _candidates
+
+    source = load_model(name, init_seed=105, dtype=torch.float32)
+    policies = {key: (net, meta) for key, net, meta in _candidates(source, 0, True)}
+    high, plain = policies["fp64"]
+    rebuilt, policy = policies["fp64_tables"]
+    assert plain == {} and high is not rebuilt
+    precise, record = rebuild_precision_tables(source)
+    assert record == policy["tables"]
+    assert kind in {t["kind"] for t in record["changes"]}
+    changes = {t["table"] for t in record["changes"]}
+    for key, tensor in source.named_buffers():
+        old = tensor.double() if tensor.is_floating_point() else tensor
+        assert torch.equal(high.get_buffer(key), old)
+        assert torch.equal(rebuilt.get_buffer(key), precise.get_buffer(key))
+        assert torch.equal(precise.get_buffer(key), old) == (key not in changes)
+
+
+def test_custom_efa_tables_survive_widening_and_are_reported_as_unmatched():
+    from enerzyme.models.mp.nonlocal_.attention import EuclideanAttentionAggregate
+
+    module = EuclideanAttentionAggregate(4, lebedev_num=146)
+    module._grid_w[0] *= 1.01
+    expected = module._grid_w.double()
+    precise, record = rebuild_precision_tables(module)
+    assert precise.training and precise._grid_u.dtype == torch.float64
+    assert torch.equal(precise._grid_w, expected)
+    assert record["unmatched"] == ["_grid_w"]
+    assert [t["table"] for t in record["changes"]] == ["_grid_u"]
+    assert torch.equal(module.double()._grid_w, expected)
+    assert torch.equal(precise._grid_u, module._grid_u)

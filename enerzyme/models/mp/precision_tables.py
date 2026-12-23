@@ -5,12 +5,44 @@ import re
 
 import torch
 
-from .calibration import _copy_model
+
+def _widen(t):
+    if t.is_complex():
+        return t.cdouble()
+    return t.double() if t.is_floating_point() else t
+
+
+def _stored_double(model):
+    """Promote a private copy, preserving even nonpersistent quadrature tables."""
+    from .calibration import _copy_model
+
+    control = _copy_model(model)._apply(_widen)
+    restored = []
+    with torch.no_grad():
+        for name in ("named_parameters", "named_buffers"):
+            original = dict(getattr(model, name)(remove_duplicate=False))
+            widened = dict(getattr(control, name)(remove_duplicate=False))
+            if original.keys() != widened.keys():
+                raise ValueError("Promotion changed the registered tensor names.")
+            for path, tensor in original.items():
+                value, stored = widened[path], _widen(tensor)
+                if (value.dtype, value.device, value.shape) != (stored.dtype, stored.device, stored.shape):
+                    raise ValueError(f"Cannot form an FP64 control for {path}.")
+                if not torch.equal(value, stored):
+                    # Some layers rebuild tables in _apply. The same
+                    # coefficients must appear in both executions.
+                    value.copy_(stored)
+                    restored.append(path)
+            if restored and any(not torch.equal(widened[k], _widen(v)) for k, v in original.items()):
+                raise ValueError("Inconsistent values after promoting shared tensors.")
+    return control, restored
 
 
 def _grids(model):
     from .equivariant.s2.grid import SO3Grid
+    from .equivariant.s2.lebedev import lebedev_tensors
     from .equivariant.s2.sample_readout import SphereSampleReadout, _sample_tables
+    from .nonlocal_.attention import _EuclideanAttentionKernel
     from .recipe.spherical import _GridMap
 
     @lru_cache(maxsize=None)
@@ -19,6 +51,11 @@ def _grids(model):
                        rescale_by_mmax=rescale, use_m_primary=local, table_dtype=dtype)
 
     for prefix, layer in model.named_modules():
+        if isinstance(layer, _EuclideanAttentionKernel) and layer.integration == "lebedev":
+            tables = lebedev_tensors(layer.lebedev_num, device="cpu", dtype=torch.float64)
+            for attr, new in zip(("_grid_u", "_grid_w"), tables, strict=True):
+                yield "lebedev", prefix, attr, getattr(layer, attr), new.float(), new
+            continue
         if type(layer) is SphereSampleReadout and layer.quadrature == "lebedev":
             tables = _sample_tables("lebedev", layer.num_sphere_samples, layer.lmax)
             for attr, new in zip(("sphere_points", "integration_weights", "sphharm_weights"), tables):
@@ -119,5 +156,5 @@ def rebuild_precision_tables(model):
     This changes floating predictions and needs a separate accuracy check.
     Reapply after loading weights to include nonpersistent buffers.
     """
-    result = _copy_model(model).double()
+    result, _ = _stored_double(model)
     return result, _restore_tables(result)

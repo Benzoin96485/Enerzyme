@@ -60,9 +60,15 @@ def _candidates(model, max_local, allow_downcast):
             description = [r.describe(low) for r in plan]
             yield f"local_{index}", _install(_copy_model(low), plan), dict(regions=description)
         del low
-    high = compile_layers(_copy_model(model).double(), enabled=False)
+    # Some modules rebuild canonical coefficients on .double(). A pure
+    # promotion and a table rebuild are separate, auditable policies.
+    high = compile_layers(_promoted(model)[0], enabled=False)
     if dtype != torch.float64:
         yield "fp64", high, {}
+        # A prior execution may have mutated buffers. Do not let the
+        # table policy inherit any state from the preceding pilot.
+        del high
+        high = compile_layers(_promoted(model)[0], enabled=False)
     # The candidate is regenerated for validation, never mutated after
     # selection. A pilot does not retain several full models on the GPU.
     tables = _restore_tables(high)

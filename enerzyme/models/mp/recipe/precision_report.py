@@ -8,6 +8,7 @@ import numpy as np
 import torch
 
 from ..precision_identity import numerical_target
+from ..precision_tables import _stored_double, _widen
 from .roundoff import analyze_roundoff
 
 
@@ -44,14 +45,15 @@ def _run(model, data, fmt, q, autocast_dtype=None):
 
 
 def _evaluate(model, args, q, autocast_dtype=None, *, require_double=False):
+    positions = args["Ra"].shape
     with torch.autocast(args["Ra"].device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None):
         out = model(args)
     if require_double and any(out[k].dtype != torch.float64 for k in ("E", "Fa")):
         raise ValueError("The promoted control must produce FP64 energies and forces.")
     e, f = (out[k].detach().cpu().double() for k in ("E", "Fa"))
-    if e.numel() == 1 and f.shape == args["Ra"].shape:
+    if e.numel() == 1 and f.shape == positions:
         e, f = e.reshape(1), f.unsqueeze(0)
-    elif e.ndim == 2 and e.shape[0] == 1 and e.shape[1] and f.shape == (*args["Ra"].shape, e.shape[1]):
+    elif e.ndim == 2 and e.shape[0] == 1 and e.shape[1] and f.shape == (*positions, e.shape[1]):
         # Enerzyme's shallow ensemble has a trailing member dimension.
         # Pull all forces back before computing any error norms.
         e, f = e[0], f.movedim(-1, 0)
@@ -62,35 +64,9 @@ def _evaluate(model, args, q, autocast_dtype=None, *, require_double=False):
     return e, f @ q.T
 
 
-def _widen(t):
-    if t.is_complex():
-        return t.cdouble()
-    return t.double() if t.is_floating_point() else t
-
-
 def _promoted(model):
-    """Promote a private copy, preserving even nonpersistent quadrature tables."""
-    from ..calibration import _copy_model
-
-    control = _copy_model(model)._apply(_widen)
-    restored = []
-    with torch.no_grad():
-        for name in ("named_parameters", "named_buffers"):
-            original = dict(getattr(model, name)(remove_duplicate=False))
-            widened = dict(getattr(control, name)(remove_duplicate=False))
-            if original.keys() != widened.keys():
-                raise ValueError("Promotion changed the registered tensor names.")
-            for path, tensor in original.items():
-                value, stored = widened[path], _widen(tensor)
-                if (value.dtype, value.device, value.shape) != (stored.dtype, stored.device, stored.shape):
-                    raise ValueError(f"Cannot form an FP64 control for {path}.")
-                if not torch.equal(value, stored):
-                    # Some layers rebuild tables in _apply. The same
-                    # coefficients must appear in both executions.
-                    value.copy_(stored)
-                    restored.append(path)
-            if restored and any(not torch.equal(widened[k], _widen(v)) for k, v in original.items()):
-                raise ValueError("Inconsistent values after promoting shared tensors.")
+    """Promote the stored model without improving any quadrature tables."""
+    control, restored = _stored_double(model)
     if _format(control) != (_format(model)[0], torch.float64):
         raise ValueError("Cannot promote this candidate on the original device.")
     info = dict(restored=restored, inputs="promoted after candidate input conversion",
