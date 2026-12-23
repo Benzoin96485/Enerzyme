@@ -74,6 +74,21 @@ def test_probe_fields_cannot_leak_across_the_preset_audit():
     assert set(data) == {"Za"}
 
 
+def test_cli_orbits_evaluates_both_backends_and_the_selected_shard(monkeypatch, capsys):
+    args = ["audit", "orbits", "painn", "schnet", "--rotations", "2", "--shard", "1", "2"]
+    assert _run(monkeypatch, *args, "--activation", "0", "--deterministic") == 0
+    row = json.loads(capsys.readouterr().out)
+    assert row["model"] == "schnet" and row["rotations"] == 2 and row["changed"] == []
+    for backend in ("native", "recipe"):
+        assert not row[backend]["random"]
+        for change in ("rotation", "permutation", "inversion"):
+            assert row[backend][change + "_Fa"] < 1e-10
+    assert row["transfer_E"] < 1e-10 and row["transfer_Fa"] < 1e-10
+    for bad in (("--activation", "nan"), ("--core-params", "[]")):
+        with pytest.raises(SystemExit, match="2"):
+            _run(monkeypatch, *args, *bad)
+
+
 def test_cli_catalog_and_template(tmp_path, monkeypatch, capsys):
     assert _run(monkeypatch) == 0
     assert "certify" in capsys.readouterr().out

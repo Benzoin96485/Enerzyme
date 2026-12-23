@@ -3,6 +3,7 @@
 import argparse
 import gc
 import json
+import math
 import random
 
 import numpy as np
@@ -117,11 +118,15 @@ def main(argv=None):
     shard, total = args.shard
     if not (0 <= shard < total and args.rotations >= 1 and args.atoms >= 2):
         parser.error("Check shard, atom count and rotation count.")
+    if not math.isfinite(args.activation) or args.activation < 0:
+        parser.error("Use a finite nonnegative activation scale.")
+    if args.core_params is not None and not isinstance(args.core_params, dict):
+        parser.error("Use a JSON object for --core-params.")
     with execution(args.deterministic, threads=1):
-        return _run(args, shard, total)
+        return _run_presets(args, shard, total)
 
 
-def _run(args, shard, total):
+def _run_presets(args, shard, total):
     from ...models.mp.precision_identity import numerical_target
 
     target = numerical_target(args.device)
