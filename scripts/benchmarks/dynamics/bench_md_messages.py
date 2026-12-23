@@ -74,6 +74,10 @@ def evaluate(args):
         if device.type == "cuda":
             torch.cuda.synchronize(device)
 
+    def frame(calculator, coordinates):
+        atoms.positions[:] = coordinates
+        calculator.calculate(atoms, properties=["energy", "forces"])
+
     for name in args.models:
         model = build(name, args.width, args.depth)
         state_path = args.directory / (name + ".pt")
@@ -84,19 +88,15 @@ def evaluate(args):
         calc = ASECalculator(model=model, **calc_options)
         calc.freeze_inference_weights()
 
-        def frame(coords):
-            atoms.positions[:] = coords
-            calc.calculate(atoms, properties=["energy", "forces"])
-
         for coords in frames[:4]:
-            frame(coords)
+            frame(calc, coords)
         sync()
         if device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(device)
         times, energies, forces = [], [], []
         for coords in frames:
             start = perf_counter()
-            frame(coords)
+            frame(calc, coords)
             sync()
             times.append(1000 * (perf_counter() - start))
             energies.append(np.asarray(calc.results["energy"]).copy())
