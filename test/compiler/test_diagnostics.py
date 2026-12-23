@@ -84,7 +84,9 @@ def test_cli_orbits_evaluates_both_backends_and_the_selected_shard(monkeypatch, 
         for change in ("rotation", "permutation", "inversion"):
             assert row[backend][change + "_Fa"] < 1e-10
     assert row["transfer_E"] < 1e-10 and row["transfer_Fa"] < 1e-10
-    for bad in (("--activation", "nan"), ("--core-params", "[]"),
+    for bad in (("--activation", "nan"), ("--core-params", "[]"), ("--quadrature-order", "9"),
+                ("--preserve-fp64",), ("--compare-tables", "--quadrature-order", "0"),
+                ("--compare-tables", "--dtype", "float32"),
                 ("--promote-from-fp32", "--dtype", "float32")):
         with pytest.raises(SystemExit, match="2"):
             _run(monkeypatch, *args, *bad)
@@ -106,6 +108,35 @@ def test_orbit_precision_control_preserves_activated_model_parameters(monkeypatc
         assert promoted[backend]["source_sha256"] == low[backend]["source_sha256"]
         assert promoted[backend]["promoted_sha256"] != independent[backend]["source_sha256"]
         assert abs(promoted[backend]["Fa"] - low[backend]["Fa"]) < 5.e-5*(1 + low[backend]["Fa"])
+
+
+@pytest.mark.parametrize("name", ["schnet", "grace", "equiformer_v2"])
+def test_orbit_table_control_reuses_each_pose_and_records_prediction_change(name, monkeypatch, capsys):
+    args = ["audit", "orbits", name, "--promote-from-fp32", "--rotations", "2", "--deterministic"]
+    assert _run(monkeypatch, *args) == 0
+    baseline = json.loads(capsys.readouterr().out)
+    args.append("--compare-tables")
+    if name == "equiformer_v2":
+        args.extend(["--quadrature-order", "17", "--preserve-fp64"])
+    assert _run(monkeypatch, *args) == 0
+    row = json.loads(capsys.readouterr().out)
+    comparison = row.pop("tables")
+    assert row == baseline
+    assert comparison["transfer_Fa"] < 1.e-10
+    for key in ("native", "recipe"):
+        after = comparison[key]
+        assert not after["random"]
+        if name == "schnet":
+            assert after["candidate_sha256"] == row[key]["promoted_sha256"]
+            assert after["change_E"] == after["change_Fa"] == 0.
+            assert not after["edits"]["changes"]
+        else:
+            assert after["candidate_sha256"] != row[key]["promoted_sha256"]
+            assert after["change_Fa"] > 0.
+            assert after["edits"]["changes"]
+            if name == "equiformer_v2":
+                assert comparison["preserve_fp64"] and after["edits"]["quadrature"]
+                assert comparison["quadrature_order"] == 17
 
 
 def test_cli_catalog_and_template(tmp_path, monkeypatch, capsys):

@@ -101,6 +101,55 @@ to arithmetic alone. On the same geometry DimeNet gave 0.0376 and
 force norm was about 4,075. These numbers help locate discrepancies
 in an implementation. They give no accuracy ranking of trained models.
 
+Separate table precision from grid spacing
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Add ``--compare-tables`` to repeat every pose with recognized fixed
+coefficients regenerated in FP64. The first run below keeps the grid
+size. The second also asks for higher quadrature order where the
+program exposes a sampling and projection pair.
+
+.. code-block:: bash
+
+   enerzyme audit orbits grace e2former_v3 --promote-from-fp32 --deterministic \
+     --rotations 16 --compare-tables > tables.jsonl
+   enerzyme audit orbits e2former_v3 --promote-from-fp32 --deterministic \
+     --rotations 16 --compare-tables --quadrature-order 23 > finer.jsonl
+
+.. code-block:: python
+
+   import json
+   from pathlib import Path
+
+   for path in ("tables.jsonl", "finer.jsonl"):
+       for line in Path(path).read_text().splitlines():
+           row = json.loads(line)
+           ref = row["native"]
+           trial = row["tables"]["native"]
+           print(row["model"], ref["rotation_Fa"], trial["rotation_Fa"], trial["change_Fa"])
+
+For a fixed implementation, ``change_Fa`` is
+:math:`\max_Z\|F_{\rm trial}(Z)-F_{\rm ref}(Z)\|_F` on matching
+inputs. Here :math:`Z` includes the original, rotations, inversion and
+permutation. On one CPU, rebuilding GRACE's coefficients reduced
+the sampled rotation discrepancy from :math:`6.23\times10^{-9}` to
+:math:`2.70\times10^{-16}`. For E2Former-V3 the same-size change
+left the discrepancy near :math:`3.6\times10^{-7}`. Order 23 reduced
+it to about :math:`2.6\times10^{-12}`, with a force prediction change
+of about :math:`3.5\times10^{-7}` in model units.
+
+Inspect ``edits.changes``, ``edits.unmatched`` and, when requested,
+``edits.quadrature``. An empty list of changes can mean there was
+no recognized table to replace. For a separate test, add
+``--preserve-fp64`` to retain FP64 at supported normalization and
+attention reduction sites. Keep this option fixed when attributing
+the effect of a grid change. The prediction difference can exceed the
+rotation discrepancy. Use :doc:`recipe_rotation_selection` to set both
+budgets for a checkpoint.
+
+Inspect the affected operations
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 * **EquiformerV2, E2Former and eSCN.** Use
   ``--assume-spherical-activation`` on a separate static check to
   locate which conditions depend on sampled nonlinearities.

@@ -75,15 +75,43 @@ def _compare(values, key, x, y):
         values[name] = max(values.get(name, 0.), float(delta.norm()))
 
 
-def inspect(name, data, dtype, count, activation, *, core_params=None, device="cpu", promote_from_fp32=False):
+def _measure(model, data, dtype, count, results, backend, native, reference=None):
+    """Keep every pose paired across implementations and optional table changes."""
+    metrics = results[backend]
+    outputs = []
+    for i, (kind, q, order) in enumerate(_poses(data, count)):
+        y = _run(model, data, q, order, dtype)
+        metrics["random"] |= y[2]
+        if not i:
+            metrics.update(E=float(y[0]), Fa=float(y[1].norm()))
+        else:
+            _compare(metrics, kind, outputs[0], y)
+        if reference is not None:
+            _compare(metrics, "change", reference[i], y)
+        if backend == "recipe":
+            _compare(results, "transfer", native[i], y)
+        outputs.append(y)
+    return outputs
+
+
+def inspect(name, data, dtype, count, activation, *, core_params=None, device="cpu", promote_from_fp32=False,
+            compare_tables=False, quadrature_order=None, preserve_fp64=False):
     """Compare identical native and recipe states, optionally promoted from FP32."""
     if promote_from_fp32 and dtype != torch.float64:
         raise ValueError("Promotion from FP32 requires FP64 evaluation.")
+    if compare_tables and dtype != torch.float64:
+        raise ValueError("Comparing rebuilt tables requires FP64 evaluation.")
+    if not compare_tables and (quadrature_order is not None or preserve_fp64):
+        raise ValueError("Select the table comparison to change quadrature or reductions.")
     source_dtype = torch.float32 if promote_from_fp32 else dtype
-    state, baseline = None, []
+    state = baseline = rebuilt_baseline = None
     row = dict(model=name, dtype=str(dtype), activation=activation, rotations=count, atoms=len(data["Ra"]))
     row.update(core_params=core_params or {}, device=device, source_dtype=str(source_dtype),
                init_seed=105, activation_seed=100, promote_from_fp32=promote_from_fp32)
+    if compare_tables:
+        from ...models.mp.precision_tables import _pin_lookups, rebuild_precision_tables
+
+        tables = row["tables"] = dict(quadrature_order=quadrature_order, preserve_fp64=preserve_fp64)
     for backend in ("native", "recipe"):
         model = _model(name, backend, source_dtype, state, core_params)
         if state is None:
@@ -97,18 +125,20 @@ def inspect(name, data, dtype, count, activation, *, core_params=None, device="c
             model, control = _promoted(model)
             metrics.update(restored=control["restored"], fixed_lookups=control["fixed_lookups"],
                            promoted_sha256=model_digest(model))
-        for i, (kind, q, order) in enumerate(_poses(data, count)):
-            y = _run(model, data, q, order, dtype)
-            metrics["random"] |= y[2]
-            if i == 0:
-                y0 = y
-                metrics.update(E=float(y[0]), Fa=float(y[1].norm()))
-            else:
-                _compare(metrics, kind, y0, y)
-            if backend == "native":
-                baseline.append(y)
-            else:
-                _compare(row, "transfer", baseline[i], y)
+        if compare_tables:
+            candidate, info = rebuild_precision_tables(
+                model, quadrature_order=quadrature_order, preserve_fp64=preserve_fp64)
+            if info.get("cleared_layer_plan"):
+                raise ValueError("An active layer plan would change in the comparison.")
+            # A copy can invalidate a cached nuclear embedding. Use the
+            # reference lookup values before changing any orientations.
+            lookups = _pin_lookups(candidate, model)
+            tables[backend] = dict(random=False, edits=info, fixed_lookups=lookups,
+                                   candidate_sha256=model_digest(candidate))
+        baseline = _measure(model, data, dtype, count, row, backend, baseline)
+        if compare_tables:
+            rebuilt_baseline = _measure(candidate, data, dtype, count, tables, backend, rebuilt_baseline, baseline)
+            del candidate
         del model
     return row
 
@@ -127,6 +157,12 @@ def main(argv=None):
     parser.add_argument("--promote-from-fp32", action="store_true",
                         help="For FP64 evaluation preserve the FP32 weights, fixed tables and dormant draws. "
                              "Use the original FP64 coordinates.")
+    parser.add_argument("--compare-tables", action="store_true",
+                        help="Also rebuild recognized tables in FP64 and measure prediction changes on the same poses.")
+    parser.add_argument("--quadrature-order", type=int,
+                        help="With --compare-tables, request this minimum order for typed spherical grids.")
+    parser.add_argument("--preserve-fp64", action="store_true",
+                        help="With --compare-tables, retain FP64 at supported reduction sites.")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--core-params", type=json.loads, help="Core options as a JSON object")
     parser.add_argument("--shard", type=int, nargs=2, default=(0, 1), metavar=("INDEX", "TOTAL"))
@@ -138,6 +174,12 @@ def main(argv=None):
         parser.error("Use a finite nonnegative activation scale.")
     if args.promote_from_fp32 and args.dtype != "float64":
         parser.error("--promote-from-fp32 requires --dtype float64.")
+    if args.compare_tables and args.dtype != "float64":
+        parser.error("--compare-tables requires --dtype float64.")
+    if (args.preserve_fp64 or args.quadrature_order is not None) and not args.compare_tables:
+        parser.error("--preserve-fp64 and --quadrature-order need --compare-tables.")
+    if args.quadrature_order is not None and args.quadrature_order < 1:
+        parser.error("Use a positive quadrature order.")
     if args.core_params is not None and not isinstance(args.core_params, dict):
         parser.error("Use a JSON object for --core-params.")
     with execution(args.deterministic, threads=1):
@@ -154,7 +196,9 @@ def _run_presets(args, shard, total):
     for name in names[shard::total]:
         try:
             row = inspect(name, data, getattr(torch, args.dtype), args.rotations, args.activation,
-                          device=args.device, core_params=args.core_params, promote_from_fp32=args.promote_from_fp32)
+                          device=args.device, core_params=args.core_params, promote_from_fp32=args.promote_from_fp32,
+                          compare_tables=args.compare_tables, quadrature_order=args.quadrature_order,
+                          preserve_fp64=args.preserve_fp64)
         except Exception as e:
             errors.append(name)
             row = dict(model=name, error=repr(e))
