@@ -8,7 +8,8 @@ import torch
 
 from .arithmetic import Arithmetic, _max, array, balls, definite, elementwise
 from .complex import complex_operation
-from .groups import cosine_guard, empty_maximum, maximum_comparisons, maximum_masks, subtract_extremum
+from .groups import (cosine_guard, empty_maximum, maximum_comparisons, maximum_masks,
+                     reduced_comparisons, reduced_mask, subtract_extremum)
 from .layout import Layout, _argmin, _extremum, _fresh_storage, sorted_padding
 from .scales import RowScales
 from .spatial import convolution, global_average, group_norm
@@ -275,6 +276,8 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
             aliases[node] = base
         self.mutated = {n for n, base in aliases.items() if base in writes}
         self.comparisons = maximum_comparisons(aliases, self.mutated)
+        self.reduced_comparisons = reduced_comparisons(aliases, self.mutated)
+        self.reduced_guard = None
         self.masked_ratios = {n for n in aliases if _masked_ratio(n, self.mutated)}
         self.extrema = {n: m for n in aliases if (m := subtract_extremum(n, self.mutated)) is not None}
         self.cosines = {n for n in aliases if not self.units and cosine_guard(n, self.mutated)}
@@ -362,6 +365,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
         self.index_buffers = False
         self.masks = {}
         self.verified_masks = []
+        self.reduced_guards = []
         self.ambiguous_sign = False
         self.cosine_guards = []
         self.zero_residuals = []
@@ -439,6 +443,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
 
     def run_node(self, n):
         self.written = n in self.mutated
+        self.reduced_guard = n if self.complete_trace and n in self.reduced_comparisons else None
         self.log_sum = n in self.log_sums
         self.fresh_storage = _fresh_storage(n)
         self.sorted_padding = sorted_padding(n, self.mutated)
@@ -622,6 +627,11 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
                 if any(not v.is_finite() for v in x.flat):
                     raise ValueError("Unproved finiteness for -inf comparison.")
                 return np.full(x.shape, op == "ne", dtype=bool)
+            if self.reduced_guard is not None and not self.complex_op:
+                value, refined = reduced_mask(op, x, self.scalar(a), self.reduced_guard.users)
+                if refined:
+                    self.reduced_guards.append(self.reduced_guard.name)
+                return value
             if op == "ne":
                 return np.logical_not(definite(x, self.scalar(a), operator.eq))
             return definite(x, self.scalar(a), getattr(operator, op))

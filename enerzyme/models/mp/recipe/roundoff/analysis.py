@@ -200,6 +200,7 @@ def _reference(graph, inputs, actual, bits, limit, comparison, *, saved=None, ca
                 info = dict(bits=bits, attempts=attempts, max_bits=limit,
                             periodic_angles=sites(exact.periodic),
                             verified_maximum_masks=exact.verified_masks,
+                            reduced_guards=exact.reduced_guards,
                             cosine_guards=exact.cosine_guards, zero_residuals=exact.zero_residuals,
                             fixed_grids=sites(exact.grids), complex_pairs=sites(exact.complex_nodes),
                             masked_ratios=sites(exact.masked_ratios), fp64_tables=sites(exact.wide_tables),
@@ -484,6 +485,7 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
                 report["propagated"]["regularized_lengths"] = rounded.lengths.sites
             report["propagated"]["softplus_hulls"] = rounded.softplus_hulls
             report["propagated"]["verified_maximum_masks"] = rounded.verified_masks
+            report["propagated"]["reduced_guards"] = rounded.reduced_guards
             report["propagated"]["zero_residuals"] = rounded.zero_residuals
             report["propagated"]["winner_floors"] = sorted(n.name for n in rounded.winner_floors)
             report["propagated"]["weighted_norms"] = rounded.norm_caps

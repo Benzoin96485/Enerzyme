@@ -925,3 +925,51 @@ def test_vector_norm_zero_interval_uses_a_proved_nonnegative_sum():
     wide = array([[flint.arb(0, 2)]*3])
     result = Interpreter(make_fx(fn)(x), x.dtype, 4).run(wide)
     assert result.item().contains(0) and result.item().contains(float(fn(x*2)))
+
+
+@pytest.mark.parametrize("op", ["eq", "ne", "gt", "lt", "ge", "le"])
+@pytest.mark.parametrize("units", [None, 4])
+def test_reduced_predicates_need_only_proved_outputs_at_every_use(op, units):
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array
+
+    def choose(x):
+        mask = getattr(torch, op)(x, 0.)
+        return mask.all(-1, keepdim=True), mask.any(1), mask.all(), mask.any()
+
+    arb = flint.arb
+    x = torch.tensor([[0., -1., 1., 0.], [1., 0., -1., .1]])
+    data = array([[arb(0), arb(-1), arb(1), arb(0, 1)],
+                  [arb(1), arb(0), arb(-1), arb(.1)]])
+    engine = Interpreter(make_fx(choose)(x), x.dtype, units)
+    got = engine.run(data)
+    assert len(engine.reduced_guards) == 1
+    for value in (-1., 0., 1.):
+        x[0, -1] = value
+        for actual, expected in zip(got, choose(x), strict=True):
+            assert actual.tolist() == expected.tolist() and actual.shape == expected.shape
+
+
+@pytest.mark.parametrize("use", ["all", "any", "extra", "alias", "two"])
+def test_ambiguous_or_visible_predicate_is_never_replaced(use):
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array
+
+    def choose(x):
+        mask = x == 0
+        if use == "all":
+            return mask.all(-1)
+        if use == "any":
+            return mask.any(-1)
+        if use == "two":
+            return mask.all(), mask.any(-1)
+        if use == "alias":
+            return mask.view(-1).all()
+        return mask.all(), mask
+
+    arb = flint.arb
+    x = torch.zeros(2, 2)
+    data = array([[arb(0, 1), arb(1)], [arb(0), arb(0, 1)]])
+    engine = Interpreter(make_fx(choose)(x), x.dtype, 4)
+    with pytest.raises(ValueError, match="Undecided"):
+        engine.run(data)

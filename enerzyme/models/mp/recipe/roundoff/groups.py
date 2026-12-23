@@ -8,6 +8,45 @@ import torch
 from .arithmetic import definite
 
 
+def reduced_comparisons(nodes, mutated):
+    """Find scalar predicates observable only through monotone Boolean reductions."""
+    aten = torch.ops.aten
+    comparisons = (aten.eq.Scalar, aten.ne.Scalar, aten.lt.Scalar, aten.le.Scalar, aten.gt.Scalar, aten.ge.Scalar)
+
+    def reduction(user, node):
+        op = user.target
+        return (isinstance(op, torch._ops.OpOverload) and op.overloadpacket in (aten.all, aten.any)
+                and not op._schema.is_mutable and user.args[0] is node and user.all_input_nodes == [node])
+
+    return {n for n in nodes if n.target in comparisons and n.users and n not in mutated and not n.kwargs
+            and type(n.args[1]) in (float, int) and n.args[0] not in mutated
+            and getattr(n.args[0].meta.get("val"), "dtype", None) in (torch.float32, torch.float64)
+            and all(reduction(u, n) for u in n.users)}
+
+
+def reduced_mask(op, x, threshold, users):
+    """Use a representative mask only if both extrema give the same result at every use."""
+    opposite = {"lt": "ge", "le": "gt", "gt": "le", "ge": "lt"}
+
+    def limits(t):
+        if not t.is_finite():
+            raise ValueError("Unproved finiteness in a reduced interval guard.")
+        if op == "eq":
+            return t == threshold, t.overlaps(threshold)
+        if op == "ne":
+            return not t.overlaps(threshold), not (t == threshold)
+        return getattr(operator, op)(t, threshold), not getattr(operator, opposite[op])(t, threshold)
+
+    lower, upper = (np.asarray(t, dtype=bool) for t in np.frompyfunc(limits, 1, 2)(x))
+    if np.array_equal(lower, upper):
+        return lower, False
+    for user in users:
+        a, b = (user.target(torch.from_numpy(mask), *user.args[1:], **user.kwargs) for mask in (lower, upper))
+        if not torch.equal(a, b):
+            raise ValueError("Undecided reduced interval guard.")
+    return lower, True
+
+
 def _origin(node, mutated):
     while isinstance(node, torch.fx.Node) and node not in mutated:
         if node.target != torch.ops.aten.detach.default:

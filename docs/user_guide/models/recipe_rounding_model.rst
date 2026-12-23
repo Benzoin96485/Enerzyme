@@ -255,6 +255,23 @@ sigmoid and one, then multiply by the incoming derivative.
 ``softplus_hulls`` counts these cases. The real reference must still
 resolve its branch.
 
+**Reduced comparisons.** A test such as ``(x == 0).all(dim=1)``
+can be false even when a single component's interval contains zero.
+For each entry of a scalar comparison form a lower mask :math:`l`
+of certain truths and an upper mask :math:`h` of possible truths.
+For any admissible mask :math:`b`, monotonicity gives
+
+.. math::
+
+   R(l)\le R(b)\le R(h),\qquad R\in\{\mathrm{all},\mathrm{any}\}.
+
+The interpreter requires equal results at both endpoints for **every**
+consumer, including the specified reduction axes. The comparison must
+have only these direct read-only uses. ``reduced_guards`` lists the
+comparisons resolved this way. Returning a component of the mask,
+selecting an ambiguous minimum index, or using an unresolved reduced
+result still requires a separate proof.
+
 The norm pullback may divide by a saved zero norm and immediately
 overwrite the entire affected row. The interpreter checks that the
 quotient has a single reader and that the mask tests this same unmodified
