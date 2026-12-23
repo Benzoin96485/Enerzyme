@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from enerzyme.models.mp.replay import EnergyForceReplay
+from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
 
 
 class _Quadratic(EnergyForceReplay):
@@ -39,3 +40,14 @@ def test_replay_retains_results_and_checks_inputs():
         for invalid in (positions[:1], positions.double(), positions.cpu()):
             with pytest.raises(ValueError, match="shape, device and dtype"):
                 replay(invalid)
+        mode = torch.get_deterministic_debug_mode()
+        try:
+            torch.set_deterministic_debug_mode((mode + 1) % 3)
+            with pytest.raises(ValueError, match="Capture a new CUDA graph"):
+                replay(positions / 2)
+        finally:
+            torch.set_deterministic_debug_mode(mode)
+        with md_inference_kernels(False), pytest.raises(ValueError, match="MD kernel settings"):
+            replay(positions / 2)
+        torch.testing.assert_close(replay.positions, positions)
+        torch.testing.assert_close(replay(positions), second)

@@ -301,6 +301,11 @@ change in these settings requires a fresh selection. When you see
 ``target`` in a mismatch message, compare ``source.target`` in the
 report with the settings of the current process.
 
+If you also use a captured CUDA graph for energy and force calls,
+create it **after** setting the execution mode. Capture a new graph
+when changing deterministic or MD kernel settings. The graph retains
+the kernels chosen at capture time and rejects such a change on replay.
+
 Some fast kernels add contributions to the same gradient in an
 unspecified order. With ``--deterministic``, sparse query/key and value
 attention, fixed-graph Cartesian messages and packed UMA skip the
