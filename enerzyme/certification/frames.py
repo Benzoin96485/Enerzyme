@@ -1,7 +1,6 @@
 """Stream a selected set of molecular graphs with resumable JSON Lines output."""
 
 from contextlib import contextmanager, nullcontext
-from hashlib import sha256
 import json
 from numbers import Real
 from os import PathLike
@@ -9,7 +8,7 @@ from pathlib import Path
 
 from .api import _evaluate, _graph_metadata, _resolve, _validate_options, certify
 from .inputs import molecular_graph
-from .report import CertificationReport
+from .journal import _decode, _digest
 
 
 def _read(path):
@@ -73,12 +72,6 @@ def frames(path, selected, all_frames):
         raise ValueError("Empty dataset or missing requested frame indices.")
 
 
-def _digest(value):
-    # Normalize tuples and non-string JSON keys before sorting.
-    normalized = json.loads(json.dumps(value, allow_nan=False))
-    return sha256(json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
 def _request(model, method, options):
     from ..models.mp.precision_identity import _option
     from ..models.mp.rotation_precision import _identity
@@ -123,21 +116,12 @@ def _journal(output, resume):
 
 
 def _restore(line, request, frame, graph):
-    if not line.endswith("\n"):
-        raise ValueError("Incomplete final report line. Preserve the file and copy complete lines to a new file.")
-    try:
-        item = json.loads(line)
-        metadata = item["metadata"]
-        checksum = metadata.pop("record_sha256")
-        if checksum != _digest(item) or item.pop("schema_version") != 1:
-            raise ValueError("Invalid report checksum or schema version.")
-        if (metadata["frame"] != frame or metadata["request_sha256"] != request
-                or metadata["graph_sha256"] != graph):
-            raise ValueError("The saved prefix does not match the frame, graph, options, model or runtime.")
-        metadata["record_sha256"] = checksum
-        return CertificationReport(**item)
-    except (TypeError, KeyError, json.JSONDecodeError) as exc:
-        raise ValueError("Expected an intact Enerzyme JSON Lines report.") from exc
+    report = _decode(line)
+    metadata = report.metadata
+    if (metadata.get("frame") != frame or metadata.get("request_sha256") != request
+            or metadata.get("graph_sha256") != graph):
+        raise ValueError("The saved prefix does not match the frame, graph, options, model or runtime.")
+    return report
 
 
 def certify_frames(model, dataset, *, method, indices=None, output=None, resume=False, joint=False, reuse_trace=False,

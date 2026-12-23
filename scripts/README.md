@@ -6,6 +6,7 @@ For a model or checkpoint, start with the installed commands. The [user guide](.
 | --- | --- |
 | Start from a packaged example | `enerzyme examples --match schnet` |
 | Inspect the symmetry of a named model | `enerzyme certify schnet --gradient-consistency` |
+| Find the largest errors in saved results | `enerzyme audit reports trace.jsonl` |
 | Estimate rotation risk or try local precision changes | `enerzyme certify --help` and `enerzyme precision --help` |
 | Time or profile energy and forces | `enerzyme benchmark --help` |
 | Time a trained ASE calculator on saved geometries | `enerzyme benchmark-ase --help` |

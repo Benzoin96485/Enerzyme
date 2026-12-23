@@ -4,6 +4,7 @@ import argparse
 from importlib import import_module
 
 _CHECKS = {
+    "reports": "locate the largest errors and inspect saved certification results",
     "presets": "report symmetry, gradient and static IR contracts for named models",
     "orbits": "compare untrained native and recipe E/F under transformations",
     "roundoff": "check CPU forward and coordinate VJP coverage on matched synthetic inputs",

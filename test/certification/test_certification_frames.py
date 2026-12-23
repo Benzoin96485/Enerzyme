@@ -183,3 +183,94 @@ def test_cli_risk_exit_and_resume(tmp_path, monkeypatch, capsys):
                     [*sampled, "--require-statistical-pass"], [*test[:5], "--frame-sampling", "uniform"]):
         with pytest.raises(SystemExit, match="2"):
             run(*invalid)
+
+
+def test_saved_trace_reports_locate_maxima_by_dataset_index(tmp_path, capsys):
+    from enerzyme.certification import read_reports, summarize_reports
+    from enerzyme.diagnostics.audit.reports import main
+
+    path = tmp_path / "results.jsonl"
+    results = list(certify_frames("schnet", [PAIR, PAIR, WATER, PAIR], method="trace", split_vjp=True,
+                                  init_seed=105, dtype=torch.float32, indices=[1, 2, 3], output=path))
+    assert [r.to_json() for r in read_reports(path)] == [r.to_json() for r in results]
+    summary = summarize_reports(path)
+    assert summary["statuses"] == {"estimated": {"count": 3, "first_frame": 1}}
+    assert summary["records"] == 3 and summary["last_frame"] == 3
+    for name in ("forward", "reverse"):
+        gaps = [r.evidence["saved_forward"][name]["frobenius"] for r in results]
+        peak = summary["maxima"][f"Fa.{name}.estimated"]
+        assert peak == {"count": 3, "value": max(gaps), "frame": 1+gaps.index(max(gaps))}
+    capsys.readouterr()
+    main([str(path)])
+    text = capsys.readouterr().out
+    assert "Fa.estimated" in text and "present in 3/3" in text
+    main([str(path), "--json"])
+    assert json.loads(capsys.readouterr().out) == summary
+    main([str(path), "--json", "--frame", "2"])
+    assert json.loads(capsys.readouterr().out) == json.loads(results[1].to_json())
+    with pytest.raises(SystemExit, match="2"):
+        main([str(path), "--frame", "0"])
+
+
+def test_saved_report_integrity_is_checked_through_the_last_line(tmp_path, capsys):
+    from enerzyme.certification import read_reports, summarize_reports
+    from enerzyme.diagnostics.audit.reports import main
+
+    path = tmp_path / "results.jsonl"
+    a, b = certify_frames("schnet", [PAIR, WATER], output=path, **SETTINGS)
+    left, right = path.read_text().splitlines(keepends=True)
+    assert summarize_reports(path)["maxima"]["rotation_Fa.sample_max"]["value"] == max(
+        x.checks["rotation_Fa"]["max"] for x in (a, b))
+    other = tmp_path / "different.jsonl"
+    list(certify_frames("schnet", [PAIR, WATER], indices=[1], output=other, **dict(SETTINGS, pairs=2)))
+    for text, reason in (("", "empty"), (left*2, "increasing"), (right+left, "increasing"),
+                         (left+other.read_text(), "request"), (left+right[:-1], "Incomplete"),
+                         (left+right.replace('"sampled"', '"certified"'), "checksum"),
+                         (left + "{}\n", "intact"), ("[]\n", "intact")):
+        path.write_text(text)
+        with pytest.raises(ValueError, match=reason):
+            list(read_reports(path))
+        capsys.readouterr()
+        with pytest.raises(SystemExit, match="2"):
+            main([str(path), "--frame", "0"])
+        assert capsys.readouterr().out == ""
+
+
+def test_standalone_and_partial_summaries_keep_separate_scopes(tmp_path):
+    from enerzyme.certification import CertificationReport, read_reports, summarize_reports
+    from enerzyme.certification.journal import _digest
+
+    path = tmp_path / "results.jsonl"
+    standalone = certify("schnet", init_seed=105)
+    path.write_text(standalone.to_json()+"\n")
+    assert next(read_reports(path)).to_json() == standalone.to_json()
+    assert summarize_reports(path)["checks"]["E"]["certified"]["count"] == 1
+    path.write_text(path.read_text()*2)
+    with pytest.raises(ValueError, match="one certification"):
+        summarize_reports(path)
+
+    def rows(method, items):
+        with path.open("w") as out:
+            for frame, (status, checks) in enumerate(items):
+                row = CertificationReport(method, status, "scope", checks,
+                                          metadata=dict(frame=frame, graph_sha256="a"*64, request_sha256="9"*64))
+                row.metadata["record_sha256"] = _digest(row.to_dict())
+                print(row.to_json(), file=out)
+        return summarize_reports(path)
+
+    rigorous = rows("rigorous", [
+        ("unsupported", {}),
+        ("undetermined", {"Fa": dict(status="undetermined", lower=.08, upper=.2)}),
+        ("violated", {"Fa": dict(status="violated", lower=.12, upper=.14)}),
+    ])
+    assert rigorous["checks"]["Fa"]["violated"]["first_frame"] == 2
+    assert rigorous["maxima"]["Fa.upper"] == dict(value=.2, frame=1, count=2)
+    assert rigorous["maxima"]["Fa.lower"] == dict(value=.12, frame=2, count=2)
+    vjp = rows("vjp", [
+        ("unknown", {"reverse_Fa": dict(observed=dict(resolved=False, frobenius=.01))}),
+        ("conditional_on_saved_forward", {"reverse_Fa": dict(observed=dict(resolved=True, frobenius=.005),
+                                                              conditional=dict(frobenius=.5))}),
+    ])
+    assert vjp["checks"]["reverse_Fa"]["unresolved_reference"]["first_frame"] == 0
+    assert vjp["maxima"]["reverse_Fa.conditional"] == dict(value=.5, frame=1, count=1)
+    assert vjp["maxima"]["reverse_Fa.observed_upper"] == dict(value=.01, frame=0, count=2)

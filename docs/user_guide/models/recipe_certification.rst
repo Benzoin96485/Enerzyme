@@ -181,6 +181,23 @@ Save a report and continue later
      --method sampled --pairs 4 --all-frames --output water.jsonl
    enerzyme certify schnet --init-seed 105 --dataset water.extxyz \
      --method sampled --pairs 4 --all-frames --output water.jsonl --resume
+   enerzyme audit reports water.jsonl
+   enerzyme audit reports water.jsonl --frame 2
+
+The summary shows how many saved records have each status, the first
+frame with that status and the largest available value of each metric.
+Here ``rotation_Fa.sample_max`` is the largest *observed* force
+difference. For a rigorous run inspect ``Fa.upper`` and ``Fa.lower``
+separately. A large upper bound alone cannot establish a violation.
+``--frame`` takes the original dataset index, even for a sparse selection.
+Add ``--json`` to print the summary or individual record as JSON.
+
+The reader checks record checksums, request identity and increasing
+indices for per-frame files. It can summarize an interrupted run up to
+its last complete line if the file ends cleanly there. Check the number
+of records and the indices against your selection. A summary cannot tell
+whether more frames were intended. It preserves each test's scope and
+gives no new confidence statement across frames.
 
 Each completed frame is flushed as a JSON record. ``--resume`` checks the
 request and completed prefix, then appends only missing rows. Checks

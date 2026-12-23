@@ -34,18 +34,23 @@ To run through the file and save the evidence, use
    enerzyme certify schnet --init-seed 105 --dtype float32 \
      --dataset water.extxyz --method trace --all-frames --reuse-trace \
      --split-vjp --deterministic --output trace.jsonl
+   enerzyme audit reports trace.jsonl
+
+Compare ``Fa.estimated``, ``Fa.forward.estimated`` and
+``Fa.reverse.estimated``. Their maxima can occur on different frames.
+Read the contributions on the frame with the largest total gap in
+Python. These functions stream the saved records without a model.
 
 .. code-block:: python
 
-   import json
-   from pathlib import Path
+   from enerzyme.certification import read_reports, summarize_reports
 
-   reports = [json.loads(line) for line in Path("trace.jsonl").read_text().splitlines()]
-   row = max(reports, key=lambda r: r["checks"]["Fa"]["frobenius"])
-   print("Largest total gap on frame", row["metadata"]["frame"])
-   print("Total", row["checks"]["Fa"]["frobenius"])
+   peak = summarize_reports("trace.jsonl")["maxima"]["Fa.estimated"]
+   row = next(r for r in read_reports("trace.jsonl") if r.metadata["frame"] == peak["frame"])
+   print("Largest total gap on frame", row.metadata["frame"])
+   print("Total", row.checks["Fa"]["frobenius"])
    for part in ("forward", "reverse"):
-       print(part, row["evidence"]["saved_forward"][part]["frobenius"])
+       print(part, row.evidence["saved_forward"][part]["frobenius"])
 
 The graph records PyTorch tensor operations (ATen). With
 ``--reuse-trace`` the iterator keeps at most four layouts. It checks
