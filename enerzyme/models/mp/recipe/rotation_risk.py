@@ -6,11 +6,11 @@ import math
 import numpy as np
 import torch
 
-from ....certification._dyadic import squared_gap_exceeds
+from ....certification._dyadic import DISTANCE_RULE, squared_gap_exceeds
 from ..precision_identity import numerical_target
 from .precision_report import (
-    _check_seed, _control, _dtypes, _fixed_execution, _format, _fp64_fields, _haar, _needs_split, _pair, _run, _tail,
-    _validate_graph,
+    _check_seed, _control, _dtypes, _fixed_execution, _format, _fp64_fields, _haar, _member_rows, _needs_split,
+    _pair, _run, _tail, _validate_graph,
 )
 
 
@@ -83,7 +83,7 @@ def _separated(left, right, squared_limit):
         raise ValueError("The energy or force shape changed between poses.")
     if not torch.isfinite(left).all() or not torch.isfinite(right).all():
         raise ValueError("Non-finite aligned prediction.")
-    a, b = (values.reshape(len(values), -1).tolist() for values in (left, right))
+    a, b = _member_rows(left), _member_rows(right)
     return any(squared_gap_exceeds(x, y, squared_limit) for x, y in zip(a, b, strict=True))
 
 
@@ -187,7 +187,7 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, fra
                 frame_sampling=frame_sampling, frame_pairs=sum(visits), pairs_per_frame=visits,
                 complete=completed == pairs, failures=failures, thresholds=dict(thresholds),
                 exceedances=counts, maxima=maxima, worst=worst, force_norm="frobenius",
-                members=members, member_reduction="maximum_per_metric",
+                members=members, member_reduction="maximum_per_metric", distance_rule=DISTANCE_RULE,
                 candidate=dict(**numerical_target(fmt[0]), **_dtypes(model, fmt)), fp64_control=control,
                 reference=dict(**numerical_target(ref[0]), **_dtypes(reference, ref)) if ref else None)
 
@@ -203,7 +203,9 @@ def measure_rotation_risk(model, data, *, thresholds, reference=None, max_probab
     trial tests one frame drawn uniformly with replacement. This estimates
     mean risk over the supplied frames and can miss a rare bad frame.
     Reference drift and optional fp64_E or fp64_Fa comparisons use the
-    first pose. The promoted copy retains the candidate's stored inputs
+    first pose. Each norm of aligned stored differences is rounded up
+    to binary64 so that a strict exceedance cannot round down to a tie.
+    The promoted copy retains the candidate's stored inputs
     and tensors. These measurements have no exact-arithmetic guarantee.
     Select fp64_mode="trace" for an ATen replay with rounded literals.
     Both trace modes support fp64_forward_Fa and fp64_reverse_Fa limits

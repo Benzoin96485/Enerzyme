@@ -6,6 +6,7 @@ from time import perf_counter_ns
 
 import torch
 
+from ...certification._dyadic import DISTANCE_RULE
 from .calibration import _copy_model
 from .fusion import compile_layers
 from .fusion_cost import program_signature
@@ -22,7 +23,7 @@ from .recipe.rotation_risk import (
 )
 
 
-_FORMAT = "enerzyme.rotation_precision.v1"
+_FORMAT = "enerzyme.rotation_precision.v2"
 
 
 def _identity(model):
@@ -367,7 +368,8 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     # Separate deterministic streams. Never choose a policy or set a
     # threshold with validation poses and then reuse those as a pilot.
     validation_seed = seed ^ 0x5D723C19
-    design = dict(max_local=max_local, allow_downcast=allow_downcast, try_fp64_inputs=try_fp64_inputs,
+    design = dict(distance_rule=DISTANCE_RULE, max_local=max_local,
+                  allow_downcast=allow_downcast, try_fp64_inputs=try_fp64_inputs,
                   screen_pairs=screen_pairs,
                   min_latency_gain=min_latency_gain,
                   validation_seed=validation_seed, seed=seed, repeats=repeats,
@@ -458,6 +460,8 @@ def apply_rotation_precision(model, report):
     do not authenticate reports or inspect arbitrary Python code. Revalidate
     after changing source code, custom operators or input distribution.
     """
+    if isinstance(report, dict) and report.get("format") == "enerzyme.rotation_precision.v1":
+        raise ValueError("Re-run precision selection. The older policy could round an exceedance down to a tie.")
     if (not isinstance(report, dict) or report.get("format") != _FORMAT or report.get("status") != "statistical_pass"
             or report.get("source") != _identity(model)):
         raise ValueError("Expected a successful policy for these model tensors, program and device. "

@@ -82,6 +82,10 @@ def _request(model, method, options):
         if hasattr(settings.get(key), "tolist"):
             settings[key] = settings[key].tolist()
     versions = {}
+    if method in ("risk", "sampled"):
+        from ._dyadic import DISTANCE_RULE
+
+        versions["distance_rule"] = DISTANCE_RULE
     if method in ("rigorous", "roundoff", "vjp"):
         from importlib.metadata import PackageNotFoundError, version
 

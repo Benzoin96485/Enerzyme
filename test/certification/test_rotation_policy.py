@@ -322,6 +322,8 @@ def test_replay_checks_options_and_completed_evidence():
     model = Harmonic().eval()
     _, report = compile_rotation_precision(model, DATA, **OPTIONS)
     assert report["status"] == "statistical_pass"
+    with pytest.raises(ValueError, match="Re-run precision selection"):
+        apply_rotation_precision(model, dict(report, format="enerzyme.rotation_precision.v1"))
     with pytest.raises(ValueError, match="program"):
         apply_rotation_precision(Harmonic(fragile=True).eval(), report)
     with model.register_forward_hook(lambda *args: None):

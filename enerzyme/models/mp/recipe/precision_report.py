@@ -7,6 +7,7 @@ import random
 import numpy as np
 import torch
 
+from ....certification._dyadic import DISTANCE_RULE, distance_upper
 from ..precision_identity import numerical_target
 from ..precision_tables import _pin_lookups, _stored_double, _widen
 from .roundoff import analyze_roundoff
@@ -178,11 +179,20 @@ def _first_pose(model, data, fmt, q, promoted, autocast_dtype=None):
     return e, f, dict(fp64_E=energy, fp64_Fa=forces, **gaps)
 
 
+def _member_rows(x):
+    rows = x.reshape(len(x), -1)
+    return rows.numpy(force=True) if rows.shape[1] > 64 else rows.tolist()
+
+
 def _distance(e, f, other_e, other_f):
-    """Separate worst-member errors. A mean could conceal equal and opposite defects."""
+    """Worst-member gaps rounded upward only after the exact squared sum."""
     if e.shape != other_e.shape or f.shape != other_f.shape:
         raise ValueError("Expected matching numbers of energy and force members.")
-    return float((e-other_e).abs().max()), float((f-other_f).flatten(1).norm(dim=1).max())
+
+    def largest(x, y):
+        return max(distance_upper(u, v) for u, v in zip(_member_rows(x), _member_rows(y), strict=True))
+
+    return largest(e, other_e), largest(f, other_f)
 
 
 def _check_seed(seed):
@@ -380,7 +390,7 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
     arithmetic = (_arithmetic(model, data, fmt, autocast_dtype, elementary_units)
                   if members == 1 or elementary_units is None else
                   dict(status="unknown", scope="single_member_only", reason="Ensemble arithmetic is unsupported."))
-    return dict(pairs=pairs, seed=seed, atoms=len(data["Ra"]), force_norm="frobenius",
+    return dict(pairs=pairs, seed=seed, atoms=len(data["Ra"]), force_norm="frobenius", distance_rule=DISTANCE_RULE,
                 members=members, member_reduction="maximum_per_metric",
                 candidate=dict(**numerical_target(fmt[0]), **_dtypes(model, fmt),
                                autocast_dtype=str(autocast_dtype) if autocast_dtype else None),

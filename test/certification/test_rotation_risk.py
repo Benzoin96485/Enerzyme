@@ -59,6 +59,93 @@ def test_exact_force_distances_across_blocks_and_exponent_ranges():
         squared_gap_exceeds(x, y[:-1], 0)
 
 
+def test_aligned_norm_is_tight_above_the_exact_gap_including_subnormals():
+    from fractions import Fraction
+    import math
+    import random
+    import sys
+    from enerzyme.certification._dyadic import distance_upper
+
+    tiny = math.ulp(0.)
+    assert distance_upper([1.], [1.]) == 0.
+    assert distance_upper([3., 4.], [0., 0.]) == 5.
+    assert distance_upper([tiny, tiny], [0., 0.]) == 2*tiny
+    assert distance_upper([1.], [-2.**-60]) == math.nextafter(1., math.inf)
+    assert distance_upper([1., 2.**-30], [0., 0.]) == math.nextafter(1., math.inf)
+    assert distance_upper([1.e300], [0.]) == 1.e300
+    with pytest.raises(ValueError, match="Non-finite"):
+        distance_upper([sys.float_info.max], [-tiny])
+
+    rng = random.Random(716)
+    for n in (1, 3, 64, 65, 134):
+        for exponent in (-1060, -500, 1, 400, 1015):
+            x, y = [[math.ldexp(rng.uniform(-1., 1.), exponent) for _ in range(n)] for _ in range(2)]
+            if n > 64:
+                x[-1], y[-1] = tiny, 0.
+            squared = sum((Fraction(a)-Fraction(b))**2 for a, b in zip(x, y, strict=True))
+            upper = distance_upper(x, y)
+            assert Fraction(math.nextafter(upper, 0.))**2 < squared <= Fraction(upper)**2
+
+
+def test_vectorized_exact_distances_across_signed_digits_and_member_rows():
+    from fractions import Fraction
+    import math
+    from enerzyme.certification._dyadic import distance_upper, squared_gap_exceeds
+    from enerzyme.models.mp.recipe.precision_report import _distance
+    from enerzyme.models.mp.recipe.rotation_risk import _separated
+
+    # Include opposite signs, carries across digits and a final partial block.
+    size = 2**16 + 5
+    for scale in (math.ulp(0.), 1.e-180, 1., 1.e180):
+        a = [scale, -scale, 0., math.ldexp(scale, 26), math.ldexp(scale, -40)]
+        b = [-scale, 0., scale, math.ldexp(scale, -18), math.ldexp(scale, 24)]
+        x = (a * (1 + size//len(a)))[:size]
+        y = (b * (1 + size//len(b)))[:size]
+        terms = [(Fraction(p)-Fraction(q))**2 for p, q in zip(a, b, strict=True)]
+        exact = sum(terms)*(size//len(a)) + sum(terms[:size % len(a)])
+        assert not squared_gap_exceeds(x, y, exact)
+        assert squared_gap_exceeds(x, y, exact-Fraction(math.ulp(0.))**2)
+        upper = distance_upper(x, y)
+        assert Fraction(math.nextafter(upper, 0.))**2 < exact <= Fraction(upper)**2
+
+    forces = torch.zeros(2, 24, 3, dtype=torch.double)
+    forces[0, 0, 0] = 1.
+    forces[1, 0] = torch.tensor([1., 2.**-35, 0.])
+    energy = forces.new_zeros(2)
+    assert _separated(forces, -forces, Fraction(4))
+    assert _distance(energy, forces, energy, -forces) == (0., math.nextafter(2., math.inf))
+
+
+def test_budget_precheck_and_risk_agree_when_the_gap_rounds_down_to_the_limit():
+    from enerzyme import compile_rotation_precision
+
+    class Step(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("high", torch.tensor(1., dtype=torch.double))
+            self.register_buffer("low", torch.tensor(-2.**-60, dtype=torch.double))
+
+        def forward(self, data):
+            x = data["Ra"]
+            return dict(E=torch.where(x[1, :1] > 0, self.high, self.low), Fa=x*0)
+
+    model = Step().eval()
+    assert model.high - model.low == 1.
+    limits = dict(tolerance={"E": 1.}, change_tolerance={"E": 0.})
+    opts = dict(pairs=64, seed=508)
+    pre = check_rotation_budgets(model, graph(), **limits, **opts)
+    assert pre["status"] == "statistical_conflict"
+    compare = dict(thresholds={"rotation_E": 1., "change_E": 0.}, reference=model)
+    sample = measure_precision(model, graph(), **compare, **opts)
+    risk = measure_rotation_risk(model, graph(), **compare, **opts)
+    assert risk["failures"] == pre["separated_pairs"] == sample["observed"]["rotation_E"]["exceedances"]
+    assert risk["maxima"]["rotation_E"] > 1. and not risk["accepted"]
+    _, policy = compile_rotation_precision(model, graph(), **limits, **opts, screen_pairs=16,
+                                           allow_downcast=False, max_local=0)
+    assert policy["selected"] is None and policy["candidates"][0]["screen"]["failures"]
+    assert policy["design"]["distance_rule"] == sample["distance_rule"] == risk["distance_rule"]
+
+
 def test_replacement_lower_limit_for_first_pose_drift():
     from itertools import combinations, product
     from enerzyme.models.mp.recipe.rotation_risk import _replacement_floor
