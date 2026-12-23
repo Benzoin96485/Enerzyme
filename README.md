@@ -135,6 +135,8 @@ See the Documentation at [ReadTheDocs](https://enerzyme.readthedocs.io/en/latest
 
 ### Installation
 
+For a first run, follow the [Linux CPU example](docs/getting_started/installation.rst#try-a-first-check-on-linux-cpu) or the [CUDA and other platform instructions](docs/getting_started/installation.rst#use-a-different-platform-or-cuda). Install a matching PyTorch and torch-scatter pair before installing Enerzyme.
+
 Recommended environment for internal force fields
 
 ```
