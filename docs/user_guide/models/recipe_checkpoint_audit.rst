@@ -270,16 +270,85 @@ Check the arithmetic and the selected kernels
 
 For CPU roundoff see :doc:`recipe_numerics`. Each format has its own
 reference with the same quantized inputs and operands. Multiply the
-normalized error by :math:`\sigma` to recover physical units. On validation
-structure 1091 the observed force discrepancy was 8.31e-5 in FP32 and
-2.33e-13 in FP64. With four elementary units the conditional propagation
-in FP32 proves a positive lower bound for the attention denominators.
+normalized error by :math:`\sigma=26.90404\ldots` to recover physical
+units. On validation structure 1091 the observed force discrepancies
+were 8.31e-5 kcal/mol/Å in FP32 and 2.33e-13 kcal/mol/Å in FP64.
+With four elementary units, componentwise propagation in FP32 proves
+a positive lower bound for the attention denominators.
 It later reports ``unknown`` when the normalization pullback multiplies
 a contracted adjoint by the cube of an inverse length. The admitted
 range is too wide to exclude FP32 overflow. The FP64 pass completes
-with a force bound of about :math:`1.31\,10^{12}` in normalized units.
+with a force bound of about :math:`1.30\,10^{12}` in normalized units.
 This is too wide for precision selection. Both observed executions
 returned finite values.
+
+What can be bounded in the backward pass?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Start with a single validation structure. The following offline
+calculation took about 22 minutes on one CPU thread. The checkpoint
+and dataset are the same files as above. For a fast first look, use
+the trace comparison in :doc:`recipe_trace`.
+
+.. code-block:: python
+
+   import torch
+   from pathlib import Path
+   from enerzyme import certify
+   from scripts.rotation_orbit.ethanol import TRAIN, batch, load
+
+   torch.set_num_threads(1)
+   torch.use_deterministic_algorithms(True)
+   dataset, model = load(Path("ethanol.pt"), Path("model.pt"))
+   graph = batch(dataset, [TRAIN])[0]
+   report = certify(
+       model.float().eval(), graph, method="roundoff",
+       bits=192, max_reference_bits=768, elementary_units=4,
+       split_vjp=True, joint_block_size=32, adjoint_block_size=32,
+       compare_fp64=True, fp64_mode="trace",
+   )
+   evidence = report.evidence
+   saved = evidence["saved_forward"]
+   print(evidence["observed"]["Fa"]["frobenius"])
+   print(saved["reverse"]["frobenius"])
+   if "transfer" in saved:
+       print(saved["transfer"]["reverse"]["frobenius"])
+   print(evidence["propagated"])
+
+The columns below use Frobenius norms in model units. The observed
+gap compares one CPU execution with its real replay. The reverse gap
+holds the recorded forward operands fixed. The next column bounds
+rounding in that reverse pass under the arithmetic assumptions of
+:doc:`recipe_rounding_model`. The last column admits perturbations
+through both passes. For FP64, replace ``float()`` by ``double()`` and
+omit ``compare_fp64`` and ``fp64_mode``.
+
+.. csv-table::
+   :header: "Format", "Structure", "Observed gap", "Reverse gap", "Reverse bound", "Both passes"
+
+   FP32,1091,3.09e-6,9.25e-7,2.85e-3,9.41e8
+   FP32,42664,5.39e-6,1.18e-6,3.13e-3,2.58e9
+   FP32,72410,5.81e-6,1.19e-6,2.77e-3,6.89e8
+   FP32,2819,7.38e-6,1.72e-6,3.29e-3,4.19e9
+   FP64,1091,8.66e-15,2.33e-15,3.84e-12,6.01e-7
+
+The offsets in ``batch`` are 0, 17, 31 and 37 relative to ``TRAIN``.
+Values are rounded for display. The first entry in the observed column
+is the same 8.31e-5 kcal/mol/Å discrepancy after dividing by :math:`\sigma`.
+On the first FP32 structure the
+componentwise reverse bound alone was :math:`1.27\,10^8`. Carrying
+signed directions makes it much smaller, though it still exceeds the
+observed reverse gap by a factor of about 3,080. Adding the measured
+forward contribution of 2.85e-6 gives the conditional total reported
+under ``saved_forward.transfer.Fa``. That result depends on this
+particular forward execution. The much larger last column illustrates
+how much is lost when the forward operands can vary independently
+within their propagated sets. These numbers do not cover another
+orientation, another structure, GPU kernels or gradients of a force
+loss with respect to the training weights.
+
+Check compiler dispatch and parameter derivatives
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``compare`` aligns the native, plain recipe and optimized recipe
 parameters by name. Training checks separate parameter gradients of
