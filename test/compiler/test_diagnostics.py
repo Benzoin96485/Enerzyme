@@ -84,9 +84,28 @@ def test_cli_orbits_evaluates_both_backends_and_the_selected_shard(monkeypatch, 
         for change in ("rotation", "permutation", "inversion"):
             assert row[backend][change + "_Fa"] < 1e-10
     assert row["transfer_E"] < 1e-10 and row["transfer_Fa"] < 1e-10
-    for bad in (("--activation", "nan"), ("--core-params", "[]")):
+    for bad in (("--activation", "nan"), ("--core-params", "[]"),
+                ("--promote-from-fp32", "--dtype", "float32")):
         with pytest.raises(SystemExit, match="2"):
             _run(monkeypatch, *args, *bad)
+
+
+def test_orbit_precision_control_preserves_activated_model_parameters(monkeypatch, capsys):
+    args = ["audit", "orbits", "efa", "--rotations", "1", "--atoms", "3", "--deterministic"]
+
+    def record(*options):
+        assert _run(monkeypatch, *args, *options) == 0
+        return json.loads(capsys.readouterr().out)
+
+    low = record("--dtype", "float32")
+    promoted = record("--promote-from-fp32")
+    independent = record("--dtype", "float64")
+    assert low["changed"] and low["changed"] == promoted["changed"] == independent["changed"]
+    assert promoted["dtype"] == "torch.float64" and promoted["source_dtype"] == "torch.float32"
+    for backend in ("native", "recipe"):
+        assert promoted[backend]["source_sha256"] == low[backend]["source_sha256"]
+        assert promoted[backend]["promoted_sha256"] != independent[backend]["source_sha256"]
+        assert abs(promoted[backend]["Fa"] - low[backend]["Fa"]) < 5.e-5*(1 + low[backend]["Fa"])
 
 
 def test_cli_catalog_and_template(tmp_path, monkeypatch, capsys):

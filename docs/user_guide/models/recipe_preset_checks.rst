@@ -55,6 +55,52 @@ persists at higher precision, check any stored tables, the local frame
 and the mathematical operation. Promotion alone cannot recover
 coefficients that were rounded when the model was initialized.
 
+For an untrained preset, the following pair compares the same stored
+parameters in the native and recipe backends. These commands use a
+synthetic five-atom system. They activate zero-initialized matrices
+to expose otherwise dormant operations.
+
+.. code-block:: bash
+
+   enerzyme audit orbits efa --dtype float32 --rotations 16 --deterministic > low.jsonl
+   enerzyme audit orbits efa --promote-from-fp32 --rotations 16 --deterministic > wide.jsonl
+
+.. code-block:: python
+
+   import json
+   from pathlib import Path
+
+   low = json.loads(Path("low.jsonl").read_text())
+   wide = json.loads(Path("wide.jsonl").read_text())
+   for key in ("native", "recipe"):
+       assert low[key]["source_sha256"] == wide[key]["source_sha256"]
+       print(key, low[key]["rotation_Fa"], wide[key]["rotation_Fa"])
+
+The number is :math:`\max_Q\|F(XQ)Q^\mathsf{T}-F(X)\|_F` for the
+sampled rotations and row-vector coordinates. Compare it with the force
+norm ``Fa``. The separate ``transfer_Fa`` compares the two backends at
+the same precision. For ``--promote-from-fp32`` the audit converts the
+activated FP32 parameters, stored tables and effective embedding lookups
+to FP64. It uses the original FP64 geometry. The change therefore
+includes coordinate conversion. For the same rounded inputs use the
+trace comparison in :doc:`recipe_trace`.
+
+Simply running ``--dtype float64`` initializes the dormant matrices in
+FP64. The random draws can differ from FP32 even with the same seed.
+Use ``--activation 0`` to keep the preset's original initialization.
+For trained weights use ``enerzyme certify`` with the checkpoint.
+
+For example, substitute ``dpa4`` in these commands. On one CPU with
+the default seeds the largest force rotation gap was
+:math:`1.98\times10^{-5}` in FP32 and :math:`1.73\times10^{-5}` after
+promotion. Initializing the dormant matrices directly in FP64 gave
+:math:`5.56\times10^{-5}` and a different tensor fingerprint.
+The apparent increase in the last comparison cannot be attributed
+to arithmetic alone. On the same geometry DimeNet gave 0.0376 and
+:math:`1.02\times10^{-10}` in the matched comparison. Its untrained
+force norm was about 4,075. These numbers help locate discrepancies
+in an implementation. They give no accuracy ranking of trained models.
+
 * **EquiformerV2, E2Former and eSCN.** Use
   ``--assume-spherical-activation`` on a separate static check to
   locate which conditions depend on sampled nonlinearities.

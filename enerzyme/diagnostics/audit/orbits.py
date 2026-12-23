@@ -11,7 +11,9 @@ import torch
 
 from enerzyme.certification._witness import rotations
 from enerzyme.certification.controls import _reindex
+from enerzyme.certification.inputs import model_digest
 from enerzyme.models.ff import build_model
+from enerzyme.models.mp.recipe.precision_report import _promoted
 from enerzyme.models.presets import default_params
 from enerzyme.diagnostics.harness import native_presets
 from enerzyme.diagnostics.audit.forces import _activate_zero_matrices
@@ -73,17 +75,28 @@ def _compare(values, key, x, y):
         values[name] = max(values.get(name, 0.), float(delta.norm()))
 
 
-def inspect(name, data, dtype, count, activation, *, core_params=None, device="cpu"):
+def inspect(name, data, dtype, count, activation, *, core_params=None, device="cpu", promote_from_fp32=False):
+    """Compare identical native and recipe states, optionally promoted from FP32."""
+    if promote_from_fp32 and dtype != torch.float64:
+        raise ValueError("Promotion from FP32 requires FP64 evaluation.")
+    source_dtype = torch.float32 if promote_from_fp32 else dtype
     state, baseline = None, []
     row = dict(model=name, dtype=str(dtype), activation=activation, rotations=count, atoms=len(data["Ra"]))
-    row.update(core_params=core_params or {}, device=device)
+    row.update(core_params=core_params or {}, device=device, source_dtype=str(source_dtype),
+               init_seed=105, activation_seed=100, promote_from_fp32=promote_from_fp32)
     for backend in ("native", "recipe"):
-        model = _model(name, backend, dtype, state, core_params)
+        model = _model(name, backend, source_dtype, state, core_params)
         if state is None:
             row["changed"] = _activate_zero_matrices(model, activation) if activation else []
             state = model.state_dict()
         model.to(device)
-        metrics = row[backend] = dict(random=False)
+        metrics = row[backend] = dict(random=False, source_sha256=model_digest(model))
+        if promote_from_fp32:
+            # Promote the activated parameters on the actual target. The
+            # same RNG seed alone does not fix normal samples across dtypes.
+            model, control = _promoted(model)
+            metrics.update(restored=control["restored"], fixed_lookups=control["fixed_lookups"],
+                           promoted_sha256=model_digest(model))
         for i, (kind, q, order) in enumerate(_poses(data, count)):
             y = _run(model, data, q, order, dtype)
             metrics["random"] |= y[2]
@@ -111,6 +124,9 @@ def main(argv=None):
     parser.add_argument("--atoms", type=int, default=5)
     parser.add_argument("--activation", type=float, default=.02, help="Std of dormant matrices. Set 0 to leave intact.")
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float64")
+    parser.add_argument("--promote-from-fp32", action="store_true",
+                        help="For FP64 evaluation preserve the FP32 weights, fixed tables and dormant draws. "
+                             "Use the original FP64 coordinates.")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--core-params", type=json.loads, help="Core options as a JSON object")
     parser.add_argument("--shard", type=int, nargs=2, default=(0, 1), metavar=("INDEX", "TOTAL"))
@@ -120,6 +136,8 @@ def main(argv=None):
         parser.error("Check shard, atom count and rotation count.")
     if not math.isfinite(args.activation) or args.activation < 0:
         parser.error("Use a finite nonnegative activation scale.")
+    if args.promote_from_fp32 and args.dtype != "float64":
+        parser.error("--promote-from-fp32 requires --dtype float64.")
     if args.core_params is not None and not isinstance(args.core_params, dict):
         parser.error("Use a JSON object for --core-params.")
     with execution(args.deterministic, threads=1):
@@ -136,7 +154,7 @@ def _run_presets(args, shard, total):
     for name in names[shard::total]:
         try:
             row = inspect(name, data, getattr(torch, args.dtype), args.rotations, args.activation,
-                          device=args.device, core_params=args.core_params)
+                          device=args.device, core_params=args.core_params, promote_from_fp32=args.promote_from_fp32)
         except Exception as e:
             errors.append(name)
             row = dict(model=name, error=repr(e))
