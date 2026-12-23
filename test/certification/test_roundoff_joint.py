@@ -261,7 +261,7 @@ def test_interval_contractions_contain_dyadic_products_of_perturbed_cells(batch)
     import numpy as np
 
     from enerzyme.models.mp.recipe.roundoff.arithmetic import contract, elementwise
-    from enerzyme.models.mp.recipe.roundoff.joint import _Cell
+    from enerzyme.models.mp.recipe.roundoff.linearized import _Cell
 
     # Use exactly representable inputs, perturbations and products. Check
     # multiple corners of a non-square box with strided right operands.

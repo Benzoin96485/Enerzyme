@@ -170,6 +170,15 @@ def _reference(graph, inputs, actual, bits, limit, comparison, *, saved=None, ca
                              else exact.run(initial_env=saved.copy()))
                 observed = _measure(reference, actual, reverse_only=saved is not None)
                 additional = [_measure(reference, values) for values in comparison]
+                signs = None
+                if (saved is None and exact.ambiguous_sign
+                        and any(not v["resolved"] for group in (observed, *additional) for v in group.values())):
+                    from .signs import refine_signs
+
+                    reference, signs = refine_signs(graph, dtype, inputs, reference)
+                    signs["initial_radius"] = {k: v["reference_radius"] for k, v in observed.items()}
+                    observed = _measure(reference, actual)
+                    additional = [_measure(reference, values) for values in comparison]
             except _ReportOverflow:
                 if bits == limit:
                     raise
@@ -177,6 +186,8 @@ def _reference(graph, inputs, actual, bits, limit, comparison, *, saved=None, ca
                 bits = min(limit, bits + max(64, bits//2))
                 continue
             attempts.append(dict(bits=bits, radius={k: x["reference_radius"] for k, x in observed.items()}))
+            if signs is not None:
+                attempts[-1]["sign_cancellation"] = signs
             if bits == limit or all(x["resolved"] for group in [observed, *additional] for x in group.values()):
                 def sites(nodes):
                     return sorted(n.name for n in nodes if saved is None or n not in saved)

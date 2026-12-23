@@ -311,6 +311,37 @@ is a diagnostic. It compares the reference radius to the larger of
 1% of the measured lower endpoint and the squared machine epsilon
 times :math:`\max(1,\max_i |y_i|)`. It never changes either endpoint.
 
+**Ambiguous derivatives of absolute values.** A nearly zero projection
+onto a frame normal can produce :math:`s=\operatorname{sgn}(t)\in[-1,1]`
+in the real coordinate VJP. Increasing precision may never decide its
+sign. If the reference is unresolved, the interpreter gives each
+ambiguous real sign an independent interval and reuses its identity
+at every consumer. For a scalar :math:`x` with an uncertain sign in
+:math:`|3(x/3)-x|`, the two paths contribute :math:`s-s=0` to the
+real derivative. For :math:`|3(x/3)-1|` at :math:`x=1` the uncertainty
+can survive. Neither outcome proves differentiability at a general
+absolute-value cusp.
+
+Write each real intermediate as :math:`x_i=c_i+z_i` with a dyadic
+centre. Each tracked operation supplies a signed linear part and a
+componentwise remainder
+
+.. math::
+
+   z_i=\sum_{j<i} A_{ij}z_j+d_i,\qquad |d_i|\le r_i.
+
+For multiplication the linear part is :math:`c_x z_y+c_y z_x`.
+Charge the product of the two input radii and the error in centring
+:math:`c_xc_y`. For division with nonzero :math:`y,c_y`, the linear
+part is :math:`L=(z_x-(c_x/c_y)z_y)/c_y` and the remainder is
+:math:`-z_yL/y` before centring. Where a signed dependency is lost,
+charge the full interval. Pull back each output component with the
+signed maps and intersect its original interval with
+:math:`c_\mathrm{out}\pm\sum_i|\lambda_i|^\mathsf T r_i`. The
+``sign_cancellation`` entry in ``real_reference.attempts`` records
+the initial radius, affected signs and size of the calculation. The
+conditional floating-point pass still charges the rounding operations.
+
 **Keep the comparisons separate.** Changing a stored grid or checkpoint
 changes the input to this analysis. To study table construction, hold the
 weights fixed and compare the two real programs. Use
@@ -579,6 +610,18 @@ The two norms can cancel in the vector sum. A simple FP64 example is
 :math:`E(x)=((x+2^{54})-2^{54})^2` at :math:`x=1`. Rounding the inner
 sum removes the unit increment. The force changes by two entirely
 through the saved value. The reverse arithmetic contributes zero.
+
+To isolate just the second term, use ``enerzyme certify --method vjp``
+or ``certify(model, graph, method="vjp")``. This executes the forward
+pass and checks exact replay of its measured outputs. It starts the
+real calculation at the unique unit seed using the live saved tensors
+as exact operands. This can work even if a forward choice such as an
+angular bin cannot be resolved in real arithmetic. The only check is
+``reverse_Fa``. With ``--elementary-units`` its conditional bound is the
+smaller available endpoint from direct propagation and optional signed
+transfer, separately for each norm. The additional result under
+``--adjoint-caps`` stays separate. No energy, total force or GPU bound
+follows from this calculation.
 
 ``conditional_on_saved_forward`` uses the actual saved tensors as
 boundary conditions. It cannot certify a future forward evaluation.

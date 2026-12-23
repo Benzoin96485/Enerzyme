@@ -243,6 +243,10 @@ class Layout:
             return x
         if op == "roll":
             return np.roll(x, tuple(a) if b else a[0], axis=tuple(b) if b else None)
+        if op == "flip":
+            # ATen materializes the reversal. A negative-stride view
+            # would incorrectly propagate writes to the original tensor.
+            return np.flip(x, axis=tuple(a)).copy()
         if op == "t":
             return x.T
         if op == "transpose":

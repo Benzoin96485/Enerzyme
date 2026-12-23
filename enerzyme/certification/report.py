@@ -109,7 +109,14 @@ class CertificationReport:
                 lines.append(f"Fa  estimated contributions from saved operands {saved['forward']['frobenius']:.6g}"
                              f"  reverse arithmetic {saved['reverse']['frobenius']:.6g}")
         elif self.method in ("roundoff", "vjp"):
-            lines.append(f"Real reference  {self.evidence['real_reference']['bits']} bits")
+            reference = self.evidence["real_reference"]
+            lines.append(f"Real reference  {reference['bits']} bits")
+            signs = reference["attempts"][-1].get("sign_cancellation")
+            if signs:
+                lines.append(f"Tracked {sum(signs['ambiguous'].values())} ambiguous signs through repeated uses")
+                for key in self.checks:
+                    lines.append(f"{key}  reference radius {signs['initial_radius'][key]}"
+                                 f" to {self.checks[key]['observed']['reference_radius']}")
             lines.append(self.evidence["control"])
             units = self.evidence["arithmetic"]["elementary_units"]
             if units is not None:

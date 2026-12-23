@@ -362,6 +362,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
         self.index_buffers = False
         self.masks = {}
         self.verified_masks = []
+        self.ambiguous_sign = False
         self.cosine_guards = []
         self.zero_residuals = []
         return super().run(*args, **kwargs)
@@ -721,7 +722,10 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
             value = elementwise(lambda t: t.sinc_pi(), x)
             return self.rounded(value, scale=arb(1), depth=self.units or 1)
         if op == "sgn":
-            return elementwise(lambda t: t.sgn(), x)
+            result = elementwise(lambda t: t.sgn(), x)
+            if not self.units and any(not t.is_exact() for t in result.flat):
+                self.ambiguous_sign = True
+            return result
         if op == "relu":
             return _max(x, arb(0))
         if op == "threshold_backward":
