@@ -53,6 +53,8 @@ class Tape:
     def __init__(self):
         self.entries = []
         self.size = 1
+        self.diameters = {}
+        self.dual_remainder = arb(0)
         # Bound extra native matrix storage independently of the trace size.
         self._cache_entries = 2_000_000
 
@@ -72,10 +74,16 @@ class Tape:
         self.entries.append((slice(start, self.size), local, maps, site))
         return np.arange(start, self.size).reshape(local.shape)
 
+    def enclose_difference(self, slots):
+        """Save a uniform component bound for the two executions at this site."""
+        if slots.size:
+            self.diameters[slots.flat[0].index] = 2*max(v.ball.rad() for v in slots.flat)
+
     def reverse(self, outputs):
         """Component bounds and per-site contributions to the output L1 budget."""
         pending = np.empty(self.size, dtype=object)
         zero = arb(0)
+        self.dual_remainder = zero
         charges = {}
         radii = []
         for value in outputs.flat:
@@ -90,7 +98,19 @@ class Tape:
                 dual = pending[section].reshape(local.shape)
                 if not any(not v.is_zero() for v in dual.flat):
                     continue
+                diameter = self.diameters.get(section.start)
+                padding = zero
+                if diameter is not None:
+                    # Split the *combined* adjoint before pushing it back.
+                    # Charge its interval uncertainty against this site's
+                    # difference bound to avoid wrapping the same width
+                    # through many subsequent signed cancellations.
+                    dual, width = np.frompyfunc(lambda v: (v.mid(), v.rad()), 1, 2)(dual)
+                    dual = array(dual)
+                    padding = array(width).sum()*diameter
+                    self.dual_remainder += padding
                 cost = (abs(dual)*local).sum() if dual.ndim else abs(dual.item())*local.item()
+                cost += padding
                 charges[site] = charges.get(site, zero) + cost
                 bound += cost
                 _push(pending, dual, maps)

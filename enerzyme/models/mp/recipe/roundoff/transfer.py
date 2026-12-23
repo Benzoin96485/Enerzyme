@@ -169,6 +169,7 @@ class Transfer(Interpreter):
             if not sources and self.site is not self.seed:
                 raise ValueError("Missing linear source map for a live adjoint.")
             self.joint.refine(slots, local, nominal, sources)
+        self.tape.enclose_difference(slots)
         return slots
 
     def _round(self, value, fresh, nominal, inherited, sources, *, error=None):

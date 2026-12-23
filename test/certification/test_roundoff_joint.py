@@ -307,3 +307,35 @@ def test_interval_pullback_retains_signs_and_repeated_indices(side, cache):
     pending = np.full(51, flint.arb(0))
     _push(pending, balls(dual), maps)
     assert all(v == int(t) for v, t in zip(pending, totals, strict=True))
+
+
+def test_dual_recentering_charges_interval_width_before_signed_cancellation():
+    import numpy as np
+
+    from enerzyme.models.mp.recipe.roundoff.arithmetic import elementwise
+    from enerzyme.models.mp.recipe.roundoff.norms import Slot
+    from enerzyme.models.mp.recipe.roundoff.tape import Tape
+
+    # A^2 = 0. For x[i] = A x[i-1] + d[i], |d[i]| <= 1, the last
+    # coordinate has sharp bound 1 + 2a over the entire chain. Squaring
+    # a takes more than 64 bits, so the dual cancellations incur width.
+    with flint.ctx.workprec(64):
+        zero, one = flint.arb(0), flint.arb(1)
+        a = 2+one/(2**44)
+        weight = np.asarray([[a, a], [-a, -a]], dtype=object)
+        tape = Tape()
+        slots = None
+        for k in range(80):
+            sources = [] if slots is None else [(slots, weight, "right")]
+            indices = tape.record(f"stage{k}", np.full((1, 2), one), sources)
+            slots = elementwise(lambda i: Slot(i, flint.arb(0, 6), zero, None), indices)
+            tape.enclose_difference(slots)
+        radii, _ = tape.reverse(slots)
+        assert all(v >= 1+2*a and v < 5.00000001 for v in radii.flat)
+        assert 0 < tape.dual_remainder < 1.e-10
+        # Plain interval products are also safe, but accumulate numerical
+        # width down a chain whose exact long-range gain is zero.
+        tape.diameters.clear()
+        loose, _ = tape.reverse(slots)
+        assert all(v > 1.e8 for v in loose.flat)
+        assert tape.dual_remainder.is_zero()

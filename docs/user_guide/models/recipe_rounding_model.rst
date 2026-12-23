@@ -292,6 +292,33 @@ absolute values. For the resulting duals :math:`\lambda_i` the bound on
 that component is :math:`\sum_i|\lambda_i|^\mathsf T r_i`. The report
 lists the largest contributions summed across all output components.
 
+The interval calculation of the dual can itself lose a cancellation.
+At each visited site let :math:`m_i` be the midpoint of the combined
+dual and :math:`h_i` a componentwise radius. If the execution intervals
+have maximum diameter :math:`D_i`, then :math:`\|e_i\|_\infty\le D_i`.
+Use
+
+.. math::
+
+   \lambda_i^\mathsf T e_i
+      &=\sum_{j<i} (A_{ij}^\mathsf T m_i)^\mathsf T e_j
+           + m_i^\mathsf T d_i+(\lambda_i-m_i)^\mathsf T e_i,\\
+   |m_i^\mathsf T d_i+(\lambda_i-m_i)^\mathsf T e_i|
+      &\le |m_i|^\mathsf T r_i+D_i\|h_i\|_1 .
+
+Only the midpoint continues through the signed maps. The last
+term already contributes to the bound. ``dual_remainder_l1``
+reports its sum across sites and output components. This uses the
+same arithmetic hypotheses as the forward intervals. It also applies
+to the combined forward and reverse transfer below.
+
+For example, if :math:`A^2=0` and
+:math:`e_i=A e_{i-1}+d_i`, only the last two local errors reach
+the output in exact arithmetic. Repeated interval matrix products
+can still grow. An 80-step example in
+``test/certification/test_roundoff_joint.py`` checks the result
+against the exact worst case.
+
 To tighten the intermediate magnitude :math:`M`, the transfer also
 propagates a Euclidean radius around a common binary centre. An operator
 norm bounds the inherited part, with repeated indices counted at their

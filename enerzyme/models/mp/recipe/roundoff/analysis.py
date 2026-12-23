@@ -236,6 +236,7 @@ def _transfer(graph, saved, actual, units, forward, frozen, *, caps=None, block_
                     frobenius=_upper(sum((r*r for r in radii.flat), arb(0)).sqrt()))
     items = sorted(((name, _upper(cost)) for name, cost in contributions.items()), key=lambda p: -p[1])
     report = dict(**_reverse_bound(envelope, forward), sites=len(analysis.tape.entries), slots=analysis.tape.size-1,
+                  dual_remainder_l1=_upper(analysis.tape.dual_remainder),
                   norm_refinements=analysis.refinements, largest_l1_contributions=dict(items[:10]))
     if analysis.joint is not None:
         report["ellipsoids"] = analysis.joint.stats()
@@ -253,7 +254,7 @@ def _joint_bounds(rounded, reference, actual, simulated, bounds):
     from .fx import balls
 
     result = dict(status="conditional")
-    detail = dict(interval=bounds, signed={}, largest_l1_contributions={},
+    detail = dict(interval=bounds, signed={}, largest_l1_contributions={}, dual_remainder_l1={},
                   sites=len(rounded.tape.entries), slots=rounded.tape.size-1)
     for k, ref, output, trace in zip(("E", "Fa"), reference, actual, simulated, strict=True):
         radii, charges = rounded.reverse(trace)
@@ -263,6 +264,7 @@ def _joint_bounds(rounded, reference, actual, simulated, bounds):
         signed = dict(max_abs=max(map(_upper, radii.flat), default=0.),
                       frobenius=_upper(sum((r*r for r in radii.flat), arb(0)).sqrt()))
         detail["signed"][k] = signed
+        detail["dual_remainder_l1"][k] = _upper(rounded.tape.dual_remainder)
         items = sorted(((name, _upper(cost)) for name, cost in charges.items()), key=lambda p: -p[1])
         detail["largest_l1_contributions"][k] = dict(items[:10])
         result[k] = {metric: min(value, bounds[k][metric]) for metric, value in signed.items()}
