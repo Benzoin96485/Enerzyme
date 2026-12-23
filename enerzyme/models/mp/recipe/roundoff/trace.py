@@ -13,6 +13,33 @@ import torch
 from torch.fx.node import map_aggregate
 
 
+def _silu_backward(grad_output, self):
+    """Record the dispatched operator on tracers that expand its composite fallback."""
+    from torch.fx.experimental.proxy_tensor import disable_proxy_modes_tracing, track_tensor_tree
+
+    op = torch.ops.aten.silu_backward.default
+    with disable_proxy_modes_tracing() as mode:
+        tracer = mode.tracer
+        args = tuple(tracer.unwrap_proxy(t) for t in (grad_output, self))
+        proxy = tracer.create_proxy("call_function", op, args, {}, name="silu_backward")
+        output = op(grad_output, self)
+        return track_tensor_tree(output, proxy, constant=None, tracer=tracer)
+
+
+def capture_aten(fn, *args):
+    """Capture the execution for the empirical and interval replays."""
+    from torch.fx.experimental import proxy_tensor
+
+    # Older make_fx (including PyTorch 2.8) expands SiLU backward into
+    # sigmoid and separate arithmetic even when a native kernel ran.
+    # The two have different rounding. Keep the operator at dispatch,
+    # without recognizing or rewriting user-defined sigmoid expressions.
+    rules = {}
+    if not hasattr(proxy_tensor, "autograd_would_have_decomposed"):
+        rules[torch.ops.aten.silu_backward.default] = _silu_backward
+    return proxy_tensor.make_fx(fn, decomposition_table=rules, _error_on_data_dependent_ops=False)(*args)
+
+
 def _replay_difference(replay, actual):
     """Report the first disagreement without relaxing the equality check."""
     for field, a, b in zip(("E", "Fa"), replay, actual, strict=True):

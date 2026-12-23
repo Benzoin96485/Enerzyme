@@ -928,6 +928,30 @@ def test_real_cosine_range_proof_is_separate_from_roundoff():
     assert not bound.cosine_guards
 
 
+@pytest.mark.parametrize("expose", [False, True])
+def test_masked_maximum_requires_private_detach_chain(expose):
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
+
+    def fn(x, ids, keep):
+        scores = x.masked_fill(~keep, -torch.inf)
+        copy = scores.detach()
+        index = ids.view(-1, 1).expand_as(x)
+        maximum = x.new_zeros((1, 2)).scatter_reduce(0, index, copy.detach(), "amax")
+        result = (scores - maximum.index_select(0, ids)).exp()
+        return (result, copy) if expose else result
+
+    args = torch.ones(2, 2), torch.zeros(2, dtype=torch.long), torch.tensor([[True], [False]])
+    check = Interpreter(make_fx(fn)(*args), torch.float32, 4)
+    if expose:
+        with pytest.raises(ValueError, match="Nonfinite"):
+            check.run(*map(balls, args))
+    else:
+        result = check.run(*map(balls, args))
+        assert all(x.contains(1) for x in result[0])
+        assert all(x.is_zero() for x in result[1])
+
+
 def test_shifted_masked_exponential_and_scratch_pads():
     from torch.fx.experimental.proxy_tensor import make_fx
     from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls

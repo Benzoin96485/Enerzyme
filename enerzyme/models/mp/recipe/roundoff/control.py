@@ -7,7 +7,7 @@ import torch
 from torch.fx.node import map_aggregate
 
 from . import choices
-from .trace import _replay_difference, _Verify, checked_result, lift
+from .trace import _replay_difference, _Verify, capture_aten, checked_result, lift
 
 
 def _unfused_copy(model):
@@ -82,14 +82,12 @@ def _capture_control(run, arguments):
     coincide even though its promoted predictions differ. Check those
     reads and dynamic output shapes before reusing the lifted program.
     """
-    from torch.fx.experimental.proxy_tensor import make_fx
-
     def capture(*args):
         with _HostReads() as host:
             outputs = run(*args)
         return outputs, tuple(host.reads)
 
-    low = make_fx(capture, _error_on_data_dependent_ops=False)(*arguments)
+    low = capture_aten(capture, *arguments)
     graph, mapping = torch.fx.Graph(), {}
     outputs, _ = graph.graph_copy(low.graph, mapping)
     graph.output(outputs)

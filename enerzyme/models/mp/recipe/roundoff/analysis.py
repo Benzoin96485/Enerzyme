@@ -68,10 +68,8 @@ def _check_observation(interval, result):
 
 
 def _capture(model, data):
-    from torch.fx.experimental.proxy_tensor import make_fx
-
     from .choices import fix_choices
-    from .trace import _replay_difference
+    from .trace import _replay_difference, capture_aten
 
     def evaluate(x):
         out = model(dict(data, Ra=x))
@@ -79,7 +77,7 @@ def _capture(model, data):
 
     x = data["Ra"].detach().clone().requires_grad_()
     actual = tuple(t.detach().clone() for t in evaluate(x))
-    graph = make_fx(evaluate, _error_on_data_dependent_ops=False)(x)
+    graph = capture_aten(evaluate, x)
     # Retain writes even when their *return* is unused. In particular,
     # an in-place update to a slice can feed an entire residual block.
     graph.graph.eliminate_dead_code()

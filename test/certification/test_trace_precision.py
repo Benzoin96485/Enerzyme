@@ -11,6 +11,30 @@ from enerzyme import certify
 DATA = dict(Za=[1, 1], Ra=[[1., 0., 0.], [0., 0., 0.]])
 
 
+@pytest.mark.parametrize("compatibility_path", [False, True])
+def test_capture_keeps_dispatched_silu_backward_distinct_from_explicit_operations(compatibility_path):
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff.trace import _silu_backward, capture_aten
+
+    op = torch.ops.aten.silu_backward.default
+
+    def both(x, grad):
+        native = op(grad, x)
+        sigmoid = x.sigmoid()
+        explicit = grad*(sigmoid*(1+x*(1-sigmoid)))
+        return native, explicit
+
+    inputs = (torch.tensor([[1., -.2, .35], [.45, 1., .01]]), torch.tensor([[1., -.5, .2], [.1, 1., .8]]))
+    if compatibility_path:
+        graph = make_fx(both, decomposition_table={op: _silu_backward})(*inputs)
+    else:
+        graph = capture_aten(both, *inputs)
+    calls = [n.target for n in graph.graph.nodes if n.op == "call_function"]
+    assert calls.count(op) == calls.count(torch.ops.aten.sigmoid.default) == 1
+    for args in (inputs, tuple(t.flip(0) for t in inputs)):
+        assert all(torch.equal(a, b) for a, b in zip(graph(*args), both(*args), strict=True))
+
+
 class LiteralSpring(torch.nn.Module):
     def __init__(self):
         super().__init__()

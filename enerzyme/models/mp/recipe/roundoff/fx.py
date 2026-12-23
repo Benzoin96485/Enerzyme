@@ -27,9 +27,13 @@ def _masked_log_sums(nodes, mutated):
                 and n.args[0].target == aten.masked_fill.Scalar and n.args[0].args[2] == -np.inf):
             scores = n.args[0]
             peak = n.args[1].args[0]
-            source = peak.args[3]
-            if (all(u in (n, peak, source) for u in scores.users)
-                    and (source is scores or all(u is peak for u in source.users))):
+            # Tracing a detach can produce multiple detach nodes.
+            # The entire alias path must be private to this maximum.
+            reader = peak
+            source = reader.args[3]
+            while source is not scores and list(source.users) == [reader]:
+                reader, source = source, source.args[0]
+            if source is scores and all(u in (n, reader) for u in scores.users):
                 allowed.update((n, scores))
         if n.target == aten.add.Tensor or (n.target == aten.masked_fill.Scalar and n.args[2] == -np.inf):
             if all(u.target == aten.exp.default or (u.target == aten.add.Tensor and u in allowed)
@@ -119,7 +123,7 @@ def _maximum_shift(node, mutated):
     if not match(maximum, aten.scatter_reduce.two) or maximum.args[1] != 0 or maximum.args[4] != "amax":
         return False
     index, src = maximum.args[2:4]
-    if match(src, aten.detach.default):
+    while src is not scores and match(src, aten.detach.default):
         src = src.args[0]
     if src is not scores or src in mutated or ids in mutated or not match(index, aten.expand.default):
         return False
