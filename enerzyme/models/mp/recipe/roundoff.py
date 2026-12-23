@@ -93,13 +93,10 @@ def _saved_forward(graph, inputs, actual, *, caps=None):
     from .roundoff_fx import Interpreter, balls
     from .roundoff_groups import empty_maximum
 
+    from .roundoff_trace import vjp_seed
+
     nodes = list(graph.graph.nodes)
-    energy, _ = nodes[-1].args[0]
-    candidates = [n for n in nodes if n.target == torch.ops.aten.ones_like.default
-                  and n.args[0].target == torch.ops.aten.sum.default and n.args[0].args[0] is energy]
-    if len(candidates) != 1:
-        raise ValueError("Expected a unique unit seed on the summed energy.")
-    seed, = candidates
+    seed = vjp_seed(graph)
     saved = dict.fromkeys(nodes[:nodes.index(seed)])
     replay = None
 
@@ -282,7 +279,7 @@ def _split(graph, x, actual, reference, reference_bits, elementary_units, *,
 def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=False,
                      adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None,
                      joint_block_size=None, max_reference_bits=None, compare_device=None,
-                     compare_repeats=None, compare_fp64=False):
+                     compare_repeats=None, compare_fp64=False, fp64_mode="model"):
     """Enclose discrepancies from the real ATen program at a single input.
 
     By default compare only the observed outputs with the real reference.
@@ -304,6 +301,8 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     With compare_fp64, measure a promoted run and enclose its discrepancy
     from the real CPU trace. This discrepancy bounds the possible error
     of using the measured FP64 difference as a proxy on this input.
+    Use fp64_mode="trace" to replay the same ATen graph with the
+    original literal precision instead of calling a promoted module.
     """
     from flint import ctx
     from ..precision_identity import numerical_target
@@ -318,6 +317,8 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
         raise ValueError("max_reference_bits must be an integer at least as large as bits.")
     if not all(type(flag) is bool for flag in (split_vjp, adjoint_transfer, adjoint_caps, compare_fp64)):
         raise ValueError("split_vjp, adjoint_transfer, adjoint_caps and compare_fp64 must be booleans.")
+    if fp64_mode not in ("model", "trace") or (fp64_mode == "trace" and not compare_fp64):
+        raise ValueError("Use fp64_mode='model' or enable compare_fp64 with fp64_mode='trace'.")
     for label, size in (("adjoint_block_size", adjoint_block_size), ("joint_block_size", joint_block_size)):
         if size is not None and (type(size) is not int or not 1 <= size <= 256):
             raise ValueError(f"{label} must be an integer from 1 to 256.")
@@ -342,15 +343,20 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     elif compare_repeats is not None:
         raise ValueError("compare_repeats requires compare_device.")
     extra = list(comparison)
-    if compare_fp64:
-        from .roundoff_device import gap, promoted_observation
-
-        control, promoted = promoted_observation(model, data)
-        extra.append(promoted)
     with _fixed_execution():
         graph, actual = _capture(model, data)
         if any(t.dtype != x.dtype for t in actual):
             raise ValueError("Mixed output precision.")
+        if compare_fp64:
+            from .roundoff_device import gap, promoted_observation
+
+            if fp64_mode == "trace":
+                from .roundoff_trace import replay
+
+                control, promoted = replay(graph, x, actual)
+            else:
+                control, promoted = promoted_observation(model, data)
+            extra.append(promoted)
     operations = Counter(str(n.target) for n in graph.graph.nodes if n.op == "call_function")
     report = dict(scope="fixed_coordinate_ad", dtype=str(x.dtype), bits=bits, target=numerical_target(x.device),
                   torch=str(torch.__version__), device=str(x.device), operations=dict(operations),
@@ -374,7 +380,7 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
             # unknown real result is the original CPU trace at this pose.
             discrepancy = additional.pop()
             report["fp64_control"] = dict(
-                control, vs_cpu=gap(actual, promoted), vs_real=discrepancy,
+                control, mode=fp64_mode, vs_cpu=gap(actual, promoted), vs_real=discrepancy,
                 scope="Recorded FP64 comparison. The FP64 gap to the real CPU trace bounds the absolute "
                       "error of this proxy on this pose only.",
                 status="observed" if all(v["resolved"] for v in discrepancy.values()) else "undetermined",

@@ -91,6 +91,13 @@ class CertificationReport:
                 lines.append(f"Independent frame draws with replacement  {covered}/{e['frames']} frames visited")
             for key, item in self.checks.items():
                 lines.append(f"{key}  max {item['max']:.6g}  tolerance {item['threshold']}")
+        elif self.method == "trace":
+            for key, item in self.checks.items():
+                lines.append(f"{key}  estimated gap {item['frobenius']:.6g}  max component {item['max_abs']:.6g}")
+            saved = self.evidence.get("saved_forward")
+            if saved and "Fa" in self.checks:
+                lines.append(f"Fa  estimated contributions from saved operands {saved['forward']['frobenius']:.6g}"
+                             f"  reverse arithmetic {saved['reverse']['frobenius']:.6g}")
         elif self.method == "roundoff":
             lines.append(f"Real reference  {self.evidence['real_reference']['bits']} bits")
             propagated = self.evidence.get("propagated", {})

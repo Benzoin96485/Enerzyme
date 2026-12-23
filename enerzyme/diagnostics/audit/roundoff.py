@@ -49,7 +49,7 @@ def inspect(name, args, data, backend):
                      adjoint_transfer=args.adjoint_transfer, adjoint_caps=args.adjoint_caps,
                      adjoint_block_size=args.adjoint_block_size, joint_block_size=args.joint_block_size,
                      compare_device=args.compare_device, compare_repeats=args.compare_repeats,
-                     compare_fp64=args.compare_fp64)
+                     compare_fp64=args.compare_fp64, **({"fp64_mode": args.fp64_mode} if args.fp64_mode else {}))
     return dict(filled=filled, coverage=coverage(report), report=report.to_dict())
 
 
@@ -72,6 +72,7 @@ def main(argv=None):
     parser.add_argument("--max-reference-bits", type=int, help="Retry wide real references up to this precision")
     parser.add_argument("--compare-device", help="Measure cpu or cuda outputs against the real CPU trace")
     parser.add_argument("--compare-fp64", action="store_true", help="Enclose FP64 proxy error on this pose")
+    parser.add_argument("--fp64-mode", choices=("model", "trace"), help="Select a promoted module or ATen replay")
     parser.add_argument("--compare-repeats", type=int, help="Repeat device comparisons this many times")
     parser.add_argument("--elementary-units", type=int, help="Enable a conditional arithmetic model")
     parser.add_argument("--split-vjp", action="store_true", help="Separate saved-operand and backward errors")
@@ -92,6 +93,8 @@ def main(argv=None):
         parser.error("Use at least 160 bits and a reference ceiling at least as high.")
     if args.compare_repeats is not None and (args.compare_repeats < 1 or args.compare_device is None):
         parser.error("Use positive --compare-repeats with --compare-device.")
+    if args.fp64_mode and not args.compare_fp64:
+        parser.error("Use --compare-fp64 with --fp64-mode.")
     for label in ("adjoint-block-size", "joint-block-size"):
         width = getattr(args, label.replace("-", "_"))
         if width is not None and not 1 <= width <= 256:

@@ -12,6 +12,7 @@ from .roundoff_groups import cosine_guard, empty_maximum, maximum_comparisons, m
 from .roundoff_layout import Layout, _argmin, _extremum, _fresh_storage, sorted_padding
 from .roundoff_scales import RowScales
 from .roundoff_spatial import convolution, global_average, group_norm
+from .roundoff_trace import _node_format
 
 
 def _masked_log_sums(nodes, mutated):
@@ -239,15 +240,6 @@ def _normalized_path(node, mutated):
             or not np.array_equal(source, np.arange(n*r).reshape(n, r).T[None])):
         return None
     return dot, scale, add.args[1]
-
-
-def _node_format(node):
-    """A forward or backward ATen instruction has at most one real result format."""
-    formats = {t.dtype for t in torch.utils._pytree.tree_leaves(node.meta.get("val"))
-               if torch.is_tensor(t) and (t.is_floating_point() or t.is_complex())}
-    if len(formats) > 1:
-        raise ValueError(f"{node.name} has mixed result formats.")
-    return next(iter(formats), None)
 
 
 class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):

@@ -17,9 +17,10 @@ METHOD_OPTIONS = {
     "response": ("direction", "step", "seed"),
     "sensitivity": ("rotations", "seed", "resolution"),
     "rigorous": ("bits", "witness", "search_rotations", "max_response"),
+    "trace": ("split_vjp",),
     "roundoff": ("bits", "max_reference_bits", "elementary_units", "split_vjp", "adjoint_transfer",
                  "adjoint_caps", "adjoint_block_size", "joint_block_size", "compare_device",
-                 "compare_repeats", "compare_fp64"),
+                 "compare_repeats", "compare_fp64", "fp64_mode"),
 }
 METHODS = tuple(METHOD_OPTIONS)
 _BOOLEAN_OPTIONS = {*METHOD_OPTIONS["static"], "max_response", "split_vjp", "adjoint_transfer",
@@ -50,6 +51,11 @@ def _validate_options(method, options):
         _check_frame_sampling(options["frame_sampling"])
     if method == "roundoff" and options.get("compare_repeats") is not None and options.get("compare_device") is None:
         raise ValueError("compare_repeats requires compare_device.")
+    if "fp64_mode" in options:
+        if options["fp64_mode"] not in ("model", "trace"):
+            raise ValueError("Use fp64_mode='model' or 'trace'.")
+        if not (options.get("compare_fp64") or options.get("fp64_tolerance")):
+            raise ValueError("Select compare_fp64 or fp64_tolerance to use fp64_mode.")
 
 
 @contextmanager
@@ -165,10 +171,22 @@ def _risk(model, data, fields, tolerance, *, reference=None, change_tolerance=No
                                checks, evidence, [evidence["assumption"]])
 
 
+def _trace(model, data, fields, *, split_vjp=False):
+    from ..models.mp.recipe.roundoff_trace import estimate_roundoff
+
+    inputs = {k: v.float() if hasattr(v, "dtype") and v.is_floating_point() else v for k, v in data.items()}
+    report = estimate_roundoff(model, inputs, split_vjp=split_vjp)
+    return CertificationReport(
+        "trace", "estimated", "One CPU pose, FP32 vs FP64 replay of the recorded forward and coordinate VJP",
+        {key: report["estimated"][key] for key in fields}, report,
+        ["An empirical difference in model units. It gives no upper bound against exact arithmetic."],
+    )
+
+
 def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp=False,
               adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None,
               joint_block_size=None, max_reference_bits=None, compare_device=None, compare_repeats=None,
-              compare_fp64=False):
+              compare_fp64=False, fp64_mode="model"):
     from ..models.mp.recipe import analyze_roundoff
     from ..models.mp.recipe.precision_report import _format
 
@@ -181,7 +199,7 @@ def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp
                                   split_vjp=split_vjp, adjoint_transfer=adjoint_transfer, adjoint_caps=adjoint_caps,
                                   adjoint_block_size=adjoint_block_size, joint_block_size=joint_block_size,
                                   max_reference_bits=max_reference_bits, compare_device=compare_device,
-                                  compare_repeats=compare_repeats, compare_fp64=compare_fp64)
+                                  compare_repeats=compare_repeats, compare_fp64=compare_fp64, fp64_mode=fp64_mode)
     checks = {field: {"observed": report["observed"][field]} for field in fields}
     propagated = report.get("propagated", {})
     if propagated.get("status") == "conditional":
@@ -342,7 +360,8 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     and risk accept fp64_tolerance for an extra comparison on the candidate's
     stored tensors and inputs. Response accepts direction, step and seed.
     Sensitivity accepts rotations, seed and resolution. Rigorous checks
-    accept bits, witness, search_rotations and max_response. Roundoff accepts
+    accept bits, witness, search_rotations and max_response. Trace estimates
+    FP32 arithmetic differences on CPU, with optional split_vjp. Roundoff accepts
     bits, max_reference_bits, elementary_units, split_vjp, adjoint_transfer, adjoint_block_size,
     joint_block_size, adjoint_caps, compare_fp64, compare_device and compare_repeats. See the certification guide for
     assumptions and supported source programs.
@@ -386,6 +405,8 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
                 report = _risk(model, data, fields, limits, **options)
             elif method == "roundoff":
                 report = _roundoff(model, data, fields, **options)
+            elif method == "trace":
+                report = _trace(model, data, fields, **options)
             elif method == "sensitivity":
                 report = _sensitivity(model, data, fields, **options)
             elif method == "response":
