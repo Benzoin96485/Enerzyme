@@ -631,14 +631,26 @@ share the arithmetic assumptions above. They have no hypothesis about
 the observed forward values. Add ``--adjoint-block-size`` separately to
 compare with the saved-operand experiment.
 
-The joint pass ignores trailing singleton dimensions when identifying
-the innermost channels. At width 32, both :math:`(6,64)` and
+The joint pass ignores trailing singleton dimensions used to broadcast
+a gate. At width 32, both :math:`(6,64)` and
 :math:`(6,64,1)` give twelve blocks of 32. A view inserted to
 broadcast a gate therefore preserves the same directional information.
 The pass folds further axes only when they fit in full within the
 block. Shape :math:`(6,8,5,1)` at width 32 gives 48 blocks of five.
-This keeps repeated groups aligned as their uncertainty
-feeds later nonlinearities. The two passes record their partitions as
+
+A batched dot product can also end in a singleton dimension. Consider
+:math:`y_{hi}=\sum_c x_{hic}w_{hc}` with fixed :math:`w`. When adjacent
+rows of :math:`x` draw from disjoint input blocks, the contraction
+has already consumed the channels. The pass keeps these rows separate
+if they do not fit together in one block. For example, a projection
+from :math:`(4,72,8)` to :math:`(4,72,1)` can give 288 scalar blocks
+at width 32. If a transpose has placed channels from a shared input
+block on adjacent rows, the pass can still group them. This decision
+uses the recorded sources, including through copies and transposes.
+It changes the enclosure and its cost. It leaves the computed forces
+unchanged.
+
+The two passes record their partitions as
 ``whole_axes`` and ``contiguous`` under ``ellipsoids.partition``.
 Neither grouping assumes independence between blocks.
 

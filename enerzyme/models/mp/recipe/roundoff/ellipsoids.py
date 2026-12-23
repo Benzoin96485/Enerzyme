@@ -77,20 +77,43 @@ def _source_rows(shape, x, coefficient, targets):
             yield ((int(indices[k]) % size, src.flat[k], weight.flat[k]) for k in order[first:last])
 
 
+def _separate_dots(sources):
+    """Do adjacent projected rows draw from disjoint input blocks?"""
+    if len(sources) != 1:
+        return False
+    slots, _, side = sources[0]
+    if not isinstance(side, str) or side != "right":
+        return False
+    # A fixed right multiplier contracts each row of the left operand.
+    # After a transpose those rows can still be channels of the same
+    # block. Inspect the actual provenance, independent of memory layout.
+    for matrix in slots.reshape(-1, *slots.shape[-2:]):
+        previous = set()
+        for row in matrix:
+            origins = {s.row for s in row if isinstance(s, Slot)}
+            if not previous.isdisjoint(origins):
+                return False
+            previous = origins
+    return True
+
+
 def _blocks(shape, width, sources, *, whole_axes=False):
     """Stream contiguous output groups, including split channel dimensions.
 
     A transpose can leave a magnetic component or a singleton on the
     last axis. The saved-operand transfer fills blocks across trailing
-    axes. In the joint pass, trailing singleton axes leave the channel
-    partition unchanged. Fold additional axes only if they fit intact,
-    keeping each group aligned with its repeated nonlinear operations.
+    axes. In the joint pass, a singleton added to broadcast a gate
+    leaves the channel partition unchanged. Scalar projections with
+    distinct input blocks already consume the channels of each row.
+    Fold their row axis only if it fits intact, as for any further axis.
     Both preserve the leading axis of a matrix or higher-rank tensor.
     """
     inner = shape[-1] if shape else 1
     span = inner
     for extent in reversed(shape[1:-1]):
-        if span >= width or (whole_axes and span > 1 and span * extent > width):
+        if span >= width:
+            break
+        if whole_axes and span * extent > width and (span > 1 or _separate_dots(sources)):
             break
         span *= extent
     rows = [_source_rows(shape, *spec) for spec in sources]

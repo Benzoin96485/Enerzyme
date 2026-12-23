@@ -576,3 +576,47 @@ def test_singleton_gate_views_preserve_the_channel_partition_and_pullback(width)
         direct = evaluate(0)
         assert direct[0][0] == min(width, 9)
         assert evaluate(1) == evaluate(2) == direct
+
+
+@pytest.mark.parametrize("width", [2, 4, 8])
+def test_rowwise_scalar_projection_matches_individual_dots(width):
+    from enerzyme.models.mp.recipe.roundoff.fx import balls
+    from enerzyme.models.mp.recipe.roundoff.joint import Joint
+
+    x = torch.arange(2*9*8, dtype=torch.float32).reshape(2, 9, 8)/32
+    weights = torch.linspace(-1, 1, 16).reshape(2, 8, 1)
+
+    def evaluate(a, b):
+        graph = make_fx(lambda z: torch.bmm(z + .375, b))(a)
+        engine = Joint(graph, a.dtype, 4, width)
+        out = engine.run(balls(a))
+        assert all(v.slot.row.size == 1 for v in out.flat)
+        return [v.rad() for v in out.flat], list(engine.reverse(out)[0].flat)
+
+    with flint.ctx.workprec(192):
+        rows = evaluate(x, weights)
+        assert rows == evaluate(x.reshape(18, 1, 8), weights.repeat_interleave(9, dim=0))
+
+
+def test_projection_of_shared_coefficients_can_still_group_output_channels():
+    from enerzyme.models.mp.recipe.roundoff.fx import balls
+    from enerzyme.models.mp.recipe.roundoff.joint import Joint
+
+    x = torch.arange(16, dtype=torch.float32).reshape(2, 8, 1)
+    matrix = torch.linspace(-1, 1, 2*9*8).reshape(2, 9, 8)
+    graph = make_fx(lambda z: torch.bmm(matrix, z + .375))(x)
+    with flint.ctx.workprec(192):
+        out = Joint(graph, x.dtype, 4, 4).run(balls(x))
+        assert [v.slot.row.size for v in out.flat] == ([4]*8 + [1])*2
+
+
+def test_transposed_channel_reduction_preserves_shared_source_blocks():
+    from enerzyme.models.mp.recipe.roundoff.fx import balls
+    from enerzyme.models.mp.recipe.roundoff.joint import Joint
+
+    x = torch.arange(2*3*9, dtype=torch.float32).reshape(2, 3, 9)/32
+    weights = torch.linspace(-1, 1, 6).reshape(2, 3, 1)
+    graph = make_fx(lambda z: torch.bmm((z + .375).transpose(1, 2).contiguous(), weights))(x)
+    with flint.ctx.workprec(192):
+        out = Joint(graph, x.dtype, 4, 4).run(balls(x))
+        assert [v.slot.row.size for v in out.flat] == ([4]*8 + [1])*2
