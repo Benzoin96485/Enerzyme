@@ -1,4 +1,4 @@
-"""Minimal real-space MACE-POLAR rotation control, also runnable without Enerzyme."""
+"""Real-space rotation control. Run the publisher path from the checkout in the MACE environment."""
 
 import argparse
 from importlib.metadata import version
