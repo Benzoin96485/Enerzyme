@@ -290,6 +290,10 @@ that run, so the conditional comparison is unavailable.
   and bounds the reverse arithmetic. The comparison uses the tightest
   available bound with that scope. It excludes extra assumptions on
   the observed intermediate adjoint magnitudes.
+* If the full arithmetic check succeeds but the optional split fails
+  on a frame, its total still counts. The unavailable parts appear as
+  ``unavailable``. Requesting a split budget on a file recorded without
+  the split raises an error.
 
 In Python use the same limits on a report in memory or a file.
 

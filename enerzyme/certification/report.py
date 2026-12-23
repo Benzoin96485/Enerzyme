@@ -31,9 +31,12 @@ def _compare_error(row, key, threshold):
     split = key in ("forward_Fa", "reverse_Fa") and row.method != "vjp"
     if split:
         part = key.split("_")[0]
-        if "Fa" not in row.checks or part not in saved:
+        # A failed optional cut is recorded separately from a successful
+        # full trace. Count that frame even if its split is unavailable.
+        failed = row.method == "roundoff" and saved.get("status") == "unknown"
+        if "Fa" not in row.checks or (part not in saved and not failed):
             raise ValueError(f"Missing {key}. Request Fa with --split-vjp.")
-        gap = saved[part]
+        gap = None if failed else saved[part]
     elif key.startswith("dispatch_"):
         name = key.removeprefix("dispatch_")
         if row.method != "trace" or name not in row.checks or name not in row.evidence.get("dispatch", {}):

@@ -321,6 +321,35 @@ def test_standalone_and_partial_summaries_keep_separate_scopes(tmp_path, capsys)
         summarize_reports(path, error_budget={"Fa": .005})
 
 
+def test_missing_split_on_one_frame_keeps_total_and_preserves_denominator(tmp_path):
+    from enerzyme.certification import CertificationReport, summarize_reports
+    from enerzyme.certification.journal import _digest
+
+    path = tmp_path / "partial.jsonl"
+    with path.open("w") as out:
+        for frame, saved in enumerate((
+            dict(status="unknown", reason="No verified seed."),
+            dict(forward=dict(frobenius=.001), reverse=dict(frobenius=.003)),
+        )):
+            report = CertificationReport(
+                "roundoff", "observed", "one pose",
+                {"Fa": dict(observed=dict(frobenius=.004, resolved=True))},
+                {"saved_forward": saved},
+                metadata=dict(frame=frame, graph_sha256="a"*64, request_sha256="9"*64),
+            )
+            report.metadata["record_sha256"] = _digest(report.to_dict())
+            print(report.to_json(), file=out)
+    result = summarize_reports(path, error_budget=dict(Fa=.005, forward_Fa=.005, reverse_Fa=.005))
+    budget = result["error_budget"]
+    assert budget["Fa"]["observed"] == {"within": dict(count=2, first_frame=0)}
+    for field in ("forward_Fa", "reverse_Fa"):
+        assert budget[field]["observed"] == {"unavailable": dict(count=1, first_frame=0),
+                                             "within": dict(count=1, first_frame=1)}
+    assert budget["reverse_Fa"]["conditional_on_saved_forward"] == {
+        "unavailable": dict(count=2, first_frame=0)}
+    assert result["maxima"]["Fa.reverse.observed_upper"]["count"] == 1
+
+
 def test_saved_rotation_budgets_preserve_exact_boundaries_and_reject_statistical_reuse():
     from math import nextafter
     from enerzyme.certification import CertificationReport
