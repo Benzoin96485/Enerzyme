@@ -253,7 +253,9 @@ def test_attention_triton_qk_matches_qk_alpha_module_on_cuda():
     not _cuda_triton_ready(), reason="CUDA and Triton required",
 ))])
 def test_sparse_dispatch_values_and_double_gradients(device, dtype):
+    from enerzyme._execution import execution
     from enerzyme.models.e2former import triton_sparse as sparse
+    from enerzyme.models.mp.equivariant import kernels
 
     generator = torch.Generator(device=device).manual_seed(401)
     def field(*shape):
@@ -280,6 +282,10 @@ def test_sparse_dispatch_values_and_double_gradients(device, dtype):
         torch.testing.assert_close(got, want, rtol=2e-4 if dtype == torch.float32 else 1e-12,
                                    atol=2e-4 if dtype == torch.float32 else 1e-12)
     assert callable(sparse.sparse_qk) and callable(sparse.sparse_v_agg)
+
+    with execution(deterministic=True):
+        assert not kernels._use_kernel(True, query)
+        torch.testing.assert_close(evaluate(True), evaluate(False), rtol=0, atol=0)
 
 
 @pytest.mark.skipif(torch.cuda.device_count() < 2 or not _cuda_triton_ready(),

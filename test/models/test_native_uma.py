@@ -19,6 +19,7 @@ def test_shared_bias_expert_mixture():
 
 
 def test_streamed_esen_energy_and_coordinate_vjp():
+    from enerzyme._execution import execution
     from enerzyme.models.esen.uma_edges import PackedConvolution
     from enerzyme.models.presets.uma import uma_omol
 
@@ -43,6 +44,14 @@ def test_streamed_esen_energy_and_coordinate_vjp():
     model.embed.tile_edges = 5
     for observed, expected in zip(evaluate(), reference):
         torch.testing.assert_close(observed, expected, rtol=3e-5, atol=1e-6)
+    with execution(deterministic=True):
+        streamed = evaluate()
+        # A model packed before the request must still avoid fused scatter.
+        model.embed.element_types = torch.arange(10)
+        model.embed.num_types = 10
+        for block in model.blocks:
+            block.module.packed_plan.table = object()
+        torch.testing.assert_close(evaluate(), streamed, rtol=0, atol=0)
 
 
 @pytest.mark.skipif("ENERZYME_UMA_CHECKPOINT" not in os.environ, reason="requires the public UMA checkpoint")

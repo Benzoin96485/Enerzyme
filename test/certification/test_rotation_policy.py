@@ -344,6 +344,27 @@ def test_replay_checks_options_and_completed_evidence():
             apply_rotation_precision(model, altered)
 
 
+def test_cuda_policy_binds_kernel_context_and_triton_version(monkeypatch):
+    from enerzyme.models.mp import fusion_cost, precision_identity
+    from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
+
+    # Exercise the replay guard even on a CPU-only runner.
+    monkeypatch.setattr(fusion_cost, "target", lambda device: dict(device="cuda"))
+    original = precision_identity._version
+    monkeypatch.setattr(precision_identity, "_version", lambda key: "initial" if key == "triton" else original(key))
+    model = Harmonic().eval()
+    _, report = compile_rotation_precision(model, DATA, **OPTIONS)
+    assert report["source"]["target"]["triton"] == "initial"
+    with md_inference_kernels(False), pytest.raises(ValueError, match="target"):
+        apply_rotation_precision(model, report)
+    with md_inference_kernels(True, edge_limit=64), pytest.raises(ValueError, match="target"):
+        apply_rotation_precision(model, report)
+    apply_rotation_precision(model, report)
+    monkeypatch.setattr(precision_identity, "_version", lambda key: "changed")
+    with pytest.raises(ValueError, match="target"):
+        apply_rotation_precision(model, report)
+
+
 def test_replay_detects_semantic_change_on_equal_weights():
     from dataclasses import replace
 

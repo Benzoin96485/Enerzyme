@@ -462,10 +462,15 @@ def apply_rotation_precision(model, report):
     """
     if isinstance(report, dict) and report.get("format") == "enerzyme.rotation_precision.v1":
         raise ValueError("Re-run precision selection. The older policy could round an exceedance down to a tie.")
-    if (not isinstance(report, dict) or report.get("format") != _FORMAT or report.get("status") != "statistical_pass"
-            or report.get("source") != _identity(model)):
+    valid = (isinstance(report, dict) and report.get("format") == _FORMAT
+             and report.get("status") == "statistical_pass" and isinstance(report.get("source"), dict))
+    current = _identity(model) if valid else None
+    if not valid or report["source"] != current:
+        changed = [key for key in current if report["source"].get(key) != current[key]] if valid else []
+        detail = f" Changed fields include {', '.join(changed)}." if changed else ""
         raise ValueError("Expected a successful policy for these model tensors, program and device. "
-                         "Check the runtime settings, including deterministic algorithms, and recalibrate if needed.")
+                         "Check the runtime settings, including deterministic algorithms, and recalibrate if needed."
+                         + detail)
     if report.get("policy_sha256") != policy_digest(report):
         raise ValueError("The precision report was edited or is incomplete. Re-run calibration.")
     selected = [row for row in report["candidates"] if row["name"] == report["selected"]]

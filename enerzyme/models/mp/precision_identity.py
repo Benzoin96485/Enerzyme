@@ -14,15 +14,18 @@ import torch
 
 
 @cache
+def _version(package):
+    try:
+        return version(package)
+    except PackageNotFoundError:
+        return None
+
+
+@cache
 def _versions():
     packages = ("enerzyme", "numpy", "scipy", "ase", "e3nn", "torch-scatter", "torch-geometric")
-    result = dict(python=platform.python_version(), torch=str(torch.__version__))
-    for key in packages:
-        try:
-            result[key] = version(key)
-        except PackageNotFoundError:
-            result[key] = None
-    return result
+    return dict(python=platform.python_version(), torch=str(torch.__version__),
+                **{key: _version(key) for key in packages})
 
 
 def runtime():
@@ -37,7 +40,11 @@ def numerical_target(device):
     info = target(device)
     info["deterministic_warn_only"] = torch.is_deterministic_algorithms_warn_only_enabled()
     if info["device"] == "cuda":
+        from .nn.md_kernels import md_kernel_settings
+
         info.update(
+            triton=_version("triton"),
+            md_kernels=md_kernel_settings(),
             cudnn=torch.backends.cudnn.version(),
             cudnn_benchmark=torch.backends.cudnn.benchmark,
             cudnn_deterministic=torch.backends.cudnn.deterministic,

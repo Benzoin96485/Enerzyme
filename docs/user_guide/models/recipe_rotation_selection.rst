@@ -295,6 +295,19 @@ still has no worst-case guarantee against real arithmetic.
 Keep ``--deterministic`` consistent during policy selection,
 verification and use. On CUDA, follow the device example in
 :doc:`recipe_trace`. Execution settings are part of the replay check.
+For example, the CUDA target records the installed Triton version and
+whether a calculator explicitly enabled or disabled MD kernels. A
+change in these settings requires a fresh selection. When you see
+``target`` in a mismatch message, compare ``source.target`` in the
+report with the settings of the current process.
+
+Some fast kernels add contributions to the same gradient in an
+unspecified order. With ``--deterministic``, sparse query/key and value
+attention, fixed-graph Cartesian messages and packed UMA skip the
+affected kernels. This can change timing, memory use and the last
+digits of the result. Evaluate repeated calls with the same inputs and
+device before relying on a custom kernel. A reproducible run alone
+cannot establish a worst-case rounding error bound.
 
 Try a finer spherical grid
 ---------------------------

@@ -52,6 +52,21 @@ def test_invalid_layouts():
         HeadBanks(((11,), (6,)), 3)
 
 
+def test_prebuilt_csr_checks_determinism_only_for_atomic_paths():
+    from enerzyme._execution import execution
+
+    x = torch.tensor([0, 1])
+    graph = FrozenCSR(x, x, 2)
+    graph.backend = object()  # inspect dispatch without executing a CUDA kernel
+    values = x.float()
+    assert graph.use_triton(values, atomic=True) == (not torch.are_deterministic_algorithms_enabled())
+    with execution(deterministic=True):
+        assert not graph.use_triton(values, atomic=True)
+        assert graph.use_triton(values)
+        with pytest.raises(ValueError, match="FP32"):
+            graph.use_triton(values.double(), atomic=True)
+
+
 CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton CUDA")
 
 
