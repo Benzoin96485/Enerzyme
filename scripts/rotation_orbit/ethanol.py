@@ -167,15 +167,60 @@ def load(path, checkpoint, *, family="v3"):
     return data, model
 
 
+def export(path, checkpoint, output, *, family="v3"):
+    """Make the trained example usable with the ordinary Enerzyme commands."""
+    from tempfile import TemporaryDirectory
+
+    import yaml
+
+    from enerzyme.certification import load_model
+    from enerzyme.certification.inputs import model_digest
+    from enerzyme.models.mp.recipe.ir import load_model_document
+
+    data, source = load(path, checkpoint, family=family)
+    config, entry = load_model_document(RECIPES[family])
+    entry["build_params"].update(dim_embedding=WIDTH, optimize=True)
+    output = Path(output)
+    if output.exists():
+        raise FileExistsError(output)
+    with TemporaryDirectory(dir=output.parent) as staging:
+        folder = Path(staging) / "audit"
+        folder.mkdir()
+        model = folder / "model.yaml"
+        model.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf8")
+        tensors = model_digest(source)
+        if model_digest(load_model(model, checkpoint=checkpoint)) != tensors:
+            raise ValueError("The exported model changed the weights or evaluation tables.")
+        frames = folder / "validation.jsonl"
+        with frames.open("x", encoding="utf8") as file:
+            for i in range(TRAIN, TRAIN + VALIDATION):
+                x, _ = batch(data, [i])
+                # The public molecular graph builder uses this same ordered
+                # complete graph with zero offsets for each molecule.
+                values = {k: x[k].tolist() for k in ("Za", "Ra")}
+                print(json.dumps(values, allow_nan=False), file=file)
+        info = dict(family=family, checkpoint=digest(checkpoint), tensors=tensors, data=digest(path),
+                    config=digest(model), validation=digest(frames), ids=data["ids"][TRAIN:].tolist(),
+                    mean=data["mean"], scale=data["scale"], units=["kcal/mol", "kcal/mol/Å"])
+        (folder / "metadata.json").write_text(json.dumps(info, allow_nan=False, indent=2)+"\n", encoding="utf8")
+        folder.rename(output)
+    return info
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["prepare", "train"])
+    parser.add_argument("command", choices=["prepare", "train", "export"])
     parser.add_argument("source", type=Path)
-    parser.add_argument("output", type=Path)
-    parser.add_argument("--recipe", choices=RECIPES, help="train the two-block V2 or V3 control (default v3)")
+    parser.add_argument("output", type=Path, help="new directory for export, file for prepare or train")
+    parser.add_argument("--checkpoint", type=Path, help="trained weights, required for export")
+    parser.add_argument("--recipe", choices=RECIPES, help="two-block V2 or V3 control (default v3)")
     args = parser.parse_args()
     torch.set_num_threads(1)
-    if args.command == "prepare":
+    if (args.command == "export") != (args.checkpoint is not None):
+        parser.error("Use --checkpoint with export only. Export requires a checkpoint.")
+    if args.command == "export":
+        result = export(args.source, args.checkpoint, args.output, family=args.recipe or "v3")
+    elif args.command == "prepare":
         if args.recipe:
             parser.error("Use the same prepared data for both recipes. Select --recipe when training.")
         result = prepare(args.source, args.output)

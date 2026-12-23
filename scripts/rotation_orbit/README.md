@@ -10,6 +10,16 @@ It covers data checks, fitting, rotation certificates, table precision,
 CPU rounding, coupled dropout masks and CPU or CUDA mixed derivatives.
 The dataset and checkpoint stay outside the source distribution.
 
+For a fitted model, export the matching config and the 50 validation
+frames, then use the standard commands. Use `--recipe v2` with a V2 fit.
+The public commands print normalized differences. Multiply them by
+`scale` from `metadata.json` for this experiment's physical units.
+
+```bash
+python -m scripts.rotation_orbit.ethanol export ethanol.pt audit --recipe v3 --checkpoint model.pt
+enerzyme certify audit/model.yaml --checkpoint model.pt --dataset audit/validation.jsonl --method sampled --pairs 4
+```
+
 For [EquiformerV2 and EFA](../../docs/user_guide/models/recipe_nonpolynomial.rst)
 the same interpreter reads the explicit grid activation or plane-wave rule.
 The following controls vary the local and world resolutions together

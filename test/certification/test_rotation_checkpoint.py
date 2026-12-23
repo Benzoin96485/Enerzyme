@@ -1,5 +1,7 @@
 """Offline development audits use a tiny synthetic graph in CI."""
 
+import json
+
 import numpy as np
 import pytest
 import torch
@@ -76,6 +78,39 @@ def test_development_checkpoint_identifies_recipe_and_preserves_original_grid(ex
     assert changes["quadrature"] and not changes["unmatched"]
     assert torch.equal(before["Fa"], ethanol.forward(restored, x)["Fa"])
     assert torch.isfinite(ethanol.forward(refined, x)["Fa"]).all()
+
+
+@pytest.mark.parametrize("family", ["v2", "v3"])
+def test_export_for_ordinary_checkpoint_commands_preserves_inputs_and_weights(example, tmp_path, family):
+    from enerzyme.certification import load_model, molecular_graph
+    from enerzyme.certification.frames import frames
+
+    x, _ = example
+    count = ethanol.TRAIN + ethanol.VALIDATION
+    coords = x["Ra"].repeat(count, 1, 1)
+    coords[-1, 0, 1] += .01
+    path, checkpoint, folder = tmp_path / "data.pt", tmp_path / "model.pt", tmp_path / "audit"
+    torch.save(dict(z=x["Za"], coords=coords, ids=torch.arange(count), energies=torch.zeros(count),
+                    forces=torch.zeros_like(coords), mean=2., scale=5.), path)
+    source = ethanol.recipe(family=family)
+    meta = dict(config=ethanol.digest(ethanol.RECIPES[family]), data=ethanol.digest(path),
+                channels=ethanol.WIDTH, source=ethanol.SOURCE, family=family)
+    torch.save(dict(metadata=meta, state=source.state_dict()), checkpoint)
+    info = ethanol.export(path, checkpoint, folder, family=family)
+    assert json.loads((folder / "metadata.json").read_text()) == info
+    assert info["ids"] == list(range(ethanol.TRAIN, count))
+    assert info["scale"] == 5. and info["mean"] == 2.
+    model = load_model(folder / "model.yaml", checkpoint=checkpoint)
+    items = list(frames(folder / "validation.jsonl", None, True))
+    assert len(items) == ethanol.VALIDATION
+    for offset, frame in (items[0], items[-1]):
+        graph = molecular_graph(frame)
+        expected = dict(x, Ra=coords[ethanol.TRAIN+offset])
+        for k in ("Ra", "Za", "idx_i", "idx_j", "offsets"):
+            assert torch.equal(graph[k], expected[k])
+        assert torch.equal(ethanol.forward(source, expected)["Fa"], ethanol.forward(model, graph)["Fa"])
+    with pytest.raises(FileExistsError):
+        ethanol.export(path, checkpoint, folder, family=family)
 
 
 def test_identical_weights_and_mixed_gradients(example):

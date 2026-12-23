@@ -158,6 +158,61 @@ For these weights, the main effect comes from sampling the global
 nonlinearity. A tighter rotation tolerance and a tighter prediction
 change tolerance can conflict. Set both before selecting a policy.
 
+Take the fitted model into the installed commands
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The stock YAML uses a wider network than the experiment. Export its
+16-channel config and the 50 validation structures to a new directory.
+The exporter reloads the actual checkpoint through the public loader
+and compares every parameter and evaluation buffer. Keep the original
+checkpoint. The exported directory only contains text files.
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit.ethanol export ethanol.pt audit-v2 --recipe v2 --checkpoint v2.pt
+   enerzyme certify audit-v2/model.yaml --checkpoint v2.pt --dataset audit-v2/validation.jsonl \
+     --method sampled --pairs 4 --seed 812
+
+For V3 use ``--recipe v3 --checkpoint model.pt`` and a fresh output
+directory. See ``metadata.json`` for the data indices and scale.
+The installed commands return **model units**. For this standardized
+fit, multiply energy and force **differences** by
+:math:`\sigma\simeq26.904` to get kcal/mol and kcal/mol/Å respectively.
+Divide physical tolerances by the same number before passing them in.
+The energy mean cancels in a difference.
+
+For example, try two higher integration orders on frames 0 and 1.
+Keep frames 2 through 4 for validation only. Here we deliberately
+allow the prediction to move by about 0.19 kcal/mol and 1 kcal/mol/Å
+to illustrate the trade-off. Both rotation limits are about 0.001 in
+their respective physical units. Choose the limits for your application
+before looking at validation results.
+
+.. code-block:: bash
+
+   enerzyme precision audit-v2/model.yaml --checkpoint v2.pt \
+     --dataset audit-v2/validation.jsonl --frames 0 1 --holdout-frames 2 3 4 \
+     --tolerance E=3.7e-5 --tolerance Fa=3.7e-5 --change-tolerance E=0.007 --change-tolerance Fa=0.037 \
+     --quadrature-order 17 --quadrature-order 23 --no-downcast --frame-sampling uniform \
+     --output v2-policy.json
+
+An unsuccessful search exits with status 1. Read the reasons in
+``v2-policy.json`` and keep the original weights. If a policy passes,
+reload it and draw fresh pairs on the larger validation set.
+
+.. code-block:: bash
+
+   enerzyme certify audit-v2/model.yaml --checkpoint v2.pt --dataset audit-v2/validation.jsonl \
+     --method risk --all-frames --joint-frames --frame-sampling uniform --seed 812 \
+     --precision-policy v2-policy.json --tolerance E=3.7e-5 --tolerance Fa=3.7e-5 \
+     --change-tolerance E=0.007 --change-tolerance Fa=0.037 --require-statistical-pass \
+     --output v2-repeat.jsonl
+
+This tests mean risk over a uniform draw from the supplied frames.
+Some frames can remain unvisited. Omit ``--frame-sampling uniform``
+to check every frame for every pair. A new grid can also change
+agreement with reference labels. Evaluate that separately before use.
+
 Compare rotations and table construction
 ----------------------------------------
 
