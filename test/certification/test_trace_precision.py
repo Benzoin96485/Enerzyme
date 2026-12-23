@@ -573,6 +573,37 @@ def _fragments(x):
     return dict(Za=[1]*4, Ra=[[0., 0., 0.], [float(x), 0., 0.], [10., 0., 0.], [11., 0., 0.]])
 
 
+def test_fragment_import_is_isolated_but_a_random_fit_is_rejected(monkeypatch):
+    import random
+    from sklearn.cluster import KMeans
+    from enerzyme.models.layers import fragments
+
+    load, fit = fragments.import_module, KMeans.fit_predict
+    imports = []
+
+    def first_import(name):
+        imports.append(name)
+        random.getrandbits(24)
+        return load(name)
+
+    def random_fit(self, *args, **kwargs):
+        random.random()
+        return fit(self, *args, **kwargs)
+
+    monkeypatch.setattr(fragments, "import_module", first_import)
+    model = FragmentSpring().eval()
+    fragments._cluster_backend.cache_clear()
+    initial = random.getstate()
+    r = certify(model, _fragments(1.), method="trace")
+    assert r.checks["Fa"]["frobenius"] == 2.
+    assert imports == ["sklearn.cluster"] and random.getstate() == initial
+    monkeypatch.setattr(KMeans, "fit_predict", random_fit)
+    fragments._cluster_backend.cache_clear()
+    with pytest.raises(ValueError, match="consumes random numbers"):
+        certify(model, _fragments(1.), method="trace")
+    assert random.getstate() == initial
+
+
 def test_discrete_labels_are_measured_again_for_every_pose():
     from enerzyme import certify_frames
 

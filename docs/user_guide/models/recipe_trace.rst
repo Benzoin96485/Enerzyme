@@ -62,6 +62,20 @@ recapture stop the check. Discrete labels held fixed for a comparison
 are identified in ``evidence.fixed_choices`` when present. Changing
 those labels is a separate source of error.
 
+For a model that assigns fragments online, the fit runs again on every
+pose. The FP64 control uses that pose's integer labels. Check
+``labels_sha256`` under ``fixed_choices`` to see if the labels changed
+between frames. Identical labels do not guarantee identical centroids.
+The trace cannot freeze a floating-point centroid as a discrete choice.
+
+Fixed-execution checks compare the Python, NumPy and PyTorch random
+states. Run them separately from other work that uses these generators
+in the same process. If the check reports random draws, verify that
+dropout is off and the assignment uses an explicit seed. The built-in
+fragment layer preserves Python's random state across its first import
+of the clustering library. Actual draws by the model or the fit are
+still visible to the check.
+
 For interruption recovery add ``--resume`` to the same command. To
 inspect a few frames in Python without writing a report, use
 

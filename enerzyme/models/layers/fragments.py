@@ -11,6 +11,9 @@ before differentiating the atom–fragment geometry.
 
 from __future__ import annotations
 
+from functools import cache
+from importlib import import_module
+import random
 from typing import Optional, Tuple
 
 import torch
@@ -59,19 +62,30 @@ def single_linkage_ids(Ra: Tensor, batch_seg: Tensor, min_nodes_per_group: int =
     return labels
 
 
-@torch.library.custom_op("enerzyme::fit_fragments", mutates_args=())
-def _fit_fragments(positions: Tensor, n_clusters: int, seed: int, spectral: bool) -> Tuple[Tensor, Tensor]:
-    """Fit discrete sklearn labels on detached coordinates, outside tensor autodiff."""
+@cache
+def _cluster_backend():
+    # A cold sklearn.cluster import can pull in rich.style, which draws
+    # a random id. Isolate only the import. Construction and fitting stay
+    # visible to the fixed-execution checks, including on the first pose.
+    state = random.getstate()
     try:
         from sklearn import __version__ as sklearn_version
-        from sklearn.cluster import KMeans, SpectralClustering
+
+        return sklearn_version, import_module("sklearn.cluster")
     except ImportError as exc:
         raise ImportError("Online fragment assignment requires scikit-learn. "
                           "Supply precomputed cluster_ids for offline fragments.") from exc
+    finally:
+        random.setstate(state)
 
+
+@torch.library.custom_op("enerzyme::fit_fragments", mutates_args=())
+def _fit_fragments(positions: Tensor, n_clusters: int, seed: int, spectral: bool) -> Tuple[Tensor, Tensor]:
+    """Fit discrete sklearn labels on detached coordinates, outside tensor autodiff."""
+    sklearn_version, cluster_backend = _cluster_backend()
     xyz = positions.cpu().numpy()
     if spectral:
-        model = SpectralClustering(
+        model = cluster_backend.SpectralClustering(
             n_clusters=n_clusters, random_state=seed, affinity="nearest_neighbors",
             n_neighbors=min(10, len(xyz) - 1), eigen_solver="arpack", assign_labels="kmeans",
         )
@@ -83,8 +97,8 @@ def _fit_fragments(positions: Tensor, n_clusters: int, seed: int, spectral: bool
         return ids, torch.stack(centers)
     from .fragment_seeds import fragment_initializer
 
-    model = KMeans(n_clusters=n_clusters, random_state=seed, n_init=10,
-                   init=fragment_initializer(sklearn_version))
+    model = cluster_backend.KMeans(n_clusters=n_clusters, random_state=seed, n_init=10,
+                                   init=fragment_initializer(sklearn_version))
     ids = torch.as_tensor(model.fit_predict(xyz), dtype=torch.long, device=positions.device)
     centers = torch.as_tensor(model.cluster_centers_, dtype=positions.dtype, device=positions.device)
     return ids, centers
