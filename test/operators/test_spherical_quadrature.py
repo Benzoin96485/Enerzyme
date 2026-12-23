@@ -329,3 +329,44 @@ def test_circle_projection_agrees_with_independent_finite_fourier_average():
     angle = torch.tensor(0.731, dtype=torch.double)
     _, speed = torch.autograd.functional.jvp(orbit, angle, torch.ones_like(angle))
     assert product_bound(s, p, 2, 2)["unit_twist_bound"] == pytest.approx(speed.norm().item(), rel=1e-13)
+
+
+@pytest.mark.parametrize("normalization", ["component", "norm"])
+def test_explicit_lebedev_order_and_precision_are_paired(normalization):
+    from enerzyme.models.mp.equivariant.s2.lebedev import S2LebedevProjector
+    from enerzyme.models.mp.recipe import build_recipe, check_recipe
+
+    spec = _world(["act", "mul", "grid", "grid"], shape=None)
+    opts = spec["blocks"]["demo"]["ops"][0][-1]
+    opts.update(normalization=normalization, precision=17, table_dtype="float64")
+    program = check_recipe(spec)[1]["demo"]
+    assert program.ports["act"].coefficients == 110
+    report = analyze_symmetry(spec)
+    site = report["spherical_quadrature"]["0.demo.coeff"]
+    assert site["exact_through"] == 17 and site["grid"]["table_dtype"] == "float64"
+    assert site["integrand_band"] == 6 and site["exact_actions"] == ["rotation", "inversion"]
+    fn = build_recipe(spec).double().blocks[0].fn
+    gate = S2LebedevProjector(2, 17, normalization=normalization, table_dtype=torch.float64)
+    assert torch.equal(fn.op_grid.matrix, gate.to_grid_mat)
+    assert torch.equal(fn.op_coeff.matrix, gate.from_grid_mat)
+    opts.update(precision=5)
+    site = analyze_symmetry(spec)["spherical_quadrature"]["0.demo.coeff"]
+    assert site["exact_through"] == 5 and site["exact_actions"] == ["inversion"]
+
+
+def test_lebedev_layout_includes_the_rule_and_storage_type():
+    from enerzyme.models.mp.recipe import check_recipe
+
+    spec = _world(["other", "s2_grid", "s", dict(quadrature="lebedev")],
+                  ["combined", "add", "grid", "other"], shape=None)
+    opts = spec["blocks"]["demo"]["ops"][0][-1]
+    for override in ({"precision": 11}, {"table_dtype": "float64"}, {"normalization": "norm"}):
+        opts.clear()
+        opts.update(quadrature="lebedev", **override)
+        with pytest.raises(ValueError, match="add"):
+            check_recipe(spec)
+    for order in (True, -1, 1, 6, 7., 110, None):
+        opts.clear()
+        opts.update(quadrature="lebedev", precision=order)
+        with pytest.raises(ValueError, match="Lebedev precision"):
+            check_recipe(spec)

@@ -35,10 +35,13 @@ class EquivariantFFN(nn.Module):
         ffn_so3_grid: bool = False,
         lebedev_quadrature: bool = True,
         ffn_grid_mode: str = "swiglu",
+        ffn_grid_precision: Optional[int] = None,
     ) -> None:
         super().__init__()
         if ffn_grid_mode not in ("swiglu", "product"):
             raise ValueError("ffn_grid_mode must be swiglu or product")
+        if ffn_grid_precision is not None and not (ffn_so3_grid and lebedev_quadrature):
+            raise ValueError("ffn_grid_precision requires a Lebedev grid")
         if ffn_grid_mode == "product" and not (ffn_so3_grid and lebedev_quadrature):
             raise ValueError("The product mode needs the Lebedev grid path.")
         self.lmax = lmax
@@ -53,7 +56,7 @@ class EquivariantFFN(nn.Module):
                 lmax, channels, 2 * hidden_channels, n_focus=1
             )
             product = ffn_grid_mode == "product"
-            self.grid_proj = S2LebedevProjector(lmax, normalization="norm" if product else "component")
+            self.grid_proj = S2LebedevProjector(lmax, ffn_grid_precision, normalization="norm" if product else "component")
             self.grid_act = None if product else SwiGLU()
         else:
             out_ch = 2 * hidden_channels if glu_activation else hidden_channels
@@ -125,6 +128,7 @@ class SeZMInteractionBlock(nn.Module):
         message_node_so3: bool = False,
         inverse_rescale: str = "retained",
         ffn_grid_mode: str = "swiglu",
+        ffn_grid_precision: Optional[int] = None,
     ) -> None:
         super().__init__()
         self.lmax = lmax
@@ -186,6 +190,7 @@ class SeZMInteractionBlock(nn.Module):
                     ffn_so3_grid=ffn_so3_grid,
                     lebedev_quadrature=lebedev_quadrature,
                     ffn_grid_mode=ffn_grid_mode,
+                    ffn_grid_precision=ffn_grid_precision,
                 )
             )
 

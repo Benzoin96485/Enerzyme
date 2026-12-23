@@ -182,7 +182,8 @@ class S2LebedevProjector(nn.Module):
     Choose norm for dual synthesis and analysis in the ideal rule.
     """
 
-    def __init__(self, lmax: int, precision: Optional[int] = None, *, normalization: str = "component") -> None:
+    def __init__(self, lmax: int, precision: Optional[int] = None, *, normalization: str = "component",
+                 table_dtype: torch.dtype = torch.float32) -> None:
         super().__init__()
         if normalization not in ("component", "norm"):
             raise ValueError("Expected component or norm Lebedev harmonics.")
@@ -190,9 +191,9 @@ class S2LebedevProjector(nn.Module):
         self.lmax = int(lmax)
         if self.lmax < 0:
             raise ValueError("`lmax` must be non-negative")
-        prec = int(precision) if precision is not None else resolve_lebedev_precision(
-            self.lmax
-        )
+        if table_dtype not in (torch.float32, torch.float64):
+            raise ValueError("Lebedev table_dtype must be torch.float32 or torch.float64.")
+        prec = resolve_lebedev_precision(self.lmax) if precision is None else precision
         points, weights = load_lebedev_rule(prec)
         degrees = list(range(self.lmax + 1))
         pts = torch.as_tensor(points, dtype=torch.float64)
@@ -222,10 +223,10 @@ class S2LebedevProjector(nn.Module):
         # Preserve old checkpoints verbatim. Reconstruct the alternative
         # tables from their declared layout, never from legacy state keys.
         legacy = normalization == "component"
-        self.register_buffer("to_grid_mat", torch.tensor(to_grid, dtype=torch.float32), persistent=legacy)
-        self.register_buffer("from_grid_mat", torch.tensor(from_grid, dtype=torch.float32), persistent=legacy)
+        self.register_buffer("to_grid_mat", torch.tensor(to_grid, dtype=table_dtype), persistent=legacy)
+        self.register_buffer("from_grid_mat", torch.tensor(from_grid, dtype=table_dtype), persistent=legacy)
         self.grid_size = int(to_grid.shape[0])
-        self.precision = prec
+        self.precision = int(prec)
 
     def to_grid(self, x: Tensor) -> Tensor:
         """``(N, D, C)`` → ``(N, G, C)``."""

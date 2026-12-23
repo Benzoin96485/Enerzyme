@@ -90,9 +90,12 @@ def quadrature(values, op, inputs, output, sphere):
     if op.kind == "lebedev_product" or op.literal.get("quadrature") == "lebedev":
         from ..equivariant.s2.lebedev import LEBEDEV_PRECISION_TO_NPOINTS, resolve_lebedev_precision
 
+        product = op.kind == "lebedev_product"
         limit = resolve_lebedev_precision(sphere.lmax)
+        if not product:
+            limit = op.literal.get("precision", limit)
         grid = dict(family="lebedev", points=LEBEDEV_PRECISION_TO_NPOINTS[limit],
-                    table_dtype="float64" if op.kind == "lebedev_product" else "float32")
+                    table_dtype="float64" if product else op.literal.get("table_dtype", "float32"))
         antipodes = True
     else:
         n, m = op.literal["grid" if op.kind == "s2_swiglu" else "resolution"]
@@ -223,8 +226,8 @@ def checked_tables(program, fn, *, paths=None, weights=None, antipodal=None):
                 raise ValueError(f"Unverified spherical gate or grid dropout at {key}.")
             grid = layer.so3_grid
             expected = SO3Grid(sphere.lmax, sphere.mmax, resolution_list=opt["grid"], use_m_primary=True)
-            def precise_gate():
-                return SO3Grid(sphere.lmax, sphere.mmax, resolution_list=opt["grid"],
+            def precise_gate(resolution=opt["grid"]):
+                return SO3Grid(sphere.lmax, sphere.mmax, resolution_list=resolution,
                                use_m_primary=True, table_dtype=torch.float64)
 
             check(grid.to_grid_mat, expected.to_grid_mat, lambda: precise_gate().to_grid_mat)
@@ -259,9 +262,9 @@ def checked_tables(program, fn, *, paths=None, weights=None, antipodal=None):
             # layout, normalization and sample count. An explicitly precise
             # source must never accept a legacy widened FP32 table.
             precise = None
-            if "table_dtype" not in opt and opt.get("quadrature") != "lebedev":
-                def precise():
-                    return _GridMap(sphere, forward, **opt, table_dtype="float64").matrix
+            if "table_dtype" not in opt:
+                def precise(direction=forward, options=opt):
+                    return _GridMap(sphere, direction, **options, table_dtype="float64").matrix
 
             check(matrix, _GridMap(sphere, forward, **opt).matrix, precise)
             if forward:

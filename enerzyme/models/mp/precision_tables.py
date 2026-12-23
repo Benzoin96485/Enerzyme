@@ -74,7 +74,7 @@ def _stored_double(model):
 
 def _grids(model):
     from .equivariant.s2.grid import SO3Grid
-    from .equivariant.s2.lebedev import lebedev_tensors
+    from .equivariant.s2.lebedev import S2LebedevProjector, lebedev_tensors
     from .equivariant.s2.sample_readout import SphereSampleReadout, _sample_tables
     from .nonlocal_.attention import _EuclideanAttentionKernel
     from .recipe.spherical import _GridMap
@@ -83,6 +83,10 @@ def _grids(model):
     def build(degree, order, norm, shape, rescale, local, dtype):
         return SO3Grid(degree, order, normalization=norm, resolution_list=list(shape),
                        rescale_by_mmax=rescale, use_m_primary=local, table_dtype=dtype)
+
+    @lru_cache(maxsize=None)
+    def lebedev(degree, precision, norm):
+        return S2LebedevProjector(degree, precision, normalization=norm, table_dtype=torch.float64)
 
     for prefix, layer in model.named_modules():
         if isinstance(layer, _EuclideanAttentionKernel) and layer.integration == "lebedev":
@@ -96,6 +100,17 @@ def _grids(model):
                 current = getattr(layer, attr)
                 if current is not None:
                     yield "lebedev", prefix, attr, current, new.float(), new
+            continue
+        if type(layer) is S2LebedevProjector:
+            table = lebedev(layer.lmax, layer.precision, layer.normalization)
+            for attr in ("to_grid_mat", "from_grid_mat"):
+                new = getattr(table, attr)
+                yield "lebedev", prefix, attr, getattr(layer, attr), new.float(), new
+            continue
+        if type(layer) is _GridMap and layer.lebedev and hasattr(layer, "grid_spec"):
+            table = lebedev(*layer.grid_spec)
+            new = table.to_grid_mat if layer.to_grid else table.from_grid_mat
+            yield "lebedev", prefix, "matrix", layer.matrix, new.float(), new
             continue
         if type(layer) is SO3Grid:
             spec = (layer.lmax, layer.mmax, layer.normalization,

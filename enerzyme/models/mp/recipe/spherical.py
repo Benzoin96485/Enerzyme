@@ -41,11 +41,25 @@ def infer(kind, args, opt, sphere):
 
             _require(a.irrep == "sphere", "Lebedev quadrature needs a global sphere")
             norm = opt.get("normalization", "component")
-            _require(set(opt) <= {"quadrature", "normalization"} and norm in ("component", "norm"),
-                     "Lebedev quadrature takes only component or norm normalization")
-            size = LEBEDEV_PRECISION_TO_NPOINTS[resolve_lebedev_precision(sphere.lmax)]
-            layout = "grid:sphere:lebedev" + (":norm" if norm == "norm" else "")
-            options = dict(opt) if norm == "norm" else dict(quadrature="lebedev")
+            _require(set(opt) <= {"quadrature", "normalization", "precision", "table_dtype"}
+                     and norm in ("component", "norm"), "Invalid Lebedev quadrature options")
+            default = resolve_lebedev_precision(sphere.lmax)
+            precision = opt.get("precision", default)
+            _require(type(precision) is int and precision in LEBEDEV_PRECISION_TO_NPOINTS,
+                     "Lebedev precision must select a packaged algebraic order")
+            _require("table_dtype" not in opt or opt["table_dtype"] == "float64",
+                     "s2_grid table_dtype must be float64 when specified")
+            size = LEBEDEV_PRECISION_TO_NPOINTS[precision]
+            layout, options = "grid:sphere:lebedev", dict(quadrature="lebedev")
+            if norm == "norm":
+                layout += ":norm"
+                options["normalization"] = norm
+            if precision != default:
+                layout += f":{precision}"
+                options["precision"] = precision
+            if "table_dtype" in opt:
+                layout += ":float64"
+                options["table_dtype"] = "float64"
             return [replace(a, irrep=layout, coefficients=size)], options
         _require(
             isinstance(opt, dict)
@@ -85,10 +99,15 @@ def infer(kind, args, opt, sphere):
         )
     if kind == "s2_project":
         _require(a.irrep.startswith("grid:"), "s2_project requires grid samples")
-        if a.irrep in ("grid:sphere:lebedev", "grid:sphere:lebedev:norm"):
+        if a.irrep.startswith("grid:sphere:lebedev"):
             options = dict(quadrature="lebedev")
-            if a.irrep.endswith(":norm"):
-                options["normalization"] = "norm"
+            for flag in a.irrep.split(":")[3:]:
+                if flag == "norm":
+                    options["normalization"] = flag
+                elif flag == "float64":
+                    options["table_dtype"] = flag
+                else:
+                    options["precision"] = int(flag)
             return [replace(a, irrep="sphere", coefficients=sphere.global_size)], options
         _, source, norm, lat, lon, *flags = a.irrep.split(":")
         local = source == "local"
@@ -106,17 +125,21 @@ class _GridMap(nn.Module):
     def __init__(self, sphere, to_grid, *, quadrature=None, **options):
         super().__init__()
         self.lebedev = quadrature == "lebedev"
+        self.to_grid = to_grid
+        precise = options.get("table_dtype") == "float64"
         if self.lebedev:
             from ..equivariant.s2.lebedev import S2LebedevProjector
 
-            grid = S2LebedevProjector(sphere.lmax, normalization=options.get("normalization", "component"))
+            grid = S2LebedevProjector(sphere.lmax, options.get("precision"),
+                                      normalization=options.get("normalization", "component"),
+                                      table_dtype=torch.float64 if precise else torch.float32)
+            self.grid_spec = (sphere.lmax, grid.precision, grid.normalization)
         else:
             from ..equivariant.s2.grid import SO3Grid
 
             self.grid_spec = (sphere.lmax, sphere.mmax if options["local"] else sphere.lmax,
                               options["normalization"], tuple(options["resolution"]),
                               options["rescale_by_mmax"], options["local"])
-            self.to_grid = to_grid
             grid = SO3Grid(
                 sphere.lmax,
                 sphere.mmax if options["local"] else sphere.lmax,
@@ -124,7 +147,7 @@ class _GridMap(nn.Module):
                 resolution_list=options["resolution"],
                 rescale_by_mmax=options["rescale_by_mmax"],
                 use_m_primary=options["local"],
-                table_dtype=torch.float64 if options.get("table_dtype") == "float64" else None,
+                table_dtype=torch.float64 if precise else None,
             )
         self.register_buffer("matrix", grid.to_grid_mat if to_grid else grid.from_grid_mat, persistent=False)
 

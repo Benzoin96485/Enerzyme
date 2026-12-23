@@ -91,3 +91,20 @@ def test_custom_efa_tables_survive_widening_and_are_reported_as_unmatched():
     assert [t["table"] for t in record["changes"]] == ["_grid_u"]
     assert torch.equal(module.double()._grid_w, expected)
     assert torch.equal(precise._grid_u, module._grid_u)
+
+
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_lebedev_order_follows_the_named_projection(backend):
+    from enerzyme.diagnostics.audit.orbits import _model
+
+    original = _model("dpa4", backend, torch.double, core_params={"ffn_grid_precision": 17})
+    wide, info = rebuild_precision_tables(original)
+    assert any(row["kind"] == "lebedev" for row in info["changes"])
+    assert not rebuild_precision_tables(wide)[1]["changes"]
+    for model in (original, wide):
+        report = analyze_symmetry(model)
+        assert report["outputs"]["Fa"]["checks"]["rotation"] == "unknown"
+        assert {v["exact_through"] for v in report["spherical_quadrature"].values()} == {17}
+    assert wide.blocks[0].module.ffns[0].grid_proj.grid_size == 110
+    wide.blocks[0].module.ffns[0].grid_proj.to_grid_mat[0, 0] += .25
+    assert "Noncanonical spherical table" in analyze_symmetry(wide)["unsupported"]
