@@ -66,9 +66,9 @@ def make_batch(mols, dtype=torch.float64) -> Dict:
 
 
 def role_probe_inputs(model, batch):
-    """Exercise the low-width oxygen route on synthetic data without changing other presets."""
+    """Give each preset a private mapping for its optional probe fields."""
     if "hoh_o_mask" not in model._input_fields or "hoh_o_mask" in batch:
-        return batch
+        return dict(batch)
     oxygen = batch["Za"] == 8
     return dict(batch, hoh_o_mask=oxygen & (oxygen.long().cumsum(dim=0) == 1))
 

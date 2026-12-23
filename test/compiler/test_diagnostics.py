@@ -23,6 +23,20 @@ def _data():
     return dict(Za=[1, 8, 1], Ra=[[.83, .3, .12], [.1, .3, .15], [-.17, .7, .9]])
 
 
+def test_probe_fields_cannot_leak_across_the_preset_audit():
+    from types import SimpleNamespace
+
+    from enerzyme.diagnostics.harness import role_probe_inputs
+
+    data = dict(Za=torch.tensor([1, 8, 8]))
+    first = role_probe_inputs(SimpleNamespace(_input_fields=("cluster_ids",)), data)
+    first["cluster_ids"] = [0, 0, 1]
+    next_input = role_probe_inputs(SimpleNamespace(_input_fields=("hoh_o_mask",)), data)
+    assert next_input["hoh_o_mask"].tolist() == [False, True, False]
+    assert "cluster_ids" not in next_input
+    assert set(data) == {"Za"}
+
+
 def test_cli_catalog_and_template(tmp_path, monkeypatch, capsys):
     assert _run(monkeypatch) == 0
     assert "certify" in capsys.readouterr().out
