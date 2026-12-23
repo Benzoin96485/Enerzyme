@@ -106,6 +106,12 @@ class CertificationReport:
                 if "conditional" in item:
                     line += f"  conditional bound {item['conditional']['frobenius']}"
                 lines.append(line)
+            promoted = self.evidence.get("fp64_control")
+            if promoted:
+                for key in self.checks:
+                    gap, error = promoted["vs_cpu"][key], promoted["vs_real"][key]
+                    lines.append(f"{key}  gap to FP64 [{gap['frobenius_lower']}, {gap['frobenius']}]"
+                                 f"  proxy error <= {error['frobenius']}  {promoted['status']}")
             comparison = self.evidence.get("comparison")
             if comparison:
                 lines.append(f"{comparison['target']['location']}  {comparison['repeats']} recorded runs"

@@ -112,10 +112,11 @@ def test_cli_comparison(tmp_path, monkeypatch, capsys):
     path.write_text(json.dumps(PAIR))
     args = ["enerzyme", "certify", "schnet", "--method", "roundoff", "--dataset", str(path),
             "--init-seed", "105", "--bits", "160", "--compare-device", "cpu", "--compare-repeats", "2", "--json"]
-    monkeypatch.setattr(sys, "argv", args)
+    monkeypatch.setattr(sys, "argv", [*args, "--compare-fp64"])
     assert main() == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["evidence"]["comparison"]["repeats"] == 2
+    assert payload["evidence"]["fp64_control"]["vs_real"]["Fa"]["resolved"]
     with pytest.raises(SystemExit):
         monkeypatch.setattr(sys, "argv", args+["--require-pass"])
         main()
@@ -140,3 +141,41 @@ def test_compare_cuda_with_a_different_device_branch(dtype):
     assert c["maxima"]["vs_first"]["E"]["frobenius"] == 0.
     assert report.checks["E"]["observed"]["frobenius"] < 1.e-5
     assert model.p.device.type == "cpu"
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_measured_proxy_and_its_error_use_separate_verified_gaps(dtype):
+    model = Polynomial().to(dtype=dtype).eval()
+    result = certify(model, PAIR, method="roundoff", compare_fp64=True, elementary_units=4,
+                     compare_device="cpu", compare_repeats=2)
+    assert result.status == "conditional"
+    assert len(result.evidence["comparison"]["runs"]) == 2
+    c = result.evidence["fp64_control"]
+    assert "proxy error" in result.summary()
+    for k, item in result.checks.items():
+        true = item["observed"]["frobenius"]
+        proxy = c["vs_cpu"][k]["frobenius"]
+        residual = c["vs_real"][k]["frobenius"]
+        assert abs(true-proxy) <= residual+1.e-21
+        if dtype == torch.float32:
+            assert proxy > residual*1.e5
+        else:
+            assert proxy == 0.
+            assert residual == true
+
+
+def test_fp64_execution_can_be_a_bad_proxy_without_affecting_the_cpu_proof():
+    class DifferentBranch(Polynomial):
+        def forward(self, data):
+            out = super().forward(data)
+            if data["Ra"].dtype == torch.float64:
+                out["Fa"] = out["Fa"]+1.
+            return out
+
+    model = DifferentBranch().float().eval()
+    report = certify(model, PAIR, method="roundoff", compare_fp64=True, elementary_units=4)
+    c = report.evidence["fp64_control"]
+    assert c["vs_real"]["Fa"]["frobenius_lower"] > 2.
+    assert c["vs_cpu"]["Fa"]["frobenius_lower"] > 2.
+    assert report.checks["Fa"]["conditional"]["frobenius"] < .001
+    assert report.status == "conditional"

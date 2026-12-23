@@ -45,7 +45,7 @@ def add_arguments(subparsers):
     _source_arguments(parser)
     parser.add_argument("--method", choices=METHODS, default="static")
     parser.add_argument("--compare-fp64", action="store_true",
-                        help="measure the promoted control without setting a threshold (sampled)")
+                        help="compare a promoted copy on the same stored inputs (sampled or roundoff)")
     parser.add_argument("--observables", nargs="+", choices=("E", "Fa"), default=["E", "Fa"])
     gate = parser.add_mutually_exclusive_group()
     gate.add_argument("--require-pass", action="store_true",

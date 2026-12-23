@@ -48,7 +48,8 @@ def inspect(name, args, data, backend):
                      elementary_units=args.elementary_units, split_vjp=args.split_vjp,
                      adjoint_transfer=args.adjoint_transfer, adjoint_caps=args.adjoint_caps,
                      adjoint_block_size=args.adjoint_block_size, joint_block_size=args.joint_block_size,
-                     compare_device=args.compare_device, compare_repeats=args.compare_repeats)
+                     compare_device=args.compare_device, compare_repeats=args.compare_repeats,
+                     compare_fp64=args.compare_fp64)
     return dict(filled=filled, coverage=coverage(report), report=report.to_dict())
 
 
@@ -70,6 +71,7 @@ def main(argv=None):
     parser.add_argument("--bits", type=int, default=192, help="Initial Arb precision, at least 160")
     parser.add_argument("--max-reference-bits", type=int, help="Retry wide real references up to this precision")
     parser.add_argument("--compare-device", help="Measure cpu or cuda outputs against the real CPU trace")
+    parser.add_argument("--compare-fp64", action="store_true", help="Enclose FP64 proxy error on this pose")
     parser.add_argument("--compare-repeats", type=int, help="Repeat device comparisons this many times")
     parser.add_argument("--elementary-units", type=int, help="Enable a conditional arithmetic model")
     parser.add_argument("--split-vjp", action="store_true", help="Separate saved-operand and backward errors")

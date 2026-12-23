@@ -18,7 +18,8 @@ METHOD_OPTIONS = {
     "sensitivity": ("rotations", "seed", "resolution"),
     "rigorous": ("bits", "witness", "search_rotations", "max_response"),
     "roundoff": ("bits", "max_reference_bits", "elementary_units", "split_vjp", "adjoint_transfer",
-                 "adjoint_caps", "adjoint_block_size", "joint_block_size", "compare_device", "compare_repeats"),
+                 "adjoint_caps", "adjoint_block_size", "joint_block_size", "compare_device",
+                 "compare_repeats", "compare_fp64"),
 }
 METHODS = tuple(METHOD_OPTIONS)
 _BOOLEAN_OPTIONS = {*METHOD_OPTIONS["static"], "max_response", "split_vjp", "adjoint_transfer",
@@ -166,7 +167,8 @@ def _risk(model, data, fields, tolerance, *, reference=None, change_tolerance=No
 
 def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp=False,
               adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None,
-              joint_block_size=None, max_reference_bits=None, compare_device=None, compare_repeats=None):
+              joint_block_size=None, max_reference_bits=None, compare_device=None, compare_repeats=None,
+              compare_fp64=False):
     from ..models.mp.recipe import analyze_roundoff
     from ..models.mp.recipe.precision_report import _format
 
@@ -179,7 +181,7 @@ def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp
                                   split_vjp=split_vjp, adjoint_transfer=adjoint_transfer, adjoint_caps=adjoint_caps,
                                   adjoint_block_size=adjoint_block_size, joint_block_size=joint_block_size,
                                   max_reference_bits=max_reference_bits, compare_device=compare_device,
-                                  compare_repeats=compare_repeats)
+                                  compare_repeats=compare_repeats, compare_fp64=compare_fp64)
     checks = {field: {"observed": report["observed"][field]} for field in fields}
     propagated = report.get("propagated", {})
     if propagated.get("status") == "conditional":
@@ -342,7 +344,7 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     Sensitivity accepts rotations, seed and resolution. Rigorous checks
     accept bits, witness, search_rotations and max_response. Roundoff accepts
     bits, max_reference_bits, elementary_units, split_vjp, adjoint_transfer, adjoint_block_size,
-    joint_block_size, adjoint_caps, compare_device and compare_repeats. See the certification guide for
+    joint_block_size, adjoint_caps, compare_fp64, compare_device and compare_repeats. See the certification guide for
     assumptions and supported source programs.
     """
     import torch

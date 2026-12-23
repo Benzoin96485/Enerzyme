@@ -99,14 +99,21 @@ def _promoted(model):
     return control, info
 
 
+def _promoted_inputs(inputs):
+    from copy import deepcopy
+
+    high = {k: _widen(t.detach()).clone() if torch.is_tensor(t) else deepcopy(t) for k, t in inputs.items()}
+    high["Ra"].requires_grad_()
+    return high
+
+
 def _first_pose(model, data, fmt, q, promoted, autocast_dtype=None):
     """Evaluate once, optionally comparing with the same stored inputs in FP64."""
     if promoted is None:
         e, f = _run(model, data, fmt, q, autocast_dtype)
         return e, f, {}
     inputs = _prepare(data, *fmt, q)
-    high = {k: _widen(t.detach()).clone() if torch.is_tensor(t) else t for k, t in inputs.items()}
-    high["Ra"].requires_grad_()
+    high = _promoted_inputs(inputs)
     e, f = _evaluate(model, inputs, q, autocast_dtype)
     eh, fh = _evaluate(promoted, high, q, require_double=True)
     energy, forces = _distance(e, f, eh, fh)

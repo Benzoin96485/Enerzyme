@@ -282,7 +282,7 @@ def _split(graph, x, actual, reference, reference_bits, elementary_units, *,
 def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=False,
                      adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None,
                      joint_block_size=None, max_reference_bits=None, compare_device=None,
-                     compare_repeats=None):
+                     compare_repeats=None, compare_fp64=False):
     """Enclose discrepancies from the real ATen program at a single input.
 
     By default compare only the observed outputs with the real reference.
@@ -301,6 +301,9 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     compare_device evaluates a separate copy on CPU or CUDA. Its
     compare_repeats outputs (one by default) are measurements relative
     to the CPU trace. Conditional bounds apply to the CPU graph only.
+    With compare_fp64, measure a promoted run and enclose its discrepancy
+    from the real CPU trace. This discrepancy bounds the possible error
+    of using the measured FP64 difference as a proxy on this input.
     """
     from flint import ctx
     from ..precision_identity import numerical_target
@@ -313,8 +316,8 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
         max_reference_bits = 2*bits
     if type(max_reference_bits) is not int or max_reference_bits < bits:
         raise ValueError("max_reference_bits must be an integer at least as large as bits.")
-    if not all(type(flag) is bool for flag in (split_vjp, adjoint_transfer, adjoint_caps)):
-        raise ValueError("split_vjp, adjoint_transfer and adjoint_caps must be booleans.")
+    if not all(type(flag) is bool for flag in (split_vjp, adjoint_transfer, adjoint_caps, compare_fp64)):
+        raise ValueError("split_vjp, adjoint_transfer, adjoint_caps and compare_fp64 must be booleans.")
     for label, size in (("adjoint_block_size", adjoint_block_size), ("joint_block_size", joint_block_size)):
         if size is not None and (type(size) is not int or not 1 <= size <= 256):
             raise ValueError(f"{label} must be an integer from 1 to 256.")
@@ -338,6 +341,12 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
         info, comparison = execute(model, data, compare_device, compare_repeats)
     elif compare_repeats is not None:
         raise ValueError("compare_repeats requires compare_device.")
+    extra = list(comparison)
+    if compare_fp64:
+        from .roundoff_device import gap, promoted_observation
+
+        control, promoted = promoted_observation(model, data)
+        extra.append(promoted)
     with _fixed_execution():
         graph, actual = _capture(model, data)
         if any(t.dtype != x.dtype for t in actual):
@@ -358,7 +367,17 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     with ctx.workprec(bits):
         inputs = balls(x)
         reference, report["observed"], report["real_reference"], additional = _reference(
-            graph, inputs, actual, bits, max_reference_bits, comparison)
+            graph, inputs, actual, bits, max_reference_bits, extra)
+        if compare_fp64:
+            # Reverse triangle inequality for both output norms. The
+            # unknown real result is the original CPU trace at this pose.
+            discrepancy = additional.pop()
+            report["fp64_control"] = dict(
+                control, vs_cpu=gap(actual, promoted), vs_real=discrepancy,
+                scope="Recorded FP64 comparison. The FP64 gap to the real CPU trace bounds the absolute "
+                      "error of this proxy on this pose only.",
+                status="observed" if all(v["resolved"] for v in discrepancy.values()) else "undetermined",
+            )
         if comparison:
             report["comparison"] = summarize(info, comparison, actual, additional)
         if report["real_reference"]["complex_pairs"]:

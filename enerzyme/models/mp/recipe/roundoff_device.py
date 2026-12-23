@@ -71,15 +71,34 @@ def execute(model, data, device, repeats):
     return dict(target=info, repeats=len(outputs), tensors_sha256=fingerprint), outputs
 
 
-def summarize(info, comparison, cpu, observed):
-    """Enclose each observed gap and their maximum without extrapolating."""
-    from ....certification.inputs import tensor_digest
+def promoted_observation(model, data):
+    """Measure a promoted CPU run on the actual bits of the trace inputs."""
+    from .precision_report import _fixed_execution, _promoted, _promoted_inputs
+
+    with _fixed_execution():
+        copy, info = _promoted(model)
+        fingerprint = _state(copy)
+        out = copy(_promoted_inputs(data))
+        values = tuple(out[k].detach().clone() for k in ("E", "Fa"))
+        if any(t.dtype != torch.float64 or t.device.type != "cpu" or not torch.isfinite(t).all() for t in values):
+            raise ValueError("Expected finite FP64 energies and forces from the promoted CPU control.")
+        if _state(copy) != fingerprint:
+            raise ValueError("Model tensors changed during FP64 comparison.")
+    return dict(info, tensors_sha256=fingerprint), values
+
+
+def gap(left, right):
+    """Enclose the difference between two observed floating-point outputs."""
     from .roundoff import _compare
     from .roundoff_fx import balls
 
-    def gap(left, right):
-        return {k: _compare(balls(u), balls(v), observed=True)
-                for k, u, v in zip(("E", "Fa"), left, right, strict=True)}
+    return {k: _compare(balls(u), balls(v), observed=True)
+            for k, u, v in zip(("E", "Fa"), left, right, strict=True)}
+
+
+def summarize(info, comparison, cpu, observed):
+    """Enclose each observed gap and their maximum without extrapolating."""
+    from ....certification.inputs import tensor_digest
 
     runs = []
     for values, reference in zip(comparison, observed, strict=True):
