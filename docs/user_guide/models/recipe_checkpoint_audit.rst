@@ -62,11 +62,36 @@ One run gave validation MAEs of 0.629 kcal/mol per molecule and
 1.327 kcal/mol/Å per force component. This short fit exercises trained
 derivatives. Reserve the official test set for a separate evaluation.
 
+Repeat the fit with EquiformerV2
+--------------------------------
+
+Reuse the same prepared structures and normalization. Select the
+two-block V2 recipe during both training and analysis. The checkpoint
+loader verifies the family and configuration hash.
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit.ethanol train ethanol.pt v2.pt --recipe v2
+   python -m scripts.rotation_orbit.trained ethanol.pt --recipe v2 --checkpoint v2.pt --validation 0
+   python -m scripts.rotation_orbit.trained ethanol.pt --recipe v2 --checkpoint v2.pt --validation 0 --table fp64
+   python -m scripts.rotation_orbit.trained ethanol.pt --recipe v2 --checkpoint v2.pt --validation 0 \
+     --table fp64 --quadrature-order 11
+
+The last two commands keep the learned parameters fixed. Compare the
+stored grid with the same size rebuilt in FP64, then with a finer
+grid. The minimum quadrature order here changes the V2 sampling
+dimensions from :math:`6\times7` to :math:`12\times12`. Read
+``real_bound.Fa`` for the uniform rotation bound and
+``identity_change.Fa`` for the measured change from the stored model
+on the input orientation. Both are in kcal/mol/Å. A more accurate
+integration can change the predictions of a trained network.
+
 Compare rotations and table construction
 ----------------------------------------
 
-First check the initial model and the trained checkpoint on validation
-offset zero. Then expand ``--validation`` to any subset of 0 through 49.
+The following controls use the V3 checkpoint. First check the initial
+model and the trained checkpoint on validation offset zero. Then
+expand ``--validation`` to any subset of 0 through 49.
 The optional maximum-response check repeats the full propagation.
 
 .. code-block:: bash

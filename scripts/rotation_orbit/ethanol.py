@@ -12,6 +12,7 @@ import torch
 from enerzyme.diagnostics.harness import build, recipe_pipeline
 
 CONFIG = Path(__file__).resolve().parents[2] / "enerzyme/config/recipe_equiformer_v3.yaml"
+RECIPES = {"v3": CONFIG, "v2": CONFIG.with_name("recipe_equiformer_v2.yaml")}
 SEED = 105
 WIDTH = 16
 TRAIN = 250
@@ -73,10 +74,10 @@ def prepare(root, output):
                 old_indices=data["old_indices"].tolist(), mean=data["mean"], scale=data["scale"])
 
 
-def recipe(optimize=True):
+def recipe(optimize=True, *, family="v3"):
     if torch.get_default_dtype() != torch.float32:
         raise ValueError("The control initializes in FP32 before promotion.")
-    layers, params = recipe_pipeline(CONFIG)
+    layers, params = recipe_pipeline(RECIPES[family])
     params.update(dim_embedding=WIDTH, optimize=optimize)
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(SEED)
@@ -121,9 +122,9 @@ def validate(model, data):
     return {k: torch.cat(v).mean().item() * data["scale"] for k, v in errors.items()}
 
 
-def train(path, output):
+def train(path, output, *, family="v3"):
     data = torch.load(path, map_location="cpu", weights_only=True)
-    model = recipe()
+    model = recipe(family=family)
     initial = validate(model, data)
     print(json.dumps(dict(step=0, validation_mae=initial)), flush=True)
     model.train()
@@ -146,21 +147,22 @@ def train(path, output):
     seconds = time.perf_counter() - start
     final = validate(model, data)
     report = dict(seed=SEED, channels=WIDTH, steps=STEPS, batch=BATCH, samples=TRAIN, validation=VALIDATION,
-                  config=digest(CONFIG), data=digest(path), source=data["source"], torch=str(torch.__version__),
+                  family=family, config=digest(RECIPES[family]), data=digest(path),
+                  source=data["source"], torch=str(torch.__version__),
                   params=sum(p.numel() for p in model.parameters()), seconds=seconds, initial_mae=initial,
                   validation_mae=final, mean=data["mean"], scale=data["scale"])
     torch.save(dict(metadata=report, state=model.state_dict()), output)
     return dict(checkpoint=digest(output), **report)
 
 
-def load(path, checkpoint):
+def load(path, checkpoint, *, family="v3"):
     pack = torch.load(checkpoint, map_location="cpu", weights_only=True)
     meta = pack["metadata"]
-    if (meta["data"] != digest(path) or meta["config"] != digest(CONFIG) or meta["channels"] != WIDTH
-            or meta["source"] != SOURCE):
+    if (meta["data"] != digest(path) or meta["config"] != digest(RECIPES[family]) or meta["channels"] != WIDTH
+            or meta["source"] != SOURCE or meta.get("family", "v3") != family):
         raise ValueError("Checkpoint and input or recipe mismatch.")
     data = torch.load(path, map_location="cpu", weights_only=True)
-    model = recipe()
+    model = recipe(family=family)
     model.load_state_dict(pack["state"], strict=True)
     return data, model
 
@@ -170,9 +172,15 @@ def main():
     parser.add_argument("command", choices=["prepare", "train"])
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--recipe", choices=RECIPES, help="train the two-block V2 or V3 control (default v3)")
     args = parser.parse_args()
     torch.set_num_threads(1)
-    result = (prepare if args.command == "prepare" else train)(args.source, args.output)
+    if args.command == "prepare":
+        if args.recipe:
+            parser.error("Use the same prepared data for both recipes. Select --recipe when training.")
+        result = prepare(args.source, args.output)
+    else:
+        result = train(args.source, args.output, family=args.recipe or "v3")
     print(json.dumps(result, allow_nan=False))
 
 

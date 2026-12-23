@@ -54,6 +54,30 @@ def test_grid_replay_keeps_the_bound_eval_program(example):
     assert torch.equal(grid.to_grid_mat, default)
 
 
+@pytest.mark.parametrize("family", ["v2", "v3"])
+def test_development_checkpoint_identifies_recipe_and_preserves_original_grid(example, tmp_path, family):
+    from enerzyme import rebuild_precision_tables
+
+    source = ethanol.recipe(family=family)
+    path, checkpoint = tmp_path / "data.pt", tmp_path / "model.pt"
+    torch.save({"scale": 1.0}, path)
+    meta = dict(config=ethanol.digest(ethanol.RECIPES[family]), data=ethanol.digest(path),
+                channels=ethanol.WIDTH, source=ethanol.SOURCE)
+    # Historical V3 checkpoints identified the recipe by the config digest alone.
+    if family == "v2":
+        meta["family"] = family
+    torch.save(dict(metadata=meta, state=source.state_dict()), checkpoint)
+    _, restored = ethanol.load(path, checkpoint, family=family)
+    with pytest.raises(ValueError, match="mismatch"):
+        ethanol.load(path, checkpoint, family="v2" if family == "v3" else "v3")
+    x, _ = example
+    before = ethanol.forward(source, x)
+    refined, changes = rebuild_precision_tables(restored, quadrature_order=11)
+    assert changes["quadrature"] and not changes["unmatched"]
+    assert torch.equal(before["Fa"], ethanol.forward(restored, x)["Fa"])
+    assert torch.isfinite(ethanol.forward(refined, x)["Fa"]).all()
+
+
 def test_identical_weights_and_mixed_gradients(example):
     inputs, labels = example
     assert inputs["idx_i"].shape == (72,)
