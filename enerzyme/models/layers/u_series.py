@@ -93,12 +93,15 @@ class _SoftPotential(torch.autograd.Function):
     def forward(ctx, r2, split):
         ctx.save_for_backward(r2)
         ctx.split = split
+        # CUDA backward can run on a worker without the caller's context
+        # variables. Keep the forward opt-out for this pullback too.
+        ctx.eager_kernels = allow_eager_kernels()
         return _evaluate(r2, split, False)
 
     @staticmethod
     def backward(ctx, grad):
         r2, = ctx.saved_tensors
-        evaluate = _torch_kernel if torch.is_grad_enabled() else _evaluate
+        evaluate = _torch_kernel if torch.is_grad_enabled() or not ctx.eager_kernels else _evaluate
         return -0.5 * grad * evaluate(r2, ctx.split, True), None
 
 

@@ -274,7 +274,7 @@ def test_control_disables_jiterator_without_changing_the_soft_potential_pullback
     x = torch.tensor([.1, 2., 5.], requires_grad=True)
     with md_inference_kernels(False):
         e = u_series._SoftPotential.apply(x, 2.)
-        grad, = torch.autograd.grad(e.sum(), x)
+    grad, = torch.autograd.grad(e.sum(), x)
     assert torch.equal(e, u_series._torch_kernel(x, 2., False))
     assert torch.equal(grad, -.5*u_series._torch_kernel(x, 2., True))
 
