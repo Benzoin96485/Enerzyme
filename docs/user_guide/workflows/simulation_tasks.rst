@@ -289,6 +289,31 @@ perturbation. Run in a new directory containing the weights and reader.
    enerzyme pretrained compare publisher native --energy-mev 1e-5 \
      --force-max 1e-7 --force-rms 1e-7 --position-max 1e-8 --output gaps.json
 
+For Tauri-M reuse the same ``sample.extxyz`` and supply the reader and
+weights from the Tauri tutorial. The release reader enables JAX double
+precision for both ``float64`` and ``mixed``, since both use double
+precision coordinates. The Enerzyme calculator runs without JAX.
+Use ``upstream`` for the CPU comparison. The publisher's
+``upstream-flash`` backend requires a supported GPU.
+
+.. code-block:: bash
+
+   name=so3lr-tauri-m-2606
+   args=(--model "$name" --precision float64 --device cpu --steps 0 sample.extxyz)
+   JAX_PLATFORMS=cpu enerzyme pretrained --reader .tauri-reader/bin/python record \
+     --backend upstream --checkpoint "$name" --output tauri-publisher "${args[@]}"
+   enerzyme pretrained record --backend enerzyme --checkpoint weights/tauri.npz \
+     --output tauri-native "${args[@]}"
+   enerzyme pretrained compare tauri-publisher tauri-native --energy-mev 1e-5 \
+     --force-max 1e-7 --force-rms 1e-7 --position-max 1e-8 --output tauri-gaps.json
+
+In one CPU comparison across S, M and L, a water dimer and a 16-atom
+charged doublet, the largest Cartesian force difference was
+:math:`4.15\,10^{-12}` eV/Å or less in FP64. In mixed precision it
+reached :math:`5.89\,10^{-5}` eV/Å. The comparison included the two
+fixed poses and three independent steps of 0.1 fs per case. Choose
+limits for the intended precision and molecule.
+
 To compare short trajectories, supply an ASE file with initial momenta
 and set ``--steps 3 --dt 0.1`` in both calls. Each calculator integrates
 independently with Velocity Verlet. The comparison requires matching

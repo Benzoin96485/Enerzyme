@@ -1,6 +1,7 @@
 """Convert public molecular potentials and compare fixed poses and short trajectories."""
 
 import argparse
+from contextlib import nullcontext
 import hashlib
 from io import BytesIO
 from pathlib import Path
@@ -59,13 +60,12 @@ def convert(args):
         import numpy as np
         import jax
 
-        jax.config.update("jax_enable_x64", True)
-        from so3lr.flash.loader import load_params
+        with jax.enable_x64():
+            from so3lr.flash.loader import load_params
+            from so3lr.mlff.nn.embed.embed_sparse import nlh_reference_distance
 
-        params, static = load_params(tauri_source(args.source, args.model), precision="float64")
-        from so3lr.mlff.nn.embed.embed_sparse import nlh_reference_distance
-
-        arrays = {"rmin": nlh_reference_distance(), "static/model": args.model}
+            params, static = load_params(tauri_source(args.source, args.model), precision="float64")
+            arrays = {"rmin": nlh_reference_distance(), "static/model": args.model}
 
         def flatten(prefix, values):
             for key, value in values.items():
@@ -124,6 +124,7 @@ def main(argv=None):
     add_actions(sub, RELEASE_DIGESTS)
     args = parser.parse_args(argv)
     try:
+        precision = nullcontext()
         if args.action == "record":
             if args.backend == "enerzyme":
                 if not __package__:
@@ -134,7 +135,14 @@ def main(argv=None):
                 verify_release(Path(args.checkpoint), RELEASE_DIGESTS[args.model])
             else:
                 args.checkpoint = tauri_source(args.checkpoint, args.model)
-        return args.func(args) or 0
+                # Both modes use double precision for the coordinates. Keep
+                # x64 enabled through the trajectory, including lazy JIT calls.
+                if args.precision in ("float64", "mixed"):
+                    import jax
+
+                    precision = jax.enable_x64()
+        with precision:
+            return args.func(args) or 0
     except (OSError, ValueError, RuntimeError, TypeError, ImportError, KeyError, IndexError,
             BadZipFile, EOFError, ArithmeticError) as exc:
         parser.error(str(exc))

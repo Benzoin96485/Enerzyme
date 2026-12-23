@@ -49,6 +49,32 @@ def test_convert_exact_checked_bytes_and_exclusive_output(monkeypatch, tmp_path)
         command(monkeypatch, *args)
 
 
+@pytest.mark.parametrize("backend", ["upstream", "upstream-flash"])
+@pytest.mark.parametrize("precision", ["float64", "mixed", "float32"])
+def test_tauri_reader_scopes_coordinate_precision_to_trajectory(monkeypatch, tmp_path, backend, precision):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from enerzyme.diagnostics import pretrained, trajectory
+
+    events = []
+
+    @contextmanager
+    def enable_x64():
+        events.append("on")
+        try:
+            yield
+        finally:
+            events.append("off")
+
+    monkeypatch.setitem(sys.modules, "jax", SimpleNamespace(enable_x64=enable_x64))
+    monkeypatch.setattr(pretrained, "tauri_source", lambda source, name: source)
+    monkeypatch.setattr(trajectory, "record", lambda args: events.append(args.precision))
+    assert command(monkeypatch, "pretrained", "record", "--backend", backend, "--model",
+                   "so3lr-tauri-s-2606", "--checkpoint", "source", "--precision", precision,
+                   "--output", tmp_path, "example.extxyz") == 0
+    assert events == ([precision] if precision == "float32" else ["on", precision, "off"])
+
+
 def _record(monkeypatch, tmp_path, steps=1):
     from ase import Atoms
     from ase.calculators.lj import LennardJones
