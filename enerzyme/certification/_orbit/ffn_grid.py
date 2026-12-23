@@ -8,11 +8,11 @@ from .jets import Jet, groups, hypot, matrix, maximum, norm, spectral
 
 
 def _variation(tensor, expand, contract, left, right, gate, gate_map, product):
-    """Bound the complete channel Jacobian as a matrix of block norms."""
+    """Return the full gain, a degree-wise approximation and its error."""
     h = gate.v
     channels = h.size
     up = [np.asarray(layer.w.transpose().tolist(), dtype=object) for layer in expand]
-    # A is symmetric in the input slots.
+    # The bilinear tensor is symmetric in the input slots.
     a = (tensor @ right.v).reshape(9, 9, -1) * h
     b = (tensor @ left.v).reshape(9, 9, -1) * h
     c = product.v * (h * (1 - h))
@@ -26,9 +26,34 @@ def _variation(tensor, expand, contract, left, right, gate, gate_map, product):
             w = a[i, j, :, None] * up[k][:channels] + b[i, j, :, None] * up[k][channels:]
             if j == 0:
                 w += c[i, :, None] * gate_weight
-            row.append(spectral(d * matrix(w)))
+            row.append(d*matrix(w))
         blocks.append(row)
-    return spectral(matrix(np.asarray(blocks, dtype=object)))
+    norms = np.array([[spectral(b) for b in row] for row in blocks], dtype=object)
+    first = spectral(matrix(norms))
+    # Average the diagonal blocks within a degree to retain a signed
+    # linear map shared by all its magnetic components.
+    maps = []
+    for k in range(3):
+        block = blocks[k*k][k*k]
+        for i in range(k*k+1, (k+1)**2):
+            block = block + blocks[i][i]
+        maps.append((block/(2*k+1)).transpose())
+    for i, row in enumerate(blocks):
+        norms[i, i] = spectral(row[i]-maps[isqrt(i)].transpose())
+    remainder = spectral(matrix(norms))
+    # A compact projection fits in a single 216 by 216 matrix.
+    # For wider maps use the norms of the channel blocks.
+    full = None
+    if max(blocks[0][0].nrows(), blocks[0][0].ncols()) <= 24:
+        def dense():
+            return matrix(np.block([[np.array(m.tolist(), dtype=object) for m in row] for row in blocks]))
+
+        full = dense()
+        first = first.min(spectral(full))
+        for i, row in enumerate(blocks):
+            row[i] = row[i]-maps[isqrt(i)].transpose()
+        remainder = remainder.min(spectral(dense()))
+    return first, tuple(maps), remainder, full
 
 
 def _injection(x, y, gate, contract, blocks):
@@ -72,22 +97,30 @@ def gated_grid(x, linear, expand, contract, left, right, gate, raw, world, produ
     p = groups(product.v, n)
     pj = groups(product.j, n)
     direct, direct_j = _injection(left, right, gate, contract, world.blocks)
-    first = _variation(world.tensor, expand, contract, left, right, gate, linear, product)
+    first, maps, off, full = _variation(world.tensor, expand, contract, left, right, gate, linear, product)
     # The change of the first variation on the two product arguments.
-    first += down * h * world.defect * up * (groups(left.v, n) + groups(right.v, n))
+    scale = groups(np.stack([left.v, right.v])*gate.v, n)
+    drift = down*world.defect*up*scale
     # The product remainder consists of its quadratic term and the mixed
-    # terms with the reference coordinate derivative.
-    quad = world.gain * up**2 * x.r**2
-    mixed = world.gain * up * x.r * (2 * up * x.g + groups(left.j, n) + groups(right.j, n))
+    # terms with the reference coordinate derivative. The expansion
+    # produces disjoint halves of one vector, so the product costs
+    # r^2/2 and its derivative costs r*g by Cauchy-Schwarz.
+    quad = world.gain * up**2 * x.r**2/2
+    mixed = world.gain * up * x.r * (up * x.g + hypot([groups(left.j, n), groups(right.j, n)]))
     # For the sigmoid both derivative bounds are 1/4.
     dh = w * x.r / 4
     rem_h = (w * x.r) ** 2 / 8
     rem_j = dh * (w * x.g + groups(raw.j, n))
-    r = first * x.r + direct + down * (h * quad + p * rem_h + dh * product.r)
-    g = (
-        first * x.g
-        + direct_j
-        + down
-        * (h * mixed + p * rem_j + hj * product.r + dh * (pj + product.g) + (w * x.g / 4 + rem_j) * product.r)
-    )
-    return Jet(out.a, r, g, out.gap, out.variation)
+    extra_r = direct + down * (h * quad + p * rem_h + dh * product.r)
+    extra_g = direct_j + down * (
+        h*mixed + p*rem_j + hj*product.r + dh*(pj + product.g) + (w*x.g/4 + rem_j)*product.r)
+    r = out.r.min((first+drift)*x.r + extra_r).upper()
+    g = out.g.min((first+drift)*x.g + extra_g).upper()
+    y = Jet(out.a, r, g, out.gap, out.variation)
+    if x.bands is not None:
+        bands = x.bands.linear(maps, maximum(spectral(a) for a in maps),
+                               (off+drift)*x.r+extra_r, (off+drift)*x.g+extra_g)
+        if full is not None:
+            bands.refine(x.bands, full, first, drift*x.r+extra_r, drift*x.g+extra_g)
+        bands.attach(y)
+    return y

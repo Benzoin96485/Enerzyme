@@ -46,6 +46,39 @@ class _Domain:
 
 
 @dataclass
+class _Coupled:
+    """Optional full signed map for a grid followed by residual additions.
+
+    Each row is an input component. The ordinary degree maps remain
+    available, including through operations that discard this refinement.
+    """
+
+    w: object
+    h: np.ndarray
+    r: arb
+    g: arb
+
+    def __add__(self, other):
+        return _Coupled(self.w+other.w, self.h+other.h, self.r+other.r, self.g+other.g)
+
+    def bound(self, domain, weights):
+        # beta = -ell^T delta x + residual, with the motion of ell
+        # already accounted for in domain.drift. Factor the full rank-one
+        # update before taking the gain, including any output weights.
+        mat = self.w - matrix(domain.ell.reshape(-1, 1))*matrix(self.h.reshape(1, -1))
+        h, tail = self.h, arb(1)
+        if weights is not None:
+            scale = np.array([a.sqrt() for a in weights[:, 0]], dtype=object)
+            h = scale[:, None]*h
+            mat = matrix(np.array(mat.tolist(), dtype=object)*np.repeat(scale, h.shape[1]))
+            tail = maximum(scale)
+        gain, size, x = spectral(mat), norm(h), domain.x
+        value = gain*x.r + size*domain.residual + tail*self.r
+        speed = gain*x.g + size*domain.drift + tail*self.g
+        return value, speed
+
+
+@dataclass
 class Bands:
     domain: _Domain
     maps: tuple
@@ -53,6 +86,24 @@ class Bands:
     r: arb
     g: arb
     gains: tuple
+    coupled: _Coupled | None = None
+
+    def _lift(self):
+        if self.coupled is not None:
+            return self.coupled
+        m, n = self.maps[0].nrows(), self.maps[0].ncols()
+        mat = zeros((9*m, 9*n))
+        for k, w in enumerate(self.maps):
+            for i in range(k*k, (k+1)**2):
+                mat[i*m:(i+1)*m, i*n:(i+1)*n] = np.array(w.tolist(), dtype=object)
+        return _Coupled(matrix(mat), self.h, self.r, self.g)
+
+    def refine(self, source, jacobian, gain, extra_r, extra_g):
+        """Keep the cross-degree terms in addition to the compact maps."""
+        src, w = source._lift(), jacobian.transpose()
+        hh = (matrix(src.h.reshape(1, -1))*w).entries()
+        h = np.array(hh, dtype=object).reshape(self.h.shape)
+        self.coupled = _Coupled(src.w*w, h, gain*src.r+extra_r, gain*src.g+extra_g)
 
     @classmethod
     def build(cls, domain, maps, h, r, g):
@@ -96,7 +147,11 @@ class Bands:
 
             r = r.min(combine(x.r, self.domain.beta))
             g = g.min(combine(x.g, self.domain.tangent))
-        return (r+tail*self.r).upper(), (g+tail*self.g).upper()
+        r, g = (r+tail*self.r).upper(), (g+tail*self.g).upper()
+        if self.coupled is not None:
+            value, speed = self.coupled.bound(self.domain, weights)
+            r, g = r.min(value).upper(), g.min(speed).upper()
+        return r, g
 
     def attach(self, out):
         r, g = self.bound()
@@ -156,12 +211,19 @@ def residual(x, y, out):
         t = a.bands
         if t is not None and t.domain.x is b:
             eye = matrix(_eye(b.v.shape[-1]))
-            return Bands.build(t.domain, tuple(w+eye for w in t.maps), t.h, t.r, t.g).attach(out)
+            joined = Bands.build(t.domain, tuple(w+eye for w in t.maps), t.h, t.r, t.g)
+            if t.coupled is not None:
+                c = t.coupled
+                joined.coupled = _Coupled(c.w+matrix(_eye(b.v.size)), c.h, c.r, c.g)
+            return joined.attach(out)
     u, v = x.bands, y.bands
     if u is not None and v is not None:
         if u.domain is v.domain:
             maps = tuple(a+b for a, b in zip(u.maps, v.maps, strict=True))
-            return Bands.build(u.domain, maps, u.h+v.h, u.r+v.r, u.g+v.g).attach(out)
+            joined = Bands.build(u.domain, maps, u.h+v.h, u.r+v.r, u.g+v.g)
+            if u.coupled is not None or v.coupled is not None:
+                joined.coupled = u._lift()+v._lift()
+            return joined.attach(out)
         return out
     t, other = (u, y) if u is not None else (v, x)
     return Bands(t.domain, t.maps, t.h, t.r+other.r, t.g+other.g, t.gains).attach(out)

@@ -537,6 +537,65 @@ If :math:`|u^\top W\eta|\le A`, projection onto :math:`p` gives
 :math:`s\ge1-A`. Keep the better of this lower bound and the existing
 denominator floor.
 
+Joining a normalized branch with its residual
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Every branch that consumes the same normalized input sees one
+:math:`\beta=d/d_{\rm new}-1`. Keep a linear map :math:`A`, a
+vector :math:`h` and error radii for :math:`e,e'` so that
+
+.. math::
+
+   \delta y &= A\delta x+h\beta+e,\\
+   (\delta y)' &= A(\delta x)'+h\beta'+e'.
+
+Both coefficients are frozen at the reference. Their motion is
+included in the second error radius. For the normalization itself
+with gain :math:`G`, take :math:`A=GC/d` and :math:`h=Gu`. The
+remaining product is :math:`G\eta\beta`. For a downstream layer with
+reference derivative :math:`J`, multiply both coefficients by
+:math:`J` and add the layer's local errors. At an addition, sum the
+two signed maps and the two vectors before bounding the result.
+Adding the original input replaces :math:`A` by :math:`I+A`.
+Only paths with the same normalization source can join this way.
+
+For the grid branch :math:`D[\sigma(Bx_0)\odot T(L,R)]`, define
+:math:`(L,R)=Ux+a` and :math:`h_g=\sigma(Bx_0)`. The derivative at
+the reference is
+
+.. math::
+
+   Jb=D\big[h_g\odot(T((Ub)_L,R)+T(L,(Ub)_R))
+      +h_g(1-h_g)\odot(Bb_0)\odot T(L,R)\big].
+
+The subscript zero selects the scalar degree. The tensor change
+:math:`\Delta T_Q` is charged separately, including its action on
+the two perturbed inputs. Split :math:`J` into a channel map for
+each degree and a residual. The channel map is the average of the
+diagonal magnetic blocks for that degree. Bound the residual by the
+spectral norm of the matrix of block norms. This follows by applying
+the triangle inequality to every output block. With at most 24 input
+and output channels per component, also carry the full signed
+Jacobian across the additions. Its size is at most :math:`216\times216`.
+
+Set :math:`\ell=C^\top Wu/d`, so that
+:math:`\beta=-\ell^\top\delta x+\rho`. The inverse-length remainder
+above bounds :math:`\rho` and its derivative. The full representation
+uses the gain of :math:`A-h\ell^\top`. For the compact representation
+the corresponding Gram matrix differs from :math:`A^\top A` by
+
+.. math::
+
+   \ell v^\top+v\ell^\top,\qquad
+   v=\|h\|^2\ell/2-A^\top h .
+
+Its increase in largest eigenvalue is at most
+:math:`\ell^\top v+\|\ell\|\|v\|`. The remaining value cost is
+:math:`\|h\||\rho|` and the tangent cost is at most
+:math:`\|h\|(\|\rho'\|+\|\ell'\|\|\delta x\|)`. For a weighted
+output norm, left multiply both :math:`A` and :math:`h` by
+:math:`\sqrt W` first.
+
 Heads with a radial gate
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
