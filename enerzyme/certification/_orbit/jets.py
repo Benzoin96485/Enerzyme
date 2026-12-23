@@ -30,6 +30,41 @@ def norm(x):
     return sum((v.abs_upper() ** 2 for v in x.flat), arb(0)).sqrt().upper()
 
 
+def tangent_gain(x):
+    """Gain of a single feature perturbation in a scalar jet contraction."""
+    if x.size == 0 or len(x) < 2 or x.size == len(x):
+        return norm(x)
+    flat = x.reshape(len(x), -1)
+    if min(flat.shape)*flat.size > 8_000_000:
+        return norm(x)
+    return spectral(matrix(flat)).min(norm(x))
+
+
+def tangent_sum(terms):
+    """Bound the norm of sum A_i v_i for a common Cartesian output.
+
+    Given ||v_i|| <= r_i and any p_i > 0, Cauchy-Schwarz gives a
+    support Gram (sum p_i) sum (r_i^2/p_i) A_i A_i^T. No independence
+    of the v_i is used. Retain the Frobenius sum for wide traces.
+    """
+    cap = arb(0)
+    columns = []
+    for radius, coefficient in terms:
+        r = radius.abs_upper()
+        p = (r*norm(coefficient)).upper()
+        if p.is_zero():
+            continue
+        cap += p
+        columns.append((r/p.sqrt(), coefficient))
+    if not columns:
+        return arb(0)
+    d = len(columns[0][1])
+    if d < 2 or d*sum(x.size for _, x in columns) > 8_000_000:
+        return cap.upper()
+    a = np.concatenate([c*x.reshape(d, -1) for c, x in columns], axis=1)
+    return (cap.sqrt()*tangent_gain(a)).min(cap).upper()
+
+
 def hypot(values):
     return sum((v**2 for v in values), arb(0)).sqrt().upper()
 
@@ -285,7 +320,7 @@ def activate(x, *, sigmoid=False, slope=0):
             rv, gv = joint(z)
             r, g = r.min(rv), g.min(gv)
         gain = norm(z[0])
-        return r.min(gain*sat_r), g.min(gain*sat_g + norm(z[1:])*sat_r)
+        return r.min(gain*sat_r), g.min(gain*sat_g + tangent_gain(z[1:])*sat_r)
 
     if x.traced:
         if x.bands is not None and x.v.ndim == 1:

@@ -3,7 +3,7 @@
 import numpy as np
 from flint import arb
 
-from .jets import Jet, dual_product, hypot, maximum, norm
+from .jets import Jet, dual_product, hypot, maximum, norm, tangent_gain
 
 
 def _inverse_tail(s, radial, q, b, speed, motion):
@@ -100,7 +100,7 @@ def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
     dq = 2*extent*weighted_speed
     wx = norm(weights*unit[0])
     radial = (wx*rv).min(extent)
-    motion = norm(weights*unit[1:])*rv
+    motion = tangent_gain(weights*unit[1:])*rv
     d_radial = motion + (wx*gv).min(weighted_speed)
     if scalar_only:
         from .angular_output import projected_error
@@ -144,12 +144,12 @@ def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
         w = z*gain
         dot = dual_product(w, unit).reshape(len(z), -1).sum(axis=1)
         u = norm(w[0])*rv
-        du = norm(w[1:])*rv + norm(w[0])*gv
+        du = tangent_gain(w[1:])*rv + norm(w[0])*gv
         # Project the force functional perpendicular to the reference
         # direction while preserving its coordinate derivative.
         perp = w - dual_product(weights*unit, dot.reshape(shape))
         r_perp = norm(perp[0])*rv
-        d_perp = norm(perp[0])*gv + norm(perp[1:])*rv
+        d_perp = norm(perp[0])*gv + tangent_gain(perp[1:])*rv
         if scalar_only:
             pr, pg = project(perp)
             r_perp, d_perp = r_perp.min(pr), d_perp.min(pg)

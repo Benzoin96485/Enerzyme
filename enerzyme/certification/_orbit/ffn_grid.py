@@ -5,7 +5,7 @@ from math import isqrt
 import numpy as np
 from flint import ctx
 
-from .jets import Jet, groups, hypot, matrix, maximum, norm, spectral
+from .jets import Jet, groups, hypot, matrix, maximum, norm, spectral, tangent_gain
 
 
 def _variation(tensor, expand, contract, left, right, gate, gate_map, product):
@@ -113,11 +113,21 @@ def _injection(x, y, gate, contract, blocks):
         indices = [slice(i * i, (i + 1) ** 2) for i in range(3)]
 
         def bound(data):
-            return sum(
-                costs[i, j] * norm(data[:, a, b])
-                for i, a in enumerate(indices)
-                for j, b in enumerate(indices)
-            )
+            # Each table entry acts on all channels and tangents. Pair
+            # symmetric input blocks before taking the matrix gain.
+            out = 0
+            for i, a in enumerate(indices):
+                for j, b in enumerate(indices[:i+1]):
+                    d = data[:, a, b]
+                    price = costs[i, j]
+                    if i != j:
+                        d = d + data[:, b, a].swapaxes(1, 2)
+                        price = price.min(costs[j, i])
+                    else:
+                        d = (d + d.swapaxes(1, 2))/2
+                    flat = d.transpose(0, 3, 1, 2).reshape(len(d)*d.shape[-1], -1)
+                    out += price*tangent_gain(flat)
+            return out
 
         values.append(bound(z[:1]))
         gradients.append(bound(z[1:]))

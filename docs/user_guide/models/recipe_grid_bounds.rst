@@ -158,6 +158,35 @@ adjoint before norms are taken. A quadratic term bounded by
 
 For the derivative apply the same estimate to each product-rule term.
 
+One perturbation affects every force component
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A term :math:`\lambda^\top u` in the energy contributes
+:math:`(\partial_R\lambda)^\top u+(\partial_R u)^\top\lambda` to
+the coordinate derivative. The same vector :math:`u` enters every
+coordinate. For the first term use the operator norm of the matrix
+with one row per coordinate. In the second term a single Frobenius
+radius on :math:`\partial_R u` already includes every coordinate.
+
+Several terms can also share the output direction. Given maps
+:math:`A_i` and :math:`\|u_i\|\le r_i`, for any positive :math:`p_i`
+and any unit Cartesian direction :math:`v`, Cauchy–Schwarz gives
+
+.. math::
+
+   \left|v^\top\sum_i A_i u_i\right|^2
+   \le \left(\sum_i p_i\right)
+       \sum_i\frac{r_i^2}{p_i}\|A_i^\top v\|^2.
+
+Take the operator norm of the horizontal concatenation of
+:math:`r_i A_i/\sqrt{p_i}`, multiplied by
+:math:`\sqrt{\sum_i p_i}`. Use upper endpoints of
+:math:`p_i=r_i\|A_i\|_F` and skip proved zero terms. For wide
+traces the sum of Frobenius bounds remains valid. This estimate
+allows arbitrary dependence among the inputs. For example, four
+unit disturbances along orthogonal axes give a joint bound of
+two even when all four attain their maxima.
+
 Two slices of one input
 -------------------------
 
@@ -284,9 +313,19 @@ calls first,
    C_{ijk}=\sum_{a,c}\lambda_{aic}\,x_{ajc}\,y_{akc},
    \qquad \delta E_{\rm direct}=\langle C,\Delta T_Q\rangle .
 
-For each triple of degree blocks multiply the corresponding bound
-on :math:`\|\Delta T_Q\|_F` by :math:`\|C\|_F` and
-:math:`\|\partial_R C\|_F`. At an edge, contract the Fourier
+For each triple of degree blocks use the corresponding bound on
+:math:`\|\Delta T_Q\|_F`. Both input legs share a synthesis
+matrix. Thus :math:`(\Delta T_Q)_{ijk}=(\Delta T_Q)_{ikj}`.
+Add the coefficients of exchanged blocks before taking a norm,
+and use the symmetric part within a diagonal block. For a scalar
+value multiply by the Frobenius norm of the resulting coefficient.
+For the derivative use the common Cartesian direction above.
+Inside the network, stack the contracted channel weights and
+coordinate tangents as rows of :math:`Z` with one column per
+input coefficient pair. Then
+:math:`\|Z(\Delta T_Q)^\top\|_F\le\|Z\|_2\|\Delta T_Q\|_F`.
+
+At an edge, contract the Fourier
 coefficients of orders 1 through 6 with the signed adjoint on that
 edge. Differentiating mode :math:`m` with respect to its angle costs
 an additional factor :math:`m` times the relative frame speed.
@@ -302,6 +341,12 @@ of the scalar Taylor center by :math:`\Delta c` can change coefficient
 :math:`k\ge 2` by at most
 :math:`(k+1)\pi^{1-k}|\Delta c|/4`. This term matters when a grid
 receives an already perturbed input.
+
+In the SiLU injection the adjoint motion multiplies one value
+defect per channel. The input motion multiplies the transposed
+Jacobian defect applied to the adjoint. These two families of
+vectors enter the common Cartesian estimate together. Changes of
+the input tangent and of the edge frame have separate charges.
 
 
 Continue to :doc:`recipe_normalization_bounds` for the interaction

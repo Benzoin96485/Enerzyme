@@ -5,7 +5,8 @@ import numpy as np
 
 from enerzyme.models.mp.recipe.spherical_silu import _derivatives, _quadratic_alias, _tables, _terms
 from .alias import Alias
-from .jets import Jet, balls, channel_remainder, dual_product, groups, hypot, matrix, maximum, norm, spectral
+from .jets import (Jet, balls, channel_remainder, dual_product, groups, hypot, matrix,
+                   maximum, norm, spectral, tangent_sum)
 
 
 def _apply(w, a):
@@ -230,15 +231,17 @@ class GridSiLU:
             # The input Jacobian perturbations share one Frobenius budget.
             rv = gv = arb(0)
             slopes = []
+            terms = []
             for i, (v, j) in enumerate(perturbed):
                 v = v.min(defects[i][0] + j*x.r)
                 weight = norm(z[0, :, i])
                 rv += weight*v
-                gv += norm(z[1:, :, i])*v + weight*j*norm(x.j[..., i])
+                terms.append((v, z[1:, :, i]))
+                terms.append((weight*j, x.j[..., i]))
                 if self.local:
                     gv += 2*twist*weight*(v + (radii[i]+x.r)*j)
                 slopes.append(weight*j)
-            return rv, gv + hypot(slopes)*x.g
+            return rv, gv + tangent_sum(terms) + hypot(slopes)*x.g
 
         # Taylor expand the unrotated stored grid on the input ball.
         local = channel_remainder(curve*x.r**2/2, curve*x.r*x.g + cubic*speed*x.r**2/2, len(radii))

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from flint import arb
 import numpy as np
 
-from .jets import Source, norm, zeros
+from .jets import Source, norm, tangent_gain, zeros
 
 
 @dataclass(eq=False)
@@ -180,7 +180,7 @@ def reverse_remainder(result, *, budget=None, seed=None, stop=None):
             r, g = info.local
         if not (r == 0 and g == 0):
             gain = norm(z[0])
-            charge(label, gain*r, gain*g + norm(z[1:])*r)
+            charge(label, gain*r, gain*g + (tangent_gain(z[1:])*r if r != 0 else r))
     if shared:
         from .angular import world_bound
 

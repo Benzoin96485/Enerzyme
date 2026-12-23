@@ -3,7 +3,8 @@
 import numpy as np
 from flint import arb
 
-from .jets import Jet, balls, bilinear_errors, dual_product, groups, hypot, matrix, maximum, norm, spectral
+from .jets import (Jet, balls, bilinear_errors, dual_product, groups, hypot, matrix,
+                   maximum, norm, spectral, tangent_sum)
 
 
 def envelope(x, y, blocks, sizes):
@@ -82,10 +83,20 @@ def world_bound(terms):
     rows = (slice(1), slice(1, 4), slice(4, 9))
     r = g = arb(0)
     for blocks, a in terms.values():
+        parts = []
         for (i, j, k), size in np.ndenumerate(blocks):
+            if j > k:
+                continue
             b = a[:, rows[i], rows[j], rows[k]]
+            if j != k:
+                # Each product uses one sampling matrix on the two inputs.
+                b = b + a[:, rows[i], rows[k], rows[j]].swapaxes(-1, -2)
+                size = size.min(blocks[i, k, j])
+            else:
+                b = (b + b.swapaxes(-1, -2))/2
             r += size*norm(b[0])
-            g += size*norm(b[1:])
+            parts.append((size, b[1:]))
+        g += tangent_sum(parts)
     return r, g
 
 

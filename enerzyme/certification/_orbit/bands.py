@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 from flint import arb
 
-from .jets import hypot, matrix, maximum, norm, spectral, zeros
+from .jets import hypot, matrix, maximum, norm, spectral, tangent_gain, zeros
 
 
 def _eye(n):
@@ -254,7 +254,7 @@ def normalized(x, gain, d, inv_speed, unit, rv, gv, b, db, out, ell, c, dc):
     # G eta beta. For its derivative add the two frozen-map drifts.
     r = cap*rv*b
     g = cap*(inv_speed*x.r + gv*b + rv*db) + norm(gain*unit[1:])*b
-    domain = _Domain(x, b, db, ell[0], c, dc+norm(ell[1:])*x.r)
+    domain = _Domain(x, b, db, ell[0], c, dc+tangent_gain(ell[1:])*x.r)
     return Bands(domain, maps, gain*unit[0], r, g, gains).attach(out)
 
 
