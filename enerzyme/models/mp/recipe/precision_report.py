@@ -13,6 +13,20 @@ from ..precision_tables import _pin_lookups, _stored_double, _widen
 from .roundoff import analyze_roundoff
 
 
+MIXED_CAST_RULE = "preserve_fp64_operands"
+
+
+def _mixed_input_policy(model):
+    """Identify explicit mixed input regions for both trace interpreters."""
+    marker = getattr(model, "_precision_after_geometry", None)
+    if marker is not None:
+        return "fp32_fp64_geometry" if marker.dtype == torch.float32 else None
+    if getattr(model, "precision_input_dtype", None) == torch.float64 and any(
+            t.dtype == torch.float32 for t in (*model.parameters(), *model.buffers())):
+        return "fp32_fp64_inputs"
+    return None
+
+
 def _parameter_format(model):
     if any(m.training for m in model.modules()):
         raise ValueError("Use evaluation mode for a precision report.")

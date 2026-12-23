@@ -150,6 +150,66 @@ def test_lift_preserves_fixed_grids_and_rounds_large_scalar_operands():
     assert result.checks["E"]["frobenius"] == pytest.approx(.1)
 
 
+class CastSpring(LiteralSpring):
+    """A captured FP64 constant whose immediate FP32 cast loses a bit."""
+
+    def __init__(self, wide):
+        super().__init__()
+        self.table = torch.tensor([1. + 2.**-25], dtype=torch.float64)
+        if wide:
+            self.precision_input_dtype = torch.float64
+
+    def forward(self, inputs):
+        x = inputs["Ra"]
+        y = x.float() * self.table.float()
+        energy = y.sum().reshape(1)
+        return dict(E=energy, Fa=-torch.autograd.grad(energy.sum(), x)[0])
+
+
+@pytest.mark.parametrize("mode", ["trace", "eager_trace"])
+@pytest.mark.parametrize("wide", [True, False])
+def test_trace_uses_the_same_table_operand_as_the_real_reference(wide, mode):
+    model = CastSpring(wide).eval()
+    result = certify(model, DATA, method="trace", split_vjp=True, fp64_mode=mode)
+    # Uniform storage fixes a converted table. A wide-input program
+    # charges every explicit narrowing, including the fixed constant.
+    gap = 2.**-25 if wide else 0.
+    assert result.checks["E"]["frobenius"] == gap
+    assert result.checks["Fa"]["frobenius"] == pytest.approx(6**.5 * gap)
+    assert bool(result.evidence["graph"]["stored_casts"]) == (not wide)
+    cut = result.evidence["saved_forward"]
+    assert cut["forward"]["frobenius"] == pytest.approx(6**.5 * gap)
+    assert cut["reverse"]["frobenius"] == 0.
+    risk = certify(model, DATA, method="risk", pairs=3, fp64_mode=mode,
+                   fp64_tolerance={"forward_Fa": 2.**-26})
+    assert risk.evidence["failures"] == (3 if wide else 0)
+
+
+@pytest.mark.parametrize("wide", [True, False])
+def test_table_cast_trace_agrees_with_interval_replay(wide):
+    pytest.importorskip("flint")
+    model = CastSpring(wide).eval()
+    trace = certify(model, DATA, method="trace", split_vjp=True)
+    interval = certify(model, DATA, method="roundoff", split_vjp=True)
+    for key in ("E", "Fa"):
+        measured = interval.evidence["observed"][key]
+        value = trace.checks[key]["frobenius"]
+        assert measured["frobenius_lower"] <= value <= measured["frobenius"]
+
+
+def test_mixed_input_trace_rejects_resume_with_different_table_casts(tmp_path, monkeypatch):
+    from enerzyme import certify_frames
+    from enerzyme.models.mp.recipe import precision_report
+
+    model = CastSpring(True).eval()
+    settings = dict(method="trace", output=tmp_path / "mixed.jsonl", reuse_trace=True)
+    first, = certify_frames(model, [DATA], **settings)
+    assert first.evidence["cast_rule"] == "preserve_fp64_operands"
+    monkeypatch.setattr(precision_report, "MIXED_CAST_RULE", "other")
+    with pytest.raises(ValueError, match="match"):
+        list(certify_frames(model, [DATA], resume=True, **settings))
+
+
 def test_trace_does_not_average_away_opposing_member_errors():
     class Ensemble(LostUnit):
         def forward(self, inputs):

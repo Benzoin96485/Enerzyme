@@ -159,6 +159,30 @@ To measure changes to predictions when you reload a model at a
 different precision, use ``--reference-dtype`` in a sampled or risk
 test. That comparison includes input conversion.
 
+Which value of a table enters the replay?
+------------------------------------------
+
+A constant may arrive as FP64 and immediately be cast to FP32.
+With uniform FP32 storage, the converted table is the fixed operand
+when every use starts with that cast. The report lists these sites in
+``evidence.graph.stored_casts``. To study the effect of replacing a
+table, compare the new model against the original predictions.
+
+The two :doc:`mixed input policies <recipe_rotation_selection>` have
+explicit FP64 regions. Their promoted replay starts with the stored
+FP64 operand and removes the narrowing. The CPU real reference uses
+the same convention. For example, let :math:`E(x)=x c`, with a stored
+constant :math:`c=1+2^{-25}` cast to FP32 before multiplication.
+At :math:`x=1` the executed energy is one. The mixed-input replay
+estimates an energy gap of :math:`2^{-25}`. Its reverse-only replay
+keeps the saved coefficient equal to one, so the force difference
+also comes entirely from the forward pass.
+
+Look for ``cast_rule = preserve_fp64_operands`` in mixed-input trace
+evidence. A zero difference from a promoted evaluation still allows
+roundoff shared by both evaluations. Use :doc:`recipe_numerics` to
+check a critical pose against real arithmetic on CPU.
+
 Check a GPU execution
 ----------------------
 

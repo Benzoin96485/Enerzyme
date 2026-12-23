@@ -82,6 +82,12 @@ def _request(model, method, options):
         if hasattr(settings.get(key), "tolist"):
             settings[key] = settings[key].tolist()
     versions = {}
+    if method == "trace" or (method in ("risk", "sampled")
+                             and settings.get("fp64_mode") in ("trace", "eager_trace")):
+        from ..models.mp.recipe.precision_report import MIXED_CAST_RULE, _mixed_input_policy
+
+        if _mixed_input_policy(model):
+            versions["cast_rule"] = MIXED_CAST_RULE
     if method in ("risk", "sampled"):
         from ._dyadic import DISTANCE_RULE
 

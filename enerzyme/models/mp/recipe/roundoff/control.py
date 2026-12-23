@@ -157,6 +157,8 @@ class TraceControl:
     capacity = 4
 
     def __init__(self, model, graphs, fmt, *, mode="trace", split_vjp=False):
+        from ..precision_report import MIXED_CAST_RULE, _mixed_input_policy
+
         if mode not in ("trace", "eager_trace"):
             raise ValueError("Use fp64_mode='trace' or 'eager_trace' for trace estimates.")
         self.source = self.model = model
@@ -172,6 +174,9 @@ class TraceControl:
                          scope="Measured difference from a promoted ATen trace with rounded literals. "
                                "Control replay checked at each comparison pose. No exact-arithmetic bound.")
         self.info["split_vjp"] = split_vjp
+        self.input_policy = _mixed_input_policy(model)
+        if self.input_policy:
+            self.info.update(input_policy=self.input_policy, cast_rule=MIXED_CAST_RULE)
         if split_vjp:
             self.info["scope"] += (" Also promote only the reverse pass at the summed energy seed. "
                                    "forward_Fa compares the two promoted forces, reverse_Fa compares "
@@ -209,6 +214,10 @@ class TraceControl:
 
         reference = tuple(v.detach().clone() for v in run(*arguments()))
         low, program, sites = _capture_control(run, arguments())
+        # A direct FP64-to-FP32 table cast is a live narrowing in a
+        # mixed program. Match the fixed-coordinate interval interpreter.
+        if self.input_policy:
+            program.meta["mixed_policy"] = self.input_policy
         high, info = lift(program)
         saved, cut_info = lift(program, saved=True) if self.info["split_vjp"] else (None, None)
         with torch.no_grad():
@@ -378,6 +387,8 @@ def estimate_roundoff(model, data, *, split_vjp=False, mode="trace", control=Non
                       graph=stored.info, estimated=gaps(high))
         if fmt[1] != dtype:
             result["output_dtypes"] = output_dtypes
+        if control.input_policy:
+            result.update(input_policy=control.input_policy, cast_rule=control.info["cast_rule"])
         if mode == "eager_trace":
             result.update(dispatch=gaps(low), refreshed_jit=control.info["refreshed_jit"])
         if "fixed_choices" in stored.info:

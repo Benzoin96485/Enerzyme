@@ -327,23 +327,21 @@ def _split(graph, x, actual, report, reference, elementary_units, *,
 
 def _operand_formats(model, data):
     """Check stored operands and identify optional mixed graph inputs."""
+    from ..precision_report import _mixed_input_policy
+
     dtype = data["Ra"].dtype
-    marker = getattr(model, "_precision_after_geometry", None)
-    wide = getattr(model, "precision_input_dtype", None) == torch.float64
-    policy, prefix = None, set()
+    policy, prefix = _mixed_input_policy(model), set()
     tensors = (*model.parameters(), *model.buffers())
-    if marker is not None and marker.dtype == torch.float32:
+    if policy == "fp32_fp64_geometry":
         from ...precision_regions import geometry_boundary
 
-        if dtype != torch.float64 or not wide or not geometry_boundary(model):
+        if (dtype != torch.float64 or getattr(model, "precision_input_dtype", None) != torch.float64
+                or not geometry_boundary(model)):
             raise ValueError("Expected an explicit FP64 geometry boundary with FP64 graph inputs.")
         first = model.pre_sequence[0]
         prefix = {id(t) for t in (*first.parameters(), *first.buffers())}
-        policy = "fp32_fp64_geometry"
-    elif marker is None and wide and any(t.dtype == torch.float32 for t in tensors):
-        if dtype != torch.float64:
-            raise ValueError("Expected FP64 inputs for the wide-input policy.")
-        policy = "fp32_fp64_inputs"
+    elif policy == "fp32_fp64_inputs" and dtype != torch.float64:
+        raise ValueError("Expected FP64 inputs for the wide-input policy.")
     for t in tensors:
         expected = torch.float32 if policy and id(t) not in prefix else dtype
         if t.is_floating_point() and (t.dtype != expected or t.device.type != "cpu"):

@@ -15,8 +15,8 @@ from .precision_core import core_regions
 from .precision_identity import numerical_target, options_digest, policy_digest, runtime
 from .precision_tables import _fp64_reductions, _restore_tables, _stored_double, rebuild_precision_tables
 from .recipe.precision_report import (
-    _check_seed, _control, _distance, _dtypes, _first_pose, _fixed_execution, _format, _fp64_fields, _fp64_mode,
-    _needs_split, _parameter_format, _prepare, _run,
+    MIXED_CAST_RULE, _check_seed, _control, _distance, _dtypes, _first_pose, _fixed_execution, _format,
+    _fp64_fields, _fp64_mode, _mixed_input_policy, _needs_split, _parameter_format, _prepare, _run,
 )
 from .recipe.rotation_risk import (
     _check_frame_sampling, _conflicts, _events, _probability, _validate_limits, measure_rotation_risk, rotation_pairs,
@@ -491,4 +491,9 @@ def apply_rotation_precision(model, report):
     net = _retrieve(model, report["design"], selected[0])
     if _identity(net) != report["selected_model"]:
         raise ValueError("Replaying the precision policy changed the selected model.")
+    if report["design"]["fp64_mode"] in ("trace", "eager_trace") and _mixed_input_policy(net):
+        for key in ("identity_drift", "validation"):
+            control = selected[0][key].get("fp64_control") or {}
+            if control.get("cast_rule") != MIXED_CAST_RULE:
+                raise ValueError("Re-run precision selection with the current mixed-input table cast rule.")
     return net

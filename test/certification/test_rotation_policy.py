@@ -32,6 +32,7 @@ OPTIONS = dict(tolerance={"E": 1.e-4, "Fa": 1.e-4}, max_probability=.2, confiden
 def test_preserve_graph_precision_through_selection_and_trace(monkeypatch, backend):
     from enerzyme import certify
     from enerzyme.certification import load_model, molecular_graph
+    from enerzyme.models.mp.precision_identity import policy_digest
     from enerzyme.models.mp.recipe.precision_report import _format, _prepare
 
     model = load_model("schnet", init_seed=24, block_backend=backend, dtype=torch.float32)
@@ -47,6 +48,13 @@ def test_preserve_graph_precision_through_selection_and_trace(monkeypatch, backe
     assert report["selected_model"]["dtype"] == "torch.float32"
     assert not hasattr(model, "precision_input_dtype")
     net = apply_rotation_precision(model, json.loads(json.dumps(report)))
+    for stage in ("identity_drift", "validation"):
+        old = json.loads(json.dumps(report))
+        selected, = [r for r in old["candidates"] if r["name"] == old["selected"]]
+        assert selected[stage]["fp64_control"].pop("cast_rule") == "preserve_fp64_operands"
+        old["policy_sha256"] = policy_digest(old)
+        with pytest.raises(ValueError, match="mixed-input table cast"):
+            apply_rotation_precision(model, old)
     assert _format(net)[1] == torch.float64
     graph = molecular_graph(DATA)
     with pytest.raises(ValueError, match="requires torch.float64 inputs"):

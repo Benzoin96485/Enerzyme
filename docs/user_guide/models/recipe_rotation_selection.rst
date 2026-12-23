@@ -291,6 +291,14 @@ the arithmetic at one pose or ``--method vjp`` to freeze the forward
 calculation. See :ref:`geometry-cast-roundoff`. Both methods require
 supported operations and reject implicit narrowing.
 
+For a mixed policy chosen with ``trace`` or ``eager_trace``, the
+identity and validation reports both record
+``fp64_control.cast_rule = preserve_fp64_operands``. See
+:doc:`recipe_trace` for an example involving a constant table.
+Re-run selection if an earlier policy lacks this field. Start a
+new output file for earlier mixed-input trace journals. Replaying
+the policy or resuming a journal checks the convention automatically.
+
 Include forward and backward error in the search
 -------------------------------------------------
 
