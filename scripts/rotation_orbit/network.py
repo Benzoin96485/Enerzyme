@@ -13,9 +13,9 @@ from enerzyme.certification._orbit.jets import (
     constant,
     graph_attention,
     multiply,
-    normalized_scores,
     zeros,
 )
+from enerzyme.certification._orbit.scores import normalized_scores
 from enerzyme.certification._orbit.network import (
     array,
     degree_linear,

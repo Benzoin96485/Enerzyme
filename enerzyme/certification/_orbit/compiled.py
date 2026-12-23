@@ -22,8 +22,9 @@ from enerzyme.models.mp.recipe.spherical import _GridMap
 
 from .ffn_grid import gated_grid
 from .inputs import Graph, require
-from .jets import Jet, activate, cat, constant, graph_attention, hypot, multiply, normalized_scores, zeros
+from .jets import Jet, activate, cat, constant, graph_attention, hypot, multiply, zeros
 from .plane_wave import PlaneWaves, head_dot
+from .scores import normalized_scores
 from .silu_grid import GridSiLU
 from .sphc import SIZES, gate as coordinate_gate, head_maps, invariants
 from .network import (

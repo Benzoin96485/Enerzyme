@@ -442,6 +442,80 @@ If :math:`|u^\top W\eta|\le A<1/2` the nonnegative quadratic term
 also gives :math:`s\ge\sqrt{1-2A}`. Keep the better of this lower bound
 and the existing denominator floor.
 
+Heads with a radial gate
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+Write one head of width :math:`m` as
+
+.. math::
+
+   A_i &= C[W_i(\rho\odot x)+b_i],\quad
+   d_i=\sqrt{\|A_i\|^2/m+\epsilon},\quad z_i=A_i/d_i,\\
+   f_i &= w_i^\top\phi(\gamma\odot z_i+\beta).
+
+Here :math:`C` subtracts the head mean, :math:`\rho` is an invariant
+radial feature and :math:`\phi(t)=\alpha t+\kappa\,\mathrm{SiLU}(t)`
+with the stored blend coefficient :math:`\kappa`. A prime means a
+Cartesian derivative. The map from the shared input displacement to
+the head displacement is :math:`M_i=CW_i\operatorname{diag}(\rho)`.
+For :math:`g_i=\nabla_{A_i} f_i`, stack all rows of
+:math:`g_i^\top M_i` before bounding the first variation. For its
+derivative stack the signed sum
+:math:`(g_i')^\top M_i+g_i^\top M_i'`. This retains the radial
+derivative even at a zero of the gate.
+
+For :math:`\|M_i\delta x\|\le r_i` put
+:math:`L_i=\max(\sqrt\epsilon,d_i-r_i/\sqrt m)`. Normalization is
+:math:`\sqrt m` times the first :math:`m` components of the unit
+vector in the direction :math:`(A_i,\sqrt{m\epsilon})`.
+At a unit vector :math:`p` the unit-vector map has derivative gains
+at most :math:`1,2/\sqrt3,3` through order three. To see the last two,
+write a unit direction :math:`e=ap+t` with :math:`t\perp p`,
+:math:`b=\|t\|`. The second derivative on :math:`(e,e)` is
+:math:`-2at-b^2p`, of squared norm :math:`b^2(4-3b^2)\le4/3`.
+The third derivative on :math:`(e,e,\cdot)` acts on the plane of
+:math:`p,t` by
+
+.. math::
+
+   B=\begin{pmatrix}2b^2&4ab\\4ab&2a^2-3b^2\end{pmatrix}
+
+and on its complement by :math:`2a^2-b^2`. Both :math:`3I\pm B`
+are positive semidefinite, with determinants
+:math:`3-3b^2+6b^4` and :math:`(1-b^2)(15-6b^2)`. This includes
+:math:`b=0` by continuity. Polarizing the two equal slots extends
+the bounds to independent unit directions.
+
+Drop the head index. Put
+:math:`h=\kappa\|w\odot\gamma^2\|_\infty/2`,
+:math:`t=9\kappa\|w\odot\gamma^3\|_\infty/8` and
+:math:`G=\|C\nabla_z f\|+hr/L`. The chain rule bounds the second
+and third derivatives of the composite score by
+
+.. math::
+
+   H=\frac{h+2G/\sqrt{3m}}{L^2},\qquad
+   T=\frac{t+6h/\sqrt{3m}+3G/m}{L^3}.
+
+For a moving adjoint :math:`\lambda`, let
+:math:`c_i=|\lambda_i|H_i`,
+:math:`d_i^*=\|\lambda_i'\|H_i+|\lambda_i|T_i\|A_i'\|`.
+Define :math:`U(c)^2=\sum_i c_i\|M_i\delta x\|^2` and
+:math:`V(c)^2=\sum_i c_i\|(M_i\delta x)'\|^2`. The contracted
+Taylor remainder and its derivative satisfy
+
+.. math::
+
+   |R|\le U(c)^2/2,\qquad
+   \|R'\|\le U(c)V(c)+U(d^*)^2/2.
+
+Bound :math:`U(c)` by the spectral gain of the stacked
+:math:`\sqrt{c_i}M_i` times the input radius. This sum matters when
+one displacement excites several heads equally.
+
+Receiver probabilities
+^^^^^^^^^^^^^^^^^^^^^^
+
 Let :math:`p` denote the real-edge probabilities with an additional
 null entry for the stabilization constant. For fixed shift,
 :math:`J(p)=\operatorname{diag}(p)-pp^\top` on the real edges has

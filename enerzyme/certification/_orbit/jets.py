@@ -322,66 +322,6 @@ def activate(x, *, sigmoid=False, slope=0):
                      pullback=lambda z: (dual_product(z, slope_jet),), local=remainder)
 
 
-def normalized_scores(x, radial, projection, gain, bias, eps, slope, weights):
-    """One edge. Compose the radial gate, projection, head norms and scores.
-
-    The radial values are invariant but their Cartesian derivatives enter
-    the first variation. The head gradients act on disjoint input slices.
-    """
-    if radial.r != 0 or radial.g != 0 or radial.gap != 0 or eps <= 0 or radial.a.shape != x.a.shape:
-        raise ValueError("expected matching invariant radial gates and positive epsilon")
-    heads, width = weights.shape
-    a = projection.apply(multiply(x, radial).a).reshape(len(x.a), heads, width)
-    centered = a[0] - a[0].sum(-1, keepdims=True) / width
-    scale = np.array([((v @ v) / width + eps).sqrt() for v in centered], dtype=object)
-    z = centered / scale[:, None]
-    phi, dphi, curvature = _activation(gain * z + bias, sigmoid=False, slope=slope)
-    # Pull the scalar score derivative through LayerNorm analytically.
-    b = weights * gain * dphi
-    gradient = (b - b.sum(-1, keepdims=True) / width - z * (z * b).sum(-1, keepdims=True) / width) / scale[
-        :, None
-    ]
-    value = (weights * phi).sum(-1)
-    jac = (a[1:] * gradient).sum(-1)
-
-    raw = np.asarray(projection.w.tolist(), dtype=object)
-    effective = (raw.reshape(x.v.size, heads, width) * gradient).sum(-1)
-    k = spectral(matrix(effective * radial.v[:, None]))
-    dk = spectral(matrix(effective)) * groups(radial.j, radial.v.size)
-    # Bound the nonlinear remainder in pre-normalization coordinates.
-    u = spectral(matrix(raw * radial.v[:, None]))
-    ra = u * x.r
-    ga = u * x.g + projection.gain * groups(radial.j, radial.v.size) * x.r
-    root = arb(width).sqrt()
-    hessians = []
-    for i in range(heads):
-        floor = max(arb(eps).sqrt().lower(), (scale[i] - ra / root).lower())
-        h = curvature * maximum(weights[i] * gain**2)
-        grad_bound = norm(b[i]) + h * ra / floor
-        hessians.append((h + 3 * grad_bound / root) / floor**2)
-    hessian = maximum(hessians)
-    r = k * x.r + hessian * ra**2 / 2
-    g = k * x.g + dk * x.r + hessian * ra * (ga + groups(a[1:].reshape(len(x.j), -1), heads))
-    # A normalized head lies in the ball of radius sqrt(width) even
-    # when the input ball meets the constant-vector subspace.
-    slopes = [norm(row * gain) * 11 / 8 for row in weights]
-    limit = maximum(slopes) / arb(eps).sqrt()
-    r = r.min(2 * root * hypot(slopes))
-    g = g.min(norm(jac) + limit * (norm(a[1:]) + ga))
-    out = Jet(np.vstack([value, jac]), r, g, (k + hessian * ra * u).min(limit*u) * x.gap)
-    if x.traced:
-        # Keep the fused forward enclosure. Factor its derivative and
-        # higher-order terms into independently checked primitive transfers.
-        pre = projection(multiply(x, radial))
-        parts = []
-        for i in range(heads):
-            z = pre.part(slice(i*width, (i+1)*width))
-            z = normalize(z, np.array([arb(1)/width], dtype=object), gain, bias, eps)
-            parts.append(Linear(weights[i:i+1])(activate(z, slope=slope)))
-        out.variation = cat(parts).variation
-    return out
-
-
 def _inverse_tail(s, radial, q, b, speed, motion):
     """Remainder of the shared inverse length and its coordinate derivative.
 

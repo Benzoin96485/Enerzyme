@@ -98,7 +98,8 @@ def test_detached_maximum_survives_a_tie_and_nonzero_epsilon(count):
 
 @pytest.mark.parametrize("zero_radial", [False, True])
 def test_joint_score_includes_radial_tangent_and_head_centering(zero_radial):
-    from enerzyme.certification._orbit.jets import Jet, Linear, balls, normalized_scores
+    from enerzyme.certification._orbit.jets import Jet, Linear, balls
+    from enerzyme.certification._orbit.scores import normalized_scores
 
     gen = torch.Generator().manual_seed(27)
 
