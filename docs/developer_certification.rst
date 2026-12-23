@@ -248,8 +248,33 @@ combination of literals and port actions to make it visible there.
 
    python -m pytest -q test/recipes/test_recipe_contracts.py
    python -m pytest -q test/certification/test_recipe_preservation.py
-   enerzyme audit contracts --cases cases.json
+   enerzyme audit contracts --cases cases.csv > contracts.csv
    enerzyme audit rewrites --family named --max-variants 4 schnet
+
+The ``contracts`` command writes two CSV tables. ``contracts.csv`` summarizes
+each instruction. Each row of ``cases.csv`` includes a location and a
+signature. Read the CSV columns first, then decode the JSON in
+``signature`` and ``contracts``. Compare the norm above with uses of the
+same instruction in the packaged programs.
+
+.. code-block:: python
+
+   import csv
+   import json
+
+   with open("cases.csv", newline="", encoding="utf-8") as stream:
+       for case in csv.DictReader(stream):
+           if case["operation"] != "irreps_norm":
+               continue
+           print(case["file"], case["location"])
+           print(json.loads(case["signature"])["literal"])
+           for output in json.loads(case["contracts"]):
+               print(output["rotation"], output["inversion"])
+
+Compare ``recipe_xpainn.yaml`` with ``recipes/moment_normalization.yaml``.
+The former uses a component shift and reports two violations. The latter
+certifies both actions. This inspects the packaged recipes without
+loading the optional XPaiNN backbone.
 
 For an operator with an existing upstream implementation, save the
 smallest executable example, match weights and tensor conventions,

@@ -380,9 +380,11 @@ Audit a compiler change
     enerzyme audit presets --backend recipe schnet painn
     enerzyme audit layers --plans --only schnet
     enerzyme audit rewrites --family named --max-variants 4 schnet
-    enerzyme audit contracts --cases cases.json
+    enerzyme audit contracts --cases cases.csv > contracts.csv
 
-Check both the active operator contracts and the rewrite coverage.
+Read the per-instruction counts in ``contracts.csv`` and the individual
+signatures in ``cases.csv``. See :doc:`developer_certification` for an
+example of reading the output contracts and testing a counterexample.
 A bounded search can miss reachable candidates. For a numerical
 discrepancy, retain the smallest failing configuration, input, seed,
 dtype and checkpoint identity. Compare eager and compiled implementations
