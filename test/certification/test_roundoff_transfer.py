@@ -297,6 +297,60 @@ def test_directional_transfer_is_available_without_posterior_caps():
     assert "internal_caps" not in result
 
 
+def test_shared_branch_elimination_preserves_other_inputs_and_fresh_error():
+    from itertools import count, product
+
+    from enerzyme.models.mp.recipe.roundoff_arithmetic import array
+    from enerzyme.models.mp.recipe.roundoff_ellipsoids import Ellipsoids
+    from enerzyme.models.mp.recipe.roundoff_norms import enclose
+
+    arb = flint.arb
+    ids = count(1)
+    joint = Ellipsoids(1)
+
+    def step(local, *sources, shift=0):
+        nominal = array([arb(0, shift)])
+        radius = array([arb(local)])
+        slots, _ = enclose(array([next(ids)]), array([arb(0, 10000)]), radius, nominal, arb(10000))
+        joint.refine(slots, radius, nominal, [(v, c, None) for v, c in sources])
+        return slots
+
+    # a=2x+e1, b=y-x+e2, c=a+2b+e3. The large x error cancels.
+    # Keep the second source, local errors and nominal recentering.
+    x, y = step(200), step(2)
+    a = step(1, (x, 2), shift=.5)
+    b = step(1, (x, -1), (y, 1))
+    c = step(.5, (a, 1), (b, 2))
+    assert joint.stats()["selected"] == 1
+    assert float(c[0].ball.rad()) == pytest.approx(8.)
+    for u, v, e, f, g in product((-200, 200), (-2, 2), (-1.5, 1.5), (-1, 1), (-.5, .5)):
+        exact = 2*u+e+2*(v-u+f)+g
+        assert c[0].ball.contains(exact)
+        assert c[0].row.gram[0, 0].upper() >= exact**2
+
+
+def test_directional_join_with_a_direct_path_can_cancel_an_entire_row():
+    from enerzyme.models.mp.recipe.roundoff_arithmetic import array
+    from enerzyme.models.mp.recipe.roundoff_ellipsoids import Ellipsoids
+    from enerzyme.models.mp.recipe.roundoff_norms import enclose
+
+    arb = flint.arb
+    joint = Ellipsoids(2)
+
+    def apply(index, fresh, *sources):
+        zeros, local = array([arb(0)]*2), array([arb(fresh)]*2)
+        slots, _ = enclose(array([index, index+1]), array([arb(0, 1000)]*2), local, zeros, arb(1000))
+        joint.refine(slots, local, zeros, sources)
+        return slots
+
+    a = apply(1, 1)
+    b = apply(3, 0, (a[::-1], 1, None))
+    c = apply(5, 0, (b, 2, None))
+    d = apply(7, 0, (c[::-1], 1, None), (a, -2, None))
+    assert all(x.ball.is_zero() for x in d)
+    assert d[0].row.gram is None and joint.stats()["selected"] == 1
+
+
 @pytest.mark.parametrize("affine", [True, False])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_grouped_convolution_and_group_norm_input_vjp(affine, dtype):

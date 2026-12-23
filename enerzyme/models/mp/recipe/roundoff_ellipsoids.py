@@ -7,6 +7,7 @@ this inequality. This is a worst-case support function, without any
 probability or independence assumption. See the certification guide.
 """
 
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from math import prod
 
@@ -99,16 +100,85 @@ def _combine(local, maps):
     return (gram * cost if not cost.is_zero() else None), cost
 
 
+class _Branches:
+    """Eliminate recent common sources before taking absolute values.
+
+    Retain a bounded window of affine equations, independent of the tape.
+    Eviction and search limits affect tightness only. Every unexpanded
+    branch is included with its original directional enclosure.
+    """
+
+    def __init__(self):
+        self.history = OrderedDict()
+        self.cells = 0
+        self.joins = self.selected = 0
+
+    def add(self, row, terms, maps):
+        if not maps or row.gram is None:
+            return
+        cells = row.size**2 + sum(x.size*(row.size+x.size) for x in maps)
+        self.cells += cells
+        self.history[row] = (terms, maps, cells)
+        while self.cells > 2_000_000 or len(self.history) > 16384:
+            self.cells -= self.history.popitem(last=False)[1][-1]
+
+    def _paths(self, maps):
+        if not 2 <= len(maps) <= 16:
+            return ()
+        # Breadth first search for a shared predecessor of distinct
+        # inputs. A path contains descendants, excluding the common row.
+        queue = deque(maps)
+        seen = {x: (x, ()) for x in maps}
+        paths = set()
+        while queue and len(seen) < 80:
+            x = queue.popleft()
+            root, path = seen[x]
+            if x not in self.history or len(path) >= 10:
+                continue
+            parents = self.history[x][1]
+            if len(parents) > 8:
+                continue
+            for y in parents:
+                if y not in seen:
+                    seen[y] = (root, (*path, x))
+                    queue.append(y)
+                elif seen[y][0] is not root:
+                    paths.update((*path, x))
+                    paths.update(seen[y][1])
+        return sorted(paths, key=lambda x: -x.start)
+
+    def compose(self, terms, maps):
+        paths = self._paths(maps)
+        if not paths:
+            return None
+        terms, maps = terms.copy(), maps.copy()
+        for x in paths:
+            # Each equation is valid about the same centre used by all
+            # consumers. Accumulate the signed paths first, then charge
+            # the fresh errors (including recentering) exactly once.
+            local, parents, _ = self.history[x]
+            a = maps.pop(x)
+            for i, v in enumerate(terms):
+                terms[i] = (v + sum(a[i, j].abs_upper()*d for j, d in enumerate(local))).upper()
+            for y, b in parents.items():
+                u = a*b
+                maps[y] = maps[y] + u if y in maps else u
+        self.joins += 1
+        return _combine(terms, maps)
+
+
 class Ellipsoids:
     """Propagate short channel blocks. Distinct rows may be arbitrarily correlated."""
 
     def __init__(self, width):
         self.width = width
         self.rows = self.maps = self.tightened = self.resets = 0
+        self.branches = _Branches()
 
     def stats(self):
         return dict(block_size=self.width, rows=self.rows, maps=self.maps,
-                    tightened=self.tightened, resets=self.resets)
+                    tightened=self.tightened, resets=self.resets,
+                    joins=self.branches.joins, selected=self.branches.selected)
 
     def refine(self, slots, local, nominal, sources):
         if not slots.size:
@@ -132,6 +202,10 @@ class Ellipsoids:
                          for x, y in zip(local.flat[section], nominal.flat[section], strict=True)]
                 gram, cost = _combine(terms, maps)
                 values = slots.flat[section]
+                joined = self.branches.compose(terms, maps)
+                if joined and joined[1] < cost:
+                    gram, cost = joined
+                    self.branches.selected += 1
                 if gram is not None:
                     gram = self._intersect(values, gram, cost)
                 else:
@@ -140,6 +214,7 @@ class Ellipsoids:
                             v.ball = v.ball.intersection(v.centre)
                             self.tightened += 1
                 row = _Row(values[0].index, len(values), gram)
+                self.branches.add(row, terms, maps)
                 for v in values:
                     v.row = row
 
