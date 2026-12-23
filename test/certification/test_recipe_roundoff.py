@@ -191,6 +191,25 @@ def test_device_and_cpu_must_report_the_same_energy_format(monkeypatch):
         analyze_roundoff(model, {"Ra": torch.ones((1, 3), dtype=torch.float64)}, compare_device="cpu")
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_polar_splat_pins_the_inactive_longitude_before_cell_selection(dtype):
+    from enerzyme.models.spinconv.geometry import _smooth_projection
+
+    index = torch.zeros(1, dtype=torch.long)
+    weights = torch.tensor([[1.], [2.], [3.], [4.]], dtype=dtype)
+
+    def fn(x):
+        # A single incident edge gives a vanishing frame normal. The
+        # longitude of both splats is exactly 6, on an integer boundary.
+        _, coefficients, _ = _smooth_projection(
+            x, index, x.norm(dim=-1), 4., 1, 6, 12, (index, index), .01)
+        return coefficients * weights
+
+    data = {"Ra": torch.tensor([[1., 0., 0.]], dtype=dtype)}
+    result = analyze_roundoff(_Energy(fn).eval(), data, elementary_units=4)
+    assert result["propagated"]["status"] == "conditional", result["propagated"]
+
+
 def _check(report):
     json.dumps(report, allow_nan=False)
     assert report["propagated"]["status"] == "conditional"

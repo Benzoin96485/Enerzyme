@@ -155,6 +155,15 @@ reverse the handedness. Gradients include interpolation within each
 open cell and fixed neighbor list. Grid boundaries and ties at a
 neighbor cap still need separate checks.
 
+At an inactive azimuth the grid coordinate is set directly to
+:math:`n_{\rm lon}/2` before the floor operation. For even grid sizes
+it is exactly an integer. Rounding a redundant angle conversion could
+otherwise leave its interval on both sides of that integer.
+For a live direction on a grid boundary the conditional roundoff check
+can still return ``unknown``. At a singularity of the original detached
+projection even the real reference can fail. Use ``--method vjp`` to
+inspect only reverse arithmetic with the saved forward operands.
+
 **PENNe.** The isolated Drude diagnostic differentiates the finite
 Anderson sequence up to its actual stopping iteration. For residual
 rows :math:`B`, prediction rows :math:`P` and regularized Gram matrix

@@ -304,6 +304,9 @@ def _smooth_projection(vij, receiver, distance, cutoff, num_nodes, n_lat, n_long
     live = radius2 > eps2
     angle = torch.atan2(y.masked_fill(~live, 0.), z.masked_fill(~live, 1.))
     longitude = (angle + math.pi) / (2 * math.pi) * n_long
+    # The inactive splat has exactly zero azimuth. Pin its grid coordinate
+    # before floor so rounding in the unused angle cannot change its cell.
+    longitude = longitude.masked_fill(~live, n_long/2)
     transverse = (torch.linalg.cross(p, u).square().sum(-1) + eps2).sqrt()
     latitude = (torch.atan2((p*u).sum(-1), transverse) + math.pi/2) / math.pi
     latitude = (.99 * latitude + .005) * (n_lat - 1)
