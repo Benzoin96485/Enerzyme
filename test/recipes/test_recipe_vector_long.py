@@ -1,5 +1,6 @@
 """Native and exported long-range vector programs, including empty fragment graphs."""
 
+import inspect
 import json
 
 import pytest
@@ -162,22 +163,27 @@ def test_bound_fragment_inference_prepares_discrete_contacts():
     assert topology.ids.numel() == len(batch["Za"]) and topology.edges.numel()
 
 
-def test_polarization_reuses_one_field_operator(monkeypatch):
+@pytest.mark.parametrize("options", [{}, {"pima_switch_width": 2.0}])
+def test_polarization_reuses_one_field_operator(monkeypatch, options):
     from enerzyme.models.mp.nonlocal_ import pima
 
-    native, model = _pair("visnet_pima", ind_num_layers=3, pima_backend="sparse", pima_charge_charge=True)
+    native, model = _pair(
+        "visnet_pima", ind_num_layers=3, pima_backend="sparse", pima_charge_charge=True, **options
+    )
     data = _batch(None)
     expected = evaluate(native, data, vectors=True)
     prepare = pima.prepare_multipoles
     calls = []
 
-    def count(*args):
-        calls.append(args[-2:])
-        return prepare(*args)
+    def count(*args, **kwargs):
+        call = inspect.signature(prepare).bind(*args, **kwargs)
+        call.apply_defaults()
+        calls.append(tuple(call.arguments[k] for k in ("charges", "backend", "switch_width")))
+        return prepare(*args, **kwargs)
 
     monkeypatch.setattr(pima, "prepare_multipoles", count)
     actual = evaluate(model, data, vectors=True)
-    assert calls == [(True, "sparse")]
+    assert calls == [(True, "sparse", options.get("pima_switch_width", 0.0))]
     torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-10)
 
 
