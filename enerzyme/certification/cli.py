@@ -124,6 +124,9 @@ def add_arguments(subparsers):
     precision.add_argument("--holdout-frames", type=int, nargs="+", help="frames used for validation only")
     precision.add_argument("--check-budgets", action="store_true",
                            help="test for statistical conflicts on the source only, without choosing a policy")
+    precision.add_argument("--check-at", type=int, action="append", default=[], metavar="N",
+                           help="with --check-budgets, allow an early conflict after N pairs. "
+                                "Repeat in increasing order below --pairs. Confidence covers all checks")
     precision.add_argument("--pairs", type=int,
                            help="pair count (default 64 for --check-budgets, computed from risk for selection)")
     precision.add_argument("--frame-sampling", choices=("all", "uniform"), default="all", help=sampling)
@@ -221,6 +224,7 @@ def _check_budgets(args, model, tolerance, change):
     report = check_rotation_budgets(
         model, [data for _, data in selected], tolerance=tolerance, change_tolerance=change or None,
         pairs=64 if args.pairs is None else args.pairs, seed=23177 if args.seed is None else args.seed,
+        check_at=args.check_at,
         confidence=args.confidence, max_probability=args.max_probability, frame_sampling=args.frame_sampling,
     )
     report["frames"] = [i for i, _ in selected]
@@ -228,6 +232,9 @@ def _check_budgets(args, model, tolerance, change):
     if not args.json:
         scope = "Mean" if args.frame_sampling == "uniform" else "Joint"
         print(f"{report['status']}  {report['separated_pairs']}/{report['pairs']} separated source pairs")
+        if args.check_at:
+            print(f"Used {report['pairs']} of {report['planned_pairs']} pairs. "
+                  f"Confidence covers all {report['comparisons']} planned checks.")
         print(f"{scope} failure probability >= {report['probability_lower']} at {args.confidence} confidence "
               f"for a fixed replacement, target <= {args.max_probability}.")
         print("Exact distances on stored aligned outputs. No policy selected. Undetermined leaves feasibility open.")
@@ -244,6 +251,8 @@ def _select(args, model):
         raise ValueError("Provide a tolerance such as --tolerance Fa=0.001.")
     if args.check_budgets:
         return _check_budgets(args, model, tolerance, change)
+    if args.check_at:
+        raise ValueError("--check-at requires --check-budgets.")
     if args.fp64_mode and not args.fp64_tolerance:
         raise ValueError("Use --fp64-tolerance to select an --fp64-mode.")
     holdout = args.holdout_frames or []

@@ -1,4 +1,4 @@
-"""Fixed-sample tests for one predeclared rotation and drift failure event."""
+"""Rotation and drift risk tests with predeclared sampling plans."""
 
 from fractions import Fraction
 import math
@@ -99,10 +99,24 @@ def _replacement_floor(q):
     return q/(1 + math.sqrt(1-q)) if q <= .75 else q - .25
 
 
-def _conflicts(model, graphs, limits, *, pairs, seed, confidence, frame_sampling):
-    """Draw complete source-only trials using the selector's frame and pose law."""
-    from scipy.special import betainccinv
+def _source_limit(hits, pairs, confidence, comparisons):
+    """One-sided Clopper–Pearson lower limit at a predeclared sample size."""
+    from scipy.special import betainccinv, betaincinv
 
+    if not hits:
+        return 0.
+    if comparisons == 1:
+        q = betainccinv(hits, pairs-hits+1, confidence)
+    else:
+        # Work in the lower tail so that 1 - alpha cannot round to one.
+        q = betaincinv(hits, pairs-hits+1, (1-confidence)/comparisons)
+    if not 0 <= q <= 1:
+        raise ArithmeticError("Could not resolve the one-sided binomial lower limit.")
+    return float(q)
+
+
+def _conflicts(model, graphs, limits, *, plan, seed, confidence, frame_sampling, max_probability):
+    """Use one random stream and split the error probability across all planned looks."""
     fmt = _format(model)
     sampler = np.random.Generator(np.random.PCG64(seed)) if frame_sampling == "uniform" else None
     rng = torch.Generator().manual_seed(seed)
@@ -110,28 +124,36 @@ def _conflicts(model, graphs, limits, *, pairs, seed, confidence, frame_sampling
             for k in ("E", "Fa") if "rotation_"+k in limits}
     counts = dict.fromkeys(cuts, 0)
     visits = [0]*len(graphs)
-    members, hits = None, 0
+    members, hits, drawn = None, 0, 0
+    looks = []
     with _fixed_execution(fmt, models=(model,)):
-        for _, poses, work in _trials(len(graphs), None, sampler, pairs, rng, False):
-            separated = [set() for _ in poses]
-            for i, frame in work:
-                visits[frame] += 1
-                left, right = (_run(model, graphs[frame], fmt, pose) for pose in poses[i])
-                if members is not None and len(left[0]) != members:
-                    raise ValueError("The number of ensemble members changed between samples.")
-                members = len(left[0])
-                for k, a, b in zip(("E", "Fa"), left, right, strict=True):
-                    if k in cuts and _separated(a, b, cuts[k]):
-                        separated[i].add(k)
-            for hit in separated:
-                hits += bool(hit)
-                for k in hit:
-                    counts[k] += 1
-    q = float(betainccinv(hits, pairs-hits+1, confidence)) if hits else 0.
-    if not 0 <= q <= 1:
-        raise ArithmeticError("Could not resolve the one-sided binomial lower limit.")
-    return dict(separated_pairs=hits, separated_by_field=counts, pairs_per_frame=visits,
-                members=members, source_probability_lower=q, probability_lower=_replacement_floor(q))
+        for end in plan:
+            for _, poses, work in _trials(len(graphs), None, sampler, end-drawn, rng, False):
+                separated = [set() for _ in poses]
+                for i, frame in work:
+                    visits[frame] += 1
+                    left, right = (_run(model, graphs[frame], fmt, pose) for pose in poses[i])
+                    if members is not None and len(left[0]) != members:
+                        raise ValueError("The number of ensemble members changed between samples.")
+                    members = len(left[0])
+                    for k, a, b in zip(("E", "Fa"), left, right, strict=True):
+                        if k in cuts and _separated(a, b, cuts[k]):
+                            separated[i].add(k)
+                for hit in separated:
+                    hits += bool(hit)
+                    for k in hit:
+                        counts[k] += 1
+            drawn = end
+            q = _source_limit(hits, end, confidence, len(plan))
+            looks.append(dict(pairs=end, separated_pairs=hits, source_probability_lower=q,
+                              probability_lower=_replacement_floor(q)))
+            if looks[-1]["probability_lower"] > max_probability:
+                break
+    result = dict(**looks[-1], separated_by_field=counts, pairs_per_frame=visits, members=members)
+    if len(plan) > 1:
+        result.update(planned_pairs=plan[-1], check_at=list(plan[:-1]), stopped_early=drawn < plan[-1],
+                      comparisons=len(plan), alpha=(1-confidence)/len(plan), looks=looks)
+    return result
 
 
 def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, frame_sampling="all", fp64_mode="model"):

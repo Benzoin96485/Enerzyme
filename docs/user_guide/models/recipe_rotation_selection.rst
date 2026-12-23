@@ -138,6 +138,39 @@ seed from selection. It does not test candidate timing, identity-pose
 drift, or arithmetic error. See :doc:`recipe_certification` for a
 worst-case test on a rigorous reference enclosure.
 
+Stop a reference check early
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If you suspect a large conflict, decide **before sampling** how often
+to check. The following command looks after 4 and 8 pairs, and finishes
+after at most 32. A single call reuses the draws and evaluates each
+pose once. Use new seeds if you change the plan.
+
+.. code-block:: bash
+
+   enerzyme precision schnet --init-seed 105 --dataset water.extxyz \
+     --check-budgets --all-frames --pairs 32 --check-at 4 --check-at 8 \
+     --seed 83177 --tolerance Fa=0.001 --change-tolerance Fa=0.001 \
+     --output staged-budgets.json
+
+In Python, pass ``pairs=32, check_at=(4, 8)`` to
+``check_rotation_budgets``. Give strictly increasing positive counts
+below ``pairs``. The report lists the completed checks in ``looks``.
+``pairs`` is the actual number of trials. ``planned_pairs`` is the cap.
+Only a lower limit **above** the allowed failure probability stops
+the check early. A small observed count never approves a policy.
+
+For :math:`m` planned checks, including the final one, each one-sided
+limit uses :math:`\alpha=(1-\mathrm{confidence})/m`. The union bound
+protects the decision even though the samples overlap. For example,
+with three checks at 95% simultaneous confidence, four separations in
+the first four pairs give :math:`L=(0.05/3)^{1/4}` and a failure
+probability lower limit of about 20%. This exceeds the default 5%.
+This correction can make the final limit weaker than a single
+fixed-sample check. Omit ``--check-at`` if you prefer that check.
+Do not inspect a series of independent command outputs at the full
+confidence level and stop at the first conflict.
+
 What happens exactly at a limit
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

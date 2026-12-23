@@ -243,7 +243,7 @@ def _joint_limits(tolerance, change_tolerance):
 
 
 def check_rotation_budgets(model, data, *, tolerance, change_tolerance=None, pairs=64, seed=23177,
-                           max_probability=.05, confidence=.95, frame_sampling="all"):
+                           max_probability=.05, confidence=.95, frame_sampling="all", check_at=()):
     """Check for statistical conflicts before searching for an inference policy.
 
     Use an eval model and the same graphs, thresholds and frame sampling as
@@ -253,6 +253,12 @@ def check_rotation_budgets(model, data, *, tolerance, change_tolerance=None, pai
     failure probability for any fixed replacement on this population.
     Drift is tested at the first pose of a pair. With uniform sampling the
     bound is for mean risk. With all frames it covers the union event.
+
+    Optionally predeclare increasing interim pair counts with
+    ``check_at=(4, 8)``. The final count is ``pairs``. Each look reuses
+    the previous draws and gets an equal share of the error probability.
+    Only a conflict stops sampling early. The returned ``pairs`` is
+    the actual count and ``looks`` contains the limits checked so far.
 
     Comparisons use exact distances between the stored aligned predictions.
     The conclusion assumes a fixed prediction per graph and pose. It does
@@ -269,6 +275,11 @@ def check_rotation_budgets(model, data, *, tolerance, change_tolerance=None, pai
     _probability(confidence, "confidence")
     if type(pairs) is not int or pairs < 1:
         raise ValueError("Use a positive integer pair count.")
+    if (not isinstance(check_at, (tuple, list))
+            or any(type(n) is not int or not 0 < n < pairs for n in check_at)
+            or any(a >= b for a, b in zip(check_at, check_at[1:]))):
+        raise ValueError("check_at must be an increasing list or tuple of positive integers below pairs.")
+    plan = (*check_at, pairs)
     limits, _ = _joint_limits(tolerance, change_tolerance)
     _validate_limits(limits, model, "model")
     graphs = _graphs(data)
@@ -278,12 +289,12 @@ def check_rotation_budgets(model, data, *, tolerance, change_tolerance=None, pai
         _validate_graph(graph)
     source = _identity(model)
     hashes = [tensor_digest((k, t) for k, t in g.items() if torch.is_tensor(t)) for g in graphs]
-    result = _conflicts(_copy_model(model), graphs, limits, pairs=pairs, seed=seed, confidence=confidence,
-                        frame_sampling=frame_sampling)
+    result = _conflicts(_copy_model(model), graphs, limits, plan=plan, seed=seed, confidence=confidence,
+                        frame_sampling=frame_sampling, max_probability=max_probability)
     conflict = result["probability_lower"] > max_probability
     return dict(format="enerzyme.rotation_budget_check.v1",
                 status="statistical_conflict" if conflict else "undetermined",
-                source=source, graph_sha256=hashes, pairs=pairs, seed=seed, confidence=confidence,
+                source=source, graph_sha256=hashes, seed=seed, confidence=confidence,
                 frame_sampling=frame_sampling, thresholds=limits, max_probability=max_probability,
                 method="clopper_pearson_source_separation", force_norm="frobenius",
                 assumption="Independent Haar pairs, predeclared thresholds and fixed graphs and predictions. "

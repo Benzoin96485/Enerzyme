@@ -285,6 +285,12 @@ def test_cli_budget_check_does_not_search_or_apply_a_policy(tmp_path, monkeypatc
     monkeypatch.setattr("enerzyme.certification.cli.load_model", lambda *a, **kw: Harmonic(fragile=True).eval())
     monkeypatch.setattr(sys, "argv", [*args, "--tolerance", "Fa=0", "--seed", "97"])
     assert main() == 1 and "statistical_conflict" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "--check-at", "1", "--check-at", "4"])
+    assert main() == 1 and "Used 4 of 8 pairs" in capsys.readouterr().out
+    for flags in ([*easy, "--check-at", "8"], [x for x in sys.argv if x != "--check-budgets"]):
+        monkeypatch.setattr(sys, "argv", flags)
+        with pytest.raises(SystemExit, match="2"):
+            main()
 
 
 def test_cli_calibrate_and_apply(tmp_path, monkeypatch, capsys):

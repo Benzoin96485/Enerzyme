@@ -194,6 +194,74 @@ def test_conflict_is_a_lower_probability_bound_without_a_policy():
     assert loose["status"] == "undetermined"
 
 
+def test_budget_looks_stop_at_a_corrected_lower_limit_without_repeating_work(monkeypatch):
+    from enerzyme.models.mp.recipe import rotation_risk
+
+    source = Spring(anisotropic=True).eval()
+    frames = [graph(), graph(2.)]
+    calls = []
+    run = rotation_risk._run
+
+    def counted(*args, **kwargs):
+        calls.append(None)
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(rotation_risk, "_run", counted)
+    report = check_rotation_budgets(source, frames, tolerance={"Fa": 0.}, check_at=[1, 4], pairs=32)
+    assert report["status"] == "statistical_conflict"
+    assert report["stopped_early"] and report["planned_pairs"] == 32
+    assert report["pairs"] == report["separated_pairs"] == 4
+    assert report["pairs_per_frame"] == [4, 4] and len(calls) == 2*2*4
+    assert report["check_at"] == [1, 4] and report["comparisons"] == 3
+    assert report["alpha"] == pytest.approx(.05/3)
+    assert [x["pairs"] for x in report["looks"]] == [1, 4]
+    assert report["looks"][0]["probability_lower"] < report["max_probability"]
+    assert report["source_probability_lower"] == pytest.approx((.05/3)**.25)
+    assert report["probability_lower"] == report["looks"][-1]["probability_lower"]
+    assert report == json.loads(json.dumps(report, allow_nan=False))
+    # A split tail can be too small to subtract from one in binary64.
+    near_one = 1 - 2.**-53
+    tiny = check_rotation_budgets(source, frames, tolerance={"Fa": 0.}, check_at=(1, 2),
+                                  pairs=4, confidence=near_one)
+    assert tiny["looks"][0]["source_probability_lower"] == pytest.approx((1-near_one)/3, abs=0.)
+    assert tiny["status"] == "undetermined" and not tiny["stopped_early"]
+
+
+def test_budget_looks_match_every_uniform_prefix_and_validate_the_plan():
+    source = Spring(anisotropic=True).eval()
+    frames = [graph(.01), graph(2.)]
+    opts = dict(tolerance={"E": .125}, seed=17, frame_sampling="uniform", max_probability=.9)
+    planned = check_rotation_budgets(source, frames, pairs=43, check_at=(4, 17), **opts)
+    assert not planned["stopped_early"] and planned["pairs"] == 43
+    assert planned["status"] == "undetermined"
+    assert [v["pairs"] for v in planned["looks"]] == [4, 17, 43]
+    for look in planned["looks"]:
+        single = check_rotation_budgets(source, frames, pairs=look["pairs"], confidence=1-.05/3, **opts)
+        assert single["separated_pairs"] == look["separated_pairs"]
+        assert single["probability_lower"] == pytest.approx(look["probability_lower"])
+    assert planned["pairs_per_frame"] == single["pairs_per_frame"]
+    assert planned["separated_by_field"] == single["separated_by_field"]
+    for invalid in (None, 4, "4", {4}, (True,), (1.,), (0,), (-1,), (43,), (44,), [3, 2], (2, 2)):
+        with pytest.raises(ValueError, match="check_at"):
+            check_rotation_budgets(source, frames, pairs=43, check_at=invalid, **opts)
+
+
+def test_budget_plan_bounds_chance_of_a_false_conflict_at_any_look():
+    from itertools import product
+    from enerzyme.models.mp.recipe.rotation_risk import _replacement_floor, _source_limit
+
+    # The separation probability can reach 2p-p^2 at the admissible
+    # replacement risk p. Enumerate a small plan including shared prefixes.
+    p = .2
+    q = 2*p - p*p
+    plan = (2, 4, 8)
+    reject = {(n, k) for n in plan for k in range(n+1)
+              if _replacement_floor(_source_limit(k, n, .95, len(plan))) > p}
+    chance = sum(q**sum(z) * (1-q)**(8-sum(z)) for z in product((0, 1), repeat=8)
+                 if any((n, sum(z[:n])) in reject for n in plan))
+    assert 0 < chance <= .05
+
+
 def test_uniform_conflict_sampling_matches_risk_and_rejects_invalid_requests():
     model = Spring(anisotropic=True).eval()
     frames = [graph(.01), graph(2.)]
