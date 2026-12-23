@@ -1058,6 +1058,15 @@ def test_sorted_infinite_padding_is_confined_to_known_guards():
         values, ids = sort(x, exclude)
         return values[values <= 5.], ids
 
+    def sliced(x, exclude):
+        values, ids = sort(x, exclude)
+        tail = values[:, 1:]
+        return tail[tail <= 5.], ids[:, 1:]
+
+    def different_slice(x, exclude):
+        values, _ = sort(x, exclude)
+        return values[:, 1:][values[:, :-1] <= 5.]
+
     def leak(x, exclude):
         values, _ = sort(x, exclude)
         return values[~exclude]
@@ -1065,10 +1074,12 @@ def test_sorted_infinite_padding_is_confined_to_known_guards():
     x = torch.tensor([[1., 4., 3.], [2., 4., 8.]])
     exclude = torch.eye(2, 3, dtype=torch.bool)
     args = balls(x), balls(exclude)
-    engine = Interpreter(make_fx(filtered)(x, exclude), x.dtype, 4)
-    assert [t.tolist() for t in engine.run(*args)] == [t.tolist() for t in filtered(x, exclude)]
-    with pytest.raises(ValueError, match="Nonfinite"):
-        Interpreter(make_fx(leak)(x, exclude), x.dtype, 4).run(*args)
+    for valid in (filtered, sliced):
+        engine = Interpreter(make_fx(valid)(x, exclude), x.dtype, 4)
+        assert [t.tolist() for t in engine.run(*args)] == [t.tolist() for t in valid(x, exclude)]
+    for invalid in (leak, different_slice):
+        with pytest.raises(ValueError, match="Nonfinite"):
+            Interpreter(make_fx(invalid)(x, exclude), x.dtype, 4).run(*args)
 
 
 def test_installed_roundoff_audit_records_independent_coverage(monkeypatch, capsys):

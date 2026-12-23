@@ -44,7 +44,11 @@ def sorted_padding(node, mutated):
                 guards = {u for u in values.users if u not in mutated and u.target in (aten.lt.Scalar, aten.le.Scalar)
                           and type(u.args[1]) in (float, int) and np.isfinite(u.args[1])}
                 for user in values.users:
-                    if user.target == aten.alias.default and user not in mutated:
+                    # An open slice can be an alias or an explicit slice
+                    # depending on the tracer. Follow the view and require
+                    # the cutoff to test the selected entries themselves.
+                    if (user.target in (aten.alias.default, aten.slice.Tensor) and user not in mutated
+                            and user.args[0] is values and not user.kwargs):
                         pending.append(user)
                     elif user in guards:
                         continue
