@@ -217,8 +217,8 @@ class TraceControl:
     argument so a second frame can have different offsets, species or edges.
     """
 
-    def __init__(self, model, graphs, fmt):
-        self.model, self.fmt = model, fmt
+    def __init__(self, model, graphs, fmt, *, mode="trace"):
+        self.model, self.fmt, self.mode = model, fmt, mode
         self.sources = {}
         self.layout = {}
         for data in graphs:
@@ -227,9 +227,14 @@ class TraceControl:
             self.sources.setdefault(signature, data)
             self.layout[id(data)] = signature
         self.cache = {}
-        self.info = dict(mode="trace", dtype="torch.float64", graphs=0, checked_poses=0,
+        self.info = dict(mode=mode, dtype="torch.float64", graphs=0, checked_poses=0,
                          scope="Measured difference from a promoted ATen trace with rounded literals. "
-                               "Original replay checked at each pose. No exact-arithmetic bound.")
+                               "Control replay checked at each comparison pose. No exact-arithmetic bound.")
+        if mode == "eager_trace":
+            self.info["scope"] += (" Optional MD kernels disabled only on the control path. "
+                                   "The difference includes changes in dispatch. "
+                                   "eager_path_max records the largest observed gaps before promotion.")
+            self.info["eager_path_max"] = dict(E=0., Fa=0.)
 
     def _build(self, data):
         from torch.fx.experimental.proxy_tensor import make_fx
@@ -262,7 +267,7 @@ class TraceControl:
         if any(a.dtype != b.dtype or a.device != b.device or not torch.equal(a, b)
                for a, b in zip(replay, actual, strict=True)):
             raise ValueError("The original ATen replay changed at this pose. "
-                             "Check branch changes or nondeterministic operations.")
+                             "Check custom kernels, branch changes or nondeterministic operations.")
 
     def compare(self, data, inputs):
         signature = self.layout[id(data)]

@@ -217,3 +217,61 @@ def test_trace_mode_is_recorded_by_cli_sampling_risk_and_precision(tmp_path, mon
     assert picked["design"]["fp64_mode"] == "trace" and picked["selected"]
     with pytest.raises(SystemExit, match="2"):
         run("precision", "--tolerance", "Fa=.01")
+
+
+def test_eager_control_measures_the_actual_candidate_and_restores_dispatch():
+    from enerzyme.models.mp.nn.md_kernels import allow_eager_kernels, md_inference_kernels
+
+    class FusedPath(LiteralSpring):
+        def forward(self, inputs):
+            x = inputs["Ra"]
+            scale = 2 if allow_eager_kernels() else 1
+            energy = (scale*x.square()).sum().reshape(1)
+            return dict(E=energy, Fa=-torch.autograd.grad(energy.sum(), x)[0])
+
+    model = FusedPath().eval()
+    options = dict(method="risk", pairs=5, fp64_tolerance={"Fa": .01}, fp64_mode="eager_trace")
+    r = certify(model, DATA, **options)
+    assert r.evidence["failures"] == 5
+    assert r.checks["fp64_Fa"]["max"] == pytest.approx(2.)
+    control = r.evidence["fp64_control"]
+    assert control["mode"] == "eager_trace" and control["checked_poses"] == 5
+    assert control["eager_path_max"] == pytest.approx({"E": 1., "Fa": 2.})
+    with md_inference_kernels(False):
+        assert certify(model, DATA, **options).evidence["failures"] == 0
+        assert not allow_eager_kernels()
+    assert allow_eager_kernels()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_eager_control_can_lift_the_unfused_gate_and_check_its_pullback():
+    from enerzyme.models.mp.equivariant.s2.product import gate_merge
+
+    class Gates(LiteralSpring):
+        def forward(self, inputs):
+            x = inputs["Ra"]
+            values = x[:, :, None].expand(-1, -1, 16).contiguous()
+            gates = values.reshape(len(x), 1, -1) * self.scale
+            energy = gate_merge(values, gates).mean().reshape(1)
+            return dict(E=energy, Fa=-torch.autograd.grad(energy.sum(), x)[0])
+
+    sample = certify(Gates().eval().cuda(), DATA, method="sampled", pairs=3, compare_fp64=True,
+                     fp64_mode="eager_trace")
+    assert sample.checks["fp64_Fa"]["max"] < 1.e-5
+    assert sample.evidence["fp64_control"]["checked_poses"] == 3
+
+
+def test_shared_cancellation_can_hide_a_lost_unit_in_both_floating_point_runs():
+    class Extreme(LiteralSpring):
+        def forward(self, inputs):
+            x = inputs["Ra"]
+            y = (x+2.**55)-2.**55
+            energy = y.square().sum().reshape(1)
+            return dict(E=energy, Fa=-torch.autograd.grad(energy.sum(), x)[0])
+
+    estimate = certify(Extreme().eval(), DATA, method="trace")
+    assert estimate.status == "estimated"
+    assert estimate.checks["Fa"]["frobenius"] == 0.
+    pytest.importorskip("flint")
+    real = certify(Extreme().eval(), DATA, method="roundoff", compare_fp64=True, fp64_mode="trace")
+    assert real.evidence["fp64_control"]["vs_real"]["Fa"]["frobenius"] == pytest.approx(2.)

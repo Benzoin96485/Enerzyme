@@ -82,11 +82,8 @@ def _promoted(model):
 
 
 def _control(model, graphs, enabled, mode, autocast_dtype=None):
-    if mode not in ("model", "trace"):
-        raise ValueError("Use fp64_mode='model' or 'trace'.")
+    _fp64_mode(mode, enabled)
     if not enabled:
-        if mode != "model":
-            raise ValueError("Select an FP64 comparison to use fp64_mode='trace'.")
         return None, None
     if mode == "model":
         return _promoted(model)
@@ -94,14 +91,22 @@ def _control(model, graphs, enabled, mode, autocast_dtype=None):
         raise ValueError("FP64 trace control requires execution outside autocast.")
     from .roundoff_trace import TraceControl
 
-    control = TraceControl(model, graphs, _format(model))
+    control = TraceControl(model, graphs, _format(model), mode=mode)
     return control, control.info
 
 
-def _promoted_inputs(inputs):
+def _fp64_mode(mode, enabled):
+    if mode not in ("model", "trace", "eager_trace"):
+        raise ValueError("Use fp64_mode='model', 'trace' or 'eager_trace'.")
+    if not enabled and mode != "model":
+        raise ValueError("Select an FP64 comparison or fp64_tolerance to use a trace fp64_mode.")
+
+
+def _promoted_inputs(inputs, *, widen=True):
     from copy import deepcopy
 
-    high = {k: _widen(t.detach()).clone() if torch.is_tensor(t) else deepcopy(t) for k, t in inputs.items()}
+    high = {k: (_widen(t.detach()) if widen else t.detach()).clone() if torch.is_tensor(t) else deepcopy(t)
+            for k, t in inputs.items()}
     high["Ra"].requires_grad_()
     return high
 
@@ -116,8 +121,22 @@ def _first_pose(model, data, fmt, q, promoted, autocast_dtype=None):
     inputs = _prepare(data, *fmt, q)
     if isinstance(promoted, TraceControl):
         shape = inputs["Ra"].shape
-        low, high = promoted.compare(data, inputs)
-        e, f = _aligned(low, shape, q)
+        if promoted.mode == "eager_trace":
+            from ..nn.md_kernels import md_inference_kernels
+
+            # Keep the measured model's actual dispatch, including kernels
+            # that write directly to CUDA memory outside ATen.
+            copied = _promoted_inputs(inputs, widen=False)
+            e, f = _evaluate(model, inputs, q)
+            with md_inference_kernels(False):
+                low, high = promoted.compare(data, copied)
+            gaps = _distance(e, f, *_aligned(low, shape, q))
+            maxima = promoted.info["eager_path_max"]
+            for key, gap in zip(("E", "Fa"), gaps, strict=True):
+                maxima[key] = max(maxima[key], gap)
+        else:
+            low, high = promoted.compare(data, inputs)
+            e, f = _aligned(low, shape, q)
         eh, fh = _aligned(high, shape, q, require_double=True)
     else:
         high = _promoted_inputs(inputs)
@@ -275,6 +294,8 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
     the candidate's own stored parameters, tables and rounded inputs.
     With fp64_mode="trace", lift the executed ATen operators and retain
     the original precision of literals. This requires a repeatable replay.
+    With "eager_trace", disable optional MD kernels only in the control.
+    The gap then includes any difference between these execution paths.
 
     A positive elementary_units requests a separate conditional CPU rounding
     bound at the original pose. It does not cover the whole rotation orbit.

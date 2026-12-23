@@ -52,8 +52,11 @@ def _validate_options(method, options):
     if method == "roundoff" and options.get("compare_repeats") is not None and options.get("compare_device") is None:
         raise ValueError("compare_repeats requires compare_device.")
     if "fp64_mode" in options:
-        if options["fp64_mode"] not in ("model", "trace"):
-            raise ValueError("Use fp64_mode='model' or 'trace'.")
+        from ..models.mp.recipe.precision_report import _fp64_mode
+
+        _fp64_mode(options["fp64_mode"], True)
+        if method == "roundoff" and options["fp64_mode"] == "eager_trace":
+            raise ValueError("Roundoff supports fp64_mode='model' or 'trace'.")
         if not (options.get("compare_fp64") or options.get("fp64_tolerance")):
             raise ValueError("Select compare_fp64 or fp64_tolerance to use fp64_mode.")
 
@@ -362,7 +365,8 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     and risk accept fp64_tolerance for an extra comparison on the candidate's
     stored tensors and inputs. Use fp64_mode="trace" with sampled, risk
     or roundoff for a promoted ATen replay with the original scalar
-    precision. Response accepts direction, step and seed.
+    precision. For sampled and risk, "eager_trace" disables optional MD
+    kernels only on the control path. Response accepts direction, step and seed.
     Sensitivity accepts rotations, seed and resolution. Rigorous checks
     accept bits, witness, search_rotations and max_response. Trace estimates
     FP32 arithmetic differences on CPU, with optional split_vjp. Roundoff accepts

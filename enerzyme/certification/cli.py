@@ -15,8 +15,9 @@ def _source_arguments(parser):
                         help="absolute rotation tolerance in model units, repeat for E and Fa")
     parser.add_argument("--fp64-tolerance", action="append", default=[], metavar="FIELD=VALUE",
                         help="limit differences from a promoted copy on the same rounded inputs")
-    parser.add_argument("--fp64-mode", choices=("model", "trace"),
-                        help="promote a model copy (default) or lift the recorded ATen operations")
+    parser.add_argument("--fp64-mode", choices=("model", "trace", "eager_trace"),
+                        help="promote a model copy (default) or lift ATen operations. "
+                             "eager_trace disables optional MD kernels only in the statistical control")
     model_arguments(parser)
 
 

@@ -14,7 +14,7 @@ from .precision_core import core_regions
 from .precision_identity import numerical_target, options_digest, policy_digest, runtime
 from .precision_tables import _restore_tables, _stored_double
 from .recipe.precision_report import (
-    _check_seed, _control, _distance, _first_pose, _fixed_execution, _format, _prepare, _run,
+    _check_seed, _control, _distance, _first_pose, _fixed_execution, _format, _fp64_mode, _prepare, _run,
 )
 from .recipe.rotation_risk import _check_frame_sampling, _events, _validate_limits, measure_rotation_risk, rotation_pairs
 
@@ -167,6 +167,7 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     With fp64_tolerance, also test each candidate against a promoted copy
     on the same rounded inputs. Set separate absolute E and/or Fa limits.
     Select fp64_mode="trace" to lift ATen operations with rounded literals.
+    Use "eager_trace" to disable optional MD kernels in the control alone.
     This is an execution diagnostic, with no exact arithmetic guarantee.
 
     Return an independent model and a JSON-compatible record. An unresolved
@@ -200,8 +201,7 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
                                        or not fp64_tolerance.keys() <= {"E", "Fa"}):
         raise ValueError("fp64_tolerance needs an E and/or Fa limit.")
     fp64 = {"fp64_" + k: v for k, v in (fp64_tolerance or {}).items()}
-    if fp64_mode not in ("model", "trace") or (fp64_mode == "trace" and not fp64):
-        raise ValueError("Use fp64_mode='model' or supply fp64_tolerance for fp64_mode='trace'.")
+    _fp64_mode(fp64_mode, fp64)
     limits.update(fp64)
     _validate_limits(limits, model)
     graphs, extra = _graphs(data), _graphs(holdouts)
