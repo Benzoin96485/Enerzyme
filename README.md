@@ -10,7 +10,26 @@
 
 Towards next-generation computational enzymatic catalysis with neural network potentials.
 
-Currently supported model architectures:
+## Start here
+
+[Install Enerzyme](docs/getting_started/installation.rst), then try the packaged SchNet example on CPU. It uses untrained weights and a small molecule.
+
+```bash
+enerzyme certify schnet --gradient-consistency
+enerzyme examples water.extxyz --output water.extxyz
+enerzyme certify schnet --init-seed 105 --dataset water.extxyz --method sampled --pairs 8
+```
+
+The first command checks the model definition. The last compares rotated predictions on the first frame. Neither measures accuracy against reference data.
+
+- **Check a trained potential.** The [water walkthrough](docs/user_guide/models/recipe_certification.rst) continues with checkpoints, multiple frames and error budgets.
+- **Check precision.** [Trace an FP32 force](docs/user_guide/models/recipe_trace.rst) to separate forward and backward errors. [Select inference precision](docs/user_guide/models/recipe_rotation_selection.rst) under separate rotation, prediction-change and arithmetic budgets.
+- **Use a named model.** Keep `architecture`, `layers` and `Core.params`. [Run a two-interaction PaiNN](example/L3-COMT-aselmdb-smoke/config/train_otf_batch_painn.yaml) or follow the [guide to optional compiler settings](docs/user_guide/models/named_models.rst). Inspect your own configuration with `enerzyme recipe train.yaml --ff FF01`.
+- **Design a new interaction.** The [compiler tutorial](docs/user_guide/models/recipe_tutorial.rst) walks through scalar messages, vectors, attention and SO(2) rotations. [Combine the last two in one YAML file](example/compiler/attention_so2.yaml) and run an [executable check of energies, forces and gradients](example/compiler/verify.py).
+
+See the [installed diagnostics and experimental scripts](scripts/README.md), [tests](test/README.md) and [documentation guide](docs/README.md).
+
+## Supported model architectures
 
 |   Model   |   Type   | Energy and force prediction | Charge and dipole prediction | Fully modulized | Shallow ensemble |                                           Reference paper                                           |               Reference code               |
 | :-------: | :------: | :-------------------------: | :--------------------------: | :-------------: | :--------------: | :-------------------------------------------------------------------------------------------------: | :----------------------------------------: |
@@ -74,12 +93,6 @@ Currently supported model architectures:
 The [architecture registry](enerzyme/models/presets/builtin.py) maps each YAML name and alias to its preset. The preset constructs an embedding, message-passing blocks and a head using the [shared message-passing library](enerzyme/models/mp/). Each architecture retains its default parameters and layer stack. Geometry, physics, readouts and force differentiation remain available through the YAML layer interface.
 
 ### Choosing and optimizing a model
-
-- **Check a potential.** Run `enerzyme certify schnet --gradient-consistency` after installation. The [water walkthrough](docs/user_guide/models/recipe_certification.rst) compares energies and forces before and after a rotation.
-- **Check precision.** [Trace an FP32 force](docs/user_guide/models/recipe_trace.rst) to separate forward and backward errors. [Select inference precision](docs/user_guide/models/recipe_rotation_selection.rst) under separate rotation, prediction-change and arithmetic budgets.
-
-- **Use a named model.** Keep `architecture`, `layers` and `Core.params`. [Run a two-interaction PaiNN](example/L3-COMT-aselmdb-smoke/config/train_otf_batch_painn.yaml) or follow the [guide to optional compiler settings](docs/user_guide/models/named_models.rst). Inspect your own configuration with `python -m enerzyme.models.mp.recipe train.yaml --ff FF01`.
-- **Design a new interaction.** The [compiler tutorial](docs/user_guide/models/recipe_tutorial.rst) walks through scalar messages, vectors, attention and SO(2) rotations. [Combine the last two in one YAML file](example/compiler/attention_so2.yaml) and run an [executable check of energies, forces and gradients](example/compiler/verify.py).
 
 Use [`architecture: recipe`](docs/user_guide/models/recipe.rst) to define the operations inside each block in YAML. Start with the [two-cutoff Modelhub example](enerzyme/config/recipe_layers_example.yaml), or inspect a [standalone recipe](enerzyme/config/recipes/) with `python -m enerzyme.models.mp.recipe enerzyme/config/recipes/hybrid.yaml`. Add `--modelhub` to generate a configuration fragment.
 
@@ -147,28 +160,13 @@ flask==3.1.2
 waitress==3.0.2
 ```
 
-To test PhysNet, you also need
-
-```
-tensorflow==2.13.0
-```
-
-
-To invoke XPaiNN, you need
-
-```
-XequiNet==0.3.6
-scipy==1.11.2
-pyscf==2.7.0
-pytorch-warmup==0.1.1
-pydantic==1.10.12
-```
-
-Then install the package
+Install the package from the repository root.
 
 ```bash
 pip install -e .
 ```
+
+For all-rotation bounds and CPU interval arithmetic use `python -m pip install -e '.[certification]'`. XPaiNN imports components from a specific [XequiNet revision](docs/getting_started/installation.rst#optional-xpainn-components). The PhysNet comparison against the upstream model needs TensorFlow in a compatible environment.
 
 ### Training
 

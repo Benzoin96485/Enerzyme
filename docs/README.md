@@ -1,59 +1,36 @@
-# Enerzyme Documentation
+# Enerzyme documentation
 
-This directory contains the documentation for the Enerzyme package.
+## Find a starting point
 
-## Building the Documentation
+| Goal | Guide |
+| --- | --- |
+| Install the package | [Installation and optional dependencies](getting_started/installation.rst) |
+| Try a check on CPU | [Compare forces on three water structures](user_guide/models/recipe_certification.rst) |
+| Configure a known architecture | [Named models and compiler options](user_guide/models/named_models.rst) |
+| Write a network in YAML | [First recipe](user_guide/models/recipe_tutorial.rst) and [operator equations](user_guide/models/recipe_operators.rst) |
+| Choose the level of numerical evidence | [FP32 estimates and bounds](user_guide/models/recipe_trace.rst) |
+| Pick a policy for a checkpoint | [Separate rotation, prediction and arithmetic budgets](user_guide/models/recipe_rotation_selection.rst) and [apply the policy](getting_started/prediction.rst) |
+| Time a model or compare two kernels | [Performance tools](user_guide/operations/performance.rst) |
 
-To build the documentation, run:
+## Build locally
+
+Run these commands at the repository root in an environment with Enerzyme and its dependencies. Sphinx imports the Python modules to generate the API reference.
 
 ```bash
-cd docs
-make html
+python -m pip install sphinx pydata-sphinx-theme sphinx-design sphinx-copybutton
+python -m sphinx -b html docs docs/_build/html
 ```
 
-The built documentation will be available in `_build/html/`.
+Open `docs/_build/html/index.html`. For a clean check after changing the navigation, equations or API, rebuild the environment and treat warnings as errors.
 
-## Documentation Structure
+```bash
+python -m sphinx -E -W --keep-going -b html docs docs/_build/html
+```
 
-The documentation follows a hierarchical structure:
+The [Read the Docs environment](requirements.yaml) also specifies a PyTorch build and matching torch-scatter wheel. A local environment needs a matching pair for its own platform. The optional `certification` extra runs the interval examples. See [the installation guide](getting_started/installation.rst) for setup.
 
-### Level 1: Main API Documentation (`api.rst`)
-- Contains the top-level table of contents for all `enerzyme.*` modules
-- Each module links to its dedicated documentation page
+## Maintain the guides
 
-### Level 2: Module Documentation (`modules/*.rst`)
-- Individual documentation files for each top-level module
-- Shows the module's contents, classes, functions, and submodules
-- Each submodule links to its own documentation page
-
-### Level 3: Submodule Documentation (Auto-generated)
-- Documentation for `enerzyme.*.*` submodules
-- Generated automatically by Sphinx autosummary
-- Uses custom templates for consistent formatting
-
-## Custom Templates
-
-The documentation uses custom Sphinx templates located in `_templates/`:
-
-- `custom-module-template.rst`: Template for module documentation
-- `custom-class-template.rst`: Template for class documentation  
-- `custom-function-template.rst`: Template for function documentation
-
-## Features
-
-- **Hierarchical Navigation**: Easy navigation between different levels of the API
-- **Auto-generated Content**: Uses Sphinx autosummary for automatic documentation generation
-- **Consistent Formatting**: Custom templates ensure consistent appearance
-- **Comprehensive Coverage**: Documents all public modules, classes, and functions
-
-## Adding New Modules
-
-To add documentation for a new module:
-
-1. Create a new `.rst` file in the `modules/` directory
-2. Add the module to `modules/index.rst`
-3. Add the module to `api.rst` if it's a top-level module
-4. Rebuild the documentation
-
-The hierarchical structure will automatically handle the navigation and organization.
-
+- [index.rst](index.rst) links the [first-run tutorials](getting_started.rst), [user guide](user_guide.rst), [API](api.rst) and [developer guide](developer_guide.rst). Add each new page to the appropriate `toctree`. Use `:doc:` for links to pages and `:ref:` for named sections.
+- [api.rst](api.rst) lists the main Python entry points. Recursive summaries use [the templates](_templates/autosummary/). Sphinx writes generated pages under `docs/autosummary/`. Edit the docstrings or templates to change them.
+- For a new example, specify inputs, units and expected results. Run the commands from a clean directory when the example targets an installed package. Mark any example that needs a source checkout, external weights or hardware. Check the corresponding [tests](../test/README.md).

@@ -50,7 +50,7 @@ Optional dependencies
 The :doc:`offline checks <../user_guide/models/recipe_certification>`
 work with the base installation for source analysis, sampling, risk,
 response diagnostics and precision selection. For the optional Arb
-interpreter used by ``rigorous`` and ``roundoff``, run the following
+interpreter used by ``rigorous``, ``roundoff`` and ``vjp``, run the following
 from the repository root.
 
 .. code-block:: bash

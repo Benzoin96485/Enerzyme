@@ -1,67 +1,63 @@
-.. enerzyme documentation master file, created by
-   sphinx-quickstart on Thu Mar 15 13:55:56 2018.
-   You can adapt this file completely to your liking, but it should at least
-   contain the root `toctree` directive.
+Enerzyme
+========
 
-Welcome to Enerzyme's documentation!
-=========================================================
+Train, check and run neural interatomic potentials.
+Start with :doc:`installation <getting_started/installation>` or
+:doc:`compare rotated water molecules on CPU <user_guide/models/recipe_certification>`.
 
 .. grid:: 1 1 2 2
 
     .. grid-item-card:: Getting Started
-      :margin: 0 3 0 0
-      
-      Learn the basics of using Enerzyme.
+        :margin: 0 3 0 0
 
-      .. button-link:: ./getting_started.html
-         :color: primary
-         :outline:
-         :expand:
+        Prepare a dataset, train a model and use its predictions.
 
-         To the Getting Started Guide
+        .. button-ref:: getting_started
+            :ref-type: doc
+            :color: primary
+            :outline:
+            :expand:
 
-      
+            Run a first calculation
 
-    .. grid-item-card::  User Guide
-      :margin: 0 3 0 0
-      
-      An in-depth guide for users.
+    .. grid-item-card:: User Guide
+        :margin: 0 3 0 0
 
-      .. button-link:: ./user_guide.html
-         :color: primary
-         :outline:
-         :expand:
+        Tune a named model, write a recipe or choose an inference precision.
 
-         To the User Guide
-      
-      
+        .. button-ref:: user_guide
+            :ref-type: doc
+            :color: primary
+            :outline:
+            :expand:
+
+            Configure a potential
 
     .. grid-item-card:: API Reference
-      :margin: 0 3 0 0
-      
-      How to use the API of Enerzyme.
+        :margin: 0 3 0 0
 
-      .. button-link:: ./api.html
-         :color: primary
-         :outline:
-         :expand:
+        Load a potential in Python and work with saved reports.
 
-         To the API Reference.
+        .. button-ref:: api
+            :ref-type: doc
+            :color: primary
+            :outline:
+            :expand:
 
-      
+            Browse the Python API
 
-    .. grid-item-card::  Developer Guide
-      :margin: 0 3 0 0
-      
-      How to contribute to Enerzyme.
+    .. grid-item-card:: Developer Guide
+        :margin: 0 3 0 0
 
-      .. button-link:: ./developer_guide.html
-         :color: primary
-         :outline:
-         :expand:
+        Implement a layer and check compiler rewrites and gradients.
 
-         To the Developer Guide
+        .. button-ref:: developer_guide
+            :ref-type: doc
+            :color: primary
+            :outline:
+            :expand:
 
+            Extend Enerzyme
 
 .. toctree::
    :maxdepth: 2
@@ -72,4 +68,3 @@ Welcome to Enerzyme's documentation!
    user_guide
    api
    developer_guide
-
