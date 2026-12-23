@@ -474,6 +474,14 @@ the observed run and the real saved-operand replay. Its result is
 ``internal_caps``. A tighter bound on a fixed backward pass leaves
 any unresolved joint forward/backward check open.
 
+Names such as ``mul_101`` refer to one captured program. Before comparing
+entries under ``internal_caps`` or ``largest_l1_contributions``, check
+``evidence.aten_code_sha256``. It fingerprints the generated forward and
+coordinate backward code, including for a backward-only report. Two
+different programs can assign the same name to unrelated operations.
+Check the model and graph fingerprints in ``metadata`` separately.
+Changing a weight or a coordinate can leave the code identical.
+
 
 Track directions through both passes
 -------------------------------------

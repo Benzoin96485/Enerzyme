@@ -55,6 +55,17 @@ def _affine(delta, field="Ea"):
     ).float()
 
 
+def test_atomic_affine_computes_heads_in_stable_order():
+    layer = AtomicAffineLayer(1)
+    data = _batch()
+    values = data["Ra"][:, 0]
+    # A set has no defined order. Exercise both traversal orders explicitly.
+    for fields in (("Qa", "Sa", "Ea"), ("Ea", "Sa", "Qa")):
+        layer._output_fields = dict.fromkeys(fields).keys()
+        result = layer.get_output(data["Za"], Ea=values, Qa=values, Sa=values)
+        assert list(result) == ["Ea", "Qa", "Sa"]
+
+
 def test_baseline_and_independent_veto():
     model = _Stack(EnergyReduceLayer())
     model.layer_plan = object()

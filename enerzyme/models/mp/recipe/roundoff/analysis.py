@@ -5,6 +5,7 @@ dataflow. Its reference treats stored parameters and tables as exact.
 """
 
 from collections import Counter
+from hashlib import sha256
 from math import inf, isfinite, nextafter
 
 import torch
@@ -418,6 +419,7 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     operations = Counter(str(n.target) for n in nodes if n.op == "call_function")
     report = dict(scope="fixed_coordinate_ad", dtype=str(x.dtype), bits=bits, target=numerical_target(x.device),
                   torch=str(torch.__version__), device=str(x.device), operations=dict(operations),
+                  aten_code_sha256=sha256(graph.code.encode()).hexdigest(),
                   stored_inputs="exact_dyadic", graph="ATen forward and executed coordinate VJP",
                   control="Fixed trace, input indices, charts and Python branches.",
                   arithmetic=dict(accumulation=str(x.dtype), reduction="any binary tree",

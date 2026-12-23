@@ -26,6 +26,15 @@ def _report(fn, values, **kwargs):
     return analyze_roundoff(model, {"Ra": torch.tensor([values], dtype=torch.double)}, **kwargs)
 
 
+def test_internal_node_names_are_scoped_to_the_recorded_program():
+    a = _report(lambda x: x.square(), [1.])
+    b = _report(lambda x: x.square(), [2.], reverse_only=True)
+    c = _report(lambda x: x*x, [1.])
+    assert len(a["aten_code_sha256"]) == 64
+    assert a["aten_code_sha256"] == b["aten_code_sha256"]
+    assert a["aten_code_sha256"] != c["aten_code_sha256"]
+
+
 def _check(report):
     json.dumps(report, allow_nan=False)
     assert report["propagated"]["status"] == "conditional"
