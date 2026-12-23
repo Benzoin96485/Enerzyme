@@ -5,6 +5,7 @@ and weights are dyadic inputs. Only the directions are normalized. No
 exactness, positivity or exact cancellation between orbits is assumed.
 """
 
+from dataclasses import dataclass
 from functools import lru_cache
 from math import factorial
 
@@ -21,7 +22,7 @@ def _directions(points, weights):
         yield x/r, y/r, z/r, w
 
 
-def _residual(rule, degree):
+def residuals(rule, degree):
     """Norm of the moment discrepancies in a probability-orthonormal basis.
 
     Compute (x+iy)^m P_l^(m)(z) by the associated Legendre recurrence
@@ -40,12 +41,25 @@ def _residual(rule, degree):
                 sums[ell][m] += current
             diagonal *= (2*m+1)*transverse
 
-    square = arb(0)
+    square, result = arb(0), []
     for ell, row in enumerate(sums):
         for m, value in enumerate(row):
             scale = (2*ell+1)*factorial(ell-m)*(2 if m else 1)
             square += abs(value).abs_upper()**2 * scale / factorial(ell+m)
-    return square.sqrt().upper()
+        result.append(square.sqrt().upper())
+    return tuple(result)
+
+
+@dataclass(frozen=True)
+class Rule:
+    nodes: tuple
+    mass: arb
+    negative: arb
+    residuals: tuple
+
+    @property
+    def degree(self):
+        return len(self.residuals) - 1
 
 
 @lru_cache(maxsize=6)
@@ -55,21 +69,22 @@ def _enclose(count, bits):
     orders = {n: t for t, n in LEBEDEV_PRECISION_TO_NPOINTS.items()}
     if count not in orders:
         raise ValueError("Unsupported Lebedev point count.")
-    with ctx.workprec(bits):
-        t = orders[count]
-        rule = tuple(_directions(*load_lebedev_rule(t)))
+    # Projected degrees are even. The six-point rule still needs the
+    # fourth moments for a linear comparison and the two Gram estimates.
+    limit = max(4, orders[count]-1)
+    # Guard the Legendre recurrence near the poles. The result remains
+    # an enclosure even if cancellation consumes the extra precision.
+    with ctx.workprec(max(bits, 128 + 2*limit)):
+        rule = tuple(_directions(*load_lebedev_rule(orders[count])))
         if len(rule) != count:
             raise ValueError("Unexpected Lebedev rule size.")
         mass = sum(abs(w) for *_, w in rule)
         negative = sum((-w for *_, w in rule if w < 0), arb(0))
         if not mass > 0:
             raise ValueError("Expected nonzero quadrature mass.")
-        # A shorter comparator is still valid on denser rules. Computing
-        # moments even through four handles the six-point rule too.
-        limit = min(26, max(4, t-1))
-        return rule, mass, negative, limit, _residual(rule, limit)
+        return Rule(rule, mass, negative, residuals(rule, limit))
 
 
 def comparison(count):
-    """Return normalized nodes, variation, negative mass, degree and defect."""
+    """Enclose all relevant even degrees once per rule and precision."""
     return _enclose(count, max(ctx.prec, 128))

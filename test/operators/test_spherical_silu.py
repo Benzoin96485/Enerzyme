@@ -191,18 +191,18 @@ def test_six_latitude_moment_matches_full_product_tensor(normalization):
 def test_moment_residual_contains_missing_mass_and_the_six_point_degree_four_defect():
     from flint import arb, ctx
 
-    from enerzyme.models.mp.recipe.spherical_moments import _residual, comparison
+    from enerzyme.models.mp.recipe.spherical_moments import comparison, residuals
 
     with ctx.workprec(192):
-        rule, mass, negative, degree, eta = comparison(6)
+        rule = comparison(6)
         # The six axes have zero harmonic moments through order three.
         # The degree-four addition theorem gives 9*(1+2*P4(0))/3.
-        assert degree == 4 and negative == 0
-        assert float(mass) == pytest.approx(1.)
-        assert float(eta) == pytest.approx((21/4)**.5, rel=1.e-14)
-        assert _residual(rule, 3) < arb("1e-14")
-        damaged = [(*row[:3], row[3]/2) for row in rule]
-        assert abs(float(_residual(damaged, 3))-.5) < 1.e-14
+        assert rule.degree == 4 and rule.negative == 0
+        assert float(rule.mass) == pytest.approx(1.)
+        assert float(rule.residuals[4]) == pytest.approx((21/4)**.5, rel=1.e-14)
+        assert rule.residuals[3] < arb("1e-14")
+        damaged = [(*row[:3], row[3]/2) for row in rule.nodes]
+        assert abs(float(residuals(damaged, 3)[-1])-.5) < 1.e-14
 
 
 @pytest.mark.parametrize("precision", [3, 5, 9, 13, 17, 25, 31])
@@ -225,6 +225,7 @@ def test_lebedev_pair_on_the_actual_normalized_nodes_including_signed_rules(prec
     assert "ideal_lower" not in bound["witness"]
     assert bound["witness"]["reference_lower"] >= 0.
     moments = bound["moments"]
+    assert moments["degree"] == max(4, precision-1)
     assert (moments["negative_mass"] > 0) == (precision in (13, 25))
     assert moments["total_variation"] >= 1. - 1.e-14
     assert max(bound["value_degree"], bound["jacobian_degree"])*2+2 <= moments["degree"]

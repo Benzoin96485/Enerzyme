@@ -55,7 +55,7 @@ def _measured_rule(grid):
 def _reference(grid, normalization, local):
     """Analytic rows and dual columns, including any signed weights."""
     if grid["family"] == "lebedev":
-        points = comparison(grid["points"])[0] if _measured_rule(grid) else _lebedev()
+        points = comparison(grid["points"]).nodes if _measured_rule(grid) else _lebedev()
         factors = [arb(1)]*3 if normalization == "norm" else [arb(i).sqrt() for i in (1, 3, 5)]
         dual = (3, 9, 15)
     else:
@@ -97,9 +97,9 @@ def _tables(sampling, projection, grid, normalization, local):
         # with the ideal Gram form, the squared response of a unit vector
         # has degree at most four. Replacing w by |w| costs twice the
         # negative mass. The analysis operator carries an extra tau.
-        _, tau, negative, _, eta = comparison(grid["points"])
-        h = _dual_norm(normalization)
-        err = eta + 2*negative
+        rule = comparison(grid["points"])
+        h, tau = _dual_norm(normalization), rule.mass
+        err = rule.residuals[4] + 2*rule.negative
         a = s.min(((a*a + err*s*s)/tau).sqrt())
         p = (tau*h).min((tau*(p*p + err*h*h)).sqrt())
 
@@ -278,13 +278,13 @@ def _terms(site, normalization, scales, r, scope, chain):
         # bound either orientation by the measured moment residual times
         # the L2 norm of the integrand. Convert the chosen remainder's
         # pointwise majorant back from weighted L2 by replacing a with s.
-        _, _, _, degree, eta = comparison(site["grid"]["points"])
-        if 2*max(dv, dj) + 2 > degree:
+        rule = comparison(site["grid"]["points"])
+        if 2*max(dv, dj) + 2 > rule.degree:
             raise ValueError("Insufficient angular moments for this comparator.")
         lip = _derivatives(chain, b, gated)[0]
-        error = 2*_dual_norm(normalization)*eta
-        alias_v += error*(lip*b + rem_v*s/(2*p*a))
-        alias_j += error*s*(lip + rem_j/(2*p*a))
+        h = _dual_norm(normalization)
+        alias_v += 2*h*rule.residuals[2*dv+2]*(lip*b + rem_v*s/(2*p*a))
+        alias_j += 2*h*rule.residuals[2*dj+2]*s*(lip + rem_j/(2*p*a))
     # Perturb the outer table, activation argument and inner table. All
     # interpolated arguments fit inside the enlarged ball.
     lip, h, _ = _derivatives(chain, (s + ds)*r, gated)
@@ -299,8 +299,17 @@ def _bound(site, sampling, projection, normalization, radius, scope, chain):
     scales = _tables(sampling, projection, site["grid"], normalization, local)
     ds, dp = scales[-2:]
     r = arb(radius)
-    (alias_v, rem_v, table_v, dv), (alias_j, rem_j, table_j, dj) = _terms(
-        site, normalization, scales, r, scope, chain)
+    rule = comparison(site["grid"]["points"]) if _measured_rule(site["grid"]) else None
+    if rule:
+        # A higher polynomial degree can cost more aliasing than it saves
+        # in the nonlinear remainder. Optimize the two inequalities separately.
+        candidates = [_terms(dict(site, exact_through=d), normalization, scales, r, scope, chain)
+                      for d in range(4, rule.degree+1, 2)]
+        v, j = (min(terms, key=lambda t: sum(t[:3]).upper()) for terms in zip(*candidates, strict=True))
+    else:
+        v, j = _terms(site, normalization, scales, r, scope, chain)
+    alias_v, rem_v, table_v, dv = v
+    alias_j, rem_j, table_j, dj = j
     value, jac = alias_v + rem_v + table_v, alias_j + rem_j + table_j
     result = dict(status="bounded", group=site["group"], scope=scope, radius=radius,
                   sampling_dtype=str(sampling.dtype), projection_dtype=str(projection.dtype),
@@ -310,10 +319,11 @@ def _bound(site, sampling, projection, normalization, radius, scope, chain):
                   remainder_value=_up(rem_v), remainder_jacobian=_up(rem_j),
                   table_value=_up(table_v), table_jacobian=_up(table_j),
                   value_bound=_up(value), jacobian_bound=_up(jac))
-    if _measured_rule(site["grid"]):
-        _, tau, negative, degree, eta = comparison(site["grid"]["points"])
-        result["moments"] = dict(degree=degree, residual=_up(eta), total_variation=_up(tau),
-                                 negative_mass=_up(negative))
+    if rule:
+        result["moments"] = dict(degree=rule.degree, residual=_up(rule.residuals[-1]),
+                                 value_residual=_up(rule.residuals[2*dv+2]),
+                                 jacobian_residual=_up(rule.residuals[2*dj+2]),
+                                 total_variation=_up(rule.mass), negative_mass=_up(rule.negative))
     if local:
         # Integrate the Jacobian comparator from zero: ||F-G|| <= R jac/2.
         # Both generators have norm M=2. This is per radian of gauge change.
@@ -378,10 +388,6 @@ def silu_bound(site, values, key, sphere, tables, weights, radius):
     if grid["family"] == "lebedev":
         if site["frame"] != "sphere" or normalization not in (None, "component", "norm"):
             raise ValueError("Expected a world Lebedev rule with component or norm harmonics.")
-        if _measured_rule(grid):
-            # The degree is the measured comparator budget, independent
-            # of the ideal algebraic order used by the source checker.
-            site = dict(site, exact_through=comparison(grid["points"])[3])
     elif grid["family"] != "equiangular" or normalization not in ("component", "integral"):
         raise ValueError("Unsupported spherical table normalization.")
     if tables is None:
