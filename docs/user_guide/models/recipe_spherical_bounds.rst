@@ -12,14 +12,17 @@ Run the check
 -------------
 
 Install the optional ``python-flint`` package for interval arithmetic.
-For example, to inspect EquiformerV2 with radius one, run
+Start with a named model. The first command prints one line per
+supported path. The second records a detailed budget in
+``evidence.local_bounds.spherical_quadrature``.
 
 .. code-block:: bash
 
-   python -m enerzyme.models.mp.recipe enerzyme/config/recipe_equiformer_v2.yaml \
-       --model-symmetry --eval --spherical-radius 1 > bounds.json
+   enerzyme certify equiformer_v2 --init-seed 105 --spherical-radius 1
+   enerzyme certify dpa4 --init-seed 105 --spherical-radius 1 --json --output bounds.json
 
-The same option works on a supported built model with loaded weights.
+Replace ``--init-seed 105`` with ``--checkpoint model.pt`` to check your
+stored weights. You can also inspect the sites of a built model directly.
 
 .. code-block:: python
 
@@ -67,8 +70,10 @@ first column of each half for a gate. Even the two-column input has
 squared norm :math:`40s^2/64\le R^2`. Rotate about the polar axis
 with cosine :math:`3/5` and sine :math:`4/5`. The interval evaluation
 returns lower bounds on the value discrepancy for stored matrices
-(``stored_lower``) and the ideal finite rule (``ideal_lower``).
-A positive ideal value witnesses a defect even with exact tables.
+(``stored_lower``) and the ideal finite rule (``ideal_lower``) or a
+reconstructed comparison rule (``reference_lower``). Only the first
+quantity witnesses a failure of the actual stored map. A positive
+ideal value witnesses a defect even with exact tables.
 Zero is inconclusive. No claim is made that a preceding layer can
 produce this particular input.
 
@@ -83,11 +88,11 @@ aliasing, 0.0424 from the residual and 0.00000982 from the stored tables.
 Printing the components makes it possible to decide whether increasing
 table precision alone is useful.
 
-* ``alias_*`` bounds the rotation defect of a polynomial comparison map
-  on the ideal quadrature. It vanishes when the selected degree is exact.
+* ``alias_*`` bounds the rotation defect of a polynomial comparison map.
+  The checker either uses known exact moments or encloses the discrepancy.
 * ``remainder_*`` bounds the difference between SiLU and that comparison
   on both sides of the rotation. The network still executes SiLU.
-* ``table_*`` accounts for both stored matrices relative to their ideal
+* ``table_*`` accounts for both stored matrices relative to their comparison
   entries. The final bounds sum the three terms before outward conversion
   to binary64.
 
@@ -114,9 +119,9 @@ for the row norms gives
 
    (s,a,p)=
    \begin{cases}
-   (1,1/\sqrt3,\sqrt{15}) & \text{component},\\
+   (1,1/\sqrt3,\sqrt{15}) & \text{component on latitudes or norm on Lebedev},\\
    (3/\sqrt{4\pi},1/\sqrt{4\pi},\sqrt{4\pi}) & \text{integral},\\
-   (\sqrt3,1/\sqrt3,5\sqrt3) & \text{26-point Lebedev}.
+   (\sqrt3,1/\sqrt3,5\sqrt3) & \text{component on Lebedev}.
    \end{cases}
 
 For :math:`\phi(t)=t/(1+e^{-t})` compare against :math:`t/2+c t^2`.
@@ -210,6 +215,92 @@ Omit the cubic remainder terms when quadratic comparison is unavailable.
 For the split gate one can also use
 :math:`|x(\phi(y)-y/2)|\le\|(x,y)\|^3/8` and
 :math:`\|D[x(\phi(y)-y/2)]\|\le\|(x,y)\|^2/2`.
+
+For a higher-order gate multiply the scalar approximation by :math:`x`.
+The value residual is bounded by :math:`|x| r_0`. The two derivative
+entries have errors at most :math:`r_0` and :math:`|x| r_1`. The
+contributions are therefore
+
+.. math::
+
+   2paRr_0,\qquad 2pa\sqrt{r_0^2+b^2r_1^2}.
+
+For :math:`d\ge1` this comparison has pointwise degree :math:`2d+1`.
+Its product with the output harmonic reaches degree :math:`4d+4`.
+Value and derivative comparisons can choose their degrees separately.
+
+Signed Lebedev rules and angular bands
+-------------------------------------
+
+The 26-point rule uses its analytic weights. For other packaged rules
+the checker builds a comparison rule from the points and weights.
+For each group it checks that all signed permutations occur once,
+averages corresponding axis lengths and weights, and normalizes the
+representative. Rounded coordinate labels serve only to propose groups.
+If the layout check fails it uses each normalized direction directly.
+The ``moments.reference`` field records the choice. Both stored matrices
+are always compared entry by entry to the chosen rule, including the
+effect of moving points or changing weights. The advertised order only
+sets a search limit, with degree four included even on the six axes.
+
+Let :math:`\sigma` denote uniform probability measure on the sphere,
+:math:`Q=\sum_i w_i\delta_{n_i}` the comparison rule, and
+:math:`Y_{\ell m}` probability-orthonormal harmonics. Define
+
+.. math::
+
+   e_\ell^2 &= \sum_{m=-\ell}^\ell
+     |(Q-\sigma)Y_{\ell m}|^2,\qquad
+   \eta_t^2=\sum_{\ell=0}^t e_\ell^2,\\
+   \tau &= \sum_i |w_i|,\qquad \nu=\sum_i\max(0,-w_i).
+
+Arb encloses these moments using the associated Legendre recurrence
+starting from :math:`(x+iy)^m(2m-1)!!`. For complete comparison orbits,
+reflections and quarter turns leave only real moments of even degree
+with :math:`m` divisible by four. Three cyclic choices for the polar
+axis then suffice. No cancellation is assumed for stored matrices.
+
+For the discrete norm use probability weights :math:`|w_i|/\tau`.
+Write :math:`a_0,p_0` for the continuous entries in the table above
+and :math:`h` for the largest projection column norm before weighting,
+:math:`\sqrt{105}` for norm and :math:`\sqrt{459}` for component.
+Squared linear responses have degree at most four. Parseval bounds
+the quadrature error by :math:`\eta_4` times their continuous norm.
+Replacing :math:`w_i` by :math:`|w_i|` costs at most twice the negative
+mass times their maximum. Thus with :math:`\delta=\eta_4+2\nu` use
+
+.. math::
+
+   a\le\min\left(s,\sqrt{(a_0^2+s^2\delta)/\tau}\right),\qquad
+   p\le\min\left(\tau h,\sqrt{\tau(p_0^2+h^2\delta)}\right).
+
+To bound aliasing, let :math:`G` be the projected integrand for the
+true activation or a fixed unit tangent. Let :math:`G_k` be any
+comparison integrand supported through degree :math:`2k`, including
+the projection factor. Use :math:`\|G-G_k\|_{L^2(\sigma)}\le h r_k`
+and :math:`\|G\|_{L^2(\sigma)}\le h M`. Here :math:`M=La_0R` for values
+and :math:`M=La_0` for derivatives. Obtain :math:`r_k` by replacing
+the discrete synthesis bound :math:`a` by :math:`a_0` in the pointwise
+remainder estimate before projection. Uniform scalar remainders already
+bound the probability norm.
+
+The degree-zero discrepancy rescales an equivariant integral and
+cancels under rotation. On degrees above :math:`2i` every lower-degree
+comparison has zero projection. Define
+
+.. math::
+
+   \rho_i &= \min(\{M\}\cup\{r_k:k\le i\}),\qquad
+   D_{ij}=\sqrt{\sum_{\ell=2i+1}^{2j} e_\ell^2},\\
+   C_0 &= 0,\qquad C_j=\min_{0\le i<j}(C_i+D_{ij}\rho_i).
+
+By Cauchy–Schwarz on each band, :math:`h C_j` bounds the discrepancy
+on degrees one through :math:`2j` of the true integrand. Charge the
+distance from :math:`G` to :math:`G_j` once across that prefix. Both
+orientations together cost at most :math:`2h(C_j+D_{0j}r_j)`.
+The checker adds the discrete remainder and table error, then minimizes
+the total separately for each quantity. A finer grid can have a larger
+bound when coefficient storage or moment errors dominate.
 
 Stored constants
 ----------------

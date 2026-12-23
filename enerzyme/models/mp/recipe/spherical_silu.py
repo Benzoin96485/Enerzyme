@@ -272,19 +272,6 @@ def _terms(site, normalization, scales, r, scope, chain):
                 rem_v, dv = gate_v, 2*d + 1
             if gate_j.upper() < rem_j.upper():
                 rem_j, dj = gate_j, 2*d + 1
-    if _measured_rule(site["grid"]):
-        # Compare the projected polynomial (and each fixed unit tangent)
-        # with its SO(3)-equivariant integral. Parseval and Cauchy-Schwarz
-        # bound either orientation by the measured moment residual times
-        # the L2 norm of the integrand. Convert the chosen remainder's
-        # pointwise majorant back from weighted L2 by replacing a with s.
-        rule = comparison(site["grid"]["points"])
-        if 2*max(dv, dj) + 2 > rule.degree:
-            raise ValueError("Insufficient angular moments for this comparator.")
-        lip = _derivatives(chain, b, gated)[0]
-        h = _dual_norm(normalization)
-        alias_v += 2*h*rule.residuals[2*dv+2]*(lip*b + rem_v*s/(2*p*a))
-        alias_j += 2*h*rule.residuals[2*dj+2]*s*(lip + rem_j/(2*p*a))
     # Perturb the outer table, activation argument and inner table. All
     # interpolated arguments fit inside the enlarged ball.
     lip, h, _ = _derivatives(chain, (s + ds)*r, gated)
@@ -292,6 +279,59 @@ def _terms(site, normalization, scales, r, scope, chain):
     table_v = 2*r*(dp*gain*(s + ds) + p*lip*ds)
     table_j = 2*(dp*lip*(s + ds) + p*ds*(lip + a*h*r))
     return (alias_v, rem_v, table_v, dv), (alias_j, rem_j, table_j, dj)
+
+
+def _bands(rule, norms, maximum):
+    """Charge each harmonic band against the best lower-degree remainder.
+
+    The constant moment rescales an equivariant integral and cancels.
+    For degrees above 2k, subtract any projected polynomial of degree
+    at most 2k. Parseval bounds this part of the true integrand by its
+    approximation error. Split the prefix wherever this saves most.
+    """
+    tails = [maximum.upper()]
+    errors, sizes = [arb(0)], [arb(0)]
+    for end in range(1, rule.degree//2 + 1):
+        square = arb(0)
+        best = None
+        for start in range(end-1, -1, -1):
+            square += rule.squares[2*start+1] + rule.squares[2*start+2]
+            size = square.sqrt().upper()
+            cost = (errors[start] + size*tails[start]).upper()
+            if best is None or cost < best:
+                best = cost
+        errors.append(best)
+        sizes.append(size)
+        tails.append(min(tails[-1], norms.get(end, maximum).upper()))
+    return errors, sizes
+
+
+def _measured_alias(rule, candidates, normalization, scales, r, scope, chain):
+    """Compare one polynomial at a time with its equivariant integral."""
+    s, a, p = scales[:3]
+    lip = _derivatives(chain, s*r, scope == "channel_pair")[0]
+    h = _dual_norm(normalization)
+    # Continuous synthesis in probability L2 for both normalizations.
+    # A uniform single-channel error already bounds a probability norm.
+    continuous = 1/arb(3).sqrt()
+    for i, terms in enumerate(zip(*candidates, strict=True)):
+        factor = continuous/a
+        if not i and scope == "channel":
+            factor = factor.max(arb(1))
+        norms = {}
+        for _, rem, _, d in terms:
+            if 2*d+2 > rule.degree:
+                raise ValueError("Insufficient angular moments for this comparator.")
+            error = (rem*factor/(2*p)).upper()
+            norms[d+1] = min(norms.get(d+1, error), error)
+        errors, sizes = _bands(rule, norms, lip*continuous*(1 if i else r))
+        choices = []
+        for alias, rem, table, d in terms:
+            # Add the polynomial's own error once over the entire prefix.
+            # Other bands already refer to the true map or its tangent.
+            cost = 2*h*(errors[d+1] + sizes[d+1]*rem*factor/(2*p))
+            choices.append((alias+cost, rem, table, d))
+        yield min(choices, key=lambda t: sum(t[:3]).upper())
 
 
 def _bound(site, sampling, projection, normalization, radius, scope, chain):
@@ -305,7 +345,7 @@ def _bound(site, sampling, projection, normalization, radius, scope, chain):
         # in the nonlinear remainder. Optimize the two inequalities separately.
         candidates = [_terms(dict(site, exact_through=d), normalization, scales, r, scope, chain)
                       for d in range(4, rule.degree+1, 2)]
-        v, j = (min(terms, key=lambda t: sum(t[:3]).upper()) for terms in zip(*candidates, strict=True))
+        v, j = _measured_alias(rule, candidates, normalization, scales, r, scope, chain)
     else:
         v, j = _terms(site, normalization, scales, r, scope, chain)
     alias_v, rem_v, table_v, dv = v

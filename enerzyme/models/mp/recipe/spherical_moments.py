@@ -23,7 +23,7 @@ def _directions(points, weights):
         yield x/r, y/r, z/r, w
 
 
-def residuals(rule, degree):
+def _full_moments(rule, degree):
     """Norm of the moment discrepancies in a probability-orthonormal basis.
 
     Compute (x+iy)^m P_l^(m)(z) by the associated Legendre recurrence
@@ -47,12 +47,20 @@ def residuals(rule, degree):
 
 def _norms(sums):
     square, result = arb(0), []
+    shells = []
     for ell, row in enumerate(sums):
+        band = arb(0)
         for m, value in enumerate(row):
             scale = (2*ell+1)*factorial(ell-m)*(2 if m else 1)
-            square += abs(value).abs_upper()**2 * scale / factorial(ell+m)
+            band += abs(value).abs_upper()**2 * scale / factorial(ell+m)
+        square += band
+        shells.append(band.upper())
         result.append(square.sqrt().upper())
-    return tuple(result)
+    return tuple(result), tuple(shells)
+
+
+def residuals(rule, degree):
+    return _full_moments(rule, degree)[0]
 
 
 def _orbits(rule):
@@ -90,7 +98,7 @@ def _orbits(rule):
     return tuple(nodes), orbits
 
 
-def _symmetric_residuals(orbits, degree):
+def _symmetric_moments(orbits, degree):
     """One real recurrence per cyclic ordering, including repeated axes.
 
     Reflections remove imaginary parts and odd degrees. Quarter turns
@@ -121,6 +129,7 @@ class Rule:
     mass: arb
     negative: arb
     residuals: tuple
+    squares: tuple
     reference: str
 
     @property
@@ -146,17 +155,17 @@ def _enclose(count, bits):
             raise ValueError("Unexpected Lebedev rule size.")
         packed = _orbits(rule)
         if packed is None:
-            errors = residuals(rule, limit)
+            errors, squares = _full_moments(rule, limit)
             reference = "normalized"
         else:
             rule, orbits = packed
-            errors = _symmetric_residuals(orbits, limit)
+            errors, squares = _symmetric_moments(orbits, limit)
             reference = "signed_permutations"
         mass = sum(abs(w) for *_, w in rule)
         negative = sum((-w for *_, w in rule if w < 0), arb(0))
         if not mass > 0:
             raise ValueError("Expected nonzero quadrature mass.")
-        return Rule(rule, mass, negative, errors, reference)
+        return Rule(rule, mass, negative, errors, squares, reference)
 
 
 def comparison(count):

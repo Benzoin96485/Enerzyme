@@ -210,7 +210,7 @@ def test_signed_permutation_comparator_matches_uncompressed_harmonics(precision)
     from flint import arb, ctx
 
     from enerzyme.models.mp.equivariant.s2.lebedev import load_lebedev_rule
-    from enerzyme.models.mp.recipe.spherical_moments import _directions, _orbits, _symmetric_residuals, residuals
+    from enerzyme.models.mp.recipe.spherical_moments import _directions, _full_moments, _orbits, _symmetric_moments
 
     with ctx.workprec(224):
         original = tuple(_directions(*load_lebedev_rule(precision)))
@@ -218,10 +218,12 @@ def test_signed_permutation_comparator_matches_uncompressed_harmonics(precision)
         assert _orbits((*original[:-1], original[0])) is None
         nodes, orbits = _orbits(original)
         # Also exercise large, nonzero residuals beyond the advertised order.
-        direct = residuals(nodes, precision+5)
-        short = _symmetric_residuals(orbits, precision+5)
+        direct, bands = _full_moments(nodes, precision+5)
+        short, compressed = _symmetric_moments(orbits, precision+5)
         assert short[-1] > arb("1e-4")
         for slow, fast in zip(direct, short, strict=True):
+            assert abs(slow-fast) < arb("1e-42")
+        for slow, fast in zip(bands, compressed, strict=True):
             assert abs(slow-fast) < arb("1e-42")
         for before, after in zip(original, nodes, strict=True):
             assert all(abs(x-y) < arb("1e-13") for x, y in zip(before, after, strict=True))
@@ -277,3 +279,18 @@ def test_measured_lebedev_moments_pay_for_the_alias_of_an_unresolved_linear_map(
     assert result["value_bound"] == 0
     assert result["jacobian_bound"] >= result["alias_jacobian"] > 1
     assert result["remainder_jacobian"] == 0
+
+
+def test_band_partition_charges_lower_degree_comparisons_only_above_their_support():
+    from types import SimpleNamespace
+
+    from flint import arb
+    from enerzyme.models.mp.recipe.spherical_silu import _bands
+
+    # A large constant mode rescales both orientations equally. Errors
+    # through degree two must pay the full gain. The next four degrees
+    # can use the smaller tail, grouped by their joint norm.
+    rule = SimpleNamespace(degree=6, squares=tuple(map(arb, (1_000_000, 0, 1, 0, 9, 0, 16))))
+    errors, sizes = _bands(rule, {1: arb(1), 3: arb(0)}, arb(10))
+    assert errors[1:] == [10, 13, 15]
+    assert float(sizes[-1]) == pytest.approx(26**.5)
