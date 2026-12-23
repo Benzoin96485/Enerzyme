@@ -69,7 +69,22 @@ reference in the baseline checkout. This command freezes SchNet.
 
 .. code-block:: shell
 
-   (cd "$BASELINE_TREE" && python scripts/fixtures/snapshot_cores.py --only schnet --out "$SNAPSHOT_DIR")
+   (cd "$BASELINE_TREE" && PYTHONPATH=. python scripts/snapshot_cores.py --only schnet --out "$SNAPSHOT_DIR")
+
+The path above is specific to the Phase 0 checkout. For a new reference
+in the current tree, use ``python -m scripts.fixtures.snapshot_cores --only schnet``.
+It writes to ``test/fixtures/snapshots/current``. Reserve
+``test/fixtures/presnapshot`` for the original Phase 0 files.
+
+The parity test replays those files at their recorded precision. It
+loads the saved coefficients after changing dtype, since GRACE can rebuild
+its coupling tables on conversion. For EquFlashV2, both gates use the
+layout of the archived weights. For SpinConv, the test alone restores
+the old input distances to isolate the Core. The paired benchmark keeps
+each checkout's actual geometry, so a difference at a polar singularity
+can still fail the force or gradient comparison.
+
+Run these two commands in the current checkout for the Phase 0 comparison.
 
 .. code-block:: shell
 

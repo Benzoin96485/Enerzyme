@@ -183,6 +183,9 @@ def test_compiled_checkpoint_comparison_requires_cross_branch_weight_gradients(t
     paths[1].write_text(json.dumps({"schnet": dict(measurement, device_uuid="second-card")}))
     with pytest.raises(ValueError, match="different device_uuid"):
         cell()
+    paths[1].write_text(json.dumps({"schnet": dict(measurement, gate_layout="historical")}))
+    with pytest.raises(ValueError, match="different gate_layout"):
+        cell()
 
 
 def test_worker_failure_preserves_completed_measurements(tmp_path, monkeypatch):

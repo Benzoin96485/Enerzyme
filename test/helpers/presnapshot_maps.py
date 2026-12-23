@@ -10,10 +10,27 @@ sides; a buffer only the new model has must be a deterministic constant.
 
 from __future__ import annotations
 
+import copy
 import re
 from typing import Callable, Dict, List, Match, Tuple, Union
 
 import torch
+
+BASELINE = "1aa0f8b3afbc2bed7e7c5fabf42d54034854d49c"
+
+
+def snapshot_layers(arch, revision, layers):
+    """Match the frozen gate layout before assigning weights without layout metadata."""
+    if arch != "equflashv2" or revision != BASELINE:
+        return layers
+    layers = copy.deepcopy(layers)
+    core = next(layer for layer in layers if layer["name"] == "Core")["params"]
+    for key in ("nonlinear_kwargs", "ff_nonlinear_kwargs"):
+        options = core.get(key)
+        if options and "copy_major" in options:
+            options["copy_major"] = False
+    return layers
+
 
 KeyRule = Tuple[str, Union[str, Callable[[Match[str]], str]]]
 

@@ -1,11 +1,10 @@
 """Freeze seeded weights, inputs and float64 outputs of every architecture.
 
-Snapshots taken before a Core is rewritten let the rewritten Core be checked
-against the old numerics: load the old weights through a key map and compare
-outputs (see ``test/compatibility/test_presnapshot_parity.py``). They are local artefacts and
-are not committed.
+Run this utility in the checkout to be frozen. Preserve the Phase 0
+fixtures for ``test/compatibility/test_presnapshot_parity.py`` separately.
+Those require ``scripts/snapshot_cores.py`` from revision 1aa0f8b.
 
-    PYTHONPATH=. python scripts/fixtures/snapshot_cores.py --out test/fixtures/presnapshot [--only a,b]
+    python -m scripts.fixtures.snapshot_cores --out test/fixtures/snapshots/current [--only a,b]
 """
 import argparse
 import os
@@ -22,14 +21,18 @@ import torch
 from enerzyme.diagnostics.harness import ARCHITECTURES, build, forward, make_batch, random_molecules, targets
 
 
-def snapshot(arch: str, out_dir: str, seed: int = 7) -> str:
-    """Float64 outputs, or float32 when the Core cannot run in float64."""
+def _source_revision() -> str:
+    """Use the checkout providing the model even when launched from elsewhere."""
     from enerzyme.models import ff
 
-    # Record the checkout providing the model even when launched from elsewhere.
-    commit = subprocess.check_output(
+    return subprocess.check_output(
         ["git", "-C", str(Path(ff.__file__).resolve().parent), "rev-parse", "HEAD"], text=True
     ).strip()
+
+
+def snapshot(arch: str, out_dir: str, seed: int = 7) -> str:
+    """Float64 outputs, or float32 when the Core cannot run in float64."""
+    commit = _source_revision()
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -40,12 +43,15 @@ def snapshot(arch: str, out_dir: str, seed: int = 7) -> str:
         batch["hoh_o_mask"] = torch.zeros_like(batch["Za"])
     try:
         dtype = torch.float64
-        out = targets(forward(model.double(), batch, dtype))
+        # Widening can rebuild tables. The frozen state includes their
+        # original coefficients, which the replay driver will also restore.
+        model.double().load_state_dict(state)
+        out = targets(forward(model, batch, dtype))
     except RuntimeError as err:
         print(f"{arch}: float64 failed ({err}); snapshotting float32", flush=True)
         dtype = torch.float32
-        model.load_state_dict(state)
-        out = targets(forward(model.float(), batch, dtype))
+        model.float().load_state_dict(state)
+        out = targets(forward(model, batch, dtype))
     payload = dict(
         architecture=arch, state_dict=state, batch=batch, outputs=out, dtype=dtype,
         param_names=[k for k, _ in model.named_parameters()], commit=commit,
@@ -57,7 +63,8 @@ def snapshot(arch: str, out_dir: str, seed: int = 7) -> str:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--out", default="test/fixtures/presnapshot")
+    parser.add_argument("--out", default="test/fixtures/snapshots/current",
+                        help="Output directory for this checkout's weights and reference outputs")
     parser.add_argument("--only", default=None)
     args = parser.parse_args()
     os.makedirs(args.out, exist_ok=True)

@@ -31,9 +31,15 @@ import numpy as np
 import torch
 
 if __package__:
-    from .bench_cores import SYSTEM_SETS, _add_fixture_features, _batch, _build_fixture_model, _fixture_configuration, driver_inputs
+    from .bench_cores import (
+        SYSTEM_SETS, _add_fixture_features, _batch, _build_fixture_model, _fixture_configuration,
+        _load_reference_module, driver_inputs,
+    )
 else:
-    from bench_cores import SYSTEM_SETS, _add_fixture_features, _batch, _build_fixture_model, _fixture_configuration, driver_inputs
+    from bench_cores import (
+        SYSTEM_SETS, _add_fixture_features, _batch, _build_fixture_model, _fixture_configuration,
+        _load_reference_module, driver_inputs,
+    )
 
 build, forward = driver_inputs().build, driver_inputs().forward
 
@@ -116,7 +122,7 @@ def compare_frozen_runs(paths, reference_paths, *, compiled_main=False):
     base, candidate = (result[arch] for result in raw)
     fields = ("fixture_kind", "snapshot", "snapshot_sha256", "config_sha256", "checkpoint_state", "torch",
               "tiled_atom_features", "compile", "device", "device_name", "device_uuid", "precision", "params",
-              "reps", "threads", "requested_systems", "modes", "snapshot_revision", "cuda_environment")
+              "reps", "threads", "requested_systems", "modes", "snapshot_revision", "gate_layout", "cuda_environment")
     if not base.get("snapshot_sha256"):
         raise ValueError("expected a frozen fixture hash")
     if (compiled_main or base.get("fixture_kind") == "main_trained") and (
@@ -256,10 +262,16 @@ def run(args):
         provenance.update(fixture_kind="main_trained", config_sha256=digest,
                           checkpoint_state="model_state_dict", tiled_atom_features=sorted(atom_features))
     else:
-        payload = torch.load(source, map_location="cpu", weights_only=False)
+        payload = torch.load(source, map_location="cpu", weights_only=True)
         arch = payload["architecture"]
-        _, params, _ = ff.get_ff_core(arch)
+        _, params, defaults = ff.get_ff_core(arch)
+        mapping = _load_reference_module(
+            "_benchmark_presnapshot_maps", driver_path.parents[3] / "test/helpers/presnapshot_maps.py"
+        )
+        layers = mapping.snapshot_layers(arch, payload["commit"], defaults)
         provenance.update(fixture_kind="presnapshot", snapshot_revision=payload["commit"])
+        if arch == "equflashv2" and payload["commit"] == mapping.BASELINE:
+            provenance["gate_layout"] = "historical"
     cutoff = max(float(params.get("cutoff_sr") or 0), float(params.get("cutoff_lr") or 0), 6.0)
 
     def load_model():
@@ -267,21 +279,21 @@ def run(args):
         if main_fixture:
             model, state, names = _build_fixture_model(config, weights, dtype)
             return model.to(device=device), state, names
-        model = build(arch).float()
+        model = build(arch, layer_params=layers).float()
         state = payload["state_dict"]
         if model.state_dict().keys() != state.keys():
-            sys.path.insert(1, str(Path(__file__).resolve().parents[3] / "test/helpers"))
-            from presnapshot_maps import remap_snapshot
-
-            state = remap_snapshot(arch, state, payload["param_names"], model)
+            state = mapping.remap_snapshot(arch, state, payload["param_names"], model)
         original_names = {}
         if getattr(args, "eager_grad_out", None) is not None:
             source_names = {id(payload["state_dict"][key]): key for key in payload["param_names"]}
             original_names = {key: source_names[id(state[key])] for key, _ in model.named_parameters()}
             if set(original_names.values()) != set(payload["param_names"]):
                 raise ValueError("missing original parameter names in frozen gradient comparison")
+        # A dtype change may reconstruct tables. Set the precision before
+        # loading the archived coefficients, including on the first step.
+        model.to(device=device, dtype=dtype)
         model.load_state_dict(state, strict=True)
-        return model.to(device=device, dtype=dtype), state, original_names
+        return model, state, original_names
 
     def write():
         temp = args.out.with_suffix(".tmp")
