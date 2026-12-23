@@ -132,8 +132,8 @@ class Arithmetic:
 
         return radius
 
-    def tree_errors(self, totals, scales, additions, *, products=0):
-        """Bound any binary reduction using its total and absolute sum.
+    def tree_errors(self, totals, scales, additions, *, products=0, squares=None):
+        """Bound any binary reduction using its total, absolute sum and second moment.
 
         Each proper subtree sums a subset, with magnitude at most the
         larger of the total positive and total negative masses. The root
@@ -147,7 +147,15 @@ class Arithmetic:
         denominator = 1 - depth*self.u
         tiny = (additions + products)*self.tiny
 
-        def radius(total, scale):
+        n = int(additions)+1
+        moments = squares is not None and n >= 3
+        if moments:
+            # Bound the mean and squared variation of the signed paths
+            # from leaves to root. See the any-tree proof in the guide.
+            mean = arb((n-1)*(n+2))/(2*n)
+            variation = arb((n-1)*(n-2)*(n*n+7*n-12))/(12*n)
+
+        def radius(total, scale, square=None):
             peak = scale.abs_upper()
             if not peak.is_finite() or not total.is_finite():
                 raise ValueError("Unbounded operand or singular denominator.")
@@ -156,7 +164,11 @@ class Arithmetic:
             cost = peak if products else arb(0)
             if additions:
                 root = min(peak, total.abs_upper())
-                cost += root + (additions-1)*(peak+root)/2
+                subtotal = root + (additions-1)*(peak+root)/2
+                if moments and square.is_finite():
+                    centred = (square.abs_upper() - total.abs_lower()**2/n).upper().max(arb(0))
+                    subtotal = subtotal.min(mean*root + (variation*centred).sqrt())
+                cost += subtotal
             error = (self.u*cost+tiny)/denominator
             # Retain a check for the largest possible intermediate, even
             # when a final cancellation makes the sum itself tiny.
@@ -164,10 +176,47 @@ class Arithmetic:
                 raise ValueError("Possible overflow in rounding model.")
             return error.upper()
 
+        if moments:
+            return elementwise(radius, totals, scales, squares)
         return elementwise(radius, totals, scales)
 
-    def rounded_tree(self, totals, scales, additions, *, products=0):
-        errors = self.tree_errors(totals, scales, additions, products=products)
+    def sum_errors(self, values, total, axes, keep, size):
+        scale = array(abs(values)).sum(axis=axes, keepdims=keep)
+        squares = (values*values).sum(axis=axes, keepdims=keep) if size >= 3 else None
+        return self.tree_errors(total, scale, size-1, squares=squares)
+
+    def dot_errors(self, a, b, total, bias=None):
+        """Compute the second moment without expanding individual product leaves."""
+        n = a.shape[-1]
+        extra = int(bias is not None)
+        scale = contract(abs(a), abs(b))
+        squares = contract(a*a, b*b) if n+extra >= 3 else None
+        if extra:
+            scale = scale + abs(bias)
+            if squares is not None:
+                squares = squares + bias*bias
+        return self.tree_errors(total, scale, n-1+extra, products=n, squares=squares)
+
+    def scatter_errors(self, dest, index, values, total):
+        """Include the original destination once in each independent sum."""
+        counts = np.zeros(dest.shape, dtype=np.intp)
+        np.add.at(counts, index, 1)
+        scale = array(abs(dest))
+        np.add.at(scale, index, abs(values))
+        squares = None
+        if counts.max(initial=0) >= 2:
+            squares = array(dest*dest)
+            np.add.at(squares, index, values*values)
+        errors = np.full(dest.shape, arb(0))
+        for n in np.unique(counts):
+            if n:
+                mask = counts == n
+                q = squares[mask] if n >= 2 else None
+                errors[mask] = self.tree_errors(total[mask], scale[mask], int(n), squares=q)
+        return errors, int(counts.max(initial=0))
+
+    @staticmethod
+    def apply_errors(totals, errors):
         return elementwise(lambda x, e: x if e.is_zero() else x + arb(0, e), totals, errors)
 
     def rounded(self, value, *, scale=None, depth=1, count=None):
@@ -232,8 +281,7 @@ class Arithmetic:
             return np.full(shape, arb(0), dtype=object)
         value = x.sum(axis=axes, keepdims=keep)
         if self.units and size > 1:
-            scale = abs(x).sum(axis=axes, keepdims=keep)
-            value = self.rounded_tree(value, scale, size-1)
+            value = self.apply_errors(value, self.sum_errors(x, value, axes, keep, size))
         return self.divide(value, arb(size)) if mean else array(value)
 
     def matmul(self, a, b, bias=None):
@@ -245,24 +293,17 @@ class Arithmetic:
             value += bias
         if self.units is None:
             return value
-        scale = contract(abs(a), abs(b))
-        extra = int(bias is not None)
-        if bias is not None:
-            scale += abs(bias)
-        return self.rounded_tree(value, scale, n-1+extra, products=n)
+        return self.apply_errors(value, self.dot_errors(a, b, value, bias))
 
     def accumulate(self, dest, index, values):
         # Scatter with arbitrary binary addition order per output component.
-        scale = abs(dest)
-        np.add.at(dest, index, values)
-        if self.units is not None:
-            counts = np.zeros(dest.shape, dtype=np.int64)
-            np.add.at(counts, index, 1)
-            np.add.at(scale, index, abs(values))
-            for n in np.unique(counts):
-                if n:
-                    mask = counts == n
-                    dest[mask] = self.rounded_tree(dest[mask], scale[mask], int(n))
+        if self.units is None:
+            np.add.at(dest, index, values)
+        else:
+            total = dest.copy()
+            np.add.at(total, index, values)
+            errors, _ = self.scatter_errors(dest, index, values, total)
+            dest[...] = self.apply_errors(total, errors)
         return dest
 
     def activate(self, op, args):

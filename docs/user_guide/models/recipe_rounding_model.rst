@@ -87,6 +87,59 @@ original sum bound and half of the dot-product bound. Run
 ``python -m pytest test/certification/test_roundoff_reductions.py``
 to enumerate the trees, permutations and local rounding signs.
 
+**A second bound from the same leaves.** The preceding estimate can
+charge almost the entire sum at many different internal nodes. Those
+subtrees all come from a single binary tree. For :math:`n=a+1\ge3`
+leaves :math:`y_i`, put :math:`t=\sum_i y_i` and
+:math:`q=\sum_i y_i^2`. The implementation takes the smaller of the
+addition charge above and
+
+.. math::
+
+   \frac{A_n}{n}|t|+\sqrt{\frac{U_n}{n}\left(q-\frac{t^2}{n}\right)},
+   \qquad A_n=\frac{(n-1)(n+2)}{2},\quad
+   U_n=\frac{(n-1)(n-2)(n^2+7n-12)}{12}.
+
+All endpoints are rounded outwards. For a matrix product the second
+moment is a contraction of elementwise squares. An additive bias or a
+scatter destination's initial value contributes one more leaf.
+Product, underflow and overflow checks stay in force.
+
+To see why this covers any order, write :math:`s_v` for the sign of
+the exact sum at an internal node. Let :math:`d_i` be the sum of those
+signs on the path from the root to the parent of leaf :math:`i`,
+including both endpoints. The sum of the absolute internal totals is
+:math:`\sum_i y_i d_i`. The sum of leaf depths bounds
+:math:`\sum_i |d_i|`. Common ancestors cancel in :math:`d_i-d_j`, so
+its magnitude is at most the distance between the two parents.
+
+Write :math:`B_n=(n-1)n(2n-1)/6+(n-1)^2`. The sum of leaf depths
+is at most :math:`A_n` and the sum of their squares at most
+:math:`B_n`. Both follow by induction from zero at one leaf. Split
+at the root into trees with :math:`k,m` leaves, where :math:`k+m=n`.
+The differences
+
+.. math::
+
+   A_n-A_k-A_m-n &=(k-1)(m-1),\\
+   B_n-B_k-B_m-2(A_k+A_m)-n &=(n+3)(k-1)(m-1)
+
+are nonnegative. The sum of **squared parent distances** over
+unordered pairs is at most :math:`U_n`. Within each child use the
+induction hypothesis. For a pair crossing the split, the distance
+is the sum of the two leaf depths in their respective child trees.
+The resulting bound is
+
+.. math::
+
+   U_k+U_m+m B_k+k B_m+2A_k A_m=U_n-(k-m)^2\le U_n.
+
+Finally :math:`\sum_i(d_i-\bar d)^2=\sum_{i<j}(d_i-d_j)^2/n`.
+Separate the means and apply Cauchy–Schwarz to the centred vectors
+:math:`y,d`. This gives the stated charge without a depth assumption
+on the execution kernel. For eight equal unit leaves it falls from
+56 to 35. The extreme comb order attains 35.
+
 For a nonnegative second moment :math:`v` and positive representable
 :math:`\epsilon`, the correctly rounded sum is at least :math:`\epsilon`.
 The interpreter tracks squares through reshapes, means and contractions

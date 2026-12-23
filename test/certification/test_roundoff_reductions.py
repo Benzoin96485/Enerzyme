@@ -73,3 +73,99 @@ def test_cancellation_preserves_intermediate_checks_and_underflow_allowance():
         result = engine.reduce(x, (0,)).item()
         assert result.contains(arb(.03)*(1+engine.u))
         assert result.contains(arb(-.03)*(1+engine.u))
+
+
+def _parent_paths(tree, path=()):
+    if tree is None:
+        return [path[:-1]]
+    return _parent_paths(tree[0], path+(0,)) + _parent_paths(tree[1], path+(1,))
+
+
+def _ordered_trees(n):
+    if n == 1:
+        yield None
+    for k in range(1, n):
+        for left in _ordered_trees(k):
+            for right in _ordered_trees(n-k):
+                yield left, right
+
+
+def test_parent_distance_and_path_moment_bounds_for_all_small_trees():
+    # Paths are explicit edge lists. Count the two suffixes after the
+    # common ancestor, independently of the induction in the guide.
+    for n in range(2, 10):
+        for tree in _ordered_trees(n):
+            paths = _parent_paths(tree)
+            depths = [len(path)+1 for path in paths]
+            assert 2*sum(depths) <= (n-1)*(n+2)
+            assert 6*sum(d*d for d in depths) <= (n-1)*n*(2*n-1) + 6*(n-1)**2
+            squared = 0
+            for i, a in enumerate(paths):
+                for b in paths[:i]:
+                    common = next((j for j, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+                    squared += (len(a)+len(b)-2*common)**2
+            assert 12*squared <= (n-1)*(n-2)*(n*n+7*n-12)
+
+
+def _exact_extremes(terms, products, u):
+    # Dynamic programming over all bipartitions, leaf orders and rounding
+    # signs. Each addition is monotone at a fixed sign. A zero product
+    # charge also covers an exact leaf of a fused multiply-add.
+    extrema = {}
+    for group in range(1, 1 << len(terms)):
+        values = []
+        if group.bit_count() == 1:
+            i = group.bit_length()-1
+            values = [terms[i]*(1+e) for e in ((-u, 0, u) if i < products else (0,))]
+        else:
+            left = (group-1) & group
+            while left:
+                right = group ^ left
+                if left < right:
+                    for x, y in zip(extrema[left], extrema[right], strict=True):
+                        values.extend(((x+y)*(1-u), (x+y)*(1+u)))
+                left = (left-1) & group
+        extrema[group] = min(values), max(values)
+    return extrema[(1 << len(terms))-1]
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("products", [0, 7, 8])
+@pytest.mark.parametrize("terms", [[1]*8, [1, -1]*4])
+def test_tree_moment_covers_all_rounding_extremes_and_improves_mass_bound(dtype, products, terms):
+    arb = flint.arb
+    u = Fraction(1, 2**(24 if dtype == torch.float32 else 53))
+    lo, hi = _exact_extremes(terms, products, u)
+    with flint.ctx.workprec(320):
+        engine = Arithmetic(dtype, units=4)
+        total = arb(sum(terms))
+        old = engine.tree_errors(total, arb(8), 7, products=products).item()
+        radius = engine.tree_errors(total, arb(8), 7, products=products, squares=arb(8)).item()
+        assert radius < old
+        a = balls(torch.tensor([terms], dtype=dtype))
+        if products:
+            b = balls(torch.ones((products, 1), dtype=dtype))
+            result = engine.matmul(a[:, :products], b, a[:, -1:] if products == 7 else None)
+        else:
+            result = engine.reduce(a, (-1,))
+        assert result.item().rad() < old
+        for extreme in (lo, hi):
+            value = flint.fmpq(extreme.numerator, extreme.denominator)
+            assert abs(arb(value) - total) <= radius
+            assert result.item().contains(value)
+
+
+def test_scatter_moments_include_initial_destinations_and_different_fan_in():
+    arb = flint.arb
+    engine = Arithmetic(torch.float32, units=4)
+    dest = balls(torch.tensor([1., -2., 3., 0.]))
+    values = balls(torch.tensor([1., 2., 1., -3., 1., 1., 1., 1., 1.]))
+    indices = np.array([0, 1, 0, 1, 0, 0, 0, 0, 0])
+    result = engine.accumulate(dest, indices, values)
+    assert result is dest and result[0].contains(8) and result[1].contains(-3)
+    assert result[0].rad() < engine.tree_errors(arb(8), arb(8), 7).item()
+    assert result[2].is_exact() and result[3].is_zero()
+    # Second moments of wide signed terms enclose every choice of leaves.
+    wide = np.array([arb(0, 1), arb(1), arb(1), arb(1)], dtype=object)
+    enclosure = engine.reduce(wide, (0,)).item()
+    assert enclosure.contains(arb(2)) and enclosure.contains(arb(4))

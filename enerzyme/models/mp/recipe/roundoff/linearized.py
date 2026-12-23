@@ -125,10 +125,7 @@ class Linearized(Interpreter):
             sources += c.source()
         error = None
         if self.units is not None:
-            scale = contract(abs(a.x), abs(b.x))
-            if extra:
-                scale += abs(c.x)
-            error = self.tree_errors(value, scale, n-1+extra, products=n)
+            error = self.dot_errors(a.x, b.x, value, c.x if extra else None)
         return self._record(value, nominal, residual, sources, error=error)
 
     def reduce(self, x, dims, keep=False, *, mean=False):
@@ -145,7 +142,7 @@ class Linearized(Interpreter):
         targets = np.arange(sums.size).reshape(sums.shape)
         if not keep:
             targets = np.expand_dims(targets, axes)
-        error = self.tree_errors(sums, total(abs(a.x)), size-1) if self.units is not None else None
+        error = self.sum_errors(a.x, sums, axes, keep, size) if self.units is not None else None
         result = self._record(sums, total(a.centre), total(a.gaps()), a.source(1, targets), error=error)
         return self.divide(result, arb(size)) if mean else result
 
@@ -159,13 +156,6 @@ class Linearized(Interpreter):
         sources = a.source()+b.source(1, targets)
         error = None
         if self.units is not None:
-            scale, counts = abs(dest), np.zeros(dest.shape, dtype=np.intp)
-            np.add.at(counts, index, 1)
-            np.add.at(scale, index, abs(b.x))
-            error = np.full(output.shape, _ZERO)
-            for n in np.unique(counts):
-                if n:
-                    mask = counts == n
-                    error[mask] = self.tree_errors(output[mask], scale[mask], int(n))
+            error, _ = self.scatter_errors(dest, index, b.x, output)
         dest[...] = self._record(output, nominal, residual, sources, error=error)
         return dest

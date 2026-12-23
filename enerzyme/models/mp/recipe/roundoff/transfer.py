@@ -232,7 +232,7 @@ class Transfer(Interpreter):
         else:
             a = values
         result = contract(a, b)
-        return self._round(result, *params, error=self.tree_errors(result, contract(abs(a), abs(b)), n-1, products=n))
+        return self._round(result, *params, error=self.dot_errors(a, b, result))
 
     def reduce(self, x, dims, keep=False, *, mean=False):
         if not _active(x):
@@ -250,7 +250,7 @@ class Transfer(Interpreter):
         targets = np.arange(sums.size).reshape(sums.shape)
         if not keep:
             targets = np.expand_dims(targets, axes)
-        error = self.tree_errors(sums, total(abs(values)), size-1)
+        error = self.sum_errors(values, sums, axes, keep, size)
         result = self._round(sums, total(gaps), total(centres(x)), arb(size).sqrt()*norm(x),
                              ((x, 1, targets),), error=error)
         return self.divide(result, arb(size)) if mean else result
@@ -261,21 +261,15 @@ class Transfer(Interpreter):
         out, fresh = _operands(dest)
         data, gaps = _operands(values)
         targets = np.arange(dest.size).reshape(dest.shape)[index]
-        scale = abs(out)
-        counts = np.zeros(out.shape, dtype=np.intp)
-        np.add.at(counts, index, 1)
+        base = out.copy()
         np.add.at(out, index, data)
         np.add.at(fresh, index, gaps)
-        np.add.at(scale, index, abs(data))
+        error, count = self.scatter_errors(base, index, data, out)
         nominal = centres(dest)
         np.add.at(nominal, index, centres(values))
-        inherited = norm(dest) + arb(int(counts.max(initial=0))).sqrt()*norm(np.broadcast_to(values, targets.shape))
-        for n in np.unique(counts):
-            if n:
-                mask = counts == n
-                error = self.tree_errors(out[mask], scale[mask], int(n))
-                fresh[mask] += error
-                out[mask] += elementwise(lambda e: arb(0, e), error)
+        inherited = norm(dest) + arb(count).sqrt()*norm(np.broadcast_to(values, targets.shape))
+        fresh += error
+        out = self.apply_errors(out, error)
         dest[...] = self._record(out, fresh, nominal, inherited,
                                  ((dest, 1, None), (values, 1, targets)))
         return dest
