@@ -331,6 +331,53 @@ on an unsupported frame stays unavailable. This operation only applies
 to ``rigorous`` reports. A different event in a statistical risk check
 requires fresh evidence.
 
+Can a replacement meet both limits?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Suppose you want smaller rotation errors while keeping predictions close
+to a trained reference. Use the **reference** model's rigorous report.
+Add a worst-case same-pose change budget for each requested field.
+
+.. code-block:: bash
+
+   enerzyme audit reports rigorous.jsonl \
+     --rotation-budget Fa=1e-6 --change-budget Fa=1e-5
+
+In Python, use
+``report.compare_rotations({"Fa": 1.e-6}, change_budget={"Fa": 1.e-5})``.
+For a file, use the same ``change_budget`` with ``summarize_reports``.
+The ``orbit`` entry describes the original model. The ``replacement``
+entry tests two requirements on **any** proposed replacement.
+
+Write :math:`f(R)` and :math:`g(R)` for the two models' predictions at
+pose :math:`R`. Pull forces back to the original coordinates. Let
+:math:`D_f,D_g` be their respective diameters over rotations, and
+:math:`C=\sup_R\|g(R)-f(R)\|`. Use absolute energy differences or the
+Frobenius norm over all force components. Applying the triangle inequality
+at the two ends of each pair gives
+
+.. math::
+
+   L\le D_f\le D_g+2C.
+
+If the diameter target is :math:`D_g\le r`, the worst change must be at
+least :math:`\max(0,(L-r)/2)` (``change_lower``). If :math:`C\le c`,
+the diameter must be at least :math:`\max(0,L-2c)` (``diameter_lower``).
+For example, a proved lower endpoint of 0.5 and a diameter target of
+0.01 require a change of at least 0.245 at some pose. A uniform change
+budget of 0.1 is incompatible.
+
+Only :math:`L>r+2c` gives ``incompatible``. The comparison uses the
+exact values of the stored numbers. Displayed lower bounds round down.
+``undetermined`` leaves feasibility open, including when the witness is
+absent. The example water command above did not search for a witness.
+Use ``--search-rotations`` on a new run to obtain one. The test says
+nothing about a change at just the input pose or an allowed failure
+probability. See :doc:`recipe_checkpoint_audit` for a trained example.
+
+Reading arithmetic comparisons
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 The roundoff example assumes a budget of four elementary-function units.
 It separates the observed gap, a conditional bound on the complete
 calculation and a backward bound given the saved forward values. The

@@ -3,6 +3,7 @@
 import json
 import math
 from dataclasses import asdict, dataclass, field
+from fractions import Fraction
 
 
 ERROR_FIELDS = ("E", "Fa", "forward_Fa", "reverse_Fa", "dispatch_E", "dispatch_Fa")
@@ -90,6 +91,26 @@ def _orbit_budget(lower, upper, threshold):
     return dict(status=status, threshold=threshold, lower=lower, upper=upper)
 
 
+def _down(value):
+    """Clip at zero and round down, including subnormal results."""
+    if value <= 0:
+        return 0.
+    rounded = float(value)
+    return math.nextafter(rounded, 0.) if rounded > value else rounded
+
+
+def _replacement(lower, rotation, change):
+    """D(source) <= D(replacement) + 2 sup_pose ||replacement - source||."""
+    result = dict(change_threshold=_gap(change), status="unavailable")
+    if lower is not None:
+        # Compare the stored binary numbers exactly. Rounding either the sum
+        # or the displayed floors first can hide a strict incompatibility.
+        lo, r, c = map(Fraction, (lower, rotation, change))
+        result.update(status="incompatible" if lo > r + 2*c else "undetermined",
+                      change_lower=_down((lo-r)/2), diameter_lower=_down(lo-2*c))
+    return result
+
+
 @dataclass
 class CertificationReport:
     """Result for one fixed model and, where applicable, one molecular graph.
@@ -129,21 +150,29 @@ class CertificationReport:
         return {key: dict(threshold=_gap(value), **_compare_error(self, key, value))
                 for key, value in limits.items()}
 
-    def compare_rotations(self, limits):
+    def compare_rotations(self, limits, *, change_budget=None):
         """Compare a saved real SO(3) diameter enclosure with new E or Fa limits.
 
         The limits use model units on the original graph. A recorded lower
         witness can prove a violation. Do not reuse confidence statements
-        from sampled or risk reports with different events.
+        from sampled or risk reports with different events. Optionally
+        supply a same-pose change budget for the same fields to rule out
+        incompatible requirements for any replacement on this orbit.
+        change_lower assumes the new diameter limit and diameter_lower
+        assumes the change limit. Neither proves that a replacement exists.
         """
         if self.method != "rigorous":
             raise ValueError("A saved rotation budget requires a rigorous report.")
         if not isinstance(limits, dict) or not limits or not limits.keys() <= {"E", "Fa"}:
             raise ValueError("Provide a nonempty mapping of E or Fa to rotation limits.")
+        if change_budget is not None and (not isinstance(change_budget, dict)
+                                          or change_budget.keys() != limits.keys()):
+            raise ValueError("Provide a change budget for exactly the same fields as the rotation budget.")
         results = {}
         for key, value in limits.items():
             threshold = _gap(value)
             if self.status == "unsupported":
+                lo = None
                 outcome = "unavailable"
             elif key in self.checks:
                 item = self.checks[key]
@@ -152,6 +181,8 @@ class CertificationReport:
             else:
                 raise ValueError(f"The report does not include {key}.")
             results[key] = dict(threshold=threshold, orbit=outcome)
+            if change_budget is not None:
+                results[key]["replacement"] = _replacement(lo, threshold, change_budget[key])
         return results
 
     def summary(self):

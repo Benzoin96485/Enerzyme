@@ -299,11 +299,37 @@ def test_standalone_and_partial_summaries_keep_separate_scopes(tmp_path, capsys)
     result = json.loads(capsys.readouterr().out)
     assert result["rotation_budget"]["Fa"]["orbit"] == "undetermined"
     assert result["report"]["status"] == "violated"
+    args = [str(path), "--rotation-budget", "Fa=.0625", "--change-budget", "Fa=.015625"]
+    main([*args, "--json"])
+    joint = json.loads(capsys.readouterr().out)
+    assert joint == summarize_reports(path, rotation_budget={"Fa": .0625}, change_budget={"Fa": .015625})
+    replacement = joint["rotation_budget"]["Fa"]["replacement"]
+    assert replacement["statuses"] == dict(unavailable=dict(first_frame=0, count=1),
+                                           undetermined=dict(first_frame=1, count=1),
+                                           incompatible=dict(first_frame=2, count=1))
+    assert replacement["maxima"] == dict(change_lower=dict(count=2, frame=2, value=(.12-.0625)/2),
+                                         diameter_lower=dict(count=2, frame=2, value=.12-.03125))
+    main(args)
+    text = capsys.readouterr().out
+    assert "replacement  incompatible  1/3  first at frame 2" in text
+    assert "Required change if the diameter limit holds" in text
+    main([*args, "--frame", "0"])
+    assert "replacement  unavailable" in capsys.readouterr().out
+    main([*args, "--frame", "2", "--json"])
+    pair = json.loads(capsys.readouterr().out)["rotation_budget"]["Fa"]["replacement"]
+    assert pair["status"] == "incompatible" and pair["change_lower"] == (.12-.0625)/2
+    main([*args, "--frame", "2"])
+    assert "replacement  incompatible" in capsys.readouterr().out
     assert path.read_bytes() == original
     with pytest.raises(SystemExit, match="2"):
         main([str(path), "--error-budget", "Fa=.12", "--rotation-budget", "Fa=.14"])
     with pytest.raises(ValueError, match="either"):
         summarize_reports(path, error_budget={"Fa": .12}, rotation_budget={"Fa": .14})
+    with pytest.raises(ValueError, match="requires"):
+        summarize_reports(path, change_budget={"Fa": .12})
+    for flags in ([], ["--frame", "2"], ["--error-budget", "Fa=.1"], ["--rotation-budget", "E=.3"]):
+        with pytest.raises(SystemExit, match="2"):
+            main([str(path), "--change-budget", "Fa=.1", *flags])
     vjp = rows("vjp", [
         ("unknown", {"reverse_Fa": dict(observed=dict(resolved=False, frobenius=.01))}),
         ("conditional_on_saved_forward", {"reverse_Fa": dict(observed=dict(resolved=True, frobenius=.005),
@@ -365,6 +391,34 @@ def test_saved_rotation_budgets_preserve_exact_boundaries_and_reject_statistical
     for method in ("sampled", "risk", "roundoff", "static"):
         with pytest.raises(ValueError, match="rigorous"):
             CertificationReport(method, "test", "test", r.checks).compare_rotations({"E": .2})
+
+
+def test_replacement_has_two_conditional_floors_and_exact_strict_comparison():
+    from math import nextafter
+    from enerzyme.certification import CertificationReport
+
+    tiny = nextafter(0., 1.)
+    r = CertificationReport("rigorous", "bounded", "test", dict(E=dict(lower=1., upper=2.),
+                                                                Fa=dict(lower=tiny, upper=1.)))
+
+    def compare(rotation, change):
+        return r.compare_rotations({"E": rotation}, change_budget={"E": change})["E"]["replacement"]
+
+    assert compare(.5, .25) == dict(change_threshold=.25, status="undetermined",
+                                     change_lower=.25, diameter_lower=.5)
+    assert .5 + 2*nextafter(.25, 0.) == 1.
+    assert compare(.5, nextafter(.25, 0.))["status"] == "incompatible"
+    assert compare(2.**-55, 2.**-56)["change_lower"] == nextafter(.5, 0.)
+    assert compare(2.**-55, 2.**-56)["diameter_lower"] == nextafter(1., 0.)
+    assert compare(1., 1.e308)["diameter_lower"] == 0.
+    assert compare(1.e308, 1.)["change_lower"] == 0.
+    both = r.compare_rotations(dict(E=1., Fa=0.), change_budget=dict(Fa=0., E=1.))
+    assert both["Fa"]["replacement"] == dict(status="incompatible", change_threshold=0.,
+                                               change_lower=0., diameter_lower=tiny)
+    assert both["E"]["replacement"]["status"] == "undetermined"
+    for invalid in ([], {}, {"E": True}, {"E": -1.}, {"E": float("inf")}, {"Fa": 1}, {"E": 1, "Fa": 1}):
+        with pytest.raises(ValueError):
+            r.compare_rotations({"E": .1}, change_budget=invalid)
 
 
 def test_trace_budgets_separate_dispatch_and_total():

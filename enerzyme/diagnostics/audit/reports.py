@@ -9,6 +9,29 @@ from ...certification.cli import _limits
 from ...certification.report import ERROR_FIELDS
 
 
+def _counts(scope, outcomes, n):
+    if n is None:
+        yield f"  {scope}  {outcomes}"
+        return
+    for outcome, item in outcomes.items():
+        first = item["first_frame"]
+        location = "" if first is None else f"  first at frame {first}"
+        yield f"  {scope}  {outcome}  {item['count']}/{n}{location}"
+
+
+def _replacement(test, n):
+    yield f"  Worst-case same-pose change threshold {test['change_threshold']}"
+    yield from _counts("replacement", test["status" if n is None else "statuses"], n)
+    for key, label in (("change_lower", "Required change if the diameter limit holds"),
+                       ("diameter_lower", "Required diameter if the change limit holds")):
+        if n is None and key in test:
+            yield f"  {label} >= {test[key]}"
+        elif n is not None and key in test["maxima"]:
+            item = test["maxima"][key]
+            where = "" if item["frame"] is None else f" at frame {item['frame']}"
+            yield f"  {label} >= {item['value']}{where}"
+
+
 def _budgets(fields, n=None, *, rotation=False):
     if rotation:
         yield "Real SO(3) diameter budgets in model units"
@@ -17,15 +40,10 @@ def _budgets(fields, n=None, *, rotation=False):
     for key, entry in fields.items():
         yield f"{key}  threshold {entry['threshold']}"
         for scope, outcomes in entry.items():
-            if scope == "threshold":
-                continue
-            if n is None:
-                yield f"  {scope}  {outcomes}"
-                continue
-            for outcome, item in outcomes.items():
-                first = item["first_frame"]
-                location = "" if first is None else f"  first at frame {first}"
-                yield f"  {scope}  {outcome}  {item['count']}/{n}{location}"
+            if scope == "replacement":
+                yield from _replacement(outcomes, n)
+            elif scope != "threshold":
+                yield from _counts(scope, outcomes, n)
     if rotation:
         yield "Applies only to the saved graphs and assumptions. Device rounding is excluded."
     else:
@@ -70,6 +88,8 @@ def main(argv=None):
                        help="compare saved arithmetic errors in model units. Repeat for " + ", ".join(ERROR_FIELDS))
     group.add_argument("--rotation-budget", action="append", default=[], metavar="FIELD=VALUE",
                        help="compare a rigorous SO(3) enclosure in model units. Repeat for E and Fa")
+    parser.add_argument("--change-budget", action="append", default=[], metavar="FIELD=VALUE",
+                        help="test a worst-case same-pose change limit for each --rotation-budget field")
     parser.add_argument("--json", action="store_true", help="emit the summary or selected report as JSON")
     args = parser.parse_args(argv)
     try:
@@ -77,8 +97,11 @@ def main(argv=None):
         key = "rotation_budget" if rotation else "error_budget"
         limits = (_limits(args.rotation_budget, ("E", "Fa")) if rotation
                   else _limits(args.error_budget, ERROR_FIELDS)) or None
+        change = _limits(args.change_budget, ("E", "Fa")) or None
+        if change is not None and not rotation:
+            parser.error("--change-budget requires --rotation-budget.")
         if args.frame is None:
-            result = summarize_reports(args.path, **{key: limits})
+            result = summarize_reports(args.path, change_budget=change, **{key: limits})
             print(json.dumps(result, allow_nan=False) if args.json else "\n".join(_text(result)))
         else:
             found = None
@@ -91,7 +114,8 @@ def main(argv=None):
             if limits is None:
                 print(found.to_json() if args.json else found.summary())
             else:
-                fields = found.compare_rotations(limits) if rotation else found.compare_errors(limits)
+                fields = (found.compare_rotations(limits, change_budget=change) if rotation
+                          else found.compare_errors(limits))
                 if args.json:
                     print(json.dumps({"report": found.to_dict(), key: fields}, allow_nan=False))
                 else:

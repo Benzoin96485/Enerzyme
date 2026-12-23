@@ -129,20 +129,24 @@ def _peak(table, key, frame, value, **details):
         item.update(value=value, frame=frame, **details)
 
 
-def summarize_reports(path, *, error_budget=None, rotation_budget=None):
+def summarize_reports(path, *, error_budget=None, rotation_budget=None, change_budget=None):
     """Count saved outcomes and locate peak errors in one pass with bounded memory.
 
     The maximum of a reported upper endpoint is not an observed maximum.
     No confidence statement is inferred across records. Counts refer only
     to the rows present, which can be a prefix of an interrupted run.
     Use error_budget for arithmetic gaps or rotation_budget for rigorous
-    orbit enclosures. The original status counts remain unchanged.
+    orbit enclosures. Add change_budget with matching fields to test
+    worst-case replacement requirements. Each reported lower bound is
+    conditional on the other requirement. The original counts are unchanged.
     For arithmetic bounds, bound_ratios locates the largest finite ratio
     to a resolved, strictly positive observed gap on the same frame.
     Ratios are descriptive and do not enter the budget comparisons.
     """
     if error_budget is not None and rotation_budget is not None:
         raise ValueError("Choose either an arithmetic error budget or a rotation budget.")
+    if change_budget is not None and rotation_budget is None:
+        raise ValueError("A change budget requires a rotation budget.")
     statuses, fields, maxima = {}, {}, {}
 
     def count(counter, status, frame):
@@ -159,13 +163,20 @@ def summarize_reports(path, *, error_budget=None, rotation_budget=None):
         if error_budget is not None or rotation_budget is not None:
             if rotation_budget is not None:
                 comparisons = summary.setdefault("rotation_budget", {})
-                entries = report.compare_rotations(rotation_budget)
+                entries = report.compare_rotations(rotation_budget, change_budget=change_budget)
             else:
                 comparisons = summary.setdefault("error_budget", {})
                 entries = report.compare_errors(error_budget)
             for key, entry in entries.items():
                 threshold = entry.pop("threshold")
                 field = comparisons.setdefault(key, {"threshold": threshold})
+                if (test := entry.pop("replacement", None)) is not None:
+                    replacement = field.setdefault("replacement", dict(change_threshold=test["change_threshold"],
+                                                                        statuses={}, maxima={}))
+                    count(replacement["statuses"], test["status"], frame)
+                    for metric in ("change_lower", "diameter_lower"):
+                        if metric in test:
+                            _peak(replacement["maxima"], metric, frame, test[metric])
                 for scope, outcome in entry.items():
                     count(field.setdefault(scope, {}), outcome, frame)
         for key, check in report.checks.items():
