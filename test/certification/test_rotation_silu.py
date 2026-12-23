@@ -163,3 +163,79 @@ def test_grid_derivative_and_tangent_match_independent_jacobians(local):
         assert float(speed) == pytest.approx(float(max(moving)), rel=1.e-11)
         if band is not None:
             assert float(off) == pytest.approx(float(max(residual)), rel=1.e-11)
+
+
+@pytest.mark.parametrize("degree", [1, 2, 5, 11, 16])
+@pytest.mark.parametrize("center,radius", [(0, .125), (5, 1.), (-3, 4.)])
+def test_interpolation_tail_covers_separate_polynomials(degree, center, radius):
+    """Construct both ideal comparators independently in higher precision."""
+    flint = pytest.importorskip("flint")
+    from enerzyme.certification._orbit.silu_grid import _interpolation_tail
+
+    arb = flint.arb
+
+    def silu(z):
+        s = 1/(1 + (-z).exp())
+        return z*s, s + z*s*(1-s)
+
+    def values(t):
+        ref, slope = silu(arb(center))
+        y, j = silu(arb(center) + t)
+        return (slope if t.is_zero() else (y-ref)/t), j
+
+    with flint.ctx.workprec(256):
+        m = arb(radius)
+        bounds = _interpolation_tail(m, degree)
+        roots = [m*((2*i+1)*arb.pi()/(2*degree)).cos() if 2*i+1 != degree else arb(0)
+                 for i in range(degree)]
+        points = [values(t) for t in roots]
+        for k in range(-8, 9):
+            t = k*m/8
+            exact = values(t)
+            estimate = [arb(0), arb(0)]
+            for i, x in enumerate(roots):
+                basis = arb(1)
+                for j, y in enumerate(roots):
+                    if i != j:
+                        basis *= (t-y)/(x-y)
+                for j in range(2):
+                    estimate[j] += basis*points[i][j]
+            for y, p, limit in zip(exact, estimate, bounds, strict=True):
+                assert abs(y-p) <= limit
+        if degree == 2:
+            for col, limit in enumerate((.25, .5)):
+                assert abs((points[1][col]-points[0][col])/(roots[1]-roots[0])) <= limit
+        assert _interpolation_tail(arb(0), degree) == (0, 0)
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_invariant_center_interpolation_sharpens_the_full_channel(local):
+    flint = pytest.importorskip("flint")
+    from enerzyme.models.mp.equivariant.s2.grid import SO3Grid
+    from enerzyme.certification._orbit.jets import balls
+    from enerzyme.certification._orbit.silu_grid import GridSiLU
+
+    cfg = dict(normalization="component", resolution=[18, 18], local=local)
+    grid = SO3Grid(2, 2, normalization=cfg["normalization"], resolution_list=cfg["resolution"],
+                   use_m_primary=local, table_dtype=torch.double)
+    sample, project = grid.to_grid_mat, grid.from_grid_mat
+    x = torch.linspace(-.2, .5, 9, dtype=torch.double)
+    x[:3 if local else 1] += 4
+    d = action(x.new_zeros(()), local)
+
+    def response(t):
+        return project @ torch.nn.functional.silu(sample @ t)
+
+    values = (d.T @ response(d @ x) - response(x)).norm()
+    grad = torch.autograd.functional.jacobian
+    slopes = torch.linalg.matrix_norm(d.T @ grad(response, d @ x) @ d - grad(response, x), 2)
+    with flint.ctx.workprec(192):
+        layer = GridSiLU(sample, project, cfg)
+        col = balls(x.numpy())
+        point, rms, _ = layer._envelope(col, flint.arb(0))
+        _, a, p, _, _ = layer.scales
+        degree = 7
+        old = p*point*(point/flint.arb.pi())**(degree-1)/2
+        v, j = layer._defects(col)
+        assert values <= float(v) < float(old*rms/60)
+        assert slopes <= float(j) < float(old*(degree+1)*a/60)

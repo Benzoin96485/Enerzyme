@@ -16,6 +16,21 @@ def _apply(w, a):
     return np.array(out.entries(), dtype=object).reshape(-1, length, channels).transpose(1, 0, 2)
 
 
+def _interpolation_tail(point, degree):
+    """Uniform errors for the moving divided difference and slope of SiLU.
+
+    At any fixed invariant centre c, interpolate f'(c+t) and
+    (f(c+t)-f(c))/t independently at d Chebyshev roots. For |t| <= M
+    the monic nodal polynomial is bounded by M**d / 2**(d-1).
+    The divided difference is the integral of f'(c+s*t) over 0 <= s <= 1.
+    Its d-th derivative gains an integral of s**d, cancelling d+1 in
+    the slope bound. These comparators only bound the ideal grid defect.
+    """
+    # |f^(d+1)|/(d+1)! <= pi**(1-d)/4 at every real argument.
+    quotient = point*(point/(2*arb.pi()))**(degree-1)/4
+    return quotient, (degree+1)*quotient
+
+
 class GridSiLU:
     """The reference retains the stored table. Defects compare two group actions."""
 
@@ -70,16 +85,19 @@ class GridSiLU:
         if self.alias is not None:
             degree = max(2, degree)
         _, a, p, _, _ = self.scales
-        # |SiLU^(k)|/k! <= pi^(2-k)/4 for k >= 2. Use a smaller
-        # comparator when the geometric coefficient would increase.
-        degree = min(degree, 32) if point < arb.pi() else 1
-        factor = p*point*(point/arb.pi())**(degree-1)/2
-        value = factor*rms
-        jac = (degree+1)*factor*a
+        degree = min(degree, 32) if point < 2*arb.pi() else 1
+        quotient, slope = _interpolation_tail(point, degree)
+        value = 2*p*quotient*rms
+        jac = 2*p*slope*a
         if degree == 2 and self.alias is not None:
-            # On six latitudes only the three degree-two legs can alias.
+            # Only the three degree-two legs can alias. The slopes of
+            # the two secants are bounded by sup|f''|/2 and sup|f''|.
             value += self.alias*degree_two**2/4
             jac += self.alias*degree_two/2
+        # A constant fit of the quotient or slope needs no quadratic
+        # alias charge. Either can be sharper on a wide interval.
+        value = value.min(p*point*rms/2)
+        jac = jac.min(p*point*a)
         if self.poly is not None:
             one, two = (x[3:7], x[7:]) if self.local else (x[1:4], x[4:])
             av, aj = self.poly.bound(x[0], norm(one)+error, norm(two)+error, error)

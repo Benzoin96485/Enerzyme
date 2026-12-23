@@ -47,16 +47,47 @@ of :math:`f(z)-z/2` have poles at :math:`\pm i a_j`,
    \frac{|f^{(k)}(c)|}{k!}
       \le 2\sum_{j\ge0}a_j^{-k}\le\frac{\pi^{2-k}}{4}.
 
-With weighted norms :math:`p=\|P\|` and :math:`a=\|S\|`,
-Taylor remainders at two poses therefore contribute at most
+To keep the small moving radius even when :math:`c` is large,
+compare two functions on :math:`-M\le t\le M` separately,
 
 .. math::
 
-   C=\frac{pM}{2}(M/\pi)^{d-1},\qquad
+   g(t)=\int_0^1 f'(c+st)\,ds,\qquad j(t)=f'(c+t).
+
+The value is :math:`f(c)+t g(t)`. The integral also defines the
+divided difference at zero. Interpolate each of :math:`g,j` at the
+:math:`d` Chebyshev roots on this interval. The product of their
+nodal factors is :math:`2^{1-d} M^d T_d(t/M)`, whose maximum absolute
+value is :math:`2^{1-d} M^d`. For :math:`M=0` both errors vanish.
+The Lagrange remainder multiplies this maximum by an upper bound
+on the absolute :math:`d`-th derivative divided by :math:`d!`.
+For :math:`j` this derivative bound is
+:math:`(d+1)\pi^{1-d}/4`. For :math:`g` the extra factor
+:math:`\int_0^1s^d\,ds=1/(d+1)` cancels the leading integer.
+
+The value comparator has degree :math:`d`. The derivative comparator
+has degree :math:`d-1` and multiplies one tangent field. The two
+interpolants can differ because each is used in its own bound.
+They use the same invariant center at every pose, so the same
+bandwidth condition applies to both. At :math:`d=2` the secant
+slopes of :math:`g,j` are bounded by :math:`1/4,1/2` respectively
+using :math:`\sup|f''|\le 1/2`. These bound the two coefficients
+that can cause a quadratic alias at six latitudes.
+
+For :math:`p=\|P\|` and :math:`a=\|S\|` in the weighted norms,
+the remainders at two poses contribute at most
+
+.. math::
+
+   C=\frac{pM}{2}\left(\frac{M}{2\pi}\right)^{d-1},\qquad
    b_0=CH,\qquad b_1=(d+1)Ca
 
-to the value and Jacobian defects. The interpreter takes the smaller
-valid comparator for each and adds the errors of the stored tables.
+to the value and Jacobian defects. Relative to Taylor expansion at
+the same center, the factor :math:`2^{1-d}` applies only to these two
+remainder terms. The interpreter also tries degree one, takes the
+smaller valid bound for each defect and adds stored-table errors.
+The certificate needs only the analytic error formula. It never
+fits a polynomial to the network's evaluations.
 For the moving frame, subtract the Haar average of the channel map.
 The average commutes with the action. At radius :math:`R` the
 remaining value and derivative have norms bounded by the uniform
