@@ -333,6 +333,35 @@ The same speed also multiplies the tensor derivative in the three
 mixed terms. Edge angles can differ, so contributions of separate
 edges use separate angular bounds.
 
+For a product of two slices, collect the two terms quadratic in
+the displacement as :math:`T_Q(\delta x,\delta y)`. The rotation
+preserves the gain of :math:`T`. For the remaining mixed terms
+contract the adjoint with the fixed factor first. Stack the two
+arms in :math:`v=(y,x)`. Let :math:`s_{oij}` bound the Frobenius
+norm of the defect on output band :math:`o` and input bands
+:math:`i,j`. A bound on the joint coefficient of the displacement
+is
+
+.. math::
+
+   K^2=\sum_i\left(\sum_{o,j}s_{oij}
+       \sqrt{\sum_c\|\lambda_{oc}\otimes v_{jc}\|_F^2}\right)^2 .
+
+Replace each tensor product under the square root by its derivative
+to obtain :math:`K_1`. The implementation computes the squared norm
+without materializing that derivative,
+
+.. math::
+
+   \|(\lambda\otimes v)'\|_F^2 &=
+   \|\lambda'\|_F^2\|v\|^2+\|\lambda\|^2\|v'\|_F^2\\
+   &\quad+2\langle(\lambda')^\top\lambda,(v')^\top v\rangle .
+
+The mixed terms cost at most :math:`Kr` and :math:`Kg+K_1r`
+before the separate charge for motion of the local angle. The
+signed cross term vanishes from the squared norm only when the
+two contracted velocities are orthogonal.
+
 For a SiLU grid write the exact injection as
 :math:`(F_Q-F)(x+\delta x)`. Use the value, Jacobian and twist
 estimates above over the entire input ball. The reference map pays

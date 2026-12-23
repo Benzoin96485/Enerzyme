@@ -106,6 +106,38 @@ def world_bound(terms, *, pair=False):
     return r, g
 
 
+def _moments(sizes, *tensors):
+    """Per band and channel compute ||v||², ||v'||² and <v,v'>.
+
+    Stacking both input factors uses their common perturbation ball.
+    """
+    groups = [np.split(t, np.cumsum(sizes)[:-1], axis=1) for t in tensors]
+    rows = []
+    for blocks in zip(*groups, strict=True):
+        a = np.concatenate(blocks, axis=1)
+        v, j = a[0], a[1:]
+        rows.append(((v*v).sum(axis=0), (j*j).sum(axis=(0, 1)), (j*v).sum(axis=1).ravel()))
+    return tuple(matrix(np.stack(series)) for series in zip(*rows, strict=True))
+
+
+def _paired(z, inputs, sizes, blocks):
+    """Gain of the mixed terms after pulling back the energy readout."""
+    # For a channel, ||(z tensor v)'||² equals
+    # ||z'||²||v||² + ||z||²||v'||² + 2 <z,z'>.<v,v'>.
+    # Sum over channels with signs intact. Rows enumerate the output
+    # band of z, columns the band of the fixed input factor.
+    u, du, p = _moments(sizes, z)
+    v, dv, q = inputs
+    weights = blocks.transpose(1, 0, 2).reshape(len(sizes), -1)
+
+    def gain(gram):
+        # Sum over the two contracted bands. Stack disjoint free bands
+        # in quadrature. The exchanged inputs have identical tensors.
+        return norm(weights @ [x.abs_upper().sqrt() for x in gram.entries()])
+
+    return gain(u*v), gain(du*v + u*dv + 2*(p*q))
+
+
 class Product:
     """Channelwise bilinear product in the pulled-back coefficient basis."""
 
@@ -222,4 +254,21 @@ class Product:
         if self.series is not None:
             gv += twist*self.speed*pair
         kind = "local_grid" if self.series is not None else "world_grid"
-        return out.connect((x, y), pullback, (rv, gv), kind, injection)
+        if not paired or (x.r == 0 and x.g == 0):
+            return out.connect((x, y), pullback, (rv, gv), kind, injection)
+
+        inputs = tuple(t.transpose() for t in _moments(self.sizes, y.a, x.a))
+
+        def remainder(z):
+            # Use the rotated product itself for the quadratic term.
+            # A fixed orthogonal change of basis preserves its gain.
+            slope, moving = _paired(z, inputs, self.sizes, self.blocks)
+            a, b = groups(z[0], channels), groups(z[1:], channels)
+            u = slope*x.r + self.gain*a*quad
+            du = slope*x.g + moving*x.r + self.gain*(a*dquad+b*quad)
+            if self.series is not None:
+                du += twist*self.speed*pair*norm(z[0])
+            t = norm(z[0])
+            return u.min(t*rv), du.min(t*gv+norm(z[1:])*rv)
+
+        return out.connect((x, y), pullback, remainder, kind, injection)

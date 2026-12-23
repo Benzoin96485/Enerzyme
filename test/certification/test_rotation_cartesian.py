@@ -130,3 +130,33 @@ def test_euler_action_on_a_rank_three_tensor_and_its_coordinate_cotangent():
         assert r < arb("1e-35") and g < arb("1e-35")
         # On a wide trace, keep the separate degree-block inequality.
         assert half_diameter({0: (None, range(1024), t)}) is None
+
+
+@pytest.mark.parametrize("sizes", [(1, 3, 5), (3, 4, 2)])
+@pytest.mark.parametrize("cancel", [True, False])
+def test_mixed_grid_term_contracts_both_arms_and_their_moving_adjoint(sizes, cancel):
+    from enerzyme.certification._orbit.angular import _moments, _paired
+    from enerzyme.certification._orbit.jets import balls, dual_product, norm
+
+    rng = np.random.default_rng(123)
+    with flint.ctx.workprec(192):
+        x, y, z = [balls(rng.integers(-5, 6, size=(4, 9, 5))) for _ in range(3)]
+        if cancel:
+            x[1:], y[1:], z[1:] = x[0], y[0], -z[0]
+        t = balls(rng.integers(-2, 3, size=(9, 9, 9)))
+        t += t.swapaxes(-1, -2).copy()
+        cuts = np.cumsum((0, *sizes))
+        bands = [slice(i, j) for i, j in zip(cuts[:-1], cuts[1:], strict=True)]
+        costs = np.array([[[norm(t[o, i, j]) for j in bands] for i in bands] for o in bands])
+        inputs = tuple(a.transpose() for a in _moments(sizes, x, y))
+        r, g = _paired(z, inputs, sizes, costs)
+        # Direct contraction of the tensor on each arm, including the
+        # exchanged order of the input legs for the second perturbation.
+        a = dual_product(z[:, :, None], x[:, None])
+        b = dual_product(z[:, :, None], y[:, None])
+        first = (t[None, ..., None]*a[:, :, None]).sum(axis=(1, 3))
+        second = (t[None, ..., None]*b[:, :, :, None]).sum(axis=(1, 2))
+        actual = np.concatenate((first, second), axis=-1)
+        assert norm(actual[0]) <= r and norm(actual[1:]) <= g
+        if cancel:
+            assert g == 0

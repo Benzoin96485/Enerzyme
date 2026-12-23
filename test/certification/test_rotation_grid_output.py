@@ -51,7 +51,7 @@ def test_shared_gate_mixed_remainder_including_unused_channels(radius):
 
 def test_split_product_only_shares_one_ball_across_disjoint_slices():
     from enerzyme.certification._orbit.angular import Product
-    from enerzyme.certification._orbit.jets import Jet, balls, norm
+    from enerzyme.certification._orbit.jets import Jet, balls, dual_product, norm
 
     rng = np.random.default_rng(113)
     with flint.ctx.workprec(160):
@@ -67,8 +67,12 @@ def test_split_product_only_shares_one_ball_across_disjoint_slices():
         delta = product.split(Jet(x+dx)).a - together.a
         assert norm(delta[0]) <= together.r and norm(delta[1:]) <= together.g
         cross = product.split(Jet(dx)).a
-        r, g = together.variation.local
-        assert norm(cross[0]) <= r and norm(cross[1:]) <= g
+        assert norm(cross[0]) <= product.gain*src.r**2/2
+        assert norm(cross[1:]) <= product.gain*src.r*src.g
+        z = balls(rng.normal(size=together.a.shape))
+        residual = dual_product(z, cross).sum(axis=(1, 2))
+        r, g = together.variation.local(z)
+        assert abs(residual[0]) <= r and norm(residual[1:]) <= g
         with pytest.raises(ValueError, match="even"):
             product.split(src.part(slice(5)))
 
