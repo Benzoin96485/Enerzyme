@@ -311,3 +311,40 @@ def test_shared_cancellation_can_hide_a_lost_unit_in_both_floating_point_runs():
     pytest.importorskip("flint")
     real = certify(Extreme().eval(), DATA, method="roundoff", compare_fp64=True, fp64_mode="trace")
     assert real.evidence["fp64_control"]["vs_real"]["Fa"]["frobenius"] == pytest.approx(2.)
+
+
+def test_private_eager_control_retains_frozen_tensors_and_leaves_the_source_hot():
+    from enerzyme.certification import load_model
+    from enerzyme.certification.inputs import model_digest
+    from enerzyme.models.mp.recipe.precision_report import _format, _run
+    from enerzyme.models.mp.recipe.roundoff_trace import _unfused_copy
+    from enerzyme.certification import molecular_graph
+
+    simple = LiteralSpring().eval()
+    assert _unfused_copy(simple) is simple
+    graph = molecular_graph(DATA)
+    eye = torch.eye(3, dtype=torch.double)
+    for name in ("e2former", "equiformer", "nequix"):
+        model = load_model(name, init_seed=105, dtype=torch.float32)
+        fmt = _format(model)
+        before = model_digest(model)
+        reference = _run(model, graph, fmt, eye)
+        replica = _unfused_copy(model)
+        assert replica is not model and _format(replica) == fmt
+        assert model_digest(replica) == model_digest(model) == before
+        with torch.jit.optimized_execution(False):
+            current = _run(replica, graph, fmt, eye)
+        for a, b in zip(current, reference, strict=True):
+            torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-5)
+        assert model_digest(model) == before
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_warmed_script_uses_the_original_candidate_and_fresh_control():
+    from enerzyme.certification import load_model
+
+    model = load_model("nequix", init_seed=105, dtype=torch.float32, device="cuda")
+    certify(model, DATA, method="sampled", pairs=3)
+    report = certify(model, DATA, method="sampled", pairs=2, compare_fp64=True, fp64_mode="eager_trace")
+    assert report.evidence["fp64_control"]["refreshed_jit"]
+    assert report.evidence["fp64_control"]["checked_poses"] == 2

@@ -209,6 +209,55 @@ def estimate_roundoff(model, data, *, split_vjp=False):
     return result
 
 
+def _unfused_copy(model):
+    """Isolate already optimized CUDA graph executors from a new trace.
+
+    Disabling JIT optimization has no effect on an execution plan already
+    cached in a ScriptModule or ScriptFunction. Reload only those executors
+    in memory. Generated e3nn kernels already expose their original FX graph.
+    """
+    from copy import deepcopy
+    from io import BytesIO
+
+    from ....certification.inputs import model_digest
+    from ..equivariant.e3nn.dispatch import _GeneratedKernel, _dispatch_spherical_harmonics, _spherical_harmonics
+    from ..nn.guards import can_inline
+
+    memo = {}
+    generated = False
+
+    def refresh(value):
+        if id(value) not in memo:
+            with BytesIO() as stream:
+                torch.jit.save(value, stream)
+                stream.seek(0)
+                memo[id(value)] = torch.jit.load(stream)
+
+    for layer in model.modules():
+        if isinstance(layer, torch.jit.ScriptModule):
+            if not can_inline(layer):
+                raise ValueError("Cannot refresh a scripted kernel with hooks or overridden methods.")
+            refresh(layer)
+        elif type(layer) is _GeneratedKernel or getattr(layer, "sph_func", None) is _dispatch_spherical_harmonics:
+            generated = True
+        else:
+            for value in vars(layer).values():
+                if isinstance(value, torch.jit.ScriptFunction):
+                    refresh(value)
+    if not memo and not generated:
+        return model
+
+    replica = deepcopy(model, memo)
+    for layer in replica.modules():
+        if type(layer) is _GeneratedKernel:
+            object.__setattr__(layer, "_script_forward", layer._fx.forward)
+        if getattr(layer, "sph_func", None) is _dispatch_spherical_harmonics:
+            layer.sph_func = _spherical_harmonics
+    if model_digest(replica) != model_digest(model):
+        raise ValueError("The eager control changed the stored model tensors.")
+    return replica
+
+
 class TraceControl:
     """Amortize graph capture over poses while checking each original replay.
 
@@ -231,6 +280,9 @@ class TraceControl:
                          scope="Measured difference from a promoted ATen trace with rounded literals. "
                                "Control replay checked at each comparison pose. No exact-arithmetic bound.")
         if mode == "eager_trace":
+            if fmt[0].type == "cuda":
+                self.model = _unfused_copy(model)
+            self.info["refreshed_jit"] = self.model is not model
             self.info["scope"] += (" Optional MD kernels and JIT optimizations disabled and math SDPA "
                                    "requested only on the control path. "
                                    "The difference includes changes in dispatch. "
