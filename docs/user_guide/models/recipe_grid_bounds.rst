@@ -1,0 +1,308 @@
+Follow grid errors to the energy and forces
+=============================================
+
+This page derives the two-sided bounds in :doc:`recipe_nonpolynomial`.
+Compare two rotations of a fixed graph in real arithmetic. Express
+both results in the original frame. Write :math:`r` for an upper
+bound on the norm of a feature change and :math:`g` for the Frobenius
+norm bound on its coordinate derivative. All estimates must hold for
+every rotation in the stated domain. The reported output bound
+includes the two rotations.
+
+How the SiLU transfer works
+-----------------------------
+
+The compiler follows a closed synthesis, SiLU and analysis path with
+matching transforms. Let :math:`S,P` denote ideal sampling and
+projection and write the sampled field as :math:`Sx=c+h`. In the
+world frame :math:`c` is the scalar mode. In the edge frame it contains
+all order-zero modes and is constant on each latitude. Both choices
+are invariant under the relevant action. Fix this same center for
+both poses and for the linearization on an arbitrary tangent.
+
+Write :math:`M\ge\|h\|_\infty`, :math:`H\ge\|h\|_{L^2}` with unit
+quadrature mass. In component normalization, for degrees one and two
+let :math:`u,v` be the coefficient norms after removing the invariant
+modes. The addition theorem and the diagonal Gram matrix give
+
+.. math::
+
+   M=(u+v)/\sqrt{3},\qquad H=\sqrt{u^2/9+v^2/15}.
+
+The moving part of degree two has angular bandwidth two. For
+polynomial degree :math:`d` the output projection needs bandwidth
+:math:`2d+2`. Use exactness through :math:`n_{\rm lon}-1` for the
+circle, or :math:`\min(n_{\rm lat},n_{\rm lon})-1` for the sphere.
+On six latitudes and at least seven longitudes the quadratic
+comparison additionally pays the degree-two triple-product error
+from :doc:`recipe_spherical_bounds`.
+
+For :math:`f(z)=z/(1+e^{-z})` and :math:`k\ge2` the partial fractions
+of :math:`f(z)-z/2` have poles at :math:`\pm i a_j`,
+:math:`a_j=(2j+1)\pi`. Differentiating the paired terms
+:math:`2z^2/(a_j^2+z^2)` gives, for real centers,
+
+.. math::
+
+   \frac{|f^{(k)}(c)|}{k!}
+      \le 2\sum_{j\ge0}a_j^{-k}\le\frac{\pi^{2-k}}{4}.
+
+With weighted norms :math:`p=\|P\|` and :math:`a=\|S\|`,
+Taylor remainders at two poses therefore contribute at most
+
+.. math::
+
+   C=\frac{pM}{2}(M/\pi)^{d-1},\qquad
+   b_0=CH,\qquad b_1=(d+1)Ca
+
+to the value and Jacobian defects. The interpreter takes the smaller
+valid comparator for each and adds the errors of the stored tables.
+For the moving frame, subtract the Haar average of the channel map.
+The average commutes with the action. At radius :math:`R` the
+remaining value and derivative have norms bounded by the uniform
+defects :math:`\delta_0,\delta_1`. The order generator has norm two,
+so the angular derivative costs at most
+:math:`2(\delta_0+R\delta_1)` times the relative frame speed.
+The interpreter combines channels in quadrature and propagates
+incoming perturbations through the live weights and normalizations.
+
+On coarse grids it also expands through degree six and charges only
+the unresolved angular modes of each monomial. For the world grid,
+include the output leg and, for a derivative, the tangent leg. Write
+:math:`b,c` for the numbers of degree-one and degree-two legs.
+After factoring out each harmonic block's constant row norm and the
+output dual scale, the squared Frobenius norm of the difference between
+the ideal grid moment and the sphere integral is
+
+.. math::
+
+   P_1(t)^bP_2(t)^c=\sum_\ell a_\ell P_\ell(t),\qquad
+   \sum_{\ell>0}a_\ell\sum_{g,h}w_gw_h P_\ell(u_g^\top u_h).
+
+This follows by taking the inner product of the two tensor products
+and applying the addition theorem on each leg. The integral removes
+the constant mode. For a longitude orbit, group features by absolute
+order and expand :math:`\cos^b(t)\cos^c(2t)`. Only nonzero multiples
+of the longitude count survive in the defect. Sum the resulting norm
+bounds over latitudes. Neither expansion changes the forward SiLU.
+For the linear part :math:`z/2` the table error uses the stored Gram
+matrix with a commuting block scalar subtracted. The remaining
+nonlinearity has derivative bounded by :math:`|z|/2`.
+
+Differentiate the stored grid
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Let :math:`S,P` be the actual synthesis and analysis matrices. For
+each channel the reference Jacobian and its Cartesian derivative are
+
+.. math::
+
+   J_i &=P\,\operatorname{diag}(\phi'(Sx_i))S,\\
+   \partial_k J_i&=P\,\operatorname{diag}
+     \big(\phi''(Sx_i)\odot S\partial_k x_i\big)S .
+
+Use :math:`K=\max_i\|J_i\|_2` and
+:math:`M=\max_i\|[\partial_k J_i]_k\|_2`, stacking the Cartesian
+slices vertically. The same perturbation acts on all slices. For
+:math:`F_Q(x+e)-F(x)` first pay the defect :math:`F_Q-F` at the
+perturbed input. The remaining terms are bounded by
+
+.. math::
+
+   \|F(x+e)-F(x)\| &\le Kr+Hr^2/2,\\
+   \|\partial_R(F(x+e)-F(x))\|_F
+      &\le Kg+Hrg+\min(Hv,M+Tvr/2)r .
+
+Here :math:`r,g` bound :math:`e,e'`, :math:`H,T` bound the second
+and third derivatives of the stored grid map and
+:math:`v=\max_i\|x_i'\|_F`. For a world grid, average the diagonal
+entries within each degree. Pass those signed slopes along the
+residual paths and charge the spectral norm of the remaining blocks.
+The local grid additionally pays for the speed of the frame. Large
+tables can omit the explicit derivative stack and use :math:`Hv`.
+
+.. _grid-output-bounds:
+
+Bound the effect of grids at the energy output
+-----------------------------------------------
+
+For a compiled spherical recipe read ``bounds.energy.forward`` and
+``bounds.energy.reverse``. These are independent upper bounds on the
+same pairwise discrepancy. The final fields take their minimum for
+energy and force separately. ``contributions`` itemizes the reverse
+bound. ``input`` includes the full uncertainty of inputs where tracing
+stops. The values already include both poses. For a trained V3 run
+see ``output_proof`` in :doc:`recipe_checkpoint_audit`.
+
+The key difference from the sampled diagnostic in
+:doc:`recipe_precision_report` is the treatment of nonlinear errors.
+At every recorded node propagate the entire perturbation
+
+.. math::
+
+   \delta y = \sum_i J_i\,\delta x_i + d_y(Q) + h_y(Q).
+
+Here :math:`J_i` is the derivative on the reference branch,
+:math:`d_y` is the defect injected by rotating a grid and :math:`h_y`
+contains higher orders and interactions. Pull the scalar readout back
+to each node, including its coordinate derivative. The local term
+contributes :math:`\lambda_y^\top(d_y+h_y)` and its derivative to
+the energy and gradient errors. All consumers contribute to the same
+adjoint before norms are taken. A quadratic term bounded by
+:math:`\|u_c\|\|v_c\|` on disjoint channels costs at most
+
+.. math::
+
+   \sum_c\|\lambda_c\|\|u_c\|\|v_c\|
+      \le \max_c\|\lambda_c\|\,\|u\|_F\|v\|_F .
+
+For the derivative apply the same estimate to each product-rule term.
+
+Two slices of one input
+-------------------------
+
+For two disjoint slices :math:`x,y` of a tensor with perturbation radii
+:math:`r,g`, the squared value norms sum to at most :math:`r^2`.
+The squared coordinate derivative norms likewise sum to at most
+:math:`g^2`. Hence
+
+.. math::
+
+   \|\delta x\|\|\delta y\| &\le r^2/2,\\
+   \|\nabla\delta x\|_F\|\delta y\|+
+   \|\delta x\|\|\nabla\delta y\|_F &\le rg .
+
+Use these estimates in the bilinear grid product below. For the linear
+term use the operator norm of the two input blocks side by side, adding
+the tensor defect on the reference features. Independent inputs retain
+separate radii.
+
+For a scalar gate :math:`f_i=\phi(u_i)v_i` with :math:`\phi=\mathrm{SiLU}`,
+the Hessian splits into two-channel blocks. Set
+
+.. math::
+
+   H_i=\begin{pmatrix}\phi''(u_i)v_i&\phi'(u_i)\\
+                       \phi'(u_i)&0\end{pmatrix},\qquad
+   B(a,b)=\frac{a+\sqrt{a^2+4b^2}}{2}.
+
+With :math:`m_i=|v_i|+r` and :math:`p_i=\min(11/8,|\phi'(u_i)|+r/2)`,
+the block norm along the segment is at most :math:`h_i=B(m_i/2,p_i)`.
+Write :math:`U_i=\|\nabla u_i\|` and :math:`V_i=\|\nabla v_i\|`.
+The derivative of the block in the reference tangent is bounded by
+:math:`b_i=B(V_i/2+9m_iU_i/8,U_i/2)`, using the global second and
+third derivative bounds :math:`1/2` and :math:`9/8`. Contract with
+the moving adjoint before taking the maximum,
+
+.. math::
+
+   H=\max_i|\lambda_i|h_i,\qquad
+   D=\max_i(\|\nabla\lambda_i\|h_i+|\lambda_i|b_i).
+
+Taylor's formula gives :math:`Hr^2/2` for the contracted remainder
+and :math:`Hrg+Dr^2/2` for its coordinate derivative. The first
+derivative term charges the change of slope on the perturbed tangent.
+
+Paired projections and signed readout
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When :math:`u_i=p_i^\top x+a_i` and :math:`v_i=q_i^\top x+b_i`,
+the same displacement enters both branches. In input coordinates
+the Hessian of channel :math:`i` is
+
+.. math::
+
+   K_i=A_i p_i p_i^\top+B_i(p_i q_i^\top+q_i p_i^\top),
+   \quad A_i=\phi''(u_i)v_i,\quad B_i=\phi'(u_i).
+
+For a signed output projection :math:`D` form
+:math:`L_j=\sum_i D_{ji}K_i`. Then
+:math:`\sum_j |e^\top L_j e|^2
+\le\|e\|^2 e^\top(\sum_j L_j^\top L_j)e`. The Gram matrix is
+computed with pair weights :math:`(D^\top D)_{ik}`, which retains
+cancellation between identical channels. With a scalar moving
+adjoint one can instead use the spectral norm of the single signed
+sum. Differentiate the coefficients and the adjoint before taking
+the corresponding tangent bound.
+
+For :math:`\|e\|\le r`, write
+:math:`s_i=r\|p_i\|,t_i=r\|q_i\|`. At :math:`x+\tau e`,
+:math:`0\le\tau\le1`, the following bound the changes in the two
+coefficients and their reference tangents, divided by :math:`\tau`,
+
+.. math::
+
+   c_i&=9s_i|v_i|/8+t_i/2,\qquad d_i=s_i/2,\\
+   c_i'&=(2s_i|v_i|+9t_i/8)U_i+9s_iV_i/8,\qquad d_i'=9s_i U_i/8 .
+
+These use :math:`|\phi''''|\le2`. With :math:`s=\sigma(u)`,
+:math:`p=s(1-s)`, this follows from
+:math:`\phi''''(u)=p[4(1-6p)+u(1-2s)(1-12p)]` and
+:math:`|u|p\le1/\mathrm e`. To bound a Hessian change acting on
+:math:`e`, use :math:`l_i=c_i\|p_i\|+d_i\|q_i\|`,
+:math:`m_i=d_i\|p_i\|` and
+
+.. math::
+
+   (l_i|p_i^\top e|+m_i|q_i^\top e|)^2\le
+   (l_i+m_i)(l_i|p_i^\top e|^2+m_i|q_i^\top e|^2).
+
+Denote the reference gain and the gain of its change per unit
+:math:`\tau` by :math:`H_0,H_1` and their tangent counterparts by
+:math:`T_0,T_1`. Integrating gives the value and tangent remainders
+
+.. math::
+
+   R&\le (H_0+H_1/3)r^2/2,\\
+   R'&\le (H_0+H_1/2)rg+(T_0+T_1/3)r^2/2 .
+
+Here the tangent of the signed linear term is accounted for separately.
+The derivative with respect to the displacement integrates with weight
+one. The reference tangent integrates with weight :math:`1-\tau`.
+For gates wider than 128 hidden channels the forward vector estimate
+uses the block bound to avoid quadratic storage.
+
+World and edge grid products
+-----------------------------
+
+Write :math:`T_Q=T+\Delta T_Q` for the bilinear product after
+pulling its inputs and output into the reference frame. Its direct
+defect is :math:`\Delta T_Q(x,y)`. The exact remainder is
+
+.. math::
+
+   h = T(\delta x,\delta y) +
+       \Delta T_Q(\delta x,y) + \Delta T_Q(x,\delta y)
+       + \Delta T_Q(\delta x,\delta y).
+
+All world products using the same stored tables see one tensor
+change. Contract the signed coefficient across nodes, channels and
+calls first,
+
+.. math::
+
+   C_{ijk}=\sum_{a,c}\lambda_{aic}\,x_{ajc}\,y_{akc},
+   \qquad \delta E_{\rm direct}=\langle C,\Delta T_Q\rangle .
+
+For each triple of degree blocks multiply the corresponding bound
+on :math:`\|\Delta T_Q\|_F` by :math:`\|C\|_F` and
+:math:`\|\partial_R C\|_F`. At an edge, contract the Fourier
+coefficients of orders 1 through 6 with the signed adjoint on that
+edge. Differentiating mode :math:`m` with respect to its angle costs
+an additional factor :math:`m` times the relative frame speed.
+The same speed also multiplies the tensor derivative in the three
+mixed terms. Edge angles can differ, so contributions of separate
+edges use separate angular bounds.
+
+For a SiLU grid write the exact injection as
+:math:`(F_Q-F)(x+\delta x)`. Use the value, Jacobian and twist
+estimates above over the entire input ball. The reference map pays
+the Taylor remainder of :math:`F(x+\delta x)`. On the sphere a change
+of the scalar Taylor center by :math:`\Delta c` can change coefficient
+:math:`k\ge 2` by at most
+:math:`(k+1)\pi^{1-k}|\Delta c|/4`. This term matters when a grid
+receives an already perturbed input.
+
+
+Continue to :doc:`recipe_normalization_bounds` for the interaction
+with a skip connection, normalization and attention.
