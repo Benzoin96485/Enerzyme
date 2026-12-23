@@ -46,6 +46,23 @@ def affine_silu(x, out, derivative):
     out.g = out.g.min((first+change)*g + tangent*r + curvature*r*r/2).upper()
 
 
+def _gate_hessian(p, q, u, v, r):
+    """Coefficients of pp^T and pq^T+qp^T and their variation.
+
+    The last two pairs bound the change of each coefficient and
+    its reference tangent at x + t e, divided by t, for ||e|| <= r.
+    """
+    first, second, third = _derivatives(u[0])
+    du, dv = _rows(p)*r, _rows(q)*r
+    su, sv = _rows(u[1:].T), _rows(v[1:].T)
+    a, b = second*v[0], first
+    da, db = third*v[0]*u[1:] + second*v[1:], second*u[1:]
+    ca, cb = 9*du*abs(v[0])/8 + dv/2, du/2
+    ea = (2*du*abs(v[0]) + 9*dv/8)*su + 9*du*sv/8
+    eb = 9*du*su/8
+    return (a, b), (da, db), (ca, cb), (ea, eb)
+
+
 def joint_remainder(x, width, *, gated):
     """Bound a scalar functional on the input ball before channel expansion.
 
@@ -64,23 +81,18 @@ def joint_remainder(x, width, *, gated):
         return None
     w = np.array(layer.w.transpose().tolist(), dtype=object)
     p = w[:width]
-    u, uj = x.v[:width], x.j[:, :width]
-    first, second, third = _derivatives(u)
     r, g = source.r, source.g
-    du, speed = _rows(p)*r, _rows(uj.T)
     # |SiLU''| <= 1/2, |SiLU'''| <= 9/8 and |SiLU''''| <= 2.
     # For the last inequality write s=sigmoid, p=s(1-s). Then
     # SiLU'''' = p[4(1-6p) + u(1-2s)(1-12p)], |u|p <= 1/e.
     if gated:
         q = w[width:2*width]
-        v, vj = x.v[width:2*width], x.j[:, width:2*width]
-        dv = _rows(q)*r
-        a, b = second*v, first
-        da, db = third*v*uj + second*vj, second*uj
-        change_a, change_b = 9*du*abs(v)/8 + dv/2, du/2
-        speed_a = (2*du*abs(v) + 9*dv/8)*speed + 9*du*_rows(vj.T)/8
-        speed_b = 9*du*speed/8
+        data = _gate_hessian(p, q, x.a[:, :width], x.a[:, width:2*width], r)
+        (a, b), (da, db), (change_a, change_b), (speed_a, speed_b) = data
     else:
+        u, uj = x.v[:width], x.j[:, :width]
+        _, second, third = _derivatives(u)
+        du, speed = _rows(p)*r, _rows(uj.T)
         a, da = second, third*uj
         change_a, speed_a = 9*du/8, 2*du*speed
 
@@ -130,3 +142,44 @@ def joint_remainder(x, width, *, gated):
         return (h0+h1/3)*r*r/2, (h0+h1/2)*r*g + tangent*r*r/2
 
     return bound
+
+
+def gate_variation(p, q, u, v, r, g, down):
+    """Vector Taylor remainder after the signed channel readout."""
+    (a, b), (da, db), change, dchange = _gate_hessian(p, q, u, v, r)
+    pn, qn = _rows(p), _rows(q)
+    pt, qt = matrix(p.T), matrix(q.T)
+
+    # For a signed readout D the Gram of the stack of D(A P+B Q)
+    # across tangents is a sum with the pair weights D^T D.
+    d = np.array((down.w*down.w.transpose()).tolist(), dtype=object)
+    pp = np.array((pt.transpose()*pt).tolist(), dtype=object)
+    qq = np.array((qt.transpose()*qt).tolist(), dtype=object)
+    pq = np.array((pt.transpose()*qt).tolist(), dtype=object)
+
+    def gram(x, y, *, hessian=False):
+        def dot(a, b):
+            return np.array((matrix(a.T)*matrix(b)).tolist(), dtype=object)
+
+        xx, xy, yy = dot(x, x), dot(x, y), dot(y, y)
+        if hessian:
+            # The rows of H_i have coefficients (x_i p_i+y_i q_i, y_i p_i).
+            xx = xx*pp + xy*pq + (xy*pq).T + yy*qq
+            xy = xy*pp + yy*pq.T
+            yy = yy*pp
+        cross = pt*matrix(d*xy)*qt.transpose()
+        m = pt*matrix(d*xx)*pt.transpose() + qt*matrix(d*yy)*qt.transpose()
+        return spectral(m+cross+cross.transpose()).sqrt()
+
+    def drift(x, y):
+        # Weighted Cauchy-Schwarz for left*|p e| + right*|q e|.
+        left, right = pn*x + qn*y, pn*y
+        z = pt*matrix(((left+right)*left)[:, None]*p) + qt*matrix(((left+right)*right)[:, None]*q)
+        return spectral(z).sqrt()*down.gain
+
+    speed = gram(a*u[1:] + b*v[1:], b*u[1:])
+    h = gram(a[None, :], b[None, :], hessian=True)
+    dh = gram(da, db, hessian=True)
+    th = drift(*change)
+    tdh = drift(*dchange)
+    return (h+th/3)*r*r/2, speed*r + (h+th/2)*r*g + (dh+tdh/3)*r*r/2

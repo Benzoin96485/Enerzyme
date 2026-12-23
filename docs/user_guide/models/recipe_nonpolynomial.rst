@@ -356,6 +356,65 @@ Taylor's formula gives :math:`Hr^2/2` for the contracted remainder
 and :math:`Hrg+Dr^2/2` for its coordinate derivative. The first
 derivative term charges the change of slope on the perturbed tangent.
 
+Paired projections and signed readout
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+When :math:`u_i=p_i^\top x+a_i` and :math:`v_i=q_i^\top x+b_i`,
+the same displacement enters both branches. In input coordinates
+the Hessian of channel :math:`i` is
+
+.. math::
+
+   K_i=A_i p_i p_i^\top+B_i(p_i q_i^\top+q_i p_i^\top),
+   \quad A_i=\phi''(u_i)v_i,\quad B_i=\phi'(u_i).
+
+For a signed output projection :math:`D` form
+:math:`L_j=\sum_i D_{ji}K_i`. Then
+:math:`\sum_j |e^\top L_j e|^2
+\le\|e\|^2 e^\top(\sum_j L_j^\top L_j)e`. The Gram matrix is
+computed with pair weights :math:`(D^\top D)_{ik}`, which retains
+cancellation between identical channels. With a scalar moving
+adjoint one can instead use the spectral norm of the single signed
+sum. Differentiate the coefficients and the adjoint before taking
+the corresponding tangent bound.
+
+For :math:`\|e\|\le r`, write
+:math:`s_i=r\|p_i\|,t_i=r\|q_i\|`. At :math:`x+\tau e`,
+:math:`0\le\tau\le1`, the following bound the changes in the two
+coefficients and their reference tangents, divided by :math:`\tau`,
+
+.. math::
+
+   c_i&=9s_i|v_i|/8+t_i/2,\qquad d_i=s_i/2,\\
+   c_i'&=(2s_i|v_i|+9t_i/8)U_i+9s_iV_i/8,\qquad d_i'=9s_i U_i/8 .
+
+These use :math:`|\phi''''|\le2`. With :math:`s=\sigma(u)`,
+:math:`p=s(1-s)`, this follows from
+:math:`\phi''''(u)=p[4(1-6p)+u(1-2s)(1-12p)]` and
+:math:`|u|p\le1/\mathrm e`. To bound a Hessian change acting on
+:math:`e`, use :math:`l_i=c_i\|p_i\|+d_i\|q_i\|`,
+:math:`m_i=d_i\|p_i\|` and
+
+.. math::
+
+   (l_i|p_i^\top e|+m_i|q_i^\top e|)^2\le
+   (l_i+m_i)(l_i|p_i^\top e|^2+m_i|q_i^\top e|^2).
+
+Denote the reference gain and the gain of its change per unit
+:math:`\tau` by :math:`H_0,H_1` and their tangent counterparts by
+:math:`T_0,T_1`. Integrating gives the value and tangent remainders
+
+.. math::
+
+   R&\le (H_0+H_1/3)r^2/2,\\
+   R'&\le (H_0+H_1/2)rg+(T_0+T_1/3)r^2/2 .
+
+Here the tangent of the signed linear term is accounted for separately.
+The derivative with respect to the displacement integrates with weight
+one. The reference tangent integrates with weight :math:`1-\tau`.
+For gates wider than 128 hidden channels the forward vector estimate
+uses the block bound to avoid quadratic storage.
+
 World and edge grid products
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

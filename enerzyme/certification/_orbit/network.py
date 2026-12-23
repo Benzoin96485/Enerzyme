@@ -267,9 +267,19 @@ def scalar_branch(layer, contraction, x):
                  (lip + variation) * x.gap)
     if x.traced:
         result.variation = down(swiglu(z, len(s))).variation
+        error_r, error_g = variation*x.r/2, variation*x.g+tangent
+        # The signed Gram matrices use quadratic space in the gate
+        # width. Keep the block enclosure for wide projections.
+        if x.r > 0 and len(s) <= 128:
+            from .affine import gate_variation
+
+            vr, vg = gate_variation(p, q, u, v, x.r, x.g, down)
+            error_r, error_g = error_r.min(vr), error_g.min(vg)
+            result.r = (lip*x.r + error_r).upper()
+            result.g = (lip*x.g + error_g).upper()
         if x.bands is not None:
             maps = (derivative.transpose()*down.w,)
-            x.bands.linear(maps, lip, variation*x.r/2, variation*x.g+tangent).attach(result)
+            x.bands.linear(maps, lip, error_r, error_g).attach(result)
     return result
 
 
