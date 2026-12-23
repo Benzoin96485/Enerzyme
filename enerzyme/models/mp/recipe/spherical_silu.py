@@ -320,7 +320,7 @@ def _bound(site, sampling, projection, normalization, radius, scope, chain):
                   table_value=_up(table_v), table_jacobian=_up(table_j),
                   value_bound=_up(value), jacobian_bound=_up(jac))
     if rule:
-        result["moments"] = dict(degree=rule.degree, residual=_up(rule.residuals[-1]),
+        result["moments"] = dict(reference=rule.reference, degree=rule.degree, residual=_up(rule.residuals[-1]),
                                  value_residual=_up(rule.residuals[2*dv+2]),
                                  jacobian_residual=_up(rule.residuals[2*dj+2]),
                                  total_variation=_up(rule.mass), negative_mass=_up(rule.negative))

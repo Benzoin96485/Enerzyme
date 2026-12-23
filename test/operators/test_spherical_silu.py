@@ -205,9 +205,31 @@ def test_moment_residual_contains_missing_mass_and_the_six_point_degree_four_def
         assert abs(float(residuals(damaged, 3)[-1])-.5) < 1.e-14
 
 
+@pytest.mark.parametrize("precision", [3, 13, 25, 31])
+def test_signed_permutation_comparator_matches_uncompressed_harmonics(precision):
+    from flint import arb, ctx
+
+    from enerzyme.models.mp.equivariant.s2.lebedev import load_lebedev_rule
+    from enerzyme.models.mp.recipe.spherical_moments import _directions, _orbits, _symmetric_residuals, residuals
+
+    with ctx.workprec(224):
+        original = tuple(_directions(*load_lebedev_rule(precision)))
+        assert _orbits(original[:-1]) is None
+        assert _orbits((*original[:-1], original[0])) is None
+        nodes, orbits = _orbits(original)
+        # Also exercise large, nonzero residuals beyond the advertised order.
+        direct = residuals(nodes, precision+5)
+        short = _symmetric_residuals(orbits, precision+5)
+        assert short[-1] > arb("1e-4")
+        for slow, fast in zip(direct, short, strict=True):
+            assert abs(slow-fast) < arb("1e-42")
+        for before, after in zip(original, nodes, strict=True):
+            assert all(abs(x-y) < arb("1e-13") for x, y in zip(before, after, strict=True))
+
+
 @pytest.mark.parametrize("precision", [3, 5, 9, 13, 17, 25, 31])
 @pytest.mark.parametrize("norm", ["component", "norm"])
-def test_lebedev_pair_on_the_actual_normalized_nodes_including_signed_rules(precision, norm):
+def test_lebedev_pair_on_the_stored_matrices_including_signed_rules(precision, norm):
     from enerzyme.models.ff import build_model
     from ..certification.test_model_symmetry import _entry
 
@@ -225,6 +247,7 @@ def test_lebedev_pair_on_the_actual_normalized_nodes_including_signed_rules(prec
     assert "ideal_lower" not in bound["witness"]
     assert bound["witness"]["reference_lower"] >= 0.
     moments = bound["moments"]
+    assert moments["reference"] == "signed_permutations"
     assert moments["degree"] == max(4, precision-1)
     assert (moments["negative_mass"] > 0) == (precision in (13, 25))
     assert moments["total_variation"] >= 1. - 1.e-14

@@ -1,13 +1,14 @@
-"""Enclose polynomial integration errors of the actual signed Lebedev data.
+"""Enclose polynomial integration errors of signed Lebedev comparison rules.
 
-Use probability surface measure on the unit sphere. The packaged coordinates
-and weights are dyadic inputs. Only the directions are normalized. No
-exactness, positivity or exact cancellation between orbits is assumed.
+Construct a comparator with exact signed-permutation symmetry when possible.
+Its complete distance from both stored matrices is charged in spherical_silu.
+No polynomial exactness, positivity or symmetry of stored data is assumed.
 """
 
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from functools import lru_cache
-from math import factorial
+from math import factorial, prod
 
 from flint import acb, arb, ctx
 
@@ -41,6 +42,10 @@ def residuals(rule, degree):
                 sums[ell][m] += current
             diagonal *= (2*m+1)*transverse
 
+    return _norms(sums)
+
+
+def _norms(sums):
     square, result = arb(0), []
     for ell, row in enumerate(sums):
         for m, value in enumerate(row):
@@ -50,12 +55,73 @@ def residuals(rule, degree):
     return tuple(result)
 
 
+def _orbits(rule):
+    """Reconstruct exact orbits in input order, with one weight per orbit.
+
+    Rounding only proposes labels. Check a bijection with all signed
+    permutations and average equal coordinates *before* normalization.
+    Unrecognized layouts can always use the direct recurrence.
+    """
+    groups = defaultdict(list)
+    for i, (x, y, z, w) in enumerate(rule):
+        labels = tuple(round(float(v), 10) for v in (x, y, z))
+        groups[tuple(sorted(map(abs, labels)))].append((i, labels))
+    nodes, orbits = [None]*len(rule), []
+    for key, rows in groups.items():
+        counts = Counter(key)
+        size = (2**(3-key.count(0)))*6 // prod(factorial(n) for n in counts.values())
+        if not any(key) or len(rows) != size or len({q for _, q in rows}) != size:
+            return None
+        sums = dict.fromkeys(key, arb(0))
+        mass = arb(0)
+        for i, labels in rows:
+            mass += rule[i][3]
+            for j, label in enumerate(labels):
+                sums[abs(label)] += abs(rule[i][j])
+        a = {k: sums[k]/n if k else arb(0) for k, n in counts.items()}
+        r = sum(a[k]**2 for k in key).sqrt()
+        if not r > 0:
+            return None
+        a = {k: v/r for k, v in a.items()}
+        orbits.append((*(a[k] for k in key), mass))
+        for i, labels in rows:
+            xyz = tuple(a[abs(k)] if k >= 0 else -a[-k] for k in labels)
+            nodes[i] = (*xyz, mass/size)
+    return tuple(nodes), orbits
+
+
+def _symmetric_residuals(orbits, degree):
+    """One real recurrence per cyclic ordering, including repeated axes.
+
+    Reflections remove imaginary parts and odd degrees. Quarter turns
+    about z kill every order except multiples of four. The real moments
+    left are invariant under x <-> y. Averaging the three choices of z
+    therefore counts every signed permutation with equal multiplicity.
+    """
+    sums = [[arb(0) for _ in range(ell+1)] for ell in range(degree+1)]
+    sums[0][0] = arb(-1)
+    for a, b, c, mass in orbits:
+        for x, y, z in ((a, b, c), (b, c, a), (c, a, b)):
+            step = acb(x, y)**4
+            diagonal = acb(mass/3)
+            for m in range(0, degree+1, 4):
+                last, current = arb(0), diagonal.real
+                sums[m][m] += current
+                for ell in range(m+1, degree+1):
+                    last, current = current, ((2*ell-1)*z*current - (ell+m-1)*last)/(ell-m)
+                    if ell % 2 == 0:
+                        sums[ell][m] += current
+                diagonal *= prod(range(2*m+1, 2*m+8, 2))*step
+    return _norms(sums)
+
+
 @dataclass(frozen=True)
 class Rule:
     nodes: tuple
     mass: arb
     negative: arb
     residuals: tuple
+    reference: str
 
     @property
     def degree(self):
@@ -78,11 +144,19 @@ def _enclose(count, bits):
         rule = tuple(_directions(*load_lebedev_rule(orders[count])))
         if len(rule) != count:
             raise ValueError("Unexpected Lebedev rule size.")
+        packed = _orbits(rule)
+        if packed is None:
+            errors = residuals(rule, limit)
+            reference = "normalized"
+        else:
+            rule, orbits = packed
+            errors = _symmetric_residuals(orbits, limit)
+            reference = "signed_permutations"
         mass = sum(abs(w) for *_, w in rule)
         negative = sum((-w for *_, w in rule if w < 0), arb(0))
         if not mass > 0:
             raise ValueError("Expected nonzero quadrature mass.")
-        return Rule(rule, mass, negative, residuals(rule, limit))
+        return Rule(rule, mass, negative, errors, reference)
 
 
 def comparison(count):
