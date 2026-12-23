@@ -12,7 +12,7 @@ from .fusion_cost import program_signature
 from .precision import _choices, _install, _plans
 from .precision_core import core_regions
 from .precision_identity import numerical_target, options_digest, policy_digest, runtime
-from .precision_tables import _restore_tables
+from .precision_tables import _restore_tables, _stored_double
 from .recipe.precision_report import (
     _check_seed, _distance, _first_pose, _fixed_execution, _format, _prepare, _promoted, _run,
 )
@@ -23,7 +23,7 @@ _FORMAT = "enerzyme.rotation_precision.v1"
 
 
 def _identity(model):
-    from ...certification.inputs import tensor_digest
+    from ...certification.inputs import model_digest
     from .nn.guards import can_inline
 
     device, dtype = _format(model)
@@ -33,7 +33,7 @@ def _identity(model):
         raise ValueError("Use a model without hooks or overridden forwards for precision replay.")
     return dict(program=program_signature(model), options_sha256=options_digest(model), dtype=str(dtype),
                 test_mode=getattr(model, "test_mode", None),
-                tensors_sha256=tensor_digest([*model.named_parameters(), *model.named_buffers()]),
+                tensors_sha256=model_digest(model),
                 config_sha256=getattr(model, "_certification_source", {}).get("config_sha256"),
                 target=numerical_target(device), runtime=runtime())
 
@@ -62,13 +62,15 @@ def _candidates(model, max_local, allow_downcast):
         del low
     # Some modules rebuild canonical coefficients on .double(). A pure
     # promotion and a table rebuild are separate, auditable policies.
-    high = compile_layers(_promoted(model)[0], enabled=False)
+    # Deployment policies evaluate learned embedding projections in
+    # their new format. Only measurements pin the effective lookup.
+    high = compile_layers(_stored_double(model)[0], enabled=False)
     if dtype != torch.float64:
         yield "fp64", high, {}
         # A prior execution may have mutated buffers. Do not let the
         # table policy inherit any state from the preceding pilot.
         del high
-        high = compile_layers(_promoted(model)[0], enabled=False)
+        high = compile_layers(_stored_double(model)[0], enabled=False)
     # The candidate is regenerated for validation, never mutated after
     # selection. A pilot does not retain several full models on the GPU.
     tables = _restore_tables(high)

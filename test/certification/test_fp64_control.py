@@ -127,3 +127,74 @@ def test_cli_fp64_control_and_precision_limits(tmp_path, monkeypatch, capsys):
     assert selection["selected"] is not None
     with pytest.raises(SystemExit, match="2"):
         run("certify", "--fp64-tolerance", "Fa=.1")
+
+
+class LookupSpring(torch.nn.Module):
+    def __init__(self):
+        from enerzyme.models.layers.atom_embedding import NuclearEmbedding
+
+        super().__init__()
+        self.table = NuclearEmbedding(8, 1)
+        self.float().eval()
+        # Leave the cache cold on purpose, as after an in-place update.
+        with torch.no_grad():
+            self.table.config_linear.weight.fill_(.1)
+            self.table.element_embedding.fill_(.2)
+
+    def forward(self, data):
+        x = data["Ra"]
+        k = self.table.get_embedding(data["Za"])
+        energy = (k*x.square()).sum().reshape(1)
+        force, = torch.autograd.grad(energy.sum(), x)
+        return dict(E=energy, Fa=-force)
+
+
+def test_cold_embedding_lookup_is_fixed_for_measurement_only():
+    from enerzyme.certification.inputs import model_digest
+    from enerzyme.models.mp.rotation_precision import _candidates
+
+    net = LookupSpring()
+    before = net.table.embedding.clone()
+    good = net.table._table().detach()
+    assert not torch.equal(before, good)
+    cold = model_digest(net)
+    promoted, info = _promoted(net)
+    assert info["fixed_lookups"] == ["table.embedding"]
+    charges = torch.arange(1, 9, dtype=torch.long)
+    assert torch.equal(promoted.table.get_embedding(charges), good[1:].double())
+    assert torch.equal(before, net.table.embedding)
+    # An actual inference policy must keep using its learned projection.
+    deployed = next(m for name, m, _ in _candidates(net, 0, True) if name == "fp64")
+    full = deployed.table.get_embedding(charges)
+    assert torch.equal(full, deployed.table._table()[1:]) and not torch.equal(full, good[1:].double())
+    assert torch.equal(net.table.get_embedding(charges), good[1:])
+    assert model_digest(net) == cold
+    with torch.no_grad():
+        net.table.element_embedding.add_(.03)
+    assert model_digest(net) != cold
+
+
+def test_cold_embedding_policy_replays_after_the_first_execution(monkeypatch):
+    from enerzyme.models.mp.rotation_precision import _identity
+
+    monkeypatch.setattr("enerzyme.models.mp.rotation_precision._latency",
+                        lambda net, *args: [1. if net.table.embedding.dtype == torch.double else 2.])
+    net, other = LookupSpring(), LookupSpring()
+    high, report = compile_rotation_precision(net, DATA, **OPTIONS)
+    assert report["selected"] == "fp64"
+    replay = apply_rotation_precision(other, report)
+    assert _identity(high) == _identity(replay)
+    for m in (other, replay):
+        certify(m, DATA, method="sampled", pairs=1, compare_fp64=True)
+    assert _identity(high) == _identity(replay)
+    assert _identity(apply_rotation_precision(other, report)) == _identity(high)
+
+
+def test_roundoff_observations_share_the_effective_lookup():
+    pytest.importorskip("flint")
+    report = certify(LookupSpring(), DATA, method="roundoff", compare_fp64=True,
+                     compare_device="cpu", compare_repeats=2)
+    for field in ("comparison", "fp64_control"):
+        assert report.evidence[field]["fixed_lookups"] == ["table.embedding"]
+    assert report.evidence["comparison"]["maxima"]["vs_cpu"]["Fa"]["frobenius"] == 0.
+    assert report.evidence["fp64_control"]["vs_real"]["Fa"]["frobenius"] < 1.e-12

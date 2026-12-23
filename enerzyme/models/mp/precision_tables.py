@@ -12,6 +12,40 @@ def _widen(t):
     return t.double() if t.is_floating_point() else t
 
 
+def _lookups(model):
+    """Resolve the tables that eager evaluation will read, without warming the source."""
+    from ..layers.atom_embedding import NuclearEmbedding
+
+    for name, layer in model.named_modules():
+        if type(layer) is not NuclearEmbedding or layer.training:
+            continue
+        key = layer._table_key()
+        ready = key is not None and key == getattr(layer, "_embedding_key", None)
+        with torch.no_grad():
+            table = layer.embedding if ready else layer._table().detach()
+        yield name, table
+
+
+def evaluation_buffers(model):
+    """Fingerprint effective lookup values, including a cold or invalidated cache."""
+    tables = {f"{key}.embedding" if key else "embedding": t for key, t in _lookups(model)}
+    for name, value in model.named_buffers():
+        yield name, tables.get(name, value)
+
+
+def _pin_lookups(replica, model):
+    """Preserve precomputed input operands on a private measurement copy."""
+    paths = []
+    for name, table in _lookups(model):
+        layer = replica.get_submodule(name)
+        layer.embedding = table.detach().to(layer.element_embedding, copy=True)
+        layer._embedding_key = layer._table_key()
+        if layer._embedding_key is None:
+            raise ValueError("Use ordinary evaluation tensors for a fixed lookup control.")
+        paths.append(f"{name}.embedding" if name else "embedding")
+    return paths
+
+
 def _stored_double(model):
     """Promote a private copy, preserving even nonpersistent quadrature tables."""
     from .calibration import _copy_model

@@ -41,15 +41,19 @@ def _state(model):
 
 def execute(model, data, device, repeats):
     """Keep source and target inputs identical down to the stored bits."""
+    from ....certification.inputs import model_digest
     from ..calibration import _copy_model
+    from ..precision_tables import _pin_lookups
     from .precision_report import _fixed_execution
 
     info = comparison_target(device, repeats)
     dev = torch.device(info["location"])
-    fingerprint = _state(model)
+    original = _state(model)
+    fingerprint = model_digest(model)
     outputs = []
     with _fixed_execution((dev, data["Ra"].dtype)):
         replica = _copy_model(model).to(device=dev)
+        lookups = _pin_lookups(replica, model)
         if (any(t.device != dev for t in (*replica.parameters(), *replica.buffers()))
                 or _state(replica) != fingerprint):
             raise ValueError("Device transfer changed model tensors.")
@@ -66,9 +70,9 @@ def execute(model, data, device, repeats):
                     raise ValueError(f"Expected finite {field} in the requested device and format.")
                 pair.append(out.detach().to(device="cpu", copy=True))
             outputs.append(tuple(pair))
-        if _state(replica) != fingerprint or _state(model) != fingerprint:
+        if _state(replica) != fingerprint or _state(model) != original:
             raise ValueError("Model tensors changed during device comparison.")
-    return dict(target=info, repeats=len(outputs), tensors_sha256=fingerprint), outputs
+    return dict(target=info, repeats=len(outputs), tensors_sha256=fingerprint, fixed_lookups=lookups), outputs
 
 
 def promoted_observation(model, data):

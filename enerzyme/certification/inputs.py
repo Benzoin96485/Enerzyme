@@ -302,6 +302,13 @@ def molecular_graph(data):
     return graph
 
 
+def model_digest(model):
+    """Include the effective evaluation tables, even on a cold copy."""
+    from ..models.mp.precision_tables import evaluation_buffers
+
+    return tensor_digest([*model.named_parameters(), *evaluation_buffers(model)])
+
+
 def tensor_digest(items):
     """Fingerprint actual values, rejecting non-finite weights or numerical tables."""
     import torch

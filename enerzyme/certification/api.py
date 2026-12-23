@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from os import PathLike
 from threading import RLock
 
-from .inputs import load_model, molecular_graph, tensor_digest
+from .inputs import load_model, model_digest, molecular_graph, tensor_digest
 from .report import CertificationReport
 
 METHOD_OPTIONS = {
@@ -254,7 +254,7 @@ def _response(model, data, fields, *, direction=None, step=None, seed=None):
     except (ValueError, NotImplementedError) as error:
         return CertificationReport("response", "unsupported", scope, evidence=dict(reason=str(error)),
                                    assumptions=assumptions)
-    evidence["reference_sha256"] = tensor_digest([*target.named_parameters(), *target.named_buffers()])
+    evidence["reference_sha256"] = model_digest(target)
     if direction is not None:
         evidence["slope"].update(direction=direction.tolist(), seed=seed)
     checks = {"E": {"value": evidence["energy"]}} if "E" in fields else {}
@@ -289,7 +289,7 @@ def _metadata(model, data):
                 torch=str(torch.__version__), training=model.training,
                 test_mode=getattr(model, "test_mode", None), runtime=runtime())
     meta.update(getattr(model, "_certification_source", {}))
-    meta["tensors_sha256"] = tensor_digest([*model.named_parameters(), *model.named_buffers()])
+    meta["tensors_sha256"] = model_digest(model)
     if data is not None:
         floats = [v for v in (*model.parameters(), *model.buffers()) if v.is_floating_point()]
         meta.update(force_norm="frobenius", units="model",
@@ -395,6 +395,6 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
                 report = rigorous(model, data, fields, limits, **options)
         if options.get("reference") is not None:
             ref = options["reference"]
-            meta["reference_sha256"] = tensor_digest([*ref.named_parameters(), *ref.named_buffers()])
+            meta["reference_sha256"] = model_digest(ref)
     report.metadata.update(meta)
     return report

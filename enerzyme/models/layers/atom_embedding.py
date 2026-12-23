@@ -229,7 +229,7 @@ class NuclearEmbedding(BaseAtomEmbedding):
             "element_embedding", Parameter(Tensor(max_Za + 1, dim_embedding))
         )
         self.register_buffer(
-            "embedding", Tensor(max_Za + 1, dim_embedding), persistent=False
+            "embedding", torch.zeros(max_Za + 1, dim_embedding), persistent=False
         )
         self.use_electron_config = use_electron_config
         if use_electron_config:

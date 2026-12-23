@@ -9,7 +9,7 @@ from ..models.mp.nn.guards import can_inline
 from ..models.mp.recipe import check_recipe
 from ..models.mp.recipe.named_symmetry import specialize
 from ..models.pipeline import build_model
-from .inputs import _construction, tensor_digest
+from .inputs import _construction, model_digest
 
 
 def _layouts(binding, key, index):
@@ -147,12 +147,11 @@ def reference_model(model, data):
         raise ValueError("A hook or overridden method changes the reference program.")
     core = cpu_source(model)
     if hasattr(core, "recipe_spec"):
-        return core, dict(backend="recipe", reference_sha256=tensor_digest(
-            [*core.named_parameters(), *core.named_buffers()]))
+        return core, dict(backend="recipe", reference_sha256=model_digest(core))
     try:
         target, meta = _project(core)
     except (AttributeError, IndexError, KeyError) as error:
         raise ValueError(f"Unsupported named source layout ({error}).") from error
     meta["identity_control"] = _control(core, target, data)
-    meta["reference_sha256"] = tensor_digest([*target.named_parameters(), *target.named_buffers()])
+    meta["reference_sha256"] = model_digest(target)
     return target, meta

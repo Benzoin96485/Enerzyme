@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from ..precision_identity import numerical_target
-from ..precision_tables import _stored_double, _widen
+from ..precision_tables import _pin_lookups, _stored_double, _widen
 from .roundoff import analyze_roundoff
 
 
@@ -67,9 +67,10 @@ def _evaluate(model, args, q, autocast_dtype=None, *, require_double=False):
 def _promoted(model):
     """Promote the stored model without improving any quadrature tables."""
     control, restored = _stored_double(model)
+    lookups = _pin_lookups(control, model)
     if _format(control) != (_format(model)[0], torch.float64):
         raise ValueError("Cannot promote this candidate on the original device.")
-    info = dict(restored=restored, inputs="promoted after candidate input conversion",
+    info = dict(restored=restored, fixed_lookups=lookups, inputs="promoted after candidate input conversion",
                 parameters="stored candidate values", dtype="torch.float64",
                 scope="Measured difference from a promoted execution. No bound against exact arithmetic.")
     return control, info
