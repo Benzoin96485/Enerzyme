@@ -61,7 +61,7 @@ of the inference weights. Choose separate calibration and holdout
 indices on your own file and match the target device.
 
 Compare two implementations of one operation
--------------------------------------------
+---------------------------------------------
 
 For a custom layer, check the same inputs and derivatives before
 interpreting the timing. Here the two implementations sum four
