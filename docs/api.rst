@@ -25,6 +25,8 @@ For examples see :doc:`user_guide/models/recipe_certification`,
 
 .. autofunction:: enerzyme.diagnostics.benchmark
 
+.. autofunction:: enerzyme.diagnostics.benchmark_ase
+
 Package reference
 -----------------
 

@@ -8,6 +8,7 @@ For a model or checkpoint, start with the installed commands. The [user guide](.
 | Inspect the symmetry of a named model | `enerzyme certify schnet --gradient-consistency` |
 | Estimate rotation risk or try local precision changes | `enerzyme certify --help` and `enerzyme precision --help` |
 | Time or profile energy and forces | `enerzyme benchmark --help` |
+| Time a trained ASE calculator on saved geometries | `enerzyme benchmark-ase --help` |
 | Compare fusion strategies or isolate numerical errors | `enerzyme calibrate --help` and `enerzyme diagnose --help` |
 | Inspect presets, kernels and compiler rules | `enerzyme audit --help` |
 | Import existing TeraChem labels | `enerzyme collect-terachem --help` |

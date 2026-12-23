@@ -12,6 +12,7 @@ def get_parser():
     )
     subparsers = parser.add_subparsers(title="Valid subcommands", dest="command")
     from .certification.cli import add_arguments
+    from .diagnostics.ase_benchmark import add_arguments as add_ase_benchmarks
     from .diagnostics.audit import add_arguments as add_audits
     from .diagnostics.benchmark import add_arguments as add_benchmarks
     from .diagnostics.examples import add_arguments as add_examples
@@ -20,6 +21,7 @@ def get_parser():
     add_arguments(subparsers)
     add_audits(subparsers)
     add_benchmarks(subparsers)
+    add_ase_benchmarks(subparsers)
     add_examples(subparsers)
     add_pretrained(subparsers)
     subparsers.add_parser("recipe", help="inspect a recipe, its rewrites and source contracts")
@@ -354,6 +356,9 @@ def _dispatch(args):
         return run(args)
     if args.command == "benchmark":
         from .diagnostics.benchmark import run
+        return run(args)
+    if args.command == "benchmark-ase":
+        from .diagnostics.ase_benchmark import run
         return run(args)
     if args.command == "examples":
         from .diagnostics.examples import run

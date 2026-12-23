@@ -8,6 +8,8 @@ Choose the right check
   ``--profile 5`` to find expensive operations or, on CUDA with
   Kineto support, use ``--breakdown layers`` to group GPU activity.
   See :doc:`../models/named_models`.
+* To include input preparation and result collection, measure
+  :ref:`the full ASE calculator <time-ase>` on saved geometries.
 * To compare arithmetic during **inference**, use
   :doc:`../models/recipe_trace`. To select precision or grid
   resolution with a rotation budget and limits on prediction
@@ -611,15 +613,47 @@ paying for a new radius search at every step. The simulation, server and
 coordinate gradients. Passing a model directly to ``ASECalculator`` preserves
 its parameter gradient settings.
 
-To measure the calculator on a saved trajectory with your own trained weights,
-run from the repository root:
+.. _time-ase:
+
+Time a full ASE calculation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use a training output directory with its ``config.yaml`` and weights.
+Choose a trajectory that fits in memory. For example, run the following
+on a small molecular trajectory.
 
 .. code-block:: bash
 
-   PYTHONPATH=. python scripts/benchmarks/dynamics/bench_molecular_md.py model_dir frames.extxyz --device cuda
+   enerzyme benchmark-ase model_dir frames.extxyz --device cpu --rounds 5
+   enerzyme benchmark-ase model_dir frames.extxyz --device cuda \
+     --dtype float32 --rounds 5 --output md-times.json
 
-The timer covers energy and forces, including ASE input preparation and result
-collection. Trajectory reads and the initial warmup precede the timed rounds.
+The timer covers energy and forces, including ASE input preparation and
+result collection. It preserves neighbor and model caches. Each call
+invokes the calculator, even on a repeated geometry. These are evaluations
+on saved coordinates. The timing excludes the MD integrator.
+
+The command reads all structures and reports the first call separately.
+It checks for finite energy and forces on each frame before timing the
+rounds. Each round processes the trajectory in file order. Inspect
+``mean_ms_per_frame_by_round`` and ``median_ms_per_frame`` in the JSON
+report. CUDA synchronizes at round boundaries. ``peak_allocated_GiB``
+includes the calculator and other live tensors in the process.
+
+For periodic frames, specify ``--neighbor-list cutoff --cutoff 5.0``,
+replacing 5.0 with the radius required by your configuration in
+model length units. Use
+``--skin`` to test reuse of the neighbor list. For an already loaded
+calculator, supply a path or an iterable of ASE structures in Python.
+
+.. code-block:: python
+
+   from enerzyme.diagnostics import benchmark_ase
+   from enerzyme.tasks.calculator import get_calculator
+
+   calculator = get_calculator("model_dir", device="cpu")
+   print(benchmark_ase(calculator, "frames.extxyz", rounds=5))
+
 Paired SpookyNet timings against the unified baseline and the former MD branch,
 periodic PaiNN timings and CUDA operator memory measurements are recorded in
 :file:`test/fixtures/validation/unified_md_operators.json`.
@@ -663,7 +697,7 @@ Each attention denominator includes the receiver's full neighborhood.
 LEFTNet and AlphaNet can recompute their wide local-frame encodings and
 directional gates. Dispatch uses graph size and precision. The vector and
 local-frame message paths also account for device memory capacity. To compare with
-the ordinary calculation on a given GPU, run :file:`scripts/benchmarks/dynamics/bench_molecular_md.py`
+the ordinary calculation on a given GPU, run ``enerzyme benchmark-ase``
 on the same checkpoint and trajectory with and without ``--no-fused-kernels``.
 
 The HcgC measurements in :file:`test/fixtures/validation/molecular_md_receiver_tiles.json`
