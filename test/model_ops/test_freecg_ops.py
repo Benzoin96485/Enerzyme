@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import io
 
 import e3nn
@@ -260,3 +261,22 @@ def test_group_tensor_product_loads_existing_modules_and_keeps_hook_inputs():
         restored.tp.register_forward_hook(lambda module, args, output: seen.append(tuple(x.shape for x in args)))
         torch.testing.assert_close(restored(*inputs), grouped(*inputs))
         assert seen == [((7, 2, 32), (7, 2, 32), (2, shared.weight_numel))]
+
+
+def test_copied_products_keep_live_wigner_buffers_after_precision_changes():
+    block = GroupSparseCG(channels=8, num_groups=2).eval()
+    stream = io.BytesIO()
+    torch.save(block, stream)
+    stream.seek(0)
+    copies = (copy.deepcopy(block), torch.load(stream, weights_only=False))
+    x, y = torch.randn((2, 3, 8, 8), dtype=torch.double)
+    block.double()
+    reference = block(x, y)
+    for other in copies:
+        assert other.state_dict().keys() == block.state_dict().keys()
+        other.double()
+        torch.testing.assert_close(other(x, y), reference, atol=1.e-13, rtol=1.e-13)
+        for name, value in other.named_buffers():
+            if "_w3j" in name:
+                value.mul_(1.125)
+        torch.testing.assert_close(other(x, y), reference*1.125, atol=1.e-13, rtol=1.e-13)

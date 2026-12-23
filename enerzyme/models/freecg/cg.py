@@ -33,6 +33,7 @@ from torch.nn import Module, Parameter, init
 
 from ..mp.basis.angular import angular_dim
 from ..mp.equivariant.cg import coupling_paths
+from ..mp.equivariant.e3nn.dispatch import preserve_buffer_keys
 from ..mp.equivariant.e3nn.tools import traceable_e3nn_kernels
 
 
@@ -133,6 +134,7 @@ class GroupSparseCG(Module):
                 shared_weights=True,
                 internal_weights=False,
             )
+        preserve_buffer_keys(self.tp)
         self.n_paths = len(self.tp.instructions)
         if self.n_paths != 4:
             raise RuntimeError(
