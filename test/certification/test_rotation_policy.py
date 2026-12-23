@@ -260,6 +260,33 @@ def test_insufficient_count_or_malformed_budgets_fail_closed():
         compile_rotation_precision(model.train(), DATA, **OPTIONS)
 
 
+def test_cli_budget_check_does_not_search_or_apply_a_policy(tmp_path, monkeypatch, capsys):
+    from enerzyme.cli import main
+
+    dataset = tmp_path / "data.json"
+    dataset.write_text(json.dumps([DATA, DATA]))
+    path = tmp_path / "check.json"
+    args = ["enerzyme", "precision", "schnet", "--init-seed", "24", "--dataset", str(dataset),
+            "--check-budgets", "--all-frames", "--frame-sampling", "uniform", "--pairs", "8"]
+    easy = [*args, "--tolerance", "Fa=.001"]
+    monkeypatch.setattr(sys, "argv", [*easy, "--output", str(path), "--json"])
+    assert main() == 0
+    result = json.loads(path.read_text())
+    assert result == json.loads(capsys.readouterr().out)
+    assert result["frames"] == [0, 1] and sum(result["pairs_per_frame"]) == 8
+    assert result["status"] == "undetermined" and result["seed"] == 23177
+    monkeypatch.setattr(sys, "argv", easy)
+    assert main() == 0 and "Mean failure probability" in capsys.readouterr().out
+    for extra in (["--fp64-tolerance", "Fa=.01"], ["--max-local", "1"], ["--holdout-frames", "1"],
+                  ["--output", str(path)], ["--try-fp64-inputs"]):
+        monkeypatch.setattr(sys, "argv", [*easy, *extra])
+        with pytest.raises(SystemExit, match="2"):
+            main()
+    monkeypatch.setattr("enerzyme.certification.cli.load_model", lambda *a, **kw: Harmonic(fragile=True).eval())
+    monkeypatch.setattr(sys, "argv", [*args, "--tolerance", "Fa=0", "--seed", "97"])
+    assert main() == 1 and "statistical_conflict" in capsys.readouterr().out
+
+
 def test_cli_calibrate_and_apply(tmp_path, monkeypatch, capsys):
     from enerzyme.cli import main
 

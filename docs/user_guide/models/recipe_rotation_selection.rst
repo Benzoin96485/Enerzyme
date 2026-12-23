@@ -85,6 +85,94 @@ kernels still need independent review. Select a fresh 32-bit seed before
 each independent experiment. The recorded validation seed belongs to
 that experiment and should be excluded from later pilot searches.
 
+Check for conflicting budgets before a search
+----------------------------------------------
+
+If the reference itself changes noticeably under rotation, a new
+execution may have to change its predictions to reduce the rotation
+error. Try this optional check first. It runs only the original model.
+Use the same frame population, weights, device, and sampling rule as
+the intended search. Keep a separate data split for any final evaluation.
+
+.. code-block:: bash
+
+   enerzyme precision schnet --init-seed 105 --dataset water.extxyz \
+     --check-budgets --all-frames --pairs 64 --seed 23177 \
+     --tolerance E=0.001 --tolerance Fa=0.001 \
+     --change-tolerance E=0.001 --change-tolerance Fa=0.001 \
+     --output budgets.json
+
+This writes a diagnostic. It cannot be applied as a precision policy.
+By default a pair tests all selected frames. Use ``--frame-sampling uniform``
+to test one randomly selected frame per pair and diagnose **mean** risk.
+The Python entry point is ``enerzyme.check_rotation_budgets(model, graphs,
+tolerance={"Fa": 0.001}, change_tolerance={"Fa": 0.001})``.
+
+* ``statistical_conflict`` (exit 1) means the lower confidence limit
+  on joint failure probability exceeds ``--max-probability``. This
+  constraint applies to any fixed replacement, including policies the
+  compiler has never tried. Inspect the reference, the units and both
+  budgets before spending time on a larger search.
+* ``undetermined`` (exit 0) leaves the question open. Try selection
+  with fresh poses. The validation step still needs an **upper** limit
+  on the chosen candidate's risk. Never treat this exit code as a pass.
+
+The check compares exact distances between the stored, aligned outputs
+of the numerical model. Separate rounding in a norm kernel at a threshold
+is outside the claim. Use a fixed, repeatable execution, with independent
+poses and thresholds specified before sampling. Changing thresholds or
+comparing multiple designs requires fresh trials or an appropriate
+multiple-comparison plan. The default check uses 64 pairs and a different
+seed from selection. It does not test candidate timing, identity-pose
+drift, or arithmetic error. See :doc:`recipe_certification` for a
+worst-case test on a rigorous reference enclosure.
+
+How a lower limit follows from the reference alone
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For each observable use a rotation limit :math:`r` and change limit
+:math:`c`. A source pair is **separated** if any reference gap is
+greater than :math:`r+2c`. Apply the same test to every requested
+member and graph within a trial. Let :math:`q` be the probability of
+this union event. The triangle inequality requires a separated pair
+to violate at least one of three candidate limits, namely rotation
+or drift at either of its two poses.
+
+The selector tests rotation and drift at the **first** pose only.
+Let :math:`p` be its joint failure probability, and :math:`b\le p`
+the drift failure probability at one pose. For a fixed graph selection
+:math:`X` the two poses are independent. Thus the extra probability of
+drift only at the second pose is at most
+:math:`\mathbb E[b_X(1-b_X)]\le b(1-b)`. This also covers the
+all-frame trial with shared poses, using the union over frames.
+Maximizing over :math:`0\le b\le p` gives
+
+.. math::
+
+   q\le p+b(1-b)\le
+   \begin{cases}
+   2p-p^2 & p\le 1/2,\\
+   p+1/4 & p>1/2.
+   \end{cases}
+
+Take the one-sided Clopper–Pearson lower limit :math:`L` on :math:`q`
+from the count ``separated_pairs``. The reported ``probability_lower``
+is obtained by inversion,
+
+.. math::
+
+   p\ge
+   \begin{cases}
+   1-\sqrt{1-L} & L\le 3/4,\\
+   L-1/4 & L>3/4.
+   \end{cases}
+
+For example, with a single predeclared check, 64 separated pairs in
+64 independent trials give :math:`L=0.05^{1/64}` at 95% confidence.
+The resulting lower limit on :math:`p` is about 70.4%. The confidence
+statement concerns this sampling population. It gives no lower bound
+on the failure probability of a different collection of geometries.
+
 Keep more digits in the coordinates
 ------------------------------------
 

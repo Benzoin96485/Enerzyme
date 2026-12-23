@@ -5,7 +5,7 @@ import json
 import pytest
 import torch
 
-from enerzyme import certify
+from enerzyme import apply_rotation_precision, certify, check_rotation_budgets
 from enerzyme.certification import molecular_graph
 from enerzyme.models.mp.recipe import measure_precision, measure_rotation_risk, rotation_pairs
 
@@ -26,6 +26,104 @@ class Spring(torch.nn.Module):
 
 def graph(length=1.):
     return molecular_graph(dict(Ra=[[0., 0., 0.], [0., 0., length]], Za=[1, 8]))
+
+
+def test_source_separation_checks_dyadic_distances_and_member_axis():
+    from fractions import Fraction
+    from enerzyme.models.mp.recipe.rotation_risk import _separated
+
+    pair = torch.tensor([[.75, 0.], [0., .75]], dtype=torch.double)
+    assert not _separated(pair, 0*pair, Fraction(1))
+    pair[1] = torch.tensor([1., 2.**-30])
+    assert pair.norm(dim=1).max() == 1.
+    assert _separated(pair, 0*pair, Fraction(1))
+    with pytest.raises(ValueError, match="shape"):
+        _separated(pair, pair[0], Fraction(1))
+    with pytest.raises(ValueError, match="Non-finite"):
+        _separated(pair, pair*float("inf"), Fraction(1))
+
+
+def test_exact_force_distances_across_blocks_and_exponent_ranges():
+    from fractions import Fraction
+    from math import nextafter
+    from enerzyme.certification._dyadic import squared_gap_exceeds
+
+    tiny = nextafter(0., 1.)
+    x = [1., 1.e200, -3.2]*42 + [tiny, 1., tiny]
+    y = [1., -1.e200, 1.e-200]*42 + [0., 1., 0.]
+    exact = sum((Fraction(u)-Fraction(v))**2 for u, v in zip(x, y, strict=True))
+    assert not squared_gap_exceeds(x, y, exact)
+    assert squared_gap_exceeds(x, y, exact-Fraction(tiny)**2)
+    assert not squared_gap_exceeds(x, x, 0)
+    with pytest.raises(ValueError, match="lengths"):
+        squared_gap_exceeds(x, y[:-1], 0)
+
+
+def test_replacement_lower_limit_for_first_pose_drift():
+    from itertools import combinations, product
+    from enerzyme.models.mp.recipe.rotation_risk import _replacement_floor
+
+    # Enumerate all symmetric rotation events and drift subsets up to
+    # relabeling, for iid draws from four equally likely poses.
+    for n in range(1, 5):
+        edges = list(combinations(range(n), 2))
+        for mask in range(1 << len(edges)):
+            rotation = {edge for i, edge in enumerate(edges) if mask & (1 << i)}
+            for bad in range(n+1):
+                p = q = 0
+                for x, y in product(range(n), repeat=2):
+                    failure = x < bad or tuple(sorted((x, y))) in rotation
+                    p += failure
+                    q += failure or y < bad
+                assert _replacement_floor(q/n**2) <= p/n**2 + 1.e-15
+    assert _replacement_floor(0.) == 0.
+    assert _replacement_floor(.75) == .5
+    assert _replacement_floor(1.) == .75
+    assert _replacement_floor(1.e-20) == 5.e-21
+
+
+def test_conflict_is_a_lower_probability_bound_without_a_policy():
+    source = Spring(anisotropic=True).eval()
+    limits = dict(E=1.e-10, Fa=1.e-10)
+    frames = [graph(), graph(2.)]
+    before = torch.get_rng_state()
+    report = check_rotation_budgets(source, frames, tolerance=limits, pairs=32)
+    assert torch.equal(torch.get_rng_state(), before)
+    assert json.loads(json.dumps(report, allow_nan=False)) == report
+    assert report["status"] == "statistical_conflict"
+    assert report["separated_pairs"] == 32
+    assert report["separated_by_field"] == {"E": 32, "Fa": 32}
+    assert report["pairs_per_frame"] == [32, 32]
+    assert report["source_probability_lower"] == pytest.approx(.05**(1/32))
+    assert report["probability_lower"] == pytest.approx(.05**(1/32) - .25)
+    assert "selected" not in report
+    with pytest.raises(ValueError, match="successful"):
+        apply_rotation_precision(source, report)
+    exact = check_rotation_budgets(source, frames, tolerance=limits, pairs=32,
+                                   max_probability=report["probability_lower"])
+    assert exact["status"] == "undetermined"
+    loose = check_rotation_budgets(source, frames, tolerance=limits, change_tolerance=dict(E=5., Fa=5.), pairs=8)
+    assert loose["separated_pairs"] == loose["probability_lower"] == 0
+    assert loose["status"] == "undetermined"
+
+
+def test_uniform_conflict_sampling_matches_risk_and_rejects_invalid_requests():
+    model = Spring(anisotropic=True).eval()
+    frames = [graph(.01), graph(2.)]
+    opts = dict(pairs=43, seed=17, frame_sampling="uniform")
+    check = check_rotation_budgets(model, frames, tolerance={"E": .125}, change_tolerance={"E": .0625}, **opts)
+    control = measure_rotation_risk(model, frames, thresholds={"rotation_E": .25}, **opts)
+    assert check["pairs_per_frame"] == control["pairs_per_frame"]
+    assert check["separated_pairs"] == control["failures"] and 0 < control["failures"] < 43
+    assert check["separated_by_field"] == {"E": control["failures"]}
+    assert 0. < check["probability_lower"] < check["source_probability_lower"] < 1.
+    with pytest.raises(ValueError, match="at least one graph"):
+        check_rotation_budgets(model, [], tolerance={"E": 1.})
+    for item in (dict(seed=-1), dict(pairs=True), dict(pairs=0), dict(frame_sampling="partial"),
+                 dict(confidence=1.), dict(max_probability=0.), dict(tolerance={}), dict(tolerance={"E": -1.}),
+                 dict(change_tolerance={"Fa": 1.}), dict(change_tolerance={"E": float("inf")})):
+        with pytest.raises(ValueError):
+            check_rotation_budgets(model, frames, **{"tolerance": {"E": .5}, **item})
 
 
 def test_exact_event_cost_and_all_frames():

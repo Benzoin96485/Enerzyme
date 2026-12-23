@@ -1,13 +1,15 @@
 """Fixed-sample tests for one predeclared rotation and drift failure event."""
 
+from fractions import Fraction
 import math
 
 import numpy as np
 import torch
 
+from ....certification._dyadic import squared_gap_exceeds
 from ..precision_identity import numerical_target
 from .precision_report import (
-    _check_seed, _control, _dtypes, _fixed_execution, _format, _fp64_fields, _haar, _needs_split, _pair, _tail,
+    _check_seed, _control, _dtypes, _fixed_execution, _format, _fp64_fields, _haar, _needs_split, _pair, _run, _tail,
     _validate_graph,
 )
 
@@ -73,6 +75,63 @@ def _trials(frames, layout, sampler, pairs, rng, early):
         start += size
         if layout is not None:
             width = min(128, 8*width)
+
+
+def _separated(left, right, squared_limit):
+    """Exact comparison on stored aligned values, even across a norm rounding tie."""
+    if left.shape != right.shape:
+        raise ValueError("The energy or force shape changed between poses.")
+    if not torch.isfinite(left).all() or not torch.isfinite(right).all():
+        raise ValueError("Non-finite aligned prediction.")
+    a, b = (values.reshape(len(values), -1).tolist() for values in (left, right))
+    return any(squared_gap_exceeds(x, y, squared_limit) for x, y in zip(a, b, strict=True))
+
+
+def _replacement_floor(q):
+    """Invert q <= p + b(1-b), maximized over drift risk 0 <= b <= p.
+
+    A source pair separated by more than r + 2c forces a failure at
+    the candidate (probability p) or a drift failure at the second
+    pose alone. Given frame X, the latter has probability at most
+    b_X(1-b_X), hence at most b(1-b) after averaging over frames.
+    For all-frame trials, b is the union drift risk at one pose.
+    """
+    return q/(1 + math.sqrt(1-q)) if q <= .75 else q - .25
+
+
+def _conflicts(model, graphs, limits, *, pairs, seed, confidence, frame_sampling):
+    """Draw complete source-only trials using the selector's frame and pose law."""
+    from scipy.special import betainccinv
+
+    fmt = _format(model)
+    sampler = np.random.Generator(np.random.PCG64(seed)) if frame_sampling == "uniform" else None
+    rng = torch.Generator().manual_seed(seed)
+    cuts = {k: (Fraction(limits["rotation_"+k]) + 2*Fraction(limits["change_"+k]))**2
+            for k in ("E", "Fa") if "rotation_"+k in limits}
+    counts = dict.fromkeys(cuts, 0)
+    visits = [0]*len(graphs)
+    members, hits = None, 0
+    with _fixed_execution(fmt, models=(model,)):
+        for _, poses, work in _trials(len(graphs), None, sampler, pairs, rng, False):
+            separated = [set() for _ in poses]
+            for i, frame in work:
+                visits[frame] += 1
+                left, right = (_run(model, graphs[frame], fmt, pose) for pose in poses[i])
+                if members is not None and len(left[0]) != members:
+                    raise ValueError("The number of ensemble members changed between samples.")
+                members = len(left[0])
+                for k, a, b in zip(("E", "Fa"), left, right, strict=True):
+                    if k in cuts and _separated(a, b, cuts[k]):
+                        separated[i].add(k)
+            for hit in separated:
+                hits += bool(hit)
+                for k in hit:
+                    counts[k] += 1
+    q = float(betainccinv(hits, pairs-hits+1, confidence)) if hits else 0.
+    if not 0 <= q <= 1:
+        raise ArithmeticError("Could not resolve the one-sided binomial lower limit.")
+    return dict(separated_pairs=hits, separated_by_field=counts, pairs_per_frame=visits,
+                members=members, source_probability_lower=q, probability_lower=_replacement_floor(q))
 
 
 def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, frame_sampling="all", fp64_mode="model"):

@@ -122,12 +122,15 @@ def add_arguments(subparsers):
     precision.add_argument("--change-tolerance", action="append", default=[], metavar="FIELD=VALUE",
                            help="prediction drift budget against the original (default matches rotation limits)")
     precision.add_argument("--holdout-frames", type=int, nargs="+", help="frames used for validation only")
-    precision.add_argument("--pairs", type=int, help="validation pair count (default computed from risk and confidence)")
+    precision.add_argument("--check-budgets", action="store_true",
+                           help="test for statistical conflicts on the source only, without choosing a policy")
+    precision.add_argument("--pairs", type=int,
+                           help="pair count (default 64 for --check-budgets, computed from risk for selection)")
     precision.add_argument("--frame-sampling", choices=("all", "uniform"), default="all", help=sampling)
     precision.add_argument("--screen-pairs", type=int, default=2, help="pilot pair count per policy")
     precision.add_argument("--confidence", type=float, default=.95)
     precision.add_argument("--max-probability", type=float, default=.05)
-    precision.add_argument("--seed", type=int, default=419)
+    precision.add_argument("--seed", type=int, help="default 23177 for --check-budgets and 419 for selection")
     precision.add_argument("--max-local", type=int, default=4, help="additional local FP64 plans to screen")
     precision.add_argument("--quadrature-order", action="append", type=int, default=[], metavar="ORDER",
                            help="also screen FP64 grids of at least this integration order. Repeat for more orders")
@@ -199,6 +202,38 @@ def _options(args):
                 tolerance=tolerance, **result)
 
 
+def _precision_output(args, report):
+    if args.output:
+        with args.output.open("x", encoding="utf8") as out:
+            print(json.dumps(report, allow_nan=False), file=out)
+    if args.json:
+        print(json.dumps(report, allow_nan=False))
+
+
+def _check_budgets(args, model, tolerance, change):
+    from ..models.mp.rotation_precision import check_rotation_budgets
+
+    for name in ("fp64_mode", "fp64_tolerance", "holdout_frames", "screen_pairs", "max_local", "quadrature_order",
+                 "repeats", "min_latency_gain", "no_downcast", "try_fp64_inputs"):
+        if getattr(args, name) != args.certification_parser.get_default(name):
+            raise ValueError(f"--{name.replace('_', '-')} does not apply to --check-budgets.")
+    selected = list(frames(args.dataset, args.frames, args.all_frames))
+    report = check_rotation_budgets(
+        model, [data for _, data in selected], tolerance=tolerance, change_tolerance=change or None,
+        pairs=64 if args.pairs is None else args.pairs, seed=23177 if args.seed is None else args.seed,
+        confidence=args.confidence, max_probability=args.max_probability, frame_sampling=args.frame_sampling,
+    )
+    report["frames"] = [i for i, _ in selected]
+    _precision_output(args, report)
+    if not args.json:
+        scope = "Mean" if args.frame_sampling == "uniform" else "Joint"
+        print(f"{report['status']}  {report['separated_pairs']}/{report['pairs']} separated source pairs")
+        print(f"{scope} failure probability >= {report['probability_lower']} at {args.confidence} confidence "
+              f"for a fixed replacement, target <= {args.max_probability}.")
+        print("Exact distances on stored aligned outputs. No policy selected. Undetermined leaves feasibility open.")
+    return int(report["status"] == "statistical_conflict")
+
+
 def _select(args, model):
     from ..models.mp.recipe.precision_report import _fp64_fields
     from ..models.mp.rotation_precision import compile_rotation_precision
@@ -207,6 +242,8 @@ def _select(args, model):
     change = _limits(args.change_tolerance, ("E", "Fa"))
     if not tolerance:
         raise ValueError("Provide a tolerance such as --tolerance Fa=0.001.")
+    if args.check_budgets:
+        return _check_budgets(args, model, tolerance, change)
     if args.fp64_mode and not args.fp64_tolerance:
         raise ValueError("Use --fp64-tolerance to select an --fp64-mode.")
     holdout = args.holdout_frames or []
@@ -221,17 +258,15 @@ def _select(args, model):
         fp64_mode=args.fp64_mode or "model",
         max_probability=args.max_probability, confidence=args.confidence,
         frame_sampling=args.frame_sampling, quadrature_orders=args.quadrature_order,
-        screen_pairs=args.screen_pairs, repeats=args.repeats, seed=args.seed,
+        screen_pairs=args.screen_pairs, repeats=args.repeats, seed=419 if args.seed is None else args.seed,
         max_local=args.max_local, allow_downcast=not args.no_downcast, min_latency_gain=args.min_latency_gain,
         try_fp64_inputs=args.try_fp64_inputs,
     )
     report.update(frames=[i for i, _ in pilot], holdout_frames=[i for i, _ in extra])
-    if args.output:
-        with args.output.open("x", encoding="utf8") as out:
-            print(json.dumps(report, allow_nan=False), file=out)
+    _precision_output(args, report)
     if args.json:
-        print(json.dumps(report, allow_nan=False))
-    elif report["selected"] is not None:
+        return int(report["selected"] is None)
+    if report["selected"] is not None:
         choice = next(r for r in report["candidates"] if r["name"] == report["selected"])
         validation = choice["validation"]
         print(f"{choice['name']}  {choice['median_ms']:.4g} ms/frame  "

@@ -6,24 +6,19 @@ from math import factorial
 from flint import arb
 import numpy as np
 
+from .._dyadic import integers
 from .angular_output import Wave, reverse_remainder
 from .jets import Jet, bilinear_errors, dual_product, groups, hypot, maximum, multiply, norm, transport_product, zeros
 from .network import array, total
-
-
-def _dyadic(values):
-    pairs = [float(x).as_integer_ratio() for x in values]
-    d = max(q for _, q in pairs)
-    return [p * (d // q) for p, q in pairs], d
 
 
 def moments(u, weights, order=26, *, angular=False, bands=None):
     """Exact integer Gram contractions of stored dyadics, then enclosed roots."""
     if order < 1 or u.shape != (weights.numel(), 3) or weights.ndim != 1 or not len(u):
         raise ValueError("Expected a nonempty 3D angular rule and positive expansion order.")
-    points, scale = _dyadic(u.flatten().tolist())
+    points, scale = integers(u.flatten().tolist())
     xyz = list(zip(*[iter(points)] * 3, strict=True))
-    w, denominator = _dyadic(weights.tolist())
+    w, denominator = integers(weights.tolist())
     dots = defaultdict(int)
     lengths = []
     for i, (x, y, z) in enumerate(xyz):

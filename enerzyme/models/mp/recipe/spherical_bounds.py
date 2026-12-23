@@ -9,6 +9,8 @@ from fractions import Fraction
 from itertools import product
 from math import inf, isfinite, isqrt, nextafter
 
+from ....certification._dyadic import integers
+
 
 def quaternion_frame_bound(min_length):
     """Cartesian frame residuals before the Wigner lift on one smooth branch.
@@ -45,9 +47,9 @@ def quaternion_frame_bound(min_length):
 
 
 def _integers(matrix):
-    rows = [[float(v).as_integer_ratio() for v in row] for row in matrix.detach().cpu().tolist()]
-    denominator = max(q for row in rows for _, q in row)
-    return [[n * (denominator // q) for n, q in row] for row in rows], denominator
+    values, denominator = integers(matrix.detach().cpu().flatten().tolist())
+    width = matrix.shape[1]
+    return [values[i:i+width] for i in range(0, len(values), width)], denominator
 
 
 def _product(sampling, projection):

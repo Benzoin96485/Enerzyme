@@ -17,7 +17,9 @@ from .recipe.precision_report import (
     _check_seed, _control, _distance, _dtypes, _first_pose, _fixed_execution, _format, _fp64_fields, _fp64_mode,
     _needs_split, _parameter_format, _prepare, _run,
 )
-from .recipe.rotation_risk import _check_frame_sampling, _events, _validate_limits, measure_rotation_risk, rotation_pairs
+from .recipe.rotation_risk import (
+    _check_frame_sampling, _conflicts, _events, _probability, _validate_limits, measure_rotation_risk, rotation_pairs,
+)
 
 
 _FORMAT = "enerzyme.rotation_precision.v1"
@@ -228,6 +230,67 @@ def _identity_drift(candidate, reference, graphs, limits, fp64, fp64_mode):
     return dict(accepted=not failed, frames=rows, failed=failed, fp64_control=control)
 
 
+def _joint_limits(tolerance, change_tolerance):
+    if change_tolerance is None:
+        change_tolerance = tolerance
+    if not isinstance(tolerance, dict) or not tolerance or not isinstance(change_tolerance, dict) or not (
+            tolerance.keys() <= change_tolerance.keys() <= {"E", "Fa"}):
+        raise ValueError("Give a rotation limit and a matching change limit for each requested E or Fa.")
+    limits = {"rotation_" + k: v for k, v in tolerance.items()}
+    limits.update({"change_" + k: v for k, v in change_tolerance.items()})
+    return limits, change_tolerance
+
+
+def check_rotation_budgets(model, data, *, tolerance, change_tolerance=None, pairs=64, seed=23177,
+                           max_probability=.05, confidence=.95, frame_sampling="all"):
+    """Check for statistical conflicts before searching for an inference policy.
+
+    Use an eval model and the same graphs, thresholds and frame sampling as
+    compile_rotation_precision. Each source trial tests whether any requested
+    rotation gap exceeds its rotation limit plus twice its change limit.
+    The one-sided binomial lower limit implies a lower bound on joint
+    failure probability for any fixed replacement on this population.
+    Drift is tested at the first pose of a pair. With uniform sampling the
+    bound is for mean risk. With all frames it covers the union event.
+
+    Comparisons use exact distances between the stored aligned predictions.
+    The conclusion assumes a fixed prediction per graph and pose. It does
+    not cover rounding in a separate norm kernel, other graphs or the
+    worst-case orbit. An undetermined result leaves feasibility open.
+    Use fresh validation poses after tuning any budgets.
+    """
+    from ...certification.inputs import tensor_digest
+    from .recipe.precision_report import _validate_graph
+
+    _check_seed(seed)
+    _check_frame_sampling(frame_sampling)
+    _probability(max_probability, "max_probability")
+    _probability(confidence, "confidence")
+    if type(pairs) is not int or pairs < 1:
+        raise ValueError("Use a positive integer pair count.")
+    limits, _ = _joint_limits(tolerance, change_tolerance)
+    _validate_limits(limits, model, "model")
+    graphs = _graphs(data)
+    if not graphs:
+        raise ValueError("Provide at least one graph.")
+    for graph in graphs:
+        _validate_graph(graph)
+    source = _identity(model)
+    hashes = [tensor_digest((k, t) for k, t in g.items() if torch.is_tensor(t)) for g in graphs]
+    result = _conflicts(_copy_model(model), graphs, limits, pairs=pairs, seed=seed, confidence=confidence,
+                        frame_sampling=frame_sampling)
+    conflict = result["probability_lower"] > max_probability
+    return dict(format="enerzyme.rotation_budget_check.v1",
+                status="statistical_conflict" if conflict else "undetermined",
+                source=source, graph_sha256=hashes, pairs=pairs, seed=seed, confidence=confidence,
+                frame_sampling=frame_sampling, thresholds=limits, max_probability=max_probability,
+                method="clopper_pearson_source_separation", force_norm="frobenius",
+                assumption="Independent Haar pairs, predeclared thresholds and fixed graphs and predictions. "
+                           "Exact distances on stored aligned outputs. Change at the first pose. "
+                           "Uniform sampling averages over frames. Otherwise the event covers all frames.",
+                **result)
+
+
 def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None, holdouts=(),
                                max_probability=.05, confidence=.95, pairs=None, screen_pairs=2,
                                seed=419, max_local=4, repeats=3, allow_downcast=True, min_latency_gain=0.,
@@ -288,14 +351,8 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
             or any(type(n) is not int or n < 1 for n in (screen_pairs, repeats))
             or (pairs is not None and (type(pairs) is not int or pairs < 1))):
         raise ValueError("Check precision search options and enable autograd.")
-    if change_tolerance is None:
-        change_tolerance = tolerance
-    if not isinstance(tolerance, dict) or not tolerance or not isinstance(change_tolerance, dict) or not (
-            tolerance.keys() <= change_tolerance.keys() <= {"E", "Fa"}):
-        raise ValueError("Give a rotation limit and a matching change limit for each requested E or Fa.")
+    limits, change_tolerance = _joint_limits(tolerance, change_tolerance)
     rotation_pairs(max_probability, confidence)
-    limits = {"rotation_" + k: v for k, v in tolerance.items()}
-    limits.update({"change_" + k: v for k, v in change_tolerance.items()})
     if fp64_tolerance is not None and (not isinstance(fp64_tolerance, dict) or not fp64_tolerance
                                        or not fp64_tolerance.keys() <= set(_fp64_fields(fp64_mode))):
         raise ValueError(f"Use nonempty fp64_tolerance limits from {_fp64_fields(fp64_mode)}.")

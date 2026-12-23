@@ -181,6 +181,27 @@ fit, multiply energy and force **differences** by
 Divide physical tolerances by the same number before passing them in.
 The energy mean cancels in a difference.
 
+First try keeping rotation errors and prediction changes below
+0.001 in each physical unit. A cheap :doc:`budget check <recipe_rotation_selection>`
+can detect conflicts using only the trained source model.
+
+.. code-block:: bash
+
+   enerzyme precision audit-v2/model.yaml --checkpoint v2.pt \
+     --dataset audit-v2/validation.jsonl --check-budgets --all-frames \
+     --frame-sampling uniform --pairs 128 --seed 145708839 --confidence 0.9916666666666667 \
+     --tolerance E=3.716913867916932e-5 --tolerance Fa=3.716913867916932e-5 \
+     --output v2-budgets.json
+
+The change budgets default to the corresponding rotation limits. On
+our fit this command exited with status 1 (``statistical_conflict``).
+All 128 pairs were separated. The estimated lower confidence limit on
+the joint failure probability of any fixed replacement was 71.3%,
+above the default 5% target. The confidence level allocates 5% error
+across three budget choices on two devices. This concerns a uniform
+draw from these 50 frames. Only the source weights and poses enter the
+calculation. Use fresh trials for a new experiment.
+
 For example, try two higher integration orders on frames 0 and 1.
 Keep frames 2 through 4 for validation only. Here we deliberately
 allow the prediction to move by about 0.19 kcal/mol and 1 kcal/mol/Å
@@ -250,6 +271,22 @@ was ``undetermined``. Using the interpolation bound reduced the upper
 endpoint from 305.77 without changing a single prediction. Changing
 the grid itself moved the force by 0.14044 at the input pose. Keep
 that change separate from both rotation checks.
+
+The original rigorous report can also rule out a **uniform** change
+budget without running a candidate.
+
+.. code-block:: bash
+
+   enerzyme audit reports original-bound.jsonl \
+     --rotation-budget Fa=3.716913867916932e-5 --change-budget Fa=3.716913867916932e-5
+
+Multiply ``replacement.maxima.change_lower.value`` under
+``rotation_budget.Fa`` by the training scale when reading the JSON
+summary (``--json``). On frame zero, reaching the requested rotation
+diameter requires a change of at least 0.28 kcal/mol/Å at some pose.
+The input pose alone need not realize that change. This conclusion
+concerns the stored real model and every proper rotation on that graph.
+It is independent of the statistical diagnosis above.
 
 Compare rotations and table construction
 ----------------------------------------
