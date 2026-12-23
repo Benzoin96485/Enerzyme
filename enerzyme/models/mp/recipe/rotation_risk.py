@@ -7,7 +7,8 @@ import torch
 
 from ..precision_identity import numerical_target
 from .precision_report import (
-    _check_seed, _control, _fixed_execution, _format, _fp64_fields, _haar, _needs_split, _pair, _tail, _validate_graph,
+    _check_seed, _control, _dtypes, _fixed_execution, _format, _fp64_fields, _haar, _needs_split, _pair, _tail,
+    _validate_graph,
 )
 
 
@@ -128,8 +129,8 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, fra
                 complete=completed == pairs, failures=failures, thresholds=dict(thresholds),
                 exceedances=counts, maxima=maxima, worst=worst, force_norm="frobenius",
                 members=members, member_reduction="maximum_per_metric",
-                candidate=dict(**numerical_target(fmt[0]), dtype=str(fmt[1])), fp64_control=control,
-                reference=dict(**numerical_target(ref[0]), dtype=str(ref[1])) if ref else None)
+                candidate=dict(**numerical_target(fmt[0]), **_dtypes(model, fmt)), fp64_control=control,
+                reference=dict(**numerical_target(ref[0]), **_dtypes(reference, ref)) if ref else None)
 
 
 def measure_rotation_risk(model, data, *, thresholds, reference=None, max_probability=.05,

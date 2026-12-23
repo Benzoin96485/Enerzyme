@@ -85,6 +85,64 @@ kernels still need independent review. Select a fresh 32-bit seed before
 each independent experiment. The recorded validation seed belongs to
 that experiment and should be excluded from later pilot searches.
 
+Keep more digits in the coordinates
+------------------------------------
+
+If two atoms are close to each other but far from the origin, converting
+both positions to FP32 before subtracting them can lose the displacement.
+For example, the FP32 spacing at :math:`2^{10}` is :math:`2^{-13}`.
+Write :math:`r_p` for rounding to format :math:`p`. For an edge from
+:math:`i` to :math:`j` with image displacement :math:`s`, compare
+
+.. math::
+
+   \begin{aligned}
+   d_p &= r_p\big(r_p(r_p(x_j)+r_p(s))-r_p(x_i)\big),\\
+   t_p &= \operatorname{sum}_p\big(r_p(d_{p,k}^2)\big)_{k=1}^3,\\
+   D_p &= r_p\big(\sqrt{r_p(t_p + r_p(3\cdot10^{-30}))}\big).
+   \end{aligned}
+
+Here :math:`\operatorname{sum}_p` denotes the working-precision reduction.
+Rounding :math:`d_{64},D_{64}` once at the
+output can preserve information that :math:`d_{32},D_{32}` lost.
+Other paths, such as a layer that reads positions directly, can still
+lose digits. Check your own coordinate ranges.
+
+.. code-block:: bash
+
+   enerzyme precision schnet --init-seed 105 --dtype float32 \
+     --dataset water.extxyz --frames 0 1 --holdout-frames 2 \
+     --try-fp64-inputs --tolerance Fa=0.001 --change-tolerance Fa=0.001 \
+     --fp64-mode trace --fp64-tolerance reverse_Fa=0.001 \
+     --seed 391 --output input-policy.json
+
+With ``--try-fp64-inputs`` (Python ``try_fp64_inputs=True``), the
+compiler also screens two variants when FP32 execution is allowed.
+
+* ``fp32_fp64_inputs`` keeps the floating graph inputs in FP64 and
+  uses FP32 weights. Type promotion depends on the operations. Some
+  projections require matching types and reject this variant.
+* ``fp32_fp64_geometry`` computes the first geometry layer in FP64,
+  including its learned parameters if present. The following layers
+  receive the floating graph fields in FP32. Integer indices stay
+  unchanged. This works with ordinary pair geometry and nested features
+  such as moving cloud centers. Selection checks the field contracts,
+  avoids shared weights across this boundary and requires a final force
+  layer. The force differentiates the energy with respect to the original
+  FP64 positions, including paths through later casts.
+
+Read ``selected_model.input_dtype`` when present. Otherwise use
+``selected_model.dtype``. For a geometry boundary, ``geometry_dtype``
+and ``graph_after_geometry`` describe the two stages. The measured
+energy and force dtypes may differ. ``enerzyme certify``,
+``enerzyme benchmark`` and ``enerzyme predict`` apply the input setting
+with ``--precision-policy``. When calling a mixed model yourself, supply
+a graph dictionary with all floating fields in FP64, outside autocast.
+Keep the original coordinate precision when reading data. Casting back
+cannot recover lost digits. Use statistical risk and trace replay with
+these policies. The conditional CPU rounding model currently requires
+uniform precision.
+
 Include forward and backward error in the search
 -------------------------------------------------
 

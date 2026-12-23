@@ -151,6 +151,18 @@ class BaseFFCore(BaseFFModule):
         self.test_mode = False
 
     def forward(self, net_input, *, _ase_force=None):
+        # An explicit mixed policy relies on receiving the original FP64
+        # graph. Promoting already narrowed coordinates here loses that input.
+        if getattr(self, "precision_input_dtype", None) is not None:
+            if not isinstance(net_input, dict) or not torch.is_tensor(net_input.get("Ra")):
+                raise ValueError("The input precision policy needs a graph dictionary with Cartesian coordinates.")
+            if net_input["Ra"].dtype != self.precision_input_dtype:
+                raise ValueError(f"Precision policy requires {self.precision_input_dtype} inputs for Ra.")
+            for name, value in net_input.items():
+                if torch.is_tensor(value) and value.is_floating_point() and value.dtype != self.precision_input_dtype:
+                    raise ValueError(f"Precision policy requires {self.precision_input_dtype} inputs, got {name} in {value.dtype}.")
+            if torch.is_autocast_enabled(net_input["Ra"].device.type):
+                raise ValueError("Run the input precision policy outside autocast.")
         if torch.compiler.is_compiling():
             from .compiled_grad import (
                 compiled_coordinate_vjp, compiling_fullgraph, forward_with_coordinate_gradients, retained_inference,
@@ -251,6 +263,8 @@ class BaseFFCore(BaseFFModule):
     def _execute_layers(self, net_input, plan, prepared_topology, _ase_force):
         adaptive = plan is not None and plan.policy is not None
         projection = None
+        boundary = getattr(self, "_precision_after_geometry", None)
+        coordinates = net_input["Ra"] if boundary is not None else None
         for layer in self.pre_sequence:
             if layer.test_only and not self.test_mode:
                 continue
@@ -262,6 +276,12 @@ class BaseFFCore(BaseFFModule):
                 net_input, projection = plan.project_boundary(self, layer, net_input)
             else:
                 net_input = plan.invoke(self, layer, net_input) if adaptive else layer(net_input)
+            if boundary is not None and layer is self.pre_sequence[0]:
+                # Every downstream reader, including a direct reader of Ra,
+                # sees the same graph precision. Keep the casts on the tape.
+                from ..mp.precision_core import _cast
+
+                net_input = _cast(net_input, boundary.dtype)
         extra = plan.core_inputs(self, net_input) if plan is not None else None
         if projection is not None:
             extra = {**(extra or {}), "_embed_projection": projection}
@@ -277,6 +297,10 @@ class BaseFFCore(BaseFFModule):
             elif layer.test_exclude and self.test_mode:
                 continue
             else:
+                if boundary is not None and position == len(self.post_sequence) - 1:
+                    # The final Force differentiates both the FP64 geometry
+                    # path and every later branch through the original Ra.
+                    net_output["Ra"] = coordinates
                 if plan is not None and position in plan.pairs:
                     updated = plan.pairs_at(self, position, net_output)
                     if updated is not None:

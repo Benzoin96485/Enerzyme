@@ -219,6 +219,9 @@ def _trace(model, data, fields, control, *, split_vjp=False, fp64_mode="trace"):
     report = estimate_roundoff(model, data, mode=fp64_mode, split_vjp=split_vjp, control=control)
     device = report["target"]["device"].upper()
     scope = f"One {device} pose, FP32 vs FP64 replay of the recorded forward and coordinate VJP"
+    if "input_dtype" in report:
+        source = "FP64 geometry and FP32 body" if "geometry_dtype" in report else "FP64 inputs and FP32 weights"
+        scope = f"One {device} pose, {source} vs FP64 replay of the forward and coordinate VJP"
     if fp64_mode == "eager_trace":
         scope += ". The total includes the change to eager kernels. The split uses those kernels."
     if report["members"] > 1:
@@ -385,6 +388,10 @@ def _metadata(model, data):
                 torch=str(torch.__version__), training=model.training,
                 test_mode=getattr(model, "test_mode", None), runtime=runtime())
     meta.update(getattr(model, "_certification_source", {}))
+    if hasattr(model, "precision_input_dtype"):
+        meta["input_dtype"] = str(model.precision_input_dtype)
+        if hasattr(model, "_precision_after_geometry"):
+            meta.update(geometry_dtype=meta["input_dtype"], graph_after_geometry=str(model._precision_after_geometry.dtype))
     # Ordinary build_model users also have construction provenance. Several
     # presets share the same Core. Keep its name separate from the public
     # preset, even for a module supplied directly by a Python caller.

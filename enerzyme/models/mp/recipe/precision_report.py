@@ -12,7 +12,7 @@ from ..precision_tables import _pin_lookups, _stored_double, _widen
 from .roundoff import analyze_roundoff
 
 
-def _format(model):
+def _parameter_format(model):
     if any(m.training for m in model.modules()):
         raise ValueError("Use evaluation mode for a precision report.")
     tensors = [t for t in (*model.parameters(), *model.buffers()) if t.is_floating_point()]
@@ -21,10 +21,27 @@ def _format(model):
     # An isolated FP64 scalar (e.g. the SpookyNet radial scale) can
     # precede the FP32 projections that consume input features.
     primary = next((p for p in model.parameters() if p.is_floating_point() and p.ndim >= 2), tensors[0])
+    # A mixed policy can have a learned lift before the FP32 network.
+    primary = getattr(model, "_precision_after_geometry", primary)
     device, dtype = primary.device, primary.dtype
     if dtype not in (torch.float32, torch.float64) or torch.is_autocast_enabled(device.type):
         raise ValueError("Use FP32 or FP64 parameters outside autocast.")
     return device, dtype
+
+
+def _format(model):
+    """Device and dtype for floating graph inputs, including mixed policies."""
+    device, dtype = _parameter_format(model)
+    return device, getattr(model, "precision_input_dtype", dtype)
+
+
+def _dtypes(model, fmt):
+    if hasattr(model, "precision_input_dtype"):
+        policy = dict(dtype=str(_parameter_format(model)[1]), input_dtype=str(fmt[1]))
+        if hasattr(model, "_precision_after_geometry"):
+            policy.update(geometry_dtype=str(fmt[1]), graph_after_geometry=str(model._precision_after_geometry.dtype))
+        return policy
+    return dict(dtype=str(fmt[1]))
 
 
 def _prepare(data, device, dtype, q):
@@ -365,9 +382,9 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
                   dict(status="unknown", scope="single_member_only", reason="Ensemble arithmetic is unsupported."))
     return dict(pairs=pairs, seed=seed, atoms=len(data["Ra"]), force_norm="frobenius",
                 members=members, member_reduction="maximum_per_metric",
-                candidate=dict(**numerical_target(fmt[0]), dtype=str(fmt[1]),
+                candidate=dict(**numerical_target(fmt[0]), **_dtypes(model, fmt),
                                autocast_dtype=str(autocast_dtype) if autocast_dtype else None),
-                reference=dict(**numerical_target(ref[0]), dtype=str(ref[1])) if ref else None,
+                reference=dict(**numerical_target(ref[0]), **_dtypes(reference, ref)) if ref else None,
                 roundoff=arithmetic, fp64_control=control,
                 probability=probability, observed=observed)
 
@@ -375,8 +392,9 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
 def format_precision_report(report):
     """Render the three claims without conflating a sampled maximum with a bound."""
     def label(policy):
+        inputs = f"with {policy['input_dtype']} inputs" if "input_dtype" in policy else ""
         return " ".join(s for s in (policy.get("accelerator", policy["device"]), policy["dtype"],
-                                    policy.get("autocast_dtype")) if s)
+                                    policy.get("autocast_dtype"), inputs) if s)
 
     lines = [f"Execution on {label(report['candidate'])} with {report['atoms']} atoms in model units"]
     if report.get("members", 1) > 1:

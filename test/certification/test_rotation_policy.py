@@ -28,6 +28,158 @@ DATA = dict(Za=[1, 1], Ra=[[0., 0., 0.], [1., .13, -.2]])
 OPTIONS = dict(tolerance={"E": 1.e-4, "Fa": 1.e-4}, max_probability=.2, confidence=.9, repeats=1)
 
 
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_preserve_graph_precision_through_selection_and_trace(monkeypatch, backend):
+    from enerzyme import certify
+    from enerzyme.certification import load_model, molecular_graph
+    from enerzyme.models.mp.recipe.precision_report import _format, _prepare
+
+    model = load_model("schnet", init_seed=24, block_backend=backend, dtype=torch.float32)
+    monkeypatch.setattr("enerzyme.models.mp.rotation_precision._latency",
+                        lambda net, *a: [1. if hasattr(net, "precision_input_dtype") else 2.])
+    limits = dict(Fa=.001)
+    _, report = compile_rotation_precision(
+        model, DATA, tolerance=limits, try_fp64_inputs=True, max_local=0,
+        fp64_tolerance={"reverse_Fa": .001}, fp64_mode="trace", max_probability=.5, confidence=.8,
+    )
+    assert report["selected"] == "fp32_fp64_inputs"
+    assert report["selected_model"]["input_dtype"] == "torch.float64"
+    assert report["selected_model"]["dtype"] == "torch.float32"
+    assert not hasattr(model, "precision_input_dtype")
+    net = apply_rotation_precision(model, json.loads(json.dumps(report)))
+    assert _format(net)[1] == torch.float64
+    graph = molecular_graph(DATA)
+    with pytest.raises(ValueError, match="requires torch.float64 inputs"):
+        net(_prepare(graph, *_format(model), None))
+    trace = certify(net, DATA, method="trace", split_vjp=True)
+    assert trace.metadata["input_dtype"] == "torch.float64"
+    assert trace.evidence["output_dtypes"] == {"E": "torch.float64", "Fa": "torch.float64"}
+    assert trace.evidence["saved_forward"]["reverse"]["frobenius"] >= 0.
+    check = certify(net, DATA, method="risk", tolerance=limits, max_probability=.5)
+    assert check.status == "statistical_pass"
+    assert check.evidence["candidate"]["input_dtype"] == "torch.float64"
+    assert check.evidence["candidate"]["dtype"] == "torch.float32"
+
+
+def test_mixed_policy_can_end_at_distances_before_an_incompatible_projection(monkeypatch):
+    from enerzyme import certify
+    from enerzyme.certification import load_model, molecular_graph
+    from enerzyme.models.mp.recipe.precision_report import _format, _prepare
+
+    def latency(model, *args):
+        return [1. if hasattr(model, "_precision_after_geometry") else 2.]
+
+    monkeypatch.setattr("enerzyme.models.mp.rotation_precision._latency", latency)
+    model = load_model("chgnet", init_seed=105, dtype=torch.float32)
+    graph = molecular_graph(dict(Za=[1, 6, 8], Ra=[[0., 0., 0.], [1., .13, -.2], [2.1, .4, .18]]))
+    _, record = compile_rotation_precision(
+        model, graph, tolerance={"Fa": .01}, try_fp64_inputs=True, max_local=0,
+        fp64_tolerance={"Fa": .01}, max_probability=.5, confidence=.8,
+    )
+    assert record["selected"] == "fp32_fp64_geometry"
+    policy, = [row for row in record["candidates"] if row["name"] == record["selected"]]
+    net = apply_rotation_precision(model, json.loads(json.dumps(record)))
+    assert set(net.state_dict()) == set(model.state_dict())
+    assert policy["policy"]["boundary"] == "pre_sequence.0"
+    assert net._precision_after_geometry.dtype == torch.float32
+    assert not hasattr(model, "_precision_after_geometry")
+    assert certify(net, graph, method="trace").evidence["output_dtypes"]["Fa"] == "torch.float64"
+    batch = _prepare(graph, *_format(net), None)
+    batch["offsets"] = batch["offsets"].float()
+    with pytest.raises(ValueError, match="offsets"):
+        net(batch)
+    # Promotion follows the boundary marker on the private copy.
+    assert net.double()._precision_after_geometry.dtype == torch.float64
+
+
+def test_distance_policy_sums_both_coordinate_paths_and_rejects_rewritten_positions():
+    from enerzyme.certification import molecular_graph
+    from enerzyme.models.layers._base_layer import BaseFFCore
+    from enerzyme.models.layers.geometry import DistanceLayer
+    from enerzyme.models.layers.gradient import ForceLayer
+    from enerzyme.models.mp.rotation_precision import _input_policies
+
+    class PairEnergy(BaseFFCore):
+        def __init__(self):
+            super().__init__({"Dij", "Ra"}, {"E"})
+            self.scale = torch.nn.Parameter(torch.tensor(1., dtype=torch.float32))
+            self.build([DistanceLayer(), ForceLayer()])
+
+        def build(self, built_layers):
+            distance, force = built_layers
+            self.pre_sequence.append(distance)
+            self.post_sequence.append(force)
+
+        def get_output(self, Dij, Ra):
+            assert Dij.dtype == Ra.dtype == self.scale.dtype
+            return {"E": (self.scale * (Dij.sum() + Ra.square().sum())).reshape(1)}
+
+    model = PairEnergy().eval()
+    _, mixed, _ = list(_input_policies(model))[-1]
+    graph = molecular_graph(DATA)
+    x = graph["Ra"].requires_grad_()
+    result = mixed(graph)
+    assert result["Ra"] is x and graph["Ra"] is x
+    delta = x[1] - x[0]
+    pair = 2 * delta / delta.norm()
+    expected = torch.stack([pair, -pair]) - 2 * x.float().double()
+    torch.testing.assert_close(result["Fa"], expected, rtol=1e-14, atol=1e-14)
+    model._output_fields.add("Ra")
+    assert [name for name, *_ in _input_policies(model)] == ["fp32_fp64_inputs"]
+
+
+def test_geometry_boundary_preserves_nested_cloud_fields_and_protects_tied_weights():
+    from enerzyme import certify
+    from enerzyme.certification import molecular_graph
+    from enerzyme.models.mp.recipe.precision_report import _format, _prepare
+    from enerzyme.models.mp.rotation_precision import _identity, _input_policies
+    from ..recipe_models.test_recipe_tucip import tiny
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(175)
+        source = tiny(num_layers=1).float().eval()
+    original = _identity(source)
+    name, mixed, policy = list(_input_policies(source))[-1]
+    assert name == "fp32_fp64_geometry" and policy["layer"] == "CloudLiftLayer"
+    assert next(mixed.pre_sequence[0].parameters()).dtype == torch.float64
+    info = _identity(mixed)
+    assert info["dtype"] == info["graph_after_geometry"] == "torch.float32"
+    assert info["input_dtype"] == info["geometry_dtype"] == "torch.float64"
+    graph = molecular_graph(DATA)
+    captured = []
+    with mixed.embed.register_forward_pre_hook(lambda _, args: captured.append(args[0]["cloud_lift"])):
+        out = mixed(_prepare(graph, *_format(mixed), None))
+    assert "cloud_lift" not in out
+    h, v, _, centers, _, _, _, sites, *_ = captured[0]
+    assert h.dtype == v.dtype == centers.dtype == torch.float32
+    assert sites.i.dtype == torch.long
+    assert out["Fa"].dtype == torch.float64 and torch.isfinite(out["Fa"]).all()
+    trace = certify(mixed, graph, method="trace", split_vjp=True)
+    assert trace.status == "estimated"
+    assert trace.metadata["graph_after_geometry"] == trace.evidence["dtype"] == "torch.float32"
+    assert _identity(source) == original
+    source.tied = next(source.pre_sequence[0].parameters())
+    assert [name for name, *_ in _input_policies(source)] == ["fp32_fp64_inputs"]
+
+
+def test_input_candidates_are_opt_in_and_respect_downcast_and_autocast_guards():
+    from enerzyme.certification import load_model, molecular_graph
+    from enerzyme.models.mp.rotation_precision import _candidates
+
+    model = load_model("schnet", init_seed=2, dtype=torch.float64)
+    assert not any(name.startswith("fp32") for name, *_ in _candidates(model, 0, False, True))
+    assert not any("input_dtype" in policy for _, _, policy in _candidates(model, 0, True))
+    with pytest.raises(ValueError, match="options"):
+        compile_rotation_precision(model, DATA, try_fp64_inputs=1, **OPTIONS)
+    mixed = next(m for name, m, _ in _candidates(model, 0, True, True) if name == "fp32_fp64_geometry")
+    with torch.autocast("cpu"), pytest.raises(ValueError, match="autocast"):
+        mixed(molecular_graph(DATA))
+    # Recalibrating must remove both markers before considering pure FP32.
+    single = next(m for name, m, _ in _candidates(mixed, 0, True) if name == "fp32")
+    assert not hasattr(single, "precision_input_dtype")
+    assert not hasattr(single, "_precision_after_geometry")
+
+
 def test_pilot_survivors_only_and_replay():
     model = Harmonic(fragile=True).eval()
     state = torch.get_rng_state()

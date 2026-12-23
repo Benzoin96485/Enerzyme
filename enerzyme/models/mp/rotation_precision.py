@@ -14,8 +14,8 @@ from .precision_core import core_regions
 from .precision_identity import numerical_target, options_digest, policy_digest, runtime
 from .precision_tables import _fp64_reductions, _restore_tables, _stored_double, rebuild_precision_tables
 from .recipe.precision_report import (
-    _check_seed, _control, _distance, _first_pose, _fixed_execution, _format, _fp64_fields, _fp64_mode,
-    _needs_split, _prepare, _run,
+    _check_seed, _control, _distance, _dtypes, _first_pose, _fixed_execution, _format, _fp64_fields, _fp64_mode,
+    _needs_split, _parameter_format, _prepare, _run,
 )
 from .recipe.rotation_risk import _check_frame_sampling, _events, _validate_limits, measure_rotation_risk, rotation_pairs
 
@@ -27,12 +27,13 @@ def _identity(model):
     from ...certification.inputs import model_digest
     from .nn.guards import can_inline
 
-    device, dtype = _format(model)
+    fmt = _format(model)
+    device = fmt[0]
     if any(t.device != device for t in (*model.parameters(), *model.buffers())):
         raise ValueError("All model tensors must be on the same device.")
     if any(not can_inline(m) for m in model.modules()):
         raise ValueError("Use a model without hooks or overridden forwards for precision replay.")
-    return dict(program=program_signature(model), options_sha256=options_digest(model), dtype=str(dtype),
+    return dict(program=program_signature(model), options_sha256=options_digest(model), **_dtypes(model, fmt),
                 test_mode=getattr(model, "test_mode", None),
                 tensors_sha256=model_digest(model),
                 config_sha256=getattr(model, "_certification_source", {}).get("config_sha256"),
@@ -50,13 +51,49 @@ def _local_plans(net):
         yield from (plan for plan in pair if plan is not None)
 
 
-def _candidates(model, max_local, allow_downcast):
+def _input_policies(low):
+    """Preserve graph inputs, optionally ending the wide path after geometry."""
+    from ..layers._base_layer import BaseFFCore
+    from .precision_regions import geometry_boundary
+
+    if not isinstance(low, BaseFFCore) or type(low).forward is not BaseFFCore.forward:
+        return
+    # Some pipelines cannot consume double inputs with single weights. Their
+    # pilot records the incompatibility and the remaining search continues.
+    mixed = _copy_model(low)
+    mixed.precision_input_dtype = torch.float64
+    yield "fp32_fp64_inputs", mixed, dict(input_dtype="torch.float64")
+    del mixed
+
+    if not geometry_boundary(low):
+        return
+    mixed = _copy_model(low)
+    mixed.precision_input_dtype = torch.float64
+    first = low.pre_sequence[0]
+    if any(t.is_floating_point() for t in (*first.parameters(), *first.buffers())):
+        mixed.pre_sequence[0] = _stored_double(first)[0]
+    # Follow an explicit promotion of the control without adding checkpoint keys.
+    marker = torch.empty(0, dtype=torch.float32, device=_format(low)[0])
+    mixed.register_buffer("_precision_after_geometry", marker, persistent=False)
+    yield "fp32_fp64_geometry", mixed, dict(
+        input_dtype="torch.float64", boundary="pre_sequence.0", layer=type(first).__name__,
+        geometry_dtype="torch.float64", graph_after_geometry="torch.float32",
+    )
+
+
+def _candidates(model, max_local, allow_downcast, try_fp64_inputs=False):
     yield "original", _copy_model(model), {}
-    _, dtype = _format(model)
-    if dtype == torch.float32 or allow_downcast:
+    _, input_dtype = _format(model)
+    if input_dtype == torch.float32 or allow_downcast:
         low = compile_layers(_copy_model(model).float(), enabled=False)
-        if dtype == torch.float64:
+        if hasattr(low, "precision_input_dtype"):
+            del low.precision_input_dtype
+            if hasattr(low, "_precision_after_geometry"):
+                del low._precision_after_geometry
+        if input_dtype == torch.float64:
             yield "fp32", low, {}
+        if try_fp64_inputs:
+            yield from _input_policies(low)
         for index, plan in enumerate(islice(_local_plans(low), max_local)):
             description = [r.describe(low) for r in plan]
             yield f"local_{index}", _install(_copy_model(low), plan), dict(regions=description)
@@ -66,7 +103,7 @@ def _candidates(model, max_local, allow_downcast):
     # Deployment policies evaluate learned embedding projections in
     # their new format. Only measurements pin the effective lookup.
     high = compile_layers(_stored_double(model)[0], enabled=False)
-    if dtype != torch.float64:
+    if _parameter_format(model)[1] != torch.float64:
         yield "fp64", high, {}
         # A prior execution may have mutated buffers. Do not let the
         # table policy inherit any state from the preceding pilot.
@@ -121,7 +158,8 @@ def _retrieve(model, design, entry):
     if order in design.get("quadrature_orders", ()):
         candidates = _refinements(model, [order])
     else:
-        candidates = _candidates(model, design["max_local"], design["allow_downcast"])
+        candidates = _candidates(model, design["max_local"], design["allow_downcast"],
+                                 design.get("try_fp64_inputs", False))
     for name, net, detail in candidates:
         if name == entry["name"] and detail == entry["policy"]:
             return net
@@ -193,7 +231,8 @@ def _identity_drift(candidate, reference, graphs, limits, fp64, fp64_mode):
 def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None, holdouts=(),
                                max_probability=.05, confidence=.95, pairs=None, screen_pairs=2,
                                seed=419, max_local=4, repeats=3, allow_downcast=True, min_latency_gain=0.,
-                               frame_sampling="all", fp64_tolerance=None, fp64_mode="model", quadrature_orders=()):
+                               frame_sampling="all", fp64_tolerance=None, fp64_mode="model", quadrature_orders=(),
+                               try_fp64_inputs=False):
     """Pick a low-latency inference policy subject to a joint rotation and drift risk budget.
 
     Pass an eval model, one graph or a collection of graphs, and nonnegative
@@ -228,7 +267,10 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     With min_latency_gain=0.05 the search prefers a qualifying original
     unless another qualifying policy lowers measured median latency by at
     least 5%. The timing margin is a preference, with no speed guarantee.
-    Inputs for the selected model must match its device and floating dtype.
+    With try_fp64_inputs also test FP64 graph inputs on FP32 pipelines.
+    One variant widens the first geometry layer and casts its output
+    graph to FP32. Construct inputs in selected_model.input_dtype if
+    present, otherwise in selected_model.dtype, on the selected device.
     """
     from ...certification.inputs import tensor_digest
 
@@ -242,7 +284,7 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
         raise ValueError("min_latency_gain must be a fraction in [0, 1).")
     if (torch.is_inference_mode_enabled() or not torch.is_grad_enabled()
             or type(max_local) is not int or not 0 <= max_local <= 128
-            or type(allow_downcast) is not bool
+            or type(allow_downcast) is not bool or type(try_fp64_inputs) is not bool
             or any(type(n) is not int or n < 1 for n in (screen_pairs, repeats))
             or (pairs is not None and (type(pairs) is not int or pairs < 1))):
         raise ValueError("Check precision search options and enable autograd.")
@@ -268,7 +310,8 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     # Separate deterministic streams. Never choose a policy or set a
     # threshold with validation poses and then reuse those as a pilot.
     validation_seed = seed ^ 0x5D723C19
-    design = dict(max_local=max_local, allow_downcast=allow_downcast, screen_pairs=screen_pairs,
+    design = dict(max_local=max_local, allow_downcast=allow_downcast, try_fp64_inputs=try_fp64_inputs,
+                  screen_pairs=screen_pairs,
                   min_latency_gain=min_latency_gain,
                   validation_seed=validation_seed, seed=seed, repeats=repeats,
                   confidence=confidence, max_probability=max_probability, thresholds=limits,
@@ -282,7 +325,8 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     result = dict(format=_FORMAT, status="unresolved", source=source, design=design, candidates=rows,
                   selected=None, scope=f"Fixed-graph inference. {scope} Statistical evidence only.")
     reference = _copy_model(model)
-    candidates = chain(_candidates(model, max_local, allow_downcast), _refinements(model, quadrature_orders))
+    candidates = chain(_candidates(model, max_local, allow_downcast, try_fp64_inputs),
+                       _refinements(model, quadrature_orders))
     for name, candidate, policy in candidates:
         row = dict(name=name, policy=policy)
         rows.append(row)

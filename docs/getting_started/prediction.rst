@@ -106,6 +106,10 @@ failing metrics. Replaying a policy never changes the checkpoint.
   trainer precision for reference labels. Test timing on your workload.
   The rotation risk applies to the graphs used for validation. It gives
   no guarantee for new configurations, preprocessing or output transforms.
+* If your input files preserve double precision, add ``--try-fp64-inputs``
+  to the selection command to try keeping coordinates in FP64 with a
+  primarily FP32 network. ``predict`` reads the selected input type
+  automatically. The predicted energy and forces can have different dtypes.
 
 Outputs
 -------

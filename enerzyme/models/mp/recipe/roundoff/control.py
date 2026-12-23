@@ -342,9 +342,10 @@ def estimate_roundoff(model, data, *, split_vjp=False, mode="trace", control=Non
     from copy import deepcopy
 
     from ...precision_identity import numerical_target
-    from ..precision_report import _aligned, _fixed_execution, _format
+    from ..precision_report import _aligned, _dtypes, _fixed_execution, _format, _parameter_format
 
-    fmt = device, dtype = _format(model)
+    fmt = _format(model)
+    device, dtype = _parameter_format(model)
     if dtype != torch.float32 or not torch.is_grad_enabled() or torch.compiler.is_compiling():
         raise ValueError("Estimate a CPU FP32 or CUDA FP32 trace in eager mode with gradients enabled.")
     if type(split_vjp) is not bool:
@@ -360,10 +361,12 @@ def estimate_roundoff(model, data, *, split_vjp=False, mode="trace", control=Non
     with _fixed_execution(fmt, models=models):
         candidate, low, high, frozen, stored, usage = control.stream(data)
 
+        output_dtypes = {k: str(candidate[k].dtype) for k in ("E", "Fa")}
+
         def members(out, *, promoted=False):
-            expected = torch.float64 if promoted else dtype
-            if any(out[k].dtype != expected or out[k].device != device for k in ("E", "Fa")):
-                raise ValueError(f"Expected energy and forces in {expected} on {device}.")
+            allowed = (torch.float64,) if promoted else (dtype, fmt[1])
+            if any(out[k].dtype not in allowed or out[k].device != device for k in ("E", "Fa")):
+                raise ValueError(f"Expected energy and forces in {allowed} on {device}.")
             e, f = _aligned(out, data["Ra"].shape, None)
             return dict(E=e, Fa=f)
 
@@ -374,8 +377,10 @@ def estimate_roundoff(model, data, *, split_vjp=False, mode="trace", control=Non
         def gaps(target):
             return {k: _difference(candidate[k], target[k]) for k in ("E", "Fa")}
 
-        result = dict(dtype=str(dtype), target=numerical_target(device), mode=mode, members=len(candidate["E"]),
+        result = dict(**_dtypes(model, fmt), target=numerical_target(device), mode=mode, members=len(candidate["E"]),
                       graph=stored.info, estimated=gaps(high))
+        if fmt[1] != dtype:
+            result["output_dtypes"] = output_dtypes
         if mode == "eager_trace":
             result.update(dispatch=gaps(low), refreshed_jit=control.info["refreshed_jit"])
         if "fixed_choices" in stored.info:
