@@ -287,7 +287,8 @@ Start with one small graph. A rigorous check can take minutes per frame.
    enerzyme certify equiformer_v2 --init-seed 105 --dataset water.extxyz \
      --method sensitivity --rotations 2
    enerzyme certify equiformer_v3 --init-seed 105 --dataset water.extxyz \
-     --method rigorous --bits 256 --observables Fa --tolerance Fa=1e-5
+     --method rigorous --bits 256 --observables Fa --tolerance Fa=1e-5 \
+     --output rigorous.jsonl
    enerzyme certify schnet --init-seed 105 --dataset water.extxyz \
      --method roundoff --bits 192 --elementary-units 4 \
      --adjoint-block-size 32
@@ -306,6 +307,23 @@ completes a right-handed frame. These rows specify an exact rotation
 even when the supplied numbers were rounded. The third row only keeps
 the conventional matrix shape. The replay computes fresh intervals.
 ``unsupported`` means a required rule, branch or layout is unavailable.
+
+Try a new rotation budget without another proof run.
+
+.. code-block:: bash
+
+   enerzyme audit reports rigorous.jsonl --rotation-budget Fa=1e-6
+   enerzyme audit reports rigorous.jsonl --frame 0 --rotation-budget Fa=1e-6
+
+In Python use ``report.compare_rotations({"Fa": 1.e-6})`` or
+``summarize_reports("rigorous.jsonl", rotation_budget={"Fa": 1.e-6})``.
+Read the new ``orbit`` result separately from the original status.
+For a saved bracket :math:`L\le D\le U` on the rotation diameter,
+:math:`U\le b` certifies the budget :math:`b`. Only :math:`L>b`
+proves a violation. Without a witness, :math:`L=0`. A missing proof
+on an unsupported frame stays unavailable. This operation only applies
+to ``rigorous`` reports. A different event in a statistical risk check
+requires fresh evidence.
 
 The roundoff example assumes a budget of four elementary-function units.
 It separates the observed gap, a conditional bound on the complete

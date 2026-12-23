@@ -252,9 +252,10 @@ def test_saved_report_integrity_is_checked_through_the_last_line(tmp_path, capsy
         assert capsys.readouterr().out == ""
 
 
-def test_standalone_and_partial_summaries_keep_separate_scopes(tmp_path):
+def test_standalone_and_partial_summaries_keep_separate_scopes(tmp_path, capsys):
     from enerzyme.certification import CertificationReport, read_reports, summarize_reports
     from enerzyme.certification.journal import _digest
+    from enerzyme.diagnostics.audit.reports import main
 
     path = tmp_path / "results.jsonl"
     standalone = certify("schnet", init_seed=105)
@@ -282,6 +283,27 @@ def test_standalone_and_partial_summaries_keep_separate_scopes(tmp_path):
     assert rigorous["checks"]["Fa"]["violated"]["first_frame"] == 2
     assert rigorous["maxima"]["Fa.upper"] == dict(value=.2, frame=1, count=2)
     assert rigorous["maxima"]["Fa.lower"] == dict(value=.12, frame=2, count=2)
+    original = path.read_bytes()
+    rotation = summarize_reports(path, rotation_budget={"Fa": .14})
+    outcomes = rotation["rotation_budget"]["Fa"]["orbit"]
+    assert outcomes == {"certified": dict(count=1, first_frame=2),
+                        "undetermined": dict(count=1, first_frame=1),
+                        "unavailable": dict(count=1, first_frame=0)}
+    assert rotation["checks"] == rigorous["checks"]
+    main([str(path), "--rotation-budget", "Fa=.14", "--json"])
+    assert json.loads(capsys.readouterr().out) == rotation
+    main([str(path), "--frame", "2", "--rotation-budget", "Fa=.14"])
+    text = capsys.readouterr().out
+    assert "orbit  certified" in text and "rounding is excluded" in text
+    main([str(path), "--frame", "2", "--rotation-budget", "Fa=.12", "--json"])
+    result = json.loads(capsys.readouterr().out)
+    assert result["rotation_budget"]["Fa"]["orbit"] == "undetermined"
+    assert result["report"]["status"] == "violated"
+    assert path.read_bytes() == original
+    with pytest.raises(SystemExit, match="2"):
+        main([str(path), "--error-budget", "Fa=.12", "--rotation-budget", "Fa=.14"])
+    with pytest.raises(ValueError, match="either"):
+        summarize_reports(path, error_budget={"Fa": .12}, rotation_budget={"Fa": .14})
     vjp = rows("vjp", [
         ("unknown", {"reverse_Fa": dict(observed=dict(resolved=False, frobenius=.01))}),
         ("conditional_on_saved_forward", {"reverse_Fa": dict(observed=dict(resolved=True, frobenius=.005),
@@ -297,6 +319,23 @@ def test_standalone_and_partial_summaries_keep_separate_scopes(tmp_path):
                                                         "undetermined": dict(count=1, first_frame=1)}
     with pytest.raises(ValueError, match="reverse_Fa"):
         summarize_reports(path, error_budget={"Fa": .005})
+
+
+def test_saved_rotation_budgets_preserve_exact_boundaries_and_reject_statistical_reuse():
+    from math import nextafter
+    from enerzyme.certification import CertificationReport
+
+    r = CertificationReport("rigorous", "bounded", "test", {"E": dict(lower=.1, upper=.2)})
+    assert r.compare_rotations({"E": .2})["E"]["orbit"] == "certified"
+    assert r.compare_rotations({"E": nextafter(.2, 0.)})["E"]["orbit"] == "undetermined"
+    assert r.compare_rotations({"E": .1})["E"]["orbit"] == "undetermined"
+    assert r.compare_rotations({"E": nextafter(.1, 0.)})["E"]["orbit"] == "violated"
+    for invalid in (None, [], {}, {"Fa": 1.}, {"X": 1}, {"E": -1}, {"E": float("nan")}, {"E": True}):
+        with pytest.raises(ValueError):
+            r.compare_rotations(invalid)
+    for method in ("sampled", "risk", "roundoff", "static"):
+        with pytest.raises(ValueError, match="rigorous"):
+            CertificationReport(method, "test", "test", r.checks).compare_rotations({"E": .2})
 
 
 def test_trace_budgets_separate_dispatch_and_total():

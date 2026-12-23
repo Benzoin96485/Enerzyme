@@ -68,6 +68,10 @@ def _compare_error(row, key, threshold):
 def budget(upper, threshold, pair=None):
     """Enclose a supremum. A replayed *lower* endpoint can disprove a tolerance."""
     lower = 0. if pair is None else pair[0]
+    return _orbit_budget(lower, upper, threshold)
+
+
+def _orbit_budget(lower, upper, threshold):
     if not 0 <= lower <= upper or not math.isfinite(upper):
         raise ArithmeticError("The replayed lower bound contradicts the orbit enclosure.")
     if threshold is None:
@@ -117,6 +121,31 @@ class CertificationReport:
             raise ValueError("Provide a nonempty mapping with fields from " + ", ".join(ERROR_FIELDS) + ".")
         return {key: dict(threshold=_gap(value), **_compare_error(self, key, value))
                 for key, value in limits.items()}
+
+    def compare_rotations(self, limits):
+        """Compare a saved real SO(3) diameter enclosure with new E or Fa limits.
+
+        The limits use model units on the original graph. A recorded lower
+        witness can prove a violation. Do not reuse confidence statements
+        from sampled or risk reports with different events.
+        """
+        if self.method != "rigorous":
+            raise ValueError("A saved rotation budget requires a rigorous report.")
+        if not isinstance(limits, dict) or not limits or not limits.keys() <= {"E", "Fa"}:
+            raise ValueError("Provide a nonempty mapping of E or Fa to rotation limits.")
+        results = {}
+        for key, value in limits.items():
+            threshold = _gap(value)
+            if self.status == "unsupported":
+                outcome = "unavailable"
+            elif key in self.checks:
+                item = self.checks[key]
+                lo, hi = _gap(item["lower"]), _gap(item["upper"])
+                outcome = _orbit_budget(lo, hi, threshold)["status"]
+            else:
+                raise ValueError(f"The report does not include {key}.")
+            results[key] = dict(threshold=threshold, orbit=outcome)
+        return results
 
     def summary(self):
         """Render the scope alongside the result, keeping diagnostics distinct."""

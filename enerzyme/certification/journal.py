@@ -108,15 +108,17 @@ def _metrics(report):
                 yield f"Fa.{part}.{suffix}", saved[part]["frobenius"]
 
 
-def summarize_reports(path, *, error_budget=None):
+def summarize_reports(path, *, error_budget=None, rotation_budget=None):
     """Count saved outcomes and locate peak errors in one pass with bounded memory.
 
     The maximum of a reported upper endpoint is not an observed maximum.
     No confidence statement is inferred across records. Counts refer only
     to the rows present, which can be a prefix of an interrupted run.
-    Pass error_budget to count the separate outcomes of
-    CertificationReport.compare_errors for each requested metric.
+    Use error_budget for arithmetic gaps or rotation_budget for rigorous
+    orbit enclosures. The original status counts remain unchanged.
     """
+    if error_budget is not None and rotation_budget is not None:
+        raise ValueError("Choose either an arithmetic error budget or a rotation budget.")
     statuses, fields, maxima = {}, {}, {}
 
     def count(counter, status, frame):
@@ -130,9 +132,14 @@ def summarize_reports(path, *, error_budget=None):
                            first_frame=frame, statuses=statuses, checks=fields, maxima=maxima,
                            request_sha256=meta.get("request_sha256"))
         count(statuses, report.status, frame)
-        if error_budget is not None:
-            comparisons = summary.setdefault("error_budget", {})
-            for key, entry in report.compare_errors(error_budget).items():
+        if error_budget is not None or rotation_budget is not None:
+            if rotation_budget is not None:
+                comparisons = summary.setdefault("rotation_budget", {})
+                entries = report.compare_rotations(rotation_budget)
+            else:
+                comparisons = summary.setdefault("error_budget", {})
+                entries = report.compare_errors(error_budget)
+            for key, entry in entries.items():
                 threshold = entry.pop("threshold")
                 field = comparisons.setdefault(key, {"threshold": threshold})
                 for scope, outcome in entry.items():
