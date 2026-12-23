@@ -186,3 +186,70 @@ def test_six_latitude_moment_matches_full_product_tensor(normalization):
     site = dict(exact_through=5, frame="sphere", grid=dict(family="equiangular", resolution=[6, 7]))
     with ctx.workprec(128):
         assert 2 * diff.norm().item() == pytest.approx(float(_quadratic_alias(site, normalization)), abs=2e-14)
+
+
+def test_moment_residual_contains_missing_mass_and_the_six_point_degree_four_defect():
+    from flint import arb, ctx
+
+    from enerzyme.models.mp.recipe.spherical_moments import _residual, comparison
+
+    with ctx.workprec(192):
+        rule, mass, negative, degree, eta = comparison(6)
+        # The six axes have zero harmonic moments through order three.
+        # The degree-four addition theorem gives 9*(1+2*P4(0))/3.
+        assert degree == 4 and negative == 0
+        assert float(mass) == pytest.approx(1.)
+        assert float(eta) == pytest.approx((21/4)**.5, rel=1.e-14)
+        assert _residual(rule, 3) < arb("1e-14")
+        damaged = [(*row[:3], row[3]/2) for row in rule]
+        assert abs(float(_residual(damaged, 3))-.5) < 1.e-14
+
+
+@pytest.mark.parametrize("precision", [3, 5, 9, 13, 17, 25, 31])
+@pytest.mark.parametrize("norm", ["component", "norm"])
+def test_lebedev_pair_on_the_actual_normalized_nodes_including_signed_rules(precision, norm):
+    from enerzyme.models.ff import build_model
+    from ..certification.test_model_symmetry import _entry
+
+    entry = _entry("dpa4")
+    params = entry["build_params"]
+    for name in ("first", "second"):
+        for op in params["recipe"]["blocks"][name]["ops"]:
+            if op[1] == "s2_grid":
+                op[3].update(precision=precision, normalization=norm, table_dtype="float64")
+    model = build_model("recipe", entry["layers"], params, verbose=0).double().eval()
+    site = analyze_symmetry(model, spherical_radius=1.)["spherical_quadrature"]["1.first.coefficients"]
+    assert site["exact_through"] == precision
+    bound = site["silu_bound"]
+    assert bound["status"] == "bounded"
+    assert "ideal_lower" not in bound["witness"]
+    assert bound["witness"]["reference_lower"] >= 0.
+    moments = bound["moments"]
+    assert (moments["negative_mass"] > 0) == (precision in (13, 25))
+    assert moments["total_variation"] >= 1. - 1.e-14
+    assert max(bound["value_degree"], bound["jacobian_degree"])*2+2 <= moments["degree"]
+    if precision > 3:
+        assert 0 < moments["residual"] < 1.e-11
+    if precision >= 17:
+        assert bound["value_degree"] >= 7 and bound["value_bound"] < .01
+    assert bound["alias_value"] > 0 and bound["alias_jacobian"] > 0
+    fn = model.blocks[1].fn
+    _check(bound, fn.op_grid.matrix, fn.op_coefficients.matrix,
+           lambda a: a[:, :1] * torch.nn.functional.silu(a[:, 1:]), 2)
+
+
+def test_measured_lebedev_moments_pay_for_the_alias_of_an_unresolved_linear_map():
+    from enerzyme.models.mp.equivariant.s2.lebedev import S2LebedevProjector
+    from enerzyme.models.mp.recipe.spherical_silu import silu_bound
+
+    grid = S2LebedevProjector(2, 3, table_dtype=torch.double)
+    site = dict(frame="sphere", group="SO(3)", grid=dict(family="lebedev", points=6),
+                projection_band=2, exact_through=3)
+    values = {"project": dict(inputs=["activation"], literal=dict(normalization="component")),
+              "activation": dict(operation="silu", inputs=["grid"]),
+              "grid": dict(operation="s2_grid", inputs=["coefficients"])}
+    sphere = type("Sphere", (), dict(lmax=2))()
+    result = silu_bound(site, values, "project", sphere, (grid.to_grid_mat, grid.from_grid_mat), {}, 0.)
+    assert result["value_bound"] == 0
+    assert result["jacobian_bound"] >= result["alias_jacobian"] > 1
+    assert result["remainder_jacobian"] == 0

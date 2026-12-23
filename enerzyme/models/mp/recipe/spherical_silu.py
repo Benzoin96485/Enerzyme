@@ -8,6 +8,8 @@ from math import inf, isfinite, isqrt, nextafter
 
 from flint import arb, arb_mat, ctx
 
+from .spherical_moments import comparison
+
 
 def _up(x):
     """Enclose the positive endpoint even on conversion to binary64."""
@@ -46,10 +48,14 @@ def _lebedev():
         yield x, y, z, weights[k]
 
 
+def _measured_rule(grid):
+    return grid["family"] == "lebedev" and grid["points"] != 26
+
+
 def _reference(grid, normalization, local):
-    """Ideal rows and dual columns. The measure has total mass one."""
+    """Analytic rows and dual columns, including any signed weights."""
     if grid["family"] == "lebedev":
-        points = _lebedev()
+        points = comparison(grid["points"])[0] if _measured_rule(grid) else _lebedev()
         factors = [arb(1)]*3 if normalization == "norm" else [arb(i).sqrt() for i in (1, 3, 5)]
         dual = (3, 9, 15)
     else:
@@ -63,12 +69,17 @@ def _reference(grid, normalization, local):
     order = [0, 2, 6, 3, 7, 1, 5, 8, 4] if local else range(9)
     u = 1 / arb(3).sqrt()
     for x, y, z, weight in points:
-        if not weight > 0:
+        if not _measured_rule(grid) and not weight > 0:
             raise ValueError("Expected positive degree-two quadrature weights.")
         base = (u, x*u, y*u, z*u, x*z, x*y, (3*y*y - 1)*u/2, y*z, (z*z - x*x)/2)
         row = [base[i] * factors[isqrt(i)] for i in order]
         col = [r * weight * dual[isqrt(i)] for r, i in zip(row, order, strict=True)]
         yield row, col
+
+
+def _dual_norm(normalization):
+    # Supremum of the degree-scaled row, before quadrature weights.
+    return arb(105 if normalization == "norm" else 459).sqrt()
 
 
 def _tables(sampling, projection, grid, normalization, local):
@@ -81,6 +92,16 @@ def _tables(sampling, projection, grid, normalization, local):
     else:
         p = (4 * arb.pi()).sqrt()
         s, a = 3 / p, 1 / p
+    if _measured_rule(grid):
+        # Use the probability measure |w|/tau for discrete L2. Compared
+        # with the ideal Gram form, the squared response of a unit vector
+        # has degree at most four. Replacing w by |w| costs twice the
+        # negative mass. The analysis operator carries an extra tau.
+        _, tau, negative, _, eta = comparison(grid["points"])
+        h = _dual_norm(normalization)
+        err = eta + 2*negative
+        a = s.min(((a*a + err*s*s)/tau).sqrt())
+        p = (tau*h).min((tau*(p*p + err*h*h)).sqrt())
 
     def distance(exact, stored):
         return sum((v - arb(w)).abs_upper() ** 2 for v, w in zip(exact, stored, strict=True)).sqrt().upper()
@@ -239,6 +260,31 @@ def _terms(site, normalization, scales, r, scope, chain):
                 j = j.min(b*b/2)
         alias_v = alias_j = arb(0)
         rem_v, rem_j = 2*p*a*r*v.min(first), 2*p*a*j.min(first)
+        if gated and limit >= 8:
+            # Multiplication by the other half adds one polynomial
+            # degree. For each channel pair the two derivative errors
+            # form one row, with coefficients delta(y) and x*delta'(y).
+            d = (limit - 4) // 4
+            v, j = _tail(b, d)
+            gate_v = 2*p*a*r*v
+            gate_j = 2*p*a*(v*v + b*b*j*j).sqrt()
+            if gate_v.upper() < rem_v.upper():
+                rem_v, dv = gate_v, 2*d + 1
+            if gate_j.upper() < rem_j.upper():
+                rem_j, dj = gate_j, 2*d + 1
+    if _measured_rule(site["grid"]):
+        # Compare the projected polynomial (and each fixed unit tangent)
+        # with its SO(3)-equivariant integral. Parseval and Cauchy-Schwarz
+        # bound either orientation by the measured moment residual times
+        # the L2 norm of the integrand. Convert the chosen remainder's
+        # pointwise majorant back from weighted L2 by replacing a with s.
+        _, _, _, degree, eta = comparison(site["grid"]["points"])
+        if 2*max(dv, dj) + 2 > degree:
+            raise ValueError("Insufficient angular moments for this comparator.")
+        lip = _derivatives(chain, b, gated)[0]
+        error = 2*_dual_norm(normalization)*eta
+        alias_v += error*(lip*b + rem_v*s/(2*p*a))
+        alias_j += error*s*(lip + rem_j/(2*p*a))
     # Perturb the outer table, activation argument and inner table. All
     # interpolated arguments fit inside the enlarged ball.
     lip, h, _ = _derivatives(chain, (s + ds)*r, gated)
@@ -264,6 +310,10 @@ def _bound(site, sampling, projection, normalization, radius, scope, chain):
                   remainder_value=_up(rem_v), remainder_jacobian=_up(rem_j),
                   table_value=_up(table_v), table_jacobian=_up(table_j),
                   value_bound=_up(value), jacobian_bound=_up(jac))
+    if _measured_rule(site["grid"]):
+        _, tau, negative, degree, eta = comparison(site["grid"]["points"])
+        result["moments"] = dict(degree=degree, residual=_up(eta), total_variation=_up(tau),
+                                 negative_mass=_up(negative))
     if local:
         # Integrate the Jacobian comparator from zero: ||F-G|| <= R jac/2.
         # Both generators have norm M=2. This is per radian of gauge change.
@@ -311,11 +361,12 @@ def _witness(site, normalization, sampling, projection, radius, scope, chain):
 
     stored = lower(arb_mat(sampling.detach().tolist()), arb_mat(projection.detach().tolist()))
     rows, cols = zip(*_reference(site["grid"], normalization, local), strict=True)
-    ideal = lower(arb_mat(list(rows)), arb_mat(list(cols)).transpose())
+    reference = lower(arb_mat(list(rows)), arb_mat(list(cols)).transpose())
+    label = "reference_lower" if _measured_rule(site["grid"]) else "ideal_lower"
     return dict(status="local_counterexample" if stored > 0 else "inconclusive",
                 input_numerators=seed, input_scale=size, input_divisor=8, cos_sin=[3, 4, 5],
                 columns="first_per_half" if scope == "channel_pair" else "first",
-                stored_lower=stored, ideal_lower=ideal)
+                stored_lower=stored, **{label: reference})
 
 
 def silu_bound(site, values, key, sphere, tables, weights, radius):
@@ -325,8 +376,12 @@ def silu_bound(site, values, key, sphere, tables, weights, radius):
         raise ValueError("SiLU bounds require degree two and all orders on the sampled sphere.")
     normalization = values[key]["literal"].get("normalization")
     if grid["family"] == "lebedev":
-        if grid["points"] != 26 or site["frame"] != "sphere":
-            raise ValueError("Expected the world degree-seven Lebedev rule.")
+        if site["frame"] != "sphere" or normalization not in (None, "component", "norm"):
+            raise ValueError("Expected a world Lebedev rule with component or norm harmonics.")
+        if _measured_rule(grid):
+            # The degree is the measured comparator budget, independent
+            # of the ideal algebraic order used by the source checker.
+            site = dict(site, exact_through=comparison(grid["points"])[3])
     elif grid["family"] != "equiangular" or normalization not in ("component", "integral"):
         raise ValueError("Unsupported spherical table normalization.")
     if tables is None:
