@@ -46,6 +46,34 @@ def _check_frame_sampling(mode):
         raise ValueError("Choose frame_sampling='all' or 'uniform'.")
 
 
+def _trials(frames, layout, sampler, pairs, rng, early):
+    """Keep the same random experiment while limiting ATen graph recapture.
+
+    Decide the evaluation order from input layouts alone. Never select a
+    trace from a random pose. Each tile contains complete trials, sharing
+    the same two rotations across the specified frames within a trial.
+    """
+    order = range(frames)
+    if layout is not None and sampler is None:
+        order = sorted(order, key=layout.__getitem__)
+    start = 0
+    # Allow the first failure to discard a bad candidate immediately.
+    width = 1 if early or layout is None else 128
+    while start < pairs:
+        size = min(width, pairs-start)
+        poses = [(_haar(rng), _haar(rng)) for _ in range(size)]
+        if sampler is None:
+            work = ((i, k) for k in order for i in range(size))
+        else:
+            work = [(i, int(sampler.integers(frames))) for i in range(size)]
+            if layout is not None:
+                work.sort(key=lambda x: layout[x[1]])
+        yield start, poses, work
+        start += size
+        if layout is not None:
+            width = min(128, 8*width)
+
+
 def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, frame_sampling="all", fp64_mode="model"):
     """One independent pair per trial, testing every metric together.
 
@@ -57,6 +85,7 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, fra
     ref = _format(reference) if reference is not None else None
     check = any(k.startswith("fp64_") for k in thresholds)
     promoted, control = _control(model, graphs, check, fp64_mode, split_vjp=_needs_split(thresholds))
+    layout = promoted.layout_groups(graphs) if check and fp64_mode != "model" else None
     rng = torch.Generator().manual_seed(seed)
     # Local generators keep the pose stream identical across designs.
     # Draw with replacement so the failure indicators are iid under
@@ -69,32 +98,34 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, fra
     worst = {}
     members = None
     with _fixed_execution(fmt, ref, models=(model, reference, promoted)):
-        for index in range(pairs):
-            q1, q2 = _haar(rng), _haar(rng)
-            hit = set()
-            indices = range(len(graphs)) if sampler is None else (int(sampler.integers(len(graphs))),)
-            for frame in indices:
+        for start, poses, work in _trials(len(graphs), layout, sampler, pairs, rng, stop is not None):
+            hits = [set() for _ in poses]
+            for i, frame in work:
                 visits[frame] += 1
-                data = graphs[frame]
-                row, size = _pair(model, data, fmt, q1, q2, reference, ref, promoted=promoted)
+                row, size = _pair(model, graphs[frame], fmt, *poses[i], reference, ref, promoted=promoted)
                 if members is not None and size != members:
                     raise ValueError("The number of ensemble members changed between samples.")
                 members = size
                 for metric, limit in thresholds.items():
                     value = row[metric]
                     if value > limit:
-                        hit.add(metric)
-                    if value > maxima[metric] or metric not in worst:
+                        hits[i].add(metric)
+                    # Report the earliest pair and frame even if layouts ran out of order.
+                    previous = worst.get(metric)
+                    if (previous is None or value > maxima[metric]
+                            or (value == maxima[metric] and (start+i, frame) < (previous["pair"], previous["frame"]))):
                         maxima[metric] = value
-                        worst[metric] = dict(pair=index, frame=frame)
-            failures += bool(hit)
-            for metric in hit:
-                counts[metric] += 1
-            if hit and stop is not None and stop(failures):
+                        worst[metric] = dict(pair=start+i, frame=frame)
+            completed = start+len(poses)
+            for hit in hits:
+                failures += bool(hit)
+                for metric in hit:
+                    counts[metric] += 1
+            if any(hits) and stop is not None and stop(failures):
                 break
-    return dict(pairs=index+1, planned_pairs=pairs, seed=seed, frames=len(graphs),
+    return dict(pairs=completed, planned_pairs=pairs, seed=seed, frames=len(graphs),
                 frame_sampling=frame_sampling, frame_pairs=sum(visits), pairs_per_frame=visits,
-                complete=index+1 == pairs, failures=failures, thresholds=dict(thresholds),
+                complete=completed == pairs, failures=failures, thresholds=dict(thresholds),
                 exceedances=counts, maxima=maxima, worst=worst, force_norm="frobenius",
                 members=members, member_reduction="maximum_per_metric",
                 candidate=dict(**numerical_target(fmt[0]), dtype=str(fmt[1])), fp64_control=control,

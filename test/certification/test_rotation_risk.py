@@ -19,9 +19,9 @@ class Spring(torch.nn.Module):
     def forward(self, data):
         x = data["Ra"]
         y = x[..., 0] if self.anisotropic else x
-        energy = self.k * y.square().sum()
-        force, = torch.autograd.grad(energy, x, retain_graph=True)
-        return dict(E=energy.reshape(1), Fa=-force)
+        energy = (self.k * y.square().sum()).reshape(1)
+        force, = torch.autograd.grad(energy.sum(), x, retain_graph=True)
+        return dict(E=energy, Fa=-force)
 
 
 def graph(length=1.):
@@ -56,6 +56,43 @@ def test_stopped_prefix_has_no_confidence_claim():
     ordinary = measure_precision(model, graph(), **params)
     assert full["maxima"]["rotation_Fa"] == ordinary["observed"]["rotation_Fa"]["max"]
     assert full["probability_upper"] == 1.
+
+
+def _varying_graphs():
+    return [molecular_graph(dict(Ra=[[0., 0., j/5] for j in range(n)], Za=[1]*n))
+            for n in (2, 4, 7, 3, 6, 2, 5, 3)]
+
+
+@pytest.mark.parametrize("sampling", ["all", "uniform"])
+def test_grouped_replay_preserves_union_and_tie_order(sampling, monkeypatch):
+    from enerzyme.models.mp.recipe.roundoff.control import TraceControl
+
+    data = _varying_graphs()
+    model = Spring(anisotropic=True).float().eval()
+    params = dict(thresholds=dict(rotation_E=1., rotation_Fa=.7, fp64_E=1.e-8, fp64_reverse_Fa=1.e-5),
+                  pairs=16 if sampling == "all" else 137, seed=153, fp64_mode="trace", frame_sampling=sampling)
+    grouped = measure_rotation_risk(model, data, **params)
+    assert grouped["fp64_control"]["graphs"] <= (6 if sampling == "all" else 12)
+    assert grouped["fp64_control"]["checked_poses"] == grouped["frame_pairs"]
+    # A sufficiently large cache runs one pair at a time in input order.
+    monkeypatch.setattr(TraceControl, "capacity", len(data))
+    serial = measure_rotation_risk(model, data, **params)
+    for result in (grouped, serial):
+        result["fp64_control"].pop("graphs")
+    assert grouped == serial
+    assert grouped["worst"]["fp64_reverse_Fa"]["pair"] == 0  # all tied at zero
+    assert 0 < grouped["exceedances"]["rotation_E"] < params["pairs"]
+
+
+def test_grouped_rejection_finishes_the_first_trial_and_never_claims_a_limit():
+    data = _varying_graphs()
+    result = measure_rotation_risk(Spring(anisotropic=True).float().eval(), data, seed=53,
+                                   thresholds=dict(rotation_E=1.e-10, fp64_Fa=1.e-4), fp64_mode="trace",
+                                   early_reject=True)
+    assert result["pairs"] == result["failures"] == 1
+    assert result["pairs_per_frame"] == [1]*len(data)
+    assert result["probability_upper"] is None and not result["complete"]
+    assert result["fp64_control"]["graphs"] == 6
 
 
 def test_statistical_pass_is_not_a_worst_case_claim():

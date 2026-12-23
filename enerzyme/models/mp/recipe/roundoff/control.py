@@ -156,6 +156,8 @@ class TraceControl:
     argument so a second frame can have different offsets, species or edges.
     """
 
+    capacity = 4
+
     def __init__(self, model, graphs, fmt, *, mode="trace", split_vjp=False):
         if mode not in ("trace", "eager_trace"):
             raise ValueError("Use fp64_mode='trace' or 'eager_trace' for trace estimates.")
@@ -185,6 +187,13 @@ class TraceControl:
                                    "The difference includes changes in dispatch. "
                                    "eager_path_max records the largest observed gaps before promotion.")
             self.info["eager_path_max"] = dict(E=0., Fa=0.)
+
+    def layout_groups(self, graphs):
+        """Return stable group numbers only if input layouts exceed cache capacity."""
+        if len(self.sources) <= self.capacity:
+            return None
+        order = {key: i for i, key in enumerate(self.sources)}
+        return [order[self.layout[id(data)]] for data in graphs]
 
     def _build(self, data):
         from ..precision_report import _prepare
@@ -233,7 +242,7 @@ class TraceControl:
         if signature not in self.cache:
             # A size limit keeps a long, heterogeneous trajectory from
             # retaining one graph module for every edge count.
-            if len(self.cache) >= 4:
+            if len(self.cache) >= self.capacity:
                 self.cache.pop(next(iter(self.cache)))
             self.cache[signature] = self._build(self.sources.get(signature, data))
         program = self.cache[signature]

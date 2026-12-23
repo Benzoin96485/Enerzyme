@@ -289,6 +289,16 @@ calibration list then the holdout list. In Python use
 ``certify(..., method="risk")`` on a graph list or
 ``certify_frames(..., method="risk", joint=True)``.
 
+For trace comparisons with more than four input layouts, the
+statistical test processes up to 128 pairs together. It groups
+evaluations by layout and reuses a checked trace. This can help
+when the atom and edge counts vary. The same seed determines the
+frame draws, the rotation pairs and their original indices. A
+failure on multiple frames still counts once per pair. Early
+rejection checks the first pair and then complete groups of pairs.
+It can do extra work before rejecting a candidate. Each sampled
+pose must still pass the replay checks.
+
 Use the compiler from Python
 ----------------------------
 
