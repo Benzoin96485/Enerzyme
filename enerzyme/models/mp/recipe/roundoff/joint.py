@@ -65,7 +65,7 @@ class Joint(Linearized):
         slots = elementwise(lambda i, v, c: Slot(i, v, c.mid(), None), indices, intervals, nominal)
         # Ellipsoids also charge recentering via the radius of nominal.
         self.joint.refine(slots, residual+error, nominal, sources)
-        self.tape.enclose_difference(slots)
+        self.tape.enclose_difference(slots, limit_residual=True)
         return elementwise(_wrap, slots)
 
     def mul(self, x, y):

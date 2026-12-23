@@ -343,6 +343,45 @@ def test_dual_recentering_charges_interval_width_before_signed_cancellation():
         assert tape.dual_remainder.is_zero()
 
 
+@pytest.mark.parametrize("shape", [(), (2,)])
+def test_full_diameter_replaces_the_map_and_the_remainder_together(shape):
+    import numpy as np
+
+    from enerzyme.models.mp.recipe.roundoff.arithmetic import elementwise
+    from enerzyme.models.mp.recipe.roundoff.norms import Slot
+    from enerzyme.models.mp.recipe.roundoff.tape import Tape
+
+    # x in [-1,1]. The first coordinate y = -x admits the loose expansion
+    # y = 32x + r with |delta r| <= 66. Substituting a bound of 2 for
+    # |delta y| while keeping the map would cancel with the other path
+    # in y - 32x and yield 2 for a difference that can reach 66.
+    with flint.ctx.workprec(96):
+        arb = flint.arb
+        tape = Tape()
+
+        def record(name, local, radius, maps):
+            indices = tape.record(name, np.array(local, dtype=object), maps)
+            slots = elementwise(lambda i, r: Slot(i, arb(0, r), arb(0), None), indices, radius)
+            tape.enclose_difference(slots, limit_residual=True)
+            return slots
+
+        x = record("x", np.full(shape, arb(2)), arb(1), [])
+        local = np.full(shape, arb(0))
+        local.flat[0] = arb(66)
+        radius = np.full(shape, arb(32))
+        radius.flat[0] = arb(1)
+        y = record("y", local, radius, [(x, 32, None)])
+        z = record("z", np.full(shape, arb(0)), arb(33), [(y, 1, None), (x, -32, None)])
+        bounds, costs = tape.reverse(z)
+        assert 66 <= bounds.flat[0] < 66.000001
+        # A second component has y = 32x. Preserve its exact cancellation.
+        assert all(v.is_zero() for v in bounds.flat[1:])
+        assert 2 <= costs["y"] < 2.000001 and costs["x"] == 64
+        assert sum(int(mask.sum()) for mask in tape.stops.values()) == 1
+        with pytest.raises(ValueError, match="latest map"):
+            tape.enclose_difference(y, limit_residual=True)
+
+
 def test_square_uses_identical_operands_and_single_sided_remainders():
     from enerzyme.models.mp.recipe.roundoff.fx import array, balls
     from enerzyme.models.mp.recipe.roundoff.joint import Joint

@@ -612,6 +612,18 @@ The common constant cancels. The local difference then costs at most
 enclosure uses its full diameter. This also accounts for uncertainty
 lost when a primitive has no signed rule.
 
+Sometimes the remainder alone costs more than the diameter
+:math:`D_k` of the interval enclosing both executions of a component.
+In that case replace the entire expansion of its difference :math:`e_k`
+by :math:`|e_k|\le D_k`. Charge :math:`|m_k|D_k` for the combined
+midpoint dual, then set that component of the dual to zero before
+propagating to the inputs. The dual uncertainty is still charged as
+above. Keeping the linear map after this substitution could produce
+a false cancellation. Other components of the same tensor keep their
+signed maps. See ``joint_transfer.diameter_slots`` for the count of
+replacements. This decision is local and can lose useful cancellations
+elsewhere in the graph.
+
 * For :math:`(X+H)(Y+K)` use :math:`HY+XK` with residual :math:`HK`.
   Its absolute bound is :math:`|H||K|` with the same pointwise or
   matrix product.

@@ -54,6 +54,7 @@ class Tape:
         self.entries = []
         self.size = 1
         self.diameters = {}
+        self.stops = {}
         self.dual_remainder = arb(0)
         # Bound extra native matrix storage independently of the trace size.
         self._cache_entries = 2_000_000
@@ -74,10 +75,27 @@ class Tape:
         self.entries.append((slice(start, self.size), local, maps, site))
         return np.arange(start, self.size).reshape(local.shape)
 
-    def enclose_difference(self, slots):
-        """Save a uniform component bound for the two executions at this site."""
-        if slots.size:
-            self.diameters[slots.flat[0].index] = 2*max(v.ball.rad() for v in slots.flat)
+    def enclose_difference(self, slots, *, limit_residual=False):
+        """Use the intervals enclosing both executions at the just recorded site."""
+        if not slots.size:
+            return
+        start = slots.flat[0].index
+        if not limit_residual:
+            self.diameters[start] = 2*max(v.ball.rad() for v in slots.flat)
+            return
+        section, local, maps, site = self.entries[-1]
+        if section.start != start or slots.shape != local.shape:
+            raise ValueError("Expected the output slots of the latest map.")
+        diameter = elementwise(lambda v: 2*v.ball.rad(), slots)
+        self.diameters[start] = max(diameter.flat)
+        if maps:
+            # Bound the entire difference at a component if even its
+            # remainder costs more than the local interval diameter.
+            # Its incoming linear map must then be dropped as well.
+            stop = local > diameter
+            if stop.any():
+                self.stops[start] = stop
+                self.entries[-1] = (section, np.where(stop, diameter, local), maps, site)
 
     def reverse(self, outputs):
         """Component bounds and per-site contributions to the output L1 budget."""
@@ -113,6 +131,8 @@ class Tape:
                 cost += padding
                 charges[site] = charges.get(site, zero) + cost
                 bound += cost
+                if section.start in self.stops:
+                    dual = np.where(self.stops[section.start], zero, dual)
                 _push(pending, dual, maps)
             radii.append(bound.abs_upper())
         return array(radii).reshape(outputs.shape), charges

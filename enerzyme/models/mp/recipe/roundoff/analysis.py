@@ -260,6 +260,7 @@ def _joint_bounds(rounded, reference, actual, simulated, bounds):
 
     result = dict(status="conditional")
     detail = dict(interval=bounds, signed={}, largest_l1_contributions={}, dual_remainder_l1={},
+                  diameter_slots=sum(int(mask.sum()) for mask in rounded.tape.stops.values()),
                   sites=len(rounded.tape.entries), slots=rounded.tape.size-1)
     for k, ref, output, trace in zip(("E", "Fa"), reference, actual, simulated, strict=True):
         radii, charges = rounded.reverse(trace)
