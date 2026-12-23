@@ -213,6 +213,44 @@ Some frames can remain unvisited. Omit ``--frame-sampling uniform``
 to check every frame for every pair. A new grid can also change
 agreement with reference labels. Evaluate that separately before use.
 
+Check one frame against every rotation
+---------------------------------------
+
+The trained V2 example also supports a slower, fixed-graph calculation.
+Install the certification extra, use the CPU and keep the same validation
+file. This command tests a force budget of 0.001 kcal/mol/Å, divided
+by the training scale of 26.90404. The Frobenius norm covers all atoms.
+
+.. code-block:: bash
+
+   enerzyme certify audit-v2/model.yaml --checkpoint v2.pt --dataset audit-v2/validation.jsonl \
+     --method rigorous --frames 0 --bits 256 --observables Fa --search-rotations 128 \
+     --tolerance Fa=3.716913867916932e-5 --output original-bound.jsonl
+
+If the previous search selected a policy, repeat the calculation on
+that policy with a fresh output path.
+
+.. code-block:: bash
+
+   enerzyme certify audit-v2/model.yaml --checkpoint v2.pt --dataset audit-v2/validation.jsonl \
+     --method rigorous --frames 0 --bits 256 --observables Fa --search-rotations 128 \
+     --tolerance Fa=3.716913867916932e-5 --precision-policy v2-policy.json --output policy-bound.jsonl
+
+Multiply ``checks.Fa.lower`` and ``checks.Fa.upper`` by the training
+scale to recover kcal/mol/Å. The 128 trials help find a violating pair.
+The upper bound follows from interval propagation over all proper rotations
+of this one frame. It describes the real function with the stored weights
+and tables. See :doc:`recipe_grid_bounds` for its assumptions.
+
+On our fit, the original model gave a verified difference of about
+0.562 on frame zero, well above the budget. The policy using an integration
+order of 17 (18 by 18 points) passed the sampled check. Its verified
+interval, rounded outwards, was :math:`[1.164\,10^{-4}, 32.19]`, so the all-rotation result
+was ``undetermined``. Using the interpolation bound reduced the upper
+endpoint from 305.77 without changing a single prediction. Changing
+the grid itself moved the force by 0.14044 at the input pose. Keep
+that change separate from both rotation checks.
+
 Compare rotations and table construction
 ----------------------------------------
 

@@ -94,7 +94,7 @@ that pair. Only its lower endpoint bounds the orbit from below.
      - Earlier reverse upper
    * - V2, stored tables
      - 1.7800e-5
-     - 0.05855
+     - 0.05854
      - 5.803
    * - EFA, 6 directions
      - 2.0363e-2
@@ -160,27 +160,27 @@ alone places no limit on this quantity.
      - ``change.Fa``
    * - 6 / 6
      - Stored
-     - 0.05855
+     - 0.05854
      - 1.04e-5
      - 0
    * - 6 / 16
      - FP64
-     - 7.435e-3
+     - 7.433e-3
      - 1.70e-9
      - 4.86e-6
    * - 16 / 6
      - FP64
-     - 0.03788
+     - 0.03787
      - 1.05e-5
      - 3.67e-4
    * - 24 / 24
      - FP64
-     - 2.045e-11
+     - 3.956e-12
      - 5.95e-15
      - 3.68e-4
    * - 32 / 32
      - FP64
-     - 3.793e-12
+     - 3.792e-12
      - 5.77e-15
      - 3.68e-4
 
@@ -190,8 +190,8 @@ the sample maximum. Refining the local grid changes the predicted
 force more. The extra ``max_response`` pass also bounds the effect of
 differentiating the receiver maximum instead of holding it fixed.
 
-The default forward force bound is 12.14. Weighting the local errors
-by their effect on the scalar output gives 0.05855. The contributions
+The default forward force bound is 12.13. Weighting the local errors
+by their effect on the scalar output gives 0.05854. The contributions
 from normalization, receiver attention and local SiLU are about
 0.01545, 0.01565 and 0.01131 respectively, with the local SiLU
 remainder adding another 0.00105. Raising the interval precision from
@@ -204,11 +204,16 @@ the molecule and 0.03042 on the two-atom image. Keeping signed
 Jacobians through the grid and normalizations lowered those bounds
 to 0.06800 and 0.01942. Sharing one Cartesian displacement across
 channels and enclosing the radial and perpendicular terms together
-gives 0.05855 and 0.01661. The gap to the verified witness remains
-large. The 24 / 24 grids give a forward bound of
-:math:`1.296\,10^{-7}` and a final bound of
-:math:`2.045\,10^{-11}`. The change of the prediction is much
-larger. Specify both tolerances before choosing a table.
+gives 0.05855 and 0.01661. Adding the interpolation remainder from
+:doc:`recipe_grid_bounds` tightens the first result by just 0.0016%.
+The gap to the verified witness remains large.
+
+For the 24 / 24 grids this same proof change reduces the forward bound
+from :math:`1.296\,10^{-7}` to :math:`2.040\,10^{-9}` and the final
+bound from :math:`2.045\,10^{-11}` to :math:`3.956\,10^{-12}`.
+Both calculations use identical network outputs. Changing the grids
+themselves moves the prediction by much more. Specify both tolerances
+before choosing a table.
 
 These are controlled changes to the checkout's **explicit recipe**.
 A named preset can have different weights or options. To search
