@@ -8,10 +8,12 @@ pass needs neither saved numerical operands nor observed adjoint caps.
 
 from flint import arb
 import numpy as np
+import torch
 
 from .arithmetic import _sigmoid, array, elementwise
 from .ellipsoids import Ellipsoids
 from .fx import _shifted_exp
+from .groups import mask_limits, selection_comparisons
 from .lengths import Lengths
 from .linearized import Linearized, _Operand, _wrap
 from .norms import Slot
@@ -32,14 +34,49 @@ class Joint(Linearized):
 
     def run(self, x):
         self.tape = Tape()
+        self.selections = selection_comparisons(self.module.graph.nodes, self.mutated)
+        self.possible = {}
+        self.selection_hulls = []
         self.joint = Ellipsoids(self.block_size, whole_axes=True)
         self.lengths = Lengths(self.module.graph.nodes, self.mutated)
         return super().run(x)
 
     def run_node(self, n):
         self.site = n.name
+        self.node = n
         result = super().run_node(n)
         return self.lengths.refine(self, n, result, _Operand)
+
+    def call_function(self, target, args, kwargs):
+        n = self.node
+        if n in self.selections:
+            op = target._schema.name.split("::")[1]
+            x, threshold = self.initialized_args(op, args)
+            lower, upper = mask_limits(op, x, self.scalar(threshold))
+            if not np.array_equal(lower, upper):
+                self.possible[n] = upper
+            return lower
+        if target == torch.ops.aten.logical_and_.default:
+            a, b = n.args
+            if a in self.possible or b in self.possible:
+                # Save the possible truths before the base interpreter
+                # intersects the two lower masks in place.
+                self.possible[n] = self.possible.get(a, args[0]) & self.possible.get(b, args[1])
+        if target == torch.ops.aten.where.self and n.args[0] in self.possible:
+            lower, a, b = self.initialized_args("where", args)
+            upper = self.possible[n.args[0]]
+            if not np.array_equal(lower, upper):
+                self.selection_hulls.append(n.name)
+
+                def choose(lo, hi, left, right):
+                    # Only a definite choice retains a signed source.
+                    value = left if lo else right if not hi else left.union(right)
+                    if not value.is_finite():
+                        raise ValueError("Nonfinite masked value selected.")
+                    return value
+
+                return elementwise(choose, lower, upper, a, b)
+        return super().call_function(target, args, kwargs)
 
     def _record(self, value, nominal, residual, sources, *, error=None, depth=1, difference=None):
         value = array(value)

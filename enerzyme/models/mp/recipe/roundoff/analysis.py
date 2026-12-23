@@ -534,6 +534,7 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
             if joint_block_size:
                 report["propagated"]["ellipsoids"] = rounded.joint.stats()
                 report["propagated"]["regularized_lengths"] = rounded.lengths.sites
+                report["propagated"]["selection_hulls"] = rounded.selection_hulls
             report["propagated"]["softplus_hulls"] = rounded.softplus_hulls
             report["propagated"]["verified_maximum_masks"] = rounded.verified_masks
             report["propagated"]["reduced_guards"] = rounded.reduced_guards

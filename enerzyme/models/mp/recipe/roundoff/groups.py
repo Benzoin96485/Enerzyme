@@ -1,5 +1,6 @@
-"""Preserve identities across maxima, minima and normalized dot products."""
+"""Relate comparisons to their consumers, extrema and normalized dot products."""
 
+import math
 import operator
 
 import numpy as np
@@ -8,36 +9,51 @@ import torch
 from .arithmetic import definite
 
 
+def _real(node):
+    return (isinstance(node, torch.fx.Node)
+            and getattr(node.meta.get("val"), "dtype", None) in (torch.float32, torch.float64))
+
+
+def _predicate(node, mutated):
+    aten = torch.ops.aten
+    comparisons = (aten.eq.Scalar, aten.ne.Scalar, aten.lt.Scalar, aten.le.Scalar, aten.gt.Scalar, aten.ge.Scalar)
+    return (isinstance(node, torch.fx.Node) and node.target in comparisons and not node.kwargs
+            and _real(node.args[0]) and node.args[0] not in mutated
+            and type(node.args[1]) in (int, float) and math.isfinite(node.args[1]))
+
+
 def reduced_comparisons(nodes, mutated):
     """Find scalar predicates observable only through monotone Boolean reductions."""
     aten = torch.ops.aten
-    comparisons = (aten.eq.Scalar, aten.ne.Scalar, aten.lt.Scalar, aten.le.Scalar, aten.gt.Scalar, aten.ge.Scalar)
 
     def reduction(user, node):
         op = user.target
         return (isinstance(op, torch._ops.OpOverload) and op.overloadpacket in (aten.all, aten.any)
                 and not op._schema.is_mutable and user.args[0] is node and user.all_input_nodes == [node])
 
-    return {n for n in nodes if n.target in comparisons and n.users and n not in mutated and not n.kwargs
-            and type(n.args[1]) in (float, int) and n.args[0] not in mutated
-            and getattr(n.args[0].meta.get("val"), "dtype", None) in (torch.float32, torch.float64)
+    return {n for n in nodes if _predicate(n, mutated) and n.users and n not in mutated
             and all(reduction(u, n) for u in n.users)}
 
 
-def reduced_mask(op, x, threshold, users):
-    """Use a representative mask only if both extrema give the same result at every use."""
+def mask_limits(op, x, threshold):
+    """Return the certain and possible true entries of a real comparison."""
     opposite = {"lt": "ge", "le": "gt", "gt": "le", "ge": "lt"}
 
     def limits(t):
         if not t.is_finite():
-            raise ValueError("Unproved finiteness in a reduced interval guard.")
+            raise ValueError("Unproved finiteness in an interval guard.")
         if op == "eq":
             return t == threshold, t.overlaps(threshold)
         if op == "ne":
             return not t.overlaps(threshold), not (t == threshold)
         return getattr(operator, op)(t, threshold), not getattr(operator, opposite[op])(t, threshold)
 
-    lower, upper = (np.asarray(t, dtype=bool) for t in np.frompyfunc(limits, 1, 2)(x))
+    return tuple(np.asarray(t, dtype=bool) for t in np.frompyfunc(limits, 1, 2)(x))
+
+
+def reduced_mask(op, x, threshold, users):
+    """Use a representative mask only if both extrema give the same result at every use."""
+    lower, upper = mask_limits(op, x, threshold)
     if np.array_equal(lower, upper):
         return lower, False
     for user in users:
@@ -45,6 +61,29 @@ def reduced_mask(op, x, threshold, users):
         if not torch.equal(a, b):
             raise ValueError("Undecided reduced interval guard.")
     return lower, True
+
+
+def selection_comparisons(nodes, mutated):
+    """Find private masks used only to select between already computed real values."""
+    aten = torch.ops.aten
+
+    def selects(mask):
+        return mask.users and all(
+            u.target == aten.where.self and not u.kwargs and u.args[0] is mask and u not in mutated
+            and _real(u) and all(_real(v) for v in u.args[1:]) for u in mask.users)
+
+    result = set()
+    for n in nodes:
+        if _predicate(n, mutated) and n not in mutated and selects(n):
+            result.add(n)
+        # The backward of clamp intersects two comparisons in place.
+        # The written operand must be fresh, with no aliases or other reads.
+        if n.target == aten.logical_and_.default and not n.kwargs and selects(n):
+            a, b = n.args
+            if (a is not b and _predicate(a, mutated) and _predicate(b, mutated) and b not in mutated
+                    and list(a.users) == list(b.users) == [n]):
+                result.update((a, b))
+    return result
 
 
 def _origin(node, mutated):

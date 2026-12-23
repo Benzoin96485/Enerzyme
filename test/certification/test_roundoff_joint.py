@@ -470,3 +470,81 @@ def test_joint_grouped_energy_and_executed_vjp(dtype):
     assert report["propagated"]["status"] == "conditional"
     for k in ("E", "Fa"):
         assert report["propagated"][k]["frobenius"] >= report["observed"][k]["frobenius_lower"]
+
+
+@pytest.mark.parametrize("predicate", [
+    lambda x: x >= -1., lambda x: x < 1., lambda x: x == -1., lambda x: x != 1.,
+    lambda x: (x >= -1.).logical_and_(x <= 1.),
+])
+def test_private_mask_encloses_both_branches_and_all_readers(predicate):
+    from enerzyme.models.mp.recipe.roundoff.fx import array
+    from enerzyme.models.mp.recipe.roundoff.joint import Joint
+    from enerzyme.models.mp.recipe.roundoff.linearized import _Cell
+
+    def expression(x):
+        mask = predicate(x)
+        a, b = 2*x, x[:1].T+.25
+        return torch.where(mask, a, b), torch.where(mask, b, a)
+
+    x = torch.tensor([[-1.], [0.], [1.], [2.]])
+    graph = make_fx(expression)(x)
+    with flint.ctx.workprec(192):
+        engine = Joint(graph, x.dtype, 4, 2)
+        wide = array([[flint.arb(t, .125 if abs(t) == 1 else 0)] for t in (-1, 0, 1, 2)])
+        outputs = engine.run(wide)
+        assert len(engine.selection_hulls) == 2
+        for out in outputs:
+            assert isinstance(out[1, 0], _Cell) and isinstance(out[3, 0], _Cell)
+            assert any(type(v) is flint.arb for v in out.flat)
+        bounds = [engine.reverse(out)[0] for out in outputs]
+        for u, v in product((-.125, 0, .125), repeat=2):
+            point = x+torch.tensor([[u], [0.], [v], [0.]])
+            for k, y in enumerate(expression(point)):
+                delta = (y-expression(x)[k]).abs()
+                for i in range(len(x)):
+                    assert outputs[k][i, 0].contains(y[i, 0].item())
+                    assert bounds[k][i, 0] >= delta[i, 0].item()
+
+
+@pytest.mark.parametrize("leak", ["output", "alias", "before_write", "after_write"])
+def test_undecided_mask_cannot_escape_a_private_selection(leak):
+    from enerzyme.models.mp.recipe.roundoff.fx import array
+    from enerzyme.models.mp.recipe.roundoff.joint import Joint
+
+    def expression(x):
+        mask = x >= -1.
+        extra = mask.clone() if leak == "before_write" else mask
+        if leak in ("before_write", "after_write"):
+            mask = mask.logical_and_(x <= 1.)
+        if leak == "alias":
+            extra = mask.view(-1)
+        return torch.where(mask, x, -x), extra
+
+    with flint.ctx.workprec(192):
+        graph = make_fx(expression)(torch.tensor([-1.]))
+        engine = Joint(graph, torch.float32, 4, 2)
+        with pytest.raises(ValueError, match="Undecided"):
+            engine.run(array([flint.arb(-1, .125)]))
+
+
+def test_possible_selection_rejects_infinite_padding():
+    from enerzyme.models.mp.recipe.roundoff.fx import array
+    from enerzyme.models.mp.recipe.roundoff.joint import Joint
+
+    def expression(x):
+        return torch.where(x < 0., torch.full_like(x, -torch.inf), x)
+
+    with flint.ctx.workprec(192):
+        graph = make_fx(expression)(torch.zeros(()))
+        engine = Joint(graph, torch.float32, 4, 2)
+        assert engine.run(array(flint.arb(0))).item().is_zero()
+        with pytest.raises(ValueError, match="Nonfinite masked"):
+            engine.run(array(flint.arb(0, .125)))
+
+
+def test_joint_clamp_vjp_charges_the_derivative_jump():
+    report = analyze(lambda x: torch.clamp(1.*x, -1., 1.), elementary_units=4, joint_block_size=2)
+    joint = report["propagated"]
+    assert joint["status"] == "conditional", joint
+    assert len(joint["selection_hulls"]) == 1
+    assert joint["Fa"]["max_abs"] >= 1

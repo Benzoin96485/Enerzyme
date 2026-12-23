@@ -272,6 +272,33 @@ comparisons resolved this way. Returning a component of the mask,
 selecting an ambiguous minimum index, or using an unresolved reduced
 result still requires a separate proof.
 
+**Private selections.** The joint pass also handles an ambiguous
+comparison when every use is a real ``where`` and both inputs have
+already been evaluated. For ``where(mask, a, b)`` with branch intervals
+:math:`A,B`, the output interval is
+
+.. math::
+
+   Y_i=\begin{cases}
+   A_i & l_i=1,\\
+   B_i & h_i=0,\\
+   \operatorname{hull}(A_i\cup B_i)& l_i=0,\ h_i=1.
+   \end{cases}
+
+The first two cases keep the signed dependence of the selected value.
+For an ambiguous entry the pass discards that dependence and charges
+the full diameter of :math:`Y_i` for the difference of two executions.
+For the backward pass of ``clamp``, a private in-place intersection of
+two fresh comparisons has bounds :math:`l_1\land l_2` and
+:math:`h_1\land h_2`. A derivative jump from zero to one can therefore
+cost one even for an arbitrarily small rounding perturbation.
+
+``selection_hulls`` lists the selections that required this enclosure.
+Both possible values must be finite. A mask that escapes through an
+alias, an index or a separate output still needs a definite result.
+The real reference must resolve its own branches, and this rule
+does not cover Python control flow.
+
 The norm pullback may divide by a saved zero norm and immediately
 overwrite the entire affected row. The interpreter checks that the
 quotient has a single reader and that the mask tests this same unmodified
