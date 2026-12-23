@@ -7,7 +7,7 @@ import torch
 from torch.fx.node import map_aggregate
 
 from . import choices
-from .trace import _Verify, checked_result, lift
+from .trace import _replay_difference, _Verify, checked_result, lift
 
 
 def _unfused_copy(model):
@@ -232,10 +232,9 @@ class TraceControl:
 
     @staticmethod
     def _verify(replay, actual):
-        if any(a.dtype != b.dtype or a.device != b.device or not torch.equal(a, b)
-               for a, b in zip(replay, actual, strict=True)):
-            raise _ReplayMismatch("The original ATen replay changed at this pose. "
-                                  "Check custom kernels, branch changes or nondeterministic operations.")
+        if difference := _replay_difference(replay, actual):
+            raise _ReplayMismatch(f"The original ATen replay changed at this pose. {difference} "
+                                  "Check JIT warm-up, custom kernels, branch changes or nondeterminism.")
 
     def compare(self, data, inputs):
         signature = self.layout[id(data)] if self.layout else _signature(data)

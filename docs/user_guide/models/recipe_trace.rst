@@ -76,6 +76,42 @@ inspect a few frames in Python without writing a report, use
    ):
        print(result.metadata["frame"], result.checks["Fa"]["frobenius"])
 
+When the first replay disagrees
+--------------------------------
+
+Check the field and the maximum absolute difference in the error.
+Compare several ordinary evaluations of the **same** pose, including
+the first call in a new process. Keep the model in evaluation mode and
+enable gradients for forces. A one-time change can come from a JIT
+execution plan. A persistent change can also indicate different
+branches, fused operations or nondeterministic reductions.
+
+One example arose in the EquFlash geometry check. This standalone
+control in a source checkout uses only torch and e3nn. Run each
+command in its own process.
+
+.. code-block:: bash
+
+   python scripts/audits/check_harmonic_vjp.py
+   python scripts/audits/check_harmonic_vjp.py --dtype float64
+   python scripts/audits/check_harmonic_vjp.py --disable-jit-optimizations
+
+For six fixed vectors :math:`x_i` and fixed incoming gradients
+:math:`v_i`, it compares :math:`Y_{\leq 3}(x_i/\|x_i\|)` and
+:math:`\nabla_{x_i}\langle v_i,Y_{\leq 3}(x_i/\|x_i\|)\rangle`.
+On one CPU thread with deterministic algorithms, PyTorch 2.13.0 and
+e3nn 0.5.6 or 0.5.9, all forward values agreed. At seed zero the largest
+first-to-second gradient change was :math:`1.91\times10^{-6}` in FP32
+and :math:`8.88\times10^{-16}` in FP64. It vanished in the FP32
+control with JIT optimizations off. The second and fourth evaluations
+agreed throughout. Other inputs can agree from the start.
+
+The check requires matching values and formats even for a small gap.
+If the target is steady-state execution, warm up the same model and
+force path explicitly before calling ``certify`` in Python. Record that
+choice. The result then covers the checked execution after warm-up.
+It does not establish a bound on the first call.
+
 Read the three numbers
 -----------------------
 

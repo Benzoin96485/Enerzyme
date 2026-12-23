@@ -13,6 +13,18 @@ import torch
 from torch.fx.node import map_aggregate
 
 
+def _replay_difference(replay, actual):
+    """Report the first disagreement without relaxing the equality check."""
+    for field, a, b in zip(("E", "Fa"), replay, actual, strict=True):
+        if (a.shape, a.dtype, a.device) != (b.shape, b.dtype, b.device):
+            return (f"{field} replay has {tuple(a.shape)}, {a.dtype} on {a.device}. "
+                    f"Expected {tuple(b.shape)}, {b.dtype} on {b.device}.")
+        if not torch.equal(a, b):
+            gap = (a.detach().double() - b.detach().double()).abs().max().item()
+            return f"{field} has a maximum absolute difference of {gap:.6g}."
+    return None
+
+
 def _node_format(node):
     """A forward or backward ATen instruction has at most one real result format."""
     formats = {t.dtype for t in torch.utils._pytree.tree_leaves(node.meta.get("val"))

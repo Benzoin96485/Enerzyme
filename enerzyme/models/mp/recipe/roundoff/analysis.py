@@ -71,6 +71,7 @@ def _capture(model, data):
     from torch.fx.experimental.proxy_tensor import make_fx
 
     from .choices import fix_choices
+    from .trace import _replay_difference
 
     def evaluate(x):
         out = model(dict(data, Ra=x))
@@ -85,8 +86,9 @@ def _capture(model, data):
     graph.recompile()
     fix_choices(graph, x)
     replay = graph(x)
-    if any(not torch.equal(v, w) for v, w in zip(actual, replay, strict=True)):
-        raise ValueError("The captured graph changed the energy or force.")
+    if difference := _replay_difference(replay, actual):
+        raise ValueError(f"The captured graph changed the energy or force. {difference} "
+                         "Check repeated evaluations, including the first call to any JIT kernels.")
     return graph, actual
 
 
@@ -98,7 +100,7 @@ def _saved_forward(graph, inputs, actual, *, caps=None):
     from .fx import Interpreter, balls
     from .groups import empty_maximum
 
-    from .trace import vjp_seed
+    from .trace import _replay_difference, vjp_seed
 
     nodes = list(graph.graph.nodes)
     seed = vjp_seed(graph)
@@ -134,8 +136,8 @@ def _saved_forward(graph, inputs, actual, *, caps=None):
             return result
 
     y = Capture(graph).run(inputs.detach().clone().requires_grad_())
-    if any(not torch.equal(a, b) for a, b in zip(y, actual, strict=True)):
-        raise ValueError("Saving forward operands changed the executed VJP.")
+    if difference := _replay_difference(y, actual):
+        raise ValueError(f"Saving forward operands changed the executed VJP. {difference}")
     return saved
 
 

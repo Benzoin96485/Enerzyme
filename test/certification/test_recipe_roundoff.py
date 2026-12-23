@@ -26,6 +26,18 @@ def _report(fn, values, **kwargs):
     return analyze_roundoff(model, {"Ra": torch.tensor([values], dtype=torch.double)}, **kwargs)
 
 
+def test_capture_reports_force_drift_even_when_the_energies_match():
+    calls = iter([1., 1. + 2.**-52])
+    with pytest.raises(ValueError, match="Fa has a maximum absolute difference of 2.22045e-16"):
+        _report(lambda x: next(calls) * x, [0., 0., 0.])
+
+
+def test_capture_rejects_same_values_in_a_different_format():
+    formats = iter([torch.float64, torch.float32])
+    with pytest.raises(ValueError, match=r"E replay has .*torch.float32.*Expected .*torch.float64"):
+        _report(lambda x: x.to(next(formats)), [1., 0., 0.])
+
+
 def test_internal_node_names_are_scoped_to_the_recorded_program():
     a = _report(lambda x: x.square(), [1.])
     b = _report(lambda x: x.square(), [2.], reverse_only=True)
