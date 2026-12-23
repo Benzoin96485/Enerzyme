@@ -5,16 +5,10 @@ from importlib.metadata import version
 import json
 from pathlib import Path
 
-import numpy as np
 from ase import Atoms
-from scipy.spatial.transform import Rotation
 
 from enerzyme.diagnostics.pretrained import RELEASE_DIGESTS, verify_release
-
-
-def poses(count):
-    yield np.eye(3)
-    yield from Rotation.random(count, random_state=419).as_matrix()
+from enerzyme.diagnostics.trajectory import measure_ase_rotations
 
 
 def fixture():
@@ -25,18 +19,9 @@ def fixture():
 
 
 def record(calculator, atoms, count):
-    xyz = atoms.positions.copy()
-    atoms.calc = calculator
-    e, f = [], []
-    for q in poses(count):
-        atoms.positions = xyz @ q
-        e.append(float(atoms.get_potential_energy()))
-        f.append(atoms.get_forces() @ q.T)
-    f = np.array(f)
-    delta = np.linalg.norm(f-f[0], axis=(1, 2))
-    return dict(E_eV=e, Fa_eV_per_A=f.tolist(), max_energy_eV=float(np.max(abs(np.array(e)-e[0]))),
-                max_force_eV_per_A=float(delta.max()), force_norm=float(np.linalg.norm(f[0])),
-                worst_rotation=int(delta.argmax()))
+    report = measure_ase_rotations(calculator, atoms, count)
+    return {k: report[k] for k in ("E_eV", "Fa_eV_per_A", "max_energy_eV", "max_force_eV_per_A",
+                                    "force_norm", "worst_rotation")}
 
 
 def main():

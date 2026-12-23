@@ -1,4 +1,4 @@
-"""Convert public molecular potentials and compare fixed poses and short trajectories."""
+"""Convert public potentials and check rotations, fixed poses or short trajectories."""
 
 import argparse
 from contextlib import nullcontext
@@ -87,7 +87,7 @@ def convert(args):
 def add_arguments(subparsers):
     parser = subparsers.add_parser("pretrained", description=__doc__, help=__doc__)
     parser.add_argument("--reader", type=Path, help="publisher environment's Python executable")
-    parser.add_argument("operation", choices=("convert", "record", "compare"))
+    parser.add_argument("operation", choices=("convert", "rotations", "record", "compare"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
     parser.set_defaults(pretrained_parser=parser)
 
@@ -125,7 +125,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         precision = nullcontext()
-        if args.action == "record":
+        if args.action in ("record", "rotations"):
             if args.backend == "enerzyme":
                 if not __package__:
                     parser.error("Run the Enerzyme backend without --reader.")
@@ -141,9 +141,18 @@ def main(argv=None):
                     import jax
 
                     precision = jax.enable_x64()
+            if args.action == "rotations":
+                if args.backend == "enerzyme":
+                    digest = hashlib.sha256()
+                    with Path(args.checkpoint).open("rb") as stream:
+                        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                            digest.update(chunk)
+                    args.checkpoint_sha256 = digest.hexdigest()
+                else:
+                    args.checkpoint_sha256 = RELEASE_DIGESTS[args.model]
         with precision:
             return args.func(args) or 0
-    except (OSError, ValueError, RuntimeError, TypeError, ImportError, KeyError, IndexError,
+    except (OSError, ValueError, RuntimeError, TypeError, ImportError, KeyError, IndexError, StopIteration,
             BadZipFile, EOFError, ArithmeticError) as exc:
         parser.error(str(exc))
 

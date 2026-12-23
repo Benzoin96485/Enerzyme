@@ -14,6 +14,7 @@ For a model or checkpoint, start with the installed commands. The [user guide](.
 | Inspect presets, kernels and compiler rules | `enerzyme audit --help` |
 | Import existing TeraChem labels | `enerzyme collect-terachem --help` |
 | Convert publisher weights and compare trajectories | `enerzyme pretrained --help` |
+| Compare rotations on one molecule across implementations | [`enerzyme pretrained rotations --help`](../docs/getting_started/pretrained_md.rst#check-rotations-before-a-long-simulation) |
 
 The following directories contain controlled experiments, upstream comparisons and maintenance tools. Run module commands from the repository root. Some publisher checks require a separate installation of the upstream package or an explicit path to a pinned source. Inspect the module's instructions before running it.
 

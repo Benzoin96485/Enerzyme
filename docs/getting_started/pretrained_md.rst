@@ -207,6 +207,69 @@ belong under ``Simulation.pretrained``, with MACE precision set by
 to calculators loaded from a training directory. See :ref:`public-md-preset-options`
 for the fallback behavior and options for comparing paths.
 
+.. _pretrained-rotation-check:
+
+Check rotations before a long simulation
+-----------------------------------------
+
+Start with a single molecule and the converted checkpoint. You can use
+the water example here or substitute a frame representative of your system.
+For MACE-POLAR-1-S, run
+
+.. code-block:: bash
+
+    enerzyme examples water.extxyz --output sample.extxyz
+    enerzyme pretrained rotations sample.extxyz --model mace-polar-1-s \
+      --checkpoint weights/mace-1s.pt --output small.json
+
+This evaluates the original pose and eight rotations on the CPU in
+double precision. Use ``--frame 2`` for the third structure in a file,
+or set ``--rotations``, ``--seed``, ``--device`` and ``--precision``
+explicitly. Use a nonperiodic molecule without constraints, applied
+fields or fixed directions. The default charge is zero and the default
+spin multiplicity is one. Set ``charge`` and ``multiplicity`` in the
+input file for other systems.
+
+To check a conversion, run the publisher's model in its reader environment
+first. Reuse that record with the converted weights. Here is an example
+for SO3LR-Tauri-M-2606 with three rotations.
+
+.. code-block:: bash
+
+    JAX_PLATFORMS=cpu enerzyme pretrained --reader .tauri-reader/bin/python \
+      rotations sample.extxyz --backend upstream --model so3lr-tauri-m-2606 \
+      --checkpoint so3lr-tauri-m-2606 --rotations 3 --output published.json
+    enerzyme pretrained rotations sample.extxyz --model so3lr-tauri-m-2606 \
+      --checkpoint weights/tauri.npz --rotations 3 --reference published.json \
+      --output converted.json
+    enerzyme pretrained rotations sample.extxyz --model so3lr-tauri-m-2606 \
+      --checkpoint weights/tauri.npz --rotations 3 --reference converted.json \
+      --precision mixed --output mixed.json
+
+Read the JSON report as two separate measurements.
+
+* ``max_energy_eV`` and ``max_force_eV_per_A`` compare each rotated pose
+  to the input. Pose zero is the input. The force value is the largest
+  Frobenius norm after rotating the forces back, across all atoms together.
+  ``worst_rotation`` indexes that pose in ``matrices``.
+* Under ``same_pose`` the two maxima compare the current run with
+  ``--reference`` on identical poses. A small rotation error alone says
+  little about whether changing precision or the field preserves the
+  original predictions. Check both numbers against your own tolerances.
+
+Each run needs a new output path. A comparison requires the same model
+name, atomic numbers, positions, charge, multiplicity, rotation count,
+seed and matrices. Each record stores all aligned forces and energies,
+so its size grows with the number of atoms and poses. The upstream Tauri
+reader uses the JAX platform selected in its environment. Use
+``JAX_PLATFORMS=cpu`` as above for a CPU comparison.
+
+For a custom ASE calculator, call
+``enerzyme.diagnostics.measure_ase_rotations(calculator, atoms)``.
+These observations cover only the tested poses. For a trainable Enerzyme
+stack, see :doc:`../user_guide/models/recipe_certification` for statistical
+and mathematical guarantees and their conditions.
+
 .. _polar-rotation-control:
 
 Compare the two MACE-POLAR fields

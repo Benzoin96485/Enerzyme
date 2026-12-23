@@ -35,6 +35,8 @@ For examples see :doc:`user_guide/models/recipe_certification`,
 
 .. autofunction:: enerzyme.diagnostics.benchmark_ase
 
+.. autofunction:: enerzyme.diagnostics.measure_ase_rotations
+
 Package reference
 -----------------
 

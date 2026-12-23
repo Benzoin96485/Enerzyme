@@ -127,6 +127,10 @@ Use your own model and data
   moving-average shapes before copying them. Non-finite values, including
   overflow on a requested cast, stop the check. If you intend to extend a
   species table, finish that transfer and save the new model first.
+* **Public molecular weights.** For a published MACE-POLAR-1 or
+  SO3LR-Tauri model, start with :ref:`pretrained-rotation-check`. It uses
+  the ASE calculator and can compare the publisher and Enerzyme at
+  the same poses. These measurements cover the sampled poses only.
 * **Custom model.** To try a standalone recipe, copy and check it locally.
 
   .. code-block:: bash
