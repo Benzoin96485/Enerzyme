@@ -548,3 +548,31 @@ def test_joint_clamp_vjp_charges_the_derivative_jump():
     assert joint["status"] == "conditional", joint
     assert len(joint["selection_hulls"]) == 1
     assert joint["Fa"]["max_abs"] >= 1
+
+
+@pytest.mark.parametrize("width", [2, 4, 8, 16])
+def test_singleton_gate_views_preserve_the_channel_partition_and_pullback(width):
+    from enerzyme.models.mp.recipe.roundoff.fx import balls
+    from enerzyme.models.mp.recipe.roundoff.joint import Joint
+
+    x = torch.arange(18, dtype=torch.float32).reshape(2, 9)/8
+
+    def evaluate(extra):
+        def expression(a):
+            y = a + .375
+            shape = y.shape + (1,)*extra
+            gate = (y - .5).reshape(shape)
+            signal = (y + .5).reshape(shape)
+            return (gate*signal).reshape_as(y)
+
+        engine = Joint(make_fx(expression)(x), x.dtype, 4, width)
+        output = engine.run(balls(x))
+        sizes = [v.slot.row.size for v in output.flat]
+        radii = [v.rad() for v in output.flat]
+        bounds = list(engine.reverse(output)[0].flat)
+        return sizes, radii, bounds
+
+    with flint.ctx.workprec(192):
+        direct = evaluate(0)
+        assert direct[0][0] == min(width, 9)
+        assert evaluate(1) == evaluate(2) == direct

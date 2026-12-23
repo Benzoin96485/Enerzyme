@@ -82,14 +82,15 @@ def _blocks(shape, width, sources, *, whole_axes=False):
 
     A transpose can leave a magnetic component or a singleton on the
     last axis. The saved-operand transfer fills blocks across trailing
-    axes. For a joint pass, fold an extra axis only if it fits intact,
+    axes. In the joint pass, trailing singleton axes leave the channel
+    partition unchanged. Fold additional axes only if they fit intact,
     keeping each group aligned with its repeated nonlinear operations.
     Both preserve the leading axis of a matrix or higher-rank tensor.
     """
     inner = shape[-1] if shape else 1
     span = inner
     for extent in reversed(shape[1:-1]):
-        if span >= width or (whole_axes and span * extent > width):
+        if span >= width or (whole_axes and span > 1 and span * extent > width):
             break
         span *= extent
     rows = [_source_rows(shape, *spec) for spec in sources]

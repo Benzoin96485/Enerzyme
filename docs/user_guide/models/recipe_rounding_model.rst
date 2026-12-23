@@ -613,10 +613,13 @@ share the arithmetic assumptions above. They have no hypothesis about
 the observed forward values. Add ``--adjoint-block-size`` separately to
 compare with the saved-operand experiment.
 
-The joint pass folds another trailing axis only when it fits in full
-within the block. It splits an innermost axis longer than the budget.
-For example, shape :math:`(6,8,5,1)` at width 32 gives 48 blocks
-of five. This keeps repeated groups aligned as their uncertainty
+The joint pass ignores trailing singleton dimensions when identifying
+the innermost channels. At width 32, both :math:`(6,64)` and
+:math:`(6,64,1)` give twelve blocks of 32. A view inserted to
+broadcast a gate therefore preserves the same directional information.
+The pass folds further axes only when they fit in full within the
+block. Shape :math:`(6,8,5,1)` at width 32 gives 48 blocks of five.
+This keeps repeated groups aligned as their uncertainty
 feeds later nonlinearities. The two passes record their partitions as
 ``whole_axes`` and ``contiguous`` under ``ellipsoids.partition``.
 Neither grouping assumes independence between blocks.
