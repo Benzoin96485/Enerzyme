@@ -4,21 +4,24 @@ Run from a checkout of ``main`` (it must import ``main``'s ``enerzyme``)::
 
     git worktree add ../enerzyme-main-ref main
     cd ../enerzyme-main-ref
-    PYTHONPATH=$PWD python <devel>/scripts/fixtures/make_main_fixtures.py --out <devel>/test/fixtures/main_legacy
+    PYTHONHASHSEED=0 PYTHONPATH="$PWD" python <devel>/scripts/fixtures/make_main_fixtures.py --out /new/path
 
-Every variant writes ``<name>.pt`` holding the trainer-format checkpoint
+Every variant writes ``<name>.pt.gz`` holding the trainer-format checkpoint
 (``model_state_dict``, ``ema_state_dict``, ``optimizer_state_dict``), the
 YAML-level config, the exact batched inputs, and reference outputs for the raw
 and EMA weights in float64 and float32, plus the parameters after one more
 optimizer step on a fixed loss. Variants marked ``muon`` also hold a
 ``muon_checkpoint`` trained with ``main``'s two-group Muon optimizer and the
-parameters after one more Muon step.
+parameters after one more Muon step. To record Muon steps for every
+selected variant, add ``--all-muon``. Use a separate directory for
+fresh runs. The original fixtures remain historical evidence.
 """
 import argparse
 import copy
 import gzip
 import io
 import os
+import random
 
 import numpy as np
 import torch
@@ -301,8 +304,16 @@ def build(cfg):
     return build_model(cfg["architecture"], copy.deepcopy(cfg["layers"]), copy.deepcopy(cfg["build_params"]), verbose=0)
 
 
-def generate(name, cfg, out_dir, seed):
+def _seed(seed):
+    # Legacy parameter initializers and attention matrices also consume
+    # the global NumPy stream independently of the geometry generator.
+    random.seed(seed)
+    np.random.seed(seed)
     torch.manual_seed(seed)
+
+
+def generate(name, cfg, out_dir, seed):
+    _seed(seed)
     rng = np.random.default_rng(seed)
     extra = cfg.get("extra_atomic", ())
     cs = cfg.get("with_charge_spin", False)
@@ -351,7 +362,7 @@ def generate(name, cfg, out_dir, seed):
     muon_ckpt = None
     if cfg.get("muon"):
         from enerzyme.tasks.optimizer import get_optimizer
-        torch.manual_seed(seed + 1)
+        _seed(seed + 1)
         muon_model = build(cfg).float()
         muon = get_optimizer("Muon", muon_model, {})
         for _ in range(3):
@@ -385,6 +396,8 @@ def generate(name, cfg, out_dir, seed):
         "test_batch": test_batch,
         "reference": ref,
         "torch_version": torch.__version__,
+        "generation": dict(seed=seed, muon_seed=seed + 1 if muon_ckpt is not None else None,
+                           numpy=np.__version__, python_hash_seed=os.environ.get("PYTHONHASHSEED")),
     }
     if muon_ckpt is not None:
         payload["muon_checkpoint"] = muon_ckpt
@@ -397,14 +410,21 @@ def generate(name, cfg, out_dir, seed):
     print(name, "ok", {k: tuple(v.shape) for k, v in ref["raw_fp64"].items()}, flush=True)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
     parser.add_argument("--only", default=None)
-    args = parser.parse_args()
-    for k, (name, cfg) in enumerate(sorted(variants().items())):
-        if args.only and name not in args.only.split(","):
+    parser.add_argument("--all-muon", action="store_true", help="also test Muon on each selected variant")
+    args = parser.parse_args(argv)
+    cases = variants()
+    selected = set(args.only.split(",")) if args.only is not None else set(cases)
+    if selected - cases.keys():
+        parser.error("Unknown variant. Choose from " + ", ".join(sorted(cases)))
+    for k, (name, cfg) in enumerate(sorted(cases.items())):
+        if name not in selected:
             continue
+        if args.all_muon:
+            cfg = dict(cfg, muon=True)
         generate(name, cfg, args.out, seed=1000 + k)
 
 

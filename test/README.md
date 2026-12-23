@@ -23,4 +23,17 @@ The complete suite includes compiler builds and optional hardware and upstream c
 | `parity`, `compatibility` | Independent numerical references and historical checkpoints |
 | `helpers`, `fixtures` | Shared test builders, reference implementations, data and archived measurements |
 
+## Repeat legacy optimizer checks
+
+The tracked checkpoints retain the original Muon trajectory for one variant per architecture. For a new test on every variant, use a separate checkout of the legacy source. Run these commands from the current checkout. Set `MAIN_TREE` to the absolute path of the legacy checkout. The comparison here used `b05ea1abb732ffab1cd0d93e284f24bdb9004c4d`.
+
+```bash
+driver="$PWD/scripts/fixtures/make_main_fixtures.py"
+reference="$(mktemp -d)"
+(cd "$MAIN_TREE" && PYTHONHASHSEED=0 PYTHONPATH="$PWD" python "$driver" --out "$reference" --all-muon)
+ENERZYME_MAIN_FIXTURES="$reference" PYTHONHASHSEED=1 python -m pytest -q test/compatibility/test_main_checkpoint_compat.py
+```
+
+These test fixtures contain pickled optimizer states. Only use trusted files you generated or verified. The generator seeds Python, NumPy, PyTorch and the separate molecular geometry generator. Keep the source hash seed fixed because the legacy model sums embeddings in set iteration order. Each saved trajectory records the seeds and library versions. The fresh comparison leaves the archived files unchanged.
+
 To find a moved test, use `git ls-files 'test/*/test_spookynet.py'` or search by test function with `python -m pytest test -k test_name`. Original benchmark metadata under `fixtures` records paths as of the measured revision. See the [source tools](../scripts/README.md) for current driver locations.

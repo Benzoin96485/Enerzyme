@@ -1,6 +1,7 @@
 """``main``-branch checkpoints of the four legacy Cores load and reproduce ``main``'s outputs.
 
-Fixtures come from ``scripts/fixtures/make_main_fixtures.py`` run on ``main``. Each
+Fixtures come from ``scripts/fixtures/make_main_fixtures.py`` run on ``main``.
+Use ENERZYME_MAIN_FIXTURES only for a trusted alternative local set. Each
 holds a trainer-format checkpoint (model, EMA, Adam state), the YAML model
 section, fixed inputs, and ``main``'s outputs; one fixture per architecture
 also holds a checkpoint trained with ``main``'s Muon setup. Loading goes through
@@ -24,7 +25,8 @@ from enerzyme.tasks.optimizer import get_optimizer
 from enerzyme.tasks.trainer import _load_state_dict
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FIXTURES = sorted(glob.glob(os.path.join(HERE, "fixtures", "main_legacy", "*.pt.gz")))
+DIRECTORY = os.environ.get("ENERZYME_MAIN_FIXTURES", os.path.join(HERE, "fixtures", "main_legacy"))
+FIXTURES = sorted(glob.glob(os.path.join(glob.escape(DIRECTORY), "*.pt.gz")))
 TARGETS = ("E", "Fa", "Qa", "Ea", "M2", "E_ele_a", "E_disp_a", "nh_loss")
 TOL = {torch.float64: 1e-10, torch.float32: 1e-6}
 
@@ -88,6 +90,27 @@ def case(request, tmp_path_factory):
 
 def test_fixtures_present():
     assert len(FIXTURES) >= 4, "main-branch fixtures are missing; run scripts/fixtures/make_main_fixtures.py"
+
+
+def test_fixture_selection_preserves_seeds_and_controls_extra_muon(tmp_path, monkeypatch):
+    from scripts.fixtures import make_main_fixtures as driver
+
+    seen = {}
+
+    def capture(name, cfg, out_dir, seed):
+        assert out_dir == str(tmp_path)
+        seen[name] = (seed, cfg.get("muon", False))
+
+    monkeypatch.setattr(driver, "generate", capture)
+    driver.main(["--out", str(tmp_path)])
+    name = "spookynet_ff02"
+    seed, enabled = seen[name]
+    assert not enabled
+    seen.clear()
+    driver.main(["--out", str(tmp_path), "--only", name, "--all-muon"])
+    assert seen == {name: (seed, True)}
+    with pytest.raises(SystemExit, match="2"):
+        driver.main(["--out", str(tmp_path), "--only", "missing"])
 
 
 def test_raw_weights(case):
