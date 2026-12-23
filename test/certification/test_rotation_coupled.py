@@ -106,3 +106,48 @@ def test_grid_reunites_with_scalar_and_skip_before_weighted_normalization(rotate
             assert norm(diff[0]*scale) <= r and norm(diff[1:]*scale) <= g
             r, g = paths.bound(weights)
             assert norm(diff[0]*scale) <= r and norm(diff[1:]*scale) <= g
+
+
+@pytest.mark.parametrize("channels", [3, 25])
+def test_motion_of_grid_jacobian_matches_autograd_including_sigmoid(channels):
+    from enerzyme.certification._orbit.ffn_grid import _motion
+    from enerzyme.certification._orbit.jets import Jet, Linear, activate, balls
+    from enerzyme.certification._orbit.network import degree_linear, product, scalar
+
+    rng = torch.Generator().manual_seed(16)
+
+    def draw(*shape):
+        return .2*torch.randn(*shape, generator=rng, dtype=torch.double)
+
+    x = draw(4, 9, channels)
+    up, down = draw(3, 8, channels), draw(3, 2, 4)
+    sample, project = draw(11, 9), draw(9, 11)
+    w, bias = draw(4, channels), draw(4)
+    degree = torch.tensor([0, 1, 1, 1, 2, 2, 2, 2, 2])
+
+    def block(t):
+        pair = torch.einsum("ijk,ik->ij", up[degree], t)
+        lft, rgt = (sample @ pair).chunk(2, dim=-1)
+        field = (project @ (lft*rgt))*torch.sigmoid(w @ t[0] + bias)
+        return torch.einsum("ijk,ik->ij", down[degree], field).flatten()
+
+    def jac(t):
+        return torch.autograd.functional.jacobian(block, t, create_graph=True).reshape(18, -1)
+
+    expected = torch.cat([torch.autograd.functional.jvp(jac, x[0], v)[1] for v in x[1:]])
+    with flint.ctx.workprec(160):
+        src = Jet(balls(x.numpy()))
+        affine = Linear(balls(w.numpy()), balls(bias.numpy()))
+        gate = activate(affine(scalar(src)), sigmoid=True)
+        expand = [Linear(balls(t.numpy())) for t in up]
+        contract = [Linear(balls(t.numpy())) for t in down]
+        pair = degree_linear(src, SimpleNamespace(bias=None), expand)
+        left, right = pair.part(slice(4)), pair.part(slice(4, None))
+        world = product(sample, project)
+        gain = _motion(world.tensor, expand, contract, left, right, gate, affine, world.split(pair))
+        assert flint.ctx.prec == 160
+        exact = float(torch.linalg.matrix_norm(expected, 2))
+        if channels == 3:
+            assert float(gain) == pytest.approx(exact, rel=1.e-12)
+        else:
+            assert float(gain) >= exact

@@ -610,6 +610,28 @@ the triangle inequality to every output block. With at most 24 input
 and output channels per component, also carry the full signed
 Jacobian across the additions. Its size is at most :math:`216\times216`.
 
+For the force, differentiate the same three terms of :math:`J`.
+For the two expansion arms use :math:`(h_g R)'` and
+:math:`(h_g L)'`. For the gate use
+
+.. math::
+
+   [h_g(1-h_g)T(L,R)]' = h_g(1-h_g)T(L,R)'
+       +(1-2h_g)h_g'T(L,R).
+
+Writing :math:`J_k=\partial_kJ`, the mixed term costs at most
+:math:`\|\sum_k J_k^\top J_k\|_2^{1/2}r`. The remaining sigmoid
+tangent after removing the linear term is at most
+:math:`uv/4+u^2\|z'\|/8` for logit :math:`z` with perturbation
+radii :math:`u,v`. This follows by bounding both the second and
+third sigmoid derivatives by :math:`1/4`. Also charge the change
+of the tensor on the moving expansion arms and the product of
+the two displacements. Only the optional mixed-term refinement
+uses at most 88 working bits, still with outward rounding. For wide
+maps the two arms are kept together per channel. When the number
+of hidden channels times the number of Cartesian coordinates
+exceeds 4096, the interpreter uses the separate product-rule bounds.
+
 Set :math:`\ell=C^\top Wu/d`, so that
 :math:`\beta=-\ell^\top\delta x+\rho`. The inverse-length remainder
 above bounds :math:`\rho` and its derivative. The full representation
