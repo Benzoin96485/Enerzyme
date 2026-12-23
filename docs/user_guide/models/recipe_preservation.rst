@@ -581,6 +581,30 @@ search budget is unchanged. Failed proofs, unhandled rule combinations
 and exhausted state or prefix budgets give an unknown count and a nonzero
 audit exit code. A separate successful block proof remains valid.
 
+For a reproducible comparison, run the command above and the search
+with ``--max-variants 128`` on the same installation. Compare rows by
+``family`` and ``model``. The snapshot below includes the named,
+inline and standalone programs supplied with the package.
+
+.. csv-table::
+   :header: "Family", "Programs", "Block states", "Candidates visited", "At cap", "Reachable alternatives"
+
+   Named,64,3066,2809,13,597396
+   Inline,67,4218,2941,9,2731964
+   Standalone,30,1376,422,1,869
+   Total,161,8660,6172,23,3330229
+
+The third column counts typed states across 529 blocks. All passed
+the local algebra and reverse checks. The bounded traversal checked
+the 161 static plans and 6,172 individual alternatives. On 138
+programs the candidate counts matched the exact counts. The other
+23 each emitted 128 alternatives and reported truncation.
+For example, the named EquiformerV3 has 331,775 reachable alternatives.
+The final column counts distinct graph identities within each program
+and sums those counts across programs. It measures the size of the
+search space. Timing, target lowering and numerical checks still
+require individual executions.
+
 Check a rewrite with several consumers
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

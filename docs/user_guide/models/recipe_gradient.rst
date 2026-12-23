@@ -282,6 +282,36 @@ grid values retain their local diagnostics.
   training batch. Evaluation uses fixed saved statistics. Effects of an
   update on the next batch lie outside this derivative.
 
+The packaged examples exercise all 286 instruction names. They yield
+2,008 distinct local cases. In this snapshot 1,941 passed all four
+actions, 37 had an unknown result, 22 had a violation and 8 needed
+an extra assumption. For the derivative alone, 2,000 have a reviewed
+rule and 8 have an additional condition. These counts describe the
+listed configurations. They do not cover every possible argument.
+
+To see which violations matter for a particular application, filter
+the case table by action. For example, this prints the two finite
+direction sums in EFA and SO3LR-EFA and the component shift before
+the XPaiNN norm.
+
+.. code-block:: python
+
+   import csv
+   import json
+
+   with open("cases.csv", newline="") as handle:
+       for case in csv.DictReader(handle):
+           for output in json.loads(case["contracts"]):
+               if output["rotation"] == "violated":
+                   print(case["file"], case["location"], output["reason"])
+
+Three local cases violate rotation, and twenty violate inversion.
+One violates both. The local table includes the optional XPaiNN
+definition. The default native preset audit excludes it. A failure
+at a model input, such as the interpretation of raw harmonics in
+AllScAIP, can also precede the first instruction. Check the complete
+preset as well as its local rules.
+
 For a structural negative control, ``test/recipes/test_recipe_contracts.py``
 changes a literal in one checked program for every public spelling.
 Additional tests exercise well-typed counterexamples including unequal
