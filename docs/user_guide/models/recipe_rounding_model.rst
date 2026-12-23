@@ -328,18 +328,8 @@ follows from this calculation.
 ``conditional_on_saved_forward`` uses the actual saved tensors as
 boundary conditions. It cannot certify a future forward evaluation.
 Dependency loss can make either bound too loose for a precision
-decision. For example, with four elementary units the pinned FP64
-EquiformerV3 control has a conditional force bound of about
-:math:`1.12\,10^{31}` in model units. The FP32 SchNet control now
-encloses 256 threshold crossings and gives about :math:`1.41\,10^{12}`.
-For the trained FP32 V3 ethanol example at validation offset zero, the
-row and ratio checks get past the earlier reverse product ``mul_78``.
-The first unresolved overflow check is now ``mul_110`` in the pinned
-CPU trace. It multiplies a reduced adjoint by the cube of a saved
-inverse. The force difference in the measured run is about
-:math:`3.09\,10^{-6}` in model units. The propagated result remains
-``unknown``. A possible interval overflow does not establish an
-overflow in an execution.
+decision. A possible interval overflow leaves the question open.
+For worked examples see :ref:`roundoff-coverage`.
 
 Track shared errors through the backward pass
 ----------------------------------------------
@@ -721,3 +711,91 @@ The small rational example visits every choice of positive or negative
 unit roundoff at eight sites. The length example does the same at
 eleven sites. The analytic residual inequalities also cover intermediate
 perturbations.
+
+.. _roundoff-coverage:
+
+How much does a finite bound tell us?
+--------------------------------------
+
+For a small example, install ``enerzyme[certification]`` and compare
+the following calculations on the same synthetic three-atom graph.
+The first fixes the saved operands. The second lets both passes vary.
+
+.. code-block:: bash
+
+   enerzyme audit roundoff schnet --atoms 3 --seed 42 --activation .02 \
+     --bits 192 --max-reference-bits 768 --elementary-units 4 \
+     --reverse-only --adjoint-block-size 64 > reverse.jsonl
+   enerzyme audit roundoff schnet --atoms 3 --seed 42 --activation .02 \
+     --bits 192 --max-reference-bits 768 --elementary-units 4 \
+     --joint-block-size 32 > joint.jsonl
+
+Each output line wraps a report with audit metadata. For example,
+
+.. code-block:: python
+
+   import json
+
+   with open("reverse.jsonl") as file:
+       row = json.loads(next(file))
+   check = row["report"]["checks"]["reverse_Fa"]
+   print("Observed upper endpoint", check["observed"]["frobenius"])
+   print("Conditional bound", check.get("conditional", {}).get("frobenius"))
+
+The following CPU results use PyTorch 2.13, FP32, native presets and
+the untrained weights and geometry seeds above. Each entry is a
+Frobenius norm in model units, rounded for display. The last column
+includes errors from the forward pass, so compare the **two reverse
+columns** to measure tightness.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Preset
+     - Observed reverse gap
+     - Reverse bound, saved operands
+     - Total force bound, both passes
+   * - SchNet
+     - 1.65e-7
+     - 6.39e-3
+     - 9.66e-3
+   * - PaiNN
+     - 7.04e-7
+     - 6.30e-3
+     - 5.77e-1
+   * - EquiformerV2
+     - 7.13e-7
+     - 6.93e-3
+     - Unknown
+   * - EquiformerV3
+     - 1.61e-7
+     - 4.16e-3
+     - 5.17e24
+
+Across 64 presets, plain reverse propagation at fixed saved values
+gave 59 finite bounds. Signed transfer with width 64 gave 64, with
+a median ratio of about 4,114 between the bound and the observed
+reverse gap. Allowing both passes to vary gave 21 finite bounds with
+plain propagation and 35 with joint blocks of width 32. In the latter
+run 28 remained unknown and SpinConv's forward trace stopped at an
+ambiguous angular bin. The counts concern one specific input per
+preset. Replacing ``schnet`` by ``--all`` is a long CPU experiment.
+
+As a trained example, consider EquiformerV3 on the first validation
+pose of the ethanol experiment, with block widths 32 in both modes.
+For FP32 the observed reverse gap was about 9.25e-7. Using signed
+transfer reduced the saved-operand bound from 1.27e8 to 2.85e-3.
+The observed total gap was about 3.09e-6 and the joint bound was
+9.41e8. The large gap between these quantities limits the usefulness
+of the conditional bound for choosing a precision. In the four poses
+at validation offsets 0, 17, 31 and 37, retaining FP64 inputs with
+FP32 weights reduced the observed total on all four. The observed
+reverse gap increased at offsets 17 and 31. Each policy is compared
+to its own real trace. Comparing the predictions of two policies
+also requires a common reference model.
+
+For a practical decision, check the execution on representative
+frames with :doc:`recipe_trace` and evaluate candidate policies on
+fresh inputs with :doc:`recipe_rotation_selection`. To compare
+several tolerances on saved ``certify`` results, see
+:ref:`saved-error-budget`.
