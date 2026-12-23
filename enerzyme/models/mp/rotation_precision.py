@@ -14,7 +14,7 @@ from .precision_core import core_regions
 from .precision_identity import numerical_target, options_digest, policy_digest, runtime
 from .precision_tables import _fp64_reductions, _restore_tables, _stored_double, rebuild_precision_tables
 from .recipe.precision_report import (
-    _check_seed, _control, _distance, _first_pose, _fixed_execution, _format, _fp64_mode, _prepare, _run,
+    _check_seed, _control, _distance, _first_pose, _fixed_execution, _format, _fp64_fields, _fp64_mode, _prepare, _run,
 )
 from .recipe.rotation_risk import _check_frame_sampling, _events, _validate_limits, measure_rotation_risk, rotation_pairs
 
@@ -209,6 +209,8 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     With fp64_tolerance, also test each candidate against a promoted copy
     on the same rounded inputs. Set separate absolute E and/or Fa limits.
     Select fp64_mode="trace" to lift ATen operations with rounded literals.
+    Select "split_trace" to also allow forward_Fa and reverse_Fa
+    tolerances at the unit seed of the coordinate VJP.
     Use "eager_trace" to request eager kernels and math SDPA in the control alone.
     This is an execution diagnostic, with no exact arithmetic guarantee.
 
@@ -250,12 +252,12 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     limits = {"rotation_" + k: v for k, v in tolerance.items()}
     limits.update({"change_" + k: v for k, v in change_tolerance.items()})
     if fp64_tolerance is not None and (not isinstance(fp64_tolerance, dict) or not fp64_tolerance
-                                       or not fp64_tolerance.keys() <= {"E", "Fa"}):
-        raise ValueError("fp64_tolerance needs an E and/or Fa limit.")
+                                       or not fp64_tolerance.keys() <= set(_fp64_fields(fp64_mode))):
+        raise ValueError("Use E and/or Fa limits, or forward_Fa and reverse_Fa with split_trace.")
     fp64 = {"fp64_" + k: v for k, v in (fp64_tolerance or {}).items()}
     _fp64_mode(fp64_mode, fp64)
     limits.update(fp64)
-    _validate_limits(limits, model)
+    _validate_limits(limits, model, fp64_mode)
     graphs, extra = _graphs(data), _graphs(holdouts)
     if not graphs:
         raise ValueError("Provide at least one calibration graph.")

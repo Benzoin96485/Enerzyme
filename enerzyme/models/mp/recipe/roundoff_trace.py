@@ -279,6 +279,10 @@ class TraceControl:
         self.info = dict(mode=mode, dtype="torch.float64", graphs=0, checked_poses=0,
                          scope="Measured difference from a promoted ATen trace with rounded literals. "
                                "Control replay checked at each comparison pose. No exact-arithmetic bound.")
+        if mode == "split_trace":
+            self.info["scope"] += (" Also promote only the reverse pass at the summed energy seed. "
+                                   "forward_Fa compares the two promoted forces, reverse_Fa compares "
+                                   "the measured force with the saved-operand replay.")
         if mode == "eager_trace":
             if fmt[0].type == "cuda":
                 self.model = _unfused_copy(model)
@@ -309,11 +313,14 @@ class TraceControl:
         low.graph.eliminate_dead_code()
         low.recompile()
         high, _ = lift(low)
+        saved = lift(low, saved=True)[0] if self.mode == "split_trace" else None
         with torch.no_grad():
             self._verify(low(*arguments()), reference)
             checked_result(_Verify(high).run(*arguments()), reference)
+            if saved is not None:
+                checked_result(_Verify(saved).run(*arguments()), reference)
         self.info["graphs"] += 1
-        return keys, low, high
+        return keys, low, high, saved
 
     @staticmethod
     def _verify(replay, actual):
@@ -330,12 +337,18 @@ class TraceControl:
             if len(self.cache) >= 4:
                 self.cache.pop(next(iter(self.cache)))
             self.cache[signature] = self._build(self.sources[signature])
-        keys, low, high = self.cache[signature]
+        keys, low, high, saved = self.cache[signature]
         args = [inputs[k].detach().clone() for k in keys]
         out = self.model(inputs)
         actual = out["E"], out["Fa"]
         with torch.no_grad():
             self._verify(low(*(x.clone() for x in args)), actual)
+            frozen = None
+            if saved is not None:
+                energy, force = checked_result(saved(*(x.clone() for x in args)), actual)
+                if not torch.equal(energy, actual[0].double()):
+                    raise ValueError("The saved-operand replay changed the forward energy.")
+                frozen = {"E": energy, "Fa": force}
             e, f = checked_result(high(*args), actual)
         self.info["checked_poses"] += 1
-        return out, {"E": e, "Fa": f}
+        return out, {"E": e, "Fa": f}, frozen

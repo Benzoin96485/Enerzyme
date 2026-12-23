@@ -33,6 +33,57 @@ class LostUnit(LiteralSpring):
         return dict(E=energy, Fa=-torch.autograd.grad(energy.sum(), x)[0])
 
 
+class OppositeErrors(LiteralSpring):
+    """A coefficient and an adjoint each lose a unit, with opposite signs."""
+
+    def forward(self, inputs):
+        x = inputs["Ra"]
+        a = 2**26
+        k = (self.scale.new_ones(())+a)-a
+        energy = (x*k - ((x*a+x)-x*a)).sum().reshape(1)
+        return dict(E=energy, Fa=-torch.autograd.grad(energy.sum(), x)[0])
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="needs a CUDA device"))])
+def test_split_trace_detects_errors_that_cancel_in_the_total_force(device):
+    from enerzyme import apply_rotation_precision, compile_rotation_precision
+
+    model = OppositeErrors().eval().to(device)
+    settings = dict(fp64_mode="split_trace", fp64_tolerance={"forward_Fa": .5, "reverse_Fa": .5})
+    sample = certify(model, DATA, method="sampled", pairs=5, **settings)
+    assert sample.checks["fp64_Fa"]["max"] == 0.
+    assert sample.evidence["fp64_control"]["graphs"] == 1
+    for name in settings["fp64_tolerance"]:
+        assert sample.checks["fp64_"+name]["median"] == pytest.approx(6**.5)
+    risk = certify(model, [DATA]*2, method="risk", pairs=5, **settings)
+    assert risk.status == "inconclusive" and risk.evidence["failures"] == 5
+    assert risk.evidence["exceedances"] == {"fp64_forward_Fa": 5, "fp64_reverse_Fa": 5}
+    assert risk.evidence["fp64_control"]["checked_poses"] == 10
+    _, policy = compile_rotation_precision(model, DATA, tolerance={"Fa": 0.}, max_probability=.4,
+                                           screen_pairs=1, repeats=1, max_local=0, **settings)
+    assert policy["selected"] == "fp64"
+    assert policy["candidates"][0]["screen"]["exceedances"]["fp64_reverse_Fa"] == 1
+    assert policy["candidates"][1]["identity_drift"]["frames"][0]["fp64_forward_Fa"] == 0.
+    assert apply_rotation_precision(model, policy).scale.dtype == torch.double
+
+
+def test_split_trace_needs_a_force_field_and_a_reverse_cut():
+    class Independent(LiteralSpring):
+        def forward(self, inputs):
+            x = inputs["Ra"]
+            return {"E": x.sum().reshape(1), "Fa": -torch.ones_like(x)}
+
+    settings = dict(method="risk", pairs=2, fp64_tolerance={"reverse_Fa": .1})
+    model = Independent().eval()
+    with pytest.raises(ValueError, match="observables"):
+        certify(model, DATA, fp64_mode="trace", **settings)
+    with pytest.raises(ValueError, match="observables"):
+        certify(model, DATA, fp64_mode="split_trace", observables=("E",), **settings)
+    with pytest.raises(ValueError, match="unit seed"):
+        certify(model, DATA, fp64_mode="split_trace", **settings)
+
+
 def test_lift_keeps_packaged_precision_and_program_branch():
     model = LiteralSpring().eval()
     measured = certify(model, DATA, method="sampled", pairs=1, compare_fp64=True)
@@ -217,6 +268,12 @@ def test_trace_mode_is_recorded_by_cli_sampling_risk_and_precision(tmp_path, mon
     assert picked["design"]["fp64_mode"] == "trace" and picked["selected"]
     with pytest.raises(SystemExit, match="2"):
         run("precision", "--tolerance", "Fa=.01")
+    base[base.index("trace")] = "split_trace"
+    limits = ["--fp64-tolerance", "reverse_Fa=.01", "--max-probability", ".5"]
+    risk = run("certify", "--method", "risk", *limits)
+    assert set(risk["checks"]) == {"fp64_reverse_Fa"}
+    picked = run("precision", "--tolerance", "Fa=.01", "--max-local", "0", "--repeats", "1", *limits)
+    assert picked["design"]["thresholds"]["fp64_reverse_Fa"] == .01 and picked["selected"]
 
 
 def test_eager_control_measures_the_actual_candidate_and_restores_dispatch():

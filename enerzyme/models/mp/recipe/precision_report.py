@@ -96,10 +96,16 @@ def _control(model, graphs, enabled, mode, autocast_dtype=None):
 
 
 def _fp64_mode(mode, enabled):
-    if mode not in ("model", "trace", "eager_trace"):
-        raise ValueError("Use fp64_mode='model', 'trace' or 'eager_trace'.")
+    if mode not in ("model", "trace", "split_trace", "eager_trace"):
+        raise ValueError("Use fp64_mode='model', 'trace', 'split_trace' or 'eager_trace'.")
     if not enabled and mode != "model":
         raise ValueError("Select an FP64 comparison or fp64_tolerance to use a trace fp64_mode.")
+
+
+def _fp64_fields(mode, fields=("E", "Fa")):
+    if mode == "split_trace" and "Fa" in fields:
+        return (*fields, "forward_Fa", "reverse_Fa")
+    return tuple(fields)
 
 
 def _promoted_inputs(inputs, *, widen=True):
@@ -119,6 +125,7 @@ def _first_pose(model, data, fmt, q, promoted, autocast_dtype=None):
     from .roundoff_trace import TraceControl
 
     inputs = _prepare(data, *fmt, q)
+    frozen = None
     if isinstance(promoted, TraceControl):
         shape = inputs["Ra"].shape
         if promoted.mode == "eager_trace":
@@ -134,13 +141,13 @@ def _first_pose(model, data, fmt, q, promoted, autocast_dtype=None):
             # TorchScript fusion groups can expose only the allocation
             # of their output to make_fx, with no corresponding writes.
             with md_inference_kernels(False), sdpa_kernel(SDPBackend.MATH), torch.jit.optimized_execution(False):
-                low, high = promoted.compare(data, copied)
+                low, high, _ = promoted.compare(data, copied)
             gaps = _distance(e, f, *_aligned(low, shape, q))
             maxima = promoted.info["eager_path_max"]
             for key, gap in zip(("E", "Fa"), gaps, strict=True):
                 maxima[key] = max(maxima[key], gap)
         else:
-            low, high = promoted.compare(data, inputs)
+            low, high, frozen = promoted.compare(data, inputs)
             e, f = _aligned(low, shape, q)
         eh, fh = _aligned(high, shape, q, require_double=True)
     else:
@@ -148,7 +155,12 @@ def _first_pose(model, data, fmt, q, promoted, autocast_dtype=None):
         e, f = _evaluate(model, inputs, q, autocast_dtype)
         eh, fh = _evaluate(promoted, high, q, require_double=True)
     energy, forces = _distance(e, f, eh, fh)
-    return e, f, dict(fp64_E=energy, fp64_Fa=forces)
+    gaps = dict(fp64_E=energy, fp64_Fa=forces)
+    if frozen is not None:
+        es, fs = _aligned(frozen, shape, q, require_double=True)
+        gaps["fp64_forward_Fa"] = _distance(es, fs, eh, fh)[1]
+        gaps["fp64_reverse_Fa"] = _distance(e, f, es, fs)[1]
+    return e, f, gaps
 
 
 def _distance(e, f, other_e, other_f):
@@ -299,6 +311,9 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
     the candidate's own stored parameters, tables and rounded inputs.
     With fp64_mode="trace", lift the executed ATen operators and retain
     the original precision of literals. This requires a repeatable replay.
+    With "split_trace", also compare with a replay widened only from
+    the reverse seed. Use fp64_forward_Fa and fp64_reverse_Fa to test
+    the saved-operand and reverse arithmetic effects separately.
     With "eager_trace", use eager kernels and math SDPA only in the control.
     The gap then includes any difference between these execution paths.
 
@@ -323,9 +338,10 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
     thresholds = dict(thresholds or {})
     if type(compare_fp64) is not bool:
         raise ValueError("compare_fp64 must be a boolean.")
-    if compare_fp64 or thresholds.keys() & {"fp64_E", "fp64_Fa"}:
+    metrics = ["fp64_"+k for k in _fp64_fields(fp64_mode)]
+    if compare_fp64 or thresholds.keys() & metrics:
         compare_fp64 = True
-        samples.update(fp64_E=[], fp64_Fa=[])
+        samples.update((k, []) for k in metrics)
     if any(k not in samples or type(v) not in (int, float) or not math.isfinite(v) or v < 0
            for k, v in thresholds.items()):
         raise ValueError("Use known metrics with finite nonnegative thresholds.")

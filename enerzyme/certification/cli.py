@@ -14,9 +14,11 @@ def _source_arguments(parser):
     parser.add_argument("--tolerance", action="append", default=[], metavar="FIELD=VALUE",
                         help="absolute rotation tolerance in model units, repeat for E and Fa")
     parser.add_argument("--fp64-tolerance", action="append", default=[], metavar="FIELD=VALUE",
-                        help="limit differences from a promoted copy on the same rounded inputs")
-    parser.add_argument("--fp64-mode", choices=("model", "trace", "eager_trace"),
+                        help="limit E and Fa gaps on the same rounded inputs. "
+                             "split_trace also accepts forward_Fa and reverse_Fa")
+    parser.add_argument("--fp64-mode", choices=("model", "trace", "split_trace", "eager_trace"),
                         help="promote a model copy (default) or lift ATen operations. "
+                             "split_trace also lifts the backward pass on saved operands. "
                              "eager_trace requests eager kernels and math attention only in the statistical control")
     model_arguments(parser)
 
@@ -136,7 +138,7 @@ def _limits(items, fields):
     for item in items:
         key, sep, value = item.partition("=")
         if key in result or not sep or key not in fields:
-            raise ValueError("Specify E=... and/or Fa=... once per selected observable.")
+            raise ValueError("Specify FIELD=VALUE at most once for each of " + ", ".join(fields) + ".")
         result[key] = float(value)
     return result
 
@@ -156,9 +158,11 @@ def _options(args):
     if args.autocast_dtype:
         result["autocast_dtype"] = getattr(torch, args.autocast_dtype)
     if args.fp64_tolerance:
+        from ..models.mp.recipe.precision_report import _fp64_fields
+
         if args.method not in ("sampled", "risk"):
             raise ValueError("--fp64-tolerance requires sampled or risk.")
-        result["fp64_tolerance"] = _limits(args.fp64_tolerance, args.observables)
+        result["fp64_tolerance"] = _limits(args.fp64_tolerance, _fp64_fields(args.fp64_mode, args.observables))
     if args.reference_dtype or args.change_tolerance:
         if args.method not in ("sampled", "risk"):
             raise ValueError("Prediction comparisons require sampled or risk.")
@@ -184,6 +188,7 @@ def _options(args):
 
 
 def _select(args, model):
+    from ..models.mp.recipe.precision_report import _fp64_fields
     from ..models.mp.rotation_precision import compile_rotation_precision
 
     tolerance = _limits(args.tolerance, ("E", "Fa"))
@@ -200,7 +205,8 @@ def _select(args, model):
     _, report = compile_rotation_precision(
         model, [data for _, data in pilot], holdouts=[data for _, data in extra],
         tolerance=tolerance, change_tolerance=change or None, pairs=args.pairs,
-        fp64_tolerance=_limits(args.fp64_tolerance, ("E", "Fa")) or None, fp64_mode=args.fp64_mode or "model",
+        fp64_tolerance=_limits(args.fp64_tolerance, _fp64_fields(args.fp64_mode)) or None,
+        fp64_mode=args.fp64_mode or "model",
         max_probability=args.max_probability, confidence=args.confidence,
         frame_sampling=args.frame_sampling, quadrature_orders=args.quadrature_order,
         screen_pairs=args.screen_pairs, repeats=args.repeats, seed=args.seed,

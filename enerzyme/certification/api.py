@@ -64,7 +64,7 @@ def _validate_options(method, options):
         from ..models.mp.recipe.precision_report import _fp64_mode
 
         _fp64_mode(options["fp64_mode"], True)
-        if method == "roundoff" and options["fp64_mode"] == "eager_trace":
+        if method == "roundoff" and options["fp64_mode"] not in ("model", "trace"):
             raise ValueError("Roundoff supports fp64_mode='model' or 'trace'.")
         if not (options.get("compare_fp64") or options.get("fp64_tolerance")):
             raise ValueError("Select compare_fp64 or fp64_tolerance to use fp64_mode.")
@@ -148,6 +148,12 @@ def _overall(checks):
     return next(s for s in ("violated", "undetermined", "conditional", "bounded", "certified") if s in statuses)
 
 
+def _fp64_limits(fields, tolerance, mode):
+    from ..models.mp.recipe.precision_report import _fp64_fields
+
+    return {f"fp64_{key}": val for key, val in _tolerances(_fp64_fields(mode, fields), tolerance).items()}
+
+
 def _sampled(model, data, fields, tolerance, *, group, permutation=False, pairs=64, seed=419, confidence=.95,
              reference=None, change_tolerance=None, autocast_dtype=None, compare_fp64=False, fp64_tolerance=None,
              fp64_mode="model"):
@@ -160,7 +166,7 @@ def _sampled(model, data, fields, tolerance, *, group, permutation=False, pairs=
         raise ValueError("Prediction changes need a reference model.")
     thresholds = {f"rotation_{key}": val for key, val in tolerance.items()}
     thresholds.update({f"change_{key}": val for key, val in limits.items()})
-    thresholds.update({f"fp64_{key}": val for key, val in _tolerances(fields, fp64_tolerance).items()})
+    thresholds.update(_fp64_limits(fields, fp64_tolerance, fp64_mode))
     evidence = measure_precision(model, data, pairs=pairs, seed=seed, confidence=confidence,
                                  reference=reference, thresholds=thresholds, autocast_dtype=autocast_dtype,
                                  compare_fp64=compare_fp64, fp64_mode=fp64_mode)
@@ -183,7 +189,7 @@ def _risk(model, data, fields, tolerance, *, reference=None, change_tolerance=No
 
     thresholds = {"rotation_" + key: value for key, value in tolerance.items()}
     thresholds.update({"change_" + key: value for key, value in _tolerances(fields, change_tolerance).items()})
-    thresholds.update({"fp64_" + key: value for key, value in _tolerances(fields, fp64_tolerance).items()})
+    thresholds.update(_fp64_limits(fields, fp64_tolerance, fp64_mode))
     evidence = measure_rotation_risk(model, data, thresholds=thresholds, reference=reference, pairs=pairs,
                                      confidence=confidence, seed=seed, max_probability=max_probability,
                                      frame_sampling=frame_sampling, fp64_mode=fp64_mode)
@@ -387,8 +393,10 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     and risk accept fp64_tolerance for an extra comparison on the candidate's
     stored tensors and inputs. Use fp64_mode="trace" with sampled, risk
     or roundoff for a promoted ATen replay with the original scalar
-    precision. For sampled and risk, "eager_trace" requests eager kernels and
-    math SDPA only on the control path. Response accepts direction, step and seed.
+    precision. For sampled and risk, "split_trace" adds forward_Fa and
+    reverse_Fa comparisons at the summed energy seed. "eager_trace"
+    requests eager kernels and math SDPA only on the control path.
+    Response accepts direction, step and seed.
     Sensitivity accepts rotations, seed and resolution. Rigorous checks
     accept bits, witness, search_rotations and max_response. Trace estimates
     FP32 arithmetic differences on CPU, with optional split_vjp. Roundoff accepts
