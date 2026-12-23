@@ -110,8 +110,8 @@ the geometric assumptions.
 The following results cover 50 fixed validation geometries. Each
 ``observed`` maximum compares the original orientation with 64 sampled
 rotations in CPU FP64. The proof columns use 256-bit Arb arithmetic.
-The median time on one CPU core was about 389 seconds with stored
-tables and 384 seconds with rebuilt tables. These timings include the
+The median time on one CPU core was about 509 seconds with stored
+tables and 496 seconds with rebuilt tables. These timings include the
 forward and reverse estimates. The rotation probes and the optional
 maximum-response pass are separate. This is an offline experiment.
 The proof concerns the selected geometry. A production run does not
@@ -126,27 +126,30 @@ execute the verifier during a simulation.
      - Largest observed energy gap
      - Largest observed force gap
    * - Stored
-     - 9.16e-5
-     - 0.00327
+     - 3.96e-5
+     - 0.00203
      - 3.22e-6
      - 2.22e-5
    * - Rebuilt
-     - 3.82e-12
-     - 1.61e-10
+     - 3.77e-12
+     - 1.55e-10
      - 1.57e-13
      - 1.52e-12
 
-The forward estimates alone have median force bounds of 9.79 and
-7.82e-7. The output-directed calculation gives the tighter bounds
+The forward estimates alone have median force bounds of 9.50 and
+7.76e-7. The output-directed calculation gives the tighter bounds
 in the table. On the stored grid, an earlier treatment of the
 two inputs to a gate as independent gave a median of 0.7372.
 An intermediate calculation with shared input radii took about
-270 seconds per stored-grid frame and gave 0.0656. The current
-calculation keeps signed perturbation directions across the gate,
-grid Jacobian, attention and normalization. The ratio of intermediate
-to current force bounds ranges from 18.95 to 22.61 on matched frames.
-With rebuilt tables this ratio is only 1.07 to 1.10. The largest
-rebuilt force bound across the 50 frames is below 1.77e-10 kcal/mol/Å.
+270 seconds per stored-grid frame and gave 0.0656. Keeping signed
+perturbation directions across the gate, grid Jacobian, attention and
+normalization reduced this to 0.00327 in about 389 seconds. Sharing
+the Cartesian output direction between terms gives the values in
+the table. This last step alone tightened the force bound by a factor
+of 1.57 to 1.66 on the stored tables and 1.03 to 1.05 on the rebuilt
+tables. Relative to the 270-second calculation, the stored-grid
+force bound improved by a factor of 31 to 37 on matched frames.
+The largest rebuilt force bound was below 1.70e-10 kcal/mol/Å.
 
 At the original orientations, rebuilding the grids changed the predictions
 by at most 6.47e-6 kcal/mol and 1.66e-5 kcal/mol/Å in CPU FP64.
@@ -169,15 +172,15 @@ Searching over pairs and verifying their difference in interval arithmetic
 gives a lower bound of :math:`2.1431\,10^{-5}` on the orbit diameter.
 Multiply the reported model units by :math:`\sigma=26.90404\ldots`
 for this checkpoint. The stored-grid force bound on that frame is
-0.003571 kcal/mol/Å rounded up. Of this, about 0.001107 comes from
-normalization, 0.000934 from the world-grid remainder and 0.000519
-from the gated product. Normalization is now the largest contribution
+0.002218 kcal/mol/Å rounded up. Of this, about 0.000770 comes from
+normalization, 0.000500 from the gated product and 0.000331 from the
+world-grid remainder. Normalization is the largest contribution
 on every stored-grid frame. An upper estimate of a remainder term
 does not identify the physical source of an observed difference.
 
 At a tolerance of :math:`10^{-5}` kcal/mol/Å the verified pair rules out
 the stored tables. Reusing the weights and rebuilding the grids yields
-an upper bound of :math:`1.631\,10^{-10}` on this frame. See
+an upper bound of :math:`1.568\,10^{-10}` on this frame. See
 :doc:`recipe_precision_report` for commands that check both decisions
 using the same pose seeds.
 

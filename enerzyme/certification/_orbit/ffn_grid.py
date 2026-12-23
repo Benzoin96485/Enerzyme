@@ -5,7 +5,7 @@ from math import isqrt
 import numpy as np
 from flint import ctx
 
-from .jets import Jet, groups, hypot, matrix, maximum, norm, spectral, tangent_gain
+from .jets import Jet, groups, hypot, matrix, maximum, spectral, tangent_gain
 
 
 def _variation(tensor, expand, contract, left, right, gate, gate_map, product):
