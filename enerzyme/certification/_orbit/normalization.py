@@ -6,6 +6,16 @@ from flint import arb
 from .jets import Jet, dual_product, hypot, maximum, norm, tangent_gain
 
 
+def _support(first, second, plus, minus):
+    """Joint Euclidean or operator bound from four scalar projections.
+
+    The closest tested line is at most pi/8 from any maximizing direction,
+    including a left singular vector of the two-row Jacobian.
+    """
+    diagonal = plus.max(minus)/arb(2).sqrt()
+    return first.max(second).max(diagonal)/(arb(1)/8).cos_pi()
+
+
 def _inverse_tail(s, radial, q, b, speed, motion):
     """Remainder of the shared inverse length and its coordinate derivative.
 
@@ -160,6 +170,20 @@ def normalize(x, weights, gain, bias, eps, *, scalar_only=False):
         old_g = du*b + u*db + norm(dot[1:])*c + abs(dot[0])*dc
         new_r = r_perp*b + abs(dot[0])*cosine_drop
         new_g = d_perp*b + r_perp*db + norm(dot[1:])*cosine_drop + abs(dot[0])*drift_drop
+        # The leading product in beta*e is -L*e. The two projections
+        # share the same perturbation. Bound their scaled 2-vector
+        # and its coordinate Jacobian in four directions on a half-circle.
+        if scalar_only and radial > 0 and r_perp > 0:
+            scale = (r_perp/radial).upper()
+            q1, a1 = project(perp + scale*weights*unit)
+            q2, a2 = project(perp - scale*weights*unit)
+            radius = _support(r_perp, scale*radial, q1, q2)
+            speed = _support(d_perp, scale*d_radial, a1, a2)
+            prod_r = radius**2/(2*scale)
+            prod_g = radius*speed/scale
+            new_r = new_r.min(prod_r + c*r_perp + abs(dot[0])*cosine_drop)
+            new_g = new_g.min(prod_g + c*d_perp + dc*r_perp
+                              + norm(dot[1:])*cosine_drop + abs(dot[0])*drift_drop)
         return old_r.min(new_r), old_g.min(new_g)
 
     out.connect((x,), pullback, remainder, "normalization")

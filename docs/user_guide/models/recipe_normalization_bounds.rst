@@ -77,7 +77,7 @@ Let :math:`C` subtract the mean of the scalar channels. Pull back the
 two seeds :math:`C^\top Wu/d` and :math:`C^\top w_\perp/d` and
 their coordinate derivatives through the preceding operations. The
 identity :math:`w=w_\perp+hWu` also bounds the first remainder
-without a third traversal. For either seed :math:`a` the target is
+from these two results. For either seed :math:`a` the target is
 
 .. math::
 
@@ -89,6 +89,31 @@ attention, frame or local grid, stop and pay its full forward radius.
 If :math:`|u^\top W\eta|\le A`, projection onto :math:`p` gives
 :math:`s\ge1-A`. Keep the better of this lower bound and the existing
 denominator floor.
+
+Keep the two perturbations together
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Write :math:`e=w_\perp^\top\eta` and :math:`c=f-1+L`. The
+remainder above equals :math:`-Le+ce-hD`. A single displacement
+can change both :math:`L` and :math:`e`. To bound the leading
+product choose a positive constant :math:`a` to balance their
+individual upper bounds and put :math:`v=(e,aL)`. Then
+
+.. math::
+
+   |Le|\le \frac{\|v\|^2}{2a}, \qquad
+   \|(Le)'\|\le\frac{\|v\|\,\|v'\|_2}{a}.
+
+The second inequality applies the two-row Jacobian to the swapped
+vector :math:`(aL,e)` by transposition. The scale stays fixed
+through this differentiation. In addition to the two original
+projections evaluate :math:`e+aL` and :math:`e-aL`. Divide the
+latter two bounds by :math:`\sqrt{2}` for unit directions. A line
+among the four is within :math:`\pi/8` of the maximizing direction.
+Thus the largest projected bound times :math:`\sec(\pi/8)` bounds
+the norm. This also works for the operator norm of :math:`v'` by
+choosing a maximizing left singular vector. The remaining terms
+:math:`ce-hD` and their derivatives still pay their full costs.
 
 Joining a normalized branch with its residual
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

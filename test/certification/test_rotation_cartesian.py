@@ -61,3 +61,24 @@ def test_world_moment_injection_uses_one_symmetric_tensor_for_all_channels():
         one[0] = 1
         readout = Linear(balls([[1, 0, -1]]))
         assert _injection(x, y, Jet(balls(one)), [readout]*3, costs) == (0, 0)
+
+
+@pytest.mark.parametrize("scale", [.125, 1., 16.])
+def test_normalization_product_with_moving_rows_and_unequal_scales(scale):
+    from enerzyme.certification._orbit.jets import balls, norm
+    from enerzyme.certification._orbit.normalization import _support
+
+    with flint.ctx.workprec(192):
+        # Halfway between two tested lines, the secant correction is necessary.
+        angle = flint.arb(1)/8
+        c, s = angle.cos_pi(), angle.sin_pi()
+        bound = _support(abs(c), abs(s), abs(c+s), abs(c-s))
+        assert max(float(c), float((c+s)/flint.arb(2).sqrt())) < 1.
+        assert bound.contains(1)
+        for a, b in product((-3, 1, 2), repeat=2):
+            e, l = flint.arb(a), flint.arb(b)
+            de, dl = balls([a, 3, -1, b]), balls([1, b, -a, 3])
+            r = _support(abs(e), scale*abs(l), abs(e+scale*l), abs(e-scale*l))
+            g = _support(norm(de), scale*norm(dl), norm(de+scale*dl), norm(de-scale*dl))
+            assert abs(e*l) <= r*r/(2*scale)
+            assert norm(de*l+dl*e) <= r*g/scale
