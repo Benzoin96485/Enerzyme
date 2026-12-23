@@ -248,3 +248,31 @@ def test_cli_context_restores_threads_and_determinism_together():
             raise RuntimeError("stop")
     assert torch.get_num_threads() == threads
     assert torch.are_deterministic_algorithms_enabled() == before
+
+
+def test_replay_tolerates_torchscript_method_cache_only():
+    from copy import deepcopy
+
+    from enerzyme.models.mp.rotation_precision import _identity
+
+    class ScriptSpring(Harmonic):
+        def __init__(self):
+            super().__init__()
+            self.power = torch.jit.script(torch.nn.SiLU())
+
+        def forward(self, data):
+            x = data["Ra"]
+            energy = self.spring * self.power(x.square().sum())
+            return dict(E=energy[None], Fa=-torch.autograd.grad(energy, x)[0])
+
+    spring = ScriptSpring().eval()
+    clone = deepcopy(spring)
+    first = _identity(clone)
+    clone.power(torch.ones(1))
+    assert _identity(clone) == first
+    _, policy = compile_rotation_precision(spring, DATA, **OPTIONS)
+    assert policy["status"] == "statistical_pass"
+    apply_rotation_precision(ScriptSpring().eval(), json.loads(json.dumps(policy)))
+    clone.power.forward = torch.nn.Identity().forward
+    with pytest.raises(ValueError, match="overridden"):
+        _identity(clone)

@@ -87,8 +87,14 @@ def _option(value):
 
 
 def _module_options(module):
+    from .nn.guards import has_forward_override
+
     options = {name: _option(value) for name, value in vars(module).items()
                if not name.startswith("_") and name != "adapted_relevant_fields"}
+    # TorchScript caches its own bound method on first use. A fresh
+    # deepcopy of exactly the same module does not contain that cache.
+    if "forward" in options and not has_forward_override(module):
+        del options["forward"]
     # Some reduction layers add identity aliases lazily on first use.
     if hasattr(module, "_name_mapping"):
         options["_aliases"] = {k: v for k, v in module._name_mapping.items() if k != v}
