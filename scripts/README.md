@@ -33,11 +33,14 @@ The following directories contain controlled experiments, upstream comparisons a
 
 ```bash
 python -m scripts.audits.spin_projection
+python -m scripts.audits.check_equiformer_v2_grid
 python -m scripts.audits.switches camp --seed 105
 python -m scripts.benchmarks.compiler.bench_cores --only schnet --systems tiny --device cpu --out tiny.json
 python -m scripts.benchmarks.operators.bench_so2_program --help
 python -m scripts.benchmarks.operators.bench_scatter_sum --device cpu --cycles 3
 ```
+
+The [V2 comparison](../docs/user_guide/models/recipe_checkpoint_audit.rst) uses the pinned upstream fixture and the development dependencies. It works offline with one channel. Add `--ethanol ethanol.pt v2.pt` to compare two trained blocks.
 
 For your own pair of implementations use [`enerzyme.diagnostics.benchmark_pair`](../docs/user_guide/operations/performance.rst). It checks outputs from both warmups, then alternates the timing order. Include derivatives in the returned tensors to compare those too.
 

@@ -150,3 +150,34 @@ def test_transblock_v2_matches_upstream():
         ez_out = ez(ez_x, Za, rbf, edge_index, batch)
         off_out = off(off_x, Za, rbf, edge_index, batch)
     assert_close(ez_out.embedding, off_out.embedding, atol=1e-4, rtol=1e-4)
+
+
+def test_sampled_s2_activation_and_gradient_share_a_rotation_defect():
+    from scripts.audits.check_equiformer_v2_grid import witness
+
+    coarse, fine = witness(), witness(24)
+    assert coarse["grid"] == [6, 7] and fine["grid"] == [24, 24]
+    for key in ("coefficients", "input_gradient"):
+        assert max(coarse[key]["mismatch"], fine[key]["mismatch"]) < 1e-12
+        assert coarse[key]["upstream"] > 1e-5
+        assert fine[key]["upstream"] < coarse[key]["upstream"] / 1000
+
+
+def test_both_upstream_blocks_preserve_the_energy_gradient_control():
+    from scripts.audits.check_equiformer_v2_grid import _native, _substitute
+    from scripts.rotation_orbit.ethanol import forward, recipe
+
+    source = recipe(family="v2")
+    inputs = dict(
+        Za=torch.tensor([6, 8, 1, 1]),
+        Ra=torch.tensor([[0, 0, 0], [1.1, .1, .3], [-.2, 1, .2], [1, .3, 1.3]], dtype=torch.double),
+        batch_seg=torch.zeros(4, dtype=torch.long),
+        N=[4], offsets=torch.zeros(12, 3, dtype=torch.double),
+    )
+    inputs["idx_i"], inputs["idx_j"] = build_complete_graph(4)
+    expected = forward(source, inputs)
+    native = _native(source)
+    for model in (native, _substitute(native), source):
+        observed = forward(model, inputs)
+        for key in ("E", "Fa"):
+            torch.testing.assert_close(observed[key], expected[key], atol=1e-10, rtol=1e-10)

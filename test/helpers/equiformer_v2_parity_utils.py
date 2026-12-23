@@ -133,3 +133,53 @@ def build_so3_grids_v2(lmax: int, resolution: int | None = None):
             )
         off.append(off_m)
     return ez, off
+
+
+@torch.no_grad()
+def match_recipe(native, recipe, *, to_native=False):
+    """Copy corresponding V2 parameters for a paired evaluation in either direction."""
+    pairs = []
+
+    def copy(src, dst):
+        source = src.state_dict()
+        for name, value in dst.state_dict().items():
+            a, b = (value, source[name]) if to_native else (source[name], value)
+            b.copy_(a.reshape_as(b))
+        pairs.extend((src.get_parameter(k), p) for k, p in dst.named_parameters())
+
+    def convolution(src, dst):
+        copy(src.fc_m0, dst.fc_m0)
+        for conv, linear in zip(src.so2_m_conv, dst.so2_m_linear, strict=True):
+            copy(conv.fc, linear.fc)
+
+    copy(native.pre_sequence, recipe.pre_sequence)
+    copy(native.post_sequence, recipe.post_sequence)
+    seed = recipe.blocks[0].fn
+    copy(native.embed.sphere_proj, seed.op_projection)
+    copy(native.embed.degree.source_embedding, seed.op_source_embedding)
+    copy(native.embed.degree.target_embedding, seed.op_target_embedding)
+    copy(native.embed.degree.rad_func, seed.op_radial)
+    for layer, target in zip(native.blocks, recipe.blocks[1:], strict=True):
+        m, fn = layer.module, target.fn
+        copy(m.norm_1, fn.op_normalized)
+        copy(m.ga.source_embedding, fn.op_source_embedding)
+        copy(m.ga.target_embedding, fn.op_target_embedding)
+        radial = m.ga.rad_func if m.ga.use_m_share_rad else m.ga.so2_conv_1.rad_func
+        copy(radial, fn.op_radial)
+        convolution(m.ga.so2_conv_1, fn.op_so2_conv_1)
+        convolution(m.ga.so2_conv_2, fn.op_so2_conv_2)
+        copy(m.ga.alpha_norm, fn.op_alpha_norm)
+        if to_native:
+            m.ga.alpha_dot.copy_(fn.op_alpha_dot.weight)
+        else:
+            fn.op_alpha_dot.weight.copy_(m.ga.alpha_dot)
+        pairs.append((m.ga.alpha_dot, fn.op_alpha_dot.weight))
+        copy(m.ga.proj, fn.op_proj)
+        copy(m.norm_2, fn.op_pre)
+        copy(m.ffn.gating_linear, fn.op_gate)
+        copy(m.ffn.so3_linear_1, fn.op_up)
+        copy(m.ffn.so3_linear_2, fn.op_down)
+    copy(native.head.norm, recipe.blocks[-1].fn.op_norm)
+    assert {p for p, _ in pairs} == set(native.parameters())
+    assert {q for _, q in pairs} == set(recipe.parameters())
+    return pairs

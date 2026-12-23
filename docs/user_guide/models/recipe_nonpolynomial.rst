@@ -10,6 +10,10 @@ Follow :doc:`recipe_certification` for installation and a first
 ``enerzyme certify --method rigorous`` run. The experiment drivers
 on this page require a source checkout.
 
+For a one-channel reproduction with the upstream implementation and a
+trained control that varies the local and global grids independently,
+see :ref:`v2-sampling-control`.
+
 Read a result
 -------------
 

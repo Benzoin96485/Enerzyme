@@ -86,6 +86,78 @@ dimensions from :math:`6\times7` to :math:`12\times12`. Read
 on the input orientation. Both are in kcal/mol/Å. A more accurate
 integration can change the predictions of a trained network.
 
+.. _v2-sampling-control:
+
+Separate local and global sampling in V2
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use the development dependencies and the pinned upstream fixture in
+the checkout. The first command tests a single channel through degree
+two without data or weights. The second tests the fitted checkpoint.
+
+.. code-block:: bash
+
+   python -m scripts.audits.check_equiformer_v2_grid
+   python -m scripts.audits.check_equiformer_v2_grid --ethanol ethanol.pt v2.pt --validation 0 17 31 37
+
+The first check rotates coefficients by a fixed matrix :math:`D`.
+For the sampled activation :math:`a` it prints
+:math:`\|a(Dx)-Da(x)\|_2`. It repeats the check for
+:math:`\nabla_x(\|a(x)\|_2^2/2)`. The input scalar branch stays fixed.
+On the default grid the two defects are about 0.00168 and 0.00453
+in both implementations. The first number measures equivariance of
+features, the second measures the effect on a gradient.
+
+The second check compares the recipe, the native model and two
+`upstream transformer blocks <https://github.com/atomicarchitects/equiformer_v2/blob/d5ad4be729b5/nets/equiformer_v2/transformer_block.py#L454>`_
+substituted into the native model. All three share weights, embedding,
+differentiable edge rotations and the energy-gradient convention.
+The publisher's OC20 model has a
+`separate force head <https://github.com/atomicarchitects/equiformer_v2/blob/d5ad4be729b5/nets/equiformer_v2/equiformer_v2_oc20.py#L459-L465>`_.
+The comparison gives no error estimate for that head or its weights.
+
+Here is one 16-channel fit with validation MAEs of 0.597 kcal/mol per
+molecule and 1.346 kcal/mol/Å per force component. To reproduce the
+table, pass all 50 validation offsets (0 through 49). Each row uses
+the same 64 rotations per structure, with forces rotated back before
+comparison. The middle column gives the median over structures of the
+largest change from the original orientation. The last column gives
+the largest change from the stored recipe **at matching poses**,
+including the input orientation. Both use the full nine-atom force
+norm in kcal/mol/Å. These are sample statistics.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Control
+     - Rotation
+     - Prediction change
+   * - Stored recipe
+     - 0.2944
+     - 0
+   * - Upstream blocks, default grids
+     - 0.2944
+     - < 1.6e-13
+   * - Upstream blocks, local attention grid 12 × 12
+     - 0.2936
+     - 0.0706
+   * - Upstream blocks, global feedforward grid 12 × 12
+     - 0.00990
+     - 0.3845
+   * - Upstream blocks, both grids 12 × 12
+     - 0.00590
+     - 0.3991
+   * - Recipe, rebuild same grids in FP64
+     - 0.2945
+     - 8.68e-5
+   * - Recipe, rebuild both at 24 × 24 in FP64
+     - 6.90e-7
+     - 0.3914
+
+For these weights, the main effect comes from sampling the global
+nonlinearity. A tighter rotation tolerance and a tighter prediction
+change tolerance can conflict. Set both before selecting a policy.
+
 Compare rotations and table construction
 ----------------------------------------
 
