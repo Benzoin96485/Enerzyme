@@ -104,3 +104,116 @@ def test_trace_cli_and_resume_without_interval_runtime(tmp_path, monkeypatch, ca
     monkeypatch.setattr(sys, "argv", args[:-2]+["--require-pass"])
     with pytest.raises(SystemExit, match="2"):
         main()
+
+
+def test_replay_is_checked_at_every_pose_and_frame():
+    model = LiteralSpring().eval()
+    sample = certify(model, DATA, method="sampled", pairs=4, compare_fp64=True, fp64_mode="trace")
+    assert sample.checks["fp64_Fa"]["max"] == 0.
+    stats = sample.evidence["fp64_control"]
+    assert stats["mode"] == "trace" and stats["graphs"] == 1 and stats["checked_poses"] == 4
+    many = [DATA, dict(DATA, Za=[8, 1]), dict(Za=[8], Ra=[[.21, .01, 0.]])]
+    risk = certify(model, many, method="risk", pairs=7, fp64_tolerance={"Fa": .01}, fp64_mode="trace")
+    stats = risk.evidence["fp64_control"]
+    assert stats["graphs"] == 2 and stats["checked_poses"] == 21
+    assert risk.checks["fp64_Fa"]["max"] == 0.
+
+
+def test_a_python_branch_specialized_at_the_original_pose_is_rejected():
+    class AxisSpring(LiteralSpring):
+        def forward(self, inputs):
+            x = inputs["Ra"]
+            y = x if x[0, 0].item() > .9999 else 2*x
+            e = y.square().sum().reshape(1)
+            return dict(E=e, Fa=-torch.autograd.grad(e.sum(), x)[0])
+
+    with pytest.raises(ValueError, match="ATen replay changed"):
+        certify(AxisSpring().eval(), DATA, method="sampled", pairs=5, compare_fp64=True, fp64_mode="trace")
+    with pytest.raises(ValueError, match="autocast"):
+        certify(LiteralSpring().eval(), DATA, method="sampled", pairs=1, compare_fp64=True,
+                fp64_mode="trace", autocast_dtype=torch.bfloat16)
+
+
+def test_compiler_validates_lifted_control_and_replays_the_selected_policy():
+    from enerzyme import compile_rotation_precision, apply_rotation_precision
+
+    model = LostUnit().eval()
+    _, selection = compile_rotation_precision(
+        model, [DATA], holdouts=[dict(DATA, Ra=[[.125, 0, 0], [0., 0., 0.]])],
+        tolerance={"Fa": 4.}, change_tolerance={"Fa": 4.}, fp64_tolerance={"Fa": 1.e-5},
+        fp64_mode="trace", screen_pairs=2, repeats=1, max_probability=.4,
+    )
+    assert selection["selected"] == "fp64"
+    assert selection["candidates"][0]["screen"]["exceedances"]["fp64_Fa"] > 0
+    for key in ("screen", "identity_drift", "validation"):
+        control = selection["candidates"][1][key]["fp64_control"]
+        assert control["mode"] == "trace" and control["checked_poses"] > 0
+    assert apply_rotation_precision(model, selection).scale.dtype == torch.float64
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="needs a CUDA device"))])
+def test_control_updates_species_offsets_and_edge_values_between_frames(device):
+    class EdgeSpring(LiteralSpring):
+        def forward(self, inputs):
+            x = inputs["Ra"]
+            i, j = inputs["idx_i"], inputs["idx_j"]
+            diff = (x[i] - x[j] + inputs["offsets"])
+            term = diff.square().sum(dim=1) * inputs["Za"][i].to(x)
+            e = (term * self.scale).sum().reshape(1)
+            return dict(E=e, Fa=-torch.autograd.grad(e.sum(), x)[0])
+
+    a = dict(DATA, idx_i=[1], idx_j=[0], offsets=[[.31, -.5, .2]])
+    b = dict(a, Za=[8, 1], idx_i=[0], idx_j=[1], offsets=[[.1, .41, .21]])
+    model = EdgeSpring().to(device).eval()
+
+    def run(mode):
+        return certify(model, [a, b], method="risk", seed=4, pairs=5, fp64_tolerance={"E": .001, "Fa": .001},
+                       fp64_mode=mode)
+
+    fast, slow = run("trace"), run("model")
+    assert fast.evidence["fp64_control"]["graphs"] == 1
+    assert fast.checks == slow.checks
+
+
+@pytest.mark.parametrize("method", ["sampled", "risk", "trace", "roundoff"])
+def test_mutating_model_buffers_cannot_supply_a_fixed_execution(method):
+    if method == "roundoff":
+        pytest.importorskip("flint")
+
+    class Stateful(LiteralSpring):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("count", torch.zeros(()))
+
+        def forward(self, data):
+            self.count.add_(1.)
+            return super().forward(data)
+
+    args = {"pairs": 1, "tolerance": {"Fa": 1.}} if method in ("sampled", "risk") else {}
+    with pytest.raises(ValueError, match="Model tensors changed"):
+        certify(Stateful().eval(), DATA, method=method, **args)
+
+
+def test_trace_mode_is_recorded_by_cli_sampling_risk_and_precision(tmp_path, monkeypatch, capsys):
+    from enerzyme.cli import main
+
+    data = tmp_path/"h2.json"
+    data.write_text(json.dumps([DATA]))
+    base = ["schnet", "--dataset", str(data), "--init-seed", "42", "--dtype", "float32",
+            "--fp64-mode", "trace", "--json"]
+
+    def run(command, *flags):
+        monkeypatch.setattr(sys, "argv", ["enerzyme", command, *base, *flags])
+        assert main() == 0
+        return json.loads(capsys.readouterr().out)
+
+    sample = run("certify", "--method", "sampled", "--compare-fp64", "--pairs", "1")
+    assert sample["evidence"]["fp64_control"]["checked_poses"] == 1
+    options = ["--fp64-tolerance", "Fa=.01", "--max-probability", ".5"]
+    risk = run("certify", "--method", "risk", *options)
+    assert risk["evidence"]["fp64_control"]["mode"] == "trace"
+    picked = run("precision", "--tolerance", "Fa=.01", "--max-local", "0", "--repeats", "1", *options)
+    assert picked["design"]["fp64_mode"] == "trace" and picked["selected"]
+    with pytest.raises(SystemExit, match="2"):
+        run("precision", "--tolerance", "Fa=.01")

@@ -181,6 +181,8 @@ def _select(args, model):
     change = _limits(args.change_tolerance, ("E", "Fa"))
     if not tolerance:
         raise ValueError("Provide a tolerance such as --tolerance Fa=0.001.")
+    if args.fp64_mode and not args.fp64_tolerance:
+        raise ValueError("Use --fp64-tolerance to select an --fp64-mode.")
     holdout = args.holdout_frames or []
     if holdout and (args.all_frames or set(holdout).intersection(args.frames or [0])):
         raise ValueError("Keep --holdout-frames separate from the pilot frames.")
@@ -189,7 +191,7 @@ def _select(args, model):
     _, report = compile_rotation_precision(
         model, [data for _, data in pilot], holdouts=[data for _, data in extra],
         tolerance=tolerance, change_tolerance=change or None, pairs=args.pairs,
-        fp64_tolerance=_limits(args.fp64_tolerance, ("E", "Fa")) or None,
+        fp64_tolerance=_limits(args.fp64_tolerance, ("E", "Fa")) or None, fp64_mode=args.fp64_mode or "model",
         max_probability=args.max_probability, confidence=args.confidence,
         frame_sampling=args.frame_sampling,
         screen_pairs=args.screen_pairs, repeats=args.repeats, seed=args.seed,

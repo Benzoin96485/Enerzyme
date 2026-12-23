@@ -14,7 +14,7 @@ from .precision_core import core_regions
 from .precision_identity import numerical_target, options_digest, policy_digest, runtime
 from .precision_tables import _restore_tables, _stored_double
 from .recipe.precision_report import (
-    _check_seed, _distance, _first_pose, _fixed_execution, _format, _prepare, _promoted, _run,
+    _check_seed, _control, _distance, _first_pose, _fixed_execution, _format, _prepare, _run,
 )
 from .recipe.rotation_risk import _check_frame_sampling, _events, _validate_limits, measure_rotation_risk, rotation_pairs
 
@@ -91,7 +91,7 @@ def _latency(model, graphs, repeats):
     device = fmt[0]
     eye = torch.eye(3, dtype=torch.double)
     samples = []
-    with _fixed_execution(fmt):
+    with _fixed_execution(fmt, models=(model,)):
         for _ in range(repeats):
             elapsed = 0
             for graph in graphs:
@@ -130,13 +130,13 @@ def _graphs(data):
     return tuple(map(molecular_graph, [data] if isinstance(data, dict) else data))
 
 
-def _identity_drift(candidate, reference, graphs, limits, fp64):
+def _identity_drift(candidate, reference, graphs, limits, fp64, fp64_mode):
     """An extra deterministic veto at the supplied orientations."""
     fmt, ref = _format(candidate), _format(reference)
     eye = torch.eye(3, dtype=torch.double)
     rows = []
-    promoted, control = _promoted(candidate) if fp64 else (None, None)
-    with _fixed_execution(fmt, ref):
+    promoted, control = _control(candidate, graphs, fp64, fp64_mode)
+    with _fixed_execution(fmt, ref, models=(candidate, reference, promoted)):
         for graph in graphs:
             e, f, extra = _first_pose(candidate, graph, fmt, eye, promoted)
             e0, f0 = _run(reference, graph, ref, eye)
@@ -150,7 +150,7 @@ def _identity_drift(candidate, reference, graphs, limits, fp64):
 def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None, holdouts=(),
                                max_probability=.05, confidence=.95, pairs=None, screen_pairs=2,
                                seed=419, max_local=4, repeats=3, allow_downcast=True, min_latency_gain=0.,
-                               frame_sampling="all", fp64_tolerance=None):
+                               frame_sampling="all", fp64_tolerance=None, fp64_mode="model"):
     """Pick a low-latency inference policy subject to a joint rotation and drift risk budget.
 
     Pass an eval model, one graph or a collection of graphs, and nonnegative
@@ -166,6 +166,7 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     Also veto changes beyond the drift tolerance at the supplied orientations.
     With fp64_tolerance, also test each candidate against a promoted copy
     on the same rounded inputs. Set separate absolute E and/or Fa limits.
+    Select fp64_mode="trace" to lift ATen operations with rounded literals.
     This is an execution diagnostic, with no exact arithmetic guarantee.
 
     Return an independent model and a JSON-compatible record. An unresolved
@@ -199,6 +200,8 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
                                        or not fp64_tolerance.keys() <= {"E", "Fa"}):
         raise ValueError("fp64_tolerance needs an E and/or Fa limit.")
     fp64 = {"fp64_" + k: v for k, v in (fp64_tolerance or {}).items()}
+    if fp64_mode not in ("model", "trace") or (fp64_mode == "trace" and not fp64):
+        raise ValueError("Use fp64_mode='model' or supply fp64_tolerance for fp64_mode='trace'.")
     limits.update(fp64)
     _validate_limits(limits, model)
     graphs, extra = _graphs(data), _graphs(holdouts)
@@ -212,7 +215,7 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
                   min_latency_gain=min_latency_gain,
                   validation_seed=validation_seed, seed=seed, repeats=repeats,
                   confidence=confidence, max_probability=max_probability, thresholds=limits,
-                  frame_sampling=frame_sampling,
+                  frame_sampling=frame_sampling, fp64_mode=fp64_mode,
                   calibration_frames=len(graphs), holdout_frames=len(extra),
                   graph_sha256=[tensor_digest((k, t) for k, t in g.items() if torch.is_tensor(t))
                                 for g in (*graphs, *extra)])
@@ -227,7 +230,7 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
         rows.append(row)
         try:
             trial = _events(candidate, graphs, limits, reference=reference, pairs=screen_pairs, seed=seed,
-                            stop=lambda count: count > 0)
+                            stop=lambda count: count > 0, fp64_mode=fp64_mode)
             row["screen"] = trial
             if not trial["failures"]:
                 samples = _latency(candidate, graphs, repeats)
@@ -257,7 +260,7 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     for row in eligible:
         candidate = _retrieve(model, design, row)
         try:
-            drift = _identity_drift(candidate, reference, (*graphs, *extra), change_tolerance, fp64)
+            drift = _identity_drift(candidate, reference, (*graphs, *extra), change_tolerance, fp64, fp64_mode)
             row["identity_drift"] = drift
             if not drift["accepted"]:
                 row["reason"] = "Prediction change at a supplied orientation exceeded the limit for " + ", ".join(
@@ -267,6 +270,7 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
                 candidate, (*graphs, *extra), thresholds=limits, reference=reference,
                 pairs=design["pairs"], confidence=confidence, max_probability=max_probability,
                 comparisons=len(eligible), seed=validation_seed, early_reject=True, frame_sampling=frame_sampling,
+                fp64_mode=fp64_mode,
             )
         except (ValueError, RuntimeError) as exc:
             if row["name"] == "original" or isinstance(exc, torch.OutOfMemoryError):

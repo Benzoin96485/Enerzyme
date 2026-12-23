@@ -34,7 +34,7 @@ def fixed_controls(model, data, actions, *, seed, fields, autocast_dtype):
             raise ValueError(f"Non-finite difference in {label} control.")
         results[label] = {k: v for k, v in zip(("E", "Fa"), delta) if k in fields}
 
-    with _fixed_execution(fmt):
+    with _fixed_execution(fmt, models=(model,)):
         base = _run(model, data, fmt, eye, autocast_dtype)
         observe("repeat", data)
         if "inversion" in actions:

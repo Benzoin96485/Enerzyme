@@ -97,15 +97,15 @@ def lift(graph, *, saved=False):
         kind = fmt or next((formats[v] for v in n.all_input_nodes if formats[v]), None)
         scalar32 = kind in (torch.float32, torch.complex64)
 
-        def convert(x):
+        def convert(x, *, scalar32=scalar32, name=n.name):
             if isinstance(x, torch.dtype):
                 return _format64(x)
             if scalar32 and type(x) is float:
                 y = float(np.float32(x))
                 if x != y:
                     if not math.isfinite(y):
-                        raise ValueError(f"Scalar exceeds the FP32 range at {n.name}.")
-                    literals.append(n.name)
+                        raise ValueError(f"Scalar exceeds the FP32 range at {name}.")
+                    literals.append(name)
                 return y
             return x
 
@@ -176,7 +176,6 @@ def estimate_roundoff(model, data, *, split_vjp=False):
     coordinate pullback. Both comparisons are empirical. A small gap can also
     mean that both executions made the same error.
     """
-    from ....certification.inputs import model_digest
     from ..precision_identity import numerical_target
     from .precision_report import _fixed_execution, _format
     from .roundoff import _capture
@@ -195,8 +194,7 @@ def estimate_roundoff(model, data, *, split_vjp=False):
             raise ValueError("Non-finite gap in FP64 replay.")
         return dict(frobenius=norm, max_abs=maximum)
 
-    before = model_digest(model)
-    with _fixed_execution():
+    with _fixed_execution(models=(model,)):
         graph, actual = _capture(model, data)
         if (actual[0].numel() != 1 or actual[1].shape != data["Ra"].shape
                 or any(x.dtype != dtype or x.device != device for x in actual)):
@@ -208,6 +206,78 @@ def estimate_roundoff(model, data, *, split_vjp=False):
             stats, (_, reverse) = replay(graph, data["Ra"], actual, saved=True)
             result["saved_forward"] = dict(graph=stats, forward=difference(reverse, high[1]),
                                             reverse=difference(actual[1], reverse))
-    if model_digest(model) != before:
-        raise ValueError("Model tensors changed during trace estimation.")
     return result
+
+
+class TraceControl:
+    """Amortize graph capture over poses while checking each original replay.
+
+    Sampled orientations never choose a graph. Each input layout uses the
+    identity pose of its first supplied frame. Pass *every* tensor as an
+    argument so a second frame can have different offsets, species or edges.
+    """
+
+    def __init__(self, model, graphs, fmt):
+        self.model, self.fmt = model, fmt
+        self.sources = {}
+        self.layout = {}
+        for data in graphs:
+            signature = tuple((k, tuple(v.shape), str(v.dtype)) if torch.is_tensor(v)
+                              else (k, repr(v)) for k, v in sorted(data.items()))
+            self.sources.setdefault(signature, data)
+            self.layout[id(data)] = signature
+        self.cache = {}
+        self.info = dict(mode="trace", dtype="torch.float64", graphs=0, checked_poses=0,
+                         scope="Measured difference from a promoted ATen trace with rounded literals. "
+                               "Original replay checked at each pose. No exact-arithmetic bound.")
+
+    def _build(self, data):
+        from torch.fx.experimental.proxy_tensor import make_fx
+        from .precision_report import _prepare
+
+        inputs = _prepare(data, *self.fmt, torch.eye(3, dtype=torch.double))
+        keys = tuple(k for k in sorted(inputs) if torch.is_tensor(inputs[k]))
+        fixed = {k: x for k, x in inputs.items() if k not in keys}
+
+        def run(*tensors):
+            out = self.model(dict(fixed, **dict(zip(keys, tensors, strict=True))))
+            return out["E"], out["Fa"]
+
+        def arguments():
+            return tuple(inputs[k].detach().clone().requires_grad_(k == "Ra") for k in keys)
+
+        reference = tuple(v.detach().clone() for v in run(*arguments()))
+        low = make_fx(run, _error_on_data_dependent_ops=False)(*arguments())
+        low.graph.eliminate_dead_code()
+        low.recompile()
+        high, _ = lift(low)
+        with torch.no_grad():
+            self._verify(low(*arguments()), reference)
+            checked_result(_Verify(high).run(*arguments()), reference)
+        self.info["graphs"] += 1
+        return keys, low, high
+
+    @staticmethod
+    def _verify(replay, actual):
+        if any(a.dtype != b.dtype or a.device != b.device or not torch.equal(a, b)
+               for a, b in zip(replay, actual, strict=True)):
+            raise ValueError("The original ATen replay changed at this pose. "
+                             "Check branch changes or nondeterministic operations.")
+
+    def compare(self, data, inputs):
+        signature = self.layout[id(data)]
+        if signature not in self.cache:
+            # A size limit keeps a long, heterogeneous trajectory from
+            # retaining one graph module for every edge count.
+            if len(self.cache) >= 4:
+                self.cache.pop(next(iter(self.cache)))
+            self.cache[signature] = self._build(self.sources[signature])
+        keys, low, high = self.cache[signature]
+        args = [inputs[k].detach().clone() for k in keys]
+        out = self.model(inputs)
+        actual = out["E"], out["Fa"]
+        with torch.no_grad():
+            self._verify(low(*(x.clone() for x in args)), actual)
+            e, f = checked_result(high(*args), actual)
+        self.info["checked_poses"] += 1
+        return out, {"E": e, "Fa": f}

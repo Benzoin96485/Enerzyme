@@ -343,7 +343,7 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     elif compare_repeats is not None:
         raise ValueError("compare_repeats requires compare_device.")
     extra = list(comparison)
-    with _fixed_execution():
+    with _fixed_execution(models=(model,)):
         graph, actual = _capture(model, data)
         if any(t.dtype != x.dtype for t in actual):
             raise ValueError("Mixed output precision.")

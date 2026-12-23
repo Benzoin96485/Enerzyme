@@ -48,6 +48,10 @@ def _evaluate(model, args, q, autocast_dtype=None, *, require_double=False):
     positions = args["Ra"].shape
     with torch.autocast(args["Ra"].device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None):
         out = model(args)
+    return _aligned(out, positions, q, require_double=require_double)
+
+
+def _aligned(out, positions, q, *, require_double=False):
     if require_double and any(out[k].dtype != torch.float64 for k in ("E", "Fa")):
         raise ValueError("The promoted control must produce FP64 energies and forces.")
     e, f = (out[k].detach().cpu().double() for k in ("E", "Fa"))
@@ -70,10 +74,28 @@ def _promoted(model):
     lookups = _pin_lookups(control, model)
     if _format(control) != (_format(model)[0], torch.float64):
         raise ValueError("Cannot promote this candidate on the original device.")
-    info = dict(restored=restored, fixed_lookups=lookups, inputs="promoted after candidate input conversion",
+    info = dict(mode="model", restored=restored, fixed_lookups=lookups,
+                inputs="promoted after candidate input conversion",
                 parameters="stored candidate values", dtype="torch.float64",
                 scope="Measured difference from a promoted execution. No bound against exact arithmetic.")
     return control, info
+
+
+def _control(model, graphs, enabled, mode, autocast_dtype=None):
+    if mode not in ("model", "trace"):
+        raise ValueError("Use fp64_mode='model' or 'trace'.")
+    if not enabled:
+        if mode != "model":
+            raise ValueError("Select an FP64 comparison to use fp64_mode='trace'.")
+        return None, None
+    if mode == "model":
+        return _promoted(model)
+    if autocast_dtype is not None:
+        raise ValueError("FP64 trace control requires execution outside autocast.")
+    from .roundoff_trace import TraceControl
+
+    control = TraceControl(model, graphs, _format(model))
+    return control, control.info
 
 
 def _promoted_inputs(inputs):
@@ -89,10 +111,18 @@ def _first_pose(model, data, fmt, q, promoted, autocast_dtype=None):
     if promoted is None:
         e, f = _run(model, data, fmt, q, autocast_dtype)
         return e, f, {}
+    from .roundoff_trace import TraceControl
+
     inputs = _prepare(data, *fmt, q)
-    high = _promoted_inputs(inputs)
-    e, f = _evaluate(model, inputs, q, autocast_dtype)
-    eh, fh = _evaluate(promoted, high, q, require_double=True)
+    if isinstance(promoted, TraceControl):
+        shape = inputs["Ra"].shape
+        low, high = promoted.compare(data, inputs)
+        e, f = _aligned(low, shape, q)
+        eh, fh = _aligned(high, shape, q, require_double=True)
+    else:
+        high = _promoted_inputs(inputs)
+        e, f = _evaluate(model, inputs, q, autocast_dtype)
+        eh, fh = _evaluate(promoted, high, q, require_double=True)
     energy, forces = _distance(e, f, eh, fh)
     return e, f, dict(fp64_E=energy, fp64_Fa=forces)
 
@@ -190,14 +220,19 @@ def _validate_graph(data):
 
 
 @contextmanager
-def _fixed_execution(*formats):
+def _fixed_execution(*formats, models=()):
+    from ....certification.inputs import model_digest
+
     devices = {f[0].index for f in formats if f and f[0].type == "cuda"}
     with torch.random.fork_rng(devices=sorted(devices)):
         cpu = torch.get_rng_state()
         states = {d: torch.cuda.get_rng_state(d) for d in devices}
         py, numpy = random.getstate(), np.random.get_state(legacy=False)
         try:
+            fingerprints = [(m, model_digest(m)) for m in models if isinstance(m, torch.nn.Module)]
             yield
+            if any(model_digest(m) != digest for m, digest in fingerprints):
+                raise ValueError("Model tensors changed during a fixed execution.")
             try:
                 np.testing.assert_equal(numpy, np.random.get_state(legacy=False))
             except AssertionError:
@@ -225,7 +260,8 @@ def _pair(model, data, fmt, q1, q2, reference, ref, autocast_dtype=None, *, prom
 
 
 def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confidence=.95,
-                      thresholds=None, autocast_dtype=None, elementary_units=None, compare_fp64=False):
+                      thresholds=None, autocast_dtype=None, elementary_units=None, compare_fp64=False,
+                      fp64_mode="model"):
     """Evaluate a single fixed nonperiodic graph or a graph with explicit offsets.
 
     The candidate's energy and pulled-back forces are compared across
@@ -237,6 +273,8 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
     to the candidate. Set compare_fp64 or supply fp64_E or fp64_Fa
     thresholds to compare the first pose with a promoted execution on
     the candidate's own stored parameters, tables and rounded inputs.
+    With fp64_mode="trace", lift the executed ATen operators and retain
+    the original precision of literals. This requires a repeatable replay.
 
     A positive elementary_units requests a separate conditional CPU rounding
     bound at the original pose. It does not cover the whole rotation orbit.
@@ -267,9 +305,9 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
         raise ValueError("Use known metrics with finite nonnegative thresholds.")
 
     rng = torch.Generator().manual_seed(seed)
-    promoted, control = _promoted(model) if compare_fp64 else (None, None)
+    promoted, control = _control(model, (data,), compare_fp64, fp64_mode, autocast_dtype)
     members = None
-    with _fixed_execution(fmt, ref):
+    with _fixed_execution(fmt, ref, models=(model, reference, promoted)):
         for _ in range(pairs):
             values, size = _pair(model, data, fmt, _haar(rng), _haar(rng), reference, ref, autocast_dtype,
                                  promoted=promoted)

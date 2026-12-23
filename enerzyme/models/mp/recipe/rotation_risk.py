@@ -6,7 +6,7 @@ import numpy as np
 import torch
 
 from ..precision_identity import numerical_target
-from .precision_report import _check_seed, _fixed_execution, _format, _haar, _pair, _promoted, _tail, _validate_graph
+from .precision_report import _check_seed, _control, _fixed_execution, _format, _haar, _pair, _tail, _validate_graph
 
 
 def _probability(value, name):
@@ -43,7 +43,7 @@ def _check_frame_sampling(mode):
         raise ValueError("Choose frame_sampling='all' or 'uniform'.")
 
 
-def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, frame_sampling="all"):
+def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, frame_sampling="all", fp64_mode="model"):
     """One independent pair per trial, testing every metric together.
 
     'stop' can discard a candidate. Never report a fixed-n confidence
@@ -53,7 +53,7 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, fra
     fmt = _format(model)
     ref = _format(reference) if reference is not None else None
     check = thresholds.keys() & {"fp64_E", "fp64_Fa"}
-    promoted, control = _promoted(model) if check else (None, None)
+    promoted, control = _control(model, graphs, check, fp64_mode)
     rng = torch.Generator().manual_seed(seed)
     # Local generators keep the pose stream identical across designs.
     # Draw with replacement so the failure indicators are iid under
@@ -65,7 +65,7 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, fra
     failures = 0
     worst = {}
     members = None
-    with _fixed_execution(fmt, ref):
+    with _fixed_execution(fmt, ref, models=(model, reference, promoted)):
         for index in range(pairs):
             q1, q2 = _haar(rng), _haar(rng)
             hit = set()
@@ -100,7 +100,7 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, fra
 
 def measure_rotation_risk(model, data, *, thresholds, reference=None, max_probability=.05,
                           confidence=.95, pairs=None, seed=419, comparisons=1, early_reject=False,
-                          frame_sampling="all"):
+                          frame_sampling="all", fp64_mode="model"):
     """Test a joint failure budget on a fixed graph or fixed collection of graphs.
 
     A trial fails if any requested metric on any tested graph exceeds
@@ -111,6 +111,7 @@ def measure_rotation_risk(model, data, *, thresholds, reference=None, max_probab
     Reference drift and optional fp64_E or fp64_Fa comparisons use the
     first pose. The promoted copy retains the candidate's stored inputs
     and tensors. These measurements have no exact-arithmetic guarantee.
+    Select fp64_mode="trace" for an ATen replay with rounded literals.
     Confidence applies to this single union event, conditional on the
     graphs, weights and execution policy. 'comparisons' allocates equal
     error probability across a predeclared set of validation candidates.
@@ -135,7 +136,7 @@ def measure_rotation_risk(model, data, *, thresholds, reference=None, max_probab
         return _tail(failures, pairs, alpha) > max_probability
 
     result = _events(model, graphs, thresholds, reference=reference, pairs=pairs, seed=seed,
-                     stop=impossible if early_reject else None, frame_sampling=frame_sampling)
+                     stop=impossible if early_reject else None, frame_sampling=frame_sampling, fp64_mode=fp64_mode)
     upper = _tail(result["failures"], pairs, alpha) if result["complete"] else None
     event = ("Each trial checks any requested metric on all supplied graphs."
              if frame_sampling == "all" else

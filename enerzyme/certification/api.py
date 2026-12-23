@@ -11,9 +11,9 @@ from .report import CertificationReport
 METHOD_OPTIONS = {
     "static": ("permutation", "assume_spherical_activation", "gradient_consistency", "verify_rewrites"),
     "sampled": ("pairs", "confidence", "seed", "reference", "change_tolerance", "autocast_dtype",
-                "permutation", "compare_fp64", "fp64_tolerance"),
+                "permutation", "compare_fp64", "fp64_tolerance", "fp64_mode"),
     "risk": ("pairs", "confidence", "seed", "reference", "change_tolerance",
-             "max_probability", "frame_sampling", "fp64_tolerance"),
+             "max_probability", "frame_sampling", "fp64_tolerance", "fp64_mode"),
     "response": ("direction", "step", "seed"),
     "sensitivity": ("rotations", "seed", "resolution"),
     "rigorous": ("bits", "witness", "search_rotations", "max_response"),
@@ -126,7 +126,8 @@ def _overall(checks):
 
 
 def _sampled(model, data, fields, tolerance, *, group, permutation=False, pairs=64, seed=419, confidence=.95,
-             reference=None, change_tolerance=None, autocast_dtype=None, compare_fp64=False, fp64_tolerance=None):
+             reference=None, change_tolerance=None, autocast_dtype=None, compare_fp64=False, fp64_tolerance=None,
+             fp64_mode="model"):
     from ..models.mp.recipe import measure_precision
     from ..models.mp.recipe.symmetry import GROUPS
     from .controls import fixed_controls
@@ -139,7 +140,7 @@ def _sampled(model, data, fields, tolerance, *, group, permutation=False, pairs=
     thresholds.update({f"fp64_{key}": val for key, val in _tolerances(fields, fp64_tolerance).items()})
     evidence = measure_precision(model, data, pairs=pairs, seed=seed, confidence=confidence,
                                  reference=reference, thresholds=thresholds, autocast_dtype=autocast_dtype,
-                                 compare_fp64=compare_fp64)
+                                 compare_fp64=compare_fp64, fp64_mode=fp64_mode)
     probability = evidence["probability"]
     checks = {k: {**v, **probability["limits"][k]} for k, v in evidence["observed"].items()
               if k.split("_")[-1] in fields}
@@ -153,7 +154,8 @@ def _sampled(model, data, fields, tolerance, *, group, permutation=False, pairs=
 
 
 def _risk(model, data, fields, tolerance, *, reference=None, change_tolerance=None, pairs=None,
-          confidence=.95, seed=419, max_probability=.05, frame_sampling="all", fp64_tolerance=None):
+          confidence=.95, seed=419, max_probability=.05, frame_sampling="all", fp64_tolerance=None,
+          fp64_mode="model"):
     from ..models.mp.recipe import measure_rotation_risk
 
     thresholds = {"rotation_" + key: value for key, value in tolerance.items()}
@@ -161,7 +163,7 @@ def _risk(model, data, fields, tolerance, *, reference=None, change_tolerance=No
     thresholds.update({"fp64_" + key: value for key, value in _tolerances(fields, fp64_tolerance).items()})
     evidence = measure_rotation_risk(model, data, thresholds=thresholds, reference=reference, pairs=pairs,
                                      confidence=confidence, seed=seed, max_probability=max_probability,
-                                     frame_sampling=frame_sampling)
+                                     frame_sampling=frame_sampling, fp64_mode=fp64_mode)
     checks = {k: dict(threshold=v, max=evidence["maxima"][k], exceedances=evidence["exceedances"][k])
               for k, v in thresholds.items()}
     status = "statistical_pass" if evidence["accepted"] else "inconclusive"
@@ -267,7 +269,7 @@ def _response(model, data, fields, *, direction=None, step=None, seed=None):
                    "Replay the finite isolated solver, hold singular interpolation rows fixed, keep the same branch."]
     try:
         target = cpu_source(model)
-        with _fixed_execution():
+        with _fixed_execution(models=(target,)):
             evidence = measure_force_response(target, data, direction=direction, step=step)
     except (ValueError, NotImplementedError) as error:
         return CertificationReport("response", "unsupported", scope, evidence=dict(reason=str(error)),
@@ -358,7 +360,9 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     Risk tests accept pairs, seed, confidence, reference, change_tolerance,
     max_probability and frame_sampling ("all" or "uniform"). Both sampled
     and risk accept fp64_tolerance for an extra comparison on the candidate's
-    stored tensors and inputs. Response accepts direction, step and seed.
+    stored tensors and inputs. Use fp64_mode="trace" with sampled, risk
+    or roundoff for a promoted ATen replay with the original scalar
+    precision. Response accepts direction, step and seed.
     Sensitivity accepts rotations, seed and resolution. Rigorous checks
     accept bits, witness, search_rotations and max_response. Trace estimates
     FP32 arithmetic differences on CPU, with optional split_vjp. Roundoff accepts
