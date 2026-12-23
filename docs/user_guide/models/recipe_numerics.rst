@@ -649,6 +649,42 @@ has a smaller sum than the first factor, start the next step with
 :math:`(\sum_i c_i)\operatorname{diag}(c)`. Inspect
 ``saved_forward.transfer.ellipsoids`` for the counts.
 
+**Repeated paths.** An addition can combine a residual with the output of
+several layers acting on that same residual. The transfer keeps a bounded
+history of the signed maps. If :math:`x=Bz+d_x` and
+:math:`y=Cz+d_y` contribute :math:`Ax+Dy`, expanding both paths gives
+
+.. math::
+
+   (AB+DC)z+A d_x + D d_y.
+
+Use the sum :math:`AB+DC` in the matrix update. Include
+:math:`|A|b_x+|D|b_y` in the fresh box. Expand descendants first so
+each local perturbation is charged once with its combined map. The
+report counts attempted ``joins`` and those ``selected`` by the first
+factor in the equation for :math:`Q_\mathrm{out}`. Unexpanded rows keep
+their prior enclosures. No cancellation is required for validity.
+
+**Rounding the enclosure itself.** Carrying interval matrices through
+many signed products can amplify small uncertainties in their entries.
+Write :math:`Q=M+E` where :math:`M` is the entrywise midpoint and
+:math:`|E_{ij}|\le R_{ij}`. Since
+:math:`2|u_i u_j|\le u_i^2+u_j^2`, the following upper bound holds
+even for asymmetric entry radii
+
+.. math::
+
+   u^\mathsf T Q u \le
+   u^\mathsf T \bigl(M+\operatorname{diag}(d)\bigr)u,
+   \qquad d_i=\tfrac12\sum_j (R_{ij}+R_{ji}).
+
+The implementation obtains row and column sums by multiplying each
+error matrix and its transpose by the unit box. It rounds each corrected
+diagonal entry upwards. This new matrix bounds the quadratic form in
+every direction. It need not contain the old entries individually.
+``recentered`` counts these replacements. This step changes only the
+bound computation. The simulated format and rounding charges stay fixed.
+
 ``saved_forward.transfer.reverse`` bounds the backward part alone.
 ``saved_forward.transfer.Fa`` adds the measured forward contribution
 by the triangle inequality. The separate ``--adjoint-caps`` experiment

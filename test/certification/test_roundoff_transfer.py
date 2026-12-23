@@ -470,3 +470,40 @@ def test_masked_quotient_rejects_wrong_or_modified_guard_and_unmasked_uses():
         else:
             with pytest.raises(ValueError, match="Unbounded operand"):
                 engine.run(balls(x), balls(d))
+
+
+def test_recentered_matrices_dominate_every_direction_after_asymmetric_enclosure():
+    from itertools import product
+
+    from enerzyme.models.mp.recipe.roundoff.ellipsoids import _recenter
+
+    arb, matrix = flint.arb, flint.arb_mat
+    with flint.ctx.workprec(140):
+        roots = matrix([[2, -1], [-1, 3], [3, 2]])
+        exact = roots*roots.transpose()
+        # A 3 by 3 rank-two form with imprecise off-diagonal entries
+        # only in the first row. Midpoint alone loses a true direction.
+        box = exact.mid()
+        box[0, 1] += arb(-2, 2)
+        box[0, 2] += arb(3, 3)
+        assert box.contains(exact)
+        centre = _recenter(box)
+        assert all(t.is_exact() for t in centre.entries())
+        assert centre[1, 1] > exact[1, 1] and centre[2, 2] > exact[2, 2]
+        assert centre[0, 0] > exact[0, 0]
+        midpoint_would_fail = False
+        for direction in product(range(-4, 5), repeat=3):
+            u = matrix(3, 1, list(direction))
+            lower = (u.transpose()*exact*u)[0, 0]
+            midpoint_would_fail |= (u.transpose()*box.mid()*u)[0, 0] < lower
+            assert (u.transpose()*centre*u)[0, 0] >= lower
+        assert midpoint_would_fail
+
+
+def test_gram_reset_does_not_spend_error_on_exact_null_directions():
+    from enerzyme.models.mp.recipe.roundoff.ellipsoids import _recenter
+
+    x = flint.arb_mat([[1, -2, 1], [-2, 4, -2], [1, -2, 1]])
+    assert _recenter(x) == x
+    u = flint.arb_mat([[1], [1], [1]])
+    assert (u.transpose()*_recenter(x)*u)[0, 0].is_zero()

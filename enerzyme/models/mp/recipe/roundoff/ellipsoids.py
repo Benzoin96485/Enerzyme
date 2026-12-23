@@ -77,6 +77,24 @@ def _source_rows(shape, x, coefficient, targets):
             yield ((int(indices[k]) % size, src.flat[k], weight.flat[k]) for k in order[first:last])
 
 
+def _recenter(gram):
+    """Reset interval wrapping while preserving a directional majorant.
+
+    For entry errors |E_ij| <= r_ij use 2 |x_i x_j| <= x_i^2 + x_j^2.
+    Both row and column radii matter, since the stored matrix need
+    not be exactly symmetric even though the ideal product is.
+    """
+    n = gram.nrows()
+    centre = gram.mid()
+    error = gram - centre
+    box = arb_mat(n, 1, [arb(0, 1)]*n)
+    rows = (error*box).entries()
+    cols = (error.transpose()*box).entries()
+    for i, (u, v) in enumerate(zip(rows, cols, strict=True)):
+        centre[i, i] = (centre[i, i] + (u.abs_upper() + v.abs_upper())/2).upper()
+    return centre
+
+
 def _combine(local, maps):
     """Cauchy bound for sums of signed linear images and an axis-aligned box.
 
@@ -155,7 +173,7 @@ class _Branches:
         for x in paths:
             # Each equation is valid about the same centre used by all
             # consumers. Accumulate the signed paths first, then charge
-            # the fresh errors (including recentering) exactly once.
+            # the fresh errors (including recentreing) exactly once.
             local, parents, _ = self.history[x]
             a = maps.pop(x)
             box = arb_mat(len(local), 1, [arb(0, d) for d in local])
@@ -174,11 +192,12 @@ class Ellipsoids:
     def __init__(self, width):
         self.width = width
         self.rows = self.maps = self.tightened = self.resets = 0
+        self.recentered = 0
         self.branches = _Branches()
 
     def stats(self):
         return dict(block_size=self.width, rows=self.rows, maps=self.maps,
-                    tightened=self.tightened, resets=self.resets,
+                    tightened=self.tightened, resets=self.resets, recentered=self.recentered,
                     joins=self.branches.joins, selected=self.branches.selected)
 
     def refine(self, slots, local, nominal, sources):
@@ -214,6 +233,9 @@ class Ellipsoids:
                         if not v.ball.rad().is_zero():
                             v.ball = v.ball.intersection(v.centre)
                             self.tightened += 1
+                if gram is not None and len(values) >= 2:
+                    gram = _recenter(gram)
+                    self.recentered += 1
                 row = _Row(values[0].index, len(values), gram)
                 self.branches.add(row, terms, maps)
                 for v in values:
