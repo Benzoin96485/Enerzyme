@@ -47,12 +47,16 @@ def inspect(name, args, data, backend):
         if "cluster_ids" not in model._input_fields:
             raise ValueError("This model has no fragment input.")
         graph = dict(graph, cluster_ids=args.cluster_ids)
-    report = certify(model, graph, method="roundoff", bits=args.bits, max_reference_bits=args.max_reference_bits,
-                     elementary_units=args.elementary_units, split_vjp=args.split_vjp,
-                     adjoint_transfer=args.adjoint_transfer, adjoint_caps=args.adjoint_caps,
-                     adjoint_block_size=args.adjoint_block_size, joint_block_size=args.joint_block_size,
-                     compare_device=args.compare_device, compare_repeats=args.compare_repeats,
-                     compare_fp64=args.compare_fp64, **({"fp64_mode": args.fp64_mode} if args.fp64_mode else {}))
+    options = dict(bits=args.bits, max_reference_bits=args.max_reference_bits, elementary_units=args.elementary_units,
+                   adjoint_transfer=args.adjoint_transfer, adjoint_caps=args.adjoint_caps,
+                   adjoint_block_size=args.adjoint_block_size)
+    if not args.reverse_only:
+        options.update(split_vjp=args.split_vjp, joint_block_size=args.joint_block_size,
+                       compare_device=args.compare_device, compare_repeats=args.compare_repeats,
+                       compare_fp64=args.compare_fp64)
+        if args.fp64_mode:
+            options["fp64_mode"] = args.fp64_mode
+    report = certify(model, graph, method="vjp" if args.reverse_only else "roundoff", **options)
     return dict(filled=filled, coverage=coverage(report), report=report.to_dict())
 
 
@@ -79,6 +83,8 @@ def main(argv=None):
     parser.add_argument("--compare-repeats", type=int, help="Repeat device comparisons this many times")
     parser.add_argument("--elementary-units", type=int, help="Enable a conditional arithmetic model")
     parser.add_argument("--split-vjp", action="store_true", help="Separate saved-operand and backward errors")
+    parser.add_argument("--reverse-only", action="store_true",
+                        help="Check only the backward arithmetic at the actual saved operands")
     parser.add_argument("--adjoint-transfer", action="store_true", help="Pull local errors back with signs")
     parser.add_argument("--adjoint-block-size", type=int, help="Enable signed transfer with channel blocks")
     parser.add_argument("--joint-block-size", type=int, help="Track directions across both passes")
@@ -98,6 +104,9 @@ def main(argv=None):
         parser.error("Use positive --compare-repeats with --compare-device.")
     if args.fp64_mode and not args.compare_fp64:
         parser.error("Use --compare-fp64 with --fp64-mode.")
+    if args.reverse_only and (args.split_vjp or args.compare_device is not None or args.compare_fp64
+                              or args.joint_block_size is not None):
+        parser.error("--reverse-only cannot include a split, comparisons or joint bounds.")
     for label in ("adjoint-block-size", "joint-block-size"):
         width = getattr(args, label.replace("-", "_"))
         if width is not None and not 1 <= width <= 256:

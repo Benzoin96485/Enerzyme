@@ -20,6 +20,8 @@ METHOD_OPTIONS = {
     "sensitivity": ("rotations", "seed", "resolution"),
     "rigorous": ("bits", "witness", "search_rotations", "max_response"),
     "trace": ("split_vjp", "fp64_mode"),
+    "vjp": ("bits", "max_reference_bits", "elementary_units", "adjoint_transfer",
+            "adjoint_caps", "adjoint_block_size"),
     "roundoff": ("bits", "max_reference_bits", "elementary_units", "split_vjp", "adjoint_transfer",
                  "adjoint_caps", "adjoint_block_size", "joint_block_size", "compare_device",
                  "compare_repeats", "compare_fp64", "fp64_mode"),
@@ -232,23 +234,50 @@ def _trace(model, data, fields, control, *, split_vjp=False, fp64_mode="trace"):
     )
 
 
-def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp=False,
-              adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None,
-              joint_block_size=None, max_reference_bits=None, compare_device=None, compare_repeats=None,
-              compare_fp64=False, fp64_mode="model"):
+def _arithmetic(model, data, bits, **options):
     from ..models.mp.recipe import analyze_roundoff
     from ..models.mp.recipe.precision_report import _format
 
     with _precision(bits):
         device, dtype = _format(model)
         if device.type != "cpu":
-            raise ValueError("The roundoff trace needs a CPU model. Use compare_device for a second device.")
+            raise ValueError("The roundoff trace needs a CPU model. Use roundoff with compare_device for measurements.")
         inputs = {k: v.to(dtype) if hasattr(v, "dtype") and v.is_floating_point() else v for k, v in data.items()}
-        report = analyze_roundoff(model, inputs, bits=bits, elementary_units=elementary_units,
-                                  split_vjp=split_vjp, adjoint_transfer=adjoint_transfer, adjoint_caps=adjoint_caps,
-                                  adjoint_block_size=adjoint_block_size, joint_block_size=joint_block_size,
-                                  max_reference_bits=max_reference_bits, compare_device=compare_device,
-                                  compare_repeats=compare_repeats, compare_fp64=compare_fp64, fp64_mode=fp64_mode)
+        return analyze_roundoff(model, inputs, bits=bits, **options)
+
+
+def _vjp(model, data, *, bits=320, max_reference_bits=None, elementary_units=None,
+         adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None):
+    """Keep posterior caps separate from bounds requiring only the recorded forward values."""
+    report = _arithmetic(model, data, bits, reverse_only=True, max_reference_bits=max_reference_bits,
+                         elementary_units=elementary_units, adjoint_transfer=adjoint_transfer,
+                         adjoint_caps=adjoint_caps, adjoint_block_size=adjoint_block_size)
+    observed = report["observed"]["reverse_Fa"]
+    check = {"observed": observed}
+    saved = report["saved_forward"]
+    available = [saved[name]["reverse"] for name in ("propagated", "transfer")
+                 if saved.get(name, {}).get("status") == "conditional_on_saved_forward"]
+    if available:
+        check["conditional"] = {k: min(bound[k] for bound in available) for k in ("max_abs", "frobenius")}
+        status = "conditional_on_saved_forward"
+    elif "propagated" in saved:
+        status = "unknown"
+    else:
+        status = "observed" if observed["resolved"] else "undetermined"
+    return CertificationReport("vjp", status,
+                               "One CPU pose, reverse arithmetic only at fixed saved operands, model units",
+                               {"reverse_Fa": check}, report, [report["control"]])
+
+
+def _roundoff(model, data, fields, *, bits=320, elementary_units=None, split_vjp=False,
+              adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None,
+              joint_block_size=None, max_reference_bits=None, compare_device=None, compare_repeats=None,
+              compare_fp64=False, fp64_mode="model"):
+    report = _arithmetic(model, data, bits, elementary_units=elementary_units, split_vjp=split_vjp,
+                         adjoint_transfer=adjoint_transfer, adjoint_caps=adjoint_caps,
+                         adjoint_block_size=adjoint_block_size, joint_block_size=joint_block_size,
+                         max_reference_bits=max_reference_bits, compare_device=compare_device,
+                         compare_repeats=compare_repeats, compare_fp64=compare_fp64, fp64_mode=fp64_mode)
     checks = {field: {"observed": report["observed"][field]} for field in fields}
     propagated = report.get("propagated", {})
     if propagated.get("status") == "conditional":
@@ -392,7 +421,7 @@ def _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights
     return model
 
 
-def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=("E", "Fa"),
+def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=...,
             tolerance=None, checkpoint=None, ff_id="FF01", init_seed=None, dtype=None, device=None,
             weights="inference", block_backend=None, test_mode=False, **options):
     """Check a built model, preset name, or path to a Modelhub or recipe YAML file.
@@ -405,6 +434,7 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     test_mode (True for the predict command). A tolerance maps E
     and/or Fa to absolute thresholds in model output units. A rigorous
     report without a threshold provides bounds without a pass decision.
+    Observables default to E and Fa, except for vjp which only accepts Fa.
 
     Additional options depend on the method. Static checks accept
     assume_spherical_activation, permutation, gradient_consistency and
@@ -428,7 +458,10 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     accept bits, witness, search_rotations and max_response. Trace estimates
     FP32 gaps on CPU or CUDA with optional split_vjp. Its default fp64_mode
     is "trace". The eager variant measures the dispatch change separately.
-    Shallow ensembles use the maximum member norm. Roundoff accepts
+    Shallow ensembles use the maximum member norm. Vjp isolates CPU
+    reverse arithmetic at the measured saved operands and reports
+    reverse_Fa. It accepts bits, max_reference_bits, elementary_units,
+    adjoint_transfer, adjoint_block_size and adjoint_caps. Roundoff accepts
     bits, max_reference_bits, elementary_units, split_vjp, adjoint_transfer, adjoint_block_size,
     joint_block_size, adjoint_caps, compare_fp64, compare_device and compare_repeats. See the certification guide for
     assumptions and supported source programs.
@@ -440,7 +473,7 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
                      tolerance=tolerance, **options)
 
 
-def _evaluate(model, data, method, control, /, *, loading=None, symmetry="SO(3)", observables=("E", "Fa"),
+def _evaluate(model, data, method, control, /, *, loading=None, symmetry="SO(3)", observables=...,
               tolerance=None, **options):
     """Validate the request before reading a checkpoint or running a loaded model."""
     import torch
@@ -451,12 +484,16 @@ def _evaluate(model, data, method, control, /, *, loading=None, symmetry="SO(3)"
         raise ValueError(f"Use a symmetry in {tuple(GROUPS)}.")
     if method not in ("static", "sampled") and symmetry != "SO(3)":
         raise ValueError("Only static and sampled checks support actions beyond SO(3).")
+    if observables is ...:
+        observables = ("Fa",) if method == "vjp" else ("E", "Fa")
     try:
         fields = (observables,) if isinstance(observables, str) else tuple(observables)
     except TypeError:
         raise ValueError("Select E, Fa or both.") from None
     if not fields or any(k not in ("E", "Fa") for k in fields) or len(set(fields)) != len(fields):
         raise ValueError("Select E, Fa or both.")
+    if method == "vjp" and fields != ("Fa",):
+        raise ValueError("The vjp method evaluates only reverse arithmetic for Fa.")
     limits = _tolerances(fields, tolerance)
     if limits and method not in ("sampled", "risk", "rigorous"):
         raise ValueError("Only sampled, risk and rigorous methods accept a rotation tolerance.")
@@ -482,6 +519,8 @@ def _evaluate(model, data, method, control, /, *, loading=None, symmetry="SO(3)"
                 report = _risk(model, data, fields, limits, **options)
             elif method == "roundoff":
                 report = _roundoff(model, data, fields, **options)
+            elif method == "vjp":
+                report = _vjp(model, data, **options)
             elif method == "trace":
                 report = _trace(model, data, fields, control, **options)
             elif method == "sensitivity":

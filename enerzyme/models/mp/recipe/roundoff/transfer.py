@@ -56,7 +56,7 @@ class AdjointCaps:
             if math.isfinite(peak):
                 self.measured[n] = peak
 
-    def replay(self, graph, dtype, saved):
+    def reference(self, graph, dtype):
         from .analysis import _upper
 
         class Reference(Interpreter):
@@ -69,7 +69,7 @@ class AdjointCaps:
                         self.bounds[n] = max(self.measured[n], _upper(peak))
                 return result
 
-        return Reference(graph, dtype, None).run(initial_env=saved.copy())
+        return Reference(graph, dtype, None)
 
     def apply(self, n, result, start):
         if n not in self.bounds:

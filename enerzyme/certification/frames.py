@@ -89,7 +89,7 @@ def _request(model, method, options):
         if hasattr(settings.get(key), "tolist"):
             settings[key] = settings[key].tolist()
     versions = {}
-    if method in ("rigorous", "roundoff"):
+    if method in ("rigorous", "roundoff", "vjp"):
         from importlib.metadata import PackageNotFoundError, version
 
         try:

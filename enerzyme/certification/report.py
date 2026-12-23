@@ -108,7 +108,7 @@ class CertificationReport:
             if saved and "Fa" in self.checks:
                 lines.append(f"Fa  estimated contributions from saved operands {saved['forward']['frobenius']:.6g}"
                              f"  reverse arithmetic {saved['reverse']['frobenius']:.6g}")
-        elif self.method == "roundoff":
+        elif self.method in ("roundoff", "vjp"):
             lines.append(f"Real reference  {self.evidence['real_reference']['bits']} bits")
             lines.append(self.evidence["control"])
             units = self.evidence["arithmetic"]["elementary_units"]
@@ -144,9 +144,10 @@ class CertificationReport:
             saved = self.evidence.get("saved_forward")
             if saved and "Fa" in self.checks and saved.get("status") == "unknown":
                 lines.append(f"Saved forward unavailable  {saved['reason']}")
-            elif saved and "Fa" in self.checks:
-                lines.append(f"Saved forward  forward gap <= {saved['forward']['frobenius']}"
-                             f"  backward gap <= {saved['reverse']['frobenius']}")
+            elif saved and ("Fa" in self.checks or self.method == "vjp"):
+                if "forward" in saved:
+                    lines.append(f"Saved forward  forward gap <= {saved['forward']['frobenius']}"
+                                 f"  backward gap <= {saved['reverse']['frobenius']}")
                 for name in ("propagated", "transfer", "capped_transfer"):
                     if name in saved:
                         part = saved[name]

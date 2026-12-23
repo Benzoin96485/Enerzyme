@@ -51,7 +51,8 @@ def add_arguments(subparsers):
     parser.add_argument("--method", choices=METHODS, default="static")
     parser.add_argument("--compare-fp64", action="store_true",
                         help="compare a promoted copy on the same stored inputs (sampled or roundoff)")
-    parser.add_argument("--observables", nargs="+", choices=("E", "Fa"), default=["E", "Fa"])
+    parser.add_argument("--observables", nargs="+", choices=("E", "Fa"),
+                        help="E and Fa by default. Use only Fa for vjp")
     gate = parser.add_mutually_exclusive_group()
     gate.add_argument("--require-pass", action="store_true",
                       help="exit 1 unless every selected static check or rigorous budget is certified")
@@ -149,6 +150,10 @@ def _limits(items, fields):
 def _options(args):
     import torch
 
+    if args.observables is None:
+        args.observables = ["Fa"] if args.method == "vjp" else ["E", "Fa"]
+    if args.method == "vjp" and args.observables != ["Fa"]:
+        raise ValueError("Use only Fa for --method vjp.")
     result = {}
     separate = {"reference", "change_tolerance", "fp64_tolerance", "direction"}
     for option in sorted(set().union(*METHOD_OPTIONS.values()) - separate):
