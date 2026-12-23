@@ -194,3 +194,49 @@ def test_inverse_tail_and_its_tangent_include_nearly_vanishing_lengths(size):
             # upper enclosure within a tolerance much smaller than z^2.
             assert abs(beta+l) <= c_bound+flint.arb("1e-44")
             assert norm(dc) <= dc_bound+flint.arb("1e-33")
+
+
+@pytest.mark.parametrize("degrees", [1, 3])
+@pytest.mark.parametrize("weighted", [True, False])
+def test_resolvent_upper_bound_matches_dense_rank_two_update(degrees, weighted):
+    from enerzyme.certification._orbit.bands import _rank_gain
+    from enerzyme.certification._orbit.jets import balls, matrix, maximum, norm, spectral
+
+    if degrees == 1 and weighted:
+        # A scalar extraction keeps a single output row. The other
+        # eight rows of the shared input can enter through the length.
+        weights = np.ones(1)
+    elif weighted:
+        weights = np.linspace(1., .2, 9)
+    else:
+        weights = None
+    rng = np.random.default_rng(38174)
+    improved = False
+    with flint.ctx.workprec(128):
+        for i in range(12):
+            blocks = rng.normal(size=(degrees, 3, 5))
+            a, b = rng.normal(size=(2, 9, 3))
+            if i in (0, 1):
+                b = a if i == 0 else -a
+            if i == 2:
+                a.fill(0.)
+            if i == 3:
+                blocks.fill(0.)
+            rows = np.zeros((9*3, degrees**2*5))
+            maps = tuple(matrix(balls(block)) for block in blocks)
+            for j in range(degrees**2):
+                rows[3*j:3*j+3, 5*j:5*j+5] = blocks[int(np.sqrt(j))]
+            if weights is not None:
+                rows *= np.repeat(np.sqrt(weights), 5)[None]
+            gram = rows@rows.T + np.outer(a, b) + np.outer(b, a)
+            exact = np.sqrt(max(0., np.linalg.eigvalsh(gram)[-1]))
+            op = maximum(spectral(w) for w in maps)
+            a, b = balls(a), balls(b)
+            correction = ((a*b).sum() + norm(a)*norm(b)).upper()
+            weight = None if weights is None else balls(weights[:, None])
+            gain = _rank_gain(a, b, maps, op, correction, weight)
+            old = (op**2+correction).sqrt()
+            assert exact <= float(gain)+1.e-12
+            assert float(gain) <= float(old)+1.e-12
+            improved |= float(gain) < .99*float(old)
+    assert improved

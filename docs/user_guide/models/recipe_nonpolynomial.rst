@@ -628,6 +628,32 @@ Its increase in largest eigenvalue is at most
 output norm, left multiply both :math:`A` and :math:`h` by
 :math:`\sqrt W` first.
 
+For a large rank-two correction, let :math:`B=A^\top A`,
+:math:`M\ge\|B\|` and try a smaller upper bound :math:`s>M`.
+With :math:`R=(sI-B)^{-1}`, conjugation by :math:`R^{1/2}` shows
+that a sufficient test for
+:math:`B+\ell v^\top+v\ell^\top\preceq sI` is
+
+.. math::
+
+   \ell^\top Rv+\sqrt{(\ell^\top R\ell)(v^\top Rv)}\le1 .
+
+The left side can only increase when :math:`R` is increased in
+positive semidefinite order. For an increment :math:`H\succeq0`
+the increase in the square root is at least
+:math:`\sqrt{(\ell^\top H\ell)(v^\top Hv)}\ge|\ell^\top Hv|`.
+The interpreter therefore substitutes
+
+.. math::
+
+   R\preceq\sum_{j=0}^{4}\frac{B^j}{s^{j+1}}
+   +\frac{B^5}{s^5(s-M)} .
+
+This follows by summing the geometric series on each eigenvalue.
+Alternating :math:`A` and :math:`A^\top` on the two vectors supplies
+all three sets of moments, without a dense inverse. A short bisection
+keeps only improvements that pass the inequality in ball arithmetic.
+
 Heads with a radial gate
 ^^^^^^^^^^^^^^^^^^^^^^^^
 

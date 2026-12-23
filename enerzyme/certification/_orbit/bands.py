@@ -26,6 +26,54 @@ def _eye(n):
     return m
 
 
+def _rank_gain(a, b, maps, op, correction, weights):
+    """Bound A^T A + a b^T + b a^T by three resolvent moments.
+
+    For s > M >= ||A||^2 put R = (sI-A^T A)^-1. It suffices that
+    a^T R b + sqrt((a^T R a)(b^T R b)) <= 1. The guide derives a
+    positive polynomial majorant. A failed test keeps the previous
+    upper bound, even if the scalar search never finds a better one.
+    """
+    limit = (op**2).upper()
+    low, high = limit, (limit+correction).upper()
+    if not (high > low and correction > limit/500):
+        return high.sqrt()
+    if weights is not None:
+        scale = np.array([w.sqrt() for w in weights[:, 0]], dtype=object)[:, None]
+    transposed = tuple(x.transpose() for x in maps)
+
+    def advance(y, k):
+        if k % 2 == 0:
+            value = _apply(y, maps)
+            return value if weights is None else value*scale
+        return _apply(y if weights is None else y*scale, transposed)
+
+    # G=A^T A. Alternating A and A^T gives the contractions of G^k
+    # with a, b without materializing the magnetic component matrix.
+    terms = [((a*a).sum(), (b*b).sum(), (a*b).sum())]
+    for k in range(5):
+        a, b = advance(a, k), advance(b, k)
+        terms.append(((a*a).sum(), (b*b).sum(), (a*b).sum()))
+
+    for _ in range(8):
+        s = ((low+high)/2).upper()
+        if not s > limit:
+            break
+
+        def majorant(moments):
+            result = moments[-1]/(s-limit)
+            for term in reversed(moments[:-1]):
+                result = (term+result)/s
+            return result
+
+        aa, bb, ab = map(majorant, zip(*terms, strict=True))
+        if ab + (aa.abs_upper()*bb.abs_upper()).sqrt() < 1:
+            high = s
+        else:
+            low = s
+    return high.sqrt()
+
+
 def _apply(a, maps):
     if a.ndim == 1:
         return np.asarray((matrix(a[None, :])*maps[0]).entries(), dtype=object)
@@ -135,7 +183,7 @@ class Bands:
             ell = self.domain.ell
             v = ell*(hv**2/2) - mu
             correction = ((ell*v).sum()+norm(ell)*norm(v)).upper()
-            gain = (op**2+correction).upper().sqrt()
+            gain = _rank_gain(ell, v, self.maps, op, correction, weights)
             r = r.min(gain*x.r + hv*self.domain.residual)
             g = g.min(gain*x.g + hv*self.domain.drift)
             # Another bound keeps the cross term but uses the direct
