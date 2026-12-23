@@ -516,11 +516,11 @@ omit ``compare_fp64`` and ``fp64_mode``.
 .. csv-table::
    :header: "Format", "Structure", "Observed gap", "Reverse gap", "Reverse bound", "Both passes"
 
-   FP32,1091,3.09e-6,9.25e-7,2.85e-3,9.41e8
-   FP32,42664,5.39e-6,1.18e-6,3.13e-3,2.58e9
-   FP32,72410,5.81e-6,1.19e-6,2.77e-3,6.89e8
-   FP32,2819,7.38e-6,1.72e-6,3.29e-3,4.19e9
-   FP64,1091,8.66e-15,2.33e-15,3.84e-12,6.01e-7
+   FP32,1091,3.09e-6,9.25e-7,2.85e-3,1.29e3
+   FP32,42664,5.39e-6,1.18e-6,3.13e-3,1.75e4
+   FP32,72410,5.81e-6,1.19e-6,2.77e-3,809
+   FP32,2819,7.38e-6,1.72e-6,3.29e-3,2.82e4
+   FP64,1091,8.66e-15,2.33e-15,3.84e-12,1.04e-11
 
 The offsets in ``batch`` are 0, 17, 31 and 37 relative to ``TRAIN``.
 Values are rounded for display. The first entry in the observed column
