@@ -5,6 +5,66 @@ import math
 from dataclasses import asdict, dataclass, field
 
 
+ERROR_FIELDS = ("E", "Fa", "forward_Fa", "reverse_Fa", "dispatch_E", "dispatch_Fa")
+
+
+def _gap(value):
+    if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
+        raise ValueError("Expected a finite, nonnegative absolute error or threshold.")
+    return value
+
+
+def _bound(values, threshold):
+    # A large upper bound cannot show that a tolerance was exceeded.
+    available = [_gap(v["frobenius"]) for v in values if v is not None]
+    if not available:
+        return "unavailable"
+    return "within" if min(available) <= threshold else "undetermined"
+
+
+def _compare_error(row, key, threshold):
+    saved = row.evidence.get("saved_forward", {})
+    if row.method not in ("trace", "roundoff", "vjp"):
+        raise ValueError("An arithmetic error budget requires a trace, roundoff or vjp report.")
+    if row.method == "vjp" and key != "reverse_Fa":
+        raise ValueError("A vjp report only accepts a reverse_Fa budget.")
+    split = key in ("forward_Fa", "reverse_Fa") and row.method != "vjp"
+    if split:
+        part = key.split("_")[0]
+        if "Fa" not in row.checks or part not in saved:
+            raise ValueError(f"Missing {key}. Request Fa with --split-vjp.")
+        gap = saved[part]
+    elif key.startswith("dispatch_"):
+        name = key.removeprefix("dispatch_")
+        if row.method != "trace" or name not in row.checks or name not in row.evidence.get("dispatch", {}):
+            raise ValueError(f"Missing {key}. Request {name} with trace and --fp64-mode eager_trace.")
+        gap = row.evidence["dispatch"][name]
+    else:
+        if key not in row.checks:
+            raise ValueError(f"The report does not include {key}.")
+        gap = row.checks[key] if row.method == "trace" else row.checks[key]["observed"]
+    if row.method == "trace":
+        return {"estimated": "within" if _gap(gap["frobenius"]) <= threshold else "above"}
+    result = {"observed": "unavailable"}
+    if gap is not None:
+        lo, hi = _gap(gap.get("frobenius_lower", 0.)), _gap(gap["frobenius"])
+        if lo > hi:
+            raise ValueError("Invalid arithmetic error enclosure.")
+        result["observed"] = "within" if hi <= threshold else "exceeded" if lo > threshold else "undetermined"
+    if not split:
+        scope = "conditional_on_saved_forward" if row.method == "vjp" else "conditional"
+        result[scope] = _bound([row.checks[key].get("conditional")], threshold)
+    if row.method == "roundoff" and saved and key in ("Fa", "reverse_Fa"):
+        # A total conditional on a particular forward run also includes
+        # its measured forward contribution. Keep any extra caps separate.
+        field = "Fa" if key == "Fa" else "reverse"
+        bounds = (saved.get(name, {}) for name in ("propagated", "transfer"))
+        result["conditional_on_saved_forward"] = _bound(
+            (part.get(field) for part in bounds if part.get("status") == "conditional_on_saved_forward"),
+            threshold)
+    return result
+
+
 def budget(upper, threshold, pair=None):
     """Enclose a supremum. A replayed *lower* endpoint can disprove a tolerance."""
     lower = 0. if pair is None else pair[0]
@@ -44,6 +104,19 @@ class CertificationReport:
     def to_json(self, *, indent=None):
         """Serialize without nonstandard NaNs or infinite bounds."""
         return json.dumps(self.to_dict(), ensure_ascii=False, allow_nan=False, indent=indent)
+
+    def compare_errors(self, limits):
+        """Compare saved Frobenius errors with absolute budgets in model units.
+
+        Use E, Fa, forward_Fa, reverse_Fa or a recorded dispatch_E or
+        dispatch_Fa. Estimates, observed enclosures and conditional bounds
+        have different scopes. Only an observed lower endpoint above the
+        limit establishes an exceedance. No rotation claim follows.
+        """
+        if not isinstance(limits, dict) or not limits or not limits.keys() <= set(ERROR_FIELDS):
+            raise ValueError("Provide a nonempty mapping with fields from " + ", ".join(ERROR_FIELDS) + ".")
+        return {key: dict(threshold=_gap(value), **_compare_error(self, key, value))
+                for key, value in limits.items()}
 
     def summary(self):
         """Render the scope alongside the result, keeping diagnostics distinct."""

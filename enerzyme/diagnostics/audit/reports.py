@@ -5,6 +5,25 @@ import json
 from pathlib import Path
 
 from ...certification import read_reports, summarize_reports
+from ...certification.cli import _limits
+from ...certification.report import ERROR_FIELDS
+
+
+def _budgets(fields, n=None):
+    yield "Frobenius error budgets in model units"
+    for key, entry in fields.items():
+        yield f"{key}  threshold {entry['threshold']}"
+        for scope, outcomes in entry.items():
+            if scope == "threshold":
+                continue
+            if n is None:
+                yield f"  {scope}  {outcomes}"
+                continue
+            for outcome, item in outcomes.items():
+                first = item["first_frame"]
+                location = "" if first is None else f"  first at frame {first}"
+                yield f"  {scope}  {outcome}  {item['count']}/{n}{location}"
+    yield "An estimate is empirical. A conditional upper bound above the limit is inconclusive."
 
 
 def _text(summary):
@@ -22,6 +41,8 @@ def _text(summary):
         for key, item in summary["maxima"].items():
             where = "" if item["frame"] is None else f" at frame {item['frame']}"
             yield f"{key}  {item['value']}{where}  present in {item['count']}/{n}"
+    if "error_budget" in summary:
+        yield from _budgets(summary["error_budget"], n)
     yield "Counts cover saved records only. Confidence statements retain their original scope."
 
 
@@ -29,11 +50,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="enerzyme audit reports", description=__doc__)
     parser.add_argument("path", type=Path, help="a report or per-frame JSON Lines file")
     parser.add_argument("--frame", type=int, help="inspect a zero-based dataset frame index")
+    parser.add_argument("--error-budget", action="append", default=[], metavar="FIELD=VALUE",
+                        help="compare saved arithmetic errors in model units. Repeat for " + ", ".join(ERROR_FIELDS))
     parser.add_argument("--json", action="store_true", help="emit the summary or selected report as JSON")
     args = parser.parse_args(argv)
     try:
+        limits = _limits(args.error_budget, ERROR_FIELDS) or None
         if args.frame is None:
-            result = summarize_reports(args.path)
+            result = summarize_reports(args.path, error_budget=limits)
             print(json.dumps(result, allow_nan=False) if args.json else "\n".join(_text(result)))
         else:
             found = None
@@ -43,6 +67,13 @@ def main(argv=None):
                     found = row
             if found is None:
                 parser.error(f"No individual record for frame {args.frame}.")
-            print(found.to_json() if args.json else found.summary())
+            if limits is None:
+                print(found.to_json() if args.json else found.summary())
+            else:
+                fields = found.compare_errors(limits)
+                if args.json:
+                    print(json.dumps(dict(report=found.to_dict(), error_budget=fields), allow_nan=False))
+                else:
+                    print(found.summary(), *_budgets(fields), sep="\n")
     except (OSError, ValueError, TypeError, ArithmeticError, LookupError) as exc:
         parser.error(str(exc))

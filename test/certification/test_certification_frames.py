@@ -208,6 +208,22 @@ def test_saved_trace_reports_locate_maxima_by_dataset_index(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out) == summary
     main([str(path), "--json", "--frame", "2"])
     assert json.loads(capsys.readouterr().out) == json.loads(results[1].to_json())
+    limits = {"Fa": 0., "forward_Fa": 1., "reverse_Fa": 1.}
+    args = [opt for k, v in limits.items() for opt in ("--error-budget", f"{k}={v}")]
+    summary = summarize_reports(path, error_budget=limits)
+    assert summary["error_budget"]["reverse_Fa"]["estimated"]["within"]["count"] == 3
+    main([str(path), *args, "--json"])
+    assert json.loads(capsys.readouterr().out) == summary
+    main([str(path), *args, "--frame", "2", "--json"])
+    result = json.loads(capsys.readouterr().out)
+    assert result["report"] == json.loads(results[1].to_json())
+    assert result["error_budget"] == results[1].compare_errors(limits)
+    main([str(path), *args])
+    text = capsys.readouterr().out
+    assert "estimated  within  3/3" in text and "is empirical" in text
+    for invalid in ("Fa=1.", "Fa2=0", "dispatch_Fa=1"):
+        with pytest.raises(SystemExit, match="2"):
+            main([str(path), *args, "--error-budget", invalid])
     with pytest.raises(SystemExit, match="2"):
         main([str(path), "--frame", "0"])
 
@@ -274,3 +290,60 @@ def test_standalone_and_partial_summaries_keep_separate_scopes(tmp_path):
     assert vjp["checks"]["reverse_Fa"]["unresolved_reference"]["first_frame"] == 0
     assert vjp["maxima"]["reverse_Fa.conditional"] == dict(value=.5, frame=1, count=1)
     assert vjp["maxima"]["reverse_Fa.observed_upper"] == dict(value=.01, frame=0, count=2)
+    outcomes = summarize_reports(path, error_budget={"reverse_Fa": .005})["error_budget"]["reverse_Fa"]
+    assert outcomes["observed"] == {"undetermined": dict(count=1, first_frame=0),
+                                    "within": dict(count=1, first_frame=1)}
+    assert outcomes["conditional_on_saved_forward"] == {"unavailable": dict(count=1, first_frame=0),
+                                                        "undetermined": dict(count=1, first_frame=1)}
+    with pytest.raises(ValueError, match="reverse_Fa"):
+        summarize_reports(path, error_budget={"Fa": .005})
+
+
+def test_trace_budgets_separate_dispatch_and_total():
+    from enerzyme.certification import CertificationReport
+
+    r = CertificationReport("trace", "estimated", "test", {"Fa": dict(frobenius=.1)},
+                            {"dispatch": {"Fa": dict(frobenius=.01)}, "saved_forward": {}})
+    result = r.compare_errors({"Fa": .01, "dispatch_Fa": .01})
+    assert result["Fa"] == dict(threshold=.01, estimated="above")
+    assert result["dispatch_Fa"] == dict(threshold=.01, estimated="within")
+    with pytest.raises(ValueError, match="dispatch_E"):
+        r.compare_errors({"dispatch_E": .01})
+    with pytest.raises(ValueError, match="split-vjp"):
+        r.compare_errors({"forward_Fa": .01})
+
+
+def test_arithmetic_budgets_compare_bounds_by_scope_and_exclude_posterior_caps():
+    from enerzyme.certification import CertificationReport
+
+    def bound(total, reverse):
+        return dict(status="conditional_on_saved_forward", Fa=dict(frobenius=total),
+                    reverse=dict(frobenius=reverse))
+
+    check = dict(observed=dict(frobenius_lower=.04, frobenius=.05), conditional=dict(frobenius=.25))
+    saved = dict(forward=dict(frobenius_lower=.02, frobenius=.03),
+                 reverse=dict(frobenius_lower=.02, frobenius=.02),
+                 propagated=bound(.5, .47), transfer=bound(.09, .06),
+                 capped_transfer=bound(.06, .03))
+    r = CertificationReport("roundoff", "conditional", "test", {"Fa": check},
+                            {"saved_forward": saved})
+    a = r.compare_errors({"Fa": .09, "forward_Fa": .02, "reverse_Fa": .04})
+    assert a["Fa"] == dict(threshold=.09, observed="within", conditional="undetermined",
+                           conditional_on_saved_forward="within")
+    assert a["forward_Fa"] == dict(threshold=.02, observed="undetermined")
+    assert a["reverse_Fa"] == dict(threshold=.04, observed="within",
+                                   conditional_on_saved_forward="undetermined")
+    assert r.compare_errors({"Fa": .039})["Fa"]["observed"] == "exceeded"
+    assert r.compare_errors({"Fa": .04})["Fa"]["observed"] == "undetermined"
+    assert r.compare_errors({"Fa": .25})["Fa"]["conditional"] == "within"
+    for invalid in (None, [], {}, {"Fa": -1}, {"E": 1.}, {"X": 1}, {"Fa": float("nan")}, {"Fa": True}):
+        with pytest.raises(ValueError):
+            r.compare_errors(invalid)
+    with pytest.raises(ValueError, match="arithmetic"):
+        CertificationReport("sampled", "measured", "test").compare_errors({"Fa": .05})
+    broken = CertificationReport("roundoff", "unknown", "test", {"Fa": check})
+    with pytest.raises(ValueError, match="split-vjp"):
+        broken.compare_errors({"reverse_Fa": .1})
+    check["observed"]["frobenius_lower"] = .06
+    with pytest.raises(ValueError, match="enclosure"):
+        r.compare_errors({"Fa": .05})

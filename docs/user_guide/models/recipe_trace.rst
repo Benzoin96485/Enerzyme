@@ -204,11 +204,11 @@ includes a real-arithmetic reference for the full recorded program.
 
    enerzyme certify schnet --init-seed 105 --dtype float32 \
      --dataset water.extxyz --frames 0 --method vjp --bits 192 \
-     --elementary-units 4 --adjoint-block-size 64
+     --elementary-units 4 --adjoint-block-size 64 --output backward.jsonl
 
    enerzyme certify schnet --init-seed 105 --dtype float32 \
      --dataset water.extxyz --frames 0 --method roundoff --bits 192 \
-     --compare-fp64 --fp64-mode trace --split-vjp
+     --compare-fp64 --fp64-mode trace --split-vjp --output arithmetic.jsonl
 
 Read ``checks.reverse_Fa.observed`` in the VJP report. Its interval
 compares the executed backward pass to real arithmetic at the recorded
@@ -255,3 +255,54 @@ blocks was about :math:`0.0104`. For a budget of :math:`10^{-5}`,
 the observed backward error met the budget, while the conditional
 bound left it open. The larger forward term makes the forward path
 a useful place to start profiling.
+
+.. _saved-error-budget:
+
+Try a different error budget
+-----------------------------
+
+Use the reports saved above. This step reads the recorded evidence once.
+It needs neither a model nor a rerun of the interval analysis.
+
+.. code-block:: bash
+
+   enerzyme audit reports trace.jsonl --error-budget Fa=1e-5
+   enerzyme audit reports backward.jsonl --error-budget reverse_Fa=1e-5
+   enerzyme audit reports arithmetic.jsonl --frame 0 \
+     --error-budget Fa=1e-6 --error-budget reverse_Fa=1e-6
+
+On the example frame the second command reports ``observed within``
+and ``conditional_on_saved_forward undetermined``. The third command
+has a tighter budget. The observed total exceeds it and the reverse
+part remains within it. The elementary-function budget was omitted for
+that run, so the conditional comparison is unavailable.
+
+* For ``estimated`` the comparison describes only the measured FP64
+  proxy. An eager trace can also report ``dispatch_E`` and
+  ``dispatch_Fa``. Its forward and reverse estimates use eager kernels.
+* For an observed enclosure :math:`[L,U]` and budget :math:`b`,
+  ``within`` means :math:`U\le b` and ``exceeded`` means
+  :math:`L>b`. Otherwise the comparison is ``undetermined``.
+* A conditional bound above the limit leaves the question open.
+  ``conditional`` covers both passes under the arithmetic model.
+  ``conditional_on_saved_forward`` fixes the recorded forward values.
+  For ``Fa`` the latter includes the observed forward contribution
+  and bounds the reverse arithmetic. The comparison uses the tightest
+  available bound with that scope. It excludes extra assumptions on
+  the observed intermediate adjoint magnitudes.
+
+In Python use the same limits on a report in memory or a file.
+
+.. code-block:: python
+
+   from enerzyme.certification import read_reports, summarize_reports
+
+   limits = {"Fa": 1.e-6, "forward_Fa": 1.e-6, "reverse_Fa": 1.e-6}
+   row = next(read_reports("arithmetic.jsonl"))
+   print(row.compare_errors(limits))
+   summary = summarize_reports("arithmetic.jsonl", error_budget=limits)
+   print(summary["error_budget"]["Fa"])
+
+These limits apply to Frobenius errors in model units. For a rotation
+budget use :doc:`recipe_rotation_selection`. No budget query changes
+the recorded status or extrapolates to unsaved structures.

@@ -191,6 +191,8 @@ difference. For a rigorous run inspect ``Fa.upper`` and ``Fa.lower``
 separately. A large upper bound alone cannot establish a violation.
 ``--frame`` takes the original dataset index, even for a sparse selection.
 Add ``--json`` to print the summary or individual record as JSON.
+For ``trace``, ``roundoff`` and ``vjp`` results you can
+:ref:`compare saved errors with new budgets <saved-error-budget>`.
 
 The reader checks record checksums, request identity and increasing
 indices for per-frame files. It can summarize an interrupted run up to

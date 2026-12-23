@@ -108,12 +108,14 @@ def _metrics(report):
                 yield f"Fa.{part}.{suffix}", saved[part]["frobenius"]
 
 
-def summarize_reports(path):
+def summarize_reports(path, *, error_budget=None):
     """Count saved outcomes and locate peak errors in one pass with bounded memory.
 
     The maximum of a reported upper endpoint is not an observed maximum.
     No confidence statement is inferred across records. Counts refer only
     to the rows present, which can be a prefix of an interrupted run.
+    Pass error_budget to count the separate outcomes of
+    CertificationReport.compare_errors for each requested metric.
     """
     statuses, fields, maxima = {}, {}, {}
 
@@ -128,6 +130,13 @@ def summarize_reports(path):
                            first_frame=frame, statuses=statuses, checks=fields, maxima=maxima,
                            request_sha256=meta.get("request_sha256"))
         count(statuses, report.status, frame)
+        if error_budget is not None:
+            comparisons = summary.setdefault("error_budget", {})
+            for key, entry in report.compare_errors(error_budget).items():
+                threshold = entry.pop("threshold")
+                field = comparisons.setdefault(key, {"threshold": threshold})
+                for scope, outcome in entry.items():
+                    count(field.setdefault(scope, {}), outcome, frame)
         for key, check in report.checks.items():
             if "status" in check:
                 count(fields.setdefault(key, {}), check["status"], frame)
