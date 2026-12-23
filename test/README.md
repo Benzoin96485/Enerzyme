@@ -23,6 +23,8 @@ The complete suite includes compiler builds and optional hardware and upstream c
 | `parity`, `compatibility` | Independent numerical references and historical checkpoints |
 | `helpers`, `fixtures` | Shared test builders, reference implementations, data and archived measurements |
 
+When updating a local test command, use `git ls-files 'test/**/test_name.py'` with the original filename. The shared Equiformer fixture builder moved to `test/helpers`. The historical parity tests live in `test/compatibility` and the sphere readout tests in `test/operators`. For the old scatter timing experiment run `python -m scripts.benchmarks.operators.bench_scatter_sum --help`.
+
 ## Repeat legacy optimizer checks
 
 The tracked checkpoints retain the original Muon trajectory for one variant per architecture. For a new test on every variant, use a separate checkout of the legacy source. Run these commands from the current checkout. Set `MAIN_TREE` to the absolute path of the legacy checkout. The comparison here used `b05ea1abb732ffab1cd0d93e284f24bdb9004c4d`.

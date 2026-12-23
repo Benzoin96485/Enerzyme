@@ -7,6 +7,7 @@ For a model or checkpoint, start with the installed commands. The [user guide](.
 | Start from a packaged example | `enerzyme examples --match schnet` |
 | Inspect the symmetry of a named model | `enerzyme certify schnet --gradient-consistency` |
 | Find the largest errors in saved results | `enerzyme audit reports trace.jsonl` |
+| Check for conflicting rotation and change limits | `enerzyme precision --check-budgets --help` |
 | Estimate rotation risk or try local precision changes | `enerzyme certify --help` and `enerzyme precision --help` |
 | Time or profile energy and forces | `enerzyme benchmark --help` |
 | Time a trained ASE calculator on saved geometries | `enerzyme benchmark-ase --help` |
@@ -47,4 +48,20 @@ For your own pair of implementations use [`enerzyme.diagnostics.benchmark_pair`]
 
 A paired checkout benchmark must import models from the selected checkout. Run the driver by file path, giving it an explicit `--model-tree`. For example, from the driver checkout use `python scripts/benchmarks/compiler/bench_cores.py --model-tree ../Enerzyme-base --only schnet --systems tiny --out base.json`. Use fresh output paths for each run. The driver can resume incomplete results.
 
-Historical measurements under `test/fixtures` retain their original command strings and revisions. For new runs, look up the same file name under the directories above. The former shared `core_harness` and profiler helpers are in `enerzyme.diagnostics`. Use `enerzyme audit layers` for inventory and plans, `enerzyme audit mesh` for the periodic calibration control, and `enerzyme audit e3nn` for the contraction checks.
+## Updating an older command
+
+Historical measurements under `test/fixtures` retain their original commands and revisions. Most benchmark files kept their name in one of the directories above. Use the following replacements for the retired top-level scripts. Append `--help` to see the current arguments.
+
+| Former file under `scripts/` | Installed entry point |
+| --- | --- |
+| `audit_coverage.py`, `audit_recipe_migration.py`, `audit_recipe_search.py` | `enerzyme audit coverage`, `enerzyme audit migration`, `enerzyme audit search` |
+| `check_compiled_forces.py`, `check_e3nn_dispatch.py` | `enerzyme audit forces`, `enerzyme audit e3nn` |
+| `calibrate_periodic_mesh.py`, `calibrate_layers.py` | `enerzyme audit mesh`, `enerzyme calibrate` |
+| `diagnose_numerics.py` | `enerzyme diagnose` |
+| `profile_equivariant.py` | `enerzyme benchmark` with `--device cuda --breakdown stages` |
+| `bench_molecular_md.py` | `enerzyme benchmark-ase` |
+| `convert_public_md_weights.py` | `enerzyme pretrained convert` |
+| `check_pretrained_md.py` | `enerzyme pretrained record` and `enerzyme pretrained compare` |
+| `picklizer.py` | `enerzyme collect-terachem` |
+
+For Python imports, use `enerzyme.diagnostics.harness` for the former `core_harness` helpers and `enerzyme.diagnostics.profiling` for the device profiler. The public-potential YAML files are packaged too. For example, `enerzyme examples pretrained_md/mace.yaml --output mace.yaml` copies one to a new file.

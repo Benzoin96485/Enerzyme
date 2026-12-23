@@ -101,6 +101,30 @@ to arithmetic alone. On the same geometry DimeNet gave 0.0376 and
 force norm was about 4,075. These numbers help locate discrepancies
 in an implementation. They give no accuracy ranking of trained models.
 
+Separate input rounding from arithmetic
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When you can compare the same two poses in three executions, retain
+the aligned force **vectors**. Write :math:`a` for their difference in
+FP32, :math:`b` for the difference with promoted weights and the same
+rounded coordinates, and :math:`d` for the difference with those
+weights and full-precision coordinates. Then
+
+.. math::
+
+   a = \underbrace{(a-b)}_{\text{execution}}
+      +\underbrace{(b-d)}_{\text{input conversion}}
+      +\underbrace{d}_{\text{remaining gap}}.
+
+For example, on a synthetic five-atom GeoDiTE input the median force
+gap over five rotation pairs was :math:`1.12\times 10^{-4}`. The
+execution and input terms had median norms of :math:`1.56\times 10^{-4}`
+and :math:`1.22\times 10^{-4}`. They can partially cancel. Subtracting
+two reported norms, or two maxima at different poses, loses that
+information. A large input term suggests trying the geometry and input
+policies in :doc:`recipe_rotation_selection`. If a large gap remains in
+:math:`d`, check the stored tables and the operator itself.
+
 Separate table precision from grid spacing
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

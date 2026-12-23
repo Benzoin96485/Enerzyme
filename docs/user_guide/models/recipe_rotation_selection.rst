@@ -69,6 +69,13 @@ Read ``policy.json``
    too-small ``--pairs`` count can make success impossible even for zero
    failures. Omit it to use the automatic count.
 
+If you used an early development build, regenerate any policy marked
+``enerzyme.rotation_precision.v1`` and start a new file for sampled or
+risk checks. The old distance calculation could round a difference
+just above the limit down to equality. You can keep your model
+checkpoint. Version 2 of the **policy** records the distance rule in
+``design.distance_rule``.
+
 Use trusted policy files. Replay compares the source weights, buffers,
 options, program, numerical library versions and target, checks the recorded selection and verifies
 the reconstructed model. The digest detects accidental edits. It cannot
@@ -103,6 +110,10 @@ the intended search. Keep a separate data split for any final evaluation.
      --output budgets.json
 
 This writes a diagnostic. It cannot be applied as a precision policy.
+Try it when you need to distinguish a budget conflict from a missing
+candidate. If you only need a policy, you can go straight to selection.
+Screening can discard poor candidates in a single pair and finish
+sooner than a separate check of the reference.
 By default a pair tests all selected frames. Use ``--frame-sampling uniform``
 to test one randomly selected frame per pair and diagnose **mean** risk.
 The Python entry point is ``enerzyme.check_rotation_budgets(model, graphs,
@@ -118,14 +129,28 @@ tolerance={"Fa": 0.001}, change_tolerance={"Fa": 0.001})``.
   on the chosen candidate's risk. Never treat this exit code as a pass.
 
 The check compares exact distances between the stored, aligned outputs
-of the numerical model. Separate rounding in a norm kernel at a threshold
-is outside the claim. Use a fixed, repeatable execution, with independent
+of the numerical model. This includes the effects of rounding during the
+model run and the coordinate alignment. Use a fixed, repeatable execution, with independent
 poses and thresholds specified before sampling. Changing thresholds or
 comparing multiple designs requires fresh trials or an appropriate
 multiple-comparison plan. The default check uses 64 pairs and a different
 seed from selection. It does not test candidate timing, identity-pose
 drift, or arithmetic error. See :doc:`recipe_certification` for a
 worst-case test on a rigorous reference enclosure.
+
+What happens exactly at a limit
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Equality passes. The vector :math:`(1,2^{-30},0)` has squared norm
+:math:`1+2^{-60}`, so it exceeds a limit of 1 even though an ordinary
+FP64 norm can return 1. The source check compares squared distances
+directly. Sampling, screening, identity checks and validation compute
+the distance on the stored aligned rows and round it **up** to the
+nearest representable binary64 upper endpoint. Comparing that endpoint
+with a binary64 budget gives the same decision as the exact comparison.
+The comparison needs host support for binary64 subnormals. It does
+not certify the arithmetic inside the model or estimate the error in
+the alignment. See :ref:`developer-distance-rule` for the implementation.
 
 How a lower limit follows from the reference alone
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -388,6 +413,29 @@ across pairs. The test assumes a fixed execution and fixed graphs.
 It supplies no probability model for new molecules, time steps or
 rounding. If you tune thresholds after inspecting a result, validate
 again with independent poses and account for repeated decisions.
+
+Choose the count before sampling
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The automatic count is the cheapest one that can succeed. It can
+reject a good candidate. For example, consider a **single** standalone
+test with a 5% budget and 95% confidence. If the true failure rate is
+1%, passing the 59-pair test requires zero failures, with probability
+:math:`0.99^{59}\approx 0.553`. At 256 pairs the test permits up to six
+failures and its probability of passing is about 0.985. For a proposed
+pair count :math:`n`, let :math:`k` be the largest count meeting the
+upper-limit criterion. The pass probability for a hypothesized rate
+:math:`p` is
+
+.. math::
+
+   \Pr(\text{pass}\mid p)=
+   \sum_{j=0}^{k}\binom{n}{j}p^j(1-p)^{n-j}.
+
+Use ``--pairs 256`` at the outset if the larger validation cost is
+acceptable. In a search the multiplicity correction can reduce
+:math:`k` and the pilot can remove a candidate before validation.
+An inconclusive result does not establish a high failure rate.
 
 Spend fewer evaluations on a large dataset
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

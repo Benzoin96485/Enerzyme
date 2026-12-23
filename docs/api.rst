@@ -23,6 +23,8 @@ For examples see :doc:`user_guide/models/recipe_certification`,
 
 .. autofunction:: enerzyme.certification.molecular_graph
 
+.. autofunction:: enerzyme.check_rotation_budgets
+
 .. autofunction:: enerzyme.compile_rotation_precision
 
 .. autofunction:: enerzyme.apply_rotation_precision

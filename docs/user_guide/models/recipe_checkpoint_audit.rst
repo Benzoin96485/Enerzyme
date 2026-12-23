@@ -272,6 +272,24 @@ endpoint from 305.77 without changing a single prediction. Changing
 the grid itself moved the force by 0.14044 at the input pose. Keep
 that change separate from both rotation checks.
 
+How far can a finer grid take this example? With the same learned
+parameters, FP64 tables and order 59 (60 by 60 points), all 50 fixed
+validation graphs had force upper bounds below 0.001. The largest was
+about :math:`6.63\times10^{-5}` kcal/mol/Å. Yet the **smallest**
+measured change from the original force at the input pose was 0.0227.
+Every frame would fail a change limit of 0.001. Check that first.
+Our single-threaded interval runs took about 88 minutes per frame at
+this resolution. This is an offline study on one fit. It gives no
+bound for a new structure or for floating-point execution.
+
+To explore the same grid on a single frame from the checkout, use
+the following command. Start with the cheaper grids above.
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit.trained ethanol.pt --recipe v2 --checkpoint v2.pt \
+     --table fp64 --quadrature-order 59 --validation 0 --bits 256
+
 The original rigorous report can also rule out a **uniform** change
 budget without running a candidate.
 

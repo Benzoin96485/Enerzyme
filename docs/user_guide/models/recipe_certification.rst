@@ -14,7 +14,8 @@ Choose how much evidence you need
 * **Check how a checkpoint executes.** Measure rotations on representative
   structures. Follow :doc:`recipe_trace` for fast FP32 estimates, including
   a separate check of the reverse pass. Follow
-  :doc:`recipe_rotation_selection` to screen precision policies.
+  :doc:`recipe_rotation_selection` to test for conflicting budgets with
+  ``enerzyme precision --check-budgets`` and to screen precision policies.
 * **Investigate a specific structure.** A supported all-rotation bound
   applies to one graph and its fixed stored weights. A CPU roundoff
   enclosure applies to one recorded pose. These offline analyses are

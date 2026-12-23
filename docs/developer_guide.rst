@@ -41,7 +41,7 @@ Optional dependencies
 Not every contributor needs all optional stacks. Install only what your change touches:
 
 - **PhysNet parity tests** — TensorFlow 1.x compatibility mode and the reference PhysNet package
-- **XPaiNN** — :code:`XequiNet` and its transitive deps
+- **XPaiNN** — :ref:`the compatible XequiNet revision and dependencies <xpainn-install>`
 - **PLUMED workflows** — :code:`py-plumed` and a PLUMED-enabled build
 - **QM annotation** — TeraChem executable/license, RDKit formal charges
 - **Bond assignment** — QuantumPDB-style PDB inputs and template SDFs
@@ -72,6 +72,9 @@ CLI and command wrappers
 - :code:`collect` → :code:`enerzyme/collect.py` (:code:`FFCollect`)
 - :code:`annotate` → :code:`enerzyme/annotate.py` (:code:`QMAnnotate`)
 - :code:`bond` → :code:`enerzyme/bond/bond.py`
+- :code:`certify` → :code:`enerzyme/certification/` for single structures and frame collections
+- :code:`precision` → :code:`enerzyme/models/mp/rotation_precision.py` for inference selection and replay
+- :code:`audit`, :code:`benchmark`, :code:`pretrained` and :code:`examples` → :code:`enerzyme/diagnostics/`
 - :code:`listen` / :code:`request` / :code:`kill` → :code:`enerzyme/listen.py`, :code:`enerzyme/request.py`, HTTP shutdown helper in :code:`cli.py`
 
 Core packages
@@ -207,6 +210,7 @@ Follow an operation from a layer or typed block to an execution decision. Check 
    developer_spherical
    developer_fusion
    developer_precision
+   developer_certification
 
 **Tracking dependencies through multiple layers**
 
