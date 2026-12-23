@@ -138,7 +138,7 @@ def _first_pose(model, data, fmt, q, promoted, autocast_dtype=None):
     gaps = {}
     if isinstance(promoted, TraceControl):
         shape = inputs["Ra"].shape
-        candidate, low, high, frozen = promoted.evaluate(data, inputs)
+        candidate, low, high, frozen, _ = promoted.evaluate(data, inputs)
         e, f = _aligned(candidate, shape, q)
         if promoted.mode == "eager_trace":
             el, fl = _aligned(low, shape, q)

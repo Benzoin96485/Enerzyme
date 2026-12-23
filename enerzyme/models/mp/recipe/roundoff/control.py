@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import torch
 from torch.fx.node import map_aggregate
 
+from . import choices
 from .trace import _Verify, checked_result, lift
 
 
@@ -89,10 +90,11 @@ def _capture_control(run, arguments):
         return outputs, tuple(host.reads)
 
     low = make_fx(capture, _error_on_data_dependent_ops=False)(*arguments)
-    graph = torch.fx.Graph()
-    outputs, _ = graph.graph_copy(low.graph, {})
+    graph, mapping = torch.fx.Graph(), {}
+    outputs, _ = graph.graph_copy(low.graph, mapping)
     graph.output(outputs)
     graph.eliminate_dead_code()
+    labels, sites = choices.parameterize(graph, low.graph, mapping)
     program = torch.fx.GraphModule(low, graph)
 
     nodes = list(low.graph.nodes)
@@ -109,10 +111,10 @@ def _capture_control(run, arguments):
             # Collect the size at this point, before any in-place resize.
             with low.graph.inserting_after(n):
                 shapes.append(low.graph.call_function(_shape, (n,)))
-    end.args = ((outputs, tuple(scalars), tuple(shapes), copies),)
+    end.args = ((outputs, tuple(scalars), tuple(shapes), copies, labels),)
     low.graph.eliminate_dead_code()
     low.recompile()
-    return low, program
+    return low, program, sites
 
 
 class _ReplayMismatch(ValueError):
@@ -199,15 +201,21 @@ class TraceControl:
             return tuple(inputs[k].detach().clone().requires_grad_(k == "Ra") for k in keys)
 
         reference = tuple(v.detach().clone() for v in run(*arguments()))
-        low, program = _capture_control(run, arguments())
+        low, program, sites = _capture_control(run, arguments())
         high, info = lift(program)
         saved, cut_info = lift(program, saved=True) if self.info["split_vjp"] else (None, None)
         with torch.no_grad():
-            result, *guards = low(*arguments())
+            result, *guards, labels = low(*arguments())
             self._verify(result, reference)
-            checked_result(_Verify(high).run(*arguments()), reference)
+            checked_result(_Verify(high).run(*arguments(), *labels), reference)
             if saved is not None:
-                checked_result(_Verify(saved).run(*arguments()), reference)
+                checked_result(_Verify(saved).run(*arguments(), *labels), reference)
+        if sites:
+            info["fixed_choices"] = sites
+            if "fixed_choices" not in self.info:
+                self.info["scope"] += " " + choices.SCOPE
+                self.info["fixed_choices"] = {}
+            self.info["fixed_choices"].update(sites)
         self.info["graphs"] += 1
         for k, observed in zip(("scalar_reads", "dynamic_shapes", "host_copies"), guards, strict=True):
             self.info[k] = self.info.get(k, 0) + len(observed)
@@ -234,11 +242,14 @@ class TraceControl:
         actual = out["E"], out["Fa"]
         with torch.no_grad():
             try:
-                result, *current = program.low(*(x.clone() for x in args))
+                result, *current, labels = program.low(*(x.clone() for x in args))
             except (RuntimeError, IndexError) as exc:
                 raise _ReplayMismatch("The original ATen replay failed on this input.") from exc
             self._verify(result, actual)
             _verify_inputs(current, program.guards)
+            # Bind this pose's discrete decisions in both promoted runs.
+            # The graph cache contains no assignments from earlier poses.
+            args.extend(labels)
             frozen = None
             if program.saved is not None:
                 energy, force = checked_result(program.saved(*(x.clone() for x in args)), actual)
@@ -247,13 +258,13 @@ class TraceControl:
                 frozen = {"E": energy, "Fa": force}
             e, f = checked_result(program.high(*args), actual)
         self.info["checked_poses"] += 1
-        return out, {"E": e, "Fa": f}, frozen
+        return out, {"E": e, "Fa": f}, frozen, labels
 
     def evaluate(self, data, inputs):
         """Measure the candidate with normal dispatch, then check the control."""
         if self.mode == "trace":
-            low, high, frozen = self.compare(data, inputs)
-            return low, low, high, frozen
+            low, high, frozen, labels = self.compare(data, inputs)
+            return low, low, high, frozen, labels
 
         from torch.nn.attention import SDPBackend, sdpa_kernel
 
@@ -266,8 +277,8 @@ class TraceControl:
         # writes from make_fx and fused attention may not support FP64.
         # Change these choices only while computing the control.
         with md_inference_kernels(False), sdpa_kernel(SDPBackend.MATH), torch.jit.optimized_execution(False):
-            low, high, frozen = self.compare(data, copied)
-        return candidate, low, high, frozen
+            low, high, frozen, labels = self.compare(data, copied)
+        return candidate, low, high, frozen, labels
 
     def stream(self, data):
         """Recapture on a changed frame. Randomized tests never use this fallback."""
@@ -281,15 +292,19 @@ class TraceControl:
         reuse = key in self.cache
         action = "reused" if reuse else "captured"
         try:
-            candidate, low, high, frozen = evaluate()
+            candidate, low, high, frozen, labels = evaluate()
         except _ReplayMismatch:
             if not reuse:
                 raise
             del self.cache[key]
-            candidate, low, high, frozen = evaluate()
+            candidate, low, high, frozen, labels = evaluate()
             action = "recaptured"
         program = self.cache[key]
         counts = dict(zip(("scalar_reads", "dynamic_shapes", "host_copies"), map(len, program.guards), strict=True))
+        if labels:
+            from .....certification.inputs import tensor_digest
+
+            counts["labels_sha256"] = tensor_digest(zip(program.info["fixed_choices"], labels, strict=True))
         return candidate, low, high, frozen, program, dict(action=action, **counts)
 
 
@@ -354,6 +369,9 @@ def estimate_roundoff(model, data, *, split_vjp=False, mode="trace", control=Non
                       graph=stored.info, estimated=gaps(high))
         if mode == "eager_trace":
             result.update(dispatch=gaps(low), refreshed_jit=control.info["refreshed_jit"])
+        if "fixed_choices" in stored.info:
+            result.update(fixed_choices=dict(sites=stored.info["fixed_choices"], scope=choices.SCOPE,
+                                             labels_sha256=usage.pop("labels_sha256")))
         if reuse:
             result["reuse"] = usage
         if split_vjp:

@@ -221,10 +221,14 @@ def _trace(model, data, fields, control, *, split_vjp=False, fp64_mode="trace"):
         scope += ". The total includes the change to eager kernels. The split uses those kernels."
     if report["members"] > 1:
         scope += f". Maximum over {report['members']} ensemble members."
+    assumptions = ["An empirical difference in model units. It gives no upper bound against exact arithmetic."]
+    if "fixed_choices" in report:
+        assumptions.append(report["fixed_choices"]["scope"])
+        scope += " " + assumptions[-1]
     return CertificationReport(
         "trace", "estimated", scope,
         {key: report["estimated"][key] for key in fields}, report,
-        ["An empirical difference in model units. It gives no upper bound against exact arithmetic."],
+        assumptions,
     )
 
 

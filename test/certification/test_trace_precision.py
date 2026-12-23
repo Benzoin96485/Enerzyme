@@ -529,3 +529,70 @@ def test_warmed_script_uses_the_original_candidate_and_fresh_control():
     report = certify(model, DATA, method="sampled", pairs=2, compare_fp64=True, fp64_mode="eager_trace")
     assert report.evidence["fp64_control"]["refreshed_jit"]
     assert report.evidence["fp64_control"]["checked_poses"] == 2
+
+
+class FragmentSpring(LiteralSpring):
+    def forward(self, inputs):
+        from enerzyme.models.layers.fragments import _fit_fragments
+
+        x = inputs["Ra"]
+        ids, _ = _fit_fragments(x.detach(), 2, 0, False)
+        # Move the force with the atoms in the first fragment. A unit
+        # loss in k is invisible to FP32 even when membership changes.
+        k = (self.scale.new_ones(()) + 2**26) - 2**26
+        selected = (ids == ids[0]).to(x).reshape(-1, 1)
+        energy = (k * selected * x.square()).sum().reshape(1)
+        return dict(E=energy, Fa=-torch.autograd.grad(energy.sum(), x)[0])
+
+
+def _fragments(x):
+    return dict(Za=[1]*4, Ra=[[0., 0., 0.], [float(x), 0., 0.], [10., 0., 0.], [11., 0., 0.]])
+
+
+def test_discrete_labels_are_measured_again_for_every_pose():
+    from enerzyme import certify_frames
+
+    frames = [_fragments(1.), _fragments(9.)]
+    model = FragmentSpring().eval()
+    reports = list(certify_frames(model, frames, method="trace", reuse_trace=True, split_vjp=True))
+    assert [r.checks["Fa"]["frobenius"] for r in reports] == [2., 0.]
+    assert reports[-1].evidence["reuse"]["action"] == "reused"
+    assert len({r.evidence["fixed_choices"]["labels_sha256"] for r in reports}) == 2
+    assert all("integer labels" in r.summary() for r in reports)
+    for graph, report in zip(frames, reports, strict=True):
+        assert certify(model, graph, method="trace").checks == report.checks
+    r = certify(model, frames, method="risk", fp64_mode="trace", fp64_tolerance={"Fa": 1.}, pairs=4)
+    assert r.evidence["failures"] == 4
+    assert r.evidence["fp64_control"]["fixed_choices"]
+
+
+def test_interval_reference_holds_only_the_discrete_assignment():
+    pytest.importorskip("flint")
+
+    model = FragmentSpring().eval()
+    graph = _fragments(1.)
+    report = certify(model, graph, method="roundoff", compare_fp64=True, fp64_mode="trace",
+                     split_vjp=True, elementary_units=4)
+    measured = certify(model, graph, method="trace")
+    assert "integer labels" in report.summary()
+    assert report.evidence["fixed_choices"]["labels_sha256"] == measured.evidence["fixed_choices"]["labels_sha256"]
+    assert report.checks["Fa"]["observed"]["frobenius"] == 2.
+    assert report.evidence["fp64_control"]["vs_real"]["Fa"]["frobenius"] == 0.
+
+
+@pytest.mark.parametrize("method", ["trace", "roundoff"])
+def test_an_opaque_floating_centroid_cannot_be_frozen_as_a_label(method):
+    if method == "roundoff":
+        pytest.importorskip("flint")
+
+    class UsesCenters(LiteralSpring):
+        def forward(self, inputs):
+            from enerzyme.models.layers.fragments import _fit_fragments
+
+            x = inputs["Ra"]
+            ids, centers = _fit_fragments(x.detach(), 2, 0, False)
+            energy = (x-centers[ids]).square().sum().reshape(1)
+            return dict(E=energy, Fa=-torch.autograd.grad(energy.sum(), x)[0])
+
+    with pytest.raises(ValueError, match="custom operator|Unverified kernel"):
+        certify(UsesCenters().eval(), _fragments(1.), method=method)

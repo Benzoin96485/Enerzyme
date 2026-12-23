@@ -68,6 +68,8 @@ def _check_observation(interval, result):
 def _capture(model, data):
     from torch.fx.experimental.proxy_tensor import make_fx
 
+    from .choices import fix_choices
+
     def evaluate(x):
         out = model(dict(data, Ra=x))
         return out["E"], out["Fa"]
@@ -79,6 +81,7 @@ def _capture(model, data):
     # an in-place update to a slice can feed an entire residual block.
     graph.graph.eliminate_dead_code()
     graph.recompile()
+    fix_choices(graph, x)
     replay = graph(x)
     if any(not torch.equal(v, w) for v, w in zip(actual, replay, strict=True)):
         raise ValueError("The captured graph changed the energy or force.")
@@ -371,6 +374,11 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
                                          "positive-base elementary power otherwise",
                                   absolute_elementary_scales=dict(sinc=1, gelu_cdf=1, gelu_slope=2),
                                   subnormals="gradual", elementary_units=elementary_units))
+    if "fixed_choices" in graph.meta:
+        from .choices import SCOPE
+
+        report["fixed_choices"] = graph.meta["fixed_choices"]
+        report["control"] += " " + SCOPE
     with ctx.workprec(bits):
         inputs = balls(x)
         reference, report["observed"], report["real_reference"], additional = _reference(
