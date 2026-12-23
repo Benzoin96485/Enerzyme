@@ -144,6 +144,7 @@ def _couplings(model):
     from .equivariant.product_ladder import SparseCGProduct
     from .equivariant.rotation.wigner_cg import WignerD
     from .equivariant.rotation.wigner_quaternion import WignerDCalculator
+    from .equivariant.sph.tensor_product import Simple_TensorProduct_oTchannel
 
     @lru_cache(maxsize=None)
     def symmetric(inputs, output, degree, dtype):
@@ -154,7 +155,7 @@ def _couplings(model):
         return "wigner", prefix, name, t, reference.float(), reference
 
     for prefix, layer in model.named_modules():
-        if isinstance(layer, o3.TensorProduct):
+        if isinstance(layer, (o3.TensorProduct, Simple_TensorProduct_oTchannel)):
             for name, table in layer.named_buffers():
                 match = re.fullmatch(r"_w3j_(\d+)_(\d+)_(\d+)", name.split(".")[-1])
                 if match:
@@ -199,7 +200,19 @@ def _restore_tables(model):
     return dict(changes=changes, unmatched=skipped)
 
 
-def rebuild_precision_tables(model, *, quadrature_order=None):
+def _fp64_reductions(model):
+    """Known normalization sites whose published implementation forces FP32."""
+    from .aggregate import EnvelopeGated
+    from .equivariant.sph.layer_norm import EquivariantDegreeRMSNorm, RMSNorm
+    from .recipe.lower_v2 import _FocusWeights
+
+    for path, layer in model.named_modules():
+        if type(layer) in (EnvelopeGated, _FocusWeights, RMSNorm, EquivariantDegreeRMSNorm):
+            if not getattr(layer, "preserve_fp64", False):
+                yield path, layer
+
+
+def rebuild_precision_tables(model, *, quadrature_order=None, preserve_fp64=False):
     """Return a fresh FP64 model and a record of regenerated fixed coefficients.
 
     Regenerate only recognized FP32 rounding patterns, including those already
@@ -207,13 +220,27 @@ def rebuild_precision_tables(model, *, quadrature_order=None):
     parameters, grid resolutions and angular conventions. Report custom
     tables left untouched. With quadrature_order, also refine the typed
     s2_grid and s2_project pairs up to the requested minimum order.
+    With preserve_fp64, retain double inputs at supported RMS normalization
+    and envelope softmax sites that normally reduce in single precision.
+    Drop any active layer fusion plan on the copy. Recalibrate it for
+    the new dtype and tensor shapes before enabling it again.
     This changes floating predictions and needs a separate accuracy check.
     Reapply after loading weights to include nonpersistent buffers.
     """
+    if type(preserve_fp64) is not bool:
+        raise ValueError("Use a boolean preserve_fp64.")
     result, _ = _stored_double(model)
     record = _restore_tables(result)
+    if getattr(result, "layer_plan", None) is not None:
+        result.layer_plan = None
+        record["cleared_layer_plan"] = True
     if quadrature_order is not None:
         from .precision_grids import refine_grids
 
         record["quadrature"] = refine_grids(result, quadrature_order)
+    if preserve_fp64:
+        record["preserve_fp64"] = sites = []
+        for path, layer in _fp64_reductions(result):
+            layer.preserve_fp64 = True
+            sites.append(dict(path=path, operator=type(layer).__name__))
     return result, record

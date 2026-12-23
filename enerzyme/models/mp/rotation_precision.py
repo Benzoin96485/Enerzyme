@@ -12,7 +12,7 @@ from .fusion_cost import program_signature
 from .precision import _choices, _install, _plans
 from .precision_core import core_regions
 from .precision_identity import numerical_target, options_digest, policy_digest, runtime
-from .precision_tables import _restore_tables, _stored_double, rebuild_precision_tables
+from .precision_tables import _fp64_reductions, _restore_tables, _stored_double, rebuild_precision_tables
 from .recipe.precision_report import (
     _check_seed, _control, _distance, _first_pose, _fixed_execution, _format, _fp64_mode, _prepare, _run,
 )
@@ -76,6 +76,21 @@ def _candidates(model, max_local, allow_downcast):
     tables = _restore_tables(high)
     if tables["changes"]:
         yield "fp64_tables", high, dict(tables=tables)
+    del high
+    yield from _wide_reductions(model)
+
+
+def _wide_reductions(model, order=None):
+    if next(_fp64_reductions(model), None) is None:
+        return
+    net, tables = rebuild_precision_tables(model, quadrature_order=order, preserve_fp64=True)
+    detail = dict(tables=tables)
+    if order is None:
+        name = "fp64_compute"
+    else:
+        detail["quadrature_order"] = order
+        name = f"fp64_grid_{order}_compute"
+    yield name, compile_layers(net, enabled=False), detail
 
 
 def _refinements(model, orders):
@@ -91,11 +106,13 @@ def _refinements(model, orders):
         changes = tables["quadrature"]
         if not changes or changes in seen:
             reason = "No finer typed grid." if not changes else "Same grids as an earlier candidate."
+            del net
             yield name, None, dict(quadrature_order=order, skipped=reason)
-        else:
-            seen.append(changes)
-            yield name, compile_layers(net, enabled=False), dict(quadrature_order=order, tables=tables)
+            continue
+        seen.append(changes)
+        yield name, compile_layers(net, enabled=False), dict(quadrature_order=order, tables=tables)
         del net
+        yield from _wide_reductions(model, order)
 
 
 def _retrieve(model, design, entry):
@@ -198,7 +215,8 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     Supply quadrature_orders to also try FP64 policies that refine typed
     s2_grid and s2_project pairs. These changes can alter learned predictions.
     Use change_tolerance to limit that drift. By default the search keeps
-    the original quadrature and resolution.
+    the original quadrature and resolution. For known internal FP32
+    normalization sites, compare retaining FP64 inputs on a separate copy.
 
     Return an independent model and a JSON-compatible record. An unresolved
     search returns the original settings. Timing uses preconstructed inputs.

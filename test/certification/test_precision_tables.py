@@ -13,6 +13,7 @@ from enerzyme.models.mp.recipe import analyze_symmetry
 
 @pytest.mark.parametrize("name,expected", [
     ("equiformer", {"wigner"}),
+    ("e2former", {"spherical", "wigner"}),
     ("tece", {"wigner"}),
     ("mace_polar", {"wigner", "symmetric"}),
     ("equiformer_v3", {"spherical"}),

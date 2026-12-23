@@ -133,3 +133,67 @@ def test_cli_quadrature_order_requires_explicit_request(tmp_path, monkeypatch, c
     assert report["design"]["quadrature_orders"] == [17, 999]
     assert report["candidates"][-2]["policy"]["tables"]["quadrature"][0]["after"] == 17
     assert "No packaged Lebedev" in report["candidates"][-1]["reason"]
+
+
+@pytest.mark.parametrize("backend", ["native", "recipe", "standalone"])
+def test_high_order_policy_removes_a_normalization_floor_without_touching_defaults(backend):
+    from enerzyme.diagnostics.audit.forces import _activate_zero_matrices
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.precision_tables import _fp64_reductions
+
+    source = _model("dpa4", backend).double()
+    _activate_zero_matrices(source, .02)
+    data = _input()
+    before = _identity(source)
+    sites = list(_fp64_reductions(source))
+    assert len(sites) > 1
+    tuned, report = compile_rotation_precision(
+        source, data, tolerance={"Fa": 1.e-10}, change_tolerance={"Fa": .01},
+        confidence=.8, max_probability=.5, screen_pairs=2, repeats=1,
+        quadrature_orders=[17], max_local=0, allow_downcast=False,
+    )
+    assert report["selected"] == "fp64_grid_17_compute"
+    assert list(_fp64_reductions(source)) == sites and _identity(source) == before
+    assert not list(_fp64_reductions(tuned))
+    assert not analyze_symmetry(tuned).get("unsupported")
+    assert report["candidates"][-2]["screen"]["maxima"]["rotation_Fa"] > 1.e-10
+    assert report["candidates"][-1]["validation"]["maxima"]["rotation_Fa"] < 1.e-10
+    direct, detail = rebuild_precision_tables(source, quadrature_order=17, preserve_fp64=True)
+    assert len(detail["preserve_fp64"]) == len(sites)
+    assert _identity(compile_layers(direct, enabled=False)) == _identity(tuned)
+    assert _identity(apply_rotation_precision(source, json.loads(json.dumps(report)))) == _identity(tuned)
+    with pytest.raises(ValueError, match="boolean"):
+        rebuild_precision_tables(source, preserve_fp64=1)
+
+
+def test_refinement_discards_only_the_copied_fusion_plan():
+    from enerzyme.models.mp.fusion import compile_layers
+
+    source = compile_layers(_model("equiformer_v2", "native"))
+    plan = source.layer_plan
+    result, info = rebuild_precision_tables(source, quadrature_order=17)
+    assert source.layer_plan is plan and plan is not None
+    assert info["cleared_layer_plan"] and result.layer_plan is None
+
+
+def test_normalization_precision_switch_preserves_fp32_and_widens_both_halves():
+    from enerzyme.models.mp.aggregate import EnvelopeGated
+    from enerzyme.models.mp.equivariant.sph.layer_norm import RMSNorm
+
+    x = torch.tensor([[1., 1.+2**-25]], dtype=torch.double, requires_grad=True)
+    norm = RMSNorm(2).double()
+    wide, _ = rebuild_precision_tables(norm, preserve_fp64=True)
+    assert torch.equal(norm(x), norm(x.float()).double())
+    assert wide(x)[0, 0] < wide(x)[0, 1]
+    assert torch.equal(wide(x.float()), norm(x.float()))
+
+    def score(op, value):
+        logits = value.reshape(2, 1, 1)
+        return op.weights(logits, value.new_ones(2), torch.tensor([0, 0]), 1, value.new_zeros(1, 1))
+
+    default = EnvelopeGated()
+    precise, _ = rebuild_precision_tables(default, preserve_fp64=True)
+    assert (score(default, x)[0] == score(default, x)[1]).item()
+    assert (score(precise, x)[0] < score(precise, x)[1]).item()
+    assert torch.autograd.gradcheck(lambda t: score(precise, t), (x,))
+    assert torch.equal(score(precise, x.float()), score(default, x.float()))
