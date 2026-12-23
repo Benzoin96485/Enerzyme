@@ -13,6 +13,8 @@ from typing import Callable, Optional
 import torch
 from torch import Tensor
 
+from ...nn.md_kernels import allow_eager_kernels
+
 
 def triton_kernels_available() -> bool:
     if not torch.cuda.is_available():
@@ -33,6 +35,7 @@ def _use_kernel(requested, tensor):
         and tensor.dtype in (torch.float16, torch.bfloat16, torch.float32)
         and not torch.compiler.is_compiling()
         and not torch._C._are_functorch_transforms_active()
+        and allow_eager_kernels()
         and triton_kernels_available()
     )
 

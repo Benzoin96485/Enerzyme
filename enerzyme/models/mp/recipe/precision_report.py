@@ -122,13 +122,18 @@ def _first_pose(model, data, fmt, q, promoted, autocast_dtype=None):
     if isinstance(promoted, TraceControl):
         shape = inputs["Ra"].shape
         if promoted.mode == "eager_trace":
+            from torch.nn.attention import SDPBackend, sdpa_kernel
+
             from ..nn.md_kernels import md_inference_kernels
 
             # Keep the measured model's actual dispatch, including kernels
-            # that write directly to CUDA memory outside ATen.
+            # that write directly to CUDA memory outside ATen. A fused
+            # attention backend may have no FP64 implementation.
             copied = _promoted_inputs(inputs, widen=False)
             e, f = _evaluate(model, inputs, q)
-            with md_inference_kernels(False):
+            # TorchScript fusion groups can expose only the allocation
+            # of their output to make_fx, with no corresponding writes.
+            with md_inference_kernels(False), sdpa_kernel(SDPBackend.MATH), torch.jit.optimized_execution(False):
                 low, high = promoted.compare(data, copied)
             gaps = _distance(e, f, *_aligned(low, shape, q))
             maxima = promoted.info["eager_path_max"]
@@ -294,7 +299,7 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
     the candidate's own stored parameters, tables and rounded inputs.
     With fp64_mode="trace", lift the executed ATen operators and retain
     the original precision of literals. This requires a repeatable replay.
-    With "eager_trace", disable optional MD kernels only in the control.
+    With "eager_trace", use eager kernels and math SDPA only in the control.
     The gap then includes any difference between these execution paths.
 
     A positive elementary_units requests a separate conditional CPU rounding

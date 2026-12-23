@@ -4,6 +4,8 @@ from functools import lru_cache
 
 import torch
 
+from ...nn.md_kernels import allow_eager_kernels
+
 
 @lru_cache(maxsize=1)
 def _cuda_backend():
@@ -39,6 +41,7 @@ def gather_degree_rotate(x, gates, wigner, degree, first, second=None, *, optimi
         and x.is_cuda
         and torch.version.cuda is not None
         and not torch.compiler.is_compiling()
+        and allow_eager_kernels()
         and x.dtype == gates.dtype == wigner.dtype == torch.float32
         and x.device == gates.device == wigner.device
         and 0 < local <= full <= 16

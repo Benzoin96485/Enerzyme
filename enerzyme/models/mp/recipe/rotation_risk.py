@@ -112,7 +112,7 @@ def measure_rotation_risk(model, data, *, thresholds, reference=None, max_probab
     first pose. The promoted copy retains the candidate's stored inputs
     and tensors. These measurements have no exact-arithmetic guarantee.
     Select fp64_mode="trace" for an ATen replay with rounded literals.
-    Use "eager_trace" to disable optional MD kernels in the control alone.
+    Use "eager_trace" to request eager kernels and math SDPA in the control alone.
     Confidence applies to this single union event, conditional on the
     graphs, weights and execution policy. 'comparisons' allocates equal
     error probability across a predeclared set of validation candidates.

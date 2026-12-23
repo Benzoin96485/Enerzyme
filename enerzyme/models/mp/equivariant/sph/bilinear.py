@@ -6,6 +6,7 @@ import math
 import torch
 from torch import nn
 
+from ...nn.md_kernels import allow_eager_kernels
 from ...nn.norm import degree_index
 
 
@@ -56,7 +57,7 @@ class DegreeBilinear(nn.Module):
 
 
 def _contract(projections, bias, widths):
-    if projections.is_cuda and len(widths) == 3 and not torch.compiler.is_compiling():
+    if projections.is_cuda and len(widths) == 3 and not torch.compiler.is_compiling() and allow_eager_kernels():
         try:
             from ...ops._degree_cuda import fused_degree_dot
         except ImportError:

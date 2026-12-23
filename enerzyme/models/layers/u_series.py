@@ -9,7 +9,7 @@ import math
 
 import torch
 
-from ..mp.nn.md_kernels import compiler_unavailable
+from ..mp.nn.md_kernels import allow_eager_kernels, compiler_unavailable
 
 _B = 1.629767088267792
 _R = 2.75200266680221
@@ -76,7 +76,7 @@ _unavailable = set()
 
 
 def _evaluate(r2, split, field):
-    if r2.device not in _unavailable:
+    if allow_eager_kernels() and r2.device not in _unavailable:
         try:
             return _cuda_kernel(field)(r2 / split**2) / (split**3 if field else split)
         except AttributeError:

@@ -192,7 +192,7 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     With fp64_tolerance, also test each candidate against a promoted copy
     on the same rounded inputs. Set separate absolute E and/or Fa limits.
     Select fp64_mode="trace" to lift ATen operations with rounded literals.
-    Use "eager_trace" to disable optional MD kernels in the control alone.
+    Use "eager_trace" to request eager kernels and math SDPA in the control alone.
     This is an execution diagnostic, with no exact arithmetic guarantee.
 
     Supply quadrature_orders to also try FP64 policies that refine typed

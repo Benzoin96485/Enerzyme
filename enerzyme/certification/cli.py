@@ -17,7 +17,7 @@ def _source_arguments(parser):
                         help="limit differences from a promoted copy on the same rounded inputs")
     parser.add_argument("--fp64-mode", choices=("model", "trace", "eager_trace"),
                         help="promote a model copy (default) or lift ATen operations. "
-                             "eager_trace disables optional MD kernels only in the statistical control")
+                             "eager_trace requests eager kernels and math attention only in the statistical control")
     model_arguments(parser)
 
 

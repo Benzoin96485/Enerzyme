@@ -243,6 +243,42 @@ def test_eager_control_measures_the_actual_candidate_and_restores_dispatch():
     assert allow_eager_kernels()
 
 
+def test_eager_control_restores_attention_and_jit_on_rejection():
+    from torch.backends.cuda import flash_sdp_enabled, math_sdp_enabled
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    from enerzyme.models.mp.nn.md_kernels import allow_eager_kernels
+
+    class FusedPath(LiteralSpring):
+        def forward(self, inputs):
+            if not allow_eager_kernels():
+                assert not flash_sdp_enabled() and math_sdp_enabled()
+                assert not torch._C._get_graph_executor_optimize()
+                raise ValueError("control reached")
+            assert flash_sdp_enabled() and torch._C._get_graph_executor_optimize()
+            return super().forward(inputs)
+
+    with sdpa_kernel([SDPBackend.MATH, SDPBackend.FLASH_ATTENTION]), torch.jit.optimized_execution(True):
+        with pytest.raises(ValueError, match="control reached"):
+            certify(FusedPath().eval(), DATA, method="sampled", pairs=1, compare_fp64=True, fp64_mode="eager_trace")
+        assert flash_sdp_enabled() and math_sdp_enabled()
+        assert torch._C._get_graph_executor_optimize()
+        assert allow_eager_kernels()
+
+
+def test_control_disables_jiterator_without_changing_the_soft_potential_pullback(monkeypatch):
+    from enerzyme.models.layers import u_series
+    from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
+
+    monkeypatch.setattr(u_series, "_cuda_kernel", lambda *a: pytest.fail("unexpected launch"))
+    x = torch.tensor([.1, 2., 5.], requires_grad=True)
+    with md_inference_kernels(False):
+        e = u_series._SoftPotential.apply(x, 2.)
+        grad, = torch.autograd.grad(e.sum(), x)
+    assert torch.equal(e, u_series._torch_kernel(x, 2., False))
+    assert torch.equal(grad, -.5*u_series._torch_kernel(x, 2., True))
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 def test_eager_control_can_lift_the_unfused_gate_and_check_its_pullback():
     from enerzyme.models.mp.equivariant.s2.product import gate_merge

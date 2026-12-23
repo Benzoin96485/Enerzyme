@@ -8,6 +8,7 @@ from torch.utils.checkpoint import checkpoint
 
 from ._base_layer import BaseFFLayer
 from ..mp.fusion_cost import planned_kernel
+from ..mp.nn.md_kernels import allow_eager_kernels
 from ..mp.ops.response import SCFConvergenceError as _SCFConvergenceError
 from ..mp.ops.response import local_spring_correction, response_recorder, solve_scf, validate_scf
 from ..mp.ops.scatter import validate_accumulation_precision
@@ -28,7 +29,7 @@ def _backend():
 
 
 def _fused(layer, mode, pos, v, charges, width=None):
-    if pos.is_cuda and not torch.compiler.is_compiling() and not torch.jit.is_tracing():
+    if pos.is_cuda and not torch.compiler.is_compiling() and not torch.jit.is_tracing() and allow_eager_kernels():
         plan = planned_kernel(layer)
         # A cell with all PBC flags off can carry a deferred mesh lookup.
         # This must never implicitly activate isolated CUDA pair kernels.

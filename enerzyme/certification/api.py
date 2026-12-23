@@ -365,8 +365,8 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     and risk accept fp64_tolerance for an extra comparison on the candidate's
     stored tensors and inputs. Use fp64_mode="trace" with sampled, risk
     or roundoff for a promoted ATen replay with the original scalar
-    precision. For sampled and risk, "eager_trace" disables optional MD
-    kernels only on the control path. Response accepts direction, step and seed.
+    precision. For sampled and risk, "eager_trace" requests eager kernels and
+    math SDPA only on the control path. Response accepts direction, step and seed.
     Sensitivity accepts rotations, seed and resolution. Rigorous checks
     accept bits, witness, search_rotations and max_response. Trace estimates
     FP32 arithmetic differences on CPU, with optional split_vjp. Roundoff accepts

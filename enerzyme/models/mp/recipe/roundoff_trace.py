@@ -231,7 +231,8 @@ class TraceControl:
                          scope="Measured difference from a promoted ATen trace with rounded literals. "
                                "Control replay checked at each comparison pose. No exact-arithmetic bound.")
         if mode == "eager_trace":
-            self.info["scope"] += (" Optional MD kernels disabled only on the control path. "
+            self.info["scope"] += (" Optional MD kernels and JIT optimizations disabled and math SDPA "
+                                   "requested only on the control path. "
                                    "The difference includes changes in dispatch. "
                                    "eager_path_max records the largest observed gaps before promotion.")
             self.info["eager_path_max"] = dict(E=0., Fa=0.)
