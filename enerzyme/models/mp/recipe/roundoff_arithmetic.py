@@ -2,7 +2,7 @@
 
 import math
 
-from flint import arb
+from flint import arb, arb_mat
 import numpy as np
 import torch
 
@@ -13,6 +13,25 @@ def array(value):
 
 def elementwise(fn, *args):
     return array(np.frompyfunc(fn, len(args), 1)(*args))
+
+
+def contract(a, b):
+    """Use native Arb dot products for substantial matrix contractions.
+
+    This changes only the interval calculation. Each simulated floating
+    point kernel still pays its own product and reduction budget.
+    """
+    # Leave broadcasting, scalars, and small contractions with NumPy.
+    if (a.ndim != b.ndim or a.ndim < 2 or a.shape[:-2] != b.shape[:-2]
+            or not a.size or not b.size or a.shape[-1] < 8
+            or a.shape[-2] * a.shape[-1] * b.shape[-1] < 2048):
+        return a @ b
+    if a.ndim == 2:
+        return array((arb_mat(a.tolist()) * arb_mat(b.tolist())).tolist())
+    out = np.empty((*a.shape[:-1], b.shape[-1]), dtype=object)
+    for key in np.ndindex(a.shape[:-2]):
+        out[key] = (arb_mat(a[key].tolist()) * arb_mat(b[key].tolist())).tolist()
+    return out
 
 
 def balls(x):
@@ -221,12 +240,12 @@ class Arithmetic:
         n = a.shape[-1]
         if n == 0:
             raise ValueError("Empty dot product.")
-        value = a @ b
+        value = contract(a, b)
         if bias is not None:
             value += bias
         if self.units is None:
             return value
-        scale = abs(a) @ abs(b)
+        scale = contract(abs(a), abs(b))
         extra = int(bias is not None)
         if bias is not None:
             scale += abs(bias)

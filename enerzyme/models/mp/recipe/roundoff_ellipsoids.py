@@ -158,8 +158,9 @@ class _Branches:
             # the fresh errors (including recentering) exactly once.
             local, parents, _ = self.history[x]
             a = maps.pop(x)
-            for i, v in enumerate(terms):
-                terms[i] = (v + sum(a[i, j].abs_upper()*d for j, d in enumerate(local))).upper()
+            box = arb_mat(len(local), 1, [arb(0, d) for d in local])
+            for i, v in enumerate((a*box).entries()):
+                terms[i] = (terms[i] + v.abs_upper()).upper()
             for y, b in parents.items():
                 u = a*b
                 maps[y] = maps[y] + u if y in maps else u

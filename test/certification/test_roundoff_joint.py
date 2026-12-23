@@ -254,3 +254,56 @@ def test_root_map_retains_untracked_input_gap_and_zero_centre_fallback(inverse):
                 z = 1/t.sqrt() if inverse else t.sqrt()
                 assert result.item().contains(z)
             assert engine.reverse(result)[0].item() >= abs(arb(.25).sqrt()-1)
+
+
+@pytest.mark.parametrize("batch", [(), (2,), (2, 3)])
+def test_interval_contractions_contain_dyadic_products_of_perturbed_cells(batch):
+    import numpy as np
+
+    from enerzyme.models.mp.recipe.roundoff_arithmetic import contract, elementwise
+    from enerzyme.models.mp.recipe.roundoff_joint import _Cell
+
+    # Use exactly representable inputs, perturbations and products. Check
+    # multiple corners of a non-square box with strided right operands.
+    rng = np.random.default_rng(105)
+    x = rng.integers(-16, 17, (*batch, 8, 32))
+    y = rng.integers(-16, 17, (*batch, 12, 32)).swapaxes(-2, -1)
+    a = elementwise(lambda t: _Cell(int(t), .25), x)
+    b = elementwise(lambda t: flint.arb(int(t), .125), y)
+    out = contract(a, b)
+    assert out.shape == (*batch, 8, 12)
+    assert all(type(v) is flint.arb for v in out.flat)
+    for _ in range(8):
+        exact = (x + rng.choice([-.25, .25], x.shape)) @ (y + rng.choice([-.125, .125], y.shape))
+        assert all(v.contains(float(t)) for v, t in zip(out.flat, exact.flat, strict=True))
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("cache", [True, False])
+def test_interval_pullback_retains_signs_and_repeated_indices(side, cache):
+    import numpy as np
+
+    from enerzyme.models.mp.recipe.roundoff_arithmetic import elementwise
+    from enerzyme.models.mp.recipe.roundoff_norms import Slot
+    from enerzyme.models.mp.recipe.roundoff_tape import Tape, _push
+
+    rng = np.random.default_rng(419)
+    weights = rng.integers(-2, 3, (24, 16))
+    shape = (24, 8) if side == "left" else (12, 16)
+    dual = rng.integers(-8, 9, shape)
+    expected = weights.T @ dual if side == "left" else dual @ weights.T
+    indices = rng.integers(1, 51, expected.shape)
+    totals = np.zeros(51, dtype=int)
+    np.add.at(totals, indices, expected)
+
+    tape = Tape()
+    if not cache:
+        tape._cache_entries = 0
+    slots = elementwise(lambda i: Slot(int(i), None, None, None), indices)
+    balls = lambda m: elementwise(lambda t: flint.arb(int(t)), m)
+    tape.record("projection", np.zeros(shape), [(slots, balls(weights), side)])
+    maps = tape.entries[0][2]
+    assert isinstance(maps[0][1], flint.arb_mat) == cache
+    pending = np.full(51, flint.arb(0))
+    _push(pending, balls(dual), maps)
+    assert all(v == int(t) for v, t in zip(pending, totals, strict=True))

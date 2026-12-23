@@ -11,7 +11,7 @@ from math import prod
 from flint import arb
 import numpy as np
 
-from .roundoff_arithmetic import _sigmoid, array, elementwise
+from .roundoff_arithmetic import _sigmoid, array, contract, elementwise
 from .roundoff_ellipsoids import Ellipsoids
 from .roundoff_fx import Interpreter
 from .roundoff_lengths import Lengths
@@ -183,16 +183,16 @@ class Joint(Interpreter):
         n = a.x.shape[-1]
         if not n:
             raise ValueError("Empty dot product.")
-        value = a.x @ b.x
-        scale = abs(a.x) @ abs(b.x)
-        nominal = value if a.exact and b.exact else a.centre @ b.centre
+        value = contract(a.x, b.x)
+        scale = contract(abs(a.x), abs(b.x))
+        nominal = value if a.exact and b.exact else contract(a.centre, b.centre)
         residual = np.full(value.shape, _ZERO)
         if not a.exact:
-            residual += a.gap @ abs(b.centre)
+            residual += contract(a.gap, abs(b.centre))
         if not b.exact:
-            residual += abs(a.centre) @ b.gap
+            residual += contract(abs(a.centre), b.gap)
         if not a.exact and not b.exact:
-            residual += a.dev @ b.dev
+            residual += contract(a.dev, b.dev)
         sources = a.source(b.centre, "right") + b.source(a.centre, "left")
         extra = int(bias is not None)
         if extra:

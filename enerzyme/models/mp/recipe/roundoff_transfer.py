@@ -17,7 +17,7 @@ from flint import arb
 import numpy as np
 import torch
 
-from .roundoff_arithmetic import array, elementwise
+from .roundoff_arithmetic import array, contract, elementwise
 from .roundoff_fx import Interpreter
 from .roundoff_norms import Slot, centres, enclose, norm, operator_norm
 from .roundoff_tape import Tape
@@ -116,7 +116,7 @@ def _linear(x, coefficient, *, left=False, dot=False):
         inherited = norm(x, centre)
     else:
         def product(matrix, vector):
-            return matrix @ vector if left else vector @ matrix
+            return contract(matrix, vector) if left else contract(vector, matrix)
 
         fresh = product(abs(centre), gaps)
         nominal = product(centre, centres(x))
@@ -230,8 +230,8 @@ class Transfer(Interpreter):
             b = values
         else:
             a = values
-        result = a @ b
-        return self._round(result, *params, error=self.tree_errors(result, abs(a) @ abs(b), n-1, products=n))
+        result = contract(a, b)
+        return self._round(result, *params, error=self.tree_errors(result, contract(abs(a), abs(b)), n-1, products=n))
 
     def reduce(self, x, dims, keep=False, *, mean=False):
         if not _active(x):

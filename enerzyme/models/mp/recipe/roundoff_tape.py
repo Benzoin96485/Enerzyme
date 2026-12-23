@@ -7,10 +7,10 @@ or scatter. 'left' and 'right' denote multiplication by a fixed matrix.
 The ellipsoid pass consumes these same maps in the forward direction.
 """
 
-from flint import arb
+from flint import arb, arb_mat
 import numpy as np
 
-from .roundoff_arithmetic import array, elementwise
+from .roundoff_arithmetic import array, contract, elementwise
 from .roundoff_norms import Slot
 
 
@@ -33,8 +33,13 @@ def _push(pending, dual, sources):
                 weight = v*w
         elif isinstance(target, str):
             i = indices
-            transposed = coefficient.swapaxes(-1, -2)
-            weight = dual @ transposed if target == "right" else transposed @ dual
+            if isinstance(coefficient, arb_mat):
+                block = arb_mat(dual.tolist())
+                image = block * coefficient if target == "right" else coefficient * block
+                weight = array(image.tolist())
+            else:
+                transposed = coefficient.swapaxes(-1, -2)
+                weight = contract(dual, transposed) if target == "right" else contract(transposed, dual)
         else:
             i, k = np.broadcast_arrays(indices, target)
             weight = np.take(dual, k)
@@ -48,6 +53,8 @@ class Tape:
     def __init__(self):
         self.entries = []
         self.size = 1
+        # Bound extra native matrix storage independently of the trace size.
+        self._cache_entries = 2_000_000
 
     def record(self, site, local, sources):
         start = self.size
@@ -56,6 +63,11 @@ class Tape:
         for source, weight, dest in sources:
             indices = _indices(source)
             if indices.any():
+                if (isinstance(dest, str) and local.ndim == weight.ndim == 2 and local.size
+                        and 256 <= weight.size <= self._cache_entries):
+                    # All components of the force share this pullback.
+                    self._cache_entries -= weight.size
+                    weight = arb_mat(weight.T.tolist())
                 maps.append((indices, weight, dest))
         self.entries.append((slice(start, self.size), local, maps, site))
         return np.arange(start, self.size).reshape(local.shape)
