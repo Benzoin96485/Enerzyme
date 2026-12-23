@@ -131,9 +131,9 @@ program exposes a sampling and projection pair.
 For a fixed implementation, ``change_Fa`` is
 :math:`\max_Z\|F_{\rm trial}(Z)-F_{\rm ref}(Z)\|_F` on matching
 inputs. Here :math:`Z` includes the original, rotations, inversion and
-permutation. On one CPU, rebuilding GRACE's coefficients reduced
+permutation. On CPU and V100, rebuilding GRACE's coefficients reduced
 the sampled rotation discrepancy from :math:`6.23\times10^{-9}` to
-:math:`2.70\times10^{-16}`. For E2Former-V3 the same-size change
+below :math:`3\times10^{-16}`. For E2Former-V3 the same-size change
 left the discrepancy near :math:`3.6\times10^{-7}`. Order 23 reduced
 it to about :math:`2.6\times10^{-12}`, with a force prediction change
 of about :math:`3.5\times10^{-7}` in model units.
@@ -143,7 +143,11 @@ Inspect ``edits.changes``, ``edits.unmatched`` and, when requested,
 no recognized table to replace. For a separate test, add
 ``--preserve-fp64`` to retain FP64 at supported normalization and
 attention reduction sites. Keep this option fixed when attributing
-the effect of a grid change. The prediction difference can exceed the
+the effect of a grid change. For example, on the same CPU input with
+DPA4, order 23 reduced the discrepancy from about :math:`1.73\times10^{-5}`
+to :math:`1.74\times10^{-8}`. Repeating the experiment with
+``--preserve-fp64`` gave about :math:`1.87\times10^{-14}` at order 23.
+The prediction difference can exceed the
 rotation discrepancy. Use :doc:`recipe_rotation_selection` to set both
 budgets for a checkpoint.
 
