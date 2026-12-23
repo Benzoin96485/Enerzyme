@@ -85,6 +85,91 @@ kernels still need independent review. Select a fresh 32-bit seed before
 each independent experiment. The recorded validation seed belongs to
 that experiment and should be excluded from later pilot searches.
 
+Include forward and backward error in the search
+-------------------------------------------------
+
+A rotationally consistent result can still differ from a calculation
+at higher precision. Give that difference its own budget. The
+following example limits both the total and the two parts described in
+:doc:`recipe_trace`. It rechecks the chosen policy with a new seed.
+
+.. code-block:: bash
+
+   enerzyme precision schnet --init-seed 105 --dataset water.extxyz \
+     --frames 0 1 --holdout-frames 2 --seed 429 --deterministic \
+     --tolerance Fa=0.001 --change-tolerance Fa=0.001 \
+     --fp64-mode trace --fp64-tolerance Fa=0.0001 \
+     --fp64-tolerance forward_Fa=0.0001 --fp64-tolerance reverse_Fa=0.0001 \
+     --output split-policy.json
+
+   enerzyme certify schnet --init-seed 105 --dataset water.extxyz \
+     --all-frames --joint-frames --method risk --seed 9057 --deterministic \
+     --precision-policy split-policy.json --require-statistical-pass \
+     --tolerance Fa=0.001 --change-tolerance Fa=0.001 \
+     --fp64-mode trace --fp64-tolerance Fa=0.0001 \
+     --fp64-tolerance forward_Fa=0.0001 --fp64-tolerance reverse_Fa=0.0001
+
+The first pose of each pair supplies the FP64 comparisons. The limits
+also apply to the original orientation on every supplied graph.
+``forward_Fa`` or ``reverse_Fa`` enables the split automatically.
+In Python, pass ``fp64_mode="trace"`` and a dictionary such as
+``fp64_tolerance={"Fa": 1e-4, "forward_Fa": 1e-4, "reverse_Fa": 1e-4}``.
+With ``eager_trace``, use ``dispatch_E`` and ``dispatch_Fa`` to set
+limits on changing the kernels for the replay. Only a requested
+metric contributes a failure. A check against a promoted execution
+still has no worst-case guarantee against real arithmetic.
+
+Keep ``--deterministic`` consistent during policy selection,
+verification and use. On CUDA, follow the device example in
+:doc:`recipe_trace`. Execution settings are part of the replay check.
+
+Try a finer spherical grid
+---------------------------
+
+Grid resolution is independent of floating precision. For example,
+SiLU on a finite spherical grid can show orientation error even in
+FP64. Ask the compiler to try explicit minimum integration orders
+with the same learned tensors.
+
+.. code-block:: bash
+
+   enerzyme precision equiformer_v2 --init-seed 105 --dataset water.extxyz \
+     --dtype float64 --no-downcast --frames 0 --holdout-frames 1 2 \
+     --tolerance Fa=1e-7 --change-tolerance Fa=0.001 --seed 343 \
+     --quadrature-order 11 --quadrature-order 17 --output grid-policy.json
+
+Inspect ``candidates[].policy.tables.quadrature`` for the changes.
+For an equiangular grid and order :math:`p`, increase each dimension
+to at least :math:`2(\lfloor p/2\rfloor+1)`. For a Lebedev grid
+select the smallest packaged order at least as large as both the
+current order and :math:`p`. The transformation checks the typed
+``s2_grid`` and ``s2_project`` pairs and preserves shared owners.
+The report records unsupported requests and duplicate resolutions.
+The requested order gives no exactness guarantee for a nonpolynomial
+activation. Separate prediction limits still apply.
+
+In Python use ``quadrature_orders=[11, 17]``. To inspect a candidate
+before running the search, use
+
+.. code-block:: python
+
+   from enerzyme import rebuild_precision_tables
+   from enerzyme.certification import load_model
+
+   original = load_model("equiformer_v2", init_seed=105)
+   candidate, record = rebuild_precision_tables(
+       original, quadrature_order=17, preserve_fp64=True,
+   )
+   print(record["quadrature"])
+   print(record["preserve_fp64"])
+
+This returns a new FP64 model. ``preserve_fp64=True`` keeps double
+inputs in supported RMS normalization and envelope softmax
+reductions that would otherwise run in FP32. The selector tries
+these changes separately when applicable. To keep the original grid,
+omit ``--quadrature-order``. For a direct comparison on your own data
+see :doc:`recipe_precision_report`.
+
 What the statistical pass means
 -------------------------------
 
@@ -113,6 +198,16 @@ drift limit is :math:`\eta_j=\tau_j`. Supply ``--change-tolerance``
 for every selected quantity to replace it. In ``certify --method risk``
 only the requested events enter the test. Give drift limits and either
 ``--reference-dtype`` or ``--precision-policy`` to test drift there.
+
+When you supply ``--fp64-tolerance``, let :math:`g_{k,t}(R)` denote
+the gap for a requested metric :math:`t` on graph :math:`k` in
+:doc:`recipe_trace`. Its budget is :math:`\xi_t`. The combined test
+still counts at most one failure per pair,
+
+.. math::
+
+   I_{\rm joint}(R,S)=\max\left(I(R,S),
+   \mathbf{1}\{\exists\,k,t:\;g_{k,t}(R)>\xi_t\}\right).
 
 For :math:`f` failures in :math:`n` independent pairs, set
 :math:`\alpha=1-\text{confidence}` and let :math:`m` be the number of

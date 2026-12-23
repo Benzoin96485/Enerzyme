@@ -230,7 +230,7 @@ Its product with the output harmonic reaches degree :math:`4d+4`.
 Value and derivative comparisons can choose their degrees separately.
 
 Signed Lebedev rules and angular bands
--------------------------------------
+--------------------------------------
 
 The 26-point rule uses its analytic weights. For other packaged rules
 the checker builds a comparison rule from the points and weights.

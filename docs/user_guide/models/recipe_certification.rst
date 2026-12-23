@@ -6,6 +6,20 @@ recipe. You can start with an installed copy of Enerzyme and an empty
 directory. The commands use three toy water geometries and untrained
 weights so you can check the workflow before loading your own checkpoint.
 
+Choose how much evidence you need
+----------------------------------
+
+* **Check the architecture once.** The static check below follows
+  the operator contracts. Record any assumptions that apply to your model.
+* **Check how a checkpoint executes.** Measure rotations on representative
+  structures. Follow :doc:`recipe_trace` for fast FP32 estimates, including
+  a separate check of the reverse pass. Follow
+  :doc:`recipe_rotation_selection` to screen precision policies.
+* **Investigate a specific structure.** A supported all-rotation bound
+  applies to one graph and its fixed stored weights. A CPU roundoff
+  enclosure applies to one recorded pose. These offline analyses are
+  optional. Ordinary prediction and MD do not run them per step.
+
 1. Check the model definition
 -----------------------------
 
@@ -127,7 +141,10 @@ Use your own model and data
   mode alone controls training behavior such as dropout.
 * **Device.** Sampling and risk tests default to CPU. Add ``--device cuda``
   to check a CUDA execution. Choose the device and precision that you
-  intend to deploy. Use ``--seed`` for rotation trials. The independent
+  intend to deploy. Use ``--deterministic`` to require PyTorch deterministic
+  algorithms for this command. A missing deterministic implementation
+  can stop execution. See :doc:`recipe_trace` for a CUDA example.
+  Use ``--seed`` for rotation trials. The independent
   ``--init-seed`` controls untrained weights. Use seeds from 0 through
   :math:`2^{32}-1`. Larger CPU seeds can repeat a rotation stream. A
   second run with the same seed is a replay, so counting both runs
@@ -215,6 +232,12 @@ Investigate a discrepancy
    * - ``response``
      - Does a stopped derivative affect the force?
      - Estimate omitted responses along a fixed branch. See :doc:`recipe_checkpoint_audit`.
+   * - ``trace``
+     - Which part of an FP32 calculation changes on promotion?
+     - Estimate total, forward and reverse discrepancies on CPU or CUDA. See :doc:`recipe_trace`.
+   * - ``vjp``
+     - How large is the CPU backward error given this forward pass?
+     - Bound the discrepancy against a real replay at the saved operands. See :doc:`recipe_trace`.
    * - ``sensitivity``
      - Which grid paths drive a rotation gap?
      - Estimate signed first-order contributions and measure the residual at sampled poses.

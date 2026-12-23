@@ -9,7 +9,8 @@ Use :doc:`user_guide/models/named_models` to tune a preset or follow
 The :doc:`user_guide/models/recipe_operators` index links each instruction
 to its equation and a complete configuration.
 Use :doc:`user_guide/models/recipe_certification` to check a trained
-model or :doc:`user_guide/models/recipe_rotation_selection` to choose
+model. Follow :doc:`user_guide/models/recipe_trace` to locate precision
+loss and :doc:`user_guide/models/recipe_rotation_selection` to choose
 an inference precision on your device.
 
 .. toctree::
@@ -37,6 +38,7 @@ an inference precision on your device.
    user_guide/models/layer_stack
    user_guide/models/named_models
    user_guide/models/recipe_certification
+   user_guide/models/recipe_trace
    user_guide/models/recipe_rotation_selection
    user_guide/models/recipe
    user_guide/models/architecture_catalog

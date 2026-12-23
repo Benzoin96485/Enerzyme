@@ -4,7 +4,8 @@ API Documentation
 Offline model checks
 --------------------
 
-For examples see :doc:`user_guide/models/recipe_certification` and
+For examples see :doc:`user_guide/models/recipe_certification`,
+:doc:`user_guide/models/recipe_trace` and
 :doc:`user_guide/models/recipe_rotation_selection`.
 
 .. autofunction:: enerzyme.certify

@@ -19,15 +19,18 @@ with a named model. Supply one fixed graph with ``Ra``, ``Za`` and
 the edge indices required by the model. Optional fields are ``N``,
 ``batch_seg``, Cartesian image ``offsets`` and scalar ``Q`` and ``S``.
 Leave gradients enabled. A trained checkpoint and its resolved layer
-configuration must agree. For example, suppose ``model`` is a CPU FP64
-model and ``data`` contains its input.
+configuration must agree. For a small example, create the model
+with a fixed seed and let Enerzyme build a graph with all pairs.
 
 .. code-block:: python
 
+   import torch
    from copy import deepcopy
+   from enerzyme.certification import load_model, molecular_graph
    from enerzyme.models.mp.recipe import format_precision_report, measure_precision
 
-   reference = model.eval()
+   data = molecular_graph({"Za": [1, 1], "Ra": [[0., 0., 0.], [0.74, 0., 0.]]})
+   reference = load_model("schnet", init_seed=105, dtype=torch.float64).eval()
    candidate = deepcopy(reference).float().eval()
    report = measure_precision(
        candidate, data, reference=reference, pairs=256, seed=2718,
@@ -40,6 +43,32 @@ Move the candidate to CUDA before the call to exercise a GPU. To test
 mixed precision, supply ``autocast_dtype=torch.float16`` with FP32
 parameters. The reference runs outside autocast. Omit ``reference``
 and the ``change_Fa`` threshold to check rotations alone.
+
+Separate arithmetic from prediction changes
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The reference may have different weights, tables or input precision.
+To isolate the arithmetic on the candidate's own rounded operands,
+repeat the calculation in FP64 as in :doc:`recipe_trace`.
+
+.. code-block:: python
+
+   split = measure_precision(
+       candidate, data, pairs=64, seed=1531, fp64_mode="trace",
+       thresholds={"fp64_Fa": 1.e-4, "fp64_forward_Fa": 1.e-4,
+                   "fp64_reverse_Fa": 1.e-4},
+   )
+   print(format_precision_report(split))
+
+Each ``fp64_`` entry compares the **first** pose of a random pair
+with its control. A forward or reverse threshold requests both parts.
+To inspect them without thresholds, pass ``split_vjp=True``.
+With ``fp64_mode="eager_trace"``, the ``fp64_dispatch_E`` and
+``fp64_dispatch_Fa`` entries also measure a change of kernels.
+With ``compare_fp64=True`` alone, the default is a promoted model.
+This may leave explicit FP32 reductions in place. The gap against
+that model answers a different question from the gap against a
+promoted trace.
 
 Read three kinds of results
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

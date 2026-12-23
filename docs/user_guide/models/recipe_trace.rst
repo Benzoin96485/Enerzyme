@@ -1,0 +1,216 @@
+Find where a force loses precision
+==================================
+
+A model can pass the symmetry checks in :doc:`recipe_certification`
+and still be sensitive to floating-point arithmetic. Start with a
+single pose. This check costs a few evaluations and uses the installed
+PyTorch backend. Save the more expensive interval calculations for
+frames where a decision depends on the size of the error.
+
+Estimate the gap on a trajectory
+---------------------------------
+
+Use a new directory. The water file contains three small examples.
+Replace the preset and initialization with your own Modelhub YAML and
+``--checkpoint`` for a trained model.
+
+.. code-block:: bash
+
+   enerzyme examples water.extxyz --output water.extxyz
+   enerzyme certify schnet --init-seed 105 --dtype float32 \
+     --dataset water.extxyz --method trace --split-vjp --deterministic
+
+The status is ``estimated``. The ``Fa`` line reports a Frobenius norm
+over the atomic force components and the largest absolute component.
+The last two estimates separate the effect of using saved forward
+values from the arithmetic in the reverse pass. A vector-Jacobian
+product (VJP) seeded by one at the total energy gives the coordinate
+gradient used to evaluate the forces.
+
+To run through the file and save the evidence, use
+
+.. code-block:: bash
+
+   enerzyme certify schnet --init-seed 105 --dtype float32 \
+     --dataset water.extxyz --method trace --all-frames --reuse-trace \
+     --split-vjp --deterministic --output trace.jsonl
+
+.. code-block:: python
+
+   import json
+   from pathlib import Path
+
+   reports = [json.loads(line) for line in Path("trace.jsonl").read_text().splitlines()]
+   row = max(reports, key=lambda r: r["checks"]["Fa"]["frobenius"])
+   print("Largest total gap on frame", row["metadata"]["frame"])
+   print("Total", row["checks"]["Fa"]["frobenius"])
+   for part in ("forward", "reverse"):
+       print(part, row["evidence"]["saved_forward"][part]["frobenius"])
+
+The graph records PyTorch tensor operations (ATen). With
+``--reuse-trace`` the iterator keeps at most four layouts. It checks
+the replay against the original computation on each frame and records
+``captured``, ``reused`` or ``recaptured`` under ``evidence.reuse.action``.
+Tensor inputs, including coordinates and neighbor arrays, come from
+the current frame. Unsupported operations or a mismatch after
+recapture stop the check. Discrete labels held fixed for a comparison
+are identified in ``evidence.fixed_choices`` when present. Changing
+those labels is a separate source of error.
+
+For interruption recovery add ``--resume`` to the same command. To
+inspect a few frames in Python without writing a report, use
+
+.. code-block:: python
+
+   import torch
+   from enerzyme import certify_frames
+
+   for result in certify_frames(
+       "schnet", "water.extxyz", init_seed=105, dtype=torch.float32,
+       method="trace", split_vjp=True, reuse_trace=True, indices=[0, 2],
+   ):
+       print(result.metadata["frame"], result.checks["Fa"]["frobenius"])
+
+Read the three numbers
+-----------------------
+
+Let :math:`F_p` denote the force evaluated on the recorded low-precision
+path. Widen its inputs **after** their conversion to the candidate
+format. The following two replays use these same stored numbers.
+
+* :math:`F_h` promotes the forward and reverse operations to FP64.
+* :math:`F_s` runs the reverse operations in FP64 using the saved
+  low-precision forward operands. The energy stays fixed at the
+  low-precision result.
+
+The default trace comparison obeys the vector identity
+
+.. math::
+
+   F_p-F_h=(F_p-F_s)+(F_s-F_h).
+
+The report takes norms **after** subtraction. The reverse estimate
+is :math:`\|F_p-F_s\|_F` and the forward estimate is
+:math:`\|F_s-F_h\|_F`. They can point in opposite directions.
+For instance, contributions of :math:`0.01` and :math:`-0.009` to
+the same component leave a total change of just :math:`0.001`.
+Inspect all three numbers before deciding where to increase precision.
+For ensembles each reported gap takes the worst member separately.
+
+FP64 replay can share errors with the candidate. For example, it
+preserves the information lost when a spherical table was originally
+rounded. It also starts with the candidate's rounded coordinates.
+To measure changes to predictions when you reload a model at a
+different precision, use ``--reference-dtype`` in a sampled or risk
+test. That comparison includes input conversion.
+
+Check a GPU execution
+----------------------
+
+Run on the target device. The following example requests deterministic
+PyTorch algorithms and a reproducible CUDA workspace for this command.
+
+.. code-block:: bash
+
+   CUBLAS_WORKSPACE_CONFIG=:4096:8 enerzyme certify schnet \
+     --init-seed 105 --dataset water.extxyz --device cuda --dtype float32 \
+     --method trace --fp64-mode eager_trace --split-vjp --deterministic
+
+A fused kernel can hide an operation needed for replay. In
+``eager_trace`` the candidate keeps its normal dispatch. The comparison
+uses eager operations, requests math attention and disables optional
+molecular dynamics kernels. Calling the candidate force :math:`F_c`,
+the total now includes another term,
+
+.. math::
+
+   F_c-F_h=(F_c-F_p)+(F_p-F_s)+(F_s-F_h).
+
+Read ``evidence.dispatch.Fa`` for :math:`\|F_c-F_p\|_F`. The two
+split terms describe the comparison path. A large dispatch gap calls
+for checking the kernel and its settings before attributing the
+difference to FP32. The command reports observed discrepancies.
+A deterministic run alone gives no error bound for the kernel.
+
+Test orientations and precision policies
+------------------------------------------
+
+.. code-block:: bash
+
+   enerzyme certify schnet --init-seed 105 --dataset water.extxyz \
+     --method sampled --pairs 8 --compare-fp64 --fp64-mode trace --split-vjp
+
+Compare ``rotation_Fa``, ``fp64_Fa``, ``fp64_forward_Fa`` and
+``fp64_reverse_Fa``. Rotation tests compare two poses. The FP64
+comparison uses the first pose of each pair, on identical rounded
+inputs. In ``sampled``, ``risk`` and ``precision`` the default
+``--fp64-mode model`` promotes a model copy. Choose ``trace`` to
+lift the recorded operations or ``eager_trace`` to include a separate
+dispatch check. A trace comparison requires execution outside autocast.
+See :doc:`recipe_rotation_selection` to include the measured terms
+in an automatic precision decision.
+
+Check a difficult pose with intervals
+---------------------------------------
+
+These two CPU commands need the
+:doc:`certification extra <../../getting_started/installation>`.
+Select a frame with ``--frames``. The first command isolates the
+backward pass with the saved forward operands fixed. The second
+includes a real-arithmetic reference for the full recorded program.
+
+.. code-block:: bash
+
+   enerzyme certify schnet --init-seed 105 --dtype float32 \
+     --dataset water.extxyz --frames 0 --method vjp --bits 192 \
+     --elementary-units 4 --adjoint-block-size 64
+
+   enerzyme certify schnet --init-seed 105 --dtype float32 \
+     --dataset water.extxyz --frames 0 --method roundoff --bits 192 \
+     --compare-fp64 --fp64-mode trace --split-vjp
+
+Read ``checks.reverse_Fa.observed`` in the VJP report. Its interval
+compares the executed backward pass to real arithmetic at the recorded
+operands. The optional ``conditional`` entry assumes the arithmetic
+model in :doc:`recipe_numerics`. Four elementary units are an
+illustrative assumption. The 64-channel blocks preserve directions
+in the adjoints. The VJP result alone leaves the forward error open.
+
+For the full calculation inspect ``checks.Fa.observed`` and
+``evidence.fp64_control.vs_real.Fa``. The latter checks how closely
+FP64 replay approached the real trace on **this pose**. If the real
+reference is unresolved, inspect its radius and the reason before
+increasing ``--max-reference-bits``. A wide conditional upper bound
+can coexist with a small measured error. Only the measured interval
+can establish that the execution actually missed a tolerance here.
+
+How to interpret a real report
+--------------------------------
+
+For example, one CPU run of these commands (PyTorch 2.13, seed 105,
+the first water frame) gave the following force norms. Values can
+change with software, hardware or thread settings.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 52 22 26
+
+   * - Comparison
+     - FP64 estimate
+     - Observed gap against the real replay, rounded for display
+   * - Full calculation
+     - 4.69484e-6
+     - 4.69484e-6
+   * - Forward operands
+     - 4.63370e-6
+     - 4.63370e-6
+   * - Reverse arithmetic
+     - 1.97447e-7
+     - 1.97447e-7
+
+On this frame the FP64 force itself was within :math:`3.09\times10^{-15}`
+of the real trace. The conditional backward bound with 64-channel
+blocks was about :math:`0.0104`. For a budget of :math:`10^{-5}`,
+the observed backward error met the budget, while the conditional
+bound left it open. The larger forward term makes the forward path
+a useful place to start profiling.

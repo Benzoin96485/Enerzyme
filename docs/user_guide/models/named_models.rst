@@ -7,7 +7,8 @@ without writing any message-passing instructions. An unchanged configuration
 keeps its native implementation and any optimizations already in that path.
 The two additional optimizations below are opt-in.
 
-You can also :doc:`check energy and force symmetry <recipe_certification>`
+You can also :doc:`check energy and force symmetry <recipe_certification>`,
+:doc:`estimate FP32 error <recipe_trace>`
 and :doc:`select inference precision <recipe_rotation_selection>` with
 the preset name or your existing training YAML and checkpoint.
 

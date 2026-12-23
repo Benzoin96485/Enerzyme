@@ -1,7 +1,62 @@
 Performance Tuning
 ==================
 
-Guidelines for large datasets and expensive simulations.
+Choose the right check
+------------------------
+
+* To time one model, start with ``enerzyme benchmark``. Add
+  ``--profile 5`` to find expensive operations or, on CUDA with
+  Kineto support, use ``--breakdown layers`` to group GPU activity.
+  See :doc:`../models/named_models`.
+* To compare arithmetic during **inference**, use
+  :doc:`../models/recipe_trace`. To select precision or grid
+  resolution with a rotation budget and limits on prediction
+  changes, follow :doc:`../models/recipe_rotation_selection`.
+* To check local precision and fusion plans against **training
+  gradients**, use ``enerzyme calibrate --mode train``.
+  Use ``enerzyme diagnose`` for an individual numerical discrepancy.
+
+Try the last two commands on a small file in a new directory.
+The example uses initialized SchNet parameters. No training or
+change to a checkpoint takes place.
+
+.. code-block:: bash
+
+   enerzyme examples water.extxyz --output water.extxyz
+   enerzyme calibrate --only schnet --mode train --dtype float32 \
+     --dataset water.extxyz --frame 0 --auto-precision \
+     --calibration-frames 1 --holdout 2 --replay --out profile.json
+   enerzyme diagnose --only schnet --dtype float32 --conditioning \
+     --dataset water.extxyz --frame 2 --out response.json
+
+Frame zero supplies the timing workload. Frame one is an additional
+input for the precision search. Frame two can veto the result. In
+``profile.json`` check ``precision.schnet.status`` and
+``holdout.schnet.2.verified`` before using the profile. A result
+of ``baseline`` means the starting precision met the requested checks.
+The profiling run can also find no faster fusion for this workload.
+
+In ``response.json`` inspect ``repeat_gradients`` first. A nonzero
+change between identical calls complicates interpretation. Each
+coordinate then moves to one adjacent FP32 value, with direction
+drawn using ``--direction-seed``. The model runs in double precision.
+For a nonzero output or parameter gradient :math:`y`, the reported
+``amplification`` is
+
+.. math::
+
+   A_y=\frac{\|y(x+\delta x)-y(x)\|_2/\|y(x)\|_2}
+              {\|\delta x\|_2/\|x\|_2}.
+
+This probes one direction, geometry and loss. It can reveal sensitive
+inputs even when repeating the same calculation gives identical
+answers. It gives no uniform bound on arithmetic errors.
+
+For a trained potential replace ``--only schnet`` on both commands
+with ``--config model.yaml --ff FF01 --checkpoint model.pt``. Select
+``--weights stored`` when comparing stored training weights instead
+of the inference weights. Choose separate calibration and holdout
+indices on your own file and match the target device.
 
 Data loading
 ------------
@@ -16,7 +71,7 @@ Data loading
     Increase HDF5 cache (GB) for random-access heavy workloads.
 
 :code:`num_workers`
-    Dataloader parallelism; increase until CPU saturates; watch memory.
+    Increase loader parallelism while monitoring CPU and memory use.
 
 :code:`data_in_memory`
     Load full training set into RAM — fast but memory-intensive.
@@ -28,10 +83,10 @@ Training
     Largest value that fits GPU memory.
 
 :code:`dtype: float32`
-    Default for speed; :code:`float64` for numerical experiments.
+    Use :code:`float32` for the default training path and :code:`float64` for numerical experiments.
 
 :code:`neighbor_list: full` (precomputed)
-    Faster epochs if memory allows; otherwise on-the-fly lists.
+    Precompute lists if they fit in memory, or construct them on demand.
 
 :code:`lightning: true`
     Select the Lightning trainer. Native multi-GPU training uses PyTorch DDP.
