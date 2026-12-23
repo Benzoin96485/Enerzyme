@@ -164,6 +164,38 @@ def test_scatter_sum_compiles():
     assert torch.allclose(compiled(src), fn(src))
 
 
+@pytest.mark.parametrize("device", [
+    "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_self_pair_mask_has_static_output_and_counts_only_on_site_pairs(device):
+    from enerzyme.models.mp.ops.self_pairs import self_pair_mask
+
+    # Duplicate self edges, a periodic image, two different atoms at the
+    # same point and an isolated atom. A later off-site edge cannot erase
+    # an earlier self edge.
+    i = torch.tensor([0, 0, 1, 2, 0, 3], dtype=torch.int32, device=device)
+    j = torch.tensor([0, 0, 1, 3, 2, 3], dtype=torch.int32, device=device)
+    vectors = torch.zeros(6, 3, device=device)
+    vectors[2, 0] = 1
+    expected = torch.tensor([True, False, False, True, False], device=device)
+    graphs = []
+
+    def capture(graph, inputs):
+        graphs.append(graph)
+        return graph.forward
+
+    # Exercise the ordinary capture path. In newer PyTorch versions
+    # fullgraph=True can implicitly enable dynamic output shapes.
+    with torch._dynamo.config.patch(capture_dynamic_output_shape_ops=False):
+        compiled = torch.compile(self_pair_mask, backend=capture)
+        for run in (self_pair_mask, compiled):
+            assert torch.equal(run(5, i, j, vectors), expected)
+            assert not run(5, i, j, torch.ones_like(vectors)).any()
+        assert len(graphs) == 1
+        for run in (self_pair_mask, compiled):
+            assert not run(5, i[:0], j[:0], vectors[:0]).any()
+
+
 def test_inductor_cpu_single_destination_scalar_sum():
     compiled = torch.compile(scatter_sum, backend="inductor")
     values = torch.tensor([1., -2., 0.5, 3., 4.], dtype=torch.float64, requires_grad=True)

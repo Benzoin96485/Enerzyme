@@ -61,8 +61,12 @@ def unit_direction(vij: Tensor, dist: Tensor, *, eps: float = 1e-12) -> Tensor:
 def self_pair_mask(n_atoms: int, idx_i: Tensor, idx_j: Tensor, vij: Tensor) -> Tensor:
     """Atoms with an on-site pair. Periodic images have nonzero displacement."""
     same = (idx_i == idx_j) & (vij == 0).all(dim=-1)
-    present = torch.zeros(n_atoms, dtype=torch.bool, device=idx_i.device)
-    return present.index_fill_(0, idx_i[same].long(), True)
+    # Filtering idx_i by a mask synchronizes CUDA and breaks graph capture.
+    # Count in integers so repeated pairs and many off-site edges at one
+    # atom give the same result in any order, including deterministic mode.
+    counts = torch.zeros(n_atoms, dtype=torch.long, device=idx_i.device)
+    counts.scatter_add_(0, idx_i.long().reshape(-1), same.long().reshape(-1))
+    return counts != 0
 
 
 def insert_missing_self_pairs(
