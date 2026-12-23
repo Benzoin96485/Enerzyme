@@ -6,7 +6,7 @@ import numpy as np
 import torch
 
 from ..precision_identity import numerical_target
-from .precision_report import _check_seed, _fixed_execution, _format, _haar, _pair, _tail, _validate_graph
+from .precision_report import _check_seed, _fixed_execution, _format, _haar, _pair, _promoted, _tail, _validate_graph
 
 
 def _probability(value, name):
@@ -28,7 +28,7 @@ def rotation_pairs(max_probability, confidence=.95, *, comparisons=1):
 
 
 def _validate_limits(thresholds, reference):
-    keys = {"rotation_E", "rotation_Fa"}
+    keys = {"rotation_E", "rotation_Fa", "fp64_E", "fp64_Fa"}
     if reference is not None:
         keys.update(("change_E", "change_Fa"))
     if not isinstance(thresholds, dict) or not thresholds or any(
@@ -52,6 +52,8 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, fra
     _check_frame_sampling(frame_sampling)
     fmt = _format(model)
     ref = _format(reference) if reference is not None else None
+    check = thresholds.keys() & {"fp64_E", "fp64_Fa"}
+    promoted, control = _promoted(model) if check else (None, None)
     rng = torch.Generator().manual_seed(seed)
     # Local generators keep the pose stream identical across designs.
     # Draw with replacement so the failure indicators are iid under
@@ -71,7 +73,7 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, fra
             for frame in indices:
                 visits[frame] += 1
                 data = graphs[frame]
-                row, size = _pair(model, data, fmt, q1, q2, reference, ref)
+                row, size = _pair(model, data, fmt, q1, q2, reference, ref, promoted=promoted)
                 if members is not None and size != members:
                     raise ValueError("The number of ensemble members changed between samples.")
                 members = size
@@ -92,7 +94,7 @@ def _events(model, graphs, thresholds, *, reference, pairs, seed, stop=None, fra
                 complete=index+1 == pairs, failures=failures, thresholds=dict(thresholds),
                 exceedances=counts, maxima=maxima, worst=worst, force_norm="frobenius",
                 members=members, member_reduction="maximum_per_metric",
-                candidate=dict(**numerical_target(fmt[0]), dtype=str(fmt[1])),
+                candidate=dict(**numerical_target(fmt[0]), dtype=str(fmt[1])), fp64_control=control,
                 reference=dict(**numerical_target(ref[0]), dtype=str(ref[1])) if ref else None)
 
 
@@ -106,7 +108,9 @@ def measure_rotation_risk(model, data, *, thresholds, reference=None, max_probab
     on every graph in one trial. With frame_sampling="uniform", each
     trial tests one frame drawn uniformly with replacement. This estimates
     mean risk over the supplied frames and can miss a rare bad frame.
-    Reference drift uses the first pose.
+    Reference drift and optional fp64_E or fp64_Fa comparisons use the
+    first pose. The promoted copy retains the candidate's stored inputs
+    and tensors. These measurements have no exact-arithmetic guarantee.
     Confidence applies to this single union event, conditional on the
     graphs, weights and execution policy. 'comparisons' allocates equal
     error probability across a predeclared set of validation candidates.

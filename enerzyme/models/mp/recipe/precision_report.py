@@ -40,13 +40,18 @@ def _prepare(data, device, dtype, q):
 
 
 def _run(model, data, fmt, q, autocast_dtype=None):
-    args = _prepare(data, *fmt, q)
-    with torch.autocast(fmt[0].type, dtype=autocast_dtype, enabled=autocast_dtype is not None):
+    return _evaluate(model, _prepare(data, *fmt, q), q, autocast_dtype)
+
+
+def _evaluate(model, args, q, autocast_dtype=None, *, require_double=False):
+    with torch.autocast(args["Ra"].device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None):
         out = model(args)
+    if require_double and any(out[k].dtype != torch.float64 for k in ("E", "Fa")):
+        raise ValueError("The promoted control must produce FP64 energies and forces.")
     e, f = (out[k].detach().cpu().double() for k in ("E", "Fa"))
-    if e.numel() == 1 and f.shape == data["Ra"].shape:
+    if e.numel() == 1 and f.shape == args["Ra"].shape:
         e, f = e.reshape(1), f.unsqueeze(0)
-    elif e.ndim == 2 and e.shape[0] == 1 and e.shape[1] and f.shape == (*data["Ra"].shape, e.shape[1]):
+    elif e.ndim == 2 and e.shape[0] == 1 and e.shape[1] and f.shape == (*args["Ra"].shape, e.shape[1]):
         # Enerzyme's shallow ensemble has a trailing member dimension.
         # Pull all forces back before computing any error norms.
         e, f = e[0], f.movedim(-1, 0)
@@ -55,6 +60,57 @@ def _run(model, data, fmt, q, autocast_dtype=None):
     if not torch.isfinite(e).all() or not torch.isfinite(f).all():
         raise ValueError("Non-finite energy or force in precision report.")
     return e, f @ q.T
+
+
+def _widen(t):
+    if t.is_complex():
+        return t.cdouble()
+    return t.double() if t.is_floating_point() else t
+
+
+def _promoted(model):
+    """Promote a private copy, preserving even nonpersistent quadrature tables."""
+    from ..calibration import _copy_model
+
+    control = _copy_model(model)._apply(_widen)
+    restored = []
+    with torch.no_grad():
+        for name in ("named_parameters", "named_buffers"):
+            original = dict(getattr(model, name)(remove_duplicate=False))
+            widened = dict(getattr(control, name)(remove_duplicate=False))
+            if original.keys() != widened.keys():
+                raise ValueError("Promotion changed the registered tensor names.")
+            for path, tensor in original.items():
+                value, stored = widened[path], _widen(tensor)
+                if (value.dtype, value.device, value.shape) != (stored.dtype, stored.device, stored.shape):
+                    raise ValueError(f"Cannot form an FP64 control for {path}.")
+                if not torch.equal(value, stored):
+                    # Some layers rebuild tables in _apply. The same
+                    # coefficients must appear in both executions.
+                    value.copy_(stored)
+                    restored.append(path)
+            if restored and any(not torch.equal(widened[k], _widen(v)) for k, v in original.items()):
+                raise ValueError("Inconsistent values after promoting shared tensors.")
+    if _format(control) != (_format(model)[0], torch.float64):
+        raise ValueError("Cannot promote this candidate on the original device.")
+    info = dict(restored=restored, inputs="promoted after candidate input conversion",
+                parameters="stored candidate values", dtype="torch.float64",
+                scope="Measured difference from a promoted execution. No bound against exact arithmetic.")
+    return control, info
+
+
+def _first_pose(model, data, fmt, q, promoted, autocast_dtype=None):
+    """Evaluate once, optionally comparing with the same stored inputs in FP64."""
+    if promoted is None:
+        e, f = _run(model, data, fmt, q, autocast_dtype)
+        return e, f, {}
+    inputs = _prepare(data, *fmt, q)
+    high = {k: _widen(t.detach()).clone() if torch.is_tensor(t) else t for k, t in inputs.items()}
+    high["Ra"].requires_grad_()
+    e, f = _evaluate(model, inputs, q, autocast_dtype)
+    eh, fh = _evaluate(promoted, high, q, require_double=True)
+    energy, forces = _distance(e, f, eh, fh)
+    return e, f, dict(fp64_E=energy, fp64_Fa=forces)
 
 
 def _distance(e, f, other_e, other_f):
@@ -170,11 +226,11 @@ def _fixed_execution(*formats):
             np.random.set_state(numpy)
 
 
-def _pair(model, data, fmt, q1, q2, reference, ref, autocast_dtype=None):
-    e, f = _run(model, data, fmt, q1, autocast_dtype)
+def _pair(model, data, fmt, q1, q2, reference, ref, autocast_dtype=None, *, promoted=None):
+    e, f, control = _first_pose(model, data, fmt, q1, promoted, autocast_dtype)
     e2, f2 = _run(model, data, fmt, q2, autocast_dtype)
     energy, forces = _distance(e, f, e2, f2)
-    result = dict(rotation_E=energy, rotation_Fa=forces)
+    result = dict(rotation_E=energy, rotation_Fa=forces, **control)
     if ref:
         er, fr = _run(reference, data, ref, q1)
         energy, forces = _distance(e, f, er, fr)
@@ -185,7 +241,7 @@ def _pair(model, data, fmt, q1, q2, reference, ref, autocast_dtype=None):
 
 
 def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confidence=.95,
-                      thresholds=None, autocast_dtype=None, elementary_units=None):
+                      thresholds=None, autocast_dtype=None, elementary_units=None, compare_fp64=False):
     """Evaluate a single fixed nonperiodic graph or a graph with explicit offsets.
 
     The candidate's energy and pulled-back forces are compared across
@@ -194,7 +250,9 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
     rotation_Fa and, with a reference, change_E and change_Fa. Use the
     output units of the model. For a shallow ensemble use the maximum
     across members separately for each metric. Autocast applies only
-    to the candidate.
+    to the candidate. Set compare_fp64 or supply fp64_E or fp64_Fa
+    thresholds to compare the first pose with a promoted execution on
+    the candidate's own stored parameters, tables and rounded inputs.
 
     A positive elementary_units requests a separate conditional CPU rounding
     bound at the original pose. It does not cover the whole rotation orbit.
@@ -215,15 +273,22 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
     if ref:
         samples.update(change_E=[], change_Fa=[])
     thresholds = dict(thresholds or {})
+    if type(compare_fp64) is not bool:
+        raise ValueError("compare_fp64 must be a boolean.")
+    if compare_fp64 or thresholds.keys() & {"fp64_E", "fp64_Fa"}:
+        compare_fp64 = True
+        samples.update(fp64_E=[], fp64_Fa=[])
     if any(k not in samples or type(v) not in (int, float) or not math.isfinite(v) or v < 0
            for k, v in thresholds.items()):
         raise ValueError("Use known metrics with finite nonnegative thresholds.")
 
     rng = torch.Generator().manual_seed(seed)
+    promoted, control = _promoted(model) if compare_fp64 else (None, None)
     members = None
     with _fixed_execution(fmt, ref):
         for _ in range(pairs):
-            values, size = _pair(model, data, fmt, _haar(rng), _haar(rng), reference, ref, autocast_dtype)
+            values, size = _pair(model, data, fmt, _haar(rng), _haar(rng), reference, ref, autocast_dtype,
+                                 promoted=promoted)
             if members is not None and size != members:
                 raise ValueError("The number of ensemble members changed between samples.")
             members = size
@@ -238,7 +303,7 @@ def measure_precision(model, data, *, reference=None, pairs=64, seed=419, confid
                 candidate=dict(**numerical_target(fmt[0]), dtype=str(fmt[1]),
                                autocast_dtype=str(autocast_dtype) if autocast_dtype else None),
                 reference=dict(**numerical_target(ref[0]), dtype=str(ref[1])) if ref else None,
-                roundoff=arithmetic,
+                roundoff=arithmetic, fp64_control=control,
                 probability=probability, observed=observed)
 
 
@@ -253,6 +318,8 @@ def format_precision_report(report):
         lines.append(f"Maximum per metric over {report['members']} ensemble members.")
     if report["reference"] is not None:
         lines.append(f"Prediction changes use {label(report['reference'])} as reference.")
+    if report.get("fp64_control"):
+        lines.append(report["fp64_control"]["scope"])
     arithmetic = report["roundoff"]
     lines.append(f"Rounding bound at the original pose  {arithmetic['status']}")
     if arithmetic["status"] == "conditional":

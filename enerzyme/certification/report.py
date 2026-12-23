@@ -52,6 +52,8 @@ class CertificationReport:
         if "frame" in meta:
             name += f" [{meta['frame']}]"
         lines = [f"{name}  {self.method}  {self.status}", self.scope]
+        if self.evidence.get("fp64_control"):
+            lines.append(self.evidence["fp64_control"]["scope"])
         if meta.get("weights"):
             lines.append(f"Weights  {meta['weights']}")
         if self.method == "static":

@@ -10,8 +10,10 @@ from .report import CertificationReport
 
 METHOD_OPTIONS = {
     "static": ("permutation", "assume_spherical_activation", "gradient_consistency", "verify_rewrites"),
-    "sampled": ("pairs", "confidence", "seed", "reference", "change_tolerance", "autocast_dtype", "permutation"),
-    "risk": ("pairs", "confidence", "seed", "reference", "change_tolerance", "max_probability", "frame_sampling"),
+    "sampled": ("pairs", "confidence", "seed", "reference", "change_tolerance", "autocast_dtype",
+                "permutation", "compare_fp64", "fp64_tolerance"),
+    "risk": ("pairs", "confidence", "seed", "reference", "change_tolerance",
+             "max_probability", "frame_sampling", "fp64_tolerance"),
     "response": ("direction", "step", "seed"),
     "sensitivity": ("rotations", "seed", "resolution"),
     "rigorous": ("bits", "witness", "search_rotations", "max_response"),
@@ -19,7 +21,8 @@ METHOD_OPTIONS = {
                  "adjoint_caps", "adjoint_block_size", "joint_block_size", "compare_device", "compare_repeats"),
 }
 METHODS = tuple(METHOD_OPTIONS)
-_BOOLEAN_OPTIONS = {*METHOD_OPTIONS["static"], "max_response", "split_vjp", "adjoint_transfer", "adjoint_caps"}
+_BOOLEAN_OPTIONS = {*METHOD_OPTIONS["static"], "max_response", "split_vjp", "adjoint_transfer",
+                    "adjoint_caps", "compare_fp64"}
 _LOCK = RLock()
 
 
@@ -116,7 +119,7 @@ def _overall(checks):
 
 
 def _sampled(model, data, fields, tolerance, *, group, permutation=False, pairs=64, seed=419, confidence=.95,
-             reference=None, change_tolerance=None, autocast_dtype=None):
+             reference=None, change_tolerance=None, autocast_dtype=None, compare_fp64=False, fp64_tolerance=None):
     from ..models.mp.recipe import measure_precision
     from ..models.mp.recipe.symmetry import GROUPS
     from .controls import fixed_controls
@@ -126,8 +129,10 @@ def _sampled(model, data, fields, tolerance, *, group, permutation=False, pairs=
         raise ValueError("Prediction changes need a reference model.")
     thresholds = {f"rotation_{key}": val for key, val in tolerance.items()}
     thresholds.update({f"change_{key}": val for key, val in limits.items()})
+    thresholds.update({f"fp64_{key}": val for key, val in _tolerances(fields, fp64_tolerance).items()})
     evidence = measure_precision(model, data, pairs=pairs, seed=seed, confidence=confidence,
-                                 reference=reference, thresholds=thresholds, autocast_dtype=autocast_dtype)
+                                 reference=reference, thresholds=thresholds, autocast_dtype=autocast_dtype,
+                                 compare_fp64=compare_fp64)
     probability = evidence["probability"]
     checks = {k: {**v, **probability["limits"][k]} for k, v in evidence["observed"].items()
               if k.split("_")[-1] in fields}
@@ -141,11 +146,12 @@ def _sampled(model, data, fields, tolerance, *, group, permutation=False, pairs=
 
 
 def _risk(model, data, fields, tolerance, *, reference=None, change_tolerance=None, pairs=None,
-          confidence=.95, seed=419, max_probability=.05, frame_sampling="all"):
+          confidence=.95, seed=419, max_probability=.05, frame_sampling="all", fp64_tolerance=None):
     from ..models.mp.recipe import measure_rotation_risk
 
     thresholds = {"rotation_" + key: value for key, value in tolerance.items()}
     thresholds.update({"change_" + key: value for key, value in _tolerances(fields, change_tolerance).items()})
+    thresholds.update({"fp64_" + key: value for key, value in _tolerances(fields, fp64_tolerance).items()})
     evidence = measure_rotation_risk(model, data, thresholds=thresholds, reference=reference, pairs=pairs,
                                      confidence=confidence, seed=seed, max_probability=max_probability,
                                      frame_sampling=frame_sampling)
@@ -327,10 +333,12 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     Additional options depend on the method. Static checks accept
     assume_spherical_activation, permutation, gradient_consistency and
     verify_rewrites. Sampled checks accept pairs, seed, confidence, reference,
-    change_tolerance, autocast_dtype and permutation. Extra group actions
+    change_tolerance, autocast_dtype, compare_fp64 and permutation. Extra group actions
     in sampled mode are separate fixed controls without probability limits.
-    Risk tests accept pairs, seed, confidence, reference, change_tolerance
-    max_probability and frame_sampling ("all" or "uniform"). Response accepts direction, step and seed.
+    Risk tests accept pairs, seed, confidence, reference, change_tolerance,
+    max_probability and frame_sampling ("all" or "uniform"). Both sampled
+    and risk accept fp64_tolerance for an extra comparison on the candidate's
+    stored tensors and inputs. Response accepts direction, step and seed.
     Sensitivity accepts rotations, seed and resolution. Rigorous checks
     accept bits, witness, search_rotations and max_response. Roundoff accepts
     bits, max_reference_bits, elementary_units, split_vjp, adjoint_transfer, adjoint_block_size,

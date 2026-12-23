@@ -13,7 +13,9 @@ from .precision import _choices, _install, _plans
 from .precision_core import core_regions
 from .precision_identity import numerical_target, options_digest, policy_digest, runtime
 from .precision_tables import _restore_tables
-from .recipe.precision_report import _check_seed, _distance, _fixed_execution, _format, _prepare, _run
+from .recipe.precision_report import (
+    _check_seed, _distance, _first_pose, _fixed_execution, _format, _prepare, _promoted, _run,
+)
 from .recipe.rotation_risk import _check_frame_sampling, _events, _validate_limits, measure_rotation_risk, rotation_pairs
 
 
@@ -120,24 +122,27 @@ def _graphs(data):
     return tuple(map(molecular_graph, [data] if isinstance(data, dict) else data))
 
 
-def _identity_drift(candidate, reference, graphs, limits):
+def _identity_drift(candidate, reference, graphs, limits, fp64):
     """An extra deterministic veto at the supplied orientations."""
     fmt, ref = _format(candidate), _format(reference)
     eye = torch.eye(3, dtype=torch.double)
     rows = []
+    promoted, control = _promoted(candidate) if fp64 else (None, None)
     with _fixed_execution(fmt, ref):
         for graph in graphs:
-            e, f = _run(candidate, graph, fmt, eye)
+            e, f, extra = _first_pose(candidate, graph, fmt, eye, promoted)
             e0, f0 = _run(reference, graph, ref, eye)
             energy, forces = _distance(e, f, e0, f0)
-            rows.append({"E": energy, "Fa": forces})
-    return dict(accepted=all(row[k] <= limit for row in rows for k, limit in limits.items()), frames=rows)
+            rows.append(dict(E=energy, Fa=forces, **extra))
+    thresholds = {**limits, **fp64}
+    failed = sorted(k for k, limit in thresholds.items() if any(row[k] > limit for row in rows))
+    return dict(accepted=not failed, frames=rows, failed=failed, fp64_control=control)
 
 
 def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None, holdouts=(),
                                max_probability=.05, confidence=.95, pairs=None, screen_pairs=2,
                                seed=419, max_local=4, repeats=3, allow_downcast=True, min_latency_gain=0.,
-                               frame_sampling="all"):
+                               frame_sampling="all", fp64_tolerance=None):
     """Pick a low-latency inference policy subject to a joint rotation and drift risk budget.
 
     Pass an eval model, one graph or a collection of graphs, and nonnegative
@@ -151,6 +156,9 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     uniformly with replacement per pair. The pilot still uses all calibration
     graphs. The identity check always covers all graphs including holdouts.
     Also veto changes beyond the drift tolerance at the supplied orientations.
+    With fp64_tolerance, also test each candidate against a promoted copy
+    on the same rounded inputs. Set separate absolute E and/or Fa limits.
+    This is an execution diagnostic, with no exact arithmetic guarantee.
 
     Return an independent model and a JSON-compatible record. An unresolved
     search returns the original settings. Timing uses preconstructed inputs.
@@ -179,6 +187,11 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     rotation_pairs(max_probability, confidence)
     limits = {"rotation_" + k: v for k, v in tolerance.items()}
     limits.update({"change_" + k: v for k, v in change_tolerance.items()})
+    if fp64_tolerance is not None and (not isinstance(fp64_tolerance, dict) or not fp64_tolerance
+                                       or not fp64_tolerance.keys() <= {"E", "Fa"}):
+        raise ValueError("fp64_tolerance needs an E and/or Fa limit.")
+    fp64 = {"fp64_" + k: v for k, v in (fp64_tolerance or {}).items()}
+    limits.update(fp64)
     _validate_limits(limits, model)
     graphs, extra = _graphs(data), _graphs(holdouts)
     if not graphs:
@@ -236,10 +249,11 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     for row in eligible:
         candidate = _retrieve(model, design, row)
         try:
-            drift = _identity_drift(candidate, reference, (*graphs, *extra), change_tolerance)
+            drift = _identity_drift(candidate, reference, (*graphs, *extra), change_tolerance, fp64)
             row["identity_drift"] = drift
             if not drift["accepted"]:
-                row["reason"] = "Prediction change at a supplied orientation exceeded the limit."
+                row["reason"] = "Prediction change at a supplied orientation exceeded the limit for " + ", ".join(
+                    drift["failed"])
                 continue
             validation = measure_rotation_risk(
                 candidate, (*graphs, *extra), thresholds=limits, reference=reference,

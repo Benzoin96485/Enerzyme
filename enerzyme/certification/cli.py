@@ -13,6 +13,8 @@ def _source_arguments(parser):
     parser.set_defaults(certification_parser=parser)
     parser.add_argument("--tolerance", action="append", default=[], metavar="FIELD=VALUE",
                         help="absolute rotation tolerance in model units, repeat for E and Fa")
+    parser.add_argument("--fp64-tolerance", action="append", default=[], metavar="FIELD=VALUE",
+                        help="limit differences from a promoted copy on the same rounded inputs")
     model_arguments(parser)
 
 
@@ -42,6 +44,8 @@ def add_arguments(subparsers):
     parser = subparsers.add_parser("certify", help="check model symmetry or evaluate offline error reports")
     _source_arguments(parser)
     parser.add_argument("--method", choices=METHODS, default="static")
+    parser.add_argument("--compare-fp64", action="store_true",
+                        help="measure the promoted control without setting a threshold (sampled)")
     parser.add_argument("--observables", nargs="+", choices=("E", "Fa"), default=["E", "Fa"])
     gate = parser.add_mutually_exclusive_group()
     gate.add_argument("--require-pass", action="store_true",
@@ -130,7 +134,7 @@ def _options(args):
     import torch
 
     result = {}
-    separate = {"reference", "change_tolerance", "direction"}
+    separate = {"reference", "change_tolerance", "fp64_tolerance", "direction"}
     for option in sorted(set().union(*METHOD_OPTIONS.values()) - separate):
         val = getattr(args, option)
         if val is not None and val is not False:
@@ -140,6 +144,10 @@ def _options(args):
             result[option] = val
     if args.autocast_dtype:
         result["autocast_dtype"] = getattr(torch, args.autocast_dtype)
+    if args.fp64_tolerance:
+        if args.method not in ("sampled", "risk"):
+            raise ValueError("--fp64-tolerance requires sampled or risk.")
+        result["fp64_tolerance"] = _limits(args.fp64_tolerance, args.observables)
     if args.reference_dtype or args.change_tolerance:
         if args.method not in ("sampled", "risk"):
             raise ValueError("Prediction comparisons require sampled or risk.")
@@ -179,6 +187,7 @@ def _select(args, model):
     _, report = compile_rotation_precision(
         model, [data for _, data in pilot], holdouts=[data for _, data in extra],
         tolerance=tolerance, change_tolerance=change or None, pairs=args.pairs,
+        fp64_tolerance=_limits(args.fp64_tolerance, ("E", "Fa")) or None,
         max_probability=args.max_probability, confidence=args.confidence,
         frame_sampling=args.frame_sampling,
         screen_pairs=args.screen_pairs, repeats=args.repeats, seed=args.seed,
