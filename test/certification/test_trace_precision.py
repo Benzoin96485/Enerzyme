@@ -209,6 +209,34 @@ def test_low_precision_agreement_cannot_hide_a_specialized_host_read(read):
         certify(HiddenBranch().eval(), DATA, method="sampled", pairs=2, fp64_mode="trace", compare_fp64=True)
 
 
+def test_offline_stream_recaptures_a_changed_branch_and_reuses_only_checked_layouts():
+    from enerzyme import certify_frames
+
+    class HiddenBranch(LiteralSpring):
+        def forward(self, inputs):
+            x = inputs["Ra"]
+            c = 1. if x[0, 0].item() > 0. else 3.
+            k = (self.scale.new_ones(())*c + 2**26) - 2**26
+            energy = (k*x.square()).sum().reshape(1)
+            return dict(E=energy, Fa=-torch.autograd.grad(energy.sum(), x)[0])
+
+    model = HiddenBranch().eval()
+    other = dict(DATA, Ra=[[-1., 0., 0.], [0., 0., 0.]])
+    frames = [DATA, DATA, other, dict(Za=[1], Ra=[[1., 0., 0.]]), other]
+    records = list(certify_frames(model, iter(frames), method="trace", reuse_trace=True, split_vjp=True))
+    assert [r.evidence["reuse"]["action"] for r in records] == [
+        "captured", "reused", "recaptured", "captured", "reused"]
+    assert [r.checks["Fa"]["frobenius"] for r in records] == [2., 2., 6., 2., 6.]
+    for x, r in zip(frames, records, strict=True):
+        check = certify(model, x, method="trace", split_vjp=True)
+        assert r.checks == check.checks
+        assert r.evidence["saved_forward"]["reverse"] == check.evidence["saved_forward"]["reverse"]
+        assert r.evidence["reuse"]["scalar_reads"]
+        assert r.status == "estimated" and r.evidence["reuse"]["action"] in r.summary()
+    records[0].evidence["graph"]["literal_sites"].append("edit")
+    assert "edit" not in records[1].evidence["graph"]["literal_sites"]
+
+
 def test_compiler_validates_lifted_control_and_replays_the_selected_policy():
     from enerzyme import compile_rotation_precision, apply_rotation_precision
 
@@ -268,6 +296,24 @@ def test_mutating_model_buffers_cannot_supply_a_fixed_execution(method):
     args = {"pairs": 1, "tolerance": {"Fa": 1.}} if method in ("sampled", "risk") else {}
     with pytest.raises(ValueError, match="Model tensors changed"):
         certify(Stateful().eval(), DATA, method=method, **args)
+
+
+def test_reuse_trace_cli_records_actions_and_requires_trace(tmp_path, monkeypatch, capsys):
+    from enerzyme.cli import main
+
+    data = tmp_path/"frames.json"
+    data.write_text(json.dumps([DATA, DATA]))
+    args = ["enerzyme", "certify", "schnet", "--dataset", str(data), "--init-seed", "42",
+            "--all-frames", "--json", "--dtype", "float32", "--reuse-trace"]
+    monkeypatch.setattr(sys, "argv", args + ["--method", "trace", "--split-vjp"])
+    assert main() == 0
+    rows = list(map(json.loads, capsys.readouterr().out.splitlines()))
+    assert [r["evidence"]["reuse"]["action"] for r in rows] == ["captured", "reused"]
+    assert rows[0]["checks"] == rows[1]["checks"]
+    monkeypatch.setattr(sys, "argv", args + ["--method", "sampled"])
+    with pytest.raises(SystemExit, match="2"):
+        main()
+    assert "--reuse-trace requires --method trace" in capsys.readouterr().err
 
 
 def test_trace_mode_is_recorded_by_cli_sampling_risk_and_precision(tmp_path, monkeypatch, capsys):

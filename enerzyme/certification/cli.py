@@ -61,6 +61,8 @@ def add_arguments(subparsers):
                         help="test one risk budget across the selected graphs in a single report")
     parser.add_argument("--resume", action="store_true",
                         help="verify and reuse a completed prefix of the numerical --output report")
+    parser.add_argument("--reuse-trace", action="store_true",
+                        help="reuse checked ATen graphs across frames for --method trace")
     parser.add_argument("--precision-policy", type=Path, help="apply a validated Enerzyme precision policy")
     group = parser.add_argument_group("source checks and fixed sample controls")
     group.add_argument("--symmetry", choices=("SO(3)", "O(3)", "SE(3)", "E(3)"), default="SO(3)")
@@ -184,6 +186,8 @@ def _options(args):
         raise ValueError("Use --joint-frames when choosing --frame-sampling.")
     if args.resume and (not args.output or args.method == "static" or args.joint_frames):
         raise ValueError("--resume requires a numerical per-frame --output file.")
+    if args.reuse_trace and args.method != "trace":
+        raise ValueError("--reuse-trace requires --method trace.")
     return dict(method=args.method, symmetry=args.symmetry, observables=args.observables,
                 tolerance=tolerance, **result)
 
@@ -283,7 +287,8 @@ def run(args):
             reports = (report,)
         else:
             reports = certify_frames(model, args.dataset, indices=None if args.all_frames else args.frames or [0],
-                                     output=args.output, resume=args.resume, joint=args.joint_frames, **options)
+                                     output=args.output, resume=args.resume, joint=args.joint_frames,
+                                     reuse_trace=args.reuse_trace, **options)
         status = 0
         for report in reports:
             if not args.output:

@@ -205,11 +205,11 @@ def _risk(model, data, fields, tolerance, *, reference=None, change_tolerance=No
                                checks, evidence, [evidence["assumption"]])
 
 
-def _trace(model, data, fields, *, split_vjp=False):
+def _trace(model, data, fields, control, *, split_vjp=False):
     from ..models.mp.recipe.roundoff_trace import estimate_roundoff
 
     inputs = {k: v.float() if hasattr(v, "dtype") and v.is_floating_point() else v for k, v in data.items()}
-    report = estimate_roundoff(model, inputs, split_vjp=split_vjp)
+    report = estimate_roundoff(model, inputs, split_vjp=split_vjp, control=control)
     return CertificationReport(
         "trace", "estimated", "One CPU pose, FP32 vs FP64 replay of the recorded forward and coordinate VJP",
         {key: report["estimated"][key] for key in fields}, report,
@@ -409,11 +409,20 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     joint_block_size, adjoint_caps, compare_fp64, compare_device and compare_repeats. See the certification guide for
     assumptions and supported source programs.
     """
+    _validate_options(method, options)
+    loading = dict(checkpoint=checkpoint, ff_id=ff_id, init_seed=init_seed, dtype=dtype, device=device,
+                   weights=weights, block_backend=block_backend, test_mode=test_mode)
+    return _evaluate(model, data, method, None, loading=loading, symmetry=symmetry, observables=observables,
+                     tolerance=tolerance, **options)
+
+
+def _evaluate(model, data, method, control, /, *, loading=None, symmetry="SO(3)", observables=("E", "Fa"),
+              tolerance=None, **options):
+    """Validate the request before reading a checkpoint or running a loaded model."""
     import torch
 
     from ..models.mp.recipe.symmetry import GROUPS
 
-    _validate_options(method, options)
     if not isinstance(symmetry, str) or symmetry not in GROUPS:
         raise ValueError(f"Use a symmetry in {tuple(GROUPS)}.")
     if method not in ("static", "sampled") and symmetry != "SO(3)":
@@ -429,7 +438,8 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
         raise ValueError("Only sampled, risk and rigorous methods accept a rotation tolerance.")
     if method == "static" and data is not None:
         raise ValueError("Static checks do not consume a frame. Choose a numerical method to evaluate data.")
-    model = _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode)
+    if loading is not None:
+        model = _resolve(model, method, **loading)
     if method == "static":
         meta = _metadata(model, None)
         report = _static(model, fields, symmetry, **options)
@@ -449,7 +459,7 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
             elif method == "roundoff":
                 report = _roundoff(model, data, fields, **options)
             elif method == "trace":
-                report = _trace(model, data, fields, **options)
+                report = _trace(model, data, fields, control, **options)
             elif method == "sensitivity":
                 report = _sensitivity(model, data, fields, **options)
             elif method == "response":

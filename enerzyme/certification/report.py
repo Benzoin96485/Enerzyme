@@ -94,6 +94,8 @@ class CertificationReport:
             for key, item in self.checks.items():
                 lines.append(f"{key}  max {item['max']:.6g}  tolerance {item['threshold']}")
         elif self.method == "trace":
+            if self.evidence.get("reuse"):
+                lines.append(f"ATen trace  {self.evidence['reuse']['action']}")
             for key, item in self.checks.items():
                 lines.append(f"{key}  estimated gap {item['frobenius']:.6g}  max component {item['max_abs']:.6g}")
             saved = self.evidence.get("saved_forward")

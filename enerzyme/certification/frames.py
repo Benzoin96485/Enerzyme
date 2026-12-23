@@ -7,7 +7,7 @@ from numbers import Real
 from os import PathLike
 from pathlib import Path
 
-from .api import _graph_metadata, _resolve, _validate_options, certify
+from .api import _evaluate, _graph_metadata, _resolve, _validate_options, certify
 from .inputs import molecular_graph
 from .report import CertificationReport
 
@@ -140,7 +140,7 @@ def _restore(line, request, frame, graph):
         raise ValueError("Expected an intact Enerzyme JSON Lines report.") from exc
 
 
-def certify_frames(model, dataset, *, method, indices=None, output=None, resume=False, joint=False,
+def certify_frames(model, dataset, *, method, indices=None, output=None, resume=False, joint=False, reuse_trace=False,
                    checkpoint=None, ff_id="FF01", init_seed=None, dtype=None, device=None,
                    weights="inference", block_backend=None, test_mode=False, **options):
     """Yield one report per selected frame, in dataset order.
@@ -155,12 +155,16 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
     Use method="risk", joint=True to materialize the selected graphs and
     test one predeclared event across them in a single report. Use
     frame_sampling="uniform" with joint=True to test mean risk on
-    those frames. Otherwise
-    confidence statements apply to each frame individually.
+    those frames. Otherwise confidence statements apply to each frame
+    individually. For method="trace", reuse_trace=True caches at most
+    four CPU trace layouts for this stream. It checks each original
+    replay and recaptures on a mismatch. The estimate remains empirical.
     """
     _validate_options(method, options)
     if type(resume) is not bool or type(joint) is not bool:
         raise ValueError("Use booleans for resume and joint.")
+    if type(reuse_trace) is not bool or (reuse_trace and method != "trace"):
+        raise ValueError("Use reuse_trace=True only with method='trace'.")
     if method == "static":
         raise ValueError("Use certify without a dataset for static checks.")
     if joint and method != "risk":
@@ -171,7 +175,14 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
         raise ValueError("Resume requires a per-frame output path.")
     model = _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode)
     rows = frames(dataset, indices, indices is None)
-    request = _request(model, method, options) if output is not None and not joint else None
+    control = None
+    if reuse_trace:
+        from ..models.mp.recipe.precision_report import _format
+        from ..models.mp.recipe.roundoff_trace import TraceControl
+
+        control = TraceControl(model, (), _format(model), split_vjp=options.get("split_vjp", False))
+    settings = dict(options, reuse_trace=True) if reuse_trace else options
+    request = _request(model, method, settings) if reuse_trace or (output is not None and not joint) else None
     with (_journal(output, resume) if output is not None else nullcontext()) as file:
         if joint:
             ids, graphs = zip(*rows)
@@ -184,6 +195,8 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
             return
         reading = resume
         for index, data in rows:
+            if request is not None and _request(model, method, settings) != request:
+                raise ValueError("Model, options or runtime changed during the certification stream.")
             if reading:
                 line = file.readline()
                 if line:
@@ -191,7 +204,10 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
                     yield _restore(line, request, index, graph)
                     continue
                 reading = False
-            report = certify(model, data, method=method, **options)
+            if control is None:
+                report = certify(model, data, method=method, **options)
+            else:
+                report = _evaluate(model, data, method, control, **options)
             report.metadata["frame"] = index
             if file is not None:
                 report.metadata["request_sha256"] = request

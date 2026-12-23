@@ -7,6 +7,7 @@ No tensor on this path carries an outward rounding guarantee.
 
 import math
 import operator
+from dataclasses import dataclass
 
 import numpy as np
 import torch
@@ -169,7 +170,7 @@ def replay(graph, x, actual, *, saved=False):
     return info, output
 
 
-def estimate_roundoff(model, data, *, split_vjp=False):
+def estimate_roundoff(model, data, *, split_vjp=False, control=None):
     """Estimate FP32 arithmetic error at one CPU pose by lifting the captured graph.
 
     The replay retains fixed tables, grids, rounded literals and the executed
@@ -195,17 +196,34 @@ def estimate_roundoff(model, data, *, split_vjp=False):
         return dict(frobenius=norm, max_abs=maximum)
 
     with _fixed_execution(models=(model,)):
-        graph, actual = _capture(model, data)
+        if control is None:
+            graph, actual = _capture(model, data)
+        else:
+            if control.model is not model or control.info["split_vjp"] != split_vjp or control.mode != "trace":
+                raise ValueError("Trace reuse requires one model and fixed reverse replay settings.")
+            actual, high, frozen, stored, usage = control.stream(data)
         if (actual[0].numel() != 1 or actual[1].shape != data["Ra"].shape
                 or any(x.dtype != dtype or x.device != device for x in actual)):
             raise ValueError("Expected one FP32 molecular energy and one force vector per atom.")
-        info, high = replay(graph, data["Ra"], actual)
+        if control is None:
+            info, high = replay(graph, data["Ra"], actual)
+        else:
+            info = stored.info
         result = dict(dtype=str(dtype), target=numerical_target(device), graph=info,
                       estimated={k: difference(a, b) for k, a, b in zip(("E", "Fa"), actual, high, strict=True)})
+        if control is not None:
+            result["reuse"] = usage
         if split_vjp:
-            stats, (_, reverse) = replay(graph, data["Ra"], actual, saved=True)
+            if control is None:
+                stats, (_, reverse) = replay(graph, data["Ra"], actual, saved=True)
+            else:
+                stats, reverse = stored.cut_info, frozen["Fa"]
             result["saved_forward"] = dict(graph=stats, forward=difference(reverse, high[1]),
                                             reverse=difference(actual[1], reverse))
+    if control is not None:
+        from copy import deepcopy
+
+        return deepcopy(result)
     return result
 
 
@@ -315,6 +333,10 @@ def _capture_control(run, arguments):
     return low, program
 
 
+class _ReplayMismatch(ValueError):
+    """A captured execution no longer represents the current inputs."""
+
+
 def _verify_inputs(guards, stored):
     scalars, shapes, copies = guards
     expected, sizes, reads = stored
@@ -322,8 +344,24 @@ def _verify_inputs(guards, stored):
             any(x.dtype != y.dtype or x.shape != y.shape or not torch.equal(
                 x.contiguous().reshape(-1).view(torch.uint8), y.contiguous().reshape(-1).view(torch.uint8))
                 for x, y in zip(copies, reads, strict=True))):
-        raise ValueError("The original ATen replay changed a host read or dynamic output shape. "
-                         "Capture the new frame separately.")
+        raise _ReplayMismatch("The original ATen replay changed a host read or dynamic output shape. "
+                              "Capture the new frame separately.")
+
+
+def _signature(data):
+    return tuple((k, tuple(v.shape), str(v.dtype)) if torch.is_tensor(v)
+                 else (k, repr(v)) for k, v in sorted(data.items()))
+
+
+@dataclass
+class _Program:
+    keys: tuple
+    low: torch.fx.GraphModule
+    high: torch.fx.GraphModule
+    saved: torch.fx.GraphModule | None
+    guards: list
+    info: dict
+    cut_info: dict | None
 
 
 class TraceControl:
@@ -339,8 +377,7 @@ class TraceControl:
         self.sources = {}
         self.layout = {}
         for data in graphs:
-            signature = tuple((k, tuple(v.shape), str(v.dtype)) if torch.is_tensor(v)
-                              else (k, repr(v)) for k, v in sorted(data.items()))
+            signature = _signature(data)
             self.sources.setdefault(signature, data)
             self.layout[id(data)] = signature
         self.cache = {}
@@ -378,8 +415,8 @@ class TraceControl:
 
         reference = tuple(v.detach().clone() for v in run(*arguments()))
         low, program = _capture_control(run, arguments())
-        high, _ = lift(program)
-        saved = lift(program, saved=True)[0] if self.info["split_vjp"] else None
+        high, info = lift(program)
+        saved, cut_info = lift(program, saved=True) if self.info["split_vjp"] else (None, None)
         with torch.no_grad():
             result, *guards = low(*arguments())
             self._verify(result, reference)
@@ -389,37 +426,64 @@ class TraceControl:
         self.info["graphs"] += 1
         for k, observed in zip(("scalar_reads", "dynamic_shapes", "host_copies"), guards, strict=True):
             self.info[k] = self.info.get(k, 0) + len(observed)
-        return keys, low, high, saved, guards
+        return _Program(keys, low, high, saved, guards, info, cut_info)
 
     @staticmethod
     def _verify(replay, actual):
         if any(a.dtype != b.dtype or a.device != b.device or not torch.equal(a, b)
                for a, b in zip(replay, actual, strict=True)):
-            raise ValueError("The original ATen replay changed at this pose. "
-                             "Check custom kernels, branch changes or nondeterministic operations.")
+            raise _ReplayMismatch("The original ATen replay changed at this pose. "
+                                  "Check custom kernels, branch changes or nondeterministic operations.")
 
     def compare(self, data, inputs):
-        signature = self.layout[id(data)]
+        signature = self.layout[id(data)] if self.layout else _signature(data)
         if signature not in self.cache:
             # A size limit keeps a long, heterogeneous trajectory from
             # retaining one graph module for every edge count.
             if len(self.cache) >= 4:
                 self.cache.pop(next(iter(self.cache)))
-            self.cache[signature] = self._build(self.sources[signature])
-        keys, low, high, saved, guards = self.cache[signature]
-        args = [inputs[k].detach().clone() for k in keys]
+            self.cache[signature] = self._build(self.sources.get(signature, data))
+        program = self.cache[signature]
+        args = [inputs[k].detach().clone() for k in program.keys]
         out = self.model(inputs)
         actual = out["E"], out["Fa"]
         with torch.no_grad():
-            result, *current = low(*(x.clone() for x in args))
+            try:
+                result, *current = program.low(*(x.clone() for x in args))
+            except (RuntimeError, IndexError) as exc:
+                raise _ReplayMismatch("The original ATen replay failed on this input.") from exc
             self._verify(result, actual)
-            _verify_inputs(current, guards)
+            _verify_inputs(current, program.guards)
             frozen = None
-            if saved is not None:
-                energy, force = checked_result(saved(*(x.clone() for x in args)), actual)
+            if program.saved is not None:
+                energy, force = checked_result(program.saved(*(x.clone() for x in args)), actual)
                 if not torch.equal(energy, actual[0].double()):
                     raise ValueError("The saved-operand replay changed the forward energy.")
                 frozen = {"E": energy, "Fa": force}
-            e, f = checked_result(high(*args), actual)
+            e, f = checked_result(program.high(*args), actual)
         self.info["checked_poses"] += 1
         return out, {"E": e, "Fa": f}, frozen
+
+    def stream(self, data):
+        """Recapture on a changed frame. Randomized tests never use this fallback."""
+        from .precision_report import _prepare
+
+        def evaluate():
+            inputs = _prepare(data, *self.fmt, torch.eye(3, dtype=torch.double))
+            return self.compare(data, inputs)
+
+        key = _signature(data)
+        reuse = key in self.cache
+        action = "reused" if reuse else "captured"
+        try:
+            actual, high, frozen = evaluate()
+        except _ReplayMismatch:
+            if not reuse:
+                raise
+            del self.cache[key]
+            actual, high, frozen = evaluate()
+            action = "recaptured"
+        program = self.cache[key]
+        counts = dict(zip(("scalar_reads", "dynamic_shapes", "host_copies"), map(len, program.guards), strict=True))
+        return ((actual["E"], actual["Fa"]), (high["E"], high["Fa"]), frozen,
+                program, dict(action=action, **counts))

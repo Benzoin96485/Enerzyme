@@ -46,6 +46,34 @@ def test_one_build_reuse_and_report_recovery(tmp_path, monkeypatch):
     assert path.read_bytes() == complete
 
 
+def test_trace_cache_is_scoped_to_one_stream_and_checked_on_resume(tmp_path):
+    path = tmp_path / "cache.jsonl"
+    model = load_model("schnet", init_seed=105, dtype=torch.float32)
+    settings = dict(method="trace", reuse_trace=True, output=path)
+    first, = certify_frames(model, [PAIR], **settings)
+    again, second, third = certify_frames(model, [PAIR]*3, resume=True, **settings)
+    assert first.to_json() == again.to_json()
+    assert second.evidence["reuse"]["action"] == "captured"
+    assert third.evidence["reuse"]["action"] == "reused"
+    with pytest.raises(ValueError, match="match"):
+        list(certify_frames(model, [PAIR]*3, resume=True, method="trace", output=path))
+    with pytest.raises(ValueError, match="reuse_trace"):
+        list(certify_frames(model, [PAIR], reuse_trace=True, method="sampled"))
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_checkpoint_edits_between_frames_do_not_enter_an_earlier_run(tmp_path, reuse):
+    path = tmp_path / "run.jsonl"
+    model = load_model("schnet", init_seed=105, dtype=torch.float32)
+    reports = certify_frames(model, [PAIR]*2, method="trace", output=path, reuse_trace=reuse)
+    assert next(reports).metadata["frame"] == 0
+    with torch.no_grad():
+        next(model.parameters()).add_(1)
+    with pytest.raises(ValueError, match="changed during"):
+        next(reports)
+    assert len(path.read_text().splitlines()) == 1
+
+
 def test_interrupted_run_and_incomplete_or_edited_record(tmp_path):
     path = tmp_path / "report.jsonl"
 
