@@ -78,11 +78,11 @@ def _coefficient(z, x, y):
     return a.reshape(len(x), 9, 9, 9)
 
 
-def world_bound(terms):
+def world_bound(terms, *, pair=False):
     """One tensor difference per distinct global table on the whole graph."""
     rows = (slice(1), slice(1, 4), slice(4, 9))
     r = g = arb(0)
-    for blocks, a in terms.values():
+    for blocks, a, _ in terms.values():
         parts = []
         for (i, j, k), size in np.ndenumerate(blocks):
             if j > k:
@@ -97,6 +97,12 @@ def world_bound(terms):
             r += size*norm(b[0])
             parts.append((size, b[1:]))
         g += tangent_sum(parts)
+    if pair and (r != 0 or g != 0):
+        from .euler import half_diameter
+
+        joint = half_diameter(terms)
+        if joint is not None:
+            return r.min(joint[0]), g.min(joint[1])
     return r, g
 
 
@@ -206,7 +212,7 @@ class Product:
             coeff = _coefficient(z, x.a, y.a)
             if self.table in shared:
                 coeff += shared[self.table][1]
-            shared[self.table] = self.blocks, coeff
+            shared[self.table] = self.blocks, coeff, self.tensor
             return arb(0), arb(0)
 
         # T_Q(x+dx,y+dy) - T(x,y). The linearization uses T at

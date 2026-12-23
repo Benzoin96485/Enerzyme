@@ -50,7 +50,7 @@ def grid_bounds(result, scale=1):
     if result.terms:
         raise ValueError("Use output_bounds for affine plane-wave sources.")
     budget = {}
-    r, g = reverse_remainder(result, budget=budget)
+    r, g = reverse_remainder(result, budget=budget, pair=True)
 
     def report(v, j):
         return dict(value=upward(2*arb(scale)*v), jacobian=upward(2*arb(scale)*j))

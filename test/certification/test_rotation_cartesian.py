@@ -82,3 +82,51 @@ def test_normalization_product_with_moving_rows_and_unequal_scales(scale):
             g = _support(norm(de), scale*norm(dl), norm(de+scale*dl), norm(de-scale*dl))
             assert abs(e*l) <= r*r/(2*scale)
             assert norm(de*l+dl*e) <= r*g/scale
+
+
+def test_euler_interpolator_resolves_sixth_modes_between_grid_points():
+    from enerzyme.certification._orbit.euler import _dense, _N
+
+    arb = flint.arb
+    with flint.ctx.workprec(192):
+        # The extrema of all three factors lie halfway between the
+        # corresponding fine-grid nodes. All three secants are needed.
+        m = 24
+        wave = np.array([(6*(arb(2*k)/_N-arb(1)/m)).cos_pi() for k in range(_N)])
+        samples = wave[:, None, None]*wave[None, :, None]*wave[None, None, :]
+        dense = _dense(samples[..., None], m)[:, 0]
+        assert len(dense) == m*m*(m//2+1)
+        factor = (arb(6)/m).cos_pi()**3
+        assert all(abs(x).overlaps(factor) for x in dense)
+        peak = max(x.abs_upper() for x in dense)
+        assert peak < 1 and (peak/factor).upper() >= 1
+
+
+def test_euler_action_on_a_rank_three_tensor_and_its_coordinate_cotangent():
+    from enerzyme.certification._orbit.euler import _axis, _table, half_diameter, _N
+    from enerzyme.certification._orbit.jets import zeros
+
+    arb = flint.arb
+    with flint.ctx.workprec(160):
+        # The (zz-xx)/sqrt(2) mode at index 8 rotates twice as fast
+        # as the underlying vector. Its partner at index 4 is xz.
+        t, a = zeros((9, 9, 9)), zeros((3, 9, 9, 9))
+        t[8, 8, 8] = a[0, 8, 8, 8] = a[1, 4, 4, 4] = arb(1)
+        a[2, 8, 8, 8] = arb(-1)
+        y, x = _axis(0, 2), _axis(2, 1)
+        values = _table(a, t, y, x)
+        for i, j in product(range(_N), repeat=2):
+            angle = arb(4*(i+j))/_N
+            c, s = angle.cos_pi(), angle.sin_pi()
+            actual = values[i, 0, j]
+            for v, target in zip(actual, [c**3, s**3, -c**3], strict=True):
+                assert v.overlaps(target)
+                assert v.rad() < arb("1e-35")
+        # A turn of pi/2 about y sends the first observable from +1 to -1.
+        r, g = half_diameter({0: (None, a, t)})
+        assert 1 <= r < 1.3 and 1 <= g < 1.5
+        # Two different tables share the same rotation.
+        r, g = half_diameter({0: (None, a, t), 1: (None, -2*a, t/2)})
+        assert r < arb("1e-35") and g < arb("1e-35")
+        # On a wide trace, keep the separate degree-block inequality.
+        assert half_diameter({0: (None, range(1024), t)}) is None

@@ -143,10 +143,11 @@ def adjoints(result, *, seed=None, stop=None):
                 pending[id(parent)] = pending.get(id(parent), 0) + adjoint
 
 
-def reverse_remainder(result, *, budget=None, seed=None, stop=None):
+def reverse_remainder(result, *, budget=None, seed=None, stop=None, pair=False):
     """Sum downstream adjoints before taking norms. Each residual is
     e_z = sum_i J_i e_i + h_z, where h_z is a proved local remainder.
     An unrecorded input or opaque region pays its whole remaining radius.
+    Only pair=True may replace a one-pose radius with a half-diameter.
     """
     shared = {}
     value = gradient = arb(0)
@@ -184,7 +185,7 @@ def reverse_remainder(result, *, budget=None, seed=None, stop=None):
     if shared:
         from .angular import world_bound
 
-        charge("world_grid", *world_bound(shared))
+        charge("world_grid", *world_bound(shared, pair=pair))
     return value.upper(), gradient.upper()
 
 

@@ -348,6 +348,74 @@ Jacobian defect applied to the adjoint. These two families of
 vectors enter the common Cartesian estimate together. Changes of
 the input tangent and of the edge frame have separate charges.
 
+One world rotation for the entire molecule
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The direct contribution from **all** bilinear world products is
+a low-degree trigonometric polynomial. Stack the signed energy
+coefficient and its Cartesian derivatives into :math:`A_t` for
+each distinct stored tensor :math:`T_t`. Orthogonality identifies
+the input covectors with vectors. Up to replacing :math:`Q` by its
+inverse, the orientation-dependent part is
+
+.. math::
+
+   H(Q)=\sum_t A_t\,D(Q)^{\otimes 3}\operatorname{vec}(T_t),
+   \qquad Q=Y(\alpha)X(\beta)Y(\gamma).
+
+Here :math:`D` contains degrees zero through two, with the degree-two
+action represented by rotating symmetric traceless matrices. Each
+Euler angle has trigonometric degree at most six after the three
+actions. The same holds for the force rows because the orientation
+is fixed during coordinate differentiation. The reference term
+:math:`H(I)` cancels in a comparison of two poses.
+
+Evaluate on 13 equidistant points per angle. In one variable the
+interpolant uses
+
+.. math::
+
+   h(t)=\sum_{j=0}^{12}h(2\pi j/13)\,
+        \frac{1+2\sum_{k=1}^6\cos\big(k(t-2\pi j/13)\big)}{13}.
+
+This identity follows by summing the 13 roots of unity for each
+frequency difference. Apply it on the three axes with interval
+arithmetic to obtain an even lattice of :math:`m` points per turn.
+The second half of the middle circle repeats entries of the first
+half with both outer angles shifted by :math:`\pi`.
+
+Subtract any constant vector :math:`c`, choosing the lattice
+midrange for the energy and the mean of the interpolation samples
+for the force. For either observable a **half-diameter** bound is
+
+.. math::
+
+   \tfrac12\sup_{Q,P}\|H(Q)-H(P)\|
+   \le \sup_Q\|H(Q)-c\|
+   \le \sec^3(6\pi/m)\max_{\rm lattice}\|H(Q)-c\|.
+
+To see why the factor is necessary, project a vector peak onto its
+unit direction. Normalize the resulting real polynomial of degree
+:math:`d` in one angle so that its absolute maximum is one at zero
+with positive sign. It is at least :math:`\cos(dt)` for
+:math:`0\le t\le\pi/d`. Otherwise shift the cosine peak a little
+to the left and raise its amplitude slightly. Keep its value below
+one at zero and above the polynomial at the offending interior
+point. The difference alternates signs at the :math:`2d` extrema
+of the shifted cosine, with three zeros in the interval containing
+zero. This exceeds the maximum of :math:`2d` distinct zeros of a
+nonzero degree-:math:`d` trigonometric polynomial. Reflecting the
+argument covers the other side. The nearest grid point is at most
+:math:`\pi/m` away. Apply this estimate one angle at a time.
+
+Only the final two-pose comparison uses this centering. A comparison
+with a fixed reference and the intermediate projections keep their
+one-pose bounds. The implementation takes the smaller of the
+degree-block and Euler estimates and skips the latter if even the
+24-point lattice exceeds the memory allowance. This argument applies
+to the direct bilinear term. Nonlinear remainders, edge-frame angles
+and finite-precision execution need their own treatment.
+
 
 Continue to :doc:`recipe_normalization_bounds` for the interaction
 with a skip connection, normalization and attention.
