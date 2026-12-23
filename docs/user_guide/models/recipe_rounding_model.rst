@@ -505,10 +505,11 @@ Changing a weight or a coordinate can leave the code identical.
 An explicit geometry boundary
 -----------------------------
 
-For a CPU policy selected as ``fp32_fp64_geometry`` in
-:doc:`recipe_rotation_selection`, use the same source, seed and runtime
-settings as in selection. For example, if the SchNet input policy example
-selected this boundary, run
+After the SchNet example in :doc:`recipe_rotation_selection`, reuse the
+source, seed and runtime settings from selection. The command replays
+the chosen CPU plan. Read ``selected`` in ``input-policy.json`` before
+interpreting the result. Timing can favor a local reduction, a Core
+region, a different input format or the original model.
 
 .. code-block:: bash
 
@@ -516,7 +517,8 @@ selected this boundary, run
      --dataset water.extxyz --frames 0 --precision-policy input-policy.json \
      --method roundoff --split-vjp --elementary-units 4 --json
 
-The input positions :math:`x` and first geometry layer :math:`g` use
+When ``fp32_fp64_geometry`` wins, the input positions :math:`x` and
+first geometry layer :math:`g` use
 binary64. Write :math:`C` for narrowing the floating fields of the
 resulting graph to binary32, and :math:`h` for the remaining energy
 calculation. The nominal program and its coordinate pullback have the form
@@ -555,16 +557,32 @@ As with uniform storage, a bound at a single CPU pose has no implication
 for the entire rotation orbit or the execution on a GPU.
 
 
-Wide inputs without a geometry boundary
----------------------------------------
+Exact widening in local reductions and wide inputs
+--------------------------------------------------
 
-The same commands also accept a CPU ``fp32_fp64_inputs`` policy.
-Here the graph inputs are binary64 and the stored model tensors are
+With binary32 graph inputs, the compiler can choose a local binary64
+accumulator. For example, the charge correction subtracts the sum of
+the atomic charges from the target molecular charge. When the result
+is binary64 the local model is
+
+.. math::
+
+   \widehat r=\operatorname{round}_{64}
+   \left(\operatorname{widen}(Q_{32})-\widehat{\sum}_i q_i\right).
+
+The reduction carries its own error. Widening the target charge
+adds none. This rule also handles binary32 contributions to a local
+binary64 sum of energy terms. Returning to binary32 costs a rounding
+step, including when a backward operation returns an adjoint to an
+input in the narrower format.
+
+The same command also accepts a CPU ``fp32_fp64_inputs`` policy.
+In that case the graph inputs are binary64 and the stored model tensors are
 binary32. Energy may have either format. Coordinate forces must return
 in binary64. Read ``output_dtypes`` and ``arithmetic.input_policy``
 in the evidence.
 
-With this policy a binary32 operand :math:`a` can meet a binary64
+In either case a binary32 operand :math:`a` can meet a binary64
 operand :math:`b` in the same operation. For example, for a binary64
 product the local model is
 

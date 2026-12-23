@@ -161,6 +161,45 @@ def test_wide_inputs_require_an_explicit_policy_and_never_infer_a_narrowing():
         analyze_roundoff(model, data)
 
 
+@pytest.mark.parametrize("joint", [False, True])
+def test_local_double_expression_preserves_widening_and_charges_both_returns(joint):
+    eps = 2.**-25
+    data = {"Ra": torch.ones((1, 1), dtype=torch.float32)}
+    model = _Energy(lambda x: ((x.double() + eps) * x).float()).eval()
+    report = analyze_roundoff(model, data, elementary_units=4, split_vjp=True,
+                              joint_block_size=4 if joint else None, adjoint_block_size=4,
+                              compare_fp64=True, fp64_mode="trace")
+    assert report["real_reference"]["fp64_promotions"]
+    assert report["real_reference"]["explicit_casts"]
+    # The final energy and the adjoint of the FP32 factor each round away eps.
+    for key in ("E", "Fa"):
+        assert report["observed"][key]["frobenius"] == pytest.approx(eps, abs=1.e-20)
+        assert report["propagated"][key]["frobenius"] >= eps
+        assert report["fp64_control"]["vs_real"][key]["frobenius"] == 0.
+    assert report["saved_forward"]["transfer"]["reverse"]["frobenius"] >= eps
+    with pytest.raises(ValueError, match="Mixed operands"):
+        analyze_roundoff(_Energy(lambda x: x * (x.double()[0, 0] + eps)).eval(), data)
+
+
+@pytest.mark.parametrize("layer", ["ChargeConservation", "EnergyReduce"])
+def test_selected_schnet_reductions_with_float_inputs_support_roundoff(layer):
+    from enerzyme import certify
+    from enerzyme.certification import load_model
+    from enerzyme.models.mp.rotation_precision import _candidates
+
+    model = load_model("schnet", init_seed=105, dtype=torch.float32)
+    data = dict(Za=[8, 1, 1], Ra=[[0., 0., 0.], [.96, 0., 0.], [-.24, .93, 0.]], Q=0.)
+    # Timing can select a different region on each host. Exercise both.
+    candidate = next(net for _, net, policy in _candidates(model, 4, False)
+                     if any(r["layer"] == layer for r in policy.get("regions", [])))
+    report = certify(candidate, data, method="roundoff", elementary_units=4, bits=160, split_vjp=True)
+    assert report.status == "conditional", report.evidence.get("reason")
+    assert report.evidence["real_reference"]["fp64_promotions"]
+    for key in ("E", "Fa"):
+        field = report.checks[key]
+        assert field["conditional"]["frobenius"] >= field["observed"]["frobenius"]
+
+
 def test_wide_inputs_preserve_powers_and_selection_in_double_precision():
     def fn(x, w):
         ratio = (x + w) / (x - w)

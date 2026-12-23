@@ -179,8 +179,11 @@ def test_fp64_accumulation_and_two_downcasts_have_separate_budgets():
     _check(analyze(average, elementary_units=4, adjoint_transfer=True))
 
 
-def test_unmarked_live_promotions_and_mixed_components_still_refused():
-    for fn in (lambda x: (x.double()+x).float(), lambda x: x.bfloat16().float(),
+def test_local_widening_is_exact_but_narrowing_and_mixed_components_still_refused():
+    report = analyze(lambda x: (x.double()+x).float(), elementary_units=4, adjoint_transfer=True)
+    assert report["real_reference"]["fp64_promotions"]
+    _check(report)
+    for fn in (lambda x: x.double().sum()+x, lambda x: x.bfloat16().float(),
                lambda x: (x.double() + x.double()).sum(), lambda x: x.to(torch.complex128).abs().float()):
         with pytest.raises(ValueError, match="Mixed"):
             analyze(fn, elementary_units=4)

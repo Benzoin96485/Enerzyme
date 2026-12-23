@@ -258,7 +258,8 @@ to FP32. See ``explicit_casts``, ``fp64_tables`` and ``fp64_reductions``.
 Fixed ``linspace`` and ``logspace`` grids use the actual CPU knots in both
 replays. Both mixed input policies start with FP64 graph inputs. The
 geometry policy requires an explicit boundary. The input-only policy
-allows a small set of exact widenings recorded in ``fp64_promotions``.
+and local FP64 regions in FP32 traces allow a small set of exact
+widenings recorded in ``fp64_promotions``.
 Other implicit changes of format stop the analysis.
 See :ref:`geometry-cast-roundoff` for the formulas and supported cases.
 

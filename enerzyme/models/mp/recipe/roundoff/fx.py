@@ -351,11 +351,14 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
         if (n.target in (aten.sum.dim_IntList, aten.sum.default, aten.mean.dim, aten.mean.default)
                 and n.kwargs.get("dtype") == result == torch.float64 and inputs == {torch.float32}):
             self.wide_reductions.add(n)
-        elif (self.mixed_policy == "fp32_fp64_inputs" and not self.complex_op
+        elif (base == torch.float32 and self.mixed_policy in (None, "fp32_fp64_inputs")
+              and not self.complex_op
               and result == torch.float64 and inputs == {torch.float32, torch.float64}
               and n.target in (aten.add.Tensor, aten.sub.Tensor, aten.mul.Tensor, aten.div.Tensor,
                                aten.pow.Tensor_Tensor, aten.where.self)):
             # Both real operands enter the binary64 operation exactly.
+            # This includes adding an FP32 term to a local FP64 reduction.
+            # The geometry-only policy still requires its explicit boundary.
             # A 0-d double can instead narrow to a vector's format.
             # That case has a binary32 result and remains unsupported.
             self.wide_promotions.add(n)
