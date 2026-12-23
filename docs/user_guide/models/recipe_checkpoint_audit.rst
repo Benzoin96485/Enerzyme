@@ -110,11 +110,12 @@ the geometric assumptions.
 The following results cover 50 fixed validation geometries. Each
 ``observed`` maximum compares the original orientation with 64 sampled
 rotations in CPU FP64. The proof columns use 256-bit Arb arithmetic.
-The median run took 269 seconds on one CPU core for the forward and
-reverse estimates together, excluding rotation probes and the optional
-maximum-response pass. The earlier reverse calculation took 202 seconds
-and an earlier forward-only run took about 98 seconds. These are
-offline verification costs.
+The median time on one CPU core was about 389 seconds with stored
+tables and 384 seconds with rebuilt tables. These timings include the
+forward and reverse estimates. The rotation probes and the optional
+maximum-response pass are separate. This is an offline experiment.
+The proof concerns the selected geometry. A production run does not
+execute the verifier during a simulation.
 
 .. list-table::
    :header-rows: 1
@@ -125,23 +126,27 @@ offline verification costs.
      - Largest observed energy gap
      - Largest observed force gap
    * - Stored
-     - 5.58e-4
-     - 0.0656
+     - 9.16e-5
+     - 0.00327
      - 3.22e-6
      - 2.22e-5
    * - Rebuilt
-     - 3.92e-12
-     - 1.74e-10
+     - 3.82e-12
+     - 1.61e-10
      - 1.57e-13
      - 1.52e-12
 
-The current forward estimates alone have median force bounds of 68.29
-and 4.96e-6, respectively. The previous reverse calculation treated
-the two inputs to a gated product independently and used the full
-feature radius for each normalization projection. It gave median bounds
-of 0.7372 and 2.070e-10. Taking the ratio of previous to current bounds
-on each frame gives median reductions of 11.35 and 1.19. The largest
-rebuilt force bound across the 50 frames is below 1.91e-10 kcal/mol/Å.
+The forward estimates alone have median force bounds of 9.79 and
+7.82e-7. The output-directed calculation gives the tighter bounds
+in the table. On the stored grid, an earlier treatment of the
+two inputs to a gate as independent gave a median of 0.7372.
+An intermediate calculation with shared input radii took about
+270 seconds per stored-grid frame and gave 0.0656. The current
+calculation keeps signed perturbation directions across the gate,
+grid Jacobian, attention and normalization. The ratio of intermediate
+to current force bounds ranges from 18.95 to 22.61 on matched frames.
+With rebuilt tables this ratio is only 1.07 to 1.10. The largest
+rebuilt force bound across the 50 frames is below 1.77e-10 kcal/mol/Å.
 
 At the original orientations, rebuilding the grids changed the predictions
 by at most 6.47e-6 kcal/mol and 1.66e-5 kcal/mol/Å in CPU FP64.
@@ -163,18 +168,16 @@ At validation offset zero with the stored grids, the largest of the
 Searching over pairs and verifying their difference in interval arithmetic
 gives a lower bound of :math:`2.1431\,10^{-5}` on the orbit diameter.
 Multiply the reported model units by :math:`\sigma=26.90404\ldots`
-for this checkpoint. The stored-grid force bound on that frame fell
-from 432.58 to 141.77 kcal/mol/Å with the refined normalization estimates
-and to 0.8322 with the earlier reverse pass. Tracking shared inputs
-and projected perturbations gives 0.07440. Of this, 0.04774 comes from
-the gated product remainder and 0.01138 from normalization. The gated
-product gives the largest contribution on all 50 stored-grid frames.
-These are upper estimates of remainder terms. They do not identify
-the physical source of the observed difference.
+for this checkpoint. The stored-grid force bound on that frame is
+0.003571 kcal/mol/Å rounded up. Of this, about 0.001107 comes from
+normalization, 0.000934 from the world-grid remainder and 0.000519
+from the gated product. Normalization is now the largest contribution
+on every stored-grid frame. An upper estimate of a remainder term
+does not identify the physical source of an observed difference.
 
 At a tolerance of :math:`10^{-5}` kcal/mol/Å the verified pair rules out
 the stored tables. Reusing the weights and rebuilding the grids yields
-an upper bound of :math:`1.772\,10^{-10}` on this frame. See
+an upper bound of :math:`1.631\,10^{-10}` on this frame. See
 :doc:`recipe_precision_report` for commands that check both decisions
 using the same pose seeds.
 
@@ -203,12 +206,58 @@ also evaluate those seeds on a changed reference. Neither the search
 nor the local refinement estimates the probability of exceeding the
 tolerance at a random rotation.
 
+Screen the same 50 frames at lower cost
+----------------------------------------
+
+To see which frames need an expensive arithmetic check, use the
+streaming estimator from :doc:`recipe_trace`. Keep the original
+orientations and the FP32 model. The following example takes the
+inputs from the same development split.
+
+.. code-block:: python
+
+   from pathlib import Path
+   from statistics import median
+   from enerzyme import certify_frames
+   from scripts.rotation_orbit.ethanol import TRAIN, VALIDATION, batch, load
+
+   data, model = load(Path("ethanol.pt"), Path("model.pt"))
+   frames = [batch(data, [TRAIN + i])[0] for i in range(VALIDATION)]
+   reports = certify_frames(
+       model.float().eval(), frames, method="trace", fp64_mode="trace",
+       split_vjp=True, reuse_trace=True, output="ethanol-trace.jsonl",
+   )
+   gaps = [data["scale"] * r.to_dict()["checks"]["Fa"]["frobenius"]
+           for r in reports]
+   print(median(gaps), max(gaps))  # kcal/mol/Å
+
+On one CPU core the first report took 4.87 seconds and the median of
+the remaining 49 was 0.173 seconds. The median force gap was 1.33e-4
+kcal/mol/Å. Splitting at the saved forward operands gave medians of
+1.25e-4 from changing the operands and 3.18e-5 from backward arithmetic.
+These vectors can cancel before taking a norm.
+
+On all 50 frames the three FP64 estimates differed from the corresponding
+upper endpoints of the **observed** CPU gaps by less than 2.0e-13 kcal/mol/Å.
+That independent check used real replay starting at 192 bits with a
+768-bit limit, with a median cost of 28.5 seconds per frame.
+Agreement on these poses gives no guarantee for a new input.
+It also leaves the all-rotation question above open.
+
+On one V100 with ``fp64_mode="eager_trace"`` the median total gap was
+1.35e-4 kcal/mol/Å and the median difference between eager and traced
+FP32 execution was 2.69e-5 kcal/mol/Å. This extra difference matters
+when interpreting the breakdown. These are measurements of the selected
+execution paths. The CPU rounding model below makes no claim about
+CUDA reduction trees or elementary functions.
+
 Check the arithmetic and the selected kernels
 ---------------------------------------------
 
 .. code-block:: bash
 
    python -m scripts.rotation_orbit.validation ethanol.pt model.pt --mode roundoff --dtype float32 --elementary-units 4
+   python -m scripts.rotation_orbit.validation ethanol.pt model.pt --mode roundoff --dtype float64 --elementary-units 4
    python -m scripts.rotation_orbit.backend --device cpu
    python -m scripts.rotation_orbit.compare ethanol.pt model.pt --device cpu
    python -m scripts.rotation_orbit.backend --device cuda
@@ -221,12 +270,13 @@ reference with the same quantized inputs and operands. Multiply the
 normalized error by :math:`\sigma` to recover physical units. On validation
 structure 1091 the observed force discrepancy was 8.31e-5 in FP32 and
 2.33e-13 in FP64. With four elementary units the conditional propagation
-in FP32 reports ``unknown`` at the second attention division. The
-denominator includes a positive epsilon. The interval has lost the
-correlation between each numerator and its receiver sum and no longer
-excludes zero. The FP64 pass completes with a force bound of about
-:math:`1.64\,10^{12}` in normalized units. This is too wide for
-precision selection. Both observed executions returned finite values.
+in FP32 proves a positive lower bound for the attention denominators.
+It later reports ``unknown`` when the normalization pullback multiplies
+a contracted adjoint by the cube of an inverse length. The admitted
+range is too wide to exclude FP32 overflow. The FP64 pass completes
+with a force bound of about :math:`1.31\,10^{12}` in normalized units.
+This is too wide for precision selection. Both observed executions
+returned finite values.
 
 ``compare`` aligns the native, plain recipe and optimized recipe
 parameters by name. Training checks separate parameter gradients of

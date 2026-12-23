@@ -222,6 +222,15 @@ for the detailed evidence.
 Investigate a discrepancy
 --------------------------
 
+Use :doc:`recipe_preset_checks` to locate common sources of error in a
+named model, including order-sensitive neighbors, fixed grids and
+coordinate derivatives at a cutoff.
+
+.. toctree::
+   :hidden:
+
+   recipe_preset_checks
+
 .. list-table::
    :header-rows: 1
    :widths: 15 36 49
