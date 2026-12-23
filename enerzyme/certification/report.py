@@ -14,12 +14,18 @@ def _gap(value):
     return value
 
 
-def _bound(values, threshold):
+def _saved_bound(saved, field):
+    """Tightest bound given the saved operands, without posterior caps."""
+    parts = (saved.get(name, {}) for name in ("propagated", "transfer"))
+    return min((_gap(part[field]["frobenius"]) for part in parts
+                if part.get("status") == "conditional_on_saved_forward" and part.get(field) is not None), default=None)
+
+
+def _bound(value, threshold):
     # A large upper bound cannot show that a tolerance was exceeded.
-    available = [_gap(v["frobenius"]) for v in values if v is not None]
-    if not available:
+    if value is None:
         return "unavailable"
-    return "within" if min(available) <= threshold else "undetermined"
+    return "within" if _gap(value) <= threshold else "undetermined"
 
 
 def _compare_error(row, key, threshold):
@@ -56,15 +62,13 @@ def _compare_error(row, key, threshold):
         result["observed"] = "within" if hi <= threshold else "exceeded" if lo > threshold else "undetermined"
     if not split:
         scope = "conditional_on_saved_forward" if row.method == "vjp" else "conditional"
-        result[scope] = _bound([row.checks[key].get("conditional")], threshold)
+        bound = row.checks[key].get("conditional")
+        result[scope] = _bound(bound["frobenius"] if bound is not None else None, threshold)
     if row.method == "roundoff" and saved and key in ("Fa", "reverse_Fa"):
         # A total conditional on a particular forward run also includes
         # its measured forward contribution. Keep any extra caps separate.
         field = "Fa" if key == "Fa" else "reverse"
-        bounds = (saved.get(name, {}) for name in ("propagated", "transfer"))
-        result["conditional_on_saved_forward"] = _bound(
-            (part.get(field) for part in bounds if part.get("status") == "conditional_on_saved_forward"),
-            threshold)
+        result["conditional_on_saved_forward"] = _bound(_saved_bound(saved, field), threshold)
     return result
 
 

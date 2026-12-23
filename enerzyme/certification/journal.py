@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 
-from .report import CertificationReport
+from .report import CertificationReport, _gap, _saved_bound
 
 
 def _digest(value):
@@ -93,8 +93,6 @@ def _metrics(report):
                     yield f"{key}.{metric}", item[metric]
         elif method in ("roundoff", "vjp"):
             yield f"{key}.observed_upper", item["observed"]["frobenius"]
-            if "conditional" in item:
-                yield f"{key}.conditional", item["conditional"]["frobenius"]
         elif method == "sensitivity":
             for metric in ("observed", "predicted", "residual"):
                 yield f"{key}.{metric}", item[metric]
@@ -108,6 +106,29 @@ def _metrics(report):
                 yield f"Fa.{part}.{suffix}", saved[part]["frobenius"]
 
 
+def _bounds(report):
+    """Pair each upper bound with the observation of that same quantity."""
+    if report.method not in ("roundoff", "vjp"):
+        return
+    for key, item in report.checks.items():
+        if "conditional" in item:
+            yield f"{key}.conditional", _gap(item["conditional"]["frobenius"]), item["observed"]
+    if report.method == "roundoff" and "Fa" in report.checks:
+        saved = report.evidence.get("saved_forward", {})
+        for field, key in (("Fa", "Fa"), ("reverse", "Fa.reverse")):
+            bound = _saved_bound(saved, field)
+            if bound is not None:
+                observed = report.checks["Fa"]["observed"] if field == "Fa" else saved["reverse"]
+                yield f"{key}.conditional_on_saved_forward", bound, observed
+
+
+def _peak(table, key, frame, value, **details):
+    item = table.setdefault(key, dict(count=0))
+    item["count"] += 1
+    if "value" not in item or value > item["value"]:
+        item.update(value=value, frame=frame, **details)
+
+
 def summarize_reports(path, *, error_budget=None, rotation_budget=None):
     """Count saved outcomes and locate peak errors in one pass with bounded memory.
 
@@ -116,6 +137,9 @@ def summarize_reports(path, *, error_budget=None, rotation_budget=None):
     to the rows present, which can be a prefix of an interrupted run.
     Use error_budget for arithmetic gaps or rotation_budget for rigorous
     orbit enclosures. The original status counts remain unchanged.
+    For arithmetic bounds, bound_ratios locates the largest finite ratio
+    to a resolved, strictly positive observed gap on the same frame.
+    Ratios are descriptive and do not enter the budget comparisons.
     """
     if error_budget is not None and rotation_budget is not None:
         raise ValueError("Choose either an arithmetic error budget or a rotation budget.")
@@ -152,8 +176,14 @@ def summarize_reports(path, *, error_budget=None, rotation_budget=None):
         for key, value in _metrics(report):
             if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
                 raise ValueError(f"Invalid {key} in report {index}.")
-            item = maxima.setdefault(key, dict(value=value, frame=frame, count=0))
-            item["count"] += 1
-            if value > item["value"]:
-                item.update(value=value, frame=frame)
+            _peak(maxima, key, frame, value)
+        for key, bound, observed in _bounds(report):
+            _peak(maxima, key, frame, bound)
+            ratios = summary.setdefault("bound_ratios", {})
+            lo = _gap(observed.get("frobenius_lower", 0.))
+            hi = _gap(observed["frobenius"])
+            if lo > hi:
+                raise ValueError("Invalid arithmetic error enclosure.")
+            if observed.get("resolved") is True and lo > 0 and math.isfinite(ratio := bound/hi):
+                _peak(ratios, key, frame, ratio, bound=bound, observed_upper=hi)
     return dict(summary, records=index, last_frame=frame)

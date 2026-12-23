@@ -310,3 +310,39 @@ In Python use the same limits on a report in memory or a file.
 These limits apply to Frobenius errors in model units. For a rotation
 budget use :doc:`recipe_rotation_selection`. No budget query changes
 the recorded status or extrapolates to unsaved structures.
+
+How loose is a conditional bound?
+----------------------------------
+
+Run ``enerzyme audit reports backward.jsonl``. Look for the largest
+ratio between a conditional upper bound and the observed upper endpoint
+for the same error on the same frame. In the example above the reverse
+ratio is about :math:`0.0104/(1.97\times10^{-7})\simeq5.3\times10^4`.
+The bound allows many rounding patterns beyond the one measured.
+
+For each scope the summary records the value and frame attaining
+
+.. math::
+
+   \max_{i\in I}\frac{B_i}{U_i}, \qquad
+   L_i\le\|\Delta_i\|_{\rm F}\le U_i.
+
+Here :math:`B_i` is the conditional bound and :math:`I` includes
+only resolved references with :math:`L_i>0` and a finite quotient.
+``maxima`` counts every available bound, even when the ratio is
+undefined. The ratio is descriptive. A large ratio alone says
+nothing about whether the error exceeds your tolerance.
+
+.. code-block:: python
+
+   from enerzyme.certification import summarize_reports
+
+   reverse = summarize_reports("backward.jsonl")
+   print(reverse.get("bound_ratios", {}).get("reverse_Fa.conditional"))
+
+In a ``vjp`` report the reverse bound always fixes the saved forward
+operands. For a ``roundoff`` report with a split, compare
+``Fa.conditional`` for the complete calculation to
+``Fa.conditional_on_saved_forward`` for the same total with the
+forward execution fixed. ``Fa.reverse.conditional_on_saved_forward``
+uses only the reverse term in both numerator and denominator.

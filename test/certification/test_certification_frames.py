@@ -415,3 +415,44 @@ def test_arithmetic_budgets_compare_bounds_by_scope_and_exclude_posterior_caps()
     check["observed"]["frobenius_lower"] = .06
     with pytest.raises(ValueError, match="enclosure"):
         r.compare_errors({"Fa": .05})
+
+
+def test_bound_ratios_pair_same_frame_and_scope_without_caps_or_unresolved_gaps(tmp_path, capsys):
+    from enerzyme.certification import CertificationReport, summarize_reports
+    from enerzyme.certification.journal import _digest
+    from enerzyme.diagnostics.audit.reports import main
+
+    def gap(lower, upper, resolved=True):
+        return dict(frobenius_lower=lower, frobenius=upper, resolved=resolved)
+
+    def bound(total, reverse):
+        return dict(status="conditional_on_saved_forward", Fa=dict(frobenius=total),
+                    reverse=dict(frobenius=reverse))
+
+    path = tmp_path / "bounds.jsonl"
+    with path.open("w") as out:
+        for frame, (observed, limit) in enumerate([
+            (gap(.5, 1.), 40.), (gap(.04, .05), 10.),
+            (gap(0., 0.), 1.), (gap(0., .01), 90.),
+            (gap(.01, .05, False), 100.), (gap(1.e-320, 1.e-319), 10.),
+        ]):
+            checks = {"Fa": dict(observed=observed, conditional=dict(frobenius=limit))}
+            saved = dict(reverse=gap(.02, .025), propagated=bound(3., .5), transfer=bound(5., .25),
+                         capped_transfer=bound(1., .1))
+            row = CertificationReport("roundoff", "conditional", "one pose", checks, {"saved_forward": saved},
+                                      metadata=dict(frame=frame, graph_sha256="a"*64, request_sha256="9"*64))
+            row.metadata["record_sha256"] = _digest(row.to_dict())
+            print(row.to_json(), file=out)
+    result = summarize_reports(path)
+    assert result["maxima"]["Fa.conditional"] == dict(value=100., frame=4, count=6)
+    assert result["bound_ratios"] == {
+        "Fa.conditional": dict(value=200., frame=1, count=2, bound=10., observed_upper=.05),
+        "Fa.conditional_on_saved_forward": dict(value=60., frame=1, count=2, bound=3., observed_upper=.05),
+        "Fa.reverse.conditional_on_saved_forward": dict(value=10., frame=0, count=6, bound=.25, observed_upper=.025),
+    }
+    main([str(path), "--json"])
+    assert json.loads(capsys.readouterr().out) == result
+    main([str(path)])
+    text = capsys.readouterr().out
+    assert "200x at frame 1" in text and "comparable in 2/6" in text
+    assert "10x at frame 0" in text and "comparable in 6/6" in text

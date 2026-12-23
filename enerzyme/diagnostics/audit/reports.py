@@ -47,6 +47,13 @@ def _text(summary):
         for key, item in summary["maxima"].items():
             where = "" if item["frame"] is None else f" at frame {item['frame']}"
             yield f"{key}  {item['value']}{where}  present in {item['count']}/{n}"
+    if "bound_ratios" in summary:
+        yield "Largest conditional bound divided by the same frame's observed upper endpoint"
+        for key, item in summary["bound_ratios"].items():
+            where = "" if item["frame"] is None else f" at frame {item['frame']}"
+            yield (f"{key}  {item['value']:.6g}x{where}  "
+                   f"({item['bound']} / {item['observed_upper']})  comparable in {item['count']}/{n}")
+        yield "Ratios use resolved positive gaps and finite quotients only. Budgets use absolute errors."
     if "error_budget" in summary:
         yield from _budgets(summary["error_budget"], n)
     if "rotation_budget" in summary:
