@@ -187,6 +187,28 @@ def test_a_python_branch_specialized_at_the_original_pose_is_rejected():
                 fp64_mode="trace", autocast_dtype=torch.bfloat16)
 
 
+@pytest.mark.parametrize("read", [
+    lambda x: x.item(),
+    lambda x: x.tolist(),
+    lambda x: x.detach().numpy().item(),
+    lambda x: bool(torch.equal(x, torch.ones_like(x))),
+    lambda x: len(torch.nonzero(x > .9999)),
+])
+def test_low_precision_agreement_cannot_hide_a_specialized_host_read(read):
+    class HiddenBranch(LiteralSpring):
+        def forward(self, inputs):
+            x = inputs["Ra"]
+            c = 1. if read(x[0, 0]) > .9999 else 3.
+            k = (self.scale.new_ones(())*c + 2**26) - 2**26
+            e = (k*x.square()).sum().reshape(1)
+            return dict(E=e, Fa=-torch.autograd.grad(e.sum(), x)[0])
+
+    # Both coefficients round to zero, but lifting different branches
+    # yields force norms two and six. Checking low outputs alone misses it.
+    with pytest.raises(ValueError, match="host read or dynamic output shape"):
+        certify(HiddenBranch().eval(), DATA, method="sampled", pairs=2, fp64_mode="trace", compare_fp64=True)
+
+
 def test_compiler_validates_lifted_control_and_replays_the_selected_policy():
     from enerzyme import compile_rotation_precision, apply_rotation_precision
 

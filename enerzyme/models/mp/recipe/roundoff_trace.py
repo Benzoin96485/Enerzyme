@@ -258,6 +258,74 @@ def _unfused_copy(model):
     return replica
 
 
+class _HostReads(torch.overrides.TorchFunctionMode):
+    """Expose list and NumPy conversions that make_fx can otherwise omit."""
+
+    def __init__(self):
+        self.reads = []
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        if func in (torch.Tensor.tolist, torch.Tensor.numpy):
+            self.reads.append(torch.ops.aten.clone.default(args[0]))
+        return func(*args, **(kwargs or {}))
+
+
+def _shape(value):
+    return map_aggregate(value, lambda v: tuple(v.shape) if torch.is_tensor(v) else v)
+
+
+def _capture_control(run, arguments):
+    """Keep host decisions in a separate verification graph.
+
+    A scalar read can specialize a branch whose low precision outputs
+    coincide even though its promoted predictions differ. Check those
+    reads and dynamic output shapes before reusing the lifted program.
+    """
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    def capture(*args):
+        with _HostReads() as host:
+            outputs = run(*args)
+        return outputs, tuple(host.reads)
+
+    low = make_fx(capture, _error_on_data_dependent_ops=False)(*arguments)
+    graph = torch.fx.Graph()
+    outputs, _ = graph.graph_copy(low.graph, {})
+    graph.output(outputs)
+    graph.eliminate_dead_code()
+    program = torch.fx.GraphModule(low, graph)
+
+    nodes = list(low.graph.nodes)
+    end = nodes[-1]
+    outputs, copies = end.args[0]
+    scalars, shapes = [], []
+    for n in nodes:
+        if n.op != "call_function" or not isinstance(n.target, torch._ops.OpOverload):
+            continue
+        tags = n.target.tags
+        if torch.Tag.data_dependent_output in tags:
+            scalars.append(n)
+        if torch.Tag.dynamic_output_shape in tags:
+            # Collect the size at this point, before any in-place resize.
+            with low.graph.inserting_after(n):
+                shapes.append(low.graph.call_function(_shape, (n,)))
+    end.args = ((outputs, tuple(scalars), tuple(shapes), copies),)
+    low.graph.eliminate_dead_code()
+    low.recompile()
+    return low, program
+
+
+def _verify_inputs(guards, stored):
+    scalars, shapes, copies = guards
+    expected, sizes, reads = stored
+    if (repr(scalars) != repr(expected) or shapes != sizes or
+            any(x.dtype != y.dtype or x.shape != y.shape or not torch.equal(
+                x.contiguous().reshape(-1).view(torch.uint8), y.contiguous().reshape(-1).view(torch.uint8))
+                for x, y in zip(copies, reads, strict=True))):
+        raise ValueError("The original ATen replay changed a host read or dynamic output shape. "
+                         "Capture the new frame separately.")
+
+
 class TraceControl:
     """Amortize graph capture over poses while checking each original replay.
 
@@ -295,7 +363,6 @@ class TraceControl:
             self.info["eager_path_max"] = dict(E=0., Fa=0.)
 
     def _build(self, data):
-        from torch.fx.experimental.proxy_tensor import make_fx
         from .precision_report import _prepare
 
         inputs = _prepare(data, *self.fmt, torch.eye(3, dtype=torch.double))
@@ -310,18 +377,19 @@ class TraceControl:
             return tuple(inputs[k].detach().clone().requires_grad_(k == "Ra") for k in keys)
 
         reference = tuple(v.detach().clone() for v in run(*arguments()))
-        low = make_fx(run, _error_on_data_dependent_ops=False)(*arguments())
-        low.graph.eliminate_dead_code()
-        low.recompile()
-        high, _ = lift(low)
-        saved = lift(low, saved=True)[0] if self.info["split_vjp"] else None
+        low, program = _capture_control(run, arguments())
+        high, _ = lift(program)
+        saved = lift(program, saved=True)[0] if self.info["split_vjp"] else None
         with torch.no_grad():
-            self._verify(low(*arguments()), reference)
+            result, *guards = low(*arguments())
+            self._verify(result, reference)
             checked_result(_Verify(high).run(*arguments()), reference)
             if saved is not None:
                 checked_result(_Verify(saved).run(*arguments()), reference)
         self.info["graphs"] += 1
-        return keys, low, high, saved
+        for k, observed in zip(("scalar_reads", "dynamic_shapes", "host_copies"), guards, strict=True):
+            self.info[k] = self.info.get(k, 0) + len(observed)
+        return keys, low, high, saved, guards
 
     @staticmethod
     def _verify(replay, actual):
@@ -338,12 +406,14 @@ class TraceControl:
             if len(self.cache) >= 4:
                 self.cache.pop(next(iter(self.cache)))
             self.cache[signature] = self._build(self.sources[signature])
-        keys, low, high, saved = self.cache[signature]
+        keys, low, high, saved, guards = self.cache[signature]
         args = [inputs[k].detach().clone() for k in keys]
         out = self.model(inputs)
         actual = out["E"], out["Fa"]
         with torch.no_grad():
-            self._verify(low(*(x.clone() for x in args)), actual)
+            result, *current = low(*(x.clone() for x in args))
+            self._verify(result, actual)
+            _verify_inputs(current, guards)
             frozen = None
             if saved is not None:
                 energy, force = checked_result(saved(*(x.clone() for x in args)), actual)
