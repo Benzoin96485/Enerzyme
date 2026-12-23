@@ -610,6 +610,11 @@ The two norms can cancel in the vector sum. A simple FP64 example is
 :math:`E(x)=((x+2^{54})-2^{54})^2` at :math:`x=1`. Rounding the inner
 sum removes the unit increment. The force changes by two entirely
 through the saved value. The reverse arithmetic contributes zero.
+Read §§frobenius_lower§§ and §§frobenius§§ for both split terms. The
+uncertainty of the first term includes the radii of both real VJPs.
+The second term has just one real reference. The split uses the
+precision reached by the full calculation. If either term remains
+unresolved, raise §§--bits§§ or run the reverse calculation separately.
 
 To isolate just the second term, use ``enerzyme certify --method vjp``
 or ``certify(model, graph, method="vjp")``. This executes the forward

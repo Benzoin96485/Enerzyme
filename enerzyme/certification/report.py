@@ -153,8 +153,13 @@ class CertificationReport:
                 lines.append(f"Saved forward unavailable  {saved['reason']}")
             elif saved and ("Fa" in self.checks or self.method == "vjp"):
                 if "forward" in saved:
-                    lines.append(f"Saved forward  forward gap <= {saved['forward']['frobenius']}"
-                                 f"  backward gap <= {saved['reverse']['frobenius']}")
+                    for key, label in (("forward", "Saved forward"), ("reverse", "Reverse arithmetic")):
+                        part = saved[key]
+                        if "frobenius_lower" in part:
+                            lines.append(f"{label}  gap [{part['frobenius_lower']}, {part['frobenius']}]"
+                                         + ("" if part["resolved"] else "  unresolved reference"))
+                        else:
+                            lines.append(f"{label}  gap <= {part['frobenius']}")
                 for name in ("propagated", "transfer", "capped_transfer"):
                     if name in saved:
                         part = saved[name]

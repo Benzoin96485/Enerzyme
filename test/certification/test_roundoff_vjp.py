@@ -58,6 +58,9 @@ def test_saved_measurement_matches_split_and_excludes_forward_loss(dtype):
     r = certify(model, PAIR, method="vjp", observables="Fa", bits=192)
     assert r.status == "observed" and "propagated" not in r.evidence
     saved = r.evidence["saved_forward"]["reverse"]
+    assert full.evidence["saved_forward"]["reverse"] == saved
+    assert full.evidence["saved_forward"]["forward"]["frobenius_lower"] > 1.
+    assert "Reverse arithmetic  gap [" in full.summary()
     assert saved["resolved"] and saved["frobenius"] == full.evidence["saved_forward"]["reverse"]["frobenius"] == 0.
     assert r.evidence["real_reference"]["bits"] == 192
 

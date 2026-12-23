@@ -54,7 +54,8 @@ def _compare(reference, candidate, *, observed=False):
         lower = [d.abs_lower() for d in delta]
         result.update(max_abs_lower=max(map(_lower, lower), default=0.),
                       frobenius_lower=_lower(norm(lower)),
-                      reference_radius=_upper(norm(x.rad() for x in reference.flat)))
+                      reference_radius=_upper(norm(x.rad()+y.rad() for x, y in zip(
+                          reference.flat, candidate.flat, strict=True))))
     return result
 
 
@@ -137,6 +138,15 @@ def _saved_forward(graph, inputs, actual, *, caps=None):
     return saved
 
 
+def _observation(ideal, candidate, actual):
+    item = _compare(ideal, candidate, observed=True)
+    # A resolution diagnostic, never used to shrink either endpoint.
+    scale = max(1., float(actual.abs().max())) if actual.numel() else 1.
+    item["resolved"] = item["reference_radius"] <= max(
+        .01*item["frobenius_lower"], scale*torch.finfo(actual.dtype).eps**2)
+    return item
+
+
 def _measure(reference, values, *, reverse_only=False):
     from .fx import balls
 
@@ -146,12 +156,7 @@ def _measure(reference, values, *, reverse_only=False):
             if field == "E":
                 continue
             field = "reverse_Fa"
-        item = _compare(ideal, balls(actual), observed=True)
-        # A resolution diagnostic, never used to shrink either endpoint.
-        scale = max(1., float(actual.abs().max())) if actual.numel() else 1.
-        item["resolved"] = item["reference_radius"] <= max(
-            .01*item["frobenius_lower"], scale*torch.finfo(actual.dtype).eps**2)
-        result[field] = item
+        result[field] = _observation(ideal, balls(actual), actual)
     return result
 
 
@@ -307,7 +312,8 @@ def _split(graph, x, actual, report, reference, elementary_units, *,
         with ctx.workprec(report["real_reference"]["bits"]):
             exact = caps.reference(graph, x.dtype) if caps is not None else Interpreter(graph, x.dtype, None)
             _, frozen = exact.run(initial_env=saved.copy())
-            split = dict(forward=_compare(reference[1], frozen), reverse=_compare(frozen, balls(actual[1])))
+            split = dict(forward=_observation(reference[1], frozen, actual[1]),
+                         reverse=_observation(frozen, balls(actual[1]), actual[1]))
     _reverse_bounds(graph, x, actual, saved, frozen, caps, elementary_units, split,
                     adjoint_transfer=adjoint_transfer, adjoint_block_size=adjoint_block_size)
     return split
