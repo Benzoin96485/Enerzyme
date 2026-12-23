@@ -274,7 +274,14 @@ and cosine. For integer :math:`m`, replacing :math:`\theta` by
 :math:`\theta+2\pi k` preserves both :math:`\sin(m\theta)` and
 :math:`\cos(m\theta)`. An exposed angle or fractional frequency blocks
 the substitution. See ``real_reference.periodic_angles`` for eligible
-sites. In the conditional pass the lifted interval contains :math:`\pi`
+sites. Real balls forget the sign of zero. On the negative axis an
+unwrapped angle must cover both :math:`-\pi` and :math:`+\pi` even if
+the ordinate is exactly zero. If both input intervals include zero, keep
+the full principal range even for a periodic consumer. The sign of the
+zero abscissa can change the cosine. This enclosure of the ATen operation
+gives no differentiability result at a pole.
+
+In the conditional pass the lifted interval contains :math:`\pi`
 and therefore has an absolute upper endpoint at least as large as
 any original angle magnitude. If the rounding radius is :math:`e`,
 the enlarged interval reaches at least :math:`\pi+e`. Multiplication

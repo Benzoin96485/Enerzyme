@@ -155,6 +155,26 @@ def test_branch_cut_lift_only_for_verified_periodic_observers():
         assert not engine(extra_reader).periodic
 
 
+@pytest.mark.parametrize("units", [None, 4])
+def test_atan2_includes_both_zero_signs_on_the_cut_and_at_the_origin(units):
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
+
+    x = torch.tensor([-1., -0., +0., +1.], dtype=torch.float64)
+    z = torch.zeros_like(x)
+    with flint.ctx.workprec(180):
+        raw = Interpreter(make_fx(lambda y, x: torch.atan2(y, x))(z, x), x.dtype, units)
+        wrapped = Interpreter(make_fx(lambda y, x: torch.atan2(y, x).cos())(z, x), x.dtype, units)
+        angles = raw.run(balls(z), balls(x))
+        cosines = wrapped.run(balls(z), balls(x))
+        for k in (0, 1, 2):
+            assert angles[k].contains(flint.arb.pi()) and angles[k].contains(-flint.arb.pi())
+        assert cosines[0].contains(-1) and cosines[0].rad() < 1.e-12
+        assert angles[-1].contains(0) and angles[-1].rad() < 1.e-12
+        for k in (1, 2):
+            assert cosines[k].contains(1) and cosines[k].contains(-1)
+
+
 def test_inverse_deviation_recovers_only_proved_nonnegative_moments():
     from torch.fx.experimental.proxy_tensor import make_fx
     from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array, balls

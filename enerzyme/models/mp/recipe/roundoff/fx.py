@@ -66,12 +66,24 @@ def _periodic_uses(angle, mutated):
     return True
 
 
+def _principal_angle(y, x):
+    """Include both sides of the principal cut, including signed zero."""
+    if not isinstance(y, arb) or not isinstance(x, arb):
+        raise ValueError("Expected real angle components.")
+    # Real balls forget the sign of zero. In particular atan2(-0, -1)
+    # and atan2(+0, -1) differ by 2 pi, and the sign of a zero abscissa
+    # can even change the cosine at the origin.
+    if y.contains(0) and not x > 0:
+        return arb(0, arb.pi().upper())
+    return arb.atan2(y, x)
+
+
 def _periodic_angle(y, x):
     # A ball straddling the cut can have an atan2 hull of [-pi, pi].
     # Choose one continuous representative modulo 2*pi on this half-plane.
     if x < 0 and y.contains(0):
         return arb.pi() + (y / x).atan()
-    return arb.atan2(y, x)
+    return _principal_angle(y, x)
 
 
 def _masked_ratio(node, mutated):
@@ -717,11 +729,7 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
         if op == "tanh_backward":
             return self.mul(x, self.rounded(1 - self.mul(a, a)))
         if op == "atan2":
-            def angle(u, v):
-                if not isinstance(u, arb) or not isinstance(v, arb):
-                    raise ValueError("Expected real angle components.")
-                return arb.atan2(u, v)
-            return self.rounded(elementwise(angle, self.scalar(x), self.scalar(a)), depth=self.units or 1)
+            return self.rounded(elementwise(_principal_angle, self.scalar(x), self.scalar(a)), depth=self.units or 1)
         if op == "sqrt":
             return self.rounded(elementwise(lambda t: t.sqrt(), self.scalar(x)))
         if op == "rsqrt":
