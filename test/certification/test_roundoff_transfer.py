@@ -351,6 +351,42 @@ def test_directional_join_with_a_direct_path_can_cancel_an_entire_row():
     assert d[0].row.gram is None and joint.stats()["selected"] == 1
 
 
+@pytest.mark.parametrize("width,sizes", [
+    (1, [1]*12), (3, [3, 1]*3), (4, [4]*3), (5, [5, 5, 2]), (10, [10, 2]), (64, [12]),
+])
+def test_directional_blocks_fold_split_channels_and_preserve_signed_maps(width, sizes):
+    import numpy as np
+    from enerzyme.models.mp.recipe.roundoff.ellipsoids import _Row, _blocks
+    from enerzyme.models.mp.recipe.roundoff.norms import Slot
+
+    # Union of two dense, one pointwise, and one overlapping scatter path.
+    # Build the exact columns independently by applying them to basis vectors.
+    shape = (2, 3, 4)
+    origin = _Row(11, 2, flint.arb_mat([[1, 0], [0, 1]]))
+    src = np.array([Slot(i, None, None, None, origin) for i in (11, 12)], dtype=object)
+    a = np.arange(12).reshape(2, 3, 2) % 2
+    b = np.arange(16).reshape(2, 4, 2).swapaxes(-2, -1) % 2
+    left = np.arange(6).reshape(1, 3, 2) - 3
+    right = np.arange(16).reshape(2, 2, 4) - 8
+    weight = np.arange(12).reshape(3, 4) - 6
+    # Repeated destinations on both sides of a block boundary.
+    targets = (np.arange(32)*17 % 24)[::-1]
+    sel = targets % 2
+    terms = [(src[a], right, "right"), (src[b], left, "left"),
+             (src[b[:, :1]], weight, None), (src[sel], -1, targets)]
+    expected = []
+    for col in np.eye(2, dtype=int):
+        values = col[a] @ right + left @ col[b] + col[b[:, :1]]*weight
+        np.add.at(values.reshape(-1), targets, -col[sel])
+        expected.append(values.reshape(-1))
+    expected = np.column_stack(expected)
+    pieces = list(_blocks(shape, width, terms))
+    assert [s.stop-s.start for s, _ in pieces] == sizes*2
+    assert [i for s, _ in pieces for i in range(s.start, s.stop)] == list(range(24))
+    for s, maps in pieces:
+        assert maps[origin] == flint.arb_mat(expected[s].tolist())
+
+
 @pytest.mark.parametrize("affine", [True, False])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_grouped_convolution_and_group_norm_input_vjp(affine, dtype):

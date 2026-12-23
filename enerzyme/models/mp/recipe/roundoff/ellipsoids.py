@@ -77,6 +77,40 @@ def _source_rows(shape, x, coefficient, targets):
             yield ((int(indices[k]) % size, src.flat[k], weight.flat[k]) for k in order[first:last])
 
 
+def _blocks(shape, width, sources):
+    """Stream contiguous output groups, including split channel dimensions.
+
+    A transpose can leave a magnetic component or a singleton on the
+    last axis. Keep folding trailing axes until a full block fits. Preserve
+    the leading axis of a matrix or higher-rank tensor to avoid joining
+    independent rows solely because an atom or edge count happens to fit.
+    """
+    inner = shape[-1] if shape else 1
+    span = inner
+    for extent in reversed(shape[1:-1]):
+        if span >= width:
+            break
+        span *= extent
+    rows = [_source_rows(shape, *spec) for spec in sources]
+    for base in range(0, prod(shape), span):
+        pending = {}
+        start = 0
+        for offset in range(0, span, inner):
+            for it in rows:
+                for i, v, c in next(it):
+                    j = offset + i
+                    first = j - j % width
+                    if first not in pending:
+                        pending[first] = {}
+                    _append(pending[first], min(width, span-first), j-first, v, c)
+            # Destinations in a scatter can arrive out of order within
+            # one original row. No future row can touch a complete block.
+            end = offset + inner
+            while start < end and (start+width <= end or end == span):
+                yield slice(base+start, base+min(span, start+width)), pending.pop(start, {})
+                start += width
+
+
 def _recenter(gram):
     """Reset interval wrapping while preserving a directional majorant.
 
@@ -204,42 +238,32 @@ class Ellipsoids:
         if not slots.size:
             return
         shape = slots.shape
-        size = shape[-1] if shape else 1
-        width = min(size, self.width)
-        rows = [_source_rows(shape, *spec) for spec in sources]
         local, nominal = array(local).reshape(shape), array(nominal).reshape(shape)
-        for start in range(0, slots.size, size):
-            blocks = [{} for _ in range(0, size, width)]
-            for it in rows:
-                for i, v, c in next(it):
-                    k, j = divmod(i, width)
-                    _append(blocks[k], min(width, size-k*width), j, v, c)
-            for k, maps in enumerate(blocks):
-                self.rows += 1
-                self.maps += len(maps)
-                section = slice(start+k*width, start+min(size, (k+1)*width))
-                terms = [(x.abs_upper()+y.rad()).upper()
-                         for x, y in zip(local.flat[section], nominal.flat[section], strict=True)]
-                gram, cost = _combine(terms, maps)
-                values = slots.flat[section]
-                joined = self.branches.compose(terms, maps)
-                if joined and joined[1] < cost:
-                    gram, cost = joined
-                    self.branches.selected += 1
-                if gram is not None:
-                    gram = self._intersect(values, gram, cost)
-                else:
-                    for v in values:
-                        if not v.ball.rad().is_zero():
-                            v.ball = v.ball.intersection(v.centre)
-                            self.tightened += 1
-                if gram is not None and len(values) >= 2:
-                    gram = _recenter(gram)
-                    self.recentered += 1
-                row = _Row(values[0].index, len(values), gram)
-                self.branches.add(row, terms, maps)
+        for section, maps in _blocks(shape, self.width, sources):
+            self.rows += 1
+            self.maps += len(maps)
+            terms = [(x.abs_upper()+y.rad()).upper()
+                     for x, y in zip(local.flat[section], nominal.flat[section], strict=True)]
+            gram, cost = _combine(terms, maps)
+            values = slots.flat[section]
+            joined = self.branches.compose(terms, maps)
+            if joined and joined[1] < cost:
+                gram, cost = joined
+                self.branches.selected += 1
+            if gram is not None:
+                gram = self._intersect(values, gram, cost)
+            else:
                 for v in values:
-                    v.row = row
+                    if not v.ball.rad().is_zero():
+                        v.ball = v.ball.intersection(v.centre)
+                        self.tightened += 1
+            if gram is not None and len(values) >= 2:
+                gram = _recenter(gram)
+                self.recentered += 1
+            row = _Row(values[0].index, len(values), gram)
+            self.branches.add(row, terms, maps)
+            for v in values:
+                v.row = row
 
     def _intersect(self, values, gram, cost):
         box = []

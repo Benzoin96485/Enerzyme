@@ -327,8 +327,16 @@ the cost of recentering. Intersect the result with the coordinate
 intervals.
 
 ``--adjoint-block-size 32`` enables transfer and stores directional
-information in groups of up to 32 adjacent components of the last
-axis. Valid sizes range from 1 to 256. Smaller blocks use less memory.
+information in groups of up to 32 adjacent components. Valid sizes
+range from 1 to 256. Smaller blocks use less memory. A channel split
+across multiple axes can carry a shared perturbation. Starting at the
+last axis, the pass includes preceding axes until a full group fits.
+It preserves the first axis of tensors with at least two axes.
+For example, a tensor of shape :math:`(6,8,5,1)` gives six groups
+of 32 and six of eight. Destinations use the same order for dense
+products, broadcasting and scatter operations. Changing the group
+size can change the tightness in either direction.
+
 For either evaluation, the deviation :math:`z` from its common centre
 obeys :math:`(u^\mathsf T z)^2\le u^\mathsf T Q u` for **every**
 direction :math:`u`. Sum all maps from a shared source row :math:`j`
