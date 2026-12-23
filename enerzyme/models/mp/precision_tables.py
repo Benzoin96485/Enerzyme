@@ -143,6 +143,7 @@ def _couplings(model):
     from .equivariant.e3nn.tools import U_matrix_real
     from .equivariant.product_ladder import SparseCGProduct
     from .equivariant.rotation.wigner_cg import WignerD
+    from .equivariant.rotation.wigner_quaternion import WignerDCalculator
 
     @lru_cache(maxsize=None)
     def symmetric(inputs, output, degree, dtype):
@@ -161,6 +162,8 @@ def _couplings(model):
         elif type(layer) is WignerD and layer.wigner_type == "recursive":
             for k in range(2, layer.lmax + 1):
                 yield wigner(f"CG_{k}", getattr(layer, f"CG_{k}"), (1, k - 1, k))
+        elif type(layer) is WignerDCalculator and layer.lmax == 2:
+            yield wigner("_quadrupole_cg", layer._quadrupole_cg, (1, 1, 2))
         elif type(layer) is SparseCGProduct:
             for i, degrees in enumerate(layer.paths):
                 yield wigner(f"cg_{i}", getattr(layer, f"cg_{i}"), degrees)
@@ -196,14 +199,21 @@ def _restore_tables(model):
     return dict(changes=changes, unmatched=skipped)
 
 
-def rebuild_precision_tables(model):
+def rebuild_precision_tables(model, *, quadrature_order=None):
     """Return a fresh FP64 model and a record of regenerated fixed coefficients.
 
     Regenerate only recognized FP32 rounding patterns, including those already
-    widened by model.double(). Keep the same shapes, learned parameters, grid
-    resolutions and angular conventions. Report custom tables left untouched.
+    widened by model.double(). By default keep the same shapes, learned
+    parameters, grid resolutions and angular conventions. Report custom
+    tables left untouched. With quadrature_order, also refine the typed
+    s2_grid and s2_project pairs up to the requested minimum order.
     This changes floating predictions and needs a separate accuracy check.
     Reapply after loading weights to include nonpersistent buffers.
     """
     result, _ = _stored_double(model)
-    return result, _restore_tables(result)
+    record = _restore_tables(result)
+    if quadrature_order is not None:
+        from .precision_grids import refine_grids
+
+        record["quadrature"] = refine_grids(result, quadrature_order)
+    return result, record

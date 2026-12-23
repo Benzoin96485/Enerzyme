@@ -1,6 +1,6 @@
 """Offline inference precision selection with independent rotation validation."""
 
-from itertools import islice, zip_longest
+from itertools import chain, islice, zip_longest
 import statistics
 from time import perf_counter_ns
 
@@ -12,7 +12,7 @@ from .fusion_cost import program_signature
 from .precision import _choices, _install, _plans
 from .precision_core import core_regions
 from .precision_identity import numerical_target, options_digest, policy_digest, runtime
-from .precision_tables import _restore_tables, _stored_double
+from .precision_tables import _restore_tables, _stored_double, rebuild_precision_tables
 from .recipe.precision_report import (
     _check_seed, _control, _distance, _first_pose, _fixed_execution, _format, _fp64_mode, _prepare, _run,
 )
@@ -78,8 +78,33 @@ def _candidates(model, max_local, allow_downcast):
         yield "fp64_tables", high, dict(tables=tables)
 
 
+def _refinements(model, orders):
+    """An order request can select the same rule as a smaller request."""
+    seen = []
+    for order in orders:
+        name = f"fp64_grid_{order}"
+        try:
+            net, tables = rebuild_precision_tables(model, quadrature_order=order)
+        except ValueError as exc:
+            yield name, None, dict(quadrature_order=order, skipped=str(exc).splitlines()[0])
+            continue
+        changes = tables["quadrature"]
+        if not changes or changes in seen:
+            reason = "No finer typed grid." if not changes else "Same grids as an earlier candidate."
+            yield name, None, dict(quadrature_order=order, skipped=reason)
+        else:
+            seen.append(changes)
+            yield name, compile_layers(net, enabled=False), dict(quadrature_order=order, tables=tables)
+        del net
+
+
 def _retrieve(model, design, entry):
-    for name, net, detail in _candidates(model, design["max_local"], design["allow_downcast"]):
+    order = entry["policy"].get("quadrature_order")
+    if order in design.get("quadrature_orders", ()):
+        candidates = _refinements(model, [order])
+    else:
+        candidates = _candidates(model, design["max_local"], design["allow_downcast"])
+    for name, net, detail in candidates:
         if name == entry["name"] and detail == entry["policy"]:
             return net
     raise ValueError("The selected precision region is no longer available.")
@@ -150,7 +175,7 @@ def _identity_drift(candidate, reference, graphs, limits, fp64, fp64_mode):
 def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None, holdouts=(),
                                max_probability=.05, confidence=.95, pairs=None, screen_pairs=2,
                                seed=419, max_local=4, repeats=3, allow_downcast=True, min_latency_gain=0.,
-                               frame_sampling="all", fp64_tolerance=None, fp64_mode="model"):
+                               frame_sampling="all", fp64_tolerance=None, fp64_mode="model", quadrature_orders=()):
     """Pick a low-latency inference policy subject to a joint rotation and drift risk budget.
 
     Pass an eval model, one graph or a collection of graphs, and nonnegative
@@ -170,6 +195,11 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     Use "eager_trace" to disable optional MD kernels in the control alone.
     This is an execution diagnostic, with no exact arithmetic guarantee.
 
+    Supply quadrature_orders to also try FP64 policies that refine typed
+    s2_grid and s2_project pairs. These changes can alter learned predictions.
+    Use change_tolerance to limit that drift. By default the search keeps
+    the original quadrature and resolution.
+
     Return an independent model and a JSON-compatible record. An unresolved
     search returns the original settings. Timing uses preconstructed inputs.
     With min_latency_gain=0.05 the search prefers a qualifying original
@@ -181,6 +211,10 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
 
     _check_seed(seed)
     _check_frame_sampling(frame_sampling)
+    if not isinstance(quadrature_orders, (tuple, list)) or any(
+            type(order) is not int or order < 1 for order in quadrature_orders):
+        raise ValueError("Use a list or tuple of positive integer quadrature_orders.")
+    quadrature_orders = sorted(set(quadrature_orders))
     if type(min_latency_gain) not in (int, float) or not 0 <= min_latency_gain < 1:
         raise ValueError("min_latency_gain must be a fraction in [0, 1).")
     if (torch.is_inference_mode_enabled() or not torch.is_grad_enabled()
@@ -215,7 +249,7 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
                   min_latency_gain=min_latency_gain,
                   validation_seed=validation_seed, seed=seed, repeats=repeats,
                   confidence=confidence, max_probability=max_probability, thresholds=limits,
-                  frame_sampling=frame_sampling, fp64_mode=fp64_mode,
+                  frame_sampling=frame_sampling, fp64_mode=fp64_mode, quadrature_orders=quadrature_orders,
                   calibration_frames=len(graphs), holdout_frames=len(extra),
                   graph_sha256=[tensor_digest((k, t) for k, t in g.items() if torch.is_tensor(t))
                                 for g in (*graphs, *extra)])
@@ -225,9 +259,13 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
     result = dict(format=_FORMAT, status="unresolved", source=source, design=design, candidates=rows,
                   selected=None, scope=f"Fixed-graph inference. {scope} Statistical evidence only.")
     reference = _copy_model(model)
-    for name, candidate, policy in _candidates(model, max_local, allow_downcast):
+    candidates = chain(_candidates(model, max_local, allow_downcast), _refinements(model, quadrature_orders))
+    for name, candidate, policy in candidates:
         row = dict(name=name, policy=policy)
         rows.append(row)
+        if candidate is None:
+            row["reason"] = policy["skipped"]
+            continue
         try:
             trial = _events(candidate, graphs, limits, reference=reference, pairs=screen_pairs, seed=seed,
                             stop=lambda count: count > 0, fp64_mode=fp64_mode)

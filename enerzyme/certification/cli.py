@@ -117,6 +117,8 @@ def add_arguments(subparsers):
     precision.add_argument("--max-probability", type=float, default=.05)
     precision.add_argument("--seed", type=int, default=419)
     precision.add_argument("--max-local", type=int, default=4, help="additional local FP64 plans to screen")
+    precision.add_argument("--quadrature-order", action="append", type=int, default=[], metavar="ORDER",
+                           help="also screen FP64 grids of at least this integration order. Repeat for more orders")
     precision.add_argument("--repeats", type=int, default=3, help="timing repeats after the pilot")
     precision.add_argument("--min-latency-gain", type=float, default=0., metavar="FRACTION",
                            help="prefer a qualifying original unless median latency falls by this fraction")
@@ -194,7 +196,7 @@ def _select(args, model):
         tolerance=tolerance, change_tolerance=change or None, pairs=args.pairs,
         fp64_tolerance=_limits(args.fp64_tolerance, ("E", "Fa")) or None, fp64_mode=args.fp64_mode or "model",
         max_probability=args.max_probability, confidence=args.confidence,
-        frame_sampling=args.frame_sampling,
+        frame_sampling=args.frame_sampling, quadrature_orders=args.quadrature_order,
         screen_pairs=args.screen_pairs, repeats=args.repeats, seed=args.seed,
         max_local=args.max_local, allow_downcast=not args.no_downcast, min_latency_gain=args.min_latency_gain,
     )
