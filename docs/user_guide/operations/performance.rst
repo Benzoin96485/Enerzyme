@@ -60,6 +60,48 @@ with ``--config model.yaml --ff FF01 --checkpoint model.pt``. Select
 of the inference weights. Choose separate calibration and holdout
 indices on your own file and match the target device.
 
+Compare two implementations of one operation
+-------------------------------------------
+
+For a custom layer, check the same inputs and derivatives before
+interpreting the timing. Here the two implementations sum four
+edge messages into two nodes.
+
+.. code-block:: python
+
+   import torch
+   from enerzyme.diagnostics import benchmark_pair
+   from enerzyme.models.mp.ops.scatter import scatter_sum
+
+   edges = torch.tensor([0, 1, 0, 1])
+   x = torch.randn(4, 16, requires_grad=True)
+
+   def step(reduce):
+       y = reduce(x)
+       grad, = torch.autograd.grad(y.square().sum(), x)
+       return y, grad
+
+   def reference(x):
+       return x.new_zeros(2, 16).index_add(0, edges, x)
+
+   report = benchmark_pair(lambda: step(reference),
+                           lambda: step(lambda t: scatter_sum(t, edges, 2)),
+                           x, cycles=5)
+   print(report)
+
+Pass two functions that take no arguments. Keep the inputs fixed
+and return the floating tensors to compare. The third argument
+selects the device for timing. Two warmup comparisons use
+``torch.testing.assert_close``. Set ``atol`` and ``rtol`` together
+to override its defaults. ``max_abs_delta`` covers both warmups.
+Each timing cycle runs the reference, the candidate twice, then the
+reference again. ``speedup`` divides the reference median by the
+candidate median. On CUDA the check synchronizes the chosen device
+and resets its peak memory counters. ``incremental_peak_bytes``
+lists peak additional allocations for the reference and candidate
+in that order. Use realistic sizes and check full model timing
+before choosing an implementation.
+
 Data loading
 ------------
 

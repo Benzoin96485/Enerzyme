@@ -20,7 +20,7 @@ from enerzyme.models.mp.equivariant.so2 import ops as order
 from enerzyme.models.mp.nn.activation import SmoothLeakyReLU
 from enerzyme.models.mp.ops import head_score
 from scripts.benchmarks.operators.bench_cartesian_wigner import model_step
-from scripts.benchmarks.operators.bench_so2_program import measure
+from enerzyme.diagnostics import benchmark_pair as measure
 
 
 def isolated(kind, n, dtype, cycles):

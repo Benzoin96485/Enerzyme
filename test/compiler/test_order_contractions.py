@@ -13,6 +13,16 @@ from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
 DEVICES = ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA"))]
 
 
+def test_order_benchmark_uses_the_same_dispatch_guard():
+    from scripts.benchmarks.operators.bench_order_contractions import compare
+
+    with torch.random.fork_rng(devices=range(torch.cuda.device_count())):
+        row = compare(16, 2, 1, 8, 16, torch.float64, cycles=1, pack=False)
+    for mode in ("frozen_input_vjp", "mixed"):
+        assert set(row[mode]) == set(ORDER_CONTRACTIONS[1:])
+        assert all(result["max_abs_delta"] < 1e-9 for result in row[mode].values())
+
+
 def _audited(layer, x, contraction, *, selected):
     with trace_fusions() as rows:
         rows.append(dict(workload=dict(rule="recipe_contractions"), selected=True))

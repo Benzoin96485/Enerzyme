@@ -7,7 +7,8 @@ import torch
 
 from enerzyme.models.mp.equivariant.so2.radial import gather_degree_rotate
 from enerzyme.models.mp.equivariant.so2.utils import num_so2_components, so3_expand_index
-from scripts.benchmarks.operators.bench_so2_program import case as order_case, measure
+from enerzyme.diagnostics import benchmark_pair as measure
+from scripts.benchmarks.operators.bench_so2_program import case as order_case
 
 
 def case(edges, lmax, mmax, channels, pair, cycles, device):

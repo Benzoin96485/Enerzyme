@@ -9,7 +9,7 @@ import torch
 
 from enerzyme import certify
 from enerzyme.certification import load_model
-from enerzyme.diagnostics import benchmark
+from enerzyme.diagnostics import benchmark, benchmark_pair
 
 
 def _run(monkeypatch, *argv):
@@ -21,6 +21,43 @@ def _run(monkeypatch, *argv):
 
 def _data():
     return dict(Za=[1, 8, 1], Ra=[[.83, .3, .12], [.1, .3, .15], [-.17, .7, .9]])
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param(
+    "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+)])
+def test_benchmark_pair_alternates_and_measures_output_and_gradient(device):
+    calls = []
+    x = torch.randn(4, device=device, requires_grad=True)
+
+    def run(label):
+        calls.append(label)
+        y = x.square() if label == "A" else x * x
+        return y, torch.autograd.grad(y.sum(), x)[0]
+
+    row = benchmark_pair(lambda: run("A"), lambda: run("B"), x, 2)
+    assert "".join(calls) == "ABAB" + 2 * "ABBA"
+    assert row["speedup"] == row["reference_ms"] / row["candidate_ms"] > 0
+    assert row["max_abs_delta"] == 0
+    assert x.grad is None
+    if x.is_cuda:
+        assert min(row["incremental_peak_bytes"]) > 0
+    else:
+        assert "incremental_peak_bytes" not in row
+
+
+def test_benchmark_pair_snapshots_reused_storage_and_rejects_invalid_data():
+    x = torch.zeros(1)
+    with pytest.raises(AssertionError):
+        benchmark_pair(lambda: x.zero_(), lambda: x.fill_(1), x)
+    with pytest.raises(ValueError, match="Non-finite"):
+        benchmark_pair(lambda: x.fill_(torch.inf), lambda: x, x)
+    with pytest.raises(ValueError, match="tensors"):
+        benchmark_pair(lambda: (), lambda: (), x)
+    with pytest.raises(ValueError, match="timing cycle"):
+        benchmark_pair(lambda: x, lambda: x, x, 0)
+    row = benchmark_pair(lambda: x[:0], lambda: x[:0], x, 1)
+    assert row["max_abs_delta"] == 0
 
 
 def test_probe_fields_cannot_leak_across_the_preset_audit():

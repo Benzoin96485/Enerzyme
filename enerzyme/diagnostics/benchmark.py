@@ -1,4 +1,4 @@
-"""Benchmark complete energy and force steps on a fixed molecular graph."""
+"""Benchmark operators in pairs or complete steps on a fixed molecular graph."""
 
 import json
 from contextlib import nullcontext
@@ -6,6 +6,75 @@ from contextlib import nullcontext
 from ..certification.cli import model_arguments
 from ..certification.frames import frames
 from ..certification.inputs import _construction, load_model, molecular_graph
+
+
+def benchmark_pair(reference, candidate, example, cycles=10, *, rtol=None, atol=None):
+    """Check two fixed computations and alternate their timings on the same device.
+
+    Both zero-argument callables must return a floating or complex tensor or
+    a flat sequence of them on the device of the example tensor. Include
+    gradients in the return value to check and time the backward pass.
+    The caller owns the inputs, synchronization across streams and RNG state.
+    Each cycle runs reference, candidate, candidate, reference. Report median
+    milliseconds and, on CUDA, peak incremental bytes for each implementation.
+    This resets the peak allocation counters on the measured CUDA device.
+    """
+    from statistics import median
+    from time import perf_counter
+
+    import torch
+
+    if type(cycles) is not int or cycles < 1:
+        raise ValueError("Use at least one timing cycle.")
+    if not torch.is_tensor(example) or example.device.type not in ("cpu", "cuda"):
+        raise ValueError("Supply an example tensor on CPU or CUDA.")
+    device = example.device
+    cuda = device.type == "cuda"
+
+    def outputs(fn):
+        values = fn()
+        if torch.is_tensor(values):
+            values = (values,)
+        if not isinstance(values, (tuple, list)) or not values or not all(
+            torch.is_tensor(v) and v.device == device and (v.is_floating_point() or v.is_complex())
+            for v in values
+        ):
+            raise ValueError("Return floating or complex tensors on the measured device.")
+        return tuple(v.detach().clone() for v in values)
+
+    def check():
+        a, b = outputs(reference), outputs(candidate)
+        torch.testing.assert_close(b, a, rtol=rtol, atol=atol)
+        delta = 0.0
+        for u, v in zip(a, b):
+            if u.numel():
+                error = (u - v).abs().max()
+                if not torch.isfinite(error):
+                    raise ValueError("Non-finite error during benchmark warmup.")
+                delta = max(delta, float(error))
+        return delta
+
+    delta = max(check(), check())
+    samples = [[], []]
+    peaks = [0, 0]
+    functions = (reference, candidate)
+    for method in (0, 1, 1, 0) * cycles:
+        if cuda:
+            torch.cuda.synchronize(device)
+            torch.cuda.reset_peak_memory_stats(device)
+            baseline = torch.cuda.memory_allocated(device)
+        start = perf_counter()
+        functions[method]()
+        if cuda:
+            torch.cuda.synchronize(device)
+        samples[method].append(1000 * (perf_counter() - start))
+        if cuda:
+            peaks[method] = max(peaks[method], torch.cuda.max_memory_allocated(device) - baseline)
+    old, new = map(median, samples)
+    result = dict(reference_ms=old, candidate_ms=new, speedup=old / new, max_abs_delta=delta)
+    if cuda:
+        result["incremental_peak_bytes"] = peaks
+    return result
 
 
 def _profile(run, device, count):

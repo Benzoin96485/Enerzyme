@@ -8,43 +8,13 @@ Timings exclude construction, scatter, readout and optimizer steps.
 """
 import argparse
 import json
-from statistics import median
-from time import perf_counter
 
 import torch
 from e3nn import o3
 
+from enerzyme.diagnostics import benchmark_pair as measure
 from enerzyme.models.mp.equivariant.rotation.wigner_jd import wigner_D, wigner_from_rotation_matrix
 from enerzyme.models.mp.equivariant.so2.program import OrderLinear
-
-
-def measure(reference, candidate, x, cycles, **tolerances):
-    """Two warmups per implementation, followed by interleaved ABBA measurements."""
-    functions = [reference, candidate]
-    for _ in range(2):
-        a, b = reference(), candidate()
-        torch.testing.assert_close(a, b, **tolerances)
-    delta = max(float((u - v).abs().max().detach()) for u, v in zip(a, b))
-    del a, b
-    samples = [[], []]
-    peaks = [0, 0]
-    for method in [0, 1, 1, 0] * cycles:
-        if x.is_cuda:
-            torch.cuda.synchronize()
-            torch.cuda.reset_peak_memory_stats()
-            baseline = torch.cuda.memory_allocated()
-        start = perf_counter()
-        functions[method]()
-        if x.is_cuda:
-            torch.cuda.synchronize()
-        samples[method].append(1000 * (perf_counter() - start))
-        if x.is_cuda:
-            peaks[method] = max(peaks[method], torch.cuda.max_memory_allocated() - baseline)
-    old, new = map(median, samples)
-    result = dict(reference_ms=old, candidate_ms=new, speedup=old / new, max_abs_delta=delta)
-    if x.is_cuda:
-        result["incremental_peak_bytes"] = peaks
-    return result
 
 
 def _single_chart(frame, lmax):

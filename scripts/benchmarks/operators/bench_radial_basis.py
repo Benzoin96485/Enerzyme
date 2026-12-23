@@ -9,7 +9,7 @@ import json
 import torch
 
 from enerzyme.models.mp.basis.radial import ExpNormalBasis, GaussianBasis
-from scripts.benchmarks.operators.bench_so2_program import measure
+from enerzyme.diagnostics import benchmark_pair as measure
 
 
 def radial_case(kind, edges, width, device, dtype, cycles):

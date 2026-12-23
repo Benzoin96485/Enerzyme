@@ -9,8 +9,8 @@ from pathlib import Path
 
 import torch
 
-from enerzyme.models.mp.equivariant.so2.program import ORDER_CONTRACTIONS, OrderLinear
-from scripts.benchmarks.operators.bench_so2_program import measure
+from enerzyme.diagnostics import benchmark_pair as measure
+from enerzyme.models.mp.equivariant.so2.program import ORDER_CONTRACTIONS, OrderLinear, _can_contract
 
 
 def compare(edges, lmax, mmax, cin, cout, dtype, cycles, pack):
@@ -34,7 +34,7 @@ def compare(edges, lmax, mmax, cin, cout, dtype, cycles, pack):
         tol = 3e-4 if dtype == torch.float32 else 1e-10
         results = row[mode] = {}
         for candidate in ORDER_CONTRACTIONS[1:]:
-            if not layer._can_contract(x, candidate):
+            if not _can_contract(layer, x, candidate):
                 assert pack and not train and candidate == "packed"
                 results[candidate] = {"duplicate_of": "auto"}
                 continue

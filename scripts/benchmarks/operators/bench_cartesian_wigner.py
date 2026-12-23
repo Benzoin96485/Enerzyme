@@ -16,7 +16,7 @@ import torch
 
 from enerzyme.models.mp.equivariant.rotation import SO3RotationFused, edge_rotation
 from enerzyme.models.mp.equivariant.rotation.wigner_cartesian import CartesianWigner
-from scripts.benchmarks.operators.bench_so2_program import measure
+from enerzyme.diagnostics import benchmark_pair as measure
 
 
 def rotation_case(edges, degree, dtype, device, cycles):

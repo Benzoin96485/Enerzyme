@@ -36,7 +36,10 @@ python -m scripts.audits.spin_projection
 python -m scripts.audits.switches camp --seed 105
 python -m scripts.benchmarks.compiler.bench_cores --only schnet --systems tiny --device cpu --out tiny.json
 python -m scripts.benchmarks.operators.bench_so2_program --help
+python -m scripts.benchmarks.operators.bench_scatter_sum --device cpu --cycles 3
 ```
+
+For your own pair of implementations use [`enerzyme.diagnostics.benchmark_pair`](../docs/user_guide/operations/performance.rst). It checks outputs from both warmups, then alternates the timing order. Include derivatives in the returned tensors to compare those too.
 
 A paired checkout benchmark must import models from the selected checkout. Run the driver by file path, giving it an explicit `--model-tree`. For example, from the driver checkout use `python scripts/benchmarks/compiler/bench_cores.py --model-tree ../Enerzyme-base --only schnet --systems tiny --out base.json`. Use fresh output paths for each run. The driver can resume incomplete results.
 

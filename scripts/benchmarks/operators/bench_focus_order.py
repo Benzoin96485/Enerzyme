@@ -18,7 +18,7 @@ from enerzyme.models.mp.equivariant.so2 import focus, ops
 from enerzyme.models.mp.equivariant.so2.utils import complex_pair, packed_complex_pair
 from enerzyme.models.presets import default_params
 from scripts.benchmarks.operators.bench_cartesian_wigner import model_step
-from scripts.benchmarks.operators.bench_so2_program import measure
+from enerzyme.diagnostics import benchmark_pair as measure
 from enerzyme.diagnostics.harness import build
 
 ROUNDOFF_REPEATS = 8
