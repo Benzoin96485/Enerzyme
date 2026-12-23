@@ -166,9 +166,14 @@ class Bands:
 
     def diagonal(self, slope, extra_r, extra_g):
         # A channel diagonal acts on each magnetic component in the same way.
-        maps = tuple(matrix(np.asarray(a.tolist(), dtype=object)*slope) for a in self.maps)
-        gain = maximum(slope)
-        return Bands.build(self.domain, maps, self.h*slope, gain*self.r + extra_r, gain*self.g + extra_g)
+        slopes, multiplier = [slope]*len(self.maps), slope
+        if slope.ndim == 2:
+            slopes = slope
+            multiplier = np.repeat(slope, [1, 3, 5], axis=0)
+        maps = tuple(matrix(np.asarray(a.tolist(), dtype=object)*s)
+                     for a, s in zip(self.maps, slopes, strict=True))
+        gain = maximum(slope.flat)
+        return Bands.build(self.domain, maps, self.h*multiplier, gain*self.r + extra_r, gain*self.g + extra_g)
 
     def scalar(self):
         return Bands(self.domain, self.maps[:1], self.h[0], self.r, self.g, self.gains[:1])

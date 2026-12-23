@@ -5,7 +5,7 @@ import numpy as np
 
 from enerzyme.models.mp.recipe.spherical_silu import _derivatives, _quadratic_alias, _tables, _terms
 from .alias import Alias
-from .jets import Jet, balls, channel_remainder, dual_product, groups, hypot, matrix, maximum, norm
+from .jets import Jet, balls, channel_remainder, dual_product, groups, hypot, matrix, maximum, norm, spectral
 
 
 def _apply(w, a):
@@ -42,6 +42,7 @@ class GridSiLU:
         for block in blocks:
             gram[block, block] -= gram[block, block].sum()/len(block)
         self.linear = norm(gram)
+        self._products = None
 
     def _envelope(self, x, error):
         """Sup and weighted L2 of the moving part at any pose in the input ball."""
@@ -108,11 +109,49 @@ class GridSiLU:
             variations.append(slope*self.identity_error + gain*deviation/2)
         return maximum(limits).min(first*gain), np.array(slopes, dtype=object), maximum(variations)
 
+    def _linear(self, u, sig, *, bands):
+        """Differentiate the stored table with respect to a common input.
+
+        The column maps are independent 9 by 9 blocks. The same
+        displacement acts on every Cartesian slice of each block.
+        """
+        if self._products is None:
+            sample = np.array(self.s.tolist(), dtype=object)
+            project = np.array(self.p.tolist(), dtype=object)
+            self._products = matrix((project[:, None, :]*sample.T[None, :, :]).reshape(81, -1))
+        ds = sig*(1-sig)
+        first = sig + u[0]*ds
+        # A large table may have many more points than coefficients.
+        # Skip stacking the coordinate slices when this would make a
+        # second full grid of more than one million Arb entries.
+        if u.size <= 1_000_000:
+            second = ds*(2+u[0]*(1-2*sig))
+            data = np.concatenate([first[None], u[1:]*second])
+        else:
+            data = first[None]
+        maps = _apply(self._products, data).reshape(len(data), 9, 9, -1)
+
+        def gain(rows):
+            return maximum(spectral(matrix(j.reshape(-1, 9))) for j in np.moveaxis(rows, -1, 0))
+
+        lip = gain(maps[0])
+        tangent = gain(maps[1:]) if len(maps) > 1 else None
+        if not bands:
+            return lip, tangent, None
+        idx = np.arange(9)
+        diag = maps[0, idx, idx, :]
+        means = np.array([diag[k*k:(k+1)**2].sum(axis=0)/(2*k+1) for k in range(3)], dtype=object)
+        maps[0, idx, idx, :] -= np.repeat(means, [1, 3, 5], axis=0)
+        return lip, tangent, (means, gain(maps[0]))
+
     def __call__(self, x, twist=None, *, fixed_pose=False, trace=False):
         if self.local != (twist is not None):
             raise ValueError("A relative frame speed is required exactly for local inputs.")
         u = _apply(self.s, x.a)
         s = np.array([1/(1 + (-v).exp()) for v in u[0].flat], dtype=object).reshape(u[0].shape)
+        linear = None
+        if trace and not fixed_pose and x.r > 0 and max(u[0].size, u.shape[1]*81) <= 1_000_000:
+            linear = self._linear(u, s, bands=x.bands is not None and not self.local)
         u[1:] *= s + u[0]*s*(1-s)
         u[0] *= s
         a = _apply(self.p, u)
@@ -150,6 +189,31 @@ class GridSiLU:
                 error_g = dg + drift*x.g + curve*x.r*speed
                 x.bands.diagonal(slopes, error_r, error_g).attach(out)
 
+        cubic = third*gain*(s+ds)**2
+        if linear is not None:
+            # F_Q(x+e)-F(x) splits into a grid defect at x+e and the
+            # Taylor expansion of F. The grid term includes all changes
+            # of the local frame at the perturbed input.
+            first, moving, band = linear
+            alias_r = hypot(v.min(d+j*x.r) for (v, j), (d, _) in zip(perturbed, defects, strict=True))
+            alias_j = maximum(j for _, j in perturbed)
+            alias_r = alias_r.min(dr+alias_j*x.r)
+            alias_g = hypot(j*norm(x.j[..., k]) for k, (_, j) in enumerate(perturbed)) + alias_j*x.g
+            if self.local:
+                alias_g += twist*angular
+            drift = curve*speed
+            if moving is not None:
+                drift = drift.min(moving + cubic*speed*x.r/2)
+            extra_r = alias_r + curve*x.r**2/2
+            extra_g = alias_g + curve*x.r*x.g + drift*x.r
+            out.r = out.r.min(first*x.r+extra_r).upper()
+            out.g = out.g.min(first*x.g+extra_g).upper()
+            if band is not None:
+                means, off = band
+                # Each degree shares a diagonal channel map. The
+                # off-diagonal tail can mix magnetic components.
+                x.bands.diagonal(means, off*x.r+extra_r, off*x.g+extra_g).attach(out)
+
         def pullback(z):
             # Rematerialize the sampled field. Keeping all grid-point
             # derivatives live on every edge would scale with grid area.
@@ -177,7 +241,6 @@ class GridSiLU:
             return rv, gv + hypot(slopes)*x.g
 
         # Taylor expand the unrotated stored grid on the input ball.
-        cubic = third*gain*(s+ds)**2
         local = channel_remainder(curve*x.r**2/2, curve*x.r*x.g + cubic*speed*x.r**2/2, len(radii))
         kind = "local_silu" if self.local else "world_silu"
         return out.connect((x,), pullback, local, kind, injection)

@@ -276,6 +276,38 @@ nonlinearity has derivative bounded by :math:`|z|/2`.
 
 .. _grid-output-bounds:
 
+Differentiate the stored grid
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Let :math:`S,P` be the actual synthesis and analysis matrices. For
+each channel the reference Jacobian and its Cartesian derivative are
+
+.. math::
+
+   J_i &=P\,\operatorname{diag}(\phi'(Sx_i))S,\\
+   \partial_k J_i&=P\,\operatorname{diag}
+     \big(\phi''(Sx_i)\odot S\partial_k x_i\big)S .
+
+Use :math:`K=\max_i\|J_i\|_2` and
+:math:`M=\max_i\|[\partial_k J_i]_k\|_2`, stacking the Cartesian
+slices vertically. The same perturbation acts on all slices. For
+:math:`F_Q(x+e)-F(x)` first pay the defect :math:`F_Q-F` at the
+perturbed input. The remaining terms are bounded by
+
+.. math::
+
+   \|F(x+e)-F(x)\| &\le Kr+Hr^2/2,\\
+   \|\partial_R(F(x+e)-F(x))\|_F
+      &\le Kg+Hrg+\min(Hv,M+Tvr/2)r .
+
+Here :math:`r,g` bound :math:`e,e'`, :math:`H,T` bound the second
+and third derivatives of the stored grid map and
+:math:`v=\max_i\|x_i'\|_F`. For a world grid, average the diagonal
+entries within each degree. Pass those signed slopes along the
+residual paths and charge the spectral norm of the remaining blocks.
+The local grid additionally pays for the speed of the frame. Large
+tables can omit the explicit derivative stack and use :math:`Hv`.
+
 Bound the effect of grids at the energy output
 -----------------------------------------------
 
