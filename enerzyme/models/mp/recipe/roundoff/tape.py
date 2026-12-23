@@ -10,8 +10,8 @@ The ellipsoid pass consumes these same maps in the forward direction.
 from flint import arb, arb_mat
 import numpy as np
 
-from .roundoff_arithmetic import array, contract, elementwise
-from .roundoff_norms import Slot
+from .arithmetic import array, contract, elementwise
+from .norms import Slot
 
 
 def _index(value):

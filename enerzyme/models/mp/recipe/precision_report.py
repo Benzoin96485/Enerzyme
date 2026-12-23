@@ -91,7 +91,7 @@ def _control(model, graphs, enabled, mode, autocast_dtype=None, *, split_vjp=Fal
         return _promoted(model)
     if autocast_dtype is not None:
         raise ValueError("FP64 trace control requires execution outside autocast.")
-    from .roundoff_trace import TraceControl
+    from .roundoff.trace import TraceControl
 
     control = TraceControl(model, graphs, _format(model), mode=mode, split_vjp=split_vjp)
     return control, control.info
@@ -131,7 +131,7 @@ def _first_pose(model, data, fmt, q, promoted, autocast_dtype=None):
     if promoted is None:
         e, f = _run(model, data, fmt, q, autocast_dtype)
         return e, f, {}
-    from .roundoff_trace import TraceControl
+    from .roundoff.trace import TraceControl
 
     inputs = _prepare(data, *fmt, q)
     frozen = None

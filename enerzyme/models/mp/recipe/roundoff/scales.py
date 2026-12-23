@@ -12,7 +12,7 @@ import numpy as np
 import torch
 from flint import arb
 
-from .roundoff_arithmetic import array, elementwise
+from .arithmetic import array, elementwise
 
 
 def _peak(a):

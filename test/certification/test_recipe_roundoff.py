@@ -59,7 +59,7 @@ def test_nonlinear_vjp_controls(fn, values):
 
 
 def test_softplus_branch_hulls_include_both_reverse_paths():
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array
     from torch.fx.experimental.proxy_tensor import make_fx
 
     for reverse in (False, True):
@@ -113,7 +113,7 @@ def test_fixed_cast_table_is_the_operand_but_live_mixed_precision_is_rejected():
 
 def test_branch_cut_lift_only_for_verified_periodic_observers():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array
 
     def harmonics(y, x):
         a = torch.atan2(y, x)
@@ -157,7 +157,7 @@ def test_branch_cut_lift_only_for_verified_periodic_observers():
 
 def test_inverse_deviation_recovers_only_proved_nonnegative_moments():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array, balls
 
     def weighted(x, w):
         m = x.square().mean(-1).view(1, 2)
@@ -175,7 +175,7 @@ def test_inverse_deviation_recovers_only_proved_nonnegative_moments():
 
 
 def test_sigmoid_is_finite_across_a_wide_ball():
-    from enerzyme.models.mp.recipe.roundoff_arithmetic import _sigmoid
+    from enerzyme.models.mp.recipe.roundoff.arithmetic import _sigmoid
 
     s = _sigmoid(flint.arb(0, 1.e9))
     assert s.is_finite() and s.contains(.5) and s.lower() > -.001 and s.upper() < 1.001
@@ -185,7 +185,7 @@ def test_sigmoid_is_finite_across_a_wide_ball():
 @pytest.mark.parametrize("permuted", [True, False])
 def test_weighted_rms_requires_its_own_rows(permuted):
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array, balls
 
     def normalize(x, weights, gain):
         moments = x.square().mean(-1, True)
@@ -213,7 +213,7 @@ def test_weighted_rms_requires_its_own_rows(permuted):
 @pytest.mark.parametrize("transpose", [True, False])
 def test_inverse_cubes_only_cancel_powers_on_their_own_rows(transpose):
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array, balls
 
     def calculation(x, weights, gain):
         means = x.square().mean(-1, True).permute(2, 1, 0)
@@ -250,7 +250,7 @@ def test_inverse_cubes_only_cancel_powers_on_their_own_rows(transpose):
 @pytest.mark.parametrize("other_row", [False, True])
 def test_pre_rounding_product_cap_requires_row_alignment(other_row):
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array, balls
 
     def calculation(x, weights, gain):
         means = x.square().mean(-1, True).permute(2, 1, 0)
@@ -276,7 +276,7 @@ def test_pre_rounding_product_cap_requires_row_alignment(other_row):
 @pytest.mark.parametrize("unrelated", [False, True])
 def test_scalar_product_after_squeeze_requires_the_same_inverse_source(unrelated):
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array, balls
 
     def calculation(x, y, weights, gain):
         def rms(t):
@@ -303,7 +303,7 @@ def test_scalar_product_after_squeeze_requires_the_same_inverse_source(unrelated
 @pytest.mark.parametrize("mismatch", [True, False])
 def test_recomputed_layer_norm_uses_the_same_input_and_statistics(mismatch):
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array, balls
 
     def calculation(x, other, grad):
         _, mean, inv = torch.native_layer_norm(x, [3], None, None, 1.e-5)
@@ -324,7 +324,7 @@ def test_recomputed_layer_norm_uses_the_same_input_and_statistics(mismatch):
 
 def test_shifted_exp_needs_identical_rows_and_receivers():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array, balls
 
     def attention(scores, i, j):
         index = i.view(-1, 1).expand(3, 2)
@@ -346,7 +346,7 @@ def test_shifted_exp_needs_identical_rows_and_receivers():
 
 def test_scatter_denominator_needs_an_actual_winner_per_group():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array, balls
 
     x = torch.ones(3, 2)
     ids = torch.tensor([0, 1, 1])
@@ -380,7 +380,7 @@ def test_scatter_denominator_needs_an_actual_winner_per_group():
 
 def test_windowed_ratio_caps_only_its_own_numerator():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array, balls
 
     def attention(scores, ids, win):
         index = ids.view(-1, 1).expand(3, 2)
@@ -401,9 +401,9 @@ def test_windowed_ratio_caps_only_its_own_numerator():
 
 def test_interval_overlap_is_not_a_tie_and_subnormal_error_is_charged():
     import numpy as np
-    from enerzyme.models.mp.recipe.roundoff import _check_observation, _compare
-    from enerzyme.models.mp.recipe.roundoff_arithmetic import Arithmetic
-    from enerzyme.models.mp.recipe.roundoff_fx import _argmin
+    from enerzyme.models.mp.recipe.roundoff.analysis import _check_observation, _compare
+    from enerzyme.models.mp.recipe.roundoff.arithmetic import Arithmetic
+    from enerzyme.models.mp.recipe.roundoff.fx import _argmin
 
     arb = flint.arb
     with flint.ctx.workprec(128):
@@ -440,7 +440,7 @@ def test_lowered_network_pair(dtype):
 
 def test_diagonal_permutation_and_index_offsets_keep_storage_aliases():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
 
     def fn(x, ids):
         b = x.new_zeros(12)
@@ -477,7 +477,7 @@ def test_diagonal_permutation_and_index_offsets_keep_storage_aliases():
 
 def test_dense_prefix_view_and_out_of_place_scatter_keep_storage_semantics():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
 
     def fn(x):
         b = x.new_empty_strided((1, 2, 6), (12, 6, 1)).copy_(x)
@@ -512,7 +512,7 @@ def test_dense_prefix_view_and_out_of_place_scatter_keep_storage_semantics():
 
 def test_discrete_sequences_and_undecided_ne_guards():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls, array
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls, array
 
     def choose(x, i):
         mask = (i % 3 != 0) & ~(i // 2 == 1)
@@ -530,7 +530,7 @@ def test_discrete_sequences_and_undecided_ne_guards():
 
 def test_masked_log_sum_only_allows_sentinel_before_exponential():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
 
     x = torch.tensor([.1, .2, .3])
     mask = torch.tensor([False, True, False])
@@ -549,7 +549,7 @@ def test_masked_log_sum_only_allows_sentinel_before_exponential():
 
 def test_error_function_and_fractional_power_vjp():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array
 
     def fn(x):
         y = torch.cat((x.new_zeros(0), x), 1)
@@ -576,7 +576,7 @@ def test_activation_and_indexed_reverse_rules(function):
 
 def test_sinc_absolute_budget_at_zeroes_and_unsupported_gelu_variant():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
 
     x = torch.tensor([0., 1., 1.00001, 2., 3.])
     result = Interpreter(make_fx(torch.sinc)(x), x.dtype, 8).run(balls(x))
@@ -601,7 +601,7 @@ def test_group_maximum_vjp_reuses_winning_occurrence(include_self):
 
 def test_group_maxima_require_identity_and_separation():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls, array
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls, array
 
     def run(values, *, other=False, change_ids=False, mutate=False):
         x = torch.tensor([.2, .3, .4])
@@ -632,7 +632,7 @@ def test_group_maxima_require_identity_and_separation():
 
 def test_indexed_writes_must_cover_storage_and_keep_aliases():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
 
     x = torch.arange(15, dtype=torch.float).reshape(3, 5)
     ids = torch.tensor([2, 0])
@@ -661,7 +661,7 @@ def test_indexed_writes_must_cover_storage_and_keep_aliases():
 
 def test_order_guards_and_nontrivial_reduction_axis():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls, array
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls, array
 
     def order(x):
         i = torch.triu_indices(3, 3)
@@ -677,7 +677,7 @@ def test_order_guards_and_nontrivial_reduction_axis():
 
 def test_extreme_residuals_require_the_same_operand():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
 
     def fn(x, y):
         t = x.exp()
@@ -700,7 +700,7 @@ def test_extreme_residuals_require_the_same_operand():
 
 def test_real_cosine_range_proof_is_separate_from_roundoff():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
 
     def fn(x, y, z):
         num = -(x*y).sum(-1)
@@ -726,7 +726,7 @@ def test_real_cosine_range_proof_is_separate_from_roundoff():
 
 def test_shifted_masked_exponential_and_scratch_pads():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
 
     def fn(x, ids, keep):
         raw = x.masked_fill(~keep, -torch.inf)
@@ -759,7 +759,7 @@ def test_shifted_masked_exponential_and_scratch_pads():
 
 def test_selected_strided_prefix_with_two_fixed_indices():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
 
     def fn(x):
         v = x.new_empty_strided(x.shape, (8, 4, 1)).copy_(x)
@@ -773,7 +773,7 @@ def test_selected_strided_prefix_with_two_fixed_indices():
 
 def test_zero_and_fractional_powers_do_not_keep_a_shared_inverse():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
 
     def fn(x, weights, gain):
         means = x.square().mean(-1, True).permute(2, 1, 0)
@@ -793,7 +793,7 @@ def test_zero_and_fractional_powers_do_not_keep_a_shared_inverse():
 @pytest.mark.parametrize("axes", [(0,), (0, 2)])
 def test_amax_tie_counts_and_restored_axis_identity(axes):
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
 
     x = torch.tensor([[[.1, .2], [.3, .4]], [[.2, .3], [.5, .6]]])
     shape = [1 if i in axes else 2 for i in range(3)]
@@ -821,7 +821,7 @@ def test_amax_tie_counts_and_restored_axis_identity(axes):
 
 def test_sorted_infinite_padding_is_confined_to_known_guards():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
 
     def sort(x, exclude):
         return x.masked_fill(exclude, torch.inf).sort()
@@ -868,7 +868,7 @@ def test_installed_roundoff_audit_records_independent_coverage(monkeypatch, caps
 
 def test_moment_floors_survive_clones_and_sqrt_but_reject_independent_factors():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array
 
     def root(x):
         t = (x*x).clone().permute(1, 0).contiguous().sum(-1)
@@ -896,7 +896,7 @@ def test_moment_floors_survive_clones_and_sqrt_but_reject_independent_factors():
 
 def test_vector_norm_zero_interval_uses_a_proved_nonnegative_sum():
     from torch.fx.experimental.proxy_tensor import make_fx
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, array
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, array
 
     def fn(x):
         return torch.linalg.vector_norm(x, dim=-1)

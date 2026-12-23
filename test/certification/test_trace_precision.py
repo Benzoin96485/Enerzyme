@@ -450,7 +450,7 @@ def test_private_eager_control_retains_frozen_tensors_and_leaves_the_source_hot(
     from enerzyme.certification import load_model
     from enerzyme.certification.inputs import model_digest
     from enerzyme.models.mp.recipe.precision_report import _format, _run
-    from enerzyme.models.mp.recipe.roundoff_trace import _unfused_copy
+    from enerzyme.models.mp.recipe.roundoff.trace import _unfused_copy
     from enerzyme.certification import molecular_graph
 
     simple = LiteralSpring().eval()

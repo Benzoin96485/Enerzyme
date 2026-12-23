@@ -7,7 +7,7 @@ from flint import arb
 import numpy as np
 import torch
 
-from .roundoff_arithmetic import balls, elementwise
+from .arithmetic import balls, elementwise
 
 
 def _integer(value):

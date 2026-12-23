@@ -15,8 +15,8 @@ flint = pytest.importorskip("flint")
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_signed_tape_encloses_all_256_perturbation_vertices(dtype):
-    from enerzyme.models.mp.recipe.roundoff_fx import balls
-    from enerzyme.models.mp.recipe.roundoff_joint import Joint
+    from enerzyme.models.mp.recipe.roundoff.fx import balls
+    from enerzyme.models.mp.recipe.roundoff.joint import Joint
 
     def expression(x):
         a = x+1.
@@ -56,8 +56,8 @@ def test_signed_tape_encloses_all_256_perturbation_vertices(dtype):
 
 
 def test_second_order_remainder_survives_a_zero_linearization():
-    from enerzyme.models.mp.recipe.roundoff_fx import balls
-    from enerzyme.models.mp.recipe.roundoff_joint import Joint
+    from enerzyme.models.mp.recipe.roundoff.fx import balls
+    from enerzyme.models.mp.recipe.roundoff.joint import Joint
 
     def expression(x):
         d = (x+1.) - (x*2.)
@@ -116,8 +116,8 @@ def test_joint_options_and_saved_operands_are_distinct():
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_length_and_expanded_pullback_include_independent_roundings(dtype):
-    from enerzyme.models.mp.recipe.roundoff_fx import balls
-    from enerzyme.models.mp.recipe.roundoff_joint import Joint
+    from enerzyme.models.mp.recipe.roundoff.fx import balls
+    from enerzyme.models.mp.recipe.roundoff.joint import Joint
 
     def expression(x):
         a = x*.5
@@ -165,8 +165,8 @@ def test_length_uses_same_components_along_each_axis(dtype, axis):
 
 @pytest.mark.parametrize("mismatch", ["axis", "value", "factor", "mutation", "alpha", "cast"])
 def test_length_never_pairs_mismatched_operands(mismatch):
-    from enerzyme.models.mp.recipe.roundoff_fx import balls
-    from enerzyme.models.mp.recipe.roundoff_joint import Joint
+    from enerzyme.models.mp.recipe.roundoff.fx import balls
+    from enerzyme.models.mp.recipe.roundoff.joint import Joint
 
     def expression(x):
         t = x.clone()
@@ -208,8 +208,8 @@ def test_scalar_length_and_underflow_regime():
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_shared_moment_signs_survive_root_and_inverse_root(dtype):
-    from enerzyme.models.mp.recipe.roundoff_fx import balls
-    from enerzyme.models.mp.recipe.roundoff_joint import Joint
+    from enerzyme.models.mp.recipe.roundoff.fx import balls
+    from enerzyme.models.mp.recipe.roundoff.joint import Joint
 
     def expression(x):
         a = 2*x
@@ -241,7 +241,7 @@ def test_shared_moment_signs_survive_root_and_inverse_root(dtype):
 @pytest.mark.parametrize("inverse", [False, True])
 def test_root_map_retains_untracked_input_gap_and_zero_centre_fallback(inverse):
     import numpy as np
-    from enerzyme.models.mp.recipe.roundoff_joint import Joint
+    from enerzyme.models.mp.recipe.roundoff.joint import Joint
 
     arb = flint.arb
     with flint.ctx.workprec(192):
@@ -260,8 +260,8 @@ def test_root_map_retains_untracked_input_gap_and_zero_centre_fallback(inverse):
 def test_interval_contractions_contain_dyadic_products_of_perturbed_cells(batch):
     import numpy as np
 
-    from enerzyme.models.mp.recipe.roundoff_arithmetic import contract, elementwise
-    from enerzyme.models.mp.recipe.roundoff_joint import _Cell
+    from enerzyme.models.mp.recipe.roundoff.arithmetic import contract, elementwise
+    from enerzyme.models.mp.recipe.roundoff.joint import _Cell
 
     # Use exactly representable inputs, perturbations and products. Check
     # multiple corners of a non-square box with strided right operands.
@@ -283,9 +283,9 @@ def test_interval_contractions_contain_dyadic_products_of_perturbed_cells(batch)
 def test_interval_pullback_retains_signs_and_repeated_indices(side, cache):
     import numpy as np
 
-    from enerzyme.models.mp.recipe.roundoff_arithmetic import elementwise
-    from enerzyme.models.mp.recipe.roundoff_norms import Slot
-    from enerzyme.models.mp.recipe.roundoff_tape import Tape, _push
+    from enerzyme.models.mp.recipe.roundoff.arithmetic import elementwise
+    from enerzyme.models.mp.recipe.roundoff.norms import Slot
+    from enerzyme.models.mp.recipe.roundoff.tape import Tape, _push
 
     rng = np.random.default_rng(419)
     weights = rng.integers(-2, 3, (24, 16))

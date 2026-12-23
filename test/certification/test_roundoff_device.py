@@ -48,7 +48,7 @@ def test_repeated_observations_have_separate_scope_and_leave_cpu_proof_unchanged
 
 
 def test_device_measurement_does_not_inherit_a_bound(monkeypatch):
-    from enerzyme.models.mp.recipe import roundoff_device
+    from enerzyme.models.mp.recipe.roundoff import device as roundoff_device
 
     execute = roundoff_device.execute
 
@@ -93,7 +93,7 @@ def test_reject_random_execution_and_restore_states(rng):
 
 
 def test_changed_device_target_prevents_resume(tmp_path, monkeypatch):
-    from enerzyme.models.mp.recipe import roundoff_device
+    from enerzyme.models.mp.recipe.roundoff import device as roundoff_device
 
     settings = dict(method="roundoff", compare_device=torch.device("cpu"), output=tmp_path/"single.jsonl")
     model = Polynomial().eval()

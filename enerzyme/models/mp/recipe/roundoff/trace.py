@@ -177,9 +177,9 @@ def estimate_roundoff(model, data, *, split_vjp=False, control=None):
     coordinate pullback. Both comparisons are empirical. A small gap can also
     mean that both executions made the same error.
     """
-    from ..precision_identity import numerical_target
-    from .precision_report import _fixed_execution, _format
-    from .roundoff import _capture
+    from ...precision_identity import numerical_target
+    from ..precision_report import _fixed_execution, _format
+    from .analysis import _capture
 
     device, dtype = _format(model)
     if (device.type != "cpu" or dtype != torch.float32 or data["Ra"].dtype != dtype
@@ -237,9 +237,9 @@ def _unfused_copy(model):
     from copy import deepcopy
     from io import BytesIO
 
-    from ....certification.inputs import model_digest
-    from ..equivariant.e3nn.dispatch import _GeneratedKernel, _dispatch_spherical_harmonics, _spherical_harmonics
-    from ..nn.guards import can_inline
+    from .....certification.inputs import model_digest
+    from ...equivariant.e3nn.dispatch import _GeneratedKernel, _dispatch_spherical_harmonics, _spherical_harmonics
+    from ...nn.guards import can_inline
 
     memo = {}
     generated = False
@@ -400,7 +400,7 @@ class TraceControl:
             self.info["eager_path_max"] = dict(E=0., Fa=0.)
 
     def _build(self, data):
-        from .precision_report import _prepare
+        from ..precision_report import _prepare
 
         inputs = _prepare(data, *self.fmt, torch.eye(3, dtype=torch.double))
         keys = tuple(k for k in sorted(inputs) if torch.is_tensor(inputs[k]))
@@ -466,7 +466,7 @@ class TraceControl:
 
     def stream(self, data):
         """Recapture on a changed frame. Randomized tests never use this fallback."""
-        from .precision_report import _prepare
+        from ..precision_report import _prepare
 
         def evaluate():
             inputs = _prepare(data, *self.fmt, torch.eye(3, dtype=torch.double))

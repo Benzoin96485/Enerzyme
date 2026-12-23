@@ -11,12 +11,12 @@ from math import prod
 from flint import arb
 import numpy as np
 
-from .roundoff_arithmetic import _sigmoid, array, contract, elementwise
-from .roundoff_ellipsoids import Ellipsoids
-from .roundoff_fx import Interpreter
-from .roundoff_lengths import Lengths
-from .roundoff_norms import Slot
-from .roundoff_tape import Tape
+from .arithmetic import _sigmoid, array, contract, elementwise
+from .ellipsoids import Ellipsoids
+from .fx import Interpreter
+from .lengths import Lengths
+from .norms import Slot
+from .tape import Tape
 
 _ZERO = arb(0)
 _ONE = arb(1)

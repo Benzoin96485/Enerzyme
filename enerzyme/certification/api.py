@@ -206,7 +206,7 @@ def _risk(model, data, fields, tolerance, *, reference=None, change_tolerance=No
 
 
 def _trace(model, data, fields, control, *, split_vjp=False):
-    from ..models.mp.recipe.roundoff_trace import estimate_roundoff
+    from ..models.mp.recipe.roundoff.trace import estimate_roundoff
 
     inputs = {k: v.float() if hasattr(v, "dtype") and v.is_floating_point() else v for k, v in data.items()}
     report = estimate_roundoff(model, inputs, split_vjp=split_vjp, control=control)

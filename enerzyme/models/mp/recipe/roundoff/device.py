@@ -11,7 +11,7 @@ import torch
 
 def comparison_target(device, repeats=None):
     """Resolve the target for both execution and report resumption."""
-    from ..precision_identity import numerical_target
+    from ...precision_identity import numerical_target
 
     if not isinstance(device, (str, torch.device)):
         raise ValueError("Use cpu or cuda with an optional CUDA device index for compare_device.")
@@ -34,17 +34,17 @@ def comparison_target(device, repeats=None):
 
 
 def _state(model):
-    from ....certification.inputs import tensor_digest
+    from .....certification.inputs import tensor_digest
 
     return tensor_digest([*model.named_parameters(), *model.named_buffers()])
 
 
 def execute(model, data, device, repeats):
     """Keep source and target inputs identical down to the stored bits."""
-    from ....certification.inputs import model_digest
-    from ..calibration import _copy_model
-    from ..precision_tables import _pin_lookups
-    from .precision_report import _fixed_execution
+    from .....certification.inputs import model_digest
+    from ...calibration import _copy_model
+    from ...precision_tables import _pin_lookups
+    from ..precision_report import _fixed_execution
 
     info = comparison_target(device, repeats)
     dev = torch.device(info["location"])
@@ -77,7 +77,7 @@ def execute(model, data, device, repeats):
 
 def promoted_observation(model, data):
     """Measure a promoted CPU run on the actual bits of the trace inputs."""
-    from .precision_report import _fixed_execution, _promoted, _promoted_inputs
+    from ..precision_report import _fixed_execution, _promoted, _promoted_inputs
 
     with _fixed_execution():
         copy, info = _promoted(model)
@@ -93,8 +93,8 @@ def promoted_observation(model, data):
 
 def gap(left, right):
     """Enclose the difference between two observed floating-point outputs."""
-    from .roundoff import _compare
-    from .roundoff_fx import balls
+    from .analysis import _compare
+    from .fx import balls
 
     return {k: _compare(balls(u), balls(v), observed=True)
             for k, u, v in zip(("E", "Fa"), left, right, strict=True)}
@@ -102,7 +102,7 @@ def gap(left, right):
 
 def summarize(info, comparison, cpu, observed):
     """Enclose each observed gap and their maximum without extrapolating."""
-    from ....certification.inputs import tensor_digest
+    from .....certification.inputs import tensor_digest
 
     runs = []
     for values, reference in zip(comparison, observed, strict=True):

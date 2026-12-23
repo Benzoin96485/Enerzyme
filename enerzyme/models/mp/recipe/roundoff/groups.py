@@ -5,7 +5,7 @@ import operator
 import numpy as np
 import torch
 
-from .roundoff_arithmetic import definite
+from .arithmetic import definite
 
 
 def _origin(node, mutated):

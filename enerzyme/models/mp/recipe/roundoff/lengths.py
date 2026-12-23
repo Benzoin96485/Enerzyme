@@ -11,7 +11,7 @@ from flint import arb
 import numpy as np
 import torch
 
-from .roundoff_arithmetic import elementwise
+from .arithmetic import elementwise
 
 aten = torch.ops.aten
 

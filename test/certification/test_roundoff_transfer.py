@@ -106,8 +106,8 @@ def test_transfer_and_precision_options_are_checked():
 
 def test_norm_enclosure_counts_broadcasts_and_overlapping_gathers():
     import numpy as np
-    from enerzyme.models.mp.recipe.roundoff_arithmetic import array
-    from enerzyme.models.mp.recipe.roundoff_norms import enclose, norm, operator_norm
+    from enerzyme.models.mp.recipe.roundoff.arithmetic import array
+    from enerzyme.models.mp.recipe.roundoff.norms import enclose, norm, operator_norm
 
     arb = flint.arb
     with flint.ctx.workprec(160):
@@ -127,8 +127,8 @@ def test_norm_enclosure_counts_broadcasts_and_overlapping_gathers():
 
 def test_recenter_charges_are_included_in_new_block():
     import numpy as np
-    from enerzyme.models.mp.recipe.roundoff_arithmetic import array
-    from enerzyme.models.mp.recipe.roundoff_norms import enclose
+    from enerzyme.models.mp.recipe.roundoff.arithmetic import array
+    from enerzyme.models.mp.recipe.roundoff.norms import enclose
 
     arb = flint.arb
     with flint.ctx.workprec(160):
@@ -242,9 +242,9 @@ def test_finite_safe_softmax_and_fixed_log_grid():
 def test_directional_enclosures_cover_box_vertices_under_all_signed_maps():
     from itertools import product
     import numpy as np
-    from enerzyme.models.mp.recipe.roundoff_arithmetic import array
-    from enerzyme.models.mp.recipe.roundoff_ellipsoids import Ellipsoids
-    from enerzyme.models.mp.recipe.roundoff_norms import enclose
+    from enerzyme.models.mp.recipe.roundoff.arithmetic import array
+    from enerzyme.models.mp.recipe.roundoff.ellipsoids import Ellipsoids
+    from enerzyme.models.mp.recipe.roundoff.norms import enclose
 
     arb = flint.arb
     joint = Ellipsoids(3)
@@ -300,9 +300,9 @@ def test_directional_transfer_is_available_without_posterior_caps():
 def test_shared_branch_elimination_preserves_other_inputs_and_fresh_error():
     from itertools import count, product
 
-    from enerzyme.models.mp.recipe.roundoff_arithmetic import array
-    from enerzyme.models.mp.recipe.roundoff_ellipsoids import Ellipsoids
-    from enerzyme.models.mp.recipe.roundoff_norms import enclose
+    from enerzyme.models.mp.recipe.roundoff.arithmetic import array
+    from enerzyme.models.mp.recipe.roundoff.ellipsoids import Ellipsoids
+    from enerzyme.models.mp.recipe.roundoff.norms import enclose
 
     arb = flint.arb
     ids = count(1)
@@ -330,9 +330,9 @@ def test_shared_branch_elimination_preserves_other_inputs_and_fresh_error():
 
 
 def test_directional_join_with_a_direct_path_can_cancel_an_entire_row():
-    from enerzyme.models.mp.recipe.roundoff_arithmetic import array
-    from enerzyme.models.mp.recipe.roundoff_ellipsoids import Ellipsoids
-    from enerzyme.models.mp.recipe.roundoff_norms import enclose
+    from enerzyme.models.mp.recipe.roundoff.arithmetic import array
+    from enerzyme.models.mp.recipe.roundoff.ellipsoids import Ellipsoids
+    from enerzyme.models.mp.recipe.roundoff.norms import enclose
 
     arb = flint.arb
     joint = Ellipsoids(2)
@@ -384,7 +384,7 @@ def test_incomplete_spatial_contracts_are_reported():
 
 
 def test_roundoff_discrete_bin_certification():
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
     from torch.fx.experimental.proxy_tensor import make_fx
 
     def indices(x):
@@ -445,7 +445,7 @@ def test_zero_norm_pullback_does_not_expose_its_masked_quotient():
 
 
 def test_masked_quotient_rejects_wrong_or_modified_guard_and_unmasked_uses():
-    from enerzyme.models.mp.recipe.roundoff_fx import Interpreter, balls
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
     from torch.fx.experimental.proxy_tensor import make_fx
 
     x = torch.tensor([1., 2.])

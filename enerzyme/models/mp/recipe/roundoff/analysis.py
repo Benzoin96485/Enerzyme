@@ -59,7 +59,7 @@ def _compare(reference, candidate, *, observed=False):
 
 
 def _check_observation(interval, result):
-    from .roundoff_fx import balls
+    from .fx import balls
 
     if any(not x.contains(y) for x, y in zip(interval.flat, balls(result).flat, strict=True)):
         raise ValueError("The observed output contradicts the assumed rounding model.")
@@ -90,10 +90,10 @@ def _saved_forward(graph, inputs, actual, *, caps=None):
     import numpy as np
     from flint import arb
     from torch.fx.node import map_aggregate
-    from .roundoff_fx import Interpreter, balls
-    from .roundoff_groups import empty_maximum
+    from .fx import Interpreter, balls
+    from .groups import empty_maximum
 
-    from .roundoff_trace import vjp_seed
+    from .trace import vjp_seed
 
     nodes = list(graph.graph.nodes)
     seed = vjp_seed(graph)
@@ -135,7 +135,7 @@ def _saved_forward(graph, inputs, actual, *, caps=None):
 
 
 def _measure(reference, values):
-    from .roundoff_fx import balls
+    from .fx import balls
 
     result = {}
     for field, ideal, actual in zip(("E", "Fa"), reference, values, strict=True):
@@ -151,7 +151,7 @@ def _measure(reference, values):
 def _reference(graph, inputs, actual, bits, limit, comparison):
     """Do not mistake a wide real reference for a large observed error."""
     from flint import ctx
-    from .roundoff_fx import Interpreter
+    from .fx import Interpreter
 
     attempts = []
     dtype = actual[1].dtype
@@ -194,8 +194,8 @@ def _reverse_bound(envelope, forward):
 
 def _transfer(graph, saved, actual, units, forward, frozen, *, caps=None, block_size=None):
     from flint import arb
-    from .roundoff_fx import balls
-    from .roundoff_transfer import Transfer
+    from .fx import balls
+    from .transfer import Transfer
 
     analysis = Transfer(graph, actual.dtype, units, caps=caps, block_size=block_size)
     _, active = analysis.run(initial_env=saved.copy())
@@ -222,7 +222,7 @@ def _transfer(graph, saved, actual, units, forward, frozen, *, caps=None, block_
 def _joint_bounds(rounded, reference, actual, simulated, bounds):
     """Intersect direct and signed bounds only after checking both against observation."""
     from flint import arb
-    from .roundoff_fx import balls
+    from .fx import balls
 
     result = dict(status="conditional")
     detail = dict(interval=bounds, signed={}, largest_l1_contributions={},
@@ -245,8 +245,8 @@ def _split(graph, x, actual, reference, reference_bits, elementary_units, *,
            adjoint_transfer, adjoint_caps, adjoint_block_size):
     """Measure and optionally bound the two sides of the saved-operand cut."""
     from flint import ctx
-    from .roundoff_fx import Interpreter, balls
-    from .roundoff_transfer import AdjointCaps
+    from .fx import Interpreter, balls
+    from .transfer import AdjointCaps
 
     caps = AdjointCaps(graph) if adjoint_caps else None
     saved = _saved_forward(graph, x, actual, caps=caps)
@@ -305,9 +305,9 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     original literal precision instead of calling a promoted module.
     """
     from flint import ctx
-    from ..precision_identity import numerical_target
-    from .precision_report import _fixed_execution
-    from .roundoff_fx import Interpreter, balls
+    from ...precision_identity import numerical_target
+    from ..precision_report import _fixed_execution
+    from .fx import Interpreter, balls
 
     if type(bits) is not int or bits < 80:
         raise ValueError("Use at least 80 bits of working precision.")
@@ -337,7 +337,7 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
         raise ValueError("Mixed input, table or parameter precision.")
     comparison = ()
     if compare_device is not None:
-        from .roundoff_device import execute, summarize
+        from .device import execute, summarize
 
         info, comparison = execute(model, data, compare_device, compare_repeats)
     elif compare_repeats is not None:
@@ -348,10 +348,10 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
         if any(t.dtype != x.dtype for t in actual):
             raise ValueError("Mixed output precision.")
         if compare_fp64:
-            from .roundoff_device import gap, promoted_observation
+            from .device import gap, promoted_observation
 
             if fp64_mode == "trace":
-                from .roundoff_trace import replay
+                from .trace import replay
 
                 control, promoted = replay(graph, x, actual)
             else:
@@ -393,7 +393,7 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
                 "componentwise division by real scalars, elementary complex magnitude and phase.")
         if elementary_units is not None:
             if joint_block_size is not None:
-                from .roundoff_joint import Joint
+                from .joint import Joint
 
                 rounded = Joint(graph, x.dtype, elementary_units, joint_block_size)
             else:

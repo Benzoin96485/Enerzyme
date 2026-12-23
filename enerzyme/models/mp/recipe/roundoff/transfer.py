@@ -17,10 +17,10 @@ from flint import arb
 import numpy as np
 import torch
 
-from .roundoff_arithmetic import array, contract, elementwise
-from .roundoff_fx import Interpreter
-from .roundoff_norms import Slot, centres, enclose, norm, operator_norm
-from .roundoff_tape import Tape
+from .arithmetic import array, contract, elementwise
+from .fx import Interpreter
+from .norms import Slot, centres, enclose, norm, operator_norm
+from .tape import Tape
 
 
 def _result(t):
@@ -57,7 +57,7 @@ class AdjointCaps:
                 self.measured[n] = peak
 
     def replay(self, graph, dtype, saved):
-        from .roundoff import _upper
+        from .analysis import _upper
 
         class Reference(Interpreter):
             def run_node(engine, n):
@@ -132,7 +132,7 @@ class Transfer(Interpreter):
     """Trace the linear part of the executed VJP. Unsupported cases fail closed."""
 
     def __init__(self, graph, dtype, units, *, caps=None, block_size=None):
-        from .roundoff_ellipsoids import Ellipsoids
+        from .ellipsoids import Ellipsoids
 
         if not units:
             raise ValueError("Adjoint transfer needs a rounding model.")

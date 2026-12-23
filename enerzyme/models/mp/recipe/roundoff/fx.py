@@ -6,13 +6,13 @@ from flint import arb
 import numpy as np
 import torch
 
-from .roundoff_arithmetic import Arithmetic, _max, array, balls, definite, elementwise
-from .roundoff_complex import complex_operation
-from .roundoff_groups import cosine_guard, empty_maximum, maximum_comparisons, maximum_masks, subtract_extremum
-from .roundoff_layout import Layout, _argmin, _extremum, _fresh_storage, sorted_padding
-from .roundoff_scales import RowScales
-from .roundoff_spatial import convolution, global_average, group_norm
-from .roundoff_trace import _node_format
+from .arithmetic import Arithmetic, _max, array, balls, definite, elementwise
+from .complex import complex_operation
+from .groups import cosine_guard, empty_maximum, maximum_comparisons, maximum_masks, subtract_extremum
+from .layout import Layout, _argmin, _extremum, _fresh_storage, sorted_padding
+from .scales import RowScales
+from .spatial import convolution, global_average, group_norm
+from .trace import _node_format
 
 
 def _masked_log_sums(nodes, mutated):

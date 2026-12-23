@@ -9,7 +9,7 @@ import torch
 
 flint = pytest.importorskip("flint")
 
-from enerzyme.models.mp.recipe.roundoff_arithmetic import Arithmetic, balls
+from enerzyme.models.mp.recipe.roundoff.arithmetic import Arithmetic, balls
 
 
 def _all_sums(leaves, u):

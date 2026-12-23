@@ -12,7 +12,7 @@ from flint import acb, arb
 import numpy as np
 import torch
 
-from .roundoff_arithmetic import array, definite, elementwise
+from .arithmetic import array, definite, elementwise
 
 
 @dataclass(frozen=True, slots=True)

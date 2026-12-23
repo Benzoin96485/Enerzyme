@@ -36,7 +36,7 @@ def contract(a, b):
 
 def balls(x):
     if x.is_complex():
-        from .roundoff_complex import pack
+        from .complex import pack
 
         if x.dtype not in (torch.complex64, torch.complex128):
             raise ValueError("Expected real components in FP32 or FP64.")

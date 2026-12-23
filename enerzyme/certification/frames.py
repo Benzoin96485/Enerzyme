@@ -97,7 +97,7 @@ def _request(model, method, options):
         except PackageNotFoundError:
             versions["python-flint"] = None
     if method == "roundoff" and settings.get("compare_device") is not None:
-        from ..models.mp.recipe.roundoff_device import comparison_target
+        from ..models.mp.recipe.roundoff.device import comparison_target
 
         versions["comparison"] = comparison_target(settings.pop("compare_device"), settings.get("compare_repeats"))
     return _digest(dict(version=1, method=method, options=_option(settings), backend=versions,
@@ -178,7 +178,7 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
     control = None
     if reuse_trace:
         from ..models.mp.recipe.precision_report import _format
-        from ..models.mp.recipe.roundoff_trace import TraceControl
+        from ..models.mp.recipe.roundoff.trace import TraceControl
 
         control = TraceControl(model, (), _format(model), split_vjp=options.get("split_vjp", False))
     settings = dict(options, reuse_trace=True) if reuse_trace else options

@@ -12,8 +12,8 @@ from math import prod
 from flint import arb, arb_mat
 import numpy as np
 
-from ....certification._spectral import spectral
-from .roundoff_arithmetic import array, elementwise
+from .....certification._spectral import spectral
+from .arithmetic import array, elementwise
 
 
 @dataclass(slots=True, eq=False)

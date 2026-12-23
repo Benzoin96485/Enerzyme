@@ -14,8 +14,8 @@ from math import prod
 from flint import arb, arb_mat
 import numpy as np
 
-from .roundoff_arithmetic import array
-from .roundoff_norms import Slot
+from .arithmetic import array
+from .norms import Slot
 
 
 @dataclass(eq=False, slots=True)
