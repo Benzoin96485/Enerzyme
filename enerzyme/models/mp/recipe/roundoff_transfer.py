@@ -171,8 +171,9 @@ class Transfer(Interpreter):
             self.joint.refine(slots, local, nominal, sources)
         return slots
 
-    def _round(self, value, fresh, nominal, inherited, sources, *, scale=None, depth=1, count=None):
-        error = elementwise(self.error_budget(depth, count), value if scale is None else scale)
+    def _round(self, value, fresh, nominal, inherited, sources, *, error=None):
+        if error is None:
+            error = elementwise(self.error_budget(1), value)
         total = elementwise(lambda x, e: x if e.is_zero() else x + arb(0, e), value, error)
         return self._record(total, fresh + error, nominal, inherited, sources)
 
@@ -229,7 +230,8 @@ class Transfer(Interpreter):
             b = values
         else:
             a = values
-        return self._round(a @ b, *params, scale=abs(a) @ abs(b), depth=n, count=2*n-1)
+        result = a @ b
+        return self._round(result, *params, error=self.tree_errors(result, abs(a) @ abs(b), n-1, products=n))
 
     def reduce(self, x, dims, keep=False, *, mean=False):
         if not _active(x):
@@ -247,8 +249,9 @@ class Transfer(Interpreter):
         targets = np.arange(sums.size).reshape(sums.shape)
         if not keep:
             targets = np.expand_dims(targets, axes)
+        error = self.tree_errors(sums, total(abs(values)), size-1)
         result = self._round(sums, total(gaps), total(centres(x)), arb(size).sqrt()*norm(x),
-                             ((x, 1, targets),), scale=total(abs(values)), depth=size-1)
+                             ((x, 1, targets),), error=error)
         return self.divide(result, arb(size)) if mean else result
 
     def accumulate(self, dest, index, values):
@@ -269,7 +272,7 @@ class Transfer(Interpreter):
         for n in np.unique(counts):
             if n:
                 mask = counts == n
-                error = elementwise(self.error_budget(int(n)), scale[mask])
+                error = self.tree_errors(out[mask], scale[mask], int(n))
                 fresh[mask] += error
                 out[mask] += elementwise(lambda e: arb(0, e), error)
         dest[...] = self._record(out, fresh, nominal, inherited,

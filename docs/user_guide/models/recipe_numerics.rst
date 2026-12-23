@@ -388,6 +388,40 @@ identically zero the model assumes an exact zero result.
   :math:`g` after the affine gain, its input derivative uses
   :math:`s(g-\bar g-z\,\overline{gz})`.
 
+**Cancellation in any reduction tree.** A tighter local radius applies
+to sums, dot products and each scatter destination. Let :math:`S` bound
+the sum of the absolute terms (including any bias) and :math:`T` bound
+the absolute value of the exact total on the input intervals. Take
+:math:`T\le S`. If the positive and negative masses are :math:`P,N`,
+every subtree sums a subset and its exact magnitude is at most
+
+.. math::
+
+   \max(P,N)=\frac{P+N+|P-N|}{2}\le\frac{S+T}{2}.
+
+The root costs only :math:`T`. With :math:`a` additions,
+:math:`p` multiplications, :math:`d=a+\mathbf 1_{p>0}`, put
+
+.. math::
+
+   C=\mathbf 1_{p>0} S
+     +\mathbf 1_{a>0}\left(T+(a-1)\frac{S+T}{2}\right),\qquad
+   \rho_{\rm tree}=\frac{uC+(a+p)\eta}{1-du}.
+
+For a node with exact subtree total :math:`s` the propagated error is
+:math:`(1+\delta)(e_L+e_R)+\delta s+\xi`, where
+:math:`|\delta|\le u` and :math:`|\xi|\le\eta`. Sum the local terms
+:math:`\delta s+\xi`, allowing amplification by at most
+:math:`1/(1-du)` on each path. Multiplication leaves together cost at
+most :math:`S` before this amplification. A fused multiply-add removes
+one multiplication charge. This argument allows an unbalanced tree,
+retains the intermediate overflow check :math:`S+\rho_{\rm tree}` and
+applies to the forward and reverse replays. In the four-term check
+``(7, -5, -4, 2)`` the relative-error part falls to one third of the
+original sum bound and half of the dot-product bound. Run
+``python -m pytest test/certification/test_roundoff_reductions.py``
+to enumerate the trees, permutations and local rounding signs.
+
 For a nonnegative second moment :math:`v` and positive representable
 :math:`\epsilon`, the correctly rounded sum is at least :math:`\epsilon`.
 The interpreter tracks squares through reshapes, means and contractions

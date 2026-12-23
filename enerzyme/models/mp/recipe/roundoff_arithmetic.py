@@ -113,6 +113,44 @@ class Arithmetic:
 
         return radius
 
+    def tree_errors(self, totals, scales, additions, *, products=0):
+        """Bound any binary reduction using its total and absolute sum.
+
+        Each proper subtree sums a subset, with magnitude at most the
+        larger of the total positive and total negative masses. The root
+        has the magnitude of the actual sum. Charge products separately
+        and amplify all local errors by a common upper bound for rounding
+        on the path to the root. A fused multiply-add removes a charge.
+        """
+        depth = additions + int(products > 0)
+        if depth*self.u >= 1:
+            raise ValueError("Rounding budget exceeds the small-error regime.")
+        denominator = 1 - depth*self.u
+        tiny = (additions + products)*self.tiny
+
+        def radius(total, scale):
+            peak = scale.abs_upper()
+            if not peak.is_finite() or not total.is_finite():
+                raise ValueError("Unbounded operand or singular denominator.")
+            if peak.is_zero():
+                return arb(0)
+            cost = peak if products else arb(0)
+            if additions:
+                root = min(peak, total.abs_upper())
+                cost += root + (additions-1)*(peak+root)/2
+            error = (self.u*cost+tiny)/denominator
+            # Retain a check for the largest possible intermediate, even
+            # when a final cancellation makes the sum itself tiny.
+            if not (peak + error <= self.limit):
+                raise ValueError("Possible overflow in rounding model.")
+            return error.upper()
+
+        return elementwise(radius, totals, scales)
+
+    def rounded_tree(self, totals, scales, additions, *, products=0):
+        errors = self.tree_errors(totals, scales, additions, products=products)
+        return elementwise(lambda x, e: x if e.is_zero() else x + arb(0, e), totals, errors)
+
     def rounded(self, value, *, scale=None, depth=1, count=None):
         if self.units is None:
             return array(value)
@@ -176,7 +214,7 @@ class Arithmetic:
         value = x.sum(axis=axes, keepdims=keep)
         if self.units and size > 1:
             scale = abs(x).sum(axis=axes, keepdims=keep)
-            value = self.rounded(value, scale=scale, depth=size-1)
+            value = self.rounded_tree(value, scale, size-1)
         return self.divide(value, arb(size)) if mean else array(value)
 
     def matmul(self, a, b, bias=None):
@@ -192,7 +230,7 @@ class Arithmetic:
         extra = int(bias is not None)
         if bias is not None:
             scale += abs(bias)
-        return self.rounded(value, scale=scale, depth=n+extra, count=2*n-1+extra)
+        return self.rounded_tree(value, scale, n-1+extra, products=n)
 
     def accumulate(self, dest, index, values):
         # Scatter with arbitrary binary addition order per output component.
@@ -205,7 +243,7 @@ class Arithmetic:
             for n in np.unique(counts):
                 if n:
                     mask = counts == n
-                    dest[mask] = self.rounded(dest[mask], scale=scale[mask], depth=int(n))
+                    dest[mask] = self.rounded_tree(dest[mask], scale[mask], int(n))
         return dest
 
     def activate(self, op, args):

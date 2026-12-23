@@ -357,6 +357,7 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
                   stored_inputs="exact_dyadic", graph="ATen forward and executed coordinate VJP",
                   control="Fixed trace, input indices, charts and Python branches.",
                   arithmetic=dict(accumulation=str(x.dtype), reduction="any binary tree",
+                                  reduction_bound="total and positive/negative subtree masses",
                                   local_format="explicit FP64 regions allowed inside FP32, "
                                                "round on return to FP32",
                                   fma="optional inside dot products", reassociation="reductions only",

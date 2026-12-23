@@ -92,14 +92,15 @@ class Joint(Interpreter):
         sources = elementwise(lambda v: v.slot if isinstance(v, _Cell) else v, output)
         return self.tape.reverse(sources)
 
-    def _record(self, value, nominal, residual, sources, *, scale=None, depth=1, count=None, difference=None):
+    def _record(self, value, nominal, residual, sources, *, error=None, depth=1, difference=None):
         value = array(value)
         if not value.size:
             return value
         # Each execution is enclosed by J*deviation + a local residual.
         # Only the rounded execution pays the rounding term. Subtracting
         # the two expansions cancels the (possibly inexact) common centre.
-        error = elementwise(self.error_budget(depth, count), value if scale is None else scale)
+        if error is None:
+            error = elementwise(self.error_budget(depth), value)
         intervals = elementwise(lambda v, e: arb(v) if e.is_zero() else v+arb(0, e), value, error)
         return self.support(intervals, nominal, residual, sources, error, difference=difference)
 
@@ -200,7 +201,8 @@ class Joint(Interpreter):
             scale += abs(c.x)
             residual += c.gap
             sources += c.source()
-        return self._record(value, nominal, residual, sources, scale=scale, depth=n+extra, count=2*n-1+extra)
+        error = self.tree_errors(value, scale, n-1+extra, products=n)
+        return self._record(value, nominal, residual, sources, error=error)
 
     def reduce(self, x, dims, keep=False, *, mean=False):
         axes = tuple(dims) if dims else tuple(range(x.ndim))
@@ -216,8 +218,8 @@ class Joint(Interpreter):
         targets = np.arange(sums.size).reshape(sums.shape)
         if not keep:
             targets = np.expand_dims(targets, axes)
-        result = self._record(sums, total(a.centre), total(a.gaps()), a.source(1, targets),
-                              scale=total(abs(a.x)), depth=size-1)
+        error = self.tree_errors(sums, total(abs(a.x)), size-1)
+        result = self._record(sums, total(a.centre), total(a.gaps()), a.source(1, targets), error=error)
         return self.divide(result, arb(size)) if mean else result
 
     def accumulate(self, dest, index, values):
@@ -231,8 +233,12 @@ class Joint(Interpreter):
         np.add.at(residual, index, b.gaps())
         np.add.at(output, index, b.x)
         sources = a.source()+b.source(1, targets)
-        # Use the maximum path depth for all destination components.
-        dest[...] = self._record(output, nominal, residual, sources, scale=scale, depth=int(counts.max(initial=0)))
+        error = np.full(output.shape, _ZERO)
+        for n in np.unique(counts):
+            if n:
+                mask = counts == n
+                error[mask] = self.tree_errors(output[mask], scale[mask], int(n))
+        dest[...] = self._record(output, nominal, residual, sources, error=error)
         return dest
 
     def _slope(self, a, value, nominal, slope, *, jump=_ZERO, depth=1):
