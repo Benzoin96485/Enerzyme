@@ -107,6 +107,7 @@ def test_distance_policy_sums_both_coordinate_paths_and_rejects_rewritten_positi
 
         def build(self, built_layers):
             distance, force = built_layers
+            distance.with_vector_on()
             self.pre_sequence.append(distance)
             self.post_sequence.append(force)
 
@@ -120,6 +121,7 @@ def test_distance_policy_sums_both_coordinate_paths_and_rejects_rewritten_positi
     x = graph["Ra"].requires_grad_()
     result = mixed(graph)
     assert result["Ra"] is x and graph["Ra"] is x
+    assert list(result).index("Dij") < list(result).index("vij")
     delta = x[1] - x[0]
     pair = 2 * delta / delta.norm()
     expected = torch.stack([pair, -pair]) - 2 * x.float().double()

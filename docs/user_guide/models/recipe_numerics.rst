@@ -238,8 +238,9 @@ Stored tensors and scalar operands in their working format enter as
 exact binary rationals. Arb encloses the corresponding real formulas.
 The real VJP retains all source stop gradients.
 
-Two details matter for spherical models. The interpreter records direct
-CPU casts of fixed floating constants in ``real_reference.stored_casts``.
+Two details matter for spherical models. With uniform model storage, the
+interpreter records direct CPU casts of fixed floating constants in
+``real_reference.stored_casts``.
 All uses of such a constant must immediately convert to the working
 format. The converted values enter the reference exactly. FP32 traces
 can contain explicit FP64 regions, including fixed FP64 operands and
@@ -247,6 +248,8 @@ explicitly widened reductions. The conditional replay rounds on return
 to FP32. See ``explicit_casts``, ``fp64_tables`` and ``fp64_reductions``.
 Implicit promotions across live operands stop the analysis. Fixed
 ``linspace`` and ``logspace`` grids use the actual CPU knots in both replays.
+The explicit geometry policy starts with double precision graph inputs.
+Its casts are covered by :ref:`geometry-cast-roundoff`.
 
 The interpreter represents supported complex intermediates with pairs of
 real enclosures. For :math:`a+ib` and :math:`c+id`, products and matrix

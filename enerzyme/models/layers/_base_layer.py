@@ -281,7 +281,9 @@ class BaseFFCore(BaseFFModule):
                 # sees the same graph precision. Keep the casts on the tape.
                 from ..mp.precision_core import _cast
 
-                net_input = _cast(net_input, boundary.dtype)
+                # A provider may publish several fields from a set. A stable
+                # traversal gives the same cast sites across processes.
+                net_input = _cast(dict(sorted(net_input.items())), boundary.dtype)
         extra = plan.core_inputs(self, net_input) if plan is not None else None
         if projection is not None:
             extra = {**(extra or {}), "_embed_projection": projection}

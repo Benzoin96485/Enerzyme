@@ -77,7 +77,8 @@ def lift(graph, *, saved=False):
             copied[n] = target.node_copy(n, copied.__getitem__)
             if n.op == "call_function":
                 grids.append(n.name)
-            elif (n.op == "get_attr" and fmt == torch.float64 and not t.requires_grad and n.users
+            elif (n.op == "get_attr" and not graph.meta.get("fp64_geometry") and fmt == torch.float64
+                  and not t.requires_grad and n.users
                   and all(u.target == aten._to_copy.default and u.kwargs.get("dtype") == torch.float32
                           for u in n.users)):
                 # Materialize the fixed operand *after* its storage conversion.

@@ -140,8 +140,11 @@ with ``--precision-policy``. When calling a mixed model yourself, supply
 a graph dictionary with all floating fields in FP64, outside autocast.
 Keep the original coordinate precision when reading data. Casting back
 cannot recover lost digits. Use statistical risk and trace replay with
-these policies. The conditional CPU rounding model currently requires
-uniform precision.
+both policies. If a CPU search selects ``fp32_fp64_geometry``, you can
+also check its explicit casts with ``--method roundoff`` or freeze the
+forward calculation with ``--method vjp``. See
+:ref:`geometry-cast-roundoff`. The more permissive ``fp32_fp64_inputs``
+policy can involve implicit promotions and has no such rounding contract.
 
 Include forward and backward error in the search
 -------------------------------------------------

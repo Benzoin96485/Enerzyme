@@ -149,7 +149,7 @@ def _assign(dest, index, values):
     indices = np.arange(dest.size).reshape(dest.shape)[index]
     if np.unique(indices).size != indices.size:
         raise ValueError("Repeated destination in nonaccumulating indexed assignment.")
-    dest[index] = values
+    dest[index] = values.item() if indices.ndim == 0 and isinstance(values, np.ndarray) else values
     return dest
 
 
@@ -364,7 +364,9 @@ class Layout:
         if op in ("slice_backward", "select_backward"):
             out = np.full(a, arb(0), dtype=object)
             index = slice(*args[3:]) if op == "slice_backward" else args[3]
-            out[_along(b, index, len(a))] = x
+            # A scalar write into an object array stores the array itself
+            # unless the scalar is extracted. Preserve its adjoint label.
+            out[_along(b, index, len(a))] = x.item() if x.ndim == 0 else x
             return out
         if op in ("index_put", "index_put_"):
             out = x if op.endswith("_") else x.copy()

@@ -323,6 +323,29 @@ def _split(graph, x, actual, report, reference, elementary_units, *,
     return split
 
 
+def _operand_formats(model, data):
+    """Allow one typed FP64 prefix before an FP32 body. Check every stored operand."""
+    dtype = data["Ra"].dtype
+    marker = getattr(model, "_precision_after_geometry", None)
+    mixed = marker is not None and marker.dtype == torch.float32
+    if mixed:
+        from ...precision_regions import geometry_boundary
+
+        if (dtype != torch.float64 or getattr(model, "precision_input_dtype", None) != torch.float64
+                or not geometry_boundary(model)):
+            raise ValueError("Expected an explicit FP64 geometry boundary with FP64 graph inputs.")
+        first = model.pre_sequence[0]
+        prefix = {id(t) for t in (*first.parameters(), *first.buffers())}
+    for t in (*model.parameters(), *model.buffers()):
+        expected = torch.float32 if mixed and id(t) not in prefix else dtype
+        if t.is_floating_point() and (t.dtype != expected or t.device.type != "cpu"):
+            raise ValueError("Mixed input, table or parameter precision.")
+    if any(t.is_floating_point() and (t.dtype != dtype or t.device.type != "cpu")
+           for t in data.values() if torch.is_tensor(t)):
+        raise ValueError("Mixed input, table or parameter precision.")
+    return mixed
+
+
 def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=False,
                      adjoint_transfer=False, adjoint_caps=False, adjoint_block_size=None,
                      joint_block_size=None, max_reference_bits=None, compare_device=None,
@@ -333,7 +356,9 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     Supply a positive integer elementary-function error budget in units of
     roundoff for a second, conditional propagation. Unresolved guards or
     unsupported instructions stop that analysis. If needed the reference
-    can retry up to twice the initial bits. Set max_reference_bits=bits for
+    can retry up to twice the initial bits. The explicit FP64 geometry
+    policy treats each narrowing of a live floating input as arithmetic.
+    Implicit mixed operands are unsupported. Set max_reference_bits=bits for
     a fixed analysis budget. Adjoint transfer implies split_vjp and adds
     a signed pullback of the individual rounding radii. Adjoint caps
     request a separate posterior bound assuming the recorded internal
@@ -386,9 +411,8 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
             or any(m.training for m in model.modules()) or torch.is_autocast_enabled("cpu")
             or torch.compiler.is_compiling() or not torch.is_grad_enabled()):
         raise ValueError("Expected eager CPU FP32 or FP64 evaluation with gradients and no autocast.")
-    if any(t.is_floating_point() and (t.dtype != x.dtype or t.device.type != "cpu")
-           for t in (*model.parameters(), *model.buffers(), *data.values()) if torch.is_tensor(t)):
-        raise ValueError("Mixed input, table or parameter precision.")
+    mixed = _operand_formats(model, data)
+    energy_dtype = torch.float32 if mixed else x.dtype
     comparison = ()
     if compare_device is not None:
         from .device import execute, summarize
@@ -399,7 +423,9 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
     extra = list(comparison)
     with _fixed_execution(models=(model,)):
         graph, actual = _capture(model, data)
-        if any(t.dtype != x.dtype for t in actual):
+        if mixed:
+            graph.meta["fp64_geometry"] = True
+        if actual[0].dtype != energy_dtype or actual[1].dtype != x.dtype:
             raise ValueError("Mixed output precision.")
         if compare_fp64:
             from .device import gap, promoted_observation
@@ -431,6 +457,15 @@ def analyze_roundoff(model, data, *, bits=320, elementary_units=None, split_vjp=
                                          "positive-base elementary power otherwise",
                                   absolute_elementary_scales=dict(sinc=1, gelu_cdf=1, gelu_slope=2),
                                   subnormals="gradual", elementary_units=elementary_units))
+    if mixed:
+        from ..precision_report import _dtypes
+
+        report.update(_dtypes(model, (x.device, x.dtype)), output_dtypes=dict(E=str(energy_dtype), Fa=str(x.dtype)))
+        report["arithmetic"].update(
+            accumulation="operator dtype",
+            local_format="FP64 geometry with FP32 body. Explicit downcasts round in FP32. "
+                         "The real replay starts before graph input conversions.",
+        )
     if "fixed_choices" in graph.meta:
         from .choices import SCOPE
 

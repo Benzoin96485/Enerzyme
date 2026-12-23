@@ -483,6 +483,61 @@ Check the model and graph fingerprints in ``metadata`` separately.
 Changing a weight or a coordinate can leave the code identical.
 
 
+.. _geometry-cast-roundoff:
+
+An explicit geometry boundary
+-----------------------------
+
+For a CPU policy selected as ``fp32_fp64_geometry`` in
+:doc:`recipe_rotation_selection`, use the same source, seed and runtime
+settings as in selection. For example, if the SchNet input policy example
+selected this boundary, run
+
+.. code-block:: bash
+
+   enerzyme certify schnet --init-seed 105 --dtype float32 \
+     --dataset water.extxyz --frames 0 --precision-policy input-policy.json \
+     --method roundoff --split-vjp --elementary-units 4 --json
+
+The input positions :math:`x` and first geometry layer :math:`g` use
+binary64. Write :math:`C` for narrowing the floating fields of the
+resulting graph to binary32, and :math:`h` for the remaining energy
+calculation. The nominal program and its coordinate pullback have the form
+
+.. math::
+
+   y = (x,g(x)),\qquad E=h(Cy),\qquad
+   F=-\bigl(I,\ J_g(x)^\mathsf T\bigr)\,C^*\,\nabla h(Cy).
+
+In the executed backward program :math:`C^*` widens the incoming
+binary32 adjoint to binary64. This is the AD
+rule used by PyTorch. Literal rounding as a real step function would
+have a different derivative. The real replay uses identity casts and
+keeps the stored operands. The conditional calculation charges a fresh
+binary32 radius :math:`\rho(|z|,1,1)` for each live narrowed component
+:math:`z`, including a fixed graph input such as molecular charge. A
+binary32 value widens exactly. The final force includes both coordinate
+paths. The label ``output_dtypes`` records binary32 energy and binary64
+forces. The latter can still contain substantial binary32 error.
+
+As a check, take two atoms on an axis, at :math:`x_0=0` and
+:math:`x_1=1+2^{-25}`, and an independent scalar input :math:`Q=x_1`.
+Use :math:`E=2((x_1-x_0)^2+3\cdot10^{-30})+Qx_1`. There is one
+squared distance per directed edge. The final term reads the absolute
+position, so the two force components are :math:`4(x_1-x_0)` and
+:math:`-4(x_1-x_0)-Q`. Both distances, the second position and the
+charge round to one. Writing :math:`e=2^{-25}`,
+the energy gap is :math:`6e+3e^2+6\cdot10^{-30}` and the force gap
+in Frobenius norm is :math:`\sqrt{41}\,e`. Treating the converted
+charge as an exact input would miss part of both gaps.
+
+The analysis checks the explicit boundary and registered tensor
+formats. Implicit promotions between live operands, an unsupported
+operation or possible overflow can prevent a conditional bound.
+As with uniform storage, a bound at a single CPU pose has no implication
+for the entire rotation orbit or the execution on a GPU.
+
+
 Track directions through both passes
 -------------------------------------
 

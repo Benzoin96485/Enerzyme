@@ -65,16 +65,21 @@ def _run_cli(monkeypatch, *args):
     return main()
 
 
-@pytest.mark.parametrize("source,selected,mixed", [
-    ("float32", "float64", False), ("float64", "float32", False), ("float32", "float64", True),
+@pytest.mark.parametrize("source,selected,expected", [
+    ("float32", "float64", "fp64"), ("float64", "float32", "fp32"),
+    ("float32", "float64", "fp32_fp64_inputs"), ("float32", "float64", "fp32_fp64_geometry"),
 ])
-def test_predict_policy_replays_ema_and_collates_once(tmp_path, monkeypatch, source, selected, mixed):
+def test_predict_policy_replays_ema_and_collates_once(tmp_path, monkeypatch, source, selected, expected):
     monkeypatch.chdir(tmp_path)
     graphs, data, checkpoint = _source(source)
+    mixed = expected.startswith("fp32_fp64_")
+    geometry = expected == "fp32_fp64_geometry"
 
     def latency(model, *args):
-        target = _format(model)[1] == getattr(torch, selected)
-        return [1. if target and hasattr(model, "precision_input_dtype") == mixed else 2.]
+        target = (_format(model)[1] == getattr(torch, selected)
+                  and hasattr(model, "precision_input_dtype") == mixed
+                  and hasattr(model, "_precision_after_geometry") == geometry)
+        return [1. if target else 2.]
 
     monkeypatch.setattr("enerzyme.models.mp.rotation_precision._latency", latency)
     args = ["precision", "config.yaml", "--dtype", source, "--test-mode", "--checkpoint", str(checkpoint),
@@ -86,7 +91,6 @@ def test_predict_policy_replays_ema_and_collates_once(tmp_path, monkeypatch, sou
     flags = ["--deterministic"] if strict else []
     assert _run_cli(monkeypatch, *args, *flags, *(["--try-fp64-inputs"] if mixed else [])) == 0
     policy = json.loads(Path("policy.json").read_text())
-    expected = "fp32_fp64_inputs" if mixed else {"float64": "fp64", "float32": "fp32"}[selected]
     assert policy["selected"] == expected
     predict = ["predict", "-m", ".", "-c", "config.yaml", "--precision-policy", "policy.json", *flags]
     _run_cli(monkeypatch, *predict, "-o", "test")
@@ -100,7 +104,8 @@ def test_predict_policy_replays_ema_and_collates_once(tmp_path, monkeypatch, sou
         truth = np.stack(result[key].values)
         assert truth.dtype == source
         np.testing.assert_array_equal(truth, data[key].astype(source))
-        assert np.stack(result["predict_" + key].values).dtype == selected
+        dtype = "float32" if key == "E" and geometry else selected
+        assert np.stack(result["predict_" + key].values).dtype == dtype
     for i, graph in enumerate(graphs):
         e, f = _run(net, molecular_graph(graph), fmt, torch.eye(3, dtype=torch.double))
         assert result["predict_E"].iloc[i] == float(e[0])

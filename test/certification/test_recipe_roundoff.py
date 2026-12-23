@@ -35,6 +35,75 @@ def test_internal_node_names_are_scoped_to_the_recorded_program():
     assert a["aten_code_sha256"] != c["aten_code_sha256"]
 
 
+def _geometry_model():
+    from enerzyme.models.layers._base_layer import BaseFFCore
+    from enerzyme.models.layers.geometry import DistanceLayer
+    from enerzyme.models.layers.gradient import ForceLayer
+    from enerzyme.models.mp.rotation_precision import _input_policies
+
+    class Probe(BaseFFCore):
+        implicit = False
+
+        def __init__(self):
+            super().__init__({"Ra", "Dij", "Q"}, {"E"})
+            self.scale = torch.nn.Parameter(torch.tensor(1., dtype=torch.float32))
+            self.build([])
+
+        def build(self, layers):
+            self.pre_sequence.append(DistanceLayer())
+            self.post_sequence.append(ForceLayer())
+
+        def get_output(self, Ra, Dij, Q):
+            charge = Q.double() if self.implicit else Q
+            return {"E": self.scale * (Dij.square().sum() + (Ra[1, 0] * charge).float())}
+
+    return next(net for name, net, _ in _input_policies(Probe().eval()) if name == "fp32_fp64_geometry")
+
+
+@pytest.mark.parametrize("joint", [None, 4])
+def test_fp64_geometry_rounds_coordinates_distances_and_constant_graph_inputs(joint):
+    from enerzyme import certify
+
+    # In real arithmetic E = 2 d^2 + Q d + 6e-30 and F = (4d, -4d-Q).
+    # All three narrowings give 1. Holding Q fixed *after* its conversion
+    # would understate both the energy and force discrepancies.
+    eps = 2.**-25
+    data = dict(Ra=[[0., 0., 0.], [1.+eps, 0., 0.]], Za=[1, 1], Q=1.+eps)
+    model = _geometry_model()
+    result = certify(
+        model, data, method="roundoff", elementary_units=4, split_vjp=True, adjoint_block_size=4,
+        joint_block_size=joint, compare_fp64=True, fp64_mode="trace", compare_device="cpu",
+    )
+    assert result.status == "conditional", result.evidence.get("reason")
+    evidence = result.evidence
+    assert evidence["output_dtypes"] == {"E": "torch.float32", "Fa": "torch.float64"}
+    assert not evidence["real_reference"]["stored_casts"]
+    assert list(evidence["real_reference"]["explicit_casts"].values()).count("torch.float32") >= 3
+    expected = {"E": 6*eps+3*eps**2, "Fa": 41**.5 * eps}
+    for key, gap in expected.items():
+        assert evidence["observed"][key]["frobenius"] == pytest.approx(gap, abs=1.e-18)
+        assert evidence["propagated"][key]["frobenius"] >= gap
+        assert evidence["fp64_control"]["vs_real"][key]["frobenius"] < 1.e-13
+    saved = evidence["saved_forward"]
+    assert saved["transfer"]["status"] == "conditional_on_saved_forward", saved["transfer"].get("reason")
+    assert saved["transfer"]["Fa"]["frobenius"] >= expected["Fa"]
+    reverse = certify(model, data, method="vjp", elementary_units=4, adjoint_block_size=4)
+    assert reverse.status == "conditional_on_saved_forward"
+    assert reverse.evidence["observed"]["reverse_Fa"] == saved["reverse"]
+
+
+def test_geometry_checks_narrowing_overflow_and_rejects_implicit_promotion():
+    from enerzyme import certify
+
+    model = _geometry_model()
+    data = dict(Ra=[[0., 0., 0.], [1., 0., 0.]], Za=[1, 1], Q=torch.finfo(torch.float32).max)
+    result = certify(model, data, method="roundoff", elementary_units=4)
+    assert result.status == "unknown" and "overflow" in result.evidence["reason"]
+    model.implicit = True
+    with pytest.raises(ValueError, match="Mixed operands"):
+        certify(model, dict(data, Q=1.), method="roundoff")
+
+
 def _check(report):
     json.dumps(report, allow_nan=False)
     assert report["propagated"]["status"] == "conditional"

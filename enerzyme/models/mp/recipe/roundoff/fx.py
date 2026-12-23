@@ -260,6 +260,9 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
 
     def __init__(self, graph, dtype, units):
         torch.fx.Interpreter.__init__(self, graph)
+        self.fp64_geometry = graph.meta.get("fp64_geometry", False)
+        if self.fp64_geometry:
+            dtype = torch.float32
         Arithmetic.__init__(self, dtype, units)
         # A different temporary layout can cause NumPy to copy a read-only
         # reshape. A view that shares storage with a write must stay a view.
@@ -291,7 +294,9 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
                          and _periodic_uses(n, self.mutated)}
         self.tables = {}
         for n in aliases:
-            if n.op != "get_attr" or n in self.mutated or not n.users:
+            # Fixed FP64 graph inputs such as charge can appear as get_attr.
+            # Their explicit conversions belong to the mixed computation.
+            if self.fp64_geometry or n.op != "get_attr" or n in self.mutated or not n.users:
                 continue
             if not all(u.target == torch.ops.aten._to_copy.default and u.kwargs.get("dtype") == dtype
                        and set(u.kwargs) <= {"device", "dtype"}
@@ -317,10 +322,15 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
         result = self.formats[n]
         inputs = {self.formats[t] for t in n.all_input_nodes} - {None}
         allowed = {base, torch.float64} if n.op == "call_function" else {base}
+        if self.fp64_geometry and n.op == "output":
+            # Packing the checked (FP32 energy, FP64 force) pair has no arithmetic.
+            return
+        if self.fp64_geometry and n.op == "placeholder":
+            allowed = {torch.float64}
         if base == torch.float32 and result == torch.float64 and n.op == "get_attr" and n not in self.mutated:
             t = self.fetch_attr(n.target)
             if (torch.is_tensor(t) and t.dtype == result and t.device.type == "cpu" and
-                    not t.requires_grad and not isinstance(t, torch.nn.Parameter)):
+                    (self.fp64_geometry or not t.requires_grad and not isinstance(t, torch.nn.Parameter))):
                 allowed.add(result)
                 self.wide_tables.add(n)
         conversion = n.target == torch.ops.aten._to_copy.default

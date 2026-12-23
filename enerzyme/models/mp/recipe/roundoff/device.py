@@ -48,6 +48,7 @@ def execute(model, data, device, repeats):
 
     info = comparison_target(device, repeats)
     dev = torch.device(info["location"])
+    energy_dtype = getattr(model, "_precision_after_geometry", data["Ra"]).dtype
     original = _state(model)
     fingerprint = model_digest(model)
     outputs = []
@@ -63,9 +64,9 @@ def execute(model, data, device, repeats):
             inputs["Ra"].requires_grad_()
             prediction = replica(inputs)
             pair = []
-            for field in ("E", "Fa"):
+            for field, dtype in (("E", energy_dtype), ("Fa", data["Ra"].dtype)):
                 out = prediction[field]
-                if (not torch.is_tensor(out) or out.device != dev or out.dtype != data["Ra"].dtype
+                if (not torch.is_tensor(out) or out.device != dev or out.dtype != dtype
                         or not torch.isfinite(out).all()):
                     raise ValueError(f"Expected finite {field} in the requested device and format.")
                 pair.append(out.detach().to(device="cpu", copy=True))
