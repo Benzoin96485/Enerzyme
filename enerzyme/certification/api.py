@@ -341,6 +341,13 @@ def _metadata(model, data):
                 torch=str(torch.__version__), training=model.training,
                 test_mode=getattr(model, "test_mode", None), runtime=runtime())
     meta.update(getattr(model, "_certification_source", {}))
+    # Ordinary build_model users also have construction provenance. Several
+    # presets share the same Core. Keep its name separate from the public
+    # preset, even for a module supplied directly by a Python caller.
+    if hasattr(model, "_preset_source"):
+        meta.update(architecture=model._preset_source[0],
+                    block_backend="recipe" if hasattr(model, "block_recipe") else "native",
+                    core=type(model).__name__)
     meta["tensors_sha256"] = model_digest(model)
     if data is not None:
         floats = [v for v in (*model.parameters(), *model.buffers()) if v.is_floating_point()]

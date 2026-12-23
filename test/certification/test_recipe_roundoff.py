@@ -852,6 +852,9 @@ def test_installed_roundoff_audit_records_independent_coverage(monkeypatch, caps
     results = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [row["backend"] for row in results] == ["native", "recipe"]
     for row in results:
+        meta = row["report"]["metadata"]
+        assert meta["architecture"] == "schnet" and meta["block_backend"] == row["backend"]
+        assert meta["weights"] == "untrained, seed 105"
         assert row["coverage"]["reference"] == {"E": "resolved", "Fa": "resolved"}
         assert row["coverage"]["joint"] == "conditional"
         assert row["coverage"]["backward"]["propagated"] == "conditional_on_saved_forward"

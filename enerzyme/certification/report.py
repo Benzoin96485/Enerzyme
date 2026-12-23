@@ -54,6 +54,8 @@ class CertificationReport:
         lines = [f"{name}  {self.method}  {self.status}", self.scope]
         if self.evidence.get("fp64_control"):
             lines.append(self.evidence["fp64_control"]["scope"])
+        if meta.get("block_backend"):
+            lines.append(f"Block backend  {meta['block_backend']}")
         if meta.get("weights"):
             lines.append(f"Weights  {meta['weights']}")
         if self.method == "static":
@@ -63,20 +65,22 @@ class CertificationReport:
                 lines.append(f"Energy gradient  {self.evidence['gradient_consistency']}")
             if "local_bounds" in self.evidence:
                 lines.extend(_local_summary(self.evidence["local_bounds"]))
+            lines.append("Defined inputs on fixed differentiable branches. Use --json for the full assumptions.")
         elif self.method == "rigorous":
             for key, item in self.checks.items():
                 # JSON carries the exact floating endpoints. Use round-trip decimals here too.
                 limit = item.get("threshold")
                 comparison = "" if limit is None else f"  tolerance {limit}"
                 lines.append(f"{key}  [{item['lower']}, {item['upper']}]  {item['status']}{comparison}")
+            lines.extend(self.assumptions)
         elif self.method == "sampled" and self.checks:
             lines.append(f"{self.evidence['pairs']} independent pairs, "
-                         f"{self.evidence['probability']['confidence']:.3g} simultaneous confidence")
+                         f"{self.evidence['probability']['confidence']} simultaneous confidence")
             for key, item in self.checks.items():
                 line = f"{key}  max {item['max']:.6g}  p95 {item['p95']:.6g}"
                 if "threshold" in item:
                     line += (f"  above {item['threshold']} in {item['exceedances']} pairs"
-                             f"  probability <= {item['exceedance_probability_upper']:.6g}")
+                             f"  probability <= {item['exceedance_probability_upper']}")
                 lines.append(line)
             if "controls" in self.evidence:
                 lines.append("Fixed controls against the original pose")
@@ -86,7 +90,7 @@ class CertificationReport:
             e = self.evidence
             kind = "mean probability" if e.get("frame_sampling") == "uniform" else "joint probability"
             lines.append(f"{e['failures']}/{e['pairs']} failed pairs, {kind} "
-                         f"<= {e['probability_upper']} at {e['confidence']:.3g} confidence, "
+                         f"<= {e['probability_upper']} at {e['confidence']} confidence, "
                          f"budget {e['max_probability']}")
             if e.get("frame_sampling") == "uniform":
                 covered = sum(n > 0 for n in e["pairs_per_frame"])
@@ -104,6 +108,10 @@ class CertificationReport:
                              f"  reverse arithmetic {saved['reverse']['frobenius']:.6g}")
         elif self.method == "roundoff":
             lines.append(f"Real reference  {self.evidence['real_reference']['bits']} bits")
+            lines.append(self.evidence["control"])
+            units = self.evidence["arithmetic"]["elementary_units"]
+            if units is not None:
+                lines.append(f"Conditional CPU arithmetic model  {units} elementary units, gradual underflow")
             propagated = self.evidence.get("propagated", {})
             if "ellipsoids" in propagated:
                 stats = propagated["ellipsoids"]

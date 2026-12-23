@@ -39,6 +39,9 @@ def inspect(name, args, data, backend):
     filled = _activate_zero_matrices(model, args.activation) if args.activation else []
     if backend == "recipe":
         model = _model(name, "recipe", dtype, state=model.state_dict(), core_params=args.core_params)
+    model._certification_source = dict(weights="untrained, seed 105")
+    if filled:
+        model._certification_source.update(dormant_projection_seed=100, dormant_projection_std=args.activation)
     graph = role_probe_inputs(model, data)
     if args.cluster_ids is not None:
         if "cluster_ids" not in model._input_fields:

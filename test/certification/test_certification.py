@@ -30,6 +30,19 @@ def test_default_static_check_and_standalone_recipe():
     assert torch.equal(state, torch.get_rng_state())
 
 
+@pytest.mark.parametrize("backend", ["native", "recipe"])
+def test_direct_module_retains_its_preset_on_a_shared_core(backend):
+    from enerzyme.models.ff import build_model
+
+    model = build_model("efa", build_params={"block_backend": backend}, verbose=0)
+    report = certify(model)
+    assert report.metadata["architecture"] == "efa"
+    assert report.metadata["core"] == type(model).__name__
+    assert report.metadata["block_backend"] == backend
+    assert f"Block backend  {backend}" in report.summary()
+    assert "weights" not in report.metadata
+
+
 def test_assumptions_cannot_turn_into_an_unconditional_result():
     m = load_model("equiformer_v2", init_seed=105)
     assert certify(m).status == "undetermined"
@@ -146,13 +159,15 @@ def test_samples_are_reproducible_and_never_grant_certificates():
     seed = torch.get_rng_state()
     ref = load_model("schnet", init_seed=29, dtype=torch.double)
     with torch.no_grad():
-        a, b = [certify(m, original, method="sampled", pairs=4, tolerance=dict(Fa=2.),
+        a, b = [certify(m, original, method="sampled", pairs=4, tolerance=dict(Fa=2.), confidence=.9999,
                         reference=ref, change_tolerance=dict(E=.5)) for _ in range(2)]
     assert a.status == "sampled" and a.evidence == b.evidence
     assert not original["Ra"].requires_grad and torch.equal(seed, torch.get_rng_state())
     assert "no worst-case" in a.summary() and json.loads(a.to_json())["metadata"]["units"] == "model"
     assert a.checks["rotation_Fa"]["exceedances"] == 0
     assert a.checks["rotation_Fa"]["exceedance_probability_upper"] > .5
+    assert "0.9999 simultaneous confidence" in a.summary()
+    assert str(a.checks["rotation_Fa"]["exceedance_probability_upper"]) in a.summary()
     assert a.checks["change_E"]["threshold"] == .5
     with torch.no_grad():
         next(m.parameters()).add_(1.)

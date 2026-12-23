@@ -238,7 +238,7 @@ def _select(args, model):
         else:
             label = "Joint exceedance probability"
         print(f"{label} <= {validation['probability_upper']} "
-              f"at {args.confidence:.3g} simultaneous confidence on the supplied frames.")
+              f"at {args.confidence} simultaneous confidence on the supplied frames.")
     else:
         print(report["reason"])
     return int(report["selected"] is None)
