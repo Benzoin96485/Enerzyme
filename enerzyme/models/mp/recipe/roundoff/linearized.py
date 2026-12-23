@@ -95,12 +95,15 @@ class Linearized(Interpreter):
         a, b = _Operand(x), _Operand(y)
         if any(v.contains(0) for v in b.centre.flat):
             return super().divide(x, y)
+        return self._ratio(a, b, a.x/b.x, abs(b.dev/b.x))
+
+    def _ratio(self, a, b, value, relative):
         q = array(a.centre/b.centre)
         u, v = elementwise(lambda c: 1/c, b.centre), array(-q/b.centre)
         # For x/y expanded at (a,b), L = (dx - (a/b)dy)/b.
         # The exact remainder is -(dy/y)L.
-        residual = a.gap*abs(u) + b.gap*abs(v) + abs(b.dev/b.x)*(a.dev*abs(u)+b.dev*abs(v))
-        return self._record(a.x/b.x, q, residual, a.source(u)+b.source(v))
+        residual = a.gap*abs(u) + b.gap*abs(v) + relative*(a.dev*abs(u)+b.dev*abs(v))
+        return self._record(value, q, residual, a.source(u)+b.source(v))
 
     def matmul(self, x, y, bias=None):
         a, b = _Operand(x), _Operand(y)

@@ -393,6 +393,10 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
     def get_attr(self, target, args, kwargs):
         return balls(super().get_attr(target, args, kwargs))
 
+    def winner_ratio(self, x, y, quotients, floor):
+        """Use the checked denominator floor and any matching numerator cap."""
+        return self.rounded(quotients)
+
     def _moment(self, node):
         """Track signs of squares through views, means and positive weighted sums."""
         if (node in self.mutated or node.op != "call_function"
@@ -542,17 +546,17 @@ class Interpreter(torch.fx.Interpreter, Arithmetic, Layout):
                 floor = self.winner_floors[n.args[1]]
 
                 def ratio(a, b):
-                    if b > 0:
-                        return a / b
                     if b.upper() < floor:
                         raise ValueError("Inconsistent grouped sum floor.")
+                    if b > 0:
+                        return a / b
                     return a * (1 / b.upper()).union(1 / floor)
 
                 quotients = elementwise(ratio, x, y)
                 if n.args[0] is self.winners[n.args[1]]:
                     bound = arb(0, self.winner_caps[n.args[1]])
                     quotients = elementwise(lambda t: t if bound.contains(t) else t.intersection(bound), quotients)
-                result = self.rounded(quotients)
+                result = self.winner_ratio(x, y, quotients, floor)
             elif n in self.recomputed and self.recomputed[n] in self.saved_norm_caps:
                 args, _ = self.fetch_args_kwargs_from_env(n)
                 cap = self.saved_norm_caps[self.recomputed[n]]

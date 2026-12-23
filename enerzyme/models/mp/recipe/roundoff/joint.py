@@ -11,6 +11,7 @@ import numpy as np
 
 from .arithmetic import _sigmoid, array, elementwise
 from .ellipsoids import Ellipsoids
+from .fx import _shifted_exp
 from .lengths import Lengths
 from .linearized import Linearized, _Operand, _wrap
 from .norms import Slot
@@ -67,6 +68,30 @@ class Joint(Linearized):
         self.tape.enclose_difference(slots)
         return elementwise(_wrap, slots)
 
+    def mul(self, x, y):
+        # Repeated operands have the same perturbation. Equal centres
+        # or overlapping intervals alone cannot establish that fact.
+        if x is not y or not isinstance(x, np.ndarray):
+            return super().mul(x, y)
+        a = _Operand(x)
+        value = elementwise(lambda t: (t.abs_lower()**2).union(t.abs_upper()**2), a.x)
+        slope = 2*a.centre
+        gap = abs(slope)*a.gap
+        # (x-c)^2 is nonnegative in both executions. Its diameter is
+        # bounded by dev^2 even if the interval straddles the origin.
+        residual = a.dev**2
+        return self._record(value, a.centre*a.centre, gap+residual, a.source(slope),
+                            difference=2*gap+residual)
+
+    def winner_ratio(self, x, y, quotients, floor):
+        # The numerator may share a source with the gathered sum. Retain
+        # that map even when the interval denominator includes zero.
+        b = _Operand(y)
+        if any(not c > 0 for c in b.centre.flat):
+            return self.rounded(quotients)
+        lower = elementwise(lambda v: max(floor, v.lower()), b.x)
+        return self._ratio(_Operand(x), b, quotients, b.dev/lower)
+
     def _root_map(self, x, floor, inverse):
         """Keep the signed dependence on a shared moment, including its VJP."""
         a = _Operand(x)
@@ -106,6 +131,20 @@ class Joint(Linearized):
         return self._record(value, nominal, residual, a.source(mid), depth=depth)
 
     def fn(self, x, function):
+        if function is _shifted_exp and all(t.is_finite() for t in x.flat):
+            a = _Operand(x)
+            value = elementwise(function, a.x)
+            # x <= 0 on the verified scatter/gather path. Projecting
+            # the Taylor point p onto this half-line can only decrease
+            # |x-p|. Re-express the tangent using the common centre c.
+            p = elementwise(lambda c: min(_ZERO, c), a.centre)
+            slope = elementwise(lambda t: t.exp(), p)
+            nominal = slope*(1+(a.centre-p))
+            peak = elementwise(lambda t, s: max(t.upper(), s.upper()), value, slope)
+            gap = slope*a.gap
+            residual = peak*a.dev**2/2
+            return self._record(value, nominal, gap+residual, a.source(slope), depth=self.units,
+                                difference=2*gap+residual)
         if function is not _sigmoid:
             return super().fn(x, function)
         a = _Operand(x)

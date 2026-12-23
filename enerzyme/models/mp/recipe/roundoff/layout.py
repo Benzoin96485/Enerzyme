@@ -180,6 +180,13 @@ def _ascending_order(x, axis, stable):
     return np.moveaxis(selected, -1, axis), np.moveaxis(order, -1, axis)
 
 
+def _maximum_pair(u, v):
+    """Preserve a winning operand's identity only on disjoint intervals."""
+    if u is None or v > u:
+        return v
+    return u if u > v else u.max(v)
+
+
 class Layout:
     """Interpret ATen views and writes with checked aliasing and initialization."""
 
@@ -406,7 +413,7 @@ class Layout:
             out = x.copy()
             if not kwargs.get("include_self", True):
                 out[idx] = None
-            np.frompyfunc(lambda u, v: v if u is None else u.max(v), 2, 1).at(out, idx, args[3])
+            np.frompyfunc(_maximum_pair, 2, 1).at(out, idx, args[3])
             if any(not t.is_finite() for t in out.flat):
                 raise ValueError("Nonfinite scatter maximum or empty group.")
             return out

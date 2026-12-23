@@ -341,3 +341,93 @@ def test_dual_recentering_charges_interval_width_before_signed_cancellation():
         loose, _ = tape.reverse(slots)
         assert all(v > 1.e8 for v in loose.flat)
         assert tape.dual_remainder.is_zero()
+
+
+def test_square_uses_identical_operands_and_single_sided_remainders():
+    from enerzyme.models.mp.recipe.roundoff.fx import array, balls
+    from enerzyme.models.mp.recipe.roundoff.joint import Joint
+
+    def expression(x):
+        return x*x, x.square(), x*x.flip(0)
+
+    x = torch.ones(2)
+    with flint.ctx.workprec(192):
+        engine = Joint(make_fx(expression)(x), x.dtype, 4, 2)
+        products = engine.run(array([flint.arb(0, 1)]*2))
+        for value in products[:2]:
+            assert all(t.contains(0) and t.contains(1) and not t.contains(-.01) for t in value)
+            assert all(t.upper() < 1.01 for t in engine.reverse(value)[0])
+        assert all(t.contains(-1) and t.contains(1) for t in products[2])
+        # A source with zero deviation still pays for the product.
+        square = engine.run(balls(x))[0]
+        assert all(t.contains(1+engine.u) for t in square)
+
+
+def _grouped(x):
+    ids = torch.zeros(2, dtype=torch.long)
+    scores = 2*x
+    index = ids.view(-1, 1).expand_as(scores)
+    peak = scores.new_zeros((1, 1)).scatter_reduce(
+        0, index, scores.detach(), "amax", include_self=False)
+    a = (scores-peak.index_select(0, ids)).exp()
+    dest = ids.unsqueeze(-1).expand_as(scores)
+    z = torch.zeros((1, 1), dtype=x.dtype).scatter_add_(0, dest, a)+.125
+    return a/z.index_select(0, ids), peak
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("tied", [False, True])
+def test_joint_grouped_exponential_encloses_independent_roundings(dtype, tied):
+    from enerzyme.models.mp.recipe.roundoff.fx import balls
+    from enerzyme.models.mp.recipe.roundoff.joint import Joint
+    from enerzyme.models.mp.recipe.roundoff.linearized import _Cell
+
+    x = torch.tensor([[.75], [.75 if tied else -.5]], dtype=dtype)
+    graph = make_fx(_grouped)(x)
+    with flint.ctx.workprec(192):
+        engine = Joint(graph, dtype, 4, 2)
+        out, peak = engine.run(balls(x))
+        assert len(engine.winner_floors) == 1
+        assert isinstance(peak.item(), _Cell) is not tied
+        assert all(isinstance(t, _Cell) for t in out.flat)
+        bounds = engine.reverse(out)[0]
+
+        def evaluate(signs):
+            a, b, shift, p, q, total, eps, left, right = [
+                1+s*engine.u*(4 if i in (3, 4) else 1) for i, s in enumerate(signs)]
+            a, b = 1.5*a, (1.5 if tied else -1)*b
+            m = max(a, b)
+            # One difference vanishes, whichever input wins.
+            p *= ((a-m)*shift).exp()
+            q *= ((b-m)*shift).exp()
+            z = ((p+q)*total+.125)*eps
+            return p*left/z, q*right/z
+
+        ideal = evaluate([0]*9)
+        for signs in product((-1, 1), repeat=9):
+            for k, value in enumerate(evaluate(signs)):
+                assert out[k, 0].contains(value)
+                assert bounds[k, 0].upper() >= (value-ideal[k]).abs_upper()
+
+
+def test_joint_grouped_wide_denominator_keeps_floor_and_ratio_cap():
+    from enerzyme.models.mp.recipe.roundoff.fx import array
+    from enerzyme.models.mp.recipe.roundoff.joint import Joint
+
+    x = torch.ones((2, 1))
+    graph = make_fx(_grouped)(x)
+    with flint.ctx.workprec(192):
+        engine = Joint(graph, x.dtype, 4, 2)
+        out, _ = engine.run(array([[flint.arb(0, 200)]]*2))
+        assert len(engine.winner_floors) == 1
+        for t in out.flat:
+            assert t.contains(0) and t.contains(1/1.125) and t.upper() < 1.01
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_joint_grouped_energy_and_executed_vjp(dtype):
+    report = analyze(lambda x: _grouped(x[:, :1])[0].square(), dtype=dtype, elementary_units=4, joint_block_size=2)
+    assert report["propagated"]["winner_floors"]
+    assert report["propagated"]["status"] == "conditional"
+    for k in ("E", "Fa"):
+        assert report["propagated"][k]["frobenius"] >= report["observed"][k]["frobenius_lower"]

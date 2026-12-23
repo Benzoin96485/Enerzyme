@@ -615,11 +615,33 @@ lost when a primitive has no signed rule.
 * For :math:`(X+H)(Y+K)` use :math:`HY+XK` with residual :math:`HK`.
   Its absolute bound is :math:`|H||K|` with the same pointwise or
   matrix product.
+* For a repeated real operand :math:`x=c+h`, use
+  :math:`x^2=c^2+2ch+h^2`. The range of the square before rounding is
+  :math:`[\inf |x|^2,\sup |x|^2]`. Both nonlinear residuals belong to
+  :math:`[0,M^2]`, so their difference costs at most :math:`M^2`.
+  A multiplication of two different inputs can have the same centre
+  and radii and still attain a negative product.
 * For :math:`(a+h)/(b+k)` the linear part is
   :math:`L=(h-(a/b)k)/b`. The exact residual is :math:`-kL/(b+k)`.
-  The rule requires a nonzero centre denominator and a denominator
-  interval excluding zero. A separately proved positive floor can
-  instead supply a scalar reciprocal enclosure.
+  Use this rule when the centre denominator is nonzero and its
+  interval excludes zero. In a grouped softmax with :math:`b>0`,
+  the verified floor :math:`F>0` above also gives
+  :math:`|k/(b+k)|\le |k|/\max(F,\inf(b+k))`. This retains the
+  signed numerator and denominator even if the original interval
+  contains zero. The numerator cap still needs the same trace value.
+* A strict winner in a scatter maximum keeps its signed source. If
+  candidates overlap, enclose their maximum without choosing a winner.
+  For a verified shifted score :math:`x=c+h\le0` use
+  :math:`p=\min(c,0)`. The tangent and remainder satisfy
+
+  .. math::
+
+     e^x=e^p(1+c-p)+e^p h+r,\qquad
+     0\le r\le\tfrac12\max(e^p,\sup e^x) M^2 .
+
+  This follows from :math:`|x-p|\le |h|` and convexity. The same
+  constant term cancels between the two executions, and the
+  elementary-function rounding budget still applies.
 * For sigmoid and unit-beta softplus, bound the derivative on the full
   segment connecting the centre to the input interval. A slope
   :math:`[m-r,m+r]` gives the signed coefficient :math:`m` and residual
