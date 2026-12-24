@@ -225,10 +225,15 @@ def float64_cuda_reduction_scope(core, inputs):
     from torch._inductor import config
 
     scope = ExitStack()
-    if core.training and getattr(core, "_match_training_dropout", False) and hasattr(config, "fallback_random"):
+    if core.training and getattr(core, "_match_training_dropout", False):
         # In a force loss both the sampled energy and its coordinate derivative
-        # must see the eager mask for the caller's seed.
-        scope.enter_context(config.patch(fallback_random=True))
+        # must see the eager mask for the caller's seed. In PyTorch 2.13 the
+        # peak-memory scheduler can move an unused bond mask after the node
+        # masks even with native dropout and an unchanged final RNG state.
+        if hasattr(config, "fallback_random"):
+            scope.enter_context(config.patch(fallback_random=True))
+        if getattr(config, "reorder_for_peak_memory", False):
+            scope.enter_context(config.patch(reorder_for_peak_memory=False))
     if not getattr(config.triton, "mix_order_reduction", False):
         return scope
     # Multiple force heads can use different names for the differentiated

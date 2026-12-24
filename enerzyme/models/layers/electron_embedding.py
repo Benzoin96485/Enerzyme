@@ -4,10 +4,19 @@ import torch
 from torch import Tensor
 from torch.nn import Linear, init
 import torch.nn.functional as F
-from ..mp.ops import scatter_sum
+from ..mp.ops import scatter_sum, segment_softmax
 from ..mp.nn.mlp import ResidualMLP as _ResidualMLP
 from . import BaseFFLayer
 from ..mp.nn.activation import ACTIVATION_KEY_TYPE
+
+
+def _molecular_attribute(value, atom_embedding, batch_seg):
+    if value is not None:
+        return value
+    # Atom rows can be permuted across molecules. The final row need not
+    # belong to the last molecule, and an empty batch has no final row.
+    count = batch_seg.max() + 1 if batch_seg.numel() else 1
+    return atom_embedding.new_zeros(count)
 
 
 def ResidualMLP(
@@ -123,13 +132,11 @@ class ElectronicEmbedding(BaseElectronEmbedding):
             batch_seg = torch.zeros(atom_embedding.size(0), dtype=torch.long, device=atom_embedding.device)
         q = self.linear_q(atom_embedding)  # queries
         if self.attribute == "charge":
-            if Q is None:
-                Q = torch.zeros(batch_seg[-1] + 1, dtype=atom_embedding.dtype, device=atom_embedding.device)
-            e = F.relu(torch.stack([Q, -Q], dim=-1))
+            charge = _molecular_attribute(Q, atom_embedding, batch_seg)
+            e = F.relu(torch.stack([charge, -charge], dim=-1))
         else:
-            if S is None:
-                S = torch.zeros(batch_seg[-1] + 1, dtype=atom_embedding.dtype, device=atom_embedding.device)
-            e = torch.abs(S).unsqueeze(-1)  # +/- spin is the same => abs
+            spin = _molecular_attribute(S, atom_embedding, batch_seg)
+            e = torch.abs(spin).unsqueeze(-1)  # +/- spin is the same => abs
         enorm = torch.maximum(e, torch.ones_like(e))
         k = self.linear_k(e / enorm)
         v = self.linear_v(e)
@@ -214,40 +221,18 @@ class NonlinearElectronicEmbedding(BaseElectronEmbedding):
         """
         if batch_seg is None:  # assume a single batch
             batch_seg = torch.zeros(atom_embedding.size(0), dtype=torch.long, device=atom_embedding.device)
-        if self.attribute == "charge":
-            E = Q
-        else:
-            E = S
-        e = E.unsqueeze(-1)
+        value = Q if self.attribute == "charge" else S
+        e = _molecular_attribute(value, atom_embedding, batch_seg).unsqueeze(-1)
         q = self.linear_q(atom_embedding)  # queries
         k = self.resblock_k(self.featurize_k(e))[batch_seg]  # keys
         v = self.resblock_v(self.featurize_v(e))[batch_seg]  # values
-        # dot product
-        dot = torch.sum(k * q, dim=-1)
-        # determine maximum dot product (for numerics)
-        num_batch = batch_seg[-1] + 1
-        if num_batch > 1:
-            if mask is None:
-                mask = (
-                    F.one_hot(batch_seg)
-                    .to(dtype=atom_embedding.dtype, device=atom_embedding.device)
-                    .transpose(-1, -2)
-                )
-            tmp = dot.view(1, -1).expand(num_batch, -1)
-            tmp, _ = torch.max(mask * tmp, dim=-1)
-            if tmp.device.type == "cpu":  # indexing is faster on CPUs
-                maximum = tmp[batch_seg]
-            else:  # gathering is faster on GPUs
-                maximum = torch.gather(tmp, 0, batch_seg)
+        logits = torch.sum(k * q, dim=-1) / self.dim_embedding ** 0.5
+        if mask is None or not logits.numel():
+            weights = segment_softmax(logits, batch_seg, e.shape[0], eps=eps)
         else:
-            maximum = torch.max(dot)
-        # attention
-        d = k.shape[-1]
-        a = torch.exp((dot - maximum) / d ** 0.5)
-
-        anorm = scatter_sum(a, batch_seg)
-        if a.device.type == "cpu":  # indexing is faster on CPUs
-            anorm = anorm[batch_seg]
-        else:  # gathering is faster on GPUs
-            anorm = torch.gather(anorm, 0, batch_seg)
-        return (a / (anorm + eps)).unsqueeze(-1) * v
+            # A zero outside a molecule can exceed every logit inside it.
+            # With a denominator epsilon this changes even the forward value.
+            rows = logits.expand(e.shape[0], -1).masked_fill(~mask.bool(), -torch.inf)
+            a = (logits - rows.amax(-1)[batch_seg]).exp()
+            weights = a / (scatter_sum(a, batch_seg, e.shape[0])[batch_seg] + eps)
+        return weights.unsqueeze(-1) * v

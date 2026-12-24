@@ -12,6 +12,13 @@ from .fused import OrderProjection
 from .wigner_quaternion import quaternion_to_rotation_matrix, quaternion_normalize, safe_norm
 
 
+def polar_frame(unit):
+    """Complete a unit edge to a right-handed frame with polar y axis."""
+    helper = torch.nn.functional.one_hot(unit.abs().argmin(-1), 3).to(unit)
+    x = torch.nn.functional.normalize(torch.linalg.cross(unit, helper), dim=-1)
+    return torch.stack((x, unit, torch.linalg.cross(x, unit)), 1)
+
+
 def _smooth_step_cinf(x: torch.Tensor) -> torch.Tensor:
     x = x.clamp(0.0, 1.0)
     eps = torch.finfo(x.dtype).eps
@@ -63,10 +70,8 @@ class WignerD(OrderProjection):
         dtype=None,
     ):
         super().__init__(lmax, mmax)
-        if rotation_type not in {"quaternion"}:
-            raise ValueError(
-                f"Unknown rotation_type={rotation_type!r}; expected 'quaternion'."
-            )
+        if rotation_type not in ("quaternion", "polar") or (rotation_type == "polar" and wigner_type != "recursive"):
+            raise ValueError("Use rotation_type='quaternion' or 'polar' with recursive Wigner matrices.")
         if wigner_type not in {"recursive", "direct"}:
             raise ValueError(
                 f"Unknown wigner_type={wigner_type!r}; expected 'recursive' or 'direct'."
@@ -84,8 +89,13 @@ class WignerD(OrderProjection):
                 _, _, C, _ = ICTD(l, l, False)
                 self.register_buffer(f"C_{l}", C[0], persistent=False)
 
+    def edge_frame(self, edge_vector):
+        if self.rotation_type == "polar":
+            return polar_frame(torch.nn.functional.normalize(edge_vector, dim=-1))
+        return init_edge_rot_mat_quaternion(edge_vector)
+
     def get_wigner(self, edge_vector):
-        frame = init_edge_rot_mat_quaternion(edge_vector)
+        frame = self.edge_frame(edge_vector)
         return self.project(self._rotation_to_wigner_matrix(frame, 0, self.lmax))
 
     def _rotation_to_wigner_matrix(self, edge_rot_mat, start_lmax, end_lmax):

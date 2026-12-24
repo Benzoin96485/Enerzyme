@@ -380,6 +380,7 @@ class FF_single(BaseFFLauncher):
         self._init_pretrain_path()
         self.model = self._init_model()
         self.uq_mode = "single"
+        self.prediction_policy = None
 
     def _init_pretrain_path(self, base_pretrain_path: Optional[str]=None) -> None:
         from .modelhub import get_pretrain_path
@@ -441,7 +442,8 @@ class FF_single(BaseFFLauncher):
             transform=self.datahub.transform,
             epoch=1,
             load_model=True,
-            test_mode=True
+            test_mode=True,
+            precision_policy=self.prediction_policy,
         )
         y_pred = predict_result["y_pred"]
         y_truth = predict_result["y_truth"]

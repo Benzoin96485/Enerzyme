@@ -165,10 +165,20 @@ def scatter_reduce(
     size = _dim_size(index, dim_size)
     shape = list(src.shape)
     shape[dim] = size
-    out = src.new_full(shape, 0.0 if fill is None else fill)
+    empty = 0.0 if fill is None else fill
     if not index.numel():
-        return out
-    return out.scatter_reduce(dim, _broadcast_index(index, src, dim), src, reduce=reduce, include_self=include_self)
+        return src.new_full(shape, empty)
+    expanded = _broadcast_index(index, src, dim)
+    if not include_self and reduce in ("amax", "amin") and src.requires_grad and torch.is_grad_enabled():
+        # pytorch/pytorch#209400 counts an excluded destination in the backward
+        # tie divisor. Keep the initial value distinct from every finite winner.
+        neutral = -torch.inf if reduce == "amax" else torch.inf
+        values = src.new_full(shape, neutral).scatter_reduce(dim, expanded, src, reduce=reduce, include_self=False)
+        occupied = index.new_zeros(size, dtype=torch.bool).index_fill_(0, index.long(), True)
+        view = [1] * src.ndim
+        view[dim] = size
+        return torch.where(occupied.view(view), values, empty)
+    return src.new_full(shape, empty).scatter_reduce(dim, expanded, src, reduce=reduce, include_self=include_self)
 
 
 def scatter_max(src: Tensor, index: Tensor, dim_size: Optional[int] = None, dim: int = 0) -> Tensor:

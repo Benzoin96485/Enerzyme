@@ -15,10 +15,14 @@ def _count(n):
 
 
 def frame(spec):
+    from ...spinconv.geometry import validate_smoothing
+
     grid = spec["spin_grid"]
-    _require(isinstance(grid, dict) and set(grid) == {"latitude", "longitude", "max_neighbors"}
-             and all(_count(k) for k in grid.values()) and min(grid["latitude"], grid["longitude"]) >= 2,
+    sizes = {"latitude", "longitude", "max_neighbors"}
+    _require(isinstance(grid, dict) and set(grid) - {"angular_smoothing"} == sizes
+             and all(_count(grid[k]) for k in sizes) and min(grid["latitude"], grid["longitude"]) >= 2,
              "spin_grid needs latitude and longitude >= 2 and positive max_neighbors")
+    validate_smoothing(grid.get("angular_smoothing", 0.))
     # This view becomes the primary edge domain. Independently indexed
     # embedding fields and secondary graph tables need an explicit join.
     _require(spec.get("edge_set", "sr") == "sr" and not any(
@@ -34,7 +38,7 @@ def request(spec, steps):
 
     grid = spec["spin_grid"]
     return SpinProjectionRequest(grid["max_neighbors"], spec["cutoff"], grid["latitude"],
-                                 grid["longitude"], steps)
+                                 grid["longitude"], steps, grid.get("angular_smoothing", 0.))
 
 
 def infer(kind, args, opt, channels):

@@ -20,6 +20,10 @@ _ACTIVATIONS = {
 
 
 def _shift(invariant):
+    from ..equivariant.e3nn.moments import SmoothLength
+
+    if type(invariant) is SmoothLength:
+        return dict(smoothing=invariant.smoothing, offset=invariant.offset)
     return dict(component_shift=invariant.eps**2, offset=-invariant.eps)
 
 

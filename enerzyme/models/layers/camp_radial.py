@@ -9,6 +9,7 @@ import torch
 from torch import Tensor, nn
 
 from ..camp.radial import HiddenSpec, resolve_hidden_layers, silu_mlp, species_lookup
+from ..mp.basis.envelope import smoothstep_window, validate_switch_width
 from ..mp.basis.radial import SpeciesPairChebyshev, validate_species
 from ._base_layer import BaseFFLayer
 from .rbf import BaseRBF
@@ -32,6 +33,7 @@ class CAMPRadialLayer(BaseRBF):
 
     Recipes supply the number of paths for each independent pair table.
     Native stacks can leave this unset for the Core to infer from its ranks.
+    Positive switch_width tapers the final gates after the biased projections.
     """
 
     def _init_radial_module(self, apply_cutoff_fn: bool) -> None:
@@ -50,11 +52,13 @@ class CAMPRadialLayer(BaseRBF):
         radial_mlp_hidden_layers: HiddenSpec = None,
         atomic_numbers: Optional[Sequence[int]] = None,
         num_rbf: Optional[int] = None,
+        switch_width: float = 0.0,
     ) -> None:
         super().__init__(num_rbf, float(cutoff_sr), apply_cutoff_fn=False)
         if int(dim_embedding) < 1 or int(max_Za) < 1 or not 0 < float(cutoff_sr) < math.inf:
             raise ValueError("CAMPRadial needs positive dim_embedding, max_Za and cutoff_sr")
         self.dim_embedding = int(dim_embedding)
+        self.switch_width = validate_switch_width(switch_width, self.cutoff_sr)
         self.max_Za = int(max_Za)
         self.max_chebyshev_degree = max_chebyshev_degree
         self.envelope_p = envelope_p
@@ -131,4 +135,9 @@ class CAMPRadialLayer(BaseRBF):
         # The envelope belongs before the biased MLPs.
         basis = first.expand_distances(distance)
         gates = [gate for bank in self.banks for gate in bank(basis, zi, zj)]
-        return torch.cat(gates, dim=-1)
+        result = torch.cat(gates, dim=-1)
+        if self.switch_width:
+            # A bias can restore a nonzero feature after the original envelope.
+            window = smoothstep_window(distance, self.cutoff_sr, self.switch_width, c3=False)
+            result = result * window.unsqueeze(-1)
+        return result

@@ -77,7 +77,7 @@ Modelhub:
             field_max_l: 1
             field_smearing_widths: [1.5, 2.0]
             num_update: 2
-            electrostatics_backend: displaced
+            electrostatics_backend: auto
             displaced_precision: native
         - name: EnergyReduce
         - name: Force

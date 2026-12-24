@@ -93,16 +93,35 @@ charges are present. A dense block matrix or a directed pair list gives
 
    F_{iac}=\sum_{j,b}T_{ijab}M_{jbc}.
 
-For ``equilibrate_charge``, let :math:`W=\sum_{j\in G}w_j` in molecule :math:`G`.
-The residual to the molecular target :math:`Q_G` is shared per channel.
+For ``equilibrate_charge``, let :math:`W=\sum_{j\in G}w_j` with nonnegative
+weights in a molecule :math:`G` of :math:`N` atoms. With
+:math:`\epsilon=10^{-6}`, choose the redistribution fractions per channel.
 
 .. math::
 
-   q'_i=q_i+\left(Q_G-\sum_{j\in G}q_j\right)
-   \begin{cases}w_i/(W+\epsilon)& W>0,\\1/|G|&W\le0.\end{cases}
+   q'_i=q_i+a_i D,\quad D=Q_G-\sum_{j\in G}q_j,\quad
+   a_i=\begin{cases}
+   1/N &\text{legacy at } W=0,\\
+   w_i/(W+\epsilon)&\text{damped, or legacy at } W>0,\\
+   (w_i+\epsilon/N)/(W+\epsilon)&\text{uniform prior}.
+   \end{cases}
 
-With nonzero epsilon the positive-weight branch leaves a residual fraction
-:math:`\epsilon/(W+\epsilon)`.
+The default ``legacy`` jumps by :math:`D/N` per atom at zero if :math:`D\ne0`.
+``damped`` follows the
+`TorchMD-Net implementation <https://github.com/torchmd/torchmd-net/blob/a3baa4d865d65893505523d4f954b3ef1845ae7e/torchmdnet/models/tensornet2.py#L80-L111>`_
+and leaves the deficit :math:`D\epsilon/(W+\epsilon)` even at zero.
+``uniform_prior`` gives :math:`\sum_i a_i=1` in real arithmetic.
+Both alternatives are smooth in the underlying predictions :math:`f_i`
+when :math:`w_i=f_i^2`. The derivatives can still be large for small
+:math:`W`. With :math:`q,Q_G` held fixed,
+
+.. math::
+
+   \partial_{f_k} q'_i=\frac{2f_kD}{W+\epsilon}
+                          \left(\delta_{ik}-a_i\right).
+
+Choose the mode before training. Check prediction drift and force errors
+before changing it on an existing checkpoint.
 
 .. _eq-matrix:
 

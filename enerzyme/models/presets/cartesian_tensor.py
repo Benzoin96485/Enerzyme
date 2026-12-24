@@ -621,7 +621,7 @@ def dpa4c(
 
 
 def _tensornet(dim_embedding, num_rbf, cutoff_sr, num_interactions, equivariance_group,
-               include_self, charge_scale, q_dim):
+               include_self, charge_scale, q_dim, charge_balance="legacy"):
     from ..mp.core import DelegatingCore
     from ..tensornet.blocks import (
         TensorNetEmbed, TensorNetBlock, TensorNetHead, build_tensornet, build_tensornet2,
@@ -649,8 +649,11 @@ def _tensornet(dim_embedding, num_rbf, cutoff_sr, num_interactions, equivariance
         q_dim = int(q_dim)
         head = TensorNetHead(width, charged)
         interactions = [TensorNet2Interaction(width, basis_size, q_dim, group) for _ in range(depth)]
-        embed.charge_head = TensorChargeHead(width, q_dim)
-        blocks = [TensorNetBlock(interaction, TensorChargeHead(width, q_dim)) for interaction in interactions]
+        embed.charge_head = TensorChargeHead(width, q_dim, charge_balance)
+        blocks = [
+            TensorNetBlock(interaction, TensorChargeHead(width, q_dim, charge_balance))
+            for interaction in interactions
+        ]
         attributes.update(q_dim=q_dim, num_charge_blocks=depth + 1, charge_channels_dim=(depth + 1) * q_dim)
     else:
         blocks = [TensorNetBlock(TensorNetInteraction(width, basis_size, group)) for _ in range(depth)]
@@ -682,10 +685,11 @@ def tensornet(dim_embedding: int = 128, num_rbf: int = 32, cutoff_sr: float = 4.
 
 def tensornet2(dim_embedding: int = 128, num_rbf: int = 32, cutoff_sr: float = 4.5,
                num_interactions: int = 2, equivariance_group: str = "O(3)",
-               include_self: bool = True, q_dim: int = 16) -> ComposableCore:
+               include_self: bool = True, q_dim: int = 16,
+               charge_balance: Literal["legacy", "damped", "uniform_prior"] = "legacy") -> ComposableCore:
     """Charge-conditioned tensor interactions with equilibrated per-layer charge taps."""
     return _tensornet(dim_embedding, num_rbf, cutoff_sr, num_interactions, equivariance_group,
-                      include_self, 0.0, q_dim)
+                      include_self, 0.0, q_dim, charge_balance)
 
 
 def tace(

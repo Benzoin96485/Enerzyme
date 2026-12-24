@@ -102,6 +102,48 @@ and in the message weights. The spherical feed-forward step uses
 ``s2_grid`` with ``quadrature: lebedev``, an explicit gated activation
 and ``s2_project``.
 
+The default ``ffn_grid_mode: swiglu`` preserves existing models.
+For a new model using a polynomial S² product, put the following
+under the DPA4 Core's ``params``.
+
+.. code-block:: yaml
+
+   ffn_so3_grid: true
+   lebedev_quadrature: true
+   ffn_grid_mode: product
+
+This selects ``norm`` harmonics and replaces
+:math:`a\,\mathrm{SiLU}(b)` by :math:`ab`. The exported recipe uses
+the ordinary grid, split, product and projection instructions in
+:doc:`recipe_spherical`. This changes predictions. The new tables are
+reconstructed from the layout and a strict load rejects the historical
+table keys. Keep the original mode for old checkpoints. See
+:ref:`dpa4-grid-witness` for the comparison with DeePMD-kit.
+
+The DPA4 preset and both supplied examples select ``inverse_rescale: degree``.
+For a custom layer list, set this under the named Core's ``params``.
+In an inline recipe the same option goes next to ``sphere_backend``.
+
+.. code-block:: yaml
+
+   sphere: {lmax: 2, mmax: 1, edge_sign: -1}
+   sphere_backend: quaternion
+   inverse_rescale: degree
+
+.. warning::
+
+   For ``mmax < lmax``, historical ``retained`` scaling breaks the rotation
+   law after lifting. Only ``degree`` applies the same multiplier to
+   every global order within a degree. See :ref:`dpa4-gain-witness`.
+
+   Reproduce an old model with its original resolved layers or set
+   ``inverse_rescale: retained`` explicitly. Omission in a custom Core
+   or inline recipe preserves the historical behavior. A named checkpoint
+   with a recognizable gain from the other convention emits a warning
+   and uses the configured mode, even with strict loading. Inline recipes
+   reconstruct the gain from configuration. Keep that file with the weights.
+   Revalidate energies and forces after changing modes.
+
 For E2Former-V3, ``roles`` divides the atoms into high and low groups.
 Hydrogens belong to the low group. With ``water: true``, supply a binary
 ``hoh_o_mask`` of the same shape as ``Za`` to include water oxygens there.
@@ -250,9 +292,11 @@ the following operations.
 ``axial_product`` aligns the spherical array with the centered atom
 position, applies the degree-one Clebsch–Gordan coefficients and the
 radius, then rotates each output path back. All blocks use the same
-atom frames within a forward call. The roll is random in training and
-zero in evaluation. Paths remain separate until ``path_mix`` applies a
-learned channel map for each output degree.
+atom frames within a forward call. At nonzero positions the roll in
+the selected chart is random in training and zero in evaluation. At
+the origin a shifted frame with fixed roll gives the linear extension
+described in :doc:`recipe_symmetry`. Paths remain separate until
+``path_mix`` applies a learned channel map for each output degree.
 
 ``neighbor_value_sum`` reads a spherical array or separate axial paths
 with channels interleaved as ``[channels_per_head, heads]``. Supply one

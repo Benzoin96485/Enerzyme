@@ -275,6 +275,8 @@ def make_template(core, cutoff, name):
             sphere_backend=core.embed.wigner.wigner_type,
             sphere_channels=core.num_channel,
         )
+        if core.embed.wigner.rotation_type != "quaternion":
+            spec["rotation_type"] = core.embed.wigner.rotation_type
     source, seed = _embedding(core, spec, tece)
     if not tece and core.tensor_basis == "cartesian":
         from .cartesian_templates import expand

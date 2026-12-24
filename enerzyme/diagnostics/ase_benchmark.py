@@ -1,0 +1,146 @@
+"""Time full ASE calculator calls on an in-memory sequence of geometries."""
+
+from contextlib import redirect_stdout
+import json
+from os import PathLike
+from pathlib import Path
+from statistics import median
+import sys
+from time import perf_counter
+
+from .._execution import deterministic_argument
+
+
+def benchmark_ase(calculator, trajectory, *, rounds=5):
+    """Measure energy and forces from a loaded calculator on consecutive ASE frames.
+
+    Pass an Enerzyme ASECalculator and an ASE-readable path, Atoms instance
+    or iterable of Atoms. Read all frames before timing. Call calculate
+    directly on each frame, retaining normal neighbor and model caches
+    across calls. The first pass checks the results outside the timed
+    rounds. Only its first calculation is timed separately.
+
+    The input calculator will hold the last results. CUDA timing synchronizes
+    at round boundaries and resets peak memory statistics for its device.
+    The peak includes other allocations in the same process.
+    """
+    import numpy as np
+    import torch
+    from ase import Atoms
+    from ase.io import read
+    from ase.io.formats import UnknownFileTypeError
+
+    if type(rounds) is not int or rounds < 1:
+        raise ValueError("Use a positive integer for rounds.")
+    if isinstance(trajectory, (str, PathLike)):
+        try:
+            frames = read(trajectory, index=":")
+        except UnknownFileTypeError as exc:
+            raise ValueError(f"Cannot recognize the trajectory format for {trajectory}.") from exc
+    elif isinstance(trajectory, Atoms):
+        frames = [trajectory]
+    else:
+        frames = list(trajectory)
+    if not frames or any(not isinstance(atoms, Atoms) or not len(atoms) for atoms in frames):
+        raise ValueError("Provide at least one nonempty ASE structure.")
+    device = torch.device(calculator.device)
+    if device.type not in ("cpu", "cuda"):
+        raise ValueError("Use a CPU or CUDA calculator.")
+    cuda = device.type == "cuda"
+
+    def sync():
+        if cuda:
+            torch.cuda.synchronize(device)
+
+    def step(atoms):
+        # The ASE property cache could otherwise skip identical geometries.
+        calculator.calculate(atoms, properties=["energy", "forces"])
+
+    sync()
+    if cuda:
+        torch.cuda.reset_peak_memory_stats(device)
+    start = perf_counter()
+    step(frames[0])
+    sync()
+    first_ms = 1000 * (perf_counter() - start)
+    for i, atoms in enumerate(frames):
+        if i:
+            step(atoms)
+        result = calculator.results
+        if ("energy" not in result or "forces" not in result or np.size(result["energy"]) != 1
+                or np.shape(result["forces"]) != (len(atoms), 3)
+                or not np.isfinite(result["energy"]).all() or not np.isfinite(result["forces"]).all()):
+            raise ValueError(f"Expected finite energy and one force vector per atom on frame {i}.")
+    times = []
+    for _ in range(rounds):
+        sync()
+        start = perf_counter()
+        for atoms in frames:
+            step(atoms)
+        sync()
+        times.append(1000 * (perf_counter() - start) / len(frames))
+    report = dict(frames=len(frames), dtype=str(calculator.dtype).removeprefix("torch."), device=str(device),
+                  first_frame_ms=first_ms, mean_ms_per_frame_by_round=times, median_ms_per_frame=median(times),
+                  warmup_frames=len(frames), neighbor_list=calculator.neighbor_list_type,
+                  cutoff=calculator.neighbor_list_cutoff, skin=calculator.neighbor_list_skin,
+                  md_edge_limit=calculator.md_edge_limit, fused_kernels=calculator.use_fused_kernels)
+    if cuda:
+        report.update(gpu=torch.cuda.get_device_name(device),
+                      peak_allocated_GiB=torch.cuda.max_memory_allocated(device) / 2**30)
+    return report
+
+
+def add_arguments(subparsers):
+    parser = subparsers.add_parser("benchmark-ase", help="time a trained ASE calculator on saved geometries",
+                                   description=__doc__)
+    parser.set_defaults(ase_parser=parser)
+    deterministic_argument(parser)
+    parser.add_argument("model_dir", help="training output with config.yaml and weights")
+    parser.add_argument("trajectory", type=Path, help="ASE-readable file, loaded into memory")
+    parser.add_argument("--device", default="cpu", help="cpu or a CUDA device")
+    parser.add_argument("--dtype", choices=("float32", "float64"), default="float64")
+    parser.add_argument("--neighbor-list", choices=("full", "full_pairs", "cutoff"), default="full")
+    parser.add_argument("--cutoff", type=float, help="positive radius in model units for --neighbor-list cutoff")
+    parser.add_argument("--skin", type=float, default=0., help="neighbor list skin in model length units")
+    parser.add_argument("--md-edge-limit", type=int, default=0)
+    parser.add_argument("--no-fused-kernels", action="store_true")
+    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--json", action="store_true", help="print a JSON report")
+    parser.add_argument("--output", type=Path, help="write a new JSON report")
+
+
+def run(args):
+    import yaml
+
+    parser = args.ase_parser
+    if args.rounds < 1:
+        parser.error("--rounds must be positive.")
+    if (args.neighbor_list == "cutoff") != (args.cutoff is not None):
+        parser.error("Use --neighbor-list cutoff and --cutoff together.")
+    if args.output and args.output.exists():
+        parser.error(f"Output already exists at {args.output}")
+    try:
+        from ..tasks.calculator import get_calculator
+
+        with redirect_stdout(sys.stderr):
+            calc = get_calculator(args.model_dir, device=args.device, dtype=args.dtype,
+                                  neighbor_list_type=args.neighbor_list, neighbor_list_cutoff=args.cutoff,
+                                  neighbor_list_skin=args.skin, use_fused_kernels=not args.no_fused_kernels,
+                                  md_edge_limit=args.md_edge_limit)
+            result = benchmark_ase(calc, args.trajectory, rounds=args.rounds)
+        if args.output or args.json:
+            text = json.dumps(result, allow_nan=False, indent=2)
+            if args.output:
+                with args.output.open("x", encoding="utf8") as file:
+                    print(text, file=file)
+            else:
+                print(text)
+        else:
+            print(f"{result['frames']} frames  {result['device']} {result['dtype']}  "
+                  f"first call {result['first_frame_ms']:.4g} ms  "
+                  f"median {result['median_ms_per_frame']:.4g} ms/frame over {args.rounds} rounds")
+            if "peak_allocated_GiB" in result:
+                print(f"Process peak  {result['peak_allocated_GiB']:.4g} GiB allocated")
+    except (OSError, ValueError, RuntimeError, TypeError, AttributeError, KeyError, ImportError, yaml.YAMLError) as exc:
+        parser.error(str(exc))
+    return 0

@@ -56,11 +56,16 @@ def wigner_D(
     alpha: torch.Tensor,
     beta: torch.Tensor,
     gamma: torch.Tensor,
+    *,
+    input_swapped: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Single-degree Wigner-D block ``(N, 2l+1, 2l+1)`` from ZYZ Euler angles."""
     _check_lmax(lval)
     alpha, beta, gamma = torch.broadcast_tensors(alpha, beta, gamma)
-    return _wigner_block(lval, alpha, beta, gamma)
+    if input_swapped is None:
+        return _wigner_block(lval, alpha, beta, gamma)
+    # D(R A) = D(A R^{-1})^T for the self-inverse chart change A.
+    return _wigner_block(lval, -gamma, -beta, -alpha, input_swapped).transpose(-2, -1)
 
 
 def _wigner_block(lval, alpha, beta, gamma, swapped=None):

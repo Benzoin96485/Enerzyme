@@ -60,6 +60,12 @@ def balanced_degree_moment(
     values: Tensor, weights: Tensor, channels_first: bool
 ) -> Tensor:
     """Weighted sum of spherical component variances, averaged over channels."""
+    # The normalization runs outside CUDA autocast, but its producer can
+    # emit half precision while the degree weights stay in FP32. Promote
+    # before squaring, both for einsum and to avoid overflowing FP16.
+    if values.dtype != weights.dtype:
+        dtype = torch.promote_types(values.dtype, weights.dtype)
+        values, weights = values.to(dtype), weights.to(dtype)
     square = values.square()
     if channels_first:
         return torch.einsum(
@@ -70,10 +76,14 @@ def balanced_degree_moment(
 
 
 def flat_rms_scale(
-    values: Tensor, weights: Tensor, eps: float, divisor: int = 1
+    values: Tensor, weights: Tensor, eps: float, divisor: int = 1, accumulate_double: bool = False
 ) -> Tensor:
     """One RMS scale over flat components with representation-dependent weights."""
-    moment = (values.square() * weights).sum(dim=-1, keepdim=True)
+    terms = values.square() * weights
+    if accumulate_double:
+        moment = terms.sum(dim=-1, keepdim=True, dtype=torch.float64).to(terms.dtype)
+    else:
+        moment = terms.sum(dim=-1, keepdim=True)
     return inverse_rms(moment / divisor if divisor != 1 else moment, eps)
 
 
@@ -108,7 +118,7 @@ def feature_norm(name: str | None, width: int) -> nn.Module | None:
 def degree_index(lmax: int) -> Tensor:
     """Degree of each component in the packed l-major order."""
     return torch.tensor(
-        [l for l in range(lmax + 1) for _ in range(2 * l + 1)], dtype=torch.long
+        [degree for degree in range(lmax + 1) for _ in range(2 * degree + 1)], dtype=torch.long
     )
 
 

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from functools import partial
 from typing import Dict, List, NamedTuple, Optional
+import warnings
 
 import torch
 from e3nn import o3
@@ -87,7 +88,7 @@ DEFAULT_LAYER_PARAMS_POLAR = [
             "scales": {"Ea": {"values": 1.0, "learnable": True}},
         },
     },
-    {"name": "PolarField"},
+    {"name": "PolarField", "params": {"electrostatics_backend": "auto"}},
     {"name": "EnergyReduce"},
     {"name": "Force"},
 ]
@@ -229,6 +230,12 @@ class _PolarPairs(NamedTuple):
 
 
 class PolarFieldLayer(BaseFFLayer):
+    """Use analytic Cartesian fields in new auto presets and replay saved kernels.
+
+    Explicit choices always take precedence. The standalone layer retains
+    its original default for custom stacks and converted publisher weights.
+    """
+
     # Prepare molecular membership and image pairs before tracing retained
     # inference, exactly as for the differentiable force training graph.
     _joint_cpu_force_inference_if_fx = True
@@ -307,10 +314,13 @@ class PolarFieldLayer(BaseFFLayer):
                 "spin_multipole",
             }
         )
-        if electrostatics_backend not in ("displaced", "analytic"):
+        if electrostatics_backend not in ("auto", "displaced", "analytic"):
             raise ValueError(f"unknown electrostatics_backend {electrostatics_backend!r}")
         self.scalar_md = scalar_md
         self.published_s_readout = published_s_readout
+        self._auto_field = electrostatics_backend == "auto"
+        if self._auto_field:
+            electrostatics_backend = "analytic"
         self.electrostatics_backend = electrostatics_backend
         if displaced_precision not in ("native", "mixed", "float64"):
             raise ValueError("displaced_precision must be native, mixed or float64")
@@ -392,11 +402,48 @@ class PolarFieldLayer(BaseFFLayer):
                     f"expected {self.potential_irreps.dim}."
                 )
         if electrostatics_backend == "analytic":
-            for sl, (mul, ir) in zip(self.potential_irreps.slices(), self.potential_irreps):
-                scales = norms[sl].reshape(mul, ir.dim)
-                if not torch.equal(scales, scales[:, :1].expand_as(scales)):
-                    raise ValueError("an equivariant field scale must be constant within each irrep")
+            self._check_field_scales(norms)
         self.register_buffer("field_feature_norms", norms)
+        # Checkpoints often lose PyTorch state_dict metadata when exported.
+        # A scalar buffer survives tensor-only exports and never participates
+        # in forward execution or introduces a device synchronization there.
+        self.register_buffer("_analytic_field", torch.tensor(electrostatics_backend == "analytic"))
+
+    def _check_field_scales(self, norms):
+        for sl, (mul, ir) in zip(self.potential_irreps.slices(), self.potential_irreps):
+            scales = norms[sl].reshape(mul, ir.dim)
+            if not torch.equal(scales, scales[:, :1].expand_as(scales)):
+                raise ValueError("an equivariant field scale must be constant within each irrep")
+
+    def _save_to_state_dict(self, destination, prefix, keep_vars):
+        super()._save_to_state_dict(destination, prefix, keep_vars)
+        destination[prefix + "_analytic_field"] = self.field_feature_norms.new_tensor(
+            self.electrostatics_backend == "analytic", dtype=torch.bool
+        )
+
+    def _load_from_state_dict(self, state_dict, prefix, *args):
+        key = prefix + "_analytic_field"
+        marker = state_dict.get(key)
+        if marker is not None and (
+            not isinstance(marker, Tensor) or marker.ndim != 0 or marker.dtype != torch.bool
+        ):
+            raise ValueError(f"{key} must be a scalar boolean")
+        if self._auto_field:
+            if marker is None and prefix + "field_feature_norms" in state_dict:
+                warnings.warn(
+                    "Unmarked PolarField checkpoint. Replaying the legacy displaced kernel, "
+                    "which may break rotation symmetry. Set electrostatics_backend explicitly "
+                    "if these weights were trained with the analytic kernel.",
+                    UserWarning, stacklevel=3,
+                )
+                self.electrostatics_backend = "displaced"
+            elif marker is not None:
+                self.electrostatics_backend = "analytic" if bool(marker) else "displaced"
+        analytic = self.electrostatics_backend == "analytic"
+        state_dict[key] = self._analytic_field.new_tensor(analytic)
+        super()._load_from_state_dict(state_dict, prefix, *args)
+        if analytic:
+            self._check_field_scales(self.field_feature_norms)
 
     def _graph_total(
         self, value: Optional[Tensor], batch: Tensor, n_graphs: int, dtype: torch.dtype

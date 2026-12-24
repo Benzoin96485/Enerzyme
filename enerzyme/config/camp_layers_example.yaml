@@ -4,6 +4,8 @@
 # species-pair tables and path MLPs. CAMPEnergyReadout is a linear map on every layer
 # but the last, and a SiLU MLP on the last layer. Enerzymette only needs
 # architecture: camp.
+# Optional CAMPRadial parameter switch_width: 1.0 tapers the path gates
+# over the final angstrom after projection. Default 0 keeps legacy gates.
 #
 # This file is a small stack for smoke tests. Table S5 widths are Core
 # presets such as water, lips-1000, aspirin, and graphene. dim_embedding is

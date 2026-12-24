@@ -31,7 +31,7 @@ change rounding and require a wider accumulator, so ``factor_contraction``
 is an algebra search candidate with a workspace estimate. A free index
 retains its position even when the result is a vector or a dyad. An
 empty scatter must retain absent parameter gradients. The regression tests
-in :file:`test/test_recipe_indexed.py` cover both operand positions,
+in :file:`test/recipes/test_recipe_indexed.py` cover both operand positions,
 multi-user barriers, rotations, force training and policy replay.
 
 During search, the local kernel substitutions form a single choice.
@@ -47,7 +47,7 @@ To inspect mathematical coverage, run the preset audit.
 
 .. code-block:: bash
 
-   python -m scripts.audit_coverage --contractions --out coverage.json
+   enerzyme audit coverage --contractions --out coverage.json
 
 The audit counts products once per checked block definition, before
 fusion. Look up the equations in ``presets.<name>.contractions``, or in
@@ -150,10 +150,10 @@ and on successive molecular dynamics frames, use
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --only grace --block-backend recipe \
+   enerzyme calibrate --only grace --block-backend recipe \
      --device cuda --dtype float32 --atoms 64 --holdout-seeds 81 102 41 63 73 113 941 1016 \
      --algebra --expected-calls 500 --repeats 10 --replay --out grace.json
-   python -m scripts.calibrate_layers --only grace --block-backend recipe \
+   enerzyme calibrate --only grace --block-backend recipe \
      --device cuda --dtype float32 --hcg-frame 0 --holdout 1 2 3 4 5 6 \
      --workspace-mib 128 --algebra --expected-calls 500 --repeats 10 --replay --out md.json
 
@@ -250,7 +250,7 @@ Edge schedules require a matching neighbor count.
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --only equiformer --block-backend recipe \
+   enerzyme calibrate --only equiformer --block-backend recipe \
        --device cuda --dtype float32 --atoms 36 --mode frozen --algebra \
        --max-variants 12 --workspace-mib 64 --expected-calls 500 \
        --repeats 8 --holdout-seeds 245 81 --replay --out local.json
@@ -408,7 +408,7 @@ To include both holdouts, run
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --only equflash --block-backend recipe \
+   enerzyme calibrate --only equflash --block-backend recipe \
        --mode train --device cuda --dtype float64 --atoms 64 --holdout-seeds 941 1016 81 \
        --replay --algebra --max-variants 7 --workspace-mib 11500 \
        --expected-calls 500 --repeats 8 --out local.json

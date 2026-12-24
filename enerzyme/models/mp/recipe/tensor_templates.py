@@ -76,6 +76,15 @@ def make_template(core, name):
     charged = name == "tensornet2"
     if charged:
         _charge_history(spec, seed, update, head, len(core.blocks), core.q_dim)
+        mode = core.embed.charge_head.charge_balance
+        if any(block.charge_head.charge_balance != mode for block in core.blocks):
+            raise ValueError("TensorNet2 expects the same charge_balance at each stage")
+        if mode != "legacy":
+            for block in (seed, update):
+                for _, op in _instructions(block["ops"], 2):
+                    # The packaged template shares a YAML sequence across stages.
+                    if op[1] == "equilibrate_charge" and len(op) == 5:
+                        op.append({"mode": mode})
         ports = (["tensor", "q", "total_charge"], ["updated", "corrected"])
     else:
         for op in update["ops"]:

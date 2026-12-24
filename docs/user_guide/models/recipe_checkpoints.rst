@@ -28,7 +28,7 @@ Use ``--core-params`` for the same Core options you set in Modelhub.
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration visnet \
+   enerzyme audit migration visnet \
        --core-params '{"num_layers":2,"vertex_type":"edge"}' \
        --export-template attention.yaml --out comparison.json
    python -m enerzyme.models.mp.recipe attention.yaml --variants --algebra
@@ -109,7 +109,7 @@ The preset's default plan stays unchanged.
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --only dimenet --block-backend recipe \
+   enerzyme calibrate --only dimenet --block-backend recipe \
        --mode train --device cpu --dtype float64 --atoms 12 --repeats 8 \
        --algebra --max-variants 12 --workspace-mib 32 --expected-calls 1000 \
        --replay --out dimenet-profile.json
@@ -151,7 +151,7 @@ grid, run
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration spookynet \
+   enerzyme audit migration spookynet \
        --core-params '{"num_modules":2,"use_efa":true,"efa_lebedev_num":50}' \
        --export-template spooky_efa.yaml --out comparison.json
 
@@ -184,7 +184,7 @@ in its two layers, run
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration grace \
+   enerzyme audit migration grace \
        --core-params '{"preset":"2L-L"}' \
        --export-template grace_2l.yaml --out comparison.json
    python -m enerzyme.models.mp.recipe grace_2l.yaml --variants --algebra
@@ -209,7 +209,7 @@ For example, to examine a hydrogen, carbon and oxygen model, run
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration equireann \
+   enerzyme audit migration equireann \
        --core-params '{"elemental":true,"atomic_numbers":[1,6,8]}' \
        --export-template orbital.yaml --out comparison.json
 
@@ -229,7 +229,7 @@ the three residual styles and sequential updates. For example, run
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration dpa3 \
+   enerzyme audit migration dpa3 \
        --core-params '{"nlayers":3,"sequential_update":true,"a_compress_rate":2,"n_multi_edge_message":2}' \
        --export-template repflow.yaml --out comparison.json
    python -m enerzyme.models.mp.recipe repflow.yaml --variants --algebra
@@ -268,6 +268,15 @@ farther. Use the matching ``AtomicStateEmbedding`` fields and radial family.
   ``electronic_state``. The
   :download:`polar quadrature example <../../../enerzyme/config/recipes/polar_quadrature.yaml>`
   combines degree projections, SO(2) orders and a Lebedev product.
+
+Run ``enerzyme certify enerzyme/config/hyff_layers_example.yaml --symmetry 'E(3)' --permutation``
+from a source checkout to inspect Mol-Flash. The source check follows
+each species expert to the shell that owns it. For the Pro variants
+it checks the shared polar and antipodal tables, signed orders and
+per-degree gates. A product of two fields of maximum degree :math:`L`
+has degree at most :math:`2L`. Projection onto degree :math:`L` needs a
+quadrature exact through :math:`3L`. The source result assumes the
+ideal rule. Use numerical checks for the stored tables and arithmetic.
 
 Exporting vector and Cartesian updates
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -466,7 +475,7 @@ representative graph sizes before selecting a rewrite.
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --only nequip --block-backend recipe \
+   enerzyme calibrate --only nequip --block-backend recipe \
        --mode train --algebra --atoms 48 --reference float64 --out nequip.json
 
 ALIGNN and CHGNet

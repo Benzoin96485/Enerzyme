@@ -41,7 +41,7 @@ Optional dependencies
 Not every contributor needs all optional stacks. Install only what your change touches:
 
 - **PhysNet parity tests** — TensorFlow 1.x compatibility mode and the reference PhysNet package
-- **XPaiNN** — :code:`XequiNet` and its transitive deps
+- **XPaiNN** — :ref:`the compatible XequiNet revision and dependencies <xpainn-install>`
 - **PLUMED workflows** — :code:`py-plumed` and a PLUMED-enabled build
 - **QM annotation** — TeraChem executable/license, RDKit formal charges
 - **Bond assignment** — QuantumPDB-style PDB inputs and template SDFs
@@ -72,6 +72,9 @@ CLI and command wrappers
 - :code:`collect` → :code:`enerzyme/collect.py` (:code:`FFCollect`)
 - :code:`annotate` → :code:`enerzyme/annotate.py` (:code:`QMAnnotate`)
 - :code:`bond` → :code:`enerzyme/bond/bond.py`
+- :code:`certify` → :code:`enerzyme/certification/` for single structures and frame collections
+- :code:`precision` → :code:`enerzyme/models/mp/rotation_precision.py` for inference selection and replay
+- :code:`audit`, :code:`benchmark`, :code:`pretrained` and :code:`examples` → :code:`enerzyme/diagnostics/`
 - :code:`listen` / :code:`request` / :code:`kill` → :code:`enerzyme/listen.py`, :code:`enerzyme/request.py`, HTTP shutdown helper in :code:`cli.py`
 
 Core packages
@@ -207,6 +210,7 @@ Follow an operation from a layer or typed block to an execution decision. Check 
    developer_spherical
    developer_fusion
    developer_precision
+   developer_certification
 
 **Tracking dependencies through multiple layers**
 
@@ -223,7 +227,7 @@ effects, dynamic energy collectors and instrumented layers act as barriers.
 Execution repeats the checks and publishes the two outputs at the
 original positions, preserving field insertion order.
 
-``scripts/bench_layer_fusion.py --interleave-dipole`` places the dipole
+``scripts/benchmarks/compiler/bench_layer_fusion.py --interleave-dipole`` places the dipole
 between electrostatics and dispersion in both models. The benchmark
 checks the dipole and both atomic energies in addition to total energy,
 forces and gradients. See ``recipe_contractions.json`` for the three
@@ -317,103 +321,77 @@ Testing strategy
 Test layout
 ^^^^^^^^^^^
 
-Tests live in :code:`test/`:
+Start in the repository root. Tests are grouped under ``test/`` by
+the question they answer. For a particular architecture, filter by
+name across suites, for example ``python -m pytest test -k equiformer_v3``.
 
-- :code:`test_scatter.py` — :code:`torch_scatter` equivalence (CPU/GPU parametrized)
-- :code:`test_spookynet.py` — SpookyNet layer and forward tests
-- :code:`test_physnet.py` — PhysNet parity against reference TensorFlow implementation (heavy optional stack)
-- :code:`test_equiformer.py` — Equiformer forward smoke, feature mode, SO(3) energy/force checks
-- :code:`test_equiformer_readout.py` — 0e extract, :code:`two_layer` SimpleReadout, GraphAttention readout
-- :code:`test_equiformer_parity_*.py` — numerical parity vs vendored upstream Equiformer
-  (ops / Core latent incl. feature ``get_output`` / direct E·F / grads /
-  feature-mode + GraphAttention readout; no training loop; production
-  :code:`SimpleReadout` Dense MLP is not LinearRS-parity)
-- :code:`test_escn_parity_*.py` — numerical parity vs vendored fairchem v1 eSCN (SO3 ops / Message+Layer blocks; injected edge frames)
-- :code:`test_equiformer_v2_core.py` — EquiformerV2 shapes, SimpleReadout contract, build_model E/F, SO(3) scalar invariance
-- :code:`test_equiformer_v2_parity_*.py` — numerical parity vs vendored EquiformerV2 upstream (SO2 conv / LinearV2 / norms / FFN / TransBlockV2)
-- :code:`test_equiformer_v3_core.py` — EquiformerV3 shapes, SimpleReadout contract, build_model E/F, SO(3) scalar invariance, YAML smoke, force finite-difference conservation / Wigner autograd
-- :code:`test_equiformer_v3_parity_*.py` — numerical parity vs vendored EquiformerV3 upstream (MergeLN / SO2Linear / envelope / FFN / TransBlockV3); SwiGLU-S² ``_mem`` vs eager consistency
-- :code:`test_e2former_core.py` — E2Former shapes, build_model E/F, SO(3) / translation checks, top-K truncation
-- :code:`test_e2former_wigner6j.py` — Wigner-6j TP vs vanilla forward (orders 1–2)
-- :code:`test_e2former_parity_ops.py` — E2Former Wigner-6j / SO2 TP numerical parity vs vendored UBio-MolFM fixtures
-- :code:`test_e2former_v2_core.py` — E2Former-V2 SO2 attention shapes, build_model E/F, SO(3) / translation, YAML smoke
-- :code:`test_e2former_so2_tp.py` — EAAS / SO2 TP shapes, rotation equivariance, Triton PyTorch fallback
-- :code:`test_e2former_triton_parity.py` — QK index convention / CPU fallback guards; CUDA Triton vs PyTorch parity (skipped without GPU)
-- :code:`test_e2former_lsr_core.py` — E2Former-LSR shapes, kmeans/precomputed fragments, bipartite graph batch isolation, build_model E/F, SO(3) / translation, YAML smoke
-- :code:`test_dpa3_ops.py` — DPA3 polynomial / exponential gates, SiLUT join, symmetrizer, angle pairs, residual combiners
-- :code:`test_dpa3_core.py` — DPA3 registration / YAML smoke, rotation / inversion / translation / permutation, batch isolation, build_model E/F, force finite-difference conservation
-- :code:`test_dpa4_core.py` — DPA4 shapes, registration / YAML smoke, geometry autograd, SO(3) scalar invariance, build_model E/F, force finite-difference conservation
-- :code:`test_dpa4_parity_ops.py` — DPA4 indexing / C³ envelope / SO2Linear / envelope-gated softmax algebraic checks (no runtime deepmd dependency)
-- :code:`test_dpa4c_ops.py` — DPA4C degree profile, Cartesian harmonics, STF isometry, raw Bessel, pair FiLM bounds, Gram isometry, residual fitting head
-- :code:`test_dpa4c_core.py` — DPA4C registration / YAML smoke, rotation / inversion / translation / permutation, batch isolation, calibration, build_model E/F, force finite-difference conservation
-- :code:`test_tace_core.py` — TACE registration / YAML smoke, spherical+Cartesian feature shapes, build_model E/F
-- :code:`test_tace_spherical_ops.py` — CGTP path / scatter TP / CgtpACE smoke
-- :code:`test_tace_cartesian_ops.py` — cartnn ICTD / harmonics / Cartesian contraction smoke
-- :code:`test_tace_parity_ops.py` — TACE spherical / Cartesian numerical parity vs vendored tace v0.1.0 fixtures
-- :code:`test_tece_core.py` — TECE registration / YAML smoke, feature shapes, build_model E/F, ECE/RRA flag sensitivity
-- :code:`test_equflash_core.py` — EquFlash irrep schedule, XPLOR / Bessel flavor, registration, SO(3) feature equivariance, build_model E/F and finite-difference forces
-- :code:`test_equflash_v2_core.py` — EquFlashV2 registration, bilinear-gate equivariance, rotation, and energy/force finite difference
-- :code:`test_tece_ops.py` — WignerD / LayoutTransform / uvSO2Linear / SO2Gate / ComplexProductBasis / RRA path smoke
-- :code:`test_so3_wigner_backend.py` — shared e3nn/Jd Wigner-D backend (packed orthogonality, SO3_Rotation / fused / DPA4 quaternion adapters, high-l smoke)
-- :code:`test_so3_grid.py` — unified flat lat–long :code:`SO3Grid` / :code:`S2GridProjector` protocol (roundtrip, Lebedev duck-type, grid table)
-- :code:`test_dimenet_ops.py` — DimeNet envelope / Bessel flavor / SBF / triplets / bilinear interaction
-- :code:`test_dimenet_core.py` — DimeNet registration / YAML smoke, hierarchical features, SO(3) invariance, build_model E/F conservation
-- :code:`test_dimenet_parity_ops.py` — numerical parity vs PyG original DimeNet (not ++); energy uses PyG angles at atom ``i``; production Core uses paper angles at ``j``
-- :code:`test_dimenetpp_core.py` — DimeNet++ registration / YAML smoke, hierarchical features at ``out_emb_size``, SO(3) invariance, build_model E/F, pair graph with no triplets
-- :code:`test_dimenetpp_parity_ops.py` — numerical parity of ``DimeNetPPInteractionBlock`` vs PyG ``InteractionPPBlock`` (all-edge down-projection, then triplet gather), including an empty triplet list
-- :code:`test_gemnet_ops.py` — GemNet Bessel flavor, reverse edges, receiver triplets, dihedral quadruplets, two-cutoff central bonds, real harmonics, bilinear aggregation
-- :code:`test_gemnet_core.py` — GemNet-T/Q registration, hierarchical features, rotation / inversion / translation, batch isolation, build_model energy and conservative forces, example YAML cutoffs
-- :code:`test_gemnet_oc_ops.py` — GemNet-OC scaled Gaussian, neighbor cap, canonical-half symmetrization, mixed-image triplets, legendre outer product, periodic quadruplet images
-- :code:`test_gemnet_oc_core.py` — GemNet-OC registration / YAML smoke, isolated atom, rotation / inversion / translation / edge order, batch isolation, neighbor cap, build_model energy and conservative forces
-- :code:`test_m3gnet_ops.py` — M3GNet spherical Bessel (``l = 0`` closed form, zero at the cutoff), ``r_ik`` joint basis, receiver triplets including periodic images, gated MLP
-- :code:`test_m3gnet_core.py` — M3GNet registration / YAML smoke, three-body cutoff, rotation / inversion / translation / edge order, batch isolation, build_model energy and conservative forces
-- :code:`test_mattersim_ops.py` — Graphormer segment softmax, centrality sum, post-softmax polynomial mask
-- :code:`test_mattersim_core.py` — MatterSim registration / aliases / YAML smoke, M3GNet reduction when attention and centrality are off, attention cutoff, rotation / inversion / translation / edge order, batch isolation, build_model energy and conservative forces
-- :code:`test_chgnet_ops.py` — CHGNet Fourier order, gemnet smooth Bessel, undirected bonds including periodic images, bond-graph cutoff, gated MLP layer norm
-- :code:`test_chgnet_core.py` — CHGNet registration / YAML smoke, bond cutoff, charge latent, rotation / inversion / translation / edge order, batch isolation, build_model energy, magmom, and conservative forces
-- :code:`test_alignn_ops.py` — ALIGNN Gaussian width ``1/Δ``, directed line graph and cosines, periodic images, per-channel edge gate, code versus paper layer order
-- :code:`test_alignn_core.py` — ALIGNN registration / YAML smoke, when angles reach the atoms, rotation / inversion / translation / edge order, batch isolation, envelope, build_model energy and conservative forces including a finite difference
-- :code:`test_spinconv_ops.py` — SpinConv Gaussian width ``σ = 3Δ``, symmetric neighbor cap, equivariant edge frame, leaf and cutoff frames, latitude mass under a roll, longitude pool versus a reflection
-- :code:`test_spinconv_core.py` — SpinConv registration / YAML smoke, angles at fixed bond lengths, rotation / translation / edge order, inversion sensitivity, batch isolation, pair-distance scale, build_model energy and autograd forces
-- :code:`test_et_ops.py` — ET neighbor embedding, attention versus the TorchMD-Net formula, vector cutoff, self pairs
-- :code:`test_et_core.py` — ET registration / aliases / YAML smoke, rotation / inversion / translation / edge order, batch isolation, neighbor embedding, build_model energy, dipole, and conservative forces
-- :code:`test_quinnet_ops.py` — QuinNet six-term mix, sender scatter of five-body II, distance-influence filters
-- :code:`test_quinnet_core.py` — QuinNet registration / aliases / YAML smoke, rotation / inversion / translation / edge order, batch isolation, neighbor embedding, build_model energy, dipole, and conservative forces
-- :code:`test_freecg_ops.py` — FreeCG four CG paths, group weights, 1.5-group channel roll, rotation and reflection, zero-vector match to ViSNet
-- :code:`test_freecg_core.py` — FreeCG registration / aliases / YAML smoke, rotation / reflection / edge order, batch isolation, build_model energy, dipole, and conservative forces
-- :code:`test_visnet_lsrm_ops.py` — ViSNet-LSRM fragment radius graph, Z-weighted centers, bipartite block rotation
-- :code:`test_visnet_lsrm_core.py` — ViSNet-LSRM registration / YAML smoke, precomputed and k-means fragments, batch isolation, rotation / translation, build_model energy, dipole, and conservative forces
-- :code:`test_tensornet_ops.py` — TensorNet decomposition, skew roundtrip, traceless outer product, O(3) product, TorchMD-Net pure-PyTorch op parity
-- :code:`test_tensornet_core.py` — TensorNet registration / YAML smoke, self pairs, charge scale, rotation / inversion / translation / edge order, batch isolation, periodic image, build_model energy, dipole head, and conservative forces
-- :code:`test_tensornet2_ops.py` — neutral charge equilibration, AIMNet damping, weighted Coulomb, reaction field, charge-conditioned message, fixed ZBL pair
-- :code:`test_tensornet2_core.py` — TensorNet2 registration / YAML smoke, per-channel charge sum, rotation / inversion / batch isolation, build_model energy and conservative forces
-- :code:`test_facto_ops.py` — FACTO cutoff derivative, Gaussian window, descriptor table, and algebraic attention / feedback / injection / transport reductions
-- :code:`test_facto_core.py` — FACTO registration / YAML smoke, isolated-atom head, batch isolation, rotation / inversion / translation, force finite-difference conservation
-- :code:`test_grace_ops.py` — GRACE Chebyshev / spherical Bessel / cutoff, channel-aligned CG equivariance, Finnis–Sinclair powers, linear density head
-- :code:`test_grace_core.py` — GRACE registration / YAML smoke, preset table, batch isolation, 2L message ablation, rotation / inversion / translation, force finite-difference conservation, SimpleReadout contract
-- :code:`test_cace_ops.py` — CACE monomials, invariant counts, two-body dot-product identity, rotation / inversion of the contraction, per-shell radial mix
-- :code:`test_cace_core.py` — CACE registration / YAML smoke, cacefit preset widths, batch isolation, scalar-message ablation, rotation / inversion / translation, force finite-difference conservation, SimpleReadout contract
-- :code:`test_camp_ops.py` — CAMP Chebyshev on ``r/rc``, species-pair envelope, supplement moment rules, dyad contraction, one-neighbor atomic moment
-- :code:`test_camp_core.py` — CAMP registration / YAML smoke, Table S5 widths, batch isolation, edge order, rotation / inversion / translation, force finite-difference conservation, SimpleReadout on the last layer
-- :code:`test_geodite_ops.py` — polynomial envelope, covalent attenuation, radial window, screened ZBL pair formula, Geodite spherical harmonics, vector rejection, zero-basis isolated match
-- :code:`test_geodite_core.py` — Geodite registration / YAML smoke, published widths, batch isolation, isolated-atom energy, rotation / inversion / translation, force finite-difference conservation
-- :code:`test_so3krates_core.py` — So3krates shapes, SimpleReadout contract, build_model E/F, SO(3) energy/force checks
-- :code:`test_so3krates_parity_ops.py` — numerical parity vs vendored So3krates-torch (SH / L0 / FilterNet / attention / interaction)
-- :code:`test_so3lr.py` — SO3LR priors (ZBL / erf-Coulomb / TS–QDO), readouts, and :code:`architecture: so3lr` build_model smoke test
-- :code:`test_efa.py` — ERoPE / Lebedev / EFABlock, batch isolation, :code:`efa` / :code:`so3lr_efa` / SpookyNet :code:`use_efa` smoke tests
-- :code:`test_sphere_sample_readout.py` — SphereSampleReadout shapes / scalar invariance smoke
-- :code:`test_extractor.py` — fragment extraction: single C–C bonds stay capped when the search reaches a carbon by two routes (e.g. around a ring)
-- :code:`test_scatter_speed.py` — performance-oriented scatter checks
+.. list-table::
+   :header-rows: 1
+   :widths: 31 69
 
-Suggested commands
-^^^^^^^^^^^^^^^^^^
+   * - Directory under ``test/``
+     - What to check
+   * - ``operators``, ``physics``
+     - Shared tensor operations, geometry, physical priors, devices and derivatives.
+   * - ``models``, ``model_ops``
+     - Native model inputs, parameter ownership and architecture-specific kernels.
+   * - ``recipes``, ``recipe_models``
+     - Language contracts and standalone programs with independent parameter layouts.
+   * - ``bindings``
+     - Execution on the same trained parameters through a named and a recipe Core.
+   * - ``certification``
+     - Representation laws, gradient consistency, rotation enclosures, roundoff, risk and precision replay.
+   * - ``compiler``
+     - Rewrite guards, calibration, compiled derivatives, profiling and CLI examples.
+   * - ``compatibility``, ``parity``
+     - Historical checkpoints, converted weights and comparisons with upstream implementations.
+   * - ``data``, ``training``, ``dynamics``
+     - Data preparation, distributed jobs, optimizers, simulation and calculators.
+
+Use ``test/helpers`` for shared builders and ``test/fixtures`` for
+test records and independent references. Keep historical benchmark
+records tied to the revision that produced them. Use the installed
+``enerzyme`` commands for repeatable user workflows. Source-only
+benchmarks, pinned upstream controls and fixture generators live in
+``scripts/``. See the :download:`source tools index <../scripts/README.md>`
+and the :download:`test index <../test/README.md>`.
+
+Choose the smallest relevant check
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 .. code-block:: bash
 
-    python -m pytest test/test_scatter.py -q
-    python -m pytest test/test_spookynet.py -q
+    python -m pytest -q test/operators/test_scatter.py
+    python -m pytest -q test/compiler/test_diagnostics.py test/certification/test_certification.py
+    python -m pytest -q test/recipes test/bindings
+    python -m pytest -q -rs test
 
-PhysNet parity tests require TensorFlow and the external PhysNet reference code — skip unless you are modifying PhysNet layers.
+Use ``-rs`` to inspect skips for hardware, optional software and external
+weights. The Arb tests require :doc:`the certification extra <getting_started/installation>`.
+PhysNet parity uses an additional TensorFlow stack. For GPU comparisons
+keep precision, batch, weights and random draws fixed and report the
+actual device. Include a separate CPU reference where available.
+
+Audit a compiler change
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. code-block:: bash
+
+    enerzyme audit presets --backend recipe schnet painn
+    enerzyme audit layers --plans --only schnet
+    enerzyme audit rewrites --family named --max-variants 4 schnet
+    enerzyme audit contracts --cases cases.csv > contracts.csv
+
+Read the per-instruction counts in ``contracts.csv`` and the individual
+signatures in ``cases.csv``. See :doc:`developer_certification` for an
+example of reading the output contracts and testing a counterexample.
+A bounded search can miss reachable candidates. For a numerical
+discrepancy, retain the smallest failing configuration, input, seed,
+dtype and checkpoint identity. Compare eager and compiled implementations
+with the same parameter and input order before attributing an effect to
+the original architecture. For user-facing checks see
+:doc:`user_guide/models/recipe_certification` and
+:doc:`user_guide/operations/performance`.
 
 What to add for a PR
 ^^^^^^^^^^^^^^^^^^^^

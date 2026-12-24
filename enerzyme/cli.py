@@ -1,13 +1,36 @@
 import argparse
-from .utils.base_logger import logger
+import sys
+
+from ._execution import deterministic_argument, execution
 
 
 def get_parser():
     parser = argparse.ArgumentParser(
-        description="Enerzyme cli",
+        prog="enerzyme",
+        description="Train, inspect and run interatomic potentials.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     subparsers = parser.add_subparsers(title="Valid subcommands", dest="command")
+    from .certification.cli import add_arguments
+    from .diagnostics.ase_benchmark import add_arguments as add_ase_benchmarks
+    from .diagnostics.audit import add_arguments as add_audits
+    from .diagnostics.benchmark import add_arguments as add_benchmarks
+    from .diagnostics.examples import add_arguments as add_examples
+    from .diagnostics.pretrained import add_arguments as add_pretrained
+
+    add_arguments(subparsers)
+    add_audits(subparsers)
+    add_benchmarks(subparsers)
+    add_ase_benchmarks(subparsers)
+    add_examples(subparsers)
+    add_pretrained(subparsers)
+    subparsers.add_parser("recipe", help="inspect a recipe, its rewrites and source contracts")
+    subparsers.add_parser("calibrate", help="measure and validate layer fusions on a workload")
+    subparsers.add_parser("diagnose", help="diagnose conditioning and individual compiler rewrites")
+    terachem = subparsers.add_parser("collect-terachem", help="convert existing TeraChem labels into a pickle")
+    terachem.add_argument("manifest", help="JSON list of file groups relative to this manifest")
+    terachem.add_argument("--output", required=True, help="new Datahub pickle file")
+    terachem.add_argument("--charge", type=int, help="total charge of each structure")
 
     parser_train = subparsers.add_parser(
         "train",
@@ -38,6 +61,9 @@ def get_parser():
     parser_predict.add_argument('-mc', '--model_config_path', type=str, default=None,
         help='the model configuration file'
     )
+    parser_predict.add_argument("--precision-policy",
+        help="apply an enerzyme precision --test-mode report to one active potential, one graph at a time")
+    deterministic_argument(parser_predict)
 
     parser_simulate = subparsers.add_parser(
         "simulate",
@@ -170,6 +196,8 @@ def get_parser():
         help='the url of the server to shutdown')
 
     args = parser.parse_args()
+    if args.command is None:
+        parser.print_help()
     return args
 
 
@@ -189,7 +217,8 @@ def predict(args):
         output_dir=args.output_dir,
         config_path=args.config_path,
         model_config_path=args.model_config_path,
-        simple_predict=args.simple_predict
+        simple_predict=args.simple_predict,
+        precision_policy=args.precision_policy,
     )
     molpredict.predict()
 
@@ -293,11 +322,64 @@ def kill(args):
 
 
 def main():
+    if sys.argv[1:2] == ["recipe"]:
+        from .models.mp.recipe.__main__ import main as inspect_recipe
+        return inspect_recipe(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] in ("calibrate", "diagnose"):
+        import yaml
+        try:
+            if sys.argv[1] == "calibrate":
+                from .diagnostics.calibration import main as run_check
+            else:
+                from .diagnostics.numerics import main as run_check
+            return run_check(sys.argv[2:]) or 0
+        except (ValueError, OSError, TypeError, KeyError, RuntimeError, ImportError, yaml.YAMLError) as exc:
+            argparse.ArgumentParser(prog=f"enerzyme {sys.argv[1]}").error(str(exc))
     args = get_parser()
+    with execution(getattr(args, "deterministic", False)):
+        return _dispatch(args)
+
+
+def _dispatch(args):
+    if args.command is None:
+        return 0
+    if args.command == "collect-terachem":
+        from .data.terachem import convert_manifest
+        try:
+            rows = convert_manifest(args.manifest, args.output, args.charge)
+        except (ValueError, OSError, TypeError, KeyError) as exc:
+            argparse.ArgumentParser(prog="enerzyme collect-terachem").error(str(exc))
+        print(f"Wrote {len(rows)} structures to {args.output}")
+        return 0
+    if args.command == "audit":
+        from .diagnostics.audit import run
+        return run(args)
+    if args.command == "benchmark":
+        from .diagnostics.benchmark import run
+        return run(args)
+    if args.command == "benchmark-ase":
+        from .diagnostics.ase_benchmark import run
+        return run(args)
+    if args.command == "examples":
+        from .diagnostics.examples import run
+        return run(args)
+    if args.command == "pretrained":
+        from .diagnostics.pretrained import run
+        return run(args)
+    if args.command in ('certify', 'precision'):
+        from .certification.cli import run
+        return run(args)
+    from .utils.base_logger import logger
+
     if args.command == 'train':
         train(args)
     elif args.command == 'predict':
-        predict(args)   
+        try:
+            predict(args)
+        except (ValueError, OSError, RuntimeError) as error:
+            if not args.precision_policy:
+                raise
+            argparse.ArgumentParser(prog="enerzyme predict").error(str(error))
     elif args.command == 'simulate':
         simulate(args)
     elif args.command == 'collect':
@@ -323,4 +405,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

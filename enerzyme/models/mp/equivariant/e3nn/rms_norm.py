@@ -93,13 +93,19 @@ class EquivariantRMSNormSH(nn.Module):
                 f"feature width {features.shape[-1]} != irreps.dim {self.feature_width}"
             )
         values = features
+        # Both reductions influence every output component. FP32 summation
+        # order in a fused CPU force loss can move the readout gradients.
+        # Keep the products, centered features and inverse RMS in their
+        # original precision, widening only the two accumulators.
+        wide = features.device.type == "cpu" and features.dtype == torch.float32
         if self.centering and self.scalar_index.numel():
             scalars = values.index_select(-1, self.scalar_index)
-            scalars = scalars - scalars.mean(dim=-1, keepdim=True)
+            mean = (scalars.double() if wide else scalars).mean(dim=-1, keepdim=True)
+            scalars = scalars - mean.to(scalars.dtype)
             centered = values.clone()
             centered[..., self.scalar_index] = scalars
             values = centered
-        scale = flat_rms_scale(values, self.balance_weight, self.eps)
+        scale = flat_rms_scale(values, self.balance_weight, self.eps, accumulate_double=wide)
         if self.affine:
             scale = scale * self.affine_weight[self.affine_index]
         out = values * scale

@@ -18,6 +18,7 @@ from .rope import (
     apply_rotary_position_embedding,
     calculate_rotary_position_embedding,
     frequency_init,
+    isotropic_efa_aggregate,
     linear_efa_aggregate,
 )
 
@@ -37,6 +38,7 @@ __all__ = [
     "calculate_rotary_position_embedding",
     "efa_input_fields",
     "frequency_init",
+    "isotropic_efa_aggregate",
     "lebedev_quadrature",
     "lebedev_tensors",
     "linear_efa_aggregate",

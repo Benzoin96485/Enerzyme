@@ -175,7 +175,7 @@ projection. An explicit path list must populate every declared slot.
    spec=enerzyme/config/recipes/channel_mixing.yaml
    python -m enerzyme.models.mp.recipe "$spec" --contractions
    python -m enerzyme.models.mp.recipe "$spec" --variants --algebra
-   python -m scripts.calibrate_layers --recipe "$spec" --device cpu --atoms 32 \
+   enerzyme calibrate --recipe "$spec" --device cpu --atoms 32 \
        --algebra --repeats 8 --expected-calls 500 --replay --holdout-seeds 295 81 \
        --out local.json
 
@@ -204,19 +204,28 @@ The same layout can be supplied by an embedding on edges.
 periodic image offsets. Keep all edge features in this order. The
 short-range field ``cutoff_values_sr`` belongs to a different index set.
 XequiNet evaluates its cosine on every supplied edge, so truncating the
-list can change predictions. Install XequiNet to use ``XPaiNNEmbedding``.
+list can change predictions. Use the :ref:`compatible XequiNet version <xpainn-install>`
+for ``XPaiNNEmbedding``.
 Its ``edge_irreps`` parameter selects the emitted harmonic layout.
 
 * ``irreps_scale`` accepts one weight per row or one per irrep copy.
 * ``irreps_dot`` contracts matching copies from two identical layouts.
   ``irreps_norm`` returns the length of each copy. Its optional
   ``component_shift`` precedes the norm and ``offset`` follows it.
-  The xPaiNN example reproduces its small component shift. Omit the
-  shift for a strictly invariant norm.
+  The XPaiNN example reproduces its small component shift. See the
+  :ref:`value bound and derivative counterexample <eq-ir-norm>`.
+  For a smooth invariant gate use
+  ``[length, irreps_norm, v_map, {smoothing: 1.0e-5, offset: -1.0e-5}]``.
+  For a second invariant example see
+  :download:`moment_normalization.yaml <../../../enerzyme/config/recipes/moment_normalization.yaml>`.
+  It applies a sigmoid to the unshifted lengths and scales each complete
+  copy before taking a dot product.
 * ``irreps_batch_norm`` applies e3nn batch normalization to packed features.
   ``irreps_shifted_layer_norm`` centers even scalars, normalizes each row by
   the root mean square of its irrep lengths and learns one weight per copy.
   It accepts the same two shifts as ``irreps_norm``. Use ``{}`` for zero shifts.
+  Set ``{smoothing: 0.0031622776601683794}`` to add :math:`10^{-5}` to
+  the mean square before taking the reciprocal root.
 * ``index_add_receiver`` preserves the autograd path on an empty graph.
   An optimizer can treat a zero gradient differently from a missing one.
   In ``[atoms, index_add_receiver, scalar, x]``, accumulation starts from
@@ -263,8 +272,11 @@ For a bond-centered grid, declare ``spin_grid`` with ``latitude``,
 ``longitude`` and ``max_neighbors``. The symmetric cap retains both
 directions if either endpoint selects a pair. The resulting ordered
 edges are the domain of the bond state, including its radial input.
-The ``spin_frame`` table holds the detached interpolation weights and
-indices for one update. For example, with 32 input channels this
+By default ``spin_frame`` holds the detached weights and indices.
+For a differentiable projection on each open branch, use
+``spin_grid: {latitude: 16, longitude: 12, max_neighbors: 40, angular_smoothing: 1.0e-4}``.
+See :ref:`SpinConv interpolation <spin-projection-response>` for the change in model predictions.
+With 32 input channels this
 convolution uses four groups.
 
 .. code-block:: yaml
@@ -319,14 +331,58 @@ Each output has ``C`` channels. The radial MLP supplies ``3C`` weights.
   ``irreps_unpack`` gives one output per packed term, with the magnetic
   axis before channels for nonzero degrees.
 
+.. _equflashv2-gate-witness:
+
+EquFlashV2 layouts and checkpoints
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 Keep ``copy_major: true`` for new networks. It reads one complete copy
-of the higher degrees at a time. The native EquFlashV2 preset retains its
-historical split for checkpoint compatibility. To match that layout,
-set ``copy_major: false`` in the shared ``&split`` mapping. With several
-higher degrees, the historical split mixes components across degrees
-and can change the energy under rotation. To match the recipe from the
-native Core, set ``copy_major: true`` in both ``nonlinear_kwargs`` and
-``ff_nonlinear_kwargs``.
+of the higher degrees at a time. The EquFlashV2 preset enables this in
+both ``nonlinear_kwargs`` and ``ff_nonlinear_kwargs``.
+
+.. warning::
+
+   The historical split mixes components across degrees and can change
+   the energy under rotation. To reproduce old weights, use the settings
+   from training. A custom Core with these options omitted uses the
+   historical split. Select ``copy_major: false`` in the shared ``&split``
+   mapping for the corresponding inline recipe. A named gate spanning
+   multiple higher degrees warns on missing or mismatched layout metadata.
+   Loading weights uses the configured split. Recheck energies and forces
+   when switching layouts.
+
+Compare the two factorizations with a single-degree control
+
+.. code-block:: console
+
+   python -m scripts.audits.check_equflashv2_gate
+   python -m scripts.audits.check_equflashv2_gate --ggnn /path/to/GGNN
+
+Use a trusted checkout of
+`SamsungDS/GGNN at a25dfa4 <https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/nonlinears.py#L217-L266>`_
+with its e3nn and cuEquivariance dependencies for the second command.
+The script loads the upstream gate directly. The official linear layer
+targets a degree-sorted input and the gate splits the multiplicity axis
+of each degree. Enerzyme emits two consecutive copies. The two correct
+splits recover both input factors exactly. The test records them at the
+tensor product and measures each gate's relative equivariance residual
+using its own output representation. The product output widths can differ.
+
+With two channels each of ``0e``, ``1o`` and ``2e``, the relative rotation
+residual was :math:`1.04` for the historical Enerzyme split and below
+:math:`2\times10^{-15}` for the official CPU reference gate and the
+corrected split in double precision. Removing ``2e`` makes both layouts
+agree. This experiment tests the gate in isolation.
+
+The checker traces each output separately. For higher blocks of
+flattened widths :math:`w_j`, write :math:`s_j=\sum_{i<j}w_i` and
+:math:`W=\sum_i w_i`. After removing scalars, factor
+:math:`k\in\{0,1\}` starts block :math:`j` at
+:math:`kW+s_j` in copy-major order. The legacy start is
+:math:`2s_j+kw_j`. A change in degree or magnetic index violates the
+rotation rule. A parity mismatch violates inversion. The leading scalar
+outputs are independent of this choice. Switching layouts can change
+predictions even with identical parameter tensors.
 
 Spherical cluster expansions
 -----------------------------

@@ -12,7 +12,7 @@ Modelhub:
       build_params:
         dim_embedding: 48
         num_rbf: 8
-        max_Za: 94
+        max_Za: 86  # Last element in NuclearEmbedding's electron table
         cutoff_sr: 6.0
         cutoff_fn: polynomial
       layers:

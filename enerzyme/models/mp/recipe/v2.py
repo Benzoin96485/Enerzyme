@@ -85,10 +85,13 @@ def geometry_ports(spec):
     if "multipoles" in spec:
         options = spec["multipoles"]
         _require(
-            isinstance(options, dict) and set(options) - {"charges", "backend"} == {"cutoff"}
+            isinstance(options, dict) and set(options) - {"charges", "backend", "switch_width"} == {"cutoff"}
             and _positive(options["cutoff"]) and type(options.get("charges", False)) is bool
+            and type(options.get("switch_width", 0)) in (int, float)
+            and 0 <= options.get("switch_width", 0) <= options["cutoff"]
             and options.get("backend", "auto") in ("auto", "dense", "sparse"),
-            "multipoles needs a positive cutoff, optional boolean charges and auto, dense or sparse backend",
+            "multipoles needs a positive cutoff, 0 <= switch_width <= cutoff, optional boolean charges "
+            "and auto, dense or sparse backend",
         )
         components = 4 if options.get("charges") else 3
         ports["field_operator"] = Port("operator", f"multipole:{components}", 1)
@@ -179,6 +182,12 @@ def check_options(spec):
     if "harmonics_sign" in spec:
         sign = spec["harmonics_sign"]
         _require(type(sign) is int and sign in (-1, 1), "harmonics_sign must be +1 or -1")
+    if "inverse_rescale" in spec:
+        _require(spec.get("sphere_backend") == "quaternion" and spec["inverse_rescale"] in ("retained", "degree"),
+                 "inverse_rescale requires a quaternion sphere and either retained or degree")
+    if "rotation_type" in spec:
+        _require(spec.get("sphere_backend") == "recursive" and spec["rotation_type"] in ("quaternion", "polar"),
+                 "rotation_type requires the recursive sphere backend and either quaternion or polar")
     if "sphere_backend" in spec:
         _require(
             "sphere" in spec and spec["sphere_backend"] in ("fused", "recursive", "direct", "quaternion", "polar"),
@@ -393,6 +402,18 @@ def instruction(names, kind, inputs, ports, channels, sphere, sphc, slot_options
     if kind == "irreps_rms_norm" and len(inputs) == 2:
         literal = inputs.pop()
         _require(isinstance(literal, dict), "irreps_rms_norm options must be a mapping")
+    if kind == "frame_reduce" and len(inputs) == 3:
+        literal = inputs.pop()
+        _require(isinstance(literal, dict) and set(literal) == {"projection_smoothing"},
+                 "frame_reduce accepts a projection_smoothing option")
+    if kind == "equilibrate_charge" and len(inputs) == 4:
+        from ...layers.electrostatics import CHARGE_BALANCE_MODES
+
+        literal = inputs.pop()
+        _require(
+            isinstance(literal, dict) and set(literal) == {"mode"} and literal["mode"] in CHARGE_BALANCE_MODES,
+            f"equilibrate_charge needs a mode in {CHARGE_BALANCE_MODES}",
+        )
     if kind == "channel_scale" and len(inputs) == 2:
         literal = inputs.pop()
         _require(
@@ -511,13 +532,17 @@ def _infer(kind, args, opt, channels, sphere, sphc):
     if kind in ("frame_pair", "frame_reduce"):
         vectors, frame = args
         _require(vectors == Port("node", "1o", vectors.width), f"{kind} requires polar node vectors")
+        if isinstance(opt, dict) and "projection_smoothing" in opt:
+            width = opt["projection_smoothing"]
+            _require(type(width) in (int, float) and math.isfinite(width) and width >= 0,
+                     "projection_smoothing must be a nonnegative finite number")
         if kind == "frame_reduce":
             _require(frame == Port("node", "frame", 3, 3), "frame_reduce needs a node frame")
-            return [Port("node", "0e", vectors.width)], None
+            return [Port("node", "0e", vectors.width)], opt
         _require(frame == Port("edge", "frame", 3, 3), "frame_pair needs an edge frame")
         _require(
             isinstance(opt, dict)
-            and set(opt) == {"order", "normalize"}
+            and set(opt) - {"projection_smoothing"} == {"order", "normalize"}
             and opt["order"] in ("sender_receiver", "receiver_sender")
             and type(opt["normalize"]) is bool,
             "frame_pair needs order sender_receiver or receiver_sender and boolean normalize",
@@ -579,7 +604,7 @@ def _infer(kind, args, opt, channels, sphere, sphc):
             raw == weights == Port("node", "0e", raw.width) and target == Port("node", "0e", 1),
             "equilibrate_charge needs matching scalar node channels and one molecular total per atom",
         )
-        return [raw], None
+        return [raw], opt
     if kind in rotary.PLAIN or kind in rotary.LITERAL:
         return rotary.infer(kind, args, opt, channels, sphere)
     if kind == "index_add_receiver":
@@ -710,7 +735,7 @@ def _infer(kind, args, opt, channels, sphere, sphc):
         from ..nonlocal_.attention import validate_efa_aggregate
 
         _require(
-            isinstance(opt, dict) and set(opt) <= {"lebedev_num", "max_frequency", "max_length"},
+            isinstance(opt, dict) and set(opt) <= {"lebedev_num", "max_frequency", "max_length", "integration"},
             "invalid euclidean_attention options",
         )
         validate_efa_aggregate(a.width, **opt)

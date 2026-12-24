@@ -3,7 +3,7 @@
 # ExpNormalSmearing, RandomAtomEmbedding, SimpleReadout, and WeightedCoulombEnergy
 # stay outside the Core.
 #
-# Each charge channel is shifted so that it sums to the molecular total charge Q.
+# Each charge channel is shifted toward the molecular total charge Q.
 # The next interaction concatenates q_i and q_j onto the radial basis. There is
 # no TensorNet charge_scale factor. The neighbor list omits self pairs; the Core
 # inserts r = 0 through the same radial basis.
@@ -13,7 +13,10 @@
 # channels with layer_weights. [1, 2, 3] gives the last block half of that average.
 # The length must divide (num_interactions + 1) * q_dim; build() rejects a mismatch.
 # A length-N Q must repeat the same molecular total inside each molecule.
-# A charge channel whose weights are all zero is shifted uniformly.
+# Core parameter charge_balance defaults to legacy. For positive sum S the
+# remaining deficit fraction is 1e-6/(S+1e-6). At zero it switches to a uniform
+# shift. Set damped to keep the fraction at zero too, as in TorchMD-Net, or
+# uniform_prior to add 1e-6/N to every numerator and preserve the total smoothly.
 # AceFF says the last layer dominates and does not publish the numbers.
 # pairs: all_to_all is the vacuum path and ignores periodic images. For a periodic
 # box use pairs: directed, a cutoff, and reaction_field: true. Directed pairs must

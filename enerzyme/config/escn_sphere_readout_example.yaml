@@ -4,6 +4,7 @@
 # differentiable edge frames); this stack is opt-in. Direct vector Fa via
 # vector_output_fields is the paper-style alternative (omit Force).
 
+architecture: escn
 build_params:
   dim_embedding: 64
   num_rbf: 32

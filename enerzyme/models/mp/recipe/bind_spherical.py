@@ -105,6 +105,8 @@ def _nonlocal(body, update, prefix="nonlocal_update."):
             line[-1] = getattr(efa, line[0]).out_features
         elif line[1] == "euclidean_attention":
             line[-1] = dict(lebedev_num=efa.lebedev_num, max_frequency=efa.max_frequency, max_length=efa.max_length)
+            if efa.integration != "lebedev":
+                line[-1]["integration"] = efa.integration
     paths = {key: "efa." + key for key in ("proj_q", "proj_k", "proj_v")}
     paths.update(nl="efa", project_in="project_in", mlp_in="mlp_1", hidden="act", delta="mlp_2")
     return {key: prefix + path for key, path in paths.items()}

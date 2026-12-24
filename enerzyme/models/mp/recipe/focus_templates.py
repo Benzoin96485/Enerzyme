@@ -54,18 +54,24 @@ def _focus_feedforward(ops, paths, index, layer, x):
     paths.update({up: prefix + "so3_linear_1", down: prefix + "so3_linear_2"})
     ops.append([up, "focus_so3_linear", pre, dict(width=ffn.so3_linear_1.out_channels)])
     if ffn.use_grid:
+        from ..equivariant.s2.lebedev import resolve_lebedev_precision
+        from ..nn.activation import SwiGLU
+
         grid, value, gate = stem + "_grid", stem + "_value", stem + "_gate"
         activated, product, hidden = stem + "_act", stem + "_product", stem + "_coefficients"
         paths[grid] = paths[hidden] = prefix + "grid_proj"
-        ops.extend(
-            [
-                [grid, "s2_grid", up, dict(quadrature="lebedev")],
-                [[value, gate], "split", grid],
-                [activated, "silu", gate],
-                [product, "mul", activated, value],
-                [hidden, "s2_project", product],
-            ]
-        )
+        options = dict(quadrature="lebedev")
+        if ffn.grid_proj.precision != resolve_lebedev_precision(ffn.grid_proj.lmax):
+            options["precision"] = ffn.grid_proj.precision
+        if ffn.grid_proj.normalization == "norm":
+            options["normalization"] = "norm"
+        ops.extend([[grid, "s2_grid", up, options], [[value, gate], "split", grid]])
+        if ffn.grid_act is not None:
+            if type(ffn.grid_act) is not SwiGLU or ffn.grid_act.gate_first:
+                raise ValueError("Unknown DPA4 grid activation or channel order.")
+            ops.append([activated, "silu", gate])
+            gate = activated
+        ops.extend([[product, "mul", gate, value], [hidden, "s2_project", product]])
     else:
         hidden = _gated(ops, paths, stem, up, prefix + "act", 1, ffn.glu_activation)
     ops.append([down, "focus_so3_linear", hidden, dict(width=layer.channels, zero=True)])
@@ -142,6 +148,8 @@ def _focus_step(layer):
 
 def _focus(core, spec):
     spec["sphere"].update(lmax=core.lmax, mmax=core.mmax)
+    # A legacy Core can differ from the current shipped example.
+    spec["inverse_rescale"] = core.inverse_rescale
     spec["embedding_inputs"]["edge_radial_features"] = core.channels
     blocks = spec["blocks"]
     seed, head = blocks["seed"], blocks["output"]

@@ -1,5 +1,6 @@
 """Compose XequiNet's optional xPaiNN embedding, message/update pairs and property head."""
 
+import math
 from typing import Union
 
 import torch
@@ -21,6 +22,45 @@ from ..mp.ops import batch_size_from_counts, scatter_sum
 def _md_harmonics(embedding):
     irreps = embedding.edge_irreps
     return irreps.lmax, tuple((mul, ir.l) for mul, ir in irreps)
+
+
+class _SmoothLayerNorm(nn.Module):
+    """Reuse the upstream contractions and all checkpoint paths."""
+
+    def __init__(self, layer):
+        super().__init__()
+        from ..mp.equivariant.e3nn.moments import SmoothLength
+
+        self.register_buffer("scalar_index", layer.scalar_index)
+        self.affine_weight, self.affine_bias = layer.affine_weight, layer.affine_bias
+        self.scalar_mul = layer.scalar_mul
+        # The RMS floor is in squared units, independent of the gate radius.
+        self.invariant = SmoothLength(layer.invariant.invariant, math.sqrt(layer.eps))
+
+    def forward(self, x):
+        from ..mp.equivariant.e3nn.moments import normalize_copies
+
+        norm = self.invariant
+        return normalize_copies(x, self.scalar_index, norm.invariant, self.scalar_mul, self.affine_weight,
+                                self.affine_bias, norm.smoothing, offset=norm.offset)
+
+
+def _smooth_lengths(external, radius):
+    from xequinet.nn.o3layer import EquivariantLayerNorm, Invariant
+    from ..mp.equivariant.e3nn.moments import SmoothLength, valid_smoothing
+
+    if not valid_smoothing(radius):
+        raise ValueError("norm_smoothing needs a positive radius with a finite normal float32 square.")
+    for message, update in zip(external.message, external.update, strict=True):
+        norm = update.invariant
+        if type(norm) is not Invariant or norm.squared:
+            raise ValueError("Expected XequiNet's per-copy Invariant length.")
+        update.invariant = SmoothLength(norm.invariant, radius, -radius)
+        for layer in (message, update):
+            if type(layer.norm) is nn.LayerNorm:
+                if type(layer.o3norm) is not EquivariantLayerNorm or layer.o3norm.invariant.squared:
+                    raise ValueError("Expected XequiNet's per-copy EquivariantLayerNorm.")
+                layer.o3norm = _SmoothLayerNorm(layer.o3norm)
 
 
 class XPaiNNEmbed(Embed):
@@ -279,6 +319,7 @@ def xpainn(
     hidden_dim: int, hidden_irreps: str, rbf_kernel: str, num_basis: int, cutoff_fn: str,
     max_edges: int, action_blocks: int, activation: str, norm_type: str, output_mode: str,
     output_dim: int, node_average: Union[bool, float], default_dtype: str, built_layers=None,
+    norm_smoothing: float | None = None,
 ) -> ComposableCore:
     try:
         from ..mp.equivariant.e3nn.tools import prune_e3nn_fx, traceable_e3nn_kernels
@@ -296,6 +337,8 @@ def xpainn(
     )
     with traceable_e3nn_kernels():
         external = XPaiNN(config)
+    if norm_smoothing is not None:
+        _smooth_lengths(external, norm_smoothing)
     prune_e3nn_fx(external)
     provider = producer(built_layers, "rbf")
     if provider is None:

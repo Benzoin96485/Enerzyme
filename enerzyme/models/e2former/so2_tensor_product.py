@@ -12,6 +12,7 @@ import e3nn
 import torch
 from e3nn import o3
 
+from ..mp.equivariant.rotation.axial import finish_axial_product
 from ..mp.equivariant.so2.paths import (
     Instruction as Instruction,
     SO2_TP_givenl2 as SO2_TP_givenl2,
@@ -65,9 +66,12 @@ class E2TensorProductSO2_FirstOrder(torch.nn.Module):
         f_n1 = pos.shape[0]
         f_n2 = exp_pos.shape[0]
 
-        h_e2_b = torch.bmm(batched_data["wigner_exp"], exp_h)
-        h_e2_b = self.so2_tp(h_e2_b, with_linear=False) * torch.norm(exp_pos, dim=-1).reshape(-1, 1, 1)
-        h_e2_b = torch.bmm(batched_data["wigner_inv_exp"], h_e2_b)
+        def product(positions, value, rotation, inverse):
+            expanded = self.so2_tp(torch.bmm(rotation, value), with_linear=False)
+            return finish_axial_product(positions, value, expanded, inverse,
+                                        self.so2_tp.selected_idx, self.so2_tp.CG_weight)
+
+        h_e2_b = product(exp_pos, exp_h, batched_data["wigner_exp"], batched_data["wigner_inv_exp"])
 
         dim_b = h_e2_b.shape[1]
         merged_ab = torch.cat([h_e2_b, exp_h], dim=1).reshape(f_n2, -1, self.head)
@@ -85,7 +89,5 @@ class E2TensorProductSO2_FirstOrder(torch.nn.Module):
             merged_ab = merged_ab.reshape(f_n1, -1, self.in_c)
             h_e2_b, h_e2_a = merged_ab[:, :dim_b], merged_ab[:, dim_b:]
 
-        h_e2_a = torch.bmm(batched_data["wigner"], h_e2_a)
-        h_e2_a = self.so2_tp(h_e2_a, with_linear=False) * torch.norm(pos, dim=-1).reshape(-1, 1, 1)
-        h_e2_a = torch.bmm(batched_data["wigner_inv"], h_e2_a)
+        h_e2_a = product(pos, h_e2_a, batched_data["wigner"], batched_data["wigner_inv"])
         return self.so2_tp.forward_linear(h_e2_a - h_e2_b)

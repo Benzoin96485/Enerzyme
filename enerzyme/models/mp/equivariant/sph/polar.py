@@ -4,11 +4,10 @@ import math
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from ...basis.angular import spherical_harmonics
 from ..degree_blocks import rms_norm
-from ..rotation.wigner_cg import wigner_from_cg
+from ..rotation.wigner_cg import polar_frame, wigner_from_cg
 from ..s2.lebedev import load_lebedev_rule, resolve_lebedev_precision
 from ..so2.utils import so2_expand_index
 
@@ -55,10 +54,7 @@ def order_rows(lmax, mmax):
 
 def polar_rotation(u, lmax, rows):
     """Align the bond with the e3nn polar y axis, then keep the requested orders."""
-    axis = F.one_hot(u.abs().argmin(-1), 3).to(u)
-    x = F.normalize(torch.linalg.cross(u, axis), dim=-1)
-    frame = torch.stack((x, u, torch.linalg.cross(x, u)), 1)
-    return wigner_from_cg(frame, lmax).index_select(1, rows)
+    return wigner_from_cg(polar_frame(u), lmax).index_select(1, rows)
 
 
 class DegreeLinear(nn.Module):

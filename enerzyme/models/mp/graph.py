@@ -666,9 +666,51 @@ class GraphContext:
             return indices, False
         return self.cached(("closest", cutoff, max_neighbors), select)
 
-    def closest_indices(self, cutoff, max_neighbors):
-        """Indices of the nearest incoming edges strictly inside the cutoff."""
-        return self._closest(cutoff, max_neighbors)[0]
+    def closest_indices(self, cutoff, max_neighbors, *, mode="strict"):
+        """Select incoming edges inside the cutoff, in parent order.
+
+        The strict cap breaks distance ties in input order. ``include_ties``
+        keeps the entire boundary shell. ``symmetric`` also includes all
+        opposite images. Both alternatives can exceed the nominal cap.
+        """
+        if mode == "strict":
+            return self._closest(cutoff, max_neighbors)[0]
+        if mode == "symmetric":
+            return self.closest_with_reverse(cutoff, max_neighbors)[0]
+        if mode != "include_ties":
+            raise ValueError(f"unknown neighbor limit mode {mode!r}")
+
+        def select():
+            nearest, capped = self._closest(cutoff, max_neighbors)
+            if not capped:
+                return nearest
+            ids = self.edge_indices(cutoff, strict=True)
+            length = self.edge_length().detach()
+            # The last retained distance is independent of the ordering
+            # chosen inside a tie. Receivers with fewer rows keep them all.
+            radius = length.new_zeros(self.num_nodes).scatter_reduce_(
+                0, self.receiver[nearest], length[nearest], reduce="amax")
+            return ids[length[ids] <= radius[self.receiver[ids]]]
+        return self.cached(("closest_ties", cutoff, max_neighbors), select)
+
+    def closest_with_reverse(self, cutoff, max_neighbors):
+        """Union of both endpoint selections and the reverse map on that union."""
+        def select():
+            if self.vec is None:
+                raise ValueError("symmetric neighbor selection requires displacement vectors")
+            nearest = self.closest_indices(cutoff, max_neighbors, mode="include_ties")
+            ids = self.edge_indices(cutoff, strict=True)
+            reverse = self.cached(("closest_opposites", cutoff), lambda: reverse_edge_index(
+                self.receiver[ids], self.sender[ids], self.vec.detach()[ids], self.num_nodes, distinct=True))
+            if nearest.numel() == ids.numel():
+                return ids, reverse
+            mask = torch.zeros(self.num_edges, dtype=torch.bool, device=ids.device)
+            mask[nearest] = True
+            chosen = mask[ids]
+            keep = chosen | chosen[reverse]
+            position = keep.long().cumsum(0) - 1
+            return ids[keep], position[reverse[keep]]
+        return self.cached(("closest_symmetric", cutoff, max_neighbors), select)
 
     def closest(self, cutoff, max_neighbors):
         def build():

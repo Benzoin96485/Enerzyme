@@ -61,6 +61,7 @@ class GaussianSiteProjection(torch.autograd.Function):
     """
     @staticmethod
     def forward(ctx, positions, charges, batch, widths, n_images):
+        """Project charges onto Gaussian sites of other atoms in the same graph."""
         positions, charges = positions.contiguous(), charges.contiguous()
         batch, widths = batch.contiguous(), widths.contiguous()
         ctx.save_for_backward(positions, charges, batch, widths)

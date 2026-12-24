@@ -67,7 +67,9 @@ class AtomicAffineLayer(BaseFFLayer):
 
     def get_output(self, Za: Tensor, **kwargs) -> Dict[str, Tensor]:
         output: Dict[str, Tensor] = {}
-        for name in self._output_fields:
+        # These independent heads also determine the names of the captured
+        # backward operations. Keep them stable across Python hash seeds.
+        for name in sorted(self._output_fields):
             if name not in kwargs:
                 continue
             values = kwargs[name]

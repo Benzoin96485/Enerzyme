@@ -1,7 +1,106 @@
 Performance Tuning
 ==================
 
-Guidelines for large datasets and expensive simulations.
+Choose the right check
+------------------------
+
+* To time one model, start with ``enerzyme benchmark``. Add
+  ``--profile 5`` to find expensive operations or, on CUDA with
+  Kineto support, use ``--breakdown layers`` to group GPU activity.
+  See :doc:`../models/named_models`.
+* To include input preparation and result collection, measure
+  :ref:`the full ASE calculator <time-ase>` on saved geometries.
+* To compare arithmetic during **inference**, use
+  :doc:`../models/recipe_trace`. To select precision or grid
+  resolution with a rotation budget and limits on prediction
+  changes, follow :doc:`../models/recipe_rotation_selection`.
+* To check local precision and fusion plans against **training
+  gradients**, use ``enerzyme calibrate --mode train``.
+  Use ``enerzyme diagnose`` for an individual numerical discrepancy.
+
+Try the last two commands on a small file in a new directory.
+The example uses initialized SchNet parameters. No training or
+change to a checkpoint takes place.
+
+.. code-block:: bash
+
+   enerzyme examples water.extxyz --output water.extxyz
+   enerzyme calibrate --only schnet --mode train --dtype float32 \
+     --dataset water.extxyz --frame 0 --auto-precision \
+     --calibration-frames 1 --holdout 2 --replay --out profile.json
+   enerzyme diagnose --only schnet --dtype float32 --conditioning \
+     --dataset water.extxyz --frame 2 --out response.json
+
+Frame zero supplies the timing workload. Frame one is an additional
+input for the precision search. Frame two can veto the result. In
+``profile.json`` check ``precision.schnet.status`` and
+``holdout.schnet.2.verified`` before using the profile. A result
+of ``baseline`` means the starting precision met the requested checks.
+The profiling run can also find no faster fusion for this workload.
+
+In ``response.json`` inspect ``repeat_gradients`` first. A nonzero
+change between identical calls complicates interpretation. Each
+coordinate then moves to one adjacent FP32 value, with direction
+drawn using ``--direction-seed``. The model runs in double precision.
+For a nonzero output or parameter gradient :math:`y`, the reported
+``amplification`` is
+
+.. math::
+
+   A_y=\frac{\|y(x+\delta x)-y(x)\|_2/\|y(x)\|_2}
+              {\|\delta x\|_2/\|x\|_2}.
+
+This probes one direction, geometry and loss. It can reveal sensitive
+inputs even when repeating the same calculation gives identical
+answers. It gives no uniform bound on arithmetic errors.
+
+For a trained potential replace ``--only schnet`` on both commands
+with ``--config model.yaml --ff FF01 --checkpoint model.pt``. Select
+``--weights stored`` when comparing stored training weights instead
+of the inference weights. Choose separate calibration and holdout
+indices on your own file and match the target device.
+
+Compare two implementations of one operation
+---------------------------------------------
+
+For a custom layer, check the same inputs and derivatives before
+interpreting the timing. Here the two implementations sum four
+edge messages into two nodes.
+
+.. code-block:: python
+
+   import torch
+   from enerzyme.diagnostics import benchmark_pair
+   from enerzyme.models.mp.ops.scatter import scatter_sum
+
+   edges = torch.tensor([0, 1, 0, 1])
+   x = torch.randn(4, 16, requires_grad=True)
+
+   def step(reduce):
+       y = reduce(x)
+       grad, = torch.autograd.grad(y.square().sum(), x)
+       return y, grad
+
+   def reference(x):
+       return x.new_zeros(2, 16).index_add(0, edges, x)
+
+   report = benchmark_pair(lambda: step(reference),
+                           lambda: step(lambda t: scatter_sum(t, edges, 2)),
+                           x, cycles=5)
+   print(report)
+
+Pass two functions that take no arguments. Keep the inputs fixed
+and return the floating tensors to compare. The third argument
+selects the device for timing. Two warmup comparisons use
+``torch.testing.assert_close``. Set ``atol`` and ``rtol`` together
+to override its defaults. ``max_abs_delta`` covers both warmups.
+Each timing cycle runs the reference, the candidate twice, then the
+reference again. ``speedup`` divides the reference median by the
+candidate median. On CUDA the check synchronizes the chosen device
+and resets its peak memory counters. ``incremental_peak_bytes``
+lists peak additional allocations for the reference and candidate
+in that order. Use realistic sizes and check full model timing
+before choosing an implementation.
 
 Data loading
 ------------
@@ -16,7 +115,7 @@ Data loading
     Increase HDF5 cache (GB) for random-access heavy workloads.
 
 :code:`num_workers`
-    Dataloader parallelism; increase until CPU saturates; watch memory.
+    Increase loader parallelism while monitoring CPU and memory use.
 
 :code:`data_in_memory`
     Load full training set into RAM — fast but memory-intensive.
@@ -28,10 +127,10 @@ Training
     Largest value that fits GPU memory.
 
 :code:`dtype: float32`
-    Default for speed; :code:`float64` for numerical experiments.
+    Use :code:`float32` for the default training path and :code:`float64` for numerical experiments.
 
 :code:`neighbor_list: full` (precomputed)
-    Faster epochs if memory allows; otherwise on-the-fly lists.
+    Precompute lists if they fit in memory, or construct them on demand.
 
 :code:`lightning: true`
     Select the Lightning trainer. Native multi-GPU training uses PyTorch DDP.
@@ -78,7 +177,7 @@ To preview a preset on initialized weights, run
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --only schnet --mode train \
+   enerzyme calibrate --only schnet --mode train \
        --auto-precision --atoms 8 --calibration-seeds 2 --holdout-seeds 44 \
        --out profile.json
 
@@ -201,10 +300,10 @@ parameters. Run the following commands from the repository root.
 
 .. code-block:: bash
 
-   python -m scripts.profile_layers --inventory --out inventory.json
-   python -m scripts.profile_layers --plans --only physnet schnet so3lr --out plans.json
-   python -m scripts.profile_layers --only schnet physnet so3lr --out small.json
-   python -m scripts.profile_layers --hcg-frame 0 --out large.json
+   enerzyme audit layers --inventory --out inventory.json
+   enerzyme audit layers --plans --only physnet schnet so3lr --out plans.json
+   python -m scripts.benchmarks.compiler.profile_layers --only schnet physnet so3lr --out small.json
+   python -m scripts.benchmarks.compiler.profile_layers --hcg-frame 0 --out large.json
 
 The inventory reads the preset registry on CPU. The plan inspector builds
 the selected models on CPU and reports candidate rewrites. The two timing
@@ -275,8 +374,8 @@ control, three geometries and the CPU comparison.
 
 .. code-block:: bash
 
-   python -m scripts.bench_layer_fusion --out so3lr_cuda.json
-   python -m scripts.bench_layer_fusion --device cpu --repeats 6 --out so3lr_cpu.json
+   python -m scripts.benchmarks.compiler.bench_layer_fusion --out so3lr_cuda.json
+   python -m scripts.benchmarks.compiler.bench_layer_fusion --device cpu --repeats 6 --out so3lr_cpu.json
 
 Calibrating on the target device
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -330,7 +429,7 @@ from the checkout. The two holdout frames are timed after selection.
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --only so3lr penne --device cuda \
+   enerzyme calibrate --only so3lr penne --device cuda \
        --mode train --hcg-frame 0 --holdout 3 6 --repeats 8 \
        --expected-calls 10000 --out local.json
 
@@ -406,7 +505,7 @@ For example, to test Equiformer with a 64 MiB workspace budget, run
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --only equiformer --block-backend recipe \
+   enerzyme calibrate --only equiformer --block-backend recipe \
        --device cuda --dtype float32 --atoms 36 --algebra --max-variants 12 \
        --workspace-mib 64 --expected-calls 500 --repeats 8 --replay \
        --holdout-seeds 245 81 --out local.json
@@ -461,7 +560,7 @@ on the inputs used to compute stress.
    compile_layers(model, policy=FusionPolicy(profile, expected_calls=100))
 
 To reproduce the check on a synthetic 27-atom triclinic cell, run
-``python -m scripts.calibrate_periodic_mesh --device cpu --side 3 --out mesh.json``.
+``enerzyme audit mesh --device cpu --side 3 --out mesh.json``.
 This script also replays the profile on displaced coordinates. In
 ``test/fixtures/validation/periodic_mesh_policy.json``, the FP64 training
 trial passed on both hosts. The FP32 training trial exceeded the
@@ -506,11 +605,13 @@ Radial bases and displaced charges
   Public outputs retain the network dtype. The analytic backend uses
   ``native``. The separate tiled MD path already promotes its site calculation.
 
-For example, add the following to the existing ``params`` of ``PolarField``
-in ``enerzyme/config/mace_polar_layers_example.yaml``.
+For a checkpoint trained with the displaced kernel, use these settings
+under ``PolarField.params``. Keep the analytic kernel for new MACE-POLAR
+training. Increasing precision alone cannot fix an inconsistent dipole basis.
 
 .. code-block:: yaml
 
+   electrostatics_backend: displaced
    displaced_precision: mixed
 
 Over three 545-atom frames, the mixed setting reduced the maximum force
@@ -554,15 +655,47 @@ paying for a new radius search at every step. The simulation, server and
 coordinate gradients. Passing a model directly to ``ASECalculator`` preserves
 its parameter gradient settings.
 
-To measure the calculator on a saved trajectory with your own trained weights,
-run from the repository root:
+.. _time-ase:
+
+Time a full ASE calculation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use a training output directory with its ``config.yaml`` and weights.
+Choose a trajectory that fits in memory. For example, run the following
+on a small molecular trajectory.
 
 .. code-block:: bash
 
-   PYTHONPATH=. python scripts/bench_molecular_md.py model_dir frames.extxyz --device cuda
+   enerzyme benchmark-ase model_dir frames.extxyz --device cpu --rounds 5
+   enerzyme benchmark-ase model_dir frames.extxyz --device cuda \
+     --dtype float32 --rounds 5 --output md-times.json
 
-The timer covers energy and forces, including ASE input preparation and result
-collection. Trajectory reads and the initial warmup precede the timed rounds.
+The timer covers energy and forces, including ASE input preparation and
+result collection. It preserves neighbor and model caches. Each call
+invokes the calculator, even on a repeated geometry. These are evaluations
+on saved coordinates. The timing excludes the MD integrator.
+
+The command reads all structures and reports the first call separately.
+It checks for finite energy and forces on each frame before timing the
+rounds. Each round processes the trajectory in file order. Inspect
+``mean_ms_per_frame_by_round`` and ``median_ms_per_frame`` in the JSON
+report. CUDA synchronizes at round boundaries. ``peak_allocated_GiB``
+includes the calculator and other live tensors in the process.
+
+For periodic frames, specify ``--neighbor-list cutoff --cutoff 5.0``,
+replacing 5.0 with the radius required by your configuration in
+model length units. Use
+``--skin`` to test reuse of the neighbor list. For an already loaded
+calculator, supply a path or an iterable of ASE structures in Python.
+
+.. code-block:: python
+
+   from enerzyme.diagnostics import benchmark_ase
+   from enerzyme.tasks.calculator import get_calculator
+
+   calculator = get_calculator("model_dir", device="cpu")
+   print(benchmark_ase(calculator, "frames.extxyz", rounds=5))
+
 Paired SpookyNet timings against the unified baseline and the former MD branch,
 periodic PaiNN timings and CUDA operator memory measurements are recorded in
 :file:`test/fixtures/validation/unified_md_operators.json`.
@@ -590,7 +723,7 @@ two checkouts, run:
 
 .. code-block:: bash
 
-   python scripts/bench_md_messages.py --reference-tree /path/to/baseline \
+   python scripts/benchmarks/dynamics/bench_md_messages.py --reference-tree /path/to/baseline \
      --device cuda --dtype float32 --output md-messages.json
 
 The benchmark times individual energy-and-force evaluations after warmup and
@@ -606,7 +739,7 @@ Each attention denominator includes the receiver's full neighborhood.
 LEFTNet and AlphaNet can recompute their wide local-frame encodings and
 directional gates. Dispatch uses graph size and precision. The vector and
 local-frame message paths also account for device memory capacity. To compare with
-the ordinary calculation on a given GPU, run :file:`scripts/bench_molecular_md.py`
+the ordinary calculation on a given GPU, run ``enerzyme benchmark-ase``
 on the same checkpoint and trajectory with and without ``--no-fused-kernels``.
 
 The HcgC measurements in :file:`test/fixtures/validation/molecular_md_receiver_tiles.json`
@@ -618,7 +751,7 @@ QuinNet and Geodite now use bounded edge slices on large frozen CUDA graphs.
 QuinNet accumulates both sender and receiver sums. Geodite applies density
 normalization once across all slices before updating the edges. The two rows
 use :file:`test/fixtures/validation/md_angular_tiles.json`. Run
-``python -m scripts.bench_md_angular_tiles quinnet --atoms 5999 --dtype float64``
+``python -m scripts.benchmarks.dynamics.bench_md_angular_tiles quinnet --atoms 5999 --dtype float64``
 to repeat the seven-frame measurement. Substitute ``geodite`` to run the second
 model. See :doc:`/developer_fusion` for the shared gated reductions,
 :doc:`/user_guide/models/recipe_inference` for graph replay and
@@ -657,7 +790,7 @@ run the following from the candidate checkout:
 
 .. code-block:: bash
 
-   PYTHONPATH=. python scripts/bench_shared_pipeline.py \
+   PYTHONPATH=. python scripts/benchmarks/compiler/bench_shared_pipeline.py \
      --reference-tree /path/to/baseline --device cuda --dtype float32 \
      --output model-pipeline.json
 
@@ -698,15 +831,18 @@ From the candidate checkout, run the following in an allocated GPU environment. 
 
 .. code-block:: bash
 
-   python scripts/bench_cuda_pair.py \
+   python scripts/benchmarks/compiler/bench_cuda_pair.py \
      --baseline /path/to/baseline-checkout --candidate . \
      --main-fixture test/fixtures/main_legacy/schnet_default.pt.gz \
      --systems bulk_256 --modes infer train --precision float32 \
      --execution eager --out results/schnet-periodic-eager.json
 
 Use ``--execution compile`` for ordinary :func:`torch.compile` or ``--precision float64`` for double
-precision. For other presets, supply a pre-refactor snapshot generated by
-:file:`scripts/snapshot_cores.py` via ``--snapshot``. Omitting ``--systems`` covers the molecular batch,
+precision. For other presets, use ``--snapshot`` with a fixture frozen in the
+baseline checkout. Revision ``1aa0f8b`` uses ``PYTHONPATH=. python scripts/snapshot_cores.py``.
+In a current checkout, use ``python -m scripts.fixtures.snapshot_cores``.
+Keep fixtures from different revisions in separate directories.
+Omitting ``--systems`` covers the molecular batch,
 256-atom periodic cell and 2000-atom cluster. Use ``--order ab`` for a shorter single comparison.
 The default runs baseline, candidate, candidate, baseline in fresh processes. Each process warms up
 twice and reports the median latency and peak allocated memory over five repetitions.
@@ -726,7 +862,7 @@ image offsets on the target card:
 
 .. code-block:: bash
 
-   python -m pytest -q test/test_e2former_triton_parity.py test/test_cuda_periodic_forces.py
+   python -m pytest -q test/parity/test_e2former_triton_parity.py test/dynamics/test_cuda_periodic_forces.py
 
 .. _hyff-performance:
 
@@ -763,7 +899,7 @@ custom layers.
 
 .. code-block:: bash
 
-   PYTHONPATH=. python scripts/benchmark_hyff.py --device cuda --atoms 2586
+   PYTHONPATH=. python scripts/benchmarks/architectures/benchmark_hyff.py --device cuda --atoms 2586
 
 The benchmark uses identical random weights for each comparison and checks
 energy and force agreement. It reports median wall time over 20 warmed steps,
@@ -796,10 +932,10 @@ The best mode depends on the degree distribution and the hardware. These
 numbers compare Enerzyme execution modes only. The paper measures complete
 MD steps with custom kernels on an H20.
 
-Run :file:`test/test_hyff_core.py` for symmetry, periodic offsets, isolated
+Run :file:`test/models/test_hyff_core.py` for symmetry, periodic offsets, isolated
 atoms, mixed derivatives, routing and replay. To compare short-range energies
 and forces using the same weights, put :file:`AI4Science/hyff/src` from the
-reference checkout on :code:`PYTHONPATH` and run :file:`test/test_hyff_parity.py`.
+reference checkout on :code:`PYTHONPATH` and run :file:`test/parity/test_hyff_parity.py`.
 The optional tests cover Presto, Mol-Flash, a reduced-width Mat-Pro and the
 projector-based edge-frame operator. They require no downloaded checkpoints.
 
@@ -826,7 +962,7 @@ and eager evaluation. Recapture around the new coordinates to restore the
 fast path. If the captured SCF budget is insufficient, the evaluator retries
 with the model's full iteration budget. The returned tensors are detached.
 
-Use :code:`python scripts/bench_penne.py --device cuda --replay` to compare
+Use :code:`python scripts/benchmarks/architectures/bench_penne.py --device cuda --replay` to compare
 dense evaluation of both experts, the default routed stack and replay.
 The script checks energy and force agreement before reporting replay time.
 Use :code:`--train` without :code:`--replay` for force-loss backpropagation.
@@ -912,6 +1048,6 @@ coverage and hardware. Reproduce them from the repository root with
 
 .. code-block:: bash
 
-   PYTHONPATH=. python scripts/bench_e2former_v3.py --device cuda --side 6 --reps 15
-   PYTHONPATH=. python scripts/bench_e2former_v3.py --device cuda --side 11 --reps 15
-   PYTHONPATH=. python scripts/bench_e2former_v3.py --device cuda --side 5 --standard --reps 15
+   PYTHONPATH=. python scripts/benchmarks/architectures/bench_e2former_v3.py --device cuda --side 6 --reps 15
+   PYTHONPATH=. python scripts/benchmarks/architectures/bench_e2former_v3.py --device cuda --side 11 --reps 15
+   PYTHONPATH=. python scripts/benchmarks/architectures/bench_e2former_v3.py --device cuda --side 5 --standard --reps 15

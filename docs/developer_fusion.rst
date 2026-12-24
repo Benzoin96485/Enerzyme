@@ -42,7 +42,7 @@ separate from the traversal's visited set so their descendants remain
 reachable. Replaying an older profile without ``search_strategy`` uses
 ``breadth_first`` at the recorded budget.
 
-Run ``python -m scripts.audit_recipe_search --out search.json`` to
+Run ``enerzyme audit search --out search.json`` to
 compare both orders on each bound preset. The audit counts distinct
 output and rule pairs (``site_rules``). For each rule it also counts
 the largest number of sites rewritten together in a single candidate
@@ -194,8 +194,8 @@ All these choices remain opt-in through algebraic search.
 second input must be the fixed one-hot ``attributes`` port. A learned
 mixture of the same width still needs dense contraction. Replay shares
 the original modules, and a hook on any block disables graph substitution.
-See :file:`test/test_recipe_body_order.py` for forced replay checks and
-:file:`test/test_recipe_periodic_moments.py` for the stress checks.
+See :file:`test/recipes/test_recipe_body_order.py` for forced replay checks and
+:file:`test/recipes/test_recipe_periodic_moments.py` for the stress checks.
 
 ``degree_modulate_sum`` reuses the same receiver reduction as
 ``scalar_tp_sum`` with a view of the channel-major radial weights.
@@ -255,7 +255,7 @@ selection in the Drude layer can inspect the actual periodic mesh before
 making a decision. See ``test_periodic_mesh_policy.py`` for the SCF
 failure, instrumentation and replay contracts.
 
-``scripts/calibrate_layers.py`` can reserve geometries for the final
+``enerzyme calibrate`` can reserve geometries for the final
 replay. ``fusion_cost.json`` records timings and rejected trials. On the
 same 1,306 by 128 SchNet basis, grouping affine projections reduced a
 one-thread CPU training step from 215.86 to 167.92 ms. The V100 step went
@@ -289,7 +289,7 @@ to 46% and 24%. The following measurements target the remaining work.
   fractional grid coordinates and subtract home interactions. Reuse the
   core deposition only during the detached SCF solve. Rebuild all sources
   for the mixed derivative, retaining the cell and core charge dependence.
-  See ``periodic_mesh.json`` and ``test/test_periodic_mesh_field.py``.
+  See ``periodic_mesh.json`` and ``test/physics/test_periodic_mesh_field.py``.
 * For periodic point charges, ``use_fused_ewald`` keeps the lexicographic
   half of the symmetric integer box before applying the same spherical
   cutoff. The two nonzero opposite modes have conjugate structure
@@ -300,7 +300,7 @@ to 46% and 24%. The following measurements target the remaining work.
   complete layer including membership selection. On a 512-atom V100
   case with two charge channels, the FP64 force and stress loss with
   mixed derivatives took 10.60 ms versus 17.03 ms and 332 versus 830
-  MiB incremental peak. ``test/test_ewald_program.py`` covers skewed
+  MiB incremental peak. ``test/compiler/test_ewald_program.py`` covers skewed
   lattices, charged cells, multiple channels and a PhysNet pipeline.
 * In SO3LR, TS-QDO accounted for 14% of force training. The joint program
   improves warm throughput but has a substantial compilation cost.
@@ -346,7 +346,7 @@ to the grammar, type inference, JSON Schema
 and FX lowering together. Keep derived graph inputs in ``GraphRequires``.
 Compare the explicit and optimized programs using the same state dict,
 including parameter order and gradient participation. Run
-``python -m pytest test/test_recipe.py test/test_recipe_attention.py`` for native parity, mixed
+``python -m pytest test/recipes/test_recipe.py test/recipes/test_recipe_attention.py`` for native parity, mixed
 derivatives, symmetry, checkpoint and training tests.
 
 The following components are also used by native presets.
@@ -436,13 +436,13 @@ Physical accuracy requires trained weights and a separate validation set.
   V3 and three 545-atom HcgC frames with heterogeneous neighborhoods.
 * ``radial_rotation.json`` and ``rotated_sum.json`` isolate setup and
   reduction with synthetic dense matrices. Use
-  ``python -m scripts.bench_radial_rotation --cycles 10`` and
-  ``python -m scripts.bench_rotated_sum``. For the optional low-degree
+  ``python -m scripts.benchmarks.operators.bench_radial_rotation --cycles 10`` and
+  ``python -m scripts.benchmarks.operators.bench_rotated_sum``. For the optional low-degree
   rotation see ``cartesian_wigner.json``. The kernel speedups cover
   different portions of the forward and backward passes.
 * ``equivariant_profile.json`` compares eleven initialized presets on a
   fixed 16-atom geometry. Reproduce with
-  ``python -m scripts.profile_equivariant --out profile.json``.
+  ``python -m scripts.benchmarks.compiler.profile_equivariant --out profile.json``.
   Percentages partition summed device activity by launch scope, including
   backward operations traced to their forward callers. Timings come
   from separate runs without the profiler. The decomposition covers
@@ -476,5 +476,5 @@ Physical accuracy requires trained weights and a separate validation set.
   5,999-atom nonperiodic graph with 5 Å and 10 Å cutoffs. Seven explicit
   int64 arrays would take 256.78 GiB. The tiled path avoids this allocation.
   The unsigned dihedral sine can still have full matrix rank, as shown by
-  ``test/test_gemnet_quad_counts.py``. A rank-two factorization of the
+  ``test/models/test_gemnet_quad_counts.py``. A rank-two factorization of the
   cosine term alone cannot remove the full pair dependence.

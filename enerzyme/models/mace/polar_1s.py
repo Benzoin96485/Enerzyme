@@ -119,8 +119,13 @@ class ScalarCoulomb(GaussianMultipoleEnergy):
 class Polar1(nn.Module):
     cutoff = 6.0
 
-    def __init__(self, path, rows=64, grouped_rows=None, model="mace-polar-1-s"):
+    def __init__(self, path, rows=64, grouped_rows=None, model="mace-polar-1-s",
+                 *, electrostatics_backend="displaced"):
         super().__init__()
+        if electrostatics_backend not in ("displaced", "analytic"):
+            raise ValueError("MACE-POLAR-1 requires a displaced or analytic field")
+        if model == "mace-polar-1-s" and electrostatics_backend != "displaced":
+            raise ValueError("Only MACE-POLAR-1-M and L support the analytic field override")
         if rows < 1:
             raise ValueError("Atom tile size must be positive")
         self.rows = rows
@@ -155,6 +160,7 @@ class Polar1(nn.Module):
             num_output_blocks=depth,
             field_smearing_widths=[1.5, 3.0],
             published_s_readout=True,
+            electrostatics_backend=electrostatics_backend,
             field_feature_norms=state["field_feature_norms"].repeat(2).tolist(),
         )
         f = self.field
@@ -296,9 +302,13 @@ class Polar1(nn.Module):
                 x = self._direct_features(interaction, product, attrs, x, pos, send, recv, sh, radial, cut)
                 layers.append(x)
         features = layers[0] if len(layers) == 1 else torch.stack(layers, dim=-1)
+        # The published harmonics above use (y, z, x). The displaced
+        # stencil includes this permutation. Analytic Cartesian contractions
+        # need the same basis explicitly, including in the coordinate VJP.
+        field_pos = pos[:, [1, 2, 0]] if self.field.electrostatics_backend == "analytic" else pos
         with md_inference_kernels():
             fields = self.field.get_output(
-                features, ids, pos, Q=pos.new_tensor([charge]), S=pos.new_tensor([spin])
+                features, ids, field_pos, Q=pos.new_tensor([charge]), S=pos.new_tensor([spin])
             )
         local = sum(head(x).flatten() for head, x in zip(self.readouts, layers)) * self.scale + self.shift
         e = (

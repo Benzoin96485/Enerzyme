@@ -540,6 +540,9 @@ class SingleDataHub:
         self.data_format = data_format
         self.preload = preload
         self.feature_types = _collect_types(features)
+        # Batching always needs a count. Read a supplied N or infer it from
+        # the per-frame species array when just Ra and Za are configured.
+        self.feature_types.setdefault("N", "N")
         self.target_types = _collect_types(targets)
         self.data_types = self.feature_types | self.target_types
         self._populate_uniform_qs_init = wants_uniform_qs_init(
@@ -904,15 +907,15 @@ class SingleDataHub:
         else:
             Zas = raw_data[self.data_types["Za"]]
         if n_Za == 1:
-            # list-of-dicts pickle yields Za as [Za_array]; unwrap to the shared topology
-            Za_ref = Zas[0] if isinstance(Zas, list) else Zas
-            Za_ref = np.asarray(Za_ref)
+            # Shared topologies have a length-one frame axis for arrays
+            # and list-of-dicts input alike. Preserve it in compressed storage.
+            Za_ref = np.asarray(Zas[0]).reshape(-1)
             if self.data_types["N"] not in raw_data.keys():
                 # atom count determined by length of atomic numbers
                 self.data.create_dataset("N", data=self._expand("N", int(len(Za_ref))))
             else:
                 self._load_molecular_data("N", raw_data)
-            self.data.create_dataset("Za", data=self._expand("Za", Za_ref))
+            self.data.create_dataset("Za", data=self._expand("Za", Za_ref[None, :]))
             self.max_N = int(max(self.data["N"]))
         elif n_Za == n_datapoint:
             if self.data_types["N"] not in raw_data.keys():

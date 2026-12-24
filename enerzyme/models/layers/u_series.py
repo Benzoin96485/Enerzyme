@@ -9,7 +9,7 @@ import math
 
 import torch
 
-from ..mp.nn.md_kernels import compiler_unavailable
+from ..mp.nn.md_kernels import allow_eager_kernels, compiler_unavailable
 
 _B = 1.629767088267792
 _R = 2.75200266680221
@@ -76,7 +76,7 @@ _unavailable = set()
 
 
 def _evaluate(r2, split, field):
-    if r2.device not in _unavailable:
+    if allow_eager_kernels() and r2.device not in _unavailable:
         try:
             return _cuda_kernel(field)(r2 / split**2) / (split**3 if field else split)
         except AttributeError:
@@ -93,12 +93,15 @@ class _SoftPotential(torch.autograd.Function):
     def forward(ctx, r2, split):
         ctx.save_for_backward(r2)
         ctx.split = split
+        # CUDA backward can run on a worker without the caller's context
+        # variables. Keep the forward opt-out for this pullback too.
+        ctx.eager_kernels = allow_eager_kernels()
         return _evaluate(r2, split, False)
 
     @staticmethod
     def backward(ctx, grad):
         r2, = ctx.saved_tensors
-        evaluate = _torch_kernel if torch.is_grad_enabled() else _evaluate
+        evaluate = _torch_kernel if torch.is_grad_enabled() or not ctx.eager_kernels else _evaluate
         return -0.5 * grad * evaluate(r2, ctx.split, True), None
 
 

@@ -191,6 +191,7 @@ def spookynet(
     efa_max_length: float = 10.0,
     efa_num_features_qk: int = None,
     efa_num_features_v: int = None,
+    efa_integration: str = "lebedev",
 ) -> ComposableCore:
     """SpookyNet: local s/p/d message passing plus batch-masked attention (or EFA) per module."""
     from ..spookynet.interaction import InteractionModule
@@ -207,6 +208,7 @@ def spookynet(
             efa_lebedev_num=efa_lebedev_num, efa_max_frequency=efa_max_frequency,
             efa_max_length=efa_max_length, efa_num_features_qk=efa_num_features_qk,
             efa_num_features_v=efa_num_features_v,
+            efa_integration=efa_integration,
         )
         for _ in range(num_modules)
     ]

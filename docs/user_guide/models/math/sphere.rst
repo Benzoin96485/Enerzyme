@@ -52,6 +52,32 @@ degree rescaling. ``rotate_transpose`` uses the literal transpose.
 For an orthogonal full basis :math:`R_e^\top R_e=I`. With order truncation
 the transpose reconstructs only the retained subspace.
 
+With ``sphere_backend: quaternion`` the return map is
+:math:`I_e=G R_e^\top`. Write :math:`M=m_{\max}` and
+
+.. math::
+
+   g_\ell=\sqrt{\frac{2\ell+1}{2\min(\ell,M)+1}},\qquad
+   G^{\mathrm{degree}}_{\ell m}=g_\ell,\qquad
+   G^{\mathrm{retained}}_{\ell m}=
+     \begin{cases}g_\ell&|m|\leq M,\\1&|m|>M.\end{cases}
+
+These are diagonal entries in **global** coordinates after lifting.
+For a rotation :math:`Q` and a degree block :math:`D^\ell(Q)`,
+
+.. math::
+
+   [G,D^\ell(Q)]_{mn}=(G_{\ell m}-G_{\ell n})D^\ell_{mn}(Q).
+
+The degree-wise map commutes with every rotation. The retained-row
+map fails this test for :math:`M<\ell` whenever a rotation mixes
+orders with different gains. For example, at :math:`\ell=2,M=1`,
+turning an axial quadrupole through a right angle produces components
+of order two. Their gain is one while the axial gain is :math:`\sqrt{5/3}`.
+Both modes coincide at full order. The unscaled ``rotate_transpose``
+has no such gain. For an executable comparison with DeePMD-kit and a
+check that the gain actually participates, see :ref:`dpa4-gain-witness`.
+
 ``axial_linear`` works within a single degree, sharing the real matrix
 between signs and rotating back.
 
@@ -204,6 +230,12 @@ concatenated paths for each output degree.
    T_p=\|r\|D_{\rm out}^{-1} C_p D_{\rm in}X,\qquad
    Y_{LMd}=\frac{\sum_{p\to L,c}W^L_{dpc}T_{pMc}}{\sqrt{|P_L|}}.
 
+Here the rotations use the direction of :math:`r\ne0`. For a degree-one
+position the Cartesian expression is bilinear,
+:math:`T_{pMc}(r,X)=\sum_{m,a} C^{LM}_{\ell m,1a} X_{\ell mc} r_a`.
+At the origin evaluate :math:`T_p(r+e_y,X)-T_p(e_y,X)` so the position
+derivative still equals the Cartesian contraction with the displacement.
+
 .. _eq-wigner:
 
 Recouple a relative solid harmonic
@@ -247,6 +279,45 @@ The first two equations define ``s2_grid`` and ``s2_project``.
 ``lebedev_product`` uses the last one, splitting the two channel halves
 and exploiting even and odd parity. Grid resolution and the retained
 band limit determine what survives projection.
+
+For a double-precision test of a latitude–longitude grid, request
+``table_dtype: float64`` on ``s2_grid``. The port carries the choice to
+``s2_project``. For example, insert the following operations after a
+global or local spherical field ``v`` with ``lmax: 2``.
+
+.. code-block:: yaml
+
+   - [samples, s2_grid, v, {normalization: component, resolution: [16, 17], table_dtype: float64}]
+   - [activated, silu, samples]
+   - [result, s2_project, activated]
+
+Let :math:`B` be the even latitude count, :math:`A` the longitude count,
+:math:`\beta_j=\pi(j+1/2)/B` and :math:`g=(j,a)`. Require
+:math:`B\ge 2(\ell_{\max}+1)` and :math:`A>2m_{\max}`. A global sphere
+uses :math:`m_{\max}=\ell_{\max}`. For the retained columns of the
+sampling matrix, the double-precision path computes
+
+.. math::
+
+   w_j=\sin\beta_j
+        \sum_{k=1,3,\ldots,B-1}\frac{\sin(k\beta_j)}{k},\qquad
+   P_{i,(j,a)}=
+        \frac{w_j T_{(j,a),i}}
+             {\sum_{j',a'} w_{j'}T_{(j',a'),i}^{\,2}} .
+
+The common quadrature constant cancels. The denominator accounts for
+the chosen harmonic normalization. When ``rescale_by_mmax`` is enabled
+on a local grid, multiply both tables at degrees :math:`\ell>m_{\max}`
+by :math:`\sqrt{(2\ell+1)/(2m_{\max}+1)}` after this step.
+
+Omitting ``table_dtype`` keeps the default table construction. Calling
+``model.double()`` cannot recover information rounded away when a table
+was built or explicitly cast to single precision. With the option set,
+both transforms are built in double precision and cast to the activation
+dtype for execution. Model parameters keep their usual dtype. Increasing
+resolution can reduce aliasing from ``silu``, which creates modes beyond
+the input band limit. See :ref:`recipe-frame-symmetry` for a test that
+separates finite-grid error from an exact symmetry requirement.
 
 ``s2_swiglu`` uses a grid product of two halves and three scalar banks
 :math:`a,b,c`. Only the degree-zero row receives the additive term.

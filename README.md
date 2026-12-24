@@ -10,7 +10,26 @@
 
 Towards next-generation computational enzymatic catalysis with neural network potentials.
 
-Currently supported model architectures:
+## Start here
+
+[Install Enerzyme](docs/getting_started/installation.rst), then try the packaged SchNet example on CPU. It uses untrained weights and a small molecule.
+
+```bash
+enerzyme certify schnet --gradient-consistency
+enerzyme examples water.extxyz --output water.extxyz
+enerzyme certify schnet --init-seed 105 --dataset water.extxyz --method sampled --pairs 8
+```
+
+The first command checks the model definition. The last compares rotated predictions on the first frame. Neither measures accuracy against reference data.
+
+- **Check a trained potential.** The [water walkthrough](docs/user_guide/models/recipe_certification.rst) continues with checkpoints, multiple frames and error budgets.
+- **Check precision.** [Trace an FP32 force](docs/user_guide/models/recipe_trace.rst) to separate forward and backward errors. [Select inference precision](docs/user_guide/models/recipe_rotation_selection.rst) under separate rotation, prediction-change and arithmetic budgets.
+- **Use a named model.** Keep `architecture`, `layers` and `Core.params`. [Run a two-interaction PaiNN](example/L3-COMT-aselmdb-smoke/config/train_otf_batch_painn.yaml) or follow the [guide to optional compiler settings](docs/user_guide/models/named_models.rst). Inspect your own configuration with `enerzyme recipe train.yaml --ff FF01`.
+- **Design a new interaction.** The [compiler tutorial](docs/user_guide/models/recipe_tutorial.rst) walks through scalar messages, vectors, attention and SO(2) rotations. [Combine the last two in one YAML file](example/compiler/attention_so2.yaml) and run an [executable check of energies, forces and gradients](example/compiler/verify.py).
+
+See the [installed diagnostics and experimental scripts](scripts/README.md), [tests](test/README.md) and [documentation guide](docs/README.md).
+
+## Supported model architectures
 
 |   Model   |   Type   | Energy and force prediction | Charge and dipole prediction | Fully modulized | Shallow ensemble |                                           Reference paper                                           |               Reference code               |
 | :-------: | :------: | :-------------------------: | :--------------------------: | :-------------: | :--------------: | :-------------------------------------------------------------------------------------------------: | :----------------------------------------: |
@@ -19,7 +38,7 @@ Currently supported model architectures:
 |  AlphaNet | internal |             ✅             |         via readout         |       ✅       |   via readout   | [npj Comput. Mater. 2025, arXiv:2501.07155](https://arxiv.org/abs/2501.07155) | [zmyybc/AlphaNet](https://github.com/zmyybc/AlphaNet) checkpoints do not load |
 |   MACE   | internal |             ✅             |         via readout         |       ✅       |   via readout   |                   [NeurIPS 2022, arXiv:2206.07697](https://arxiv.org/abs/2206.07697)                   |   [Github](https://github.com/ACEsuit/mace) checkpoints do not load   |
 |  BOTNet  | internal |             ✅             |         via readout         |       ✅       |   via readout   | [Nat. Mach. Intell., doi:10.1038/s42256-024-00956-x](https://doi.org/10.1038/s42256-024-00956-x) | [gncs/botnet](https://github.com/gncs/botnet) checkpoints do not load |
-| MACE-POLAR-1 | internal |             ✅             | spin charge and dipole |       ✅       |        ❌        | [Batatia et al. 2026](https://github.com/ACEsuit/mace) | [mace](https://github.com/ACEsuit/mace) + [graph_electrostatics](https://github.com/WillBaldwin0/graph_electrostatics); open-boundary GTO, checkpoints do not load |
+| MACE-POLAR-1 | internal |             ✅             | spin charge and dipole |       ✅       |        ❌        | [Batatia et al. 2026](https://github.com/ACEsuit/mace) | [mace](https://github.com/ACEsuit/mace) + [graph_electrostatics](https://github.com/WillBaldwin0/graph_electrostatics), open-boundary GTO. [Convert public weights for the separate ASE calculator](docs/getting_started/pretrained_md.rst) |
 |   TACE   | internal |             ✅             |         via readout         |       ✅       |   via readout   | [arXiv:2509.14961](https://arxiv.org/abs/2509.14961) / [Cartesian-3j](https://arxiv.org/abs/2512.16882) | [tace](https://github.com/xvzemin/tace) |
 |   TECE   | internal |             ✅             |         via readout         |       ✅       |   via readout   | [arXiv:2607.10664](https://arxiv.org/abs/2607.10664) | [tace](https://github.com/xvzemin/tace) |
 |   eSCN   | internal |             ✅             |         via readout         |       ✅       |   via readout   | [NeurIPS 2023, arXiv:2302.03655](https://arxiv.org/abs/2302.03655) | [fairchem v1 escn](https://github.com/facebookresearch/fairchem/tree/fairchem_core-1.10.0/src/fairchem/core/models/escn) |
@@ -67,16 +86,13 @@ Currently supported model architectures:
 | E2Former-V3 [Standard](enerzyme/config/e2former_v3_layers_example.yaml) / [Flash](enerzyme/config/e2former_v3_flash_layers_example.yaml) | internal | ✅ | via readout | ✅ | via readout | [arXiv:2611.27111](https://arxiv.org/abs/2611.27111) | [UBio-MolFM](https://github.com/IQuestLab/UBio-MolFM) |
 | E2Former-LSR | internal |             ✅             |         via readout         |       ✅       |   via readout   | [arXiv:2601.03774](https://arxiv.org/abs/2601.03774) | [UBio-MolFM E2Former-LSR](https://github.com/IQuestLab/UBio-MolFM) |
 | So3krates | internal |             ✅             |         via readout         |       ✅       |   via readout   | [NeurIPS 2022](https://proceedings.neurips.cc/paper_files/paper/2022/hash/bdcbe343e1768256db0c6480abd226bb-Abstract-Conference.html) | [So3krates-torch](https://github.com/TCPUniLU/So3krates-torch) |
-|   SO3LR   | internal |             ✅             |              ✅              |       ✅       |   via readout   | [JACS 2025](https://pubs.acs.org/doi/10.1021/jacs.4c17015) | [so3lr](https://github.com/general-molecular-simulation/so3lr) |
+|   SO3LR   | internal |             ✅             |              ✅              |       ✅       |   via readout   | [JACS 2025](https://pubs.acs.org/doi/10.1021/jacs.4c17015) | [so3lr](https://github.com/general-molecular-simulations/so3lr) · [Tauri weights and rotation checks](docs/getting_started/pretrained_md.rst) |
 | EFA / SO3LR+EFA | internal |             ✅             |     via readout / SO3LR     |       ✅       |   via readout   | [arXiv:2412.08541](https://arxiv.org/abs/2412.08541) | [euclidean_fast_attention](https://github.com/thorben-frank/euclidean_fast_attention) |
 |  DPA4C   | internal |             ✅             |         via readout         |       ✅       |   via readout   | [arXiv:2608.19041](https://arxiv.org/abs/2608.19041) | [deepmd-kit](https://github.com/deepmodeling/deepmd-kit) checkpoints do not load |
 
 The [architecture registry](enerzyme/models/presets/builtin.py) maps each YAML name and alias to its preset. The preset constructs an embedding, message-passing blocks and a head using the [shared message-passing library](enerzyme/models/mp/). Each architecture retains its default parameters and layer stack. Geometry, physics, readouts and force differentiation remain available through the YAML layer interface.
 
 ### Choosing and optimizing a model
-
-- **Use a named model.** Keep `architecture`, `layers` and `Core.params`. [Run a two-interaction PaiNN](example/L3-COMT-aselmdb-smoke/config/train_otf_batch_painn.yaml) or follow the [guide to optional compiler settings](docs/user_guide/models/named_models.rst). Inspect your own configuration with `python -m enerzyme.models.mp.recipe train.yaml --ff FF01`.
-- **Design a new interaction.** The [compiler tutorial](docs/user_guide/models/recipe_tutorial.rst) walks through scalar messages, vectors, attention and SO(2) rotations. [Combine the last two in one YAML file](example/compiler/attention_so2.yaml) and run an [executable check of energies, forces and gradients](example/compiler/verify.py).
 
 Use [`architecture: recipe`](docs/user_guide/models/recipe.rst) to define the operations inside each block in YAML. Start with the [two-cutoff Modelhub example](enerzyme/config/recipe_layers_example.yaml), or inspect a [standalone recipe](enerzyme/config/recipes/) with `python -m enerzyme.models.mp.recipe enerzyme/config/recipes/hybrid.yaml`. Add `--modelhub` to generate a configuration fragment.
 
@@ -86,7 +102,7 @@ The full [NewtonNet](enerzyme/config/recipe_newtonnet.yaml) and [Equiformer](ene
 
 The [recipe catalog](docs/user_guide/models/recipe.rst) covers all 64 named presets. [eSEN](enerzyme/config/recipe_esen.yaml) separates SO(2) modulation and convolution. [AllScAIP](enerzyme/config/recipe_allscaip.yaml) exposes attention in both neighbor orderings. The [degree-normalized example](enerzyme/config/recipes/degree_normalized.yaml) reuses [SpinConv](enerzyme/config/recipe_spinconv.yaml)'s expert gates on a radial network.
 
-All 64 named default architectures accept `block_backend: recipe` in the preset’s `build_params`. This runs a declarative interaction graph with the original checkpoint names and optimizer parameter order. The four spherical presets share a [local attention and optional EFA program](enerzyme/config/recipe_efa.yaml). [CACE](enerzyme/config/recipe_cace_ethanol.yaml) and [M3GNet](enerzyme/config/recipe_m3gnet.yaml) also bind their density and bond initializers. [MatterSim](enerzyme/config/recipe_mattersim.yaml) adds centrality and interleaved Graphormer attention while keeping its two radial bases separate. [ALIGNN](enerzyme/config/recipe_alignn.yaml) alternates directed atom and line graphs. [CHGNet](enerzyme/config/recipe_chgnet.yaml) shares filters across bond and angle updates and exposes the pre-final atom state for magnetic moments. [DimeNet](enerzyme/config/recipe_dimenet.yaml) and [DimeNet++](enerzyme/config/recipe_dimenetpp.yaml) bind the initial bonds, directed path updates and per-layer readouts. Seven presets [share tensor-product convolutions](enerzyme/models/mp/recipe/bind_irreps.py) and export their layer-specific irreps, path ordering and activation choices. [EQNorm](enerzyme/config/recipe_eqnorm.yaml) updates a separate scalar accumulator. [MACE-Polar](enerzyme/config/recipe_mace_polar.yaml) retains its open-boundary field readout. The [migration audit](scripts/audit_recipe_migration.py) compares each default stack with its independent examples.
+All 64 named default architectures accept `block_backend: recipe` in the preset’s `build_params`. This runs a declarative interaction graph with the original checkpoint names and optimizer parameter order. The four spherical presets share a [local attention and optional EFA program](enerzyme/config/recipe_efa.yaml). [CACE](enerzyme/config/recipe_cace_ethanol.yaml) and [M3GNet](enerzyme/config/recipe_m3gnet.yaml) also bind their density and bond initializers. [MatterSim](enerzyme/config/recipe_mattersim.yaml) adds centrality and interleaved Graphormer attention while keeping its two radial bases separate. [ALIGNN](enerzyme/config/recipe_alignn.yaml) alternates directed atom and line graphs. [CHGNet](enerzyme/config/recipe_chgnet.yaml) shares filters across bond and angle updates and exposes the pre-final atom state for magnetic moments. [DimeNet](enerzyme/config/recipe_dimenet.yaml) and [DimeNet++](enerzyme/config/recipe_dimenetpp.yaml) bind the initial bonds, directed path updates and per-layer readouts. Seven presets [share tensor-product convolutions](enerzyme/models/mp/recipe/bind_irreps.py) and export their layer-specific irreps, path ordering and activation choices. [EQNorm](enerzyme/config/recipe_eqnorm.yaml) updates a separate scalar accumulator. [MACE-Polar](enerzyme/config/recipe_mace_polar.yaml) retains its open-boundary field readout. The [migration audit](enerzyme/diagnostics/audit/migration.py) compares each default stack with its independent examples.
 
 All 64 named defaults have at least one rewrite candidate on their original weights with `block_backend: recipe` and algebra search enabled. [Inspect and calibrate the bound graph](docs/user_guide/models/recipe.rst#searching-a-bound-preset) on your target device. The search follows active readout taps, shared layers and separate local and nonlocal attention calls. The [validation report](test/fixtures/validation/recipe_stage_search.json) includes the workspace and replay results for DimeNet under two memory budgets.
 
@@ -96,7 +112,7 @@ All 64 named defaults have at least one rewrite candidate on their original weig
 
 [DPA3](enerzyme/config/recipe_dpa3.yaml) can update nodes, bonds and angles in parallel or in sequence. [AllScAIP](enerzyme/config/recipe_allscaip.yaml) and [SpinConv](enerzyme/config/recipe_spinconv.yaml) expose the initial neighbor embedding to the same rewrite search as the updates. All nine [HyFF](enerzyme/config/recipe_hyff.yaml) variants support binding. The [coordination](enerzyme/config/recipes/coordination_attention.yaml) and [polar quadrature](enerzyme/config/recipes/polar_quadrature.yaml) examples use their operators in smaller, independent programs. Smaller examples show how to [pool invariant slot features](enerzyme/config/recipes/slot_invariants.yaml) and [choose a response from pair features](enerzyme/config/recipes/pair_response.yaml).
 
-The [vector programs](enerzyme/models/mp/recipe/vector_templates.py) share scalar attention and vector transport across six presets, including fragment attention and polarizable multipoles. The [matrix programs](enerzyme/models/mp/recipe/tensor_templates.py) keep TensorNet2's intermediate charges and support both O(3) and SO(3). The E2Former family exposes [bounded atom and fragment attention](enerzyme/models/mp/recipe/e2former_templates.py) and [high- and low-width atom updates](enerzyme/models/mp/recipe/e2roles_templates.py). Export the live program with `python -m scripts.audit_recipe_migration e2former_lsr --export-template lsr.yaml --out audit.json`. Smaller examples cover [alignment scores](enerzyme/config/recipes/alignment_attention.yaml), [signed volume](enerzyme/config/recipes/chiral_moment.yaml) and [Cartesian correlations](enerzyme/config/recipes/cartesian_correlation.yaml).
+The [vector programs](enerzyme/models/mp/recipe/vector_templates.py) share scalar attention and vector transport across six presets, including fragment attention and polarizable multipoles. The [matrix programs](enerzyme/models/mp/recipe/tensor_templates.py) keep TensorNet2's intermediate charges and support both O(3) and SO(3). The E2Former family exposes [bounded atom and fragment attention](enerzyme/models/mp/recipe/e2former_templates.py) and [high- and low-width atom updates](enerzyme/models/mp/recipe/e2roles_templates.py). Export the live program with `enerzyme audit migration e2former_lsr --export-template lsr.yaml --out audit.json`. Smaller examples cover [alignment scores](enerzyme/config/recipes/alignment_attention.yaml), [signed volume](enerzyme/config/recipes/chiral_moment.yaml) and [Cartesian correlations](enerzyme/config/recipes/cartesian_correlation.yaml).
 
 The four [SO(2) bindings](enerzyme/models/mp/recipe/bind_so2.py) export the actual layer widths and retained orders to schema 2. Their interaction graphs reuse the preset’s rotation matrices. In eSEN the embedding shares one cutoff window with all layers. EquiformerV2 and V3 expose the radial gate, score projection and weighted inverse rotation to the same graph search as standalone recipes. [DPA4 and DPA4C](enerzyme/models/mp/recipe/bind_focus.py) keep radial inputs outside the interaction. [TACE and TECE](enerzyme/models/mp/recipe/bind_cluster.py) export per-layer tensor products and higher-order correlations.
 
@@ -118,6 +134,8 @@ The [developer guide](docs/developer_guide.rst) builds SchNet from a complete [t
 See the Documentation at [ReadTheDocs](https://enerzyme.readthedocs.io/en/latest/) for getting started, user guide, API reference, and developer guide!
 
 ### Installation
+
+For a first run, follow the [Linux CPU example](docs/getting_started/installation.rst#try-a-first-check-on-linux-cpu) or the [CUDA and other platform instructions](docs/getting_started/installation.rst#use-a-different-platform-or-cuda). Install a matching PyTorch and torch-scatter pair before installing Enerzyme.
 
 Recommended environment for internal force fields
 
@@ -144,28 +162,13 @@ flask==3.1.2
 waitress==3.0.2
 ```
 
-To test PhysNet, you also need
-
-```
-tensorflow==2.13.0
-```
-
-
-To invoke XPaiNN, you need
-
-```
-XequiNet==0.3.6
-scipy==1.11.2
-pyscf==2.7.0
-pytorch-warmup==0.1.1
-pydantic==1.10.12
-```
-
-Then install the package
+Install the package from the repository root.
 
 ```bash
 pip install -e .
 ```
+
+For all-rotation bounds and CPU interval arithmetic use `python -m pip install -e '.[certification]'`. XPaiNN imports components from a specific [XequiNet revision](docs/getting_started/installation.rst#optional-xpainn-components). The PhysNet comparison against the upstream model needs TensorFlow in a compatible environment.
 
 ### Training
 

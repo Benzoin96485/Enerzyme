@@ -8,8 +8,10 @@ from torch.utils.checkpoint import checkpoint
 
 from ._base_layer import BaseFFLayer
 from ..mp.fusion_cost import planned_kernel
+from ..mp.nn.md_kernels import allow_eager_kernels
 from ..mp.ops.response import SCFConvergenceError as _SCFConvergenceError
-from ..mp.ops.response import local_spring_correction, solve_scf, validate_scf
+from ..mp.ops.response import local_spring_correction, response_recorder, solve_scf, validate_scf
+from ..mp.ops.scatter import validate_accumulation_precision
 from .u_series import USeriesMesh, soft_kernel
 from .molecular_blocks import periodic_pairs, unique_pair_tiles, split_pair_energy, molecular_systems, prepare_molecules
 
@@ -27,7 +29,7 @@ def _backend():
 
 
 def _fused(layer, mode, pos, v, charges, width=None):
-    if pos.is_cuda and not torch.compiler.is_compiling() and not torch.jit.is_tracing():
+    if pos.is_cuda and not torch.compiler.is_compiling() and not torch.jit.is_tracing() and allow_eager_kernels():
         plan = planned_kernel(layer)
         # A cell with all PBC flags off can carry a deferred mesh lookup.
         # This must never implicitly activate isolated CUDA pair kernels.
@@ -61,7 +63,7 @@ def _pair_width(wi, wj, sites):
     return torch.cat((first[:, None], rest[:, None].expand(-1, k, -1)), 1)
 
 
-def _solve(field, offset, charge, alpha, depth, tol, steps, replay=None):
+def _solve(field, offset, charge, alpha, depth, tol, steps, replay=None, *, residual_history=None):
     """Anderson mixing of the analytic inverse QMPFF spring response."""
     k = offset.shape[1]
     active = charge.abs() > 1.e-12
@@ -72,7 +74,8 @@ def _solve(field, offset, charge, alpha, depth, tol, steps, replay=None):
         drive = response[:, None, None] * field(offset + displacement)
         return drive * torch.rsqrt(1 + drive.square().sum(-1, keepdim=True))
 
-    return solve_scf(update, delta, depth=depth, tol=tol, steps=steps, replay=replay, name="Drude SCF")
+    return solve_scf(update, delta, depth=depth, tol=tol, steps=steps, replay=replay, name="Drude SCF",
+                     residual_history=residual_history)
 
 
 def _spring_energy(displacement, spring):
@@ -131,6 +134,10 @@ class DrudeEnergyLayer(BaseFFLayer):
     For periodic systems, analytic_mesh_field=True evaluates the SCF field
     from the same particle mesh with spline derivatives and a single
     convolution per iteration. This option is independent of fused_pairs.
+
+    accumulation_precision="float64" promotes the signed site pairs and
+    their sums in the tensor implementation. It leaves the SCF field,
+    mesh and public tensor dtypes unchanged.
     """
 
     # A fused CPU pullback can overwrite live reduction buffers. Keep
@@ -140,10 +147,12 @@ class DrudeEnergyLayer(BaseFFLayer):
     _cpu_force_inference_option = _cpu_force_training_option
     _force_pair_fields = ("Ra", "batch_seg", "cell", "pbc", "N")
     _prepare_force_pairs = staticmethod(prepare_molecules)
+    accumulation_precision = "native"
 
     def __init__(self, polarization=True, scf_depth=8, scf_tol=1.e-4, scf_steps=64,
                  split=6., mesh_spacing=0.8, pair_chunk=16384, Hartree_in_E=627.509474,
-                 fused_pairs=False, analytic_mesh_field=False, adjoint="local_spring"):
+                 fused_pairs=False, analytic_mesh_field=False, adjoint="local_spring",
+                 accumulation_precision="native"):
         super().__init__(input_fields={"Ra", "core_charge", "site_charge", "site_width", "site_offset",
                                        "atomic_alpha", "batch_seg", "N", "cell", "pbc", "idx_i", "idx_j", "vij_lr"},
                          output_fields={"E_ele_a", "E_pol_a", "drude_offset"})
@@ -153,6 +162,7 @@ class DrudeEnergyLayer(BaseFFLayer):
         if adjoint not in ("local_spring", "frozen"):
             raise ValueError("adjoint must be local_spring or frozen")
         self.adjoint = adjoint
+        self.accumulation_precision = validate_accumulation_precision(accumulation_precision)
         self.polarization = polarization
         self.fused_pairs = fused_pairs
         if type(analytic_mesh_field) is not bool:
@@ -180,6 +190,15 @@ class DrudeEnergyLayer(BaseFFLayer):
             energy = _fused(self, "pairs", pos, v, charges, width)
             if energy is not None:
                 return energy
+        # Oppositely charged sites can nearly cancel. Widen before forming
+        # separations and kernels so their coordinate pullbacks also benefit.
+        dtype = pos.dtype
+        if self.accumulation_precision == "float64":
+            pos, v, charges = pos.double(), v.double(), charges.double()
+            if width is not None:
+                width = width.double()
+            if images is not None:
+                images = images[0], images[1], images[2].double()
         offsets = torch.cat((torch.zeros_like(pos[:, None]), v), 1)
         n = len(pos)
         energy = pos.new_zeros(n)
@@ -199,7 +218,7 @@ class DrudeEnergyLayer(BaseFFLayer):
             else:
                 term = self._pair_energy(*args)
             energy = energy + term
-        return energy
+        return energy.to(dtype)
 
     def _field(self, pos, v, charges):
         field = _fused(self, "field", pos, v, charges)
@@ -273,6 +292,12 @@ class DrudeEnergyLayer(BaseFFLayer):
                     delta = _solve(reference_field, *solver)
                 if analytic and plan is not None:
                     plan.used = True
+        if not torch.compiler.is_compiling() and (recorder := response_recorder.get()) is not None:
+            if lattice is not None or self.replay_converged is not None:
+                raise ValueError("Response replay requires an isolated, non-captured Drude solve.")
+            history = []
+            tracked = _solve(field, *solver, residual_history=history)
+            delta = recorder.solved(delta, tracked, history, self.scf_tol)
         adjoint = self.training and torch.is_grad_enabled() and self.adjoint == "local_spring"
         spring = k * q.square() / alpha
         if functional and adjoint:

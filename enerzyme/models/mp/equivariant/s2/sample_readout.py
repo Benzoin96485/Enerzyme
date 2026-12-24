@@ -1,7 +1,7 @@
 """Sphere-sample readout generalizing eSCN EnergyBlock / ForceBlock.
 
 Samples full spherical node features on fixed S² points, applies an MLP per
-sample, then integrates (mean) to per-atom scalars — the same pattern as
+sample, then integrates to per-atom scalars using the same pattern as
 Passaro & Zitnick (2023) energy heads, but with Enerzyme ``output_fields`` so
 any atomic scalar property can be predicted. Optional ``vector_output_fields``
 mirror the paper force head (scalar × sample direction).
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 from typing import Dict, List, Literal, Optional, Set
+from numbers import Integral
 
 import torch
 from e3nn import o3
@@ -24,6 +25,7 @@ from torch.nn import Module, ModuleList, Sequential, SiLU
 from ...nn.activation import ACTIVATION_KEY_TYPE, ACTIVATION_PARAM_TYPE
 from ...nn.mlp import DenseLayer, ResidualLayer, ResidualMLP
 from ....layers._base_layer import BaseFFLayer
+from .lebedev import lebedev_tensors
 
 
 def calc_sphere_points(num_points: int, device=None, dtype=torch.float32) -> Tensor:
@@ -48,15 +50,34 @@ def calc_sphere_points(num_points: int, device=None, dtype=torch.float32) -> Ten
     return points * (scalar.view(-1, 1))
 
 
+def _sample_tables(quadrature, count, lmax):
+    if quadrature == "fibonacci":
+        points = calc_sphere_points(count, device="cpu", dtype=torch.float32)
+        weights = None
+    elif quadrature == "lebedev":
+        points, weights = lebedev_tensors(count, device="cpu", dtype=torch.float64)
+    else:
+        raise ValueError("quadrature must be 'fibonacci' or 'lebedev'")
+    # The original eSCN convention retains the radius of each Fibonacci sample.
+    y = o3.spherical_harmonics(list(range(lmax + 1)), points, False)
+    return points, weights, y
+
+
 class SphereSampleReadout(BaseFFLayer):
-    """Integrate spherical atom features over S² samples into named fields."""
+    """Integrate spherical atom features over S² samples into named fields.
+
+    The default uses 128 density-scaled Fibonacci samples and an arithmetic
+    mean, matching the original eSCN head. The optional Lebedev rule uses 110
+    unit directions by default with separate weights. Changing the rule can
+    change the predictions for a fixed set of learned coefficients.
+    """
 
     def __init__(
         self,
         output_fields: Set[str],
         built_layers: List[Module],
         head_type: Literal["dense", "residual_layer", "residual_mlp", "escn_mlp"] = "escn_mlp",
-        num_sphere_samples: int = 128,
+        num_sphere_samples: Optional[int] = None,
         lmax: Optional[int] = None,
         sphere_channels: Optional[int] = None,
         vector_output_fields: Optional[Set[str]] = None,
@@ -64,6 +85,7 @@ class SphereSampleReadout(BaseFFLayer):
         shallow_ensemble_size: int = 1,
         activation_fn: Optional[ACTIVATION_KEY_TYPE] = None,
         activation_params: ACTIVATION_PARAM_TYPE = dict(),
+        quadrature: Literal["fibonacci", "lebedev"] = "fibonacci",
         **head_params,
     ) -> None:
         vector_output_fields = set(vector_output_fields or [])
@@ -80,7 +102,13 @@ class SphereSampleReadout(BaseFFLayer):
             )
         self.ordered_scalar_fields = sorted(list(output_fields))
         self.ordered_vector_fields = sorted(list(vector_output_fields))
-        self.num_sphere_samples = num_sphere_samples
+        if num_sphere_samples is None:
+            num_sphere_samples = 110 if quadrature == "lebedev" else 128
+        if (not isinstance(num_sphere_samples, Integral)
+                or isinstance(num_sphere_samples, bool) or num_sphere_samples < 1):
+            raise ValueError("num_sphere_samples must be a positive integer")
+        self.num_sphere_samples = int(num_sphere_samples)
+        self.quadrature = quadrature
         self.head_type = head_type
         self.keep_feature = keep_feature
         self.activation_fn = activation_fn
@@ -110,15 +138,10 @@ class SphereSampleReadout(BaseFFLayer):
         self.num_coefficients = (self.lmax + 1) ** 2
         self.dim_feature_in = self.sphere_channels
 
-        points = calc_sphere_points(num_sphere_samples, device="cpu", dtype=torch.float32)
+        points, weights, y = _sample_tables(quadrature, self.num_sphere_samples, self.lmax)
         self.register_buffer("sphere_points", points, persistent=True)
-        # Match fairchem eSCN: o3.spherical_harmonics(degrees, points, False)
-        with torch.no_grad():
-            y = o3.spherical_harmonics(
-                list(range(0, self.lmax + 1)),
-                self.sphere_points,
-                False,
-            )
+        # None keeps the existing Fibonacci checkpoint format unchanged.
+        self.register_buffer("integration_weights", weights, persistent=True)
         self.register_buffer("sphharm_weights", y, persistent=True)
 
         n_scalar = len(self.ordered_scalar_fields)
@@ -191,6 +214,12 @@ class SphereSampleReadout(BaseFFLayer):
         # (N, C, coeff) x (S, coeff) -> via einsum nac,sa->nsc
         return torch.einsum("nac,sa->nsc", feat, y)
 
+    def _integrate(self, values: Tensor) -> Tensor:
+        if self.integration_weights is None:
+            return values.mean(dim=1)
+        weights = self.integration_weights.to(values).view(1, -1, 1)
+        return (values * weights).sum(dim=1)
+
     def get_output(self, atom_sphere_feature: Tensor) -> Dict[str, Tensor]:
         samples = self._sample(atom_sphere_feature)  # (N, S, C)
         n, s, c = samples.shape
@@ -199,7 +228,7 @@ class SphereSampleReadout(BaseFFLayer):
 
         if self.scalar_head is not None:
             pred = self.scalar_head(flat).view(n, s, -1)
-            pred = pred.mean(dim=1)  # (N, F)
+            pred = self._integrate(pred)  # (N, F)
             for i, name in enumerate(self.ordered_scalar_fields):
                 out[name] = pred[:, i]
 
@@ -207,7 +236,7 @@ class SphereSampleReadout(BaseFFLayer):
         for i, name in enumerate(self.ordered_vector_fields):
             # scalar per sample → (N, S, 1) then * direction
             sc = self.vector_heads[i](flat).view(n, s, 1)
-            vec = (sc * points.view(1, s, 3)).mean(dim=1)  # (N, 3)
+            vec = self._integrate(sc * points.view(1, s, 3))  # (N, 3)
             out[name] = vec
 
         if self.keep_feature:

@@ -7,6 +7,11 @@ without writing any message-passing instructions. An unchanged configuration
 keeps its native implementation and any optimizations already in that path.
 The two additional optimizations below are opt-in.
 
+You can also :doc:`check energy and force symmetry <recipe_certification>`,
+:doc:`estimate FP32 error <recipe_trace>`
+and :doc:`select inference precision <recipe_rotation_selection>` with
+the preset name or your existing training YAML and checkpoint.
+
 Choose what to enable
 ---------------------
 
@@ -82,6 +87,8 @@ as before. An explicit ``layers`` list replaces the entire stack. To change
 a single interaction count, edit the existing ``Core.params`` in that list.
 A setting in ``Core.params.block_backend`` wins over the shared setting.
 Keep ``fuse_layers`` in ``build_params``.
+For a source-level check of energy and force symmetry in a built PaiNN
+or SchNet stack, see :ref:`model-symmetry`.
 
 **Using a checkpoint.** Keep the same architecture spelling, suffix, widths,
 weight sharing, layer order and readouts. Switching the execution backend
@@ -156,6 +163,12 @@ training mode. Start with both switches off, then try each independently
 and together. Compare energies, forces and force-loss gradients. Time the
 first call separately from steady state and include memory use.
 
+For one fixed molecule, :doc:`recipe_precision_report` shows how to
+compare a built model with a reference. It reports measured energy and
+force discrepancies, confidence limits for random orientations and an
+optional CPU arithmetic check. The sampling interface works directly
+with an evaluation model, including a named Core with its layer stack.
+
 For a quick check of the **configured layers and Core arguments**, run
 the calibration script from the checkout. It initializes fresh weights
 and uses a synthetic 12-atom batch. The flags specify the measurement
@@ -167,7 +180,7 @@ a real batch containing those fields.
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --config "$cfg" --ff FF01 \
+   enerzyme calibrate --config "$cfg" --ff FF01 \
      --mode train --dtype float64 --atoms 12 --repeats 5 \
      --algebra --max-variants 8 --expected-calls 1000 --replay \
      --holdout-seeds 33 26 --out local.json

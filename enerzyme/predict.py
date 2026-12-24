@@ -12,7 +12,9 @@ from .models import ModelHub
 from .models import BaseFFLauncher
 
 class FFPredict:
-    def __init__(self, model_dir: str, output_dir: str, config_path: Optional[str] = None, model_config_path: Optional[str] = None, simple_predict: bool=False) -> None:
+    def __init__(self, model_dir: str, output_dir: str, config_path: Optional[str] = None,
+                 model_config_path: Optional[str] = None, simple_predict: bool=False,
+                 precision_policy: Optional[str] = None) -> None:
         self.model_dir = model_dir
         self.output_dir = model_dir if output_dir is None else output_dir
         self.new_data = True
@@ -50,6 +52,31 @@ class FFPredict:
         
         ### load from ckp will initialize the datahub and the modelhub
         self.load_from_ckp(**config)
+        if precision_policy is not None:
+            self._set_precision_policy(precision_policy, model_config_path)
+
+    def _set_precision_policy(self, path, model_config_path):
+        """Bind one trusted selection. The trainer checks the live weights after loading EMA."""
+        from hashlib import sha256
+        import json
+        from pathlib import Path
+
+        from .models.launcher import FF_single
+
+        fields = list(self.modelhub.models.get("FF", {}).values())
+        if len(fields) != 1 or not isinstance(fields[0], FF_single):
+            raise ValueError("Prediction with a precision policy needs one active force field without a committee.")
+        ff, = fields
+        policy = json.loads(Path(path).read_text())
+        source = policy.get("source") if isinstance(policy, dict) else None
+        if not isinstance(source, dict) or source.get("test_mode") is not True:
+            raise ValueError("Choose a policy generated with enerzyme precision --test-mode.")
+        if source.get("config_sha256") is not None:
+            digest = sha256(Path(model_config_path).read_bytes()).hexdigest()
+            if digest != source["config_sha256"]:
+                raise ValueError("The model configuration differs from the one used to select precision.")
+            ff.model._certification_source = dict(config_sha256=digest)
+        ff.prediction_policy = policy
 
     def load_from_ckp(self, **params) -> None:
         ## load test data

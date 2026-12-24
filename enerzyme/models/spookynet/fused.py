@@ -182,6 +182,7 @@ class FusedLocalMessage(torch.autograd.Function):
         ctx, R: Tensor, pij: Tensor, dij: Tensor, xs: Tensor, xp: Tensor, xd: Tensor,
         idx_j: Tensor, offsets: Tensor
     ) -> Tuple[Tensor, Tensor, Tensor]:
+        """Sum local scalar, vector and degree-two messages at each receiver."""
         ctx.save_for_backward(R, pij, dij, xs, xp, xd, idx_j, offsets)
         N, F = xs.shape
         R, pij, dij = R.contiguous(), pij.contiguous(), dij.contiguous()

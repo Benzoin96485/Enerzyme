@@ -96,12 +96,14 @@ class EnvelopeGated(nn.Module):
     def __init__(self, *, ordered_sum: bool = False) -> None:
         super().__init__()
         self.ordered_sum = ordered_sum
+        self.preserve_fp64 = False
 
     def weights(self, logits: Tensor, envelope: Tensor, index: Tensor,
                 num_nodes: int, null_bias: Tensor, eps: float = 1e-6) -> Tensor:
         """Average normalized heads within each focus, retaining [edges, focus]."""
         if (torch.compiler.is_compiling() and not self.training
-                and logits.device.type in ("cpu", "cuda") and logits.dtype == torch.float64):
+                and logits.device.type in ("cpu", "cuda") and logits.dtype == torch.float64
+                and not getattr(self, "preserve_fp64", False)):
             from ..layers.compiled_grad import compiling_fullgraph
 
             if not compiling_fullgraph():
@@ -115,7 +117,7 @@ class EnvelopeGated(nn.Module):
                        and logits.is_cuda and logits.dtype == torch.float64)
         weights = attention_weights(
             logits, index, num_nodes, normalization="dpa4", cutoff=envelope,
-            null_mass=null_bias, eps=eps, ordered_sum=ordered_sum
+            null_mass=null_bias, eps=eps, ordered_sum=ordered_sum, preserve_fp64=getattr(self, "preserve_fp64", False)
         )
         return weights.mean(dim=-1)
 

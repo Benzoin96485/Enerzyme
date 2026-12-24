@@ -4,6 +4,9 @@ Inspect rewrites and test derivatives
 This walkthrough uses the five programs from :doc:`recipe_design`.
 Check the plan first, compare outputs and derivatives next, then measure
 performance on your workload. Run the commands in the repository root.
+To check how each Core output transforms before allocating weights, see
+:doc:`recipe_symmetry`. To check that a static plan or search candidate
+computes the same function as the source, see :doc:`recipe_preservation`.
 
 .. code-block:: bash
 
@@ -118,7 +121,7 @@ To time a standalone program, run the following in the checkout. Use
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --recipe "$recipes/so2_bottleneck.yaml" \
+   enerzyme calibrate --recipe "$recipes/so2_bottleneck.yaml" \
      --mode train --atoms 12 --dtype float64 --repeats 5 --algebra \
      --max-variants 8 --expected-calls 1000 --replay --out so2-profile.json
 
@@ -156,9 +159,9 @@ existing semantics.
   For multi-layer changes across the Core boundary, inspect ``mp/fusion.py``
   and its field, hook and runtime guards.
 
-Start with ``test/test_compiler_guides.py`` for the examples,
-``test/test_recipe_search.py`` for graph selection and
-``test/test_recipe_binding.py`` for named checkpoints. Use
+Start with ``test/compiler/test_compiler_guides.py`` for the examples,
+``test/compiler/test_recipe_search.py`` for graph selection and
+``test/bindings/test_recipe_binding.py`` for named checkpoints. Use
 :ref:`recipe-so2-bindings` for larger spherical networks and
 :doc:`recipe_operators` for individual rows. See :doc:`recipe_examples`
 to choose a complete architecture.

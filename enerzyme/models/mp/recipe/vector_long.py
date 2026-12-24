@@ -108,6 +108,8 @@ def _polarization(core, spec, ports, bindings, head):
     block = core.blocks[-1]
     charges = block.charge is not None
     spec["multipoles"] = dict(cutoff=block.cutoff, charges=charges, backend=block.backend)
+    if block.switch_width:
+        spec["multipoles"]["switch_width"] = block.switch_width
     ops, paths = [], {}
 
     def emit(name, kind, *args, path=None):

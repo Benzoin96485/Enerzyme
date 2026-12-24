@@ -104,9 +104,9 @@ def available_architectures(family: Optional[str] = None) -> List[str]:
 
 
 def default_params(name: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    """Deep copies of the default ``build_params`` and ``layers``."""
-    _, build, layers, _ = get_architecture(name).resolve()
-    return copy.deepcopy(build), copy.deepcopy(layers)
+    """Copy the declared configuration without resolving optional core and loss factories."""
+    spec = get_architecture(name)
+    return copy.deepcopy(_load(spec.build_params)), copy.deepcopy(_load(spec.layer_params))
 
 
 from . import builtin  # noqa: E402,F401  (populates the lazy table)

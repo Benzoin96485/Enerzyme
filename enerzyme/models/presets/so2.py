@@ -534,6 +534,9 @@ def dpa4(
     envelope_exponent: Optional[int] = None,
     use_fused_edges: bool = False,
     built_layers=None,
+    inverse_rescale: str = "retained",
+    ffn_grid_mode: str = "swiglu",
+    ffn_grid_precision: Optional[int] = None,
 ) -> ComposableCore:
     """Combine radial focus channels with geometric and environment node embeddings."""
     from ..dpa4.embedding import (EnvironmentInitialEmbedding, FocusEmbed, GeometricInitialEmbedding,
@@ -589,6 +592,7 @@ def dpa4(
     blocks = []
     for _ in range(n_blocks):
         blocks.append(SeZMInteractionBlock(
+            inverse_rescale=inverse_rescale,
             lmax=lmax,
             mmax=mmax,
             channels=channels,
@@ -602,6 +606,8 @@ def dpa4(
             ffn_neurons=ffn_neurons,
             ffn_blocks=ffn_blocks,
             ffn_so3_grid=ffn_so3_grid,
+            ffn_grid_mode=ffn_grid_mode,
+            ffn_grid_precision=ffn_grid_precision,
             lebedev_quadrature=lebedev_quadrature,
             glu_activation=glu_activation,
             sandwich_norm=sandwich_norm,
@@ -622,6 +628,7 @@ def dpa4(
                       optional_fields=("batch_seg", "smooth_edge_length", "edge_frame_vector"), edge_convention="swap"),
         positional_fields=("atom_embedding", "Za", "idx_i_sr", "idx_j_sr", "vij_sr", "batch_seg"),
         architecture="dpa4", builder=focus_radial_stack,
+        inverse_rescale=inverse_rescale,
         _calibrate_fp32_projections=True,
         _partitioned_norm_force_dtype=torch.float64,
         lmax=lmax, mmax=mmax, channels=channels,
@@ -669,6 +676,7 @@ def tece(
     wigner_type: Literal["recursive", "direct"] = "recursive",
     bias: bool = True,
     agnostic_product: bool = False,
+    rotation_type: Literal["quaternion", "polar"] = "quaternion",
 ):
     """Compose edge updates, uvSO(2) interactions and cluster-expansion products."""
     from e3nn.o3 import Irreps, SphericalHarmonics
@@ -716,7 +724,7 @@ def tece(
         normalization="component",
     )
     wigner = WignerD(
-        mmax=mmax, lmax=Lmax, wigner_type=wigner_type
+        mmax=mmax, lmax=Lmax, wigner_type=wigner_type, rotation_type=rotation_type
     )
 
     edge_embedding_mod = EDGE_EMBEDDING[edge_embedding](

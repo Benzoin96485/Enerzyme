@@ -1,0 +1,283 @@
+"""Guarded calibration, device isolation and deployment of layer costs."""
+
+from copy import deepcopy
+import json
+
+import pytest
+import torch
+
+from enerzyme.models.ff import get_ff_core
+from enerzyme.models.mp.calibration import calibrate_layers
+from enerzyme.models.mp import fusion
+from enerzyme.models.mp.fusion import compile_layers
+from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, estimate, target, trace_fusions
+from enerzyme.diagnostics.harness import build, make_batch, random_molecules
+
+
+def record(event=None, **kwargs):
+    if event is None:
+        event = dict(target=target("cpu"), workload={"rule": "radial_projection"})
+    return dict(
+        dict(
+            target=event["target"],
+            workload=event["workload"],
+            verified=True,
+            plain_ms=[10, 11, 9, 10],
+            candidate_ms=[8, 9, 7, 8],
+            first_ms=28.0,
+            peak_extra_bytes=10,
+        ),
+        **kwargs,
+    )
+
+
+def profile(*rows):
+    return dict(format=FORMAT, records=list(rows))
+
+
+def decision(row, calls=11, workspace=0, budget=100, **change):
+    policy = FusionPolicy(profile(row), expected_calls=calls, workspace_bytes=budget)
+    return policy.decide(row["target"], {**row["workload"], **change}, workspace)[:2]
+
+
+def test_amortization_memory_and_noise():
+    row = record()
+    assert estimate(row).break_even_calls == 11
+    assert decision(row, 10) == (False, "startup cost")
+    assert decision(row) == (True, "measured saving")
+    assert decision(row, workspace=101) == (False, "workspace budget")
+    assert decision(row, budget=9) == (False, "measured memory budget")
+    assert decision(record(verified=False)) == (False, "validation failed")
+    assert decision(record(candidate_ms=[11, 12, 1, 2])) == (False, "no consistent saving")
+    # Three wins but their dispersion exceeds the median paired gain.
+    assert decision(record(candidate_ms=[9.99, 2, 8.99, 12]), calls=100000) == (False, "no consistent saving")
+    assert decision(row, dtype="torch.float64") == (False, "unmeasured workload")
+    assert FusionPolicy(profile(row, row)).decide(row["target"], row["workload"], 0)[1] == "ambiguous measurements"
+
+
+def test_recipe_shortlist_tracks_program_horizon_and_budget():
+    key = dict(rule="recipe_contractions", program="encoder", graph_id="candidate")
+    row = record(workload=key)
+    policy = FusionPolicy(profile(row), expected_calls=10, workspace_bytes=10)
+    assert not policy.recipe_graph_ids("encoder")
+    policy.expected_calls = 11
+    assert policy.recipe_graph_ids("encoder") == {"candidate"}
+    assert not policy.recipe_graph_ids("another")
+    policy.workspace_bytes = 9
+    assert not policy.recipe_graph_ids("encoder")
+    policy._trial = dict(key, graph_id="trial")
+    assert set(policy.recipe_graph_ids("encoder")) == {"trial"}
+    with trace_fusions():
+        assert policy.recipe_graph_ids("encoder") is None
+    # A shortlist may contain an ambiguous graph. The full lookup must reject it.
+    policy = FusionPolicy(profile(row, row), expected_calls=11)
+    assert policy.recipe_graph_ids("encoder") == {"candidate"}
+    assert policy.decide(row["target"], key, 0)[1] == "ambiguous measurements"
+
+
+def test_holdout_rejects_gradient_drift_with_identical_predictions(monkeypatch):
+    from enerzyme.diagnostics import calibration as cli
+
+    model = build("schnet").double().train()
+    data = make_batch(random_molecules(3, [5]), torch.double)
+    parameter = next(model.parameters())
+    values = iter((0.0, 0.01))
+
+    def measure(net, fields, training, repeats):
+        parameter.grad = torch.full_like(parameter, next(values))
+        return 1.0, None, (fields["Ra"].sum(), fields["Ra"])
+
+    monkeypatch.setattr(cli, "measure_energy_forces", measure)
+    replay = cli._replay(model, data, FusionPolicy(), repeats=3, tolerance=1e-4)
+    assert replay["abs_error_vs_plain"] == {"E": 0.0, "Fa": 0.0}
+    assert not replay["verified"]
+    assert replay["errors"]["gradients_elementwise"] == pytest.approx(0.01)
+
+
+def test_failed_recipe_replay_disables_the_runner_up_too():
+    from enerzyme.diagnostics.calibration import _guard_recipe_replay
+
+    key = dict(rule="recipe_contractions", program="encoder")
+    graphs = [record(workload=dict(key, graph_id=name)) for name in ("winner", "runner_up")]
+    data = profile(*graphs, record())
+    choice = dict(rule="recipe_contractions", selected=True, graph_id="winner")
+    checks = {
+        "replay": dict(verified=True, choices=[choice]),
+        "holdout_seeds.81": dict(verified=False, choices=[dict(choice, selected=False)]),
+    }
+    assert not _guard_recipe_replay(data["records"], checks)
+    assert FusionPolicy(data, expected_calls=11).recipe_graph_ids("encoder") == {"winner", "runner_up"}
+    checks["holdout_seeds.207"] = dict(verified=False, choices=[choice])
+    assert _guard_recipe_replay(data["records"], checks) == ["holdout_seeds.207"]
+    policy = FusionPolicy(json.loads(json.dumps(data)), expected_calls=11)
+    assert not policy.recipe_graph_ids("encoder")
+    for row in graphs:
+        assert row["failed_replays"] == ["holdout_seeds.207"]
+        assert decision(row) == (False, "validation failed")
+    assert decision(data["records"][-1]) == (True, "measured saving")
+
+
+def test_independent_confirmation_constrains_time_and_memory():
+    row = record(confirmation={"plain_ms": [10] * 4, "candidate_ms": [9] * 4, "peak_extra_bytes": 30})
+    assert estimate(row).saving_ms == 1
+    assert decision(row) == (False, "startup cost")
+    assert decision(row, calls=50, budget=29) == (False, "measured memory budget")
+    assert decision(row, calls=50) == (True, "measured saving")
+    row["confirmation"]["candidate_ms"] = [11] * 4
+    assert decision(row, calls=50000) == (False, "no consistent saving")
+    row["confirmation"] = None
+    with pytest.raises(ValueError, match="confirmation"):
+        FusionPolicy(profile(row))
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"plain_ms": [0] * 4},
+        {"first_ms": float("nan")},
+        {"first_ms": 0},
+        {"first_ms": 10**400},
+        {"candidate_ms": [1.0]},
+        {"peak_extra_bytes": -1},
+        {"verified": "true"},
+    ],
+)
+def test_corrupt_evidence(data):
+    with pytest.raises(ValueError):
+        FusionPolicy(profile(record(**data)))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(device="cpu"),
+        dict(accelerator="other"),
+        dict(multiprocessors=10),
+        dict(capability=[8, 0]),
+        dict(torch="other"),
+        dict(threads=2),
+        dict(precision="medium"),
+    ],
+)
+def test_no_performance_transfer_from_another_device(change):
+    # A metadata-only fixture exercises the mismatch policy without simulating timings on other hardware.
+    device = dict(
+        device="cuda",
+        accelerator="test target",
+        multiprocessors=12,
+        capability=[7, 0],
+        torch="test",
+        threads=1,
+        precision="highest",
+    )
+    row = record(target=device)
+    policy = FusionPolicy(profile(row), expected_calls=100)
+    assert policy.decide(device, row["workload"], 0)[0]
+    assert policy.decide({**device, **change}, row["workload"], 0)[:2] == (False, "target mismatch")
+
+
+def batch(n=10, device="cpu"):
+    data = make_batch(random_molecules(30, [n]), torch.float32)
+    return {k: v.to(device) if torch.is_tensor(v) else v for k, v in data.items()}
+
+
+def step(model, data):
+    with trace_fusions() as events:
+        result = model({**data, "Ra": data["Ra"].detach().requires_grad_()})
+    return (result["E"], result["Fa"]), events
+
+
+def test_projection_profile_roundtrip_and_runtime_rejections(tmp_path, monkeypatch):
+    model = build("schnet").eval()
+    compile_layers(model, policy=FusionPolicy())
+    data = batch()
+    plain, events = step(model, data)
+    (event,) = events
+    assert event["reason"] == "no measurements"
+    assert event["flops"] > 0 and event["workspace_bytes"] > 0
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps(profile(record(event))))
+    _, params, _ = get_ff_core("schnet")
+    opts = dict(profile=str(path), expected_calls=100)
+    loaded = build("schnet", build_params={**params, "fuse_layers": opts}).eval()
+    loaded.load_state_dict(model.state_dict(), strict=True)
+    fast, events = step(loaded, data)
+    assert events[0]["selected"]
+    torch.testing.assert_close(fast, plain)
+    assert step(loaded, batch(6))[1][0]["reason"] == "unmeasured workload"
+    assert step(loaded.train(), data)[1][0]["reason"] == "unmeasured workload"
+    loaded.eval().requires_grad_(False)
+    assert step(loaded, data)[1][0]["reason"] == "unmeasured workload"
+    loaded.requires_grad_(True)
+    calls = []
+    first = loaded.blocks[0].message.filter[0]
+    with first.register_forward_hook(lambda *args: calls.append(1)):
+        value, rows = step(loaded, data)
+        assert calls == [1] and not any(r["selected"] for r in rows)
+        torch.testing.assert_close(value, plain)
+    compile_layers(model, policy=FusionPolicy(**opts, workspace_bytes=1))
+    assert step(model, data)[1][0]["reason"] == "workspace budget"
+    monkeypatch.setattr(fusion, "project_radial_group", lambda *a, **kw: None)
+    fallback, (row,) = step(loaded, data)
+    assert not row["selected"] and row["reason"] == "backend declined"
+    torch.testing.assert_close(fallback, plain)
+    compile_layers(model, enabled=False)
+    assert step(model, data)[1] == []
+
+
+def test_calibration_preserves_caller_rng_mode_weights_and_gradients():
+    model = build("schnet").train()
+    data = batch(8)
+    data["Ra"] = data["Ra"].detach()
+    p = next(p for p in model.parameters() if p.requires_grad)
+    p.grad = torch.randn_like(p)
+    before = p.grad.clone()
+    state = deepcopy(model.state_dict())
+    rng = torch.get_rng_state()
+    result = calibrate_layers(model, data, repeats=3)
+    (row,) = result["records"]
+    assert row["verified"] and row["errors"]["gradients"] > 0
+    assert row["workload"]["training"] and len(row["candidate_ms"]) == 3
+    FusionPolicy(json.loads(json.dumps(result, allow_nan=False)))
+    torch.testing.assert_close(torch.get_rng_state(), rng)
+    torch.testing.assert_close(model.state_dict(), state)
+    torch.testing.assert_close(p.grad, before)
+    assert model.training and getattr(model, "layer_plan", None) is None
+    assert not data["Ra"].requires_grad
+    assert not calibrate_layers(model, data, workspace_bytes=1, repeats=3)["records"]
+
+
+def test_recheck_against_promoted_weights_and_inputs():
+    torch.manual_seed(241)
+    model = build("schnet").float().eval()
+    result = calibrate_layers(model, batch(8), repeats=3, reference="float64")
+    (record,) = result["records"]
+    assert record["verified"] and record["errors"]["outputs_scaled"] < 1e-4
+    assert result["native_errors"]["E"] > 0
+    assert next(model.parameters()).dtype == torch.float32
+    with pytest.raises(ValueError, match="reference"):
+        calibrate_layers(model, batch(8), reference="fp16")
+
+
+@pytest.mark.parametrize("arch,rule", [("physnet", "exponential_gaussian"), ("penne", "drude_pairs")])
+def test_explain_kernel_candidates(arch, rule):
+    candidates = fusion.explain_layers(build(arch))["calibration_candidates"]
+    assert rule in candidates.values()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA")
+@pytest.mark.parametrize("arch,rule", [("physnet", "exponential_gaussian"), ("penne", "drude_pairs")])
+def test_local_kernels_follow_policy_without_mutating_layers(arch, rule):
+    model = compile_layers(build(arch).float().cuda().eval().requires_grad_(False), policy=FusionPolicy())
+    data = batch(36, "cuda")
+    ref, events = step(model, data)
+    (hit,) = [r for r in events if r["workload"]["rule"] == rule]
+    assert not hit["selected"]
+    tuned = FusionPolicy(profile(record(hit)), expected_calls=100)
+    fast, events = step(compile_layers(model, policy=tuned), data)
+    assert [r["workload"]["rule"] for r in events if r["selected"]] == [rule], events
+    torch.testing.assert_close(fast, ref, rtol=2e-4, atol=2e-3)
+    plain, events = step(compile_layers(model, enabled=False), data)
+    assert not events
+    torch.testing.assert_close(plain, ref, rtol=2e-4, atol=2e-3)
+    assert not any(getattr(m, "fused_pairs", False) or getattr(m, "use_fused_rbf", False) for m in model.modules())

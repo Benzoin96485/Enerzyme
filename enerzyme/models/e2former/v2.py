@@ -4,7 +4,7 @@ Reuses :func:`~enerzyme.models.presets.so2.e2former` with SO2 / EAAS
 attention (:code:`attn_type: so2-first-order`) and optional Triton sparse
 kernels (:code:`tp_type: QK_alpha+triton`). Without CUDA, kernels fall back to
 PyTorch automatically. CUDA numerical parity vs that fallback is covered by
-:code:`test/test_e2former_triton_parity.py` (skipped on CPU CI). Embeddings and
+:code:`test/parity/test_e2former_triton_parity.py` (skipped on CPU CI). Embeddings and
 property heads stay outside the Core. Distinct from E2Former-V1 (Wigner-6j
 ``first-order``).
 
