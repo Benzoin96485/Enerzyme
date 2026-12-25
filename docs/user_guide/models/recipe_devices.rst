@@ -265,6 +265,73 @@ batches of eight (worst at 160–167). The gradient of an average can
 hide an individual discrepancy. Small batches can also exercise
 different reduction schedules.
 
+.. _precision-new-batches:
+
+Test on fresh batches after calibration
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A holdout that vetoes a precision plan has helped choose what to run.
+Reserve other batches for estimating its error. In this example the
+starting model, weights and collated coordinates were FP32. The
+reference used their stored values in FP64. For each batch we checked
+three steps against that reference using
+
+.. math::
+
+   \max_{t,i}\frac{|q_{t,i}-q^{64}_i|}{1+|q^{64}_i|}\leq 10^{-4} ,
+
+where :math:`t` indexes repeats and :math:`i` ranges over the model
+outputs and active parameter gradients. The FP64 repeats differed by
+at most :math:`1.26\times10^{-11}` on this scale.
+
+We reused 15 fitted MD17 aspirin checkpoints across targets. They cover
+ordinary and accelerated fits of the two-hop example, the five-path coupling and two
+attention denominators, three seeds each. All used
+:math:`0.2\,\mathrm{MSE}_E+\mathrm{MSE}_F` in model units.
+In the original MD17 file, take the first 1,536 entries of
+``np.random.default_rng(71891).permutation(np.arange(1024, 4096))``.
+This excludes training, validation and the earlier test. Use consecutive
+batches of eight in that order, 32 for precision selection, 32 to veto
+and 128 for final evaluation. These structures come from one trajectory.
+
+.. list-table:: Batches exceeding the limit at fixed weights
+   :header-rows: 1
+
+   * - Target and PyTorch
+     - FP32
+     - Two intervals
+     - One interval
+     - Automatic selection
+   * - Xeon 8260, 2.13
+     - 142 / 1,920
+     - 4 / 1,920
+     - 0 / 1,920
+     - 13 / 1,408
+   * - V100, 2.13
+     - 155 / 1,920
+     - 3 / 1,920
+     - 0 / 1,920
+     - 1 / 1,408
+   * - V100, 2.5.1
+     - 152 / 1,920
+     - 3 / 1,920
+     - 0 / 1,920
+     - 11 / 1,408
+
+Both fixed promotions cover the radial prefix and all interactions.
+With two intervals the prefix rounds back to FP32 before the first
+interaction. A single interval retains the wide values on that branch.
+Automatic selection started from FP32 with a budget of 20 variants.
+Four plans on each target failed a veto batch and remain unresolved.
+Only the 11 accepted plans contribute to the last column.
+
+In these small models one interval **cost more** than evaluating
+everything in FP64 before fusion. Median paired time ratios were 1.02,
+1.08 and 1.07 in table order. On the V100 with PyTorch 2.13, median
+incremental peaks were 18.8 MiB for FP32, 37.6 MiB for one interval and
+37.5 MiB for FP64. These are single steps without optimizer updates.
+Always time the full FP64 option if it fits.
+
 What a small control can miss
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

@@ -253,7 +253,7 @@ def calibrate_layers(
     if stress:
         _validate_stress_batch(edge_batch)
     report, other = measure(batch), measure(edge_batch)
-    # Keep only whole-program kernel substitutions from the second run.
+    # Keep only eligible edge programs from the second run.
     # Never manufacture a timing for an interior graph. A repeated edge
     # count gives no new range, and duplicate evidence is ambiguous.
     for key in ("records", "skipped"):

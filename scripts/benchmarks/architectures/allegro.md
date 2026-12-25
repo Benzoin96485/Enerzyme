@@ -112,3 +112,9 @@ $1.15\times10^{-6}$ for direct and $8.80\times10^{-5}$ for cuEq.
 For the latter, element 10 of `model.allegro.tps.1.weights` at seed 123
 on the periodic box had an absolute error of about $1.03\times10^{-4}$.
 The scaled test and an absolute $10^{-4}$ test give different decisions here.
+
+On the second software stack (PyTorch 2.13.0), seed 123, we repeated
+the four systems and three evaluation passes with the same FP64 check.
+The direct route had maximum scaled errors of $2.46\times10^{-7}$ in
+energy, $5.45\times10^{-6}$ in force and $1.28\times10^{-6}$ in the
+loss gradient. The same V100 family ran both stacks.

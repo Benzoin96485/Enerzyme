@@ -589,6 +589,9 @@ checks group the selected controls in dataset order with the same training
 collator, keeping the accuracy measurement per graph. Inspect
 ``precision`` before using the profile. An unresolved selection supplies
 no verified plan. Check the chosen settings on new inputs.
+See :ref:`the 15-checkpoint experiment <precision-new-batches>` for the
+effect of a local FP32 cast and the difference between a fixed policy
+and a policy selected from data.
 
 In Python, call ``compile_precision`` and ``calibrate_layers``
 with ``loss_weights={"E": .2, "Fa": 1.}`` and include label tensors
@@ -683,8 +686,9 @@ have to match.
 For an edge reduction, a new edge count can change launch geometry,
 temporary storage and the last bits of an atomic sum. The same evidence
 cannot extend to every size. With ``--algebra``, add ``--edge-frame``
-to measure a second input for channel products. Both inputs must have
-the same atom count. Use independent frames to check the choice.
+to measure a second input for channel products or row-wise operations
+on edges. Both inputs must have the same atom count. Use independent
+frames to check the choice.
 
 .. code-block:: bash
 
@@ -696,8 +700,12 @@ the same atom count. Use independent frames to check the choice.
 The Python equivalent is ``calibrate_layers(net, batch, algebra=True,
 edge_batch=other)``. Choose two representative inputs that **bracket**
 the expected number of edges after filtering. Reuse between those counts
-requires the live compiler to identify a kernel substitution on a plain
-edge layout. Both endpoints must pass the numerical, timing, confidence,
+requires the live compiler to identify a channel kernel substitution
+or an edit local to edge rows. For the latter, the inputs and outputs of
+**every changed operation on both sides** must be edge rows. Thus
+``project_uvu`` alone can qualify. Adding ``sum_receiver`` to the
+edited region would mix domains and prevent reuse. Both endpoints
+must pass the numerical, timing, confidence,
 startup and memory checks. Use the smaller predicted net saving. Exact
 measurements have priority. A change in hardware, execution mode,
 precision, channel layout, atom count or the presence of a slot or

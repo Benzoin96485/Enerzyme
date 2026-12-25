@@ -202,3 +202,35 @@ def test_actual_training_graph_reuses_only_proven_node_rewrites(
     )
     assert [e["workload"] for e in traces if e["selected"]] == [local["workload"]]
     assert find(traces, node_ops)["reason"] == "exact workload preferred"
+
+
+def test_projection_with_edge_weights_requires_bracketing_and_excludes_mixed_graphs():
+    source = CONFIG / "recipes/weighted_paths.yaml"
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(241)
+        net = build("recipe", *recipe_pipeline(source)).double()
+    # All pairs inside the radius. Each geometry has six nodes.
+    def batch(sizes):
+        data = make_batch(random_molecules(19, sizes), torch.double)
+        data["Ra"] = (data["Ra"].detach() * .25).requires_grad_()
+        return data
+
+    def find(rows):
+        return next(r for r in rows if r["workload"].get("operations") == ["project_uvu"])
+
+    def run(sizes, profile=None):
+        return _step(net, batch(sizes), torch.double, FusionPolicy(profile, algebra=True))
+
+    lo, hi = [run(sizes)[1] for sizes in ([3, 3], [6])]
+    reference, middle = run([2, 4])
+    assert all(find(rows)["edge_kernel"] for rows in (lo, middle, hi))
+    assert [find(rows)["workload"]["shape"][0] for rows in (lo, middle, hi)] == [12, 14, 30]
+    mixed = [r for r in lo if "degree_modulate_sum" in r["workload"].get("operations", ())]
+    assert mixed and all(not r.get("edge_kernel") for r in mixed)
+    endpoints = [measured(find(rows)) for rows in (lo, hi)]
+    profile = dict(format=FORMAT, algebra=True, interpolate_edges=True, records=endpoints, skipped=[])
+    actual, events = run([2, 4], profile)
+    assert find(events)["selected"] and find(events)["source_edges"] == [12, 30]
+    torch.testing.assert_close(actual, reference)
+    profile["records"] = endpoints[:1]
+    assert not find(run([2, 4], profile)[1])["selected"]

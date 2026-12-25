@@ -78,14 +78,15 @@ _ROW_LOCAL = frozenset((
     "sparse_cg", "exchange_cg", "shared_cg", "irreps_symmetric", "irreps_symmetric_indexed",
     "linear", "linear_no_bias", "parallel_linear", "contract", "mul", "dot", "shared_outer",
     "cartesian_contract", "component_head_dot", "irreps_fc", "irreps_fc_rs", "project_uvw",
+    "irreps_tp", "irreps_channelwise", "irreps_depthwise", "irreps_depthwise_shared", "project_uvu", "factor_uvu",
 ))
 
 
-def _node_local(reference, alt):
-    """Check both sides of every edit, including absorbed and inserted ops."""
+def _row_domain(reference, alt):
+    """All changed inputs and outputs on both sides must share one row domain."""
     if alt.grouped or not alt.sites:
-        return False
-    changed = False
+        return
+    domain = None
     for name, program in alt.blocks.items():
         original = reference.blocks[name]
         if original is program:
@@ -93,19 +94,21 @@ def _node_local(reference, alt):
         if original.returns != program.returns or any(
             original.ports[k] != program.ports[k] for k in original.ports.keys() & program.ports.keys()
         ):
-            return False
+            return
         before = {op.name: op for op in original.ops}
         after = {op.name: op for op in program.ops}
         for ops, other, ports in ((before, after, original.ports), (after, before, program.ports)):
             for key, op in ops.items():
                 if op == other.get(key):
                     continue
-                changed = True
-                if op.kind not in _ROW_LOCAL or any(
-                    k not in ports or ports[k].domain != "node" for k in (*op.inputs, *op.outputs)
-                ):
-                    return False
-    return changed
+                if op.kind not in _ROW_LOCAL:
+                    return
+                for k in (*op.inputs, *op.outputs):
+                    port = ports.get(k)
+                    if port is None or port.domain not in ("node", "edge") or domain not in (None, port.domain):
+                        return
+                    domain = port.domain
+    return domain
 
 
 def _compile(alt, code, packed, columns, *, reference, packed_shells=0):
@@ -274,10 +277,12 @@ def _compile(alt, code, packed, columns, *, reference, packed_shells=0):
                     per_node += math.prod(port.shape)
                 else:
                     per_edge[i] += math.prod(port.shape)
+    domain = None if any(per_triplet) or per_slot else _row_domain(reference, alt)
     return Execution(
         alt.describe(), code, alt.grouped, fixed, columns if alt.grouped else 0,
         per_node, tuple(per_edge), tuple(per_triplet), per_slot,
-        node_local=not (any(per_edge) or any(per_triplet) or per_slot) and _node_local(reference, alt),
+        node_local=domain == "node" and not any(per_edge),
+        edge_kernel=domain == "edge",
     )
 
 
@@ -459,8 +464,8 @@ class RecipeSearch:
         node_graphs = set()
         edge_kernels = set()
         # A pair program has an edge-indexed state, so its local maps
-        # cannot borrow timings by node count. Whole-program channel trials
-        # can still interpolate between two checked edge counts. The
+        # cannot borrow timings by node count. Edge-local rewrites and
+        # channel trials interpolate only between two checked counts. The
         # workload keeps the actual center count and checks every layout.
         plain_rows = "stages" not in binding and "biknn_graph" not in ctx.inputs
         wide_steps = getattr(model, "_precision_steps", None)

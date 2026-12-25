@@ -490,8 +490,9 @@ exclude the setup, optimizer and neighbor builder. These tests measure
 the compiler's choices within each model. The CPU and GPU inputs differ.
 
 A pair model keeps state per edge. A local map on that state cannot use
-a time selected by atom count. Whole channel programs may interpolate
-between two verified edge counts at the same number of atoms when
+a time selected by atom count. Whole channel programs and rewrites
+local to edge rows may interpolate between two verified counts when
+the number of atoms is unchanged and
 the remaining workload and execution settings match. No extrapolation
 is allowed.
 
