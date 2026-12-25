@@ -294,6 +294,46 @@ apply to the enabled execution. No CUDA Graph capture or neighbor-list
 construction is included. For end-to-end MD see
 :doc:`../operations/receiver_execution`.
 
+Separate a structure sum from its atomic terms
+----------------------------------------------
+
+For a single structure use :math:`E=\sum_i E_i` as a control.
+Recompute that sum from the same atomic energies. Compare the result
+with the reported total and then with a wider calculation of the whole
+model. This separates addition error from the atomic prediction error.
+Enerzyme uses a dense sum when there is one known structure. All
+explicit segment indices must be zero. Unspecified partitions, multiple
+structures and empty rows keep their own reduction semantics. The same
+rule applies to raw charge and dipole totals. The reduction keeps the
+requested accumulation dtype.
+
+We checked three initializations of a small Allegro on a 23,558-atom
+periodic protein in water, repeating each three times. For each run we
+kept all FP32 atomic values fixed while changing how we added them.
+The table reports median absolute total energy differences from an
+independent, same-weight FP64 calculation of the publisher model, in
+model units.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Target
+     - Scatter into one slot
+     - Dense sum
+   * - CPU, one thread
+     - 0.001690
+     - 0.000141
+   * - V100
+     - 0.006313
+     - 0.000209
+
+These are numerical controls on random weights. Rounding the same
+atomic outputs in a different order can offset an earlier error.
+For the isolated 2,489-atom protein on the V100 the median error
+increased from :math:`3.66\times10^{-5}` to
+:math:`7.02\times10^{-5}`, even though the largest error decreased.
+Check the loss and gradients as well as the total.
+
 Check the actual compiled callable
 -----------------------------------
 

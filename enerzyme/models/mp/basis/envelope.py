@@ -63,9 +63,14 @@ def smoothstep_window(r: Tensor, cutoff: float, width: float, c3: bool) -> Tenso
 
 def _window_series(x: Tensor, terms: int, order: int) -> Tensor | float:
     """First terms of (1-x)^(-order), evaluated by Horner's rule."""
-    result = float(math.comb(terms + order - 2, order - 1))
+    # c_k = binom(k + order - 1, k). Use exact integer recurrence.
+    # Dynamo 2.5 cannot trace math.comb inside a dynamic selection.
+    coefficients = [1]
+    for k in range(1, terms):
+        coefficients.append(coefficients[-1] * (order + k - 1) // k)
+    result = float(coefficients[-1])
     for k in range(terms - 2, -1, -1):
-        result = float(math.comb(k + order - 1, order - 1)) + x * result
+        result = float(coefficients[k]) + x * result
     return result
 
 

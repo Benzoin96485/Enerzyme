@@ -14,7 +14,8 @@ import torch
 from torch import Tensor
 from torch.nn import functional as F
 
-from .scatter import _broadcast_index, _with_axis, scatter_reduce, scatter_sum, statically_known_true
+from ..nn.guards import statically_known_true
+from .scatter import _broadcast_index, _with_axis, scatter_reduce, scatter_sum
 from .response import response_recorder
 
 

@@ -15,7 +15,7 @@ import torch
 from torch import Tensor
 from torch.nn import Embedding
 
-from ..mp.nn.guards import can_inline
+from ..mp.nn.guards import can_inline, needs_device_check
 from ..mp.nn.mlp import VariancePreservingMLP
 from . import BaseFFLayer
 
@@ -72,7 +72,7 @@ class PairChemicalRadialLayer(BaseFFLayer):
                 "rbf and the neighbor index must describe the same edges"
             )
         species = Za.long()
-        if torch.compiler.is_compiling():
+        if needs_device_check(species):
             torch._assert_async((species <= self.max_Za).all(), "atomic number exceeds max_Za")
         elif species.numel() and int(species.max()) > self.max_Za:
             raise ValueError(

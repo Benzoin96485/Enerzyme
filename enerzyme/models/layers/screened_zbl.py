@@ -16,9 +16,9 @@ from __future__ import annotations
 
 import torch
 from torch import Tensor
-from torch.fx.experimental.symbolic_shapes import statically_known_true
 from torch.nn import Parameter
 
+from ..mp.nn.guards import needs_device_check, statically_known_true
 from . import BaseFFLayer
 from .covalent import covalent_radii_table
 from ._zbl import zbl_sum
@@ -122,7 +122,7 @@ class StandardZBLRepulsionEnergyLayer(BaseFFLayer):
     ) -> Tensor:
         if statically_known_true(Dij_sr.numel() == 0):
             return self.screen_coefs.new_zeros(Za.shape[0])
-        if torch.compiler.is_compiling():
+        if needs_device_check(Za):
             torch._assert_async(((Za >= 1) & (Za <= self.max_Za)).all(), f"Za must lie in 1..{self.max_Za}")
         elif int(Za.max()) > self.max_Za or int(Za.min()) < 1:
             raise ValueError(

@@ -4,7 +4,7 @@ from functools import lru_cache
 
 import torch
 from ase.units import Bohr
-from torch.fx.experimental.symbolic_shapes import statically_known_true
+from ..mp.nn.guards import statically_known_true
 
 from ..mp.basis.envelope import polynomial_envelope
 from ..mp.nn.md_kernels import allow_eager_kernels

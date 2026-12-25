@@ -6,6 +6,7 @@ import torch
 from torch import Tensor
 from torch.nn import Embedding, Parameter, Linear, init
 from ..mp.ops import one_hot as one_hot_species
+from ..mp.nn.guards import needs_device_check
 from . import BaseFFLayer
 
 
@@ -80,12 +81,12 @@ class OneHotAtomEmbedding(BaseAtomEmbedding):
 
     def get_embedding(self, Za: Tensor) -> Tensor:
         species = Za.long()
-        if not torch.compiler.is_compiling() and species.numel() and int(species.max()) > self.max_Za:
+        if not needs_device_check(species) and species.numel() and int(species.max()) > self.max_Za:
             raise ValueError(
                 f"atomic number {int(species.max())} exceeds max_Za {self.max_Za}"
             )
         index = self.index_of_z[species.clamp(min=0)]
-        if torch.compiler.is_compiling():
+        if needs_device_check(species):
             torch._assert_async((index >= 0).all(), "atomic number is outside the one-hot vocabulary")
         elif torch.any(index < 0):
             missing = species[index < 0].unique().tolist()

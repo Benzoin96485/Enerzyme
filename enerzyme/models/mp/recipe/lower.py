@@ -10,6 +10,7 @@ from torch import fx, nn
 
 from ..equivariant.cg import wigner_3j
 from ..dataflow import Dataflow
+from ..nn.guards import statically_known_true
 from ..nn.activation import ShiftedSoftplus, shifted_softplus
 from ..nn.radial_projection import projection_key
 from ..ops import gather_sender, scatter_mean, scatter_sum, segment_softmax
@@ -24,7 +25,6 @@ from . import fragments
 def _incidence_sum(transfer, incoming, outgoing, n):
     # Only the local accumulator is mutated. There is no reverse-edge
     # lookup and no second node buffer. Reassociation is opt-in.
-    from torch.fx.experimental.symbolic_shapes import statically_known_true
 
     delta = scatter_sum(transfer, incoming, n)
     if statically_known_true(incoming.numel() == 0):

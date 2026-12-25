@@ -28,7 +28,10 @@ class Port:
     @property
     def degree(self):
         # Single-degree harmonics include the rank-six FACTO tower.
-        _require(re.fullmatch("[0-6][eo]", self.irrep), "expected a single irrep, got packed coefficients")
+        # Port.shape also runs when constructing empty state inside a
+        # coordinate VJP. A Python regexp can force a graph break there.
+        _require(len(self.irrep) == 2 and self.irrep[0] in "0123456" and self.irrep[1] in "eo",
+                 "expected a single irrep, got packed coefficients")
         return int(self.irrep[0])
 
     @property

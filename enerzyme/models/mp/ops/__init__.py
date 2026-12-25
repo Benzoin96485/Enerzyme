@@ -11,6 +11,7 @@ from .scatter import (
     scatter_reduce,
     scatter_sum,
     segment_sum_csr,
+    structure_sum,
 )
 from .softmax import GraphSoftmax, SoftCap, segment_envelope_gated_softmax, segment_softmax
 
@@ -28,6 +29,7 @@ __all__ = [
     "scatter_reduce",
     "scatter_sum",
     "segment_sum_csr",
+    "structure_sum",
     "GraphSoftmax",
     "SoftCap",
     "segment_envelope_gated_softmax",

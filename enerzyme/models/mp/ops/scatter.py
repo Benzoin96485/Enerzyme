@@ -14,9 +14,8 @@ from typing import Optional
 
 import torch
 from torch import Tensor
-from torch.fx.experimental.symbolic_shapes import statically_known_true as _known_true
 
-from ..nn.guards import has_hooks
+from ..nn.guards import has_hooks, statically_known_true
 
 try:
     import torch_scatter as _torch_scatter
@@ -24,16 +23,6 @@ except ImportError:  # pragma: no cover - optional dependency
     _torch_scatter = None
 
 TORCH_SCATTER_MAX_NUMEL = 4 * 2**20
-
-
-if torch.__version__ < (2, 6):
-    def statically_known_true(condition):
-        # Dynamo 2.5 skips symbolic_shapes helpers, even on static sizes.
-        if torch.compiler.is_compiling():
-            return condition is True
-        return _known_true(condition)
-else:
-    statically_known_true = _known_true
 
 
 def validate_accumulation_precision(precision: str) -> str:
@@ -60,6 +49,31 @@ def batch_size_from_counts(counts) -> Optional[int]:
         return len(counts)
     # A scalar can describe the total atom count across a prebatched input.
     return None
+
+
+def structure_sum(values: Tensor, segment: Optional[Tensor], size: Optional[int]) -> Tensor:
+    """Add atomic terms per structure, preserving empty and unobserved rows.
+
+    A single structure has only one legal destination. A parallel sum
+    avoids an atomic chain at that destination. Check the supplied
+    partition even when the atom count alone would fit the shortcut.
+    """
+    if segment is None and size is None:
+        size = 1 if len(values) else 0
+    if (segment is not None and size is not None and len(values) and not torch.compiler.is_compiling()
+            and torch._C._functorch.is_batchedtensor(segment)):
+        # vmap cannot batch a device assertion or an in-place write
+        # into an unbatched zero tensor. Retain index checking.
+        return values.new_zeros((size, *values.shape[1:])).index_add(0, segment.long(), values)
+    if (size == 1 and len(values) and values.is_floating_point()
+            and (segment is None or (segment.shape == values.shape[:1] and segment.device == values.device
+                 and segment.dtype in (torch.long, torch.int32)))):
+        if segment is not None:
+            torch._assert_async((segment == 0).all(), "A single structure requires batch_seg == 0.")
+        return values.sum(0, keepdim=True)
+    if segment is None:
+        segment = values.new_zeros((len(values),), dtype=torch.long)
+    return scatter_sum(values, segment, size)
 
 
 def _dim_size(index: Tensor, dim_size: Optional[int]) -> int:
