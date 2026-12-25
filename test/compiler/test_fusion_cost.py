@@ -63,6 +63,30 @@ def test_scratch_can_exceed_the_extra_peak_when_the_old_path_is_larger():
         FusionPolicy(profile(record(backend_workspace_bytes=-1)))
 
 
+def test_cpu_profiles_require_matching_dispatch_and_libraries(monkeypatch):
+    from enerzyme.models.mp import precision_identity
+    from enerzyme.models.mp.nn.md_kernels import channel_product_kernels
+
+    row = record()
+    policy = FusionPolicy(profile(row), expected_calls=100)
+
+    def here():
+        return policy.decide(target("cpu"), row["workload"], 0)[1]
+
+    assert here() == "measured saving"
+    with channel_product_kernels("grouped"):
+        assert here() == "target mismatch"
+    with monkeypatch.context() as context:
+        context.setattr(torch.backends.cpu, "get_cpu_capability", lambda: "other")
+        assert here() == "target mismatch"
+    with torch.backends.mkldnn.flags(enabled=not torch.backends.mkldnn.enabled):
+        assert here() == "target mismatch"
+    original = precision_identity._version
+    for library in ("torch-scatter", "e3nn"):
+        monkeypatch.setattr(precision_identity, "_version", lambda key: "different" if key == library else original(key))
+        assert here() == "target mismatch"
+
+
 def test_cuda_cost_needs_matching_library_and_execution_settings(monkeypatch):
     from enerzyme.models.mp import fusion_cost, precision_identity
     from enerzyme.models.mp.nn.md_kernels import channel_product_kernels, md_inference_kernels

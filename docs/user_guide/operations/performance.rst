@@ -566,9 +566,12 @@ zero-based pair number, route and errors. A failure during the second
 round marks the record unverified and keeps ``confirmation_failure``.
 These are repeats of the calibration input. Still validate on new frames.
 
-For CUDA, measurements also depend on the Triton and e3nn versions, MD
-kernel settings, cuDNN controls and environment overrides for TF32 and
-cuBLAS. Recalibrate profiles missing these fields. Some schedules require
+The key includes execution settings, including deterministic mode, the
+selected channel schedule and the e3nn and torch-scatter versions. CPU
+measurements also depend on the instruction set selected by PyTorch,
+the thread count and whether oneDNN is enabled. CUDA keys include Triton,
+cuDNN controls and environment overrides for TF32 and cuBLAS.
+Recalibrate profiles missing these fields. Some schedules require
 scratch space even when total memory usage falls. For example, the
 :doc:`channel product <../models/recipe_irreps>` may replace large edge
 arrays with a smaller angular matrix. The memory budget must cover both

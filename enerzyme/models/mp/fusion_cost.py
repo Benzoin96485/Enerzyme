@@ -146,12 +146,11 @@ def _hardware(device):
 
 
 def target(device):
-    """Include arithmetic and dispatch controls in portable CUDA timing keys."""
-    info = _hardware(device)
-    if info["device"] == "cuda":
-        from .precision_identity import cuda_controls
+    """Keep timing records local to the measured arithmetic and backend."""
+    from .precision_identity import backend_controls
 
-        info.update(cuda_controls())
+    info = _hardware(device)
+    info.update(backend_controls(info["device"]))
     return info
 
 

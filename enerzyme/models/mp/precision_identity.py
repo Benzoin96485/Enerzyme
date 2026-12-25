@@ -33,14 +33,24 @@ def runtime():
     return {**_versions(), "default_dtype": str(torch.get_default_dtype())}
 
 
-def cuda_controls():
-    """Execution settings shared by performance calibration and numerical reports."""
+def backend_controls(device):
+    """Dispatch settings shared by performance calibration and numerical reports."""
     from .nn.md_kernels import md_kernel_settings
 
-    return dict(
-        triton=_version("triton"),
+    common = dict(
         e3nn=_version("e3nn"),
+        torch_scatter=_version("torch-scatter"),
         md_kernels=md_kernel_settings(),
+        deterministic_warn_only=torch.is_deterministic_algorithms_warn_only_enabled(),
+    )
+    if device == "cpu":
+        return dict(common, instruction_set=torch.backends.cpu.get_cpu_capability(),
+                    mkldnn=torch.backends.mkldnn.enabled)
+    if device != "cuda":
+        return common
+    return dict(
+        common,
+        triton=_version("triton"),
         cudnn=torch.backends.cudnn.version(),
         cudnn_benchmark=torch.backends.cudnn.benchmark,
         cudnn_deterministic=torch.backends.cudnn.deterministic,
@@ -55,9 +65,7 @@ def numerical_target(device):
     """Include execution controls relevant to replay alongside the hardware."""
     from .fusion_cost import target
 
-    info = target(device)
-    info["deterministic_warn_only"] = torch.is_deterministic_algorithms_warn_only_enabled()
-    return info
+    return target(device)
 
 
 def _name(obj):
