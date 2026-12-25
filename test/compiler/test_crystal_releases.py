@@ -68,6 +68,33 @@ def test_joint_benchmark_includes_stress_loss_and_keeps_image_vectors(tmp_path):
             assert item["max_scaled"] < 1e-5
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_tiled_periodic_benchmark_includes_joint_stress_and_training_gradients(tmp_path, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA is unavailable.")
+    path = tmp_path / "crystal.npz"
+    np.savez(path, **crystal())
+    key, atoms = next(release._frames([path]))
+    graph = release._gg_graph(key, atoms.repeat(2), device)
+    model = load_model("painn", block_backend="recipe", init_seed=105, dtype=torch.float32, device=device).train()
+    args = SimpleNamespace(tile=[5, len(graph["idx_i"])], schedule="segmented", warmup=1, repeats=2)
+    runs = bench_periodic._tiles(args, model, graph)
+    assert set(runs) == {"plain", "5"}
+    assert len(runs["5"]["times"]) == 2
+    assert (runs["5"]["peak_mib"] is None) == (device == "cpu")
+    for check in ("comparison", "repeat"):
+        delta = runs["5"][check]
+        assert delta["dL"]["elements"] > 0 and delta["dL"]["outside"] == 0
+        for key in ("E", "Fa", "stress"):
+            assert delta[key]["max_scaled"] < 1e-4
+    json.dumps(runs, allow_nan=False)
+    # A missing or invalid dL must not show up as zero outliers.
+    parameter = next(p for p in model.parameters() if p.grad is not None)
+    with parameter.register_hook(lambda grad: grad * float("nan")):
+        with pytest.raises(ValueError, match="nonfinite"):
+            bench_periodic._tiles(args, model, graph)
+
+
 @pytest.mark.parametrize("per_atom", [False, True])
 def test_loss_scaling_preserves_reported_total_energy(per_atom):
     class Model(torch.nn.Module):

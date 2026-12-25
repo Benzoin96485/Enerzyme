@@ -17,7 +17,7 @@ from scripts.audits.contacts.check_crystal_releases import (
 )
 
 
-def _step(net, batch, joint, symmetric):
+def _step(net, batch, joint, symmetric, *, per_atom=False):
     def run():
         if net.training:
             net.zero_grad(set_to_none=True)
@@ -34,7 +34,8 @@ def _step(net, batch, joint, symmetric):
             stress = (stress + stress.T) / 2
         result = dict(E=out["E"].reshape(1), Fa=out["Fa"], stress=stress)
         if net.training:
-            sum(x.square().mean() for x in result.values()).backward()
+            y = result["E"] / len(batch["Ra"]) if per_atom else result["E"]
+            (y.square().mean() + result["Fa"].square().mean() + stress.square().mean()).backward()
         return result
 
     return run
@@ -119,6 +120,77 @@ def _capture(steps, net, batch, upstream, publisher, schedule):
     return setups
 
 
+def _tiles(args, net, batch):
+    """Hold the product schedule and joint derivative fixed as the tile budget changes."""
+    from enerzyme.models.mp.calibration import _snapshot, compare_snapshots
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+    device = batch["Ra"].device
+    cuda = device.type == "cuda"
+    budgets = [None, *(limit for limit in args.tile if limit < len(batch["idx_i"]))]
+    rows, controls = {}, {}
+
+    def compare(first, later):
+        diff = _difference(first[0], later[0])
+        if net.training:
+            if not first[1]:
+                raise ValueError("Empty parameter gradient set.")
+            check = compare_snapshots(first, later, 1.e-4)
+            if "gradients" not in check:
+                raise ValueError(check["errors"]["reason"])
+            diff["dL"] = check["gradients"]
+        return diff
+
+    def run(limit, index, row):
+        policy = None if limit is None else FusionPolicy(receiver_tile_edges=limit)
+        compile_layers(net, policy=policy)
+        fields = _step_fields(_port_fields(batch), True)
+        net.zero_grad(set_to_none=True)
+        step = _step(net, fields, True, True, per_atom=True)
+        with channel_product_kernels(args.schedule) as dispatch:
+            if cuda:
+                torch.cuda.synchronize(device)
+                base = torch.cuda.memory_allocated(device)
+                torch.cuda.reset_peak_memory_stats(device)
+            start = perf_counter()
+            result = step()
+            if cuda:
+                torch.cuda.synchronize(device)
+            elapsed = (perf_counter() - start) * 1e3
+        if index >= 0:
+            row["times"].append(elapsed)
+            if cuda:
+                peak = (torch.cuda.max_memory_allocated(device) - base) / 2**20
+                row["peak_mib"] = max(row["peak_mib"] or 0., peak)
+        if index == 0:
+            controls[limit] = _snapshot(net, result)
+            row["dispatch"] = dispatch
+        elif index == 1:
+            row["repeat"] = compare(controls[limit], _snapshot(net, result))
+
+    for index in range(-args.warmup, args.repeats):
+        for limit in budgets if index % 2 == 0 else reversed(budgets):
+            row = rows.setdefault(limit, dict(times=[], peak_mib=None, schedule=args.schedule))
+            if "error" in row:
+                continue
+            try:
+                run(limit, index, row)
+            except torch.cuda.OutOfMemoryError:
+                if not cuda:
+                    raise
+                rows[limit] = dict(error="CUDA OOM")
+                controls.pop(limit, None)
+            if "error" in rows[limit]:
+                net.zero_grad(set_to_none=True)
+                torch.cuda.empty_cache()
+    for limit, values in controls.items():
+        rows[limit]["median_ms"] = median(rows[limit]["times"])
+        if limit is not None and None in controls:
+            rows[limit]["comparison"] = compare(controls[None], values)
+    return {"plain" if k is None else str(k): v for k, v in rows.items()}
+
+
 def _pair(args, net, batch, upstream, name):
     fields = _step_fields(_port_fields(batch), True)
     _validate_stress_batch(fields)
@@ -187,6 +259,7 @@ def main():
     parser.add_argument("--native", action="store_true")
     parser.add_argument("--train", action="store_true")
     parser.add_argument("--schedule", choices=CHANNEL_SCHEDULES, default="joint")
+    parser.add_argument("--tile", type=int, nargs="+", help="compare OAM receiver budgets with per-atom energy loss")
     parser.add_argument("--md-kernels", action="store_true", help="also measure MD kernels on CUDA in evaluation mode")
     parser.add_argument("--ggnn", type=Path, help="also time GGNN with uniform_1d, inference only")
     parser.add_argument("--ggnn-compiled", action="store_true", help="include the publisher's fullgraph wrapper")
@@ -208,8 +281,11 @@ def main():
     if args.md_kernels and (args.device != "cuda" or args.train):
         parser.error("--md-kernels needs CUDA inference.")
     name, digest = _release(args.release)
-    if args.schedule != "joint" and (name != _FLASH or not args.md_kernels):
-        parser.error("Product schedules require OAM and --md-kernels.")
+    if args.tile and (args.repeats < 2 or name != _FLASH or args.native or args.md_kernels
+                      or args.ggnn or args.replay or min(args.tile) < 1 or len(set(args.tile)) != len(args.tile)):
+        parser.error("Use at least two repeats and distinct positive budgets on bound OAM without MD, GGNN or replay.")
+    if args.schedule != "joint" and (name != _FLASH or not (args.md_kernels or args.tile)):
+        parser.error("Product schedules require OAM and --md-kernels or --tile.")
     if args.replay and (name != _FLASH or not args.md_kernels):
         parser.error("--replay requires an OAM checkpoint and --md-kernels.")
     if name is None or bool(args.mp_variables) != (name == _MP) or min(args.cells) < 1:
@@ -235,8 +311,10 @@ def main():
             structure = atoms.repeat(k)
             graph = (_gg_graph(key, structure, args.device) if name == _FLASH
                      else material_graph(structure, args.device))
-            rows = _pair(args, net, graph, upstream, name)
+            rows = _tiles(args, net, graph) if args.tile else _pair(args, net, graph, upstream, name)
             key.update(pairs=len(graph["idx_i"]), atoms=len(structure))
+            if args.tile:
+                key.update(energy_loss="per_atom" if args.train else None, tile_budgets=args.tile)
             info = dict(model=name, release=digest, device=args.device, torch=torch.__version__,
                         gpu=torch.cuda.get_device_name() if args.device == "cuda" else None,
                         threads=torch.get_num_threads(), training=args.train, native=args.native, **extra)

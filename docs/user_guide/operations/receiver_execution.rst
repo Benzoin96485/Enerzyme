@@ -95,8 +95,7 @@ Training on forces
 ~~~~~~~~~~~~~~~~~~
 
 Consider a deterministic tile :math:`y=f(u)`, where :math:`u` collects
-the input features, geometry and parameters. With :math:`g=\partial E /
-\partial y`, the force calculation needs a vector-Jacobian product
+the input features, geometry and parameters. With :math:`g=\partial E / \partial y`, the force calculation needs a vector-Jacobian product
 
 .. math::
 

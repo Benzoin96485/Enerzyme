@@ -277,6 +277,91 @@ with 7,023 waters. At 2,489 atoms the same model took 196.4, 35.6,
 7.8, 7.9, 7.9 and 6.3 ms. A small system or a different edge order
 can remove the benefit. See the [order control](../../../docs/user_guide/operations/receiver_execution.rst).
 
+### Training with limited device memory
+
+Use the static DHFR shells above with 0, 1,536, 3,584 and 7,023 waters.
+For the fully hydrated system, test both isolated and periodic
+coordinates. Keep the same 62.23 Å cubic cell as the benchmark in the
+periodic case. Run the two commands in the respective reference
+environments above.
+
+```bash
+inputs=(shells/dhfr{0,1536,3584,7023,-box}.npz)
+options=(--device cuda --train --per-atom --warmup 4 --repeats 8
+         --tile 65536 --tile 196608 --offload-reference)
+python -m scripts.benchmarks.architectures.bench_references "${inputs[@]}" "${options[@]}" \
+    --models schnet painn equiformer --routes upstream recipe
+python -m scripts.benchmarks.architectures.bench_references "${inputs[@]}" "${options[@]}" \
+    --models nequip-m mace nequip-s --routes oeq segmented --tile-schedule segmented
+```
+
+The [receiver schedule](../../../docs/user_guide/operations/receiver_execution.rst)
+can recompute both the edge program and its first derivative. The two
+right-hand columns give an edge target per tile. A graph that already fits
+this target follows the ordinary path. On a V100, each column below
+reports median ms / peak additional MiB for the periodic graph of
+1,194,232 edges. The reference for the last three models uses OEQ.
+The loss is $(E/N)^2 + \sum_{i,\alpha} F_{i\alpha}^2/(3N)$ with no optimizer
+update. These synthetic losses test the mixed derivatives and scaling.
+
+| Model | Publisher | Recipe without tiles | 65,536 | 196,608 |
+| --- | ---: | ---: | ---: | ---: |
+| SchNet | OOM | 612.6 / 27000 | 1287.0 / 6451 | 1196.5 / 6470 |
+| PaiNN | OOM | OOM | 2302.9 / 4491 | 2222.9 / 7378 |
+| Equiformer | OOM | OOM | 12850.7 / 4181 | 12280.9 / 9082 |
+| NequIP-S | 248.1 / 14433 | 216.7 / 14623 | 393.4 / 2398 | 344.8 / 3133 |
+| NequIP-M | OOM | OOM | 1968.2 / 7720 | 1740.7 / 9728 |
+| MACE | 398.8 / 19051 | 439.8 / 19224 | 722.9 / 2374 | 664.4 / 3447 |
+
+Across the five inputs, both tile budgets completed all 30 model and
+size combinations. The publisher provided CUDA numerical controls in
+28 combinations, including separate runs with saved tensors moved to
+host memory. All 56 comparisons had a maximum scaled error below
+$4.42\times10^{-6}$ over the energy, force components and all active
+parameter gradients. Host storage is only used to check values. It
+does not recover an on-device timing.
+
+The remaining two Equiformer cases also have **same-device numerical
+controls**. With 7,023 waters the standard CUDA reference ran out of
+memory even with host storage on the original run. We retried the
+unchanged publisher computation on the same V100 with
+`torch.autograd.graph.save_on_cpu()`, a CUDA memory pool backed by
+`cudaMallocManaged` and autograd multithreading disabled so backward
+allocations used the same pool. Both parameter and graph digests
+matched the timing run. Peak virtual allocations were 30,338 MiB
+(isolated) and 35,201 MiB (periodic). Neither is a resident device
+memory measurement. Both tile budgets agreed with that reference
+within $2.60\times10^{-6}$ and $4.53\times10^{-5}$, respectively.
+The original OOMs remain in the timing results.
+
+Repeating the publisher comparison on CPU also exposes a limitation.
+Against the CPU reference the V100 tiles differed by at most
+$5.82\times10^{-5}$ on the periodic box. The isolated box exceeded
+$10^{-4}$ on forces ($2.09\times10^{-4}$). Both paths on CPU still
+gave up to $1.40\times10^{-4}$ for that force comparison. With just
+the protein the largest CPU to V100 difference was $1.65\times10^{-4}$
+on gradients, compared to $3.15\times10^{-5}$ with both paths on CPU.
+The first experiment alone cannot isolate a device effect.
+
+Retaining intermediates at selected sites trades capacity for time.
+Repeat the NequIP-M command with `--tile 196608/1`,
+`--tile 196608/0,3`, `--tile 196608/1,2` and `--tile 196608/0,1,3`
+as additional routes. Each index refers to the region list from
+`receiver_plan`. The results depend on the retained tensors, even
+for the same number of regions.
+
+| Retained | 13,241 atoms | 23,558 atoms, periodic |
+| --- | ---: | ---: |
+| None | 905.4 / 6790 | 1737.1 / 9730 |
+| 1 | 777.2 / 11083 | 1489.9 / 19310 |
+| 0 and 3 | 836.9 / 11544 | 1604.1 / 19114 |
+| 1 and 2 | 649.7 / 16641 | 1241.9 / 30984 |
+| 0, 1 and 3 | 708.6 / 15880 | OOM |
+
+Choose a budget after reserving space for the actual optimizer, input
+pipeline and other allocations. The largest successful plan leaves
+little headroom on this device.
+
 ## Periodic checkpoints and stress
 
 First [compare the release against the publisher](../../../docs/user_guide/models/recipe_public_variants.rst) on identical snapshots. For the benchmark, use frame 50 of the three unwrapped crystal trajectories at 1 fs. Repeat the lattice along all three axes and build the fixed graph **before** timing. Each route runs a full step with energy, forces and all nine stress entries. We measured eight repetitions after three warmups, then repeated in reverse route order. Earlier runs used the same fixed graphs and allowed gradients of input leaves to accumulate between steps. The benchmark clears those gradients as well as the model gradients on training steps.
@@ -329,3 +414,44 @@ $3.82\times10^{-6}$, $7.16\times10^{-7}$ and $4.48\times10^{-8}$ for
 MD replay and $3.06\times10^{-5}$, $3.43\times10^{-6}$ and
 $5.03\times10^{-8}$ for compiled GGNN replay. The optimized publisher
 path retains a substantial advantage on this checkpoint.
+
+### Receiver tiles with periodic stress
+
+Measure the same joint derivative and segmented product schedule at
+different working-set sizes. Run once as shown and once without
+`--train`. Repeat with `--cells 3` for MgO and Si at frame 50 and LiF
+at frames 0 and 100. Each budget smaller than the directed edge count
+gets a separate measurement. The untiled case is always attempted.
+
+```bash
+python -m scripts.benchmarks.architectures.bench_periodic equflashv2-oam.pt \
+    flash-LiF-1fs.npz --frames 50 --cells 2 3 4 --device cuda \
+    --schedule segmented --tile 4096 16384 --warmup 2 --repeats 6 --train
+```
+
+The fixed-graph step returns total energy, forces and symmetric stress.
+Training also differentiates $(E/N)^2+\mathrm{mean}(F^2)+\mathrm{mean}(\sigma^2)$
+to keep the energy term comparable across cell sizes. These are synthetic
+targets for checking derivatives. No optimizer update, MD kernels, graph
+replay or host offload is timed. Order reverses on alternate repeats.
+Entries are median ms / peak allocated MiB above the live tensors, for
+LiF frame 50 on a V100 in FP32.
+
+| Atoms | Edges | Step | Untiled | 16,384 | 4,096 |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 64 | 6,416 | Forward | 117 / 1,430 | fits | 168 / 326 |
+| 216 | 21,654 | Forward | 211 / 4,771 | 258 / 1,239 | 316 / 617 |
+| 512 | 51,328 | Forward | 462 / 11,962 | 576 / 2,426 | 691 / 1,824 |
+| 64 | 6,416 | With backward | 315 / 3,562 | fits | 455 / 1,315 |
+| 216 | 21,654 | With backward | 686 / 11,894 | 922 / 4,659 | 1,059 / 3,411 |
+| 512 | 51,328 | With backward | 1,542 / 30,613 | 2,116 / 11,251 | 2,474 / 10,000 |
+
+Across seven inputs the 4,096-edge schedule used a median 14% of
+the untiled peak in evaluation and 31% in training, with median time
+ratios of 1.50 and 1.54. The first timed result of each route was
+checked against its own next call and, for each tile budget, against
+the first untiled result. All 24 tile comparisons were within
+$1.3\times10^{-6}$ pointwise scaled error, including 44,891,272
+parameter derivatives per training comparison. This tests a memory
+tradeoff within the port. The separate GGNN replay comparison above
+addresses speed against the publisher.
