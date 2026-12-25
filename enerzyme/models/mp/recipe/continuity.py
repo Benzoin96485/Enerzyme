@@ -131,7 +131,6 @@ _LOCAL = {
     "smooth_leaky_relu",
     "head_score",
     "head_norm",
-    "s2_swiglu",
     "dynamic_degree_mix",
     "focus_gate",
     "focus_so2_linear",
@@ -263,6 +262,12 @@ def _edge(op, name, facts, cutoff):
         # exp(-r / r0) is finite and nonzero. Only density and window
         # contribute powers, even if the distance argument itself tends to zero.
         return _product([facts[0], facts[2]]).via(name)
+    if kind == "s2_swiglu":
+        # The grid branch multiplies two linear images before projection.
+        # The additive scalar branch is SiLU(a) * b. A sigmoid can scale
+        # the grid product, but cannot protect the scalar contribution.
+        weakest = _weakest(facts)
+        return _product([weakest, weakest]).via(name)
     if kind == "sphc_invariants":
         # The scalar CG contraction is homogeneous of degree two.
         return _product([facts[0], facts[0]]).via(name)

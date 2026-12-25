@@ -6,11 +6,12 @@ published method, compare the graph builder, the formula and the parameter
 choices on that path. Agreement between a named Enerzyme model and its
 compiled recipe only checks the last step of the port.
 
-The current order-one audit covers **104 YAML files**. Of these, 72 meet
-the local sufficient conditions, 27 have a structural risk and five need
-upstream information. Of the 27, 19 have a corresponding mechanism in a
+The current order-one audit covers **107 YAML files**. Of these, 73 meet
+the local sufficient conditions, 29 have a structural risk and five need
+upstream information. Of the 29, 19 have a corresponding mechanism in a
 reference implementation, two depend on the chosen variant (M3GNet and
-MatterSim) and six are local designs. Each file counts once.
+MatterSim) and eight are local designs. Each file counts once.
+Eleven include an optional edit to test on a copy.
 
 At ``308848c`` the counts were 68, 28 and five. EquFlashV2 was the one
 port-specific warning removed by aligning the default. Three new material
@@ -210,13 +211,13 @@ The impact depends on the score gap and surviving mass.
   maximum-shift mechanism. The MPTrj measurement above applies only to
   EquiformerV3.
 
-Six local designs
------------------
+Eight local designs
+-------------------
 
 * ``recipe_allscaip.yaml`` is an experimental Enerzyme adaptation. Its
   bidirectional neighbor slots have a limit of 32 (``neighbor_cap``).
 
-The remaining five are standalone teaching examples under
+Five more are standalone teaching examples under
 ``enerzyme/config/recipes/``. They describe operations, with no claim about
 a complete reference model.
 
@@ -229,6 +230,29 @@ a complete reference model.
   exponential with a fixed epsilon (``max_rescale_epsilon``).
 * ``windowed_attention.yaml`` multiplies values by a window after the
   receiver softmax (``softmax_denominator``).
+
+Two examples under :file:`example/compiler` isolate further design choices.
+
+* :file:`exchange_unwindowed.yaml` applies a biased projection to a radial
+  basis. See :doc:`recipe_assessment` for a matched training experiment.
+* :file:`rotation_bounds.yaml` applies a window before an SO(2) projection.
+  The order-zero map can add a bias afterwards. Both the spherical product
+  and the scalar SiLU product in ``s2_swiglu`` are quadratic near zero
+  for inputs vanishing together. If both inputs are :math:`O(t^p)` with
+  :math:`t=r_c-r`, each product is :math:`O(t^{2p})`. A bias can leave
+  :math:`p=0`. Follow ``channels → nonlinear → message → accum`` in
+  both calls to the tied block.
+
+  In the second example, a C–O pair crossed 6 Å along the first axis.
+  At seed 105 in FP64 the work residual was 0.08243 in model energy
+  units. The force change was only :math:`2.0\times10^{-20}` in model
+  force units. Both limits can have zero slope across an energy step.
+  Zeroing the shared order-zero bias removed the step for these weights,
+  leaving a trainable path. In a separate control an output window
+  immediately before the sum reduced the residual below :math:`10^{-25}`
+  with all original tensors and passed the local boundary rule. Neither
+  intervention addresses the inversion check. See :doc:`recipe_grid_rules`
+  for the separate quadrature argument.
 
 How to report a result
 ----------------------

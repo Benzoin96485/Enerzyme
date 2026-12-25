@@ -68,7 +68,9 @@ maximum. A general pointwise SiLU on a nonconstant angular signal leaves
 the band unknown. A SiLU acting only on scalar gates adds no angular
 frequencies. For instance, the angular path of ``s2_swiglu`` multiplies
 two sampled halves. Its gate and its separate scalar update consume
-angularly constant inputs.
+angularly constant inputs. Quadrature exactness alone places no
+condition on the message at a radial cutoff. The order-zero bias in
+this example illustrates the distinction. See :doc:`recipe_continuity_sources`.
 
 Include the output basis in the integrand. On the checked equiangular
 grid with even latitude count :math:`n` and longitude count :math:`m`,

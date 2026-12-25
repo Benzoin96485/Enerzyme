@@ -453,3 +453,44 @@ def test_projected_tensor_product_weights():
     assert result["boundary_status"] == "guarded"
     assert result["curves"][-1]["work_residual"] < 1e-10
     assert result["curves"][-1]["max_dF"] < 1e-7
+
+
+def test_spherical_gate_retains_the_two_biased_order_zero_paths(tmp_path):
+    """A value jump can remain even when the two limiting forces agree."""
+    import numpy as np
+    import yaml
+    from enerzyme import assess
+    from enerzyme.certification import load_model
+
+    source = yaml.safe_load((EXAMPLES / "rotation_bounds.yaml").read_text())
+    options = dict(dtype=torch.double, init_seed=105)
+    model = load_model(source, **options)
+    report = explain_continuity(model, suggest=True)
+    assert len(report["checks"]) == 2
+    for row in report["checks"]:
+        assert row["reason"] == "affine_bias" and row["power"] == 0
+        assert row["path"] == ["channels", "nonlinear", "message", "accum"]
+
+    trajectory = tmp_path / "mix.npz"
+    np.savez(trajectory, z=[6, 8], R=[[[0., 0., 0.], [r, 0., 0.]] for r in (5.999, 6.001)])
+    probe = dict(trajectory=trajectory, limits=dict(contact_work=1.e-7))
+    before = assess(model, **probe)
+    assert before["status"] == "fail" and before["metrics"]["contact_work"] > 1.e-4
+    assert before["metrics"]["contact_dF"] < 1.e-7
+
+    # The optional edit is checked on the whole repeated schedule. Keep
+    # the same tensors here for attribution only.
+    params = source["Modelhub"]["internal_FFs"]["FF01"]["build_params"]
+    params["recipe"] = report["design"]["candidate"]["recipe"]
+    tapered = load_model(source, **options)
+    tapered.load_state_dict(model.state_dict())
+    after = assess(tapered, **probe)
+    assert after["metrics"]["contact_work"] < 1.e-9
+    assert after["continuity"]["status"] == "guarded"
+    assert after["status"] == "review" and {"E", "Fa"} <= set(after["review"])
+
+    with torch.no_grad():
+        model.blocks[0].fn.op_channels.fc_m0.bias.zero_()
+    zero = assess(model, **probe)
+    assert zero["metrics"]["contact_work"] < 1.e-9
+    assert zero["continuity"]["status"] == "risk"  # still trainable
