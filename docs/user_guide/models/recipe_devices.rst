@@ -174,6 +174,55 @@ On Xeon Gold 6248 and Platinum 8260 CPUs, one and four threads, all
 checkpoint) passed with the ordinary path. Those profiles provide no
 CPU speedup for these small molecules.
 
+Separate a small-window derivative from a training failure
+-------------------------------------------------------------
+
+In weighted segment softmax an active edge contributes mass
+:math:`w\exp(s-m)` with logit :math:`s` and segment shift :math:`m`.
+For one small mass :math:`w` and a competing mass :math:`a>0` at equal
+logits, the edge probability and its curvature are
+
+.. math::
+
+   p(w)=\frac{w}{a+w},\qquad
+   p''(w)=\frac{-2a}{(a+w)^3}.
+
+Computing the mass as :math:`\exp(s+\log w-m)` can subtract two terms
+of order :math:`1/w` in the second derivative even at fixed :math:`m`.
+The shared operator now evaluates
+
+.. math::
+
+   c=\operatorname{stopgrad}(w),\qquad
+   \exp(s+\log c-m)\,\frac{w}{c}\quad (w>0).
+
+The forward exponent stays shifted and the dependence on :math:`w`
+at fixed :math:`m` is linear on the tape. The maximum still uses the
+original live log weight if its derivative is requested. Masked edges
+stay inactive. This does not regularize a denominator that loses all
+its mass.
+
+For a stress test, take 120 receivers with 16 edges and four heads
+each. Set one weight per receiver to :math:`10^{-8}`, the others to
+at least 0.1 and the null mass to one. In one random contraction of
+the Hessian against directions in logits and weights, the largest
+scaled FP32 error in the weight components against a direct FP64
+calculation fell from 8.55 to :math:`1.0\times10^{-6}` on CPU and
+from 15.96 to :math:`2.2\times10^{-6}` on V100. With :math:`w=r^2`
+and differentiation through :math:`r`, all four errors at that point
+were already below :math:`2\times10^{-6}`.
+
+Check the actual loss separately. On the six MD17 attention
+checkpoints in :doc:`recipe_assessment` we used eight batches of
+eight frames per checkpoint, each repeated eight times, with
+:math:`(w_E,w_F)=(0.2,1)`. Both implementations met the
+:math:`10^{-4}` output and gradient limits on 384/384 V100 executions
+and 368/384 CPU executions. The CPU exceptions came from the same two
+batches of the tapered 2027 model. Median V100 training time per batch
+for the tapered model rose from 11.39 to 11.59 ms. The analytic test
+finds a real loss of curvature. It does not explain these two training
+discrepancies.
+
 Isolate the cost of acceleration
 ----------------------------------
 

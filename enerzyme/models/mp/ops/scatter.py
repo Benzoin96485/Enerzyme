@@ -62,7 +62,11 @@ def _dim_size(index: Tensor, dim_size: Optional[int]) -> int:
             # A mask can select any number of entries, including none.
             index = index.long()
             index = torch.cat((index.reshape(-1), index.new_full((1,), -1)))
-        return int((index.max().long() + 1).item())
+        size = int((index.max().long() + 1).item())
+        # A masked index can have a data-dependent size of zero. Tell
+        # Dynamo it is a size before allocating the optional spare row.
+        torch._check_is_size(size)
+        return size
     return int(index.max().item()) + 1 if index.numel() else 0
 
 
@@ -91,6 +95,14 @@ def affine_scatter_sum(layer, src: Tensor, index: Tensor, dim_size: int) -> Tens
     return scatter_sum(layer(src), index, dim_size)
 
 
+def _with_axis(shape, dim, size):
+    # With dynamic dimensions Dynamo 2.5 can lift dim into a SymInt and
+    # cannot assign to shape[dim]. Keep the common leading axis cheap.
+    if dim == 0:
+        return (size, *shape[1:])
+    return tuple(size if axis == dim else length for axis, length in enumerate(shape))
+
+
 def scatter_sum(src: Tensor, index: Tensor, dim_size: Optional[int] = None, dim: int = 0) -> Tensor:
     """Sum slices of ``src`` along ``dim`` into ``dim_size`` rows given by 1-D ``index``."""
     dim = dim + src.dim() if dim < 0 else dim
@@ -110,9 +122,8 @@ def scatter_sum(src: Tensor, index: Tensor, dim_size: Optional[int] = None, dim:
     if pad and dim_size is not None:
         # A supplied out-of-bounds index must not fall in the spare row.
         index = index + (index == size)
-    shape = list(src.shape)
-    shape[dim] = size + 1 if pad else size
-    out = src.new_zeros(shape)
+    rows = size + 1 if pad else size
+    out = src.new_zeros(_with_axis(src.shape, dim, rows))
     if torch.compiler.is_compiling() or index.numel():
         # CPU Inductor can miscompile index_add_ across a nonleading axis in
         # channel-first messages. The expanded index keeps the destination
@@ -147,14 +158,12 @@ def scatter_mean(src: Tensor, index: Tensor, dim_size: Optional[int] = None, dim
     size = _dim_size(index, dim_size)
     total = scatter_sum(src, index, size, dim)
     count = scatter_count(index, size, src.dtype).clamp_min(1)
-    view = [1] * src.dim()
-    view[dim] = size
+    view = _with_axis((1,) * src.ndim, dim, size)
     return total / count.view(view)
 
 
 def _broadcast_index(index: Tensor, src: Tensor, dim: int) -> Tensor:
-    view = [1] * src.dim()
-    view[dim] = -1
+    view = _with_axis((1,) * src.ndim, dim, -1)
     return index.long().view(view).expand_as(src)
 
 
@@ -173,8 +182,7 @@ def scatter_reduce(
     """
     dim = dim + src.dim() if dim < 0 else dim
     size = _dim_size(index, dim_size)
-    shape = list(src.shape)
-    shape[dim] = size
+    shape = _with_axis(src.shape, dim, size)
     empty = 0.0 if fill is None else fill
     if not index.numel():
         return src.new_full(shape, empty)
@@ -185,8 +193,7 @@ def scatter_reduce(
         neutral = -torch.inf if reduce == "amax" else torch.inf
         values = src.new_full(shape, neutral).scatter_reduce(dim, expanded, src, reduce=reduce, include_self=False)
         occupied = index.new_zeros(size, dtype=torch.bool).index_fill_(0, index.long(), True)
-        view = [1] * src.ndim
-        view[dim] = size
+        view = _with_axis((1,) * src.ndim, dim, size)
         return torch.where(occupied.view(view), values, empty)
     return src.new_full(shape, empty).scatter_reduce(dim, expanded, src, reduce=reduce, include_self=include_self)
 

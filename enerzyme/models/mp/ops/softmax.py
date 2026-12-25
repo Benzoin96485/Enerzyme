@@ -12,10 +12,9 @@ from typing import Optional
 
 import torch
 from torch import Tensor
-from torch.fx.experimental.symbolic_shapes import statically_known_true
 from torch.nn import functional as F
 
-from .scatter import _broadcast_index, scatter_reduce, scatter_sum
+from .scatter import _broadcast_index, _with_axis, scatter_reduce, scatter_sum, statically_known_true
 from .response import response_recorder
 
 
@@ -50,24 +49,29 @@ def segment_softmax(
     if null_logit is None and envelope is None and statically_known_true(logits.numel() == 0):
         return logits
     dim = dim + logits.dim() if dim < 0 else dim
+    # A live max (or a diagnostic replay of it) needs the complete log
+    # weight. The exponential below has a simpler derivative in mass space.
+    recorder = (response_recorder.get() if not torch.compiler.is_compiling() and detach_max
+                and (eps or clamp_min is not None) else None)
+    effective = logits
     if envelope is not None:
         if envelope.ndim == 1:
-            edge_shape = [1] * logits.ndim
-            edge_shape[dim] = -1
+            edge_shape = _with_axis((1,) * logits.ndim, dim, -1)
             envelope = envelope.reshape(edge_shape)
         active = envelope > 0
-        log_weight = torch.where(active, envelope, 1.0).log()
-        logits = (logits + log_weight).masked_fill(~active, -torch.inf)
-    source = logits.detach() if detach_max else logits
+        weight = torch.where(active, envelope, 1.0)
+        log_weight = weight.log()
+        if not detach_max or recorder is not None:
+            effective = (logits + log_weight).masked_fill(~active, -torch.inf)
+        logits = (logits + log_weight.detach()).masked_fill(~active, -torch.inf)
+    source = logits.detach() if detach_max else effective
     if null_logit is not None:
         # Include the null alternative in the maximum even for empty segments.
-        shape = list(logits.shape)
-        shape[dim] = num_segments
+        shape = _with_axis(logits.shape, dim, num_segments)
         if null_logit.ndim == logits.ndim:
             null = null_logit.expand(shape)
         else:
-            channels = list(logits.shape)
-            del channels[dim]
+            channels = tuple(size for k, size in enumerate(logits.shape) if k != dim)
             null = null_logit.expand(channels).unsqueeze(dim).expand(shape)
         initial = null.detach() if detach_max else null
         if floor is not None:
@@ -81,6 +85,11 @@ def segment_softmax(
     if envelope is not None and null_logit is None:
         maxima = maxima.masked_fill(maxima == -torch.inf, 0.0)
     out = (logits - maxima.index_select(dim, index)).exp()
+    if envelope is not None:
+        # For each positive w choose a fixed scale c = stop_gradient(w).
+        # exp(s + log(c) - m) * (w / c) is linear in w at fixed m. This
+        # avoids subtracting two O(1/w) terms in force-loss backward.
+        out = out * (weight / weight.detach())
     if exp_rescale is not None:
         out = out * exp_rescale
     if dropout is not None:
@@ -105,9 +114,8 @@ def segment_softmax(
     if eps:
         denominator = denominator + eps
     probabilities = out / denominator.index_select(dim, index)
-    if (not torch.compiler.is_compiling() and detach_max and (eps or clamp_min is not None)
-            and (recorder := response_recorder.get()) is not None):
-        return recorder.maximum(probabilities, logits, index, dim, maxima, mass, denominator, eps, clamp_min,
+    if recorder is not None:
+        return recorder.maximum(probabilities, effective, index, dim, maxima, mass, denominator, eps, clamp_min,
                                 exp_rescale, null if null_logit is not None else None, floor, dropout)
     return probabilities
 
