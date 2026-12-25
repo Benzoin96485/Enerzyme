@@ -777,6 +777,63 @@ def test_nonfinite_force_loss_is_a_witness_even_when_forces_are_finite(reference
     json.dumps(report, allow_nan=False)
 
 
+@pytest.mark.parametrize("periodic", [False, True])
+def test_fp64_training_control_uses_rounded_graph_and_supervised_loss(monkeypatch, periodic):
+    from enerzyme.models.mp import calibration
+    from enerzyme.diagnostics.assessment import _summary
+
+    frame = dict(WATER, Fa=np.eye(3), E=float(2**36) + .5)
+    if periodic:
+        frame.update(cell=np.eye(3) * 16, stress=np.eye(3))
+    opts = dict(mode="train", reference_device="cpu", all_frames=True, control_indices=[1], dataset=[frame, frame],
+                energy_shift=2**36, energy_scale=3., stress=periodic, graph_radius=5.2 if periodic else None,
+                loss_weights={"E": .2, "Fa": 1.})
+    source = load_model(EXAMPLE, dtype=torch.float, init_seed=30)
+    seen = []
+    orig = calibration._force_step
+
+    def log(model, data, *args, targets, **kwargs):
+        x = data["Ra"]
+        seen.append(x.dtype)
+        assert torch.equal(x, torch.tensor(frame["Ra"], dtype=torch.float32).to(x))
+        assert targets[0][2].item() == torch.tensor(.5 / 3., dtype=x.dtype).item()
+        return orig(model, data, *args, targets=targets, **kwargs)
+
+    monkeypatch.setattr(calibration, "_force_step", log)
+    result = assess(source, limits={"fp64_dL": 0.}, **opts)
+    assert seen.count(torch.double) == 3 and seen.count(torch.float) == 3
+    metrics = result["metrics"]
+    assert result["exceeded"] == ["fp64_dL"]
+    assert metrics["repeat_dL"] == metrics["device_dL"] == metrics["fp64_repeat_dL"] == 0.
+    row = result["sample"]["training_gradients"]["fp64_dL"]
+    assert row["frame"] == 1 and 0 < row["worst"]["error"] == metrics["fp64_dL"]
+    assert row["worst"]["name"] in _summary(result)
+    assert all(p.grad is None for p in source.parameters())
+
+
+def test_fp64_control_drift_does_not_convict_the_target(monkeypatch):
+    from importlib import import_module
+
+    benchmark = import_module("enerzyme.diagnostics.benchmark")
+    original = benchmark._training_gradients
+
+    def drift(*args, **kwargs):
+        for i, grads in enumerate(original(*args, **kwargs)):
+            if kwargs.get("require_double") and i == 2:
+                first = next(iter(grads.values()))
+                first.add_(.001 * (1 + first.abs()))
+            yield grads
+
+    monkeypatch.setattr(benchmark, "_training_gradients", drift)
+    result = assess(EXAMPLE, dtype=torch.float, init_seed=1, dataset=WATER, mode="train",
+                    compare_fp64=True, limits={"fp64_dL": 1e-10})
+    assert result["status"] == "review" and not result["exceeded"]
+    assert "unstable_fp64_gradient" in result["review"] and "fp64_dL" in result["missing"]
+    assert result["metrics"]["fp64_repeat_dL"] == pytest.approx(.001)
+    evidence = result["sample"]["training_gradients"]
+    assert evidence["fp64_repeat_dL"]["repetition"] == 2 and "fp64_dL" in evidence
+
+
 def test_bad_training_reference_alone_keeps_the_decision_open(monkeypatch):
     from importlib import import_module
     benchmark = import_module("enerzyme.diagnostics.benchmark")

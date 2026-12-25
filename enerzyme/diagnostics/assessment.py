@@ -28,7 +28,7 @@ METRICS = (
     "contact_work", "contact_dF", "contact_dstress", "median_ms", "incremental_peak_mib", "device_E", "device_Fa",
     "stress_mae", "symmetry_stress", "repeat_stress", "device_stress",
     "kernel_E", "kernel_Fa", "kernel_stress",
-    "device_dL", "repeat_dL", "batch_E", "batch_Fa", "batch_cross_Fa",
+    "device_dL", "repeat_dL", "fp64_dL", "fp64_repeat_dL", "batch_E", "batch_Fa", "batch_cross_Fa",
 )
 
 
@@ -118,13 +118,12 @@ def _gradient_probe(model, graph, frame, scale):
     return result
 
 
-def _explain_force(model, witness, scale):
+def _explain_force(model, high, witness, scale):
     """Separate input rounding from execution on one observed force pair."""
     import torch
 
-    from ..models.mp.recipe.precision_report import _fixed_execution, _format, _prepare, _promoted
+    from ..models.mp.recipe.precision_report import _fixed_execution, _format, _prepare
 
-    high, _ = _promoted(model)
     fmt, wide = _format(model), _format(high)
 
     def evaluate(graph, q, rounded):
@@ -167,7 +166,7 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     import torch
 
     from ..models.mp.calibration import _copy_model
-    from ..models.mp.recipe.precision_report import _fixed_execution, _format
+    from ..models.mp.recipe.precision_report import _fixed_execution, _format, _promoted
 
     reference = None
     if compare_fp64 and _format(model)[1] != torch.float32:
@@ -191,10 +190,11 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         # A final digest alone misses a parameter modified and restored in place.
         versions = [(t, t._version) for m in models for t in (*m.parameters(), *m.buffers()) if not t.is_inference()]
         witness = {} if compare_fp64 else None
+        high = _promoted(model)[0] if compare_fp64 else None
         report, metrics = _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode,
-                                   reference, proof, witness, observables, loss_weights, check_batch)
+                                   reference, proof, witness, observables, loss_weights, check_batch, high)
         if witness is not None:
-            report["fp64_control"] = _explain_force(model, witness, scale)
+            report["fp64_control"] = _explain_force(model, high, witness, scale)
         if any(t._version != version for t, version in versions):
             raise ValueError("Model tensors were mutated during assessment.")
         return report, metrics
@@ -260,7 +260,7 @@ def _periodic_graph(raw):
 
 
 def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof, witness,
-             observables, loss_weights, check_batch):
+             observables, loss_weights, check_batch, high):
     import torch
 
     from ..models.mp.precision_identity import numerical_target
@@ -349,7 +349,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             compare_pose(reference, ref, "device", worst_device)
         if check and gradients is not None and "failure" not in gradients:
             try:
-                comparisons = _compare_training_gradients(model, reference, graph, repeats, terms)
+                comparisons = _compare_training_gradients(model, reference, graph, repeats, terms, high=high)
             except NonfiniteTraining as exc:
                 gradients = dict(frame=index, failure=exc.witness)
                 timings.clear()
@@ -534,6 +534,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     gradient comparison and timing. Omitted fields carry no loss.
     compare_fp64 replays the largest force discrepancy on two pairs of
     FP64 inputs to distinguish input rounding from execution differences.
+    In training it also compares active parameter gradients to repeated
+    FP64 steps on the rounded inputs of every control frame.
     stress requests all nine components of the homogeneous strain derivative
     per unit volume for one fully periodic cell per graph.
     mode="md" uses frozen inference kernels and compares the same inputs
@@ -577,6 +579,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     if max_neighbors is not None and trajectory is not None:
         raise ValueError("Capped neighbor lists need a graph-aware calibrate_continuity callback.")
     limits = dict(limits or {})
+    if mode == "train" and {"fp64_dL", "fp64_repeat_dL"} & limits.keys():
+        compare_fp64 = True
     for key, value in limits.items():
         if key not in (*METRICS, *_ACTION_METRICS) or type(value) not in (float, int) or not math.isfinite(value) or value < 0:
             raise ValueError(f"Unknown metric or invalid upper limit for {key}.")
@@ -665,12 +669,19 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                     metrics[key] = row["value"]
     if not all(map(math.isfinite, metrics.values())):
         raise ValueError("Nonfinite assessment metric.")
+    unstable = metrics.get("fp64_repeat_dL", 0.) > min(1e-8, limits.get("fp64_dL", 1.e-8))
+    if unstable:
+        # The observed gap is still in the sample. Do not judge the target
+        # against a control that fails its own repeatability check.
+        metrics.pop("fp64_dL", None)
     failed = [k for k, threshold in limits.items() if k in metrics and metrics[k] > threshold]
     missing.extend(k for k in limits if k not in metrics)
     review = [k for k, v in proof.checks.items() if v["status"] != "certified"]
     if (dataset is not None and not report["sample"]["nonzero_force_controls"]
             and metrics["symmetry_Fa"] == metrics["repeat_Fa"] == 0):
         review.append("zero_force_controls")
+    if unstable:
+        review.append("unstable_fp64_gradient")
     if proof.status == "unsupported":
         review.append("unsupported")
         report["unsupported"] = proof.evidence.get("reason")
@@ -752,7 +763,7 @@ def add_arguments(subparsers):
     parser.add_argument("--stress", action="store_true",
                         help="include the full stress tensor of a single periodic cell in every check and timed step")
     parser.add_argument("--compare-fp64", action="store_true",
-                        help="separate input and execution errors on the worst FP32 force control")
+                        help="split the worst FP32 force error and check FP64 gradients in train mode")
     parser.add_argument("--baseline", type=Path, help="compare with a saved assessment using the same limits and inputs")
     parser.add_argument("--trajectory", type=Path, help="NPZ with unwrapped R, z and optional fixed cell")
     parser.add_argument("--cutoff", type=float, help="which reported atomic boundary to probe")
@@ -826,10 +837,12 @@ def _summary(report):
             elif "reason" in rows:
                 lines.append(f"  Training comparison unavailable on frame {rows['frame']}  {rows['reason']}")
             else:
-                g = rows["device_dL"] if "device_dL" in rows else rows["repeat_dL"]
-                worst = g["worst"]
-                lines.append(f"  Training gradient  frame {g['frame']}  {worst['name']}[{worst['index']}]  "
-                             f"relative L2 on this frame {g['relative_l2']:.5g}")
+                for key, g in rows.items():
+                    if key == "repetitions":
+                        continue
+                    worst = g["worst"]
+                    lines.append(f"  Training gradient {key}  frame {g['frame']}  {worst['name']}[{worst['index']}]  "
+                                 f"relative L2 on this frame {g['relative_l2']:.5g}")
         if "fp64_control" in data:
             split = data["fp64_control"]
             lines.append(f"  FP64 residual {split['promoted']:.5g}  input rounding {split['input_rounding']:.5g}  "

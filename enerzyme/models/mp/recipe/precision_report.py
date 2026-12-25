@@ -9,7 +9,7 @@ import torch
 
 from ....certification._dyadic import DISTANCE_RULE, distance_upper
 from ..precision_identity import numerical_target
-from ..precision_tables import _pin_lookups, _stored_double, _widen
+from ..precision_tables import _control_double, _widen
 from .roundoff import analyze_roundoff
 
 
@@ -102,8 +102,7 @@ def _aligned(out, positions, q, *, require_double=False):
 
 def _promoted(model):
     """Promote the stored model without improving any quadrature tables."""
-    control, restored = _stored_double(model)
-    lookups = _pin_lookups(control, model)
+    control, restored, lookups = _control_double(model)
     if _format(control) != (_format(model)[0], torch.float64):
         raise ValueError("Cannot promote this candidate on the original device.")
     info = dict(mode="model", restored=restored, fixed_lookups=lookups,

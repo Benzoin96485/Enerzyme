@@ -72,6 +72,13 @@ def _stored_double(model):
     return control, restored
 
 
+def _control_double(model):
+    """Use the same learned coefficients, stored tables and evaluation lookups."""
+    control, restored = _stored_double(model)
+    lookups = _pin_lookups(control, model)
+    return control, restored, lookups
+
+
 def _grids(model):
     from .equivariant.s2.grid import SO3Grid
     from .equivariant.s2.lebedev import S2LebedevProjector, lebedev_tensors

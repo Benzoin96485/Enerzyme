@@ -149,7 +149,7 @@ def _check_training_values(outputs, grads, repetition):
         raise MutableExecution("The training probe produced no parameter gradients.")
 
 
-def _training_gradients(model, graph, *, repeats, terms=None):
+def _training_gradients(model, graph, *, repeats, terms=None, require_double=False):
     """Differentiate the benchmark objective with the original trainable subset."""
     import torch
 
@@ -169,40 +169,55 @@ def _training_gradients(model, graph, *, repeats, terms=None):
             out = _force_step(net, _step_fields(data, stress), stress, targets=targets)
             outputs, grads = _snapshot(net, out)
             _check_training_values(outputs, grads, index)
+            if require_double and any(x.is_floating_point() and x.dtype != torch.float64
+                                      for x in (*outputs.values(), *grads.values())):
+                from ..models.mp.recipe.precision_report import MutableExecution
+
+                raise MutableExecution("The FP64 control returned lower precision tensors.")
             snapshot = {k: x.double() for k, x in grads.items()}
             del out, outputs, grads
             yield snapshot
 
 
-def _compare_training_gradients(model, reference, graph, repeats, terms=None):
-    """Compare to the first target step and, when supplied, a reference device."""
+def _compare_training_gradients(model, reference, graph, repeats, terms=None, *, high=None):
+    """Separate within-target drift, device changes and promotion on the same inputs."""
     from ..models.mp.calibration import _details
-    from ..models.mp.recipe.precision_report import MutableExecution
+    from ..models.mp.recipe.precision_report import MutableExecution, _format, _prepare
 
-    control = unavailable = None
-    if reference is not None:
-        try:
-            control, = _training_gradients(reference, graph, repeats=1, terms=terms)
-        except (NonfiniteTraining, MutableExecution) as exc:
-            # Still execute the target. A reference failure alone leaves
-            # a comparison open, while a target NaN disproves finiteness.
-            unavailable = f"Reference control unavailable. {exc}"
-    result = {}
-    first = None
+    result, controls = {}, {}
+
+    def compare(name, before, after, index):
+        if before.keys() != after.keys() or any(t.shape != after[k].shape for k, t in before.items()):
+            raise MutableExecution("Different active parameters in the gradient comparison.")
+        details = _details(before, after, float("inf"))
+        if details["relative_l2"] is None or details["worst"] is None:
+            raise MutableExecution("A zero training gradient gives no control for this graph.")
+        if name not in result or details["worst"]["error"] > result[name]["worst"]["error"]:
+            result[name] = dict(repetition=index, elements=details["elements"], relative_l2=details["relative_l2"],
+                                worst=details["worst"])
+
+    unavailable = None
+    try:
+        if reference is not None:
+            controls["device_dL"], = _training_gradients(reference, graph, repeats=1, terms=terms)
+        if high is not None:
+            rounded = _prepare(graph, *_format(model), None)
+            wide = _training_gradients(high, rounded, repeats=3, terms=terms, require_double=True)
+            for index, grads in enumerate(wide):
+                if index == 0:
+                    controls["fp64_dL"] = grads
+                else:
+                    compare("fp64_repeat_dL", controls["fp64_dL"], grads, index)
+    except (NonfiniteTraining, MutableExecution) as exc:
+        # Still execute the target. A reference failure alone leaves
+        # a comparison open, while a target NaN disproves finiteness.
+        unavailable = f"Reference control unavailable. {exc}"
+        controls.clear()
     for index, after in enumerate(_training_gradients(model, graph, repeats=max(2, repeats), terms=terms)):
-        for name, before in (("device_dL", control), ("repeat_dL", first)):
-            if before is None:
-                continue
-            if before.keys() != after.keys() or any(t.shape != after[k].shape for k, t in before.items()):
-                raise MutableExecution("Different active parameters in the gradient comparison.")
-            details = _details(before, after, float("inf"))
-            if details["relative_l2"] is None or details["worst"] is None:
-                raise MutableExecution("A zero training gradient gives no control for this graph.")
-            if name not in result or details["worst"]["error"] > result[name]["worst"]["error"]:
-                result[name] = dict(repetition=index, elements=details["elements"], relative_l2=details["relative_l2"],
-                                    worst=details["worst"])
-        if first is None:
-            first = after
+        for name, before in controls.items():
+            compare(name, before, after, index)
+        if index == 0:
+            controls["repeat_dL"] = after
     if unavailable is not None:
         raise MutableExecution(unavailable)
     return result

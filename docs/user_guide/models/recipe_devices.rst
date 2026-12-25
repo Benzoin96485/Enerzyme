@@ -83,6 +83,39 @@ zero reference gradient leave the training comparison open. Matching
 random seeds on two devices does not establish identical dropout masks.
 The symmetry and label observations still use evaluation mode.
 
+To compare training precision on a **single device**, use
+``--mode train --compare-fp64`` on an FP32 model. For example,
+
+.. code-block:: bash
+
+   enerzyme assess my_model.yaml --checkpoint trained.pt --dataset heldout.npz \
+       --frames 0 5 9 --mode train --dtype float32 --compare-fp64 \
+       --energy-scale std --energy-shift mean --loss E=0.2 --loss Fa=1 \
+       --limit fp64_dL=1e-4 --json
+
+This also works with a reference device. ``fp64_dL`` compares each
+target step with the first FP64 step on the target device, using the
+same stored coefficients and coordinates **after** FP32 conversion.
+Normalization starts from the original labels in both cases. The
+high-precision path can still make different decisions at an internal
+cutoff. ``fp64_repeat_dL`` compares the next two FP64 steps to the first.
+If that difference exceeds :math:`10^{-8}` or the requested gradient
+limit, whichever is smaller, the report preserves the observed gaps in
+``sample.training_gradients`` but withholds ``metrics.fp64_dL`` and
+flags ``unstable_fp64_gradient``. A missing measurement cannot satisfy
+a requested limit. An explicit limit on either metric enables the
+comparison in training mode.
+
+In one check of the two trained aspirin recipes, we took frames
+0, 32, …, 224, **one molecule per step**. On a V100 at a limit of
+:math:`10^{-4}`, one of three EquFlashV2 checkpoints and none of three
+``weighted_paths`` checkpoints passed all eight labelled comparisons.
+At seed 2026, the worst EquFlashV2 gap was :math:`9.11\times10^{-5}`
+with the labels above and :math:`4.46\times10^{-4}` against zero.
+A model can meet its limit in a larger batch and miss it on single
+examples. Match the intended batch and loss with
+:doc:`../operations/performance` before choosing a precision policy.
+
 If a target training control produces a non-finite output or gradient,
 ``sample.training_gradients.failure`` identifies the kind, tensor,
 flat index, value and zero-based repetition. The parent record gives
