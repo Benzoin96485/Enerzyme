@@ -29,16 +29,19 @@ def _cast(tree, dtype):
 _CONTEXT_FIELDS = tuple(field.name for field in fields(GraphContext))
 
 
-def _wide_context(ctx, names, cache):
+def _wide_context(ctx, names, cache, geometry=None):
     data = {k: getattr(ctx, k) for k in _CONTEXT_FIELDS}
     # Cloud stages declare the floating geometry inside the cache itself.
     data["cache"] = cache
     for k in names:
-        data[k] = _cast(data[k], torch.float64)
+        if geometry is not None and data[k] is not None and geometry.get(k) is not None:
+            data[k] = geometry[k]
+        else:
+            data[k] = _cast(data[k], torch.float64)
     return GraphContext(**data)
 
 
-def _wide_call(module, data, ctx, contexts):
+def _wide_call(module, data, ctx, contexts, geometry=None):
     fields = module.precision_fields
     keys = getattr(module, "precision_cache_inputs", None)
     if keys is None:
@@ -49,7 +52,7 @@ def _wide_call(module, data, ctx, contexts):
         key = fields, keys
         if key not in contexts:
             cache = {k: ctx.cache[k] for k in keys if k in ctx.cache}
-            contexts[key] = _wide_context(ctx, fields, cache)
+            contexts[key] = _wide_context(ctx, fields, cache, geometry)
         ctx = contexts[key]
     return _call_double(module, data, ctx)
 
@@ -87,6 +90,25 @@ def _radial_prefix(model):
     )
 
 
+def _direct_radial_inputs(model):
+    """Require the same short-range producers and order at the first interaction."""
+    from ..layers.atom_embedding import BaseAtomEmbedding
+
+    if model.requires.edge_set != "sr" or not model.requires.rbf:
+        return False
+    names = ("rbf", "Dij_sr", "vij_sr", "cutoff_values_sr", "idx_i_sr", "idx_j_sr")
+    if any(model._name_mapping.get(k, k) != k for k in names):
+        return False
+    # Only independent atom tables may intervene. A new pair selection or
+    # a projection replacing a public field would invalidate the direct path.
+    for i in range(3, len(model.pre_sequence)):
+        layer = model.pre_sequence[i]
+        if (not isinstance(layer, BaseAtomEmbedding) or has_hooks(layer)
+                or any(layer._name_mapping.get(k, k) in names for k in layer._output_fields)):
+            return False
+    return True
+
+
 def execute_radial_prefix(model, data, edges=None):
     """Keep the original neighbor mask and widen only the selected geometry."""
     distance, ranges, basis = model.pre_sequence[0], model.pre_sequence[1], model.pre_sequence[2]
@@ -115,12 +137,23 @@ def execute_radial_prefix(model, data, edges=None):
         short["cutoff_values_sr"] = ranges.cutoff_fn(wide["Dij"], ranges.cutoff_sr, ranges.cuton)
     short = _call_double(basis, short)
     state.update(_cast(short, state["Dij_lr"].dtype))
+    if getattr(model, "_precision_joined", False):
+        if not _direct_radial_inputs(model) or "_wide_geometry" in state:
+            raise ValueError("The direct radial inputs changed after precision selection.")
+        # Public fields and all other consumers retain model precision.
+        # The private branch stays on this call's coordinate derivative tape.
+        state["_wide_geometry"] = dict(
+            dist=short["Dij_sr"], rbf=short["rbf"],
+            vec=-short["vij_sr"] if model.requires.edge_convention == "swap" else short["vij_sr"],
+            cutoff_values=short.get("cutoff_values_sr"),
+        )
     return state
 
 
 def execute_span(model, inputs, ctx):
     """Keep internal activations wide. Side exits, including taps, stay public."""
     first, last = model._precision_steps
+    geometry = inputs.pop("_wide_geometry", None) if getattr(model, "_precision_joined", False) else None
     contexts = {}
     dtype = inputs[model.node_field].dtype
     if dtype not in (torch.float32, torch.float64) or torch.is_autocast_enabled(
@@ -146,7 +179,7 @@ def execute_span(model, inputs, ctx):
             if first <= pos <= last:
                 if first == pos:
                     state = _cast(state, torch.float64)
-                state = _wide_call(block, state, ctx, contexts)
+                state = _wide_call(block, state, ctx, contexts, geometry)
             else:
                 state = block(state, ctx)
         if pos == last:
@@ -187,11 +220,14 @@ class CoreRegion:
     radial: bool = False
     projection: str | None = None
     prefix: CoreRegion | None = None
+    joined: bool = False
 
     @property
     def spans(self):
         if self.prefix is None:
             return (self.operations,)
+        if self.joined:
+            return (self.prefix.operations + self.operations,)
         return (self.prefix.operations, self.operations)
 
     def describe(self, model):
@@ -205,6 +241,8 @@ class CoreRegion:
     def install(self, model):
         if self.prefix is not None:
             self.prefix.install(model)
+            if self.joined:
+                model._precision_joined = True
         if self.radial:
             model._precision_radial = True
         elif self.provider is not None:
@@ -273,8 +311,8 @@ def core_regions(model):
         getattr(m, "precision_fields", None) is not None and _plain_stage(m)
         for m in stages
     ]
-    # A typed interaction with its own cache can consume a separately
-    # rounded radial prefix. The atom embedding remains at model precision.
+    # A typed block with its own cache may read the rounded prefix or
+    # a direct FP64 branch. The atom embedding stays at model precision.
     radial = None
     if (len(valid) > 1 and valid[1] and hasattr(stages[1], "precision_cache_inputs")
             and _radial_prefix(model)):
@@ -302,6 +340,8 @@ def core_regions(model):
             yield region
             if start == 1 and radial is not None:
                 yield replace(region, prefix=radial)
+                if _direct_radial_inputs(model):
+                    yield replace(region, prefix=radial, joined=True)
             # The preprocessor has its own public outputs. A second span
             # can start at the embedding, after the explicit round trip.
             if start == 0:

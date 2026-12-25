@@ -207,6 +207,8 @@ class ComposableCore(BaseFFCore):
         return ctx
 
     def _forward(self, net_input, extra_inputs=None):
+        if getattr(self, "_precision_joined", False):
+            extra_inputs = {**(extra_inputs or {}), "_wide_geometry": net_input.pop("_wide_geometry")}
         state = super()._forward(net_input, extra_inputs)
         # Structured geometry is local to the Core. Do not retain its
         # activations in the caller's dictionary or PyG Data object.

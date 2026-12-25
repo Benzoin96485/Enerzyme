@@ -400,6 +400,42 @@ def test_recipe_spans_share_only_within_the_same_precision(name):
         torch.testing.assert_close(actual, reference, rtol=1e-10, atol=1e-10)
 
 
+def test_joined_precision_preserves_public_geometry_and_bypasses_internal_rounding():
+    from enerzyme.models.mp.calibration import _copy_model
+
+    net = _recipe_example("vector")
+    separate = _copy_model(net)
+    bind_precision_spans(net, [[*_RADIUS, "steps.0"]])
+    bind_precision_spans(separate, [_RADIUS, ["steps.0"]])
+    assert net.precision_spans != separate.precision_spans
+    seen = []
+
+    def capture(block, args):
+        ctx = args[1]
+        seen.append((ctx.dist, ctx.vec, ctx.rbf))
+
+    hook = net.blocks[net.schedule[0]].register_forward_pre_hook(capture)
+    data = _recipe_graph()
+    out = net(data)
+    hook.remove()
+    baseline = separate(_recipe_graph())
+    assert len(seen) >= 2 and "_wide_geometry" not in out and "_wide_geometry" not in data
+    assert out["E"].dtype == out["Fa"].dtype == torch.float32
+    for key, wide, later in zip(("Dij_sr", "vij_sr", "rbf"), seen[0], seen[1], strict=True):
+        assert wide.dtype == torch.float64 and later.dtype == torch.float32
+        assert torch.equal(out[key], baseline[key]) and torch.equal(later, out[key])
+        assert torch.equal(wide.float(), later) and not torch.equal(wide, later.double())
+    dist, vec, _ = seen[0]
+    torch.testing.assert_close(dist, vec.norm(dim=-1), atol=1.e-14, rtol=1.e-14)
+    net._name_mapping["rbf"] = "other_basis"
+    with pytest.raises(ValueError, match="radial inputs"):
+        net(_recipe_graph())
+    renamed = _recipe_example("vector")
+    renamed.pre_sequence[3].reset_field_name(atom_embedding="rbf")
+    with pytest.raises(ValueError, match="precision_spans"):
+        bind_precision_spans(renamed, [[*_RADIUS, "steps.0"]])
+
+
 def test_recipe_radial_span_guards_instrumentation_and_mutable_stages():
     from enerzyme.models.mp.fusion_cost import FusionPolicy
 
@@ -416,11 +452,12 @@ def test_recipe_radial_span_guards_instrumentation_and_mutable_stages():
         bind_precision_spans(net, [_RADIUS])
 
 
-def test_recipe_wide_geometry_and_shared_block_survive_compiled_force_loss():
+@pytest.mark.parametrize("joined", [False, True])
+def test_recipe_wide_geometry_and_shared_block_survive_compiled_force_loss(joined):
     from enerzyme.models.layers.compiled_grad import _prepare_radius_graph, forward_with_coordinate_gradients
 
     net = _recipe_example("vector")
-    bind_precision_spans(net, [_RADIUS, ["steps.0"]])
+    bind_precision_spans(net, [[*_RADIUS, "steps.0"]] if joined else [_RADIUS, ["steps.0"]])
 
     def step(compiled):
         data = _recipe_graph()
