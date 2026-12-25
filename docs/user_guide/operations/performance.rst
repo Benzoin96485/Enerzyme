@@ -579,11 +579,31 @@ This applies to ``--edge-frame`` as well.
    enerzyme calibrate --recipe example/compiler/two_hop_channels.yaml \
        --checkpoint work/fast.pt --dataset work/aspirin.npz --device cuda \
        --mode train --dtype float32 --train-batch-size 8 --frame 1206 \
-       --calibration-frames 1214 1222 --holdout 1230 1238 --loss E=.2 --loss Fa=1 \
+       --calibration-frames 1214 1222 --holdout 1230 1238 --test-frames 0 8 16 24 \
+       --loss E=.2 --loss Fa=1 \
        --energy-scale std --energy-shift mean --auto-precision --algebra \
        --expected-calls 3000 --repeats 5 --replay --out profile.json
 
 This uses the :ref:`paired training example <assessment-training-repeats>`.
+The first five batches are from the validation split. The four test
+batches use frames 0–31. Reserve the test frames before choosing a
+model or its execution settings.
+
+For one model and ``--dataset``, ``--test-frames`` evaluates the final
+policy after all calibration and holdout vetoes. Look in
+``independent_test.trials`` for every batch, including fallbacks.
+``active`` counts batches with a selected optimization. A pass with
+``active: 0`` gives no evidence for an optimization. ``median_speedup``
+is the median of the plain time divided by the scheduled time over
+**all** test batches at the selected precision. It excludes the cost
+of choosing the precision and fitting the policy.
+
+The test never changes any rule. When a batch fails, ``failed`` gives
+its starting index. A rejected precision plan gives ``status: not_run``.
+In either case the command writes the report, exits with status 1 and
+``FusionPolicy`` refuses to load it. If you use these results to make
+another choice, evaluate that choice on fresh data.
+
 In ``assess``, list the individual frames instead. Its gradient and timing
 checks group the selected controls in dataset order with the same training
 collator, keeping the accuracy measurement per graph. Inspect
@@ -749,7 +769,7 @@ for variation within a route. ``failures.vs_plain`` tests each scheduled
 step against the first timed reference. These checks include parameter
 gradients in training mode and take place outside the timer.
 With ``--reference float64`` (also used by ``--auto-precision``), a fresh
-FP64 control runs on each replay and holdout input. The control repeats
+FP64 control runs on each replay, holdout and independent test input. The control repeats
 must agree at :math:`\min(\epsilon,10^{-8})`. Both timed paths must match
 the FP64 control at :math:`\epsilon`, even if they agree exactly with
 each other. See ``float64_controls`` for the three comparisons.

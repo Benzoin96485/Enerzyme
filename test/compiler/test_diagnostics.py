@@ -263,9 +263,9 @@ def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_re
     shift = float(2**36)
     model = load_model("schnet", init_seed=43, dtype=torch.float32)
     torch.save(dict(model_state_dict=model.state_dict(), mean=shift, std=3.), ckpt)
-    offsets = np.arange(1., 4 * size + 1)
-    np.savez(data, z=_data()["Za"], R=np.tile(_data()["Ra"], (4 * size, 1, 1)), E=shift + offsets,
-             F=np.broadcast_to(-offsets[:, None, None], (4 * size, 3, 3)))
+    offsets = np.arange(1., 5 * size + 1)
+    np.savez(data, z=_data()["Za"], R=np.tile(_data()["Ra"], (5 * size, 1, 1)), E=shift + offsets,
+             F=np.broadcast_to(-offsets[:, None, None], (5 * size, 3, 3)))
     call = calibration._force_step
     seen = set()
 
@@ -291,7 +291,7 @@ def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_re
     args = ["calibrate", "--only", "schnet", "--checkpoint", ckpt, "--dataset", data,
             "--out", path, "--repeats", 3, "--mode", "train", "--frame", 2*size, "--edge-frame", 0,
             "--train-batch-size", size, "--algebra", "--auto-precision", "--calibration-frames", size,
-            "--holdout", 3*size, "--replay",
+            "--holdout", 3*size, "--replay", "--test-frames", 4*size,
             "--tolerance", .005, "--loss", "Fa=1", "--loss", "E=.2",
             "--energy-scale", "std", "--energy-shift", "mean"]
     assert _run(monkeypatch, *args) == 0
@@ -302,14 +302,50 @@ def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_re
     assert result["precision"]["schnet"]["calibration_frames"] == [2*size, size, 0]
     if size > 1:
         assert result["train_batch_size"] == size
-        assert result["frame_batches"] == {"0": [0, 1], "2": [2, 3], "4": [4, 5], "6": [6, 7]}
-    for check in (result["holdout"]["schnet"][str(3*size)], result["replay"]["schnet"]):
+        assert result["frame_batches"] == {str(i): [i, i+1] for i in range(0, 10, 2)}
+    assert result["precision"]["schnet"]["validation_inputs"] == [f"holdout.{3*size}"]
+    test = result["independent_test"]
+    assert test["status"] == "pass" and test["failed"] == [] and test["batches"] == 1
+    final = test["trials"][str(4*size)]
+    assert test["median_speedup"] == final["plain_ms"] / final["auto_ms"]
+    for check in (result["holdout"]["schnet"][str(3*size)], result["replay"]["schnet"], final):
         assert check["verified"]
         controls = check["float64_controls"]
         assert controls["float64_repeat"]["tolerance"] == 1e-8
         for key in ("plain_vs_float64", "candidate_vs_float64"):
             assert controls[key]["gradients_elementwise"] <= controls[key]["tolerance"] == .005
-    assert seen == {(True, k, t) for k in range(1, 4*size+1, size) for t in [torch.float, torch.double]}
+    assert seen == {(True, k, t) for k in range(1, 5*size+1, size) for t in [torch.float, torch.double]}
+
+
+def test_independent_batches_see_final_policy_and_cannot_rescue_it(monkeypatch, tmp_path):
+    from enerzyme.diagnostics import calibration
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+    src, out = tmp_path / "molecules.json", tmp_path / "profile.json"
+    src.write_text(json.dumps([_data()] * 5))
+    # One selected rule fails on validation. The policy rebuilt for test
+    # must not select it. An inaccurate fallback must still fail the test.
+    calls = []
+
+    def replay(model, batch, policy, **options):
+        calls.append(policy)
+        if len(calls) == 1:
+            rule = policy.records[0][1]["rule"]
+            return dict(verified=False, choices=[dict(rule=rule, selected=True)])
+        return dict(verified=len(calls) != 3, plain_ms=2., auto_ms=len(calls), choices=[])
+
+    monkeypatch.setattr(calibration, "_replay", replay)
+    assert _run(monkeypatch, "calibrate", "--only", "schnet", "--dataset", src, "--out", out,
+                "--repeats", 3, "--holdout", 1, "--test-frames", 2, 3, 4) == 1
+    report = json.loads(out.read_text())
+    test = report["independent_test"]
+    assert len(calls) == 4 and calls[1] is calls[2] is calls[3] and calls[1] is not calls[0]
+    assert not calls[1].records[0][2]
+    assert report["records"][0]["failed_replays"] == ["holdout.1"]
+    assert test["status"] == "fail" and test["active"] == 0 and test["failed"] == [3]
+    assert test["median_speedup"] == 2/3 and test["batches"] == 3
+    with pytest.raises(ValueError, match="independent test"):
+        FusionPolicy(out)
 
 
 def test_supervised_calibration_rejects_missing_or_invalid_targets(monkeypatch, tmp_path):
@@ -318,6 +354,9 @@ def test_supervised_calibration_rejects_missing_or_invalid_targets(monkeypatch, 
     start = ["calibrate", "--only", "schnet", "--out", out, "--repeats", 3]
     args = [*start, "--mode", "train", "--dataset", src]
     for bad in [(*start, "--loss", "E=1"), (*start, "--dataset", src, "--loss", "E=1"),
+                (*start, "--test-frames", 1), (*args, "--test-frames", 0),
+                (*args, "--test-frames", 1, "--holdout", 1),
+                (*args, "--train-batch-size", 2, "--test-frames", 1),
                 (*args, "--train-batch-size", 0), (*start, "--mode", "train", "--train-batch-size", 2),
                 (*start, "--dataset", src, "--train-batch-size", 2),
                 (*args, "--train-batch-size", 2, "--holdout", 1), (*args, "--train-batch-size", 3),

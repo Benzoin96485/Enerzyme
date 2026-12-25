@@ -347,6 +347,10 @@ class FusionPolicy:
             or not isinstance(profile.get("records"), list)
         ):
             raise ValueError("Invalid fusion profile format")
+        if "independent_test" in profile:
+            test = profile["independent_test"]
+            if not isinstance(test, dict) or test.get("status") != "pass":
+                raise ValueError("Fusion profile did not pass its independent test.")
         if max_variants is None:
             max_variants = profile.get("max_variants", DEFAULT_MAX_VARIANTS)
         self.max_variants = variant_limit(max_variants)

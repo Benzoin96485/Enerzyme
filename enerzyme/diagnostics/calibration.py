@@ -194,6 +194,18 @@ def _guard_replay(records, trials):
     return failed
 
 
+def _test_profile(model, report, args, dtype, targets, options, budget):
+    """Reload after vetoes. Never select a runner-up or refit on the test set."""
+    policy = FusionPolicy(report, expected_calls=args.expected_calls, workspace_bytes=budget)
+    trials = {k: _replay(model, batch, policy, **options)
+              for k, batch in _dataset_batches(args, args.test_frames, dtype, targets)}
+    failed = [k for k, trial in trials.items() if not trial["verified"]]
+    active = sum(any(item["selected"] for item in t["choices"]) for t in trials.values())
+    ratios = [t["plain_ms"] / t["auto_ms"] for t in trials.values()]
+    return dict(status="fail" if failed else "pass", failed=failed, active=active, batches=len(trials),
+                median_speedup=median(ratios), trials=trials)
+
+
 def main(argv=None):
     from .._execution import deterministic_argument, execution
 
@@ -226,6 +238,8 @@ def main(argv=None):
                         help="treat each dataset index as the start of N consecutive training samples")
     parser.add_argument("--hcg-data", type=Path, help="path to the historical HcgC benchmark NPZ")
     parser.add_argument("--holdout", type=int, nargs="+", help="replay on separate dataset or HcgC frames")
+    parser.add_argument("--test-frames", type=int, nargs="+",
+                        help="test the final profile on disjoint dataset batches after all vetoes")
     parser.add_argument("--edge-frame", type=int,
                         help="second calibration frame for channel products between two measured edge counts")
     parser.add_argument("--calibration-frames", type=int, nargs="+",
@@ -275,6 +289,8 @@ def _run(parser, args):
         parser.error("--hcg-data requires --hcg-frame.")
     if args.dataset is None and (args.frame is not None or args.calibration_frames):
         parser.error("--frame and --calibration-frames need --dataset.")
+    if args.test_frames and (not args.dataset or args.only and len(args.only) != 1):
+        parser.error("--test-frames needs one model and --dataset.")
     if args.dataset and (args.calibration_seeds or args.holdout_seeds):
         parser.error("Use --calibration-frames and --holdout with a dataset.")
     if args.dataset and args.frame is None:
@@ -296,7 +312,7 @@ def _run(parser, args):
     if args.core_params is not None and (not args.only or len(args.only) != 1):
         parser.error("--core-params requires one named preset via --only")
     index = args.frame if args.dataset else args.hcg_frame
-    requested = [index, *(args.holdout or ()), *(args.calibration_frames or ())]
+    requested = [index, *(args.holdout or ()), *(args.calibration_frames or ()), *(args.test_frames or ())]
     if args.edge_frame is not None:
         if not args.algebra or index is None:
             parser.error("--edge-frame needs --algebra and --dataset or --hcg-frame.")
@@ -305,11 +321,11 @@ def _run(parser, args):
         parser.error("--holdout needs --dataset or --hcg-frame")
     if index is not None and (min(requested) < 0 or len(set(requested)) != len(requested)
                               or (args.hcg_frame is not None and max(requested) >= 7)):
-        parser.error("Use distinct in-range calibration and holdout indices.")
+        parser.error("Use distinct in-range calibration, holdout and test indices.")
     if args.train_batch_size > 1:
         starts = sorted(requested)
         if any(b - a < args.train_batch_size for a, b in zip(starts, starts[1:])):
-            parser.error("Use disjoint training batches for calibration and holdouts.")
+            parser.error("Use disjoint training batches for calibration, holdouts and tests.")
     if args.holdout_seeds and (args.hcg_frame is not None or any(s < 0 or s == 25 for s in args.holdout_seeds)):
         parser.error("--holdout-seeds needs synthetic inputs and nonnegative seeds other than calibration seed 25")
     seeds = tuple(dict.fromkeys(args.calibration_seeds or ()))
@@ -432,6 +448,9 @@ def _run(parser, args):
             report.setdefault("precision", {})[name] = precision
             print(name, "precision", precision["status"], precision.get("reason", precision["selected"]), flush=True)
             if not precision["verified"]:
+                if args.test_frames:
+                    report["independent_test"] = dict(status="not_run", reason="unverified precision",
+                                                      requested=args.test_frames)
                 continue
         result = calibrate_layers(
             model,
@@ -509,9 +528,16 @@ def _run(parser, args):
         failed = _guard_replay(result["records"], checks)
         if failed:
             print(name, "disabled selected rules after failed verification on", ", ".join(failed))
+        if args.test_frames:
+            test = _test_profile(model, report, args, dtype, targets, replay_options, budget)
+            report["independent_test"] = test
+            print(name, "independent test", test["status"], "failed", test["failed"], "active", test["active"],
+                  "of", test["batches"], "median speedup", test["median_speedup"])
         del model
     args.out.write_text(json.dumps(report, allow_nan=False, indent=2) + "\n")
+    if args.test_frames:
+        return int(report["independent_test"]["status"] != "pass")
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
