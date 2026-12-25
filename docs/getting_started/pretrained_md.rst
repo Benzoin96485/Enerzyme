@@ -311,6 +311,40 @@ rotations or accuracy against reference chemistry.
      - 4.83e-8
      - 7.41e-4
 
+A charged system tests a different regime. We used the 16-atom
+anion in ``test/fixtures/pretrained_doublet.json`` with charge −1 and
+multiplicity 2. Five rotations (seed 419) gave the following maxima
+with the same units and norm.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Release
+     - Publisher
+     - Enerzyme default
+     - Analytic
+     - Largest force change
+   * - S
+     - 8.30e-8
+     - 8.30e-8
+     - Scalar field only
+     - —
+   * - M
+     - 2.04e-2
+     - 2.04e-2
+     - 7.70e-8
+     - 1.82e-2
+   * - L
+     - 2.69e-2
+     - 2.69e-2
+     - 1.12e-7
+     - 1.65e-2
+
+For M and L the port reproduces an orientation dependence already
+present in the release. The analytic field reduces the discrepancy
+under rotation and changes the forces at a fixed orientation.
+:ref:`Short trajectories <polar-md-pair>` distinguish the two effects.
+
 From a source checkout, run the first command in the publisher
 environment with the original file. Run the others in the Enerzyme
 environment with its converted tensor file. The control checks the

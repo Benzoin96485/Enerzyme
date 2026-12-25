@@ -330,8 +330,34 @@ budgets here are for small double precision controls. Each case lists
 the two backends, precisions and field choices. When upgrading from the
 older comparison script, record both sides again to capture this metadata.
 
+.. _polar-md-pair:
+
+Check a converted field on a charged molecule
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 On converted MACE-POLAR M and L, use
 ``--electrostatics-backend analytic`` with the Enerzyme backend to
 measure the effect of changing the electrostatic field. This can
 move predictions relative to the release. The default keeps the
 published displaced-charge evaluation.
+
+We used the original MD17 aspirin frame 0 and the charge −1, spin
+doublet fixture in ``test/fixtures/pretrained_doublet.json``. In each
+case draw velocities from the 300 K Maxwell distribution
+(NumPy ``default_rng(8295)``, restarted for each system), subtract the
+center-of-mass velocity and save one extended XYZ file. Keep the same
+momenta for both implementations. The ``record`` command checks the
+input and one Gaussian displacement (seed 77, 0.003 Å standard deviation
+per coordinate), restores the input geometry, then integrates eight
+velocity Verlet steps with ``--dt 0.25 --steps 8``.
+
+All six default S, M and L comparisons passed on CPU in FP64. The
+largest Cartesian force differences were :math:`1.98\times 10^{-12}`
+eV/Å for the two fixed geometries per molecule and
+:math:`4.09\times 10^{-12}` eV/Å across the trajectories. With the
+analytic field all four M and L comparisons failed the same release
+limits. Individual fixed-geometry force components changed by up to
+:math:`6.11\times 10^{-3}` eV/Å. The :ref:`rotation control
+<polar-rotation-control>` improved at the same time. Test force quality
+against independent labels before selecting a different field. These
+short traces establish neither label accuracy nor long-time stability.
