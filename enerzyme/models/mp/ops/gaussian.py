@@ -56,7 +56,7 @@ def gaussian_overlap(graph, shape, d, u, anisotropic=True, *, shared_outer=False
     if (
         anisotropic
         and getattr(graph, "backend", None) is not None
-        and graph.use_triton(shape, d, u)
+        and graph.use_triton(shape, d, u, tuples=True)
     ):
         from ._gaussian_cuda import GaussianPairs
 

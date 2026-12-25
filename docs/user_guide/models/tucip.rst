@@ -217,6 +217,15 @@ and autocast disabled. Enerzyme prepares a private frozen copy, binding
 the named model to its recipe if necessary. This leaves the training
 model unchanged. Omit the flag for portable PyTorch replay.
 
+The reachable kernels depend on the device language as well as the
+GPU. Pair moments, Gaussian overlap, coupled Cartesian reductions and
+vector memory use tuples of live tensors inside their kernels. When
+``triton.language.tuple`` is absent, these operations use their ordinary
+tensor expressions. Other eligible operations, including sparse
+attention, remain available. We observed this fallback on Triton 3.1
+and the tuple kernels on 3.7.1 on the same V100. Test energies and
+forces after changing the software environment.
+
 The radial basis, sparse attention, Cartesian messages and Gaussian
 features are shared Enerzyme operators. Some local Triton kernels adapt
 the authors' MIT-licensed code. Feature widths come from the model.

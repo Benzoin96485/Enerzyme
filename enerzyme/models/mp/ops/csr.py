@@ -79,7 +79,7 @@ class FrozenCSR:
 
             self.backend = _csr_cuda
 
-    def use_triton(self, *values, atomic=False):
+    def use_triton(self, *values, atomic=False, tuples=False):
         """Check the execution mode at dispatch, even for a prebuilt layout."""
         if self.backend is None or not self.i.numel():
             return False
@@ -89,6 +89,8 @@ class FrozenCSR:
             if x is not None
         ):
             raise ValueError("expected FP32 inputs on the CSR device")
+        if tuples and not self.backend.DEVICE_TUPLES:
+            return False
         return not (atomic and torch.are_deterministic_algorithms_enabled())
 
     def left(self, x):
