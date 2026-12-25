@@ -340,3 +340,19 @@ def test_scaled_window_endpoints_and_poles(transition, dtype, start):
     assert (result[1:, [0, 1, 2, 5, 6]] == 0).all() and torch.isfinite(result).all()
     dt, = torch.autograd.grad(transition(distance, 5., cuton).sum(), cuton)
     torch.testing.assert_close(dt, (result[1] * (distance - 5.) / (5. - start)).sum())
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("exponent", [1, 5, 7])
+def test_inverse_distance_window_keeps_its_triple_zero(device, exponent):
+    from enerzyme.models.mp.basis.envelope import DimeNetEnvelope
+
+    # Include the closest FP32 distance inside the cutoff and the cutoff itself.
+    x = (1 - torch.arange(-2, 4097, device=device, dtype=torch.float32) * 2**-24).requires_grad_()
+    y, g, h = derivatives(DimeNetEnvelope(exponent)(x), x)
+    assert not any(t[:3].count_nonzero() for t in (y, g, h))
+    assert (y[3:] > 0).all() and (g[3:] < 0).all() and (h[3:] > 0).all()
+    r = x[3:].detach().double().requires_grad_()
+    tail = (1 - r)**3 * sum(math.comb(i + 2, 2) * r**i for i in range(exponent + 1)) / r
+    for actual, expected in zip((y, g, h), derivatives(tail, r), strict=True):
+        torch.testing.assert_close(actual[3:].double(), expected, rtol=2e-6, atol=0.)

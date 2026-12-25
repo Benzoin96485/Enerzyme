@@ -110,19 +110,11 @@ def polynomial_p5_transition(x: Tensor, zeros: Tensor, ones: Tensor) -> Tensor:
 
 
 def bump_transition(x: Tensor, cutoff: float, cuton: float = 0) -> Tensor:
-    """
-    Smooth cutoff function that goes from f(x) = 1 to f(x) = 0 in the interval
-    from x = 0 to x = cutoff [1].
-    For x >= cutoff, f(x) = 0.
+    r"""Smooth transition from one to zero (Nat. Commun. 12, 7273, 2021).
 
-    Params:
-    -----
-
-    x: Only 0<=x<=1 should be used as input.
-
-    References:
-    -----
-    [1] Nat. Commun., 2021, 12, 7273.
+    With :math:`t=(x-r_\mathrm{on})/(r_\mathrm{off}-r_\mathrm{on})`
+    the interior value is :math:`\exp[-t^2/(1-t^2)]`. Return one below
+    the interval and zero at or above the cutoff.
     """
     # Never differentiate exp at a pole. The lower endpoint maps to the
     # constant argument 0, where the kernel has its exact value 1.
@@ -145,9 +137,11 @@ def smooth_transition(x_: Tensor, zeros: Tensor, ones: Tensor) -> Tensor:
 
 
 def cosine_transition(x: Tensor, cutoff: float, cuton: float = 0) -> Tensor:
-    """
-    Cosine cutoff on the scaled interval ``[0, 1]`` (So3krates / Eq. 17 style).
-    For x <= 0 return 1; for x >= 1 return 0; else ``0.5 * (cos(pi * x) + 1)``.
+    r"""Cosine transition on the interval from cuton to cutoff.
+
+    Use :math:`(1+\cos(\pi t))/2` for :math:`0<t<1` with
+    :math:`t=(x-r_\mathrm{on})/(r_\mathrm{off}-r_\mathrm{on})`.
+    Return one below the interval and zero above it.
     """
     t = _coordinate(x, cutoff, cuton)
     # A single interval check also fixes the derivatives at the endpoints.
@@ -423,19 +417,21 @@ class DimeNetEnvelope(torch.nn.Module):
         if exponent <= 0:
             raise ValueError("`exponent` must be positive")
         self.exponent = int(exponent)
-        self.p = float(self.exponent + 1)
-        self.a = -(self.p + 1) * (self.p + 2) / 2
-        self.b = self.p * (self.p + 2)
-        self.c = -self.p * (self.p + 1) / 2
+        self.p = p = self.exponent + 1
+        self.a = -(p + 1) * (p + 2) / 2
+        self.b = p * (p + 2)
+        self.c = -p * (p + 1) / 2
 
     def forward(self, x: Tensor) -> Tensor:
-        p, a, b, c = self.p, self.a, self.b, self.c
-        x_safe = x.clamp(min=1e-12)
-        x_pow_p0 = x_safe.pow(p - 1)
-        x_pow_p1 = x_pow_p0 * x_safe
-        x_pow_p2 = x_pow_p1 * x_safe
-        env = 1.0 / x_safe + a * x_pow_p0 + b * x_pow_p1 + c * x_pow_p2
-        return env * (x < 1.0).to(dtype=x.dtype)
+        # Keep the published order near zero. Dividing a rounded window
+        # there changes the cancellation with the radial sine derivative.
+        # Factor the triple zero at the cutoff with the shared series.
+        u = x.clamp(min=1e-12, max=1.)
+        a = u.pow(self.p - 1)
+        b = a * u
+        inner = 1. / u + self.a * a + self.b * b + self.c * (b * u)
+        outer = (1. - u).pow(3) * _window_series(u, self.p, 3) / u
+        return torch.where(u < .5, inner, outer)
 
     def extra_repr(self) -> str:
         return f"exponent={self.exponent}, p={int(self.p)}"

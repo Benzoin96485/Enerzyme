@@ -109,3 +109,21 @@ def test_lebedev_order_follows_the_named_projection(backend):
     assert wide.blocks[0].module.ffns[0].grid_proj.grid_size == 110
     wide.blocks[0].module.ffns[0].grid_proj.to_grid_mat[0, 0] += .25
     assert "Noncanonical spherical table" in analyze_symmetry(wide)["unsupported"]
+
+
+@pytest.mark.parametrize("name", ["dimenetpp", "gemnet", "m3gnet"])
+def test_known_bessel_pair_after_widening_and_custom_roots(name):
+    model = load_model(name, init_seed=83).float().double()
+    source = next(m for m in model.modules() if hasattr(m, "zeros") and hasattr(m, "normalizer"))
+    initial = source.zeros.clone()
+    precise, report = rebuild_precision_tables(model)
+    changed = {k["table"].split(".")[-1] for k in report["changes"] if k["kind"] == "bessel"}
+    assert changed == {"zeros", "normalizer"}
+    torch.testing.assert_close(source.zeros, initial, rtol=0., atol=0.)
+    assert not rebuild_precision_tables(precise)[1]["changes"]
+    source.zeros[0, 0] += 1
+    checked, record = rebuild_precision_tables(model)
+    kept = next(m for m in checked.modules() if hasattr(m, "zeros") and hasattr(m, "normalizer"))
+    assert any(k.endswith("zeros") for k in record["unmatched"])
+    for key in ("zeros", "normalizer"):
+        torch.testing.assert_close(getattr(kept, key), getattr(source, key), rtol=0., atol=0.)
