@@ -320,3 +320,12 @@ python -m scripts.benchmarks.architectures.bench_periodic equflashv2-oam.pt \
 MD used the channel-preserving kernel at 28 sites and reordered ten. The first 8-atom Si call took 16.8 s with MD and 322 s for the compiled publisher route in that process. Median additional capture costs were 9.6 and 2.2 s. Replay reduced dispatch costs for both sides and revealed a remaining 2.3× median time ratio against compiled GGNN replay. On LiF 64 the respective capture peaks above the live allocation were 1,629 and 1,407 MiB. The persistent graph pools explain the near-zero **additional** allocations during replay. Report capture peaks separately from step peaks. Reserved-memory changes can be negative when the allocator releases its cache.
 
 Against the same separate Enerzyme reference, MD replay differed by at most $3.82\times10^{-6}$ eV, $7.46\times10^{-7}$ eV/Å and $5.97\times10^{-8}$ eV/Å³. Compiled GGNN replay differed by at most $3.06\times10^{-5}$, $3.18\times10^{-6}$ and $4.48\times10^{-8}$ in those units. These are comparisons to a common fixed-graph reference. The direct publisher controls above also check the original uncompiled computation.
+
+Repeating all six systems with `--schedule segmented` reduced the median
+MD replay / compiled GGNN replay time ratio to 2.23. LiF with 64 atoms
+took 89.11 and 41.45 ms, respectively. Against the same separate
+reference the largest absolute differences across the six inputs were
+$3.82\times10^{-6}$, $7.16\times10^{-7}$ and $4.48\times10^{-8}$ for
+MD replay and $3.06\times10^{-5}$, $3.43\times10^{-6}$ and
+$5.03\times10^{-8}$ for compiled GGNN replay. The optimized publisher
+path retains a substantial advantage on this checkpoint.

@@ -9,22 +9,22 @@ from dataclasses import dataclass
 from functools import partial
 
 import torch
-from torch.utils.checkpoint import checkpoint
 
 from ..graph import receiver_tile_ranges
 from ..nn.guards import can_inline
+from ..nn.recompute import tile_checkpoint
 from ..nn.radial_projection import WindowedSlice
 from .execution import BlockCode
-from .lower import lower
+from .lower import IMPLICIT_BINDINGS, lower
 from .optimize import plan, split_radial, subprogram
 
 
 # These operations have no hidden dependence on another row. Receiver
 # softmax also stays local because a tile contains complete neighborhoods.
 _EDGE_MAPS = {
-    "ones", "linear", "linear_no_bias", "layer_norm", "silu", "shifted_softplus",
+    "ones", "linear", "linear_no_bias", "layer_norm", "silu", "softplus", "shifted_softplus",
     "add", "mul", "dot", "norm", "split", "concat", "concat_many", "radial_mlp",
-    "irreps_harmonics", "irreps_so3_harmonics", "irreps_depthwise", "irreps_depthwise_shared",
+    "irreps_tp", "irreps_harmonics", "irreps_so3_harmonics", "irreps_depthwise", "irreps_depthwise_shared",
     "irreps_channelwise", "irreps_linear_rs", "irreps_sigmoid_gate", "normalized_silu",
     "normalized_smooth_leaky_relu", "head_score", "head_mul", "irreps_head_mul", "head_split",
     "irreps_pack", "irreps_unpack", "softmax_receiver", "head_dot", "scale", "attention",
@@ -207,6 +207,7 @@ class Region:
             rows["read_i"] = layout.split(layout.receiver)
         edge_extra = [v.tiles(layout.split) if isinstance(v, WindowedSlice) else layout.split(v)
                       for v in (extra[t] for t in self.edge_extra)]
+        recompute = tile_checkpoint(self.body.tile, owner) if torch.is_grad_enabled() and not retain else None
         pieces = []
         for t, (a, b) in enumerate(layout.ranges):
             if not layout.sizes[t]:
@@ -215,8 +216,8 @@ class Region:
             tile = {k: values[t] for k, values in rows.items()}
             inputs = tuple(x[a:b] if role == "receiver" else x for x, role in zip(tables, self.roles))
             tile.update(owner=owner, i=layout.i[t], n=b-a, extra=(*inputs, *(v[t] for v in edge_extra)))
-            if torch.is_grad_enabled() and not retain:
-                part = checkpoint(self.body.tile, tile, use_reentrant=False, preserve_rng_state=False)
+            if recompute is not None:
+                part = recompute(tile)
             else:
                 part = self.body.tile(tile)
             pieces.append(part)
@@ -269,7 +270,7 @@ def _region(program, extra, paths, adapter=None):
             fn = lower(p, inputs, True, borrowed=True, prune_inputs=True, separate_receiver=shared and p is body)
         else:
             live = {k for op in p.ops for k in op.outputs}
-            implicit = getattr(adapter, "IMPLICIT_BINDINGS", {})
+            implicit = IMPLICIT_BINDINGS if adapter is None else getattr(adapter, "IMPLICIT_BINDINGS", {})
             for op in p.ops:
                 live.update(implicit.get(op.kind, ()))
             subset = {k: v for k, v in paths.items() if k in live}
@@ -277,8 +278,12 @@ def _region(program, extra, paths, adapter=None):
                   else lower(p, inputs, True, bindings=subset))
         return Call.from_graph(fn)
 
-    edge = tuple(i for i, k in enumerate(extra) if program.ports[k].domain == "edge")
-    if any(program.ports[k].domain not in ("node", "edge") for k in extra):
+    # Species-indexed node maps read an implicit input, even if an
+    # individual block does not consume it. Keep it out of edge tiles.
+    domains = tuple(program.ports[k].domain if k in program.ports else
+                    "node" if k == "_atomic_numbers" else None for k in extra)
+    edge = tuple(i for i, domain in enumerate(domains) if domain == "edge")
+    if any(domain not in ("node", "edge") for domain in domains):
         raise ValueError("Unknown incidence at receiver boundary.")
     body_inputs = (*before.returns[:len(roles)], *(extra[k] for k in edge))
     region = Region(emit(before, extra), emit(body, body_inputs), emit(after, (*extra, *taps, *body.returns)),

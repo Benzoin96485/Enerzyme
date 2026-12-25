@@ -41,6 +41,8 @@ def _couplings(name, routes, dtype):
         else:
             ref, ours, pullback = adapter.models(name[-1].upper(), dtype)
         nets = {k: (ours, pullback) for k in routes if k in ("recipe", *PRODUCTS)}
+        if any(k.startswith("tile") for k in routes):
+            nets["recipe"] = ours, pullback
         if "oeq" in routes:
             nets["oeq"] = adapter.optimized(ref), None
         return ref, nets
@@ -84,7 +86,7 @@ def _models(name, routes, device, dtype, train):
     return ref, models
 
 
-def _runner(name, route, upstream, models, batch, per_atom=False):
+def _runner(name, route, upstream, models, batch, per_atom=False, tile_schedule=None):
     def finish(net, e, f):
         if net.training:
             y = e / len(batch["Ra"]) if per_atom else e
@@ -112,9 +114,11 @@ def _runner(name, route, upstream, models, batch, per_atom=False):
         out = net({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
         return finish(net, out["E"], out["Fa"])
 
-    if route in PRODUCTS:
+    if route in PRODUCTS or (route.startswith("tile") and tile_schedule):
+        schedule = tile_schedule if route.startswith("tile") else ("joint" if route == "products" else route)
+
         def fused():
-            with channel_product_kernels("joint" if route == "products" else route) as dispatch:
+            with channel_product_kernels(schedule) as dispatch:
                 fused.events = dispatch
                 return step()
 
@@ -200,10 +204,47 @@ def _capture(name, steps, rows, batch):
     return compiled
 
 
-def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, replay=False, per_atom=False):
+def _ooms(device):
+    return torch.cuda.memory_stats(device).get("num_ooms", 0) if device.type == "cuda" else 0
+
+
+def _allocation_failure(error, device, before):
+    # Stable-ABI extensions can turn an allocator failure into a generic
+    # dispatcher error. Do not hide unrelated errors during recovery.
+    return (isinstance(error, torch.cuda.OutOfMemoryError)
+            or "CUDA out of memory" in str(error) or _ooms(device) > before)
+
+
+def _recover_reference(steps, rows, results):
+    # Check a failed publisher route outside timing. Large unsaved
+    # intermediates may still exceed device capacity even with offload.
+    for ref in ("upstream", "oeq"):
+        if ref in results:
+            break
+        if ref not in rows:
+            continue
+        fn, upstream, identity = steps[ref]
+        device = next(upstream.parameters()).device
+        before = _ooms(device)
+        try:
+            with torch.autograd.graph.save_on_cpu():
+                results[ref] = _arrays(fn(), upstream, identity)
+            rows[ref]["correctness_only"] = "saved tensors offloaded to CPU"
+            break
+        except RuntimeError as error:
+            if not _allocation_failure(error, device, before):
+                raise
+            rows[ref]["offload_error"] = "CUDA OOM"
+        upstream.zero_grad(set_to_none=True)
+        gc.collect()
+        torch.cuda.empty_cache()
+
+
+def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, replay=False, per_atom=False,
+             tile_schedule=None):
     device = batch["Ra"].device
     cuda = device.type == "cuda"
-    steps = {r: _runner(name, r, *nets, batch, per_atom) for r in routes}
+    steps = {r: _runner(name, r, *nets, batch, per_atom, tile_schedule) for r in routes}
     rows = {r: dict(samples_ms=[], peak_mib=None) for r in routes}
     if replay:
         captured = _capture(name, steps, rows, batch)
@@ -230,9 +271,12 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                 row["peak_mib"] = max(row["peak_mib"] or 0., peak / 2**20)
             if route not in results:
                 results[route] = _arrays(out, model, pullback)
-                if route in PRODUCTS:
+                if route.startswith("tile"):
+                    row["receiver_plan"] = model.layer_plan.receiver_plan.describe()
+                    row["tile_schedule"] = tile_schedule
+                if hasattr(fn, "events"):
                     row["forward_dispatch"] = fn.events
-            if route in PRODUCTS and row["forward_dispatch"] != fn.events:
+            if "forward_dispatch" in row and row["forward_dispatch"] != fn.events:
                 raise ValueError("The channel product dispatch changed between timed steps.")
 
     # Reverse the order on alternate trials. Never time a failed path.
@@ -240,16 +284,11 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
         for route in (routes if i % 2 == 0 else routes[::-1]):
             if "error" in rows[route]:
                 continue
-            before = torch.cuda.memory_stats(device).get("num_ooms", 0) if cuda else 0
+            before = _ooms(device)
             try:
                 run(route, i >= warmup)
             except RuntimeError as error:
-                # Some stable-ABI extensions turn allocator failures into
-                # a generic dispatcher error. Check the allocator itself,
-                # without swallowing a different dispatcher exception.
-                if not cuda or not (isinstance(error, torch.cuda.OutOfMemoryError)
-                                    or "CUDA out of memory" in str(error)
-                                    or torch.cuda.memory_stats(device).get("num_ooms", 0) > before):
+                if not cuda or not _allocation_failure(error, device, before):
                     raise
                 rows[route] = dict(error="CUDA OOM")
             if "error" in rows[route]:
@@ -259,13 +298,8 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                 torch.cuda.empty_cache()
     if replay and captured.misses:
         raise ValueError("Static replay fell back to eager evaluation.")
-    if offload_reference and "error" in rows.get("upstream", {}):
-        # Restore reference outputs without claiming a device-only timing.
-        # The same forward and backward kernels execute on CUDA.
-        fn, upstream, identity = steps["upstream"]
-        with torch.autograd.graph.save_on_cpu():
-            results["upstream"] = _arrays(fn(), upstream, identity)
-        rows["upstream"]["correctness_only"] = "saved tensors offloaded to CPU"
+    if offload_reference:
+        _recover_reference(steps, rows, results)
     tolerance = 1.e-8 if batch["Ra"].dtype == torch.float64 else 1.e-4
     for route, outputs in results.items():
         if "error" in rows[route]:
@@ -288,6 +322,8 @@ def main():
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
     parser.add_argument("--tile", action="append", default=[], metavar="EDGES[/KEEP]",
                         help="receiver edge budget and optional retained regions, e.g. 65536/0,2")
+    parser.add_argument("--tile-schedule", choices=CHANNEL_SCHEDULES,
+                        help="combine a channel schedule with each receiver tile run")
     parser.add_argument("--frames", nargs="+", type=int, default=[0])
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--repeats", type=int, default=10)
@@ -296,7 +332,7 @@ def main():
     parser.add_argument("--per-atom", action="store_true",
                         help="in training, square energy per atom to isolate amplification by system size")
     parser.add_argument("--offload-reference", action="store_true",
-                        help="after upstream OOM only, use host storage to check outputs outside timing")
+                        help="after publisher OOM use host storage to check outputs outside timing, in upstream then OEQ order")
     args = parser.parse_args()
     args.routes.extend("tile" + spec for spec in args.tile)
     if min(args.warmup, args.repeats) < 1 or min(args.frames) < 0:
@@ -309,10 +345,12 @@ def main():
         parser.error("--per-atom requires --train without replay.")
     if args.replay and (args.device != "cuda" or set(args.routes) != {"upstream", "recipe"}):
         parser.error("--replay requires CUDA and the two default routes")
+    if args.tile_schedule and not args.tile:
+        parser.error("--tile-schedule requires --tile")
     if set(args.models).intersection(COUPLINGS):
-        if args.replay or set(args.routes) - {"upstream", "recipe", *PRODUCTS, "oeq"}:
-            parser.error("Use upstream, recipe, a product schedule or oeq without replay for NequIP and MACE.")
-    if set(args.routes).intersection({*PRODUCTS, "oeq"}):
+        if args.replay or set(args.routes).intersection({"api", "native"}):
+            parser.error("Use upstream, recipe, a product schedule, tiles or oeq without replay for NequIP and MACE.")
+    if args.tile_schedule or set(args.routes).intersection({*PRODUCTS, "oeq"}):
         if set(args.models) - set(COUPLINGS) or args.device != "cuda" or args.dtype != "float32":
             parser.error("Use CUDA FP32 and the NequIP or MACE models for product schedules and oeq.")
     device, dtype = torch.device(args.device), getattr(torch, args.dtype)
@@ -334,7 +372,7 @@ def main():
                 if args.train:
                     row["energy_loss"] = "per_atom" if args.per_atom else "total"
                 row["routes"] = _measure(name, args.routes, nets, batch, args.warmup, args.repeats,
-                                         args.offload_reference, args.replay, args.per_atom)
+                                         args.offload_reference, args.replay, args.per_atom, args.tile_schedule)
                 print(json.dumps(row, allow_nan=False), flush=True)
                 del batch
         del nets

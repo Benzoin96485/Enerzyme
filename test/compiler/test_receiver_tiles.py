@@ -1,5 +1,6 @@
 """Complete-receiver cuts must keep the live weights, endpoint roles and pullbacks."""
 
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
@@ -48,16 +49,18 @@ def train_step(model, data):
 
 
 @pytest.mark.parametrize("name", [
+    "nequip", "mace", "botnet", "cluster_correlation.yaml", "moment_normalization.yaml",
     "schnet", "painn", "equiformer", "equflashv2", "windowed_attention.yaml", "coordination_attention.yaml",
     "vector.yaml", "sparse_attention.yaml", "species_filter.yaml", "hybrid.yaml", *SPHERES,
 ])
-def test_receiver_replay_and_higher_derivatives(name, monkeypatch):
+@pytest.mark.parametrize("retain", [(), (0,)])
+def test_receiver_replay_and_higher_derivatives(name, retain, monkeypatch):
     model = build(name)
     data = graph()
     reference = train_step(model, data)
     owners = {k: id(p) for k, p in model.named_parameters()}
     keys = tuple(model.state_dict())
-    compile_layers(model, policy=FusionPolicy(receiver_tile_edges=4, retain_regions=[0]))
+    compile_layers(model, policy=FusionPolicy(receiver_tile_edges=4, retain_regions=retain))
     proof = analyze_rewrites(model, layers=model.layer_plan)
     assert proof["status"] == "certified", proof
     assert proof["layer_transfers"]["receivers"]["edges"] == 4
@@ -74,6 +77,143 @@ def test_receiver_replay_and_higher_derivatives(name, monkeypatch):
     assert len(visits) >= expected > 0 and all(len(x) > 1 for x in visits)
     torch.testing.assert_close(actual, reference, rtol=2e-10, atol=2e-10)
     assert keys == tuple(model.state_dict()) and owners == {k: id(p) for k, p in model.named_parameters()}
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or not torch.version.cuda, reason="requires CUDA")
+@pytest.mark.parametrize("name", ["nequip", "mace", "cluster_correlation.yaml"])
+def test_checkpoint_keeps_channel_schedule_across_the_force_loss(name):
+    pytest.importorskip("triton")
+    from enerzyme.models.mp.nn.md_kernels import channel_product_kernels, md_inference_kernels
+
+    net = build(name).float().cuda().train()
+    data = {k: (v.to(device="cuda", dtype=torch.float32 if v.is_floating_point() else v.dtype)
+                if torch.is_tensor(v) else v) for k, v in graph().items()}
+
+    def step(schedule):
+        net.zero_grad(set_to_none=True)
+        policy = nullcontext() if schedule else md_inference_kernels(False)
+        with channel_product_kernels("segmented") as counts, policy:
+            out = net(dict(data, Ra=data["Ra"].detach().requires_grad_()))
+        visits = counts["attempts"]
+        # The two passes may be in different scopes. Recompute using
+        # the exact forward choices, including the explicit opt-out.
+        with channel_product_kernels("joint") as other, md_inference_kernels(False) if schedule else nullcontext():
+            (out["E"].square().mean() + out["Fa"].square().mean()).backward()
+        assert other["executed"] == 0
+        return dict(E=out["E"], Fa=out["Fa"], **{k: p.grad for k, p in net.named_parameters()}), visits, counts
+
+    reference = step(False)[0]
+    compile_layers(net, policy=FusionPolicy(receiver_tile_edges=4))
+    plain, calls, counts = step(False)
+    assert counts["segmented"] == 0 and counts["attempts"] > calls
+    torch.testing.assert_close(plain, reference, atol=3.e-4, rtol=3.e-4)
+    actual, calls, counts = step(True)
+    assert counts["segmented"] > 0 and counts["attempts"] > calls
+    torch.testing.assert_close(actual, reference, atol=3.e-4, rtol=3.e-4)
+
+
+@pytest.mark.parametrize("with_hooks", [False, True])
+def test_tile_vjp_reuses_parameter_leaves_and_drops_unused_branches(with_hooks):
+    from enerzyme.models.mp.nn.recompute import tile_checkpoint
+
+    torch.manual_seed(17)
+    net = torch.nn.Linear(4, 4).double().train()
+    net.unused = torch.nn.Parameter(torch.ones(2, dtype=torch.float64))
+    x = torch.randn(5, 4, dtype=torch.float64, requires_grad=True)
+
+    def tile(data):
+        a, b, c = data["extra"]
+        return data["owner"](a * b + c).sin(), a.cos()
+
+    def evaluate(recompute):
+        # A parameter also computed the input. Repeated operands must
+        # receive distinct local partials before their gradients add.
+        y = net(x)
+        call = tile_checkpoint(tile, net) if recompute else tile
+        value, _ = call(dict(owner=net, extra=(y, y, x)))
+        v = value.square().mean()
+        first = torch.autograd.grad(v, x, create_graph=True)[0]
+        second = torch.autograd.grad(first.square().sum(), (x, *net.parameters()),
+                                     create_graph=True, allow_unused=True)
+        assert second[-1] is None
+        third = torch.autograd.grad(sum(t.sin().sum() for t in second[:-1]), (x, net.weight, net.bias))
+        return value, first, second, third
+
+    calls = []
+    if with_hooks:
+        net.weight.register_hook(lambda g: calls.append(g.detach().clone()))
+    expected = evaluate(False)
+    original = calls.copy()
+    calls.clear()
+    actual = evaluate(True)
+    torch.testing.assert_close(actual, expected, rtol=1.e-11, atol=1.e-11)
+    torch.testing.assert_close(calls, original)
+
+
+@pytest.mark.parametrize("name", ["nequip", "cluster_correlation.yaml", "moment_normalization.yaml"])
+def test_frozen_receiver_checkpoint_matches_ordinary_energy_and_forces(name):
+    net = build(name).eval().requires_grad_(False)
+    graph_data = graph()
+
+    def step():
+        out = net(dict(graph_data, Ra=graph_data["Ra"].detach().requires_grad_()))
+        return out["E"], out["Fa"]
+
+    expected = step()
+    compile_layers(net, policy=FusionPolicy(receiver_tile_edges=4))
+    torch.testing.assert_close(step(), expected, rtol=2.e-10, atol=2.e-10)
+
+
+def test_tile_vjp_rejects_rebound_parameter_and_restores_precision():
+    from enerzyme.models.mp.nn.recompute import tile_checkpoint
+
+    net = torch.nn.Linear(3, 2)
+    x = torch.randn(2, 3, requires_grad=True)
+    visited = []
+
+    def tile(data):
+        visited.append(torch.is_autocast_enabled("cpu"))
+        return (data["owner"](data["x"]).cos(),)
+
+    call = tile_checkpoint(tile, net)
+    y, = call(dict(owner=net, x=x))
+    with torch.autocast("cpu"):
+        torch.autograd.grad(y.sum(), x)
+    assert len(visited) == 2 and not any(visited)
+    y, = call(dict(owner=net, x=x))
+    net.weight = torch.nn.Parameter(net.weight.detach().clone())
+    with pytest.raises(RuntimeError, match="parameters changed"):
+        torch.autograd.grad(y.sum(), x)
+
+
+def test_tile_vjp_does_not_retain_expanded_edge_activations():
+    import weakref
+
+    from enerzyme.models.mp.nn.recompute import tile_checkpoint
+
+    net = torch.nn.Sequential(torch.nn.Linear(2, 41), torch.nn.SiLU(), torch.nn.Linear(41, 3)).double()
+    x = torch.randn(11, 2, dtype=torch.float64, requires_grad=True)
+    saved = []
+
+    def pack(t):
+        packed = t.detach()
+        saved.append((tuple(t.shape), weakref.ref(packed)))
+        return packed
+
+    def forward(data):
+        return (data["owner"](data["rbf"]),)
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda x: x):
+        y, = tile_checkpoint(forward, net)(dict(owner=net, rbf=x))
+        dx, = torch.autograd.grad(y.sum(), x, create_graph=True)
+    # A local VJP can save expanded rows while it executes. No such
+    # storage may survive until the force loss starts its backward.
+    live = [shape for shape, value in saved if value() is not None]
+    assert (11, 2) in live and (11, 41) not in live
+    dw, = torch.autograd.grad(dx.square().sum(), net[0].weight)
+    ref, = torch.autograd.grad(net(x).sum(), x, create_graph=True)
+    expected, = torch.autograd.grad(ref.square().sum(), net[0].weight)
+    torch.testing.assert_close(dw, expected)
 
 
 def test_deferred_bank_is_per_tile_per_region_and_per_invocation(monkeypatch):
@@ -128,7 +268,8 @@ def test_unsplittable_neighborhood_and_invalid_schedules():
         compile_layers(build("scalar.yaml"), policy=FusionPolicy(receiver_tile_edges=8, retain_regions=[1]))
 
 
-@pytest.mark.parametrize("name", ["painn", "sparse_attention.yaml", "coordination_attention.yaml",
+@pytest.mark.parametrize("name", ["cluster_correlation.yaml", "moment_normalization.yaml",
+                                  "painn", "sparse_attention.yaml", "coordination_attention.yaml",
                                   "windowed_attention.yaml", "vector.yaml", "hybrid.yaml", *SPHERES])
 def test_masked_receivers_do_not_change_softmax_or_gradients(name):
     from enerzyme.models.mp.recipe.receivers import MaskedReceivers
@@ -167,7 +308,8 @@ def test_masked_schedule_rejects_remapped_edges_and_physical_pairs():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture")
 @pytest.mark.parametrize("capacity", [None, 16])
-@pytest.mark.parametrize("name", ["painn", "sparse_attention.yaml", "windowed_attention.yaml", *SPHERES])
+@pytest.mark.parametrize("name", ["painn", "cluster_correlation.yaml", "sparse_attention.yaml",
+                                  "windowed_attention.yaml", *SPHERES])
 def test_radius_graph_capture_guards_and_new_images(name, capacity):
     from enerzyme.models.mp.replay import RadiusGraphReplay
 

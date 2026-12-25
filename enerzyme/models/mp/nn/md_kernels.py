@@ -57,6 +57,24 @@ def channel_product_kernels(schedule="joint"):
         _products.reset(token)
 
 
+def checkpoint_kernel_call(fn):
+    """Use the forward kernel choice each time a checkpoint recomputes a tile."""
+    # A force loss can trigger recomputation more than once and outside
+    # the original context. Avoid capturing unrelated caller context.
+    enabled, products = _enabled.get(), _products.get()
+
+    def run(data):
+        mode = _enabled.set(enabled)
+        active = _products.set(products)
+        try:
+            return fn(data)
+        finally:
+            _products.reset(active)
+            _enabled.reset(mode)
+
+    return run
+
+
 def md_edge_limit(edge_count):
     """Return the requested budget only for a graph large enough to split."""
     if torch.compiler.is_compiling():

@@ -84,3 +84,28 @@ def test_loss_scaling_preserves_reported_total_energy(per_atom):
         e, f = run()
         assert e == 8 and f.mean() == 2
         torch.testing.assert_close(model.w.grad, torch.tensor(8. if per_atom else 68.))
+
+
+def test_publisher_oom_recovery_supplies_only_correctness():
+    def exhausted():
+        raise torch.cuda.OutOfMemoryError("still too large")
+
+    def ok():
+        return torch.ones(1), torch.zeros(2, 3)
+
+    net = torch.nn.Linear(1, 1).eval()
+    steps = dict(upstream=(exhausted, net, None), oeq=(ok, net, None))
+    rows = {k: dict(error="CUDA OOM") for k in steps}
+    results = {}
+    bench_references._recover_reference(steps, rows, results)
+    assert list(results) == ["oeq"]
+    assert rows["upstream"]["offload_error"] == "CUDA OOM"
+    assert rows["oeq"]["correctness_only"] and rows["oeq"]["error"] == "CUDA OOM"
+    assert all("median_ms" not in r for r in rows.values())
+
+    def wrong():
+        raise RuntimeError("another failure")
+
+    steps["upstream"] = wrong, net, None
+    with pytest.raises(RuntimeError, match="another failure"):
+        bench_references._recover_reference(steps, rows, {})

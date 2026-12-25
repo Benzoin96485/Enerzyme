@@ -197,6 +197,8 @@ def _affine_sum(layer, x, index, size, cache, source):
     return affine_scatter_sum(layer, x, index, size)
 
 
+# Additional paths consumed by bound operators, including in a subprogram.
+IMPLICIT_BINDINGS = {kind: ("reshape",) for kind in ("irreps_symmetric", "irreps_symmetric_indexed")}
 _LINEAR = ("linear", "linear_no_bias", "zero_linear", "zero_linear_no_bias")
 
 

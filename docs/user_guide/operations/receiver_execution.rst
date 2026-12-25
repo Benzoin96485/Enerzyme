@@ -71,9 +71,8 @@ one Modelhub entry.
        receiver_tile_edges: 131072
 
 Or use Python on a built model. The following example also retains the
-first region's intermediates through the reverse pass. The other regions
-use non-reentrant checkpointing. Retaining more can reduce recomputation
-and increase peak allocation.
+first region's intermediates through the reverse pass. Retaining more can
+reduce recomputation and increase peak allocation.
 
 .. code-block:: python
 
@@ -87,11 +86,62 @@ and increase peak allocation.
    print(model.layer_plan.receiver_plan.describe())
    print(analyze_rewrites(model, layers=model.layer_plan)["status"])
 
-The region indices refer to this description. An unneeded split, hooks,
-autocast or an incompatible differentiation path can leave the ordinary
-program in charge. A source proof is conditional on these guards. Measure
-the actual step, especially with force labels. The second derivative
-needed to train on forces may retain substantial intermediate storage.
+The indices refer to the printed list of regions. If the graph fits in one
+tile no split is needed. Hooks, autocast or an incompatible differentiation
+path can also leave the ordinary program in charge. A source proof is
+conditional on these guards.
+
+Training on forces
+~~~~~~~~~~~~~~~~~~
+
+Consider a deterministic tile :math:`y=f(u)`, where :math:`u` collects
+the input features, geometry and parameters. With :math:`g=\partial E /
+\partial y`, the force calculation needs a vector-Jacobian product
+
+.. math::
+
+   p(u,g) = Df(u)^{\mathsf T}g.
+
+Recomputing :math:`f` alone can still leave every tile's derivative
+activations live until the force loss. In training, an unretained tile
+also checkpoints :math:`p`. The parameter backward pass recomputes the
+local product and differentiates
+
+.. math::
+
+   D_{(u,g)}p(u,g)^{\mathsf T}v
+      = \nabla_{(u,g)} \langle v,p(u,g)\rangle
+
+for the incoming derivative :math:`v`. Differentiating with respect to
+:math:`g` is necessary when later layers are nonlinear. Repeated arguments
+are independent at the tile boundary. The outer graph adds their
+contributions to a shared feature or parameter. This also handles paths
+that use the same weights for a node projection and an edge operation.
+The saved boundary tensors and the full sender table still cost memory.
+
+In evaluation, or for unsupported parameter layouts and parameter hooks,
+tiles use PyTorch's non-reentrant checkpoint. Keep parameters, buffers,
+execution mode and hooks fixed until backward finishes. The recomputation
+preserves the forward channel kernel choice even when a force loss runs
+outside its original context. Check the full loss on the target hardware.
+For example, combine the two opt-in schedules on an eligible CUDA model.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.nn.md_kernels import channel_product_kernels
+
+   model.train()
+   model.zero_grad(set_to_none=True)
+   with channel_product_kernels("segmented") as dispatch:
+       prediction = model(batch)
+   (prediction["Fa"] - force_labels).square().mean().backward()
+   print(dispatch)
+
+The counters include recomputation. A kernel may do no work on a model
+without channel-preserving products. Use :doc:`performance` to check speed
+and numerical agreement before committing to a configuration. The
+edge budget is a target for the number of edges in a tile. Always
+check peak allocation separately from this count.
 
 Replay current neighbors
 ------------------------
