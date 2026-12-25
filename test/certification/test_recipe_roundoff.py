@@ -784,6 +784,19 @@ def test_dense_prefix_view_and_out_of_place_scatter_keep_storage_semantics():
             Interpreter(make_fx(unsupported)(x), x.dtype, None).run(balls(x))
 
 
+def test_single_structure_reduction_rechecks_its_guard_on_replay():
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from enerzyme.models.mp.ops import structure_sum
+    from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls
+
+    x, seg = torch.tensor([.5, 1.5]), torch.zeros(2, dtype=torch.long)
+    graph = make_fx(lambda v, i: structure_sum(v, i, 1))(x, seg)
+    result = Interpreter(graph, x.dtype, 4).run(balls(x), balls(seg))
+    assert result[0].contains(2.)
+    with pytest.raises(ValueError, match="proved true"):
+        Interpreter(graph, x.dtype, 4).run(balls(x), balls(torch.tensor([0, 1])))
+
+
 def test_discrete_sequences_and_undecided_ne_guards():
     from torch.fx.experimental.proxy_tensor import make_fx
     from enerzyme.models.mp.recipe.roundoff.fx import Interpreter, balls, array
