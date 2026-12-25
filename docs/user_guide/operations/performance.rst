@@ -424,6 +424,23 @@ the tensors are comparable. An unstable or inaccurate trial is excluded
 even if its first comparison passes. The periodic calibration command
 also accepts ``--reference float64``.
 
+After each timed pair the calibrator checks the outputs and active
+gradients against the warmed reference and against each other. Snapshot
+transfer and checks are outside the timer. A single failed pair in the
+screen excludes the candidate. See ``skipped[].failure`` for its
+zero-based pair number, route and errors. A failure during the second
+round marks the record unverified and keeps ``confirmation_failure``.
+These are repeats of the calibration input. Still validate on new frames.
+
+For CUDA, measurements also depend on the Triton and e3nn versions, MD
+kernel settings, cuDNN controls and environment overrides for TF32 and
+cuBLAS. Recalibrate profiles missing these fields. Some schedules require
+scratch space even when total memory usage falls. For example, the
+:doc:`channel product <../models/recipe_irreps>` may replace large edge
+arrays with a smaller angular matrix. The memory budget must cover both
+the largest local requirement (``backend_workspace_bytes`` when present)
+and the measured increase in peak memory.
+
 For a reproducible experiment with initialized weights, run the following
 from the checkout. The two holdout frames are timed after selection.
 

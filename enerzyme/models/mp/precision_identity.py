@@ -33,26 +33,30 @@ def runtime():
     return {**_versions(), "default_dtype": str(torch.get_default_dtype())}
 
 
+def cuda_controls():
+    """Execution settings shared by performance calibration and numerical reports."""
+    from .nn.md_kernels import md_kernel_settings
+
+    return dict(
+        triton=_version("triton"),
+        e3nn=_version("e3nn"),
+        md_kernels=md_kernel_settings(),
+        cudnn=torch.backends.cudnn.version(),
+        cudnn_benchmark=torch.backends.cudnn.benchmark,
+        cudnn_deterministic=torch.backends.cudnn.deterministic,
+        cudnn_tf32=torch.backends.cudnn.allow_tf32,
+        cuda_environment={name: os.environ.get(name) for name in (
+            "CUBLAS_WORKSPACE_CONFIG", "NVIDIA_TF32_OVERRIDE", "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"
+        )},
+    )
+
+
 def numerical_target(device):
     """Include execution controls relevant to replay alongside the hardware."""
     from .fusion_cost import target
 
     info = target(device)
     info["deterministic_warn_only"] = torch.is_deterministic_algorithms_warn_only_enabled()
-    if info["device"] == "cuda":
-        from .nn.md_kernels import md_kernel_settings
-
-        info.update(
-            triton=_version("triton"),
-            md_kernels=md_kernel_settings(),
-            cudnn=torch.backends.cudnn.version(),
-            cudnn_benchmark=torch.backends.cudnn.benchmark,
-            cudnn_deterministic=torch.backends.cudnn.deterministic,
-            cudnn_tf32=torch.backends.cudnn.allow_tf32,
-            cuda_environment={name: os.environ.get(name) for name in (
-                "CUBLAS_WORKSPACE_CONFIG", "NVIDIA_TF32_OVERRIDE", "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"
-            )},
-        )
     return info
 
 

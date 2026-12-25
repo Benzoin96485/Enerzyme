@@ -55,6 +55,40 @@ def test_amortization_memory_and_noise():
     assert FusionPolicy(profile(row, row)).decide(row["target"], row["workload"], 0)[1] == "ambiguous measurements"
 
 
+def test_scratch_can_exceed_the_extra_peak_when_the_old_path_is_larger():
+    row = record(peak_extra_bytes=0, backend_workspace_bytes=80)
+    assert decision(row, budget=79) == (False, "measured memory budget")
+    assert decision(row, budget=81) == (True, "measured saving")
+    with pytest.raises(ValueError, match="backend workspace"):
+        FusionPolicy(profile(record(backend_workspace_bytes=-1)))
+
+
+def test_cuda_cost_needs_matching_library_and_execution_settings(monkeypatch):
+    from enerzyme.models.mp import fusion_cost, precision_identity
+    from enerzyme.models.mp.nn.md_kernels import channel_product_kernels, md_inference_kernels
+
+    # No accelerator required to test the identity used by the lookup.
+    monkeypatch.setattr(fusion_cost, "_hardware", lambda device: dict(device="cuda", capability=[8, 0]))
+    row = record(target=target("cuda"))
+    policy = FusionPolicy(profile(row), expected_calls=100)
+
+    def here():
+        return policy.decide(target("cuda"), row["workload"], 0)[1]
+
+    assert here() == "measured saving"
+    with md_inference_kernels():
+        assert here() == "target mismatch"
+    with channel_product_kernels(grouped=True):
+        assert here() == "target mismatch"
+    with monkeypatch.context() as context:
+        context.setenv("NVIDIA_TF32_OVERRIDE", "changed")
+        assert here() == "target mismatch"
+    original = precision_identity._version
+    for library in ("triton", "e3nn"):
+        monkeypatch.setattr(precision_identity, "_version", lambda key: "different" if key == library else original(key))
+        assert here() == "target mismatch"
+
+
 def test_recipe_shortlist_tracks_program_horizon_and_budget():
     key = dict(rule="recipe_contractions", program="encoder", graph_id="candidate")
     row = record(workload=key)
@@ -223,6 +257,32 @@ def test_projection_profile_roundtrip_and_runtime_rejections(tmp_path, monkeypat
     torch.testing.assert_close(fallback, plain)
     compile_layers(model, enabled=False)
     assert step(model, data)[1] == []
+
+
+@pytest.mark.parametrize("route", ["candidate", "reference"])
+def test_late_training_gradient_drift_cannot_win_a_timing_trial(monkeypatch, route):
+    from enerzyme.models.mp import calibration
+
+    call = calibration._force_step
+    counts = dict(candidate=0, reference=0)
+
+    def corrupt(net, fields, stress):
+        out = call(net, fields, stress)
+        name = "candidate" if net.layer_plan.policy._trial is not None else "reference"
+        counts[name] += 1
+        # Cold, warm, repeat and untimed setup all agree. Only one of
+        # the timed loss backwards has a discrepant gradient.
+        if name == route and counts[name] == 6:
+            next(p.grad for p in net.parameters() if p.grad is not None).flatten()[0] += 100
+        return out
+
+    monkeypatch.setattr(calibration, "_force_step", corrupt)
+    report = calibrate_layers(build("schnet").train(), batch(8), repeats=3)
+    assert not report["records"]
+    row, = report["skipped"]
+    assert row["reason"] == "timed validation failed"
+    assert row["failure"]["route"] == route and row["failure"]["pair"] == 1
+    assert row["failure"]["errors"]["gradients_details"]["worst"]["error"] > report["tolerance"]
 
 
 def test_calibration_preserves_caller_rng_mode_weights_and_gradients():

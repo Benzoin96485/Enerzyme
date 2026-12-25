@@ -160,8 +160,8 @@ def calibrate_layers(
     measures E+F. Training includes backward of mean(E²)+mean(F²) without updates.
     For a periodic system stress=True also checks the affine stress tensor and
     adds its squared Frobenius norm to the training objective.
-    Calibration compares startup and repeated snapshots of both graphs
-    before timing. An optional FP64 control also checks the original path.
+    Check startup, warmed and timed steps. Copy and compare snapshots
+    outside the timer. An optional FP64 control checks the original too.
     Calibration deliberately runs candidates, including their first compilations.
     """
     if type(repeats) is not int or repeats < 3:
@@ -238,16 +238,22 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
     def check(a, b, pointwise):
         return compare_snapshots(a, b, tolerance, elementwise=pointwise, details=False)
 
-    def trial_step(key, net=model):
+    def trial_step(trial, net=model):
+        key = None if trial is None else trial["workload"]
         with trace_fusions() as attempted:
             ms, _, values = step(key, True, net)
-        if key is not None and not any(row["selected"] and row["workload"] == key for row in attempted):
-            return ms, None
+        if key is not None:
+            chosen = [row for row in attempted if row["workload"] == key]
+            if not chosen or not all(row["selected"] for row in chosen):
+                return ms, None
+            required = max(row.get("backend_workspace_bytes", 0) for row in chosen)
+            if required:
+                trial["backend_workspace_bytes"] = max(required, trial.get("backend_workspace_bytes", 0))
         return ms, values
 
-    def controls(key, first, pointwise, net=model):
-        _, warm = trial_step(key, net)
-        _, repeat = trial_step(key, net)
+    def controls(trial, first, pointwise, net=model):
+        _, warm = trial_step(trial, net)
+        _, repeat = trial_step(trial, net)
         if warm is None or repeat is None:
             return None, None
         startup = check(first, warm, pointwise)
@@ -300,16 +306,28 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
             anchor["verified"] = same["verified"] and anchor["verified"]
             return anchor
         return same
-    def paired(key, *, reverse=False, count=repeats):
+
+    def paired(key, pointwise, *, reverse=False, count=repeats):
         times = [[], []]
         peaks = [0, 0]
         for trial in (None, key):
             step(trial)
         for n in range(count):
+            values = [None, None]
             for k in (1, 0) if (n + reverse) % 2 else (0, 1):
-                ms, peak, _ = step(key if k else None)
+                ms, peak, values[k] = step(key if k else None, True)
                 times[k].append(ms)
                 peaks[k] = max(peaks[k], peak)
+            # The hot loop may encounter a noisy reduction the startup
+            # controls did not. Compare both steps to the fixed anchor,
+            # and to each other in case they drift in opposite directions.
+            for route, snapshot in zip(("reference", "candidate"), values, strict=True):
+                observed = validate(snapshot, pointwise, warm=True)
+                if not observed["verified"]:
+                    return dict(failure=dict(pair=n, route=route, errors=observed["errors"]))
+            observed = check(*values, pointwise)
+            if not observed["verified"]:
+                return dict(failure=dict(pair=n, route="paired", errors=observed["errors"]))
         return dict(
             plain_ms=times[0],
             candidate_ms=times[1],
@@ -326,12 +344,12 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         if info["workspace_bytes"] > budget:
             report["skipped"].append(info)
             continue
-        first, values = trial_step(key)
+        first, values = trial_step(info)
         if values is None:
             report["skipped"].append(dict(info, reason="backend declined"))
             continue
         elementwise = strict or key["rule"] == "drude_mesh_field"
-        warm, candidate = controls(key, values, elementwise)
+        warm, candidate = controls(info, values, elementwise)
         if warm is None:
             report["skipped"].append(dict(info, reason="backend declined"))
             continue
@@ -357,7 +375,11 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
             report["skipped"].append(dict(info, reason=reason, **evidence))
             continue
         record = {k: v for k, v in info.items() if k not in ("selected", "reason", "break_even_calls")}
-        record.update(first_ms=first, verified=True, **evidence, **paired(key))
+        timing = paired(key, elementwise)
+        if "failure" in timing:
+            report["skipped"].append(dict(info, reason="timed validation failed", **timing, **evidence))
+            continue
+        record.update(first_ms=first, verified=True, **evidence, **timing)
         record["break_even_calls"] = estimate(record).break_even_calls
         report["records"].append(record)
 
@@ -369,7 +391,7 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
             "break_even_calls"
         ] is None:
             continue
-        _, values = trial_step(key)
+        _, values = trial_step(record)
         if values is None:
             record.update(verified=False, break_even_calls=None, confirmation_errors={"reason": "backend declined"})
             continue
@@ -384,7 +406,11 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
                 comparisons = len(report["search"]["candidates"])
                 record["comparisons"] = comparisons
                 count = max(count, math.ceil(math.log2(comparisons / MAX_ADJUSTED_TAIL)) - repeats)
-            record["confirmation"] = paired(key, reverse=True, count=count)
+            timing = paired(key, True, reverse=True, count=count)
+            if "failure" in timing:
+                record.update(verified=False, break_even_calls=None, confirmation_failure=timing["failure"])
+                continue
+            record["confirmation"] = timing
         cost = estimate(record)
         record["break_even_calls"] = cost.break_even_calls if verified else None
         if cost.adjusted_tail is not None:

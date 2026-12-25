@@ -89,14 +89,26 @@ def trace_fusions():
         _AUDIT.reset(token)
 
 
-def declined(rule):
-    """A backend guard won after selection. Never attribute that time to fusion."""
+def _active_trial(rule):
     rows = _AUDIT.get()
     if rows is not None:
         for row in reversed(rows):
             if row["workload"]["rule"] == rule and row["selected"]:
-                row.update(selected=False, reason="backend declined")
-                break
+                return row
+
+
+def backend_workspace(rule, size):
+    """Record the strictest live scratch requirement across all selected sites."""
+    row = _active_trial(rule)
+    if row is not None:
+        row["backend_workspace_bytes"] = max(size, row.get("backend_workspace_bytes", 0))
+
+
+def declined(rule):
+    """A backend guard won after selection. Never attribute that time to fusion."""
+    row = _active_trial(rule)
+    if row is not None:
+        row.update(selected=False, reason="backend declined")
 
 
 @lru_cache(maxsize=1)
@@ -110,8 +122,7 @@ def _cpu():
     return name or platform.machine()
 
 
-def target(device):
-    """Performance identity shared by equivalent devices, independent of CUDA ordinal."""
+def _hardware(device):
     device = torch.device(device)
     info = dict(
         device=device.type,
@@ -131,6 +142,16 @@ def target(device):
             cuda=torch.version.cuda,
             hip=torch.version.hip,
         )
+    return info
+
+
+def target(device):
+    """Include arithmetic and dispatch controls in portable CUDA timing keys."""
+    info = _hardware(device)
+    if info["device"] == "cuda":
+        from .precision_identity import cuda_controls
+
+        info.update(cuda_controls())
     return info
 
 
@@ -240,6 +261,12 @@ def estimate(row, *, comparisons=None):
     """For a retested graph both rounds must pay off within the horizon."""
     first = row.get("first_ms")
     saving, startup, peak = _paired_cost(row, first)
+    # A smaller total peak than the baseline can still need substantial
+    # scratch at one site. Reject a partial implementation before dispatch.
+    scratch = row.get("backend_workspace_bytes", 0)
+    if type(scratch) is not int or scratch < 0:
+        raise ValueError("Invalid backend workspace")
+    peak = max(peak, scratch)
     count = row.get("comparisons") if comparisons is None else comparisons
     adjusted_tail = None
     if "confirmation" in row:

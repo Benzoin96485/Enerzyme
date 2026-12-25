@@ -363,7 +363,7 @@ def test_cuda_policy_binds_kernel_context_and_triton_version(monkeypatch):
     from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
 
     # Exercise the replay guard even on a CPU-only runner.
-    monkeypatch.setattr(fusion_cost, "target", lambda device: dict(device="cuda"))
+    monkeypatch.setattr(fusion_cost, "_hardware", lambda device: dict(device="cuda"))
     original = precision_identity._version
     monkeypatch.setattr(precision_identity, "_version", lambda key: "initial" if key == "triton" else original(key))
     model = Harmonic().eval()
