@@ -154,6 +154,23 @@ def test_centered_complete_graph_has_no_transverse_node_axis(dtype):
     assert partial[1:, :, 1].norm(dim=1).min() > 0.99
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_only_complete_rows_lose_their_transverse_axes_after_a_large_shift(dtype):
+    gen = torch.Generator().manual_seed(25)
+    pos = (torch.randn(36, 3, generator=gen, dtype=dtype) + 128.).requires_grad_()
+    batch = torch.arange(36) % 2
+    # Only the first two receivers have every other atom of their own
+    # molecule. Receiver 2 has the same count but a duplicate image.
+    j = torch.cat((torch.arange(2, 36, 2), torch.arange(3, 36, 2), torch.arange(4, 36, 2), torch.tensor([4])))
+    i = torch.arange(3).repeat_interleave(17)
+    order = torch.randperm(i.numel(), generator=gen)
+    centered = subtract_graph_mean(pos, batch, [18, 18])
+    frame = leftnet_node_frame(centered, i[order], j[order], 1e-10, batch, [18, 18])
+    assert torch.equal(frame[:2, :, 1:], torch.zeros_like(frame[:2, :, 1:]))
+    assert not torch.autograd.grad(frame[:2, :, 1:].sum(), pos)[0].count_nonzero()
+    assert frame[2, :, 1].norm() > .99
+
+
 def test_unconnected_atom_gets_the_identity_node_frame():
     pos = torch.tensor(
         [[4.0, -1.0, 0.3], [0.0, 0.0, 0.0], [1.2, 0.1, 0.0]],

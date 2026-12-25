@@ -37,7 +37,7 @@ def _local_frames(ctx, center, eps, node, edge):
         if node or edge:
             pos = subtract_graph_mean(pos, ctx.batch, ctx.inputs.get("N"))
         if node:
-            ctx.cache["recipe_input", "node_frame"] = leftnet_node_frame(pos, i, j, eps)
+            ctx.cache["recipe_input", "node_frame"] = leftnet_node_frame(pos, i, j, eps, ctx.batch, ctx.inputs.get("N"))
         if edge:
             axes, direction = leftnet_edge_frame(pos, ctx.vec, i, j, eps)
         else:

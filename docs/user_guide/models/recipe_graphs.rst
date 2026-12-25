@@ -330,6 +330,11 @@ Use both edge fields on the full short-range graph.
   take the absolute value on the pseudovector axis. A collinear node
   position and neighbor centroid have no transverse axes. Isolated atoms
   and centroids coincident with the atom use an identity frame.
+  In particular, if atom :math:`i` sees every other atom in a centered
+  molecule exactly once, :math:`\bar r_{\mathcal N_i}=-r_i/(N-1)`.
+  Hence :math:`r_i\times\bar r_{\mathcal N_i}=0` exactly. Both execution
+  paths check the sender set before normalizing. A self edge or a repeated
+  periodic image invalidates that argument even at degree :math:`N-1`.
   Both ``frame_pair`` and ``frame_reduce`` accept an optional
   ``projection_smoothing`` in their final mapping. See
   :ref:`recipe-planar-projections` for the formula and the effect on forces.
