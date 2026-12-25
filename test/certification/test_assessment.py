@@ -599,3 +599,40 @@ def test_periodic_assessment_preserves_full_cells_and_checks_explicit_images():
     assert test["metrics"]["symmetry_stress"] < 1e-10
     with pytest.raises(ValueError, match="stress label"):
         assess(EXAMPLE, dataset=dict(a, stress=np.zeros(6)), stress=True)
+
+
+def test_md_kernel_comparison_is_same_device_and_budgeted(monkeypatch):
+    from enerzyme.diagnostics import assessment
+    from enerzyme.models.mp.nn.md_kernels import md_kernel_settings
+
+    original = assessment._pose
+    settings = md_kernel_settings()
+
+    def changed(model, args, q):
+        energy, force = original(model, args, q)
+        if md_kernel_settings()["enabled"] is False:
+            force = force.clone()
+            force[0, 1, 0] += .125
+        return energy, force
+
+    monkeypatch.setattr(assessment, "_pose", changed)
+    report = assess(design(), dataset=[WATER, WATER], all_frames=True, control_indices=[1],
+                    mode="md", energy_scale=2., reference_device="cpu", repeats=2, limits={"kernel_Fa": .1})
+    assert md_kernel_settings() == settings
+    assert report["exceeded"] == ["kernel_Fa"] and report["status"] == "fail"
+    assert report["metrics"]["kernel_Fa"] == pytest.approx(.25)
+    assert report["metrics"]["device_Fa"] == report["metrics"]["kernel_E"] == 0.
+    sample = report["sample"]
+    assert sample["kernel_witnesses"]["kernel_Fa"] == 1
+    row, = sample["timing"]["graphs"]
+    assert row["frame"] == 1 and row["disabled"]["median_ms"] > 0
+    assert sample["timing"]["median_speedup"] == row["disabled"]["median_ms"] / row["median_ms"]
+    assert "paired speedup" in assessment._summary(report)
+    with pytest.raises(ValueError, match="dataset"):
+        assess(design(), mode="md")
+
+
+def test_md_kernel_stress_uses_the_same_periodic_inputs():
+    report = assess(design(), dataset=dict(WATER, cell=8 * np.eye(3)), graph_radius=5.1, mode="md", stress=True)
+    assert report["metrics"]["kernel_stress"] == 0.
+    assert report["sample"]["kernel_witnesses"]["kernel_stress"] == 0

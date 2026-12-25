@@ -428,6 +428,35 @@ these terms. Models reading the cell or PBC flags directly require
 a callback that includes those fields. Image offsets alone cannot
 represent, for example, a volume-dependent tail correction.
 
+Isolate the cost of acceleration
+----------------------------------
+
+Use ``--mode md`` to run the frozen potential with MD kernels enabled.
+Every selected frame contributes to label errors as before. On each
+control frame the evaluator also runs the same weights, graph, device
+and precision with MD kernels disabled. A kernel may fall back when the
+device, data type or operation is unsupported.
+
+.. code-block:: bash
+
+   enerzyme assess my_model.yaml --checkpoint trained.pt --device cuda \
+       --dataset heldout.npz --frames 0 5 9 --mode md --repeats 10 \
+       --limit kernel_Fa=1e-4 --limit median_ms=5 --json
+
+``kernel_E`` and ``kernel_Fa`` measure the largest same-device changes in
+total energy and the Frobenius norm of the force difference. With ``--stress``, ``kernel_stress`` adds
+the largest Frobenius norm of the stress difference. Inspect the original
+frame numbers in ``sample.kernel_witnesses``. Compare these changes to the
+repeat noise. ``--reference-device`` measures a separate hardware change.
+
+With timing enabled, the output records both times for each graph.
+The median of their ratios (disabled time divided by enabled time) is
+``sample.timing.median_speedup``. A value below one means that enabling
+the kernels slowed down the median case. The latency and memory budgets
+apply to the enabled execution. No CUDA Graph capture or neighbor-list
+construction is included. For end-to-end MD see
+:doc:`../operations/receiver_execution`.
+
 Include periodic stress
 -----------------------
 

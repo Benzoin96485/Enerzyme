@@ -4,6 +4,7 @@ No model fitting, candidate generation, compiler search or implicit accuracy cut
 """
 
 from collections import Counter
+from contextlib import nullcontext
 from hashlib import sha256
 import json
 import math
@@ -21,6 +22,7 @@ METRICS = (
     "energy_mae_per_atom", "force_mae", "symmetry_E", "symmetry_Fa", "repeat_E", "repeat_Fa", "cutoff_flips",
     "contact_work", "contact_dF", "median_ms", "incremental_peak_mib", "device_E", "device_Fa",
     "stress_mae", "symmetry_stress", "repeat_stress", "device_stress",
+    "kernel_E", "kernel_Fa", "kernel_stress",
 )
 
 
@@ -166,7 +168,7 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         raise ValueError("Use --compare-fp64 for a model with FP32 inputs.")
     # Use the same private module and dispatch for observations and timing.
     # Training timings still need a fresh copy per graph for mutable statistics.
-    if mode == "frozen":
+    if mode in ("frozen", "md"):
         model.requires_grad_(False)
     if reference_device is not None:
         target = torch.device(reference_device)
@@ -260,13 +262,15 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     from ..models.mp.recipe.contacts import requires_cell
     from .benchmark import _benchmark_copy, _measure
 
+    from ..models.mp.nn.md_kernels import md_inference_kernels
+
     device, dtype = _format(model)
     maxima, metrics, timings = {}, {}, []
     errors = dict.fromkeys(observables, 0.)
     n, atoms, count = 0, 0, 0
     inputs, targets = sha256(), sha256()
     fields = None
-    worst_device, worst_labels = {}, {}
+    worst_device, worst_labels, worst_kernel = {}, {}, {}
     ref = _format(reference) if reference is not None else None
     prefix = direct_range(model) if not hasattr(model, "precision_input_dtype") else None
     monitor = _CutoffMonitor(prefix) if prefix else None
@@ -275,6 +279,19 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     probe = None
     checked, checked_pairs, nonzero = 0, 0, 0
     eye = torch.eye(3, dtype=torch.double)
+    def compare_pose(net, fmt, label, worst):
+        args = _prepare(graph, *fmt, eye)
+        if monitor:
+            monitor("reference_" + label, args)
+        other = _pose(net, args, eye)
+        for field, delta in zip(observables, _gaps(predictions, other), strict=True):
+            name = label + "_" + field
+            if not math.isfinite(delta):
+                raise ValueError(f"Non-finite {label} difference.")
+            if name not in metrics or delta * scale > metrics[name]:
+                metrics[name] = delta * scale
+                worst[name] = index
+
     for index, sample, check in stream:
         if not isinstance(sample, dict):
             raise ValueError("Provide graph mappings with Ra and Za and optional E and Fa labels.")
@@ -312,15 +329,10 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         else:
             predictions = _pose(model, _prepare(graph, device, dtype, eye), eye)
         if check and ref is not None:
-            args = _prepare(graph, *ref, eye)
-            if monitor:
-                monitor("reference_device", args)
-            other = _pose(reference, args, eye)
-            for field, delta in zip(observables, _gaps(predictions, other), strict=True):
-                name = "device_" + field
-                if name not in metrics or delta * scale > metrics[name]:
-                    metrics[name] = delta * scale
-                    worst_device[name] = index
+            compare_pose(reference, ref, "device", worst_device)
+        if check and mode == "md":
+            with md_inference_kernels(False):
+                compare_pose(model, (device, dtype), "kernel", worst_kernel)
         energy, force = predictions[:2]
         for key, y in labels.items():
             if ((key == "E" and y.numel() != 1) or (key == "Fa" and y.shape != (size, 3))
@@ -345,9 +357,18 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                         worst_labels[key].update(component="xyz"[k // 3] + "xyz"[k % 3])
         targets.update(tensor_digest(labels.items()).encode())
         if check and repeats:
-            net = _benchmark_copy(model, mode) if mode == "train" else model
-            timings.append(dict(frame=index, **_measure(net, graph, mode, repeats, compact=True)))
-            del net
+            if mode == "md":
+                # Measure both configurations on this exact graph. Alternate
+                # the first arm to distribute warm-cache effects across frames.
+                rows = {}
+                for enabled in ((False, True) if checked % 2 else (True, False)):
+                    with md_inference_kernels(enabled):
+                        rows[enabled] = _measure(model, graph, "frozen", repeats, compact=True)
+                timings.append(dict(frame=index, **rows[True], disabled=rows[False]))
+            else:
+                net = _benchmark_copy(model, mode) if mode == "train" else model
+                timings.append(dict(frame=index, **_measure(net, graph, mode, repeats, compact=True)))
+                del net
         count += len(graph["idx_i"])
         atoms += size
         n += 1
@@ -386,11 +407,16 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     if ref is not None:
         result["reference_target"] = numerical_target(ref[0])
         result["device_witnesses"] = worst_device
+    if mode == "md":
+        result["kernel_witnesses"] = worst_kernel
     if timings:
         metrics["median_ms"] = median(t["median_ms"] for t in timings)
         if device.type == "cuda":
             metrics["incremental_peak_mib"] = max(t["incremental_peak_mib"] for t in timings)
         result["timing"] = dict(mode=mode, repeats=repeats, graphs=timings)
+        if mode == "md":
+            ratios = (row["disabled"]["median_ms"] / row["median_ms"] for row in timings)
+            result["timing"]["median_speedup"] = median(ratios)
     return result, metrics
 
 
@@ -442,6 +468,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     FP64 inputs to distinguish input rounding from execution differences.
     stress requests all nine components of the homogeneous strain derivative
     per unit volume for one fully periodic cell per graph.
+    mode="md" uses frozen inference kernels and compares the same inputs
+    with those kernels disabled, independently of reference_device.
     """
     from ..models.mp.calibration import _copy_model
     from ..models.mp.recipe import explain_continuity
@@ -458,8 +486,10 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         raise ValueError("Use a boolean compare_fp64 with a dataset.")
     if symmetry not in ("E(3)", "SE(3)"):
         raise ValueError("Use E(3) or SE(3).")
-    if type(repeats) is not int or repeats < 0 or mode not in ("frozen", "eval", "train"):
-        raise ValueError("Use a nonnegative repeat count and frozen, eval or train timing.")
+    if type(repeats) is not int or repeats < 0 or mode not in ("frozen", "eval", "train", "md"):
+        raise ValueError("Use a nonnegative repeat count and frozen, eval, train or md timing.")
+    if mode == "md" and dataset is None:
+        raise ValueError("Comparing MD kernels requires a dataset.")
     if control_indices is not None:
         control_indices = list(control_indices)
         if (dataset is None or not control_indices or any(type(k) is not int or k < 0 for k in control_indices)
@@ -533,10 +563,13 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         initialized = weights_source.startswith("untrained")
         stream = frames(dataset, indices, all_frames, with_labels=True, graph_radius=graph_radius,
                         allow_images=stress or not requires_cell(model), stress=stress)
-        report["sample"], values = _samples(
-            model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
-            initialized, repeats, mode, reference_device, proof, compare_fp64, observables,
-        )
+        from ..models.mp.nn.md_kernels import md_inference_kernels
+
+        with md_inference_kernels() if mode == "md" else nullcontext():
+            report["sample"], values = _samples(
+                model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
+                initialized, repeats, mode, reference_device, proof, compare_fp64, observables,
+            )
         report["sample"]["control_indices"] = control_indices
         if external is None and boundary.get("input_pair_consumers") and "first_noncomplete_graph" in report["sample"]:
             missing.append("input_pair_coverage")
@@ -636,7 +669,8 @@ def add_arguments(subparsers):
     parser.add_argument("--energy-shift", type=lambda x: x if x == "mean" else float(x), default=0.,
                         help="add a number or checkpoint mean to scaled total E")
     parser.add_argument("--repeats", type=int, default=0, help="enable synchronized per-graph timing")
-    parser.add_argument("--mode", choices=("frozen", "eval", "train"), default="frozen")
+    parser.add_argument("--mode", choices=("frozen", "eval", "train", "md"), default="frozen",
+                        help="md compares frozen inference with MD kernels enabled and disabled")
     parser.add_argument("--limit", action="append", default=[], metavar="METRIC=VALUE",
                         help="absolute upper limit for one of " + ", ".join(METRICS))
     parser.add_argument("--require-pass", action="store_true", help="return 1 for a failed or incomplete check")
@@ -673,6 +707,8 @@ def _summary(report):
         worst = data["control_maxima"][action]["Fa"]
         lines.append(f"Frame {worst['frame']}  {action} on {worst['atoms']} atoms  "
                      f"force difference {worst['value']:.5g}  original norm {worst['reference_norm']:.5g}")
+        if "median_speedup" in data.get("timing", {}):
+            lines.append(f"  MD kernels  median paired speedup {data['timing']['median_speedup']:.3f}x")
         if "fp64_control" in data:
             split = data["fp64_control"]
             lines.append(f"  FP64 residual {split['promoted']:.5g}  input rounding {split['input_rounding']:.5g}  "
