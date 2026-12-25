@@ -127,23 +127,11 @@ def _benchmark_copy(model, mode):
     return net
 
 
-def _targets(terms, device, dtype):
-    """Transfer model-unit labels once, outside the measured step."""
-    if terms is None:
-        return
-    import torch
-
-    data = [(key, weight, y.to(device=device, dtype=dtype)) for key, weight, y in terms]
-    if not all(torch.isfinite(y).all() for _, _, y in data):
-        raise ValueError("Training labels must be finite at the execution precision.")
-    return data
-
-
 def _training_gradients(model, graph, *, repeats, terms=None):
     """Differentiate the benchmark objective with the original trainable subset."""
     import torch
 
-    from ..models.mp.calibration import _force_step, _snapshot, _step_fields
+    from ..models.mp.calibration import _force_step, _snapshot, _step_fields, _targets
     from ..models.mp.recipe.precision_report import _fixed_execution, _format, _prepare
 
     fmt = _format(model)
@@ -195,6 +183,7 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
     import torch
 
     from ..certification.api import _metadata
+    from ..models.mp.calibration import _targets
     from ..models.mp.precision_identity import numerical_target
     from ..models.mp.recipe.precision_report import _format, _prepare
     from .harness import force_step, measure_steps

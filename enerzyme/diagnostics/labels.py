@@ -1,0 +1,46 @@
+"""Read the same physical labels for assessment, precision selection and fusion timing."""
+
+import math
+
+from ..certification.inputs import _real, molecular_graph
+
+
+def label_arguments(parser, *, stress=False):
+    parser.add_argument("--energy-scale", type=lambda x: x if x == "std" else float(x), default=1.,
+                        help="multiply predicted E and Fa by a number or checkpoint std")
+    parser.add_argument("--energy-shift", type=lambda x: x if x == "mean" else float(x), default=0.,
+                        help="add a number or checkpoint mean to scaled total E")
+    fields = "E, Fa and/or stress" if stress else "E and/or Fa"
+    parser.add_argument("--loss", action="append", metavar="FIELD=WEIGHT",
+                        help="train on weighted mean squared errors in model units. Repeat for " + fields)
+
+
+def units(energy_scale, energy_shift, normalization):
+    if energy_scale == "std":
+        energy_scale = normalization.get("std")
+    if energy_shift == "mean":
+        energy_shift = normalization.get("mean")
+    if (not all(type(x) in (int, float) and math.isfinite(x) for x in (energy_scale, energy_shift))
+            or energy_scale <= 0):
+        raise ValueError("Use a positive finite scale and finite shift, or a checkpoint with scalar std and mean.")
+    return energy_scale, energy_shift
+
+
+def graph_and_labels(sample, observables, index, build=molecular_graph):
+    raw = dict(sample)
+    labels = {k: _real(raw.pop(k), k) for k in observables if k in raw}
+    graph = build(raw)
+    for key, y in labels.items():
+        if ((key == "E" and y.numel() != 1) or (key == "Fa" and y.shape != (len(graph["Za"]), 3))
+                or (key == "stress" and y.shape != (3, 3))):
+            raise ValueError(f"Wrong {key} label shape at frame {index}.")
+    return graph, labels
+
+
+def model_targets(labels, weights, scale, shift, index):
+    if not weights:
+        return
+    if not weights.keys() <= labels.keys():
+        raise ValueError(f"Missing labels for the requested training loss at frame {index}.")
+    # Subtract large energy offsets in FP64 before casting the residual target.
+    return [(k, w, (labels[k] - (shift if k == "E" else 0.)) / scale) for k, w in weights.items()]

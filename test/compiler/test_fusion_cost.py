@@ -270,8 +270,8 @@ def test_late_training_gradient_drift_cannot_win_a_timing_trial(monkeypatch, rou
     call = calibration._force_step
     counts = dict(candidate=0, reference=0)
 
-    def corrupt(net, fields, stress):
-        out = call(net, fields, stress)
+    def corrupt(net, fields, stress, **kwargs):
+        out = call(net, fields, stress, **kwargs)
         name = "candidate" if net.layer_plan.policy._trial is not None else "reference"
         counts[name] += 1
         # Cold, warm, repeat and untimed setup all agree. Only one of
@@ -345,3 +345,24 @@ def test_local_kernels_follow_policy_without_mutating_layers(arch, rule):
     assert not events
     torch.testing.assert_close(plain, ref, rtol=2e-4, atol=2e-3)
     assert not any(getattr(m, "fused_pairs", False) or getattr(m, "use_fused_rbf", False) for m in model.modules())
+
+
+def test_calibration_validates_loss_on_each_graph_and_at_execution_precision():
+    from enerzyme.models.mp.precision import compile_precision
+
+    net = build("schnet").float().train()
+    data = batch(6)
+    one = dict(data, E=torch.tensor(2.))
+    opts = dict(loss_weights={"E": 1.})
+    with pytest.raises(ValueError, match="enabled stress"):
+        calibrate_layers(net, one, loss_weights={"stress": 1.})
+    with pytest.raises(ValueError, match="label tensors"):
+        calibrate_layers(net, data, **opts)
+    with pytest.raises(ValueError, match="finite"):
+        calibrate_layers(net, dict(data, E=torch.tensor(1e50, dtype=torch.double)), **opts)
+    with pytest.raises(ValueError, match="matching the Fa"):
+        calibrate_layers(net, dict(data, Fa=torch.zeros(3)), loss_weights={"Fa": 1.})
+    with pytest.raises(ValueError, match="mean reduction"):
+        compile_precision(net, one, loss_reduction="sum", **opts)
+    with pytest.raises(ValueError, match="train mode"):
+        calibrate_layers(net.eval(), one, **opts)

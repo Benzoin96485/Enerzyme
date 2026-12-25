@@ -46,6 +46,42 @@ def _step_fields(batch, stress, *, promote=False):
     return fields
 
 
+def _loss_weights(weights, training, stress):
+    if weights is None:
+        return
+    if not training:
+        raise ValueError("A supervised loss requires train mode.")
+    fields = ("E", "Fa", "stress") if stress else ("E", "Fa")
+    weights = dict(weights)
+    if not weights or any(k not in fields or type(w) not in (int, float) or not 0 < w < math.inf
+                          for k, w in weights.items()):
+        raise ValueError("Use positive finite loss weights for E, Fa or enabled stress.")
+    return {k: float(weights[k]) for k in fields if k in weights}
+
+
+def _targets(terms, device, dtype):
+    """Transfer model-unit labels once, outside the measured step."""
+    if terms is None:
+        return
+
+    data = [(key, weight, y.detach().to(device=device, dtype=dtype)) for key, weight, y in terms]
+    if not all(torch.isfinite(y).all() for _, _, y in data):
+        raise ValueError("Training labels must be finite at the execution precision.")
+    return data
+
+
+def _split_labels(batch, weights):
+    """Keep labels out of the network and round from source independently for each precision."""
+    if not weights:
+        return batch, None
+    inputs = {k: v for k, v in batch.items() if k not in ("E", "Fa", "stress")}
+    if not all(torch.is_tensor(batch.get(k)) and not batch[k].is_complex() and batch[k].dtype != torch.bool
+               for k in weights):
+        raise ValueError("Supply real label tensors for every requested training loss in each batch.")
+    terms = [(k, w, batch[k]) for k, w in weights.items()]
+    return inputs, terms
+
+
 def _force_step(net, fields, stress, reduction="mean", *, before_backward=None, targets=None):
     out = _stress_output(net, fields) if stress else net(fields)
     if net.training:
@@ -59,7 +95,7 @@ def _force_step(net, fields, stress, reduction="mean", *, before_backward=None, 
             for name, weight, expected in targets:
                 value = out[name]
                 if value.shape != expected.shape and not (name == "E" and value.numel() == expected.numel() == 1):
-                    raise ValueError(f"Training loss requires a single prediction matching the {name} label.")
+                    raise ValueError(f"Training loss requires a prediction matching the {name} label.")
                 loss = loss + weight * (value - expected.reshape_as(value)).square().mean()
         if before_backward is not None:
             before_backward()
@@ -162,6 +198,7 @@ def calibrate_layers(
     search_strategy=None,
     stress=False,
     edge_batch=None,
+    loss_weights=None,
 ):
     """Return JSON-compatible evidence for the current model mode and representative batch.
 
@@ -169,6 +206,9 @@ def calibrate_layers(
     measures E+F. Training includes backward of mean(E²)+mean(F²) without updates.
     For a periodic system stress=True also checks the affine stress tensor and
     adds its squared Frobenius norm to the training objective.
+    Pass loss_weights such as {"E": .2, "Fa": 1.} to replace that objective
+    with a weighted sum of mean squared errors. Include the corresponding
+    E, Fa or stress label tensors in each batch, already in model units.
     Check startup, warmed and timed steps. Copy and compare snapshots
     outside the timer. An optional FP64 control checks the original too.
     Calibration deliberately runs candidates, including their first compilations.
@@ -182,6 +222,7 @@ def calibrate_layers(
         raise ValueError("reference must be native or float64")
     if type(stress) is not bool:
         raise ValueError("stress must be boolean")
+    loss_weights = _loss_weights(loss_weights, model.training, stress)
     if stress:
         _validate_stress_batch(batch)
     if torch.is_inference_mode_enabled() or not torch.is_grad_enabled():
@@ -197,7 +238,7 @@ def calibrate_layers(
     def measure(fields):
         with torch.random.fork_rng(devices=[device] if cuda else []):
             return _measure(_copy_model(model), fields, repeats, device, workspace_bytes, tolerance,
-                            reference, max_variants, stress, algebra, search_strategy)
+                            reference, max_variants, stress, algebra, search_strategy, loss_weights)
 
     if edge_batch is None:
         return measure(batch)
@@ -218,14 +259,18 @@ def calibrate_layers(
     return report
 
 
-def _step_timer(batch, stress, *, total_peak=False):
+def _step_timer(batch, stress, *, total_peak=False, loss_weights=None):
     """Reset random draws every step. Keep all input setup and snapshots outside the timer."""
     device = batch["Ra"].device
     cuda = device.type == "cuda"
     cpu_rng = torch.random.get_rng_state()
     gpu_rng = torch.cuda.get_rng_state(device) if cuda else None
+    batch, terms = _split_labels(batch, loss_weights)
+    targets = {}
 
     def step(net, *, check=True, promote=False):
+        if promote not in targets:
+            targets[promote] = _targets(terms, device, torch.float64 if promote else batch["Ra"].dtype)
         fields = _step_fields(batch, stress, promote=promote)
         net.zero_grad(set_to_none=True)
         torch.random.set_rng_state(cpu_rng)
@@ -235,7 +280,7 @@ def _step_timer(batch, stress, *, total_peak=False):
             baseline = 0 if total_peak else torch.cuda.memory_allocated(device)
             torch.cuda.reset_peak_memory_stats(device)
         start = perf_counter()
-        out = _force_step(net, fields, stress)
+        out = _force_step(net, fields, stress, targets=targets[promote])
         if cuda:
             torch.cuda.synchronize(device)
         elapsed = (perf_counter() - start) * 1000
@@ -245,19 +290,22 @@ def _step_timer(batch, stress, *, total_peak=False):
     return step
 
 
-def _measure(model, batch, repeats, device, budget, tolerance, reference, max_variants, stress, algebra, search_strategy):
+def _measure(model, batch, repeats, device, budget, tolerance, reference, max_variants, stress, algebra,
+             search_strategy, loss_weights):
     cuda = device.type == "cuda"
     policy = FusionPolicy(
         workspace_bytes=budget, max_variants=max_variants, algebra=algebra, search_strategy=search_strategy,
     )
     compile_layers(model, policy=policy)
-    measure = _step_timer(batch, stress)
+    measure = _step_timer(batch, stress, loss_weights=loss_weights)
 
     def step(trial, check=False, net=model):
         policy._trial = trial
         return measure(net, check=check, promote=net is not model)
 
     report = dict(format=FORMAT, records=[], skipped=[], tolerance=tolerance, reference=reference, stress=stress)
+    if loss_weights:
+        report["training_loss"] = dict(mean_square=loss_weights)
     if model.layer_plan.recipe_search is not None:
         report.update(
             max_variants=policy.max_variants,
@@ -296,7 +344,7 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
             warm_repeat=again,
         )
 
-    strict = stress or "search" in report or reference == "float64"
+    strict = stress or loss_weights is not None or "search" in report or reference == "float64"
     if reference == "float64":
         # Promote identical weights and coordinates, leaving all trials off.
         high = _copy_model(model).double()

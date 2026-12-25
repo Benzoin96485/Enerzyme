@@ -291,6 +291,15 @@ runs the reference itself exceeded the gradient limit on four of five
 and five of five holdout frames respectively. A speedup measured in
 frozen mode gives no evidence about the stability of force training.
 
+We repeated the experiment on the same GPU model with PyTorch 2.5.1
+and CUDA 12.4. The earlier run used PyTorch 2.13 and CUDA 12.6. Triton,
+cuDNN and e3nn versions also changed. All five candidate decisions
+checked with the old profile returned ``target mismatch``. After fresh
+calibration the same five frozen and three training schedules passed
+all their held-out cases. The V100 training medians for NequIP, MACE
+and BOTNet were 51.64 → 40.38, 40.51 → 34.13 and 39.25 → 27.35 ms
+respectively. This checks two software environments on one GPU family.
+
 Choose settings on the deployment target
 ----------------------------------------
 

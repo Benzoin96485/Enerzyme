@@ -251,3 +251,61 @@ def test_calibration_and_diagnostics_with_checkpoint(tmp_path, monkeypatch):
                 (*diag, "--out", settings), (*diag, "--frame", 2)]:
         with pytest.raises(SystemExit, match="2"):
             _run(monkeypatch, *bad)
+
+
+def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_replay(monkeypatch, tmp_path):
+    import numpy as np
+    from enerzyme.models.mp import calibration, precision
+
+    data = tmp_path / "molecules.npz"
+    ckpt, path = tmp_path / "model.pt", tmp_path / "profile.json"
+    shift = float(2**36)
+    model = load_model("schnet", init_seed=43, dtype=torch.float32)
+    torch.save(dict(model_state_dict=model.state_dict(), mean=shift, std=3.), ckpt)
+    offsets = np.arange(1., 5.)
+    np.savez(data, z=_data()["Za"], R=np.tile(_data()["Ra"], (4, 1, 1)), E=shift + offsets,
+             F=np.broadcast_to(-offsets[:, None, None], (4, 3, 3)))
+    call = calibration._force_step
+    seen = set()
+
+    def check(net, fields, *args, targets, **kwargs):
+        assert not {"E", "Fa", "stress"} & fields.keys()
+        (e, w1, energy), (f, w2, force) = targets
+        assert (e, w1, f, w2) == ("E", .2, "Fa", 1.)
+        key = round(energy.item() * 3)
+        dtype = fields["Ra"].dtype
+        assert energy.dtype == force.dtype == dtype
+        assert energy.item() == torch.tensor(key / 3, dtype=dtype).item()
+        assert (force == -energy).all()
+        seen.add((net.training, key, dtype))
+        return call(net, fields, *args, targets=targets, **kwargs)
+
+    monkeypatch.setattr(calibration, "_force_step", check)
+    monkeypatch.setattr(precision, "_force_step", check)
+    args = ["calibrate", "--only", "schnet", "--checkpoint", ckpt, "--dataset", data,
+            "--out", path, "--repeats", 3, "--mode", "train", "--frame", 2, "--edge-frame", 0,
+            "--algebra", "--auto-precision", "--calibration-frames", 1, "--holdout", 3, "--replay",
+            "--tolerance", .005, "--loss", "Fa=1", "--loss", "E=.2",
+            "--energy-scale", "std", "--energy-shift", "mean"]
+    assert _run(monkeypatch, *args) == 0
+    result = json.loads(path.read_text())
+    loss = {"mean_square": {"E": .2, "Fa": 1.}}
+    assert result["training_loss"] == dict(loss, scale=3., shift=shift)
+    assert result["edge_controls"]["training_loss"] == result["precision"]["schnet"]["training_loss"] == loss
+    assert result["precision"]["schnet"]["calibration_frames"] == [2, 1, 0]
+    assert result["holdout"]["schnet"]["3"]["verified"] and result["replay"]["schnet"]["verified"]
+    assert seen == {(True, k, t) for k in range(1, 5) for t in [torch.float, torch.double]}
+
+
+def test_supervised_calibration_rejects_missing_or_invalid_targets(monkeypatch, tmp_path):
+    src, out = tmp_path / "molecules.json", tmp_path / "profile.json"
+    src.write_text(json.dumps([dict(_data(), E=1.), _data()]))
+    start = ["calibrate", "--only", "schnet", "--out", out, "--repeats", 3]
+    args = [*start, "--mode", "train", "--dataset", src]
+    for bad in [(*start, "--loss", "E=1"), (*start, "--dataset", src, "--loss", "E=1"),
+                (*args, "--loss", "Fa=1"), (*args, "--loss", "E=1", "--holdout", 1),
+                (*args, "--loss", "E=1", "--loss", "E=2"), (*args, "--loss", "E=0"),
+                (*args, "--loss", "E=1", "--energy-scale", "std"), (*args, "--energy-shift", 1)]:
+        with pytest.raises(SystemExit, match="2"):
+            _run(monkeypatch, *bad)
+        assert not out.exists()

@@ -16,6 +16,7 @@ from ..certification.api import _resolve
 from ..certification.controls import _gaps, _pose, _probe
 from ..certification.frames import frames
 from ..certification.inputs import _real, molecular_graph, tensor_digest
+from .labels import graph_and_labels, label_arguments, model_targets, units
 
 
 # Keep the ordinary report short. An action-specific limit exposes just
@@ -304,29 +305,18 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     for index, sample, check in stream:
         if not isinstance(sample, dict):
             raise ValueError("Provide graph mappings with Ra and Za and optional E and Fa labels.")
-        raw = dict(sample)
-        labels = {k: _real(raw.pop(k), k) for k in observables if k in raw}
-        graph = _periodic_graph(raw) if "stress" in observables else molecular_graph(raw)
+        graph, labels = graph_and_labels(sample, observables, index,
+                                         _periodic_graph if "stress" in observables else molecular_graph)
         if needs_cell and "cell" not in graph and graph["offsets"].any():
             raise ValueError("This model reads the cell or PBC flags. Image offsets alone cannot describe the input.")
-        if check_pairs and "idx_i" in raw and incomplete is None and not _complete_pairs(graph):
+        if check_pairs and "idx_i" in sample and incomplete is None and not _complete_pairs(graph):
             incomplete = index
         size = len(graph["Za"])
         if fields is None:
             fields = sorted(labels)
         if fields != sorted(labels):
             raise ValueError("Provide the same labels for every selected frame.")
-        for key, y in labels.items():
-            if ((key == "E" and y.numel() != 1) or (key == "Fa" and y.shape != (size, 3))
-                    or (key == "stress" and y.shape != (3, 3))):
-                raise ValueError(f"Wrong {key} label shape at frame {index}.")
-        terms = None
-        if loss_weights:
-            if not loss_weights.keys() <= labels.keys():
-                raise ValueError(f"Missing labels for the requested training loss at frame {index}.")
-            # Subtract large energy offsets before casting the residual target.
-            terms = [(k, w, (labels[k] - (shift if k == "E" else 0.)) / scale)
-                     for k, w in loss_weights.items()]
+        terms = model_targets(labels, loss_weights, scale, shift, index)
         inputs.update(f"{index}/".encode())
         inputs.update(tensor_digest([(k, v) for k, v in graph.items() if torch.is_tensor(v)]).encode())
         if check:
@@ -534,11 +524,9 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     if loss_weights is not None:
         if mode != "train" or not (repeats or reference_device is not None):
             raise ValueError("A supervised loss requires train mode and repeats or a reference device.")
-        loss_weights = dict(loss_weights)
-        if (not loss_weights or any(k not in observables or type(v) not in (int, float)
-                                    or not 0 < v < math.inf for k, v in loss_weights.items())):
-            raise ValueError("Use positive finite loss weights for E, Fa or enabled stress.")
-        loss_weights = {k: float(loss_weights[k]) for k in observables if k in loss_weights}
+        from ..models.mp.calibration import _loss_weights
+
+        loss_weights = _loss_weights(loss_weights, True, stress)
     if mode == "md" and dataset is None:
         raise ValueError("Comparing MD kernels requires a dataset.")
     if control_indices is not None:
@@ -579,13 +567,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
             if not prefix or graph_radius < prefix[1].cutoff_sr or dataset is None and external is None:
                 raise ValueError("For a short-range model, use a dataset and graph_radius covering its first cutoff.")
     normalization = getattr(model, "_certification_source", {}).get("normalization", {})
-    if energy_scale == "std":
-        energy_scale = normalization.get("std")
-    if energy_shift == "mean":
-        energy_shift = normalization.get("mean")
-    if (not all(type(x) in (int, float) and math.isfinite(x) for x in (energy_scale, energy_shift))
-            or energy_scale <= 0):
-        raise ValueError("Use a positive finite scale and finite shift, or a checkpoint with scalar std and mean.")
+    energy_scale, energy_shift = units(energy_scale, energy_shift, normalization)
     compiled = (hasattr(model, "block_recipe") or getattr(model, "recipe_spec", None) is not None
                 or getattr(model, "layer_plan", None) is not None)
     proof = certify(model, symmetry=symmetry, observables=observables, permutation=True,
@@ -726,16 +708,11 @@ def add_arguments(subparsers):
     parser.add_argument("--graph-radius", type=float, help="build uncapped sparse inputs, declare an external list radius")
     parser.add_argument("--max-probes", type=int, help="probe at most this many crossings, zero counts only")
     parser.add_argument("--max-neighbors", type=int, help="include a cap in the static topology check")
-    parser.add_argument("--energy-scale", type=lambda x: x if x == "std" else float(x), default=1.,
-                        help="multiply predicted E and Fa by a number or checkpoint std")
-    parser.add_argument("--energy-shift", type=lambda x: x if x == "mean" else float(x), default=0.,
-                        help="add a number or checkpoint mean to scaled total E")
+    label_arguments(parser, stress=True)
     parser.add_argument("--repeats", type=int, default=0, help="enable synchronized per-graph timing")
     parser.add_argument("--mode", choices=("frozen", "eval", "train", "md"), default="frozen",
                         help="md compares frozen inference with MD kernels enabled and disabled. "
                              "train with --reference-device also compares parameter gradients")
-    parser.add_argument("--loss", action="append", metavar="FIELD=WEIGHT",
-                        help="train on weighted mean squared errors in model units. Repeat for E, Fa and/or stress")
     parser.add_argument("--limit", action="append", default=[], metavar="METRIC=VALUE",
                         help="absolute upper limit for one of " + ", ".join(METRICS)
                              + ", or ACTION_FIELD such as rotation_Fa. Actions include " + ", ".join(_ACTIONS))

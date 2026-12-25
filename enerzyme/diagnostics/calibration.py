@@ -10,16 +10,18 @@ import numpy as np
 import torch
 import yaml
 
-from enerzyme.models.mp.calibration import _step_timer, calibrate_layers, compare_snapshots
+from enerzyme.models.mp.calibration import _loss_weights, _step_timer, calibrate_layers, compare_snapshots
 from enerzyme.models.mp.fusion import compile_layers, supports_recipe_search
 from enerzyme.models.mp.fusion_cost import DEFAULT_MAX_VARIANTS, FORMAT, SEARCH_STRATEGIES, FusionPolicy, trace_fusions
 from enerzyme.models.mp.precision_identity import numerical_target
 from enerzyme.certification.frames import frames
-from enerzyme.certification.inputs import _load_checkpoint, molecular_graph, tensor_digest
+from enerzyme.certification.cli import _limits
+from enerzyme.certification.inputs import _load_checkpoint, tensor_digest
 from enerzyme.diagnostics.harness import (
     build, hcg_batch, make_batch, random_molecules, recipe_pipeline, role_probe_inputs,
     with_core_params,
 )
+from .labels import graph_and_labels, label_arguments, model_targets, units
 
 
 def _transfer(data, device, dtype):
@@ -42,11 +44,21 @@ def _config_pipeline(path, ff_id):
     return entry["architecture"], entry.get("layers"), params
 
 
-def _validation_inputs(args, model, dtype):
+def _dataset_batches(args, indices, dtype, targets):
+    for index, data in frames(args.dataset, indices, False, with_labels=True):
+        graph, labels = graph_and_labels(data, ("E", "Fa"), index)
+        batch = _transfer(graph, args.device, dtype)
+        if targets:
+            terms = model_targets(labels, targets["mean_square"], targets["scale"], targets["shift"], index)
+            batch.update({k: y for k, _, y in terms})
+        yield index, batch
+
+
+def _validation_inputs(args, model, dtype, targets):
     """Stream ordinary replays. Only a precision search needs them before timing."""
     if args.dataset and args.holdout:
-        for frame, data in frames(args.dataset, args.holdout, False):
-            yield "holdout", frame, _transfer(molecular_graph(data), args.device, dtype)
+        for frame, data in _dataset_batches(args, args.holdout, dtype, targets):
+            yield "holdout", frame, data
     else:
         for frame in dict.fromkeys(args.holdout or ()):
             yield "holdout", frame, _transfer(hcg_batch(frame, "cpu", args.hcg_data), args.device, dtype)
@@ -55,13 +67,13 @@ def _validation_inputs(args, model, dtype):
         yield "holdout_seeds", seed, role_probe_inputs(model, _transfer(sample, args.device, dtype))
 
 
-def _replay(model, batch, policy, repeats, *, tolerance=None):
+def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None):
     """Use the installed policy on a new geometry, without adding evidence to it."""
 
     device = batch["Ra"].device
     if tolerance is None:
         tolerance = 1e-8 if batch["Ra"].dtype == torch.float64 else 1e-4
-    step = _step_timer(batch, False, total_peak=True)
+    step = _step_timer(batch, False, total_peak=True, loss_weights=loss_weights)
     failures, errors = {}, {}
 
     def verify(left, right, route, index):
@@ -158,6 +170,7 @@ def main(argv=None):
     parser.add_argument("--ff", help="force field ID in --config (default FF01)")
     parser.add_argument("--checkpoint", type=Path, help="load a tensor checkpoint for one model")
     parser.add_argument("--weights", choices=("inference", "stored"), default="inference")
+    label_arguments(parser)
     parser.add_argument("--core-params", type=json.loads, help="JSON overrides for a single named preset Core.")
     parser.add_argument("--block-backend", choices=("native", "recipe"), help="block implementation for --only")
     parser.add_argument("--mode", choices=("train", "eval", "frozen"), default="frozen")
@@ -202,10 +215,18 @@ def main(argv=None):
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     with execution(args.deterministic):
-        return _run(parser, args)
+        try:
+            return _run(parser, args)
+        except ValueError as error:
+            parser.error(str(error))
 
 
 def _run(parser, args):
+    if args.loss and (not args.dataset or args.mode != "train"):
+        parser.error("--loss requires --dataset and --mode train.")
+    if not args.loss and (args.energy_scale != 1. or args.energy_shift != 0.):
+        parser.error("Calibration uses --energy-scale and --energy-shift only with --loss.")
+    weights = _loss_weights(_limits(args.loss, ("E", "Fa")), True, False) if args.loss else None
     if args.checkpoint and (args.activate_zero_matrices is not None or (args.only and len(args.only) != 1)):
         parser.error("Use --checkpoint with one model and unmodified weights.")
     if args.weights == "stored" and not args.checkpoint:
@@ -257,8 +278,6 @@ def _run(parser, args):
         parser.error("--activate-zero-matrices expects a positive finite standard deviation")
     dtype = getattr(torch, args.dtype)
     if args.dataset:
-        _, raw = next(frames(args.dataset, [args.frame], False))
-        data = molecular_graph(raw)
         source = f"{args.dataset.name}, frame {args.frame}"
     elif args.hcg_frame is not None:
         data = hcg_batch(args.hcg_frame, "cpu", args.hcg_data)
@@ -266,15 +285,12 @@ def _run(parser, args):
     else:
         data = make_batch(random_molecules(25, [args.atoms]), dtype)
         source = f"{args.atoms} atoms, seed 25"
-    base_batch = _transfer(data, args.device, dtype)
     edge_batch = None
-    if args.edge_frame is not None:
-        if args.dataset:
-            _, raw = next(frames(args.dataset, [args.edge_frame], False))
-            other = molecular_graph(raw)
-        else:
+    if not args.dataset:
+        base_batch = _transfer(data, args.device, dtype)
+        if args.edge_frame is not None:
             other = hcg_batch(args.edge_frame, "cpu", args.hcg_data)
-        edge_batch = _transfer(other, args.device, dtype)
+            edge_batch = _transfer(other, args.device, dtype)
     report = dict(
         format=FORMAT,
         target=numerical_target(args.device),
@@ -321,10 +337,21 @@ def _run(parser, args):
         model = build(name, layers, params)
         if args.config and name != "recipe":
             report["block_backend"] = "recipe" if hasattr(model, "block_recipe") else "native"
-        batch = role_probe_inputs(model, base_batch) if index is None else base_batch
+        normalization = {}
         if args.checkpoint:
-            report["weights"] = _load_checkpoint(model, args.checkpoint, weights=args.weights, dtype=dtype)
+            report["weights"] = _load_checkpoint(model, args.checkpoint, weights=args.weights, dtype=dtype,
+                                                  normalization=normalization)
             report["tensors_sha256"] = tensor_digest([*model.named_parameters(), *model.named_buffers()])
+        targets = None
+        if weights:
+            scale, shift = units(args.energy_scale, args.energy_shift, normalization)
+            targets = report["training_loss"] = dict(mean_square=weights, scale=scale, shift=shift)
+        if args.dataset:
+            selected = [index] if args.edge_frame is None else [index, args.edge_frame]
+            batches = dict(_dataset_batches(args, selected, dtype, targets))
+            batch, edge_batch = batches[index], batches.get(args.edge_frame)
+        else:
+            batch = role_probe_inputs(model, base_batch) if index is None else base_batch
         if args.activate_zero_matrices is not None:
             from enerzyme.diagnostics.audit.forces import _activate_zero_matrices
 
@@ -333,7 +360,7 @@ def _run(parser, args):
         model.to(device=args.device, dtype=dtype).train(args.mode == "train")
         if args.mode == "frozen":
             model.requires_grad_(False)
-        validation = _validation_inputs(args, model, dtype)
+        validation = _validation_inputs(args, model, dtype, targets)
         if args.auto_precision:
             from enerzyme.models.mp.precision import compile_precision
 
@@ -341,15 +368,19 @@ def _run(parser, args):
             extra = [role_probe_inputs(model, _transfer(make_batch(random_molecules(seed, [args.atoms]), dtype),
                                                         args.device, dtype)) for seed in seeds]
             if args.calibration_frames:
-                extra.extend(_transfer(molecular_graph(frame), args.device, dtype)
-                             for _, frame in frames(args.dataset, args.calibration_frames, False))
+                extra.extend(b for _, b in _dataset_batches(args, args.calibration_frames, dtype, targets))
+            if edge_batch is not None:
+                extra.append(edge_batch)
             model, precision = compile_precision(
                 model, batch, calibration_batches=extra, holdouts=[data for _, _, data in validation],
+                loss_weights=weights,
                 tolerance=1e-4 if args.tolerance is None else args.tolerance, max_variants=args.max_variants,
             )
             precision["calibration_seeds"] = list(seeds)
             if args.dataset:
                 precision["calibration_frames"] = [index, *sorted(args.calibration_frames or ())]
+                if args.edge_frame is not None:
+                    precision["calibration_frames"].append(args.edge_frame)
             precision["validation_inputs"] = [f"{kind}.{key}" for kind, key, _ in validation]
             report.setdefault("precision", {})[name] = precision
             print(name, "precision", precision["status"], precision.get("reason", precision["selected"]), flush=True)
@@ -366,6 +397,7 @@ def _run(parser, args):
             algebra=args.algebra,
             search_strategy=args.search_strategy,
             edge_batch=edge_batch,
+            loss_weights=weights,
         )
         if "search" in result:
             search = result["search"]
@@ -410,7 +442,7 @@ def _run(parser, args):
         report["records"].extend(result["records"])
         report["skipped"].extend(result["skipped"])
         report["tolerance"] = result["tolerance"]
-        replay_options = dict(repeats=args.repeats, tolerance=result["tolerance"])
+        replay_options = dict(repeats=args.repeats, tolerance=result["tolerance"], loss_weights=weights)
         if args.replay:
             replay = _replay(model, batch, policy, **replay_options)
             report.setdefault("replay", {})[name] = replay

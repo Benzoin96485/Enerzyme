@@ -163,3 +163,23 @@ def test_periodic_replay_tracks_cell_positions_offsets_and_fallback(name):
             with pytest.raises(ValueError, match="stress calibration"):
                 replay(*(invalid[k] for k in ("Ra", "idx_i", "idx_j", "offsets", "cell")))
         replay(first["Ra"], first["idx_i"], first["idx_j"], first["offsets"], first["cell"])
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_calibration_differentiates_supervised_stress_in_model_units(device):
+    from enerzyme.models.mp.calibration import _step_timer
+
+    net = load_model("schnet", device=device, init_seed=12, dtype=torch.double).train()
+    fields = batch(device)
+    out = separate(net, fields)
+    weights = {"E": .2, "Fa": 1., "stress": .1}
+    labels = {k: torch.arange(v.numel(), dtype=torch.double).reshape(v.shape) + .25
+              for k, v in out.items() if k in weights}
+    loss = sum(w * (out[k] - labels[k].to(device)).square().mean() for k, w in weights.items())
+    loss.backward()
+    expected = {k: p.grad.cpu().clone() for k, p in net.named_parameters() if p.grad is not None}
+    labels["E"].requires_grad_()
+    step = _step_timer(dict(fields, **labels), True, loss_weights=weights)
+    _, _, (_, observed) = step(net)
+    torch.testing.assert_close(observed, expected)
+    assert labels["E"].grad is None

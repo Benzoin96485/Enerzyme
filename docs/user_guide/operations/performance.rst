@@ -403,16 +403,54 @@ The forward pass only consults the resulting records.
 The calibration copies the model and inputs, restores the PyTorch random
 state and leaves the caller's gradients intact. It can compile kernels and
 resets CUDA peak memory counters. Evaluation times energy and forces.
-Training also runs backward on the sum of mean squared energies and mean
-squared forces, with no optimizer step. Candidate outputs, selected atomic
+By default training runs backward on the sum of mean squared energies
+and mean squared forces, with no optimizer step. Candidate outputs, selected atomic
 terms, Drude offsets and participating parameter gradients are checked.
-For each tensor the maximum absolute error is divided by one plus the
-largest absolute reference value. The default bounds are ``1e-4`` in FP32
-and ``1e-8`` in FP64. The default reference is the original precision.
+The default bounds are ``1e-4`` in FP32 and ``1e-8`` in FP64. The default
+reference is the original precision. Recipe search, supervised losses,
+stress and FP64 checks bound the error of **each component** by
+:math:`\epsilon(1+|x_\mathrm{ref}|)`. The basic layer check uses
+the largest magnitude in the reference tensor for this scale.
 To investigate cancellation, ``reference="float64"`` checks against the
 unfused model with its weights and inputs promoted to double precision.
 This option checks every entry of both paths against that reference
 and still requires agreement with the original path.
+
+Use the loss you intend to optimize
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A zero target can change which gradients are sensitive to roundoff.
+For labelled molecular frames use the same :doc:`model units and weights
+<../models/recipe_devices>` in assessment and calibration. For example,
+to test a checkpoint with scalar ``mean`` and ``std`` on MD17 arrays
+(``R``, ``z``, ``E`` and ``F``) use
+
+.. code-block:: bash
+
+   enerzyme calibrate --recipe my_model.yaml --checkpoint trained.pt \
+       --mode train --device cuda --dataset split.npz --frame 0 \
+       --loss E=0.2 --loss Fa=1 --energy-shift mean --energy-scale std \
+       --algebra --edge-frame 6 --holdout 1 2 3 4 5 --replay \
+       --repeats 12 --expected-calls 10000 --out local.json
+
+Pick two calibration frames bracketing the relevant edge counts. Keep
+holdouts separate. Each frame is one structure. The two endpoints and
+any ``--calibration-frames`` also participate in ``--auto-precision``
+if enabled. The same weighted mean square loss applies to precision
+selection, timing, gradient validation and holdout checks. The report
+records ``training_loss``. A forward pass cannot inspect a subsequent
+loss or optimizer step. Repeat calibration when you change the objective.
+
+For a minibatch, call ``compile_precision`` and ``calibrate_layers``
+with ``loss_weights={"E": .2, "Fa": 1.}`` and include label tensors
+in every input batch, already in model units. With ``stress=True``
+on a single cell, ``stress`` is also a valid loss field. Only requested
+fields contribute. For each field the mean is over all its entries,
+including all force components across the batch. Targets stay outside
+the network. They transfer to each execution precision before timing.
+
+Validate the measured costs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The first evaluation and two subsequent evaluations on the same input
 are checked separately from timing. Inspect ``reference_controls`` for the
@@ -599,8 +637,8 @@ raises an error.
 To include stress in the objective, use one fully periodic system with
 one nonsingular cell, Cartesian coordinates and Cartesian edge offsets.
 Calibration takes derivatives under a common affine deformation of the
-positions, lattice and periodic images. Training adds the sum of squared
-stress entries to the energy and force loss. Cell and offset gradients
+positions, lattice and periodic images. Default training adds the sum of
+squared stress entries to the energy and force loss. Cell and offset gradients
 are enabled on private copies. During replay, enable those same gradients
 on the inputs used to compute stress.
 
