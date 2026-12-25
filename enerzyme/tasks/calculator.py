@@ -1,4 +1,7 @@
-import pathlib, importlib, sys, os
+import importlib
+import os
+import pathlib
+import sys
 from typing import Dict, Optional, Any
 from torch.nn import Module
 import numpy as np
@@ -475,7 +478,7 @@ def get_patched_calculator(calculator_patch_module: object, external_calculator_
         elif hasattr(calculator_patch_module, external_calculator_name):
             external_calculator = getattr(calculator_patch_module, external_calculator_name)
     else:
-        raise ValueError(f"External calculator name not specified!")
+        raise ValueError("External calculator name not specified!")
     return external_calculator
 
 
