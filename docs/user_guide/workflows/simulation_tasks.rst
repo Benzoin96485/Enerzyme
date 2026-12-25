@@ -299,7 +299,7 @@ Use ``upstream`` for the CPU comparison. The publisher's
 .. code-block:: bash
 
    name=so3lr-tauri-m-2606
-   args=(--model "$name" --precision float64 --device cpu --steps 0 sample.extxyz)
+   args=(--model "$name" --precision float64 --device cpu --cutoff 100 --steps 0 sample.extxyz)
    JAX_PLATFORMS=cpu enerzyme pretrained --reader .tauri-reader/bin/python record \
      --backend upstream --checkpoint "$name" --output tauri-publisher "${args[@]}"
    enerzyme pretrained record --backend enerzyme --checkpoint weights/tauri.npz \
@@ -329,6 +329,78 @@ in Å. The command returns 1 if a limit is exceeded. The illustrative
 budgets here are for small double precision controls. Each case lists
 the two backends, precisions and field choices. When upgrading from the
 older comparison script, record both sides again to capture this metadata.
+
+.. _tauri-cutoff:
+
+Match the Tauri potential before comparing kernels
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``--cutoff`` on both sides. Enerzyme defaults to 100 Å. The
+`Flash calculator <https://github.com/general-molecular-simulations/so3lr/blob/fde6adb21e596b213fa5cd6f0a67216d4ccb164b/so3lr/flash/calculator.py>`_
+at this revision defaults to 12 Å when called directly. The two
+calculations can use exactly the same pairs and produce different
+forces. For :math:`r < r_c` the electrostatic kernel is
+
+.. math::
+
+   v(r) &= \operatorname{erf}(r/\sigma)/r,\qquad \sigma=4\,\mathrm{Å},\\
+   \phi(r) &= v(r)-v(r_c)
+     -[1-S(r;0.45r_c,r_c)]\,v'(r_c)(r-r_c).
+
+The switch :math:`S` falls smoothly from one to zero over the indicated
+interval. For :math:`r\ge r_c` the kernel is zero. The slope correction
+changes forces inside the cutoff. Even the constant shift can affect
+forces through the learned charges :math:`q_i(X)q_j(X)`. Dispersion
+has a separate switch over the last 2 Å.
+
+On the 16-atom anion below, every separation was at most 8.10 Å.
+We varied only :math:`r_c` in Enerzyme FP64 and measured the change in
+energy and in every Cartesian force component.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Tauri 2606
+     - Energy at 100 Å minus energy at 12 Å (eV)
+     - Maximum absolute component difference (eV/Å)
+   * - S
+     - -0.09496
+     - 0.26767
+   * - M
+     - -0.06508
+     - 0.33493
+   * - L
+     - -0.03499
+     - 0.32421
+
+**Check against the Flash equations.** We also ran the
+`publisher engine <https://github.com/general-molecular-simulations/so3lr/blob/fde6adb21e596b213fa5cd6f0a67216d4ccb164b/so3lr/flash/engine.py>`_
+on CPU with the three checked releases in float64 mode. This was an
+adapted numerical control. We interpreted Pallas with JAX 0.6.2,
+translated its memory operations and executed only active writes
+when compacting neighbors. The older interpreter could overwrite an
+active lane with a masked one. We checked the first neighbor list
+against direct distances. This comparison excludes periodic systems
+and provides no evidence about the compiled GPU kernels or their speed.
+
+* At 12 Å the two molecules below gave ten matched geometries per
+  release and molecule, including eight frames from the Enerzyme
+  trajectory. Five more rotations of the anion per release brought
+  the total to 75. Maximum absolute differences were
+  :math:`9.87\times10^{-11}` eV and :math:`3.68\times10^{-8}` eV/Å
+  per force component, rounded up. At 100 Å the initial anion alone
+  agreed within :math:`1.91\times10^{-8}` eV/Å across releases.
+* With both paths integrating independently at 12 Å, eight steps of
+  0.25 fs gave at most :math:`5.75\times10^{-11}` Å difference in any
+  coordinate. This checks a short trajectory only.
+* Within Enerzyme on CPU, compare ``mixed`` and ``float32`` separately
+  to ``float64``. For two fixed poses and those eight independent steps
+  we used 0.1 meV/atom, maximum and RMS force component limits of
+  :math:`10^{-4}` and :math:`10^{-5}` eV/Å, and a position limit of
+  :math:`10^{-5}` Å. Mixed precision passed all six cases. FP32 passed
+  five. On M the two fixed anion poses reached a maximum of
+  :math:`1.0234\times10^{-4}` and RMS of :math:`1.5363\times10^{-5}`
+  eV/Å, although the trajectory alone passed.
 
 .. _polar-md-pair:
 

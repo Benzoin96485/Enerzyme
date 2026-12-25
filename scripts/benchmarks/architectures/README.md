@@ -2,6 +2,8 @@
 
 Use [`enerzyme assess`](../../../docs/user_guide/models/recipe_assessment.rst) for one design. Use the scripts below when two implementations claim to compute the same function. The three default comparisons need the publisher code only in the benchmark process. The optional xPaiNN preset also uses XequiNet components at runtime.
 
+For released molecular models, [check matched Tauri and MACE-POLAR controls](../../../docs/user_guide/workflows/simulation_tasks.rst#match-the-tauri-potential-before-comparing-kernels) before timing. Match the long-range cutoff even if the neighbor list is unchanged. The Tauri Flash control used an adapted CPU interpreter and supplies no GPU timing.
+
 ## What is compared
 
 The energy and force benchmark takes one fixed graph, including any directed periodic image pairs. It times distances, bases, message passing, the readout and coordinate differentiation. Training adds the backward pass of $L=\operatorname{mean}(E^2)+\operatorname{mean}(F^2)$, including mixed derivatives. It excludes the optimizer. Inference freezes all parameters. Neither mode includes neighbor search, disk I/O or host transfers of input graphs.

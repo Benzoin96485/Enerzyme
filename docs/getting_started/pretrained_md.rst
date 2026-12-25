@@ -259,7 +259,9 @@ Read the JSON report as two separate measurements.
 
 Each run needs a new output path. A comparison requires the same model
 name, atomic numbers, positions, charge, multiplicity, rotation count,
-seed and matrices. Each record stores all aligned forces and energies,
+seed and matrices. Tauri also requires the same ``--cutoff``. A different
+:ref:`long-range cutoff <tauri-cutoff>` changes forces even on small
+molecules. Each record stores all aligned forces and energies,
 so its size grows with the number of atoms and poses. The upstream Tauri
 reader uses the JAX platform selected in its environment. Use
 ``JAX_PLATFORMS=cpu`` as above for a CPU comparison.
