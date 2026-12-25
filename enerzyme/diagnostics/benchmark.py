@@ -127,7 +127,7 @@ def _benchmark_copy(model, mode):
     return net
 
 
-def _training_gradients(model, graph, *, repeat):
+def _training_gradients(model, graph, *, repeats):
     """Differentiate the benchmark objective with the original trainable subset."""
     import torch
 
@@ -138,35 +138,42 @@ def _training_gradients(model, graph, *, repeat):
     data = _prepare(graph, *fmt, torch.eye(3, dtype=torch.double))
     stress = "cell" in data
     net = _benchmark_copy(model, "train").train()
-    snapshots = []
     # Dropout and moving statistics make the two experiments incomparable.
     # Seeding two different devices need not give coupled random masks.
     with _fixed_execution(fmt, models=(net,)):
-        for _ in range(2 if repeat else 1):
+        for _ in range(repeats):
             net.zero_grad(set_to_none=True)
             out = _force_step(net, _step_fields(data, stress), stress)
             outputs, grads = _snapshot(net, out)
             if not grads or not all(torch.isfinite(x).all() for x in (*outputs.values(), *grads.values())):
                 raise ValueError("A training control requires finite outputs and nonempty, finite gradients.")
-            snapshots.append({k: x.double() for k, x in grads.items()})
+            snapshot = {k: x.double() for k, x in grads.items()}
             del out, outputs, grads
-    return snapshots
+            yield snapshot
 
 
-def _compare_training_gradients(model, reference, graph):
+def _compare_training_gradients(model, reference, graph, repeats):
+    """Compare each step to the reference device and to the first target step."""
     from ..models.mp.calibration import _details
     from ..models.mp.recipe.precision_report import MutableExecution
 
-    target, again = _training_gradients(model, graph, repeat=True)
-    control, = _training_gradients(reference, graph, repeat=False)
+    control, = _training_gradients(reference, graph, repeats=1)
     result = {}
-    for name, before, after in (("device_dL", control, target), ("repeat_dL", target, again)):
-        if before.keys() != after.keys() or any(t.shape != after[k].shape for k, t in before.items()):
-            raise MutableExecution("Different active parameters in the gradient comparison.")
-        details = _details(before, after, float("inf"))
-        if details["relative_l2"] is None or details["worst"] is None:
-            raise MutableExecution("A zero training gradient gives no control for this graph.")
-        result[name] = {k: details[k] for k in ("elements", "relative_l2", "worst")}
+    first = None
+    for index, after in enumerate(_training_gradients(model, graph, repeats=max(2, repeats))):
+        for name, before in (("device_dL", control), ("repeat_dL", first)):
+            if before is None:
+                continue
+            if before.keys() != after.keys() or any(t.shape != after[k].shape for k, t in before.items()):
+                raise MutableExecution("Different active parameters in the gradient comparison.")
+            details = _details(before, after, float("inf"))
+            if details["relative_l2"] is None or details["worst"] is None:
+                raise MutableExecution("A zero training gradient gives no control for this graph.")
+            if name not in result or details["worst"]["error"] > result[name]["worst"]["error"]:
+                result[name] = dict(repetition=index, elements=details["elements"], relative_l2=details["relative_l2"],
+                                    worst=details["worst"])
+        if first is None:
+            first = after
     return result
 
 

@@ -656,18 +656,20 @@ def test_training_gradients_are_checked_separately_from_force_outputs(monkeypatc
     original = benchmark._training_gradients
 
     def perturbed(*args, **kwargs):
-        result = original(*args, **kwargs)
-        if kwargs["repeat"]:
-            for grads in result:
+        for index, grads in enumerate(original(*args, **kwargs)):
+            if index == 2:
                 next(iter(grads.values())).view(-1)[2] += 1.
-        return result
+            yield grads
 
     monkeypatch.setattr(benchmark, "_training_gradients", perturbed)
-    report = assess(source, **opts, limits={"device_dL": 0.})
+    report = assess(source, **opts, repeats=3, limits={"device_dL": 0.})
     assert report["exceeded"] == ["device_dL"]
-    assert report["metrics"]["device_Fa"] == report["metrics"]["repeat_dL"] == 0.
+    assert report["metrics"]["device_Fa"] == 0.
+    assert report["metrics"]["device_dL"] == report["metrics"]["repeat_dL"] > 0
+    assert report["sample"]["training_gradients"]["repetitions"] == 3
     control = report["sample"]["training_gradients"]["device_dL"]
     assert control["frame"] == 1 and control["worst"]["index"] == 2 and control["relative_l2"] > 0
+    assert control["repetition"] == 2
     assert control["worst"]["name"] in _summary(report)
     assert source.training and all(p.grad is None for p in source.parameters())
     assert torch.equal(torch.get_rng_state(), before)

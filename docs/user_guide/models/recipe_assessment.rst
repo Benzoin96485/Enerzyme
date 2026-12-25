@@ -476,11 +476,28 @@ original frame, tensor name, flat index, both entries and
 requested probe. A supervised loss or a different scaling can give
 different gradients.
 
-The check runs outside the timed steps and needs no timing repetitions.
+The check runs outside the timed steps. On each graph it compares a
+single reference step with ``max(2, repeats)`` target steps and records
+the worst case, including its zero-based repetition. Repetitions are
+executions of one input. They do not increase the number of independent
+validation graphs. The default checks two steps without timing.
 Different active parameters, stochastic execution, changed buffers or a
 zero reference gradient leave the training comparison open. Matching
 random seeds on two devices does not establish identical dropout masks.
 The symmetry and label observations still use evaluation mode.
+
+For example, on the untrained ``weighted_paths.yaml`` above (seed 105)
+we held MD17 aspirin frames 0, 51, 100, 250 and 300 fixed. With a V100
+in FP32, 9 of 75 repetitions exceeded :math:`d=10^{-4}` against the
+first step of each frame (16 steps per frame, 15 comparisons).
+With the :doc:`channel contraction <recipe_irreps>` enabled, 19 of 75
+did. Deterministic PyTorch with ``CUBLAS_WORKSPACE_CONFIG=:4096:8``
+gave identical repeats in a shorter control (4 steps per frame). Yet
+8 of those 20 steps still exceeded that limit against the CPU. Casting
+the stored tensors to FP64 reduced the largest device and repeat
+discrepancies to :math:`2.3\times10^{-12}` and :math:`2.6\times10^{-12}`.
+The counts describe this run. Use them to decide which control to run
+next, never as failure probabilities on new geometries.
 
 Isolate the cost of acceleration
 ----------------------------------

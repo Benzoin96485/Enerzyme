@@ -334,7 +334,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             compare_pose(reference, ref, "device", worst_device)
             if gradients is not None and "reason" not in gradients:
                 try:
-                    comparisons = _compare_training_gradients(model, reference, graph)
+                    comparisons = _compare_training_gradients(model, reference, graph, repeats)
                 except MutableExecution as exc:
                     gradients = dict(frame=index, reason=str(exc))
                 else:
@@ -419,7 +419,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         result["reference_target"] = numerical_target(ref[0])
         result["device_witnesses"] = worst_device
     if gradients is not None:
-        result["training_gradients"] = gradients
+        result["training_gradients"] = dict(gradients, repetitions=max(2, repeats))
         if "reason" not in gradients:
             metrics.update({k: row["worst"]["error"] for k, row in gradients.items()})
     if mode == "md":
