@@ -252,6 +252,31 @@ Use :doc:`../models/recipe_devices` to investigate a changed edge set.
 Receiver tiling and cross-layer projection sharing cannot cross these
 boundaries.
 
+A single interval can instead carry the original FP64 displacement,
+distance, window and basis from the producer to the first interactions.
+
+.. code-block:: yaml
+
+   precision_spans:
+     - [pre_sequence.0.distance, pre_sequence.1.cutoff, pre_sequence.2.rbf, steps.0]
+
+This omits a rounding operation on the private branch. If
+:math:`g^*=(v^*,r^*,w^*,b^*)` and :math:`\Phi` denotes the selected
+interactions, the two arrangements compute
+
+.. math::
+
+   x_{\rm separate}&=\mathrm{round}_p\left(
+      \Phi_{64}(x,\mathrm{fp64}(\mathrm{round}_p(g^*)))\right),\\
+   x_{\rm joined}&=\mathrm{round}_p\left(\Phi_{64}(x,g^*)\right).
+
+The public outputs of the geometry layers, other readers and later
+interactions still receive :math:`\mathrm{round}_p(g^*)`. Both copies
+use the same selected pairs, including periodic translations. Only
+independent atom embeddings may intervene. A changed pair list or
+remapped radial field invalidates this connection. The example uses
+one continuous list. Separate lists retain the earlier rounding.
+
 **Measure accuracy and cost again on unseen inputs**
 
 In a controlled MD17 aspirin check, we forced several policies on
@@ -530,14 +555,42 @@ to test a checkpoint with scalar ``mean`` and ``std`` on MD17 arrays
        --repeats 12 --expected-calls 10000 --out local.json
 
 Pick two calibration frames bracketing the relevant edge counts. Keep
-holdouts separate. Each frame is one structure. The two endpoints and
+holdouts separate. By default each step uses one structure. The two endpoints and
 any ``--calibration-frames`` also participate in ``--auto-precision``
 if enabled. The same weighted mean square loss applies to precision
 selection, timing, gradient validation and holdout checks. The report
 records ``training_loss``. A forward pass cannot inspect a subsequent
 loss or optimizer step. Repeat calibration when you change the objective.
 
-For a minibatch, call ``compile_precision`` and ``calibrate_layers``
+Match the batch you intend to train on
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For a molecular dataset, ``--train-batch-size B`` makes **each index a
+batch start**. For example, ``--frame 0 --calibration-frames 8 16
+--holdout 24 32`` with size eight uses five disjoint batches.
+The first three participate in precision selection. The last two can
+veto it. Fusion is timed on the first batch unless a second edge count
+is also requested. The profile records the full frame lists under
+``frame_batches``. Overlapping or incomplete batches are rejected.
+This applies to ``--edge-frame`` as well.
+
+.. code-block:: bash
+
+   enerzyme calibrate --recipe example/compiler/two_hop_channels.yaml \
+       --checkpoint work/fast.pt --dataset work/aspirin.npz --device cuda \
+       --mode train --dtype float32 --train-batch-size 8 --frame 1206 \
+       --calibration-frames 1214 1222 --holdout 1230 1238 --loss E=.2 --loss Fa=1 \
+       --energy-scale std --energy-shift mean --auto-precision --algebra \
+       --expected-calls 3000 --repeats 5 --replay --out profile.json
+
+This uses the :ref:`paired training example <assessment-training-repeats>`.
+In ``assess``, list the individual frames instead. Its gradient and timing
+checks group the selected controls in dataset order with the same training
+collator, keeping the accuracy measurement per graph. Inspect
+``precision`` before using the profile. An unresolved selection supplies
+no verified plan. Check the chosen settings on new inputs.
+
+In Python, call ``compile_precision`` and ``calibrate_layers``
 with ``loss_weights={"E": .2, "Fa": 1.}`` and include label tensors
 in every input batch, already in model units. With ``stress=True``
 on a single cell, ``stress`` is also a valid loss field. Only requested

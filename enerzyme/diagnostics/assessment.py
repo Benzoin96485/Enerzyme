@@ -16,7 +16,7 @@ from ..certification.api import _resolve
 from ..certification.controls import _check_pair, _gaps, _pose, _probe
 from ..certification.frames import frames
 from ..certification.inputs import _real, molecular_graph, tensor_digest
-from .labels import graph_and_labels, label_arguments, model_targets, units
+from .labels import graph_and_labels, label_arguments, model_targets, training_batch, units
 
 
 # Keep the ordinary report short. An action-specific limit exposes just
@@ -261,23 +261,6 @@ def _periodic_graph(raw):
     return graph
 
 
-def _training_batch(rows):
-    """Keep labels separate from collated inputs and preserve the frame order."""
-    import torch
-
-    from .harness import pack_graphs
-
-    indices, graphs, terms = zip(*rows)
-    targets = None
-    if terms[0] is not None:
-        targets = []
-        for field in zip(*terms, strict=True):
-            key, weight, _ = field[0]
-            values = [y.reshape(1) if key == "E" else y for _, _, y in field]
-            targets.append((key, weight, torch.cat(values)))
-    return dict(frames=list(indices)), pack_graphs(graphs), targets
-
-
 def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof, witness,
              observables, loss_weights, check_batch, high, train_batch_size):
     import torch
@@ -375,7 +358,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             pending.append((index, graph, terms))
             step = len(pending) == train_batch_size
             if step:
-                ids, inputs_step, terms = _training_batch(pending)
+                ids, inputs_step, terms = training_batch(pending)
                 pending.clear()
         if step and gradients is not None and "failure" not in gradients:
             try:

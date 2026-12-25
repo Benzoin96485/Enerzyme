@@ -44,3 +44,20 @@ def model_targets(labels, weights, scale, shift, index):
         raise ValueError(f"Missing labels for the requested training loss at frame {index}.")
     # Subtract large energy offsets in FP64 before casting the residual target.
     return [(k, w, (labels[k] - (shift if k == "E" else 0.)) / scale) for k, w in weights.items()]
+
+
+def training_batch(rows):
+    """Keep labels separate from collated inputs and preserve the frame order."""
+    import torch
+
+    from .harness import pack_graphs
+
+    indices, graphs, terms = zip(*rows)
+    targets = None
+    if terms[0] is not None:
+        targets = []
+        for field in zip(*terms, strict=True):
+            key, weight, _ = field[0]
+            values = [y.reshape(1) if key == "E" else y for _, _, y in field]
+            targets.append((key, weight, torch.cat(values)))
+    return dict(frames=list(indices)), pack_graphs(graphs), targets

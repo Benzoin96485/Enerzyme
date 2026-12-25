@@ -24,7 +24,7 @@ from enerzyme.diagnostics.harness import (
     build, hcg_batch, make_batch, random_molecules, recipe_pipeline, role_probe_inputs,
     with_core_params,
 )
-from .labels import graph_and_labels, label_arguments, model_targets, units
+from .labels import graph_and_labels, label_arguments, model_targets, training_batch, units
 
 
 def _transfer(data, device, dtype):
@@ -48,11 +48,25 @@ def _config_pipeline(path, ff_id):
 
 
 def _dataset_batches(args, indices, dtype, targets):
-    for index, data in frames(args.dataset, indices, False, with_labels=True):
+    # Each CLI index is a batch start. Read in dataset order, collate
+    # local indices on CPU, then transfer the complete graph once.
+    size = args.train_batch_size
+    selected = [i for start in indices for i in range(start, start + size)]
+    pending = []
+    for index, data in frames(args.dataset, selected, False, with_labels=True):
         graph, labels = graph_and_labels(data, ("E", "Fa"), index)
-        batch = _transfer(graph, args.device, dtype)
+        terms = None
         if targets:
             terms = model_targets(labels, targets["mean_square"], targets["scale"], targets["shift"], index)
+        if size > 1:
+            pending.append((index, graph, terms))
+            if len(pending) < size:
+                continue
+            indices_in_batch, graph, terms = training_batch(pending)
+            index = indices_in_batch["frames"][0]
+            pending.clear()
+        batch = _transfer(graph, args.device, dtype)
+        if terms:
             batch.update({k: y for k, _, y in terms})
         yield index, batch
 
@@ -206,8 +220,10 @@ def main(argv=None):
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--atoms", type=int, default=64)
     source.add_argument("--hcg-frame", type=int, choices=range(7))
-    source.add_argument("--dataset", type=Path, help="XYZ, extended XYZ, graph JSON or JSON Lines")
+    source.add_argument("--dataset", type=Path, help="MD17 NPZ, XYZ, extended XYZ, graph JSON or JSON Lines")
     parser.add_argument("--frame", type=int, help="zero-based dataset index (default 0)")
+    parser.add_argument("--train-batch-size", type=int, default=1, metavar="N",
+                        help="treat each dataset index as the start of N consecutive training samples")
     parser.add_argument("--hcg-data", type=Path, help="path to the historical HcgC benchmark NPZ")
     parser.add_argument("--holdout", type=int, nargs="+", help="replay on separate dataset or HcgC frames")
     parser.add_argument("--edge-frame", type=int,
@@ -244,6 +260,8 @@ def main(argv=None):
 
 
 def _run(parser, args):
+    if args.train_batch_size < 1 or (args.train_batch_size > 1 and (not args.dataset or args.mode != "train")):
+        parser.error("Use a positive --train-batch-size and --dataset with --mode train for batches.")
     if args.loss and (not args.dataset or args.mode != "train"):
         parser.error("--loss requires --dataset and --mode train.")
     if not args.loss and (args.energy_scale != 1. or args.energy_shift != 0.):
@@ -288,6 +306,10 @@ def _run(parser, args):
     if index is not None and (min(requested) < 0 or len(set(requested)) != len(requested)
                               or (args.hcg_frame is not None and max(requested) >= 7)):
         parser.error("Use distinct in-range calibration and holdout indices.")
+    if args.train_batch_size > 1:
+        starts = sorted(requested)
+        if any(b - a < args.train_batch_size for a, b in zip(starts, starts[1:])):
+            parser.error("Use disjoint training batches for calibration and holdouts.")
     if args.holdout_seeds and (args.hcg_frame is not None or any(s < 0 or s == 25 for s in args.holdout_seeds)):
         parser.error("--holdout-seeds needs synthetic inputs and nonnegative seeds other than calibration seed 25")
     seeds = tuple(dict.fromkeys(args.calibration_seeds or ()))
@@ -325,6 +347,9 @@ def _run(parser, args):
         expected_calls=args.expected_calls,
     )
     budget = args.workspace_mib * 1024**2
+    if args.train_batch_size > 1:
+        report.update(train_batch_size=args.train_batch_size,
+                      frame_batches={i: list(range(i, i + args.train_batch_size)) for i in starts})
     layers = params = None
     if args.recipe:
         layers, params = recipe_pipeline(args.recipe)

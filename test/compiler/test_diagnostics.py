@@ -253,7 +253,8 @@ def test_calibration_and_diagnostics_with_checkpoint(tmp_path, monkeypatch):
             _run(monkeypatch, *bad)
 
 
-def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_replay(monkeypatch, tmp_path):
+@pytest.mark.parametrize("size", [1, 2])
+def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_replay(monkeypatch, tmp_path, size):
     import numpy as np
     from enerzyme.models.mp import calibration, precision
 
@@ -262,9 +263,9 @@ def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_re
     shift = float(2**36)
     model = load_model("schnet", init_seed=43, dtype=torch.float32)
     torch.save(dict(model_state_dict=model.state_dict(), mean=shift, std=3.), ckpt)
-    offsets = np.arange(1., 5.)
-    np.savez(data, z=_data()["Za"], R=np.tile(_data()["Ra"], (4, 1, 1)), E=shift + offsets,
-             F=np.broadcast_to(-offsets[:, None, None], (4, 3, 3)))
+    offsets = np.arange(1., 4 * size + 1)
+    np.savez(data, z=_data()["Za"], R=np.tile(_data()["Ra"], (4 * size, 1, 1)), E=shift + offsets,
+             F=np.broadcast_to(-offsets[:, None, None], (4 * size, 3, 3)))
     call = calibration._force_step
     seen = set()
 
@@ -272,19 +273,25 @@ def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_re
         assert not {"E", "Fa", "stress"} & fields.keys()
         (e, w1, energy), (f, w2, force) = targets
         assert (e, w1, f, w2) == ("E", .2, "Fa", 1.)
-        key = round(energy.item() * 3)
+        key = round(energy.flatten()[0].item() * 3)
         dtype = fields["Ra"].dtype
         assert energy.dtype == force.dtype == dtype
-        assert energy.item() == torch.tensor(key / 3, dtype=dtype).item()
-        assert (force == -energy).all()
+        expected = (torch.arange(key, key + size, dtype=torch.double) / 3).to(dtype)
+        assert torch.equal(energy.flatten(), expected)
+        assert torch.equal(force, -expected.repeat_interleave(3)[:, None].expand(-1, 3))
+        if size > 1:
+            seg = fields["batch_seg"]
+            assert torch.equal(seg, torch.arange(size).repeat_interleave(3))
+            assert torch.equal(seg[fields["idx_i"]], seg[fields["idx_j"]])
         seen.add((net.training, key, dtype))
         return call(net, fields, *args, targets=targets, **kwargs)
 
     monkeypatch.setattr(calibration, "_force_step", check)
     monkeypatch.setattr(precision, "_force_step", check)
     args = ["calibrate", "--only", "schnet", "--checkpoint", ckpt, "--dataset", data,
-            "--out", path, "--repeats", 3, "--mode", "train", "--frame", 2, "--edge-frame", 0,
-            "--algebra", "--auto-precision", "--calibration-frames", 1, "--holdout", 3, "--replay",
+            "--out", path, "--repeats", 3, "--mode", "train", "--frame", 2*size, "--edge-frame", 0,
+            "--train-batch-size", size, "--algebra", "--auto-precision", "--calibration-frames", size,
+            "--holdout", 3*size, "--replay",
             "--tolerance", .005, "--loss", "Fa=1", "--loss", "E=.2",
             "--energy-scale", "std", "--energy-shift", "mean"]
     assert _run(monkeypatch, *args) == 0
@@ -292,14 +299,17 @@ def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_re
     loss = {"mean_square": {"E": .2, "Fa": 1.}}
     assert result["training_loss"] == dict(loss, scale=3., shift=shift)
     assert result["edge_controls"]["training_loss"] == result["precision"]["schnet"]["training_loss"] == loss
-    assert result["precision"]["schnet"]["calibration_frames"] == [2, 1, 0]
-    assert result["holdout"]["schnet"]["3"]["verified"] and result["replay"]["schnet"]["verified"]
-    for check in (result["holdout"]["schnet"]["3"], result["replay"]["schnet"]):
+    assert result["precision"]["schnet"]["calibration_frames"] == [2*size, size, 0]
+    if size > 1:
+        assert result["train_batch_size"] == size
+        assert result["frame_batches"] == {"0": [0, 1], "2": [2, 3], "4": [4, 5], "6": [6, 7]}
+    for check in (result["holdout"]["schnet"][str(3*size)], result["replay"]["schnet"]):
+        assert check["verified"]
         controls = check["float64_controls"]
         assert controls["float64_repeat"]["tolerance"] == 1e-8
         for key in ("plain_vs_float64", "candidate_vs_float64"):
             assert controls[key]["gradients_elementwise"] <= controls[key]["tolerance"] == .005
-    assert seen == {(True, k, t) for k in range(1, 5) for t in [torch.float, torch.double]}
+    assert seen == {(True, k, t) for k in range(1, 4*size+1, size) for t in [torch.float, torch.double]}
 
 
 def test_supervised_calibration_rejects_missing_or_invalid_targets(monkeypatch, tmp_path):
@@ -308,6 +318,10 @@ def test_supervised_calibration_rejects_missing_or_invalid_targets(monkeypatch, 
     start = ["calibrate", "--only", "schnet", "--out", out, "--repeats", 3]
     args = [*start, "--mode", "train", "--dataset", src]
     for bad in [(*start, "--loss", "E=1"), (*start, "--dataset", src, "--loss", "E=1"),
+                (*args, "--train-batch-size", 0), (*start, "--mode", "train", "--train-batch-size", 2),
+                (*start, "--dataset", src, "--train-batch-size", 2),
+                (*args, "--train-batch-size", 2, "--holdout", 1), (*args, "--train-batch-size", 3),
+                (*args, "--train-batch-size", 2, "--loss", "E=1"),
                 (*args, "--loss", "Fa=1"), (*args, "--loss", "E=1", "--holdout", 1),
                 (*args, "--loss", "E=1", "--loss", "E=2"), (*args, "--loss", "E=0"),
                 (*args, "--loss", "E=1", "--energy-scale", "std"), (*args, "--energy-shift", 1)]:
