@@ -22,12 +22,40 @@ def fixed_controls(model, data, actions, *, seed, fields, autocast_dtype):
         return _probe(model, data, actions, seed=seed, fields=fields, autocast_dtype=autocast_dtype)[0]
 
 
+def _pose(model, args, q, autocast_dtype=None, *, require_double=False):
+    """Align observations for a molecule or a single right-deformed cell."""
+    import torch
+
+    from ..models.mp.recipe.precision_report import _aligned, _evaluate
+
+    if "cell" not in args:
+        return _evaluate(model, args, q, autocast_dtype, require_double=require_double)
+    from ..models.mp.stress import energy_forces_stress
+
+    out = energy_forces_stress(model, args)
+    e, f = _aligned(out, args["Ra"].shape, q, require_double=require_double)
+    stress = out["stress"].detach().cpu().double()
+    if not torch.isfinite(stress).all():
+        raise ValueError("Nonfinite periodic stress.")
+    return e, f, q @ stress @ q.T
+
+
+def _gaps(base, other):
+    from ..models.mp.recipe.precision_report import _distance
+    from ._dyadic import distance_upper
+
+    errors = _distance(*base[:2], *other[:2])
+    if len(base) == 3:
+        errors += (distance_upper(base[2].flatten(), other[2].flatten()),)
+    return errors
+
+
 def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=None, rotate=False,
            monitor=None, witness=None):
     """Evaluate one graph inside the caller's fixed execution context."""
     import torch
 
-    from ..models.mp.recipe.precision_report import _distance, _evaluate, _format, _prepare
+    from ..models.mp.recipe.precision_report import _format, _prepare
 
     eye = torch.eye(3, dtype=torch.double)
     fmt = _format(model)
@@ -37,13 +65,13 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
         args = _prepare(graph, *fmt, q)
         if monitor is not None:
             monitor(label, args)
-        return _evaluate(model, args, q, autocast_dtype)
+        return _pose(model, args, q, autocast_dtype)
 
     def observe(label, graph, q=eye, inverse=None):
-        e, f = evaluate(label, graph, q)
+        e, f, *extra = evaluate(label, graph, q)
         if inverse is not None:
             f = f[:, inverse]
-        delta = _distance(*base, e, f)
+        delta = _gaps(base, (e, f, *extra))
         if not all(map(math.isfinite, delta)):
             raise ValueError(f"Non-finite difference in {label} control.")
         if witness is not None and label != "repeat":
@@ -54,7 +82,7 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
             if not witness or rank > witness["rank"]:
                 witness.update(rank=rank, base=data, transformed=graph, q=q,
                                inverse=inverse, residual=f - base[1], action=label)
-        results[label] = {k: v for k, v in zip(("E", "Fa"), delta) if k in fields}
+        results[label] = {k: v for k, v in zip(("E", "Fa", "stress"), delta) if k in fields}
 
     base = evaluate("identity", data, eye)
     observe("repeat", data)

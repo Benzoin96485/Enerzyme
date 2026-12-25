@@ -63,7 +63,7 @@ def _prepare(data, device, dtype, q):
     prepared = {}
     for k, x in data.items():
         if torch.is_tensor(x):
-            if q is not None and k in ("Ra", "offsets"):
+            if q is not None and k in ("Ra", "offsets", "cell"):
                 x = x.detach().cpu().double() @ q
             prepared[k] = x.to(device=device, dtype=dtype if x.is_floating_point() else x.dtype)
         else:

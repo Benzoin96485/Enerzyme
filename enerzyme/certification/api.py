@@ -116,7 +116,7 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
                     and layers.policy is None and layers.recipe_search is None)
         if transfer:
             model = _source_view(model)
-        report = analyze_symmetry(model, assume_spherical_activation=assume_spherical_activation,
+        report = analyze_symmetry(model, stress="stress" in fields, assume_spherical_activation=assume_spherical_activation,
                                   bound_spherical_products=bound_spherical_products,
                                   spherical_radius=spherical_radius, frame_min_length=frame_min_length)
     actions = GROUPS[group] + (("permutation",) if permutation else ())
@@ -518,8 +518,9 @@ def _evaluate(model, data, method, control, /, *, loading=None, symmetry="SO(3)"
         fields = (observables,) if isinstance(observables, str) else tuple(observables)
     except TypeError:
         raise ValueError("Select E, Fa or both.") from None
-    if not fields or any(k not in ("E", "Fa") for k in fields) or len(set(fields)) != len(fields):
-        raise ValueError("Select E, Fa or both.")
+    supported = ("E", "Fa", "stress") if method == "static" else ("E", "Fa")
+    if not fields or any(k not in supported for k in fields) or len(set(fields)) != len(fields):
+        raise ValueError("Select distinct observables from " + ", ".join(supported) + ".")
     if method == "vjp" and fields != ("Fa",):
         raise ValueError("The vjp method evaluates only reverse arithmetic for Fa.")
     limits = _tolerances(fields, tolerance)

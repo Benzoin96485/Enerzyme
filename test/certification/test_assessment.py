@@ -535,3 +535,67 @@ def test_label_stream_keeps_unprobed_errors_and_separates_each_control(tmp_path)
     for bad in ([3, 3], [4], [], [-1], [True]):
         with pytest.raises(ValueError, match="control_indices"):
             assess(EXAMPLE, dataset=frames, all_frames=True, control_indices=bad)
+
+
+def test_periodic_assessment_measures_tensor_labels_and_rotates_the_cell(tmp_path, monkeypatch, capsys):
+    from enerzyme.models.mp.stress import energy_forces_stress
+    from enerzyme.data.neighbor_list import cutoff_neighbor_list
+
+    model = load_model(EXAMPLE, init_seed=6, dtype=torch.double)
+    weights = tmp_path / "stress.pt"
+    torch.save({"model": model.state_dict()}, weights)
+    cell = np.array([[6.25, .4, -.3], [.0, 6., .25], [.0, -.2, 7.5]])
+    x = np.array(WATER["Ra"])
+    x[2] += cell[0]
+    i, j, images = cutoff_neighbor_list(x, 5.1, cell, True)
+    graph = molecular_graph(dict(WATER, Ra=x, idx_i=i, idx_j=j, offsets=images))
+    sample = dict(graph, cell=torch.tensor(cell))
+    full = energy_forces_stress(model, sample)
+    scale = 2.5
+    y = full["stress"].detach().numpy() * scale
+    assert np.max(np.abs(y)) > 1e-7
+    file = tmp_path / "periodic.npz"
+    labels = np.stack([y, y.copy()])
+    labels[1, 0, 1] += .9
+    np.savez(file, cell=cell, z=WATER["Za"], R=[x, x], stress=labels)
+    opts = dict(dataset=file, checkpoint=weights, dtype=torch.double, graph_radius=5.1, stress=True,
+                energy_scale=scale, energy_shift=7., all_frames=True, control_indices=[0])
+    r = assess(EXAMPLE, **opts, reference_device="cpu", repeats=1, limits={"stress_mae": .04})
+    assert r["status"] == "fail" and r["exceeded"] == ["stress_mae"]
+    assert r["sample"]["label_witnesses"]["stress"] == dict(frame=1, component="xy", error=pytest.approx(-.9))
+    assert r["metrics"]["stress_mae"] == pytest.approx(.05)
+    assert r["metrics"]["device_stress"] == r["metrics"]["repeat_stress"] == 0.
+    assert r["metrics"]["symmetry_stress"] < 1e-10 and r["metrics"]["median_ms"] > 0.
+    assert r["contracts"]["stress"]["status"] == "certified"
+    assert "stress" in r["sample"]["control_maxima"]["rotation"]
+    static = certify(model, observables=["stress"])
+    assert static.checks["stress"]["status"] == "certified"
+    with pytest.raises(ValueError, match="observables"):
+        certify(model, graph, method="sampled", observables=["stress"])
+    monkeypatch.setattr(sys, "argv", ["enerzyme", "assess", str(EXAMPLE), "--json", "--dataset", str(file),
+                                      "--stress", "--dtype", "float32", "--compare-fp64", "--graph-radius", "5.1"])
+    assert main() == 0
+    data = json.loads(capsys.readouterr().out)
+    assert "symmetry_stress" in data["metrics"] and "stress_mae" not in data["metrics"]
+    assert "fp64_control" in data["sample"]
+
+
+def test_periodic_assessment_preserves_full_cells_and_checks_explicit_images():
+    from enerzyme.diagnostics import compare_assessments
+
+    graph = molecular_graph(WATER)
+    with pytest.raises(ValueError, match="cell"):
+        assess(EXAMPLE, dataset=graph, stress=True)
+    with pytest.raises(ValueError, match="fully periodic"):
+        assess(EXAMPLE, dataset=dict(graph, cell=np.eye(3), pbc=[1, 0, 1]), stress=True)
+    with pytest.raises(ValueError, match="cell"):
+        assess(EXAMPLE, dataset=dict(WATER, cell=np.eye(3)), stress=True)
+    a = dict(graph, cell=np.eye(3) * 12)
+    b = dict(a, cell=np.eye(3) * 13)
+    ref = assess(EXAMPLE, dataset=a, stress=True, dtype=torch.double)
+    test = assess(EXAMPLE, dataset=b, stress=True, dtype=torch.double)
+    with pytest.raises(ValueError, match="graphs_sha256"):
+        compare_assessments(ref, test)
+    assert test["metrics"]["symmetry_stress"] < 1e-10
+    with pytest.raises(ValueError, match="stress label"):
+        assess(EXAMPLE, dataset=dict(a, stress=np.zeros(6)), stress=True)

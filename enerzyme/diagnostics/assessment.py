@@ -12,7 +12,7 @@ from statistics import median
 
 from ..certification import certify
 from ..certification.api import _resolve
-from ..certification.controls import _probe
+from ..certification.controls import _gaps, _pose, _probe
 from ..certification.frames import frames
 from ..certification.inputs import _real, molecular_graph, tensor_digest
 
@@ -20,6 +20,7 @@ from ..certification.inputs import _real, molecular_graph, tensor_digest
 METRICS = (
     "energy_mae_per_atom", "force_mae", "symmetry_E", "symmetry_Fa", "repeat_E", "repeat_Fa", "cutoff_flips",
     "contact_work", "contact_dF", "median_ms", "incremental_peak_mib", "device_E", "device_Fa",
+    "stress_mae", "symmetry_stress", "repeat_stress", "device_stress",
 )
 
 
@@ -113,7 +114,7 @@ def _explain_force(model, witness, scale):
     """Separate input rounding from execution on one observed force pair."""
     import torch
 
-    from ..models.mp.recipe.precision_report import _evaluate, _fixed_execution, _format, _prepare, _promoted
+    from ..models.mp.recipe.precision_report import _fixed_execution, _format, _prepare, _promoted
 
     high, _ = _promoted(model)
     fmt, wide = _format(model), _format(high)
@@ -123,7 +124,7 @@ def _explain_force(model, witness, scale):
             args = _prepare(_prepare(graph, *fmt, q), *wide, None)
         else:
             args = _prepare(graph, *wide, q)
-        return _evaluate(high, args, q, require_double=True)[1]
+        return _pose(high, args, q, require_double=True)[1]
 
     def difference(rounded):
         a = evaluate(witness["base"], torch.eye(3, dtype=torch.double), rounded)
@@ -152,7 +153,8 @@ def _explain_force(model, witness, scale):
                 scope="One force pair with stored coefficients. Vector contributions can cancel.")
 
 
-def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference_device, proof, compare_fp64):
+def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference_device, proof,
+             compare_fp64, observables):
     """One tensor and RNG integrity check for the entire stream of observations."""
     import torch
 
@@ -181,7 +183,8 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         # A final digest alone misses a parameter modified and restored in place.
         versions = [(t, t._version) for m in models for t in (*m.parameters(), *m.buffers()) if not t.is_inference()]
         witness = {} if compare_fp64 else None
-        report, metrics = _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof, witness)
+        report, metrics = _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode,
+                                   reference, proof, witness, observables)
         if witness is not None:
             report["fp64_control"] = _explain_force(model, witness, scale)
         if any(t._version != version for t, version in versions):
@@ -228,12 +231,30 @@ def _record_controls(maxima, controls, index, scale, force):
                     worst[field].update(atoms=size, reference_norm=reference)
 
 
-def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof, witness):
+def _periodic_graph(raw):
+    """Attach an explicit 3D cell to a graph with known Cartesian offsets."""
+    import torch
+
+    from ..models.mp.stress import _validate_stress_batch
+
+    if raw.get("cell") is None or not {"idx_i", "idx_j", "offsets"} <= raw.keys():
+        raise ValueError("Stress needs a cell and --graph-radius or explicit edges with Cartesian offsets.")
+    cell = _real(raw.pop("cell"), "cell")
+    pbc = torch.as_tensor(raw.pop("pbc", True), device="cpu")
+    if pbc.shape not in ((), (3,)) or not (pbc == 1).all():
+        raise ValueError("Stress requires a fully periodic cell.")
+    graph = molecular_graph(raw)
+    graph.update(cell=cell, pbc=torch.ones(3, dtype=torch.bool))
+    _validate_stress_batch(graph)
+    return graph
+
+
+def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof, witness, observables):
     import torch
 
     from ..models.mp.precision_identity import numerical_target
     from ..models.mp.fusion import direct_range
-    from ..models.mp.recipe.precision_report import _distance, _dtypes, _evaluate, _format, _prepare
+    from ..models.mp.recipe.precision_report import _dtypes, _format, _prepare
     from ..models.mp.recipe.symmetry import GROUPS
     from ..models.mp.recipe.continuity import input_pair_consumers
     from ..models.mp.recipe.contacts import requires_cell
@@ -241,7 +262,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
 
     device, dtype = _format(model)
     maxima, metrics, timings = {}, {}, []
-    errors = {"E": 0., "Fa": 0.}
+    errors = dict.fromkeys(observables, 0.)
     n, atoms, count = 0, 0, 0
     inputs, targets = sha256(), sha256()
     fields = None
@@ -258,9 +279,9 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         if not isinstance(sample, dict):
             raise ValueError("Provide graph mappings with Ra and Za and optional E and Fa labels.")
         raw = dict(sample)
-        labels = {k: _real(raw.pop(k), k) for k in ("E", "Fa") if k in raw}
-        graph = molecular_graph(raw)
-        if needs_cell and graph["offsets"].any():
+        labels = {k: _real(raw.pop(k), k) for k in observables if k in raw}
+        graph = _periodic_graph(raw) if "stress" in observables else molecular_graph(raw)
+        if needs_cell and "cell" not in graph and graph["offsets"].any():
             raise ValueError("This model reads the cell or PBC flags. Image offsets alone cannot describe the input.")
         if check_pairs and "idx_i" in raw and incomplete is None and not _complete_pairs(graph):
             incomplete = index
@@ -277,34 +298,41 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
 
                 view = _source_view(model) if "layer_transfers" in proof.checks.get("rewrites", {}) else model
                 probe = _gradient_probe(view, graph, index, scale)
-            controls, (energy, force) = _probe(
-                model, graph, GROUPS[symmetry] + ("permutation",), seed=(419 + index) % 2**32, rotate=True,
+            controls, predictions = _probe(
+                model, graph, GROUPS[symmetry] + ("permutation",), seed=(419 + index) % 2**32, rotate=True, fields=observables,
                 monitor=monitor.start(index, graph) if monitor else None, witness=witness,
             )
             if witness is not None and witness["base"] is graph:
                 witness["frame"] = index
+            force = predictions[1]
             _record_controls(maxima, controls, index, scale, force)
             nonzero += int(force.any())
             checked += 1
             checked_pairs += len(graph["idx_i"])
         else:
-            energy, force = _evaluate(model, _prepare(graph, device, dtype, eye), eye)
+            predictions = _pose(model, _prepare(graph, device, dtype, eye), eye)
         if check and ref is not None:
             args = _prepare(graph, *ref, eye)
             if monitor:
                 monitor("reference_device", args)
-            other = _evaluate(reference, args, eye)
-            for name, delta in zip(("device_E", "device_Fa"), _distance(energy, force, *other), strict=True):
+            other = _pose(reference, args, eye)
+            for field, delta in zip(observables, _gaps(predictions, other), strict=True):
+                name = "device_" + field
                 if name not in metrics or delta * scale > metrics[name]:
                     metrics[name] = delta * scale
                     worst_device[name] = index
+        energy, force = predictions[:2]
         for key, y in labels.items():
-            if (key == "E" and y.numel() != 1) or (key == "Fa" and y.shape != (size, 3)):
+            if ((key == "E" and y.numel() != 1) or (key == "Fa" and y.shape != (size, 3))
+                    or (key == "stress" and y.shape != (3, 3))):
                 raise ValueError(f"Wrong {key} label shape at frame {index}.")
             if not initialized:
                 if energy.numel() != 1:
                     raise ValueError("Label errors require one energy and force prediction per graph.")
-                value = energy[0] * scale + shift if key == "E" else force[0] * scale
+                if key == "E":
+                    value = energy[0] * scale + shift
+                else:
+                    value = (force[0] if key == "Fa" else predictions[2]) * scale
                 # Average absolute error per atom in each structure, then over structures.
                 residual = (value - y).flatten() / (size if key == "E" else 1)
                 errors[key] += float(residual.abs().sum())
@@ -313,6 +341,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                     worst_labels[key] = dict(frame=index, error=float(residual[k]))
                     if key == "Fa":
                         worst_labels[key].update(atom=k // 3, axis="xyz"[k % 3])
+                    elif key == "stress":
+                        worst_labels[key].update(component="xyz"[k // 3] + "xyz"[k % 3])
         targets.update(tensor_digest(labels.items()).encode())
         if check and repeats:
             net = _benchmark_copy(model, mode) if mode == "train" else model
@@ -328,8 +358,10 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             metrics["energy_mae_per_atom"] = errors["E"] / n
         if "Fa" in fields:
             metrics["force_mae"] = errors["Fa"] / (3 * atoms)
+        if "stress" in fields:
+            metrics["stress_mae"] = errors["stress"] / (9 * n)
     witnesses = {}
-    for field in ("E", "Fa"):
+    for field in observables:
         metrics[f"repeat_{field}"] = maxima["repeat"][field]["value"]
         action = max((k for k in maxima if k != "repeat"), key=lambda k: maxima[k][field]["value"])
         key = f"symmetry_{field}"
@@ -391,7 +423,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
            ff_id="FF01", block_backend=None, dtype=None, device=None, weights="inference", test_mode=False,
            symmetry="E(3)", trajectory=None, cutoff=None, graph_radius=None, max_neighbors=None, max_probes=None,
            energy_scale=1., energy_shift=0., repeats=0, mode="frozen", limits=None, reference_device=None,
-           compare_fp64=False):
+           compare_fp64=False, stress=False):
     """Assess one fixed design in evaluation mode and return a compact JSON-compatible report.
 
     Accept a model, preset name, YAML file or definition mapping. All requested
@@ -408,6 +440,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     graphs without changing precision or rebuilding coefficient tables.
     compare_fp64 replays the largest force discrepancy on two pairs of
     FP64 inputs to distinguish input rounding from execution differences.
+    stress requests all nine components of the homogeneous strain derivative
+    per unit volume for one fully periodic cell per graph.
     """
     from ..models.mp.calibration import _copy_model
     from ..models.mp.recipe import explain_continuity
@@ -417,6 +451,9 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     if torch.is_inference_mode_enabled() and (dataset is not None or trajectory is not None):
         raise ValueError("Measuring forces requires leaving torch.inference_mode().")
 
+    if type(stress) is not bool:
+        raise ValueError("stress must be boolean.")
+    observables = ("E", "Fa", "stress") if stress else ("E", "Fa")
     if type(compare_fp64) is not bool or compare_fp64 and dataset is None:
         raise ValueError("Use a boolean compare_fp64 with a dataset.")
     if symmetry not in ("E(3)", "SE(3)"):
@@ -468,8 +505,10 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     if (not all(type(x) in (int, float) and math.isfinite(x) for x in (energy_scale, energy_shift))
             or energy_scale <= 0):
         raise ValueError("Use a positive finite scale and finite shift, or a checkpoint with scalar std and mean.")
-    compiled = hasattr(model, "block_recipe") or getattr(model, "recipe_spec", None) is not None
-    proof = certify(model, symmetry=symmetry, permutation=True, gradient_consistency=True, verify_rewrites=compiled)
+    compiled = (hasattr(model, "block_recipe") or getattr(model, "recipe_spec", None) is not None
+                or getattr(model, "layer_plan", None) is not None)
+    proof = certify(model, symmetry=symmetry, observables=observables, permutation=True,
+                    gradient_consistency=True, verify_rewrites=compiled)
     params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     weights_source = proof.metadata.setdefault("weights", "caller supplied")
     report = dict(schema=1, model=proof.metadata, trainable_parameters=params, symmetry=symmetry,
@@ -493,10 +532,10 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     if dataset is not None:
         initialized = weights_source.startswith("untrained")
         stream = frames(dataset, indices, all_frames, with_labels=True, graph_radius=graph_radius,
-                        allow_images=not requires_cell(model))
+                        allow_images=stress or not requires_cell(model), stress=stress)
         report["sample"], values = _samples(
             model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
-            initialized, repeats, mode, reference_device, proof, compare_fp64,
+            initialized, repeats, mode, reference_device, proof, compare_fp64, observables,
         )
         report["sample"]["control_indices"] = control_indices
         if external is None and boundary.get("input_pair_consumers") and "first_noncomplete_graph" in report["sample"]:
@@ -582,6 +621,8 @@ def add_arguments(subparsers):
     parser.add_argument("--control-frames", nargs="+", type=int, metavar="I",
                         help="limit transformations, device comparisons and timing to these selected frame indices")
     parser.add_argument("--reference-device", help="also compare identical weights at the original pose on this device")
+    parser.add_argument("--stress", action="store_true",
+                        help="include the full stress tensor of a single periodic cell in every check and timed step")
     parser.add_argument("--compare-fp64", action="store_true",
                         help="separate input and execution errors on the worst FP32 force control")
     parser.add_argument("--baseline", type=Path, help="compare with a saved assessment using the same limits and inputs")
@@ -673,7 +714,7 @@ def run(args):
             graph_radius=args.graph_radius, max_probes=args.max_probes, control_indices=args.control_frames,
             energy_scale=args.energy_scale, energy_shift=args.energy_shift,
             repeats=args.repeats, mode=args.mode, reference_device=args.reference_device, compare_fp64=args.compare_fp64,
-            limits=_limits(args.limit, METRICS),
+            limits=_limits(args.limit, METRICS), stress=args.stress,
         )
         if args.baseline:
             baseline = json.loads(args.baseline.read_text(encoding="utf8"))

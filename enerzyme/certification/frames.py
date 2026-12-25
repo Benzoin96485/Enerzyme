@@ -11,7 +11,7 @@ from .inputs import molecular_graph
 from .journal import _decode, _digest
 
 
-def _npz_graphs(path, sparse):
+def _npz_graphs(path, sparse, stress=False):
     """Read MD17 coordinates or a periodic cell with an explicit graph radius."""
     import numpy as np
 
@@ -25,7 +25,10 @@ def _npz_graphs(path, sparse):
         if xyz.ndim != 3 or xyz.shape[1:] != (z.size, 3) or z.ndim != 1:
             raise ValueError("Use R[frames, atoms, 3] and z[atoms].")
         labels = {}
-        for key, dest, shape in (("E", "E", (len(xyz),)), ("F", "Fa", xyz.shape)):
+        shapes = [("E", "E", (len(xyz),)), ("F", "Fa", xyz.shape)]
+        if stress:
+            shapes.append(("stress", "stress", (len(xyz), 3, 3)))
+        for key, dest, shape in shapes:
             if key in d:
                 y = d[key]
                 if key == "E" and y.shape == (len(xyz), 1):
@@ -37,10 +40,10 @@ def _npz_graphs(path, sparse):
             yield dict(Ra=positions, Za=z, **box, **{k: v[i] for k, v in labels.items()})
 
 
-def _read(path, with_labels=False, sparse=False):
+def _read(path, with_labels=False, sparse=False, stress=False):
     suffix = path.suffix.lower()
     if suffix == ".npz" and with_labels:
-        yield from _npz_graphs(path, sparse)
+        yield from _npz_graphs(path, sparse, stress)
     elif suffix == ".json":
         frames = json.loads(path.read_text())
         yield from frames if isinstance(frames, list) else [frames]
@@ -63,6 +66,10 @@ def _read(path, with_labels=False, sparse=False):
                 for name, key in (("energy", "E"), ("forces", "Fa")):
                     if name in atoms.calc.results:
                         frame[key] = atoms.calc.results[name]
+                if stress and "stress" in atoms.calc.results:
+                    from ase.stress import voigt_6_to_full_3x3_stress
+                    value = atoms.calc.results["stress"]
+                    frame["stress"] = voigt_6_to_full_3x3_stress(value) if value.shape == (6,) else value
             if "charge" in atoms.info:
                 frame["Q"] = atoms.info["charge"]
             for key in ("multiplicity", "spin"):
@@ -82,7 +89,7 @@ def _read(path, with_labels=False, sparse=False):
         raise ValueError("Use XYZ, extended XYZ, graph JSON or JSON Lines.")
 
 
-def _radius_graph(frame, radius, allow_images):
+def _radius_graph(frame, radius, allow_images, stress=False):
     """Build only selected graphs, before casting coordinates or aligning frames."""
     import numpy as np
 
@@ -100,10 +107,12 @@ def _radius_graph(frame, radius, allow_images):
     if not allow_images and pbc.any():
         raise ValueError("This model reads the cell or PBC flags. Image offsets alone cannot describe the input.")
     i, j, offsets = cutoff_neighbor_list(_real(data["Ra"], "Ra").numpy(), radius, cell, pbc)
+    if stress:
+        data.update(cell=cell, pbc=pbc)
     return dict(data, idx_i=i, idx_j=j, offsets=offsets)
 
 
-def frames(path, selected, all_frames, *, with_labels=False, graph_radius=None, allow_images=True):
+def frames(path, selected, all_frames, *, with_labels=False, graph_radius=None, allow_images=True, stress=False):
     """Read in dataset order without materializing the trajectory."""
     if path is None:
         raise ValueError("Select --dataset for numerical analysis.")
@@ -116,11 +125,12 @@ def frames(path, selected, all_frames, *, with_labels=False, graph_radius=None, 
     seen = False
     if isinstance(path, dict):
         path = [path]
-    source = _read(Path(path), with_labels, graph_radius is not None) if isinstance(path, (str, PathLike)) else path
+    source = (_read(Path(path), with_labels, graph_radius is not None, stress)
+              if isinstance(path, (str, PathLike)) else path)
     for index, frame in enumerate(source):
         seen = True
         if all_frames or index in pending:
-            yield index, frame if graph_radius is None else _radius_graph(frame, graph_radius, allow_images)
+            yield index, frame if graph_radius is None else _radius_graph(frame, graph_radius, allow_images, stress)
             pending.discard(index)
         if not all_frames and not pending:
             return

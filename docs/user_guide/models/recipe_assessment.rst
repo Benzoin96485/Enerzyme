@@ -34,6 +34,15 @@ verified regions. A change to a descriptor invalidates the transfer.
 Dynamic dispatch and mixed precision need separate evidence. See
 :doc:`../operations/receiver_execution` for the memory schedules.
 
+For a named Core that still runs its native implementation,
+``native_layers`` checks just the static layer plan. It uses the
+registered adapter as a trusted description of which fields each
+projection consumes, checks the paths and shared weights on the live
+model, and installs no new blocks on that model. It provides no proof
+of an arbitrary native Python implementation. Changing a projection,
+its activation, the schedule or a hook can invalidate the evidence.
+Reassess the deployed model after an edit.
+
 How much checking is enough?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -418,6 +427,60 @@ For periodic inputs the built-in probe needs a finite list radius for
 these terms. Models reading the cell or PBC flags directly require
 a callback that includes those fields. Image offsets alone cannot
 represent, for example, a volume-dependent tail correction.
+
+Include periodic stress
+-----------------------
+
+A force check can miss an error in the derivative with respect to the
+cell. For a fully periodic structure use the same graph, cell and image
+vectors for the energy, force and stress checks.
+
+.. code-block:: bash
+
+   enerzyme assess my_crystal.yaml --checkpoint trained.pt \
+       --dataset crystal.npz --all-frames --graph-radius 5 --stress \
+       --device cuda --reference-device cpu --repeats 10 \
+       --limit stress_mae=1e-4 --limit device_stress=1e-5
+
+Use one cell at a time. Supply a fixed ``cell[3,3]`` for NPZ, or a
+cell per structure in graph JSON or extended XYZ. Choose the list
+radius to cover the potential. Explicit graphs need both endpoints
+and a Cartesian ``offsets[edges,3]`` array, including zero rows.
+For label errors, supply ``stress[frames,3,3]`` in NPZ, one ``stress``
+matrix per JSON frame, or an ASE stress in extended XYZ. Use positive
+tension and energy per volume, for example eV/Å³. ``--energy-scale``
+multiplies stress by the energy factor, with length units held fixed.
+A constant energy shift has no derivative.
+
+For Cartesian positions :math:`R`, cell :math:`C` and Cartesian image
+vectors :math:`D` stored as rows, apply the same right deformation
+:math:`I+\epsilon` to all three arrays at fixed edge indices. Then
+
+.. math::
+
+   \sigma = \frac{1}{|\det C|}\frac{\partial E}{\partial\epsilon}
+     = \frac{-R^\mathsf{T} F + C^\mathsf{T}\partial_C E
+               + D^\mathsf{T}\partial_D E}{|\det C|}.
+
+The partial derivatives treat the three arrays as independent, even
+if the image vectors were first computed from the cell. This counts
+the image derivative once. ``stress_mae`` averages absolute component
+errors over all nine entries and all selected frames. Symmetry,
+repeat and device comparisons use the largest Frobenius difference
+on the control frames. Under an orthogonal transformation :math:`Q`
+the expected tensor is :math:`Q\sigma Q^\mathsf{T}`. No symmetry of
+the stress matrix is imposed.
+
+Use ``assess(model, stress=True, ...)`` in Python. For evaluation alone
+call ``energy_forces_stress(model, batch)`` from ``enerzyme.models.mp.stress``
+with gradients enabled. A standard terminal force layer can share the
+energy reverse pass across all three derivatives. Hooks or a custom
+force layer keep the original call. Set ``model.train()`` to propagate
+a loss through the derivatives. For a custom force predictor the formula
+assumes that its forces equal :math:`-\partial_R E`. Check this condition
+before interpreting stress. The separate ``certify`` command accepts stress
+only in its static contract. Neither the local derivative nor the contract
+establishes continuity across a change of neighbors.
 
 Use the result in a workflow
 -----------------------------

@@ -142,10 +142,20 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
     if mode == "train":
         net.train()
     batch = _prepare(data, device, dtype, torch.eye(3, dtype=torch.double))
+    periodic = "cell" in batch
+    if periodic:
+        from ..models.mp.calibration import _force_step, _step_fields
+
+        batch = _step_fields(batch, True)
     devices = [device.index] if device.type == "cuda" else []
     samples = []
 
     def run():
+        if periodic:
+            if net.training:
+                net.zero_grad(set_to_none=True)
+            out = _force_step(net, batch, True)
+            return out["E"].detach(), out["Fa"].detach(), out["stress"].detach()
         return force_step(net, batch)
 
     with torch.enable_grad(), torch.random.fork_rng(devices=devices), _construction(seed):
@@ -154,13 +164,13 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
                 torch.cuda.manual_seed(seed)
         meta = None if compact else _metadata(net, data)
         memory = {}
-        median, peak, (energy, forces) = measure_steps(
+        median, peak, (energy, forces, *extra) = measure_steps(
             run, device, repeats, warmup=warmup, samples=samples, memory_stats=memory,
         )
         grads = [p.grad for p in net.parameters() if p.grad is not None]
         if mode == "train" and not grads:
             raise ValueError("The training probe produced no parameter gradients.")
-        if not all(torch.isfinite(x).all() for x in (energy, forces, *grads)):
+        if not all(torch.isfinite(x).all() for x in (energy, forces, *extra, *grads)):
             raise ValueError("Non-finite benchmark outputs or gradients.")
         if compact:
             return dict(median_ms=median, **memory)
