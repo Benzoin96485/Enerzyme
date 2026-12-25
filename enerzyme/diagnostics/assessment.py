@@ -92,7 +92,24 @@ class _CutoffMonitor:
                     scope="first strict cutoff on the supplied candidates")
 
 
-def _samples(model, dataset, indices, all_frames, symmetry, scale, shift, initialized, repeats, mode, reference_device):
+def _gradient_probe(model, graph, frame, scale):
+    """Explain one conditional force path without a full Jacobian sweep."""
+    from ..certification.api import _response
+
+    probe = _response(model, graph, ("Fa",))
+    result = dict(frame=frame, status=probe.status,
+                  scope="Omitted terms on one CPU FP64 source branch in reported force units")
+    if probe.status == "diagnostic":
+        check = probe.checks["Fa"]
+        result.update(omitted_Fa=scale * check["gap"], sites=check["sites"], held_poles=check["held_poles"],
+                      kinds=sorted({site["kind"] for site in probe.evidence["sites"]}))
+    else:
+        result["reason"] = probe.evidence["reason"]
+    return result
+
+
+def _samples(model, dataset, indices, all_frames, symmetry, scale, shift, initialized, repeats, mode, reference_device,
+             proof):
     """One tensor and RNG integrity check for the entire stream of observations."""
     import torch
 
@@ -115,13 +132,13 @@ def _samples(model, dataset, indices, all_frames, symmetry, scale, shift, initia
         # A final digest alone misses a parameter modified and restored in place.
         versions = [(t, t._version) for m in models for t in (*m.parameters(), *m.buffers()) if not t.is_inference()]
         result = _observe(model, frames(dataset, indices, all_frames, with_labels=True), symmetry, scale, shift,
-                          initialized, repeats, mode, reference)
+                          initialized, repeats, mode, reference, proof)
         if any(t._version != version for t, version in versions):
             raise ValueError("Model tensors were mutated during assessment.")
         return result
 
 
-def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference):
+def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof):
     import torch
 
     from ..models.mp.precision_identity import numerical_target
@@ -140,6 +157,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     ref = _format(reference) if reference is not None else None
     prefix = direct_range(model) if not hasattr(model, "precision_input_dtype") else None
     monitor = _CutoffMonitor(prefix) if prefix else None
+    probe = None
     for index, sample in stream:
         if not isinstance(sample, dict):
             raise ValueError("Provide graph mappings with Ra and Za and optional E and Fa labels.")
@@ -149,6 +167,11 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         size = len(graph["Za"])
         if fields is None:
             fields = sorted(labels)
+            if proof.evidence.get("gradient_consistency") == "conditional":
+                from ..certification.api import _source_view
+
+                view = _source_view(model) if "layer_transfers" in proof.checks.get("rewrites", {}) else model
+                probe = _gradient_probe(view, graph, index, scale)
         if fields != sorted(labels):
             raise ValueError("Provide the same labels for every selected frame.")
         inputs.update(f"{index}/".encode())
@@ -208,6 +231,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                   labels=fields, labels_sha256=targets.hexdigest() if fields else None,
                   label_errors="untrained" if initialized else "measured" if fields else "unavailable",
                   symmetry_witnesses=maxima, target=numerical_target(device), **_dtypes(model, (device, dtype)))
+    if probe is not None:
+        result["gradient_probe"] = probe
     if monitor and count:
         metrics["cutoff_flips"] = monitor.maximum
         result["neighborhood"] = monitor.report()
@@ -322,7 +347,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, checkpoint=N
         initialized = weights_source.startswith("untrained")
         report["sample"], values = _samples(
             model, dataset, indices, all_frames, symmetry, energy_scale, energy_shift, initialized, repeats, mode,
-            reference_device,
+            reference_device, proof,
         )
         metrics.update(values)
     if not all(map(math.isfinite, metrics.values())):
@@ -432,6 +457,10 @@ def _summary(report):
         data = report["sample"]
         lines.append(f"{data['frames']} graph(s)  {data['target']['device']}  {data['dtype']}  "
                      f"label errors {data['label_errors']}")
+        if "gradient_probe" in data:
+            probe = data["gradient_probe"]
+            lines.append(f"Frame {probe['frame']}  CPU FP64 omitted force response  "
+                         + (f"{probe['omitted_Fa']:.5g}" if "omitted_Fa" in probe else probe["reason"]))
     if report["metrics"]:
         lines.append("  ".join(f"{k}={v:.5g}" for k, v in report["metrics"].items()))
     if "comparison" in report:

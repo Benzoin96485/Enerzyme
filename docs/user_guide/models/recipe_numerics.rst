@@ -30,6 +30,13 @@ For a supported model whose derivative contract is conditional, try
    for site in result["sites"]:
        print(site["kind"], site["force_term"], site["product_envelope"])
 
+The two high-level commands (``assess`` and ``certify --method response``)
+use vector–Jacobian products only. Use ``jacobians=False`` for the same
+fast path in Python. With the default ``jacobians=True`` the low-level
+function also forms the per-site norms for ``product_envelope``. These
+require additional coordinate sweeps and are optional for measuring
+the actual correction.
+
 The diagnostic checks that the instrumented energy and force equal the
 ordinary outputs. It also checks the partial derivative against the
 returned force. The force with the measured response restored is

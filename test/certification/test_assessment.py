@@ -278,3 +278,24 @@ def test_near_cutoff_precision_can_change_the_graph_despite_safe_window():
     assert witness["before"] < 5. == witness["after"]
     assert high["status"] == "pass" and high["metrics"]["cutoff_flips"] == 0
     assert high["sample"]["neighborhood"]["witness"] is None
+
+
+def test_first_conditional_force_probe_reuses_the_stream_and_skips_jacobians(monkeypatch):
+    from enerzyme.models.mp.recipe import response
+
+    def skipped(*_):
+        raise AssertionError("Full coordinate Jacobians have no role in a force gap.")
+
+    monkeypatch.setattr(response, "_jacobian_norm", skipped)
+    model = load_model("equiformer", block_backend="recipe", init_seed=105)
+    from enerzyme.models.mp.fusion import compile_layers
+
+    source = certify(model, WATER, method="response")
+    assert source.status == "diagnostic" and "product_envelope" not in source.evidence
+    compile_layers(model)
+    report = assess(model, dataset=iter([WATER] * 3), indices=[1, 2], energy_scale=3.)
+    probe = report["sample"]["gradient_probe"]
+    assert report["sample"]["frames"] == 2 and probe["frame"] == 1
+    assert probe["kinds"] == ["detached_max"] and probe["held_poles"] == 0
+    assert probe["omitted_Fa"] == 3 * source.checks["Fa"]["gap"]
+    assert "gradient_consistency" in report["review"]

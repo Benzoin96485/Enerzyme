@@ -81,14 +81,16 @@ def _receivers(core, layers):
     _require(type(actual) is ReceiverPlan and not layers.projections and layers.recipe_search is None,
              "Incompatible receiver plan.")
     expected = ReceiverPlan(core, actual.limit, actual.retain)
+    _require(vars(actual).keys() == vars(expected).keys(), "Overridden receiver plan.")
     _require(actual.radial == expected.radial, "Different deferred radial provider.")
     for (path, left), (key, right) in zip(actual.regions, expected.regions, strict=True):
-        _require(path == key and type(left) is Region and all(
+        _require(path == key and type(left) is Region and vars(left).keys() == vars(right).keys() and all(
             _same(getattr(left, k), getattr(right, k)) for k in ("roles", "taps", "extra", "edge_extra")
         ), "Different receiver endpoints, transfer slots or node taps.")
         for name in ("before", "body", "after"):
             a, b = getattr(left, name), getattr(right, name)
-            _require(type(a) is Call and _same(a.fields, b.fields), "Different receiver stage inputs.")
+            _require(type(a) is Call and vars(a).keys() == vars(b).keys() and _same(a.fields, b.fields),
+                     "Different receiver stage inputs.")
             _match(a.fn, b.fn)
     return dict(expected.describe(), scope="checked FX cuts, assuming complete receiver neighborhoods")
 
@@ -96,6 +98,7 @@ def _receivers(core, layers):
 def validate(core, layers, static):
     """Validate the declared layer moves, conditional on each runtime guard."""
     _require(type(layers) is fusion.LayerPlan and can_inline(core), "Invalid layer plan or instrumented Core.")
+    _require(vars(layers).keys() == fusion.LayerPlan.__dataclass_fields__.keys(), "Overridden layer plan.")
     result = {}
     if layers.receiver_plan is not None:
         result["receivers"] = _receivers(core, layers)

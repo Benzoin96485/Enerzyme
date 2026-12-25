@@ -93,6 +93,15 @@ def _precision(bits):
         yield
 
 
+def _source_view(model):
+    """Read a validated static plan's source on the same parameter owners."""
+    from copy import copy
+
+    view = copy(model)
+    view.layer_plan = None
+    return view
+
+
 def _static(model, fields, group, *, assume_spherical_activation=False, permutation=False,
             gradient_consistency=False, verify_rewrites=False, bound_spherical_products=False,
             spherical_radius=None, frame_min_length=None):
@@ -101,6 +110,12 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
     from ..models.mp.recipe.symmetry import GROUPS
 
     with _LOCK:
+        layers = getattr(model, "layer_plan", None)
+        proof = analyze_rewrites(model, layers=layers) if verify_rewrites else None
+        transfer = (proof is not None and proof["status"] == "certified" and "layer_transfers" in proof
+                    and layers.policy is None and layers.recipe_search is None)
+        if transfer:
+            model = _source_view(model)
         report = analyze_symmetry(model, assume_spherical_activation=assume_spherical_activation,
                                   bound_spherical_products=bound_spherical_products,
                                   spherical_radius=spherical_radius, frame_min_length=frame_min_length)
@@ -135,19 +150,25 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
             checks["gradient_consistency"] = dict(status="undetermined", reason=str(error))
         else:
             checks["gradient_consistency"] = dict(status="certified")
+    assumptions = list(report["assumptions"])
     if verify_rewrites:
-        proof = evidence["rewrites"] = analyze_rewrites(model, layers=getattr(model, "layer_plan", None))
+        evidence["rewrites"] = proof
         try:
             require_rewrites(proof)
         except ValueError as error:
             checks["rewrites"] = dict(status="undetermined", reason=str(error))
         else:
             checks["rewrites"] = dict(status="certified")
+            assumptions.extend(proof["assumptions"])
+            if transfer:
+                checks["rewrites"]["layer_transfers"] = sorted(proof["layer_transfers"])
+                assumptions.append("Source checks transfer through the checked static layer plan under its runtime "
+                                   "guards, including complete receiver neighborhoods when tiled.")
     status = _overall(checks) if report["outputs"] else "unsupported"
     if "unsupported" in report:
         evidence["reason"] = report["unsupported"]
     return CertificationReport("static", status, f"{group} source rules in real arithmetic, ideal tables",
-                               checks, evidence, list(report["assumptions"]))
+                               checks, evidence, assumptions)
 
 
 def _overall(checks):
@@ -349,7 +370,7 @@ def _response(model, data, fields, *, direction=None, step=None, seed=None):
     try:
         target = cpu_source(model)
         with _fixed_execution(models=(target,)):
-            evidence = measure_force_response(target, data, direction=direction, step=step)
+            evidence = measure_force_response(target, data, direction=direction, step=step, jacobians=False)
     except (ValueError, NotImplementedError) as error:
         return CertificationReport("response", "unsupported", scope, evidence=dict(reason=str(error)),
                                    assumptions=assumptions)

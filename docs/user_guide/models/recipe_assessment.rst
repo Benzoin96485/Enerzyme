@@ -27,6 +27,13 @@ that transforms with the input are stronger conditions than an actual
 FP32 deployment provides. Use ``--symmetry 'SE(3)'`` when the task allows
 a distinction between mirror images. The default ``E(3)`` includes inversion.
 
+For a recipe with a compiled layer plan, a transfer of these contracts
+requires checking the actual lowered operations, layer descriptors and
+runtime guards. See ``contracts.rewrites.layer_transfers`` for the
+verified regions. A change to a descriptor invalidates the transfer.
+Dynamic dispatch and mixed precision need separate evidence. See
+:doc:`../operations/receiver_execution` for the memory schedules.
+
 A specific design decision
 --------------------------
 
@@ -78,6 +85,62 @@ denominator too. Tapering the values alone can leave a changing set of
 keys in the denominator. With an external neighbor cap, add
 ``--max-neighbors K`` to the static check to flag possible replacements
 inside the cutoff. See :doc:`recipe_continuity_sources`.
+
+What happened after training
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The source checkout includes two fixed versions of that block in
+:file:`example/compiler/exchange_unwindowed.yaml` and
+:file:`example/compiler/exchange_windowed.yaml`. Both use 32 channels,
+24 radial features, the same block twice and 4,929 trainable parameters.
+With separate initializations the window and the weights could both
+change. For this comparison each pair started with identical parameter
+tensors and used the same minibatches.
+
+Both designs passed the E(3), permutation and force wiring checks. On
+MD17 aspirin the unwindowed model exceeded a preselected
+:math:`10^{-5}` kcal/mol contact work limit in all three training runs.
+The windowed model passed that limit in all three. Both had 80 isolated
+crossings out of 80 at 5 Å on the same consecutive held-out frames.
+
+.. list-table:: Medians across seeds 2026, 2027 and 2028
+   :header-rows: 1
+
+   * - Measurement
+     - Without window
+     - With window
+   * - Held-out energy MAE (kcal/mol per atom)
+     - 0.155
+     - 0.0845
+   * - Held-out force MAE (kcal/mol/Å)
+     - 6.32
+     - 5.13
+   * - Largest contact work residual (kcal/mol)
+     - 2.50
+     - 2.41e-13
+   * - Largest force change at the finer probe (kcal/mol/Å)
+     - 8.82
+     - 5.19e-5
+   * - Frozen energy and force step (ms)
+     - 2.03
+     - 2.49
+   * - Force loss and backward pass (ms)
+     - 4.19
+     - 5.18
+
+Here the window improved both errors at a cost of about 23% per frozen
+step. It did not reduce every numerical residual. For example, the
+median maximum force difference under symmetry controls went from
+9.33e-4 to 9.56e-4 kcal/mol/Å. These are results on one molecule.
+A tighter application budget for force error would change the verdict.
+
+Each model trained for 3,000 AdamW updates on 950 structures. Validation
+used 50 others and selected checkpoints by force MAE. The first 256
+frames were reserved for label errors and contacts. The timing used
+20 repetitions on each of frames 0, 64, 128 and 192 on a V100 in FP32,
+before the cutoff kernel changes, with no CUDA Graph replay. See the
+`experiment and commands <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/uno_real_contacts.md>`_
+for the exact split, units and reproduction steps.
 
 Measure what matters to the application
 ---------------------------------------
@@ -133,6 +196,41 @@ coordinates, splits, time step and compute budget for your task.
   across devices. Both use your requested units. Inspect
   ``sample.device_witnesses`` for the worst frames. Only the target named
   by ``--device`` contributes to the timing.
+* **Missing force terms.** If the force contract is conditional,
+  ``sample.gradient_probe`` inspects the first selected graph in a CPU
+  FP64 source copy. For a detached value :math:`q(R)` it evaluates the
+  omitted term :math:`-s(\partial q/\partial R)^T(\partial E/\partial q)`.
+  Several sites are processed in reverse order, including their effect on
+  earlier sites. ``omitted_Fa`` is the Frobenius norm of their sum in
+  the requested force units. Unsupported paths report a reason. A single
+  branch leaves the contract open. For interpolation also inspect the
+  number of singular rows held fixed (``held_poles``).
+
+  For example, on the first original MD17 aspirin frame, seed 105 in
+  :file:`enerzyme/config/recipes/sparse_attention.yaml`, changing only the
+  denominator constant from :math:`10^{-12}` to :math:`10^{-2}` changed
+  this norm from :math:`3.08\times 10^{-12}` to :math:`0.0304` in model
+  units. The same static warning calls for different levels of attention
+  in the two cases. For a slope check use :doc:`recipe_numerics`.
+* **Discrete graph changes.** For an unmodified initial Distance and
+  RangeSeparation pair with a strict cutoff, ``cutoff_flips`` is the
+  largest number of directed rows that changed membership in one
+  comparison on one frame. The monitor compares input conversion to
+  the supplied FP64 coordinates on CPU. It also compares the rotation,
+  translation, inversion when requested and the optional reference
+  device to the original target pose. For two distance arrays it counts
+  :math:`\sum_e |\mathbf{1}_{d_e<r_c}-\mathbf{1}_{d'_e<r_c}|`.
+  ``sample.neighborhood`` reports totals by comparison and one witness.
+  It sees only supplied candidates. It cannot recover an edge dropped
+  before the model, or certify inner caps and subgraphs. An empty list
+  or unsupported geometry leaves this measurement unavailable.
+
+  For example, a pair separated by :math:`5-10^{-8}` Å is inside a 5 Å
+  radius in FP64. Converting the coordinates 0 and :math:`5-10^{-8}` to
+  FP32 puts the pair exactly at 5 Å, changing both directed rows. A
+  taper can still make the energy and force effects negligible. Set
+  ``--limit cutoff_flips=0`` only when preserving membership itself
+  matters. Inspect symmetry errors and probe physical crossings separately.
 * **Topology.** Use a separate trajectory NPZ with unwrapped ``R``,
   ``z`` and optionally a fixed three-dimensional ``cell`` in row vectors.
   The tool finds crossings along straight segments between frames,
@@ -228,7 +326,8 @@ individual verdicts first. The comparison has no aggregate score.
 
 The helper rejects changes of limits, neighbor cap, graphs, labels,
 timing mode, target, reference target or precision. Use one comparison per
-target. Match training effort, reference units and data provenance independently. A speedup on a V100 needs a fresh
+target. Match training effort, reference units and data provenance
+independently. A speedup on a V100 needs a fresh
 measurement on another GPU. An out-of-memory result is a capacity limit.
 
 On 256 held-out aspirin frames the same EquFlashV2 checkpoint gave
