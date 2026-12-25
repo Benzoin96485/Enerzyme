@@ -89,16 +89,16 @@ def wigner_D(
     _check_lmax(lval)
     alpha, beta, gamma = torch.broadcast_tensors(alpha, beta, gamma)
     if input_swapped is None:
-        return _wigner_block(lval, alpha, beta, gamma)
+        return _wigner_block(lval, torch.stack((alpha, beta, gamma)))
     # D(R A) = D(A R^{-1})^T for the self-inverse chart change A.
-    return _wigner_block(lval, -gamma, -beta, -alpha, input_swapped).transpose(-2, -1)
+    return _wigner_block(lval, torch.stack((-gamma, -beta, -alpha)), input_swapped).transpose(-2, -1)
 
 
-def _wigner_block(lval, alpha, beta, gamma, swapped=None):
-    J = _matrix(lval, alpha)
-    Xa = z_rot_mat(alpha, lval)
-    Xb = z_rot_mat(beta, lval)
-    Xc = z_rot_mat(gamma, lval)
+def _wigner_block(lval, angles, swapped=None):
+    J = _matrix(lval, angles)
+    # Each Euler factor uses the same frequencies and index sets. Keep the
+    # three independent rows together through the trigonometry and scatters.
+    Xa, Xb, Xc = z_rot_mat(angles, lval).unbind(0)
     block = Xa @ J @ Xb @ J @ Xc
     if swapped is not None:
         # The chart change is A = -J_1, an involution. Its degree-l
@@ -151,7 +151,7 @@ def wigner_from_rotation_matrix(
     swapped = edge_rot_mat[:, 1:2, 1:2].abs() > 0.95
     x, y, z = edge_rot_mat.unbind(1)
     frame = torch.where(swapped, torch.stack((y, x, -z), dim=1), edge_rot_mat)
-    alpha, beta, gamma = rotation_matrix_to_euler(frame)
+    angles = torch.stack(rotation_matrix_to_euler(frame))
     size = (end_lmax + 1) ** 2 - start_lmax**2
     # Pad columns only. Concatenating rows avoids repeatedly materializing a
     # full [edges, size, size] matrix for each small degree block.
@@ -159,9 +159,9 @@ def wigner_from_rotation_matrix(
     offset = 0
     for lval in range(start_lmax, end_lmax + 1):
         if lval == 0 and end_lmax:
-            block = edge_rot_mat.new_ones((len(alpha), 1, 1))
+            block = edge_rot_mat.new_ones((len(frame), 1, 1))
         else:
-            block = _wigner_block(lval, alpha, beta, gamma, swapped)
+            block = _wigner_block(lval, angles, swapped)
         sz = block.shape[-1]
         rows.append(torch.nn.functional.pad(block, (offset, size - offset - sz)))
         offset += sz

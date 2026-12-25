@@ -130,6 +130,34 @@ The 23,558 atoms gave 1,194,232 to 1,194,332 directed image pairs. Each entry gi
 
 When the upstream calculation ran out of GPU memory, we checked its outputs separately with tensors saved on the host. There is no timing ratio against an out-of-memory result. The largest absolute force differences for the smaller tile were 4.8e−6, 3.7e−6 and 5.7e−5 in model units in table order. On a separate 2,489-atom protein-only graph with 104,030 pairs, the untiled steps took 20, 38 and 202 ms, with 934, 3,755 and 3,121 MiB incremental peaks. The protein-only graph and solvated box have different densities. These points illustrate resource use, without fitting a scaling exponent.
 
+## Check the same operator in different networks
+
+For each degree the real Wigner matrix is
+$D_\ell=Z_\ell(\alpha)J_\ell Z_\ell(\beta)J_\ell Z_\ell(\gamma)$.
+The three $Z$ factors share their frequency and index vectors. Stacking the angles
+lets one sine, cosine and pair of indexed writes produce all three factors.
+The matrix product, coordinate charts and degree tables stay unchanged.
+
+We compared sequential and stacked factors in the same loaded FP32 models
+(seed 43) in A–B–B–A order with three warmups per block. The six definitions were
+`attention_so2`, EquiformerV2, EquiformerV3, eSEN, eSCN and `so2_transport`.
+Entries are medians of six ratios of complete step times (sequential / stacked).
+Force training includes the parameter backward pass. Coordinates and edges
+are already on the device.
+
+| System | V100 frozen | V100 training | CPU frozen | CPU training |
+| --- | ---: | ---: | ---: | ---: |
+| Aspirin, 21 atoms | 1.06 | 1.06 | 1.02 | 1.02 |
+| Catcher, 148 atoms | 1.05 | 1.05 | 1.00 | 1.00 |
+
+CPU outputs and gradients matched exactly in these runs. On V100 the largest
+absolute force component differences for the two stacked blocks were 6.0e−7
+and 5.4e−7, compared with 7.2e−7 on a repeat of the sequential block.
+The largest parameter gradient difference divided by one plus the absolute
+reference entry was 3.77e−4, compared with 3.71e−4 on the repeat.
+The largest additional peak allocation was 2.61 MiB.
+These are observations on individual initializations, without a portable speed guarantee.
+
 ## Test changing neighbor lists
 
 ```bash

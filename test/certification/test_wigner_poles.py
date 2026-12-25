@@ -61,6 +61,22 @@ def test_regular_euler_path_and_empty_edges():
     assert wigner_from_rotation_matrix(frame[:0], 3).shape == (0, 16, 16)
 
 
+def test_euler_factors_share_indices_across_broadcast_axes():
+    from enerzyme.models.mp.equivariant.rotation.wigner_jd import _Jd, z_rot_mat
+
+    a = torch.tensor([-.7, .4], dtype=torch.float64, requires_grad=True)
+    b = torch.tensor([.1, .2, 1.4], dtype=torch.float64, requires_grad=True)
+    c = torch.tensor(-.9, dtype=torch.float64, requires_grad=True)
+    actual = wigner_D(3, a[:, None], b, c)
+    x, y, z = (z_rot_mat(t, 3) for t in (a[:, None], b, c))
+    j = _Jd[3].to(c)
+    reference = x @ j @ y @ j @ z
+    torch.testing.assert_close(actual, reference, rtol=1e-13, atol=1e-13)
+    weight = torch.linspace(-1., 1., actual.numel(), dtype=c.dtype).view_as(actual)
+    torch.testing.assert_close(torch.autograd.grad(actual, (a, b, c), weight),
+                               torch.autograd.grad(reference, (a, b, c), weight))
+
+
 @pytest.mark.parametrize("architecture", ["escn", "esen", "equiformer_v2", "equiformer_v3", "dpa4"])
 def test_axial_doublet_forces_and_force_loss(architecture):
     from enerzyme.models.presets import default_params
