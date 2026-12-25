@@ -23,6 +23,7 @@ METRICS = (
     "contact_work", "contact_dF", "median_ms", "incremental_peak_mib", "device_E", "device_Fa",
     "stress_mae", "symmetry_stress", "repeat_stress", "device_stress",
     "kernel_E", "kernel_Fa", "kernel_stress",
+    "device_dL", "repeat_dL",
 )
 
 
@@ -256,11 +257,11 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
 
     from ..models.mp.precision_identity import numerical_target
     from ..models.mp.fusion import direct_range
-    from ..models.mp.recipe.precision_report import _dtypes, _format, _prepare
+    from ..models.mp.recipe.precision_report import MutableExecution, _dtypes, _format, _prepare
     from ..models.mp.recipe.symmetry import GROUPS
     from ..models.mp.recipe.continuity import input_pair_consumers
     from ..models.mp.recipe.contacts import requires_cell
-    from .benchmark import _benchmark_copy, _measure
+    from .benchmark import _benchmark_copy, _compare_training_gradients, _measure
 
     from ..models.mp.nn.md_kernels import md_inference_kernels
 
@@ -271,6 +272,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     inputs, targets = sha256(), sha256()
     fields = None
     worst_device, worst_labels, worst_kernel = {}, {}, {}
+    gradients = {} if mode == "train" and reference is not None else None
     ref = _format(reference) if reference is not None else None
     prefix = direct_range(model) if not hasattr(model, "precision_input_dtype") else None
     monitor = _CutoffMonitor(prefix) if prefix else None
@@ -330,6 +332,15 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             predictions = _pose(model, _prepare(graph, device, dtype, eye), eye)
         if check and ref is not None:
             compare_pose(reference, ref, "device", worst_device)
+            if gradients is not None and "reason" not in gradients:
+                try:
+                    comparisons = _compare_training_gradients(model, reference, graph)
+                except MutableExecution as exc:
+                    gradients = dict(frame=index, reason=str(exc))
+                else:
+                    for k, row in comparisons.items():
+                        if k not in gradients or row["worst"]["error"] > gradients[k]["worst"]["error"]:
+                            gradients[k] = dict(frame=index, **row)
         if check and mode == "md":
             with md_inference_kernels(False):
                 compare_pose(model, (device, dtype), "kernel", worst_kernel)
@@ -407,6 +418,10 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     if ref is not None:
         result["reference_target"] = numerical_target(ref[0])
         result["device_witnesses"] = worst_device
+    if gradients is not None:
+        result["training_gradients"] = gradients
+        if "reason" not in gradients:
+            metrics.update({k: row["worst"]["error"] for k, row in gradients.items()})
     if mode == "md":
         result["kernel_witnesses"] = worst_kernel
     if timings:
@@ -464,6 +479,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     conversion. For a Core using the original list this declares its boundary.
     reference_device evaluates a copy of the same tensors on the same
     graphs without changing precision or rebuilding coefficient tables.
+    In train mode, that comparison also checks gradients of a fixed
+    energy and force loss on private training copies of each control.
     compare_fp64 replays the largest force discrepancy on two pairs of
     FP64 inputs to distinguish input rounding from execution differences.
     stress requests all nine components of the homogeneous strain derivative
@@ -571,6 +588,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                 initialized, repeats, mode, reference_device, proof, compare_fp64, observables,
             )
         report["sample"]["control_indices"] = control_indices
+        if "reason" in report["sample"].get("training_gradients", {}):
+            missing.append("training_gradients")
         if external is None and boundary.get("input_pair_consumers") and "first_noncomplete_graph" in report["sample"]:
             missing.append("input_pair_coverage")
         metrics.update(values)
@@ -670,7 +689,8 @@ def add_arguments(subparsers):
                         help="add a number or checkpoint mean to scaled total E")
     parser.add_argument("--repeats", type=int, default=0, help="enable synchronized per-graph timing")
     parser.add_argument("--mode", choices=("frozen", "eval", "train", "md"), default="frozen",
-                        help="md compares frozen inference with MD kernels enabled and disabled")
+                        help="md compares frozen inference with MD kernels enabled and disabled. "
+                             "train with --reference-device also compares parameter gradients")
     parser.add_argument("--limit", action="append", default=[], metavar="METRIC=VALUE",
                         help="absolute upper limit for one of " + ", ".join(METRICS))
     parser.add_argument("--require-pass", action="store_true", help="return 1 for a failed or incomplete check")
@@ -709,6 +729,15 @@ def _summary(report):
                      f"force difference {worst['value']:.5g}  original norm {worst['reference_norm']:.5g}")
         if "median_speedup" in data.get("timing", {}):
             lines.append(f"  MD kernels  median paired speedup {data['timing']['median_speedup']:.3f}x")
+        if "training_gradients" in data:
+            rows = data["training_gradients"]
+            if "reason" in rows:
+                lines.append(f"  Training comparison unavailable on frame {rows['frame']}  {rows['reason']}")
+            else:
+                g = rows["device_dL"]
+                worst = g["worst"]
+                lines.append(f"  Training gradient  frame {g['frame']}  {worst['name']}[{worst['index']}]  "
+                             f"relative L2 on this frame {g['relative_l2']:.5g}")
         if "fp64_control" in data:
             split = data["fp64_control"]
             lines.append(f"  FP64 residual {split['promoted']:.5g}  input rounding {split['input_rounding']:.5g}  "

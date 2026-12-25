@@ -376,6 +376,8 @@ def test_first_conditional_force_probe_reuses_the_stream_and_skips_jacobians(mon
     assert probe["kinds"] == ["detached_max"] and probe["held_poles"] == 0
     assert probe["omitted_Fa"] == 3 * source.checks["Fa"]["gap"]
     assert "gradient_consistency" in report["review"]
+    issues = report["contracts"]["gradient_consistency"]["issues"]
+    assert issues[0]["kind"] == "detached_max" and issues[0]["occurrences"] > 0
     from enerzyme.diagnostics.assessment import _summary
 
     assert "softmax_receiver" in _summary(report)
@@ -636,3 +638,55 @@ def test_md_kernel_stress_uses_the_same_periodic_inputs():
     report = assess(design(), dataset=dict(WATER, cell=8 * np.eye(3)), graph_radius=5.1, mode="md", stress=True)
     assert report["metrics"]["kernel_stress"] == 0.
     assert report["sample"]["kernel_witnesses"]["kernel_stress"] == 0
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_training_gradients_are_checked_separately_from_force_outputs(monkeypatch, periodic):
+    from importlib import import_module
+    benchmark = import_module("enerzyme.diagnostics.benchmark")
+    from enerzyme.diagnostics.assessment import _summary
+
+    graph = dict(WATER, cell=8 * np.eye(3)) if periodic else WATER
+    source = load_model(EXAMPLE, init_seed=23, dtype=torch.float64).train()
+    opts = dict(dataset=[graph, graph], mode="train", reference_device="cpu", control_indices=[1],
+                all_frames=True, stress=periodic, graph_radius=5.1 if periodic else None)
+    before = torch.get_rng_state()
+    baseline = assess(source, **opts)
+    assert baseline["metrics"]["repeat_dL"] == baseline["metrics"]["device_dL"] == 0.
+    original = benchmark._training_gradients
+
+    def perturbed(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if kwargs["repeat"]:
+            for grads in result:
+                next(iter(grads.values())).view(-1)[2] += 1.
+        return result
+
+    monkeypatch.setattr(benchmark, "_training_gradients", perturbed)
+    report = assess(source, **opts, limits={"device_dL": 0.})
+    assert report["exceeded"] == ["device_dL"]
+    assert report["metrics"]["device_Fa"] == report["metrics"]["repeat_dL"] == 0.
+    control = report["sample"]["training_gradients"]["device_dL"]
+    assert control["frame"] == 1 and control["worst"]["index"] == 2 and control["relative_l2"] > 0
+    assert control["worst"]["name"] in _summary(report)
+    assert source.training and all(p.grad is None for p in source.parameters())
+    assert torch.equal(torch.get_rng_state(), before)
+
+
+def test_independent_training_masks_leave_comparison_open(monkeypatch):
+    from enerzyme.models.mp import calibration
+
+    orig = calibration._force_step
+
+    def stochastic(model, *args, **kwargs):
+        if model.training:
+            torch.rand(1)
+        return orig(model, *args, **kwargs)
+
+    monkeypatch.setattr(calibration, "_force_step", stochastic)
+    state = torch.get_rng_state()
+    report = assess(design(), dataset=WATER, mode="train", reference_device="cpu")
+    assert "training_gradients" in report["missing"] and report["status"] == "review"
+    assert "device_dL" not in report["metrics"]
+    assert "random" in report["sample"]["training_gradients"]["reason"]
+    assert torch.equal(torch.get_rng_state(), state)

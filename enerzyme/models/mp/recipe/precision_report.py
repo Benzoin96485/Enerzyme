@@ -294,6 +294,10 @@ def _validate_graph(data):
         raise ValueError("Expected one fixed graph with gradients enabled and no unhandled geometry.")
 
 
+class MutableExecution(ValueError):
+    """A stochastic or stateful evaluation cannot serve as a fixed control."""
+
+
 @contextmanager
 def _fixed_execution(*formats, models=()):
     from ....certification.inputs import model_digest
@@ -307,14 +311,14 @@ def _fixed_execution(*formats, models=()):
             fingerprints = [(m, model_digest(m)) for m in models if isinstance(m, torch.nn.Module)]
             yield tuple(digest for _, digest in fingerprints)
             if any(model_digest(m) != digest for m, digest in fingerprints):
-                raise ValueError("Model tensors changed during a fixed execution.")
+                raise MutableExecution("Model tensors changed during a fixed execution.")
             try:
                 np.testing.assert_equal(numpy, np.random.get_state(legacy=False))
             except AssertionError:
-                raise ValueError("The evaluated program consumes NumPy random numbers.") from None
+                raise MutableExecution("The evaluated program consumes NumPy random numbers.") from None
             if (py != random.getstate() or not torch.equal(cpu, torch.get_rng_state())
                     or any(not torch.equal(state, torch.cuda.get_rng_state(d)) for d, state in states.items())):
-                raise ValueError("The evaluated program consumes random numbers.")
+                raise MutableExecution("The evaluated program consumes random numbers.")
         finally:
             random.setstate(py)
             np.random.set_state(numpy)

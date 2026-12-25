@@ -197,6 +197,8 @@ def test_tied_and_ablated_schedule(backend):
 
 
 def test_source_violation_reaches_the_energy_and_force():
+    from enerzyme.diagnostics import assess
+
     spec = _entry("painn")["build_params"]["recipe"]
     blocks = spec["blocks"]
     spec["schema"] = 2
@@ -212,6 +214,12 @@ def test_source_violation_reaches_the_energy_and_force():
             require_symmetry(report, "SO(3)", output=field)
         trace = report["outputs"][field]["diagnostics"][0]["trace"]
         assert trace[0] == "1.layer1.length" and trace[-1].endswith("." + field)
+    assessment = assess(model)
+    for field in ("E", "Fa"):
+        issue, = assessment["contracts"][field]["issues"]
+        assert issue["operation"] == "norm" and issue["actions"] == ["rotation"]
+        assert issue["trace"][0] == "1.layer1.length" and issue["trace"][-1].endswith("." + field)
+        assert issue["occurrences"] == 1
     data = _batch()
     rotation = data["Ra"].new_tensor([[2, -1, 2], [2, 2, -1], [-1, 2, 2]]) / 3
     rotated = dict(data, Ra=data["Ra"] @ rotation, offsets=data["offsets"] @ rotation)

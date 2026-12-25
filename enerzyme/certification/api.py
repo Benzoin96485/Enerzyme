@@ -106,7 +106,7 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
             gradient_consistency=False, verify_rewrites=False, bound_spherical_products=False,
             spherical_radius=None, frame_min_length=None):
     from ..models.mp.recipe import (analyze_rewrites, analyze_symmetry, require_gradient_consistency,
-                                    require_rewrites, require_symmetry)
+                                    require_rewrites, require_symmetry, symmetry_obligations)
     from ..models.mp.recipe.symmetry import GROUPS
 
     with _LOCK:
@@ -132,6 +132,16 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
         else:
             status = "conditional" if "assumed" in statuses.values() else "certified"
             checks[field] = dict(status=status, actions=statuses, sites=item.get("assumption_sites", []))
+        if item and checks[field]["status"] != "certified":
+            # Keep one live path per distinct premise. A client should
+            # never have to interpret the text of require_symmetry().
+            issues = []
+            for cause in symmetry_obligations(report, output=field):
+                affected = [k for k in actions if k in cause["actions"]]
+                if affected:
+                    issues.append(dict(cause, actions=affected))
+            if issues:
+                checks[field]["issues"] = issues
     derivative = report["derivatives"]
     evidence = dict(gradient_consistency=derivative["gradient_consistency"],
                     derivative_diagnostics=derivative["diagnostics"], continuity=derivative["continuity"],
@@ -148,6 +158,12 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
             require_gradient_consistency(report)
         except ValueError as error:
             checks["gradient_consistency"] = dict(status="undetermined", reason=str(error))
+            groups = {}
+            for issue in derivative["diagnostics"]:
+                key = issue["kind"], issue["operation"], issue["reason"]
+                groups.setdefault(key, dict(issue, occurrences=0))["occurrences"] += 1
+            if groups:
+                checks["gradient_consistency"]["issues"] = list(groups.values())
         else:
             checks["gradient_consistency"] = dict(status="certified")
     assumptions = list(report["assumptions"])
@@ -157,6 +173,10 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
             require_rewrites(proof)
         except ValueError as error:
             checks["rewrites"] = dict(status="undetermined", reason=str(error))
+            sites = [{"block": k, "reason": v.get("reason")} for k, v in proof.get("blocks", {}).items()
+                     if v.get("status") != "certified"]
+            if sites:
+                checks["rewrites"]["issues"] = sites
         else:
             checks["rewrites"] = dict(status="certified")
             assumptions.extend(proof["assumptions"])

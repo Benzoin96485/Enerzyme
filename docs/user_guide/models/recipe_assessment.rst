@@ -27,6 +27,16 @@ that transforms with the input are stronger conditions than an actual
 FP32 deployment provides. Use ``--symmetry 'SE(3)'`` when the task allows
 a distinction between mirror images. The default ``E(3)`` includes inversion.
 
+When an output needs review, read ``contracts.E.issues`` or
+``contracts.Fa.issues`` when present. Each distinct failed premise gives
+an ``operation``, affected ``actions``, a representative ``trace`` and
+the number of live ``occurrences``. A componentwise L1 norm of a
+Cartesian vector, for example, can preserve inversion while breaking
+rotation. Follow the path to the head before modifying any input shared
+with other operations. Force and compiler checks expose their own
+``issues`` when a local cause is known. Unsupported code can leave a
+check open without supplying a path.
+
 For a recipe with a compiled layer plan, a transfer of these contracts
 requires checking the actual lowered operations, layer descriptors and
 runtime guards. See ``contracts.rewrites.layer_transfers`` for the
@@ -427,6 +437,50 @@ For periodic inputs the built-in probe needs a finite list radius for
 these terms. Models reading the cell or PBC flags directly require
 a callback that includes those fields. Image offsets alone cannot
 represent, for example, a volume-dependent tail correction.
+
+Compare training gradients across devices
+------------------------------------------
+
+A small energy error can hide a large error in the gradient of a force
+loss. Request a second device in ``train`` mode. For example, use a
+standalone recipe with several angular paths.
+
+.. code-block:: bash
+
+   enerzyme assess enerzyme/config/recipes/weighted_paths.yaml \
+       --device cuda --reference-device cpu --mode train \
+       --dataset heldout.npz --frames 0 5 9 --repeats 10 \
+       --limit device_dL=1e-4 --json
+
+Use the tolerance appropriate for the objective and parameterization.
+Each control graph gives a step with the original trainable parameters
+and no optimizer update. The two targets receive the same weights,
+input graph and tables. With ``--stress`` the indicator :math:`s` below
+is one, otherwise it is zero. The probe uses model units, before label
+conversion.
+
+.. math::
+
+   L = \operatorname{mean}(E^2)+\operatorname{mean}(F^2)
+       +s\|\sigma\|_F^2,\qquad
+   g_k=\partial_{\theta_k} L,\qquad
+   d(g,h)=\max_k \frac{|g_k-h_k|}{1+|h_k|}.
+
+Forces :math:`F=-\partial_R E` enter this derivative through
+:math:`-\partial_\theta\partial_R E`. The ``device_dL`` metric is the
+largest :math:`d` over the controls, with :math:`h` on the reference
+device. ``repeat_dL`` takes the first result as :math:`h` and repeats
+on the target device. Inspect ``sample.training_gradients`` for the
+original frame, tensor name, flat index, both entries and
+:math:`\|g-h\|_2/\|h\|_2` on that frame. Budget checks cover the
+requested probe. A supervised loss or a different scaling can give
+different gradients.
+
+The check runs outside the timed steps and needs no timing repetitions.
+Different active parameters, stochastic execution, changed buffers or a
+zero reference gradient leave the training comparison open. Matching
+random seeds on two devices does not establish identical dropout masks.
+The symmetry and label observations still use evaluation mode.
 
 Isolate the cost of acceleration
 ----------------------------------
