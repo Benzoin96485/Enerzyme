@@ -496,6 +496,56 @@ the number of atoms is unchanged and
 the remaining workload and execution settings match. No extrapolation
 is allowed.
 
+Test the schedule at the chosen precision
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+We repeated the comparison with the supervised force loss on the
+:ref:`fresh MD17 batches <precision-new-batches>`. We fixed one fit per
+model (seed 2027), using the accelerated fit of the two-hop example.
+For each target and precision we timed 12 steps at each end of the
+2,362–2,430 edge range in the calibration set, allowed 32 MiB of
+workspace and assumed 3,000 calls. After 32 veto batches we checked
+128 more. Each number below is the median of 128 ratios of plain to
+scheduled step time, including fallbacks. Each time is a median over
+five steps. The two numbers in each cell use, respectively,
+
+* one FP64 interval from distance through the last interaction with
+  FP32 parameters, checked against full FP64 at :math:`10^{-4}`
+* full FP64, checked against ordinary FP64 at :math:`10^{-8}`.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Fixed fit
+     - Xeon 8260, 2.13
+     - V100, 2.5.1
+     - V100, 2.13
+   * - Two-hop coupling
+     - 1.18× / 1.16×
+     - 1.14× / 1.16×
+     - 1.25× / 1.16×
+   * - Five weighted paths
+     - 1.00× / 1.00×
+     - 1.14× / 1.15×
+     - 1.25× / 1.27×
+   * - Tapered attention
+     - 1.00× / 1.00×
+     - 1.00× / 1.00×
+     - 1.00× / 1.00×
+
+All 2,304 batch comparisons passed. Both schedules for the two-hop
+model ran on all 110 in-range batches and fell back on 18. For the
+five-path coupling only GPU schedules ran. Requiring an exact edge
+count had limited them to one batch. With one interval, PyTorch 2.5.1
+selected a factored coupling and 2.13 a projected coupling. The latter
+reduced median step time from 19.23 to 15.40 ms. Full FP64 with
+scheduling took 14.16 ms. No attention rewrite ran on any test batch.
+
+These results apply to fixed precision choices. To test the joint
+decision of automatic precision and scheduling, use ``--test-frames``
+in :doc:`performance`. Report both the number of active batches and
+failures even when the ordinary path runs.
+
 Choose settings on the deployment target
 ----------------------------------------
 

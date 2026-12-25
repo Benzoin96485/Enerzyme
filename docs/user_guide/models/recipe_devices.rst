@@ -372,6 +372,89 @@ incremental peaks were 18.8 MiB for FP32, 37.6 MiB for one interval and
 37.5 MiB for FP64. These are single steps without optimizer updates.
 Always time the full FP64 option if it fits.
 
+.. _trace-failed-batch:
+
+Trace a failed batch
+~~~~~~~~~~~~~~~~~~~~~~
+
+A gradient witness locates the **observed error**. The operation that
+amplified it may be downstream. Here is a way to test that distinction.
+
+Use the :ref:`accelerated two-hop fit <assessment-training-repeats>`
+with seed 2027. Form ``new-batches.npz`` from the original MD17 file
+by indexing ``R``, ``E`` and ``F`` with the 1,536 indices above and
+keeping ``z`` unchanged. Run the following once per target with
+different output paths. The calibration endpoints are the batches
+with the fewest and most edges among the first 32.
+
+.. code-block:: bash
+
+   enerzyme calibrate --recipe example/compiler/two_hop_channels.yaml \
+       --checkpoint work/fast.pt --dataset new-batches.npz --device cuda \
+       --mode train --train-batch-size 8 --frame 0 --edge-frame 240 \
+       --calibration-frames $(seq 8 8 232) 248 --holdout $(seq 256 8 504) \
+       --test-frames $(seq 512 8 1528) --loss E=.2 --loss Fa=1 \
+       --energy-scale std --energy-shift mean --auto-precision --algebra \
+       --expected-calls 3000 --repeats 5 --replay --out policy.json
+
+In three runs of PyTorch 2.13, all 32 veto batches passed each time.
+These are single calibration outcomes. Repeating a fit or calibration
+can change them.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Target
+     - Selected FP64 interval
+     - Active / 128
+     - Failed / 128
+   * - Xeon 8260
+     - Interaction
+     - 110
+     - 12
+   * - V100
+     - Radial through interaction
+     - 110
+     - 0
+   * - V100 with ``--deterministic`` and ``CUBLAS_WORKSPACE_CONFIG=:4096:8``
+     - Radial
+     - 0
+     - 11
+
+In both failed runs, inspect ``independent_test.trials["776"]``. The
+ordinary step already failed against FP64. In
+``failures.plain_vs_float64.errors.gradients_details.worst``, the largest
+scaled error was in entry 6 of the first radial MLP bias. The loss
+includes forces, so a second derivative downstream matters. For either
+vector branch of this recipe the norm is
+
+.. math::
+
+   r(v) = \sqrt{v^\top v+10^{-8}},\qquad
+   \nabla r = v/r,\qquad
+   \nabla^2 r = I/r - vv^\top/r^3 .
+
+Compare the ordinary and FP64 vectors immediately before each norm.
+Find the atom, channel and branch with the largest Euclidean difference
+in :math:`v/r`. Both runs identified the axial vector at original MD17
+index 3772, atom 1, channel 7 (zero based). Its discrepancy in :math:`v`
+was below :math:`2.7\times10^{-7}`. The spectral norm of the Hessian
+there was about 2,731.
+
+To probe this one value in an instrumented copy, use
+``v64.detach().to(v) + (v - v.detach())`` for that three-vector. This
+evaluates the norm at the rounded reference value while keeping the
+derivatives of the original prefix. Recompute the same loss backward.
+The maximum scaled gradient error fell from 9.68e-3 to 2.98e-4 on CPU
+and from 1.66e-2 to 3.24e-5 on deterministic CUDA. Replacing all axial
+vectors brought 10/12 and 11/11 failed batches within budget. Replacing
+only polar vectors did so for 1/12 and 0/11.
+
+This intervention requires the reference and changes the computation.
+Use it to decide which intermediates to inspect. The failed reports
+remain failed. To evaluate a revised precision plan, reserve other
+geometries.
+
 What a small control can miss
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

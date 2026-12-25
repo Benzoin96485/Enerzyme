@@ -348,6 +348,29 @@ def test_independent_batches_see_final_policy_and_cannot_rescue_it(monkeypatch, 
         FusionPolicy(out)
 
 
+def test_independent_batches_remain_unused_after_a_precision_veto(monkeypatch, tmp_path):
+    from enerzyme.models.mp import precision
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+    src, out = tmp_path / "molecules.json", tmp_path / "profile.json"
+    # The test graph cannot be evaluated. Calibration must stop at the veto.
+    src.write_text(json.dumps([_data(), _data(), {}]))
+
+    def reject(model, batch, **kwargs):
+        assert len(kwargs["holdouts"]) == 1
+        return model, dict(status="unresolved", selected=[], verified=False)
+
+    monkeypatch.setattr(precision, "compile_precision", reject)
+    assert _run(monkeypatch, "calibrate", "--only", "schnet", "--dataset", src, "--out", out,
+                "--repeats", 3, "--auto-precision", "--holdout", 1, "--test-frames", 2) == 1
+    report = json.loads(out.read_text())
+    assert not report["records"]
+    test = report["independent_test"]
+    assert test["status"] == "not_run" and test["requested"] == [2] and "trials" not in test
+    with pytest.raises(ValueError, match="independent test"):
+        FusionPolicy(report)
+
+
 def test_supervised_calibration_rejects_missing_or_invalid_targets(monkeypatch, tmp_path):
     src, out = tmp_path / "molecules.json", tmp_path / "profile.json"
     src.write_text(json.dumps([dict(_data(), E=1.), _data()]))
