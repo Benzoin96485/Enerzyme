@@ -110,9 +110,16 @@ def test_export_for_ordinary_checkpoint_commands_preserves_inputs_and_weights(ex
     model = load_model(folder / "model.yaml", checkpoint=checkpoint)
     items = list(frames(folder / "validation.jsonl", None, True))
     assert len(items) == ethanol.VALIDATION
+    labeled = folder / "validation.npz"
+    assert info["labels"] == ethanol.digest(labeled)
+    targets = list(frames(labeled, None, True, with_labels=True))
+    assert len(targets) == len(items)
     for offset, frame in (items[0], items[-1]):
         graph = molecular_graph(frame)
         expected = dict(x, Ra=coords[ethanol.TRAIN+offset])
+        label = targets[offset][1]
+        assert label["E"] == 0. and np.all(label["Fa"] == 0.)
+        assert np.array_equal(label["Ra"], expected["Ra"].numpy())
         for k in ("Ra", "Za", "idx_i", "idx_j", "offsets"):
             assert torch.equal(graph[k], expected[k])
         assert torch.equal(ethanol.forward(source, expected)["Fa"], ethanol.forward(model, graph)["Fa"])

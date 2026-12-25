@@ -1,0 +1,300 @@
+Compare execution on different devices
+=======================================
+
+Apply these checks to a fixed model on the same graphs. Start with
+:doc:`recipe_assessment` to compare designs and :doc:`recipe_measurements`
+to select inputs, units and the subset of controls.
+
+Compare training gradients across devices
+------------------------------------------
+
+A small energy error can hide a large error in the gradient of a force
+loss. Request a second device in ``train`` mode. For example, use a
+standalone recipe with several angular paths.
+
+.. code-block:: bash
+
+   enerzyme assess enerzyme/config/recipes/weighted_paths.yaml \
+       --device cuda --reference-device cpu --mode train \
+       --dataset heldout.npz --frames 0 5 9 --repeats 10 \
+       --limit device_dL=1e-4 --json
+
+Use the tolerance appropriate for the objective and parameterization.
+Each control graph gives a step with the original trainable parameters
+and no optimizer update. The two targets receive the same weights,
+input graph and tables. With ``--stress`` the indicator :math:`s` below
+is one, otherwise it is zero. The probe uses model units, before label
+conversion. This is the default when ``--loss`` is absent.
+
+.. math::
+
+   L = \operatorname{mean}(E^2)+\operatorname{mean}(F^2)
+       +s\|\sigma\|_F^2,\qquad
+   g_k=\partial_{\theta_k} L,\qquad
+   d(g,h)=\max_k \frac{|g_k-h_k|}{1+|h_k|}.
+
+Forces :math:`F=-\partial_R E` enter this derivative through
+:math:`-\partial_\theta\partial_R E`. The ``device_dL`` metric is the
+largest :math:`d` over the controls, with :math:`h` on the reference
+device. ``repeat_dL`` takes the first result as :math:`h` and repeats
+on the target device. Inspect ``sample.training_gradients`` for the
+original frame, tensor name, flat index, both entries and
+:math:`\|g-h\|_2/\|h\|_2` on that frame. Budget checks cover the
+requested probe.
+
+For labelled data, use the weights of the intended training objective.
+Here the energy loss has weight 0.05 and the force loss has weight 1.
+
+.. code-block:: bash
+
+   enerzyme assess my_model.yaml --checkpoint trained.pt --dataset heldout.npz \
+       --frames 0 5 9 --mode train --device cuda --reference-device cpu \
+       --energy-scale std --energy-shift mean --loss E=0.05 --loss Fa=1 \
+       --limit device_dL=1e-4 --repeats 4
+
+Pass numbers for the scale and shift if the checkpoint does not contain
+those statistics. The Python equivalent is ``loss_weights={"E": .05,
+"Fa": 1.}``. For a label conversion with scale :math:`a>0` and energy
+shift :math:`b`, the loss on a single graph is
+
+.. math::
+
+   L_*=\sum_{k\in K} w_k\operatorname{mean}[(y_k-t_k)^2],\quad
+   t_E=(E^*-b)/a,\quad t_F=F^*/a,\quad t_\sigma=\sigma^*/a.
+
+Here :math:`y` denotes model outputs and :math:`K` contains exactly the
+fields supplied with ``--loss``. Use ``--stress --loss stress=1`` to
+include the nine strain components. Each selected field needs labels.
+The targets are converted on CPU in FP64 before the cast to model
+input precision. The same loss runs in gradient controls and timings.
+This checks a single-structure backward pass. Batch weighting, optimizer
+updates and training trajectories need separate measurements.
+
+The check runs outside the timed steps. On each graph it compares a
+single reference step with ``max(2, repeats)`` target steps and records
+the worst case, including its zero-based repetition. Repetitions are
+executions of one input. They do not increase the number of independent
+validation graphs. The default checks two steps without timing.
+Different active parameters, stochastic execution, changed buffers or a
+zero reference gradient leave the training comparison open. Matching
+random seeds on two devices does not establish identical dropout masks.
+The symmetry and label observations still use evaluation mode.
+
+For example, on the untrained ``weighted_paths.yaml`` above (seed 105)
+we held MD17 aspirin frames 0, 51, 100, 250 and 300 fixed. With a V100
+in FP32, 9 of 75 repetitions exceeded :math:`d=10^{-4}` against the
+first step of each frame (16 steps per frame, 15 comparisons).
+With the :doc:`channel contraction <recipe_irreps>` enabled, 19 of 75
+did. Deterministic PyTorch with ``CUBLAS_WORKSPACE_CONFIG=:4096:8``
+gave identical repeats in a shorter control (4 steps per frame). Yet
+8 of those 20 steps still exceeded that limit against the CPU. Casting
+the stored tensors to FP64 reduced the largest device and repeat
+discrepancies to :math:`2.3\times10^{-12}` and :math:`2.6\times10^{-12}`.
+The counts describe this run. Use them to decide which control to run
+next, never as failure probabilities on new geometries.
+
+Isolate the cost of acceleration
+----------------------------------
+
+Use ``--mode md`` to run the frozen potential with MD kernels enabled.
+Every selected frame contributes to label errors as before. On each
+control frame the evaluator also runs the same weights, graph, device
+and precision with MD kernels disabled. A kernel may fall back when the
+device, data type or operation is unsupported.
+
+.. code-block:: bash
+
+   enerzyme assess my_model.yaml --checkpoint trained.pt --device cuda \
+       --dataset heldout.npz --frames 0 5 9 --mode md --repeats 10 \
+       --limit kernel_Fa=1e-4 --limit median_ms=5 --json
+
+``kernel_E`` and ``kernel_Fa`` measure the largest same-device changes in
+total energy and the Frobenius norm of the force difference. With ``--stress``, ``kernel_stress`` adds
+the largest Frobenius norm of the stress difference. Inspect the original
+frame numbers in ``sample.kernel_witnesses``. Compare these changes to the
+repeat noise. ``--reference-device`` measures a separate hardware change.
+
+With timing enabled, the output records both times for each graph.
+The median of their ratios (disabled time divided by enabled time) is
+``sample.timing.median_speedup``. A value below one means that enabling
+the kernels slowed down the median case. The latency and memory budgets
+apply to the enabled execution. No CUDA Graph capture or neighbor-list
+construction is included. For end-to-end MD see
+:doc:`../operations/receiver_execution`.
+
+Distinguish device and coefficient errors
+-------------------------------------------
+
+On 256 held-out aspirin frames the same EquFlashV2 checkpoint gave
+the following maximum force differences (kcal/mol/Å). The controls use
+the Frobenius norm over the 21 atoms. Each row compares a CPU and a
+V100 at the same precision and evaluates the symmetry controls on the
+V100. The third repeats the experiment with regenerated coefficients.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Execution
+     - CPU vs V100 at fixed pose
+     - Worst symmetry control
+   * - FP32
+     - 6.46e-4
+     - 1.08e-3
+   * - Cast to FP64
+     - 1.13e-12
+     - 1.87e-6
+   * - FP64 with six Wigner tables rebuilt
+     - 1.02e-12
+     - 2.54e-12
+
+The cast made the two devices agree much more closely. The residual
+rotation error required a separate coefficient check. The force MAE
+remained 2.566 kcal/mol/Å to the displayed precision in all three cases.
+
+Why did a force control fail?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Run this only when a discrepancy is worth investigating. Use an FP32
+candidate with a dataset. Keep the original budget.
+
+.. code-block:: bash
+
+   enerzyme assess my_model.yaml --checkpoint trained.pt --dtype float32 \
+       --dataset heldout.npz --all-frames --compare-fp64 --limit symmetry_Fa=1e-5
+
+``sample.fp64_control`` selects the frame, action and member with the
+largest observed transformation error. For that pair let :math:`d_p(X)`
+be the transformed forces pulled back to the original frame, minus the
+original forces, at precision :math:`p`. Here :math:`X` contains both
+poses, including image offsets. Let :math:`Q` round both inputs to FP32.
+Two FP64 evaluations of the pair on the target device give
+
+.. math::
+
+   d_{32}(X) = \underbrace{d_{64}(X)}_{\text{promoted}}
+       + \underbrace{d_{64}(QX) - d_{64}(X)}_{\text{input rounding}}
+       + \underbrace{d_{32}(X) - d_{64}(QX)}_{\text{execution}}.
+
+The report stores norms in your force units. The vectors can cancel.
+Promotion preserves stored weights and coefficients. Input rounding can
+change a neighbor list. Execution includes dispatch, reduction noise
+and changes in internal cutoffs. These diagnostics never change a verdict.
+
+For example, in three 21-atom aspirin frames with untrained weights
+(seed 105), ``chiral_moment.yaml`` gave a force difference of 0.0434
+under inversion. It persisted in FP64, as expected for a signed volume.
+Choose the symmetry group from the physics of the task. A similar
+translation error (0.0425) in ``frame_response.yaml`` fell below
+:math:`4\times10^{-16}` on promotion. Its cause was normalization of
+a roundoff residual in a complete neighborhood. After checking the
+:doc:`neighbor set <recipe_graphs>` the worst FP32 difference over
+all controls was :math:`2.6\times10^{-7}`. Neither observation measures
+prediction accuracy.
+
+A persistent error after promotion
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When a rotation limit fails, replay the same frames with the same
+checkpoint in FP64. A cast retains rounding already stored in fixed
+coefficients. To test its contribution, call ``rebuild_precision_tables``
+on a copy and remeasure both symmetry and label errors. The
+:doc:`public variant checks <recipe_public_variants>` include such a
+control. For a deeper investigation use :doc:`recipe_trace` or
+:doc:`recipe_rotation_selection`. A single bound for one graph cannot
+establish test accuracy or stable dynamics for another trajectory.
+
+.. _verified-control:
+
+Verify one measured rotation
+------------------------------
+
+A large inversion error can hide a smaller rotation error under
+``symmetry_Fa``. Use ``--limit rotation_Fa=...`` and
+``--limit inversion_Fa=...`` to check separate budgets in one run.
+The same syntax works for ``E``, ``Fa`` and enabled ``stress`` under
+``translation``, ``reverse_atoms``, ``shuffle_atoms`` and
+``reverse_edges``. If the action was omitted, its limit stays open.
+For example, inversion is outside the requested actions for SE(3).
+
+Start with the :download:`shared spherical block
+<../../../example/compiler/rotation_bounds.yaml>`. It applies the same
+learned weights twice. The following script uses the recorded frame
+and the two rotation matrices directly. The last call needs the optional
+:doc:`interval backend <recipe_certification>`.
+
+.. code-block:: python
+
+   from enerzyme import assess, certify
+   from enerzyme.certification import load_model
+   import torch
+
+   model = load_model("rotation_bounds.yaml", init_seed=105, dtype=torch.float64)
+   graphs = [dict(Za=[8, 1, 1, 6], Ra=[
+       [.1, .1, .2], [.2, 1., .4], [.3, .55, 1.12], [1.42, .6, .75]])]
+   row = assess(model, dataset=graphs, all_frames=True, limits={"rotation_Fa": 1e-12})
+   pair = row["sample"]["control_maxima"]["rotation"]["Fa"]
+   proof = certify(model, graphs[pair["frame"]], method="rigorous",
+                   observables="Fa", tolerance={"Fa": 1e-12}, bits=192,
+                   witness=pair["poses"], witness_only=True)
+   print(proof.status, proof.checks.get("Fa"))
+
+The interval interpreter recomputes the two poses in real arithmetic
+with the stored constants and executed force rule. It never trusts
+the observed error. The lower endpoint was :math:`3.37\times10^{-9}`
+in model units, enough to disprove the example limit. A nonzero lower
+endpoint can distinguish a source discrepancy from device roundoff.
+This says nothing about errors relative to labels or the probability
+of observing the pair. If the lower endpoint is too small, omit
+``witness_only`` to also bound the whole orbit.
+
+Use the original uninstrumented model and the same graph, including
+ordered image offsets when applicable. The interpreter covers only
+supported smooth source programs and proper rotations of energy and
+forces. Convert a physical difference limit back to model units by
+dividing by the scale. For the CLI, write ``pair["poses"]`` as JSON
+and use ``--method rigorous --witness pair.json --witness-only`` with
+the corresponding ``--frames`` index.
+
+We repeated this check on the :doc:`fitted ethanol models
+<recipe_checkpoint_audit>`. Screen all 50 validation graphs in FP64.
+For each stored model keep its largest ``rotation_Fa`` example. Reuse
+that exact pair on the rebuilt model, even if the worst frame changes.
+The force limit is :math:`10^{-5}` kcal/(mol Å). The two timings are
+CPU seconds for 256-bit interval evaluation of a **single** graph,
+excluding screening (10–13 s) and model loading.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Source
+     - Frame
+     - Pair lower bound
+     - Orbit upper bound
+     - Pair, s
+     - Pair and orbit, s
+   * - V2 as stored
+     - 15
+     - 0.585
+     - 1.24e11
+     - 91
+     - 244
+   * - V2 order 11
+     - 15
+     - 0.00366
+     - 5.12e3
+     - 123
+     - 369
+   * - V3 as stored
+     - 2
+     - 1.29e−5
+     - 0.00203
+     - 154
+     - 623
+
+All three lower bounds exceed the limit and agree with the lower
+bounds returned by the full runs. The loose V2 upper bounds alone
+could not justify rejecting a design. Rebuilding the V3 tables at the
+same size reduces the lower bound on that pair to :math:`1.68\times10^{-14}`,
+which leaves the pair-only test ``undetermined``. Check inversion
+separately if the application requires it. The measured inversion
+discrepancy still exceeded 3 kcal/(mol Å) on every model in this study.

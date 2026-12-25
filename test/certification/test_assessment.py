@@ -108,6 +108,22 @@ def test_fp64_control_matches_cli_and_never_relaxes_budgets(monkeypatch, capsys,
     assert json.loads(capsys.readouterr().out)["sample"]["fp64_control"] == ctrl
 
 
+def test_measured_rotation_limits_do_not_include_inversion_or_other_actions():
+    chiral = EXAMPLE.parents[2] / "enerzyme/config/recipes/chiral_moment.yaml"
+    frame = dict(Za=[8, 1, 6, 7], Ra=WATER["Ra"] + [[.2, .1, 1.4]])
+    opts = dict(dataset=frame, init_seed=105, dtype=torch.double,
+                limits={"rotation_Fa": 1.e-10, "inversion_Fa": 1.e-10})
+    result = assess(chiral, **opts)
+    rotation = result["sample"]["control_maxima"]["rotation"]["Fa"]
+    assert result["exceeded"] == ["inversion_Fa"]
+    assert result["metrics"]["rotation_Fa"] == rotation["value"]
+    a, b = np.asarray(rotation["poses"])
+    np.testing.assert_allclose(a, np.eye(3))
+    assert np.linalg.det(b) == pytest.approx(1.)
+    proper = assess(chiral, symmetry="SE(3)", **opts)
+    assert proper["missing"] == ["inversion_Fa"] and proper["status"] == "review"
+
+
 def test_new_design_keeps_source_obligations_separate_from_contacts(tmp_path):
     case = design(False)
     original = deepcopy(case)
@@ -673,6 +689,75 @@ def test_training_gradients_are_checked_separately_from_force_outputs(monkeypatc
     assert control["worst"]["name"] in _summary(report)
     assert source.training and all(p.grad is None for p in source.parameters())
     assert torch.equal(torch.get_rng_state(), before)
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_label_gradients_and_timing_use_the_same_physical_targets(monkeypatch, periodic):
+    from enerzyme.diagnostics import compare_assessments
+    from enerzyme.models.mp import calibration
+    from enerzyme.models.mp.stress import energy_forces_stress
+
+    shift = float(2**36)
+    frame = dict(WATER, E=shift + .5, Fa=np.arange(9).reshape(3, 3))
+    weights = {"Fa": 1., "E": .05}
+    graph = molecular_graph(WATER)
+    model = load_model(EXAMPLE, init_seed=13, dtype=torch.double).train()
+    if periodic:
+        frame.update(cell=16. * np.eye(3), stress=np.eye(3))
+        graph["cell"] = torch.as_tensor(frame["cell"])
+        weights["stress"] = .2
+        out = energy_forces_stress(model, graph)
+    else:
+        out = model(dict(graph, Ra=graph["Ra"].requires_grad_()))
+    loss = .05 * (out["E"] - .25).square().mean()
+    loss += (out["Fa"] - torch.as_tensor(frame["Fa"]).double()/2).square().mean()
+    if periodic:
+        loss += .2 * (out["stress"] - torch.eye(3, dtype=torch.double)/2).square().mean()
+    loss.backward()
+    expected = {k: p.grad for k, p in model.named_parameters() if p.grad is not None}
+    model.zero_grad(set_to_none=True)
+    step = calibration._force_step
+    snapshots = []
+
+    def record(net, *args, **kwargs):
+        value = step(net, *args, **kwargs)
+        snapshots.append({k: p.grad for k, p in net.named_parameters() if p.grad is not None})
+        return value
+
+    monkeypatch.setattr(calibration, "_force_step", record)
+    r = assess(model, dataset=frame, stress=periodic, graph_radius=5.1 if periodic else None,
+               mode="train", reference_device="cpu", energy_scale=2., energy_shift=shift,
+               loss_weights=weights, repeats=2)
+    assert len(snapshots) == 1 + 2 + 3 + 2  # reference, controls, warmup, timing
+    for grads in snapshots:
+        torch.testing.assert_close(grads, expected)
+    assert r["sample"]["training_loss"] == dict(mean_square=weights, scale=2., shift=shift)
+    assert r["metrics"]["device_dL"] == 0 and r["metrics"]["median_ms"] > 0
+    assert all(p.grad is None for p in model.parameters())
+    different = deepcopy(r)
+    different["sample"]["training_loss"]["mean_square"]["Fa"] = 3.
+    with pytest.raises(ValueError, match="training_loss"):
+        compare_assessments(r, different)
+
+
+def test_supervised_probe_rejects_ambiguous_loss_and_requires_labels(tmp_path, monkeypatch, capsys):
+    opts = dict(dataset=WATER, mode="train", reference_device="cpu")
+    for weights in ({}, {"E": -1}, {"stress": 1}, {"Fa": float("inf")}):
+        with pytest.raises(ValueError, match="loss weights"):
+            assess(EXAMPLE, loss_weights=weights, **opts)
+    with pytest.raises(ValueError, match="Missing labels"):
+        assess(EXAMPLE, loss_weights={"E": 1}, **opts)
+    with pytest.raises(ValueError, match="train mode"):
+        assess(EXAMPLE, loss_weights={"Fa": 1}, dataset=WATER)
+    x = tmp_path / "labels.json"
+    x.write_text(json.dumps(dict(WATER, E=2**36 + .75)))
+    monkeypatch.setattr(sys, "argv", ["enerzyme", "assess", str(EXAMPLE), "--json", "--dataset", str(x),
+                                     "--mode", "train", "--reference-device", "cpu", "--energy-shift", str(2**36),
+                                     "--loss", "E=.05"])
+    assert main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["sample"]["training_loss"]["mean_square"] == {"E": .05}
+    assert result["metrics"]["device_dL"] == 0.
 
 
 def test_independent_training_masks_leave_comparison_open(monkeypatch):

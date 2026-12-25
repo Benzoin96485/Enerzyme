@@ -33,59 +33,27 @@ python -m scripts.rotation_orbit.resolution --fp64-tables --local 24 --world 24 
 python -m scripts.rotation_orbit.directions --directions 146 --residual 0.01
 ```
 
-### Compare a certificate to device measurements
+### Verify a measured rotation
+
+The [assessment example](../../docs/user_guide/models/recipe_devices.rst#verify-one-measured-rotation)
+records the worst measured pair for each field and replays the corresponding
+graph. A verified difference above the limit disproves that budget on the
+graph. If the pair is inconclusive, omit `--witness-only` for a uniform
+upper bound. The full study uses the same source, output units and stored
+constants. Device execution needs a separate measurement.
 
 ```bash
-python -m scripts.rotation_orbit.report efa --orbit --pairs 128 --force-threshold 2e-5 --format text
-python -m scripts.rotation_orbit.report v2 --grid-resolution 16 17 --grid-rotations 64 --pairs 0
+enerzyme certify audit/model.yaml --checkpoint model.pt --dataset audit/validation.jsonl \
+    --method rigorous --search-rotations 64 --witness-only --observables Fa --tolerance Fa=1e-6
+enerzyme certify audit/model.yaml --checkpoint model.pt --dataset audit/validation.jsonl \
+    --method sampled --pairs 128 --observables Fa --tolerance Fa=1e-6
 ```
 
-The first command compares the fixed real branch of the FP64 reference
-with sampled FP32 execution. The second estimates signed contributions
-of individual spherical grids to the output on the same rotations.
-Omit `--format text` for JSON Lines. The
-[precision report guide](../../docs/user_guide/models/recipe_precision_report.rst)
-explains the arithmetic assumptions, per-report confidence limits and
-observations. Choose fixed thresholds in model units before sampling.
-
-### Place a lower bound on the worst rotation difference
-
-```bash
-python -m scripts.rotation_orbit.orientation v2 --enclose both
-python -m scripts.rotation_orbit.orientation efa --directions 26 > pair.json
-python -m scripts.rotation_orbit.orientation efa --directions 26 --replay pair.json --enclose both --bits 320
-python -m scripts.rotation_orbit.orientation v3 --ethanol ethanol.pt model.pt --batch-size 4 --enclose force
-```
-
-Keep one JSON record per replay file. The search compares pairs of poses
-and refines the best energy and force pairs independently. Only the
-interval replay certifies a difference. The lower endpoint is a lower
-bound on the orbit diameter. Use the matching whole-orbit analysis for
-an upper bound. For ethanol select an offset with `--validation 17`
-(default zero) and multiply both endpoints by the recorded `scale`
-to compare to the physical units in `validation`. Use the same offset
-for `orientation --replay`.
-
-To decide a force tolerance using the pair saved above, run
-
-```bash
-python -m scripts.rotation_orbit.report efa --orbit --pairs 0 --force-threshold 2e-5 --witness pair.json --format text
-```
-
-To isolate a nonlocal path, add `--residual-site 0` or `--residual-site 1`
-to that report. Keep the same pose seeds and vary `--directions` over
-6, 26 and 146. Omit the site for both paths and set `--residual 0`
-for the closed control. The two single-site controls use fresh weights
-and the same initialization seed. A replay with `orientation --replay`
-requires matching settings, including the site.
-
-The report takes only the two force poses from the file and recomputes
-their enclosures. `real_orbit.force_budget` reports `certified` when
-the uniform upper endpoint meets the tolerance, `violated` when the
-replayed lower endpoint exceeds it and `undetermined` otherwise.
-The real-arithmetic decision uses the reference constants. With
-`--pairs` greater than zero the same threshold also controls a
-separate exceedance count on the candidate device.
+Use [the EFA intervention](../../docs/user_guide/models/recipe_direction_bounds.rst)
+to reproduce the fixed directional examples. For a trained model see
+[the reference comparison](../../docs/user_guide/models/recipe_precision_report.rst).
+The [original checkout](https://github.com/Benzoin96485/Enerzyme/tree/a4045457ebbfb82ae865e6639f7986ec3255bcd3/scripts/rotation_orbit)
+preserves the exact drivers for the historical tables.
 
 For a new design, compare the actual parameter gradients with
 `enerzyme assess --mode train --reference-device cpu` and a dataset.

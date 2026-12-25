@@ -46,13 +46,21 @@ def _step_fields(batch, stress, *, promote=False):
     return fields
 
 
-def _force_step(net, fields, stress, reduction="mean", *, before_backward=None):
+def _force_step(net, fields, stress, reduction="mean", *, before_backward=None, targets=None):
     out = _stress_output(net, fields) if stress else net(fields)
     if net.training:
-        reduce = torch.mean if reduction == "mean" else torch.sum
-        loss = reduce(out["E"].square()) + reduce(out["Fa"].square())
-        if stress:
-            loss = loss + out["stress"].square().sum()
+        if targets is None:
+            reduce = torch.mean if reduction == "mean" else torch.sum
+            loss = reduce(out["E"].square()) + reduce(out["Fa"].square())
+            if stress:
+                loss = loss + out["stress"].square().sum()
+        else:
+            loss = 0
+            for name, weight, expected in targets:
+                value = out[name]
+                if value.shape != expected.shape and not (name == "E" and value.numel() == expected.numel() == 1):
+                    raise ValueError(f"Training loss requires a single prediction matching the {name} label.")
+                loss = loss + weight * (value - expected.reshape_as(value)).square().mean()
         if before_backward is not None:
             before_backward()
         loss.backward()

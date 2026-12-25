@@ -161,7 +161,7 @@ Include the periodic stress
 ---------------------------
 
 For one fully periodic structure, ``PeriodicStressReplay`` records the
-:doc:`joint force and stress derivative <../models/recipe_assessment>`.
+:doc:`joint force and stress derivative <../models/recipe_measurements>`.
 The input cell has lattice vectors in rows. Pass the current Cartesian
 image shifts as well as the cell, even if the integer image indices are
 unchanged. Supply a fresh candidate list from your neighbor builder at

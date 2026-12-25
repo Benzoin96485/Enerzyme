@@ -138,6 +138,8 @@ def add_arguments(subparsers):
     pair = group.add_mutually_exclusive_group()
     pair.add_argument("--witness", type=Path, help="JSON array with two 3 by 3 rotation seed matrices")
     pair.add_argument("--search-rotations", type=int, help="search for witnesses and enclose both poses")
+    group.add_argument("--witness-only", action="store_true",
+                       help="verify just the pose pair. A pair can disprove a limit but cannot certify it")
     group.add_argument("--max-response", action="store_true", help="also bound detached maximum responses")
     group.add_argument("--elementary-units", type=int, help="conditional CPU elementary-function error budget")
     group.add_argument("--max-reference-bits", type=int, help="real reference retry limit (default twice --bits)")

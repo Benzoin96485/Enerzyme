@@ -425,7 +425,7 @@ This optimization requires full FP32 matmul precision, standard products
 and supported shapes. Deterministic algorithms, autocast, hooks on the
 product, functional transforms or an unavailable backend keep the
 original contraction. Atomics can change reduction order. Check
-:doc:`training gradients <recipe_assessment>` on held-out data before
+:doc:`training gradients <recipe_devices>` on held-out data before
 using a measured schedule.
 
 .. _equflashv2-gate-witness:

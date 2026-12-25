@@ -89,7 +89,8 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
     if rotate:
         from ..models.mp.recipe.precision_report import _haar
 
-        observe("rotation", data, _haar(torch.Generator().manual_seed(seed)))
+        rotation = _haar(torch.Generator().manual_seed(seed))
+        observe("rotation", data, rotation)
     if "inversion" in actions:
         observe("inversion", data, -eye)
     if "translation" in actions:
@@ -104,6 +105,8 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
         edges = {k: data[k].flip(0) for k in ("idx_i", "idx_j", "offsets")}
         observe("reverse_edges", dict(data, **edges))
     controls = dict(errors=results, reference="identity_pose", scope="fixed_controls_without_probability_limits")
+    if rotate:
+        controls["poses"] = [eye.tolist(), rotation.tolist()]
     if "translation" in actions:
         controls["translation"] = shift.tolist()
     if "permutation" in actions:

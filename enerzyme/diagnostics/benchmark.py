@@ -127,7 +127,19 @@ def _benchmark_copy(model, mode):
     return net
 
 
-def _training_gradients(model, graph, *, repeats):
+def _targets(terms, device, dtype):
+    """Transfer model-unit labels once, outside the measured step."""
+    if terms is None:
+        return
+    import torch
+
+    data = [(key, weight, y.to(device=device, dtype=dtype)) for key, weight, y in terms]
+    if not all(torch.isfinite(y).all() for _, _, y in data):
+        raise ValueError("Training labels must be finite at the execution precision.")
+    return data
+
+
+def _training_gradients(model, graph, *, repeats, terms=None):
     """Differentiate the benchmark objective with the original trainable subset."""
     import torch
 
@@ -137,13 +149,14 @@ def _training_gradients(model, graph, *, repeats):
     fmt = _format(model)
     data = _prepare(graph, *fmt, torch.eye(3, dtype=torch.double))
     stress = "cell" in data
+    targets = _targets(terms, *fmt)
     net = _benchmark_copy(model, "train").train()
     # Dropout and moving statistics make the two experiments incomparable.
     # Seeding two different devices need not give coupled random masks.
     with _fixed_execution(fmt, models=(net,)):
         for _ in range(repeats):
             net.zero_grad(set_to_none=True)
-            out = _force_step(net, _step_fields(data, stress), stress)
+            out = _force_step(net, _step_fields(data, stress), stress, targets=targets)
             outputs, grads = _snapshot(net, out)
             if not grads or not all(torch.isfinite(x).all() for x in (*outputs.values(), *grads.values())):
                 raise ValueError("A training control requires finite outputs and nonempty, finite gradients.")
@@ -152,15 +165,15 @@ def _training_gradients(model, graph, *, repeats):
             yield snapshot
 
 
-def _compare_training_gradients(model, reference, graph, repeats):
+def _compare_training_gradients(model, reference, graph, repeats, terms=None):
     """Compare each step to the reference device and to the first target step."""
     from ..models.mp.calibration import _details
     from ..models.mp.recipe.precision_report import MutableExecution
 
-    control, = _training_gradients(reference, graph, repeats=1)
+    control, = _training_gradients(reference, graph, repeats=1, terms=terms)
     result = {}
     first = None
-    for index, after in enumerate(_training_gradients(model, graph, repeats=max(2, repeats))):
+    for index, after in enumerate(_training_gradients(model, graph, repeats=max(2, repeats), terms=terms)):
         for name, before in (("device_dL", control), ("repeat_dL", first)):
             if before is None:
                 continue
@@ -177,7 +190,7 @@ def _compare_training_gradients(model, reference, graph, repeats):
     return result
 
 
-def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=None, *, compact=False):
+def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=None, *, compact=False, terms=None):
     """Measure a private model on a normalized graph. A stream can share both."""
     import torch
 
@@ -193,19 +206,24 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
         net.train()
     batch = _prepare(data, device, dtype, torch.eye(3, dtype=torch.double))
     periodic = "cell" in batch
-    if periodic:
+    targets = _targets(terms, device, dtype)
+    if periodic or targets is not None:
         from ..models.mp.calibration import _force_step, _step_fields
 
-        batch = _step_fields(batch, True)
+        batch = _step_fields(batch, periodic)
     devices = [device.index] if device.type == "cuda" else []
     samples = []
 
     def run():
-        if periodic:
+        if periodic or targets is not None:
             if net.training:
                 net.zero_grad(set_to_none=True)
-            out = _force_step(net, batch, True)
-            return out["E"].detach(), out["Fa"].detach(), out["stress"].detach()
+                for key in ("Ra", "cell", "offsets"):
+                    if key in batch and torch.is_tensor(batch[key]):
+                        batch[key].grad = None
+            out = _force_step(net, batch, periodic, targets=targets)
+            result = out["E"].detach(), out["Fa"].detach()
+            return (*result, out["stress"].detach()) if periodic else result
         return force_step(net, batch)
 
     with torch.enable_grad(), torch.random.fork_rng(devices=devices), _construction(seed):

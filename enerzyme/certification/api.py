@@ -18,7 +18,7 @@ METHOD_OPTIONS = {
              "max_probability", "frame_sampling", "fp64_tolerance", "fp64_mode"),
     "response": ("direction", "step", "seed"),
     "sensitivity": ("rotations", "seed", "resolution"),
-    "rigorous": ("bits", "witness", "search_rotations", "max_response"),
+    "rigorous": ("bits", "witness", "search_rotations", "max_response", "witness_only"),
     "trace": ("split_vjp", "fp64_mode"),
     "vjp": ("bits", "max_reference_bits", "elementary_units", "adjoint_transfer",
             "adjoint_caps", "adjoint_block_size"),
@@ -28,7 +28,7 @@ METHOD_OPTIONS = {
 }
 METHODS = tuple(METHOD_OPTIONS)
 _BOOLEAN_OPTIONS = {"permutation", "assume_spherical_activation", "gradient_consistency", "verify_rewrites",
-                    "bound_spherical_products", "max_response", "split_vjp", "adjoint_transfer",
+                    "bound_spherical_products", "max_response", "witness_only", "split_vjp", "adjoint_transfer",
                     "adjoint_caps", "compare_fp64"}
 _LOCK = RLock()
 
@@ -44,6 +44,9 @@ def _validate_options(method, options):
     for key in _BOOLEAN_OPTIONS.intersection(options):
         if type(options[key]) is not bool:
             raise ValueError(f"Expected a boolean for {key}.")
+    if options.get("witness_only") and (options.get("max_response") or
+            (options.get("witness") is None and not options.get("search_rotations"))):
+        raise ValueError("witness_only needs witness seeds or search_rotations and excludes max_response.")
     for key in ("spherical_radius", "frame_min_length"):
         x = options.get(key)
         if x is not None and (type(x) not in (int, float) or not 0 <= x <= sys.float_info.max
@@ -503,7 +506,9 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
     to limit effects of the additional dispatch change with eager_trace.
     Response accepts direction, step and seed.
     Sensitivity accepts rotations, seed and resolution. Rigorous checks
-    accept bits, witness, search_rotations and max_response. Trace estimates
+    accept bits, witness, search_rotations and max_response. Set witness_only
+    to verify a pair without pursuing an all-rotation upper bound. This can
+    establish a violation and cannot establish compliance. Trace estimates
     FP32 gaps on CPU or CUDA with optional split_vjp. Its default fp64_mode
     is "trace". The eager variant measures the dispatch change separately.
     Shallow ensembles use the maximum member norm. Vjp isolates CPU

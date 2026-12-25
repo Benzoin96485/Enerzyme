@@ -458,7 +458,7 @@ precision. The NPZ contains unwrapped ``R[frame, atom, 3]`` and integer
 ``z[atom]``. For a water-dependent role graph also supply a fixed binary
 ``hoh_o_mask[atom]`` marking the water oxygens. For a fully periodic trajectory
 supply ``cell[3, 3]`` or ``cell[frames, 3, 3]`` with lattice vectors as rows.
-See :doc:`recipe_assessment` for work and stress on changing cells.
+See :doc:`recipe_measurements` for work and stress on changing cells.
 Use the same length unit for coordinates, lattice and cutoffs.
 
 The evaluator rebuilds the candidate list on overlapping intervals.

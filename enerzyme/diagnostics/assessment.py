@@ -18,6 +18,10 @@ from ..certification.frames import frames
 from ..certification.inputs import _real, molecular_graph, tensor_digest
 
 
+# Keep the ordinary report short. An action-specific limit exposes just
+# the requested entry from control_maxima as a metric.
+_ACTIONS = ("rotation", "inversion", "translation", "reverse_atoms", "shuffle_atoms", "reverse_edges")
+_ACTION_METRICS = {f"{a}_{k}": (a, k) for a in _ACTIONS for k in ("E", "Fa", "stress")}
 METRICS = (
     "energy_mae_per_atom", "force_mae", "symmetry_E", "symmetry_Fa", "repeat_E", "repeat_Fa", "cutoff_flips",
     "contact_work", "contact_dF", "contact_dstress", "median_ms", "incremental_peak_mib", "device_E", "device_Fa",
@@ -157,7 +161,7 @@ def _explain_force(model, witness, scale):
 
 
 def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference_device, proof,
-             compare_fp64, observables):
+             compare_fp64, observables, loss_weights):
     """One tensor and RNG integrity check for the entire stream of observations."""
     import torch
 
@@ -187,7 +191,7 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         versions = [(t, t._version) for m in models for t in (*m.parameters(), *m.buffers()) if not t.is_inference()]
         witness = {} if compare_fp64 else None
         report, metrics = _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode,
-                                   reference, proof, witness, observables)
+                                   reference, proof, witness, observables, loss_weights)
         if witness is not None:
             report["fp64_control"] = _explain_force(model, witness, scale)
         if any(t._version != version for t, version in versions):
@@ -230,6 +234,8 @@ def _record_controls(maxima, controls, index, scale, force):
         for field, value in fields.items():
             if field not in worst or value * scale > worst[field]["value"]:
                 worst[field] = dict(frame=index, value=value * scale)
+                if action == "rotation":
+                    worst[field]["poses"] = controls["poses"]
                 if field == "Fa":
                     worst[field].update(atoms=size, reference_norm=reference)
 
@@ -252,7 +258,8 @@ def _periodic_graph(raw):
     return graph
 
 
-def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof, witness, observables):
+def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof, witness,
+             observables, loss_weights):
     import torch
 
     from ..models.mp.precision_identity import numerical_target
@@ -309,6 +316,17 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             fields = sorted(labels)
         if fields != sorted(labels):
             raise ValueError("Provide the same labels for every selected frame.")
+        for key, y in labels.items():
+            if ((key == "E" and y.numel() != 1) or (key == "Fa" and y.shape != (size, 3))
+                    or (key == "stress" and y.shape != (3, 3))):
+                raise ValueError(f"Wrong {key} label shape at frame {index}.")
+        terms = None
+        if loss_weights:
+            if not loss_weights.keys() <= labels.keys():
+                raise ValueError(f"Missing labels for the requested training loss at frame {index}.")
+            # Subtract large energy offsets before casting the residual target.
+            terms = [(k, w, (labels[k] - (shift if k == "E" else 0.)) / scale)
+                     for k, w in loss_weights.items()]
         inputs.update(f"{index}/".encode())
         inputs.update(tensor_digest([(k, v) for k, v in graph.items() if torch.is_tensor(v)]).encode())
         if check:
@@ -334,7 +352,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             compare_pose(reference, ref, "device", worst_device)
             if gradients is not None and "reason" not in gradients:
                 try:
-                    comparisons = _compare_training_gradients(model, reference, graph, repeats)
+                    comparisons = _compare_training_gradients(model, reference, graph, repeats, terms)
                 except MutableExecution as exc:
                     gradients = dict(frame=index, reason=str(exc))
                 else:
@@ -346,9 +364,6 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                 compare_pose(model, (device, dtype), "kernel", worst_kernel)
         energy, force = predictions[:2]
         for key, y in labels.items():
-            if ((key == "E" and y.numel() != 1) or (key == "Fa" and y.shape != (size, 3))
-                    or (key == "stress" and y.shape != (3, 3))):
-                raise ValueError(f"Wrong {key} label shape at frame {index}.")
             if not initialized:
                 if energy.numel() != 1:
                     raise ValueError("Label errors require one energy and force prediction per graph.")
@@ -378,7 +393,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                 timings.append(dict(frame=index, **rows[True], disabled=rows[False]))
             else:
                 net = _benchmark_copy(model, mode) if mode == "train" else model
-                timings.append(dict(frame=index, **_measure(net, graph, mode, repeats, compact=True)))
+                timings.append(dict(frame=index, **_measure(net, graph, mode, repeats, compact=True, terms=terms)))
                 del net
         count += len(graph["idx_i"])
         atoms += size
@@ -406,6 +421,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                   nonzero_force_controls=nonzero,
                   symmetry_witnesses=witnesses, control_maxima=maxima, checked_frames=checked,
                   target=numerical_target(device), **_dtypes(model, (device, dtype)))
+    if loss_weights:
+        result["training_loss"] = dict(mean_square=loss_weights, scale=scale, shift=shift)
     if incomplete is not None:
         result["first_noncomplete_graph"] = incomplete
     if probe is not None:
@@ -470,7 +487,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
            ff_id="FF01", block_backend=None, dtype=None, device=None, weights="inference", test_mode=False,
            symmetry="E(3)", trajectory=None, cutoff=None, graph_radius=None, max_neighbors=None, max_probes=None,
            energy_scale=1., energy_shift=0., repeats=0, mode="frozen", limits=None, reference_device=None,
-           compare_fp64=False, stress=False):
+           compare_fp64=False, stress=False, loss_weights=None):
     """Assess one fixed design in evaluation mode and return a compact JSON-compatible report.
 
     Accept a model, preset name, YAML file or definition mapping. All requested
@@ -487,6 +504,9 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     graphs without changing precision or rebuilding coefficient tables.
     In train mode, that comparison also checks gradients of a fixed
     energy and force loss on private training copies of each control.
+    Set loss_weights to a mapping such as {"E": .05, "Fa": 1.} to use
+    weighted mean-square errors against labels in model units for both
+    gradient comparison and timing. Omitted fields carry no loss.
     compare_fp64 replays the largest force discrepancy on two pairs of
     FP64 inputs to distinguish input rounding from execution differences.
     stress requests all nine components of the homogeneous strain derivative
@@ -511,6 +531,14 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         raise ValueError("Use E(3) or SE(3).")
     if type(repeats) is not int or repeats < 0 or mode not in ("frozen", "eval", "train", "md"):
         raise ValueError("Use a nonnegative repeat count and frozen, eval, train or md timing.")
+    if loss_weights is not None:
+        if mode != "train" or not (repeats or reference_device is not None):
+            raise ValueError("A supervised loss requires train mode and repeats or a reference device.")
+        loss_weights = dict(loss_weights)
+        if (not loss_weights or any(k not in observables or type(v) not in (int, float)
+                                    or not 0 < v < math.inf for k, v in loss_weights.items())):
+            raise ValueError("Use positive finite loss weights for E, Fa or enabled stress.")
+        loss_weights = {k: float(loss_weights[k]) for k in observables if k in loss_weights}
     if mode == "md" and dataset is None:
         raise ValueError("Comparing MD kernels requires a dataset.")
     if control_indices is not None:
@@ -527,7 +555,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         raise ValueError("Capped neighbor lists need a graph-aware calibrate_continuity callback.")
     limits = dict(limits or {})
     for key, value in limits.items():
-        if key not in METRICS or type(value) not in (float, int) or not math.isfinite(value) or value < 0:
+        if key not in (*METRICS, *_ACTION_METRICS) or type(value) not in (float, int) or not math.isfinite(value) or value < 0:
             raise ValueError(f"Unknown metric or invalid upper limit for {key}.")
     model = _resolve(source, "static", checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode)
     # Source analysis reads the live eval module. Contact probes already run
@@ -593,7 +621,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         with md_inference_kernels() if mode == "md" else nullcontext():
             report["sample"], values = _samples(
                 model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
-                initialized, repeats, mode, reference_device, proof, compare_fp64, observables,
+                initialized, repeats, mode, reference_device, proof, compare_fp64, observables, loss_weights,
             )
         report["sample"]["control_indices"] = control_indices
         if "reason" in report["sample"].get("training_gradients", {}):
@@ -601,6 +629,13 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         if external is None and boundary.get("input_pair_consumers") and "first_noncomplete_graph" in report["sample"]:
             missing.append("input_pair_coverage")
         metrics.update(values)
+        for key in limits:
+            if key in _ACTION_METRICS:
+                action, field = _ACTION_METRICS[key]
+                # A missing action (such as inversion for SE(3)) gives no evidence.
+                row = report["sample"]["control_maxima"].get(action, {}).get(field)
+                if row:
+                    metrics[key] = row["value"]
     if not all(map(math.isfinite, metrics.values())):
         raise ValueError("Nonfinite assessment metric.")
     failed = [k for k, threshold in limits.items() if k in metrics and metrics[k] > threshold]
@@ -632,7 +667,7 @@ def compare_assessments(baseline, candidate):
                 or any(not isinstance(v, dict) or "status" not in v for v in (*r["contracts"].values(), r["continuity"]))
                 or any(not isinstance(r.get(name, {}), dict) for name in ("sample", "contacts"))
                 or not isinstance(r.get("sample", {}).get("timing", {}), dict)
-                or any(k not in METRICS or type(v) not in (float, int) or not math.isfinite(v) or v < 0
+                or any(k not in (*METRICS, *_ACTION_METRICS) or type(v) not in (float, int) or not math.isfinite(v) or v < 0
                        for k, v in r["metrics"].items())):
             raise ValueError("Expected an assessment report.")
     if baseline["symmetry"] != candidate["symmetry"]:
@@ -646,7 +681,7 @@ def compare_assessments(baseline, candidate):
     a, b = baseline.get("sample", {}), candidate.get("sample", {})
     if a or b:
         for key in ("graphs_sha256", "labels_sha256", "target", "reference_target", "dtype", "input_dtype", "frozen",
-                    "graph_after_geometry", "control_indices", "checked_frames"):
+                    "graph_after_geometry", "control_indices", "checked_frames", "training_loss"):
             if a.get(key) != b.get(key):
                 raise ValueError(f"Incompatible assessment samples ({key}).")
         for key in ("mode", "repeats"):
@@ -699,8 +734,11 @@ def add_arguments(subparsers):
     parser.add_argument("--mode", choices=("frozen", "eval", "train", "md"), default="frozen",
                         help="md compares frozen inference with MD kernels enabled and disabled. "
                              "train with --reference-device also compares parameter gradients")
+    parser.add_argument("--loss", action="append", metavar="FIELD=WEIGHT",
+                        help="train on weighted mean squared errors in model units. Repeat for E, Fa and/or stress")
     parser.add_argument("--limit", action="append", default=[], metavar="METRIC=VALUE",
-                        help="absolute upper limit for one of " + ", ".join(METRICS))
+                        help="absolute upper limit for one of " + ", ".join(METRICS)
+                             + ", or ACTION_FIELD such as rotation_Fa. Actions include " + ", ".join(_ACTIONS))
     parser.add_argument("--require-pass", action="store_true", help="return 1 for a failed or incomplete check")
 
 
@@ -739,6 +777,8 @@ def _summary(report):
                      f"force difference {worst['value']:.5g}  original norm {worst['reference_norm']:.5g}")
         if "median_speedup" in data.get("timing", {}):
             lines.append(f"  MD kernels  median paired speedup {data['timing']['median_speedup']:.3f}x")
+        if "training_loss" in data:
+            lines.append(f"  Training loss  weighted MSE in model units {data['training_loss']['mean_square']}")
         if "training_gradients" in data:
             rows = data["training_gradients"]
             if "reason" in rows:
@@ -789,7 +829,8 @@ def run(args):
             graph_radius=args.graph_radius, max_probes=args.max_probes, control_indices=args.control_frames,
             energy_scale=args.energy_scale, energy_shift=args.energy_shift,
             repeats=args.repeats, mode=args.mode, reference_device=args.reference_device, compare_fp64=args.compare_fp64,
-            limits=_limits(args.limit, METRICS), stress=args.stress,
+            limits=_limits(args.limit, (*METRICS, *_ACTION_METRICS)), stress=args.stress,
+            loss_weights=_limits(args.loss, ("E", "Fa", "stress")) if args.loss else None,
         )
         if args.baseline:
             baseline = json.loads(args.baseline.read_text(encoding="utf8"))

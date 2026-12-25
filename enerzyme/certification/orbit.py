@@ -34,7 +34,8 @@ def _poses(witness):
     return q.tolist()
 
 
-def rigorous(model, data, fields, tolerance, *, bits=320, witness=None, search_rotations=0, max_response=False):
+def rigorous(model, data, fields, tolerance, *, bits=320, witness=None, search_rotations=0, max_response=False,
+             witness_only=False):
     """Bound the orbit diameter of the real source energy and executed force."""
     if type(search_rotations) is not int or (search_rotations != 0 and search_rotations < 64):
         raise ValueError("Use zero or at least 64 trial rotations.")
@@ -43,6 +44,8 @@ def rigorous(model, data, fields, tolerance, *, bits=320, witness=None, search_r
     if witness is not None:
         witness = _poses(witness)
     scope = "SO(3) diameter of one real source graph with stored constants and executed AD, model units"
+    if witness_only:
+        scope = "Lower bound only on the " + scope
     assumptions = [
         "Fixed directed graph, branch and image offsets co-rotated with coordinates.",
         "Energy differences are absolute. Fa uses the Frobenius norm after pulling forces back.",
@@ -61,8 +64,27 @@ def rigorous(model, data, fields, tolerance, *, bits=320, witness=None, search_r
         try:
             target, binding = reference_model(model, data)
             graph = _interior(data, target.recipe_spec["cutoff"])
-            stages, response = {}, {} if max_response else None
-            compiled_reference(target, graph, stages, response=response)
+            evidence = dict(bits=bits, binding=binding, interior_edges=len(graph["idx_i"]))
+            upper = {}
+            if not witness_only:
+                stages, response = {}, {} if max_response else None
+                compiled_reference(target, graph, stages, response=response)
+                upper = stages.pop("energy")
+                evidence.update(output=upper, transfers=stages)
+                if response is not None:
+                    evidence["maximum_response"] = response
+            if search_rotations:
+                evidence["search"] = search(target, graph, count=search_rotations)
+            replay, checks = {}, {}
+            for field in fields:
+                label, key = {"E": ("energy", "value"), "Fa": ("force", "jacobian")}[field]
+                seeds = evidence["search"][label+"_search"]["poses"] if search_rotations else witness
+                if seeds is not None:
+                    # Ignore any prior gaps or model identifiers. Only reuse pose seeds.
+                    if not replay or seeds != replay["poses"]:
+                        replay = dict(poses=seeds, **enclose(target, graph, seeds))
+                    evidence.setdefault("witness", {})[field] = dict(poses=seeds, interval=replay[label])
+                checks[field] = budget(None if witness_only else upper[key], tolerance.get(field), replay.get(label))
         except (ValueError, NotImplementedError) as e:
             return CertificationReport("rigorous", "unsupported", scope, evidence=dict(reason=str(e), bits=bits),
                                        assumptions=assumptions)
@@ -71,21 +93,4 @@ def rigorous(model, data, fields, tolerance, *, bits=320, witness=None, search_r
                                "The identity-pose transfer control is empirical.")
         if {"Q", "S"} & graph.keys():
             assumptions.append("Fixed charge and spin metadata are unused by the verified source.")
-        energy = stages.pop("energy")
-        evidence = dict(bits=bits, binding=binding, interior_edges=len(graph["idx_i"]),
-                        output=energy, transfers=stages)
-        if response is not None:
-            evidence["maximum_response"] = response
-        if search_rotations:
-            evidence["search"] = search(target, graph, count=search_rotations)
-        replay, checks = {}, {}
-        for field in fields:
-            label, key = {"E": ("energy", "value"), "Fa": ("force", "jacobian")}[field]
-            seeds = evidence["search"][label+"_search"]["poses"] if search_rotations else witness
-            if seeds is not None:
-                # Ignore any prior gaps or model identifiers. Only reuse pose seeds.
-                if not replay or seeds != replay["poses"]:
-                    replay = dict(poses=seeds, **enclose(target, graph, seeds))
-                evidence.setdefault("witness", {})[field] = dict(poses=seeds, interval=replay[label])
-            checks[field] = budget(energy[key], tolerance.get(field), replay.get(label))
         return CertificationReport("rigorous", _overall(checks), scope, checks, evidence, assumptions)
