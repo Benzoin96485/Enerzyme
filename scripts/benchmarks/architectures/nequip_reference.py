@@ -1,9 +1,8 @@
-"""Match the S and M presets from mir-group/nequip, including loss gradients."""
+"""Match NequIP and Allegro, including the adjoint of each weight transfer."""
 
 from copy import deepcopy
 
 import torch
-from nequip.model import PresetNequIPGNNModel
 from nequip.utils.global_state import set_global_state
 
 from enerzyme.models.pipeline import build_model
@@ -13,33 +12,46 @@ from enerzyme.models.presets import default_params
 SPECIES = (1, 6, 7, 8, 16)
 
 
-def models(size, dtype):
+def models(size, dtype, *, seed=123):
     original = torch.get_default_dtype()
     set_global_state()
     try:
-        ref = PresetNequIPGNNModel(
-            preset=size,
-            seed=123,
+        options = dict(
+            seed=seed,
             model_dtype=str(dtype).split(".")[-1],
             type_names=["H", "C", "N", "O", "S"],
             r_max=5.0,
             avg_num_neighbors=20.0,
             per_type_energy_scales=1.0,
             per_type_energy_shifts=0.0,
-            do_derivatives=False,
         )
+        if size == "allegro":
+            from allegro.model import AllegroEnergyModel
+
+            ref = AllegroEnergyModel(
+                **options, l_max=1, parity=True, num_tensor_features=32, readout_mlp_hidden_layers_width=64,
+                radial_chemical_embed=dict(_target_="allegro.nn.TwoBodyBesselScalarEmbed"),
+            )
+        else:
+            from nequip.model import PresetNequIPGNNModel
+
+            ref = PresetNequIPGNNModel(**options, preset=size, do_derivatives=False)
         torch.set_default_dtype(dtype)
-        params, layers = deepcopy(default_params("nequip"))
+        name = "allegro" if size == "allegro" else "nequip"
+        params, layers = deepcopy(default_params(name))
         for mode in ("shifts", "scales"):
             next(layer for layer in layers if layer["name"] == "AtomicAffine")["params"][mode]["Ea"][
                 "learnable"
             ] = False
-        next(layer for layer in layers if layer["name"] == "Core")["params"] = dict(
-            preset=size, avg_num_neighbors=20.0
-        )
+        if name == "nequip":
+            next(layer for layer in layers if layer["name"] == "Core")["params"] = dict(
+                preset=size, avg_num_neighbors=20.0
+            )
+        else:
+            params["avg_num_neighbors"] = 20.
         params.update(block_backend="recipe", max_Za=max(SPECIES))
-        ours = build_model("nequip", layers, params, verbose=0)
-        return ref, ours, transfer(ref, ours)
+        ours = build_model(name, layers, params, verbose=0)
+        return ref, ours, transfer(ref, ours, name)
     finally:
         torch.set_default_dtype(original)
 
@@ -66,7 +78,41 @@ def channels(source, dest):
     return torch.tensor(order)
 
 
-def transfer(ref, ours):
+def _allegro(ref, ours, src, bind, linear):
+    z = torch.tensor(SPECIES)
+    for role in ("center", "neighbor"):
+        key = f"pre_sequence.3.{role}.weight"
+        table = src[f"model.radial_chemical_embed.type_embed.{role}_embed.weight"]
+        bind(key, torch.zeros_like(ours.get_parameter(key)).index_copy(0, z, table))
+    # The publisher uses n sinc(n r / r_max) without the basis prefactor.
+    radial = linear("model.radial_chemical_embed.type_embed.basis_linear.mlp.0")
+    bind("pre_sequence.3.basis.net.0.weight", radial / float(ours.pre_sequence[2].prefactor))
+    bind("embed.tensor_weight.net.0.weight", linear("model.tensor_embed.env_embed_linear.mlp.0"))
+    bind("embed.pair_projection.net.0.weight", linear("model.allegro.first_layer_env_embed_projection.mlp.0"))
+    maps = {"embed.scalar_mlp": "scalar_embed_mlp.mlp_module",
+            "post_sequence.0.head": "edge_readout.mlp_module"}
+    for i, block in enumerate(ours.blocks):
+        maps[f"blocks.{i}.latent"] = f"allegro.latents.{i}"
+        a, b = ref.model.allegro.tps[i], block.product
+        terms = a.irreps_in1, a.irreps_in2, a.irreps_out
+        if terms != (b.base_in1, b.base_in2, b.base_out) or a.instructions is not None:
+            raise ValueError("Expected default channel paths and matching irreps.")
+        paths = [
+            (j, k, output)
+            for output, (_, out) in enumerate(terms[2])
+            for j, (_, left) in enumerate(terms[0])
+            for k, (_, right) in enumerate(terms[1])
+            if out in left * right
+        ]
+        if [(p.i_in1, p.i_in2, p.i_out) for p in b.tp.instructions] != paths or a.num_paths != len(paths):
+            raise ValueError("Allegro channel path mismatch.")
+        bind(f"blocks.{i}.product.tp.weight", src[f"model.allegro.tps.{i}.weights"].T.reshape(-1))
+    for key, source in maps.items():
+        for pos in (0, 2):
+            bind(f"{key}.net.{pos}.weight", linear(f"model.{source}.mlp.{pos}"))
+
+
+def transfer(ref, ours, name="nequip"):
     # Transformations are performed once, before moving either network to GPU.
     # Use the very same transformation's adjoint to compare training gradients.
     src = {k: p.detach().clone().requires_grad_() for k, p in ref.named_parameters() if p.requires_grad}
@@ -81,24 +127,29 @@ def transfer(ref, ours):
             dst[key].copy_(value)
 
     def linear(layer):
-        return (src[layer + ".weight"] * ref.get_submodule(layer).alpha.clone()).T
+        return (src[layer + ".weight"] * float(ref.get_submodule(layer).alpha)).T
 
-    (base,) = [key.split("type_embed.")[0] for key in src if "type_embed." in key]
-    (embed,) = [key for key in dst if key.startswith("pre_sequence.")]
-    z = torch.tensor(SPECIES)
-    bind(embed, torch.zeros_like(dst[embed]).index_copy(0, z, src[base + "type_embed.embed_module.weight"]))
-    for i, block in enumerate(ours.blocks):
-        left = base + f"layer{i}_convnet.conv."
-        right = f"blocks.{i}.module.interaction."
-        for name in ("linear_1.weight", "linear_2.weight", "sc.weight"):
-            if left + name in src:
-                bind(right + name, src[left + name])
-        order = channels(ref.get_submodule(left + "tp_scatter.tp"), block.module.interaction.tp)
-        bind(right + "radial_mlp.net.0.weight", linear(left + "edge_mlp.mlp.0"))
-        bind(right + "radial_mlp.net.2.weight", linear(left + "edge_mlp.mlp.2")[order])
+    if name == "allegro":
+        _allegro(ref, ours, src, bind, linear)
+    else:
+        z = torch.tensor(SPECIES)
+        (base,) = [key.split("type_embed.")[0] for key in src if "type_embed." in key]
+        (embed,) = [key for key in dst if key.startswith("pre_sequence.")]
+        bind(embed, torch.zeros_like(dst[embed]).index_copy(0, z, src[base + "type_embed.embed_module.weight"]))
+        for i, block in enumerate(ours.blocks):
+            left = base + f"layer{i}_convnet.conv."
+            right = f"blocks.{i}.module.interaction."
+            for key in ("linear_1.weight", "linear_2.weight", "sc.weight"):
+                if left + key in src:
+                    bind(right + key, src[left + key])
+            order = channels(ref.get_submodule(left + "tp_scatter.tp"), block.module.interaction.tp)
+            bind(right + "radial_mlp.net.0.weight", linear(left + "edge_mlp.mlp.0"))
+            bind(right + "radial_mlp.net.2.weight", linear(left + "edge_mlp.mlp.2")[order])
 
-    (readout,) = dst.keys() - transformed.keys()
-    bind(readout, linear(base + "per_atom_energy_readout.mlp_module.mlp.0"))
+        (readout,) = dst.keys() - transformed.keys()
+        bind(readout, linear(base + "per_atom_energy_readout.mlp_module.mlp.0"))
+    if dst.keys() != transformed.keys():
+        raise ValueError(f"Unmapped Enerzyme weights {dst.keys() ^ transformed.keys()}")
 
     def pullback(grads):
         if grads.keys() != transformed.keys() or any(g is None for g in grads.values()):
@@ -125,7 +176,18 @@ def optimized(ref):
     return model
 
 
-def prepare(model, batch, training):
+def cueq(ref):
+    from nequip.model import modify
+
+    model = modify(deepcopy(ref), modifiers=[{"modifier": "enable_CuEquivarianceContracter"}])
+    modules = model.model.allegro.tps
+    if not modules or any(type(m).__name__ != "CuEquivarianceContracter" or m.num_paths < 1
+                          or not hasattr(m, "cuet_sp") for m in modules):
+        raise ValueError("Incomplete Allegro cuEquivariance substitution.")
+    return model
+
+
+def prepare(model, batch, training, *, copies=None):
     x = batch["Ra"]
     indices = [SPECIES.index(z) for z in batch["Za"].tolist()]
     data = dict(atom_types=batch["Za"].new_tensor(indices), batch=batch["batch_seg"],
@@ -136,6 +198,11 @@ def prepare(model, batch, training):
         shifts = torch.linalg.solve(cell.double().T, batch["offsets"].double().T).T.round().to(x)
         torch.testing.assert_close(shifts @ cell, batch["offsets"], atol=1.e-5, rtol=1.e-6)
         data.update(cell=cell[None], edge_cell_shift=shifts)
+
+    if copies is not None:
+        from .capture import stage_pairs
+
+        stage_pairs(data, copies)
 
     def evaluate(positions):
         energy = model(dict(data, pos=positions))["total_energy"]

@@ -1,6 +1,7 @@
 """Measure matched fixed-graph energy and force steps on recorded coordinates."""
 
 import argparse
+from contextlib import nullcontext
 import gc
 import json
 from pathlib import Path
@@ -19,7 +20,8 @@ from enerzyme.models.mp.precision_identity import numerical_target
 from .references import NAMES, build, graph, prepare, read_frames, reference, transfer
 
 
-COUPLINGS = ("nequip-s", "nequip-m", "mace")
+COUPLINGS = ("nequip-s", "nequip-m", "mace", "allegro")
+OPTIMIZED = ("oeq", "cueq")
 PRODUCTS = ("products", *(s for s in CHANNEL_SCHEDULES if s != "joint"))
 
 
@@ -31,7 +33,7 @@ def _adapter(name):
     return adapter
 
 
-def _couplings(name, routes, dtype):
+def _couplings(name, routes, dtype, seed):
     adapter = _adapter(name)
     saved = torch.get_default_dtype()
     try:
@@ -39,25 +41,34 @@ def _couplings(name, routes, dtype):
         if name == "mace":
             ref, ours, pullback = adapter.models()
         else:
-            ref, ours, pullback = adapter.models(name[-1].upper(), dtype)
+            size = name if name == "allegro" else name[-1].upper()
+            ref, ours, pullback = adapter.models(size, dtype, seed=seed)
         nets = {k: (ours, pullback) for k in routes if k in ("recipe", *PRODUCTS)}
         if any(k.startswith("tile") for k in routes):
             nets["recipe"] = ours, pullback
         if "oeq" in routes:
             nets["oeq"] = adapter.optimized(ref), None
+        if "cueq" in routes:
+            nets["cueq"] = adapter.cueq(ref), None
         return ref, nets
     finally:
         torch.set_default_dtype(saved)
 
 
-def _models(name, routes, device, dtype, train):
-    torch.manual_seed(43)
+def _seed(name, seed):
+    if seed is not None:
+        return seed
+    return 123 if name.startswith("nequip-") or name == "allegro" else 43
+
+
+def _models(name, routes, device, dtype, train, seed=None):
+    torch.manual_seed(43 if seed is None else seed)
     if name in COUPLINGS:
-        ref, models = _couplings(name, routes, dtype)
+        ref, models = _couplings(name, routes, dtype, _seed(name, seed))
         for net in {ref, *(v[0] for v in models.values())}:
             net.to(device=device, dtype=dtype)
         for route, (model, _) in models.items():
-            if route != "oeq":
+            if route not in OPTIMIZED:
                 compile_layers(model)
                 break
     else:
@@ -93,8 +104,8 @@ def _runner(name, route, upstream, models, batch, per_atom=False, tile_schedule=
             (y.square().mean() + f.square().mean()).backward()
         return e.detach(), f.detach()
 
-    if route in ("upstream", "api", "oeq"):
-        if route == "oeq":
+    if route in ("upstream", "api", *OPTIMIZED):
+        if route in OPTIMIZED:
             upstream = models[route][0]
         if name in COUPLINGS:
             call = _adapter(name).prepare(upstream, batch, upstream.training)
@@ -162,46 +173,73 @@ def _deltas(outputs, ref, tolerance):
     return diff
 
 
-def _capture(name, steps, rows, batch):
+def _require_dispatch(route, counts):
+    """Do not report a refused contraction as an optimized measurement."""
+    if not counts["attempts"] or counts["executed"] != counts["attempts"]:
+        raise ValueError(f"Incomplete {route} dispatch: {counts}")
+    check = {"direct": "launches", "channels_last": "reordered", "segmented": "segmented"}.get(route)
+    if check and not counts[check]:
+        raise ValueError(f"The requested {route} schedule did not execute: {counts}")
+
+
+def _capture_route(name, route, model, batch, weight):
     from enerzyme.models.mp.replay import ForceLossReplay, RadiusGraphReplay
     from .capture import ReferenceReplay
 
-    device = batch["Ra"].device
-    for route in ("upstream", "recipe"):
-        fn, model, pullback = steps[route]
-        fn()  # exclude lazy module initialization from capture time
-        gc.collect()
-        torch.cuda.synchronize(device)
-        torch.cuda.empty_cache()
-        base = torch.cuda.memory_allocated(device)
-        reserved = torch.cuda.memory_reserved(device)
-        torch.cuda.reset_peak_memory_stats(device)
-        start = perf_counter()
-        if route == "upstream":
-            ref = ReferenceReplay(name, model, batch)
-            def step():
-                return ref.step(batch)
-        elif model.training:
-            compiled = ForceLossReplay(model, batch, edge_capacity=len(batch["idx_i"]))
-            model = compiled.model
-            y = batch["Ra"].new_zeros(1)
-            dy = torch.zeros_like(batch["Ra"])
+    if route in ("upstream", *OPTIMIZED):
+        adapter = _adapter(name) if name in COUPLINGS else None
+        ref = ReferenceReplay(name, model, batch, adapter=adapter, energy_weight=weight)
+        return ref.step, model, None
 
-            def step():
-                return compiled(batch["Ra"], batch["idx_i"], batch["idx_j"], y, dy, batch.get("offsets"))[1:]
+    # Keep the same channel request during capture and every invocation.
+    # Each route owns its snapshot and, for training, its own gradients.
+    def context():
+        if route in PRODUCTS:
+            return channel_product_kernels("joint" if route == "products" else route)
+        return nullcontext()
+
+    x, i, j = batch["Ra"], batch["idx_i"], batch["idx_j"]
+    inputs = {k: v for k, v in batch.items() if k != "cell"}
+    with context() as counts:
+        if model.training:
+            capacity = None if name in COUPLINGS else len(i)
+            capture = ForceLossReplay(model, inputs, edge_capacity=capacity, energy_weight=weight)
+            model = capture.model
+            labels = x.new_zeros(1), torch.zeros_like(x)
         else:
-            compiled = RadiusGraphReplay(model, batch)
+            capture = RadiusGraphReplay(model, inputs)
+            labels = ()
+        if counts is not None:
+            _require_dispatch(route, counts)
 
-            def step():
-                return compiled(batch["Ra"], batch["idx_i"], batch["idx_j"], batch.get("offsets"))
-        step()
-        torch.cuda.synchronize(device)
-        label = route + "_replay"
-        steps[label] = step, model, pullback
-        rows[label] = dict(samples_ms=[], peak_mib=None, capture_ms=1e3 * (perf_counter() - start),
-                           capture_peak_mib=(torch.cuda.max_memory_allocated(device) - base) / 2**20,
-                           retained_mib=(torch.cuda.memory_reserved(device) - reserved) / 2**20)
-    return compiled
+    def step():
+        with context():
+            out = capture(x, i, j, *labels, batch.get("offsets"))
+            return out[-2:]
+
+    return step, model, capture
+
+
+def _capture(name, route, base_step, batch, per_atom):
+    device = batch["Ra"].device
+    weight = 1. / len(batch["Ra"])**2 if per_atom else 1.
+    fn, model, pullback = base_step
+    fn()  # exclude lazy module initialization from capture time
+    model.zero_grad(set_to_none=True)
+    gc.collect()
+    torch.cuda.synchronize(device)
+    torch.cuda.empty_cache()
+    base = torch.cuda.memory_allocated(device)
+    reserved = torch.cuda.memory_reserved(device)
+    torch.cuda.reset_peak_memory_stats(device)
+    start = perf_counter()
+    step, model, capture = _capture_route(name, route, model, batch, weight)
+    step()
+    torch.cuda.synchronize(device)
+    row = dict(samples_ms=[], peak_mib=None, capture_ms=1e3 * (perf_counter() - start),
+               capture_peak_mib=(torch.cuda.max_memory_allocated(device) - base) / 2**20,
+               retained_mib=(torch.cuda.memory_reserved(device) - reserved) / 2**20)
+    return (step, model, pullback), row, capture
 
 
 def _ooms(device):
@@ -218,7 +256,7 @@ def _allocation_failure(error, device, before):
 def _recover_reference(steps, rows, results):
     # Check a failed publisher route outside timing. Large unsaved
     # intermediates may still exceed device capacity even with offload.
-    for ref in ("upstream", "oeq"):
+    for ref in ("upstream", *OPTIMIZED):
         if ref in results:
             break
         if ref not in rows:
@@ -246,9 +284,6 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
     cuda = device.type == "cuda"
     steps = {r: _runner(name, r, *nets, batch, per_atom, tile_schedule) for r in routes}
     rows = {r: dict(samples_ms=[], peak_mib=None) for r in routes}
-    if replay:
-        captured = _capture(name, steps, rows, batch)
-        routes = list(steps)
     results = {}
 
     def run(route, measure):
@@ -275,6 +310,8 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                     row["receiver_plan"] = model.layer_plan.receiver_plan.describe()
                     row["tile_schedule"] = tile_schedule
                 if hasattr(fn, "events"):
+                    if route in PRODUCTS:
+                        _require_dispatch(route, fn.events)
                     row["forward_dispatch"] = fn.events
             if "forward_dispatch" in row and row["forward_dispatch"] != fn.events:
                 raise ValueError("The channel product dispatch changed between timed steps.")
@@ -296,8 +333,37 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                 results.pop(route, None)
                 gc.collect()
                 torch.cuda.empty_cache()
-    if replay and captured.misses:
-        raise ValueError("Static replay fell back to eager evaluation.")
+
+    def replay_one(route, label):
+        # A graph retains its activation pool. Recording all routes at
+        # once can exhaust the device even when each fits comfortably.
+        steps[label], rows[label], capture = _capture(name, route, steps[route], batch, per_atom)
+        for i in range(warmup + repeats):
+            run(label, i >= warmup)
+        if capture is not None and capture.misses:
+            raise ValueError("Static replay fell back to eager evaluation.")
+
+    if replay:
+        for _, model, _ in steps.values():
+            model.zero_grad(set_to_none=True)
+        for route in routes:
+            label = route + "_replay"
+            if "error" in rows[route]:
+                rows[label] = dict(error="Skipped after eager OOM")
+                continue
+            before = _ooms(device)
+            try:
+                replay_one(route, label)
+            except RuntimeError as error:
+                if not _allocation_failure(error, device, before):
+                    raise
+                rows[label] = dict(error="CUDA OOM during capture or replay")
+                results.pop(label, None)
+            finally:
+                if label in steps:
+                    steps.pop(label)[1].zero_grad(set_to_none=True)
+                gc.collect()
+                torch.cuda.empty_cache()
     if offload_reference:
         _recover_reference(steps, rows, results)
     tolerance = 1.e-8 if batch["Ra"].dtype == torch.float64 else 1.e-4
@@ -305,7 +371,7 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
         if "error" in rows[route]:
             continue
         rows[route]["median_ms"] = median(rows[route]["samples_ms"])
-        for ref in ("upstream", "native", "recipe", "oeq"):
+        for ref in ("upstream", "native", "recipe", *OPTIMIZED):
             if ref in results and ref != route:
                 rows[route]["pointwise_tolerance"] = tolerance
                 rows[route][f"vs_{ref}"] = _deltas(outputs, results[ref], tolerance)
@@ -317,7 +383,7 @@ def main():
     parser.add_argument("data", nargs="+", type=Path, help="NPZ containing z, R (or r), optional fixed cell")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--models", nargs="+", choices=NAMES + COUPLINGS, default=NAMES)
-    parser.add_argument("--routes", nargs="+", choices=("upstream", "api", "recipe", "native", "oeq", *PRODUCTS),
+    parser.add_argument("--routes", nargs="+", choices=("upstream", "api", "recipe", "native", *OPTIMIZED, *PRODUCTS),
                         default=["upstream", "recipe"])
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
     parser.add_argument("--tile", action="append", default=[], metavar="EDGES[/KEEP]",
@@ -325,14 +391,15 @@ def main():
     parser.add_argument("--tile-schedule", choices=CHANNEL_SCHEDULES,
                         help="combine a channel schedule with each receiver tile run")
     parser.add_argument("--frames", nargs="+", type=int, default=[0])
+    parser.add_argument("--seed", type=int, help="publisher initialization, default 123 for NequIP and Allegro, 43 otherwise")
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--repeats", type=int, default=10)
-    parser.add_argument("--replay", action="store_true", help="also capture upstream and recipe for CUDA runs")
+    parser.add_argument("--replay", action="store_true", help="time a separate CUDA graph for each route")
     parser.add_argument("--train", action="store_true")
     parser.add_argument("--per-atom", action="store_true",
                         help="in training, square energy per atom to isolate amplification by system size")
     parser.add_argument("--offload-reference", action="store_true",
-                        help="after publisher OOM use host storage to check outputs outside timing, in upstream then OEQ order")
+                        help="after publisher OOM use host storage to check outputs outside timing, starting with upstream")
     args = parser.parse_args()
     args.routes.extend("tile" + spec for spec in args.tile)
     if min(args.warmup, args.repeats) < 1 or min(args.frames) < 0:
@@ -341,22 +408,31 @@ def main():
         parser.error("Use distinct frame indices.")
     if len(set(args.routes)) != len(args.routes):
         parser.error("Use each route once")
-    if args.per_atom and (not args.train or args.replay):
-        parser.error("--per-atom requires --train without replay.")
-    if args.replay and (args.device != "cuda" or set(args.routes) != {"upstream", "recipe"}):
-        parser.error("--replay requires CUDA and the two default routes")
+    if args.per_atom and not args.train:
+        parser.error("--per-atom requires --train.")
+    if args.replay:
+        if args.device != "cuda" or args.tile or "upstream" not in args.routes:
+            parser.error("--replay requires a CUDA comparison with upstream and no tiles.")
+        if set(args.models) - set(COUPLINGS) and set(args.routes) != {"upstream", "recipe"}:
+            parser.error("For molecular controls use --replay with the two default routes.")
     if args.tile_schedule and not args.tile:
         parser.error("--tile-schedule requires --tile")
-    if set(args.models).intersection(COUPLINGS):
-        if args.replay or set(args.routes).intersection({"api", "native"}):
-            parser.error("Use upstream, recipe, a product schedule, tiles or oeq without replay for NequIP and MACE.")
-    if args.tile_schedule or set(args.routes).intersection({*PRODUCTS, "oeq"}):
+    if "allegro" in args.models:
+        if args.models != ["allegro"] or set(args.routes) - {"upstream", "recipe", "products", "direct", "cueq"}:
+            parser.error("Run Allegro separately with upstream, recipe, products, direct or cueq.")
+        if {"cueq", "direct"}.intersection(args.routes) and (args.device != "cuda" or args.dtype != "float32"):
+            parser.error("Use CUDA FP32 for direct and cueq.")
+    elif {"cueq", "direct"}.intersection(args.routes) or args.tile_schedule == "direct":
+        parser.error("Use the direct and cueq routes in the Allegro comparison.")
+    elif set(args.models).intersection(COUPLINGS) and set(args.routes).intersection({"api", "native"}):
+        parser.error("Use upstream, recipe, a product schedule, tiles or oeq for NequIP and MACE.")
+    elif args.tile_schedule or set(args.routes).intersection({*PRODUCTS, "oeq"}):
         if set(args.models) - set(COUPLINGS) or args.device != "cuda" or args.dtype != "float32":
             parser.error("Use CUDA FP32 and the NequIP or MACE models for product schedules and oeq.")
     device, dtype = torch.device(args.device), getattr(torch, args.dtype)
     target = numerical_target(device)
     for name in args.models:
-        nets = _models(name, args.routes, device, dtype, args.train)
+        nets = _models(name, args.routes, device, dtype, args.train, args.seed)
         weights = tensor_digest(nets[0].named_parameters())
         for path in args.data:
             with np.load(path, allow_pickle=False) as data:
@@ -366,7 +442,8 @@ def main():
                 if cell is not None and name in COUPLINGS:
                     batch["cell"] = batch["Ra"].new_tensor(cell)
                 row = dict(model=name, target=target, dtype=args.dtype, train=args.train,
-                           seed=123 if name.startswith("nequip-") else 43, parameters=weights, system=path.stem, frame=frame, atoms=len(z), edges=len(batch["idx_i"]),
+                           seed=_seed(name, args.seed),
+                           parameters=weights, system=path.stem, frame=frame, atoms=len(z), edges=len(batch["idx_i"]),
                            periodic=cell is not None, image_adapter=cell is not None and name == "equiformer",
                            inputs=tensor_digest((k, v) for k, v in batch.items() if torch.is_tensor(v)))
                 if args.train:

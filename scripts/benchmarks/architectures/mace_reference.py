@@ -131,7 +131,7 @@ def pullback(grads):
     return result
 
 
-def prepare(model, batch, training):
+def prepare(model, batch, training, *, copies=None):
     x = batch["Ra"]
     n = len(x)
     edge = torch.stack((batch["idx_i"], batch["idx_j"]))
@@ -143,6 +143,11 @@ def prepare(model, batch, training):
         cell=batch["cell"][None] if "cell" in batch else x.new_zeros(1, 3, 3),
         shifts=batch["offsets"] if "offsets" in batch else x.new_zeros(edge.shape[1], 3),
     )
+
+    if copies is not None:
+        from .capture import stage_pairs
+
+        stage_pairs(data, copies)
 
     def evaluate(positions):
         out = model(dict(data, positions=positions), training=training)

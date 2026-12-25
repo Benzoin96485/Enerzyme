@@ -52,7 +52,7 @@ for phase in "" "--train"; do
 done
 ```
 
-Each line contains the graph digest, tensor dimensions, target, raw samples, incremental GPU memory and discrepancies. The order of routes reverses on alternate trials. A GPU timing synchronizes both ends. Repeat without ``--replay`` for CPU measurements. Set the thread counts explicitly and repeat the experiment when changing target or precision.
+Each line contains the graph digest, tensor dimensions, target, raw samples, incremental GPU memory and discrepancies. The order of ordinary routes reverses on alternate trials. Each replay is measured separately to release its graph pool. A GPU timing synchronizes both ends. Repeat without ``--replay`` for CPU measurements. Set the thread counts explicitly and repeat the experiment when changing target or precision.
 
 ## How close are the outputs?
 
@@ -361,6 +361,49 @@ for the same number of regions.
 Choose a budget after reserving space for the actual optimizer, input
 pipeline and other allocations. The largest successful plan leaves
 little headroom on this device.
+
+## Local pair features and Allegro
+
+The [Allegro comparison](allegro.md) includes 11 inputs, three sets of
+matched weights and publisher implementations with and without
+cuEquivariance. It also shows how to check gradients on a large graph
+when a single publisher backward exceeds memory, and where that check
+depends on a model's locality.
+
+## Capture both sides
+
+Add `--replay` on CUDA. Start a new recording for each input, with the
+same pair list and fresh copies of positions and pair data. Ordinary
+measurements alternate the route order. The benchmark then measures each
+recording separately to release its pool before the next one. Compare
+`capture_ms`, `capture_peak_mib` and `retained_mib` separately from
+the steady-state step. A single captured batch says nothing about hit
+rates on a changing trajectory.
+
+Each cell below is **upstream / Enerzyme / optimized upstream** in ms
+on one V100. NequIP and MACE used `segmented` and OEQ, five warmups
+and 16 measurements. Allegro used `direct` and cuEq, five warmups,
+20 measurements and medians over the three seeds. All four models used
+the per-atom loss for training. All replayed routes passed the same
+pointwise checks against eager publisher execution on aspirin, the
+triclinic cell, HcgC and the protein.
+
+| Model | Aspirin E and F | Aspirin training | Protein E and F | Protein training |
+| --- | ---: | ---: | ---: | ---: |
+| NequIP-S | 1.29 / 1.45 / 1.06 | 2.81 / 3.54 / 2.33 | 12.83 / 5.95 / 5.92 | 37.37 / 21.51 / 22.34 |
+| NequIP-M | 5.18 / 3.62 / 2.81 | 12.15 / 10.03 / 7.65 | 195.19 / 31.21 / 32.89 | 552.70 / 101.87 / 109.70 |
+| MACE | 2.45 / 1.81 / 1.78 | 6.47 / 5.50 / 4.55 | 36.96 / 11.77 / 11.16 | 104.45 / 42.16 / 37.90 |
+| Allegro | 0.97 / 1.06 / 0.79 | 2.40 / 2.98 / 2.08 | 24.45 / 13.18 / 14.25 | 72.61 / 43.01 / 47.76 |
+
+For a separate molecular control on the first frames of aspirin, the
+triclinic cell and HcgC we used SchNet, PaiNN and Equiformer. With
+$E^2+\operatorname{mean}(F^2)$ on HcgC, 10 publisher replay gradients,
+12 eager recipe gradients and 12 recipe replay gradients exceeded
+$10^{-4}$ against eager publisher execution. All were individual
+parameter entries. All nine cases passed after changing to the
+per-atom energy loss in FP32, and also with the original loss in FP64
+at $10^{-8}$. Check the actual targets and normalization before applying
+this control to a training run.
 
 ## Periodic checkpoints and stress
 

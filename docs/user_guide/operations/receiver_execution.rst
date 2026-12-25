@@ -153,6 +153,26 @@ radial functions see finite inputs. The extra reduction result is dropped
 before the node update. In particular, zeroing a message alone would
 leave an unwanted term in the attention denominator.
 
+A block may have several dependent sums, as in the
+:download:`two-hop example <../../../example/compiler/two_hop_channels.yaml>`.
+Let :math:`s_e` denote the sender of edge :math:`e`,
+and :math:`\tilde i_e=i_e` when active and :math:`N` otherwise.
+At **each** pass the compiler forms
+
+.. math::
+
+   h^{(t+1)}_v=\sum_{e:\tilde i_e=v}
+   \phi_t\left(h^{(t)}_{i_e},h^{(t)}_{s_e},b_e\right),
+   \qquad 0\le v<N .
+
+The gather uses the original physical endpoints. The extra row is sliced
+off immediately after each sum, so no later gather can read it and its
+adjoint is zero. The compiler checks that the redirected index and enlarged
+size reach only recognized sums and that all intervening maps are local.
+This permits replay of the whole block. Splitting its first neighborhood
+into independent tiles would lose the second pass's dependence on
+neighboring environments.
+
 For an energy and force request on one system, supply the **current**
 candidate list on every call. It must contain every neighbor needed by
 the potential. Use zero-based long indices, Cartesian offsets with the
@@ -275,6 +295,14 @@ objectives, accumulation, dropout, running statistics, changing
 compositions or AMP. Recapture after changing the model structure, tensor
 storage or target. For validation use ``step.model.eval()`` normally and
 restore training mode before the next step.
+
+If all steps have the same candidate count, omit ``edge_capacity``
+to record the original graph with a fixed cutoff mask. This can
+handle an edge energy readout or another model without a padded
+receiver plan. Continue passing the current endpoints and offsets.
+The current mask must agree at every index. A changed length or mask
+executes the ordinary model for that call. Inspect ``step.hits`` and
+``step.misses``. A later matching call can use the recording again.
 
 A same-weight check should cover the loss, all trainable gradients and
 a parameter update. Floating-point reduction order can then lead two
@@ -428,30 +456,32 @@ of five other inputs, then the median across those inputs.
      - V100 2.5.1
      - V100 2.13
    * - Two-hop example
-     - 1.18× / 1.16×
-     - 1.30× / 1.36×
-     - 1.29× / 1.34×
+     - 1.17× / 1.15×
+     - 1.29× / 1.36×
+     - 1.29× / 1.35×
    * - Allegro
-     - 1.12× / 1.17×
-     - 1.83× / 1.98×
-     - 1.77× / 1.87×
+     - 1.09× / 1.16×
+     - 1.90× / 2.08×
+     - 1.86× / 1.92×
    * - Standalone pair recipe
-     - 1.32× / 1.25×
-     - 1.91× / 2.02×
-     - 1.85× / 1.87×
+     - 1.24× / 1.21×
+     - 2.00× / 2.14×
+     - 1.91× / 1.92×
    * - Bilinear gate
-     - 1.01× / 1.04×
-     - 1.06× / 1.13×
-     - 1.13× / 1.21×
+     - 0.98× / 1.05×
+     - 1.08× / 1.14×
+     - 1.14× / 1.21×
    * - Symmetric contraction
-     - 1.06× / 1.12×
-     - 1.13× / 1.18×
-     - 1.22× / 1.29×
+     - 1.05× / 1.10×
+     - 1.14× / 1.21×
+     - 1.22× / 1.31×
 
 All 150 held-out comparisons passed the output and applicable gradient
 checks. The first three rows used the short direct schedule on CUDA
 and analytic PyTorch operations on CPU. The last two rows used other
-channel schedules on CUDA. Times include the remaining layers. They
+channel schedules on CUDA. For frozen bilinear gates on CPU, no
+candidate ran on the holdouts. Dispatch and timing variation still
+contributed to the measured cost. Times include the remaining layers. They
 exclude the setup, optimizer and neighbor builder. These tests measure
 the compiler's choices within each model. The CPU and GPU inputs differ.
 

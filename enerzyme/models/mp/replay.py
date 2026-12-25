@@ -319,6 +319,11 @@ class ForceLossReplay(_RadiusReplay):
     detached loss, energies and forces. Clip or update parameters in place
     outside the graph. Use a new capture after structural or device changes.
 
+    Omit ``edge_capacity`` to capture a fixed candidate count and cutoff
+    mask, including for programs without masked reductions. Changed counts
+    or masks use eager execution on the supplied pairs. A positive capacity
+    requests the checked variable-size receiver plan.
+
     The model must be in training mode with no random draws or mutable
     statistics. Keep atom order, species and batch segmentation fixed and
     supply current directed pairs within each structure. As with inference,
@@ -327,10 +332,11 @@ class ForceLossReplay(_RadiusReplay):
 
     _training = True
 
-    def __init__(self, model, batch, *, edge_capacity, energy_weight=1.):
-        if (type(edge_capacity) is not int or edge_capacity < 1 or type(energy_weight) not in (float, int)
-                or not 0 < energy_weight < float("inf")):
-            raise ValueError("Use a positive edge capacity and finite positive energy weight.")
+    def __init__(self, model, batch, *, edge_capacity=None, energy_weight=1.):
+        if edge_capacity is not None and (type(edge_capacity) is not int or edge_capacity < 1):
+            raise ValueError("Use a positive edge capacity or omit it for fixed-size capture.")
+        if type(energy_weight) not in (float, int) or not 0 < energy_weight < float("inf"):
+            raise ValueError("Use a finite positive energy weight.")
         self._energy_weight = float(energy_weight)
         super().__init__(model, batch, edge_capacity=edge_capacity)
 

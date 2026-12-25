@@ -136,3 +136,15 @@ def test_publisher_oom_recovery_supplies_only_correctness():
     steps["upstream"] = wrong, net, None
     with pytest.raises(RuntimeError, match="another failure"):
         bench_references._recover_reference(steps, rows, {})
+
+
+def test_benchmark_requires_the_requested_contraction_to_execute():
+    from scripts.benchmarks.architectures.bench_references import _require_dispatch
+
+    counts = dict(attempts=3, executed=3, launches=3, reordered=2, segmented=0)
+    _require_dispatch("direct", counts)
+    _require_dispatch("channels_last", counts)
+    with pytest.raises(ValueError, match="Incomplete"):
+        _require_dispatch("direct", dict(counts, executed=2))
+    with pytest.raises(ValueError, match="segmented"):
+        _require_dispatch("segmented", counts)

@@ -296,7 +296,60 @@ def _region(program, extra, paths, adapter=None):
     return region
 
 
-def _regions(model):
+@dataclass(frozen=True)
+class SumChain:
+    """A full padded program, with a private receiver for each reduction."""
+
+    program: Call
+
+    def masked(self, index, receiver, n, owner, /, *args, **kwargs):
+        fields = dict(zip(_FIXED, args), owner=owner, **kwargs)
+        if fields.get("i", receiver) is not receiver:
+            raise ValueError("The receiver binding selected another graph.")
+        return self.program(dict(fields, read_i=receiver, i=index, n=n + 1))
+
+
+def _sum_chain(program, extra):
+    """Keep dependent sums in one graph. Never tile across a second pass."""
+    import operator
+
+    from ..equivariant.product_sum import product_sum
+    from ..ops.scatter import component_sum, scatter_sum
+    from .lower import _affine_sum
+
+    sums = sum(op.kind == "sum_receiver" for op in program.ops)
+    local = _EDGE_MAPS | {"sender", "receiver", "degree_modulate", "weighted_channels", "sum_receiver"}
+    if sums < 2 or any(op.kind not in local for op in program.ops):
+        return
+    if any(program.ports[k].domain not in ("node", "edge") for op in program.ops for k in (*op.inputs, *op.outputs)):
+        return
+    fn = lower(program, extra, True, borrowed=True, prune_inputs=True, separate_receiver=True)
+    graph = fn.graph
+    args = {node.target: node for node in graph.nodes if node.op == "placeholder"}
+    # All endpoint reads still use the original (valid) atoms. Only sums
+    # may see the redirected receivers and the extra row. In particular
+    # no normalization or implicit edge reader can share these arguments.
+    if not {"i", "n"} <= args.keys():
+        return
+    writes = args["i"].users.keys()
+    if (len(writes) != sums or writes != args["n"].users.keys()
+            or any(v.op != "call_function" or v.target not in (scatter_sum, component_sum, product_sum, _affine_sum)
+                   for v in writes)):
+        return
+    # The next gather, node update, or readout must see only physical
+    # nodes. Reverse mode therefore supplies zero to every padding row.
+    for write in writes:
+        users = tuple(write.users)
+        with graph.inserting_after(write):
+            physical = graph.call_function(operator.getitem, (write, slice(None, -1)))
+        for user in users:
+            user.replace_input_with(write, physical)
+    graph.lint()
+    fn.recompile()
+    return SumChain(Call.from_graph(fn))
+
+
+def _regions(model, *, masked=False):
     from .bind import interaction_adapter
 
     if getattr(model, "_precision_steps", None) is not None or getattr(model, "_precision_radial", False):
@@ -337,7 +390,8 @@ def _regions(model):
             program, _ = plan(program, True, fuse_edges=saved["fuse_edges"])
             radial, program = split_radial(program) if block.radial is not None else (None, program)
             extra = tuple(k for k, _ in block.extra) + (radial.returns if radial else ())
-            yield f"blocks.{k}", _region(program, extra, None)
+            chain = _sum_chain(program, extra) if masked else None
+            yield f"blocks.{k}", chain or _region(program, extra, None)
 
 
 def _radial(owner, *args, **kwargs):
@@ -414,7 +468,7 @@ class MaskedReceivers:
                 }):
             raise ValueError("Expected a standard field flow for masked receivers.")
         require_rewrites(analyze_rewrites(model))
-        self.regions = tuple(_regions(model))
+        self.regions = tuple(_regions(model, masked=True))
         if not self.regions:
             raise ValueError("Expected at least one receiver region.")
         replaced = {path for path, _ in self.regions}

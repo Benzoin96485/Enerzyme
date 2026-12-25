@@ -269,7 +269,7 @@ def test_unsplittable_neighborhood_and_invalid_schedules():
 
 
 @pytest.mark.parametrize("name", ["cluster_correlation.yaml", "moment_normalization.yaml",
-                                  "painn", "sparse_attention.yaml", "coordination_attention.yaml",
+                                  "example/compiler/two_hop_channels.yaml", "painn", "sparse_attention.yaml", "coordination_attention.yaml",
                                   "windowed_attention.yaml", "vector.yaml", "hybrid.yaml", *SPHERES])
 def test_masked_receivers_do_not_change_softmax_or_gradients(name):
     from enerzyme.models.mp.recipe.receivers import MaskedReceivers
@@ -350,7 +350,8 @@ def test_radius_graph_capture_guards_and_new_images(name, capacity):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture")
-@pytest.mark.parametrize("name", ["painn", "sparse_attention.yaml", "equflashv2", "vector.yaml", *SPHERES[:2], *SPHERES[-2:]])
+@pytest.mark.parametrize("name", ["painn", "sparse_attention.yaml", "equflashv2", "vector.yaml",
+                                  "example/compiler/two_hop_channels.yaml", *SPHERES[:2], *SPHERES[-2:]])
 def test_force_loss_replay_updates_match_and_preserve_gradient_ownership(name):
     from enerzyme.models.mp.replay import ForceLossReplay
 
@@ -400,6 +401,43 @@ def test_force_loss_replay_updates_match_and_preserve_gradient_ownership(name):
     hook.remove()
     step.model.register_buffer("extra", y)
     reject_change()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.cuda is None, reason="CUDA graph capture")
+@pytest.mark.parametrize("name", ["allegro", "example/compiler/two_hop_channels.yaml"])
+def test_fixed_force_loss_replay_rechecks_pairs_and_publishes_fresh_gradients(name):
+    from enerzyme.models.mp.nn.md_kernels import channel_product_kernels
+    from enerzyme.models.mp.replay import ForceLossReplay
+
+    pytest.importorskip("triton")
+    net = compile_layers(build(name).float().cuda().train())
+    data = {k: v.to("cuda", torch.float32 if v.is_floating_point() else v.dtype) if torch.is_tensor(v) else v
+            for k, v in graph().items()}
+    with channel_product_kernels("direct") as counts:
+        step = ForceLossReplay(net, data, energy_weight=.2)
+        assert counts["executed"] > 0 and counts["launches"] > 0
+        for j in range(4):
+            # New pairs of the same length can hit. A cutoff crossing
+            # or changed count requires fresh evaluation, then a hit again.
+            start = 1 if j == 2 else 0
+            b = {**data, **{k: data[k].roll(j, 0)[start:] for k in ("idx_i", "idx_j", "offsets")}}
+            x = b["Ra"] = (data["Ra"] * (1. - .02 * j)).requires_grad_()
+            if j == 1:
+                b["offsets"][0] += 10.
+            y, dy = x.new_full((1,), .3 + .1 * j), .03 * x.detach()
+            out = net(b)
+            loss = .2 * (out["E"] - y).square().mean() + (out["Fa"] - dy).square().mean()
+            expected = torch.autograd.grad(loss, tuple(net.parameters()), allow_unused=True)
+            actual = step(x, b["idx_i"], b["idx_j"], y, dy, b["offsets"])
+            grads = tuple(p.grad for p in step.model.parameters())
+            torch.testing.assert_close((actual, grads), ((loss, out["E"], out["Fa"]), expected),
+                                       rtol=1.e-4, atol=1.e-4)
+            with torch.no_grad():
+                for model, values in ((net, expected), (step.model, grads)):
+                    for p, grad in zip(model.parameters(), values, strict=True):
+                        if grad is not None:
+                            p.add_(grad, alpha=-1.e-5)
+    assert (step.hits, step.misses) == (2, 2)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture")
