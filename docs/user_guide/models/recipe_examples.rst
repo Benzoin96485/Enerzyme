@@ -59,7 +59,9 @@ See :doc:`recipe_products`.
 * :download:`moment_normalization.yaml <../../../enerzyme/config/recipes/moment_normalization.yaml>`
   normalizes pooled scalar and vector moments over a batch, then normalizes
   a second projection per atom. The final contraction measures alignment
-  between the two representations.
+  between the two representations. See the
+  :doc:`isolated-atom example <recipe_assessment>` for the role of
+  the two smoothing radii in force training.
 * :download:`chiral_moment.yaml <../../../enerzyme/config/recipes/chiral_moment.yaml>`
   combines three polar moments into a signed volume using an ordered
   matrix product.

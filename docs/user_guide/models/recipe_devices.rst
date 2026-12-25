@@ -9,8 +9,11 @@ Compare training gradients across devices
 ------------------------------------------
 
 A small energy error can hide a large error in the gradient of a force
-loss. Request a second device in ``train`` mode. For example, use a
-standalone recipe with several angular paths.
+loss. First use ``--mode train`` on a single target, even without a
+timer. The probe checks for non-finite outputs and gradients and repeats
+the backward pass. Add ``--reference-device`` to measure the discrepancy
+on a second device. For example, use a standalone recipe with several
+angular paths.
 
 .. code-block:: bash
 
@@ -70,15 +73,25 @@ input precision. The same loss runs in gradient controls and timings.
 This checks a single-structure backward pass. Batch weighting, optimizer
 updates and training trajectories need separate measurements.
 
-The check runs outside the timed steps. On each graph it compares a
-single reference step with ``max(2, repeats)`` target steps and records
-the worst case, including its zero-based repetition. Repetitions are
+On each control graph the probe performs ``max(2, repeats)`` target
+steps and, if requested, one reference step outside the timer. It
+records the worst case, including its zero-based repetition. Repetitions are
 executions of one input. They do not increase the number of independent
 validation graphs. The default checks two steps without timing.
 Different active parameters, stochastic execution, changed buffers or a
 zero reference gradient leave the training comparison open. Matching
 random seeds on two devices does not establish identical dropout masks.
 The symmetry and label observations still use evaluation mode.
+
+If a target training control produces a non-finite output or gradient,
+``sample.training_gradients.failure`` identifies the kind, tensor,
+flat index, value and zero-based repetition. The parent record gives
+the frame. This makes the assessment fail even without an error limit.
+There is no timing credit for a partial run. A failure confined to
+the reference leaves the comparison open. A finite control checks
+only the sampled geometry and objective. Include a sparse or isolated
+environment, a dense one and a geometry near each relevant graph
+change if those inputs can occur.
 
 For example, on the untrained ``weighted_paths.yaml`` above (seed 105)
 we held MD17 aspirin frames 0, 51, 100, 250 and 300 fixed. With a V100

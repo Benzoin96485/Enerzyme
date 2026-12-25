@@ -207,6 +207,56 @@ before the cutoff kernel changes, with no CUDA Graph replay. See the
 `experiment and commands <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/uno_real_contacts.md>`_
 for the exact split, units and reproduction steps.
 
+Test a force loss before a training run
+-----------------------------------------
+
+Even an untrained model can answer a concrete question. Does
+differentiating a force loss produce finite parameter gradients when
+a neighborhood empties? Try the following check on your own recipe.
+It uses one water molecule and a distant carbon atom. All four atoms
+keep their original positions in both runs.
+
+.. code-block:: python
+
+   from pathlib import Path
+   import yaml
+   from enerzyme import assess
+
+   path = Path("enerzyme/config/recipes/moment_normalization.yaml")
+   recipe = yaml.safe_load(path.read_text())
+   probe = dict(Za=[8, 1, 1, 6], Ra=[
+       [0., 0., 0.], [.7, .6, 0.], [-.8, .3, .1], [9., 1., 2.]])
+   options = dict(dataset=probe, mode="train", init_seed=43)
+   smooth = assess(recipe, **options)
+   print(smooth["invalid"])  # []
+   for op in recipe["blocks"]["moments"]["ops"]:
+       if op[1] in ("irreps_norm", "irreps_shifted_layer_norm"):
+           op[-1] = {}
+   sharp = assess(recipe, **options)
+   print(sharp["invalid"])  # ['training_gradients']
+   print(sharp["sample"]["training_gradients"]["failure"])
+
+An isolated atom can have a zero vector moment. At the origin,
+:math:`\|x\|` lacks a unique derivative. A finite force in the forward
+step can still give a NaN in :math:`\partial_\theta\partial_R E`.
+The supplied example uses a radius :math:`\rho=10^{-5}` in the feature
+units of each operation. For a vector :math:`x`, define
+
+.. math::
+
+   \ell_\rho(x) = \sqrt{x^\mathsf{T}x+\rho^2}, \qquad
+   \nabla^2\ell_\rho(x) =
+   \frac{I}{\ell_\rho(x)}-\frac{xx^\mathsf{T}}{\ell_\rho(x)^3} .
+
+The largest curvature at the origin is :math:`1/\rho`. For normalization
+the example adds :math:`\rho^2` to the mean squared length of the
+centered copies. Each change affects the mathematical model. Inspect
+the feature scale and validate label errors before adopting either one.
+Here both changes together restore finite gradients. The updated
+batch statistics still prevent a fixed repeat comparison, so this
+example remains open for review. See :doc:`recipe_devices` for a
+supervised probe and a second target.
+
 Use the result in a workflow
 -----------------------------
 
@@ -218,9 +268,10 @@ Use the result in a workflow
      - Meaning
      - Next decision
    * - ``fail``
-     - A measured quantity exceeds a supplied limit.
-     - Inspect ``exceeded``, the original values and the witness. Missing
-       evidence remains visible.
+     - A measured quantity exceeds a supplied limit or a training
+       control finds a non-finite target output or gradient.
+     - Inspect ``exceeded`` for budget violations and ``invalid`` for
+       failed numerical checks. Read the witness and any missing evidence.
    * - ``review``
      - A required measurement is missing, coverage is incomplete or a
        source rule remains open.

@@ -740,6 +740,62 @@ def test_label_gradients_and_timing_use_the_same_physical_targets(monkeypatch, p
         compare_assessments(r, different)
 
 
+def test_single_device_loss_checks_repeats_without_timing_or_a_second_device():
+    from enerzyme.diagnostics.assessment import _summary
+
+    record = assess(EXAMPLE, dataset=dict(WATER, Fa=np.zeros((3, 3))),
+                    mode="train", loss_weights={"Fa": 1.}, limits={"repeat_dL": 0})
+    assert "device_dL" not in record["metrics"] and record["metrics"]["repeat_dL"] == 0
+    assert "timing" not in record["sample"] and record["sample"]["training_gradients"]["repetitions"] == 2
+    assert not record["invalid"] and "Training gradient" in _summary(record)
+    with pytest.raises(ValueError, match="dataset"):
+        assess(EXAMPLE, mode="train")
+
+
+@pytest.mark.parametrize("reference", [None, "cpu"])
+def test_nonfinite_force_loss_is_a_witness_even_when_forces_are_finite(reference):
+    from enerzyme.diagnostics.assessment import _summary
+
+    spec = yaml.safe_load((EXAMPLE.parents[2] / "enerzyme/config/recipes/moment_normalization.yaml").read_text())
+    # The fourth atom has no neighbors. The unsmoothed length has a
+    # singular derivative when the entire vector copy is zero.
+    graph = dict(Za=[8, 1, 1, 6], Ra=[*WATER["Ra"], [9., 1., 2.]])
+    options = dict(dataset=graph, mode="train", reference_device=reference, repeats=1, init_seed=43)
+    ordinary = assess(spec, **options)
+    assert not ordinary["invalid"] and "median_ms" in ordinary["metrics"]
+    assert "training_gradients" in ordinary["missing"]  # batch statistics changed
+    for op in spec["blocks"]["moments"]["ops"]:
+        if op[1] in ("irreps_norm", "irreps_shifted_layer_norm"):
+            op[-1] = {}
+    report = assess(spec, **options)
+    assert report["status"] == "fail" and report["invalid"] == ["training_gradients"]
+    assert not report["exceeded"] and "timing" not in report["sample"]
+    assert "repeat_dL" not in report["metrics"] and report["metrics"]["repeat_Fa"] == 0
+    witness = report["sample"]["training_gradients"]["failure"]
+    assert witness["kind"] == "gradient" and witness["value"] == "nan"
+    assert witness["name"] in _summary(report)
+    json.dumps(report, allow_nan=False)
+
+
+def test_bad_training_reference_alone_keeps_the_decision_open(monkeypatch):
+    from importlib import import_module
+    benchmark = import_module("enerzyme.diagnostics.benchmark")
+    original = benchmark._training_gradients
+    calls = []
+
+    def faulty(*args, repeats, **kwargs):
+        calls.append(repeats)
+        if repeats == 1:
+            raise benchmark.NonfiniteTraining("gradient", "reference_weight", 3, float("inf"), 0)
+        yield from original(*args, repeats=repeats, **kwargs)
+
+    monkeypatch.setattr(benchmark, "_training_gradients", faulty)
+    report = assess(EXAMPLE, dataset=WATER, mode="train", reference_device="cpu")
+    assert report["status"] == "review" and not report["invalid"] and calls == [1, 2]
+    assert "reference_weight[3]" in report["sample"]["training_gradients"]["reason"]
+    assert "device_dL" not in report["metrics"]
+
+
 def test_supervised_probe_rejects_ambiguous_loss_and_requires_labels(tmp_path, monkeypatch, capsys):
     opts = dict(dataset=WATER, mode="train", reference_device="cpu")
     for weights in ({}, {"E": -1}, {"stress": 1}, {"Fa": float("inf")}):

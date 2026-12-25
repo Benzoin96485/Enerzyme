@@ -269,7 +269,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     from ..models.mp.recipe.symmetry import GROUPS
     from ..models.mp.recipe.continuity import input_pair_consumers
     from ..models.mp.recipe.contacts import requires_cell
-    from .benchmark import _benchmark_copy, _compare_training_gradients, _measure
+    from .benchmark import NonfiniteTraining, _benchmark_copy, _compare_training_gradients, _measure
 
     from ..models.mp.nn.md_kernels import md_inference_kernels
 
@@ -280,7 +280,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     inputs, targets = sha256(), sha256()
     fields = None
     worst_device, worst_labels, worst_kernel = {}, {}, {}
-    gradients = {} if mode == "train" and reference is not None else None
+    gradients = {} if mode == "train" else None
     ref = _format(reference) if reference is not None else None
     prefix = direct_range(model) if not hasattr(model, "precision_input_dtype") else None
     monitor = _CutoffMonitor(prefix) if prefix else None
@@ -347,12 +347,18 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             predictions = _pose(model, _prepare(graph, device, dtype, eye), eye)
         if check and ref is not None:
             compare_pose(reference, ref, "device", worst_device)
-            if gradients is not None and "reason" not in gradients:
-                try:
-                    comparisons = _compare_training_gradients(model, reference, graph, repeats, terms)
-                except MutableExecution as exc:
+        if check and gradients is not None and "failure" not in gradients:
+            try:
+                comparisons = _compare_training_gradients(model, reference, graph, repeats, terms)
+            except NonfiniteTraining as exc:
+                gradients = dict(frame=index, failure=exc.witness)
+                timings.clear()
+            except MutableExecution as exc:
+                # An inconclusive pair must not hide an invalid later step.
+                if "reason" not in gradients:
                     gradients = dict(frame=index, reason=str(exc))
-                else:
+            else:
+                if "reason" not in gradients:
                     for k, row in comparisons.items():
                         if k not in gradients or row["worst"]["error"] > gradients[k]["worst"]["error"]:
                             gradients[k] = dict(frame=index, **row)
@@ -379,7 +385,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                     elif key == "stress":
                         worst_labels[key].update(component="xyz"[k // 3] + "xyz"[k % 3])
         targets.update(tensor_digest(labels.items()).encode())
-        if check and repeats:
+        if check and repeats and "failure" not in (gradients or {}):
             if mode == "md":
                 # Measure both configurations on this exact graph. Alternate
                 # the first arm to distribute warm-cache effects across frames.
@@ -390,8 +396,17 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                 timings.append(dict(frame=index, **rows[True], disabled=rows[False]))
             else:
                 net = _benchmark_copy(model, mode) if mode == "train" else model
-                timings.append(dict(frame=index, **_measure(net, graph, mode, repeats, compact=True, terms=terms)))
-                del net
+                try:
+                    timings.append(dict(frame=index, **_measure(net, graph, mode, repeats, compact=True, terms=terms)))
+                except NonfiniteTraining as exc:
+                    gradients = dict(frame=index, failure=dict(exc.witness, phase="timing"))
+                    timings.clear()
+                except MutableExecution as exc:
+                    if mode != "train":
+                        raise
+                    gradients = dict(frame=index, reason=str(exc))
+                finally:
+                    del net
         count += len(graph["idx_i"])
         atoms += size
         n += 1
@@ -411,7 +426,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         key = f"symmetry_{field}"
         metrics[key] = maxima[action][field]["value"]
         witnesses[key] = dict(frame=maxima[action][field]["frame"], action=action)
-    result = dict(frames=n, atoms=atoms, directed_pairs=count, graphs_sha256=inputs.hexdigest(),
+    result = dict(mode=mode, frames=n, atoms=atoms, directed_pairs=count, graphs_sha256=inputs.hexdigest(),
                   frozen=not any(p.requires_grad for p in model.parameters()),
                   labels=fields, labels_sha256=targets.hexdigest() if fields else None,
                   label_errors="untrained" if initialized else "measured" if fields else "unavailable",
@@ -441,12 +456,13 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         result["reference_target"] = numerical_target(ref[0])
         result["device_witnesses"] = worst_device
     if gradients is not None:
-        result["training_gradients"] = dict(gradients, repetitions=max(2, repeats))
-        if "reason" not in gradients:
+        result["training_gradients"] = gradients
+        if "reason" not in gradients and "failure" not in gradients:
             metrics.update({k: row["worst"]["error"] for k, row in gradients.items()})
+            result["training_gradients"]["repetitions"] = max(2, repeats)
     if mode == "md":
         result["kernel_witnesses"] = worst_kernel
-    if timings:
+    if timings and len(timings) == checked:
         metrics["median_ms"] = median(t["median_ms"] for t in timings)
         if device.type == "cuda":
             metrics["incremental_peak_mib"] = max(t["incremental_peak_mib"] for t in timings)
@@ -510,8 +526,9 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     conversion. For a Core using the original list this declares its boundary.
     reference_device evaluates a copy of the same tensors on the same
     graphs without changing precision or rebuilding coefficient tables.
-    In train mode, that comparison also checks gradients of a fixed
-    energy and force loss on private training copies of each control.
+    Train mode checks finite and repeatable parameter gradients on
+    private training copies for each control. A reference device adds
+    an independent comparison of the same energy and force loss.
     Set loss_weights to a mapping such as {"E": .05, "Fa": 1.} to use
     weighted mean-square errors against labels in model units for both
     gradient comparison and timing. Omitted fields carry no loss.
@@ -540,13 +557,13 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     if type(repeats) is not int or repeats < 0 or mode not in ("frozen", "eval", "train", "md"):
         raise ValueError("Use a nonnegative repeat count and frozen, eval, train or md timing.")
     if loss_weights is not None:
-        if mode != "train" or not (repeats or reference_device is not None):
-            raise ValueError("A supervised loss requires train mode and repeats or a reference device.")
+        if mode != "train":
+            raise ValueError("A supervised loss requires train mode.")
         from ..models.mp.calibration import _loss_weights
 
         loss_weights = _loss_weights(loss_weights, True, stress)
-    if mode == "md" and dataset is None:
-        raise ValueError("Comparing MD kernels requires a dataset.")
+    if mode in ("md", "train") and dataset is None:
+        raise ValueError(f"Assessing {mode} mode requires a dataset.")
     if control_indices is not None:
         control_indices = list(control_indices)
         if (dataset is None or not control_indices or any(type(k) is not int or k < 0 for k in control_indices)
@@ -659,8 +676,12 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         report["unsupported"] = proof.evidence.get("reason")
     if boundary["status"] != "guarded":
         review.append("continuity")
-    status = "fail" if failed else "review" if missing or review else "pass"
-    return dict(report, metrics=metrics, limits=limits, exceeded=failed, missing=missing, review=review, status=status)
+    invalid = []
+    if "failure" in report.get("sample", {}).get("training_gradients", {}):
+        invalid.append("training_gradients")
+    status = "fail" if failed or invalid else "review" if missing or review else "pass"
+    return dict(report, metrics=metrics, limits=limits, exceeded=failed, invalid=invalid,
+                missing=missing, review=review, status=status)
 
 
 def compare_assessments(baseline, candidate):
@@ -691,7 +712,7 @@ def compare_assessments(baseline, candidate):
     a, b = baseline.get("sample", {}), candidate.get("sample", {})
     if a or b:
         for key in ("graphs_sha256", "labels_sha256", "target", "reference_target", "dtype", "input_dtype", "frozen",
-                    "graph_after_geometry", "control_indices", "checked_frames", "training_loss"):
+                    "graph_after_geometry", "control_indices", "checked_frames", "mode", "training_loss"):
             if a.get(key) != b.get(key):
                 raise ValueError(f"Incompatible assessment samples ({key}).")
         for key in ("mode", "repeats"):
@@ -742,7 +763,7 @@ def add_arguments(subparsers):
     parser.add_argument("--repeats", type=int, default=0, help="enable synchronized per-graph timing")
     parser.add_argument("--mode", choices=("frozen", "eval", "train", "md"), default="frozen",
                         help="md compares frozen inference with MD kernels enabled and disabled. "
-                             "train with --reference-device also compares parameter gradients")
+                             "train checks parameter gradients, optionally against --reference-device")
     parser.add_argument("--limit", action="append", default=[], metavar="METRIC=VALUE",
                         help="absolute upper limit for one of " + ", ".join(METRICS)
                              + ", or ACTION_FIELD such as rotation_Fa. Actions include " + ", ".join(_ACTIONS))
@@ -798,10 +819,14 @@ def _summary(report):
             lines.append(f"  Training loss  weighted MSE in model units {data['training_loss']['mean_square']}")
         if "training_gradients" in data:
             rows = data["training_gradients"]
-            if "reason" in rows:
+            if "failure" in rows:
+                w = rows["failure"]
+                lines.append(f"  Non-finite training {w['kind']} on frame {rows['frame']}  "
+                             f"{w['name']}[{w['index']}] = {w['value']}")
+            elif "reason" in rows:
                 lines.append(f"  Training comparison unavailable on frame {rows['frame']}  {rows['reason']}")
             else:
-                g = rows["device_dL"]
+                g = rows["device_dL"] if "device_dL" in rows else rows["repeat_dL"]
                 worst = g["worst"]
                 lines.append(f"  Training gradient  frame {g['frame']}  {worst['name']}[{worst['index']}]  "
                              f"relative L2 on this frame {g['relative_l2']:.5g}")
@@ -824,8 +849,8 @@ def _summary(report):
             lines.append(f"  {name}  {old} -> {new}")
         if diff["candidate_minus_baseline"]:
             lines.append("Change  " + "  ".join(f"{k}={v:+.5g}" for k, v in diff["candidate_minus_baseline"].items()))
-    for key in ("exceeded", "missing", "review"):
-        if report[key]:
+    for key in ("exceeded", "invalid", "missing", "review"):
+        if report.get(key):
             lines.append(f"{key.capitalize()}  {', '.join(report[key])}")
     return "\n".join(lines)
 

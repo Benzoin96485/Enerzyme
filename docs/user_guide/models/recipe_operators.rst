@@ -478,7 +478,7 @@ I
      - ``[proj, irreps_linear_rs, dw, 32x0e + 16x1e + 8x2e]``
      - :download:`recipe_equiformer.yaml <../../../enerzyme/config/recipe_equiformer.yaml>`
    * - :ref:`irreps_norm <eq-ir-norm>`
-     - ``[lengths, irreps_norm, local, {}]``
+     - ``[lengths, irreps_norm, local, {smoothing: 1.0e-5}]``
      - :download:`moment_normalization.yaml <../../../enerzyme/config/recipes/moment_normalization.yaml>`
    * - :ref:`irreps_pack <eq-ir-layout>`
      - ``[field, irreps_pack, s, p]``
@@ -490,7 +490,7 @@ I
      - ``[weighted, irreps_scale, normalized, gates]``
      - :download:`moment_normalization.yaml <../../../enerzyme/config/recipes/moment_normalization.yaml>`
    * - :ref:`irreps_shifted_layer_norm <eq-ir-norm>`
-     - ``[local, irreps_shifted_layer_norm, mapped, {}]``
+     - ``[local, irreps_shifted_layer_norm, mapped, {smoothing: 1.0e-5}]``
      - :download:`moment_normalization.yaml <../../../enerzyme/config/recipes/moment_normalization.yaml>`
    * - :ref:`irreps_sigmoid_gate <eq-ir-gates>`
      - ``[gated, irreps_sigmoid_gate, value_in, 32x0e + 16x1e + 8x2e]``

@@ -127,6 +127,28 @@ def _benchmark_copy(model, mode):
     return net
 
 
+class NonfiniteTraining(ValueError):
+    """A concrete fault on one fixed training control."""
+
+    def __init__(self, kind, name, index, value, repetition):
+        self.witness = dict(kind=kind, name=name, index=index, value=str(value), repetition=repetition)
+        super().__init__(f"Non-finite training {kind} {name}[{index}] = {value}.")
+
+
+def _check_training_values(outputs, grads, repetition):
+    import torch
+    from ..models.mp.recipe.precision_report import MutableExecution
+
+    for kind, tensors in (("output", outputs), ("gradient", grads)):
+        for name, tensor in tensors.items():
+            finite = torch.isfinite(tensor).flatten()
+            if not finite.all():
+                k = int((~finite).nonzero()[0, 0])
+                raise NonfiniteTraining(kind, name, k, float(tensor.flatten()[k]), repetition)
+    if not grads:
+        raise MutableExecution("The training probe produced no parameter gradients.")
+
+
 def _training_gradients(model, graph, *, repeats, terms=None):
     """Differentiate the benchmark objective with the original trainable subset."""
     import torch
@@ -142,23 +164,29 @@ def _training_gradients(model, graph, *, repeats, terms=None):
     # Dropout and moving statistics make the two experiments incomparable.
     # Seeding two different devices need not give coupled random masks.
     with _fixed_execution(fmt, models=(net,)):
-        for _ in range(repeats):
+        for index in range(repeats):
             net.zero_grad(set_to_none=True)
             out = _force_step(net, _step_fields(data, stress), stress, targets=targets)
             outputs, grads = _snapshot(net, out)
-            if not grads or not all(torch.isfinite(x).all() for x in (*outputs.values(), *grads.values())):
-                raise ValueError("A training control requires finite outputs and nonempty, finite gradients.")
+            _check_training_values(outputs, grads, index)
             snapshot = {k: x.double() for k, x in grads.items()}
             del out, outputs, grads
             yield snapshot
 
 
 def _compare_training_gradients(model, reference, graph, repeats, terms=None):
-    """Compare each step to the reference device and to the first target step."""
+    """Compare to the first target step and, when supplied, a reference device."""
     from ..models.mp.calibration import _details
     from ..models.mp.recipe.precision_report import MutableExecution
 
-    control, = _training_gradients(reference, graph, repeats=1, terms=terms)
+    control = unavailable = None
+    if reference is not None:
+        try:
+            control, = _training_gradients(reference, graph, repeats=1, terms=terms)
+        except (NonfiniteTraining, MutableExecution) as exc:
+            # Still execute the target. A reference failure alone leaves
+            # a comparison open, while a target NaN disproves finiteness.
+            unavailable = f"Reference control unavailable. {exc}"
     result = {}
     first = None
     for index, after in enumerate(_training_gradients(model, graph, repeats=max(2, repeats), terms=terms)):
@@ -175,6 +203,8 @@ def _compare_training_gradients(model, reference, graph, repeats, terms=None):
                                     worst=details["worst"])
         if first is None:
             first = after
+    if unavailable is not None:
+        raise MutableExecution(unavailable)
     return result
 
 
@@ -224,10 +254,13 @@ def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=
         median, peak, (energy, forces, *extra) = measure_steps(
             run, device, repeats, warmup=warmup, samples=samples, memory_stats=memory,
         )
-        grads = [p.grad for p in net.parameters() if p.grad is not None]
-        if mode == "train" and not grads:
-            raise ValueError("The training probe produced no parameter gradients.")
-        if not all(torch.isfinite(x).all() for x in (energy, forces, *extra, *grads)):
+        grads = {k: p.grad for k, p in net.named_parameters() if p.grad is not None}
+        if mode == "train":
+            outputs = dict(E=energy, Fa=forces)
+            if extra:
+                outputs["stress"] = extra[0]
+            _check_training_values(outputs, grads, warmup + repeats - 1)
+        elif not all(torch.isfinite(x).all() for x in (energy, forces, *extra, *grads.values())):
             raise ValueError("Non-finite benchmark outputs or gradients.")
         if compact:
             return dict(median_ms=median, **memory)

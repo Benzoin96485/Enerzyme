@@ -20,8 +20,10 @@ blocks:
       - [pooled, sum_receiver, messages]
       - [normalized, irreps_batch_norm, pooled]
       - [mapped, irreps_linear, normalized, {out: "Cx0e + Cx1o", bias: true}]
-      - [local, irreps_shifted_layer_norm, mapped, {}]
-      - [lengths, irreps_norm, local, {}]
+      # Isolated atoms can have exactly zero vector moments. Smooth both
+      # lengths so training on forces can take the second derivative.
+      - [local, irreps_shifted_layer_norm, mapped, {smoothing: 1.0e-5}]
+      - [lengths, irreps_norm, local, {smoothing: 1.0e-5}]
       - [gates, sigmoid, lengths]
       - [weighted, irreps_scale, normalized, gates]
       - [products, irreps_dot, weighted, local]
