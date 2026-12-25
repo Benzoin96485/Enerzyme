@@ -376,7 +376,8 @@ cast it to FP64. The maximum-response option adds a second propagation.
    enerzyme certify audit-v3/model.yaml --checkpoint model.pt --dataset audit-v3/validation.jsonl \
      --frames 0 --method rigorous --bits 256 --max-response
    python -m scripts.rotation_orbit.validation ethanol.pt model.pt
-   python -m scripts.rotation_orbit.validation ethanol.pt model.pt --mode response
+   enerzyme certify audit-v3/model.yaml --checkpoint model.pt --dataset audit-v3/validation.jsonl \
+     --frames 0 --method response --json
 
 ``stored`` uses the original grid coefficients. ``fp64`` rebuilds the
 local and global spherical transforms in FP64. This changes the stored
@@ -560,8 +561,11 @@ Check the arithmetic and the selected kernels
 
 .. code-block:: bash
 
-   python -m scripts.rotation_orbit.validation ethanol.pt model.pt --mode roundoff --dtype float32 --elementary-units 4
-   python -m scripts.rotation_orbit.validation ethanol.pt model.pt --mode roundoff --dtype float64 --elementary-units 4
+   for precision in float32 float64; do
+     enerzyme certify audit-v3/model.yaml --checkpoint model.pt --dataset audit-v3/validation.jsonl \
+       --frames 0 --dtype "$precision" --method roundoff --elementary-units 4 --split-vjp --json
+   done
+
    python -m scripts.rotation_orbit.compare ethanol.pt model.pt --device cpu
    python -m scripts.rotation_orbit.compare ethanol.pt model.pt --device cuda
    python -m scripts.rotation_orbit.compare ethanol.pt model.pt --device cuda --autocast
@@ -572,12 +576,16 @@ reference with the same quantized inputs and operands. Multiply the
 normalized error by :math:`\sigma=26.90404\ldots` to recover physical
 units. On validation structure 1091 the observed force discrepancies
 were 8.31e-5 kcal/mol/Å in FP32 and 2.33e-13 kcal/mol/Å in FP64.
+This pose crosses the angle cut. The real replay needs the periodic
+consumer check through the stack of Euler angles. In both formats
+``real_reference.periodic_angles`` contains two entries. Merely
+increasing the working precision cannot resolve a branch cut.
 With four elementary units, componentwise propagation in FP32 proves
 a positive lower bound for the attention denominators.
 It later reports ``unknown`` when the normalization pullback multiplies
 a contracted adjoint by the cube of an inverse length. The admitted
 range is too wide to exclude FP32 overflow. The FP64 pass completes
-with a force bound of about :math:`1.30\,10^{12}` in normalized units.
+with a force bound of about :math:`1.35\,10^{12}` in normalized units.
 This is too wide for precision selection. Both observed executions
 returned finite values.
 

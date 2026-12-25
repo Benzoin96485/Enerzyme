@@ -56,7 +56,9 @@ def _periodic_uses(angle, mutated):
         for user in value.users:
             if user.target in (aten.cos.default, aten.sin.default, aten.new_zeros.default):
                 continue
-            if user.target == aten.unsqueeze.default:
+            # Packing does not combine angles. Check every consumer of
+            # the entire result, including other uses of the same stack.
+            if user.target in (aten.unsqueeze.default, aten.stack.default, aten.cat.default):
                 pending.append(user)
                 continue
             if user.target == aten.mul.Tensor:

@@ -364,6 +364,37 @@ def test_branch_cut_lift_only_for_verified_periodic_observers():
             observed, observed_c, _ = harmonics(t, -torch.ones_like(t))
             assert s[0].contains(observed.item())
             assert all(v.contains(w.item()) for v, w in zip(c.flat, observed_c.flatten(), strict=True))
+        def packed(a, b):
+            alpha = torch.atan2(a, b)
+            return torch.stack([alpha, b, alpha])
+
+        def bank(a, b):
+            angles = packed(a, b)
+            m = torch.arange(-1, 2, 1, dtype=b.dtype)
+            return (angles.unsqueeze(-1) * m).cos()
+
+        for units in (None, 4):
+            batched = engine(bank, units)
+            assert len(batched.periodic) == 1
+            result = batched.run(y, x)
+            assert result[0, 0, 0].contains(-1) and result[0, 0, 0].rad() < 1.e-13
+            assert not engine(lambda a, b: (packed(a, b) * .5).sin(), units).periodic
+
+            def escape(a, b):
+                row = packed(a, b)
+                return row.sin(), row[0]
+
+            assert not engine(escape, units).periodic
+
+            def altered(a, b):
+                row = packed(a, b)
+                row.mul_(.5)
+                return row.cos()
+
+            assert not engine(altered, units).periodic
+            join = engine(lambda a, b: torch.cat([torch.atan2(a, b), b]).cos(), units)
+            assert len(join.periodic) == 1 and join.run(y, x)[0].contains(-1)
+
         raw = engine(lambda a, b: (torch.atan2(a, b), torch.atan2(a, b).sin()))
         assert raw.run(y, x)[0].item().rad() > 3
         half = engine(lambda a, b: (torch.atan2(a, b) * .5).sin())

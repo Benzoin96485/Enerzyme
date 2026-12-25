@@ -11,7 +11,6 @@ import torch
 from enerzyme.certification._witness import rotations
 from enerzyme.models.mp.calibration import _copy_model
 from enerzyme.models.mp.precision_tables import _grids
-from enerzyme.models.mp.recipe import analyze_roundoff, measure_force_response
 
 from .backend import environment
 from .ethanol import BATCH, TRAIN, VALIDATION, batch, digest, forward, load
@@ -88,47 +87,20 @@ def validation_rows(data, model, count, *, device=torch.device("cpu"), dtype=tor
         yield from rows
 
 
-def local_response(data, model, index):
-    inputs, _ = batch(data, [TRAIN + index])
-    result = measure_force_response(model, inputs)
-    return dict(index=int(data["ids"][TRAIN+index]), scale=data["scale"], normalized=result)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path)
     parser.add_argument("checkpoint", type=Path)
-    parser.add_argument("--mode", choices=("grids", "response", "roundoff"), default="grids")
     parser.add_argument("--rotations", type=int, default=16)
-    parser.add_argument("--validation", type=int, default=0)
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float64")
     parser.add_argument("--size", type=int, default=BATCH)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--autocast", action="store_true", help="Grid sweep with FP16 CUDA autocast.")
-    parser.add_argument("--elementary-units", type=int, help="Also test a conditional rounding model.")
     args = parser.parse_args()
-    if not 0 <= args.validation < VALIDATION:
-        parser.error("Expected a validation offset in [0, 50).")
-    if args.mode != "grids" and (args.device != "cpu" or args.autocast or args.size != BATCH):
-        parser.error("The fixed-branch diagnostics operate on one CPU input without autocast.")
-    if args.mode == "response" and args.dtype != "float64":
-        parser.error("Run the fixed-branch response control in FP64.")
-    if args.mode != "roundoff" and args.elementary_units is not None:
-        parser.error("The elementary function budget applies to roundoff analysis.")
     torch.set_num_threads(1)
     data, model = load(args.data, args.checkpoint)
-    if args.mode == "grids":
-        rows = validation_rows(data, model, args.rotations, device=torch.device(args.device),
-                               dtype=getattr(torch, args.dtype), autocast=args.autocast, size=args.size)
-    elif args.mode == "response":
-        rows = [local_response(data, model, args.validation)]
-    else:
-        dtype = getattr(torch, args.dtype)
-        i = TRAIN + args.validation
-        inputs, _ = batch(data, [i], dtype=dtype)
-        stats = analyze_roundoff(model.to(dtype), inputs, bits=320, split_vjp=True,
-                                 elementary_units=args.elementary_units)
-        rows = [dict(index=int(data["ids"][i]), scale=data["scale"], normalized=stats)]
+    rows = validation_rows(data, model, args.rotations, device=torch.device(args.device),
+                           dtype=getattr(torch, args.dtype), autocast=args.autocast, size=args.size)
     checkpoint = digest(args.checkpoint)
     for row in rows:
         print(json.dumps(dict(checkpoint=checkpoint, **row), allow_nan=False), flush=True)
