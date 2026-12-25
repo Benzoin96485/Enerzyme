@@ -279,8 +279,9 @@ to compare the potential execution time.
   ``--cutoff`` selects which boundary to probe on a trajectory. It does
   not set the input radius.
 
-  A periodic NPZ uses one fixed ``cell[3,3]`` with lattice vectors as
-  rows and defaults to periodicity in all three directions. For slab or
+  A periodic NPZ uses a fixed ``cell[3,3]`` or one lattice per frame
+  (``cell[frames,3,3]``), with lattice vectors as rows. The default is
+  periodicity in all three directions. For slab or
   wire inputs specify ``pbc[3]``. Extended XYZ can supply cell and flags
   per frame. Build each list once on CPU in FP64 and keep those rows
   for the device and symmetry comparisons. These test the evaluation
@@ -367,7 +368,7 @@ to compare the potential execution time.
   ``--limit cutoff_flips=0`` only when preserving membership itself
   matters. Inspect symmetry errors and probe physical crossings separately.
 * **Topology.** Use a separate trajectory NPZ with unwrapped ``R``,
-  ``z`` and optionally a fixed three-dimensional ``cell`` in row vectors.
+  ``z`` and optionally a fixed lattice or one ``cell`` per frame.
   The tool finds crossings along straight segments between frames,
   including exits followed by reentry. The actual path between saved
   frames can differ. The built-in evaluator rebuilds an uncapped graph
@@ -387,7 +388,7 @@ to compare the potential execution time.
   the timed steps. Time one size range at a time.
 
 For a crossing at :math:`R_*`, let :math:`R_\pm=R_*\pm\epsilon D`
-with frame displacement :math:`D`. The two contact metrics take maxima
+with frame displacement :math:`D`. The two contact metrics below take maxima
 over the finest isolated probes. They estimate changes across a finite
 interval.
 
@@ -404,6 +405,60 @@ force. On a large trajectory, ``--max-probes 0`` counts all crossings
 without evaluating the potential. A positive budget probes the first
 K in time order. Partial coverage prevents a pass and a cumulative
 energy attribution. Missing events carry no evidence of smoothness.
+
+Check a changing crystal cell
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An image of an atom can cross a radius even when all atomic forces
+stay zero. For example, a single atom with an interaction energy
+:math:`\max(5-|H_1|,0)` per reciprocal pair of first images has
+continuous energy at 5 Å. Its stress changes by :math:`1/(8\cdot 10)`
+if the other two orthogonal lattice lengths are 8 and 10 Å.
+
+.. code-block:: bash
+
+   enerzyme assess my_crystal.yaml --checkpoint trained.pt \
+       --trajectory strained.npz --cutoff 5 --stress \
+       --limit contact_work=1e-5 --limit contact_dstress=1e-5
+
+Provide unwrapped Cartesian ``R``, stable atom order and the same lattice
+basis convention in every frame. Use ``cell[frames,3,3]`` to vary the
+lattice. This requests stress automatically for the contact measurements.
+Add ``--stress`` to check the stress contract, to probe a fixed cell or
+to include stress in dataset measurements. The two uses of a frame are
+independent. Dataset errors use the recorded geometry. Contacts use
+interpolated geometries on each side of a crossing.
+
+Write :math:`H` for the row lattice and :math:`V=|\det H|`. Positions
+and lattice rows interpolate linearly with slopes :math:`D` and
+:math:`B`. For the full right-strain stress :math:`\sigma` below,
+the derivative at fixed Cartesian positions and the work residual are
+
+.. math::
+
+   G &= H^{-\mathsf T}(V\sigma+R^\mathsf T F),\\
+   J &= \left|E_+-E_-+\epsilon\langle F_++F_-,D\rangle
+         -\epsilon\langle G_++G_-,B\rangle\right|.
+
+Removing the atomic virial from :math:`V\sigma` prevents counting
+atomic work twice. ``contact_dstress`` measures
+:math:`\max_{ij}|\sigma_{+,ij}-\sigma_{-,ij}|`, separately from atomic
+forces. Inspect ``contacts.worst_dstress`` for the frame, pair, image
+and both probe sizes. Use stress in energy per volume, positive in
+tension. A custom ``evaluate(positions, cells)`` must return energy,
+atomic forces and the full stress. A changing cell exchanges work.
+The fixed-cell energy balance does not apply.
+
+Multiple contacts can have exactly the same crossing time. In strain
+mode the tool checks the entire group once when the changed pairs match
+that group exactly and no other switch lies inside the probe. A group
+that straddles the probe budget remains unresolved. The three contact
+metrics include these combined observations. An excess can fail a limit,
+but cancellation prevents a small group result from clearing any
+individual contact. ``contacts.coincident_groups`` counts the measured
+groups and ``contacts.isolated`` still counts single contacts only.
+A group witness records its size and up to eight members. The full
+membership is available in ``calibrate_continuity``.
 
 Separate the input list from the Core cutoff
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -434,9 +489,9 @@ cutoff to 7 Å restored the small residual at 5 Å but produced 0.0236 at
 7 Å. The values are in model energy units, with untrained weights.
 
 For periodic inputs the built-in probe needs a finite list radius for
-these terms. Models reading the cell or PBC flags directly require
-a callback that includes those fields. Image offsets alone cannot
-represent, for example, a volume-dependent tail correction.
+these terms. For a model reading the cell or PBC flags directly, use
+``--stress`` or a callback that supplies those fields. Image offsets
+alone cannot represent a volume-dependent tail correction.
 
 Compare training gradients across devices
 ------------------------------------------
@@ -542,8 +597,8 @@ vectors for the energy, force and stress checks.
        --device cuda --reference-device cpu --repeats 10 \
        --limit stress_mae=1e-4 --limit device_stress=1e-5
 
-Use one cell at a time. Supply a fixed ``cell[3,3]`` for NPZ, or a
-cell per structure in graph JSON or extended XYZ. Choose the list
+Use one cell per structure. NPZ accepts a fixed ``cell[3,3]`` or
+``cell[frames,3,3]``. JSON and extended XYZ supply a cell per frame. Choose the list
 radius to cover the potential. Explicit graphs need both endpoints
 and a Cartesian ``offsets[edges,3]`` array, including zero rows.
 For label errors, supply ``stress[frames,3,3]`` in NPZ, one ``stress``

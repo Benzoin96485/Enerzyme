@@ -1,4 +1,4 @@
-"""Observe radius crossings on an unwrapped trajectory at fixed cell.
+"""Observe radius crossings on an unwrapped trajectory, including periodic strain.
 
 A contact includes both directed edges and the lattice image. Energies and
 forces must be in consistent units. The caller owns the model and its graph.
@@ -35,13 +35,12 @@ class Pairs:
             i, j, offsets = cutoff_neighbor_list(
                 atoms.positions, max(cutoff, outer or cutoff) + skin, cell, atoms.pbc,
             )
-            # Only fully periodic fixed cells are used for calibration.
             if self.periodic:
                 s = np.rint(offsets @ np.linalg.inv(atoms.cell.complete().array)).astype(np.int64)
             else:
                 s = np.zeros_like(offsets, dtype=np.int64)
-            # Self images have constant length in the fixed cell. Keep one
-            # member of every reciprocal pair and expand it below.
+            # Keep one member of every reciprocal pair, including self
+            # images. They too can cross a radius under strain.
             keep = (i < j) | ((i == j) & (s[np.arange(len(s)), np.argmax(s != 0, axis=1)] > 0))
             i, j, s = i[keep], j[keep], s[keep]
             order = np.lexsort((s[:, 2], s[:, 1], s[:, 0], j, i))
@@ -61,9 +60,10 @@ class Pairs:
             np.linalg.norm(self.vectors(pos), axis=1) < (self.cutoff if radius is None else radius)
         )
 
-    def directed(self, ids):
+    def directed(self, ids, cell=None):
         i, j = self.i[ids], self.j[ids]
-        return np.stack([np.r_[j, i], np.r_[i, j]]), np.vstack([self.offsets[ids], -self.offsets[ids]])
+        offsets = self.offsets[ids] if cell is None else self.shifts[ids] @ cell
+        return np.stack([np.r_[j, i], np.r_[i, j]]), np.vstack([offsets, -offsets])
 
     def _roots(self, frames, radius):
         """Both simple roots of |d + t v|² = rc², including short reentries."""
@@ -105,6 +105,13 @@ class Pairs:
                 )
 
 
+class _StrainedPairs(Pairs):
+    """Interpolate Cartesian positions and the three lattice rows together."""
+
+    def vectors(self, frame):
+        return frame[self.j] - frame[self.i] + self.shifts @ frame[-3:]
+
+
 def epsilon_effect(scores, weights, row, eps=1e-16):
     """Hold survivor logits fixed, take the vanishing window to zero exactly.
 
@@ -135,6 +142,34 @@ def epsilon_effect(scores, weights, row, eps=1e-16):
     )
 
 
+def _strain_events(rows):
+    """Group exact coincidences only. A partial group fails the isolation test."""
+    from itertools import groupby
+
+    for (step, alpha), hits in groupby(rows, key=lambda r: (r["step"], r["alpha"])):
+        same = list(hits)
+        if len(same) == 1:
+            yield same[0]
+        else:
+            members = [{k: row[k] for k in ("pair", "i", "j", "shift", "leaving")} for row in same]
+            yield dict(step=step, alpha=alpha, group=members)
+
+
+def _strain_probe(evaluate, frames):
+    """Return energies and all conjugate forces for a changing row lattice."""
+    r, cell = frames[:, :-3], frames[:, -3:]
+    energy, force, stress = (np.asarray(t, dtype=float) for t in evaluate(r, cell))
+    if force.shape != r.shape or stress.shape != cell.shape or not np.isfinite(stress).all():
+        raise ValueError("expected atomic forces and a finite full stress tensor for every cell")
+    # V sigma = -R^T F + H^T dE/dH. The last three rows carry minus
+    # the lattice derivative at fixed Cartesian positions. This removes
+    # the atomic virial already accounted for by the position work.
+    volume = np.abs(np.linalg.det(cell))[:, None, None]
+    derivative = np.linalg.solve(cell.transpose(0, 2, 1), volume * stress + r.transpose(0, 2, 1) @ force)
+    force = np.concatenate((force, -derivative), axis=1)
+    return energy, force, stress
+
+
 def probe_events(pairs, frames, evaluate, *, other_radii=(), events=None):
     if events is None:
         events = list(pairs.events(frames))
@@ -152,9 +187,10 @@ def probe_events(pairs, frames, evaluate, *, other_radii=(), events=None):
                 diff = np.setxor1d(pairs.active(x), pairs.active(y))
                 # A second pair could enter and leave within the probe, so
                 # comparing only the endpoint masks does not establish isolation.
+                wanted = sorted(m["pair"] for m in event.get("group", [event]))
                 if (
-                    not np.array_equal(diff, [event["pair"]])
-                    or sum(1 for _ in pairs.events((x, y))) != 1
+                    not np.array_equal(diff, wanted)
+                    or sum(1 for _ in pairs.events((x, y))) != len(wanted)
                     or any(next(pairs.events((x, y), radius), None) is not None for radius in other_radii)
                 ):
                     event["probes"].append(dict(eps=eps, isolated=False))
@@ -164,7 +200,11 @@ def probe_events(pairs, frames, evaluate, *, other_radii=(), events=None):
                 continue
             rows, x, y, d = zip(*samples)
             positions = np.concatenate((x, y))
-            energy, force = (np.asarray(v, dtype=float) for v in evaluate(positions))
+            stress = None
+            if isinstance(pairs, _StrainedPairs):
+                energy, force, stress = _strain_probe(evaluate, positions)
+            else:
+                energy, force = (np.asarray(v, dtype=float) for v in evaluate(positions))
             if energy.shape != (len(positions),) or force.shape != positions.shape:
                 raise ValueError("expected one energy and one force array per input frame")
             if not np.isfinite(energy).all() or not np.isfinite(force).all():
@@ -172,8 +212,15 @@ def probe_events(pairs, frames, evaluate, *, other_radii=(), events=None):
             e0, e1 = np.split(energy, 2)
             f0, f1 = np.split(force, 2)
             jump = e1 - e0 + eps * np.sum((f0 + f1) * d, axis=(1, 2))
-            for row, j, df in zip(rows, jump, np.abs(f0 - f1).max(axis=(1, 2))):
-                row["probes"].append(dict(eps=eps, isolated=True, jump=float(j), max_dF=float(df)))
+            df = np.abs(f0 - f1)[:, :len(pairs.initial)].max(axis=(1, 2))
+            if stress is not None:
+                s0, s1 = np.split(stress, 2)
+                ds = np.abs(s1 - s0).max(axis=(1, 2))
+            for i, row in enumerate(rows):
+                probe = dict(eps=eps, isolated=True, jump=float(jump[i]), max_dF=float(df[i]))
+                if stress is not None:
+                    probe["max_dstress"] = float(ds[i])
+                row["probes"].append(probe)
     return events
 
 
@@ -209,10 +256,12 @@ def _pipeline_evaluator(model, numbers, pairs, radius, scale, hoh_o_mask=None):
     z = torch.tensor(numbers, device=device, dtype=torch.long)
     mask = None if hoh_o_mask is None else torch.tensor(hoh_o_mask, device=device, dtype=torch.bool)
 
-    def evaluate(frames):
-        energies, forces = [], []
-        for frame in frames:
-            edges, offsets = pairs.directed(pairs.active(frame, radius))
+    def evaluate(frames, cells=None):
+        energies, forces, stresses = [], [], []
+        for index, frame in enumerate(frames):
+            cell = None if cells is None else cells[index]
+            state = frame if cell is None else np.vstack((frame, cell))
+            edges, offsets = pairs.directed(pairs.active(state, radius), cell)
             source, target = edges
             order = np.lexsort((source, target))
             x = torch.tensor(frame, device=device, dtype=torch.float64, requires_grad=True)
@@ -229,7 +278,14 @@ def _pipeline_evaluator(model, numbers, pairs, radius, scale, hoh_o_mask=None):
             if pairs.periodic:
                 data["offsets"] = torch.as_tensor(offsets[order], device=device)
             with torch.enable_grad():
-                result = probe(data)
+                if cell is None:
+                    result = probe(data)
+                else:
+                    from ..stress import energy_forces_stress
+
+                    data.update(cell=torch.as_tensor(cell, device=device), pbc=z.new_ones(3, dtype=torch.bool))
+                    result = energy_forces_stress(probe, data)
+                    stresses.append(result["stress"].detach().cpu().numpy() * scale)
                 value = result.get("E")
                 if value is None or value.numel() != 1:
                     raise ValueError("expected a single total energy E, or provide an evaluate callback")
@@ -240,27 +296,41 @@ def _pipeline_evaluator(model, numbers, pairs, radius, scale, hoh_o_mask=None):
                 raise ValueError("expected a single force vector per atom")
             energies.append(value.detach().item() * scale)
             forces.append(force.detach().cpu().numpy() * scale)
-        return energies, forces
+        return (energies, forces) if cells is None else (energies, forces, stresses)
 
     return evaluate
 
 
-def _intervals(x):
+def _intervals(x, *, outer=None):
     """Cover whole time intervals and both probing poses by a reusable neighbor list."""
-    # If both endpoints are at distance <= d from the start, extrapolating
-    # by epsilon changes either atom's bound to (1+2*epsilon)*d. The two
-    # atoms can move in opposite directions. Increase the skin for a large
-    # single step, otherwise rebuild before an interval could be missed.
-    factor = 2 * (1 + 2 * max(_PROBES))
+    factor = 1 + 2 * max(_PROBES)
+
+    def needed(initial, current):
+        delta = current - initial
+        strain = 0.
+        if outer is not None:
+            # For every (even unlisted) image, d(t) = d0 (I + A) + qj - qi.
+            # The perturbations A and q interpolate linearly. Inflate both
+            # bounds for probes extending beyond the segment endpoints.
+            a = np.linalg.solve(initial[-3:], delta[-3:])
+            strain = factor * np.linalg.norm(a, ord=2)
+            if strain >= 1.:
+                return np.inf
+            delta = delta[:-3] - initial[:-3] @ a
+        motion = 2 * factor * np.linalg.norm(delta, axis=-1).max()
+        return motion if outer is None else (motion + outer * strain) / (1 - strain)
+
     start = 0
     skin = 2.
     for t in range(1, len(x)):
-        required = factor * np.linalg.norm(x[t] - x[start], axis=-1).max()
+        required = needed(x[start], x[t])
         if required >= skin:
             if t > start + 1:
                 yield start, t, skin
                 start = t - 1
-                required = factor * np.linalg.norm(x[t] - x[start], axis=-1).max()
+                required = needed(x[start], x[t])
+            if not np.isfinite(required):
+                raise ValueError("Use closer trajectory frames to bound cell distortion over each step.")
             skin = max(2., required * 1.01)
     yield start, len(x), skin
 
@@ -274,12 +344,12 @@ def _calibrate_file(model, path, *, energy_balance=False, **options):
         if not required.issubset(data.files):
             raise ValueError(f"missing trajectory fields: {sorted(required-set(data.files))}")
         if {"cells", "lattice", "offsets", "idx_i", "idx_j"} & set(data.files):
-            raise ValueError("Contact probes require unwrapped R with at most one fixed cell.")
+            raise ValueError("Contact probes require unwrapped R and optional row lattices in cell.")
         if "pbc" in data.files:
             pbc = data["pbc"]
             if (pbc.shape not in ((), (3,)) or pbc.dtype.kind not in "biu"
                     or not np.all(pbc == int("cell" in data.files))):
-                raise ValueError("Contact probes require an isolated molecule or a fully periodic fixed cell.")
+                raise ValueError("Contact probes require an isolated molecule or fully periodic cells.")
         return calibrate_continuity(
             model, data["R"], atomic_numbers=data["z"], cell=data.get("cell"),
             hoh_o_mask=data.get("hoh_o_mask"), total_energy=data["U"] + data["K"] if energy_balance else None,
@@ -305,15 +375,18 @@ def calibrate_continuity(
     external_cutoff=None,
     max_probes=None,
     suggest=False,
+    stress=False,
 ):
     """Measure isolated radius crossings without changing the static verdict.
 
-    Supply unwrapped [frame, atom, 3] coordinates, and optionally a fixed
-    periodic [3,3] row-vector cell. The default evaluator uses a private
+    Supply unwrapped [frame, atom, 3] coordinates. For periodic systems
+    use a fixed [3,3] lattice or one row lattice per frame [frame,3,3]. The default evaluator uses a private
     FP64 copy of an atomic layer pipeline and requires atomic_numbers.
     For water-dependent role graphs supply the fixed oxygen mask hoh_o_mask.
     A custom evaluate(batch) must return energies [B] and forces [B,N,3]
     in mutually consistent units, rebuilding its own graph for each frame.
+    With one cell per frame or stress=True, evaluate(positions, cells)
+    must also return [B,3,3] full stress, positive in tension.
     total_energy, when supplied, includes kinetic energy. Its units and those
     of the optional absolute tolerances must match the returned predictions.
 
@@ -335,10 +408,20 @@ def calibrate_continuity(
     x = np.asarray(frames, dtype=np.float64)
     if x.ndim != 3 or x.shape[0] < 2 or not x.shape[1] or x.shape[2] != 3 or not np.isfinite(x).all():
         raise ValueError("expected finite [frames, atoms, 3] positions and at least two frames")
+    if type(stress) is not bool or (stress and cell is None):
+        raise ValueError("Stress probes require a fully periodic cell and a boolean stress flag.")
+    moving = False
     if cell is not None:
         cell = np.asarray(cell, dtype=np.float64)
-        if cell.shape != (3, 3) or not np.isfinite(cell).all() or np.linalg.matrix_rank(cell) != 3:
-            raise ValueError("expected one nonsingular fixed 3x3 cell")
+        if (cell.shape not in ((3, 3), (len(x), 3, 3)) or not np.isfinite(cell).all()
+                or np.any(np.linalg.matrix_rank(cell) != 3)):
+            raise ValueError("expected a nonsingular 3x3 cell or one per frame")
+        moving = cell.ndim == 3 and np.any(cell != cell[0])
+        if moving and total_energy is not None:
+            raise ValueError("A variable cell exchanges work. Use a fixed cell for energy balance.")
+        stress = stress or cell.ndim == 3
+        if stress:
+            cell = np.broadcast_to(cell, (len(x), 3, 3))
     for tolerance in (energy_tolerance, force_tolerance):
         if tolerance is not None and (not np.isfinite(tolerance) or tolerance < 0):
             raise ValueError("tolerances must be finite and non-negative")
@@ -396,24 +479,30 @@ def calibrate_continuity(
     # the complete molecule. Trimming all inputs to the Core radius would
     # introduce an artificial discontinuity in the contact measurement.
     full = evaluate is None and bool(report.get("input_pair_consumers")) and external_cutoff is None
-    if evaluate is None and cell is not None and requires_cell(model):
-        raise ValueError("This model reads the cell or PBC flags. Supply a periodic evaluate callback.")
+    if evaluate is None and cell is not None and not stress and requires_cell(model):
+        raise ValueError("This model reads the cell or PBC flags. Supply a periodic evaluate callback or request stress.")
     if full:
         if cell is not None:
             raise ValueError("Periodic pair terms require an explicit external_cutoff or an evaluate callback.")
         radius = np.inf
-    events, count = [], 0
-    for start, stop, skin in _intervals(x):
-        atoms = Atoms(numbers=z, positions=x[start], cell=cell, pbc=cell is not None)
-        pairs = Pairs(atoms, cutoff, outer=radius, skin=skin, sparse=not full)
-        frames = x[start:stop]
+    events, count, probed = [], 0, 0
+    states = np.concatenate((x, cell), axis=1) if stress else x
+    kind = _StrainedPairs if stress else Pairs
+    outer = max(radius, *cutoffs)
+    for start, stop, skin in _intervals(states, outer=outer if stress else None):
+        atoms = Atoms(numbers=z, positions=x[start], cell=cell[start] if stress else cell, pbc=cell is not None)
+        pairs = kind(atoms, cutoff, outer=outer, skin=skin, sparse=not full)
+        frames = states[start:stop]
         if max_probes is not None:
             count += sum(len(ids) for _, roots in pairs._roots(frames, cutoff) for _, ids, _ in roots)
-            rows = list(islice(pairs.events(frames), max_probes - len(events)))
+            rows = list(islice(pairs.events(frames), max_probes - probed))
         else:
             rows = list(pairs.events(frames))
             count += len(rows)
         if rows:
+            probed += len(rows)
+            if stress:
+                rows = list(_strain_events(rows))
             evaluator = evaluate if evaluate is not None else _pipeline_evaluator(
                 model, z, pairs, radius, energy_scale, hoh_o_mask
             )
@@ -422,7 +511,10 @@ def calibrate_continuity(
                 row["step"] += start
                 row["list_start"] = start
             events.extend(rows)
-    fine = [row["probes"][-1] for row in events if row["probes"][-1]["isolated"]]
+    measured = [row for row in events if row["probes"][-1]["isolated"]]
+    fine = [row["probes"][-1] for row in measured]
+    groups = sum("group" in row for row in measured)
+    singles = len(fine) - groups
     exceed = sum(
         (energy_tolerance is not None and abs(p["jump"]) > energy_tolerance)
         or (force_tolerance is not None and p["max_dF"] > force_tolerance)
@@ -430,19 +522,25 @@ def calibrate_continuity(
     )
     summary = []
     for index in range(len(events[0]["probes"]) if events else 0):
-        probes = [r["probes"][index] for r in events if r["probes"][index]["isolated"]]
+        valid = [row for row in events if row["probes"][index]["isolated"]]
+        probes = [row["probes"][index] for row in valid]
         if probes:
             jumps = [abs(p["jump"]) for p in probes]
             summary.append(
                 dict(
                     eps=probes[0]["eps"],
-                    isolated=len(probes),
+                    isolated=sum("group" not in r for r in valid),
                     max_jump=max(jumps),
                     median_jump=float(np.median(jumps)),
                     max_dF=max(p["max_dF"] for p in probes),
                 )
             )
-    complete = len(fine) == count and bool(fine)
+            if stress:
+                summary[-1]["coincident_groups"] = len(valid) - summary[-1]["isolated"]
+                summary[-1]["max_dstress"] = max(p["max_dstress"] for p in probes)
+    # A collective result can violate a budget. Even a zero result
+    # cannot resolve the individual edges or rule out cancellation.
+    complete = singles == count and bool(fine)
     related = [i for i, c in atomic.items() if c["cutoff"] == cutoff]
     graphs = sorted({atomic[i]["graph"] for i in related})
     if suggest and exceed:
@@ -457,13 +555,15 @@ def calibrate_continuity(
             ),
         )
     report["calibration"] = dict(
+        cell_path="linear" if moving else "fixed" if cell is not None else "isolated",
         input_pairs="callback" if evaluate is not None else "all" if full else radius,
         graph=graphs[0] if len(graphs) == 1 else "shared",
         cutoff=cutoff,
         frames=len(x),
         events=count,
-        probed=len(events),
-        isolated=len(fine),
+        probed=probed,
+        isolated=singles,
+        coincident_groups=groups,
         coverage="complete" if complete else "partial" if fine else "unresolved" if count else "no_events",
         energy_tolerance=energy_tolerance,
         force_tolerance=force_tolerance,

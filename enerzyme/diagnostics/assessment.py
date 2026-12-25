@@ -20,7 +20,7 @@ from ..certification.inputs import _real, molecular_graph, tensor_digest
 
 METRICS = (
     "energy_mae_per_atom", "force_mae", "symmetry_E", "symmetry_Fa", "repeat_E", "repeat_Fa", "cutoff_flips",
-    "contact_work", "contact_dF", "median_ms", "incremental_peak_mib", "device_E", "device_Fa",
+    "contact_work", "contact_dF", "contact_dstress", "median_ms", "incremental_peak_mib", "device_E", "device_Fa",
     "stress_mae", "symmetry_stress", "repeat_stress", "device_stress",
     "kernel_E", "kernel_Fa", "kernel_stress",
     "device_dL", "repeat_dL",
@@ -435,13 +435,13 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     return result, metrics
 
 
-def _contacts(model, trajectory, cutoff, scale, max_probes, external):
+def _contacts(model, trajectory, cutoff, scale, max_probes, external, stress):
     from ..models.mp.recipe.contacts import _calibrate_file
     from ..models.mp.precision_identity import numerical_target
     from ..models.mp.recipe.precision_report import _format
 
     result = _calibrate_file(model, trajectory, cutoff=cutoff, energy_scale=scale, suggest=True,
-                             max_probes=max_probes, external_cutoff=external)
+                             max_probes=max_probes, external_cutoff=external, stress=stress)
     observations = result.pop("calibration")
     observations.update(target=numerical_target(_format(model)[0]), dtype="torch.float64")
     with Path(trajectory).open("rb") as stream:
@@ -453,10 +453,16 @@ def _contacts(model, trajectory, cutoff, scale, max_probes, external):
     for key in ("checks", "balance", "above_tolerance", "energy_tolerance", "force_tolerance"):
         observations.pop(key)
     isolated = [row for row in measurements if row["probes"][-1]["isolated"]]
+    for row in isolated:
+        if "group" in row:
+            row["group_size"] = len(row["group"])
+            row["group"] = row["group"][:8]
     if isolated:
         worst = max(isolated, key=lambda row: abs(row["probes"][-1]["jump"]))
         observations["worst_work"] = worst
         observations["worst_dF"] = max(isolated, key=lambda row: row["probes"][-1]["max_dF"])
+        if "max_dstress" in isolated[0]["probes"][-1]:
+            observations["worst_dstress"] = max(isolated, key=lambda row: row["probes"][-1]["max_dstress"])
     return result, observations
 
 
@@ -566,13 +572,15 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     metrics = {}
     missing = []
     if trajectory is not None:
-        boundary, obs = _contacts(model, trajectory, cutoff, energy_scale, max_probes, external)
+        boundary, obs = _contacts(model, trajectory, cutoff, energy_scale, max_probes, external, stress)
         report["contacts"] = obs
         if obs["coverage"] != "complete":
             missing.append("contact_coverage")
-        if obs["isolated"]:
+        if obs["isolated"] or obs["coincident_groups"]:
             fine = obs["summary"][-1]
             metrics.update(contact_work=fine["max_jump"], contact_dF=fine["max_dF"])
+            if "max_dstress" in fine:
+                metrics["contact_dstress"] = fine["max_dstress"]
     else:
         boundary = explain_continuity(model, suggest=True, max_neighbors=max_neighbors, external_cutoff=external)
     report["continuity"] = _boundaries(boundary)
@@ -719,6 +727,8 @@ def _summary(report):
     if "contacts" in report:
         obs = report["contacts"]
         lines.append(f"Isolated crossings  {obs['isolated']}/{obs['events']} ({obs['coverage']})")
+        if obs["coincident_groups"]:
+            lines.append(f"  Measured together  {obs['coincident_groups']} group(s)  individual jumps unresolved")
     if "sample" in report:
         data = report["sample"]
         lines.append(f"{data['frames']} graph(s)  {data['target']['device']}  {data['dtype']}  "

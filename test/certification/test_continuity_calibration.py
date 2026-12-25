@@ -298,3 +298,134 @@ def test_refresh_preserves_steps_images_and_two_roots(periodic):
     assert data["isolated"] == 6 and data["coverage"] == "complete"
     assert all(r["shift"] == ([-1, 0, 0] if periodic else [0, 0, 0]) for r in data["measurements"])
     assert len({r["list_start"] for r in data["measurements"]}) > 1
+
+
+def test_moving_cell_accounts_for_position_and_lattice_work_and_far_self_images():
+    # Image (+1,0,0) begins beyond a conventional 2 Å skin. Compression
+    # crosses the cutoff on a single atom. No relative particle motion.
+    states = np.array([[[1., 2., -.2]], [[.1, -.5, .3]]])
+    cells = np.array([[[a, .4, 0.], [.7, 9., .3], [.5, .6, 12.]] for a in (9., 4.5)])
+
+    def energy(positions, lattice):
+        # E = ||r||² + ||H||² + 2 * 1(|h_1| < 5). Smooth work of both
+        # quadratic terms is integrated exactly by the trapezoid.
+        atom = np.einsum("bni,bnj->bij", positions, positions)
+        box = np.einsum("bni,bnj->bij", lattice, lattice)
+        e = np.trace(atom + box, axis1=1, axis2=2) + 2 * (np.linalg.norm(lattice[:, 0], axis=1) < 5.)
+        sigma = 2 * (atom + box) / np.linalg.det(lattice)[:, None, None]
+        return e, -2 * positions, sigma
+
+    data = calibrate_continuity(scalar(), states, cell=cells, evaluate=energy)["calibration"]
+    assert data["coverage"] == "complete" and data["cell_path"] == "linear"
+    event, = data["measurements"]
+    assert event["shift"] == [1, 0, 0] and not event["leaving"] and event["i"] == event["j"] == 0
+    for value in event["probes"]:
+        assert value["jump"] == pytest.approx(2., abs=1.e-12)
+        assert value["max_dF"] == pytest.approx(10. * value["eps"])
+
+
+def test_contact_can_have_a_stress_jump_with_continuous_energy_and_zero_atomic_force():
+    cells = np.array([np.diag([a, 8., 10.]) for a in (4.9, 5.1)])
+
+    def energy(r, h):
+        distance = h[:, 0, 0]
+        e = np.maximum(5. - distance, 0.)
+        sigma = np.zeros_like(h)
+        sigma[:, 0, 0] = np.where(distance < 5., -1. / 80., 0.)
+        return e, np.zeros_like(r), sigma
+
+    data = calibrate_continuity(scalar(), np.zeros((2, 1, 3)), cell=cells, evaluate=energy)["calibration"]
+    assert data["events"] == data["isolated"] == 1
+    for p in data["summary"]:
+        assert p["max_jump"] < 1.e-12 and p["max_dF"] == 0.
+        assert p["max_dstress"] == pytest.approx(.0125)
+
+
+def test_strain_rejects_singular_paths_wrong_stress_and_energy_balance():
+    cells = np.array([np.diag([a, 8., 10.]) for a in (4.9, 5.1)])
+    r = np.zeros((2, 1, 3))
+
+    def energy(r, h):
+        return np.zeros(len(r)), np.zeros_like(r), np.zeros((len(h), 6))
+
+    with pytest.raises(ValueError, match="full stress tensor"):
+        calibrate_continuity(scalar(), r, cell=cells, evaluate=energy)
+    with pytest.raises(ValueError, match="energy balance"):
+        calibrate_continuity(scalar(), r, cell=cells, evaluate=energy, total_energy=[1., 2.])
+    cells[1, 0, 0] *= -1
+    with pytest.raises(ValueError, match="distortion"):
+        calibrate_continuity(scalar(), r, cell=cells, evaluate=energy)
+
+
+def test_strained_assessment_probes_both_directions_and_respects_the_budget(tmp_path):
+    from enerzyme import assess
+
+    # Keep one pair of self images throughout. The other enters and leaves.
+    cells = np.array([np.diag([a, 3.7, 11.]) for a in (5.2, 4.8, 5.2)])
+    path = tmp_path / "deform.npz"
+    np.savez(path, R=np.zeros((3, 1, 3)), z=[1], cell=cells, pbc=True)
+    reports = []
+    for budget in (0, 1, 2):
+        row = assess(scalar(), trajectory=path, max_probes=budget, limits=dict(contact_dstress=1.))
+        assert row["contacts"]["isolated"] == budget and row["contacts"]["events"] == 2
+        assert bool(row["missing"]) == (budget < 2)
+        assert ("contact_dstress" in row["metrics"]) == bool(budget)
+        reports.append(row)
+    assert reports[2]["metrics"]["contact_work"] < 1.e-9
+    assert reports[2]["metrics"]["contact_dF"] == 0.
+    assert reports[2]["contacts"]["worst_dstress"]["shift"] == [1, 0, 0]
+
+    row = assess(scalar(), dataset=path, trajectory=path, all_frames=True, stress=True, graph_radius=5.)
+    assert row["sample"]["directed_pairs"] == 8
+    assert row["metrics"]["contact_dstress"] == pytest.approx(reports[2]["metrics"]["contact_dstress"])
+    np.savez(path, R=np.zeros((2, 1, 3)), z=[1], cell=cells)
+    with pytest.raises(ValueError, match="cell"):
+        assess(scalar(), dataset=path, graph_radius=5.)
+
+
+def test_fixed_cell_can_probe_stress_without_changing_contact_work():
+    cell = np.eye(3) * 12.
+
+    def callback(x, cells):
+        energy, forces = biased_step(x)
+        return energy, forces, -np.swapaxes(x, 1, 2) @ forces / np.linalg.det(cell)
+
+    data = calibrate_continuity(scalar(), frames(4., 6.), cell=cell, stress=True, evaluate=callback,
+                               total_energy=[2., 0.])["calibration"]
+    assert data["cell_path"] == "fixed" and data["isolated"] == 1
+    assert data["net_jump"] == pytest.approx(-2.)
+    assert data["balance"]["end_residual"] == pytest.approx(0., abs=1.e-12)
+    assert data["summary"][-1]["max_dstress"] > 0.
+
+
+def test_coincident_self_images_are_measured_once_without_per_edge_credit(tmp_path):
+    from enerzyme import assess
+
+    cells = np.array([np.diag([a, 11., 18.]) for a in (5.1, 4.9)])
+    r = np.array([[[0., 0., 0.], [0., 2., 0.]]] * 2)
+    calls = []
+
+    def callback(x, cells):
+        calls.append(len(x))
+        return 2. * (cells[:, 0, 0] < 5.), np.zeros_like(x), np.zeros_like(cells)
+
+    def run(limit):
+        return calibrate_continuity(scalar(), r, cell=cells, max_probes=limit, evaluate=callback,
+                                    energy_tolerance=.1)["calibration"]
+
+    short = run(1)
+    assert short["isolated"] == short["coincident_groups"] == 0 and not calls
+    full = run(2)
+    assert full["events"] == full["probed"] == 2 and calls == [2, 2]
+    assert full["isolated"] == 0 and full["coincident_groups"] == 1
+    assert full["coverage"] == "partial" and full["net_jump"] is None
+    assert full["summary"][-1]["max_jump"] == 2. and full["above_tolerance"] == 1
+    event, = full["measurements"]
+    assert [(m["i"], m["j"]) for m in event["group"]] == [(0, 0), (1, 1)]
+
+    path = tmp_path / "shell.npz"
+    np.savez(path, R=r, z=[1, 8], cell=cells)
+    report = assess(scalar(), trajectory=path)
+    assert report["contacts"]["worst_work"]["group_size"] == 2
+    assert report["status"] == "review" and "contact_coverage" in report["missing"]
+    assert "contact_dstress" in report["metrics"] and report["metrics"]["contact_work"] < 1.e-9

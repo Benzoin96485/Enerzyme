@@ -24,6 +24,9 @@ def _npz_graphs(path, sparse, stress=False):
         xyz, z = d["R"], d["z"]
         if xyz.ndim != 3 or xyz.shape[1:] != (z.size, 3) or z.ndim != 1:
             raise ValueError("Use R[frames, atoms, 3] and z[atoms].")
+        cells = box.get("cell")
+        if cells is not None and cells.shape not in ((3, 3), (len(xyz), 3, 3)):
+            raise ValueError("Use cell[3, 3] or cell[frames, 3, 3] with row lattice vectors.")
         labels = {}
         shapes = [("E", "E", (len(xyz),)), ("F", "Fa", xyz.shape)]
         if stress:
@@ -37,6 +40,8 @@ def _npz_graphs(path, sparse, stress=False):
                     raise ValueError(f"Expected {key} with shape {shape}.")
                 labels[dest] = y
         for i, positions in enumerate(xyz):
+            if cells is not None and cells.ndim == 3:
+                box["cell"] = cells[i]
             yield dict(Ra=positions, Za=z, **box, **{k: v[i] for k, v in labels.items()})
 
 

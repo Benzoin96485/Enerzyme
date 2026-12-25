@@ -456,11 +456,28 @@ Use a trusted PyTorch state dictionary, either directly or under
 The CLI loads tensor weights on CPU and performs the probes in double
 precision. The NPZ contains unwrapped ``R[frame, atom, 3]`` and integer
 ``z[atom]``. For a water-dependent role graph also supply a fixed binary
-``hoh_o_mask[atom]`` marking the water oxygens. Supply ``cell[3, 3]`` with lattice vectors as rows for a fully
-periodic fixed cell. Coordinates and cutoffs must use the same length unit.
-A periodic candidate list uses a skin of two length units. Split a long
-trajectory into overlapping segments if any displacement reaches one unit
-from its initial position. Include a shared endpoint to retain crossings.
+``hoh_o_mask[atom]`` marking the water oxygens. For a fully periodic trajectory
+supply ``cell[3, 3]`` or ``cell[frames, 3, 3]`` with lattice vectors as rows.
+See :doc:`recipe_assessment` for work and stress on changing cells.
+Use the same length unit for coordinates, lattice and cutoffs.
+
+The evaluator rebuilds the candidate list on overlapping intervals.
+To see why a positional skin alone is insufficient, let
+:math:`H=H_0(I+A)` and :math:`R=R_0(I+A)+q` relative to the first
+frame of an interval. An image displacement obeys
+
+.. math::
+
+   d=d_0(I+A)+q_j-q_i,\qquad
+   \|d\| \ge (1-\|A\|_2)\|d_0\|-2\max_i\|q_i\|.
+
+For a list of radius :math:`r+s`, guarantee that omitted images stay
+outside :math:`r` by keeping
+:math:`(r+s)\|A\|_2+2\max_i\|q_i\|<s`. Both changes interpolate
+linearly. The implementation inflates endpoint bounds by
+:math:`1+2\epsilon_{\max}` to cover probes beyond the endpoints.
+If even a single step gives a deformation bound of one or more, use
+more closely spaced frames.
 
 Predictions use model units by default. ``--energy-scale std`` multiplies
 energy and forces by the checkpoint's training standard deviation. A numeric
