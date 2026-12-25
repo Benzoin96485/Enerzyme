@@ -13,6 +13,27 @@ reference implementation, two depend on the chosen variant (M3GNet and
 MatterSim) and eight are local designs. Each file counts once.
 Eleven include an optional edit to test on a copy.
 
+**Build before making a decision.** Of the five open cases, the raw
+recipes ``channel_mixing``, ``pair_response``, ``species_feedback`` and
+``weighted_paths`` leave the radial basis unspecified. Their default
+pipelines supply nonzero values at the cutoff. This changes the tallies
+to 73 guarded, 33 risks and one open input radius. On these built
+pipelines, 56 passed all default source requirements of
+:doc:`recipe_assessment` and 51 required review. That includes E(3),
+permutation, the gradient and applicable rewrite checks. These counts
+describe structure alone.
+
+The last open case is XPaiNN. The optional XequiNet embedding supplies
+an unclamped cosine with a zero at 5 Å. For this full-list recipe try
+``enerzyme assess enerzyme/config/recipe_xpainn.yaml --graph-radius 5``.
+With seed 105, a carbon at the origin, H at (0, 1.25, 0) and O moving
+along the first axis across the list radius, the absolute FP64 work
+residuals were :math:`4.91\times10^{-5}`, :math:`2.22\times10^{-16}`
+and :math:`2.46\times10^{-5}` in model units at 4.5, 5.0 and 5.5 Å.
+At 5 Å the local boundary check passes. The source symmetry check still
+requires review. Adding a skin to the actual list seen by this Core
+moves the discontinuity to a different radius.
+
 At ``308848c`` the counts were 68, 28 and five. EquFlashV2 was the one
 port-specific warning removed by aligning the default. Three new material
 configurations passed the checks. The original two material examples

@@ -831,12 +831,42 @@ def _block(program, carry, inputs, radii, record, region, spec, views):
     return values
 
 
+def input_pair_consumers(model):
+    """Post-Core terms that read the original list independently of the local cutoff."""
+    if not getattr(model, "post_sequence", ()):
+        return []
+    from ...layers.electrostatics import ElectrostaticEnergyLayer, WeightedCoulombEnergyLayer
+    from ...layers.dispersion.grimme_d3 import GrimmeD3EnergyLayer
+    from ...layers.dispersion.grimme_d4 import GrimmeD4EnergyLayer
+    from ...layers.dispersion.ts_qdo import TSQDODispersionEnergyLayer
+
+    pairs = {"idx_i", "idx_j", "idx_i_lr", "idx_j_lr", "Dij_lr", "vij_lr", "offsets"}
+    result = []
+    for layer in model.post_sequence:
+        mapping = getattr(layer, "_name_mapping", {})
+        fields = {mapping.get(k, k) for k in getattr(layer, "_input_fields", ())}
+        if not fields.intersection(pairs):
+            continue
+        if type(layer) is WeightedCoulombEnergyLayer and layer.pairs == "all_to_all":
+            continue
+        entry = dict(layer=type(layer).__name__, fields=sorted(fields & pairs))
+        if type(layer) in (ElectrostaticEnergyLayer, GrimmeD3EnergyLayer, TSQDODispersionEnergyLayer):
+            entry["radius"] = layer.cutoff_lr
+        elif type(layer) is GrimmeD4EnergyLayer:
+            entry["radius"] = None if layer.cutoff is None else layer.cutoff * layer.Bohr_in_R
+        elif type(layer) is WeightedCoulombEnergyLayer:
+            entry["radius"] = layer.cutoff
+        result.append(entry)
+    return result
+
+
 def explain_continuity(model, *, order=1, max_neighbors=None, external_cutoff=None, suggest=False):
     """Inspect a standalone recipe dict or built core without changing its execution.
 
     Order 0/1/2 requests continuity of energy/forces/Hessian at graph changes.
     Supply an external neighbor cap if the graph was truncated outside the model.
-    For edge_set=lr, external_cutoff declares the actual input list radius.
+    For edge_set=lr or post-Core terms reading the original pair list,
+    external_cutoff declares the actual input list radius.
     A guarded report is conditional on smooth fixed-graph operations and on the
     specified graph construction. It covers exposed recipe reductions and
     recognized edge readouts. Set suggest=True to include path-specific advice
@@ -858,15 +888,18 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
     windows, radii, caps = _layers(model)
     spec, repeats, source = _source(model, radii)
     external = spec is not None and spec.get("edge_set") == "lr"
+    readers = input_pair_consumers(model)
     if external_cutoff is not None:
-        if not external or type(external_cutoff) not in (float, int) or not 0 < external_cutoff < math.inf:
-            raise ValueError("external_cutoff requires a finite positive radius and edge_set=lr")
+        if not (external or readers) or type(external_cutoff) not in (float, int) or not 0 < external_cutoff < math.inf:
+            raise ValueError("external_cutoff requires a finite positive radius and edge_set=lr or an input pair consumer")
     if assumed_input is not None:
         field, family, radius = assumed_input
         windows[field] = (family, radius)
     checks = []
     report = dict(order=order, source=source, scope="local_recipe_topology", checks=checks)
 
+    if readers:
+        report["input_pair_consumers"] = readers
     if external_cutoff is not None:
         report["external_cutoff"] = external_cutoff
 
@@ -888,6 +921,17 @@ def _inspect(model, order, max_neighbors, *, external_cutoff=None, assumed_input
             )
         )
 
+    if external_cutoff is not None:
+        for reader in readers:
+            # A smooth local message says nothing about a separate Coulomb
+            # or dispersion path. Only check truncation by the *input* list.
+            radius = reader.get("radius")
+            if radius is not None and external_cutoff > radius:
+                continue
+            early = "radius" in reader and (radius is None or external_cutoff < radius)
+            fact = _Fact(0 if early else None, "truncated_pair_term" if early else "pair_term_boundary",
+                         ("input_pairs", reader["layer"]))
+            record("long", external_cutoff, fact, operation=reader["layer"])
     if max_neighbors is not None:
         caps.append(("external", max_neighbors))
     views = None

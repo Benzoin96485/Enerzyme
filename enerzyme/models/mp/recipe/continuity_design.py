@@ -12,6 +12,12 @@ _ADVICE = {
     "ungated_message": ("gate_message", "Multiply the message by a matching window before aggregation."),
     "last_neighbor": ("gate_message", "Gate the normalized message and probe removal of the last neighbor."),
     "insufficient_order": ("increase_order", "Use a window with a zero of higher order at this radius."),
+    "truncated_pair_term": (
+        "restore_pairs", "Keep the pairs needed by this term. Probe the list radius separately from the Core.",
+    ),
+    "pair_term_boundary": (
+        "check_pair_term", "Check the physical term and its image convention at the input list boundary.",
+    ),
     "external_topology": (
         "declare_radius",
         "Provide the input list radius with external_cutoff and check any neighbor cap.",
@@ -135,7 +141,8 @@ def _candidate(model, report, max_neighbors, *, at_sum=False):
         post_sequence=getattr(model, "post_sequence", ()),
     )
     try:
-        after = explain_continuity(shadow, order=report["order"], max_neighbors=max_neighbors)
+        after = explain_continuity(shadow, order=report["order"], max_neighbors=max_neighbors,
+                                   external_cutoff=report.get("external_cutoff"))
     except (TypeError, ValueError, NotImplementedError):
         # The typed language need not support scalar multiplication for every port.
         return None

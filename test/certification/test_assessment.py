@@ -299,3 +299,128 @@ def test_first_conditional_force_probe_reuses_the_stream_and_skips_jacobians(mon
     assert probe["kinds"] == ["detached_max"] and probe["held_poles"] == 0
     assert probe["omitted_Fa"] == 3 * source.checks["Fa"]["gap"]
     assert "gradient_consistency" in report["review"]
+
+
+def test_sparse_input_graph_reuses_periodic_images_and_labels(tmp_path):
+    from ase import Atoms
+    from ase.io import write
+    from enerzyme.data.neighbor_list import cutoff_neighbor_list
+    from enerzyme.diagnostics import compare_assessments
+
+    # Two directions to multiple images, including images of the atom itself.
+    cell = np.diag([4., 19., 21.])
+    pbc = [True, False, False]
+    xyz = tmp_path / "periodic.extxyz"
+    write(xyz, Atoms("OHH", positions=WATER["Ra"], cell=cell, pbc=pbc))
+    path = tmp_path / "frames.npz"
+    np.savez(path, z=WATER["Za"], R=[WATER["Ra"]], cell=cell, E=[1.])
+    for sample, flags in ((xyz, pbc), (path, True), (dict(WATER, cell=cell), True)):
+        # Explicit and generated graphs must use the same PBC, including row order.
+        i, j, offsets = cutoff_neighbor_list(WATER["Ra"], 5.1, cell, flags)
+        assert (i == j).any() and np.count_nonzero(offsets)
+        expected = assess(EXAMPLE, dataset=dict(WATER, idx_i=i, idx_j=j, offsets=offsets))
+        r = assess(EXAMPLE, dataset=sample, graph_radius=5.1)
+        assert r["graph_radius"] == 5.1 and r["sample"]["directed_pairs"] == len(i)
+        assert r["sample"]["graphs_sha256"] == expected["sample"]["graphs_sha256"]
+        assert r["sample"]["labels"] == (["E"] if sample == path else [])
+        assert r["metrics"] == expected["metrics"]
+        with pytest.raises(ValueError, match="graph radius"):
+            compare_assessments(expected, r)
+
+
+def test_contact_probes_require_the_correct_cell_convention(tmp_path):
+    path = tmp_path / "partial.npz"
+    np.savez(path, z=WATER["Za"], R=[WATER["Ra"]] * 2, cell=np.diag([4., 5., 6.]), pbc=[1, 1, 0])
+    assert assess(EXAMPLE, dataset=path, graph_radius=5.)["sample"]["directed_pairs"] > 6
+    with pytest.raises(ValueError, match="fully periodic"):
+        assess(EXAMPLE, trajectory=path)
+
+
+def test_radius_never_overwrites_or_truncates_input_graphs():
+    for kwargs in (dict(graph_radius=4.99), dict(graph_radius=float("nan")),
+                   dict(graph_radius=True), dict(graph_radius=6., max_neighbors=3)):
+        with pytest.raises(ValueError, match="graph_radius"):
+            assess(EXAMPLE, dataset=WATER, **kwargs)
+    for kwargs in (dict(idx_i=[1], idx_j=[2]), dict(offsets=[]), dict(pbc=True),
+                   dict(pbc=[0, 0, 2]), dict(cell=[[0., 0., 0.]])):
+        with pytest.raises(ValueError):
+            assess(EXAMPLE, dataset=dict(WATER, **kwargs), graph_radius=5.)
+
+
+def test_timed_stream_uses_the_observed_dispatch_on_one_private_model(monkeypatch):
+    from importlib import import_module
+
+    from enerzyme.diagnostics import assessment, compare_assessments
+    from enerzyme.models.mp import calibration
+
+    timing = import_module("enerzyme.diagnostics.benchmark")
+    original, measure, probe = calibration._copy_model, timing._measure, assessment._probe
+    copies, measured, tested = [], [], []
+
+    def clone(model):
+        copies.append(model)
+        return original(model)
+
+    def timed(net, *args, **kwargs):
+        measured.append(net)
+        return measure(net, *args, **kwargs)
+
+    def observed(net, *args, **kwargs):
+        tested.append(net)
+        return probe(net, *args, **kwargs)
+
+    net = load_model(EXAMPLE, init_seed=43).train()
+    monkeypatch.setattr(calibration, "_copy_model", clone)
+    monkeypatch.setattr(timing, "_measure", timed)
+    monkeypatch.setattr(assessment, "_probe", observed)
+    opts = dict(dataset=[WATER] * 4, all_frames=True, repeats=1)
+    frozen = assess(net, **opts)
+    assert copies == [net] and len(set(measured)) == 1 and measured == tested and len(tested) == 4
+    assert frozen["sample"]["frozen"] and not any(p.requires_grad for p in measured[0].parameters())
+    assert net.training and all(p.requires_grad for p in net.parameters())
+    regular = assess(net, mode="eval", **opts)
+    assert not regular["sample"]["frozen"]
+    with pytest.raises(ValueError, match="frozen"):
+        compare_assessments(frozen, regular)
+
+
+def test_physical_terms_use_the_full_input_list_at_a_local_contact(tmp_path):
+    trajectory = tmp_path / "pair-crossings.npz"
+    xyz = [[[0., 0., 0.], [1.09, 0., 0.], [r, .1, .12]] for r in (4.87, 5.13, 5.82, 6.17, 6.9, 7.1)]
+    np.savez(trajectory, z=[6, 1, 8], R=xyz)
+    path = EXAMPLE.parents[2] / "enerzyme/config/recipe_schnet.yaml"
+    net = load_model(path, init_seed=105, dtype=torch.float64)
+    full = assess(net, trajectory=trajectory)
+    assert full["contacts"]["input_pairs"] == "all"
+    assert full["continuity"]["status"] == "guarded"
+    assert full["metrics"]["contact_work"] < 1.e-10
+    for radius in (5., 7.):
+        cut = assess(net, trajectory=trajectory, cutoff=radius, graph_radius=radius,
+                     limits={"contact_work": 1.e-5})
+        assert cut["status"] == "fail" and cut["metrics"]["contact_work"] > 1.e-3
+        assert cut["contacts"]["input_pairs"] == radius
+        issues = [row["witness"] for row in cut["continuity"]["issues"]]
+        assert {i["operation"] for i in issues} == {"ElectrostaticEnergyLayer", "GrimmeD3EnergyLayer"}
+        assert all(i["reason"] == "truncated_pair_term" and i["cutoff"] == radius for i in issues)
+    local = assess(net, trajectory=trajectory, graph_radius=7., cutoff=5.)
+    assert local["status"] == "review" and local["metrics"]["contact_work"] < 1.e-10
+    np.savez(trajectory, z=[6, 1, 8], R=xyz, cell=np.eye(3) * 20.)
+    with pytest.raises(ValueError, match="pair terms"):
+        assess(net, trajectory=trajectory)
+
+
+def test_unknown_pair_coverage_cannot_pass_on_a_partial_molecule():
+    net = load_model("schnet", block_backend="recipe", init_seed=105)
+    data = dict(WATER, idx_i=[0, 1, 0, 2], idx_j=[1, 0, 2, 0])
+    missing = assess(net, dataset=data)
+    assert missing["status"] == "review" and "input_pair_coverage" in missing["missing"]
+    assert missing["sample"]["first_noncomplete_graph"] == 0
+    assert not assess(net, dataset=molecular_graph(WATER))["missing"]
+    data.update(idx_i=[0, 1, 0, 2, 1, 1], idx_j=[1, 0, 2, 0, 2, 2])
+    assert "input_pair_coverage" in assess(net, dataset=data)["missing"]
+
+
+def test_cell_dependent_readouts_cannot_be_checked_on_image_offsets_alone():
+    net = load_model(EXAMPLE.parents[2] / "enerzyme/config/recipe_penne.yaml", init_seed=105)
+    with pytest.raises(ValueError, match="PBC flags"):
+        assess(net, dataset=dict(WATER, cell=np.eye(3) * 50), graph_radius=12.)

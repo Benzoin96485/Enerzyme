@@ -108,26 +108,39 @@ def benchmark(model, data, *, mode="eval", repeats=10, warmup=3, profile=0, seed
     """
     import torch
 
-    from ..certification.api import _metadata
-    from ..models.mp.calibration import _copy_model
-    from ..models.mp.precision_identity import numerical_target
-    from ..models.mp.recipe.precision_report import _format, _prepare
-    from .harness import force_step, measure_steps
-
     if mode not in ("eval", "frozen", "train") or type(profile) is not int or profile < 0:
         raise ValueError("Check the benchmark mode and nonnegative profile count.")
     if torch.is_inference_mode_enabled():
         raise ValueError("Computing forces needs coordinate gradients. Leave inference_mode first.")
-    data = molecular_graph(data)
+    net = _benchmark_copy(model, mode)
+    return _measure(net, molecular_graph(data), mode, repeats, warmup, seed, profile, breakdown)
+
+
+def _benchmark_copy(model, mode):
+    from ..models.mp.calibration import _copy_model
+
     net = _copy_model(model).eval()
-    device, dtype = _format(net)
-    if breakdown is not None and (device.type != "cuda" or breakdown not in ("layers", "stages")):
-        raise ValueError("Use breakdown='layers' or 'stages' on a CUDA model with Kineto support.")
-    net.train(mode == "train")
     if mode == "frozen":
         net.requires_grad_(False)
     elif mode == "train" and not any(p.requires_grad for p in net.parameters()):
         raise ValueError("Training requires trainable parameters.")
+    return net
+
+
+def _measure(net, data, mode, repeats, warmup=3, seed=419, profile=0, breakdown=None, *, compact=False):
+    """Measure a private model on a normalized graph. A stream can share both."""
+    import torch
+
+    from ..certification.api import _metadata
+    from ..models.mp.precision_identity import numerical_target
+    from ..models.mp.recipe.precision_report import _format, _prepare
+    from .harness import force_step, measure_steps
+
+    device, dtype = _format(net)
+    if breakdown is not None and (device.type != "cuda" or breakdown not in ("layers", "stages")):
+        raise ValueError("Use breakdown='layers' or 'stages' on a CUDA model with Kineto support.")
+    if mode == "train":
+        net.train()
     batch = _prepare(data, device, dtype, torch.eye(3, dtype=torch.double))
     devices = [device.index] if device.type == "cuda" else []
     samples = []
@@ -139,7 +152,7 @@ def benchmark(model, data, *, mode="eval", repeats=10, warmup=3, profile=0, seed
         if devices:
             with torch.cuda.device(device):
                 torch.cuda.manual_seed(seed)
-        meta = _metadata(net, data)
+        meta = None if compact else _metadata(net, data)
         memory = {}
         median, peak, (energy, forces) = measure_steps(
             run, device, repeats, warmup=warmup, samples=samples, memory_stats=memory,
@@ -149,6 +162,8 @@ def benchmark(model, data, *, mode="eval", repeats=10, warmup=3, profile=0, seed
             raise ValueError("The training probe produced no parameter gradients.")
         if not all(torch.isfinite(x).all() for x in (energy, forces, *grads)):
             raise ValueError("Non-finite benchmark outputs or gradients.")
+        if compact:
+            return dict(median_ms=median, **memory)
         result = dict(metadata=meta, target=numerical_target(device), mode=mode, seed=seed, warmup=warmup,
                       repeats=repeats, median_ms=median, samples_ms=samples, process_peak_mib=peak, **memory,
                       gradients=len(grads), last_energy=energy.flatten().tolist(),

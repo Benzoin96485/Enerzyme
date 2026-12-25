@@ -11,13 +11,16 @@ from .inputs import molecular_graph
 from .journal import _decode, _digest
 
 
-def _npz_graphs(path):
-    """The MD17 layout describes isolated molecules. Never infer a periodic graph."""
+def _npz_graphs(path, sparse):
+    """Read MD17 coordinates or a periodic cell with an explicit graph radius."""
     import numpy as np
 
     with np.load(path, allow_pickle=False) as d:
-        if "R" not in d or "z" not in d or {"cell", "cells", "pbc", "lattice", "offsets"} & set(d.files):
-            raise ValueError("Use nonperiodic R, z arrays, or explicit graph inputs with image offsets.")
+        if not {"R", "z"} <= set(d.files) or {"cells", "lattice", "offsets", "idx_i", "idx_j"} & set(d.files):
+            raise ValueError("Use R, z and optional cell arrays, or graph JSON with image offsets.")
+        if not sparse and {"cell", "pbc"} & set(d.files):
+            raise ValueError("Specify graph_radius for periodic arrays or supply explicit graphs with offsets.")
+        box = {k: d[k] for k in ("cell", "pbc") if k in d.files}
         xyz, z = d["R"], d["z"]
         if xyz.ndim != 3 or xyz.shape[1:] != (z.size, 3) or z.ndim != 1:
             raise ValueError("Use R[frames, atoms, 3] and z[atoms].")
@@ -31,13 +34,13 @@ def _npz_graphs(path):
                     raise ValueError(f"Expected {key} with shape {shape}.")
                 labels[dest] = y
         for i, positions in enumerate(xyz):
-            yield dict(Ra=positions, Za=z, **{k: v[i] for k, v in labels.items()})
+            yield dict(Ra=positions, Za=z, **box, **{k: v[i] for k, v in labels.items()})
 
 
-def _read(path, with_labels=False):
+def _read(path, with_labels=False, sparse=False):
     suffix = path.suffix.lower()
     if suffix == ".npz" and with_labels:
-        yield from _npz_graphs(path)
+        yield from _npz_graphs(path, sparse)
     elif suffix == ".json":
         frames = json.loads(path.read_text())
         yield from frames if isinstance(frames, list) else [frames]
@@ -50,9 +53,11 @@ def _read(path, with_labels=False):
         from ase.io import iread
 
         for atoms in iread(path, index=":", format="extxyz"):
-            if atoms.pbc.any():
-                raise ValueError("Supply an explicit graph with Cartesian image offsets for periodic inputs.")
             frame = dict(Ra=atoms.positions, Za=atoms.numbers)
+            if atoms.pbc.any():
+                if not sparse:
+                    raise ValueError("Supply an explicit graph with Cartesian image offsets for periodic inputs.")
+                frame.update(cell=atoms.cell.array, pbc=atoms.pbc)
             if with_labels and atoms.calc is not None:
                 # Only labels already read from the file. Never call a calculator.
                 for name, key in (("energy", "E"), ("forces", "Fa")):
@@ -77,7 +82,28 @@ def _read(path, with_labels=False):
         raise ValueError("Use XYZ, extended XYZ, graph JSON or JSON Lines.")
 
 
-def frames(path, selected, all_frames, *, with_labels=False):
+def _radius_graph(frame, radius, allow_images):
+    """Build only selected graphs, before casting coordinates or aligning frames."""
+    import numpy as np
+
+    from ..data.neighbor_list import cutoff_neighbor_list
+    from .inputs import _real
+
+    if (not isinstance(frame, dict) or "Ra" not in frame
+            or {"idx_i", "idx_j", "offsets"} & frame.keys()):
+        raise ValueError("Use graph_radius on coordinates without an explicit edge list.")
+    data = dict(frame)
+    cell = _real(data.pop("cell"), "cell").numpy() if "cell" in data else None
+    pbc = np.asarray(data.pop("pbc", cell is not None))
+    if pbc.dtype.kind not in "biu" or not np.isin(pbc, (0, 1)).all():
+        raise ValueError("Expected boolean pbc flags.")
+    if not allow_images and pbc.any():
+        raise ValueError("This model reads the cell or PBC flags. Image offsets alone cannot describe the input.")
+    i, j, offsets = cutoff_neighbor_list(_real(data["Ra"], "Ra").numpy(), radius, cell, pbc)
+    return dict(data, idx_i=i, idx_j=j, offsets=offsets)
+
+
+def frames(path, selected, all_frames, *, with_labels=False, graph_radius=None, allow_images=True):
     """Read in dataset order without materializing the trajectory."""
     if path is None:
         raise ValueError("Select --dataset for numerical analysis.")
@@ -90,11 +116,11 @@ def frames(path, selected, all_frames, *, with_labels=False):
     seen = False
     if isinstance(path, dict):
         path = [path]
-    source = _read(Path(path), with_labels) if isinstance(path, (str, PathLike)) else path
+    source = _read(Path(path), with_labels, graph_radius is not None) if isinstance(path, (str, PathLike)) else path
     for index, frame in enumerate(source):
         seen = True
         if all_frames or index in pending:
-            yield index, frame
+            yield index, frame if graph_radius is None else _radius_graph(frame, graph_radius, allow_images)
             pending.discard(index)
         if not all_frames and not pending:
             return

@@ -14,6 +14,12 @@ from .continuity import explain_continuity
 _PROBES = (1e-3, 1e-6)
 
 
+def requires_cell(model):
+    """An offset-only evaluator cannot reproduce these periodic field inputs."""
+    return any({"pbc", "cell"}.intersection(getattr(layer, "_input_fields", ()))
+               for layer in (model, *getattr(model, "pre_sequence", ()), *getattr(model, "post_sequence", ())))
+
+
 class Pairs:
     """Track each undirected contact by atom numbers AND lattice shift."""
 
@@ -267,6 +273,13 @@ def _calibrate_file(model, path, *, energy_balance=False, **options):
             required.update({"U", "K"})
         if not required.issubset(data.files):
             raise ValueError(f"missing trajectory fields: {sorted(required-set(data.files))}")
+        if {"cells", "lattice", "offsets", "idx_i", "idx_j"} & set(data.files):
+            raise ValueError("Contact probes require unwrapped R with at most one fixed cell.")
+        if "pbc" in data.files:
+            pbc = data["pbc"]
+            if (pbc.shape not in ((), (3,)) or pbc.dtype.kind not in "biu"
+                    or not np.all(pbc == int("cell" in data.files))):
+                raise ValueError("Contact probes require an isolated molecule or a fully periodic fixed cell.")
         return calibrate_continuity(
             model, data["R"], atomic_numbers=data["z"], cell=data.get("cell"),
             hoh_o_mask=data.get("hoh_o_mask"), total_energy=data["U"] + data["K"] if energy_balance else None,
@@ -379,10 +392,20 @@ def calibrate_continuity(
         )
     elif energy_scale != 1.0:
         raise ValueError("scale predictions in the evaluate callback")
+    # A Core can have finite range while its physical readout needs
+    # the complete molecule. Trimming all inputs to the Core radius would
+    # introduce an artificial discontinuity in the contact measurement.
+    full = evaluate is None and bool(report.get("input_pair_consumers")) and external_cutoff is None
+    if evaluate is None and cell is not None and requires_cell(model):
+        raise ValueError("This model reads the cell or PBC flags. Supply a periodic evaluate callback.")
+    if full:
+        if cell is not None:
+            raise ValueError("Periodic pair terms require an explicit external_cutoff or an evaluate callback.")
+        radius = np.inf
     events, count = [], 0
     for start, stop, skin in _intervals(x):
         atoms = Atoms(numbers=z, positions=x[start], cell=cell, pbc=cell is not None)
-        pairs = Pairs(atoms, cutoff, outer=radius, skin=skin, sparse=True)
+        pairs = Pairs(atoms, cutoff, outer=radius, skin=skin, sparse=not full)
         frames = x[start:stop]
         if max_probes is not None:
             count += sum(len(ids) for _, roots in pairs._roots(frames, cutoff) for _, ids, _ in roots)
@@ -434,6 +457,7 @@ def calibrate_continuity(
             ),
         )
     report["calibration"] = dict(
+        input_pairs="callback" if evaluate is not None else "all" if full else radius,
         graph=graphs[0] if len(graphs) == 1 else "shared",
         cutoff=cutoff,
         frames=len(x),

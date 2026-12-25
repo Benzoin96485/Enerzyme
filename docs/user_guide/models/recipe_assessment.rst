@@ -158,13 +158,35 @@ coordinates, splits, time step and compute budget for your task.
        --limit contact_work=1e-5 --output evidence.json --json --require-pass
 
 * **Inputs.** A dataset is graph JSON, JSON Lines, XYZ, extended XYZ or
-  nonperiodic MD17 NPZ with ``R[frames,atoms,3]`` and ``z[atoms]``.
+  NPZ with ``R[frames,atoms,3]`` and ``z[atoms]``.
   Optional labels are total energy ``E`` and forces ``Fa`` in graph JSON,
   ``energy`` and ``forces`` in extended XYZ, or ``E`` and ``F`` in NPZ.
   The first frame is selected by default. Use ``--all-frames`` explicitly.
-  Without indices ``idx_i`` and ``idx_j`` the input contains every directed
-  non-self pair. For large or periodic systems supply a sparse graph with
-  Cartesian sender image offsets. See :doc:`recipe_certification`.
+  Explicit edges use ``idx_i`` and ``idx_j`` and optional Cartesian
+  sender image offsets. See :doc:`recipe_certification`. The default
+  isolated graph contains every directed non-self pair.
+* **Build a sparse graph.** For coordinates without edges add
+  ``--graph-radius 5.1`` to construct an uncapped list at 5.1 length
+  units. The radius must cover the initial short-range cutoff. For a
+  recipe using the full input list (``edge_set: lr``), the chosen radius
+  also declares the external boundary to the continuity checker.
+  ``--cutoff`` selects which boundary to probe on a trajectory. It does
+  not set the input radius.
+
+  A periodic NPZ uses one fixed ``cell[3,3]`` with lattice vectors as
+  rows and defaults to periodicity in all three directions. For slab or
+  wire inputs specify ``pbc[3]``. Extended XYZ can supply cell and flags
+  per frame. Build each list once on CPU in FP64 and keep those rows
+  for the device and symmetry comparisons. These test the evaluation
+  on a common graph. For graph changes see the separate trajectory
+  experiment, which supports isolated or fully periodic systems.
+
+  .. code-block:: bash
+
+     enerzyme assess enerzyme/config/recipe_mattersim_v1_1m.yaml \
+         --dataset snapshots.npz --graph-radius 5.1 --frames 0 50 100 \
+         --device cuda --reference-device cpu --json
+
 * **Units.** The loader takes EMA weights when present unless you choose
   ``--weights stored``. For predictions :math:`(E,F)` the reported
   comparisons use :math:`\hat E=sE+t` and :math:`\hat F=sF`.
@@ -240,8 +262,10 @@ coordinates, splits, time step and compute budget for your task.
   observation belongs to the full model. A custom graph needs the
   ``evaluate`` callback of ``calibrate_continuity``.
 * **Cost.** Add ``--device cuda --repeats 20 --mode frozen`` to time
-  energy and forces with frozen weights. ``eval`` retains parameter
-  gradients. ``train`` includes backpropagation through
+  energy and forces with frozen weights. By default the observations
+  use that same frozen model. ``eval`` retains parameter gradients.
+  ``train`` keeps observations in evaluation mode and times a separate
+  training copy including backpropagation through
   :math:`\operatorname{mean}(E^2)+\operatorname{mean}(F^2)` with no
   optimizer step. ``median_ms`` is the median of per-graph medians
   after warmup. ``incremental_peak_mib`` is the largest incremental
@@ -267,6 +291,39 @@ force. On a large trajectory, ``--max-probes 0`` counts all crossings
 without evaluating the potential. A positive budget probes the first
 K in time order. Partial coverage prevents a pass and a cumulative
 energy attribution. Missing events carry no evidence of smoothness.
+
+Separate the input list from the Core cutoff
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A radial gate on a message protects that message only. The original
+pairs can also feed electrostatics or dispersion after the Core.
+For example, abruptly ending a charge interaction at input radius
+:math:`R` can remove :math:`k q_i q_j/R` of energy even if every neural
+message and its first derivative vanish there.
+
+For an isolated molecule, the contact evaluator keeps all pairs when
+a readout consumes the original list. Check ``continuity.input_pair_consumers``
+and ``contacts.input_pairs``. A sparse graph supplied without a coverage
+contract leaves ``input_pair_coverage`` open for these layers. For a
+finite input list use ``--graph-radius`` and select each boundary
+separately with ``--cutoff``. A short list produces a
+``truncated_pair_term`` warning. A term with unknown behavior at the
+list boundary stays open. The check covers truncation by the given list.
+An internal field cutoff may need its own probe.
+
+For a reproducible example, move O along :math:`(r,0.1,0.12)` with
+C at the origin and H at :math:`(1.09,0,0)`. Use successive values
+:math:`r=4.87, 5.13, 5.82, 6.17, 6.9, 7.1` in Å. With seed 105 and
+``enerzyme/config/recipe_schnet.yaml`` including electrostatics and D3,
+the maximum fine work residual at 5 Å was :math:`9.1\times10^{-16}`
+with all pairs. Truncation at 5 Å raised it to 0.0333. Moving the input
+cutoff to 7 Å restored the small residual at 5 Å but produced 0.0236 at
+7 Å. The values are in model energy units, with untrained weights.
+
+For periodic inputs the built-in probe needs a finite list radius for
+these terms. Models reading the cell or PBC flags directly require
+a callback that includes those fields. Image offsets alone cannot
+represent, for example, a volume-dependent tail correction.
 
 Use the result in a workflow
 -----------------------------
@@ -324,9 +381,9 @@ individual verdicts first. The comparison has no aggregate score.
    changes = compare_assessments(baseline, candidate)
    print(changes["candidate_minus_baseline"])
 
-The helper rejects changes of limits, neighbor cap, graphs, labels,
-timing mode, target, reference target or precision. Use one comparison per
-target. Match training effort, reference units and data provenance
+The helper rejects changes of limits, input radius, neighbor cap, graphs,
+labels, weight freezing, timing mode, target, reference target or
+precision. Use one comparison per target. Match training effort, reference units and data provenance
 independently. A speedup on a V100 needs a fresh
 measurement on another GPU. An out-of-memory result is a capacity limit.
 
