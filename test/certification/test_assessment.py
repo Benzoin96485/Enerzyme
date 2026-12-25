@@ -57,6 +57,13 @@ def test_new_design_keeps_source_obligations_separate_from_contacts(tmp_path):
     assert guarded["status"] == "pass" and guarded["metrics"]["contact_work"] < 1e-9
     assert json.loads(json.dumps(guarded, allow_nan=False)) == guarded
     assert guarded["model"]["config_sha256"] != risk["model"]["config_sha256"]
+    from enerzyme.diagnostics import compare_assessments
+
+    assert compare_assessments(risk, guarded)["candidate_minus_baseline"]["contact_work"] < 0
+    assert guarded["contacts"]["worst_dF"]["step"] == 1
+    guarded["contacts"]["target"] = {"device": "cuda"}
+    with pytest.raises(ValueError, match="target"):
+        compare_assessments(risk, guarded)
 
 
 def test_timing_and_missing_evidence(tmp_path):
@@ -93,6 +100,11 @@ def test_strict_checkpoint_observations_and_mae(tmp_path):
     assert r["status"] == "fail" and r["exceeded"] == ["energy_mae_per_atom"]
     assert r["metrics"]["energy_mae_per_atom"] == pytest.approx(.5)
     assert r["metrics"]["force_mae"] == pytest.approx(.5)
+    worst = r["sample"]["label_witnesses"]
+    assert worst["Fa"]["frame"] == worst["E"]["frame"] == 1
+    assert worst["Fa"]["error"] == pytest.approx(-1)
+    assert worst["E"]["error"] == pytest.approx(-1)
+    assert worst["Fa"]["axis"] in "xyz"
     s = assess(EXAMPLE, **kw, limits={"force_mae": 1e-10, "symmetry_Fa": 1e-9})
     assert s["status"] == "pass"
     assert s["sample"]["graphs_sha256"] != r["sample"]["graphs_sha256"]
@@ -113,10 +125,33 @@ def test_preset_and_cli_status(monkeypatch, capsys, tmp_path):
 
     code, r = check("--output", str(output))
     assert code == 0 and r == json.loads(output.read_text()) and r["status"] == "pass"
+    code, report = check("--baseline", str(output))
+    assert code == 0 and report["comparison"]["changed_checks"] == {}
+    assert check("--baseline", str(output), "--limit", "median_ms=3")[0] == 2
     code, r = check("--limit", "median_ms=3")
     assert code == 1 and r["missing"] == ["median_ms"]
     assert check("--output", str(output))[0] == 2 and json.loads(output.read_text())["status"] == "pass"
     assert check("--limit", "symmetry_E=1", "--limit", "symmetry_E=2")[0] == 2
+    with torch.inference_mode(), pytest.raises(ValueError, match="inference_mode"):
+        assess(EXAMPLE, dataset=WATER)
+
+
+def test_reject_transient_parameter_mutation(monkeypatch):
+    import enerzyme.diagnostics.assessment as module
+
+    original = module._probe
+
+    def mutate(model, *args, **kwargs):
+        with torch.no_grad():
+            t = next(model.parameters())
+            saved = t.clone()
+            t.neg_()
+            t.copy_(saved)
+        return original(model, *args, **kwargs)
+
+    monkeypatch.setattr(module, "_probe", mutate)
+    with pytest.raises(ValueError, match="mutated"):
+        assess(EXAMPLE, dataset=WATER)
 
 
 @pytest.mark.parametrize("options", [
@@ -174,3 +209,56 @@ def test_compare_prevents_cross_target_or_label_rankings():
     new["sample"]["timing"]["mode"] = "train"
     with pytest.raises(ValueError, match="mode"):
         compare_assessments(first, new)
+
+
+def test_reference_device_compares_original_pose_and_checks_once_per_stream(monkeypatch):
+    import enerzyme.certification.inputs as inputs
+
+    calls, digest = [], inputs.model_digest
+
+    def count(model):
+        calls.append(id(model))
+        return digest(model)
+
+    monkeypatch.setattr(inputs, "model_digest", count)
+    report = assess(EXAMPLE, dataset=[WATER] * 8, all_frames=True, reference_device="cpu",
+                    limits=dict(device_E=0., device_Fa=0.))
+    assert report["status"] == "pass"
+    assert report["metrics"]["device_E"] == 0 and report["metrics"]["device_Fa"] == 0
+    assert report["sample"]["device_witnesses"] == dict(device_E=0, device_Fa=0)
+    assert report["sample"]["reference_target"] == report["sample"]["target"]
+    assert len(calls) == 4
+    for kwargs in (dict(reference_device="cpu"), dict(reference_device="meta", dataset=WATER)):
+        with pytest.raises(ValueError):
+            assess(EXAMPLE, **kwargs)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_paired_device_observations():
+    report = assess(EXAMPLE, dataset=WATER, device="cuda", reference_device="cpu", init_seed=11)
+    assert report["sample"]["reference_target"]["device"] == "cpu"
+    assert report["sample"]["target"]["device"] == "cuda"
+    assert 0 <= report["metrics"]["device_Fa"] < 1.e-4
+
+
+def test_source_comparison_names_changed_scope_and_requires_same_limits():
+    from enerzyme.diagnostics import compare_assessments
+
+    a, b = assess(design(False)), assess(design())
+    assert compare_assessments(a, b)["changed_checks"] == {"continuity": [a["continuity"]["status"], "guarded"]}
+    for key, value in (("limits", {"median_ms": 4}), ("max_neighbors", 10), ("metrics", {"median_ms": np.nan})):
+        with pytest.raises(ValueError):
+            compare_assessments(a, dict(b, **{key: value}))
+
+
+def test_certify_shows_only_options_for_the_chosen_method(monkeypatch, capsys):
+    for method in ("static", "risk", "roundoff"):
+        monkeypatch.setattr(sys, "argv", ["enerzyme", "certify", "--method", method, "--help"])
+        with pytest.raises(SystemExit) as e:
+            main()
+        assert e.value.code == 0
+        text = capsys.readouterr().out
+        assert "enerzyme assess" in text and "--method" in text
+        assert ("--adjoint-caps" in text) == (method == "roundoff")
+        assert ("--permutation" in text) == (method == "static")
+        assert ("--max-probability" in text) == (method == "risk")

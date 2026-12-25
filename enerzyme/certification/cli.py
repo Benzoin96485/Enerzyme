@@ -1,5 +1,6 @@
 """Command-line front end for single-graph reports."""
 
+import argparse
 import json
 from pathlib import Path
 
@@ -45,8 +46,38 @@ def model_arguments(parser, *, dataset_help="XYZ, extended XYZ, graph JSON or JS
     selection.add_argument("--all-frames", action="store_true", help="explicitly evaluate every frame")
 
 
+class _MethodHelp(argparse.Action):
+    """Use the API's method table to keep unrelated options out of the help screen."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        method = namespace.method
+        hidden = set().union(*METHOD_OPTIONS.values()) - set(METHOD_OPTIONS[method])
+        if method == "static":
+            hidden.update(("dataset", "frames", "all_frames", "resume"))
+        if method not in ("static", "rigorous"):
+            hidden.add("require_pass")
+        if method != "risk":
+            hidden.update(("joint_frames", "require_statistical_pass"))
+        if method != "trace":
+            hidden.add("reuse_trace")
+        if method not in ("sampled", "risk"):
+            hidden.add("reference_dtype")
+        if method not in ("sampled", "risk", "rigorous"):
+            hidden.add("tolerance")
+        if method not in ("sampled", "risk", "trace"):
+            hidden.add("device")
+        for action in parser._actions:
+            if action.dest in hidden:
+                action.help = argparse.SUPPRESS
+        parser.description = (f"Options for {method}. Use 'enerzyme certify --method METHOD --help' for another "
+                              "method. Start with 'enerzyme assess' for a fixed design and measured budgets.")
+        parser.print_help()
+        parser.exit()
+
+
 def add_arguments(subparsers):
-    parser = subparsers.add_parser("certify", help="check model symmetry or evaluate offline error reports")
+    parser = subparsers.add_parser("certify", add_help=False, help="investigate a specific verification question")
+    parser.add_argument("-h", "--help", action=_MethodHelp, nargs=0, help="show options for the selected method")
     _source_arguments(parser)
     parser.add_argument("--method", choices=METHODS, default="static")
     parser.add_argument("--compare-fp64", action="store_true",

@@ -305,7 +305,7 @@ def _fixed_execution(*formats, models=()):
         py, numpy = random.getstate(), np.random.get_state(legacy=False)
         try:
             fingerprints = [(m, model_digest(m)) for m in models if isinstance(m, torch.nn.Module)]
-            yield
+            yield tuple(digest for _, digest in fingerprints)
             if any(model_digest(m) != digest for m, digest in fingerprints):
                 raise ValueError("Model tensors changed during a fixed execution.")
             try:

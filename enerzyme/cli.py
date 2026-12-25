@@ -19,9 +19,9 @@ def get_parser():
     from .diagnostics.examples import add_arguments as add_examples
     from .diagnostics.pretrained import add_arguments as add_pretrained
 
+    add_assessment(subparsers)
     add_arguments(subparsers)
     add_audits(subparsers)
-    add_assessment(subparsers)
     add_benchmarks(subparsers)
     add_ase_benchmarks(subparsers)
     add_examples(subparsers)

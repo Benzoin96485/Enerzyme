@@ -19,7 +19,7 @@ from ..certification.inputs import _real, molecular_graph, tensor_digest
 
 METRICS = (
     "energy_mae_per_atom", "force_mae", "symmetry_E", "symmetry_Fa",
-    "contact_work", "contact_dF", "median_ms", "incremental_peak_mib",
+    "contact_work", "contact_dF", "median_ms", "incremental_peak_mib", "device_E", "device_Fa",
 )
 
 
@@ -42,11 +42,40 @@ def _boundaries(report):
                 issues=list(groups.values()), proposed_edits=candidate["edits"] if candidate else [])
 
 
-def _samples(model, dataset, indices, all_frames, symmetry, scale, shift, initialized, repeats, mode):
+def _samples(model, dataset, indices, all_frames, symmetry, scale, shift, initialized, repeats, mode, reference_device):
+    """One tensor and RNG integrity check for the entire stream of observations."""
+    import torch
+
+    from ..models.mp.calibration import _copy_model
+    from ..models.mp.recipe.precision_report import _fixed_execution, _format
+
+    reference = None
+    if reference_device is not None:
+        target = torch.device(reference_device)
+        if target.type not in ("cpu", "cuda"):
+            raise ValueError("Use a CPU or CUDA reference device.")
+        from ..models.mp.precision_tables import _pin_lookups
+
+        reference = _copy_model(model).to(target)
+        _pin_lookups(reference, model)
+    models = (model,) if reference is None else (model, reference)
+    with torch.enable_grad(), _fixed_execution(*map(_format, models), models=models) as digests:
+        if len(set(digests)) != 1:
+            raise ValueError("Device transfer changed model parameters or effective coefficient tables.")
+        # A final digest alone misses a parameter modified and restored in place.
+        versions = [(t, t._version) for m in models for t in (*m.parameters(), *m.buffers()) if not t.is_inference()]
+        result = _observe(model, frames(dataset, indices, all_frames, with_labels=True), symmetry, scale, shift,
+                          initialized, repeats, mode, reference)
+        if any(t._version != version for t, version in versions):
+            raise ValueError("Model tensors were mutated during assessment.")
+        return result
+
+
+def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference):
     import torch
 
     from ..models.mp.precision_identity import numerical_target
-    from ..models.mp.recipe.precision_report import _dtypes, _format
+    from ..models.mp.recipe.precision_report import _distance, _dtypes, _format, _run
     from ..models.mp.recipe.symmetry import GROUPS
     from .benchmark import benchmark
 
@@ -56,7 +85,9 @@ def _samples(model, dataset, indices, all_frames, symmetry, scale, shift, initia
     n, atoms, count = 0, 0, 0
     inputs, targets = sha256(), sha256()
     fields = None
-    for index, sample in frames(dataset, indices, all_frames, with_labels=True):
+    worst_device, worst_labels = {}, {}
+    ref = _format(reference) if reference is not None else None
+    for index, sample in stream:
         if not isinstance(sample, dict):
             raise ValueError("Provide graph mappings with Ra and Za and optional E and Fa labels.")
         raw = dict(sample)
@@ -78,6 +109,12 @@ def _samples(model, dataset, indices, all_frames, symmetry, scale, shift, initia
                 if name not in metrics or value * scale > metrics[name]:
                     metrics[name] = value * scale
                     maxima[name] = dict(frame=index, action=action)
+        if ref is not None:
+            other = _run(reference, graph, ref, torch.eye(3, dtype=torch.double))
+            for name, delta in zip(("device_E", "device_Fa"), _distance(energy, force, *other), strict=True):
+                if name not in metrics or delta * scale > metrics[name]:
+                    metrics[name] = delta * scale
+                    worst_device[name] = index
         for key, y in labels.items():
             if (key == "E" and y.numel() != 1) or (key == "Fa" and y.shape != (size, 3)):
                 raise ValueError(f"Wrong {key} label shape at frame {index}.")
@@ -86,7 +123,13 @@ def _samples(model, dataset, indices, all_frames, symmetry, scale, shift, initia
                     raise ValueError("Label errors require one energy and force prediction per graph.")
                 value = energy[0] * scale + shift if key == "E" else force[0] * scale
                 # Average absolute error per atom in each structure, then over structures.
-                errors[key] += float((value - y).abs().sum()) / (size if key == "E" else 1)
+                residual = (value - y).flatten() / (size if key == "E" else 1)
+                errors[key] += float(residual.abs().sum())
+                k = int(residual.abs().argmax())
+                if key not in worst_labels or abs(float(residual[k])) > abs(worst_labels[key]["error"]):
+                    worst_labels[key] = dict(frame=index, error=float(residual[k]))
+                    if key == "Fa":
+                        worst_labels[key].update(atom=k // 3, axis="xyz"[k % 3])
         targets.update(tensor_digest(labels.items()).encode())
         if repeats:
             timed = benchmark(model, graph, mode=mode, repeats=repeats)
@@ -106,6 +149,11 @@ def _samples(model, dataset, indices, all_frames, symmetry, scale, shift, initia
                   labels=fields, labels_sha256=targets.hexdigest() if fields else None,
                   label_errors="untrained" if initialized else "measured" if fields else "unavailable",
                   symmetry_witnesses=maxima, target=numerical_target(device), **_dtypes(model, (device, dtype)))
+    if worst_labels:
+        result["label_witnesses"] = worst_labels
+    if ref is not None:
+        result["reference_target"] = numerical_target(ref[0])
+        result["device_witnesses"] = worst_device
     if timings:
         metrics["median_ms"] = median(t["median_ms"] for t in timings)
         if device.type == "cuda":
@@ -116,10 +164,13 @@ def _samples(model, dataset, indices, all_frames, symmetry, scale, shift, initia
 
 def _contacts(model, trajectory, cutoff, scale, max_probes):
     from ..models.mp.recipe.contacts import _calibrate_file
+    from ..models.mp.precision_identity import numerical_target
+    from ..models.mp.recipe.precision_report import _format
 
     result = _calibrate_file(model, trajectory, cutoff=cutoff, energy_scale=scale, suggest=True,
                              max_probes=max_probes)
     observations = result.pop("calibration")
+    observations.update(target=numerical_target(_format(model)[0]), dtype="torch.float64")
     with Path(trajectory).open("rb") as stream:
         checksum = sha256()
         for block in iter(lambda: stream.read(1024**2), b""):
@@ -132,13 +183,14 @@ def _contacts(model, trajectory, cutoff, scale, max_probes):
     if isolated:
         worst = max(isolated, key=lambda row: abs(row["probes"][-1]["jump"]))
         observations["worst_work"] = worst
+        observations["worst_dF"] = max(isolated, key=lambda row: row["probes"][-1]["max_dF"])
     return result, observations
 
 
 def assess(source, *, dataset=None, indices=None, all_frames=False, checkpoint=None, init_seed=None,
            ff_id="FF01", block_backend=None, dtype=None, device=None, weights="inference", test_mode=False,
            symmetry="E(3)", trajectory=None, cutoff=None, max_neighbors=None, max_probes=None,
-           energy_scale=1., energy_shift=0., repeats=0, mode="frozen", limits=None):
+           energy_scale=1., energy_shift=0., repeats=0, mode="frozen", limits=None, reference_device=None):
     """Assess one fixed design in evaluation mode and return a compact JSON-compatible report.
 
     Accept a model, preset name, YAML file or definition mapping. All requested
@@ -147,16 +199,22 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, checkpoint=N
     For graphs with labels supply total E and Cartesian Fa. Prediction units are
     converted with E' = scale E + shift and Fa' = scale Fa before comparison.
     The first frame is used unless indices or all_frames are specified.
+    reference_device evaluates a copy of the same tensors on the same
+    graphs without changing precision or rebuilding coefficient tables.
     """
     from ..models.mp.calibration import _copy_model
     from ..models.mp.recipe import explain_continuity
+    import torch
+
+    if torch.is_inference_mode_enabled() and (dataset is not None or trajectory is not None):
+        raise ValueError("Measuring forces requires leaving torch.inference_mode().")
 
     if symmetry not in ("E(3)", "SE(3)"):
         raise ValueError("Use E(3) or SE(3).")
     if type(repeats) is not int or repeats < 0 or mode not in ("frozen", "eval", "train"):
         raise ValueError("Use a nonnegative repeat count and frozen, eval or train timing.")
-    if dataset is None and (indices is not None or all_frames or repeats):
-        raise ValueError("Frame selection and timing require a dataset.")
+    if dataset is None and (indices is not None or all_frames or repeats or reference_device is not None):
+        raise ValueError("Frame selection, timing and device comparisons require a dataset.")
     if (cutoff is not None or max_probes is not None) and trajectory is None:
         raise ValueError("Select a trajectory before choosing a contact cutoff or budget.")
     if max_neighbors is not None and trajectory is not None:
@@ -181,6 +239,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, checkpoint=N
     params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     weights_source = proof.metadata.setdefault("weights", "caller supplied")
     report = dict(schema=1, model=proof.metadata, trainable_parameters=params, symmetry=symmetry,
+                  max_neighbors=max_neighbors,
                   contracts=proof.checks, scope="source rules and requested observations only",
                   assumptions=proof.assumptions,
                   energy_scale=energy_scale, energy_shift=energy_shift)
@@ -201,6 +260,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, checkpoint=N
         initialized = weights_source.startswith("untrained")
         report["sample"], values = _samples(
             model, dataset, indices, all_frames, symmetry, energy_scale, energy_shift, initialized, repeats, mode,
+            reference_device,
         )
         metrics.update(values)
     if not all(map(math.isfinite, metrics.values())):
@@ -225,13 +285,25 @@ def compare_assessments(baseline, candidate):
     Use separate calls per device, precision and timing mode.
     """
     for r in (baseline, candidate):
-        if r.get("schema") != 1 or r.get("status") not in ("pass", "review", "fail"):
+        if (not isinstance(r, dict) or r.get("schema") != 1 or r.get("status") not in ("pass", "review", "fail")
+                or type(r.get("trainable_parameters")) is not int or "symmetry" not in r
+                or not all(isinstance(r.get(name), dict) for name in ("limits", "metrics", "contracts", "continuity"))
+                or any(not isinstance(v, dict) or "status" not in v for v in (*r["contracts"].values(), r["continuity"]))
+                or any(not isinstance(r.get(name, {}), dict) for name in ("sample", "contacts"))
+                or not isinstance(r.get("sample", {}).get("timing", {}), dict)
+                or any(k not in METRICS or type(v) not in (float, int) or not math.isfinite(v) or v < 0
+                       for k, v in r["metrics"].items())):
             raise ValueError("Expected an assessment report.")
     if baseline["symmetry"] != candidate["symmetry"]:
         raise ValueError("Use the same symmetry group.")
+    if baseline.get("max_neighbors") != candidate.get("max_neighbors"):
+        raise ValueError("Use the same external neighbor cap.")
+    if baseline["limits"] != candidate["limits"]:
+        raise ValueError("Use identical limits to compare verdicts.")
     a, b = baseline.get("sample", {}), candidate.get("sample", {})
     if a or b:
-        for key in ("graphs_sha256", "labels_sha256", "target", "dtype", "input_dtype", "graph_after_geometry"):
+        for key in ("graphs_sha256", "labels_sha256", "target", "reference_target", "dtype", "input_dtype",
+                    "graph_after_geometry"):
             if a.get(key) != b.get(key):
                 raise ValueError(f"Incompatible assessment samples ({key}).")
         for key in ("mode", "repeats"):
@@ -240,13 +312,21 @@ def compare_assessments(baseline, candidate):
     x, y = baseline.get("contacts", {}), candidate.get("contacts", {})
     if x or y:
         if (x.get("coverage") != "complete" or y.get("coverage") != "complete" or
-                any(x.get(k) != y.get(k) for k in ("trajectory_sha256", "cutoff", "graph", "events"))):
-            raise ValueError("Use the same fully probed contact trajectory and cutoff.")
+                any(k not in x or x[k] != y.get(k)
+                    for k in ("trajectory_sha256", "cutoff", "graph", "events", "target", "dtype"))):
+            raise ValueError("Use the same fully probed contact trajectory, cutoff and target.")
     if baseline["metrics"].keys() != candidate["metrics"].keys():
         raise ValueError("Missing comparison evidence. Check weights, labels and timing options.")
     delta = {k: v - baseline["metrics"][k] for k, v in candidate["metrics"].items()}
+
+    def checks(r):
+        return dict({k: v["status"] for k, v in r["contracts"].items()}, continuity=r["continuity"]["status"])
+
+    left, right = checks(baseline), checks(candidate)
+    changes = {k: [left.get(k), right.get(k)] for k in sorted(left.keys() | right.keys())
+               if left.get(k) != right.get(k)}
     return dict(baseline=baseline["status"], candidate=candidate["status"], candidate_minus_baseline=delta,
-                parameter_change=candidate["trainable_parameters"] - baseline["trainable_parameters"])
+                changed_checks=changes, parameter_change=candidate["trainable_parameters"] - baseline["trainable_parameters"])
 
 
 def add_arguments(subparsers):
@@ -255,6 +335,8 @@ def add_arguments(subparsers):
     parser = subparsers.add_parser("assess", help="check one design against source rules and explicit budgets")
     model_arguments(parser, dataset_help="MD17 NPZ, XYZ, extended XYZ, graph JSON or JSON Lines")
     parser.add_argument("--symmetry", choices=("E(3)", "SE(3)"), default="E(3)")
+    parser.add_argument("--reference-device", help="also compare identical weights at the original pose on this device")
+    parser.add_argument("--baseline", type=Path, help="compare with a saved assessment using the same limits and inputs")
     parser.add_argument("--trajectory", type=Path, help="NPZ with unwrapped R, z and optional fixed cell")
     parser.add_argument("--cutoff", type=float, help="which reported atomic boundary to probe")
     parser.add_argument("--max-probes", type=int, help="probe at most this many crossings, zero counts only")
@@ -290,6 +372,13 @@ def _summary(report):
                      f"label errors {data['label_errors']}")
     if report["metrics"]:
         lines.append("  ".join(f"{k}={v:.5g}" for k, v in report["metrics"].items()))
+    if "comparison" in report:
+        diff = report["comparison"]
+        lines.append(f"Baseline {diff['baseline']}  change in parameter count {diff['parameter_change']:+,}")
+        for name, (old, new) in diff["changed_checks"].items():
+            lines.append(f"  {name}  {old} -> {new}")
+        if diff["candidate_minus_baseline"]:
+            lines.append("Change  " + "  ".join(f"{k}={v:+.5g}" for k, v in diff["candidate_minus_baseline"].items()))
     for key in ("exceeded", "missing", "review"):
         if report[key]:
             lines.append(f"{key.capitalize()}  {', '.join(report[key])}")
@@ -310,16 +399,19 @@ def run(args):
             block_backend=args.block_backend, device=args.device, dtype=getattr(torch, args.dtype) if args.dtype else None,
             symmetry=args.symmetry, trajectory=args.trajectory, cutoff=args.cutoff, max_neighbors=args.max_neighbors,
             max_probes=args.max_probes, energy_scale=args.energy_scale, energy_shift=args.energy_shift,
-            repeats=args.repeats, mode=args.mode,
+            repeats=args.repeats, mode=args.mode, reference_device=args.reference_device,
             limits=_limits(args.limit, METRICS),
         )
+        if args.baseline:
+            baseline = json.loads(args.baseline.read_text(encoding="utf8"))
+            report["comparison"] = compare_assessments(baseline, report)
         encoded = json.dumps(report, allow_nan=False, indent=2)
         if args.output:
             with args.output.open("x", encoding="utf8") as stream:
                 print(encoded, file=stream)
         print(encoded if args.json else _summary(report))
         return int(args.require_pass and report["status"] != "pass")
-    except (ValueError, TypeError, KeyError, RuntimeError, OSError, ImportError, yaml.YAMLError) as error:
+    except (ValueError, TypeError, KeyError, OverflowError, RuntimeError, OSError, ImportError, yaml.YAMLError) as error:
         if args.json:
             print(json.dumps(dict(status="error", error=str(error))))
         else:

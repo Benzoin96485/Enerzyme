@@ -16,14 +16,17 @@ def _reindex(data, order):
 
 
 def fixed_controls(model, data, actions, *, seed, fields, autocast_dtype):
-    return _probe(model, data, actions, seed=seed, fields=fields, autocast_dtype=autocast_dtype)[0]
+    from ..models.mp.recipe.precision_report import _fixed_execution, _format
+
+    with _fixed_execution(_format(model), models=(model,)):
+        return _probe(model, data, actions, seed=seed, fields=fields, autocast_dtype=autocast_dtype)[0]
 
 
 def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=None, rotate=False):
-    """Use the original pose as reference and restore atom order before comparing forces."""
+    """Evaluate one graph inside the caller's fixed execution context."""
     import torch
 
-    from ..models.mp.recipe.precision_report import _distance, _fixed_execution, _format, _run
+    from ..models.mp.recipe.precision_report import _distance, _format, _run
 
     eye = torch.eye(3, dtype=torch.double)
     fmt = _format(model)
@@ -38,26 +41,25 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
             raise ValueError(f"Non-finite difference in {label} control.")
         results[label] = {k: v for k, v in zip(("E", "Fa"), delta) if k in fields}
 
-    with _fixed_execution(fmt, models=(model,)):
-        base = _run(model, data, fmt, eye, autocast_dtype)
-        observe("repeat", data)
-        if rotate:
-            from ..models.mp.recipe.precision_report import _haar
+    base = _run(model, data, fmt, eye, autocast_dtype)
+    observe("repeat", data)
+    if rotate:
+        from ..models.mp.recipe.precision_report import _haar
 
-            observe("rotation", data, _haar(torch.Generator().manual_seed(seed)))
-        if "inversion" in actions:
-            observe("inversion", data, -eye)
-        if "translation" in actions:
-            shift = data["Ra"].new_tensor([.25, -.5, .75])
-            observe("translation", dict(data, Ra=data["Ra"] + shift))
-        if "permutation" in actions:
-            n = len(data["Ra"])
-            for name, order in (("reverse_atoms", torch.arange(n-1, -1, -1)),
-                                ("shuffle_atoms", torch.randperm(n, generator=torch.Generator().manual_seed(seed)))):
-                graph, inverse = _reindex(data, order)
-                observe(name, graph, inverse=inverse)
-            edges = {k: data[k].flip(0) for k in ("idx_i", "idx_j", "offsets")}
-            observe("reverse_edges", dict(data, **edges))
+        observe("rotation", data, _haar(torch.Generator().manual_seed(seed)))
+    if "inversion" in actions:
+        observe("inversion", data, -eye)
+    if "translation" in actions:
+        shift = data["Ra"].new_tensor([.25, -.5, .75])
+        observe("translation", dict(data, Ra=data["Ra"] + shift))
+    if "permutation" in actions:
+        n = len(data["Ra"])
+        for name, order in (("reverse_atoms", torch.arange(n-1, -1, -1)),
+                            ("shuffle_atoms", torch.randperm(n, generator=torch.Generator().manual_seed(seed)))):
+            graph, inverse = _reindex(data, order)
+            observe(name, graph, inverse=inverse)
+        edges = {k: data[k].flip(0) for k in ("idx_i", "idx_j", "offsets")}
+        observe("reverse_edges", dict(data, **edges))
     controls = dict(errors=results, reference="identity_pose", scope="fixed_controls_without_probability_limits")
     if "translation" in actions:
         controls["translation"] = shift.tolist()

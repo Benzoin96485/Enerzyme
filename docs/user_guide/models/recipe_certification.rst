@@ -4,6 +4,11 @@ Check a potential before deployment
 For a new architecture, start with :doc:`recipe_assessment`. Come here
 for a particular obligation or for statistical evidence on one checkpoint.
 
+Run ``enerzyme certify --help`` to see the default source checks.
+Use ``enerzyme certify --method risk --help`` to see the controls
+for a rotation risk experiment. The help screen shows options for
+the selected method.
+
 Use this walkthrough to check a named model, a training configuration or a
 recipe. You can start with an installed copy of Enerzyme and an empty
 directory. The commands use three toy water geometries and untrained
@@ -404,3 +409,30 @@ Read the maximum gap against the real CPU trace first. Compare the gap
 against the actual CPU output and the change since the first repeat.
 For example, identical repeats can still have a large error against the
 real trace. These numbers describe the recorded executions only.
+
+Detailed methods
+----------------
+
+Use the first group to locate a cause and the second to study a
+particular numerical assumption. A local bound, a rotation sample and a
+head-to-head comparison on held-out labels answer different questions.
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Source and execution diagnostics
+
+   recipe_symmetry
+   recipe_preservation
+   recipe_trace
+   recipe_precision_report
+   recipe_rotation_selection
+   recipe_checkpoint_audit
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Numerical assumptions and bounds
+
+   recipe_numerics
+   recipe_spherical_bounds
+   recipe_wigner_bounds
+   recipe_nonpolynomial

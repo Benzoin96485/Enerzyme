@@ -114,7 +114,10 @@ coordinates, splits, time step and compute budget for your task.
   ``energy_mae_per_atom`` is
   :math:`B^{-1}\sum_b|\hat E_b-E_b^\star|/N_b` and ``force_mae`` is
   :math:`\sum_{b,i,k}|\hat F_{bik}-F^\star_{bik}|/(3\sum_b N_b)`.
-  Report different training seeds and holdout splits separately.
+  For each label, ``sample.label_witnesses`` records the frame and signed
+  residual with the largest absolute value (per atom for total energy,
+  per component for forces, with zero-based atom index and Cartesian
+  axis). Report different training seeds and holdout splits separately.
 * **Symmetry.** One reproducible rotation per frame, translation, atom
   and edge reordering, repeated execution and, for E(3), inversion
   measure sensitivity. ``symmetry_E`` is the largest absolute energy
@@ -122,6 +125,14 @@ coordinates, splits, time step and compute budget for your task.
   difference after undoing the transformation. The worst frame and
   action are in ``sample.symmetry_witnesses``. These controls give
   witnesses without a probability guarantee.
+* **Devices.** Add ``--device cuda --reference-device cpu`` to evaluate
+  the original pose on both targets. The copy uses the same weights,
+  coefficient tensors, graph and input precision. For the identity pose
+  on each frame, ``device_E`` is the maximum absolute energy difference
+  and ``device_Fa`` the maximum Frobenius norm of the force difference
+  across devices. Both use your requested units. Inspect
+  ``sample.device_witnesses`` for the worst frames. Only the target named
+  by ``--device`` contributes to the timing.
 * **Topology.** Use a separate trajectory NPZ with unwrapped ``R``,
   ``z`` and optionally a fixed three-dimensional ``cell`` in row vectors.
   The tool finds crossings along straight segments between frames,
@@ -188,6 +199,22 @@ request exits with code 2. Each JSON report contains the model digest,
 limits, parameter count and, when measured, input and label digests,
 hardware and numeric settings. Compare reports from matched experiments.
 
+For example, keep the inputs and limits fixed while comparing two
+complete definitions. These two commands run without a checkpoint.
+The result includes changes in the source contracts and the number
+of trainable parameters. The models have different initial weights.
+
+.. code-block:: bash
+
+   enerzyme assess schnet --block-backend recipe --output baseline.json
+   enerzyme assess painn --block-backend recipe --baseline baseline.json \
+     --output evidence.json --json
+
+With labels or timing, ``comparison.candidate_minus_baseline`` also
+contains signed differences in each measured metric. A negative value
+means a smaller error, lower latency or lower peak allocation. Read the
+individual verdicts first. The comparison has no aggregate score.
+
 .. code-block:: python
 
    import json
@@ -199,10 +226,36 @@ hardware and numeric settings. Compare reports from matched experiments.
    changes = compare_assessments(baseline, candidate)
    print(changes["candidate_minus_baseline"])
 
-The helper rejects changes of graphs, labels, timing mode, target or
-precision. Use one comparison per target. Match training effort, reference
-units and data provenance independently. A speedup on a V100 needs a fresh
+The helper rejects changes of limits, neighbor cap, graphs, labels,
+timing mode, target, reference target or precision. Use one comparison per
+target. Match training effort, reference units and data provenance independently. A speedup on a V100 needs a fresh
 measurement on another GPU. An out-of-memory result is a capacity limit.
+
+On 256 held-out aspirin frames the same EquFlashV2 checkpoint gave
+the following maximum force differences (kcal/mol/Å). The controls use
+the Frobenius norm over the 21 atoms. Each row compares a CPU and a
+V100 at the same precision and evaluates the symmetry controls on the
+V100. The third repeats the experiment with regenerated coefficients.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Execution
+     - CPU vs V100 at fixed pose
+     - Worst symmetry control
+   * - FP32
+     - 6.46e-4
+     - 1.08e-3
+   * - Cast to FP64
+     - 1.13e-12
+     - 1.87e-6
+   * - FP64 with six Wigner tables rebuilt
+     - 1.02e-12
+     - 2.54e-12
+
+The cast made the two devices agree much more closely. The residual
+rotation error required a separate coefficient check. The force MAE
+remained 2.566 kcal/mol/Å to the displayed precision in all three cases.
 
 When a rotation limit fails, replay the same frames with the same
 checkpoint in FP64. A cast retains rounding already stored in fixed
