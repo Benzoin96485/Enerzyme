@@ -64,33 +64,35 @@ Units and gradients
     **Forces vs. gradients.** Quantum chemistry packages often output energy *gradients* :math:`\nabla E`, not forces. Forces are :math:`F = -\nabla E`. Set :code:`negative_gradient: true` in Datahub transforms when your :code:`Fa` targets are raw gradients.
 
 .. note::
-    **TeraChem gradients.** The helper script :code:`scripts/picklizer.py` converts TeraChem gradient files from Ha/Bohr to Ha/Å by dividing by 0.5291772108. Keep units consistent with :code:`Hartree_in_E` and :code:`Bohr_in_R` in your model config.
+    **TeraChem gradients.** :code:`enerzyme collect-terachem` converts TeraChem gradient files from Ha/Bohr to Ha/Å by dividing by 0.5291772108. Keep units consistent with :code:`Hartree_in_E` and :code:`Bohr_in_R` in your model config.
 
 Building a dataset from TeraChem outputs
 ----------------------------------------
 
-The repository includes :code:`scripts/picklizer.py` for grouping TeraChem output files into a pickle. Each entry in :code:`file_lists` is a dict pointing to per-structure files. Run from the **repository root** and put :code:`scripts/` on :code:`sys.path` (it is not an installable package):
+Save a JSON array in `files.json` with one group per structure. Relative
+paths start in the manifest's directory. This example has all four labels.
+You can omit `chrg` or `dipole` across the entire dataset. For energy-only
+data, replace `grad` with `energy` and omit `Fa` in the training targets.
 
-.. code-block:: python
+.. code-block:: json
 
-    import sys
-    from pathlib import Path
-
-    sys.path.insert(0, str(Path("scripts").resolve()))
-    from picklizer import picklizer
-
-    file_lists = [
+    [
         {
             "coord": "run001/structure.xyz",
             "grad": "run001/grad.xyz",
             "chrg": "run001/mulliken.chrg",
-            "dipole": "run001/dipole.txt",
-        },
-        # ...
+            "dipole": "run001/dipole.txt"
+        }
     ]
-    picklizer(file_lists, output="dataset.pkl", flavor="terachem", provide_Q=-1)
 
-The resulting datapoints use keys :code:`coord`, :code:`grad`, :code:`chrg`, :code:`dipole`, :code:`total_chrg`. Map them in your YAML, for example:
+Use `--charge -1` only if every structure has total charge −1. Choose a new
+output file. See :doc:`/user_guide/data/dataset_formats` for column conventions.
+
+.. code-block:: console
+
+    $ enerzyme collect-terachem files.json --output dataset.pkl --charge -1
+
+Map the labels in YAML and negate gradients once when loading forces.
 
 .. code-block:: yaml
 

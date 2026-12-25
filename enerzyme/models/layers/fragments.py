@@ -2,15 +2,18 @@
 
 E2Former-LSR and ViSNet-LSRM both cut a molecule into fragments, then pass
 messages on the atom–fragment bipartite graph. Assignment (k-means, spectral
-clustering, or precomputed BRICS ids) lives here. Each architecture still owns
+clustering, single linkage or precomputed ids) lives here. Each architecture still owns
 its bipartite update.
 
-Centers returned by the clustering helpers are detached sklearn centroids.
-Callers that need forces recompute centers from the live coordinates.
+Only the labels are discrete. Recompute centers from live coordinates
+before differentiating the atom–fragment geometry.
 """
 
 from __future__ import annotations
 
+from functools import cache
+from importlib import import_module
+import random
 from typing import Optional, Tuple
 
 import torch
@@ -31,19 +34,58 @@ def num_clusters_for_graph(num_atoms: int, min_nodes_per_group: int) -> int:
     return max(min(count, num_atoms), 1)
 
 
-@torch.library.custom_op("enerzyme::fit_fragments", mutates_args=())
-def _fit_fragments(positions: Tensor, n_clusters: int, seed: int, spectral: bool) -> Tuple[Tensor, Tensor]:
-    """Fit discrete sklearn labels on detached coordinates, outside tensor autodiff."""
+@torch.no_grad()
+def single_linkage_ids(Ra: Tensor, batch_seg: Tensor, min_nodes_per_group: int = 24) -> Tensor:
+    """Connected components at the smallest distance giving at most k groups.
+
+    Cutting by distance after merge n-k includes the *whole* last shell,
+    independently of how a spanning tree breaks ties. Group numbers are
+    arbitrary. Like online k-means, this uses Cartesian positions per graph.
+    The SciPy CPU step takes quadratic time and memory per molecule.
+    """
+    from scipy.cluster.hierarchy import fcluster, linkage
+
+    labels = torch.zeros_like(batch_seg, dtype=torch.long)
+    for graph in torch.unique(batch_seg):
+        mask = batch_seg == graph
+        xyz = Ra[mask].detach().to(device="cpu", dtype=torch.double).numpy()
+        n = len(xyz)
+        k = num_clusters_for_graph(n, min_nodes_per_group)
+        if k < 2:
+            continue
+        if k == n:
+            labels[mask] = torch.arange(n, device=labels.device)
+            continue
+        tree = linkage(xyz, method="single")
+        ids = fcluster(tree, t=tree[n-k-1, 2], criterion="distance")
+        labels[mask] = torch.as_tensor(ids, device=labels.device, dtype=torch.long) - 1
+    return labels
+
+
+@cache
+def _cluster_backend():
+    # A cold sklearn.cluster import can pull in rich.style, which draws
+    # a random id. Isolate only the import. Construction and fitting stay
+    # visible to the fixed-execution checks, including on the first pose.
+    state = random.getstate()
     try:
         from sklearn import __version__ as sklearn_version
-        from sklearn.cluster import KMeans, SpectralClustering
+
+        return sklearn_version, import_module("sklearn.cluster")
     except ImportError as exc:
         raise ImportError("Online fragment assignment requires scikit-learn. "
                           "Supply precomputed cluster_ids for offline fragments.") from exc
+    finally:
+        random.setstate(state)
 
+
+@torch.library.custom_op("enerzyme::fit_fragments", mutates_args=())
+def _fit_fragments(positions: Tensor, n_clusters: int, seed: int, spectral: bool) -> Tuple[Tensor, Tensor]:
+    """Fit discrete sklearn labels on detached coordinates, outside tensor autodiff."""
+    sklearn_version, cluster_backend = _cluster_backend()
     xyz = positions.cpu().numpy()
     if spectral:
-        model = SpectralClustering(
+        model = cluster_backend.SpectralClustering(
             n_clusters=n_clusters, random_state=seed, affinity="nearest_neighbors",
             n_neighbors=min(10, len(xyz) - 1), eigen_solver="arpack", assign_labels="kmeans",
         )
@@ -55,8 +97,8 @@ def _fit_fragments(positions: Tensor, n_clusters: int, seed: int, spectral: bool
         return ids, torch.stack(centers)
     from .fragment_seeds import fragment_initializer
 
-    model = KMeans(n_clusters=n_clusters, random_state=seed, n_init=10,
-                   init=fragment_initializer(sklearn_version))
+    model = cluster_backend.KMeans(n_clusters=n_clusters, random_state=seed, n_init=10,
+                                   init=fragment_initializer(sklearn_version))
     ids = torch.as_tensor(model.fit_predict(xyz), dtype=torch.long, device=positions.device)
     centers = torch.as_tensor(model.cluster_centers_, dtype=positions.dtype, device=positions.device)
     return ids, centers

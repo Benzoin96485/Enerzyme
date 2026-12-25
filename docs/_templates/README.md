@@ -1,14 +1,5 @@
-# Templates Doc Directory
+# API templates
 
-Add any paths that contain templates here, relative to  
-the `conf.py` file's directory.
-They are copied after the builtin template files,
-so a file named "page.html" will overwrite the builtin "page.html".
+Sphinx looks here using `templates_path` in [conf.py](../conf.py). The [module template](autosummary/module.rst) links functions, classes and nested modules. The [class template](autosummary/class.rst) controls class pages. These files are separate from CSS and images under `docs/_static/`.
 
-The path to this folder is set in the Sphinx `conf.py` file in the line: 
-```python
-html_static_path = ['_templates']
-```
-
-## Examples of file to add to this directory
-* HTML extensions of stock pages like `page.html` or `layout.html`
+After changing a template, [rebuild the documentation](../README.md#build-locally) and inspect a regenerated page in `docs/_build/html/autosummary/`.

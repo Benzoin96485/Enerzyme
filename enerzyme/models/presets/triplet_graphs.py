@@ -516,6 +516,7 @@ def spinconv(
     distance_scale_max: float = 2.0,
     basis_width_scalar: float = 3.0,
     residual_first: bool = False,
+    angular_smoothing: float = 0.,
 ) -> ComposableCore:
     from ..spinconv.stages import (
         SpinConvEmbed,
@@ -624,6 +625,7 @@ def spinconv(
         sphere_size_lat,
         sphere_size_long,
         num_interactions,
+        angular_smoothing,
     )
     blocks = [SpinMessage(layer, residual_first or i > 0, i) for i, layer in enumerate(interactions)]
     head = SpinHead(energy_mix, hidden_channels, message_divisor)
@@ -873,6 +875,7 @@ def gemnet_oc(
     atom_interaction: bool = True,
     envelope_exponent: int = 5,
     output_mode: Literal["feature", "last"] = "feature",
+    symmetric_neighbors: bool = False,
 ) -> ComposableCore:
     from ..gemnet.stages_oc import (
         GemNetOCEmbed,
@@ -882,6 +885,8 @@ def gemnet_oc(
     from ..gemnet.layers import BasisDownProjection, EdgeEmbedding, GemNetDense
     from ..gemnet.oc import GemNetOCBlock, GemNetOCOutput
 
+    if type(symmetric_neighbors) is not bool:
+        raise ValueError("symmetric_neighbors must be a boolean")
     dim_embedding = _positive("dim_embedding", dim_embedding)
     num_rbf = _positive("num_rbf", num_rbf)
     num_blocks = _positive("num_blocks", num_blocks)
@@ -1021,6 +1026,7 @@ def gemnet_oc(
         mlp_rbf_eaint,
         mlp_cbf_eaint,
         mlp_rbf_aint,
+        symmetric_neighbors=symmetric_neighbors,
     )
     blocks = [GemNetBlock(interaction) for interaction in interactions]
     head = GemNetHead(readouts, output_mode, include_nodes=True)

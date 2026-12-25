@@ -44,9 +44,13 @@ when checking continuity.
 * A block ``cutoff`` selects edges strictly inside that radius. Its window
   uses that radius. Its radial inputs are rows of the original basis.
   Only node state may cross blocks using a narrower graph.
-* Extra ``state`` entries specify ``domain`` (node, edge, triplet or
+* Choose new names for extra ``state`` entries. The names ``x``,
+  ``v`` (even with ``vectors: false``), ``rbf``, ``window``,
+  ``direction`` and existing input and state ports are reserved.
+  Specify ``domain`` (node, edge, triplet or
   ``fragment_edge`` with a fragment graph), ``irrep`` and ``width``.
-  They start at zero. Return a mapping binding
+  Schema 2 also accepts ``domain`` and ``irreps`` together for packed
+  node and edge states. Extra states start at zero. Return a mapping binding
   every state key including ``x`` and optional ``v``. Without extra state,
   the shorthand ``[x_next]`` or ``[x_next, v_next]`` is also accepted.
 * Each single-degree value has a real e3nn basis and parity. The

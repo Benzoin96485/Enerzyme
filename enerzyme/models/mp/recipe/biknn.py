@@ -5,7 +5,7 @@ import operator
 
 import torch
 
-from .ir import Port, _positive, _require, _width
+from .ir import Port, _instructions, _positive, _require, _width
 
 
 LITERAL = {"slot_invariants": 2}
@@ -92,7 +92,11 @@ def graph_params(spec):
     from ...allscaip.graph_preprocess import AllScAIPGraphHParams
 
     options = spec["biknn"]
-    return AllScAIPGraphHParams(
+    # Preprocessing and source checks must agree on which optional
+    # paths exist. A local-only recipe omits the all-pairs radial bias.
+    kinds = {line[1] for block in spec["blocks"].values()
+             for _, line in _instructions(block["ops"], spec["schema"])}
+    params = AllScAIPGraphHParams(
         hidden_size=spec["channels"], max_radius=spec["cutoff"], knn_k=options["max_neighbors"],
         atten_num_heads=options["heads"], attn_num_freq=options["frequencies"],
         edge_distance_expansion_size=options.get("radial_width", spec["num_rbf"]),
@@ -101,6 +105,9 @@ def graph_params(spec):
         use_padding="max_atoms" in options, max_atoms=options.get("max_atoms"), max_batch_size=options.get("max_batch_size"),
         **{key: options[key] for key in _GEOMETRY & options.keys()},
     )
+    params.use_node_path = "sinc_attention" in kinds
+    params.use_freq_mask &= "slot_attention" in kinds
+    return params
 
 
 def prepare(ctx, graph):

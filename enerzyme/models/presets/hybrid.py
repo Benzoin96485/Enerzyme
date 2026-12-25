@@ -129,6 +129,7 @@ def so3krates(
     era_max_length: float = 10.0,
     era_qk_num_features: Optional[int] = None,
     era_v_num_features: Optional[int] = None,
+    era_integration: str = "lebedev",
     # Accept build_params alias: dim_embedding may equal num_features when
     # RandomAtomEmbedding width matches Core feature dim.
     **kwargs,
@@ -190,6 +191,7 @@ def so3krates(
         lebedev_num=era_lebedev_num,
         max_frequency=era_max_frequency,
         max_length=era_max_length,
+        integration=era_integration,
         as_delta=True,
     )
     active = set(era_iters or ())

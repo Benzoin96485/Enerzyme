@@ -16,6 +16,7 @@ from torch.fx.experimental.symbolic_shapes import statically_known_true
 from torch.nn import functional as F
 
 from .scatter import _broadcast_index, scatter_reduce, scatter_sum
+from .response import response_recorder
 
 
 def segment_softmax(
@@ -98,11 +99,17 @@ def segment_softmax(
         denominator = denominator + (null - maxima).exp()
     elif envelope is not None:
         denominator = denominator.masked_fill(denominator == 0, 1.0)
+    mass = denominator
     if clamp_min is not None:
         denominator = denominator.clamp_min(clamp_min)
     if eps:
         denominator = denominator + eps
-    return out / denominator.index_select(dim, index)
+    probabilities = out / denominator.index_select(dim, index)
+    if (not torch.compiler.is_compiling() and detach_max and (eps or clamp_min is not None)
+            and (recorder := response_recorder.get()) is not None):
+        return recorder.maximum(probabilities, logits, index, dim, maxima, mass, denominator, eps, clamp_min,
+                                exp_rescale, null if null_logit is not None else None, floor, dropout)
+    return probabilities
 
 
 class SoftCap(torch.nn.Module):
@@ -152,15 +159,17 @@ def segment_envelope_gated_softmax(
     edge_mask: Optional[Tensor] = None,
     *,
     ordered_sum: bool = False,
+    preserve_fp64: bool = False,
 ) -> Tensor:
     """Destination softmax with envelope-weighted logits and a learned null mass (DPA4 EMFA A3).
 
     ``logits`` is ``(E, F, H)``, ``edge_env`` ``(E,)`` or ``(E, 1)``, ``z_bias_raw``
-    ``(F, H)`` (softplus gives the null mass). Computed in float32.
+    ``(F, H)`` (softplus gives the null mass). Default to the published
+    FP32 arithmetic. An opt-in precision policy can retain FP64 logits.
     """
     n_edge, n_focus, n_head = logits.shape
     n_channel = n_focus * n_head
-    compute_dtype = torch.float32
+    compute_dtype = torch.float64 if preserve_fp64 and logits.dtype == torch.float64 else torch.float32
     logits_2d = logits.reshape(n_edge, n_channel).to(dtype=compute_dtype)
     edge_env_1d = edge_env.reshape(n_edge).to(dtype=compute_dtype)
     edge_positive = edge_env_1d > 0.0

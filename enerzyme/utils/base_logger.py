@@ -7,6 +7,15 @@ from enerzyme.tasks.distributed import is_global_zero
 BASE_NAME = "Enerzyme"
 PACKAGE_PATH = str(pathlib.Path(enerzyme.__file__).parent.parent)
 
+
+class _LogFile(TimedRotatingFileHandler):
+    """Let read-only model inspections run without creating a logs directory."""
+
+    def _open(self):
+        os.makedirs(os.path.dirname(self.baseFilename), exist_ok=True)
+        return super()._open()
+
+
 class PackagePathFilter(logging.Filter):
     def filter(self, record):
         """add relative path to record
@@ -44,9 +53,8 @@ class Logger(object):
             self.logger.addHandler(console_handler)
 
             if rank0:
-                os.makedirs(self.log_path, exist_ok=True)
-                file_handler = TimedRotatingFileHandler(filename=os.path.join(self.log_path, self.log_file_name), when='D',
-                            interval=1, backupCount=self.backup_count, delay=True, encoding='utf-8')
+                file_handler = _LogFile(filename=os.path.join(self.log_path, self.log_file_name), when='D',
+                                        interval=1, backupCount=self.backup_count, delay=True, encoding='utf-8')
                 file_handler.setFormatter(self.formatter)
                 file_handler.setLevel(self.file_output_level)
                 self.logger.addHandler(file_handler)

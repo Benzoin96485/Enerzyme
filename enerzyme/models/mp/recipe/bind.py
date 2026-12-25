@@ -64,7 +64,7 @@ def _check_paths(owner, paths, label):
             raise ValueError(f"missing native path {path} in {label}")
 
 
-def _program(name, channels, radial, cutoff, specialize=None, **options):
+def _step_source(name, channels, radial, cutoff, specialize=None, **options):
     # These presets repeat a homogeneous template. The native schedule
     # independently controls depth and sharing.
     spec = _template(name)
@@ -74,6 +74,10 @@ def _program(name, channels, radial, cutoff, specialize=None, **options):
     spec.update(channels=channels, num_rbf=radial, cutoff=cutoff, blocks={"step": body}, schedule=["step"], **options)
     if specialize is not None:
         specialize(body["ops"])
+    return spec
+
+
+def _plan_step(spec):
     _, programs = check_recipe(spec)
     program, rewrites = plan(programs["step"], True)
     return spec, program, rewrites
@@ -198,7 +202,7 @@ class _VectorStep(PaiNNBlock):
         return BlockState(scalar, vector, state.edge[1:] if len(state.edge) > 1 else state.edge)
 
 
-def _scalar(core):
+def _scalar_source(core):
     first = core.blocks[0].message
     channels = first.pre.in_features
     filters = first.pre.out_features
@@ -208,14 +212,17 @@ def _scalar(core):
             if op[0] in ("w0", "w2", "h"):
                 op[-1] = filters
 
-    spec, program, edits = _program("schnet", channels, first.filter[0].in_features,
-                                    core.embed.envelope.cutoff, specialize)
+    return _step_source("schnet", channels, first.filter[0].in_features, core.embed.envelope.cutoff, specialize)
+
+
+def _scalar(core):
+    spec, program, edits = _plan_step(_scalar_source(core))
     paths = dict(w0="message.filter.0", w1="message.filter.1", w2="message.filter.2", h="message.pre",
                  s1="update.net.0", s2="update.net.1", delta="update.net.2")
     return _ScalarStep, lower(program, (), True, bindings=paths), paths, spec, edits
 
 
-def _vector(core):
+def _vector_source(core):
     first = core.blocks[0]
     embed = core.embed
 
@@ -230,7 +237,11 @@ def _vector(core):
             ops[:] = [line for line in ops if line[0] not in ("inner", "product", "delta")]
             next(line for line in ops if line[0] == "x_out")[-1] = "shift"
 
-    spec, program, edits = _program("painn", embed.width, embed.num_rbf, embed.cutoff, specialize)
+    return _step_source("painn", embed.width, embed.num_rbf, embed.cutoff, specialize)
+
+
+def _vector(core):
+    spec, program, edits = _plan_step(_vector_source(core))
     # The native embedding projects all layers together and passes a tuple
     # of views. Take the boundary after applying the radial window.
     radial, program = split_radial(program)
@@ -269,8 +280,9 @@ class _NewtonStep(NewtonBlock):
 def _newton(core):
     paper = core.variant == "paper"
     embed = core.embed
-    spec, program, edits = _program("newtonnet" if paper else "newtonnet_repo", embed.width, embed.num_rbf,
-                                    embed.cutoff, window_exponent=embed.order)
+    spec = _step_source("newtonnet" if paper else "newtonnet_repo", embed.width, embed.num_rbf,
+                        embed.cutoff, window_exponent=embed.order)
+    spec, program, edits = _plan_step(spec)
     paths = {"radial": "module.phi_rbf"}
     mlps = {"a": "phi_a"}
     if paper:
@@ -453,7 +465,7 @@ def interaction_adapter(name):
 
 
 def bind_interactions(core, name, spec, ports, bindings, *, seed, head=None, prepare=None,
-                      interaction_program=None, embedding_program=None, embedding_ports=None):
+                      interaction_program=None, embedding_program=None, embedding_ports=None, boundary=None):
     """Resolve the declared boundary once for execution, rewriting and calibration."""
     _check_paths(core.embed, seed, "embedding")
     if len(ports) != len(core.blocks) or ports.keys() != bindings.keys():
@@ -472,6 +484,10 @@ def bind_interactions(core, name, spec, ports, bindings, *, seed, head=None, pre
         # Slices of a single checked program can have different state types
         # at each boundary (e.g. a growing history or changing irreps).
         info["interaction_program"] = interaction_program
+    if boundary:
+        # These declarations describe native inputs and parameter owners.
+        # The checker must still verify the IR and live providers separately.
+        info["boundary"] = boundary
     if head is not None:
         _check_paths(core.head, head, "head")
         info["head_bindings"] = head

@@ -1,7 +1,6 @@
 import torch
 from torch import Tensor
 from torch.autograd import grad
-from torch.autograd.functional import jacobian
 from ._base_layer import BaseFFCore, BaseFFLayer
 from .reduce import ShallowEnsembleReduceLayer
 
@@ -72,6 +71,15 @@ class ForceLayer(BaseFFLayer):
     def _neg_coordinate_grad(self, energy: Tensor, Ra: Tensor) -> Tensor:
         if not self.training and not energy.requires_grad and torch.is_grad_enabled():
             return torch.zeros_like(Ra)
+        # A force is a backward pass nested in the model's forward call.
+        # Ambient autocast can otherwise downcast even the backward of a
+        # deliberately FP32 projection. Keep the dtypes saved by the forward.
+        if torch.is_autocast_enabled(Ra.device.type):
+            with torch.autocast(Ra.device.type, enabled=False):
+                return self._coordinate_vjp(energy, Ra)
+        return self._coordinate_vjp(energy, Ra)
+
+    def _coordinate_vjp(self, energy: Tensor, Ra: Tensor) -> Tensor:
         coordinate_grad = grad(
             energy,
             Ra,

@@ -2,9 +2,18 @@ import math
 from typing import Optional, Dict, Literal
 import torch
 from torch import Tensor
-import torch.nn.functional as F
 from . import BaseFFLayer
 from ..mp.basis.envelope import CUTOFF_KEY_TYPE, CUTOFF_REGISTER, Envelope
+
+
+def radial_distance(displacement: Tensor) -> Tensor:
+    """Smooth Cartesian length with the historical contact value sqrt(3) * 1e-15.
+
+    A fixed offset on each coordinate selects a direction and can split
+    opposite edges at a strict cutoff. Regularize the squared length instead.
+    """
+    work = displacement.float() if displacement.dtype in (torch.float16, torch.bfloat16) else displacement
+    return (work.square().sum(dim=-1) + 3e-30).sqrt().to(displacement.dtype)
 
 
 class DistanceLayer(BaseFFLayer):
@@ -47,16 +56,13 @@ class DistanceLayer(BaseFFLayer):
             Rj_ = Rj + offsets
         else:
             Rj_ = Rj
-        if self._with_vector:
-            vij = Rj_ - Ri
-            if Ra.dtype in (torch.float32, torch.float64):
-                # pairwise_distance(Ri, Rj_) adds epsilon to Ri - Rj_.
-                distance = torch.linalg.vector_norm(vij - 1e-15, dim=-1)
-            else:
-                # Preserve pairwise_distance's autocast promotion before subtraction.
-                distance = F.pairwise_distance(Ri, Rj_, eps=1e-15)
-            return {"Dij": distance, "vij": vij}
-        return {"Dij": F.pairwise_distance(Ri, Rj_, eps=1e-15)}
+        vij = Rj_ - Ri
+        # CUDA autocast promotes pairwise distances before the subtraction.
+        if vij.dtype in (torch.float16, torch.bfloat16) and vij.is_cuda and torch.is_autocast_enabled():
+            distance = radial_distance(Rj_.float() - Ri.float())
+        else:
+            distance = radial_distance(vij)
+        return {"Dij": distance, "vij": vij} if self._with_vector else {"Dij": distance}
 
 
 class RangeSeparationLayer(BaseFFLayer):

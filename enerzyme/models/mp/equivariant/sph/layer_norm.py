@@ -162,12 +162,14 @@ class RMSNorm(nn.Module):
         self.num_channels = num_channels
         self.eps = eps
         self.weight = nn.Parameter(torch.ones(num_channels))
+        self.preserve_fp64 = False
 
     def _norm(self, x):
         return rms_normalize(x, -1, self.eps)
 
     def forward(self, x):
-        output = self._norm(x.float()).type_as(x)
+        keep = getattr(self, "preserve_fp64", False) and x.dtype == torch.float64
+        output = self._norm(x if keep else x.float()).type_as(x)
         return output * self.weight
 
     def __repr__(self):
@@ -196,6 +198,7 @@ class EquivariantDegreeRMSNorm(nn.Module):
         self.lmax = int(lmax)
         self.channels = int(channels)
         self.n_focus = int(n_focus)
+        self.preserve_fp64 = False
         self.eps = float(eps)
         self.mmax = None if mmax is None else int(mmax)
         self.scale = nn.Parameter(
@@ -217,7 +220,8 @@ class EquivariantDegreeRMSNorm(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if (torch.compiler.is_compiling() and not self.training
-                and x.device.type in ("cpu", "cuda") and x.dtype == torch.float64):
+                and x.device.type in ("cpu", "cuda") and x.dtype == torch.float64
+                and not getattr(self, "preserve_fp64", False)):
             from ....layers.compiled_grad import compiling_fullgraph
 
             if not compiling_fullgraph():
@@ -228,7 +232,8 @@ class EquivariantDegreeRMSNorm(nn.Module):
 
     def _normalize(self, x: torch.Tensor) -> torch.Tensor:
         in_dtype = x.dtype
-        x = x.float()
+        if not (getattr(self, "preserve_fp64", False) and in_dtype == torch.float64):
+            x = x.float()
         x0 = x[:, :1]
         xt = x[:, 1:]
         x0 = x0 - x0.mean(dim=-1, keepdim=True)

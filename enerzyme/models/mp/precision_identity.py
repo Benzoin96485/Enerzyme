@@ -1,0 +1,120 @@
+"""Stable identities for offline precision reports and replay."""
+
+from dataclasses import fields, is_dataclass
+from enum import Enum
+from functools import cache, partial
+from hashlib import sha256
+from importlib.metadata import PackageNotFoundError, version
+import json
+from numbers import Integral, Real
+import os
+import platform
+
+import torch
+
+
+@cache
+def _version(package):
+    try:
+        return version(package)
+    except PackageNotFoundError:
+        return None
+
+
+@cache
+def _versions():
+    packages = ("enerzyme", "numpy", "scipy", "ase", "e3nn", "torch-scatter", "torch-geometric")
+    return dict(python=platform.python_version(), torch=str(torch.__version__),
+                **{key: _version(key) for key in packages})
+
+
+def runtime():
+    """Record numerical dependencies and defaults without importing optional backends."""
+    return {**_versions(), "default_dtype": str(torch.get_default_dtype())}
+
+
+def numerical_target(device):
+    """Include execution controls relevant to replay alongside the hardware."""
+    from .fusion_cost import target
+
+    info = target(device)
+    info["deterministic_warn_only"] = torch.is_deterministic_algorithms_warn_only_enabled()
+    if info["device"] == "cuda":
+        from .nn.md_kernels import md_kernel_settings
+
+        info.update(
+            triton=_version("triton"),
+            md_kernels=md_kernel_settings(),
+            cudnn=torch.backends.cudnn.version(),
+            cudnn_benchmark=torch.backends.cudnn.benchmark,
+            cudnn_deterministic=torch.backends.cudnn.deterministic,
+            cudnn_tf32=torch.backends.cudnn.allow_tf32,
+            cuda_environment={name: os.environ.get(name) for name in (
+                "CUBLAS_WORKSPACE_CONFIG", "NVIDIA_TF32_OVERRIDE", "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"
+            )},
+        )
+    return info
+
+
+def _name(obj):
+    return f"{obj.__module__}.{obj.__qualname__}"
+
+
+def _dump(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _option(value):
+    """Canonicalize published layout, numerical options and operator choices."""
+    if isinstance(value, Enum):
+        return [_name(type(value)), value.name]
+    if value is None or isinstance(value, (str, bool)):
+        return value
+    if isinstance(value, Integral):
+        return int(value)
+    if isinstance(value, Real):
+        return ["real", float(value).hex()]
+    if isinstance(value, torch.dtype):
+        return ["dtype", str(value)]
+    if isinstance(value, dict):
+        return ["dict", sorted(([_option(k), _option(v)] for k, v in value.items()), key=_dump)]
+    if isinstance(value, (set, frozenset)):
+        return ["set", sorted(map(_option, value), key=_dump)]
+    if isinstance(value, (list, tuple)):
+        return [_name(type(value)), list(map(_option, value))]
+    if isinstance(value, partial):
+        return ["partial", _option(value.func), _option(value.args), _option(value.keywords)]
+    if is_dataclass(value) and not isinstance(value, type):
+        return [_name(type(value)), [[f.name, _option(getattr(value, f.name))] for f in fields(value) if f.init]]
+    if callable(value) and hasattr(value, "__qualname__") and hasattr(value, "__module__"):
+        return ["function", _name(value)]
+    # Parameters, registered buffers and module types have separate identities.
+    # Do not use repr, which can include process addresses or device ordinals.
+    return [_name(type(value))]
+
+
+def _module_options(module):
+    from .nn.guards import has_forward_override
+
+    options = {name: _option(value) for name, value in vars(module).items()
+               if not name.startswith("_") and name != "adapted_relevant_fields"}
+    # TorchScript caches its own bound method on first use. A fresh
+    # deepcopy of exactly the same module does not contain that cache.
+    if "forward" in options and not has_forward_override(module):
+        del options["forward"]
+    # Some reduction layers add identity aliases lazily on first use.
+    if hasattr(module, "_name_mapping"):
+        options["_aliases"] = {k: v for k, v in module._name_mapping.items() if k != v}
+    return options
+
+
+def options_digest(model):
+    """Include non-tensor choices such as cutoffs, activations and smoothing."""
+    options = {key: _module_options(layer) for key, layer in model.named_modules()}
+    return sha256(_dump(options).encode()).hexdigest()
+
+
+def policy_digest(report):
+    """Detect incomplete records or accidental edits on JSON round trips."""
+    keys = ("format", "status", "source", "design", "candidates", "selected", "selected_model")
+    return sha256(_dump({key: report.get(key) for key in keys}).encode()).hexdigest()

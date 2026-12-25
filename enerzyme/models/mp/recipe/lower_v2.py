@@ -352,7 +352,7 @@ def emit(
     if kind == "equilibrate_charge":
         from ...layers.electrostatics import neutral_charge_equilibration
 
-        return call(neutral_charge_equilibration, (*inputs, batch))
+        return call(neutral_charge_equilibration, (*inputs, batch), opt or {})
     if kind in rotary.PLAIN or kind in rotary.LITERAL:
         return rotary.emit(graph, module, op, inputs, sphere)
     if kind == "index_add_receiver":
@@ -391,11 +391,14 @@ def emit(
         from ..message.frame.encoding import FramePair
 
         endpoint = "source_target" if opt["order"] == "sender_receiver" else "target_source"
-        return module(lambda: FramePair(args[0].width, opt["normalize"], endpoint), *inputs, i, j)
+        width = opt.get("projection_smoothing", 0.)
+        return module(lambda: FramePair(args[0].width, opt["normalize"], endpoint, projection_smoothing=width),
+                      *inputs, i, j)
     if kind == "frame_reduce":
         from ..message.frame.geometry import scalarize
 
-        axes = graph.call_method("transpose", (call(scalarize, inputs), -1, -2))
+        projection = call(scalarize, inputs, kwargs=opt or {})
+        axes = graph.call_method("transpose", (projection, -1, -2))
         reduced = module(lambda: make_linear(3, 1, False), axes)
         return graph.call_method("squeeze", (reduced, -1))
     if kind in ("species", "species_table"):

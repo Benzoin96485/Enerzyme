@@ -311,9 +311,11 @@ def infer(kind, args, opt, channels):
     if kind in ("irreps_tp", "irreps_depthwise", "irreps_depthwise_shared", "irreps_square", "irreps_uuu"):
         options = {}
         if kind == "irreps_tp" and isinstance(opt, dict):
+            _require(opt.get("order", "output") in ("input", "output"),
+                     "irreps_tp expects input or output order for its radial weights")
             _require(
                 "out" in opt and set(opt) <= {"out", "merge", "order", "l1l2", "paths"}
-                and type(opt.get("merge", True)) is bool and opt.get("order", "output") in ("input", "output")
+                and type(opt.get("merge", True)) is bool
                 and ("paths" not in opt or not {"order", "l1l2"}.intersection(opt)),
                 "irreps_tp needs out types, optional boolean merge and either explicit paths or order/l1l2",
             )

@@ -18,7 +18,8 @@ def _cuda_backend():
 
 def grid_product(inputs, grid, *, optimize=True):
     """Multiply the two equal channel groups on S² and return coefficients."""
-    if optimize and inputs.is_cuda and not torch.compiler.is_compiling() and torch.version.cuda is not None:
+    if (optimize and inputs.is_cuda and not torch.compiler.is_compiling()
+            and torch.version.cuda is not None and allow_eager_kernels()):
         backend = _cuda_backend()
         if backend is not None:
             out = backend(inputs, grid)

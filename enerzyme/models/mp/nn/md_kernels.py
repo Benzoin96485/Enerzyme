@@ -37,6 +37,11 @@ def allow_eager_kernels():
     return _enabled.get() is not False
 
 
+def md_kernel_settings():
+    """Execution context for offline policy checks, including explicit opt-out."""
+    return dict(enabled=_enabled.get(), edge_limit=_edge_limit.get())
+
+
 def md_cuda_enabled(x):
     return (_enabled.get() is True and x.is_cuda and torch.version.cuda is not None
             and x.dtype in (torch.float32, torch.float64) and not torch.is_autocast_enabled()

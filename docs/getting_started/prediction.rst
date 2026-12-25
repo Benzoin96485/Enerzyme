@@ -10,7 +10,7 @@ Basic command
 
     enerzyme predict -c predict.yaml -o results/ -m model_dir/ -mc train.yaml
 
-Arguments:
+Choose the model and input files with these arguments.
 
 - :code:`-c` / :code:`--config_path` — prediction config (test :code:`Datahub`, optional :code:`Metric`)
 - :code:`-m` / :code:`--model_dir` — directory containing trained checkpoints (from :code:`enerzyme train -o`)
@@ -48,7 +48,7 @@ Prediction YAML overrides the training :code:`Datahub` for an external test set 
             - E_var
             - Qa_var
 
-Key points:
+The following settings control the evaluation.
 
 - :code:`data_path` — external test set; if omitted, data comes from the training config
 - :code:`Metric` — overrides per-model metrics from training for this evaluation
@@ -57,16 +57,64 @@ Key points:
 Simple prediction mode
 ----------------------
 
-For inference only (no metric reporting), pass :code:`--simple_predict`:
+For inference only (no metrics), pass :code:`--simple_predict`.
 
 .. code-block:: bash
 
     enerzyme predict -c predict.yaml -o results/ -m model_dir/ -mc train.yaml -s
 
+Use a precision policy
+----------------------
+
+This step is optional. First select the acceptable change in the model's
+energy and forces, **before** Datahub applies any inverse transform. Follow
+:doc:`../user_guide/models/recipe_certification` to prepare representative
+graphs in model input units. Include the same species, edge convention,
+offsets, charges and other features that prediction will receive.
+
+For example, suppose ``model_dir/config.yaml`` enables one SchNet potential
+with ID ``FF01``, a CPU trainer and ``dtype: float64``. The calibration
+file has at least three graphs. Use the exact checkpoint, including any
+version suffix, that prediction will load.
+
+.. code-block:: bash
+
+   enerzyme precision model_dir/config.yaml --ff FF01 --test-mode \
+     --checkpoint model_dir/FF01-schnet/model_best.pth --device cpu --dtype float64 \
+     --dataset calibration.jsonl --frames 0 1 --holdout-frames 2 \
+     --tolerance E=0.001 --tolerance Fa=0.001 --min-latency-gain 0.05 \
+     --output precision.json
+
+   enerzyme predict -m model_dir -c predict.yaml -o results/ \
+     --precision-policy precision.json
+
+The limits in this example also apply to drift from the original model.
+Choose limits suited to your task. Inspect ``selected`` and ``validation``
+in the policy as shown in :doc:`../user_guide/models/recipe_rotation_selection`.
+If no policy passes, keep the original execution and investigate the
+failing metrics. Replaying a policy never changes the checkpoint.
+
+* ``--test-mode`` matches the prediction branch, including ``test_only``
+  and ``test_exclude`` layers. Use the same source dtype, device, thread
+  count and EMA settings for selection and prediction.
+* Prediction checks the weights and the execution environment after
+  loading the checkpoint. A policy mismatch stops the run. Supply one
+  active force field with ordinary dictionary inputs. Separate committees,
+  flow generators and PyG batches need their own selection.
+* With a policy, prediction evaluates one structure at a time. It constructs
+  the model inputs in the selected precision and retains the original
+  trainer precision for reference labels. Test timing on your workload.
+  The rotation risk applies to the graphs used for validation. It gives
+  no guarantee for new configurations, preprocessing or output transforms.
+* If your input files preserve double precision, add ``--try-fp64-inputs``
+  to the selection command to try keeping coordinates in FP64 with a
+  primarily FP32 network. ``predict`` reads the selected input type
+  automatically. The predicted energy and forces can have different dtypes.
+
 Outputs
 -------
 
-Enerzyme loads all **active** models from the model config, runs prediction, and writes:
+By default Enerzyme evaluates all **active** models and writes the following results.
 
 - Per-model prediction pickles named :code:`{FF_ID}-prediction.pkl` under each dataset's
   :code:`processed_dataset_<hash>/` directory inside :code:`output_dir` (the Datahub

@@ -342,6 +342,7 @@ class InteractionModule(Module):
         efa_max_length: float = 10.0,
         efa_num_features_qk: Optional[int] = None,
         efa_num_features_v: Optional[int] = None,
+        efa_integration: str = "lebedev",
     ) -> None:
         """ Initializes the InteractionModule class. """
         super().__init__()
@@ -371,6 +372,7 @@ class InteractionModule(Module):
                 lebedev_num=efa_lebedev_num,
                 max_frequency=efa_max_frequency,
                 max_length=efa_max_length,
+                integration=efa_integration,
                 as_delta=True,
             )
         else:

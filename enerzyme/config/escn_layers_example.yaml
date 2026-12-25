@@ -2,6 +2,7 @@
 # Core emits atom_feature (spherical l=0). Energy/forces use shared readout + autograd Force.
 # Distinct from architecture: uma_qs / uma_flow_qs (Meta UMA fairchem wrappers under esen/).
 
+architecture: escn
 build_params:
   dim_embedding: 64
   num_rbf: 32

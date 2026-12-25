@@ -34,16 +34,15 @@ gradient at 64 and 1,024 edges, for every tested degree from 1 to 4 in both
 precisions on a Xeon Gold 6130 and a Tesla V100. The benchmark supplies the
 same Cartesian frame to all backends. Existing presets select their upstream
 frame convention explicitly. The measurements in :code:`test/fixtures/bench_rotations.json`
-can be reproduced with :code:`scripts/bench_rotations.py`.
+can be reproduced with :code:`scripts/benchmarks/operators/bench_rotations.py`.
 
-The registry retains the original checkpoint-compatible defaults. The rotation
-tests select :code:`equivariant_mode=True`
-for AllScAIP, :code:`copy_major=True` in both EquFlashV2 nonlinearities, and
-the analytic electrostatics backend for MACE-Polar. The default EquFlashV2
-and MACE-Polar configurations reproduce rotation residuals present in the
-pre-refactor models.
+The rotation tests select :code:`equivariant_mode=True` for AllScAIP and
+the analytic electrostatics backend for MACE-Polar. EquFlashV2 runs with
+its preset settings. See :ref:`equflashv2-gate-witness` and
+:ref:`dpa4-gain-witness` for reproducible comparisons with the original
+implementations, including controls that activate the affected paths.
 
-The EquFlashV2 recipe selects the copy-major order explicitly. In a
+The EquFlashV2 preset and recipe select the copy-major order explicitly. In a
 seeded FP64 check, rotating the same ten atoms changed the historical
 model's energy by up to 0.00937. With both gates in copy-major order the
 maximum difference was below 9 × 10⁻¹². Both recipe layouts reproduce
@@ -54,7 +53,7 @@ reflection and force checks.
 
 The paired GPU measurements in :code:`test/fixtures/bench_gpu/` cover the
 three acceptance systems in both precisions. Run
-:code:`python scripts/report_eager_gates.py` to summarize the archived ratios
+:code:`python scripts/benchmarks/compiler/report_eager_gates.py` to summarize the archived ratios
 against Phase 0 and the main checkpoints, including missing comparisons.
 
 For ordinary :code:`torch.compile`, the paired V100 results are in
@@ -70,12 +69,27 @@ reference in the baseline checkout. This command freezes SchNet.
 
 .. code-block:: shell
 
-   (cd "$BASELINE_TREE" && python scripts/snapshot_cores.py --only schnet --out "$SNAPSHOT_DIR")
+   (cd "$BASELINE_TREE" && PYTHONPATH=. python scripts/snapshot_cores.py --only schnet --out "$SNAPSHOT_DIR")
+
+The path above is specific to the Phase 0 checkout. For a new reference
+in the current tree, use ``python -m scripts.fixtures.snapshot_cores --only schnet``.
+It writes to ``test/fixtures/snapshots/current``. Reserve
+``test/fixtures/presnapshot`` for the original Phase 0 files.
+
+The parity test replays those files at their recorded precision. It
+loads the saved coefficients after changing dtype, since GRACE can rebuild
+its coupling tables on conversion. For EquFlashV2, both gates use the
+layout of the archived weights. For SpinConv, the test alone restores
+the old input distances to isolate the Core. The paired benchmark keeps
+each checkout's actual geometry, so a difference at a polar singularity
+can still fail the force or gradient comparison.
+
+Run these two commands in the current checkout for the Phase 0 comparison.
 
 .. code-block:: shell
 
-   python scripts/bench_frozen_compile.py --model-tree "$BASELINE_TREE" --snapshot "$SNAPSHOT_DIR/schnet.pt" --precision float64 --out baseline.json
-   python scripts/bench_frozen_compile.py --model-tree . --snapshot "$SNAPSHOT_DIR/schnet.pt" --precision float64 --out candidate.json
+   python scripts/benchmarks/compiler/bench_frozen_compile.py --model-tree "$BASELINE_TREE" --snapshot "$SNAPSHOT_DIR/schnet.pt" --precision float64 --out baseline.json
+   python scripts/benchmarks/compiler/bench_frozen_compile.py --model-tree . --snapshot "$SNAPSHOT_DIR/schnet.pt" --precision float64 --out candidate.json
 
 Each process runs the molecular batch, periodic cell and 2,000-atom cluster
 in order. It checks the first compiled run against its own eager energy,
@@ -90,7 +104,7 @@ Compare the two reports from the same GPU with the following command.
 
 .. code-block:: shell
 
-   python scripts/bench_frozen_compile.py --compare-main baseline.json candidate.json --reference-grads baseline.pt candidate.pt --out comparison.json
+   python scripts/benchmarks/compiler/bench_frozen_compile.py --compare-main baseline.json candidate.json --reference-grads baseline.pt candidate.pt --out comparison.json
 
 The comparison checks gradients using the original parameter names and
 reports a timing ratio when both runs have valid numerical results. The
@@ -162,9 +176,9 @@ are in :code:`test/fixtures/validation/dpa4_degree_norm_inference.json`.
 
 .. code-block:: shell
 
-   PYTHONPATH=. python scripts/check_compiled_forces.py mattersim --dtype float64
-   PYTHONPATH=. python scripts/check_compiled_forces.py chgnet --dtype float64 --prepared-energy-forces
-   python -m scripts.check_compiled_forces recipe --recipe-config enerzyme/config/recipe_m3gnet.yaml --dtype float64
+   PYTHONPATH=. enerzyme audit forces mattersim --dtype float64
+   PYTHONPATH=. enerzyme audit forces chgnet --dtype float64 --prepared-energy-forces
+   enerzyme audit forces recipe --recipe-config enerzyme/config/recipe_m3gnet.yaml --dtype float64
 
 The per-preset CPU results are in
 :code:`test/fixtures/validation/compiled_forces_cpu.json`. Each entry identifies
@@ -492,15 +506,15 @@ The state dict holds each parameter once. Both raw loaders and
 :func:`enerzyme.models.compat.upgrade_checkpoint` translate the old
 parameter names. The trainer also permutes EMA tensors and single-group
 optimizer slots. Group layouts that cannot be matched issue a warning
-and restart optimizer history. See :file:`test/test_radial_stack.py`.
+and restart optimizer history. See :file:`test/operators/test_radial_stack.py`.
 
 The recursive product tests check unused gradients as well as their
 values. Adjacent degree mixes and products can exchange lists of tensors
 directly. Concatenating and slicing would connect unused degrees to the
 loss and produce a zero gradient where the native model has no gradient.
 The orbital tests perturb the initially zero mappings and cover a change
-of distance basis and cutoff. See :file:`test/test_recipe_grace.py`,
-:file:`test/test_recipe_reann.py` and
+of distance basis and cutoff. See :file:`test/recipe_models/test_recipe_grace.py`,
+:file:`test/recipe_models/test_recipe_reann.py` and
 :file:`test/fixtures/validation/recipe_recursion.json`.
 
 The CAMP and DPA4C recipes expose the contraction, gating and reduction
@@ -534,7 +548,7 @@ The isolated Drude solve runs the detached Anderson iterations in
 ``enerzyme::drude_equilibrium``. The energy, forces and spring adjoint
 remain differentiable in the graph. The periodic mesh uses its own
 field evaluation. Its mixed derivatives have a separate functional
-VJP test in :file:`test/test_drude.py`.
+VJP test in :file:`test/physics/test_drude.py`.
 
 The Drude layer supplies its CPU compiler options to any enclosing
 ``ComposableCore``. The builder merges compatible settings with the
@@ -568,7 +582,7 @@ or ``penne`` in the filename. For inference change the mode to
 
 .. code-block:: shell
 
-   python -m scripts.check_compiled_forces recipe \
+   enerzyme audit forces recipe \
        --recipe-config enerzyme/config/recipe_penne.yaml \
        --device cpu --mode training --dtype float64 --atol 1e-8 --rtol 1e-8
 
@@ -585,7 +599,7 @@ plain spherical harmonics function while ``torch.func`` is active. The
 scripted contractions can reproduce the forces while losing part of
 their derivatives with respect to the weights. Scripted harmonics can
 also try to access storage that transformed CUDA tensors do not expose.
-The test in :file:`test/test_e3nn_codegen.py` exercises this path
+The test in :file:`test/compiler/test_e3nn_codegen.py` exercises this path
 independently of Dynamo's cache state. All eight presets using dual
 dispatch matched ordinary autograd on CPU and a Tesla V100. The largest
 absolute difference in an FP64 force-loss gradient was 4.1e-14.
@@ -599,7 +613,7 @@ compiled function. The coordinate tensor must require gradients.
 .. code-block:: python
 
     import torch
-    from scripts.core_harness import build, make_batch, random_molecules
+    from enerzyme.diagnostics.harness import build, make_batch, random_molecules
 
     torch.manual_seed(142)
     model = build("visnet").float().train()

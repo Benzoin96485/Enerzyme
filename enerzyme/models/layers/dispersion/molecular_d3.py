@@ -7,12 +7,13 @@ import torch
 
 from ...mp.basis.envelope import polynomial_transition
 from ...mp.nn.md_kernels import md_cuda_enabled
+from ..geometry import radial_distance
 from .molecular_cuda import fused_bj, fused_d3_cn
 
 
 def _geometry(positions, start, stop, bohr):
-    diff = positions[start:stop, None] - positions[None, :] + 1e-15
-    distance = torch.linalg.vector_norm(diff, dim=-1) / bohr
+    diff = positions[start:stop, None] - positions[None, :]
+    distance = radial_distance(diff) / bohr
     distance[:, start:stop].diagonal().fill_(1)
     return diff, distance
 
@@ -26,8 +27,7 @@ def _zero_diagonal(x, start, stop):
 
 
 def _accumulate_radial(gradient, diff, distance, slope, start, stop, bohr):
-    # Directed distances carry the DistanceLayer epsilon, so the two endpoints
-    # must both receive contributions even for a total energy with unit weights.
+    # Each directed contribution may carry a different upstream weight.
     denominator = bohr ** 2 * distance
     scale = slope / torch.where(distance > 0, denominator, 1)
     vector = diff * scale[..., None]
@@ -38,6 +38,7 @@ def _accumulate_radial(gradient, diff, distance, slope, start, stop, bohr):
 class D3Coordination(torch.autograd.Function):
     @staticmethod
     def forward(ctx, positions, radii, rows, bohr, cutoff, k1):
+        """Accumulate the D3 coordination number for each atom in row blocks."""
         ctx.save_for_backward(positions, radii)
         ctx.options = rows, bohr, cutoff, k1
         ctx.fused = cutoff is None and md_cuda_enabled(positions)
@@ -127,6 +128,7 @@ class D3Potential(torch.autograd.Function):
     """
     @staticmethod
     def forward(ctx, positions, features, r2r4, rows, bohr, cutoff, params):
+        """Apply the damped dispersion kernel to the atomic features in row blocks."""
         ctx.save_for_backward(positions, features, r2r4)
         ctx.fused = cutoff is None and md_cuda_enabled(positions)
         ctx.options = rows, bohr, cutoff, params

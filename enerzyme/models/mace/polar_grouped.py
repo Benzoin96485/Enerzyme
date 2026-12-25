@@ -49,6 +49,7 @@ class SpeciesMoments(torch.autograd.Function):
     """Sum cutoff harmonics times the 64 hidden channels and their affine bias."""
     @staticmethod
     def forward(ctx, hidden, harmonics, groups, offsets, species):
+        """Accumulate species-resolved moments for the grouped polar interaction."""
         hidden, harmonics = hidden.contiguous(), harmonics.contiguous()
         n_groups = offsets.numel() - 1
         moments = hidden.new_empty(n_groups // species, 16, species * 65)

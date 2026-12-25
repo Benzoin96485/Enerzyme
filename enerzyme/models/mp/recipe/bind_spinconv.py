@@ -37,6 +37,8 @@ def bind(core, cutoff, name):
     spec.update(channels=core.dim_embedding, num_rbf=core.num_rbf, cutoff=core.cutoff_sr)
     spec["spin_grid"].update(latitude=core.sphere_size_lat, longitude=core.sphere_size_long,
                              max_neighbors=core.max_num_neighbors)
+    if core.embed.projection.angular_smoothing:
+        spec["spin_grid"]["angular_smoothing"] = core.embed.projection.angular_smoothing
     spec["state"]["bond"]["width"] = core.hidden_channels
     spec["state"]["radial"]["width"] = core.mid_hidden_channels
     spec["state"]["energy"]["width"] = core.mid_hidden_channels
@@ -62,6 +64,10 @@ def bind(core, cutoff, name):
     spec["schedule"] = ["seed", *(f"layer{i}" for i in core.schedule), "pool"]
     bind_interactions(core, name, spec, ports, dict.fromkeys(ports, paths), seed=seed, head=head,
                       embedding_program="seed", embedding_ports=([], ["distance", "fc3"]))
+    if core.embed._scaled_basis is not None:
+        # initialize receives this basis after selecting the capped graph.
+        # The ordinary rbf is only a shape check on this path.
+        core.block_recipe["radial_sources"] = {"rbf": "scaled_rbf"}
     core._joint_cuda_force_inference = True
 
 

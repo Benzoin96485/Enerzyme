@@ -56,7 +56,9 @@ class UMAEmbed(Embed):
         if self.packed:
             state.aux["packed_rotation"] = wigner.index_select(1, self.mapping.to_m.argmax(1))
             state.aux["envelope"] = polynomial_envelope(d, 6., 5)
-            if self.element_types is not None:
+            # Both table-based kernels scatter with unordered atomic adds.
+            # The streamed path below recomputes the radial fields directly.
+            if self.element_types is not None and not torch.are_deterministic_algorithms_enabled():
                 # Four retained edge blocks plus the geometry, VJP and GEMM workspace.
                 required = 38000 * len(src) + 4 * 2**30
                 available = (torch.cuda.mem_get_info(x.device)[0] + torch.cuda.memory_reserved(x.device)

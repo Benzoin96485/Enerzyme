@@ -12,6 +12,39 @@ def unconditional(layer):
     )
 
 
+def geometry_boundary(model):
+    """Can the first coordinate reader return its graph in a narrower dtype?
+
+    Keep the original position leaf live until the final force calculation.
+    Do not move a weight or buffer shared with the rest of the model.
+    """
+    from ..layers._base_layer import BaseFFCore, BaseFFLayer, BaseFFModule
+    from ..layers.gradient import ForceLayer
+
+    if (not model.pre_sequence or not model.post_sequence
+            or type(model)._execute_layers is not BaseFFCore._execute_layers):
+        return False
+    first, last = model.pre_sequence[0], model.post_sequence[-1]
+    if (not isinstance(first, BaseFFLayer) or type(first).forward is not BaseFFLayer.forward
+            or type(first)._forward is not BaseFFModule._forward
+            or type(first).get_relevant_input_fields is not BaseFFModule.get_relevant_input_fields
+            or "Ra" not in first._input_fields or not first._output_fields
+            or type(last) is not ForceLayer or not unconditional(first) or not unconditional(last)
+            or any(layer._name_mapping.get("Ra", "Ra") != "Ra" for layer in (first, last))):
+        return False
+    for layer in (*model.pre_sequence, model, *list(model.post_sequence)[:-1]):
+        if (not isinstance(layer, BaseFFModule) or isinstance(layer, ForceLayer)
+                or any(layer._name_mapping.get(k, k) == "Ra" for k in layer._output_fields)):
+            return False
+    owned = {id(x) for x in (*first.parameters(), *first.buffers())}
+    if owned:
+        for source in (model.named_parameters, model.named_buffers):
+            if any(id(x) in owned and not name.startswith("pre_sequence.0.")
+                   for name, x in source(remove_duplicate=False)):
+                return False
+    return True
+
+
 def affine_sources(layers, sink, field):
     """Walk private versions of a field backwards, nearest affine first.
 

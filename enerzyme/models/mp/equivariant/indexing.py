@@ -100,8 +100,17 @@ def build_rotate_inv_rescale(
     return rescale
 
 
-def build_full_inv_rescale(lmax: int, mmax: int) -> np.ndarray:
-    """Scale only the retained rows of the packed output after rotation back."""
+def build_full_inv_rescale(lmax: int, mmax: int, mode: str = "retained") -> np.ndarray:
+    """Diagonal gain after returning to the global basis.
+
+    The original retained-row convention is kept for checkpoint parity.
+    Scaling a full degree commutes with arbitrary rotations, including
+    when the inverse starts from a truncated set of local orders.
+    """
+    if mode == "degree":
+        return build_rotate_inv_rescale(lmax, mmax, map_degree_idx(lmax))
+    if mode != "retained":
+        raise ValueError("inverse_rescale must be 'retained' or 'degree'")
     packed = np.ones(get_so3_dim(lmax), dtype=np.float64)
     degrees = build_m_major_l_index(lmax, mmax)
     packed[build_m_major_index(lmax, mmax)] = build_rotate_inv_rescale(lmax, mmax, degrees)

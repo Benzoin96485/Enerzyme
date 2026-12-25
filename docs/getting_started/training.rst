@@ -79,7 +79,10 @@ For an existing architecture you only need its name, shared settings and
 layer arguments. The :doc:`/user_guide/models/named_models` guide includes
 a complete one-epoch example and optional compiler settings.
 
-Models live under :code:`internal_FFs` (built into Enerzyme, including NequIP) or :code:`external_FFs` (XPaiNN and other wrappers). Each model has a unique ID (e.g. :code:`FF01`).
+Place named models under ``internal_FFs``. Enerzyme also reads
+``external_FFs`` in existing configurations. Use a unique ID such as
+``FF01`` across both mappings. The :ref:`XPaiNN preset <xpainn-shift>`
+uses optional XequiNet components.
 
 Choosing an architecture
 ^^^^^^^^^^^^^^^^^^^^^^^^
@@ -122,7 +125,7 @@ Choosing an architecture
 +----------------+------------------------------------------+---------------------------+
 | Allegro        | Strictly local many-body pairs           | Built in; large systems   |
 +----------------+------------------------------------------+---------------------------+
-| XPaiNN         | External XPaiNN via XequiNet             | Extra pip packages        |
+| XPaiNN         | Packed moments with XequiNet layers      | XequiNet 0.3.6            |
 +----------------+------------------------------------------+---------------------------+
 | AllScAIP       | Research only (do not use as primary)    | Experimental 魔改 port;   |
 |                |                                          | see architecture catalog  |

@@ -44,7 +44,7 @@ python example/L3-COMT-aselmdb-smoke/scripts/pickle_to_aselmdb.py \
   -i example/L3-COMT-aselmdb-smoke/fixtures/fragments_tiny.pkl \
   -o /tmp/fragments_tiny.aselmdb
 
-pytest test/test_aselmdb_al_smoke.py test/test_uma_qs_train_smoke.py test/test_uma_flow_qs_train_smoke.py -q
+pytest test/data/test_aselmdb_al_smoke.py test/training/test_uma_qs_train_smoke.py test/training/test_uma_flow_qs_train_smoke.py -q
 ```
 
 ## Live uma_flow_qs train smoke (GPU + fairchem + torchdiffeq)
@@ -61,7 +61,7 @@ export UMA_SMOKE_OUT=...
 export TMPDIR="$UMA_SMOKE_OUT/tmp"
 mkdir -p "$TMPDIR"
 
-pytest test/test_uma_flow_qs_train_smoke.py -q -k one_epoch --basetemp="$UMA_SMOKE_OUT/pytest"
+pytest test/training/test_uma_flow_qs_train_smoke.py -q -k one_epoch --basetemp="$UMA_SMOKE_OUT/pytest"
 ```
 
 ## Live uma_qs train smoke (GPU + fairchem)
@@ -83,7 +83,7 @@ export UMA_SMOKE_OUT=...        # directory for resolved run artifacts
 export TMPDIR="$UMA_SMOKE_OUT/tmp"
 mkdir -p "$TMPDIR"
 
-pytest test/test_uma_qs_train_smoke.py -q -k one_epoch --basetemp="$UMA_SMOKE_OUT/pytest"
+pytest test/training/test_uma_qs_train_smoke.py -q -k one_epoch --basetemp="$UMA_SMOKE_OUT/pytest"
 # or resolve the YAML yourself and run:
 #   enerzyme train -c /path/to/train_uma_qs_resolved.yaml -o /path/to/out
 ```

@@ -9,23 +9,22 @@ For MACE-POLAR and SO3LR-Tauri, convert the checkpoint once as described below.
 Prepare a working directory
 ---------------------------
 
-Start in the Enerzyme source checkout that contains
-``scripts/convert_public_md_weights.py``, with that checkout installed in your
-Enerzyme environment (see :doc:`installation`). The commands below assume
+Start in your Enerzyme environment (see :doc:`installation`).
+The commands below assume
 Linux with Bash, Git, curl and Python 3.12 for the checkpoint readers.
 They create an isolated reader for each publisher. Your active Enerzyme
 environment runs the MD.
 
 .. code-block:: bash
 
-    export ENERZYME_SRC="$PWD"
     mkdir -p pretrained-run/weights
     cd pretrained-run
-    cp "$ENERZYME_SRC"/example/pretrained_md/{mace,tauri}.yaml .
+    enerzyme examples pretrained_md/mace.yaml --output mace.yaml
+    enerzyme examples pretrained_md/tauri.yaml --output tauri.yaml
 
 Individual downloads are available for
-:download:`mace.yaml <../../example/pretrained_md/mace.yaml>` and
-:download:`tauri.yaml <../../example/pretrained_md/tauri.yaml>`.
+:download:`mace.yaml <../../enerzyme/config/pretrained_md/mace.yaml>` and
+:download:`tauri.yaml <../../enerzyme/config/pretrained_md/tauri.yaml>`.
 If you already have Enerzyme's converted checkpoint, place it at the
 ``checkpoint`` path in the matching YAML and go straight to the MD step.
 
@@ -44,7 +43,7 @@ The reader uses CPU PyTorch and MACE's polar dependencies.
     .mace-reader/bin/python -m pip install 'torch==2.7.1' --index-url https://download.pytorch.org/whl/cpu
     .mace-reader/bin/python -m pip install \
       'mace-torch[polar] @ git+https://github.com/ACEsuit/mace.git@1f44a4b3e81c316ae9f03a646f21c66766d1ef01'
-    .mace-reader/bin/python "$ENERZYME_SRC/scripts/convert_public_md_weights.py" \
+    enerzyme pretrained --reader .mace-reader/bin/python convert \
       mace-polar-1-s weights/MACE-POLAR-1-S.model weights/mace-1s.pt
 
 **SO3LR-Tauri-M-2606.** The
@@ -57,7 +56,7 @@ name selects the June 2026 medium release and its theory head 5.
     python3.12 -m venv .tauri-reader
     GIT_LFS_SKIP_SMUDGE=1 .tauri-reader/bin/python -m pip install \
       'so3lr @ git+https://github.com/general-molecular-simulations/so3lr.git@fde6adb21e596b213fa5cd6f0a67216d4ccb164b'
-    JAX_PLATFORMS=cpu .tauri-reader/bin/python "$ENERZYME_SRC/scripts/convert_public_md_weights.py" \
+    JAX_PLATFORMS=cpu enerzyme pretrained --reader .tauri-reader/bin/python convert \
       so3lr-tauri-m-2606 so3lr-tauri-m-2606 weights/tauri.npz
 
 Each converter checks the publisher's checkpoint SHA-256 before decoding.
@@ -98,10 +97,10 @@ of each family. Set ``size=s`` or ``size=m`` to select another size.
     release_file="MACE-POLAR-1-${size^^}.model"
     curl -fL -o "weights/$release_file" \
       "https://github.com/ACEsuit/mace-foundations/releases/download/mace_polar_1/$release_file"
-    .mace-reader/bin/python "$ENERZYME_SRC/scripts/convert_public_md_weights.py" \
+    enerzyme pretrained --reader .mace-reader/bin/python convert \
       "$mace_name" "weights/$release_file" "weights/$mace_name.pt"
     tauri_name="so3lr-tauri-${size}-2606"
-    JAX_PLATFORMS=cpu .tauri-reader/bin/python "$ENERZYME_SRC/scripts/convert_public_md_weights.py" \
+    JAX_PLATFORMS=cpu enerzyme pretrained --reader .tauri-reader/bin/python convert \
       "$tauri_name" "$tauri_name" "weights/$tauri_name.npz"
 
 For these large models, replace the ``pretrained`` mapping inside ``Simulation``
@@ -159,6 +158,8 @@ to an ASE-readable structure containing nuclei, and set ``System.charge``
 and ``System.multiplicity`` to its electronic state. For example, the
 prepared 2FP2 cluster used charge −3 and multiplicity 1. For MD use an
 appropriate relaxed starting geometry and set ``n_step`` for the intended run.
+To check a converted checkpoint against the publisher on the same inputs,
+follow :ref:`compare-public-calculators`.
 
 Choose the accelerated path on H200
 -----------------------------------
@@ -185,8 +186,12 @@ so check the device in that environment before starting MD.
   to retain the intermediate activations. Its ``lr_cutoff: 100.0`` is the
   physical long-range cutoff in Å.
 
-* **MACE-M and MACE-L** use tiled tensor products and displaced Gaussian
-  sites for spin-resolved monopoles and dipoles. The scalar grouped kernel
+* **MACE-M and MACE-L** use tiled tensor products and the publisher's
+  displaced Gaussian sites for spin-resolved monopoles and dipoles.
+  The finite offsets select fixed laboratory axes. To use analytic fields,
+  set ``electrostatics_backend: analytic`` under ``Simulation.pretrained``.
+  This changes energies and forces. Validate the change on relevant systems.
+  See :ref:`polar-rotation-control` for a measured example. The scalar grouped kernel
   applies only to S. ``atoms_per_block`` controls
   the number of receiver atoms evaluated together.
 * **Tauri-L** uses eight attention heads, a 5 Å short-range cutoff, the
@@ -201,6 +206,123 @@ belong under ``Simulation.pretrained``, with MACE precision set by
 ``Simulation.dtype``. The separate ``Simulation.md_edge_limit`` option applies
 to calculators loaded from a training directory. See :ref:`public-md-preset-options`
 for the fallback behavior and options for comparing paths.
+
+.. _pretrained-rotation-check:
+
+Check rotations before a long simulation
+-----------------------------------------
+
+Start with a single molecule and the converted checkpoint. You can use
+the water example here or substitute a frame representative of your system.
+For MACE-POLAR-1-S, run
+
+.. code-block:: bash
+
+    enerzyme examples water.extxyz --output sample.extxyz
+    enerzyme pretrained rotations sample.extxyz --model mace-polar-1-s \
+      --checkpoint weights/mace-1s.pt --output small.json
+
+This evaluates the original pose and eight rotations on the CPU in
+double precision. Use ``--frame 2`` for the third structure in a file,
+or set ``--rotations``, ``--seed``, ``--device`` and ``--precision``
+explicitly. Use a nonperiodic molecule without constraints, applied
+fields or fixed directions. The default charge is zero and the default
+spin multiplicity is one. Set ``charge`` and ``multiplicity`` in the
+input file for other systems.
+
+To check a conversion, run the publisher's model in its reader environment
+first. Reuse that record with the converted weights. Here is an example
+for SO3LR-Tauri-M-2606 with three rotations.
+
+.. code-block:: bash
+
+    JAX_PLATFORMS=cpu enerzyme pretrained --reader .tauri-reader/bin/python \
+      rotations sample.extxyz --backend upstream --model so3lr-tauri-m-2606 \
+      --checkpoint so3lr-tauri-m-2606 --rotations 3 --output published.json
+    enerzyme pretrained rotations sample.extxyz --model so3lr-tauri-m-2606 \
+      --checkpoint weights/tauri.npz --rotations 3 --reference published.json \
+      --output converted.json
+    enerzyme pretrained rotations sample.extxyz --model so3lr-tauri-m-2606 \
+      --checkpoint weights/tauri.npz --rotations 3 --reference converted.json \
+      --precision mixed --output mixed.json
+
+Read the JSON report as two separate measurements.
+
+* ``max_energy_eV`` and ``max_force_eV_per_A`` compare each rotated pose
+  to the input. Pose zero is the input. The force value is the largest
+  Frobenius norm after rotating the forces back, across all atoms together.
+  ``worst_rotation`` indexes that pose in ``matrices``.
+* Under ``same_pose`` the two maxima compare the current run with
+  ``--reference`` on identical poses. A small rotation error alone says
+  little about whether changing precision or the field preserves the
+  original predictions. Check both numbers against your own tolerances.
+
+Each run needs a new output path. A comparison requires the same model
+name, atomic numbers, positions, charge, multiplicity, rotation count,
+seed and matrices. Each record stores all aligned forces and energies,
+so its size grows with the number of atoms and poses. The upstream Tauri
+reader uses the JAX platform selected in its environment. Use
+``JAX_PLATFORMS=cpu`` as above for a CPU comparison.
+
+For a custom ASE calculator, call
+``enerzyme.diagnostics.measure_ase_rotations(calculator, atoms)``.
+These observations cover only the tested poses. For a trainable Enerzyme
+stack, see :doc:`../user_guide/models/recipe_certification` for statistical
+and mathematical guarantees and their conditions.
+
+.. _polar-rotation-control:
+
+Compare the two MACE-POLAR fields
+----------------------------------
+
+The published M and L models encode directions in :math:`(y,z,x)` order.
+The analytic option applies that same permutation before evaluating the
+Cartesian field. Just switching the pair kernel inside a model would mix
+two different bases. Use the calculator option.
+
+For one distorted water dimer we kept the identity and eight rotations
+fixed. The table gives the largest
+:math:`\|F(XR)R^\mathsf{T}-F(X)\|_\mathrm{F}` over the eight rotations,
+in eV/Å. The last column compares the two field choices at the same
+pose. These are FP64 CPU measurements, with no claim about unseen
+rotations or accuracy against reference chemistry.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Release
+     - Publisher
+     - Enerzyme default
+     - Analytic
+     - Largest force change
+   * - S
+     - 5.47e-8
+     - 5.47e-8
+     - Scalar field only
+     - —
+   * - M
+     - 1.37e-3
+     - 1.37e-3
+     - 6.12e-8
+     - 8.54e-4
+   * - L
+     - 1.25e-3
+     - 1.25e-3
+     - 4.83e-8
+     - 7.41e-4
+
+From a source checkout, run the first command in the publisher
+environment with the original file. Run the others in the Enerzyme
+environment with its converted tensor file. The control checks the
+release digest before using the publisher's reader. We used
+`MACE 667eee4 <https://github.com/ACEsuit/mace/tree/667eee4e58d23a38ff5a75122109ec2025809649>`_,
+graph-longrange 0.4.0 and PyTorch 2.7.1 on the publisher side.
+
+.. code-block:: bash
+
+    python -m scripts.audits.mace_polar upstream m weights/MACE-POLAR-1-M.model --output published.json
+    python -m scripts.audits.mace_polar enerzyme m weights/mace-1m.pt --output default.json
+    python -m scripts.audits.mace_polar enerzyme m weights/mace-1m.pt --electrostatics-backend analytic --output analytic.json
 
 Use ASE directly and check which path ran
 -----------------------------------------
@@ -270,8 +392,9 @@ The checkpoint stays on the host while Enerzyme mixes the 64 experts for
 the current composition and electronic state. Only the active network runs
 on the accelerator.
 
-Copy :download:`uma.yaml <../../example/pretrained_md/uma.yaml>` into the
-working directory. Set ``System.structure_file`` to an XYZ or extended XYZ
+Run ``enerzyme examples pretrained_md/uma.yaml --output uma.yaml`` or
+download :download:`uma.yaml <../../enerzyme/config/pretrained_md/uma.yaml>`.
+Set ``System.structure_file`` to an XYZ or extended XYZ
 that contains physical nuclei. Set ``System.charge`` to the integer net
 charge and ``System.multiplicity`` to the spin multiplicity (2S+1).
 For the 27,178-atom 2FP2 benchmark these values are −3 and 1.
@@ -365,7 +488,7 @@ official comparison. The reference used
 
 .. code-block:: bash
 
-    python scripts/benchmark_uma_md.py subset.extxyz weights/uma-s-1p2p1.pt \
+    python scripts/benchmarks/dynamics/benchmark_uma_md.py subset.extxyz weights/uma-s-1p2p1.pt \
         --backend native --warmup 4 --steps 40 --output native.json
-    python scripts/benchmark_uma_md.py subset.extxyz weights/uma-s-1p2p1.pt \
+    python scripts/benchmarks/dynamics/benchmark_uma_md.py subset.extxyz weights/uma-s-1p2p1.pt \
         --backend nitro --warmup 4 --steps 40 --output nitro.json

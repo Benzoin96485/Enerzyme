@@ -74,7 +74,8 @@ def bind(core, cutoff, name):
     paths = _specialize(core, spec["blocks"]["layer0"], spec.get("readout"))
     head = {key: f"readouts.{i}" for i, key in enumerate(keys)} if "readout" in spec else {}
     ports = {key: ((), ("x_out",)) for key in keys}
-    bind_interactions(core, name, spec, ports, {key: paths for key in keys}, seed={}, head=head)
+    bind_interactions(core, name, spec, ports, {key: paths for key in keys}, seed={}, head=head,
+                      boundary=dict(dense_activations=("xi", "source")))
     core._match_training_dropout = "dropped" in paths
     core._joint_cpu_force_inference = True
     core._joint_cuda_force_inference = True

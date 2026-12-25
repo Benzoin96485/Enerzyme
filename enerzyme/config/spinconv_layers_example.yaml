@@ -19,7 +19,8 @@
 # max_num_neighbors / 2 + 1.
 #
 # SimpleReadout is the last linear of the energy mixture. Forces are
-# Fa = -dE/dR. The force-centric head (three axis-aligned spheres and
+# evaluated with fixed interpolation weights by default. The force-centric
+# head (three axis-aligned spheres and
 # an average over random rotations) is not in this stack. Checkpoints
 # from fairchem do not load.
 #
@@ -57,6 +58,9 @@ Modelhub:
             num_embedding_basis: 8
             group_channels: 8
             scale_distances: true
+            # Use 1.0e-4 to include angular derivatives on open cells.
+            # This changes the model. Recheck both energies and forces.
+            angular_smoothing: 0.0
             distance_scale_max: 2.0
             residual_first: false
         - name: SimpleReadout

@@ -17,6 +17,7 @@ from ...layers.fragments import (
     build_spectral_fragments,
     centers_from_ids,
     flatten_cluster_ids,
+    single_linkage_ids,
     weighted_fragment_centers,
 )
 
@@ -29,7 +30,7 @@ _CENTERS = {
     "geometric": "geometric",
     "mean": "geometric",
 }
-_FRAGMENT_MODES = ("kmeans", "spectral", "precomputed")
+_FRAGMENT_MODES = ("kmeans", "spectral", "single_linkage", "precomputed")
 
 
 def batch_index(batch_seg: Optional[Tensor], n_atoms: int, device: torch.device) -> Tensor:
@@ -57,7 +58,7 @@ def normalize_center(value: object) -> str:
 
 
 def normalize_fragment_mode(value: object) -> str:
-    """Return ``kmeans``, ``spectral``, or ``precomputed``."""
+    """Normalize the fragment assignment policy."""
     key = str(value).strip().lower().replace("-", "_")
     if key == "rdkit":
         key = "precomputed"
@@ -168,7 +169,8 @@ def resolve_long_range_fragments(
             raise ValueError(
                 f"cluster_ids must have length {Ra.shape[0]}, got {local.shape[0]}"
             )
-        local, _, cluster_batch = centers_from_ids(Ra, local, batch_seg)
+    elif mode == "single_linkage":
+        local = single_linkage_ids(Ra, batch_seg, min_nodes_per_group)
     elif mode == "kmeans":
         local, _, _ = build_kmeans_fragments(
             Ra,
@@ -176,7 +178,6 @@ def resolve_long_range_fragments(
             min_nodes_per_group=min_nodes_per_group,
             random_state=random_state,
         )
-        local, _, cluster_batch = centers_from_ids(Ra, local, batch_seg)
     else:
         local, _, _ = build_spectral_fragments(
             Ra,
@@ -184,7 +185,7 @@ def resolve_long_range_fragments(
             min_nodes_per_group=min_nodes_per_group,
             random_state=random_state,
         )
-        local, _, cluster_batch = centers_from_ids(Ra, local, batch_seg)
+    local, _, cluster_batch = centers_from_ids(Ra, local, batch_seg)
     flat_ids = flatten_cluster_ids(local, batch_seg, cluster_batch)
     weights = None
     if center == "atomic_number":

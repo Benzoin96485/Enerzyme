@@ -164,9 +164,9 @@ original execution when timings are inconsistent.
 .. code-block:: bash
 
    python -m enerzyme.models.mp.recipe enerzyme/config/recipe_tucip.yaml --variants --algebra
-   OMP_NUM_THREADS=1 python -m scripts.bench_tucip --atoms 64 --repeats 6
-   python -m scripts.bench_tucip --device cuda --atoms 64 --training --workspace-mib 512
-   python -m scripts.bench_tucip --device cuda --atoms 64 --replay --repeats 12
+   OMP_NUM_THREADS=1 python -m scripts.benchmarks.architectures.bench_tucip --atoms 64 --repeats 6
+   python -m scripts.benchmarks.architectures.bench_tucip --device cuda --atoms 64 --training --workspace-mib 512
+   python -m scripts.benchmarks.architectures.bench_tucip --device cuda --atoms 64 --replay --repeats 12
 
 The default interaction has three projections of the updated edge
 state. ``parallel_linear`` groups projections by their actual input.
@@ -271,7 +271,7 @@ the eager recipe, run
 
 .. code-block:: bash
 
-   python -m scripts.bench_tucip --device cuda --atoms 216 --repeats 20 \
+   python -m scripts.benchmarks.architectures.bench_tucip --device cuda --atoms 216 --repeats 20 \
        --replay --kernels --compare-portable --pair-skin 0.05
 
 For the upstream column only, add ``--upstream`` and make the linked

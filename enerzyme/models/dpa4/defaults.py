@@ -17,6 +17,7 @@ DEFAULT_LAYER_PARAMS = [
             "channels": 32,
             "lmax": 2,
             "mmax": 1,
+            "inverse_rescale": "degree",
             "n_blocks": 2,
             "mixing_layers": 3,
             "n_focus": 1,

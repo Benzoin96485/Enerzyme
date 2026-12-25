@@ -17,6 +17,7 @@ from ...functional import softplus_inverse
 from ..nn.md_kernels import allow_eager_kernels
 from .envelope import C3CutoffEnvelope, CUTOFF_KEY_TYPE, CUTOFF_REGISTER, polynomial_envelope
 from .fourier_bessel import spherical_bessel_expansion, register_bessel_tables
+from .hybrid import safe_sinc
 
 
 class DistanceBasis(nn.Module):
@@ -451,10 +452,26 @@ class GaussianBasis(DistanceBasis):
         )
 
 
+def _bernstein_power(base: Tensor, power: Tensor) -> tuple[Tensor, Tensor]:
+    """Return u, v such that exp(u) * v = base**power.
+
+    Keep powers 0, 1 and 2 outside the exponential. Their first two
+    derivatives need not vanish at contact, and differentiating log(base)
+    there is singular. Higher powers and both derivatives vanish at zero. Mask
+    before taking log so the inactive branch also has finite derivatives.
+    """
+    high = power > 2
+    zero = base == 0
+    log = base.masked_fill(zero, 1.).log() * torch.where(high, power, 0)
+    log = log.masked_fill(high & zero, -torch.inf)
+    factor = torch.where(power == 1, base, torch.where(power == 2, base.square(), 1.))
+    return log, factor
+
+
 class BernsteinBasis(DistanceBasis):
     """
     Radial basis functions based on Bernstein polynomials given by:
-    b_{v,n}(x) = (n over v) * (x/cutoff)**v * (1-(x/cutoff))**(n-v)
+    b_{v,n}(x) = (n over v) * (x/cutoff)**(n-v) * (1-(x/cutoff))**v
     (see https://en.wikipedia.org/wiki/Bernstein_polynomial)
     Here, n = num_basis_functions-1 and v takes values from 0 to n. The basis
     functions are placed to optimally cover the range x = 0...cutoff.
@@ -495,9 +512,9 @@ class BernsteinBasis(DistanceBasis):
         """
         x = r.view(-1, 1) / self.cutoff_sr
         x = torch.where(x < 1.0, x, 0.5 * torch.ones_like(x))  # prevent nans
-        x = torch.log(x)
-        x = self.logc + self.n * x + self.v * torch.log(-torch.expm1(x))
-        return torch.exp(x)
+        left, p = _bernstein_power(x, self.n)
+        right, q = _bernstein_power(1 - x, self.v)
+        return torch.exp(self.logc + left + right) * p * q
 
 
 class SincBasis(DistanceBasis):
@@ -782,17 +799,14 @@ class ExponentialBernsteinBasis(ExponentialBasis):
     ) -> None:
         '''
         Radial basis functions based on exponential Bernstein polynomials given by:
-        b_{v,n}(x) = (n over v) * exp(-alpha*x)**v * (1-exp(-alpha*x))**(n-v)
+        b_{v,n}(x) = (n over v) * exp(-alpha*x)**(n-v) * (1-exp(-alpha*x))**v
         (see https://en.wikipedia.org/wiki/Bernstein_polynomial)
 
         For n to infinity, linear combination of b_{v,n}s can approximate
         any continuous function on the interval [0, 1] uniformly [1].
 
-        NOTE: There is a problem for x = 0, as log(-expm1(0)) will be log(0) = -inf.
-        This itself is not an issue, but the buffer v contains an entry 0 and
-        0*(-inf)=nan. The correct behaviour could be recovered by replacing the nan
-        with 0.0, but should not be necessary because issues are only present when
-        r = 0, which will not occur with chemically meaningful inputs.
+        At contact the first channel is one. Low powers are evaluated
+        directly to preserve slopes and curvature.
 
         References
         ----------
@@ -819,7 +833,13 @@ class ExponentialBernsteinBasis(ExponentialBasis):
         self.register_buffer("v", torch.tensor(v))
 
     def inner_fn(self, alphar: Tensor, expalphar: Tensor) -> Tensor:
-        return self.logc + self.n * alphar + self.v * torch.log(-torch.expm1(alphar))
+        return self.logc + self.n * alphar + torch.xlogy(self.v, -torch.expm1(alphar))
+
+    def _get_rbf(self, Dij: Tensor) -> Tensor:
+        alphar = -F.softplus(self.alpha) * Dij.view(-1, 1)
+        log, factor = _bernstein_power(-torch.expm1(alphar), self.v)
+        values = torch.exp(self.logc + self.n * alphar + log) * factor
+        return values * alphar.exp() if self.exp_weighting else values
 
 
 class BesselBasis(DistanceBasis):
@@ -1203,13 +1223,9 @@ class BesselC3RadialBasis(nn.Module):
             r = r.unsqueeze(-1)
         freqs = self.freqs.to(dtype=r.dtype, device=r.device)
         if self.basis_type == "bessel":
-            x = r * freqs
-            z = x / math.pi
-            pz = math.pi * z
-            sinc = torch.where(
-                z == 0, torch.ones_like(pz), torch.sin(pz) / pz.clamp_min(1e-12)
-            )
-            raw = freqs * sinc
+            # Frequencies are unconstrained parameters. The quotient is
+            # even in its argument, including after a frequency crosses zero.
+            raw = freqs * safe_sinc(r * freqs / math.pi)
         else:
             dr = r - freqs
             raw = torch.exp(dr * dr * self.gaussian_coeff)

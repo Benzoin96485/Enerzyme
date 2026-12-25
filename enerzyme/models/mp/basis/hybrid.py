@@ -13,9 +13,12 @@ from .envelope import c3_cutoff_envelope
 
 
 def safe_sinc(x):
+    """Normalized sinc with a differentiable expansion about the origin."""
     p = math.pi * x
-    s = p.square()
-    near = s < 1e-4
+    near = p.abs() < 1e-2
+    # The inactive polynomial can otherwise overflow in a low-precision
+    # backward pass, even at ordinary frequencies.
+    s = p.masked_fill(~near, 0.0).square()
     t = torch.where(near, 1.0, p)
     return torch.where(near, 1 - s / 6 + s.square() / 120 - s**3 / 5040, t.sin() / t)
 

@@ -220,11 +220,16 @@ ELECTRON_CONFIG = ELECTRON_CONFIG / np.max(ELECTRON_CONFIG, axis=0)
 class NuclearEmbedding(BaseAtomEmbedding):
     def __init__(self, max_Za: int, dim_embedding: int, zero_init: bool=True, use_electron_config: bool=True) -> None:
         super().__init__(max_Za, dim_embedding)
+        if use_electron_config and max_Za >= len(ELECTRON_CONFIG):
+            raise ValueError(
+                f"NuclearEmbedding provides electron configurations through Z={len(ELECTRON_CONFIG)-1}. "
+                "Reduce max_Za or use_electron_config=False for a learned element table."
+            )
         self.register_parameter(
             "element_embedding", Parameter(Tensor(max_Za + 1, dim_embedding))
         )
         self.register_buffer(
-            "embedding", Tensor(max_Za + 1, dim_embedding), persistent=False
+            "embedding", torch.zeros(max_Za + 1, dim_embedding), persistent=False
         )
         self.use_electron_config = use_electron_config
         if use_electron_config:
@@ -270,6 +275,15 @@ class NuclearEmbedding(BaseAtomEmbedding):
             with torch.no_grad():
                 # Without the electronic configuration the table is itself a parameter.
                 self.embedding = self._table().detach()
+                self._embedding_key = self._table_key()
+
+    def _table_key(self):
+        tensors = [self.element_embedding, self.embedding]
+        if self.use_electron_config:
+            tensors.extend((self.config_linear.weight, self.electron_config))
+        if any(t.is_inference() for t in tensors):
+            return None
+        return tuple((id(t), t._version, t.dtype, t.device) for t in tensors)
 
     def train(self, mode: bool=True):
         """Cache only the inference table, never a live training graph."""
@@ -291,7 +305,20 @@ class NuclearEmbedding(BaseAtomEmbedding):
             x (FloatTensor [N, num_features]):
                 Embeddings of all atoms.
         """
-        embedding = self._table() if self.training else self.embedding
+        if self.training:
+            embedding = self._table()
+        elif torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active():
+            # Version guards are unavailable inside a captured graph. Read the
+            # current parameters without retaining a transformed tensor.
+            embedding = self._table().detach()
+        else:
+            key = self._table_key()
+            if key is None:
+                embedding = self._table().detach()
+            else:
+                if key != getattr(self, "_embedding_key", None):
+                    self._refresh_table()
+                embedding = self.embedding
         if embedding.device.type == "cpu":  # indexing is faster on CPUs
             return embedding[Za]
         else:  # gathering is faster on GPUs

@@ -1,0 +1,229 @@
+"""Benchmark operators in pairs or complete steps on a fixed molecular graph."""
+
+import json
+from contextlib import nullcontext
+
+from ..certification.cli import model_arguments
+from ..certification.frames import frames
+from ..certification.inputs import _construction, load_model, molecular_graph
+
+
+def benchmark_pair(reference, candidate, example, cycles=10, *, rtol=None, atol=None):
+    """Check two fixed computations and alternate their timings on the same device.
+
+    Both zero-argument callables must return a floating or complex tensor or
+    a flat sequence of them on the device of the example tensor. Include
+    gradients in the return value to check and time the backward pass.
+    The caller owns the inputs, synchronization across streams and RNG state.
+    Each cycle runs reference, candidate, candidate, reference. Report median
+    milliseconds and, on CUDA, peak incremental bytes for each implementation.
+    This resets the peak allocation counters on the measured CUDA device.
+    """
+    from statistics import median
+    from time import perf_counter
+
+    import torch
+
+    if type(cycles) is not int or cycles < 1:
+        raise ValueError("Use at least one timing cycle.")
+    if not torch.is_tensor(example) or example.device.type not in ("cpu", "cuda"):
+        raise ValueError("Supply an example tensor on CPU or CUDA.")
+    device = example.device
+    cuda = device.type == "cuda"
+
+    def outputs(fn):
+        values = fn()
+        if torch.is_tensor(values):
+            values = (values,)
+        if not isinstance(values, (tuple, list)) or not values or not all(
+            torch.is_tensor(v) and v.device == device and (v.is_floating_point() or v.is_complex())
+            for v in values
+        ):
+            raise ValueError("Return floating or complex tensors on the measured device.")
+        return tuple(v.detach().clone() for v in values)
+
+    def check():
+        a, b = outputs(reference), outputs(candidate)
+        torch.testing.assert_close(b, a, rtol=rtol, atol=atol)
+        delta = 0.0
+        for u, v in zip(a, b):
+            if u.numel():
+                error = (u - v).abs().max()
+                if not torch.isfinite(error):
+                    raise ValueError("Non-finite error during benchmark warmup.")
+                delta = max(delta, float(error))
+        return delta
+
+    delta = max(check(), check())
+    samples = [[], []]
+    peaks = [0, 0]
+    functions = (reference, candidate)
+    for method in (0, 1, 1, 0) * cycles:
+        if cuda:
+            torch.cuda.synchronize(device)
+            torch.cuda.reset_peak_memory_stats(device)
+            baseline = torch.cuda.memory_allocated(device)
+        start = perf_counter()
+        functions[method]()
+        if cuda:
+            torch.cuda.synchronize(device)
+        samples[method].append(1000 * (perf_counter() - start))
+        if cuda:
+            peaks[method] = max(peaks[method], torch.cuda.max_memory_allocated(device) - baseline)
+    old, new = map(median, samples)
+    result = dict(reference_ms=old, candidate_ms=new, speedup=old / new, max_abs_delta=delta)
+    if cuda:
+        result["incremental_peak_bytes"] = peaks
+    return result
+
+
+def _profile(run, device, count):
+    import torch
+
+    activities = [torch.profiler.ProfilerActivity.CPU]
+    cuda = device.type == "cuda"
+    if cuda:
+        activities.append(torch.profiler.ProfilerActivity.CUDA)
+    with torch.profiler.profile(activities=activities) as profile:
+        run()
+        if cuda:
+            torch.cuda.synchronize(device)
+    rows = [dict(operator=e.key, calls=e.count, self_cpu_us=e.self_cpu_time_total,
+                 self_device_us=e.self_device_time_total if cuda else None)
+            for e in profile.key_averages()]
+    metric = "self_device_us" if cuda and any(row["self_device_us"] for row in rows) else "self_cpu_us"
+    return dict(ranked_by=metric, operations=sorted(rows, key=lambda row: -row[metric])[:count])
+
+
+def benchmark(model, data, *, mode="eval", repeats=10, warmup=3, profile=0, seed=419, breakdown=None):
+    """Measure an isolated model copy. Input construction and profiling are outside the timed loop.
+
+    Modes are eval, frozen (disable parameter gradients) and train (include
+    a backward pass on mean(E²)+mean(Fa²), without an optimizer update).
+    CUDA timing synchronizes each sample and resets peak allocation counters.
+    The process peak includes the source and benchmark model copies.
+    A breakdown by layers or approximate stages collects CUDA activities
+    on an extra step. Its percentages represent summed device activity.
+    """
+    import torch
+
+    from ..certification.api import _metadata
+    from ..models.mp.calibration import _copy_model
+    from ..models.mp.precision_identity import numerical_target
+    from ..models.mp.recipe.precision_report import _format, _prepare
+    from .harness import force_step, measure_steps
+
+    if mode not in ("eval", "frozen", "train") or type(profile) is not int or profile < 0:
+        raise ValueError("Check the benchmark mode and nonnegative profile count.")
+    if torch.is_inference_mode_enabled():
+        raise ValueError("Computing forces needs coordinate gradients. Leave inference_mode first.")
+    data = molecular_graph(data)
+    net = _copy_model(model).eval()
+    device, dtype = _format(net)
+    if breakdown is not None and (device.type != "cuda" or breakdown not in ("layers", "stages")):
+        raise ValueError("Use breakdown='layers' or 'stages' on a CUDA model with Kineto support.")
+    net.train(mode == "train")
+    if mode == "frozen":
+        net.requires_grad_(False)
+    elif mode == "train" and not any(p.requires_grad for p in net.parameters()):
+        raise ValueError("Training requires trainable parameters.")
+    batch = _prepare(data, device, dtype, torch.eye(3, dtype=torch.double))
+    devices = [device.index] if device.type == "cuda" else []
+    samples = []
+
+    def run():
+        return force_step(net, batch)
+
+    with torch.enable_grad(), torch.random.fork_rng(devices=devices), _construction(seed):
+        if devices:
+            with torch.cuda.device(device):
+                torch.cuda.manual_seed(seed)
+        meta = _metadata(net, data)
+        median, peak, (energy, forces) = measure_steps(run, device, repeats, warmup=warmup, samples=samples)
+        grads = [p.grad for p in net.parameters() if p.grad is not None]
+        if mode == "train" and not grads:
+            raise ValueError("The training probe produced no parameter gradients.")
+        if not all(torch.isfinite(x).all() for x in (energy, forces, *grads)):
+            raise ValueError("Non-finite benchmark outputs or gradients.")
+        result = dict(metadata=meta, target=numerical_target(device), mode=mode, seed=seed, warmup=warmup,
+                      repeats=repeats, median_ms=median, samples_ms=samples, process_peak_mib=peak,
+                      gradients=len(grads), last_energy=energy.flatten().tolist(),
+                      last_force_norm=float(forces.double().norm()))
+        if profile:
+            result["profile"] = _profile(run, device, profile)
+        if breakdown:
+            from .profiling import cuda_breakdown
+
+            result["breakdown"] = dict(group=breakdown, **cuda_breakdown(net, run, device, breakdown))
+        return result
+
+
+def add_arguments(subparsers):
+    from pathlib import Path
+
+    parser = subparsers.add_parser("benchmark", description=__doc__, help="time energy, forces and training steps")
+    model_arguments(parser)
+    parser.set_defaults(benchmark_parser=parser)
+    parser.add_argument("--atoms", type=int, help="synthetic graph size instead of --dataset")
+    parser.add_argument("--seed", type=int, default=419, help="synthetic coordinates and step RNG")
+    parser.add_argument("--mode", choices=("eval", "frozen", "train"), default="eval")
+    parser.add_argument("--precision-policy", type=Path, help="apply a saved inference precision selection")
+    parser.add_argument("--repeats", type=int, default=10)
+    parser.add_argument("--warmup", type=int, default=3)
+    parser.add_argument("--profile", type=int, default=0, metavar="N", help="report the N costliest operators")
+    parser.add_argument("--breakdown", choices=("layers", "stages"),
+                        help="attribute CUDA activity to execution layers or approximate computation stages")
+
+
+def _inputs(args, model):
+    if args.atoms is None:
+        yield from frames(args.dataset, None if args.all_frames else args.frames or [0], args.all_frames)
+    else:
+        from .harness import random_molecules, role_probe_inputs
+
+        yield 0, role_probe_inputs(model, molecular_graph(random_molecules(args.seed, [args.atoms])[0]))
+
+
+def run(args):
+    import torch
+    import yaml
+
+    parser = args.benchmark_parser
+    if (args.atoms is None) == (args.dataset is None) or (args.atoms is not None and (args.frames or args.all_frames)):
+        parser.error("Use --dataset with optional frame selection, or --atoms for a synthetic example.")
+    if args.precision_policy and args.mode != "eval":
+        parser.error("The precision policy is valid for evaluation only.")
+    if args.test_mode and args.mode == "train":
+        parser.error("Choose evaluation mode for --test-mode.")
+    try:
+        model = load_model(args.source, checkpoint=args.checkpoint, ff_id=args.ff, init_seed=args.init_seed,
+                           dtype=getattr(torch, args.dtype) if args.dtype else None, device=args.device,
+                           weights=args.weights, block_backend=args.block_backend, test_mode=args.test_mode)
+        if args.precision_policy:
+            from ..models.mp.rotation_precision import apply_rotation_precision
+
+            model = apply_rotation_precision(model, json.loads(args.precision_policy.read_text()))
+        with args.output.open("x", encoding="utf8") if args.output else nullcontext() as file:
+            for frame, graph in _inputs(args, model):
+                result = benchmark(model, graph, mode=args.mode, repeats=args.repeats, warmup=args.warmup,
+                                   profile=args.profile, seed=args.seed, breakdown=args.breakdown)
+                meta = result["metadata"]
+                meta.update(frame=frame, input="synthetic" if args.atoms else "dataset")
+                if args.output or args.json:
+                    print(json.dumps(result, allow_nan=False), file=file, flush=True)
+                else:
+                    print(f"{meta['architecture']} [{frame}]  {args.mode}  {result['median_ms']:.4g} ms median  "
+                          f"{args.repeats} steps  {meta['weights']}")
+                    if result["process_peak_mib"] is not None:
+                        print(f"Process peak  {result['process_peak_mib']:.4g} MiB allocated")
+                    if args.profile:
+                        key = result["profile"]["ranked_by"]
+                        for row in result["profile"]["operations"]:
+                            print(f"{row['operator']}  {row['calls']} calls  {row[key]:.4g} {key}")
+                    if args.breakdown:
+                        print("Percent of summed CUDA activity")
+                        for key, value in result["breakdown"]["percent"].items():
+                            print(f"{key}  {value:.3g}%")
+    except (OSError, ValueError, TypeError, RuntimeError, KeyError, ImportError, yaml.YAMLError) as error:
+        parser.error(str(error))
+    return 0

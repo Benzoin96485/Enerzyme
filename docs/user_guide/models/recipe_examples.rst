@@ -105,6 +105,10 @@ See :doc:`recipe_states`.
 * :download:`xPaiNN <../../../enerzyme/config/recipe_xpainn.yaml>` uses
   XequiNet's optional embedding on the original edge list. Its three
   message and update pairs are specified independently of XequiNet's Core.
+  Source inspection of the recipe needs no XequiNet installation. Building
+  the full stack imports ``XEmbedding`` for ``XPaiNNEmbedding``. The
+  named ``xpainn`` preset also uses XequiNet interaction modules.
+  See :ref:`xpainn-shift` before using an existing checkpoint.
 * :download:`NewtonNet (paper) <../../../enerzyme/config/recipe_newtonnet.yaml>`
   evolves force and displacement features and accumulates a latent force.
   The :download:`repository variant <../../../enerzyme/config/recipe_newtonnet_repo.yaml>`
@@ -226,7 +230,7 @@ See :doc:`recipe_irreps`.
 * :download:`MACE-Polar <../../../enerzyme/config/recipe_mace_polar.yaml>`
   sends both interaction outputs to the energy readout and to a
   spin-resolved Gaussian multipole layer. The example uses two polarization
-  updates, the displaced field backend and open boundaries.
+  updates, an analytic field for new training and open boundaries.
 * :download:`Allegro <../../../enerzyme/config/recipe_allegro.yaml>`
   updates directed pairs using environments accumulated at the centers.
   Its readout maps the pair history to edge energies.
@@ -329,27 +333,27 @@ generally have their own checkpoint layout. One exception is the shipped
 TUCIP cloud program, which preserves the named model's parameter paths.
 See :doc:`tucip` for its constraints. Initializers can
 differ from the original presets. For weight mappings and checks of energy,
-forces and joint loss gradients, see ``test/test_recipe.py``,
-``test/test_recipe_dimenetpp.py``, ``test/test_recipe_materials.py`` and
-``test/test_recipe_spherical.py``. For the two residual networks, see
-``test/test_recipe_physnet.py`` and ``test/test_recipe_spookynet.py``.
-The frame examples share a mapping in ``test/recipe_frames.py``. See
-``test/test_recipe_leftnet.py``, ``test/test_recipe_alphanet.py`` and
-``test/test_recipe_nequip.py`` for the frame and convolution checks.
-``test/test_recipe_newtonnet.py`` matches the initial weights by seed.
-``test/test_recipe_equiformer.py`` maps the native weights, including
+forces and joint loss gradients, see ``test/recipes/test_recipe.py``,
+``test/recipe_models/test_recipe_dimenetpp.py``, ``test/recipe_models/test_recipe_materials.py`` and
+``test/recipes/test_recipe_spherical.py``. For the two residual networks, see
+``test/recipe_models/test_recipe_physnet.py`` and ``test/recipe_models/test_recipe_spookynet.py``.
+The frame examples share a mapping in ``test/helpers/recipe_frames.py``. See
+``test/recipe_models/test_recipe_leftnet.py``, ``test/recipe_models/test_recipe_alphanet.py`` and
+``test/recipe_models/test_recipe_nequip.py`` for the frame and convolution checks.
+``test/recipe_models/test_recipe_newtonnet.py`` matches the initial weights by seed.
+``test/recipe_models/test_recipe_equiformer.py`` maps the native weights, including
 the radial offset and per-head scoring vector, to the recipe parameters.
-``test/test_recipe_equiformer_v2.py``, ``test/test_recipe_equiformer_v3.py``
-and ``test/test_recipe_botnet.py`` also check which parameters receive a
+``test/recipe_models/test_recipe_equiformer_v2.py``, ``test/recipe_models/test_recipe_equiformer_v3.py``
+and ``test/recipe_models/test_recipe_botnet.py`` also check which parameters receive a
 zero gradient and which remain unused on a graph with no edges.
-``test/test_recipe_mace.py``, ``test/test_recipe_allegro.py`` and
-``test/test_recipe_cace.py`` map all trainable tensors of the corresponding
+``test/recipe_models/test_recipe_mace.py``, ``test/recipe_models/test_recipe_allegro.py`` and
+``test/recipe_models/test_recipe_cace.py`` map all trainable tensors of the corresponding
 defaults and compare the intermediate features and force loss gradients.
-``test/test_recipe_escn.py`` checks the full spherical state at each layer.
-``test/test_recipe_equflashv2.py`` checks the inputs to the interaction
+``test/recipe_models/test_recipe_escn.py`` checks the full spherical state at each layer.
+``test/recipe_models/test_recipe_equflashv2.py`` checks the inputs to the interaction
 and feed-forward gates against the native model.
-``test/test_recipe_tace.py``, ``test/test_recipe_tece.py``,
-``test/test_recipe_e2former.py`` and ``test/test_recipe_visnet_lsrm.py``
+``test/recipe_models/test_recipe_tace.py``, ``test/recipe_models/test_recipe_tece.py``,
+``test/recipe_models/test_recipe_e2former.py`` and ``test/recipe_models/test_recipe_visnet_lsrm.py``
 show how to map the native weights and compare force gradients.
 These maps are specific to the layer counts, layouts and options
 used in the examples.

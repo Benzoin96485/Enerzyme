@@ -18,6 +18,7 @@ from torch import Tensor
 
 from ..mp.basis.envelope import cosine_transition
 from ..mp.graph import EdgePairs, path_pairs, receiver_csr, receiver_rank
+from ..mp.ops.response import response_recorder
 
 
 def symmetric_neighbor_mask(
@@ -223,6 +224,14 @@ def bilinear_sphere_index(
     wrap with modulo, matching the released indexer. Index shape is
     ``(4, P)`` and the four weights sum to 1.
     """
+    index, weight = _bilinear(local, query_edge, n_lat, n_long)
+    # The bond partner lies on the pole. asin(±1) and atan2(0, 0) have no
+    # finite derivative there. The released grad estimator drops this
+    # Jacobian and retains the distance and message derivatives.
+    return index, weight.detach()
+
+
+def _bilinear(local, query_edge, n_lat, n_long):
     if int(n_lat) < 2 or int(n_long) < 2:
         raise ValueError(f"sphere grid must be at least 2x2, got {n_lat} x {n_long}")
     longitude = torch.atan2(local[:, 1], local[:, 2])
@@ -230,7 +239,10 @@ def bilinear_sphere_index(
     latitude = local[:, 0].clamp(-1.0, 1.0)
     latitude = (torch.asin(latitude) + (math.pi / 2.0)) / math.pi
     latitude = (0.99 * latitude + 0.005) * (int(n_lat) - 1.0)
+    return _corners(longitude, latitude, query_edge, n_lat, n_long)
 
+
+def _corners(longitude, latitude, query_edge, n_lat, n_long):
     x0 = torch.floor(longitude).long()
     x_del = longitude - x0.to(longitude.dtype)
     x0 = x0 % int(n_long)
@@ -257,13 +269,57 @@ def bilinear_sphere_index(
             x_del * y_del,
         )
     )
-    # The bond partner lies on the pole. ``asin(±1)`` and ``atan2(0, 0)`` have
-    # no finite derivative there, and a longitude chart is discontinuous under
-    # an infinitesimal bend. The released model drops this Jacobian when
-    # ``force_estimator`` is ``grad`` (``with torch.no_grad()`` around the
-    # bilinear weights). Holding the weights fixed keeps ``Fa = -∇E`` finite:
-    # positions still enter through the distances and the message values.
-    return index, weight.detach()
+    return index, weight
+
+
+def validate_smoothing(value):
+    """Zero requests the original detached projection."""
+    if type(value) not in (float, int) or not (
+            value == 0 or math.sqrt(torch.finfo(torch.float32).tiny) <= value <= 1):
+        raise ValueError("angular_smoothing must be zero or in (0, 1] with a normal FP32 square")
+
+
+def _smooth_projection(vij, receiver, distance, cutoff, num_nodes, n_lat, n_long, pairs, smoothing):
+    """Differentiate the regular rows and give poles a well-defined stencil.
+
+    The second and third local coordinates have a common positive
+    scale, so atan2 needs no normalized frame. Fade to azimuth zero
+    when either the frame normal or the transverse radius vanishes.
+    Blend splats, not angles, to respect the periodic longitude seam.
+    """
+    source, query = pairs
+    dtype = vij.dtype
+    if dtype in (torch.float16, torch.bfloat16):
+        vij, distance = vij.float(), distance.float()
+    directions = F.normalize(vij, dim=-1, eps=1.e-12)
+    weighted = vij * cosine_transition(distance, cutoff)[:, None] / cutoff
+    average = _receiver_sum(weighted, receiver, num_nodes)
+    normal = torch.linalg.cross(directions, average[receiver])
+    tangent = torch.linalg.cross(directions, normal)
+    u, p = directions[source], directions[query]
+    y = (u * tangent[query]).sum(-1)
+    z = (u * normal[query]).sum(-1)
+    radius2 = y.square() + z.square()
+    eps2 = smoothing**2
+    live = radius2 > eps2
+    angle = torch.atan2(y.masked_fill(~live, 0.), z.masked_fill(~live, 1.))
+    longitude = (angle + math.pi) / (2 * math.pi) * n_long
+    # The inactive splat has exactly zero azimuth. Pin its grid coordinate
+    # before floor so rounding in the unused angle cannot change its cell.
+    longitude = longitude.masked_fill(~live, n_long/2)
+    transverse = (torch.linalg.cross(p, u).square().sum(-1) + eps2).sqrt()
+    latitude = (torch.atan2((p*u).sum(-1), transverse) + math.pi/2) / math.pi
+    latitude = (.99 * latitude + .005) * (n_lat - 1)
+    # C2 transition between one and two smoothing radii.
+    t = ((radius2 - eps2) / (3 * eps2)).clamp(0., 1.)
+    h = torch.where(t < .5, t, 1-t)
+    tail = h.pow(3) * (10 + h * (6*h - 15))
+    gate = torch.where(t < .5, tail, 1-tail)
+    # Interleave stencils to preserve query order for tiled execution.
+    angles = torch.stack([longitude, torch.full_like(longitude, n_long/2)], dim=1).flatten()
+    index, weight = _corners(angles, latitude.repeat_interleave(2), query.repeat_interleave(2), n_lat, n_long)
+    blend = torch.stack([gate, 1-gate], dim=1).flatten()
+    return index, (weight * blend).to(dtype), source.repeat_interleave(2)
 
 
 def _projection_table(vij, receiver, distance, cutoff, num_nodes, n_lat, n_long,
@@ -303,22 +359,32 @@ def sphere_projection(vij, receiver, sender, distance, cutoff, num_nodes, n_lat,
     else:
         index, weight = _projection_table(vij, receiver, distance, cutoff, num_nodes, n_lat, n_long,
                                           source, query, averaged)
+    if not torch.compiler.is_compiling() and (recorder := response_recorder.get()) is not None:
+        with torch.enable_grad():
+            frames = edge_spin_frames(vij, receiver, distance, cutoff, num_nodes)
+            local = project_neighbors(vij, frames, source, query)
+            index, weight = recorder.interpolation(index, weight, local, source, query, n_lat, n_long, _bilinear)
     return index, weight, source
 
 
 @dataclass(frozen=True)
 class SpinProjectionRequest:
-    """Symmetric neighbor cap and detached grid interpolation for all spin blocks."""
+    """Symmetric neighbor cap and shared interpolation for all spin blocks."""
 
     max_neighbors: int
     cutoff: float
     n_lat: int
     n_long: int
     num_blocks: int = 1
+    angular_smoothing: float = 0.
+
+    def __post_init__(self):
+        validate_smoothing(self.angular_smoothing)
 
     @property
     def force_cache_key(self):
-        return ("spin_projection", self.max_neighbors, self.cutoff, self.n_lat, self.n_long, self.num_blocks)
+        return ("spin_projection", self.max_neighbors, self.cutoff, self.n_lat, self.n_long, self.num_blocks,
+                self.angular_smoothing)
 
     def prepare(self, ctx):
         return ctx.cached(self.force_cache_key, lambda: self._projection(ctx))
@@ -330,6 +396,10 @@ class SpinProjectionRequest:
 
     def for_step(self, edges, projection, index):
         """Select the same frame sample as an independently evaluated spin step."""
+        if self.angular_smoothing:
+            return edges.cached(("spin_stencil", self.force_cache_key), lambda: _smooth_projection(
+                edges.vec, edges.receiver, edges.dist, self.cutoff, edges.num_nodes,
+                self.n_lat, self.n_long, projection, self.angular_smoothing))
         if not isinstance(projection, _SpinFrameSamples):
             return projection
         return sphere_projection(
@@ -355,6 +425,10 @@ class SpinProjectionRequest:
                 selected = torch.where(mask)[0]
         edges = self.selected_graph(ctx, selected)
         pairs = edges.triplets("path")
+        if self.angular_smoothing:
+            # PreparedTopology can be built outside the coordinate VJP.
+            # Precompute only the discrete indices, never the live weights.
+            return selected, pairs
         if self.num_blocks > 1 and _independent_frames(edges.vec):
             sums = _frame_sums(edges.vec.detach(), edges.dist.detach(), edges.receiver,
                                self.cutoff, ctx.num_nodes, self.num_blocks)

@@ -13,6 +13,8 @@ from typing import Callable, Optional
 import torch
 from torch import Tensor
 
+from ...nn.md_kernels import allow_eager_kernels
+
 
 def triton_kernels_available() -> bool:
     if not torch.cuda.is_available():
@@ -28,11 +30,15 @@ def triton_kernels_available() -> bool:
 def _use_kernel(requested, tensor):
     # Python autograd.Function kernels do not participate in torch.func
     # transforms. The native path also preserves float64 throughout.
+    # Both sparse VJPs scatter contributions from many queries into the
+    # same key/value via unordered atomic adds.
     return (
         requested is not False and tensor.is_cuda
         and tensor.dtype in (torch.float16, torch.bfloat16, torch.float32)
         and not torch.compiler.is_compiling()
         and not torch._C._are_functorch_transforms_active()
+        and not torch.are_deterministic_algorithms_enabled()
+        and allow_eager_kernels()
         and triton_kernels_available()
     )
 

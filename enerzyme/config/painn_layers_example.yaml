@@ -5,7 +5,7 @@
 #
 # Dipoles and polarizabilities: painn_spectra_layers_example.yaml.
 # Enerzymette: set architecture: painn in the resolved config.yaml.
-# This is not the external XPaiNN / XequiNet wrapper.
+# For the optional XequiNet-based stack see xpainn_layers_example.yaml.
 
 Modelhub:
   internal_FFs:

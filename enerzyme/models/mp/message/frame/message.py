@@ -18,7 +18,7 @@ import torch
 from torch import Tensor, nn
 
 from .encoding import init_linears
-from .geometry import reduce_nodes, scalarize
+from .geometry import projection_width, reduce_nodes, scalarize
 
 
 def apply_rope(features: Tensor, rope: Tensor | None) -> Tensor:
@@ -257,8 +257,9 @@ class FrameTransition(nn.Module):
     does not use it unless asked. The AlphaNet default is ``l2``.
     """
 
-    def __init__(self, hidden: int, scalarization: str) -> None:
+    def __init__(self, hidden: int, scalarization: str, projection_smoothing: float = 0.) -> None:
         super().__init__()
+        self.projection_smoothing = projection_width(projection_smoothing)
         if scalarization not in {"l1", "l2", "frame"}:
             raise ValueError(
                 f"scalarization must be 'l1', 'l2', or 'frame', got {scalarization!r}"
@@ -287,7 +288,7 @@ class FrameTransition(nn.Module):
             return vec1.abs().sum(dim=-2)
         if node_frame is None:
             raise ValueError("frame scalarization requires a node frame")
-        projected = scalarize(vec1, node_frame)
+        projected = scalarize(vec1, node_frame, self.projection_smoothing)
         reduced = self.frame_reduce(projected.transpose(-1, -2))
         return reduced.squeeze(-1)
 

@@ -7,7 +7,6 @@ import torch
 from torch import nn
 
 from ..dataflow import Dataflow
-from ..equivariant.e3nn.tools import prune_e3nn_fx
 from ..nn.mlp import _ShiftedSoftplus
 from .bind import _fn, _instrumented, _template, bind_interactions, with_neighbor_scale
 from .lower import lower
@@ -95,7 +94,8 @@ def bind(core, cutoff, name):
             previous, history = tensor, f"history{i}"
         else:
             ops.append(["result", "concat", history, updated])
-    bind_interactions(core, name, spec, ports, bindings, seed=seed, interaction_program="local")
+    bind_interactions(core, name, spec, ports, bindings, seed=seed, interaction_program="local",
+                      boundary=dict(neighbor_scale="scale"))
 
 
 def lower_block(program, inputs, paths):
@@ -109,9 +109,8 @@ def lower_block(program, inputs, paths):
         if op.kind == "linear_no_bias" and (cat := flow.private(op.inputs[0], "concat")):
             columns = tuple(_concat_columns(cat.name, flow))
             program = Edit(replace(cat, kind="concat_many", inputs=columns)).apply(program)
-    fn = lower(program, (*inputs, "_neighbor_scale"), True, bindings=paths)
     # Only the 0e slice of an unpacked product is used by the latent map.
-    return prune_e3nn_fx(fn)
+    return lower(program, (*inputs, "_neighbor_scale"), True, bindings=paths, prune_views=True)
 
 
 def execute(block, state, ctx):

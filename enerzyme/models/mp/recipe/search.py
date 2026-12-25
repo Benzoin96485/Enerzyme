@@ -131,6 +131,18 @@ def _coverage(roots, default, fuse_edges, algebra):
                 yield from bare._group_sites(rule, fuse_edges, algebra, grouped=grouped, split=False)
 
 
+def _endpoints(programs, fuse_edges, projections):
+    reference = Alternative(programs)
+    blocks, sites = {}, []
+    for name, p in programs.items():
+        blocks[name], steps = greedy(p, fuse_edges)
+        sites.extend((f"{name}.{edit.replacement.name}", rule.name) for rule, edit in steps)
+    default = Alternative(blocks, tuple(sites))
+    if projections:
+        default = default.group()
+    return reference, default
+
+
 def enumerate_rewrites(programs, *, fuse_edges, projections, max_variants, algebra=False, search_strategy=None):
     """Include the static plan first, then explore distinct legal alternatives.
 
@@ -140,14 +152,7 @@ def enumerate_rewrites(programs, *, fuse_edges, projections, max_variants, algeb
     """
     max_variants = variant_limit(max_variants)
     strategy = resolve_search_strategy(search_strategy, algebra)
-    reference = Alternative(programs)
-    blocks, sites = {}, []
-    for name, p in programs.items():
-        blocks[name], steps = greedy(p, fuse_edges)
-        sites.extend((f"{name}.{edit.replacement.name}", rule.name) for rule, edit in steps)
-    default = Alternative(blocks, tuple(sites))
-    if projections:
-        default = default.group()
+    reference, default = _endpoints(programs, fuse_edges, projections)
     roots = [reference]
     seen = {reference.identity()}
     emitted = seen.copy()
@@ -254,7 +259,7 @@ def search_inputs(core):
     return core.recipe_spec, programs, core.recipe_plan["fuse_edges"]
 
 
-def explain_rewrites(core, *, max_variants=DEFAULT_MAX_VARIANTS, algebra=False, search_strategy=None):
+def explain_rewrites(core, *, max_variants=DEFAULT_MAX_VARIANTS, algebra=False, search_strategy=None, verify=False):
     """Inspect a built recipe without lowering, timing or installing alternatives."""
     from ..fusion import plan_layers
 
@@ -269,9 +274,16 @@ def explain_rewrites(core, *, max_variants=DEFAULT_MAX_VARIANTS, algebra=False, 
         algebra=algebra,
         search_strategy=strategy,
     )
+    descriptions = [candidate.describe() for candidate in candidates]
+    if verify:
+        from .preservation import verify_alternatives
+
+        proofs = verify_alternatives(reference, candidates, core=core, layers=layers)
+        for description, proof in zip(descriptions, proofs, strict=True):
+            description["preservation"] = proof
     return dict(
         strategy=strategy,
         reference=reference.describe(),
-        candidates=[candidate.describe() for candidate in candidates],
+        candidates=descriptions,
         truncated=truncated,
     )

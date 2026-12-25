@@ -47,7 +47,7 @@ Quantum chemistry outputs are often **energy gradients** :math:`\nabla E`, while
     transforms:
         negative_gradient: true
 
-when :code:`Fa` targets in the dataset are raw QC gradients. TeraChem parsers (e.g. :code:`scripts/picklizer.py`) may already convert gradient units from Ha/Bohr to Ha/Angstrom; still apply the sign flip if needed.
+when :code:`Fa` targets in the dataset are raw QC gradients. :code:`enerzyme collect-terachem` converts gradient units from Ha/Bohr to Ha/Angstrom and preserves the gradient sign.
 
 Loss and metric weights
 -----------------------

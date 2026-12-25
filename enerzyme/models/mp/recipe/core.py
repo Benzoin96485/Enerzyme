@@ -635,12 +635,14 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
         elif backend == "quaternion":
             from .focus import quaternion_request
 
-            frame = quaternion_request(sphere, spec["edge_convention"] == "swap")
+            frame = quaternion_request(sphere, spec["edge_convention"] == "swap",
+                                       spec.get("inverse_rescale", "retained"))
             rotation = frame.backend
         else:
             from ..equivariant import WignerD
 
-            rotation = WignerD(sphere.mmax, sphere.lmax, wigner_type=backend)
+            rotation = WignerD(sphere.mmax, sphere.lmax, wigner_type=backend,
+                               rotation_type=spec.get("rotation_type", "quaternion"))
         if frame is None:
             frame = RotationRequest(sphere.lmax, rotation, sphere.mmax, sphere.edge_sign, "edge_rot_mat")
     calls = Counter(spec["schedule"])
@@ -866,10 +868,6 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
         steps = sum("spin_frame" in blocks[index].fixed_inputs for index in schedule)
         embedding.spin = request(spec, steps)
         requires = replace(requires, topology=(*requires.topology, embedding.spin))
-    if "biknn" in spec:
-        # A recipe with only local attention needs no all-pairs radial bias.
-        embedding.graph_params.use_node_path = "sinc_attention" in kinds
-        embedding.graph_params.use_freq_mask &= "slot_attention" in kinds
     if embedding.isolated_references and source == "x":
         from .isolated import isolated_nodes, isolated_shift
 
@@ -908,8 +906,13 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
         or any(op.kind in ("mps_phase", "gated_mlp", "residual_stack", "residual_mlp") and op.literal.get("dropout")
                for op in operations),
         **guards,
-        is_parity=sphere is None and "irreps_so3_harmonics" not in kinds
-        and not (directional_slots or component_norm),
+        # A scalar channel in an SO(3) program can carry a signed volume.
+        is_parity=(
+            spec.get("equivariance_group", "O(3)") == "O(3)"
+            and sphere is None
+            and "irreps_so3_harmonics" not in kinds
+            and not (directional_slots or component_norm)
+        ),
         dim_embedding=spec["channels"],
         **({"dim_edge": _width(edge_width, spec["channels"])} if edge_width is not None else {}),
         **({"shallow_ensemble_size": head.ensemble_size, "output_mode": "direct"} if readout else {}),
@@ -940,6 +943,8 @@ def build_recipe(spec, *, optimize=True, fuse_edges=True, use_cartesian=False) -
                     "multipoles",
                     "sphc",
                     "sphere_backend",
+                    "rotation_type",
+                    "inverse_rescale",
                     "sphere_channels",
                     "harmonics_sign",
                     "normalize_harmonics",

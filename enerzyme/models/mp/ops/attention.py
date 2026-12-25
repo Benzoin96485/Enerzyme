@@ -86,6 +86,7 @@ def attention_weights(
     graph_softmax: nn.Module | None = None,
     src_weight: Tensor | None = None,
     edge_mask: Tensor | None = None,
+    preserve_fp64: bool = False,
 ) -> Tensor:
     """Convert edge logits into weights using the selected receiver convention.
 
@@ -94,7 +95,8 @@ def attention_weights(
     before dropout and repeats the cutoff after normalization. Its optional
     GraphSoftmax module owns softcap, epsilon and exponential dropout.
     Softplus applies the Flash gate without normalization. DPA4 uses the
-    original FP32 envelope rule with a raw learned null bias per focus/head.
+    original FP32 envelope rule with a raw learned null bias per focus/head
+    unless a precision policy retains double inputs.
     """
     if logits.ndim < 2:
         raise ValueError("Attention logits require edge and head axes")
@@ -109,7 +111,7 @@ def attention_weights(
         fields = logits.unsqueeze(1) if logits.ndim == 2 else logits
         weights = segment_envelope_gated_softmax(
             fields, cutoff, receiver, num_nodes, null_mass, eps=1e-6 if eps is None else eps,
-            src_weight=src_weight, edge_mask=edge_mask, ordered_sum=ordered_sum,
+            src_weight=src_weight, edge_mask=edge_mask, ordered_sum=ordered_sum, preserve_fp64=preserve_fp64,
         )
         return weights.reshape_as(logits)
     if logits.ndim != 2:

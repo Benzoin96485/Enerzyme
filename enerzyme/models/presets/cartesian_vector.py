@@ -359,6 +359,7 @@ def leftnet(
     num_layers: int = 4,
     fte_scalarization: str = "l2",
     eps: float = 1e-10,
+    projection_smoothing: float = 0.,
 ) -> ComposableCore:
     from ..mp.message.frame import CartesianMessage, FrameBlock, FrameEmbed, FrameTransition
 
@@ -375,9 +376,11 @@ def leftnet(
             f"fte_scalarization must be 'l2' or 'frame', got {fte_scalarization!r}"
         )
 
-    embed = FrameEmbed(dim_embedding, num_rbf, cutoff_sr, fte_scalarization, eps)
+    embed = FrameEmbed(dim_embedding, num_rbf, cutoff_sr, fte_scalarization, eps,
+                       projection_smoothing=projection_smoothing)
     messages = [CartesianMessage(dim_embedding, num_rbf) for _ in range(num_layers)]
-    blocks = [FrameBlock(message, FrameTransition(dim_embedding, fte_scalarization)) for message in messages]
+    blocks = [FrameBlock(message, FrameTransition(dim_embedding, fte_scalarization, projection_smoothing))
+              for message in messages]
     return ComposableCore(
         embed, blocks, FeatureHead(equi_field="atom_vector_feature"), GraphRequires(optional_fields=("N",)),
         positional_fields=_VECTOR_INPUTS + ("Ra", "batch_seg", "cutoff_values_sr"),
@@ -402,6 +405,7 @@ def alphanet(
     reduce_mode: str = "sum",
     fte_scalarization: str = "l2",
     eps: float = 1e-10,
+    projection_smoothing: float = 0.,
 ) -> ComposableCore:
     import torch
     from ..mp.message.frame import AlphaNetMessage, FrameBlock, FrameEmbed, FrameTransition, QuantumHead
@@ -448,7 +452,8 @@ def alphanet(
             "and is not."
         )
 
-    embed = FrameEmbed(hidden, num_rbf, cutoff_sr, fte_scalarization, eps, quantum=True)
+    embed = FrameEmbed(hidden, num_rbf, cutoff_sr, fte_scalarization, eps, quantum=True,
+                       projection_smoothing=projection_smoothing)
     messages = [AlphaNetMessage(hidden, num_rbf, hidden_chi, head, mp_chi1, chi2, dropout=has_dropout_flag,
                                 norm_before=has_norm_before_flag, norm_after=has_norm_after_flag, reduce=reduce_mode)
                 for _ in range(layers)]
@@ -547,6 +552,7 @@ def visnet_pima(
     include_self: bool = True,
     activation: object = "silu",
     attn_activation: object = "silu",
+    pima_switch_width: float = 0.0,
 ) -> ComposableCore:
     from ..mp.message.vector import build_attention_stack, edge_attention_step
     from ..mp.nonlocal_ import PIMABlock
@@ -561,7 +567,7 @@ def visnet_pima(
     )
     blocks = [FnBlock(layer, edge_attention_step) for layer in layers]
     blocks.append(PIMABlock(dim_embedding, ind_num_layers, cutoff_lr, pima_charge_charge,
-                            vecnorm_type, trainable_vecnorm, pima_backend))
+                            vecnorm_type, trainable_vecnorm, pima_backend, pima_switch_width))
     return ComposableCore(
         embed, blocks, head, GraphRequires(optional_fields=("atom_vector_embedding",)),
         builder=build_attention_stack,

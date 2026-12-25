@@ -9,6 +9,7 @@ from itertools import islice
 
 import torch
 
+from ..layers.drude import DrudeEnergyLayer
 from ..layers.electrostatics import ChargeConservationLayer
 from ..layers.reduce import EdgeEnergyReduceLayer, EnergyReduceLayer
 from .calibration import (
@@ -29,6 +30,7 @@ _FIELDS = {
     EnergyReduceLayer: "Ea",
     ChargeConservationLayer: "Qa",
     EdgeEnergyReduceLayer: "Eij",
+    DrudeEnergyLayer: None,  # Internal pair reduction with no external affine producer.
 }
 
 
@@ -95,7 +97,7 @@ def _choices(model):
         options = []
         if layer.accumulation_precision == "native":
             options.append(_Region(i, ()))
-        if type(layer) is not EdgeEnergyReduceLayer:
+        if _FIELDS[type(layer)] in ("Ea", "Qa"):
             sources = []
             for j in affine_sources(layers[:i], layer, _FIELDS[type(layer)]):
                 if not private(layers[j]):

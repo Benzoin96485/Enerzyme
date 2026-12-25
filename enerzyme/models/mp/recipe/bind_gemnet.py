@@ -82,12 +82,14 @@ def _views(core):
                 continue
             cutoff, limit = view
             edges[role] = dict(cutoff=cutoff, limit=limit)
+            if request.symmetric_neighbors:
+                edges[role]["limit_mode"] = "symmetric" if role == "main" else "include_ties"
             if cutoff not in sources:
                 sources[cutoff] = role + "_radial"
                 radial.append(dict(name=sources[cutoff], width=embed.num_rbf))
             if sources[cutoff] != "rbf":
                 edges[role]["radial"] = sources[cutoff]
-        edges["main"]["mirror"] = True
+        edges["main"]["reverse" if request.symmetric_neighbors else "mirror"] = True
         if request.use_a2e:
             angles["a2e"] = dict(source="aux", target="main", degrees=orders)
         if request.use_e2a:

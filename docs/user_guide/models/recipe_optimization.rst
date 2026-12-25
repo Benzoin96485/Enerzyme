@@ -71,7 +71,7 @@ rewrites in the ``filter`` block.
 
    spec=enerzyme/config/recipes/species_filter.yaml
    python -m enerzyme.models.mp.recipe "$spec"
-   python -m scripts.bench_recipe "$spec" --edge-fusion --device cpu --dtype float64
+   python -m scripts.benchmarks.compiler.bench_recipe "$spec" --edge-fusion --device cpu --dtype float64
 
 * ``species_projection`` splits the first linear map on a concatenation of
   ``rbf`` and one or more ``species`` lookups. The compiler projects each
@@ -128,7 +128,7 @@ collect measurements for the filter, run the following command.
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --recipe "$spec" --device cpu \
+   enerzyme calibrate --recipe "$spec" --device cpu \
        --hcg-frame 0 --holdout 3 6 --mode train --expected-calls 10000 \
        --repeats 6 --replay --out local.json
 
@@ -156,7 +156,7 @@ with the named GRACE preset and its usual parameters.
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --only grace --block-backend recipe \
+   enerzyme calibrate --only grace --block-backend recipe \
        --device cpu --dtype float64 --atoms 64 --algebra --repeats 10 \
        --expected-calls 500 --replay --holdout-seeds 81 102 941 --out grace.json
 
@@ -210,7 +210,7 @@ To compare search orders on the same model, run the following commands.
 .. code-block:: bash
 
    for order in breadth_first coverage; do
-     python -m scripts.calibrate_layers --only et --block-backend recipe \
+     enerzyme calibrate --only et --block-backend recipe \
        --algebra --search-strategy "$order" --max-variants 8 \
        --atoms 16 --mode train --repeats 8 --expected-calls 1000 \
        --replay --holdout-seeds 33 26 --out "$order.json"
@@ -298,7 +298,7 @@ can use them without naming an architecture.
 
    spec=enerzyme/config/recipe_cace_ethanol.yaml
    python -m enerzyme.models.mp.recipe "$spec" --variants --algebra
-   python -m scripts.calibrate_layers --recipe "$spec" --atoms 64 --mode train \
+   enerzyme calibrate --recipe "$spec" --atoms 64 --mode train \
        --algebra --repeats 7 --expected-calls 1000 --replay --out local.json
 
 The ``grid_after_concat`` alternative concatenates two coefficient arrays
@@ -335,7 +335,7 @@ the default 32 MiB budget. To evaluate a larger budget locally, run
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --recipe enerzyme/config/recipe_spinconv.yaml \
+   enerzyme calibrate --recipe enerzyme/config/recipe_spinconv.yaml \
        --atoms 32 --device cuda --mode train --algebra --workspace-mib 512 \
        --repeats 7 --expected-calls 256 --replay --out spin.json
 
@@ -346,7 +346,7 @@ initial edge gate and the gates in every interaction, run
 
 .. code-block:: bash
 
-   python -m scripts.calibrate_layers --only spinconv --block-backend recipe \
+   enerzyme calibrate --only spinconv --block-backend recipe \
        --atoms 16 --device cpu --mode train --algebra --workspace-mib 128 \
        --reference float64 --repeats 8 --expected-calls 1000 --replay --out spin-bound.json
 
@@ -370,7 +370,7 @@ E2Former-V2. Calibrate them on the target device and workload.
 
    spec=enerzyme/config/recipe_e2former_lsr.yaml
    python -m enerzyme.models.mp.recipe "$spec" --variants --algebra
-   python -m scripts.calibrate_layers --recipe "$spec" --atoms 32 --mode train \
+   enerzyme calibrate --recipe "$spec" --atoms 32 --mode train \
        --algebra --repeats 5 --replay --out local.json
 
 The ``prune_irreps_sum`` alternative omits terms with no allowed input
@@ -387,7 +387,7 @@ Inspect the full search before choosing a calibration budget.
 
    spec=enerzyme/config/recipe_equiformer.yaml
    python -m enerzyme.models.mp.recipe "$spec" --variants --algebra --max-variants 128
-   python -m scripts.calibrate_layers --recipe "$spec" --atoms 32 --mode train \
+   enerzyme calibrate --recipe "$spec" --atoms 32 --mode train \
        --max-variants 16 --algebra --repeats 5 --replay --out local.json
 
 The ``scaled_transport_sum`` alternative recognizes a uniformly scaled
@@ -410,11 +410,11 @@ in local coordinates, halving the channels in the inverse rotation.
    for search in graph algebra; do
        flag=""
        if [ "$search" = algebra ]; then flag="--algebra"; fi
-       python -m scripts.calibrate_layers --recipe "$spec" $flag --max-variants 64 \
+       enerzyme calibrate --recipe "$spec" $flag --max-variants 64 \
            --atoms 24 --device cpu --dtype float64 --mode train --expected-calls 10000 \
            --repeats 6 --replay --out "$search.json"
    done
-   python -m scripts.bench_recipe_algebra --pair graph.json algebra.json \
+   python -m scripts.benchmarks.compiler.bench_recipe_algebra --pair graph.json algebra.json \
        --repeats 16 --out comparison.json
 
 The example has 47 expanded candidates. The comparison reconstructs the
@@ -472,7 +472,7 @@ can change floating-point summation order. Measure the actual speedup on your de
 The plan records port types, graph requirements, schedule, rewrites and
 parameter paths. Keep the recipe with the checkpoint. Loading native
 architecture weights requires an explicit mapping, as in
-``test/test_recipe.py``. The current vocabulary covers fixed schedules
+``test/recipes/test_recipe.py``. The current vocabulary covers fixed schedules
 over a short-range graph and its subsets. Arbitrary loops, independent
 long-range graphs and self-consistent solvers still require dedicated modules.
 
@@ -513,9 +513,9 @@ The force-loss case also differentiates the loss with respect to weights.
 
 .. code-block:: bash
 
-   python -m scripts.bench_recipe enerzyme/config/recipes/hybrid.yaml --width 128
-   python -m scripts.bench_recipe enerzyme/config/recipes/hybrid.yaml --width 128 --device cuda --atoms 512 --degree 32
-   python -m scripts.bench_recipe enerzyme/config/recipes/equivariant_attention.yaml --native-v3 --device cuda --dtype float32 --atoms 512 --degree 48 --reps 10
+   python -m scripts.benchmarks.compiler.bench_recipe enerzyme/config/recipes/hybrid.yaml --width 128
+   python -m scripts.benchmarks.compiler.bench_recipe enerzyme/config/recipes/hybrid.yaml --width 128 --device cuda --atoms 512 --degree 32
+   python -m scripts.benchmarks.compiler.bench_recipe enerzyme/config/recipes/equivariant_attention.yaml --native-v3 --device cuda --dtype float32 --atoms 512 --degree 48 --reps 10
 
 Add ``--edge-fusion`` to compare against the previously optimized plan.
 With ``--native-ops`` both models retain their native V3 layers and the
@@ -528,6 +528,6 @@ The neighbor list is constructed outside the timed calls.
 .. code-block:: bash
 
    spec=enerzyme/config/recipes/equivariant_attention.yaml
-   python -m scripts.bench_recipe "$spec" --native-v3 --edge-fusion --device cuda --dtype float32 --atoms 512 --degree 48 --reps 10
-   python -m scripts.bench_recipe "$spec" --native-ops --cartesian --device cuda --dtype float32 --hcg-frame 0 --reps 8
-   python -m scripts.bench_recipe "$spec" --native-v2 --device cuda --dtype float32 --hcg-frame 0 --reps 8
+   python -m scripts.benchmarks.compiler.bench_recipe "$spec" --native-v3 --edge-fusion --device cuda --dtype float32 --atoms 512 --degree 48 --reps 10
+   python -m scripts.benchmarks.compiler.bench_recipe "$spec" --native-ops --cartesian --device cuda --dtype float32 --hcg-frame 0 --reps 8
+   python -m scripts.benchmarks.compiler.bench_recipe "$spec" --native-v2 --device cuda --dtype float32 --hcg-frame 0 --reps 8

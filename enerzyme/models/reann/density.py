@@ -49,6 +49,27 @@ def angular_channel_count(lmax: int) -> int:
     return (3 ** (int(lmax) + 1) - 1) // 2
 
 
+def packed_power_tables(lmax):
+    """Ordered representatives, multinomial counts and degrees for symmetric powers."""
+    from itertools import combinations_with_replacement
+    from ..mp.equivariant.body_order import multinomial
+
+    # Products differing only by an axis permutation transform together and
+    # all subsequent orbital messages are linear in those products. Keep
+    # one representative, scaled by sqrt(multiplicity) before the final norm.
+    representatives, multiplicities, shells = [], [], []
+    for degree in range(lmax + 1):
+        offset = (3 ** degree - 1) // 2
+        for axes in combinations_with_replacement(range(3), degree):
+            index = 0
+            for axis in axes:
+                index = 3 * index + axis
+            representatives.append(offset + index)
+            multiplicities.append(multinomial(axes.count(0), axes.count(1), axes.count(2)))
+            shells.append(degree)
+    return tuple(torch.tensor(v) for v in (representatives, multiplicities, shells))
+
+
 def angular_momentum_index(lmax: int, device: torch.device | None = None) -> Tensor:
     """Shell index of every Cartesian channel. Shape ``[n_angular]``."""
     chunks = []

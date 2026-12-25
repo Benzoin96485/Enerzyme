@@ -55,24 +55,84 @@ def spherical_bessel_normalizer(zeros: np.ndarray) -> np.ndarray:
     return np.sqrt(2.0) / np.abs(j_next)
 
 
+def _series_coefficients(order: int, double: bool) -> list[float]:
+    """Coefficients of j_l(r u)/u^l in u^2, r = max(1, l)."""
+    radius = max(1, order)
+    scale = 1.
+    for ell in range(1, order + 1):
+        scale *= radius / (2 * ell + 1)
+    coefficients = [scale]
+    for k in range(1, order + (12 if double else 7)):
+        coefficients.append(-coefficients[-1] * radius**2 / (2 * k * (2 * order + 2 * k + 1)))
+    return coefficients
+
+
+def _series(order: int, square: Tensor) -> Tensor:
+    # Horner in u^2 keeps coefficients representable in float32.
+    coefficients = _series_coefficients(order, square.dtype == torch.float64)
+    value = coefficients[-1]
+    for coefficient in reversed(coefficients[:-1]):
+        value = value * square + coefficient
+    return value
+
+
+def spherical_j0_squared(square: Tensor) -> Tensor:
+    """Evaluate sin(sqrt(s))/sqrt(s) from s >= 0, smooth through coincident sites."""
+    small = square < 1
+    safe = square.masked_fill(small, 1.).sqrt()
+    inner = _series(0, square.masked_fill(~small, 0.))
+    return torch.where(small, inner, safe.sin() / safe)
+
+
+def _inner_bessel(order: int, x: Tensor) -> Tensor:
+    """Evaluate the regular solution on |x| < max(1, order), including x=0."""
+    radius = max(1, order)
+    u = x / radius
+    if order <= 8:
+        value = _series(order, u * u)
+        return value * u.pow(order) if order else value
+
+    # For high orders the series cancels near the turning point. Run
+    # Miller's recurrence on F_l = (2l+1)!! j_l(x) / x^l instead. This
+    # form never divides by x. Normalize using sin^2(x) + cos^2(x) = 1,
+    # so a zero of j_0 does not introduce a pole in the derivative.
+    scale = 1.
+    for ell in range(1, order + 1):
+        scale *= radius / (2 * ell + 1)
+    square = x * x
+    higher, current = 0., 1.
+    for ell in range(order + 18 + order // 4, 0, -1):
+        if ell == order:
+            target = current
+        lower = current - square * (1. / ((2 * ell + 1) * (2 * ell + 3))) * higher
+        higher, current = current, lower
+    norm = (square * current.square() + (current - square * higher / 3).square()).sqrt()
+    return u.pow(order) * (target * scale / norm)
+
+
 def spherical_jn(order: int, z: Tensor) -> Tensor:
-    """Differentiable spherical Bessel ``j_n(z)`` (recurrence, same as scipy)."""
-    small = z.abs() < 1e-8
-    j0 = torch.where(small, torch.ones_like(z), torch.sin(z) / z)
-    if order == 0:
-        return j0
-    j1 = torch.where(
-        small,
-        z / 3.0,
-        torch.sin(z) / (z * z) - torch.cos(z) / z,
-    )
-    if order == 1:
-        return j1
-    jm2, jm1 = j0, j1
-    for ell in range(1, order):
-        jl = (2 * ell + 1) / z.clamp(min=1e-12) * jm1 - jm2
-        jm2, jm1 = jm1, jl
-    return jm1
+    """Differentiable real spherical Bessel function for non-negative orders."""
+    if order < 0:
+        raise ValueError("Spherical Bessel order must be non-negative.")
+    if not z.is_floating_point():
+        z = z.to(torch.get_default_dtype())
+    dtype = z.dtype
+    if dtype in (torch.float16, torch.bfloat16):
+        z = z.float()
+    # Upward recurrence amplifies cancellation below the turning point.
+    # Mask *before* division and powers: a NaN in either inactive branch
+    # can poison both forces and their derivatives through torch.where.
+    small = z.abs() < max(1, order)
+    r = z.masked_fill(small, 1.)
+    sine = torch.sin(r)
+    regular = sine / r
+    if order:
+        prev, regular = regular, sine / (r * r) - torch.cos(r) / r
+        for ell in range(1, order):
+            prev, regular = regular, (2 * ell + 1) / r * regular - prev
+
+    inner = _inner_bessel(order, z.masked_fill(~small, 0.))
+    return torch.where(small, inner, regular).to(dtype)
 
 
 def real_sph_harm_l0(degree: int, angle: Tensor) -> Tensor:

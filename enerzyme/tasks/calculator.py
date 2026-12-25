@@ -477,5 +477,5 @@ def get_calculator(model_dir: str, device: str="cuda", dtype: str="float64", mod
                 external_calculator_config=external_calculator_config
             )
             calculator.freeze_inference_weights()
-            break
-    return calculator
+            return calculator
+    raise ValueError("The model configuration has no active force field.")

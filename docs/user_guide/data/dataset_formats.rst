@@ -63,20 +63,25 @@ a fallback for legacy databases without schema.
 TeraChem to pickle
 ------------------
 
-:code:`scripts/picklizer.py` groups TeraChem outputs. From the repository root, put
-:code:`scripts/` on :code:`sys.path` (it is not an installable package):
+Use :code:`enerzyme collect-terachem` with a JSON manifest as shown in
+:doc:`/getting_started/preparing_dataset`. The reader expects one XYZ
+structure per coordinate file and the same label keys throughout.
+
+* `grad` contains the energy in field 7 of line 2 and the gradient in
+  columns 2 to 4 from line 3. The output is in Ha and Ha/Å.
+* `energy` takes the energy from field 1 of line 2.
+* `chrg` uses column 5. `dipole` uses three values in Debye on line 6,
+  converted to eÅ. Check that your output format matches before training.
+
+For Python callers, paths in the file groups are relative to the working
+directory. This example reads only coordinates, energy and gradients.
 
 .. code-block:: python
 
-    import sys
-    from pathlib import Path
+    from enerzyme.data.terachem import picklizer
 
-    sys.path.insert(0, str(Path("scripts").resolve()))
-    from picklizer import picklizer
-
-    picklizer(file_lists, output="dataset.pkl", flavor="terachem", provide_Q=-1)
-
-Each :code:`file_lists` entry maps keys :code:`coord`, :code:`grad`, :code:`chrg`, :code:`dipole` to file paths. Gradients are converted from Ha/Bohr to Ha/Angstrom in the parser.
+    groups = [{"coord": "run001/structure.xyz", "grad": "run001/grad.xyz"}]
+    picklizer(groups, output="dataset.pkl", use_chrg=False, use_dipole=False)
 
 Merging labeled data
 --------------------

@@ -101,7 +101,8 @@ def bind(core, cutoff, name):
         return _FocusStep(block.module, block._fn) if isinstance(block, FnBlock) else block
 
     bindings = {key: paths.copy() for key in ports}
-    bind_interactions(core, name, spec, ports, bindings, seed=seed, head=head, prepare=prepare)
+    boundary = dict(smooth_direction="smooth_edge_direction", gram_tables="readout") if name == "dpa4c" else None
+    bind_interactions(core, name, spec, ports, bindings, seed=seed, head=head, prepare=prepare, boundary=boundary)
     core._joint_cpu_force_inference = True
     core._joint_cuda_force_inference = True
     if name == "dpa4":
@@ -134,7 +135,7 @@ class _FocusStep(FnBlock):
         cache = state.aux["edge_cache"]
         conv = self.module.so2_conv
         rotation = cache.D_full.index_select(1, conv.coeff_index_m)
-        inverse = cache.Dt_full.index_select(2, conv.coeff_index_m) * conv.inv_rescale_full[None, :, None]
+        inverse = cache.Dt_full.index_select(2, conv.coeff_index_m) * conv.inverse_gain[None, :, None]
         (value,) = _fn(self, ctx)(
             self,
             extra=(state.equi.squeeze(2), state.edge),

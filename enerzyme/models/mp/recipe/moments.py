@@ -10,6 +10,7 @@ LITERAL = {"irreps_norm": 1, "irreps_shifted_layer_norm": 1}
 
 def infer(kind, args, opt):
     import math
+    from ..equivariant.e3nn.moments import valid_smoothing
     from .irreps import _layout
 
     a = args[0]
@@ -27,17 +28,19 @@ def infer(kind, args, opt):
         _require(args[1] == a, "irreps_dot needs matching layouts on the same domain")
         return [scalar], None
     _require(
-        isinstance(opt, dict) and set(opt) <= {"component_shift", "offset"}
+        isinstance(opt, dict) and set(opt) <= {"component_shift", "offset", "smoothing"}
         and all(type(x) in (int, float) and math.isfinite(x) for x in opt.values()),
-        f"{kind} accepts finite component_shift and offset",
+        f"{kind} accepts finite component_shift, offset and smoothing",
     )
+    _require("smoothing" not in opt or valid_smoothing(opt["smoothing"]),
+             f"{kind} smoothing needs a positive radius with a finite normal float32 square")
     return [scalar if kind == "irreps_norm" else a], opt
 
 
 class ShiftedLayerNorm(torch.nn.Module):
     """Center even scalars, then normalize all copies jointly by their shifted RMS norm."""
 
-    def __init__(self, layout, component_shift=0.0, offset=0.0):
+    def __init__(self, layout, component_shift=0.0, offset=0.0, smoothing=None):
         super().__init__()
         from e3nn import o3
 
@@ -47,24 +50,17 @@ class ShiftedLayerNorm(torch.nn.Module):
         self.register_buffer("scalar_index", torch.tensor(indices, dtype=torch.long), persistent=False)
         self.affine_weight = torch.nn.Parameter(torch.ones(layout.num_irreps))
         self.affine_bias = torch.nn.Parameter(torch.zeros(len(indices)))
-        self.norm = prune_e3nn_fx(o3.Norm(layout))
+        self.norm = prune_e3nn_fx(o3.Norm(layout, squared=smoothing is not None and not offset))
+        self.smoothing = smoothing
         self.scale = prune_e3nn_fx(o3.ElementwiseTensorProduct(layout, f"{layout.num_irreps}x0e"))
         self.component_shift = component_shift
         self.offset = offset
 
     def forward(self, x):
-        idx = self.scalar_index
-        if idx.numel():
-            scalars = x.index_select(1, idx)
-            x = x.index_add(1, idx, -scalars.mean(1, keepdim=True).expand_as(scalars))
-        lengths = self.norm(x + self.component_shift) + self.offset
-        mean_square = lengths.square().mean(1, keepdim=True)
-        # The optional shifts can both be zero. Leave a zero-norm row
-        # unscaled and keep its derivatives finite through the square root.
-        safe = torch.where(mean_square == 0, torch.ones_like(mean_square), mean_square)
-        normalized = x * safe.sqrt().reciprocal()
-        scaled = self.scale(normalized, self.affine_weight.unsqueeze(0))
-        return scaled.index_add(1, idx, self.affine_bias.expand(x.shape[0], -1))
+        from ..equivariant.e3nn.moments import normalize_copies
+
+        return normalize_copies(x, self.scalar_index, self.norm, self.scale, self.affine_weight,
+                                self.affine_bias, self.smoothing, self.component_shift, self.offset)
 
 
 def emit(graph, module, op, inputs, args):
@@ -93,7 +89,12 @@ def emit(graph, module, op, inputs, args):
         x = inputs[0]
         if shift := op.literal.get("component_shift"):
             x = graph.call_function(torch.add, (x, shift))
-        result = module(lambda: prune_e3nn_fx(o3.Norm(layout)), x)
+        smoothing = op.literal.get("smoothing")
+        result = module(lambda: prune_e3nn_fx(o3.Norm(layout, squared=smoothing is not None)), x)
+        if smoothing is not None:
+            from ..equivariant.e3nn.moments import smooth_sqrt
+
+            result = graph.call_function(smooth_sqrt, (result, smoothing))
         if offset := op.literal.get("offset"):
             result = graph.call_function(torch.add, (result, offset))
         return result

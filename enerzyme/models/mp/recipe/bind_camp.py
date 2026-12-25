@@ -139,6 +139,6 @@ def bind(core, cutoff, name):
     spec = dict(schema=2, channels=core.dim_embedding, num_rbf=core.num_rbf, cutoff=cutoff,
                 edge_convention="receiver_i", vectors=False, output_mode="layers", state=state,
                 blocks=bodies, schedule=list(bodies))
-    bind_interactions(core, name, spec, ports, bindings, seed={})
+    bind_interactions(core, name, spec, ports, bindings, seed={}, boundary=dict(ordered_dyads="bond_vector"))
     core._joint_cpu_force_inference = True
     core._joint_cuda_force_inference = True

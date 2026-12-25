@@ -5,8 +5,15 @@ parity tests of Enerzyme's EquiformerV2 Core / SO(2) attention blocks.
 
 - Pin: see `COMMIT_SHA` (main at vendor time)
 - Source tree: `nets/equiformer_v2/`
-- Local adaptations: `so3.py` renamed to `eqv2_so3.py` so pytest can load this
-  fixture without colliding with `escn_upstream/so3.py` on `sys.path`.
+- Local adaptations include renaming `so3.py` to `eqv2_so3.py`, adjusting
+  local imports for isolated loading and loading the pinned `Jd.pt` on CPU
+  in `wigner.py`. Preserve these changes when refreshing the fixture.
+
+Run `python -m scripts.audits.check_equiformer_v2_grid` from the source
+root to check the sampled activation and its input gradient. The optional
+ethanol control uses the two upstream blocks with Enerzyme's differentiable
+rotation matrices, embedding and energy readout. The original OC20 force
+head is outside the scope of this test.
 
 Do **not** use this fixture as a production dependency. Refresh:
 

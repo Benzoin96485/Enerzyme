@@ -10,7 +10,7 @@ construction_lock = RLock()
 IRREPS_PRESETS = frozenset({"mace", "botnet", "nequip", "equflash", "eqnorm", "nequix", "mace_polar"})
 
 # These presets have CPU Inductor checks in test/fixtures/e3nn_codegen_cpu.json
-# or test/test_e3nn_codegen.py. Others can opt in to dual dispatch.
+# or test/compiler/test_e3nn_codegen.py. Others can opt in to dual dispatch.
 DEFAULT_DUAL_PRESETS = (IRREPS_PRESETS - {"equflash"}) | {"allegro", "equflashv2"}
 
 

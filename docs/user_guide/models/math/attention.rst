@@ -163,3 +163,27 @@ that block rotation and :math:`w_g` for the quadrature weight.
 This linear contraction has no softmax denominator. Translating the
 whole molecule adds the same rotation to both factors, leaving the dot
 product unchanged.
+
+The default ``integration: lebedev`` uses finitely many fixed directions.
+At nonzero frequency the sum can distinguish two rotations, even in
+exact arithmetic. With ``integration: isotropic`` the scalar operator
+averages over the entire unit sphere. Write :math:`q_{ip}, k_{ip}` for
+the two channels of pair :math:`p`, and :math:`r_{ij}=\|R_i-R_j\|`.
+The odd sine term vanishes and the cosine average is radial.
+
+.. math::
+
+   j_0(t)=\frac12\int_{-1}^{1}\cos(tu)\,du
+         =\frac{\sin t}{t},\qquad j_0(0)=1,
+   \quad
+   y_i=\frac1{\sqrt d}\sum_{j\in G} v_j
+       \sum_{p=1}^{d/2} (q_{ip}^\top k_{jp})\,j_0(\theta_p r_{ij}).
+
+For :math:`s=(\theta_p r_{ij})^2<1`, evaluate
+:math:`\sum_{k=0}^{K-1}(-s)^k/(2k+1)!` with :math:`K=12` in FP64 and
+:math:`K=7` otherwise. Its derivative at the origin is :math:`-1/6`
+with respect to :math:`s`. Using squared distances keeps self terms
+finite in coordinate and force derivatives. The interval evaluator
+replays the FP64 coefficients and requires a definite open branch at
+:math:`s=1`. The angular average preserves rotations and reflections
+in real arithmetic. Finite-precision execution still incurs rounding.

@@ -99,6 +99,9 @@ def bind(core, cutoff, name):
     spec = _template(name)
     spec.update(channels=embed.width, num_rbf=embed.num_rbf, cutoff=embed.cutoff)
     spec["local_frame"]["eps"] = embed.eps
+    if embed.lse.projection_smoothing:
+        pair = next(op for op in spec["blocks"]["environment"]["ops"] if op[1] == "frame_pair")
+        pair[-1]["projection_smoothing"] = embed.lse.projection_smoothing
     seed = dict(
         basis="radial.net.0", hidden="radial.net.1", filter="radial.net.2",
         projected="lse.structure.mix.0", activated="lse.structure.mix.1", pair="lse.lin",
@@ -115,6 +118,11 @@ def bind(core, cutoff, name):
     if embed.scalarization == "frame":
         length = next(op for op in body["ops"] if op[0] == "length")
         length[1:] = ["frame_reduce", "a", "node_frame"]
+        width = core.blocks[0].transition.projection_smoothing
+        if any(block.transition.projection_smoothing != width for block in core.blocks):
+            raise ValueError("A shared frame recipe needs matching projection_smoothing across blocks.")
+        if width:
+            length.append({"projection_smoothing": width})
         paths["length"] = "transition.frame_reduce"
         inputs.append("node_frame")
 

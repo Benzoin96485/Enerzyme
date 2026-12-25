@@ -10,26 +10,33 @@ import math
 import torch
 from torch import Tensor, nn
 
+from ..basis.envelope import smoothstep_window, validate_switch_width
 from ..block import Block, BlockState
 from ..nn.field_norm import VecLayerNorm
 from ..nn.mlp import xavier_linear
 from ..ops import scatter_sum
 
 
-def multipole_kernel(vij: Tensor, cutoff: float, charges: bool) -> Tensor:
-    """One block per directed pair. Zero-length pairs have no self interaction."""
+def multipole_kernel(vij: Tensor, cutoff: float, charges: bool, switch_width: float = 0.0) -> Tensor:
+    """One block per directed pair, optionally tapered as a whole. Self terms vanish."""
+    switch_width = validate_switch_width(switch_width, cutoff)
     r2 = vij.square().sum(-1, keepdim=True)
     active = (r2 > 0) & (r2 < cutoff * cutoff)
-    inv = torch.where(active, r2, 1.0).rsqrt() * active
+    safe_r2 = torch.where(active, r2, 1.0)
+    inv = safe_r2.rsqrt() * active
     unit = vij * inv
     eye = torch.eye(3, device=vij.device, dtype=vij.dtype)
     dd = (eye - 3 * unit.unsqueeze(-1) * unit.unsqueeze(1)) * inv.pow(3).unsqueeze(-1)
-    if not charges:
-        return dd
-    qd = unit * inv.square()
-    top = torch.cat((inv, qd), dim=1).unsqueeze(1)
-    bottom = torch.cat((-qd.unsqueeze(-1), dd), dim=2)
-    return torch.cat((top, bottom), dim=1)
+    kernel = dd
+    if charges:
+        qd = unit * inv.square()
+        top = torch.cat((inv, qd), dim=1).unsqueeze(1)
+        bottom = torch.cat((-qd.unsqueeze(-1), dd), dim=2)
+        kernel = torch.cat((top, bottom), dim=1)
+    if switch_width:
+        window = smoothstep_window(safe_r2.sqrt(), cutoff, switch_width, c3=False)
+        kernel = kernel * window.unsqueeze(-1)
+    return kernel
 
 
 def dense_operator(kernel: Tensor, i: Tensor, j: Tensor, n: int) -> Tensor:
@@ -39,7 +46,7 @@ def dense_operator(kernel: Tensor, i: Tensor, j: Tensor, n: int) -> Tensor:
     return pairs.view(n, n, d, d).transpose(1, 2).reshape(n * d, n * d)
 
 
-def prepare_multipoles(i, j, vij, n, dtype, cutoff, charges, backend):
+def prepare_multipoles(i, j, vij, n, dtype, cutoff, charges, backend, switch_width=0.0):
     """Build a reusable dipole or charge–dipole operator for one geometry."""
     # The same operator serves all response layers and integration. Bound the
     # dense workspace and avoid allocating quadratic storage on sparse graphs.
@@ -57,7 +64,7 @@ def prepare_multipoles(i, j, vij, n, dtype, cutoff, charges, backend):
         # Compact it before any [edges, components, channels] gather.
         keep = (vij.square().sum(-1) < cutoff ** 2).nonzero().flatten()
         i, j, vij = i.index_select(0, keep), j.index_select(0, keep), vij.index_select(0, keep)
-    kernel = multipole_kernel(vij, cutoff, charges)
+    kernel = multipole_kernel(vij, cutoff, charges, switch_width)
     operator = dense_operator(kernel, i, j, n) if dense else kernel
     return operator, i, j
 
@@ -113,7 +120,7 @@ class PIMABlock(Block):
     input_fields = ("idx_i", "idx_j", "vij_lr")
 
     def __init__(self, width, num_layers, cutoff, charges=False, norm="max_min",
-                 trainable=False, backend="auto"):
+                 trainable=False, backend="auto", switch_width=0.0):
         super().__init__()
         if cutoff is None or not math.isfinite(cutoff) or cutoff <= 0:
             raise ValueError("cutoff_lr must be finite and positive")
@@ -122,6 +129,7 @@ class PIMABlock(Block):
         if backend not in ("auto", "dense", "sparse"):
             raise ValueError("pima_backend must be auto, dense or sparse")
         self.cutoff = cutoff
+        self.switch_width = validate_switch_width(switch_width, cutoff)
         self.backend = backend
         self.pole = _projection(width)
         self.charge = _projection(width) if charges else None
@@ -137,7 +145,7 @@ class PIMABlock(Block):
             raise ValueError("PIMA requires the long-range idx_i, idx_j and vij_lr")
         n = x.shape[0]
         operator, i, j = prepare_multipoles(
-            i, j, vij, n, x.dtype, self.cutoff, self.charge is not None, self.backend
+            i, j, vij, n, x.dtype, self.cutoff, self.charge is not None, self.backend, self.switch_width
         )
         if hasattr(self, "fn"):
             from ..recipe.vector_long import polarization_step

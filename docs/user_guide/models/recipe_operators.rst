@@ -478,8 +478,8 @@ I
      - ``[proj, irreps_linear_rs, dw, 32x0e + 16x1e + 8x2e]``
      - :download:`recipe_equiformer.yaml <../../../enerzyme/config/recipe_equiformer.yaml>`
    * - :ref:`irreps_norm <eq-ir-norm>`
-     - ``[length, irreps_norm, v_map, {component_shift: 1.0e-12, offset: -1.0e-06}]``
-     - :download:`recipe_xpainn.yaml <../../../enerzyme/config/recipe_xpainn.yaml>`
+     - ``[lengths, irreps_norm, local, {}]``
+     - :download:`moment_normalization.yaml <../../../enerzyme/config/recipes/moment_normalization.yaml>`
    * - :ref:`irreps_pack <eq-ir-layout>`
      - ``[field, irreps_pack, s, p]``
      - :download:`species_feedback.yaml <../../../enerzyme/config/recipes/species_feedback.yaml>`
@@ -487,8 +487,8 @@ I
      - ``[norm, irreps_rms_norm, x]``
      - :download:`recipe_equflashv2.yaml <../../../enerzyme/config/recipe_equflashv2.yaml>`
    * - :ref:`irreps_scale <eq-ir-gates>`
-     - ``[delta, irreps_scale, u, gate]``
-     - :download:`recipe_xpainn.yaml <../../../enerzyme/config/recipe_xpainn.yaml>`
+     - ``[weighted, irreps_scale, normalized, gates]``
+     - :download:`moment_normalization.yaml <../../../enerzyme/config/recipes/moment_normalization.yaml>`
    * - :ref:`irreps_shifted_layer_norm <eq-ir-norm>`
      - ``[local, irreps_shifted_layer_norm, mapped, {}]``
      - :download:`moment_normalization.yaml <../../../enerzyme/config/recipes/moment_normalization.yaml>`

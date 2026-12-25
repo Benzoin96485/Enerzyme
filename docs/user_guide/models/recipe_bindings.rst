@@ -54,7 +54,7 @@ with stochastic depth and inspect the available rewrites, run
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration equiformer_v3 \
+   enerzyme audit migration equiformer_v3 \
        --core-params '{"num_layers":2,"drop_path_rate":0.2}' \
        --export-template stochastic.yaml --out comparison.json
    python -m enerzyme.models.mp.recipe stochastic.yaml --variants --algebra
@@ -120,7 +120,11 @@ TensorNet2 records every intermediate charge for the native readout.
 The default O(3) update uses the anticommutator. With
 ``equivariance_group: SO(3)`` the ordered ``matrix_product`` can distinguish
 a structure from its mirror image. Standalone recipes using this
-operation must declare the group explicitly.
+operation must declare the group explicitly. When a recipe declares
+``SO(3)``, ``build_recipe`` sets ``core.is_parity`` to ``False`` even if
+the output has a scalar layout. For example, the signed volume in
+:download:`chiral_moment.yaml <../../../enerzyme/config/recipes/chiral_moment.yaml>`
+changes sign under a reflection. The flag describes the Core only.
 
 E2Former checkpoint options
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -148,7 +152,7 @@ one fragment block. Apply the same Core options when loading the checkpoint.
 
 .. code-block:: bash
 
-   python -m scripts.audit_recipe_migration e2former_lsr \
+   enerzyme audit migration e2former_lsr \
        --core-params '{"tp_type":"dot_alpha_small","long_layers":1}' \
        --export-template lsr.yaml --out comparison.json
 

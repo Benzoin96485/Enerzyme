@@ -177,7 +177,8 @@ function above. The normalization is fixed at construction.
    \widehat f(x)=f(x)/\sqrt{\mathbb E_{Z\sim\mathcal N(0,1)} f(Z)^2}.
 
 ``scaled_activation`` uses a fixed gain of about 1.67918 for SiLU and
-1.84671 for sigmoid. ``tempered`` instead learns per-channel :math:`\alpha,\beta`.
+1.84671 for sigmoid. ``tempered`` supports fixed or trainable
+:math:`\alpha,\beta`, shared or per channel.
 For shifted softplus, swish, tanh-like and ReLU-like the maps are
 
 .. math::
@@ -187,7 +188,20 @@ For shifted softplus, swish, tanh-like and ReLU-like the maps are
    \frac{\alpha x}{\sqrt{1+(\beta x)^2}},\quad
    \alpha\,\mathrm{SiLU}(\beta x).
 
-The first expression has limit :math:`\alpha x/2` at zero temperature parameter.
+The first expression has a removable singularity. With :math:`u=\beta x`
+and :math:`|u|<1/16`, the parameterized implementation uses the displayed
+terms of
+
+.. math::
+
+   \alpha x\left(\frac12+\frac u8-\frac{u^3}{192}
+        +\frac{u^5}{2880}-\frac{17u^7}{645120}+O(u^9)\right).
+
+At :math:`\beta=0` this gives :math:`f=\alpha x/2`,
+:math:`\partial_\beta f=\alpha x^2/8` and
+:math:`\partial_\beta\partial_x f=\alpha x/4`. A branch returning only
+the limiting value would lose the temperature derivative. Masking the
+denominator before division also keeps the inactive branch finite.
 
 .. _eq-normalization:
 

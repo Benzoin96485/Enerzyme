@@ -33,8 +33,11 @@ class EnergyReduceLayer(BaseFFLayer):
         dtype = self._public_dtype.dtype if hasattr(self, "_public_dtype") else Ea.dtype
         if promote:
             Ea = Ea.double()
-        for k, v in relevant_input.items():
+        # Field discovery uses sets. Sum additional physical terms in
+        # lexical order so hash randomization cannot change the rounding.
+        for k in sorted(relevant_input):
             if k[0] == "E" and k[-1] == "a" and len(k) > 2:
+                v = relevant_input[k]
                 # Atom is the leading axis; a shared atomic term applies to every head.
                 if Ea.ndim == 2 and v.ndim == 1:
                     v = v.unsqueeze(-1)

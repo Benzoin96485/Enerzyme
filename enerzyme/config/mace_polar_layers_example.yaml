@@ -63,6 +63,7 @@ Modelhub:
                 learnable: true
         - name: PolarField
           params:
+            electrostatics_backend: auto
             density_max_l: 1
             density_smearing_width: 1.5
             field_max_l: 1

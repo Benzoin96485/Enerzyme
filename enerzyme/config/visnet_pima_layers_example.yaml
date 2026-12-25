@@ -2,6 +2,8 @@
 # Supply both directed pairs up to cutoff_lr, e.g. Datahub neighbor_list: full.
 # The paper illustrates 15 Å. For the released Chignolin setup use 100 Å.
 # Set pima_charge_charge to true for charge and dipole interactions.
+# Optional Core parameter pima_switch_width: 1.0 tapers all long-range
+# matrix entries over the last angstrom. Default 0 keeps the hard cutoff.
 Modelhub:
   internal_FFs:
     FF01:

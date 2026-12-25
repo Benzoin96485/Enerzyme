@@ -205,7 +205,37 @@ direct force head). Opt-in :code:`SphereSampleReadout` integrates
 pattern) into any named atomic scalar fields (:code:`Ea`, :code:`Qa`, …); use
 :code:`vector_output_fields: [Fa]` (and omit :code:`Force`) for the paper-style
 direct vector path. See :code:`enerzyme/config/escn_sphere_readout_example.yaml`.
-Do not confuse with :code:`uma_qs` (Meta UMA under :code:`esen/`) or with :code:`esen` (native Fu et al. 2025).
+
+For a spherical field with coefficients :math:`x_{i\ell m}`, the sampled
+head computes
+
+.. math::
+
+   z_{is} = \sum_{\ell,m} Y_{\ell m}(p_s)\,x_{i\ell m}, \qquad
+   E_i = \sum_s w_s h(z_{is}), \qquad
+   v_i = \sum_s w_s g(z_{is})\,p_s .
+
+The original head uses 128 density-scaled Fibonacci points :math:`p_s`
+and uniform weights. To evaluate an alternative quadrature, replace
+the entire ``SphereSampleReadout`` entry in the example with
+
+.. code-block:: yaml
+
+   - name: SphereSampleReadout
+     params:
+       output_fields: [Ea, Qa]
+       head_type: escn_mlp
+       quadrature: lebedev
+       num_sphere_samples: 110
+
+This rule uses unit directions with separate weights and integrates
+polynomials through degree 17. A SiLU head has no general finite bandwidth.
+Its rotation residual can shrink considerably even when the predicted force
+also shifts. Check both on held-out configurations. Keep the original rule
+for old checkpoints. For a controlled experiment, copy the learned
+``scalar_head`` and any ``vector_heads`` into a fresh head and retain its own
+quadrature buffers. The optional vector output has no energy-gradient
+guarantee. The usual ``Force`` layer differentiates the sampled scalar energy.
 
 eSEN
 ----
@@ -224,6 +254,11 @@ applies the paper sphere FFN energy head to :code:`atom_sphere_feature` after an
 **EquiformerV2** Core (it looks up :code:`SO3_grid` on that Core and is **not**
 wired for :code:`EquiformerV3Core` / :code:`E2FormerCore`; use :code:`SimpleReadout`
 with those for now).
+With a single resolution and the default separable V2 activation, the
+degree-zero output of this head is
+:math:`W^{(2)}_0 \operatorname{SiLU}(W_g x_{i00} + b_g) + b^{(2)}`.
+The grid branch only supplies higher degrees here. Grid operations inside
+the Core require independent checks.
 Shared :code:`so3` primitives provide component-normalized
 grids, :code:`mmax < lmax` rotate-back rescale, and EquiformerV3 additions
 (merged LN, SwiGLU-S², :code:`PolynomialEnvelope` / :code:`GraphSoftmax`).
@@ -287,10 +322,12 @@ EquFlashV2
 
 With :code:`architecture: equflashv2`, pre-core layers are :code:`BesselRBF` (``flavor: equflash``, prefactor ``2/cutoff``) and :code:`RandomAtomEmbedding`. :code:`RangeSeparation` with :code:`cutoff_fn: xplor` and :code:`cuton` supplies the same radial window as EquFlash. The Core returns flat :code:`atom_feature`. Energy uses :code:`SimpleReadout` (two bias-free linears when ``activate_hidden: false`` and ``use_bias: false``) → :code:`AtomicAffine` (``order: scale_then_shift``) → :code:`EnergyReduce` → :code:`Force`. Example: :code:`enerzyme/config/equflashv2_layers_example.yaml`.
 
-For bilinear gates spanning multiple non-scalar degrees, set ``copy_major: true``
-in both Core mappings ``nonlinear_kwargs`` and ``ff_nonlinear_kwargs``.
-Each factor then follows its declared e3nn irrep order under rotation and
-reflection. Existing configurations retain their original gate layout.
+For bilinear gates spanning multiple non-scalar degrees, the preset sets
+``copy_major: true`` in both Core mappings ``nonlinear_kwargs`` and
+``ff_nonlinear_kwargs``. Each factor then follows its declared e3nn irrep
+order under rotation and reflection. Custom Core configurations omitting
+these options retain the original layout. See :ref:`equflashv2-gate-witness`
+before loading historical weights.
 
 Nequix
 ------
@@ -369,6 +406,9 @@ replace the species lookup with a producer of :code:`atom_embedding`
 ``[N, F]`` and :code:`atom_vector_embedding` ``[N, 3, F]``, and turn off
 :code:`neighbor_embedding`. Keep their coordinate dependence in the graph
 when fitting forces. Missing input vectors start at zero.
+Use ``pima_switch_width`` on the Core to taper the full matrix over
+the last part of its radius. Zero keeps a hard cutoff. See the
+:ref:`boundary checks <recipe-switch-controls>` for the trade-off.
 
 The reusable :code:`EquivariantScalar` layer reads :code:`atom_feature` and
 :code:`atom_vector_feature` of the same widths. Its first gate halves the
@@ -418,6 +458,11 @@ With :code:`architecture: cace`, pre-core layers are :code:`RangeSeparation` (no
 
 CAMP
 ----
+
+Set ``switch_width`` in the parameters of ``CAMPRadial`` to taper
+the final gates after their biased projections. Zero preserves existing
+checkpoints. Review the :ref:`boundary checks <recipe-switch-controls>`
+before selecting a positive width.
 
 With :code:`architecture: camp`, pre-core layers are :code:`RangeSeparation` (no ``cutoff_fn``) and :code:`RandomAtomEmbedding`. Each Core layer builds its own species-pair Chebyshev basis on ``r / cutoff`` and multiplies the polynomial envelope, so there is no :code:`BesselRBF` in the stack. The Core returns ``atom_feature`` ``[N, C, T]``. :code:`CAMPEnergyReadout` is a linear map on layers ``0 .. T-2`` and a SiLU MLP on layer ``T-1``. :code:`SimpleReadout` reads the last layer. :code:`EnergyReduce` and :code:`Force` are unchanged. Set Core :code:`preset` to ``water`` (the default), one of the Table S5 names, or ``custom``. ``water`` uses ``dim_embedding: 33``, ``max_v: 2``, 3 layers, and ``cutoff_sr: 5``. Pass ``atomic_numbers`` for the species-pair table and set ``avg_num_neighbors`` to the training-set mean. An isolated atom has a zero feature; put elemental references in :code:`AtomicAffine` or the datahub. Example: :code:`enerzyme/config/camp_layers_example.yaml`.
 
@@ -470,7 +515,7 @@ With :code:`architecture: chgnet`, pre-core layers are :code:`RangeSeparation`, 
 
 With :code:`architecture: alignn`, pre-core layers are :code:`RangeSeparation`, :code:`GaussianRBF` (``flavor: alignn``, ``apply_cutoff_fn: false``), and :code:`RandomAtomEmbedding`. ``cutoff_sr`` is both the neighbor list and the Gaussian support (default 8 Å). The Core owns the directed line graph, the cosine Gaussian on ``[-1, 1]``, and the edge-gated updates. ``update_order: code`` is the released layer order. Energy uses :code:`SimpleReadout` (``head_type: dense``) → :code:`EnergyReduce` → :code:`Force`. Example: :code:`enerzyme/config/alignn_layers_example.yaml`.
 
-With :code:`architecture: spinconv`, pre-core layers are :code:`RangeSeparation`, :code:`GaussianRBF` (``flavor: spinconv``, ``apply_cutoff_fn: false``, ``basis_width_scalar`` default 3), and :code:`RandomAtomEmbedding`. ``cutoff_sr`` is the neighbor list and the Gaussian support (default 6 Å). With the default ``scale_distances: true``, the stack inserts :code:`PairGaussianRBF` before the Core. It learns a gain and offset for each ordered pair of atomic numbers. The unscaled ``rbf`` remains available for other layers. The Core selects neighbors by their physical distances and reads the corresponding scaled features. It owns the source-centered latitude–longitude grid, circular convolution and species mixture. ``atom_feature`` is ``(N, mid_hidden_channels)``. Energy uses :code:`SimpleReadout` (``head_type: dense``) → :code:`EnergyReduce` → :code:`Force`. The bilinear splat weights are held fixed in the backward pass, which is how the released model evaluates gradient forces. Example: :code:`enerzyme/config/spinconv_layers_example.yaml`.
+With :code:`architecture: spinconv`, pre-core layers are :code:`RangeSeparation`, :code:`GaussianRBF` (``flavor: spinconv``, ``apply_cutoff_fn: false``, ``basis_width_scalar`` default 3), and :code:`RandomAtomEmbedding`. ``cutoff_sr`` is the neighbor list and the Gaussian support (default 6 Å). With the default ``scale_distances: true``, the stack inserts :code:`PairGaussianRBF` before the Core. It learns a gain and offset for each ordered pair of atomic numbers. The unscaled ``rbf`` remains available for other layers. The Core selects neighbors by their physical distances and reads the corresponding scaled features. It owns the source-centered latitude–longitude grid, circular convolution and species mixture. ``atom_feature`` is ``(N, mid_hidden_channels)``. Energy uses :code:`SimpleReadout` (``head_type: dense``) → :code:`EnergyReduce` → :code:`Force`. The default keeps bilinear weights fixed as in the released gradient force path. Set ``angular_smoothing: 1.0e-4`` on the Core to include the angular derivative. See :ref:`SpinConv interpolation <spin-projection-response>` for assumptions and checkpoint implications. Example: :code:`enerzyme/config/spinconv_layers_example.yaml`.
 
 So3krates and modular readouts
 ------------------------------
