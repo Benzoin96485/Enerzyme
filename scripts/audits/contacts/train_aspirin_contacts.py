@@ -1,4 +1,4 @@
-"""Fit the EquFlashV2 recipe on the public MD17 aspirin labels."""
+"""Fit a fixed recipe on the public MD17 aspirin labels."""
 
 import argparse
 import math
@@ -11,18 +11,29 @@ import torch
 from scripts.audits.contacts.audit_topology_limits import equflash_model
 
 
-def train(path, output, steps):
+def train(path, output, steps, *, recipe=None, seed=2026):
     with np.load(path, allow_pickle=False) as source:
         frame = source["index"]
-        assert np.all(frame[256:] >= 4096) and len(set(frame)) == len(frame) == 1256
+        if (not np.array_equal(frame[:256], np.arange(256)) or not np.all(frame[256:] >= 4096)
+                or len(set(frame)) != 1256 or len(frame) != 1256):
+            raise ValueError("Unexpected MD17 aspirin split.")
         z = torch.tensor(source["z"], dtype=torch.long, device="cuda")
         r = torch.tensor(source["R"], device="cuda", dtype=torch.float32)
         raw = source["E"].reshape(-1)
         mean, std = raw[256:1206].mean(), raw[256:1206].std()
         e = torch.tensor((raw - mean) / std, device="cuda", dtype=torch.float32)
         f = torch.tensor(source["F"] / std, device="cuda", dtype=torch.float32)
-    torch.manual_seed(2026)
-    net = equflash_model().cuda()
+    torch.manual_seed(seed)
+    if recipe is None:
+        net = equflash_model().cuda()
+    else:
+        from enerzyme.certification import load_model
+
+        net = load_model(recipe, device="cuda", dtype=torch.float32, init_seed=seed)
+    from enerzyme.certification.inputs import model_digest
+
+    initial = model_digest(net.eval())
+    sampled_ids = torch.empty(steps, 8, dtype=torch.long, device=z.device)
     opt = torch.optim.AdamW(net.parameters(), lr=0.0015, weight_decay=1e-5)
     n = len(z)
     left, right = torch.where(~torch.eye(n, dtype=torch.bool, device="cuda"))
@@ -53,7 +64,10 @@ def train(path, output, steps):
                 best = mae[1]
                 torch.save(
                     dict(
-                        architecture="equflashv2",
+                        architecture="equflashv2" if recipe is None else "recipe",
+                        seed=seed,
+                        initial=initial,
+                        sampled_ids=sampled_ids[:step].cpu(),
                         model=net.state_dict(),
                         mean=float(mean),
                         std=float(std),
@@ -71,7 +85,9 @@ def train(path, output, steps):
         lr = 0.0015 * min((step + 1) / 100, 1.0) * (0.55 + 0.45 * math.cos(math.pi * step / steps))
         opt.param_groups[0]["lr"] = lr
         opt.zero_grad(set_to_none=True)
-        de, df = batch(torch.randint(256, 1206, (8,), device=z.device))
+        ids = torch.randint(256, 1206, (8,), device=z.device)
+        sampled_ids[step].copy_(ids)
+        de, df = batch(ids)
         loss = df.square().mean() + 0.2 * de.square().mean()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 10.0, error_if_nonfinite=True)
@@ -83,5 +99,7 @@ if __name__ == "__main__":
     parser.add_argument("data", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--steps", type=int, default=3000)
+    parser.add_argument("--recipe", type=Path, help="standalone recipe YAML, default is EquFlashV2")
+    parser.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args()
-    train(args.data, args.out, args.steps)
+    train(args.data, args.out, args.steps, recipe=args.recipe, seed=args.seed)
