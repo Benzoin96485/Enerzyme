@@ -702,6 +702,17 @@ def analyze_rewrites(core, *, layers=None):
                     "native callers and fallbacks, the emitter's primitive semantics and the FX runtime."
                 )
                 result.update(_bound_blocks(core))
+            elif spec is None and saved is None and layers is not None and hasattr(core, "_preset_source"):
+                from ...preset_source import checked_source
+
+                _, backend, _ = checked_source(core)
+                _require(backend == "native", "Expected an unchanged native Core.")
+                _require(layers.policy is None and layers.recipe_search is None,
+                         "A native layer transfer needs a static execution plan.")
+                result.update(scope="native_layers", status="certified", blocks={})
+                result["assumptions"].append(
+                    "Only the layer operations are compared. The unchanged native Core remains a source assumption."
+                )
             else:
                 return dict(result, reason="Expected a built recipe with source and static block IR.")
         else:
@@ -793,12 +804,18 @@ def _bound_paths(source, target, paths, actual):
 
 def _bound_blocks(core):
     from ...preset_source import checked_source
-    from .bind import _check_paths
 
     preset, backend, _ = checked_source(core)
     binding = core.block_recipe
     _require(backend == "recipe" and binding["preset"] == preset and _same(core.schedule, binding["schedule"]),
              "Preset, backend or schedule differs from the binding.")
+    return _check_regions(core)
+
+
+def _check_regions(core):
+    from .bind import _check_paths
+
+    binding = core.block_recipe
     blocks = {}
     for name, source, path, attr, paths in _regions(binding):
         owner = core.get_submodule(path)
