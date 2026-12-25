@@ -50,6 +50,77 @@ def _gaps(base, other):
     return errors
 
 
+def _cross_force(energies, coordinates, other):
+    """Worst member's dE_i/dR_j for the *other* molecule, before summing energies."""
+    import torch
+
+    from ..certification._dyadic import distance_upper
+
+    if not energies.requires_grad:
+        return
+    worst = 0.
+    for value in energies.reshape(-1):
+        grad, = torch.autograd.grad(value, coordinates, retain_graph=True, allow_unused=True)
+        if grad is None:
+            return
+        part = grad[other].detach().double().cpu().flatten()
+        if not torch.isfinite(part).all():
+            raise ValueError("Nonfinite cross-molecule derivative.")
+        worst = max(worst, distance_upper(part, torch.zeros_like(part)))
+    return worst
+
+
+def _check_pair(model, fmt, previous, current, scale, report):
+    """Compare against actual collated predictions, including local fragment indices."""
+    import torch
+
+    from ..models.mp.recipe.precision_report import _aligned, _prepare
+    from ..diagnostics.harness import make_batch
+
+    if previous[1].keys() != current[1].keys():
+        report["reason"] = f"Frames {previous[0]} and {current[0]} have different optional inputs."
+        return
+
+    def sample(graph):
+        # The collator expects scalar molecule metadata and local edge
+        # indices. It owns the atom offsets and batch_seg construction.
+        data = {k: v.numpy() for k, v in graph.items() if k not in ("N", "batch_seg")}
+        for key in ("Q", "S"):
+            if key in data:
+                data[key] = data[key].item()
+        return dict(data, N=len(graph["Za"]))
+
+    for pair in ((previous, current), (current, previous)):
+        packed = make_batch([sample(g) for _, g, _ in pair])
+        inputs = _prepare(packed, *fmt, None)
+        xyz = inputs["Ra"]
+        with torch.autocast(fmt[0].type, enabled=False):
+            out = model(inputs)
+        if out["E"].shape[:1] != (2,) or len(out["Fa"]) != sum(packed["N"]):
+            report["reason"] = "Expected one energy per structure and one force per atom per member."
+            return
+        start = 0
+        for slot, (index, graph, alone) in enumerate(pair):
+            end = start + len(graph["Za"])
+            part = dict(E=out["E"][slot:slot + 1], Fa=out["Fa"][start:end])
+            joined = _aligned(part, graph["Ra"].shape, None)
+            key = dict(frame=index, partner=pair[1 - slot][0], slot=slot)
+            gaps = dict(zip(("E", "Fa"), _gaps(alone, joined), strict=True))
+            other = slice(0, start) if slot else slice(end, None)
+            cross = _cross_force(part["E"], xyz, other)
+            if cross is None:
+                report.setdefault("disconnected", key)
+            else:
+                gaps["cross_Fa"] = cross
+            for field, gap in gaps.items():
+                if field not in report or scale * gap > report[field]["value"]:
+                    report[field] = dict(key, value=scale * gap)
+                    if field == "Fa":
+                        report[field]["reference_norm"] = alone[1].flatten(1).norm(dim=1).max().item() * scale
+            start = end
+    report["pairs"] += 1
+
+
 def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=None, rotate=False,
            monitor=None, witness=None):
     """Evaluate one graph inside the caller's fixed execution context."""

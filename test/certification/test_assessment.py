@@ -777,3 +777,96 @@ def test_independent_training_masks_leave_comparison_open(monkeypatch):
     assert "device_dL" not in report["metrics"]
     assert "random" in report["sample"]["training_gradients"]["reason"]
     assert torch.equal(torch.get_rng_state(), state)
+
+
+def test_batch_observations_check_only_control_frames_in_both_orders(tmp_path, monkeypatch, capsys):
+    # Different sizes, nonzero metadata, local cluster IDs and explicit
+    # directed edges ensure packing keeps the original graph.
+    a = dict(WATER, Q=1., S=0., cluster_ids=[0, 1, 1], idx_i=[0, 1], idx_j=[1, 0],
+             offsets=[[.1, .2, .3], [-.1, -.2, -.3]])
+    b = dict(Za=[6, 7], Ra=[[.2, .15, .1], [1.35, -.56, .12]], Q=-1., S=1., cluster_ids=[0, 0])
+    path = tmp_path / "pairs.json"
+    path.write_text(json.dumps([a, WATER, b, a]))
+    monkeypatch.setattr(sys, "argv", ["enerzyme", "assess", str(EXAMPLE), "--dataset", str(path), "--all-frames",
+                                     "--control-frames", "0", "2", "3", "--check-batch", "--json",
+                                     "--dtype", "float64"])
+    assert main() == 0
+    r = json.loads(capsys.readouterr().out)
+    assert r["sample"]["batch_check"]["pairs"] == 2
+    assert r["metrics"]["batch_E"] < 1e-10 and r["metrics"]["batch_Fa"] < 1e-10
+    assert not any("batch" in k for k in r["sample"]["control_maxima"])
+    assert r["sample"]["frames"] == 4
+
+
+def test_batch_limit_finds_a_defect_in_the_second_slot(monkeypatch):
+    model = load_model(EXAMPLE, init_seed=31, dtype=torch.double)
+    forward = type(model).forward
+
+    def perturbed(self, fields, *args, **kwargs):
+        out = forward(self, fields, *args, **kwargs)
+        if fields["N"] == [2, 3]:
+            out["E"] = out["E"].clone()
+            out["E"][1] += .125
+            out["Fa"] = out["Fa"].clone()
+            out["Fa"][-1, 0] += .25
+        return out
+
+    monkeypatch.setattr(type(model), "forward", perturbed)
+    pair = dict(Za=[6, 7], Ra=[[.2, .15, .1], [1.35, -.56, .12]])
+    r = assess(model, dataset=[WATER, pair], all_frames=True, energy_scale=2., energy_shift=1e9,
+               limits={"batch_E": .1, "batch_Fa": .2})
+    assert r["status"] == "fail" and set(r["exceeded"]) == {"batch_E", "batch_Fa"}
+    for name, value in (("E", .25), ("Fa", .5)):
+        worst = r["sample"]["batch_check"][name]
+        assert (worst["frame"], worst["partner"], worst["slot"]) == (0, 1, 1)
+        assert worst["value"] == pytest.approx(value)
+        if name == "Fa":
+            assert worst["reference_norm"] > 0.
+        assert r["metrics"]["batch_" + name] == pytest.approx(value)
+        assert r["metrics"]["symmetry_" + name] < 1e-10
+
+
+def test_batch_check_requires_a_valid_partner():
+    for dataset in ([WATER], [WATER, dict(WATER, Q=1.)]):
+        r = assess(EXAMPLE, dataset=dataset, all_frames=True, check_batch=True)
+        assert "batch_check" in r["missing"] and r["status"] == "review"
+        assert "reason" in r["sample"]["batch_check"] and "batch_E" not in r["metrics"]
+    with pytest.raises(ValueError, match="without stress"):
+        assess(EXAMPLE, dataset=WATER, check_batch=True, stress=True)
+
+
+def test_batch_cross_derivative_detects_exchange_cancelled_by_total_energy(monkeypatch):
+    model = load_model(EXAMPLE, init_seed=23, dtype=torch.double)
+    forward = type(model).forward
+
+    def exchanged(self, fields, *args, **kwargs):
+        out = forward(self, fields, *args, **kwargs)
+        if len(fields["N"]) == 2:
+            # Zero at these coordinates. The two terms also cancel
+            # identically in the energy sum used by the force head.
+            x = fields["Ra"]
+            transfer = x[0, 0] - x[fields["N"][0], 0]
+            out["E"] = out["E"] + torch.stack([transfer, -transfer]).reshape_as(out["E"])
+        return out
+
+    monkeypatch.setattr(type(model), "forward", exchanged)
+    pair = dict(Za=[6, 7], Ra=[[0., .15, .1], [1.35, -.56, .12]])
+    r = assess(model, dataset=[WATER, pair], all_frames=True, energy_scale=3.,
+               limits={"batch_E": 1e-10, "batch_Fa": 1e-10, "batch_cross_Fa": 0.})
+    assert r["status"] == "fail" and r["exceeded"] == ["batch_cross_Fa"]
+    assert r["metrics"]["batch_cross_Fa"] == 3.
+    assert r["sample"]["batch_check"]["cross_Fa"]["partner"] == 1
+
+
+def test_unconnected_batch_gradient_stays_unknown(monkeypatch):
+    model = load_model(EXAMPLE, init_seed=17, dtype=torch.double)
+    forward = type(model).forward
+
+    def disconnected(self, fields, *args, **kwargs):
+        out = forward(self, fields, *args, **kwargs)
+        return dict(out, E=out["E"].detach())
+
+    monkeypatch.setattr(type(model), "forward", disconnected)
+    r = assess(model, dataset=[WATER, WATER], all_frames=True, check_batch=True)
+    assert r["status"] == "review" and "batch_cross_Fa" in r["missing"]
+    assert "batch_cross_Fa" not in r["metrics"] and "disconnected" in r["sample"]["batch_check"]

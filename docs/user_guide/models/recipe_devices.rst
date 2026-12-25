@@ -93,6 +93,41 @@ discrepancies to :math:`2.3\times10^{-12}` and :math:`2.6\times10^{-12}`.
 The counts describe this run. Use them to decide which control to run
 next, never as failure probabilities on new geometries.
 
+Check the objective before choosing a faster step
+---------------------------------------------------
+
+Use the same ``--loss`` and normalization arguments with
+:doc:`enerzyme calibrate <../operations/performance>`. On MD17 aspirin
+we tested a trained EquFlashV2 and the five-path example
+``weighted_paths.yaml`` trained with three seeds. All used
+:math:`0.2\,\mathrm{MSE}_E+\mathrm{MSE}_F` in normalized units. The
+two calibration inputs had the lowest and highest post-cutoff edge
+counts in validation frames 1206 to 1255. For batches of eight we
+grouped the lowest eight and highest eight, respectively. Four held-out
+batches started at frames 0, 64, 128 and 192. Each trial compared
+12 FP32 steps per route, including all parameter gradients, with the
+componentwise limit :math:`10^{-4}(1+|x_\mathrm{ref}|)`.
+
+On a V100, all 16 labelled batches of eight passed. For EquFlashV2 the
+median backward-inclusive time went from 58.74 to 41.04 ms. For the
+three five-path runs the corresponding medians ranged from 18.80 to
+18.90 and 11.74 to 11.77 ms. These figures exclude optimizer updates.
+The selected schedule used channel products. With zero targets on the
+same checkpoints, only one of four runs both selected a candidate and
+passed all its holdouts.
+
+On single structures, the labelled EquFlashV2 run passed all four
+checks (55.70 to 38.84 ms). The zero-target comparison exceeded the
+limit on frame 192, including repeats of the original path. One of the
+three labelled five-path runs also exceeded the repeat limit at batch
+size one. The tests separate schedule errors from repeat noise. A
+changed objective or batch size calls for a fresh measurement.
+
+On Xeon Gold 6248 and Platinum 8260 CPUs, one and four threads, all
+32 single-structure labelled checks (EquFlashV2 and one five-path
+checkpoint) passed with the ordinary path. Those profiles provide no
+CPU speedup for these small molecules.
+
 Isolate the cost of acceleration
 ----------------------------------
 

@@ -13,7 +13,7 @@ from statistics import median
 
 from ..certification import certify
 from ..certification.api import _resolve
-from ..certification.controls import _gaps, _pose, _probe
+from ..certification.controls import _check_pair, _gaps, _pose, _probe
 from ..certification.frames import frames
 from ..certification.inputs import _real, molecular_graph, tensor_digest
 from .labels import graph_and_labels, label_arguments, model_targets, units
@@ -28,7 +28,7 @@ METRICS = (
     "contact_work", "contact_dF", "contact_dstress", "median_ms", "incremental_peak_mib", "device_E", "device_Fa",
     "stress_mae", "symmetry_stress", "repeat_stress", "device_stress",
     "kernel_E", "kernel_Fa", "kernel_stress",
-    "device_dL", "repeat_dL",
+    "device_dL", "repeat_dL", "batch_E", "batch_Fa", "batch_cross_Fa",
 )
 
 
@@ -162,7 +162,7 @@ def _explain_force(model, witness, scale):
 
 
 def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference_device, proof,
-             compare_fp64, observables, loss_weights):
+             compare_fp64, observables, loss_weights, check_batch):
     """One tensor and RNG integrity check for the entire stream of observations."""
     import torch
 
@@ -192,7 +192,7 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         versions = [(t, t._version) for m in models for t in (*m.parameters(), *m.buffers()) if not t.is_inference()]
         witness = {} if compare_fp64 else None
         report, metrics = _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode,
-                                   reference, proof, witness, observables, loss_weights)
+                                   reference, proof, witness, observables, loss_weights, check_batch)
         if witness is not None:
             report["fp64_control"] = _explain_force(model, witness, scale)
         if any(t._version != version for t, version in versions):
@@ -260,7 +260,7 @@ def _periodic_graph(raw):
 
 
 def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof, witness,
-             observables, loss_weights):
+             observables, loss_weights, check_batch):
     import torch
 
     from ..models.mp.precision_identity import numerical_target
@@ -287,6 +287,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     needs_cell, incomplete = requires_cell(model), None
     check_pairs = bool(input_pair_consumers(model))
     probe = None
+    previous = None
+    batch_check = dict(pairs=0)
     checked, checked_pairs, nonzero = 0, 0, 0
     eye = torch.eye(3, dtype=torch.double)
     def compare_pose(net, fmt, label, worst):
@@ -336,6 +338,11 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             nonzero += int(force.any())
             checked += 1
             checked_pairs += len(graph["idx_i"])
+            if check_batch and "reason" not in batch_check:
+                current = index, graph, predictions
+                if previous is not None:
+                    _check_pair(model, (device, dtype), previous, current, scale, batch_check)
+                previous = current
         else:
             predictions = _pose(model, _prepare(graph, device, dtype, eye), eye)
         if check and ref is not None:
@@ -411,6 +418,14 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                   nonzero_force_controls=nonzero,
                   symmetry_witnesses=witnesses, control_maxima=maxima, checked_frames=checked,
                   target=numerical_target(device), **_dtypes(model, (device, dtype)))
+    if check_batch:
+        if checked < 2:
+            batch_check["reason"] = "Select at least two control frames."
+        result["batch_check"] = batch_check
+        if batch_check["pairs"]:
+            metrics.update(batch_E=batch_check["E"]["value"], batch_Fa=batch_check["Fa"]["value"])
+            if "disconnected" not in batch_check:
+                metrics["batch_cross_Fa"] = batch_check["cross_Fa"]["value"]
     if loss_weights:
         result["training_loss"] = dict(mean_square=loss_weights, scale=scale, shift=shift)
     if incomplete is not None:
@@ -477,7 +492,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
            ff_id="FF01", block_backend=None, dtype=None, device=None, weights="inference", test_mode=False,
            symmetry="E(3)", trajectory=None, cutoff=None, graph_radius=None, max_neighbors=None, max_probes=None,
            energy_scale=1., energy_shift=0., repeats=0, mode="frozen", limits=None, reference_device=None,
-           compare_fp64=False, stress=False, loss_weights=None):
+           compare_fp64=False, stress=False, loss_weights=None, check_batch=False):
     """Assess one fixed design in evaluation mode and return a compact JSON-compatible report.
 
     Accept a model, preset name, YAML file or definition mapping. All requested
@@ -488,6 +503,9 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     The first frame is used unless indices or all_frames are specified.
     Use control_indices to restrict symmetry, device and timing probes
     to selected dataset indices while still evaluating every requested label.
+    check_batch compares consecutive molecular controls run separately
+    and packed together in both orders through the training collator.
+    It also differentiates each energy against the other molecule.
     graph_radius builds a sparse list on the supplied coordinates before
     conversion. For a Core using the original list this declares its boundary.
     reference_device evaluates a copy of the same tensors on the same
@@ -545,6 +563,11 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     for key, value in limits.items():
         if key not in (*METRICS, *_ACTION_METRICS) or type(value) not in (float, int) or not math.isfinite(value) or value < 0:
             raise ValueError(f"Unknown metric or invalid upper limit for {key}.")
+    if type(check_batch) is not bool or check_batch and dataset is None:
+        raise ValueError("Use a boolean check_batch with a dataset.")
+    check_batch = check_batch or bool({"batch_E", "batch_Fa", "batch_cross_Fa"} & limits.keys())
+    if check_batch and stress:
+        raise ValueError("The batch check needs molecular inputs without stress.")
     model = _resolve(source, "static", checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode)
     # Source analysis reads the live eval module. Contact probes already run
     # on their own FP64 copy. Only a mode change or an observed forward needs
@@ -603,9 +626,14 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         with md_inference_kernels() if mode == "md" else nullcontext():
             report["sample"], values = _samples(
                 model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
-                initialized, repeats, mode, reference_device, proof, compare_fp64, observables, loss_weights,
+                initialized, repeats, mode, reference_device, proof, compare_fp64, observables, loss_weights, check_batch,
             )
         report["sample"]["control_indices"] = control_indices
+        batch = report["sample"].get("batch_check", {})
+        if "reason" in batch:
+            missing.append("batch_check")
+        if "disconnected" in batch and "batch_cross_Fa" not in limits:
+            missing.append("batch_cross_Fa")
         if "reason" in report["sample"].get("training_gradients", {}):
             missing.append("training_gradients")
         if external is None and boundary.get("input_pair_consumers") and "first_noncomplete_graph" in report["sample"]:
@@ -695,6 +723,8 @@ def add_arguments(subparsers):
     parser = subparsers.add_parser("assess", help="check one design against source rules and explicit budgets")
     model_arguments(parser, dataset_help="MD17 NPZ, XYZ, extended XYZ, graph JSON or JSON Lines")
     parser.add_argument("--symmetry", choices=("E(3)", "SE(3)"), default="E(3)")
+    parser.add_argument("--check-batch", action="store_true",
+                        help="compare molecular controls alone and paired in both orders")
     parser.add_argument("--control-frames", nargs="+", type=int, metavar="I",
                         help="limit transformations, device comparisons and timing to these selected frame indices")
     parser.add_argument("--reference-device", help="also compare identical weights at the original pose on this device")
@@ -754,6 +784,16 @@ def _summary(report):
                      f"force difference {worst['value']:.5g}  original norm {worst['reference_norm']:.5g}")
         if "median_speedup" in data.get("timing", {}):
             lines.append(f"  MD kernels  median paired speedup {data['timing']['median_speedup']:.3f}x")
+        if "batch_check" in data:
+            b = data["batch_check"]
+            if "reason" in b:
+                lines.append(f"  Batch check incomplete  {b['reason']}")
+            else:
+                w = b["Fa"]
+                lines.append(f"  Batch check  {b['pairs']} pairs in both orders  "
+                             f"worst force on frame {w['frame']} (slot {w['slot']}) with {w['partner']}")
+            if "disconnected" in b:
+                lines.append(f"  Cross derivative unavailable on frame {b['disconnected']['frame']}")
         if "training_loss" in data:
             lines.append(f"  Training loss  weighted MSE in model units {data['training_loss']['mean_square']}")
         if "training_gradients" in data:
@@ -808,6 +848,7 @@ def run(args):
             repeats=args.repeats, mode=args.mode, reference_device=args.reference_device, compare_fp64=args.compare_fp64,
             limits=_limits(args.limit, (*METRICS, *_ACTION_METRICS)), stress=args.stress,
             loss_weights=_limits(args.loss, ("E", "Fa", "stress")) if args.loss else None,
+            check_batch=args.check_batch,
         )
         if args.baseline:
             baseline = json.loads(args.baseline.read_text(encoding="utf8"))

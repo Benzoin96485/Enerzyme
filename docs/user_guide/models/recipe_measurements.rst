@@ -189,6 +189,63 @@ to compare the potential execution time.
   Graph construction, loading, checking and compilation are outside
   the timed steps. Time one size range at a time.
 
+Check independence across molecules
+-------------------------------------
+
+A global normalization or a shared attention denominator can make a
+prediction depend on the other molecules in the batch. This can happen
+even when a model respects all the single-molecule symmetries.
+
+.. code-block:: bash
+
+   enerzyme assess my_model.yaml --checkpoint trained.pt \
+       --dataset molecules.jsonl --frames 0 4 7 --check-batch \
+       --limit batch_E=1e-5 --limit batch_Fa=1e-4 --limit batch_cross_Fa=0
+
+Use two or more molecular control frames with the same optional fields.
+Include different sizes and species. The example tests adjacent controls
+(0, 4) and (4, 7) in both orders through Enerzyme's ordinary dictionary
+collator. Inputs include the original edges, image offsets, molecular
+charge, spin and local fragment indices when present. Only one previous
+frame is retained. Python calls the switch ``check_batch=True``. Any
+of the three limits also enables the check. Use a separate run for stress.
+
+For a molecule :math:`i` alone and packed with :math:`j`, the three
+metrics are maxima over pairs, orders, slots and ensemble members of
+
+.. math::
+
+   |E_i^{(i,j)}-E_i|,\qquad
+   \|F_i^{(i,j)}-F_i\|_F,\qquad
+   \|\partial E_i^{(i,j)}/\partial R_j\|_F.
+
+The last derivative is taken **before summing molecular energies**.
+Terms with opposite signs can cancel in the total force. A nonzero
+cross derivative reveals a coordinate dependence at this pose. Zero
+alone cannot rule out dependence on species or a discrete graph
+change. A disconnected energy path leaves this check open. Inspect
+``sample.batch_check`` for the worst frame, partner and slot.
+Accuracy and timings still refer to individual graphs.
+
+Changing batch size can also change the floating-point reduction order.
+For example, on a V100 a randomly initialized DimeNet with a force norm
+near :math:`4\times10^4` gave a force gap of 0.171 on a three- and
+five-atom pair under deterministic FP32 execution. With the first
+molecule fixed, moving one atom in the second molecule changed the first
+force by zero. The cross derivative was zero. Casting the same tensors
+to FP64 reduced the batch-size gap to :math:`1.14\times10^{-10}`.
+Keep the absolute budget. Check a fixed shape, repeated inputs and higher
+precision before assigning the cause to a cross-molecule interaction.
+
+We ran this two-structure control on 107 fixed YAML definitions,
+initialized with seed 105 on CPU and V100, each in FP32 and FP64.
+All 428 checks had zero cross derivative on the tested poses. With
+absolute energy and force limits of :math:`10^{-4}` in FP32,
+DimeNet and DimeNet++ exceeded at least one limit on both devices.
+All definitions met :math:`10^{-8}` in FP64. This catalogue check
+covers two small inputs with local fragment IDs. Repeat it with a
+trained checkpoint, realistic metadata and the intended collator.
+
 Probe a changing neighbor list
 ------------------------------
 
