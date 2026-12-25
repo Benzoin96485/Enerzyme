@@ -13,18 +13,56 @@ import torch
 from enerzyme.certification.inputs import tensor_digest
 from enerzyme.diagnostics.harness import force_step
 from enerzyme.models.mp.fusion import compile_layers
+from enerzyme.models.mp.nn.md_kernels import channel_product_kernels
 from enerzyme.models.mp.calibration import _copy_model, _details
 from enerzyme.models.mp.fusion_cost import FusionPolicy
 from enerzyme.models.mp.precision_identity import numerical_target
 from .references import NAMES, build, graph, prepare, read_frames, reference, transfer
 
 
+COUPLINGS = ("nequip-s", "nequip-m", "mace")
+
+
+def _adapter(name):
+    if name == "mace":
+        from . import mace_reference as adapter
+    else:
+        from . import nequip_reference as adapter
+    return adapter
+
+
+def _couplings(name, routes, dtype):
+    adapter = _adapter(name)
+    saved = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(dtype)
+        if name == "mace":
+            ref, ours, pullback = adapter.models()
+        else:
+            ref, ours, pullback = adapter.models(name[-1].upper(), dtype)
+        nets = {k: (ours, pullback) for k in routes if k in ("recipe", "products", "grouped")}
+        if "oeq" in routes:
+            nets["oeq"] = adapter.optimized(ref), None
+        return ref, nets
+    finally:
+        torch.set_default_dtype(saved)
+
+
 def _models(name, routes, device, dtype, train):
     torch.manual_seed(43)
-    ref = reference(name).to(device=device, dtype=dtype)
-    models = {}
+    if name in COUPLINGS:
+        ref, models = _couplings(name, routes, dtype)
+        for net in {ref, *(v[0] for v in models.values())}:
+            net.to(device=device, dtype=dtype)
+        for route, (model, _) in models.items():
+            if route != "oeq":
+                compile_layers(model)
+                break
+    else:
+        ref = reference(name).to(device=device, dtype=dtype)
+        models = {}
     for route in routes:
-        if route in ("upstream", "api"):
+        if route in models or route in ("upstream", "api"):
             continue
         if route.startswith("tile") and "recipe" in models:
             original, pullback = models["recipe"]
@@ -47,8 +85,13 @@ def _models(name, routes, device, dtype, train):
 
 
 def _runner(name, route, upstream, models, batch):
-    if route not in models:
-        call = prepare(name, upstream, batch, upstream.training, api=route == "api")
+    if route in ("upstream", "api", "oeq"):
+        if route == "oeq":
+            upstream = models[route][0]
+        if name in COUPLINGS:
+            call = _adapter(name).prepare(upstream, batch, upstream.training)
+        else:
+            call = prepare(name, upstream, batch, upstream.training, api=route == "api")
 
         def run():
             upstream.zero_grad(set_to_none=True)
@@ -60,6 +103,13 @@ def _runner(name, route, upstream, models, batch):
         return run, upstream, lambda x: x
 
     net, pullback = models[route]
+    if route in ("products", "grouped"):
+        def fused():
+            with channel_product_kernels(grouped=route == "grouped") as dispatch:
+                fused.events = dispatch
+                return force_step(net, batch)
+
+        return fused, net, pullback
     return lambda: force_step(net, batch), net, pullback
 
 
@@ -171,18 +221,26 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                 row["peak_mib"] = max(row["peak_mib"] or 0., peak / 2**20)
             if route not in results:
                 results[route] = _arrays(out, model, pullback)
+                if route in ("products", "grouped"):
+                    row["forward_dispatch"] = fn.events
+            if route in ("products", "grouped") and row["forward_dispatch"] != fn.events:
+                raise ValueError("The channel product dispatch changed between timed steps.")
 
     # Reverse the order on alternate trials. Never time a failed path.
     for i in range(warmup + repeats):
         for route in (routes if i % 2 == 0 else routes[::-1]):
             if "error" in rows[route]:
                 continue
+            before = torch.cuda.memory_stats(device).get("num_ooms", 0) if cuda else 0
             try:
                 run(route, i >= warmup)
             except RuntimeError as error:
-                # TorchScript can wrap the allocator exception in RuntimeError.
+                # Some stable-ABI extensions turn allocator failures into
+                # a generic dispatcher error. Check the allocator itself,
+                # without swallowing a different dispatcher exception.
                 if not cuda or not (isinstance(error, torch.cuda.OutOfMemoryError)
-                                    or "CUDA out of memory" in str(error)):
+                                    or "CUDA out of memory" in str(error)
+                                    or torch.cuda.memory_stats(device).get("num_ooms", 0) > before):
                     raise
                 rows[route] = dict(error="CUDA OOM")
             if "error" in rows[route]:
@@ -204,7 +262,7 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
         if "error" in rows[route]:
             continue
         rows[route]["median_ms"] = median(rows[route]["samples_ms"])
-        for ref in ("upstream", "native", "recipe"):
+        for ref in ("upstream", "native", "recipe", "oeq"):
             if ref in results and ref != route:
                 rows[route]["pointwise_tolerance"] = tolerance
                 rows[route][f"vs_{ref}"] = _deltas(outputs, results[ref], tolerance)
@@ -215,8 +273,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", nargs="+", type=Path, help="NPZ containing z, R (or r), optional fixed cell")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
-    parser.add_argument("--models", nargs="+", choices=NAMES, default=NAMES)
-    parser.add_argument("--routes", nargs="+", choices=("upstream", "api", "recipe", "native"),
+    parser.add_argument("--models", nargs="+", choices=NAMES + COUPLINGS, default=NAMES)
+    parser.add_argument("--routes", nargs="+", choices=("upstream", "api", "recipe", "native", "oeq", "products", "grouped"),
                         default=["upstream", "recipe"])
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
     parser.add_argument("--tile", action="append", default=[], metavar="EDGES[/KEEP]",
@@ -238,17 +296,26 @@ def main():
         parser.error("Use each route once")
     if args.replay and (args.device != "cuda" or set(args.routes) != {"upstream", "recipe"}):
         parser.error("--replay requires CUDA and the two default routes")
+    if set(args.models).intersection(COUPLINGS):
+        if args.replay or set(args.routes) - {"upstream", "recipe", "products", "grouped", "oeq"}:
+            parser.error("Use upstream, recipe, products, grouped or oeq without replay for NequIP and MACE.")
+    if set(args.routes).intersection({"products", "grouped", "oeq"}):
+        if set(args.models) - set(COUPLINGS) or args.device != "cuda" or args.dtype != "float32":
+            parser.error("Use CUDA FP32 and the NequIP or MACE models for products, grouped and oeq.")
     device, dtype = torch.device(args.device), getattr(torch, args.dtype)
     target = numerical_target(device)
     for name in args.models:
         nets = _models(name, args.routes, device, dtype, args.train)
+        weights = tensor_digest(nets[0].named_parameters())
         for path in args.data:
             with np.load(path, allow_pickle=False) as data:
                 z, positions, cell = read_frames(data)
             for frame in args.frames:
                 batch = graph(z, positions[frame], cell=cell, device=device, dtype=dtype)
+                if cell is not None and name in COUPLINGS:
+                    batch["cell"] = batch["Ra"].new_tensor(cell)
                 row = dict(model=name, target=target, dtype=args.dtype, train=args.train,
-                           seed=43, system=path.stem, frame=frame, atoms=len(z), edges=len(batch["idx_i"]),
+                           seed=123 if name.startswith("nequip-") else 43, parameters=weights, system=path.stem, frame=frame, atoms=len(z), edges=len(batch["idx_i"]),
                            periodic=cell is not None, image_adapter=cell is not None and name == "equiformer",
                            inputs=tensor_digest((k, v) for k, v in batch.items() if torch.is_tensor(v)))
                 row["routes"] = _measure(name, args.routes, nets, batch, args.warmup, args.repeats,

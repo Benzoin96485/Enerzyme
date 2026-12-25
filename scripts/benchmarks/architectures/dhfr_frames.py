@@ -11,17 +11,42 @@ from pathlib import Path
 import numpy as np
 
 
-def main():
-    import openmm as mm
-    from openmm import app, unit
+def shells(pdb, output):
+    """Write the static protein, increasing hydration shells and periodic control."""
+    rows = [line for line in pdb.read_text().splitlines() if line.startswith("ATOM")]
+    # The exact PDB is checked below. It has 2489 protein atoms followed
+    # by complete TIP3P waters in O,H,H order. Keep its original Å values.
+    n = 2489
+    z = np.array([dict(H=1, C=6, N=7, O=8, S=16)[line[12]] for line in rows])
+    r = np.array([[float(line[i:i + 8]) for i in (30, 38, 46)] for line in rows])
+    heavy = r[:n][z[:n] != 1]
+    distances = [np.square(o[:, None] - heavy).sum(-1).min(axis=1) for o in np.array_split(r[n::3], 64)]
+    order = np.argsort(np.concatenate(distances), kind="stable")
+    output.mkdir()
+    for count in (0, 512, 1536, 3584):
+        water = n + 3 * order[:count, None] + np.arange(3)
+        keep = np.concatenate((np.arange(n), water.ravel()))
+        np.savez(output / f"dhfr{count}.npz", z=z[keep], R=r[None, keep])
+    np.savez(output / "dhfr7023.npz", z=z, R=r[None])
+    np.savez(output / "dhfr-box.npz", z=z, R=r[None], cell=62.23 * np.eye(3))
 
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pdb", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--shells", action="store_true",
+                        help="write static subsystems to a new directory, no OpenMM required")
     args = parser.parse_args()
     if sha256(args.pdb.read_bytes()).hexdigest() != "fc9759761d9b33c58b09a3d0bf1dbdb76f23dbe0e89a8bd92f43ebcf0f2f2fdf":
         raise ValueError("Expected the OpenMM 5dfr_solv-cube_equil.pdb benchmark.")
+    if args.shells:
+        return shells(args.pdb, args.output)
+
+    import openmm as mm
+    from openmm import app, unit
+
     pdb = app.PDBFile(str(args.pdb))
     system = app.ForceField("amber99sb.xml", "tip3p.xml").createSystem(
         pdb.topology, nonbondedMethod=app.PME, nonbondedCutoff=.9 * unit.nanometer,

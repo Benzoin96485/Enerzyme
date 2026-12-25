@@ -6,7 +6,7 @@ Use [`enerzyme assess`](../../../docs/user_guide/models/recipe_assessment.rst) f
 
 The energy and force benchmark takes one fixed graph, including any directed periodic image pairs. It times distances, bases, message passing, the readout and coordinate differentiation. Training adds the backward pass of $L=\operatorname{mean}(E^2)+\operatorname{mean}(F^2)$, including mixed derivatives. It excludes the optimizer. Inference freezes all parameters. Neither mode includes neighbor search, disk I/O or host transfers of input graphs.
 
-The objects share the publisher's initialized weights (seed 43), basis constants, graph, direction convention and atomwise head. Use these workloads to measure execution and numerical agreement. They do not measure generalization error. For trained comparisons see the [MatterSim ASE protocol](../../../docs/user_guide/models/recipe_public_variants.rst#independent-calculator-check) and [MD17 training and contact experiments](../../uno_real_contacts.md).
+The objects share the publisher's initialized weights (seed 43 except where stated), basis constants, graph, direction convention and atomwise head. Use these workloads to measure execution and numerical agreement. They do not measure generalization error. For trained comparisons see the [MatterSim ASE protocol](../../../docs/user_guide/models/recipe_public_variants.rst#independent-calculator-check) and [MD17 training and contact experiments](../../uno_real_contacts.md).
 
 | Implementation | Configuration | Adaptation |
 | --- | --- | --- |
@@ -168,3 +168,63 @@ python -m scripts.benchmarks.architectures.bench_replay aspirin.npz \
 ```
 
 With ``--source`` the tool accepts an independent definition and optional ``--checkpoint`` without upstream model packages. Inputs are already on the GPU. The timed path includes retries and output copies. Graph construction and capture are reported separately. For 40 aspirin frames with 302 to 310 edges, a fixed-count graph hit 80 of 160 calls. A capacity of 352 hit all calls. The masked median was 1.16 ms for SchNet, 1.76 ms for PaiNN and 9.11 ms for Equiformer. At 19,772 to 19,790 pairs on HcgC, overallocating to 22,272 slots slowed down PaiNN. See [memory and replay](../../../docs/user_guide/operations/receiver_execution.rst) for the limits, break-even calculation, changing labels and full ASE runs.
+
+## Channel-preserving convolutions
+
+Use the [NequIP S and M builders](https://github.com/mir-group/nequip/tree/627ea6cea84836117e20f15731ac841e176667c0) (seed 123, H/C/N/O/S) and [MACE](https://github.com/ACEsuit/mace/tree/667eee4e58d23a38ff5a75122109ec2025809649) (seed 43). All three use 5 Å and a fixed mean degree of 20. MACE uses two residual interactions, eight Bessel features, harmonics through degree two, `32x0e+32x1o` hidden features, correlation order two, 17 element slots indexed by atomic number and zero atomic offsets. The MACE comparison uses full CG products.
+
+In the benchmark environment alone we used PyTorch 2.13.0+cu126, e3nn 0.6.0 and OpenEquivariance (OEQ) 0.8.3. Make the two upstream checkouts importable as `nequip` and `mace`. The NequIP modifier replaces every tensor product scatter. MACE uses the atomic OEQ convolution with a small adapter to split the two rows of its edge list into separate arguments. Both checks fail if the requested substitution is absent. Enerzyme uses neither backend in its own implementation.
+
+* `upstream` runs the reference, `oeq` the publisher's optimized option and `recipe` the ordinary bound program.
+* `products` contracts incoming channels with the angular table and accumulates on the receiver. `grouped` partitions those paths by padded channel and output dimensions. Both operate on the same recipe object and expose forward execution counts. Inspect `forward_dispatch` for fallback. When every path has the same padded shape, both flags run the same kernel.
+* Each transfer records the map $T$ from the original parameters to the weights consumed by the recipe. Compare $J_T^\mathsf{T}\nabla_{T(\theta)}L$ with the publisher gradient. This includes radial rescaling, coupling path permutations, the embedding map and any unused output slice.
+
+Use the first frame from the NPZ inputs above. For the static OpenMM benchmark, order intact waters by increasing distance from their oxygen to the closest protein heavy atom in the PDB coordinates. Restore PDB order at 7,023 waters. `dhfr7023` and `dhfr-box` differ only in the periodic convention. `--shells` writes a new directory from the pinned OpenMM PDB and requires only NumPy.
+
+```bash
+python -m scripts.benchmarks.architectures.dhfr_frames 5dfr_solv-cube_equil.pdb shells --shells
+for phase in "" "--train"; do
+  python -m scripts.benchmarks.architectures.bench_references \
+      aspirin.npz hcg.npz shells/dhfr{0,1536,3584,7023,-box}.npz \
+      --models nequip-s nequip-m mace --device cuda --warmup 4 --repeats 8 \
+      --routes upstream recipe products grouped oeq $phase
+done
+```
+
+Repeat with `--routes upstream recipe` on CPU and for FP64. Test the triclinic image convention separately by including this file.
+
+```python
+import numpy as np
+np.savez("shear.npz", z=[1, 1, 6, 7, 8, 16],
+         R=[[[.1, .2, .3], [5.5, .7, 1.4], [.4, 3.6, 2.4],
+             [3., 2., 3.], [2., .1, 5.3], [3.5, 3.6, 1.2]]],
+         cell=[[6., .2, -.8], [.4, 6.2, .2], [.5, .2, 6.]])
+```
+
+On aspirin, the triclinic cell and HcgC, all three models agreed with the ordinary publisher reference on CPU and V100 in both training and frozen evaluation. With $d(x,y)=\max_i|x_i-y_i|/(1+|y_i|)$ we used $10^{-4}$ for FP32 and $10^{-8}$ for FP64. The largest absolute FP64 differences were $5.7\times10^{-14}$ in energy, $1.1\times10^{-15}$ in forces and $1.5\times10^{-12}$ in the parameter gradient.
+
+### One V100 scaling run
+
+The following entries are median ms / maximum incremental MiB for eight FP32 steps with order reversed between repetitions. All weights were fixed during measurement. The protein alone has 2,489 atoms and 104,030 directed edges. The periodic box has 23,558 atoms and 1,194,232 edges. OOM means that path could not run inside this 32 GiB process. Where the ordinary publisher path did not fit, the report gives differences against OEQ if available.
+
+| Frozen energy and forces | Upstream | Recipe | Products | Grouped | OEQ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| NequIP-S, protein | 13.4 / 745 | 14.1 / 840 | 7.7 / 376 | 7.9 / 376 | 6.9 / 360 |
+| NequIP-M, protein | 196 / 4305 | 196 / 4812 | 62.9 / 1555 | 41.8 / 1555 | 34.0 / 1410 |
+| MACE, protein | 38.0 / 1074 | 37.4 / 1090 | 15.9 / 479 | 14.6 / 479 | 13.9 / 448 |
+| NequIP-S, box | 136 / 8515 | 136 / 9561 | 58.6 / 4232 | 58.6 / 4232 | 61.9 / 4055 |
+| NequIP-M, box | OOM | OOM | 671 / 17390 | 422 / 17390 | 343 / 15834 |
+| MACE, box | 396 / 12239 | 393 / 12418 | 150 / 5380 | 132 / 5380 | 112 / 5047 |
+
+| Same inputs with loss backward | Upstream | Recipe | Products | Grouped | OEQ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| NequIP-S, protein | 40.9 / 1756 | 42.7 / 1773 | 24.6 / 1302 | 24.7 / 1302 | 24.8 / 1288 |
+| NequIP-M, protein | 630 / 10706 | 635 / 10719 | 203 / 3886 | 131 / 3886 | 113 / 3866 |
+| MACE, protein | 121 / 2507 | 123 / 2521 | 54.4 / 1710 | 48.7 / 1710 | 43.2 / 1696 |
+| NequIP-S, box | 423 / 19799 | 434 / 19969 | 225 / 14609 | 224 / 14609 | 248 / 14422 |
+| NequIP-M, box | OOM | OOM | OOM | OOM | OOM |
+| MACE, box | OOM | 1334 / 28492 | 555 / 19215 | 485 / 19215 | 401 / 19024 |
+
+All three protein examples passed the pointwise check including the force-loss gradient. The solvent series shows why a larger training graph needs its own test. In the periodic NequIP-S box, the ordinary recipe, products, grouped and OEQ exceeded the publisher gradient limit on 53, 50, 36 and 5 entries respectively out of 613,664. The grouped gradient had relative L2 error $1.3\times10^{-6}$ and a worst scaled error of $6.5\times10^{-4}$. For MACE on that box, comparing to OEQ gave 10, 9 and 7 gradient entries outside the same limit for the three recipe routes. The loss here squares the total energy of the entire box. Inspect the actual supervised loss before extrapolating. These are diagnostic timings and do not authorize deploying a schedule that misses the requested limit.
+
+On 21-atom aspirin, grouping NequIP-M took 19.1 ms against 17.5 ms with the single launch schedule. The ranking reversed on the protein. For deployment, [calibrate the schedule](../../../docs/user_guide/operations/performance.rst) including scratch, startup and repeat checks on each target. No atom-count threshold from this table is compiled into a model.
