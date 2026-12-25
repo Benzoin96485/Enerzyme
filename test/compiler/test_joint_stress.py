@@ -131,3 +131,35 @@ def test_stress_preserves_custom_force_and_hooks_and_rejects_partial_periodicity
 def test_stress_rejects_inconsistent_single_cell_fields(change):
     with pytest.raises(ValueError, match="stress calibration"):
         energy_forces_stress(CellPotential().eval(), dict(batch(), **change))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA")
+@pytest.mark.parametrize("name", ["schnet", "equflashv2"])
+def test_periodic_replay_tracks_cell_positions_offsets_and_fallback(name):
+    from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
+    from enerzyme.models.mp.replay import PeriodicStressReplay
+
+    net = load_model(name, init_seed=31, block_backend="recipe", device="cuda", dtype=torch.float32)
+    net = compile_layers(net.eval().requires_grad_(False))
+    first = {k: x.float() if torch.is_tensor(x) and x.is_floating_point() else x for k, x in batch("cuda").items()}
+    with md_inference_kernels():
+        replay = PeriodicStressReplay(net, first)
+        for scale, count in ((1., 6), (.93, 6), (1., 4), (1.04, 6)):
+            graph = dict(first, Ra=first["Ra"] * scale, cell=first["cell"] * scale)
+            for k in ("offsets", "idx_i", "idx_j"):
+                graph[k] = graph[k][:count]
+            graph["offsets"] = graph["offsets"] * scale
+            expected = energy_forces_stress(net, graph)
+            values = replay(*(graph[k] for k in ("Ra", "idx_i", "idx_j", "offsets", "cell")))
+            torch.testing.assert_close(values, tuple(expected[k] for k in ("E", "Fa", "stress")),
+                                       atol=5e-5, rtol=2e-4)
+        assert replay.hits >= 2 and replay.misses >= 1
+        with pytest.raises(ValueError, match="nonsingular"):
+            replay(first["Ra"], first["idx_i"], first["idx_j"], first["offsets"], first["cell"] * 0)
+        for key in ("Ra", "offsets"):
+            invalid = dict(first)
+            invalid[key] = first[key].clone()
+            invalid[key][0, 0] = float("nan")
+            with pytest.raises(ValueError, match="stress calibration"):
+                replay(*(invalid[k] for k in ("Ra", "idx_i", "idx_j", "offsets", "cell")))
+        replay(first["Ra"], first["idx_i"], first["idx_j"], first["offsets"], first["cell"])

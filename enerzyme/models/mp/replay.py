@@ -253,6 +253,63 @@ class RadiusGraphReplay(_RadiusReplay):
         return self._dispatch(positions, idx_i, idx_j, offsets)
 
 
+class PeriodicStressReplay(_RadiusReplay):
+    """Replay energy, force and full stress for a changing periodic cell.
+
+    Keep species and composition fixed. Pass the current row lattice,
+    endpoints and Cartesian image displacements on every step. A changed
+    edge count or cutoff mask retries the identical frozen snapshot eagerly.
+    Serialize calls on a single stream as for RadiusGraphReplay.
+    """
+
+    def __init__(self, model, batch):
+        from .stress import _validate_stress_batch
+
+        _validate_stress_batch(batch)
+        fields = dict(batch)
+        self._cell = fields.pop("cell").detach().clone().requires_grad_()
+        pbc = fields.pop("pbc", None)
+        self._periodic = {} if pbc is None else {"pbc": torch.as_tensor(pbc, device=self._cell.device).clone()}
+        super().__init__(model, fields)
+
+    def _capture(self, batch):
+        from .stress import _stress_output
+
+        if self._images:
+            batch["offsets"].requires_grad_()
+        batch.update(cell=self._cell, **self._periodic)
+
+        def step():
+            result = _stress_output(self._model, dict(batch))
+            self._stress = result["stress"].detach()
+            # A bad replacement must go through eager validation even
+            # when its affected edges were outside the initial cutoff.
+            volume = torch.linalg.det(self._cell.reshape(3, 3)).abs()
+            finite = torch.isfinite(self.positions).all() & torch.isfinite(self._cell).all()
+            if self._images:
+                finite = finite & torch.isfinite(batch["offsets"]).all()
+            self._valid = self._valid & finite & torch.isfinite(volume) & (volume > 0)
+            return result
+
+        self._record(step)
+
+    def _outputs(self):
+        return (*super()._outputs(), self._stress.clone())
+
+    def _fallback(self, batch):
+        from .stress import energy_forces_stress
+
+        out = energy_forces_stress(self._model, dict(batch, cell=self._cell, **self._periodic))
+        return tuple(out[k].detach() for k in ("E", "Fa", "stress"))
+
+    def __call__(self, positions, idx_i, idx_j, offsets, cell):
+        if (cell.shape != self._cell.shape or cell.dtype != self._cell.dtype or cell.device != self._cell.device):
+            raise ValueError("Match the shape, dtype and device of the captured cell.")
+        with torch.no_grad():
+            self._cell.copy_(cell)
+        return self._dispatch(positions, idx_i, idx_j, offsets)
+
+
 class ForceLossReplay(_RadiusReplay):
     """A CUDA training step for a fixed composition and changing configurations.
 

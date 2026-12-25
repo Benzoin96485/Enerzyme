@@ -157,6 +157,36 @@ when setting capacity. The benchmark compares every warmup frame in eV
 and eV/Å, reports capture time separately and counts hits and misses over
 timed rounds. Check these errors against application budgets.
 
+Include the periodic stress
+---------------------------
+
+For one fully periodic structure, ``PeriodicStressReplay`` records the
+:doc:`joint force and stress derivative <../models/recipe_assessment>`.
+The input cell has lattice vectors in rows. Pass the current Cartesian
+image shifts as well as the cell, even if the integer image indices are
+unchanged. Supply a fresh candidate list from your neighbor builder at
+each step.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
+   from enerzyme.models.mp.replay import PeriodicStressReplay
+
+   with md_inference_kernels():
+       run = PeriodicStressReplay(net.eval(), first)
+       for frame in frames:
+           energy, forces, stress = run(frame["Ra"], frame["idx_i"], frame["idx_j"],
+                                        frame.get("offsets"), frame["cell"])
+   print(run.hits, run.misses)
+
+Keep the same species order, image convention and arithmetic. The
+returned stress is the full tensor, positive for tension. A changed
+number of candidate pairs or a changed strict cutoff mask uses eager
+execution on the frozen snapshot. There is no padding in this mode.
+This schedule needs a capture-safe short-range pair model. A model
+requiring explicit triplet lists cannot use it. Test the outputs on
+both hits and misses, including strained cells, before timing.
+
 Train at fixed composition
 --------------------------
 
