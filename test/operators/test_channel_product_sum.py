@@ -213,15 +213,25 @@ def test_mixed_width_schedule_preserves_each_weight_and_path():
     assert plan.channels == 23 and len(plan.paths) == 13
     used = [p.weight + i * p.stride for p in plan.paths for i in range(p.channels)]
     assert sorted(used) == list(range(tp.weight_numel))
-    packed, splits = ops._launches(plan.paths, plan.channels, plan.columns, True)
+    packed, splits = ops._launches(plan.paths, plan.channels, plan.columns, "grouped")
     assert len(splits) > 1 and sorted(packed) == sorted(plan.paths)
     assert [i for start, end, _, _ in splits for i in range(start, end)] == list(range(len(packed)))
     assert all(p.channels <= c and p.c <= k for start, end, c, k in splits for p in packed[start:end])
+    plan = ops._layout(tp.irreps_in1, tp.irreps_in2, tp.irreps_out, tuple(tp.instructions),
+                       tp._specialized_code, torch.device("cpu"), schedule="channels_last")
+    for order, inverse in ((plan.x_order, plan.x_inverse), (plan.z_order, plan.z_inverse)):
+        assert torch.equal(order[inverse], torch.arange(len(order)))
+    for start, end, c, k in plan.launches:
+        for p in plan.offsets[start:end]:
+            assert int(p[4]) == k and int(p[5]) <= c
+    with pytest.raises(ValueError, match="channels_last"):
+        with channel_product_kernels("bad"):
+            pass
 
 
 @CUDA
-@pytest.mark.parametrize("grouped", [False, True])
-def test_unequal_channel_widths_and_multiple_right_channels(grouped):
+@pytest.mark.parametrize("schedule", ["joint", "grouped", "channels_last"])
+def test_unequal_channel_widths_and_multiple_right_channels(schedule):
     pytest.importorskip("triton")
     torch.manual_seed(152)
     tp = _mixed().train().cuda()
@@ -238,14 +248,15 @@ def test_unequal_channel_widths_and_multiple_right_channels(grouped):
         return out, *first, *second
 
     expected = derivatives(False)
-    with channel_product_kernels(grouped=grouped) as counts:
+    with channel_product_kernels(schedule) as counts:
         for higher in (True, False):
             actual = derivatives(higher)
             assert "ProductSumBackward" in type(actual[0].grad_fn).__name__
             for a, b in zip(actual, expected, strict=True):
                 torch.testing.assert_close(a, b, atol=3.e-5, rtol=2.e-4)
     assert counts["attempts"] == counts["executed"] == 2
-    assert (counts["launches"] > 2) == grouped
+    assert (counts["launches"] > 2) == (schedule != "joint")
+    assert counts["reordered"] == 2 * int(schedule == "channels_last")
 
 
 @CUDA

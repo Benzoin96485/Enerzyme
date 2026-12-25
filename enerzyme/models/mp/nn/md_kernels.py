@@ -42,12 +42,12 @@ def md_inference_kernels(enabled=True, edge_limit=0):
 
 
 @contextmanager
-def channel_product_kernels(*, grouped=False):
+def channel_product_kernels(schedule="joint"):
     """Opt in to channel contraction for inference or training, including force losses."""
-    if type(grouped) is not bool:
-        raise ValueError("grouped must be a boolean.")
-    counts = dict(attempts=0, executed=0, launches=0)
-    token = _products.set(("grouped" if grouped else "joint", counts))
+    if schedule not in ("joint", "grouped", "channels_last"):
+        raise ValueError("Use joint, grouped or channels_last.")
+    counts = dict(attempts=0, executed=0, launches=0, reordered=0)
+    token = _products.set((schedule, counts))
     try:
         yield counts
     finally:
@@ -79,12 +79,12 @@ def md_cuda_enabled(x):
     return _enabled.get() is True and _cuda_enabled(x)
 
 
-def group_channel_paths():
+def channel_schedule():
     active = _products.get()
-    return bool(active and active[0] == "grouped")
+    return active[0] if active else "joint"
 
 
-def _product_event(launches=None):
+def _product_event(launches=None, *, reordered=False):
     active = _products.get()
     if active:
         counts = active[1]
@@ -93,6 +93,7 @@ def _product_event(launches=None):
         else:
             counts["executed"] += 1
             counts["launches"] += launches
+            counts["reordered"] += int(reordered)
 
 
 def channel_cuda_enabled(x, training, *, planned=False):

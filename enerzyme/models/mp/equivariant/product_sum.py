@@ -8,7 +8,7 @@ from typing import NamedTuple
 import torch
 
 from ..nn.guards import can_inline
-from ..nn.md_kernels import _product_event, channel_cuda_enabled, group_channel_paths, staged_tables
+from ..nn.md_kernels import _product_event, channel_cuda_enabled, channel_schedule, staged_tables
 from ..ops.scatter import gather_sender, scatter_sum
 
 
@@ -36,26 +36,39 @@ class Layout(NamedTuple):
     columns: int
     order: torch.Tensor | None
     inverse: torch.Tensor | None
+    x_order: torch.Tensor | None
+    x_inverse: torch.Tensor | None
+    z_order: torch.Tensor | None
+    z_inverse: torch.Tensor | None
 
 
-def _launches(paths, channels, columns, grouped):
+def _permutation(terms, device):
+    """(channel, magnetic) to (magnetic, channel) within each independent slot."""
+    slots = [torch.arange(s.start, s.stop, device="cpu").reshape(t.mul, t.ir.dim).T.flatten()
+             for s, t in zip(terms.slices(), terms, strict=True)]
+    order = torch.cat(slots)
+    return order.to(device), order.argsort().to(device)
+
+
+def _launches(paths, channels, columns, schedule):
     """Partition paths by the actual padded workgroup shape, never by degree names."""
     def shape(path):
-        return (path.channels - 1).bit_length(), (path.c - 1).bit_length()
+        c = path.c if schedule == "channels_last" else 1 << (path.c - 1).bit_length()
+        return (path.channels - 1).bit_length(), c
 
-    if not grouped:
+    if schedule == "joint":
         return paths, ((0, len(paths), channels, columns),)
     ordered, launches = [], []
     for (u, c), group in groupby(sorted(paths, key=shape), key=shape):
         start = len(ordered)
         ordered.extend(group)
-        launches.append((start, len(ordered), 1 << u, 1 << c))
+        launches.append((start, len(ordered), 1 << u, c))
     return ordered, tuple(launches)
 
 
 @lru_cache(maxsize=64)
 @torch.inference_mode(False)
-def _layout(left, right, output, instructions, specialized, device, stream_id=None, grouped=False):
+def _layout(left, right, output, instructions, specialized, device, stream_id=None, schedule="joint"):
     """Cache indices and normalization only. Read every Wigner buffer at execution."""
     if not instructions or not left or not right or not output or len(instructions) > 256:
         return
@@ -118,10 +131,15 @@ def _layout(left, right, output, instructions, specialized, device, stream_id=No
             positions.extend((first + q) * width + start + p * c + r
                              for p in range(a) for q in range(b) for r in range(c))
             scales.extend([scale] * (a * b * c))
-    ordered, launches = _launches(paths, u, columns, grouped and not paired)
+    if paired:
+        schedule = "joint"
+    ordered, launches = _launches(paths, u, columns, schedule)
+    permutations = (None,) * 4
+    if schedule == "channels_last":
+        permutations = (*_permutation(left, device), *_permutation(output, device))
     return Layout(tuple(paths), tuple(tables), torch.tensor(ordered, device=device, dtype=torch.int32), launches,
                   base.to(device), torch.tensor(positions, device=device, dtype=torch.long),
-                  torch.tensor(scales, device=device, dtype=torch.float32), u, output.dim, columns, order, inverse)
+                  torch.tensor(scales, device=device, dtype=torch.float32), u, output.dim, columns, order, inverse, *permutations)
 
 
 def _coefficients(plan, kernel):
@@ -149,7 +167,7 @@ def _backend():
     return fused
 
 
-def _accelerated(tp, x, y, w, index, n, source, budget, grouped):
+def _accelerated(tp, x, y, w, index, n, source, budget, schedule):
     from e3nn import o3
 
     from .e3nn.dispatch import _GeneratedKernel
@@ -170,10 +188,12 @@ def _accelerated(tp, x, y, w, index, n, source, budget, grouped):
            tp._specialized_code, x.device)
     if torch.cuda.current_device() != x.device.index:
         with torch.cuda.device(x.device):
-            return _accelerated(tp, x, y, w, index, n, source, budget, grouped)
+            return _accelerated(tp, x, y, w, index, n, source, budget, schedule)
     # An entry contains asynchronous host-to-device transfers. Avoid a
     # first-use race if another stream is constructing the same layout.
-    key += (torch.cuda.current_stream().cuda_stream, grouped)
+    if source is None and schedule == "channels_last":
+        schedule = "grouped"  # No node gather to amortize the change of layout.
+    key += (torch.cuda.current_stream().cuda_stream, schedule)
     tables = staged_tables()
     if tables is None:
         # An external CUDA graph cannot pin our cached device addresses.
@@ -206,6 +226,11 @@ def _accelerated(tp, x, y, w, index, n, source, budget, grouped):
         temporary += 2 * layout.base.numel() + 2 * layout.positions.numel()
         if layout.order is not None:
             temporary += y.numel()
+        if layout.x_order is not None:
+            # One gathered input and the restored output in forward.
+            # The mixed pass also permutes the incoming adjoints.
+            temporary += (3 if tp.training else 2) * (x.numel() + n * layout.output)
+            temporary += 4 * (x.shape[1] + layout.output)  # pairs of int64 maps
         from ..fusion_cost import backend_workspace
 
         size = temporary * x.element_size()
@@ -219,11 +244,11 @@ def _accelerated(tp, x, y, w, index, n, source, budget, grouped):
     if bank is not None:
         result = backend(x, y, w, index, n, layout, bank, source)
         if result is not None:
-            _product_event(len(layout.launches))
+            _product_event(len(layout.launches), reordered=layout.x_order is not None)
         return result
 
 
-def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, grouped):
+def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, schedule):
     if torch.compiler.is_compiling():
         return
     _product_event()
@@ -233,7 +258,7 @@ def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, g
         if source is not None and python_index and source.dtype in (torch.int32, torch.int64):
             rows = torch.where(source < 0, source + len(x), source)
         result = _accelerated(tp, x, y, weights, index, size, rows, budget,
-                              grouped if planned else group_channel_paths())
+                              schedule if planned else channel_schedule())
         if result is not None:
             return result
     if planned:
@@ -242,9 +267,9 @@ def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, g
         declined("recipe_contractions")
 
 
-def product_sum(tp, x, y, weights, index, size, source=None, *, python_index=True, budget=None, grouped=False):
+def product_sum(tp, x, y, weights, index, size, source=None, *, python_index=True, budget=None, schedule="joint"):
     """Keep the literal layer and sum for unsupported layouts and ordinary calls."""
-    result = _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, grouped)
+    result = _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, schedule)
     if result is not None:
         return result
     if source is not None:
@@ -254,7 +279,7 @@ def product_sum(tp, x, y, weights, index, size, source=None, *, python_index=Tru
 
 def channel_product(tp, x, y, weights, *, budget=None):
     """Row-local coupling with one right operand per feature channel."""
-    result = _maybe_fused(tp, x, y, weights, None, len(x), None, False, budget, False)
+    result = _maybe_fused(tp, x, y, weights, None, len(x), None, False, budget, "joint")
     if result is not None:
         return result
     return tp(x, y, weights)

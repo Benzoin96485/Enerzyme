@@ -78,7 +78,7 @@ def test_cuda_cost_needs_matching_library_and_execution_settings(monkeypatch):
     assert here() == "measured saving"
     with md_inference_kernels():
         assert here() == "target mismatch"
-    with channel_product_kernels(grouped=True):
+    with channel_product_kernels("grouped"):
         assert here() == "target mismatch"
     with monkeypatch.context() as context:
         context.setenv("NVIDIA_TF32_OVERRIDE", "changed")

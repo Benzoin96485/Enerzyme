@@ -176,7 +176,8 @@ Use the [NequIP S and M builders](https://github.com/mir-group/nequip/tree/627ea
 In the benchmark environment alone we used PyTorch 2.13.0+cu126, e3nn 0.6.0 and OpenEquivariance (OEQ) 0.8.3. Make the two upstream checkouts importable as `nequip` and `mace`. The NequIP modifier replaces every tensor product scatter. MACE uses the atomic OEQ convolution with a small adapter to split the two rows of its edge list into separate arguments. Both checks fail if the requested substitution is absent. Enerzyme uses neither backend in its own implementation.
 
 * `upstream` runs the reference, `oeq` the publisher's optimized option and `recipe` the ordinary bound program.
-* `products` contracts incoming channels with the angular table and accumulates on the receiver. `grouped` partitions those paths by padded channel and output dimensions. Both operate on the same recipe object and expose forward execution counts. Inspect `forward_dispatch` for fallback. When every path has the same padded shape, both flags run the same kernel.
+* `products` contracts incoming channels with the angular table and accumulates on the receiver. `grouped` partitions those paths by padded channel and output dimensions. When every path has the same padded shape these two flags run the same kernel.
+* `channels_last` permutes gathered node slots so adjacent channels have unit stride. All three schedules use the same recipe object. Inspect `forward_dispatch` for attempts, launches and the number of sites that reordered data.
 * Each transfer records the map $T$ from the original parameters to the weights consumed by the recipe. Compare $J_T^\mathsf{T}\nabla_{T(\theta)}L$ with the publisher gradient. This includes radial rescaling, coupling path permutations, the embedding map and any unused output slice.
 
 Use the first frame from the NPZ inputs above. For the static OpenMM benchmark, order intact waters by increasing distance from their oxygen to the closest protein heavy atom in the PDB coordinates. Restore PDB order at 7,023 waters. `dhfr7023` and `dhfr-box` differ only in the periodic convention. `--shells` writes a new directory from the pinned OpenMM PDB and requires only NumPy.
@@ -187,7 +188,7 @@ for phase in "" "--train"; do
   python -m scripts.benchmarks.architectures.bench_references \
       aspirin.npz hcg.npz shells/dhfr{0,1536,3584,7023,-box}.npz \
       --models nequip-s nequip-m mace --device cuda --warmup 4 --repeats 8 \
-      --routes upstream recipe products grouped oeq $phase
+      --routes upstream recipe products grouped channels_last oeq $phase
 done
 ```
 

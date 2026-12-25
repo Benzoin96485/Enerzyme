@@ -392,13 +392,29 @@ A developer can check dispatch on a specific call.
 
    from enerzyme.models.mp.nn.md_kernels import channel_product_kernels
 
-   with channel_product_kernels(grouped=True) as counts:
+   with channel_product_kernels("grouped") as counts:
        out = net(batch)
    print(counts["executed"], counts["attempts"], counts["launches"])
 
-The counters describe forward sites and contraction launches. Grouping
-paths with similar channel and output widths can reduce padded work,
-but costs more launches. The ordinary route is always a candidate.
+The counters describe forward sites and contraction launches.
+``joint`` launches all paths together. ``grouped`` groups paths with
+similar widths to reduce padding at the cost of extra launches.
+``channels_last`` also changes the order of the input and output
+components when the kernel can gather directly from nodes. Within a slot
+of multiplicity :math:`U` and degree :math:`\ell`, it uses
+
+.. math::
+
+   a'_{i,m U+u}=a_{i,u(2\ell+1)+m},\qquad 0\le m\le 2\ell .
+
+Adjacent channels now have adjacent addresses inside the contraction.
+The permutation and its inverse act once per node. Weights and angular
+coefficients keep their original layout. This can pay off with many
+neighbors and broad slots. For edge inputs the same request runs the
+grouped schedule. Inspect ``counts["reordered"]`` to tell how many
+forward sites actually changed layout.
+
+The ordinary route is always a candidate.
 Use ``calibrate_layers(..., algebra=True)`` for a recipe on a
 representative CUDA FP32 batch. Repeat for changes of size, device
 or training mode. The schedule must execute at the proposed sites and

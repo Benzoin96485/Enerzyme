@@ -40,7 +40,7 @@ def _couplings(name, routes, dtype):
             ref, ours, pullback = adapter.models()
         else:
             ref, ours, pullback = adapter.models(name[-1].upper(), dtype)
-        nets = {k: (ours, pullback) for k in routes if k in ("recipe", "products", "grouped")}
+        nets = {k: (ours, pullback) for k in routes if k in ("recipe", "products", "grouped", "channels_last")}
         if "oeq" in routes:
             nets["oeq"] = adapter.optimized(ref), None
         return ref, nets
@@ -103,9 +103,9 @@ def _runner(name, route, upstream, models, batch):
         return run, upstream, lambda x: x
 
     net, pullback = models[route]
-    if route in ("products", "grouped"):
+    if route in ("products", "grouped", "channels_last"):
         def fused():
-            with channel_product_kernels(grouped=route == "grouped") as dispatch:
+            with channel_product_kernels("joint" if route == "products" else route) as dispatch:
                 fused.events = dispatch
                 return force_step(net, batch)
 
@@ -221,9 +221,9 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                 row["peak_mib"] = max(row["peak_mib"] or 0., peak / 2**20)
             if route not in results:
                 results[route] = _arrays(out, model, pullback)
-                if route in ("products", "grouped"):
+                if route in ("products", "grouped", "channels_last"):
                     row["forward_dispatch"] = fn.events
-            if route in ("products", "grouped") and row["forward_dispatch"] != fn.events:
+            if route in ("products", "grouped", "channels_last") and row["forward_dispatch"] != fn.events:
                 raise ValueError("The channel product dispatch changed between timed steps.")
 
     # Reverse the order on alternate trials. Never time a failed path.
@@ -274,7 +274,7 @@ def main():
     parser.add_argument("data", nargs="+", type=Path, help="NPZ containing z, R (or r), optional fixed cell")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--models", nargs="+", choices=NAMES + COUPLINGS, default=NAMES)
-    parser.add_argument("--routes", nargs="+", choices=("upstream", "api", "recipe", "native", "oeq", "products", "grouped"),
+    parser.add_argument("--routes", nargs="+", choices=("upstream", "api", "recipe", "native", "oeq", "products", "grouped", "channels_last"),
                         default=["upstream", "recipe"])
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
     parser.add_argument("--tile", action="append", default=[], metavar="EDGES[/KEEP]",
@@ -297,11 +297,11 @@ def main():
     if args.replay and (args.device != "cuda" or set(args.routes) != {"upstream", "recipe"}):
         parser.error("--replay requires CUDA and the two default routes")
     if set(args.models).intersection(COUPLINGS):
-        if args.replay or set(args.routes) - {"upstream", "recipe", "products", "grouped", "oeq"}:
-            parser.error("Use upstream, recipe, products, grouped or oeq without replay for NequIP and MACE.")
-    if set(args.routes).intersection({"products", "grouped", "oeq"}):
+        if args.replay or set(args.routes) - {"upstream", "recipe", "products", "grouped", "channels_last", "oeq"}:
+            parser.error("Use upstream, recipe, products, grouped, channels_last or oeq without replay for NequIP and MACE.")
+    if set(args.routes).intersection({"products", "grouped", "channels_last", "oeq"}):
         if set(args.models) - set(COUPLINGS) or args.device != "cuda" or args.dtype != "float32":
-            parser.error("Use CUDA FP32 and the NequIP or MACE models for products, grouped and oeq.")
+            parser.error("Use CUDA FP32 and the NequIP or MACE models for products, grouped, channels_last and oeq.")
     device, dtype = torch.device(args.device), getattr(torch, args.dtype)
     target = numerical_target(device)
     for name in args.models:

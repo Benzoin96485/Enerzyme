@@ -10,7 +10,7 @@ from ..ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
 @triton.jit
 def _contract(X, H, W, Endpoint, Source, Paths, Out, DX, DH, DW, P, Q, R, DG,
               n, nx, sx, sh, sw, so, sdx, sdw,
-              U: tl.constexpr, C: tl.constexpr, K: tl.constexpr):
+              U: tl.constexpr, C: tl.constexpr, K: tl.constexpr, LAST: tl.constexpr):
     e = tl.program_id(0).to(tl.int64)
     p = tl.program_id(1)
     j = e if Endpoint is None else tl.load(Endpoint + e).to(tl.int64)
@@ -22,7 +22,7 @@ def _contract(X, H, W, Endpoint, Source, Paths, Out, DX, DH, DW, P, Q, R, DG,
     h0 = tl.load(entry + 1)
     o0 = tl.load(entry + 2)
     a = tl.load(entry + 3)
-    c = tl.load(entry + 4)
+    c = LAST if LAST else tl.load(entry + 4)
     channels = tl.load(entry + 5)
     start = tl.load(entry + 6)
     stride = tl.load(entry + 7)
@@ -30,7 +30,15 @@ def _contract(X, H, W, Endpoint, Source, Paths, Out, DX, DH, DW, P, Q, R, DG,
     wi = start + u * stride
     k = tl.arange(0, K)
     w = tl.load(W + e * sw + wi, u < channels, other=0.)
-    out = Out + j * so + o0 + u[:, None] * c + k[None, :]
+    if LAST:
+        offset = u[:, None] + k[None, :] * channels
+        column = x0 + u
+        step = channels
+    else:
+        offset = u[:, None] * c + k[None, :]
+        column = x0 + u * a
+        step = 1
+    out = Out + j * so + o0 + offset
     mask = valid & (u[:, None] < channels) & (k[None, :] < c)
     if Endpoint is None:
         right = (e * U + u[:, None]) * sh + h0 + k[None, :]
@@ -42,7 +50,7 @@ def _contract(X, H, W, Endpoint, Source, Paths, Out, DX, DH, DW, P, Q, R, DG,
             r = tl.load(R + e * sdw + wi, u < channels, other=0.)
             dg = tl.full((C, K), 0., tl.float32)
         for i in range(a):
-            xi = x0 + u * a + i
+            xi = column + i * step
             x = tl.load(X + source * sx + xi, valid & (u < channels), other=0.)
             if Endpoint is None:
                 hi = right + i * c
@@ -76,11 +84,11 @@ def _contract(X, H, W, Endpoint, Source, Paths, Out, DX, DH, DW, P, Q, R, DG,
                 tl.store(DH + hi, tl.sum(dh, axis=0), k < c)
         tl.store(DW + e * sdw + wi, dw, u < channels)
         if DG is not None:
-            tl.atomic_add(DG + j * so + o0 + u[:, None] * c + k[None, :], dg, mask, sem="relaxed")
+            tl.atomic_add(DG + j * so + o0 + offset, dg, mask, sem="relaxed")
     else:
         total = tl.full((C, K), 0., tl.float32)
         for i in range(a):
-            x = tl.load(X + source * sx + x0 + u * a + i, valid & (u < channels), other=0.)
+            x = tl.load(X + source * sx + column + i * step, valid & (u < channels), other=0.)
             if Endpoint is None:
                 h = tl.load(H + right + i * c, hmask, other=0.)
                 total += x[:, None] * h
@@ -92,14 +100,32 @@ def _contract(X, H, W, Endpoint, Source, Paths, Out, DX, DH, DW, P, Q, R, DG,
 
 def _launch(x, h, w, i, source, layout, out, dx=None, dh=None, dw=None, *, probes=(None,) * 4):
     with torch.cuda.device(x.device):
+        # Reorder node rows once for all incident edges. Keep saved
+        # tensors and the higher-derivative PyTorch fallback in native order.
+        last = layout.x_order is not None
+        if last:
+            x = x.index_select(1, layout.x_order)
+            if dx is not None:
+                out = out.index_select(1, layout.z_order)
+            if probes[0] is not None:
+                probes = (probes[0].index_select(1, layout.x_order), *probes[1:])
         for start, end, channels, columns in layout.launches:
             c = triton.next_power_of_2(channels)
             k = triton.next_power_of_2(columns)
             _contract[(w.shape[0], end - start)](
                 x, h, w, i, source, layout.offsets[start:end], out, dx, dh, dw, *probes, out.shape[0], x.shape[0],
                 x.stride(0), h.stride(0), w.stride(0), out.stride(0), x.shape[1], w.shape[1],
-                layout.channels, c, k, num_warps=min(4, max(1, c * k // 128)), debug=True,
+                layout.channels, c, k, columns if last else 0,
+                num_warps=1 if last else min(4, max(1, c * k // 128)), debug=True,
             )
+        if dx is None:
+            return out.index_select(1, layout.z_inverse) if last else out
+        dg = probes[-1]
+        if last:
+            dx = dx.index_select(1, layout.x_inverse)
+            if dg is not None:
+                dg = dg.index_select(1, layout.z_inverse)
+        return dx, dg
 
 
 def _project(y, bank, layout):
@@ -148,7 +174,7 @@ def _vjp(x, y, w, i, layout, bank, source, grad):
     h = _project(y, bank, layout)
     dx, dh, dw = x.new_zeros(x.shape), torch.empty_like(h), w.new_empty(w.shape)
     try:
-        _launch(x, h, w, i, source, layout, grad.contiguous(), dx, dh, dw)
+        dx, _ = _launch(x, h, w, i, source, layout, grad.contiguous(), dx, dh, dw)
     except LAUNCH_ERRORS as exc:
         if not toolchain_unavailable(exc):
             raise
@@ -173,7 +199,7 @@ class _VJP(torch.autograd.Function):
             dg = grad.new_zeros(grad.shape)
             probes = p.contiguous(), _project(q, bank, layout), r.contiguous(), dg
             try:
-                _launch(x, h, w, i, source, layout, grad.contiguous(), dx, dh, dw, probes=probes)
+                dx, dg = _launch(x, h, w, i, source, layout, grad.contiguous(), dx, dh, dw, probes=probes)
                 return dx, _unproject(dh, y, bank, layout), dw, None, None, None, None, dg
             except LAUNCH_ERRORS as exc:
                 if not toolchain_unavailable(exc):
@@ -196,8 +222,7 @@ class _ProductSum(torch.autograd.Function):
         ctx.save_for_backward(x, y, w, i, bank, source)
         ctx.layout = layout
         out = x.new_zeros((n, layout.output))
-        _launch(x, _project(y, bank, layout), w, i, source, layout, out)
-        return out
+        return _launch(x, _project(y, bank, layout), w, i, source, layout, out)
 
     @staticmethod
     def backward(ctx, grad):

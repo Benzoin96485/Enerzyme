@@ -486,7 +486,7 @@ class RecipeSearch:
         return winner or self.reference
 
 
-def _channel_choice(reference, budget, *, grouped=False):
+def _channel_choice(reference, budget, schedule):
     """Try a backend on the unmodified program. Reuse live modules and weights."""
     from copy import deepcopy
     from dataclasses import replace
@@ -494,12 +494,17 @@ def _channel_choice(reference, budget, *, grouped=False):
 
     from ..equivariant.product_sum import channel_product, product_sum
 
-    rule = "grouped_channel_products" if grouped else "channel_products"
+    rule = "channel_products" if schedule == "joint" else schedule + "_channel_products"
     sites, code = [], []
 
     def channel_node(n):
         return n.op == "call_function" and n.target in (channel_product, product_sum)
 
+    if schedule != "joint" and not any(
+        channel_node(n) and n.target is product_sum and (schedule != "channels_last" or n.args[-1] is not None)
+        for block in reference.blocks for n in block.fn.graph.nodes
+    ):
+        return
     for index, block in enumerate(reference.blocks):
         if not any(map(channel_node, block.fn.graph.nodes)):
             code.append(block)
@@ -510,8 +515,8 @@ def _channel_choice(reference, budget, *, grouped=False):
         for n in graph.nodes:
             if channel_node(n):
                 n.kwargs = dict(n.kwargs, budget=budget)
-                if grouped and n.target is product_sum:
-                    n.kwargs = dict(n.kwargs, grouped=True)
+                if n.target is product_sum:
+                    n.kwargs = dict(n.kwargs, schedule=schedule)
                 sites.append(f"block{index}.{n.name}:{rule}")
         code.append(replace(block, fn=fx.GraphModule(block.fn, graph)))
     if not sites:
@@ -600,13 +605,17 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
         )
 
     baseline = compile_one(reference)
-    option = _channel_choice(baseline, workspace_bytes) if channels else None
-    choices = [option] if option is not None else []
-    if choices and _mixed_shapes(model):
-        if max_variants > 1:
-            choices.append(_channel_choice(baseline, workspace_bytes, grouped=True))
-        else:
-            truncated = True
+    choices = []
+    if channels:
+        for layout in ("joint", "grouped", "channels_last"):
+            if layout == "grouped" and not _mixed_shapes(model):
+                continue
+            trial = _channel_choice(baseline, workspace_bytes, layout)
+            if trial is not None:
+                if len(choices) >= max_variants:
+                    truncated = True
+                    break
+                choices.append(trial)
     remaining = max_variants - len(choices)
     truncated = truncated or len(candidates) > remaining
     choices.extend(map(compile_one, candidates[:remaining]))
