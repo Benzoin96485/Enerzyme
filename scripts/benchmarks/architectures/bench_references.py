@@ -17,7 +17,7 @@ from enerzyme.models.mp.nn.md_kernels import CHANNEL_SCHEDULES, channel_product_
 from enerzyme.models.mp.calibration import _copy_model, _details
 from enerzyme.models.mp.fusion_cost import FusionPolicy
 from enerzyme.models.mp.precision_identity import numerical_target
-from .references import NAMES, build, graph, prepare, read_frames, reference, transfer
+from .references import FIXED_GRAPH_MODELS, NAMES, build, graph, prepare, read_frames, reference, transfer
 
 
 COUPLINGS = ("nequip-s", "nequip-m", "mace", "allegro")
@@ -279,12 +279,13 @@ def _recover_reference(steps, rows, results):
 
 
 def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, replay=False, per_atom=False,
-             tile_schedule=None):
+             tile_schedule=None, check_repeats=False):
     device = batch["Ra"].device
     cuda = device.type == "cuda"
     steps = {r: _runner(name, r, *nets, batch, per_atom, tile_schedule) for r in routes}
     rows = {r: dict(samples_ms=[], peak_mib=None) for r in routes}
     results = {}
+    tolerance = 1.e-8 if batch["Ra"].dtype == torch.float64 else 1.e-4
 
     def run(route, measure):
         fn, model, pullback = steps[route]
@@ -306,6 +307,8 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                 row["peak_mib"] = max(row["peak_mib"] or 0., peak / 2**20)
             if route not in results:
                 results[route] = _arrays(out, model, pullback)
+                if check_repeats:
+                    row.update(repeat_checks=[], pointwise_tolerance=tolerance)
                 if route.startswith("tile"):
                     row["receiver_plan"] = model.layer_plan.receiver_plan.describe()
                     row["tile_schedule"] = tile_schedule
@@ -313,6 +316,14 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                     if route in PRODUCTS:
                         _require_dispatch(route, fn.events)
                     row["forward_dispatch"] = fn.events
+            elif check_repeats:
+                # Copy only this sample, after timing and peak measurement.
+                # Keep the first control fixed so both sides can show drift.
+                current = _arrays(out, model, pullback)
+                check = dict(sample=len(row["samples_ms"]), vs_first=_deltas(current, results[route], tolerance))
+                if route != "upstream" and "upstream" in results:
+                    check["vs_upstream_first"] = _deltas(current, results["upstream"], tolerance)
+                row["repeat_checks"].append(check)
             if "forward_dispatch" in row and row["forward_dispatch"] != fn.events:
                 raise ValueError("The channel product dispatch changed between timed steps.")
 
@@ -366,7 +377,6 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                 torch.cuda.empty_cache()
     if offload_reference:
         _recover_reference(steps, rows, results)
-    tolerance = 1.e-8 if batch["Ra"].dtype == torch.float64 else 1.e-4
     for route, outputs in results.items():
         if "error" in rows[route]:
             continue
@@ -382,7 +392,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", nargs="+", type=Path, help="NPZ containing z, R (or r), optional fixed cell")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
-    parser.add_argument("--models", nargs="+", choices=NAMES + COUPLINGS, default=NAMES)
+    parser.add_argument("--models", nargs="+", choices=FIXED_GRAPH_MODELS + COUPLINGS, default=NAMES)
     parser.add_argument("--routes", nargs="+", choices=("upstream", "api", "recipe", "native", *OPTIMIZED, *PRODUCTS),
                         default=["upstream", "recipe"])
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
@@ -394,6 +404,8 @@ def main():
     parser.add_argument("--seed", type=int, help="publisher initialization, default 123 for NequIP and Allegro, 43 otherwise")
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--repeats", type=int, default=10)
+    parser.add_argument("--check-repeats", action="store_true",
+                        help="check each later sample against the first run of its route and of upstream when available")
     parser.add_argument("--replay", action="store_true", help="time a separate CUDA graph for each route")
     parser.add_argument("--train", action="store_true")
     parser.add_argument("--per-atom", action="store_true",
@@ -404,6 +416,8 @@ def main():
     args.routes.extend("tile" + spec for spec in args.tile)
     if min(args.warmup, args.repeats) < 1 or min(args.frames) < 0:
         parser.error("Use positive counts and nonnegative frame indices.")
+    if args.check_repeats and args.repeats < 2:
+        parser.error("--check-repeats requires at least two timed samples.")
     if len(set(args.frames)) != len(args.frames):
         parser.error("Use distinct frame indices.")
     if len(set(args.routes)) != len(args.routes):
@@ -449,7 +463,8 @@ def main():
                 if args.train:
                     row["energy_loss"] = "per_atom" if args.per_atom else "total"
                 row["routes"] = _measure(name, args.routes, nets, batch, args.warmup, args.repeats,
-                                         args.offload_reference, args.replay, args.per_atom, args.tile_schedule)
+                                         args.offload_reference, args.replay, args.per_atom, args.tile_schedule,
+                                         check_repeats=args.check_repeats)
                 print(json.dumps(row, allow_nan=False), flush=True)
                 del batch
         del nets

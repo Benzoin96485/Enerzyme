@@ -8,7 +8,7 @@ import json
 import numpy as np
 import torch
 
-from .references import NAMES, build, graph, prepare, reference, transfer
+from .references import FIXED_GRAPH_MODELS, NAMES, build, graph, prepare, reference, transfer
 
 
 # Short x axis includes both periodic self images and multiple images of
@@ -89,6 +89,11 @@ def check(name, dtype, device, backend="recipe"):
         e, f = prepare(name, upstream, batch, api=True)(batch["Ra"].requires_grad_())
         out = ours(dict(batch))
         diff = errors((e, f), (out["E"], out["Fa"]))
+        if name == "xpainn":
+            energy, forces = prepare(name, upstream, batch)(batch["Ra"].detach().requires_grad_())
+            if forces.requires_grad or not f.requires_grad:
+                raise RuntimeError("Expected higher derivatives only on the XequiNet API force path.")
+            diff["frozen_vs_api"] = errors((e, f), (energy, forces))
         if name == "equiformer" and periodic:
             diff["replicas"] = errors(_expanded(upstream, dtype, device), (e, f))
 
@@ -110,7 +115,7 @@ def check(name, dtype, device, backend="recipe"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
-    parser.add_argument("--models", nargs="+", choices=NAMES, default=NAMES)
+    parser.add_argument("--models", nargs="+", choices=FIXED_GRAPH_MODELS, default=NAMES)
     parser.add_argument("--backend", choices=("native", "recipe"), default="recipe")
     parser.add_argument("--dtype", choices=("float64", "float32"), default="float64")
     parser.add_argument("--atol", type=float, help="fail if any absolute energy, force or parameter error exceeds this")
@@ -122,7 +127,7 @@ if __name__ == "__main__":
         row = check(name, getattr(torch, args.dtype), args.device, args.backend)
         if args.atol is not None:
             worst = max(max(case["E"], case["Fa"], case["max_dloss"], case["force_only"]["max_dloss"],
-                            *case.get("replicas", {}).values())
+                            *case.get("replicas", {}).values(), *case.get("frozen_vs_api", {}).values())
                         for case in (row["isolated"], row["images"]))
             row.update(atol=args.atol, passed=worst <= args.atol)
             passed &= row["passed"]

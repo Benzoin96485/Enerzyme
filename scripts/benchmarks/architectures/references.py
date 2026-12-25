@@ -8,7 +8,7 @@ unused dependency imports are replaced in the nonperiodic comparison.
 import importlib
 from importlib.util import find_spec
 import sys
-from copy import deepcopy
+from copy import copy, deepcopy
 from types import ModuleType
 from unittest.mock import patch
 
@@ -20,6 +20,7 @@ from enerzyme.models.pipeline import build_model
 from enerzyme.models.presets import default_params
 
 NAMES = ("schnet", "painn", "equiformer")
+FIXED_GRAPH_MODELS = NAMES + ("xpainn",)
 
 
 def namespace(name):
@@ -133,25 +134,61 @@ def graph(z, positions, *, cell=None, dtype=torch.float32, device="cpu", cutoff=
     return batch
 
 
+def _force_forward(module, keep_graph, **bindings):
+    """Use a private function namespace. Never replace torch.autograd globally."""
+    from inspect import unwrap
+    from types import FunctionType, SimpleNamespace
+
+    f = unwrap(type(module).forward)
+    env = dict(f.__globals__, **bindings)
+    if not keep_graph:
+
+        def grad(*args, **kwargs):
+            kwargs["create_graph"] = False
+            if kwargs.get("retain_graph"):
+                kwargs["retain_graph"] = False
+            return torch.autograd.grad(*args, **kwargs)
+
+        env["torch"] = SimpleNamespace(**dict(vars(torch), autograd=SimpleNamespace(grad=grad)))
+    return FunctionType(f.__code__, env, f.__name__, f.__defaults__, f.__closure__)
+
+
 def prepare(name, model, batch, training=False, *, api=False):
     """Supply a common discrete graph. Coordinate-dependent geometry stays inside the timed step."""
     z = batch["Za"]
     i, j = batch["idx_i"], batch["idx_j"]
     seg = batch["batch_seg"]
+    if name == "xpainn":
+        from torch_geometric.data import Data
+
+        # XequiNet's NegGradOut requests both retain_graph and create_graph.
+        # A private view keeps the publisher API callable in the same trial.
+        if not (training or api):
+            view = copy(model)
+            view._modules = model._modules.copy()
+            view.out = copy(model.out)
+            view.out.forward = _force_forward(model.out, False).__get__(view.out)
+            model = view
+        data = Data(at_no=z, batch=seg, edge_index=torch.stack((i, j)), shifts=batch.get("offsets"))
+
+        def evaluate(x):
+            data.pos = x
+            # The official forward creates its spherical state with torch.zeros
+            # and no dtype. Calling .double() on the parameters alone is insufficient.
+            previous = torch.get_default_dtype()
+            if x.dtype == previous:
+                energy, forces = model(data)
+            else:
+                try:
+                    torch.set_default_dtype(x.dtype)
+                    energy, forces = model(data)
+                finally:
+                    torch.set_default_dtype(previous)
+            return energy.squeeze(-1), forces
+
+        return evaluate
     if name == "equiformer":
-        from types import FunctionType, SimpleNamespace
-        from inspect import unwrap
-
-        f = unwrap(type(model).forward)
-        env = dict(f.__globals__, radius_graph=lambda *a, **kw: (j, i))
-        if not (api or training):
-
-            def grad(*a, **kw):
-                kw["create_graph"] = False
-                return torch.autograd.grad(*a, **kw)
-
-            env["torch"] = SimpleNamespace(**dict(vars(torch), autograd=SimpleNamespace(grad=grad)))
-        forward = FunctionType(f.__code__, env, f.__name__, f.__defaults__, f.__closure__)
+        forward = _force_forward(model, training or api, radius_graph=lambda *a, **kw: (j, i))
         if "offsets" not in batch:
             return lambda x: forward(model, z, x, seg)
         offsets = batch["offsets"]
@@ -199,6 +236,13 @@ def prepare(name, model, batch, training=False, *, api=False):
 
 
 def reference(name):
+    if name == "xpainn":
+        from xequinet.nn.model import XPaiNN
+        from xequinet.utils.config import NetConfig
+
+        params, layers = default_params(name)
+        options = next(layer["params"] for layer in layers if layer["name"] == "Core")
+        return XPaiNN(NetConfig(cutoff=params["cutoff_sr"], **options))
     if name not in NAMES:
         raise ValueError(name)
     if name == "equiformer":
@@ -207,6 +251,11 @@ def reference(name):
 
 
 def upstream_key(name, key):
+    if name == "xpainn":
+        if key.startswith("blocks."):
+            _, index, role, suffix = key.split(".", 3)
+            return f"{role}.{index}.{suffix}"
+        return key.replace("pre_sequence.2.embedding.", "embed.").replace("head.output.", "out.")
     if name == "equiformer":
         return (
             key.replace("pre_sequence.3.embed.", "atom_embed.")
@@ -265,6 +314,14 @@ def _cast_one_hot(module, args):
 
 
 def transfer(name, ref, ours):
+    if name == "xpainn":
+        # Include the element table, fixed tensor products and masks.
+        source = ref.state_dict()
+        keys = {key: upstream_key(name, key) for key in ours.state_dict()}
+        if len(keys) != len(source) or set(keys.values()) != set(source):
+            raise ValueError("Incomplete XequiNet state map")
+        ours.load_state_dict({key: source[src] for key, src in keys.items()}, strict=True)
+        return gradient_map(name, ref, ours)
     pairs = mapping(name, ref, ours)
     src = dict(ref.named_parameters())
     with torch.no_grad():

@@ -1,6 +1,6 @@
 # Comparing fixed potentials
 
-Use [`enerzyme assess`](../../../docs/user_guide/models/recipe_assessment.rst) for one design. Use the scripts below when two implementations claim to compute the same function. No upstream package is imported by the Enerzyme runtime.
+Use [`enerzyme assess`](../../../docs/user_guide/models/recipe_assessment.rst) for one design. Use the scripts below when two implementations claim to compute the same function. The three default comparisons need the publisher code only in the benchmark process. The optional xPaiNN preset also uses XequiNet components at runtime.
 
 ## What is compared
 
@@ -54,6 +54,8 @@ done
 
 Each line contains the graph digest, tensor dimensions, target, raw samples, incremental GPU memory and discrepancies. The order of ordinary routes reverses on alternate trials. Each replay is measured separately to release its graph pool. A GPU timing synchronizes both ends. Repeat without ``--replay`` for CPU measurements. Set the thread counts explicitly and repeat the experiment when changing target or precision.
 
+The default comparison uses the first timed sample from each route. Add ``--check-repeats`` with at least two timed samples to check for later excursions, including in replay. Each ``repeat_checks`` record compares a later sample with that route's first result (``vs_first``) and, for other routes when available, with the fixed publisher result (``vs_upstream_first``). Copying and comparing outputs takes place after the timer and peak measurement. A publisher result recovered only after an OOM supplies the first-sample check alone. Inspect the route’s own repeat checks in that case. Checking adds synchronization between steps. Keep a separate run without checking for throughput. Compare the publisher with itself too.
+
 ## How close are the outputs?
 
 The isolated and periodic small controls passed both absolute tolerances on CPU and GPU, including parameter gradients. On the three larger sets use the per-value test $|x-y|/(1+|y|)\le\tau$ with reference $y$. The measurements below cover nine frames for each of three networks. The sensitivities include every parameter gradient of the joint loss. A separate check uses FP64 inputs, models and operations.
@@ -66,6 +68,16 @@ The isolated and periodic small controls passed both absolute tolerances on CPU 
 | V100, FP64 | 1e−8 | 0 | 0 | 0 | 2.0e−15 |
 
 Here the recipe runs without capture, and the publisher's force computation is the reference. On V100, comparing each captured computation to its own ordinary path gave 25 outlying gradient entries for the recipe and 28 upstream in FP32. Both counts fell to zero in FP64. A global norm alone misses these outliers. Inspect ``outside``, ``sign_changes_outside`` and ``worst``, including the parameter name, reference value and flat index. One CPU gradient changed sign outside tolerance in the FP32 comparison. Close agreement in FP64 supports the weight mapping. It does not establish the same training trajectory in FP32.
+
+Agreement between two FP32 calculations can hide a shared error. We took the first MD17 aspirin frame, retained the same FP32 coordinates, graph and seed-43 weights in FP64, and used ``--train --per-atom``. The loss was $(E/N)^2+\operatorname{mean}(F^2)$. These are minima and maxima over eight FP32 evaluations of the small Equiformer. Each column counts gradient entries above $10^{-4}$ against a fixed reference.
+
+| Target | Recipe vs publisher FP32 | Recipe with layer fusion off vs publisher FP32 | Recipe vs publisher FP64 | Publisher FP32 vs publisher FP64 |
+| --- | ---: | ---: | ---: | ---: |
+| Xeon, one thread | 38 | 38 | 121 | 127 |
+| Xeon, four threads | 37–38 | 37–38 | 120–122 | 125–127 |
+| V100 | 0 | 0 | 113–117 | 114–117 |
+
+The two recipe paths agreed within budget on every run. The CPU discrepancy persisted with layer fusion off. On V100, both implementations agreed with each other while each disagreed with its own FP64 control. To distinguish these outcomes, keep the same first reference across all later repeats. When checking the effect of precision, cast the input tensors from that run. Rebuilding the graph from higher precision coordinates can also change which edges exist.
 
 For a directional control run
 
@@ -129,6 +141,45 @@ The 23,558 atoms gave 1,194,232 to 1,194,332 directed image pairs. Each entry gi
 | Equiformer | OOM | OOM | 2,903 / 2,597 | 2,499 / 18,993 |
 
 When the upstream calculation ran out of GPU memory, we checked its outputs separately with tensors saved on the host. There is no timing ratio against an out-of-memory result. The largest absolute force differences for the smaller tile were 4.8e−6, 3.7e−6 and 5.7e−5 in model units in table order. On a separate 2,489-atom protein-only graph with 104,030 pairs, the untiled steps took 20, 38 and 202 ms, with 934, 3,755 and 3,121 MiB incremental peaks. The protein-only graph and solvated box have different densities. These points illustrate resource use, without fitting a scaling exponent.
+
+## Gated messages with residual updates
+
+Use the optional [XequiNet checkout](https://github.com/X1X1010/XequiNet/tree/23b902debc1d21b3443056d387df6b0674b26383) and its model dependencies. The external ``XPaiNN`` is instantiated first. Copy its complete state, including buffers, into the native and recipe implementations. The preset shares the publisher's embedding and other components. This checks the mapping, graph execution and derivatives using initialized tensors. It says nothing about the quality of a fitted potential. A private view of ``NegGradOut`` releases the derivative graph for the frozen ``upstream`` route. The ``api`` route preserves the publisher's flags. Both see identical shifts.
+
+```bash
+export PYTHONPATH="$PWD:$XEQ:$PYTHONPATH"
+python -m scripts.benchmarks.architectures.dhfr_frames 5dfr_solv-cube_equil.pdb shells --shells
+for backend in native recipe; do
+  python -m scripts.benchmarks.architectures.check_references \
+      --models xpainn --dtype float64 --device cpu --backend "$backend" --atol 1e-10
+done
+python -m scripts.benchmarks.architectures.bench_references aspirin.npz shells/dhfr0.npz \
+    --models xpainn --routes api upstream native recipe --device cuda --warmup 3 --repeats 10
+python -m scripts.benchmarks.architectures.bench_references dhfr.npz \
+    --models xpainn --routes upstream recipe --device cuda --frames 0 2 4 \
+    --train --per-atom --tile 65536 --tile 196608 --warmup 1 --repeats 4 --check-repeats
+```
+
+Here ``dhfr0.npz`` contains just the 2,489 protein atoms. The larger finite systems keep 512, 3,584 or all 7,023 waters without periodic images. The final command uses all 23,558 atoms and periodic images. The small isolated and periodic FP64 checks passed at $10^{-10}$ on both CPU and V100, including gradients of the force-only and joint losses. For the two finite inputs the frozen medians in ms were
+
+| Atoms | Processor | Publisher API | Publisher, matched | Native | Recipe |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 21 | Xeon, one thread | 51.3 | 44.9 | 46.3 | 45.9 |
+| 2,489 | Xeon, one thread | 10,365 | 9,487 | 8,928 | 8,819 |
+| 21 | V100 | 32.0 | 28.9 | 30.3 | 30.6 |
+| 2,489 | V100 | 113.0 | 112.6 | 106.1 | 106.7 |
+
+The API choice reverses the V100 result on aspirin. A first FP32 force-loss comparison at 4,025 atoms also found six force and one gradient entries outside the budget for both native and recipe. Keep the excursion even if a new run passes.
+
+The [receiver scheduler](../../../docs/user_guide/operations/receiver_execution.rst) can now tile ``split_widths``, ``irreps_scale`` and ``index_add_receiver`` with an initial node value. Each entry gives ms / incremental MiB on a 32 GiB V100. The two finite cases use a single frame. The last row uses medians of frame medians for time and of frame peaks for memory. The loss uses the energy per atom and all force components. OOM means no device-resident timing.
+
+| Input | Recipe, frozen | Tile 65,536, frozen | Tile 196,608, frozen | Recipe, backward included | Tile 65,536, backward included | Tile 196,608, backward included |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4,025 finite | 183 / 9,012 | 223 / 2,257 | — | 859 / 15,431 | 1,155 / 4,016 | — |
+| 23,558 finite | OOM | 1,250 / 7,564 | 1,223 / 9,514 | OOM | 6,505 / 12,441 | 6,392 / 16,853 |
+| 23,558 periodic | OOM | 1,437 / 8,552 | 1,405 / 10,199 | OOM | 7,514 / 13,471 | 7,378 / 17,885 |
+
+For the complete finite box (1,029,204 edges), both tile sizes passed the FP32 comparison with the external implementation, including parameter gradients. Frozen checks used saved tensors on host and force-loss checks used managed memory for the publisher when it ran out of memory. These controls supply no performance baseline. Adding periodic images increased the edge count to about 1.19 million. In the separate force-loss comparisons, frames 0, 2 and 4 had 5, 0 and 9 outlying force components for 65,536 and 5, 0 and 7 for 196,608. Energy and parameter gradients passed. See [the fixed-graph sign diagnostic](../../../docs/user_guide/models/recipe_assessment.rst#check-for-sign-changes-on-a-fixed-graph) for repeated failures on both sides. All runs here use PyTorch 2.13. No tile size is selected globally.
 
 ## Check the same operator in different networks
 

@@ -113,6 +113,33 @@ def test_loss_scaling_preserves_reported_total_energy(per_atom):
         torch.testing.assert_close(model.w.grad, torch.tensor(8. if per_atom else 68.))
 
 
+def test_repeated_controls_keep_transient_force_and_parameter_outliers(monkeypatch):
+    def runner(name, route, *args):
+        net = torch.nn.Linear(1, 1, bias=False)
+        # Warmup, first sample, one transient excursion, recovery.
+        samples = iter([9., 0., float(route == "upstream"), 0.])
+
+        def run():
+            v = next(samples)
+            net.weight.grad = torch.full_like(net.weight, v)
+            return torch.zeros(1), torch.full((2, 3), v)
+
+        return run, net, lambda g: g
+
+    monkeypatch.setattr(bench_references, "_runner", runner)
+    rows = bench_references._measure("unused", ["recipe", "upstream"], (None, None), dict(Ra=torch.zeros(2, 3)),
+                                    warmup=1, repeats=3, offload_reference=False, check_repeats=True)
+    assert rows["recipe"]["vs_upstream"]["Fa"]["outside"] == 0
+    second, third = rows["upstream"]["repeat_checks"]
+    assert (second["sample"], third["sample"]) == (2, 3)
+    assert second["vs_first"]["Fa"]["outside"] == 6
+    assert second["vs_first"]["dL"]["worst"]["name"] == "weight"
+    assert third["vs_first"]["dL"]["outside"] == 0
+    for check in rows["recipe"]["repeat_checks"]:
+        assert check["vs_first"]["dL"]["outside"] == check["vs_upstream_first"]["Fa"]["outside"] == 0
+    json.dumps(rows, allow_nan=False)
+
+
 def test_publisher_oom_recovery_supplies_only_correctness():
     def exhausted():
         raise torch.cuda.OutOfMemoryError("still too large")
