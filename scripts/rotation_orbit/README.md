@@ -1,7 +1,10 @@
 # Compiling rotation bounds for a fixed geometry
 
-The experiment replays the shipped two-block EquiformerV3 recipe with seed 105.
-Run from the checkout in the development environment with the optional
+Use [design assessment](../../docs/user_guide/models/recipe_assessment.rst)
+for a new interaction or a deployment budget. This directory contains
+developer experiments for a specific question about fixed geometry.
+The interpreter reads a checked recipe and its live tensors. Run from
+the checkout in the development environment with the optional
 [python-flint](https://pypi.org/project/python-flint/) package (tested with 0.9.0).
 
 For a reproducible trained checkpoint, see the
@@ -88,50 +91,37 @@ To isolate the energy head in the 50-frame training audit, run
 `python -m scripts.rotation_orbit.readout ethanol.pt model.pt`. For CUDA
 append `--device cuda` and set `CUBLAS_WORKSPACE_CONFIG=:4096:8` first.
 
-For the original EquiformerV3 cross-check run
+## Check the compiled program
 
-```bash
-python -m scripts.rotation_orbit --case image molecule --table default fp64 --rotations 64 --check-ir
-```
-
-Each JSON line covers one fixed geometry and one set of weights and constants.
-The four-atom case exercises competition between incoming edges. The two-atom
-case rotates image offsets along with the positions. Both keep the neighbor
-list fixed. The two table variants use the same parameters, initialized in FP32
-and promoted to FP64. Only the four S² transforms are regenerated in the
-second variant. The verifier uses Arb ball arithmetic at 160-bit precision.
-The driver checks a reference value and a coordinate directional derivative
-at the seed and four residuals, then checks energy and all force components
-against PyTorch. A mismatch stops the experiment.
-
-## Two ways to run the propagation
-
-With `--check-ir` the driver compares the handwritten schedule against
-`compile_rotation_bounds(model)` on the seed, both attention residuals,
-both feed-forward residuals and the scalar energy. At each row every Arb
-reference value and every Cartesian derivative must overlap. The two radii
-after doubling and rounding upward to binary64 must agree. The schedules
-share local mathematical routines. The separate PyTorch checks exercise
-the actual model. Omitting the flag runs the original handwritten schedule.
-
-To compile a different inline recipe, run
+Choose a supported recipe and a geometry. The first example has one
+block called twice with shared weights, four channels and a fourth-power
+window. The second uses the default EquiformerV3 example.
 
 ```bash
 python -m scripts.rotation_orbit --recipe example/compiler/rotation_bounds.yaml --case molecule --rotations 64
+python -m scripts.rotation_orbit --case image molecule --table default fp64 --rotations 64
 ```
 
-This example has one block called twice with shared weights, four channels
-and a fourth-power window. The `--recipe` path reads FF01 and uses its own
-tables. It uses the IR interpreter directly and needs no handwritten
-schedule. The entries under `bounds` use call index, block and output name.
-An external checkpoint can be loaded in Python before calling
-`scripts.rotation_orbit.compiled.evaluate(model, data)` under
-`flint.ctx.workprec(160)`. Each execution reads the live weights anew.
-Pass `trace=True` and call `scripts.rotation_orbit.__main__.grid_bounds`
-on the returned scalar jet within the same precision context for the
-[spherical output enclosure](../../docs/user_guide/models/recipe_nonpolynomial.rst).
-The compiled CLI performs this step automatically. The handwritten
-schedule and its cross-check compare the original forward radii.
+Both commands compile the live program. Each JSON line covers one set of
+weights and constants on a fixed graph. The four-atom case exercises
+competition between incoming edges. The two-atom case rotates image
+offsets with the coordinates. The interpreter uses 160-bit Arb arithmetic.
+The driver checks the energy and every force component against PyTorch
+before probing rotations. The `bounds` entries use the call index, block
+and output name. See the [spherical output enclosure](../../docs/user_guide/models/recipe_nonpolynomial.rst).
+
+With `--recipe` the supplied coefficients are used by default. Specify
+`--table default fp64` to compare the same weights with S² transforms
+generated in single and double precision. This requires recognized
+coefficients. The setup reads each operator's grid specification and
+leaves other tensors alone. The old `--check-ir` path and the parallel
+handwritten EquiformerV3 implementation have been removed. The regression
+test now compares every Cartesian derivative of the seed and four
+residuals with the actual model. See
+[test_rotation_program.py](../../test/certification/test_rotation_program.py).
+
+Use `enerzyme certify --method rigorous --help` for a trained checkpoint,
+a user graph or an individual witness.
 
 The compiler traces producers from each typed output, including the
 specific zero-order projection slice that feeds each head. It combines

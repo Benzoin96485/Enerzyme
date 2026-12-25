@@ -34,6 +34,47 @@ verified regions. A change to a descriptor invalidates the transfer.
 Dynamic dispatch and mixed precision need separate evidence. See
 :doc:`../operations/receiver_execution` for the memory schedules.
 
+How much checking is enough?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Spend the next measurement on a decision the current evidence cannot
+settle. A smaller certified upper bound can leave both predicted forces
+and a model selection decision unchanged.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 42 28
+
+   * - Observation
+     - Next measurement
+     - What would change the decision?
+   * - A bias, count or normalizer survives deletion of an edge.
+     - Inspect its path and probe the actual cutoff on a held-out trajectory.
+     - A persistent work residual above the application limit.
+   * - A force path is conditional.
+     - Inspect ``sample.gradient_probe``. Check a second geometry near
+       the reported operation before changing a derivative.
+     - A missing contribution of relevant size.
+   * - The same pose changes on another device.
+     - Compare the repeat, edge reversal and cutoff diagnostics.
+       Check identical stored weights and coefficients first.
+     - A device gap larger than repeat noise and the chosen limit.
+   * - A transformation error persists on both devices.
+     - Try FP64 with the same coefficients, then rebuild only recognized tables.
+       Recheck label errors after each change.
+     - A useful reduction in error at an acceptable cost.
+   * - The same design wins on one graph.
+     - Measure training, frozen inference and memory over representative
+       graph sizes, with identical controls for the baseline.
+     - A gain that survives setup costs and the target workload mix.
+
+Use :doc:`recipe_certification` for a specific remaining question. For
+example, a measured violation already disproves a proposed limit on
+that input. A slow all-orientation enclosure may be useful if the
+samples meet the limit and a guarantee is required for a supported
+fixed graph. Its cost and assumptions make it a poor first test of
+a new architecture.
+
 A specific design decision
 --------------------------
 
@@ -173,6 +214,35 @@ indices. Python calls the option ``control_indices``. By default the
 controls cover every selected frame. They are independent of trajectory
 crossings. Use the same subset for both designs. A smaller set of controls
 can miss a bad pose, even when accuracy is unchanged.
+
+For example, two runs per setting in reversed order on the fitted EquFlashV2 example
+below gave the following wall times, including loading and checks.
+The 16 controls used indices ``0, 16, ..., 240``. Both arms read the
+same labels on 256 aspirin frames and used the same FP64 weights.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Controls
+     - CPU, one thread
+     - V100
+     - Force MAE
+     - Largest force symmetry error
+   * - 256
+     - 37.1–39.6 s
+     - 46.8–48.1 s
+     - 2.56552
+     - :math:`1.87\times10^{-6}`
+   * - 16
+     - 7.22–7.30 s
+     - 8.71–8.72 s
+     - 2.56552
+     - :math:`1.70\times10^{-6}`
+
+Both error columns are in kcal/(mol Å). With a limit between these two
+maxima the reduced check would miss a violation. These times include
+diagnostics and synchronization on single molecules. Use ``median_ms``
+to compare the potential execution time.
 
 * **Inputs.** A dataset is graph JSON, JSON Lines, XYZ, extended XYZ or
   NPZ with ``R[frames,atoms,3]`` and ``z[atoms]``.

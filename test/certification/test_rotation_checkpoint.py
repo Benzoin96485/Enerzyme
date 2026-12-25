@@ -55,6 +55,13 @@ def test_grid_replay_keeps_the_bound_eval_program(example):
     tables(model, False)
     assert torch.equal(grid.to_grid_mat, default)
 
+    # An edited table may encode a different transform. Refuse to overwrite
+    # it and leave the other grids alone too.
+    grid.from_grid_mat[0, 0] += .1
+    with pytest.raises(ValueError, match="Unrecognized coefficients"):
+        tables(model, True)
+    assert torch.equal(grid.to_grid_mat, default)
+
 
 @pytest.mark.parametrize("family", ["v2", "v3"])
 def test_development_checkpoint_identifies_recipe_and_preserves_original_grid(example, tmp_path, family):

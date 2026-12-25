@@ -303,23 +303,42 @@ These samples and the real-arithmetic bounds answer different questions.
 Kernel rounding, force consistency with the total energy derivative,
 switching surfaces and nearby geometries each need separate checks.
 
-To compare the generated schedule with the handwritten EquiformerV3
-schedule on two inputs and two sets of stored spherical tables, run
+The same interpreter runs a custom recipe and the default EquiformerV3
+example. To change the grid coefficients while keeping all learned
+parameters fixed, run
 
 .. code-block:: bash
 
-   python -m scripts.rotation_orbit --check-ir --case image molecule --table default fp64
+   python -m scripts.rotation_orbit --case image molecule --table default fp64
 
-The ``ir_check`` section lists the seed, four residuals and energy.
-The two schedules share local bounds. The driver checks all Cartesian
-reference entries for overlapping intervals and compares the reported
-radii row by row. This example uses full degree-two frames, a Gaussian
-basis, a polynomial window and an affine readout. The interpreter
-requires single graphs with interior edges in CPU double precision.
+The driver compares the compiled center with the actual model energy
+and each force component. It reads the local and world grids from the
+operator specifications. Use the recipe's stored coefficients for the
+first run. Rebuilding a table changes the evaluated function. Compare
+the label errors as well as the bounds before selecting the new table.
+The interpreter requires single graphs with interior edges in CPU
+double precision.
 See :doc:`recipe_nonpolynomial` for whole-network examples with
 EquiformerV2 and EFA, including independent local and world grid
 changes and a control for a zero-initialized nonlocal branch.
 Unsupported operations raise an error.
+
+An example with a shared interaction
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: bash
+
+   python -m scripts.rotation_orbit --recipe example/compiler/rotation_bounds.yaml \
+       --case molecule --table default fp64 --rotations 2
+
+The same interaction runs twice. At seed 105 the upper bound for the
+pairwise force error fell from :math:`3.04\times10^{-8}` to
+:math:`2.88\times10^{-13}` when rebuilding the spherical transforms.
+The observed maxima in this two-rotation check were
+:math:`1.23\times10^{-9}` and :math:`1.67\times10^{-16}` in model units.
+A limit of :math:`10^{-10}` would reject the first set of coefficients
+on a measured pose. The second upper bound passes that limit only in
+the stated arithmetic model. Neither comparison uses reference labels.
 
 Compare two force programs
 ---------------------------

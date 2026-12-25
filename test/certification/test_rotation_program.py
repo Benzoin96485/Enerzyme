@@ -95,14 +95,49 @@ def test_reject_unreviewed_gate_and_stale_binding():
 
 def test_check_all_coordinate_entries_and_pairwise_radii():
     ctx = pytest.importorskip("flint").ctx
-    from scripts.rotation_orbit.__main__ import example, probe, reference
+    from enerzyme.certification._orbit.compiled import evaluate
+    from enerzyme.certification._orbit.proof import radii
+    from scripts.rotation_orbit.__main__ import example, probe
 
-    model = build()
-    data, report, checked = example("image"), {}, {}
+    model, data = build(), example("image")
+    # Compare the interpreter with the actual model at the input to each
+    # residual normalization. Exercise every Cartesian basis direction.
+    first, last = (b.fn for b in model.blocks[1:])
+    sites = (first.op_norm_1, first.op_norm_2, last.op_norm_1, last.op_norm_2, last.op_norm)
+    captures = []
+    handles = [s.register_forward_pre_hook(lambda _, args: captures.append(args[0])) for s in sites]
+
+    def residuals(x):
+        captures.clear()
+        model(dict(data, Ra=x))
+        return torch.stack(captures)
+
+    x = data["Ra"]
+    try:
+        derivatives = []
+        for direction in torch.eye(x.numel(), dtype=x.dtype):
+            values, dv = torch.autograd.functional.jvp(residuals, x, direction.view_as(x))
+            derivatives.append(dv)
+    finally:
+        for handle in handles:
+            handle.remove()
+    jac = torch.stack(derivatives, dim=1)
+    checked = []
+
+    def record(call, name, step, key, rows):
+        if step.rule == "add":
+            i = len(checked)
+            actual = torch.stack([torch.as_tensor(row.v.astype(float)) for row in rows])
+            dactual = torch.stack([torch.as_tensor(row.j.astype(float)) for row in rows], dim=1)
+            torch.testing.assert_close(actual, values[i], rtol=1e-11, atol=1e-12)
+            torch.testing.assert_close(dactual, jac[i], rtol=1e-11, atol=1e-12)
+            checked.append((call, name, key))
+
     with ctx.workprec(160):
-        center = reference(model, data, report, ir=checked)
-    assert len(checked) == len(report) == 6
-    assert sum(v["entries"] for v in checked.values()) == 5 * 2 * 9 * 4 * 7 + 7
+        result = evaluate(model, data, record)
+        center = float(result.v[0]), -torch.tensor(result.j.astype(float).reshape(x.shape))
+        report = {"energy": radii([result])}
+    assert len(checked) == len(sites)
     sampled = probe(model, data, center, 3)
     assert sampled["max_energy"] <= report["energy"]["value"]
     assert sampled["max_force"] <= report["energy"]["jacobian"]

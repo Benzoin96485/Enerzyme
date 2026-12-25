@@ -9,7 +9,8 @@ from pathlib import Path
 import torch
 
 from enerzyme.certification._witness import rotations
-from enerzyme.models.mp.equivariant.s2.grid import SO3Grid
+from enerzyme.models.mp.calibration import _copy_model
+from enerzyme.models.mp.precision_tables import _grids
 from enerzyme.models.mp.recipe import analyze_roundoff, measure_force_response
 
 from .backend import environment
@@ -17,20 +18,16 @@ from .ethanol import BATCH, TRAIN, VALIDATION, batch, digest, forward, load
 
 
 def tables(model, precise):
-    for block in model.blocks[1:]:
-        f = block.fn
-        for local in (False, True):
-            grid = SO3Grid(
-                2, 2, resolution=8, use_m_primary=local, table_dtype=torch.double if precise else None
-            ).double()
-            if local:
-                # Preserve the registered layer, including eval mode and
-                # any references captured when building the program.
-                f.op_act.so3_grid.to_grid_mat = grid.to_grid_mat
-                f.op_act.so3_grid.from_grid_mat = grid.from_grid_mat
-            else:
-                f.op_grid.matrix = grid.to_grid_mat
-                f.op_coefficients.matrix = grid.from_grid_mat
+    """Switch only known S² tables, respecting each operator's own grid specification."""
+    grids = [row for row in _grids(model) if row[0] == "spherical"]
+    if not grids:
+        raise ValueError("No supported S² tables. Omit --table to use the stored constants.")
+    for _, name, key, current, old, new in grids:
+        if not (torch.equal(current, old.double()) or torch.equal(current, new)):
+            raise ValueError(f"Unrecognized coefficients at {name}.{key}. Use the stored constants.")
+    with torch.no_grad():
+        for _, _, _, current, old, new in grids:
+            current.copy_(new if precise else old)
 
 
 def predictions(model, inputs, scale, q=None, *, autocast=False):
@@ -58,17 +55,21 @@ def validation_rows(data, model, count, *, device=torch.device("cpu"), dtype=tor
     info = environment(device)
     qs = list(rotations(count))
     scale = data["scale"]
+    # Rebuild only once, while the source is still in CPU double precision.
+    # The stored arm must keep the exact coefficients read from the checkpoint.
+    pair = (model, _copy_model(model))
+    tables(pair[1], True)
+    for net in pair:
+        net.to(device, dtype).eval()
     for ids in torch.arange(TRAIN, TRAIN + VALIDATION).split(size):
         inputs, labels = batch(data, ids)
         rows = [dict(index=int(data["ids"][i]), original_index=int(data["old_indices"][i]), rotations=count,
                      environment=info, batch=len(ids), dtype=str(dtype), forward_autocast="float16" if autocast else None)
                 for i in ids]
-        for precise in (False, True):
-            tables(model, precise)
-            model.to(device, dtype).eval()
+        for precise, net in enumerate(pair):
             start = time.perf_counter()
-            e, f = predictions(model, inputs, scale, autocast=autocast)
-            witnesses = [predictions(model, inputs, scale, q, autocast=autocast) for q in qs]
+            e, f = predictions(net, inputs, scale, autocast=autocast)
+            witnesses = [predictions(net, inputs, scale, q, autocast=autocast) for q in qs]
             elapsed = time.perf_counter()-start
             energy_delta = torch.stack([(rot_e - e).abs() for rot_e, _ in witnesses]).amax(0)
             force_delta = torch.stack([(rot_f - f).flatten(1).norm(dim=1) for _, rot_f in witnesses]).amax(0)

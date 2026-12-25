@@ -263,16 +263,21 @@ def test_source_comparison_names_changed_scope_and_requires_same_limits():
             compare_assessments(a, dict(b, **{key: value}))
 
 
-def test_certify_shows_only_options_for_the_chosen_method(monkeypatch, capsys):
-    for method in ("static", "risk", "roundoff"):
-        monkeypatch.setattr(sys, "argv", ["enerzyme", "certify", "--method", method, "--help"])
+def test_certify_shows_only_options_for_the_chosen_method(capsys):
+    import argparse
+    from enerzyme.certification.cli import add_arguments
+
+    parser = argparse.ArgumentParser()
+    add_arguments(parser.add_subparsers())
+    for method in ("static", "risk", "roundoff", "sampled", "static"):
         with pytest.raises(SystemExit) as e:
-            main()
+            parser.parse_args(["certify", "--method", method, "--help"])
         assert e.value.code == 0
         text = capsys.readouterr().out
         assert "enerzyme assess" in text and "--method" in text
         assert ("--adjoint-caps" in text) == (method == "roundoff")
-        assert ("--permutation" in text) == (method == "static")
+        assert ("--permutation" in text) == (method in ("static", "sampled"))
+        assert ("--symmetry" in text) == (method in ("static", "sampled"))
         assert ("--max-probability" in text) == (method == "risk")
 
 

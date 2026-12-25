@@ -50,6 +50,10 @@ class _MethodHelp(argparse.Action):
     """Use the API's method table to keep unrelated options out of the help screen."""
 
     def __call__(self, parser, namespace, values, option_string=None):
+        from copy import deepcopy
+
+        # Notebook and test clients may reuse a parser after displaying help.
+        parser = deepcopy(parser)
         method = namespace.method
         hidden = set().union(*METHOD_OPTIONS.values()) - set(METHOD_OPTIONS[method])
         if method == "static":
@@ -62,6 +66,8 @@ class _MethodHelp(argparse.Action):
             hidden.add("reuse_trace")
         if method not in ("sampled", "risk"):
             hidden.add("reference_dtype")
+        if method not in ("static", "sampled"):
+            hidden.add("symmetry")
         if method not in ("sampled", "risk", "rigorous"):
             hidden.add("tolerance")
         if method not in ("sampled", "risk", "trace"):

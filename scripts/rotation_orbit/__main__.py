@@ -1,7 +1,6 @@
 """Run from the checkout with python -m scripts.rotation_orbit (needs python-flint)."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
@@ -9,18 +8,9 @@ import numpy as np
 import torch
 from flint import ctx
 
-from enerzyme.certification._orbit.proof import (
-    compiled_reference,
-    max_response,
-    radii,
-    upward,
-)
-from enerzyme.models.ff import build_model
-from enerzyme.models.mp.equivariant.s2.grid import SO3Grid
-from enerzyme.models.mp.recipe import analyze_symmetry, load_recipe, require_symmetry
-from enerzyme.models.mp.recipe.ir import modelhub_entry
+from enerzyme.certification import load_model
+from enerzyme.certification._orbit.proof import compiled_reference
 
-from .network import evaluate
 from .validation import tables
 
 CONFIG = Path(__file__).resolve().parents[2] / "enerzyme/config/recipe_equiformer_v3.yaml"
@@ -29,33 +19,7 @@ CONFIG = Path(__file__).resolve().parents[2] / "enerzyme/config/recipe_equiforme
 def build_recipe_model(path):
     if torch.get_default_dtype() != torch.float32:
         raise ValueError("the reference initialization uses FP32")
-    spec = modelhub_entry(load_recipe(path))
-    if spec is None:
-        raise ValueError("A complete Modelhub recipe with embedding and readout is required.")
-    with torch.random.fork_rng(devices=[]):
-        torch.random.default_generator.manual_seed(105)
-        return build_model("recipe", spec["layers"], spec["build_params"], verbose=0).double().eval()
-
-
-def build():
-    if (
-        hashlib.sha256(CONFIG.read_bytes()).hexdigest()
-        != "9c3b42cc10d802789dd99f5f33eb0d31377a6a6352d73c16216eeffa2dc5dd23"
-    ):
-        raise ValueError("review the replay before changing the source program")
-    model = build_recipe_model(CONFIG)
-    require_symmetry(analyze_symmetry(model), "SE(3)", "permutation", "gauge")
-    for block in model.blocks[1:]:
-        f = block.fn
-        local = f.op_act.so3_grid
-        for flag, s, p in (
-            (True, local.to_grid_mat, local.from_grid_mat),
-            (False, f.op_grid.matrix, f.op_coefficients.matrix),
-        ):
-            reference = SO3Grid(2, 2, resolution=8, use_m_primary=flag).double()
-            if not torch.equal(s, reference.to_grid_mat) or not torch.equal(p, reference.from_grid_mat):
-                raise ValueError("the recipe and replay use different default grids")
-    return model
+    return load_model(path, init_seed=105, dtype=torch.float64)
 
 
 def example(key):
@@ -82,85 +46,6 @@ def example(key):
         batch_seg=torch.zeros(n, dtype=torch.long),
         N=[n],
     )
-
-
-def cross_check(model, data, stages):
-    """Compare both schedules on every atom and Cartesian input of the pinned example."""
-    from enerzyme.certification._orbit.compiled import evaluate as execute
-
-    matches = {}
-    pending = iter(stages.items())
-
-    def check(label, rows):
-        stage, expected = next(pending, (None, None))
-        if expected is None or (stage == "energy") != (label == "energy"):
-            raise ValueError(f"Unexpected IR checkpoint {label}")
-        for x, y in zip(rows, expected, strict=True):
-            if x.a.shape != y.a.shape or not all(a.overlaps(b) for a, b in zip(x.a.flat, y.a.flat, strict=True)):
-                raise ValueError(f"Different reference value or Jacobian at {label}")
-            if (upward(2 * x.r), upward(2 * x.g)) != (upward(2 * y.r), upward(2 * y.g)):
-                raise ValueError(f"Different reported error bound at {label}")
-        matches[stage] = dict(source=label, rows=len(rows), entries=sum(x.a.size for x in rows))
-
-    def record(call, block, step, key, rows):
-        if step.rule == "add":
-            check(f"{call}.{block}.{key}", rows)
-
-    result = execute(model, data, record)
-    check("energy", [result])
-    if len(matches) != len(stages):
-        raise ValueError("Incomplete IR checkpoints")
-    return matches
-
-
-def reference(model, data, report, *, ir=None, response=None):
-    # Compare one deterministic directional derivative of every residual as
-    # well as the complete force. Hooks on the next normalization see the skip.
-    layers = [model.blocks[i].fn for i in (1, 2)]
-    modules = [
-        layers[0].op_norm_1,
-        layers[0].op_norm_2,
-        layers[1].op_norm_1,
-        layers[1].op_norm_2,
-        layers[1].op_norm,
-    ]
-    captures = []
-    handles = [m.register_forward_pre_hook(lambda _, a: captures.append(a[0])) for m in modules]
-    x = data["Ra"]
-    h = torch.randn(x.shape, generator=torch.Generator().manual_seed(19), dtype=x.dtype)
-    try:
-
-        def hidden(r):
-            captures.clear()
-            model(dict(data, Ra=r))
-            return tuple(captures)
-
-        values, directions = torch.autograd.functional.jvp(hidden, x, h)
-    finally:
-        for handle in handles:
-            handle.remove()
-    if len(values) != 5:
-        raise ValueError("missing model intermediates")
-
-    stages = {}
-
-    def record(stage, xs):
-        if ir is not None:
-            stages[stage] = xs
-        if stage != "energy":
-            idx = len(report)
-            v = np.stack([x.v.astype(float) for x in xs])
-            dv = np.stack([np.tensordot(h.numpy().ravel(), x.j.astype(float), 1) for x in xs])
-            np.testing.assert_allclose(v, values[idx].detach().numpy(), rtol=1e-11, atol=1e-12)
-            np.testing.assert_allclose(dv, directions[idx].detach().numpy(), rtol=1e-11, atol=1e-12)
-        report[stage] = radii(xs)
-
-    out = evaluate(model, data, record)
-    if ir is not None:
-        ir.update(cross_check(model, data, stages))
-    if response is not None:
-        response.update(max_response(model, data, out))
-    return float(out.v[0]), -torch.tensor(out.j.astype(float).reshape(x.shape))
 
 
 def probe(model, data, expected, count):
@@ -195,37 +80,29 @@ def main():
     parser.add_argument("--table", nargs="+", choices=("default", "fp64"))
     parser.add_argument("--recipe", type=Path, help="Compile an inline Modelhub recipe with its own stored tables.")
     parser.add_argument("--rotations", type=int, default=32)
-    parser.add_argument("--check-ir", action="store_true", help="Cross-check every residual against the IR program.")
     parser.add_argument("--max-response", action="store_true",
                         help="Also propagate the omitted derivative of each detached receiver maximum.")
     args = parser.parse_args()
     if args.rotations < 1:
         parser.error("at least one rotation is required")
-    if args.recipe and (args.table or args.check_ir):
-        parser.error("--table and --check-ir use the pinned handwritten reference")
     torch.set_num_threads(1)
-    model = build_recipe_model(args.recipe) if args.recipe else build()
+    recipe = args.recipe or CONFIG
+    model = build_recipe_model(recipe)
     with ctx.workprec(160):
         for key in args.case:
             data = example(key)
-            for table in (["stored"] if args.recipe else args.table or ["default", "fp64"]):
+            for table in args.table or (["stored"] if args.recipe else ["default", "fp64"]):
                 report = {}
-                ir = {} if args.check_ir else None
                 response = {} if args.max_response else None
-                if args.recipe:
-                    center = compiled_reference(model, data, report, response=response)
-                else:
+                if table != "stored":
                     tables(model, table == "fp64")
-                    center = reference(model, data, report, ir=ir, response=response)
+                center = compiled_reference(model, data, report, response=response)
                 result = dict(
                     case=key, table=table, bounds=report, probe=probe(model, data, center, args.rotations)
                 )
-                if ir is not None:
-                    result["ir_check"] = ir
                 if response is not None:
                     result["max_response"] = response
-                if args.recipe:
-                    result["recipe"] = str(args.recipe)
+                result["recipe"] = str(recipe)
                 print(json.dumps(result, allow_nan=False), flush=True)
 
 
