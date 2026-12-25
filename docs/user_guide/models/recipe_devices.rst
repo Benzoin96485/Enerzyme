@@ -265,6 +265,46 @@ batches of eight (worst at 160–167). The gradient of an average can
 hide an individual discrepancy. Small batches can also exercise
 different reduction schedules.
 
+Reproducing a CPU result
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Record the math library settings **before starting Python**. On one
+Xeon Platinum 8260, PyTorch 2.13 reported AVX512 both with its default
+settings and with ``MKL_CBWR=COMPATIBLE``. We measured the same twelve
+:doc:`fitted exchange and attention models <recipe_assessment>` on MD17
+aspirin. Labels covered 256 structures. For the gradient check we used
+four batches of eight starting at 0, 64, 128 and 192, with
+:math:`w_E=0.2, w_F=1`, one thread and five repeats. The three results
+below crossed the :math:`10^{-4}` limit for ``fp64_dL``.
+
+.. list-table:: Maximum scaled gradient discrepancy
+   :header-rows: 1
+
+   * - Fit
+     - Default
+     - Compatible
+   * - Final window, seed 2027
+     - 6.72e-5
+     - 2.09e-4
+   * - Final window, seed 2028
+     - 1.70e-4
+     - 9.19e-5
+   * - Tapered denominator, seed 2027
+     - 1.40e-4
+     - 7.24e-5
+
+The largest change in force MAE was only
+:math:`1.33\times10^{-6}` kcal/(mol Å). A separate default process
+reproduced all twelve maximum gradient discrepancies. Limiting PyTorch
+or oneDNN to AVX2 in separate runs, or using four threads, did not change
+which models exceeded the gradient limit. These changes exercise software
+settings on one CPU. Repeat the experiment on the actual deployment host.
+
+The target includes PyTorch's CPU capability, thread count and explicit
+BLAS and oneDNN dispatch overrides. A change prevents reusing timing
+records or comparing two reports as measurements on the same target.
+Keep the process environment fixed for the lifetime of the libraries.
+
 .. _precision-new-batches:
 
 Test on fresh batches after calibration

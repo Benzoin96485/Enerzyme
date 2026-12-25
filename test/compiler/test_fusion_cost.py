@@ -79,6 +79,12 @@ def test_cpu_profiles_require_matching_dispatch_and_libraries(monkeypatch):
     with monkeypatch.context() as context:
         context.setattr(torch.backends.cpu, "get_cpu_capability", lambda: "other")
         assert here() == "target mismatch"
+    for name in ("MKL_CBWR", "OPENBLAS_CORETYPE", "ONEDNN_MAX_CPU_ISA"):
+        with monkeypatch.context() as context:
+            context.setenv(name, "different")
+            assert target("cpu")["cpu_environment"][name] == "different"
+            assert here() == "target mismatch"
+        assert here() == "measured saving"
     with torch.backends.mkldnn.flags(enabled=not torch.backends.mkldnn.enabled):
         assert here() == "target mismatch"
     original = precision_identity._version

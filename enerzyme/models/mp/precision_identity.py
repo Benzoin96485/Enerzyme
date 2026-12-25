@@ -44,6 +44,15 @@ def backend_controls(device):
         deterministic_warn_only=torch.is_deterministic_algorithms_warn_only_enabled(),
     )
     if device == "cpu":
+        # PyTorch's CPU capability does not identify the BLAS or oneDNN
+        # path. Keep older profiles valid when no override is present.
+        env = {key: os.environ[key] for key in (
+            "MKL_CBWR", "MKL_ENABLE_INSTRUCTIONS", "OPENBLAS_CORETYPE",
+            "ONEDNN_MAX_CPU_ISA", "DNNL_MAX_CPU_ISA",
+            "ONEDNN_DEFAULT_FPMATH_MODE", "DNNL_DEFAULT_FPMATH_MODE",
+        ) if key in os.environ}
+        if env:
+            common["cpu_environment"] = env
         return dict(common, instruction_set=torch.backends.cpu.get_cpu_capability(),
                     mkldnn=torch.backends.mkldnn.enabled)
     if device != "cuda":
