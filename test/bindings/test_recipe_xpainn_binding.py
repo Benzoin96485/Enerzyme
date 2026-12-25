@@ -221,8 +221,8 @@ def test_smooth_lengths_export_and_preserve_legacy_weight_paths(norm):
         model.load_state_dict(legacy.state_dict(), strict=True)
         legacy.load_state_dict(model.state_dict(), strict=True)
     recipe, pairs = _export(native, bound)
-    for step in bound.block_recipe["template"]["blocks"].values():
-        options = [op[-1] for op in step["ops"] if op[1] in ("irreps_norm", "irreps_shifted_layer_norm")]
+    for block in bound.block_recipe["template"]["blocks"].values():
+        options = [op[-1] for op in block["ops"] if op[1] in ("irreps_norm", "irreps_shifted_layer_norm")]
         norms = [{"smoothing": 1e-5 ** .5, "offset": 0.}] * (2 if norm == "layer" else 0)
         assert options == norms + [{"smoothing": 1e-6, "offset": -1e-6}]
     data = make_batch(random_molecules(73, [4, 3, 1]))
@@ -249,6 +249,9 @@ def test_xpainn_source_reports_the_live_shift_and_scalar_head(norm):
             assert report["graph"]["edge_set"] == "lr"
             assert any("XequiNet" in a for a in report["assumptions"])
             assert not any(".missing." in k for k in report["values"])
+            sites = report["derivatives"]["continuity"].get("scalar_cusps", [])
+            assert len(sites) == (2 if radius is None else 0)
+            assert all(s["input_slices"] == [[0, 4]] and s["threshold"] == -1e-12 for s in sites)
             require_gradient_consistency(report)
             require_symmetry(report, "translation", "permutation")
             for output in ("E", "Fa"):

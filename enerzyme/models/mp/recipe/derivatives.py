@@ -212,6 +212,21 @@ def _coordinate_activity(values, live, leaves=("input.Ra",)):
     return active
 
 
+def _scalar_cusp(key, node, values):
+    """Find absolute values in the packed input, before any output offset."""
+    options = node.get("literal") or {}
+    if node["operation"] != "irreps_norm" or options.get("smoothing"):
+        return
+    from e3nn import o3
+
+    source, = node["inputs"]
+    layout = o3.Irreps(values[source]["port"]["irrep"].removeprefix("irreps:"))
+    spans = [[s.start, s.stop] for (m, ir), s in zip(layout, layout.slices(), strict=True) if m and ir.l == 0]
+    if spans:
+        return dict(value=key, location=node["location"], source=source, operation=node["operation"],
+                    input_slices=spans, threshold=-options.get("component_shift", 0.0))
+
+
 def analyze_derivatives(report):
     """Separate final wiring, source reverse-mode covariance and true gradients."""
     outputs = report["outputs"]
@@ -258,7 +273,10 @@ def analyze_derivatives(report):
                  and not (node.get("literal") or {}).get("projection_smoothing"))
         if axial:
             result["continuity"].setdefault("axial_cusps", []).append(key)
-        if (node["rule"] in _SWITCHES or extrema or selection or fallback or axial
+        cusp = result["coordinate_activity"][key] == "tracked" and _scalar_cusp(key, node, values)
+        if cusp:
+            result["continuity"].setdefault("scalar_cusps", []).append(cusp)
+        if (node["rule"] in _SWITCHES or extrema or selection or fallback or axial or cusp
                 or focus or fractional or node["operation"] in (
                     "GRACERadialLayer", "performer", "GrimmeD4EnergyLayer",
                     "slot_invariants", "mps_phase", "complex_contract",
@@ -279,6 +297,11 @@ def analyze_derivatives(report):
         result["assumptions"].append(
             "Exclude zero axial projections at unsmoothed absolute values unless the composite "
             "derivative there exists and agrees with the selected pullback. Check planar geometries."
+        )
+    if result["continuity"].get("scalar_cusps"):
+        result["assumptions"].append(
+            "Check unsmoothed scalar lengths where the shifted input crosses zero. "
+            "A sign change can alter forces even on a fixed graph unless the composite cancels it."
         )
     kinds = {issue["kind"] for issue in problems}
     if not kinds:

@@ -478,6 +478,97 @@ batch statistics still prevent a fixed repeat comparison, so this
 example remains open for review. See :doc:`recipe_devices` for a
 supervised probe and a second target.
 
+.. _scalar-cusp-check:
+
+Check for sign changes on a fixed graph
+---------------------------------------
+
+A neighbor list can stay fixed while a derivative changes abruptly.
+The scalar copies in an unsmoothed ``irreps_norm`` have the form
+
+.. math::
+
+   h(s) = |s+\delta| + b,\qquad
+   \frac{\partial h}{\partial s} = \operatorname{sign}(s+\delta)
+       \quad(s\ne-\delta).
+
+A post-norm ``offset`` :math:`b` leaves the corner in place.
+A ``component_shift`` :math:`\delta` moves it. Two nearby inputs can
+have almost equal lengths and opposite derivatives. If the downstream
+energy derivative is :math:`a=\partial E/\partial h`, this path
+contributes :math:`-a\operatorname{sign}(s+\delta)\nabla_R s` to the
+force. Its jump can vanish if the downstream sensitivity vanishes or
+other paths cancel it.
+
+Use the ``sharp`` example above to find where to measure.
+
+.. code-block:: python
+
+   for site in sharp.get("branch_risks", {}).get("scalar_cusps", []):
+       print(site["location"], site["source"], site["input_slices"], site["threshold"])
+   # blocks.moments.ops[12] 0.moments.local [[0, 8]] -0.0
+
+The slices index the last dimension of the packed **input** with the
+end excluded. Look for changes of sign in
+:math:`s-\mathrm{threshold}` at the same atom and channel across
+calls. The check follows live paths from coordinates to energy, so
+two calls to the same block can differ. It includes degree-zero copies
+of either parity. It omits smoothed lengths. ``axial_cusps`` lists
+unsmoothed absolute projections in frame operations. Neither list is
+exhaustive. These sites guide a probe. They do not by themselves fail
+the differentiable-branch check or the neighbor insertion test.
+
+A control used the optional xPaiNN recipe on the 23,558-atom periodic
+OpenMM DHFR box with seed-43 initialized parameters. Each of three
+blocks had 128 scalar copies with :math:`\delta=10^{-12}` and
+:math:`b=-10^{-6}`. For each route and frame we fixed the first
+force as :math:`F_0`. We counted a later evaluation when any component
+satisfied :math:`|F_i-F_{0,i}|/(1+|F_{0,i}|)>10^{-4}`.
+
+.. list-table::
+   :header-rows: 1
+
+   * - FP32 route on V100
+     - Frame
+     - Later calls
+     - Sign changed
+     - Force exceeded limit
+     - Maximum absolute force difference
+   * - XequiNet, saved tensors on host
+     - 0
+     - 15
+     - 11
+     - 11
+     - 5.97e-4
+   * - Recipe, 65,536-edge tiles
+     - 0
+     - 19
+     - 16
+     - 16
+     - 5.97e-4
+   * - Same recipe
+     - 2
+     - 11
+     - 0
+     - 0
+     - 6.80e-8
+   * - Same recipe
+     - 4
+     - 11
+     - 9
+     - 9
+     - 3.28e-4
+
+On frame 0 both implementations identified the same two sites in the
+last block, at (atom, channel) (17692, 85) and (2503, 49), indexed
+from zero. In the recipe we differentiated each retained energy again
+without changing the forward values. The resulting forces changed by
+at most :math:`4.5\times 10^{-8}`. Then, only for diagnosis, we restored
+the first derivative sign at the changed scalar entries in that same
+backward pass. Maximum discrepancies against the first forces fell below
+:math:`7\times 10^{-8}` on all three frames. We keep the original
+failures. Modifying a derivative would change the force law.
+
 Use the result in a workflow
 -----------------------------
 

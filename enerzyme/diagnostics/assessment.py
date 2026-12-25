@@ -646,6 +646,13 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                   contracts=proof.checks, scope="source rules and requested observations only",
                   assumptions=proof.assumptions,
                   energy_scale=energy_scale, energy_shift=energy_shift)
+    # A differentiable-branch contract does not establish smoothness at
+    # every point inside a fixed neighbor list. Keep these sites separate
+    # from the edge insertion and removal checks.
+    branches = proof.evidence.get("continuity", {})
+    risks = {k: branches[k] for k in ("scalar_cusps", "axial_cusps") if branches.get(k)}
+    if risks:
+        report["branch_risks"] = risks
     metrics = {}
     missing = []
     if trajectory is not None:
@@ -824,6 +831,13 @@ def _summary(report):
         lines.append(f"  {', '.join(fields)}  {reason}")
     if report.get("unsupported"):
         lines.append(f"  {report['unsupported']}")
+    risks = report.get("branch_risks", {})
+    if sites := risks.get("scalar_cusps"):
+        site = sites[0]
+        lines.append(f"  Check {len(sites)} scalar norm sites for sign changes, starting at "
+                     f"{site['source']} near {site['threshold']:g}. Repeat forces on a fixed graph.")
+    if sites := risks.get("axial_cusps"):
+        lines.append(f"  Check {len(sites)} axial projection sites near zero, starting at {sites[0]}.")
     lines.append(f"Local topology  {boundary['status']}")
     for issue in boundary["issues"][:3]:
         row = issue["witness"]

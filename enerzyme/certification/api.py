@@ -170,6 +170,8 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
         else:
             checks["gradient_consistency"] = dict(status="certified")
     assumptions = list(report["assumptions"])
+    if gradient_consistency:
+        assumptions.extend(derivative["assumptions"])
     if verify_rewrites:
         evidence["rewrites"] = proof
         try:

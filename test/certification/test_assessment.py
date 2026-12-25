@@ -883,6 +883,33 @@ def test_single_device_loss_checks_repeats_without_timing_or_a_second_device():
         assess(EXAMPLE, mode="train")
 
 
+def test_scalar_cusp_tracks_live_packed_inputs_and_reused_blocks():
+    from enerzyme.diagnostics.assessment import _summary
+
+    spec = design()
+    spec["schema"] = 2
+    ops = spec["blocks"]["exchange"]["ops"]
+    ops[-1:] = [
+        ["packed", "irreps_pack", "x", "x"],
+        ["length", "irreps_norm", "packed", {"component_shift": 0.01, "offset": 1.}],
+        ["delta", "linear", "length", "C"],
+        ["hidden", "add", "x", "delta"],
+        ["state", "add", "hidden", "incoming"],
+    ]
+    # The first pass sees element embeddings only. One exchange later
+    # the same source line sees geometry-dependent values.
+    report = assess(spec, init_seed=43)
+    site, = report["branch_risks"]["scalar_cusps"]
+    assert site["value"] == "1.exchange.length" and site["source"] == "1.exchange.packed"
+    assert site["input_slices"] == [[0, 16]] and site["threshold"] == -0.01
+    assert site["operation"] == "irreps_norm"
+    assert "1.exchange.packed near -0.01" in _summary(report)
+    assert any("shifted input crosses zero" in item for item in report["assumptions"])
+    assert report["contracts"]["gradient_consistency"]["status"] == "certified"
+    ops[-4][-1]["smoothing"] = 1.e-5
+    assert "branch_risks" not in assess(spec, init_seed=43)
+
+
 @pytest.mark.parametrize("reference", [None, "cpu"])
 def test_nonfinite_force_loss_is_a_witness_even_when_forces_are_finite(reference):
     from enerzyme.diagnostics.assessment import _summary
@@ -895,11 +922,14 @@ def test_nonfinite_force_loss_is_a_witness_even_when_forces_are_finite(reference
     ordinary = assess(spec, **options)
     assert not ordinary["invalid"] and "median_ms" in ordinary["metrics"]
     assert "training_gradients" in ordinary["missing"]  # batch statistics changed
+    assert "branch_risks" not in ordinary
     for op in spec["blocks"]["moments"]["ops"]:
         if op[1] in ("irreps_norm", "irreps_shifted_layer_norm"):
             op[-1] = {}
     report = assess(spec, **options)
     assert report["status"] == "fail" and report["invalid"] == ["training_gradients"]
+    site, = report["branch_risks"]["scalar_cusps"]
+    assert site["threshold"] == 0 and site["input_slices"] == [[0, 8]]  # exclude vector copies
     assert not report["exceeded"] and "timing" not in report["sample"]
     assert "repeat_dL" not in report["metrics"] and report["metrics"]["repeat_Fa"] == 0
     witness = report["sample"]["training_gradients"]["failure"]
