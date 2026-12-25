@@ -150,7 +150,7 @@ class BaseFFCore(BaseFFModule):
         self.post_sequence = Sequential()
         self.test_mode = False
 
-    def forward(self, net_input, *, _ase_force=None):
+    def forward(self, net_input, *, _readout=None):
         # An explicit mixed policy relies on receiving the original FP64
         # graph. Promoting already narrowed coordinates here loses that input.
         if getattr(self, "precision_input_dtype", None) is not None:
@@ -247,20 +247,20 @@ class BaseFFCore(BaseFFModule):
                 )
                 joint = (cpu_joint and device == "cpu") or (cuda_joint and device == "cuda")
             return retained_inference(self, net_input, joint=joint)
-        if _ase_force is not None:
-            return self._run_layers(net_input, _ase_force=_ase_force)
+        if _readout is not None:
+            return self._run_layers(net_input, _readout=_readout)
         return self._run_layers(net_input)
 
-    def _run_layers(self, net_input, *, prepared_topology=None, _ase_force=None):
+    def _run_layers(self, net_input, *, prepared_topology=None, _readout=None):
         plan = None if torch.compiler.is_compiling() else getattr(self, "layer_plan", None)
         if (plan is not None and plan.policy is not None and isinstance(net_input, dict)
                 and torch.is_tensor(net_input.get("cell"))):
             from ..mp.fusion_cost import periodic_derivatives
             with periodic_derivatives(self, net_input):
-                return self._execute_layers(net_input, plan, prepared_topology, _ase_force)
-        return self._execute_layers(net_input, plan, prepared_topology, _ase_force)
+                return self._execute_layers(net_input, plan, prepared_topology, _readout)
+        return self._execute_layers(net_input, plan, prepared_topology, _readout)
 
-    def _execute_layers(self, net_input, plan, prepared_topology, _ase_force):
+    def _execute_layers(self, net_input, plan, prepared_topology, _readout):
         adaptive = plan is not None and plan.policy is not None
         projection = None
         boundary = getattr(self, "_precision_after_geometry", None)
@@ -309,9 +309,10 @@ class BaseFFCore(BaseFFModule):
                         net_output = updated
                         skip = plan.pair_end(position)
                         continue
-                # ASE can combine the final ensemble force and its mean reduction.
-                if layer is _ase_force and position == len(self.post_sequence) - 2:
-                    return layer.reduce_mean_force(net_output, self.post_sequence[-1])
+                # An explicitly requested readout can combine a terminal
+                # derivative with its consumers (ensemble mean or stress).
+                if _readout is not None and layer is _readout[0] and position == _readout[1]:
+                    return _readout[2](net_output)
                 net_output = plan.invoke(self, layer, net_output) if adaptive else layer(net_output)
         return net_output
     

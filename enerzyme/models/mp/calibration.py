@@ -9,6 +9,7 @@ from time import perf_counter
 import torch
 
 from .fusion import compile_layers
+from .stress import _stress as _stress, _stress_output, _validate_stress_batch
 from .fusion_cost import DEFAULT_MAX_VARIANTS, FORMAT, MAX_ADJUSTED_TAIL, FusionPolicy, estimate, trace_fusions
 
 
@@ -31,50 +32,6 @@ def _snapshot(model, out, *, extra_outputs=()):
     return outputs, gradients
 
 
-def _validate_stress_batch(batch):
-    """A single system with Cartesian positions, lattice and periodic image vectors."""
-    cell, pbc = batch.get("cell"), batch.get("pbc")
-    x, shifts = batch["Ra"], batch.get("offsets")
-    if (
-        not torch.is_tensor(cell)
-        or cell.shape not in ((3, 3), (1, 3, 3))
-        or cell.dtype != x.dtype
-        or cell.device != x.device
-        or not torch.isfinite(cell).all()
-        or not torch.linalg.det(cell.reshape(3, 3)).abs() > 0
-        or (pbc is not None and not torch.as_tensor(pbc).all())
-        or (batch.get("N") is not None and torch.as_tensor(batch["N"]).numel() != 1)
-        or (batch.get("batch_seg") is not None and torch.as_tensor(batch["batch_seg"]).ne(0).any())
-    ):
-        raise ValueError("stress calibration requires one fully periodic system with a nonsingular cell")
-    if shifts is not None and (
-        not torch.is_tensor(shifts)
-        or shifts.ndim != 2
-        or shifts.shape[1] != 3
-        or shifts.dtype != x.dtype
-        or shifts.device != x.device
-    ):
-        raise ValueError("stress calibration expects Cartesian offsets with shape [edges, 3]")
-
-
-def _stress(fields, out, training):
-    """Derivative under a common right deformation of positions, cell and image vectors."""
-    if out["E"].numel() != 1 or out["Fa"].shape != fields["Ra"].shape:
-        raise ValueError("stress calibration requires one energy and one force vector per atom")
-    inputs = [fields["cell"]]
-    if fields.get("offsets") is not None:
-        inputs.append(fields["offsets"])
-    virial = -(fields["Ra"].T @ out["Fa"])
-    if out["E"].requires_grad:
-        gradients = torch.autograd.grad(
-            out["E"].sum(), inputs, retain_graph=training, create_graph=training, allow_unused=True
-        )
-        for value, gradient in zip(inputs, gradients):
-            if gradient is not None:
-                virial = virial + value.reshape(-1, 3).T @ gradient.reshape(-1, 3)
-    return virial / torch.linalg.det(inputs[0].reshape(3, 3)).abs()
-
-
 def _step_fields(batch, stress, *, promote=False):
     fields = {k: (v.detach().clone() if torch.is_tensor(v) else copy.deepcopy(v)) for k, v in batch.items()}
     if promote:
@@ -90,9 +47,7 @@ def _step_fields(batch, stress, *, promote=False):
 
 
 def _force_step(net, fields, stress, reduction="mean", *, before_backward=None):
-    out = net(fields)
-    if stress:
-        out = {**out, "stress": _stress(fields, out, net.training)}
+    out = _stress_output(net, fields) if stress else net(fields)
     if net.training:
         reduce = torch.mean if reduction == "mean" else torch.sum
         loss = reduce(out["E"].square()) + reduce(out["Fa"].square())
