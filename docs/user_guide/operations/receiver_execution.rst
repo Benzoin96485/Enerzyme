@@ -1,0 +1,207 @@
+Memory and replay for short-range models
+========================================
+
+Start with a fixed model and a representative input size. First check its
+:doc:`source contracts and deployment errors <../models/recipe_assessment>`.
+Then choose the measurement that corresponds to the constraint you face.
+
+* For a memory limit, try **receiver tiles** on CPU or CUDA. This can make
+  a large graph fit at the cost of recomputing edge features.
+* For repeated work on a fixed composition, test **CUDA Graph replay**
+  against ordinary execution on the same device. The positions, pairs
+  and image offsets can change between calls.
+* For MD, time the **full calculator** with its actual neighbor list,
+  including misses, and check the forces. A short trajectory helps
+  diagnose numerical differences. Longer stability studies need more
+  initial conditions and time steps.
+
+These choices are opt-in. Use one schedule at a time. No new packages or
+changes to the model's parameter layout are required.
+
+Bound the size of edge intermediates
+------------------------------------
+
+Consider a message function :math:`m_{ij}`, a neighborhood
+:math:`\mathcal N_i` and a scalar logit :math:`s_{ij}`. For example,
+
+.. math::
+
+   h_i = \sum_{j\in\mathcal N_i}m_{ij},\qquad
+   a_i = \frac{\sum_{j\in\mathcal N_i}\exp(s_{ij})m_{ij}}
+              {\sum_{j\in\mathcal N_i}\exp(s_{ij})}.
+
+A receiver partition evaluates every term for a given :math:`i` together.
+Each tile sees the complete sender table. This preserves the denominator,
+the node degree and any combination of the supported reductions. A node
+projection before the messages and a node update after them run once per
+graph. An eligible linear bank of radial filters is materialized by tile
+and by output slice.
+
+The compiler follows typed input roles and data dependencies. It checks
+the cut and its lowered operations. An unsupported incidence, escaping
+edge state or a change to random draw order rules out this partition.
+An unsorted input is stably grouped by receiver. One neighborhood larger
+than the requested edge count runs intact. The edge count is a target
+for intermediate sizes. Other tensors, including the input graph and
+derivatives, still contribute to peak memory.
+
+Use the familiar named configuration. These are the relevant fields of
+one Modelhub entry.
+
+.. code-block:: yaml
+
+   architecture: PaiNN
+   build_params:
+     block_backend: recipe
+     fuse_layers:
+       receiver_tile_edges: 131072
+
+Or use Python on a built model. The following example also retains the
+first region's intermediates through the reverse pass. The other regions
+use non-reentrant checkpointing. Retaining more can reduce recomputation
+and increase peak allocation.
+
+.. code-block:: python
+
+   from enerzyme.certification import load_model
+   from enerzyme.models.mp.fusion import FusionPolicy, compile_layers
+   from enerzyme.models.mp.recipe import analyze_rewrites
+
+   model = load_model("painn", block_backend="recipe", init_seed=43)
+   policy = FusionPolicy(receiver_tile_edges=131072, retain_regions=[0])
+   compile_layers(model, policy=policy)
+   print(model.layer_plan.receiver_plan.describe())
+   print(analyze_rewrites(model, layers=model.layer_plan)["status"])
+
+The region indices refer to this description. An unneeded split, hooks,
+autocast or an incompatible differentiation path can leave the ordinary
+program in charge. A source proof is conditional on these guards. Measure
+the actual step, especially with force labels. The second derivative
+needed to train on forces may retain substantial intermediate storage.
+
+Replay current neighbors
+------------------------
+
+A graph recording fixes buffer addresses and sizes. For a capacity
+:math:`C`, active rows retain their current receiver :math:`i`. If there
+are :math:`N` atoms, an unused row gets the extra reduction index
+:math:`N`. Its geometry comes from a valid pair so that normalization and
+radial functions see finite inputs. The extra reduction result is dropped
+before the node update. In particular, zeroing a message alone would
+leave an unwanted term in the attention denominator.
+
+For an energy and force request on one system, supply the **current**
+candidate list on every call. It must contain every neighbor needed by
+the potential. Use zero-based long indices, Cartesian offsets with the
+same length unit as positions, and a consistent device and dtype.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.replay import RadiusGraphReplay
+
+   # net is a trained, eligible CUDA model. first is a model input dict.
+   replay = RadiusGraphReplay(net.eval(), first, edge_capacity=capacity)
+   for batch in snapshots:
+       energy, forces = replay(batch["Ra"], batch["idx_i"], batch["idx_j"],
+                               batch.get("offsets"))
+   print(replay.hits, replay.misses)
+
+This records a private frozen snapshot. Changing the original weights
+requires a new capture. Keep the species, order, number of atoms, image
+convention and arithmetic settings fixed. Serialize calls on one stream
+outside inference mode and autocast. With an explicit capacity the
+compiler requires a supported receiver program, one strict short-range
+graph, row-local basis functions and atom-only readouts. The initial
+list must fit and contain an active edge. Subsequent empty or oversized
+lists retry ordinary execution on the snapshot. Without a capacity the
+recording also requires the candidate count and the membership mask
+to stay the same for a hit. Equal lengths alone do not identify a graph.
+
+For ASE, compare the original calculator with an independently captured
+one on the same trajectory. This example assumes a trained short-range
+recipe that accepts all 420 directed non-self pairs of a 21-atom molecule.
+
+.. code-block:: bash
+
+   enerzyme benchmark-ase model_dir frames.extxyz --device cuda --dtype float32
+   enerzyme benchmark-ase model_dir frames.extxyz --device cuda --dtype float32 \
+     --replay-edges 420 --json
+
+.. code-block:: python
+
+   from enerzyme.tasks.calculator import get_calculator
+
+   calc = get_calculator("model_dir", device="cuda", dtype="float32")
+   atoms.calc = calc.with_force_replay(atoms, edge_capacity=420)
+   print(atoms.get_potential_energy(), atoms.get_forces())
+   print(atoms.calc.force_replay_counts)
+
+This calculator supports energy and forces. Capture each trajectory
+separately. For periodic atoms provide the usual cutoff list and a radius
+covering the model cutoff. Count image neighbors and any skin allowance
+when setting capacity. The benchmark compares every warmup frame in eV
+and eV/Å, reports capture time separately and counts hits and misses over
+timed rounds. Check these errors against application budgets.
+
+Train at fixed composition
+--------------------------
+
+For a supervised minibatch with :math:`B` structures and :math:`N` total
+atoms, ``ForceLossReplay`` differentiates
+
+.. math::
+
+   L=\frac{\lambda}{B}\sum_b(E_b-y_b)^2+
+     \frac{1}{3N}\sum_{i,k}(F_{ik}-f_{ik})^2,
+   \qquad F_{ik}=-\frac{\partial E}{\partial R_{ik}}.
+
+The captured work includes the mixed derivatives with respect to
+coordinates and parameters. Use targets in the model's training units.
+The scalar weight :math:`\lambda` must be positive. Keep species, counts
+``N`` and contiguous ``batch_seg`` fixed across steps and ensure pairs
+stay within structures. The labels have shapes ``[B]`` and ``[N, 3]``.
+
+.. code-block:: python
+
+   import torch
+   from enerzyme.models.mp.replay import ForceLossReplay
+
+   step = ForceLossReplay(net.train(), first, edge_capacity=capacity, energy_weight=0.2)
+   optimizer = torch.optim.AdamW(step.model.parameters(), lr=0.0015)
+   for batch, y, f in batches:
+       loss, energy, forces = step(batch["Ra"], batch["idx_i"], batch["idx_j"],
+                                   y, f, batch.get("offsets"))
+       torch.nn.utils.clip_grad_norm_(step.model.parameters(), 10., error_if_nonfinite=True)
+       optimizer.step()
+   torch.save(step.model.state_dict(), "trained.pt")
+
+**Use the parameters of ``step.model``.** The step owns a trainable copy.
+Each call replaces its gradients. The returned tensors are detached and
+the optimizer runs outside the recording. Use ordinary training for other
+objectives, accumulation, dropout, running statistics, changing
+compositions or AMP. Recapture after changing the model structure, tensor
+storage or target. For validation use ``step.model.eval()`` normally and
+restore training mode before the next step.
+
+A same-weight check should cover the loss, all trainable gradients and
+a parameter update. Floating-point reduction order can then lead two
+long runs to different checkpoints. Compare held-out errors over multiple
+seeds and include repeated ordinary training as a control.
+
+Choose settings on the deployment target
+----------------------------------------
+
+Record processor, device, thread count, precision, software versions and
+determinism. Fit the capacity on representative traces and test on fresh
+ones. If setup costs :math:`T_s` and the two mean step times (including
+misses) are :math:`T_e` and :math:`T_r`, a recording saves time after
+:math:`n>T_s/(T_e-T_r)` steps only when :math:`T_e>T_r`. Track retained
+graph memory and capture peak separately from incremental step memory.
+
+For example, seven HcgC frames had 19,772 to 19,790 directed candidates.
+On a 32 GiB V100, PaiNN averaged 9.20 ms without replay and 10.47 ms with
+22,272 slots. A second run used 19,968 slots and took 8.60 ms with replay
+versus 9.23 ms without. Both recordings hit every time. A hit count cannot
+replace timing. These are measurements on one GPU family. See the
+`benchmark protocol <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/benchmarks/architectures/README.md>`_
+for the matched upstream controls and the scope of each result.

@@ -696,6 +696,11 @@ calculator, supply a path or an iterable of ASE structures in Python.
    calculator = get_calculator("model_dir", device="cpu")
    print(benchmark_ase(calculator, "frames.extxyz", rounds=5))
 
+For an eligible CUDA recipe, add ``--replay-edges N`` to measure
+:doc:`receiver_execution`. Use the full candidate count, including the
+neighbor skin. This reports setup time, hits, retries and discrepancies
+on the warmup frames. The benchmark uses its own frozen copy.
+
 Paired SpookyNet timings against the unified baseline and the former MD branch,
 periodic PaiNN timings and CUDA operator memory measurements are recorded in
 :file:`test/fixtures/validation/unified_md_operators.json`.

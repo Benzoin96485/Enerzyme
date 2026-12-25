@@ -70,4 +70,5 @@ against reference labels, topology changes and performance budgets.
 
    user_guide/operations/troubleshooting
    user_guide/operations/performance
+   user_guide/operations/receiver_execution
    user_guide/operations/reproducibility

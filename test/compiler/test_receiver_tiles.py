@@ -200,3 +200,97 @@ def test_radius_graph_capture_guards_and_new_images(name, capacity):
             p.zero_()
     actual = replay(data["Ra"], data["idx_i"], data["idx_j"], data["offsets"])
     torch.testing.assert_close(list(actual), snapshot, rtol=2e-4, atol=2e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture")
+@pytest.mark.parametrize("name", ["painn", "sparse_attention.yaml", "equflashv2", "vector.yaml"])
+def test_force_loss_replay_updates_match_and_preserve_gradient_ownership(name):
+    from enerzyme.models.mp.replay import ForceLossReplay
+
+    net = compile_layers(build(name).cuda().train())
+    one = graph()
+    data = {k: torch.cat((x, x + (5 if k in ("idx_i", "idx_j") else 0))).cuda()
+            for k, x in one.items() if torch.is_tensor(x)}
+    data.update(N=[5, 5], batch_seg=torch.arange(2, device="cuda").repeat_interleave(5))
+    step = ForceLossReplay(net, data, edge_capacity=26, energy_weight=.2)
+    opt = [torch.optim.SGD(m.parameters(), lr=1.e-4, momentum=.9) for m in (net, step.model)]
+    generator = torch.Generator().manual_seed(233)
+    for j, count in enumerate((24, 18, 32, 24)):
+        edge = torch.arange(count, device="cuda") % 24
+        inputs = dict(data, **{k: data[k][edge] for k in ("idx_i", "idx_j", "offsets")})
+        xyz = inputs["Ra"] = (data["Ra"] * (1 + .02 * j)).requires_grad_()
+        inputs["offsets"][j] += 10. * j
+        y = torch.randn(2, generator=generator).double().cuda()
+        dy = torch.randn(xyz.shape, generator=generator).double().cuda()
+        net.zero_grad(set_to_none=True)
+        out = net(dict(inputs))
+        loss = .2 * (out["E"] - y).square().mean() + (out["Fa"] - dy).square().mean()
+        loss.backward()
+        actual = step(xyz, inputs["idx_i"], inputs["idx_j"], y, dy, inputs["offsets"])
+        torch.testing.assert_close(actual, (loss, out["E"], out["Fa"]), rtol=2.e-9, atol=1.e-9)
+        for p, q in zip(net.parameters(), step.model.parameters(), strict=True):
+            torch.testing.assert_close(p.grad, q.grad, rtol=1.e-8, atol=1.e-9)
+        for optimizer in opt:
+            torch.nn.utils.clip_grad_norm_(optimizer.param_groups[0]["params"], 1.)
+            optimizer.step()
+        if j == 0:
+            saved = next(p.grad for p in step.model.parameters() if p.grad is not None)
+            copy = saved.clone()
+        torch.testing.assert_close(saved, copy, rtol=0., atol=0.)
+    torch.testing.assert_close(dict(net.named_parameters()), dict(step.model.named_parameters()))
+    assert step.hits == 3 and step.misses == 1
+    with pytest.raises(ValueError, match="label"):
+        step(xyz, inputs["idx_i"], inputs["idx_j"], y[:1], dy, inputs["offsets"])
+    def reject_change():
+        with pytest.raises(ValueError, match="training"):
+            step(xyz, inputs["idx_i"], inputs["idx_j"], y, dy, inputs["offsets"])
+
+    step.model.pre_sequence[1].eval()
+    reject_change()
+    step.model.train()
+    hook = step.model.register_forward_hook(lambda *args: None)
+    reject_change()
+    hook.remove()
+    step.model.register_buffer("extra", y)
+    reject_change()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture")
+def test_training_replay_refuses_stochastic_step():
+    from enerzyme.models.mp.replay import ForceLossReplay
+
+    net = build("windowed_attention.yaml").cuda().train()
+    data = {k: v.cuda() if torch.is_tensor(v) else v for k, v in graph().items()}
+    state = torch.cuda.get_rng_state()
+    with pytest.raises(ValueError, match="random"):
+        ForceLossReplay(net, data, edge_capacity=16)
+    assert torch.equal(torch.cuda.get_rng_state(), state)
+
+
+@pytest.mark.parametrize("tiled", [False, True])
+def test_static_contracts_transfer_only_through_a_checked_plan(tiled):
+    from enerzyme import assess, certify
+
+    policies = dict(policy=FusionPolicy(receiver_tile_edges=4)) if tiled else {}
+    model = compile_layers(build("painn").eval(), **policies)
+    plan = model.layer_plan
+    assert certify(model).status == "unsupported"
+    report = assess(model)
+    assert report["status"] == "pass", report
+    assert ("receivers" in report["contracts"]["rewrites"]["layer_transfers"]) == tiled
+    assert model.layer_plan is plan
+    # Retain the old fields but replace one of the executable methods.
+    if tiled:
+        object.__setattr__(plan.receiver_plan.regions[0][1].body, "tile", lambda *_: {})
+    else:
+        object.__setattr__(plan, "core_inputs", lambda *_: {})
+    assert assess(model)["status"] == "review"
+
+
+def test_static_layer_proof_does_not_explain_dynamic_dispatch():
+    from enerzyme import assess
+
+    model = compile_layers(build("painn").eval(), policy=FusionPolicy())
+    report = assess(model)
+    assert report["status"] == "review" and "unsupported" in report
+    assert "layer_transfers" not in report["contracts"]["rewrites"]

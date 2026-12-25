@@ -1,7 +1,8 @@
 # 训练后的模型在截断面上发生了什么
 
 **当前结果**见[公开变体与权重复核](../docs/user_guide/models/recipe_public_variants.rst)。
-现在的 104 份配置中，72 份满足一阶局部条件、27 份有风险、5 份条件未知，还有 9 份可选修改建议。
+现在的 107 份配置中，73 份满足一阶局部条件、29 份有风险、5 份条件未知，另有 11 份可选修改建议。
+29 份风险中，19 份能定位到参考实现的同一机制，2 份取决于材料模型变体，8 份属于本地设计。详见[逐项归因](../docs/user_guide/models/recipe_continuity_sources.rst)。
 旧的 EquFlashV2 告警随默认实现对齐消失，新增的 M3GNet MP 和两个 MatterSim v1.0.0 配置均通过。
 原有 MatGL 和混合注意力变体的诊断保持不变。
 
@@ -219,6 +220,60 @@ $$
 $$
 
 这里保留了归一化前后两次窗。相邻帧的最大 $g$ 为 2.220，最大估计变化为 6.71e-17，两个最大值来自不同事件。LiF 的最大分差事件在交点处 $g=2.243$，估计变化 6.87e-18，完整重算对应的保留边最大权重差 2.50e-16。所有 20 个 MPTrj 定点重算的最大权重差为 2.78e-16。直接相减在这一尺度受舍入影响，不能用它精确验证更小的解析值。[分数差 40 的压力实验](audits/contacts/audit_topology_limits.py)解释了风险来源，本组轨迹没有达到该条件。
+
+## 新架构的匹配对照
+
+[无窗](../example/compiler/exchange_unwindowed.yaml)和[加窗](../example/compiler/exchange_windowed.yaml)两份独立定义使用相同的原子嵌入、24 维高斯基、32 个通道和两次共享权重的消息传递。两者都有 4,929 个可训练参数。令 $b(r)$ 为加过 bump 窗的径向基，$x_j$ 为发送原子特征，$r_c=5$ Å。无窗消息为
+
+$$
+m_{ij}=(W b(r_{ij})+c)\odot x_j .
+$$
+
+加窗版本将消息乘以 $w(r)=(1+\cos(\pi r/r_c))/2$，只在 $r<r_c$ 上保留边。两者的旋转、反演、平移、置换与能量求导检查都通过。无窗版本在 $r_c$ 处允许非零的 $c\odot x_j$。乘窗后 $w(r_c)=w'(r_c)=0$。这项修改改变了模型函数，需分别训练。
+
+实验使用上文相同的 950/50/256 切分。每对模型从逐字节相同的初始参数出发，在同一批次顺序下用 AdamW 训练 3,000 步。每次更新用 8 帧，损失为 $0.2\,\mathrm{MSE}(E)+\mathrm{MSE}(F)$。每 200 步验证一次，六次训练都选中了最后一步。每次评估都在连续留出帧中隔离了 80/80 次切换。表中力按 kcal/(mol·Å) 计，功残差按 kcal/mol 计。
+
+| 训练种子 | 无窗力 MAE | 加窗力 MAE | 无窗最大绝对功残差 | 加窗最大绝对功残差 |
+|---|---:|---:|---:|---:|
+| 2026 | 5.606 | 4.872 | 2.975 | 2.29e-13 |
+| 2027 | 6.316 | 5.127 | 2.281 | 3.00e-13 |
+| 2028 | 7.227 | 5.187 | 2.496 | 2.41e-13 |
+
+三个种子对 `contact_work=1e-5` 的结论一致。该阈值只约束截断处的功残差，不能保证力误差适合某个应用。结果只覆盖一个分子和一对手写网络。此处得到的力 MAE 变化方向和旧 EquFlashV2 的加窗实验相反。模型间的性能变化需要实测。
+
+以下命令从同一份已切分的 `aspirin.npz` 开始。原始数据的下载与切分命令见下一节。输出目录需为空。单次训练的结果包含初始权重校验值和入选步之前实际使用的批次索引。
+
+```bash
+D=paper/enerzyme-uno/p0/md-public
+A="$D/exchange"
+mkdir -p "$A"
+python - "$D/aspirin.npz" "$A/heldout.npz" <<'PY'
+import sys
+import numpy as np
+
+with np.load(sys.argv[1], allow_pickle=False) as d:
+    np.testing.assert_array_equal(d["index"][:256], np.arange(256))
+    np.savez(sys.argv[2], z=d["z"], R=d["R"][:256], E=d["E"][:256], F=d["F"][:256])
+PY
+for seed in 2026 2027 2028; do
+    for kind in unwindowed windowed; do
+        recipe="example/compiler/exchange_$kind.yaml"
+        prefix="$A/$kind-$seed"
+        python -m scripts.audits.contacts.train_aspirin_contacts "$D/aspirin.npz" "$prefix.pt" \
+            --recipe "$recipe" --seed "$seed"
+        options=()
+        if [[ $kind == windowed ]]; then options=(--baseline "$A/unwindowed-$seed.json"); fi
+        enerzyme assess "$recipe" --checkpoint "$prefix.pt" --device cuda --reference-device cpu \
+            --energy-scale std --energy-shift mean --dataset "$A/heldout.npz" --all-frames \
+            --trajectory "$A/heldout.npz" --limit contact_work=1e-5 --output "$prefix.json" "${options[@]}"
+        for mode in frozen train; do
+            enerzyme assess "$recipe" --checkpoint "$prefix.pt" --device cuda \
+                --energy-scale std --energy-shift mean --dataset "$A/heldout.npz" --frames 0 64 128 192 \
+                --mode "$mode" --repeats 20 --output "$prefix-$mode.json"
+        done
+    done
+done
+```
 
 ## 当前模型的训练、回放与输出
 

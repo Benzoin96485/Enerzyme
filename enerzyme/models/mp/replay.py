@@ -1,4 +1,4 @@
-"""CUDA Graph execution for frozen models with mutable Cartesian positions."""
+"""CUDA Graph execution for moving atoms and fixed-composition force training."""
 
 from typing import Callable, Mapping, Optional
 
@@ -77,27 +77,17 @@ class EnergyForceReplay:
             return self._evaluate(positions)
 
 
-class RadiusGraphReplay(EnergyForceReplay):
-    """Snapshot a short-range potential on one molecule or periodic cell.
+class _RadiusReplay(EnergyForceReplay):
+    """Guard the geometry and keep capture and eager retries on the same model."""
 
-    Supply the current candidate pairs and Cartesian image offsets on *every*
-    call. Species, atom count and model weights are fixed. The endpoints and
-    images may change even on a replay hit. A different number of candidates
-    or a changed strict-cutoff mask normally triggers ordinary evaluation on
-    the same snapshot. Supply `edge_capacity` for a checked receiver program
-    to redirect inactive rows into a separate receiver. This keeps every
-    physical attention denominator and mean unchanged.
-
-    Only capture-safe, deterministic-in-eval operators are supported. Run
-    outside inference mode and autocast. Serialize calls on the same stream.
-    """
+    _training = False
 
     def __init__(self, model, batch, *, edge_capacity=None):
-        from ..layers.geometry import DistanceLayer, RangeSeparationLayer
+        from ..layers.geometry import RangeSeparationLayer
         from ..layers.gradient import ForceLayer
         from .calibration import _copy_model
         from .core import ComposableCore
-        from .fusion import _active, _fields, _plain
+        from .fusion import direct_range
         from .nn.guards import can_inline
 
         x = batch["Ra"]
@@ -107,35 +97,32 @@ class RadiusGraphReplay(EnergyForceReplay):
         super().__init__(x)
         if (not isinstance(model, ComposableCore) or len(model.pre_sequence) < 2
                 or not len(model.post_sequence) or type(model.post_sequence[-1]) is not ForceLayer
-                or any(m.training or not can_inline(m) for m in model.modules())):
-            raise ValueError("Capture requires an uninstrumented eval potential with a final Force layer.")
+                or any(m.training != self._training or not can_inline(m) for m in model.modules())):
+            raise ValueError("Capture requires an uninstrumented potential in the requested mode with a final Force layer.")
         plan = getattr(model, "layer_plan", None)
         if plan is not None and (plan.policy is not None or plan.receiver_plan is not None):
             raise ValueError("Capture the static layer plan without dynamic dispatch or receiver tiling.")
-        d, r = model.pre_sequence[:2]
         req = model.requires
-        if (type(d) is not DistanceLayer or type(r) is not RangeSeparationLayer
-                or not _plain(d) or not _plain(r, "_edge_indices", "_select_edges")
-                or not _active(model, d) or not _active(model, r) or r.include_self
-                or d._name_mapping["Dij"] != r._name_mapping["Dij_lr"]
-                or _fields(r, ("idx_i_lr", "idx_j_lr")) != ("idx_i", "idx_j")
-                or any(k != v for k, v in r._name_mapping.items() if k not in ("idx_i_lr", "idx_j_lr"))
-                or (d._with_vector and d._name_mapping["vij"] != r._name_mapping["vij_lr"])
-                or _fields(d, ("Ra", "idx_i", "idx_j", "offsets")) != ("Ra", "idx_i", "idx_j", "offsets")
+        if (direct_range(model) is None
                 or req.edge_set != "sr" or req.topology or req.path_triplets or req.csr
                 or any(type(layer) is RangeSeparationLayer for layer in model.pre_sequence[2:])):
             raise ValueError("Expected a single short-range distance cutoff and a pair graph.")
         pos, z = self.positions, batch["Za"]
         seg, counts = batch.get("batch_seg"), batch.get("N")
+        sizes = [len(z)] if counts is None else torch.as_tensor(counts).reshape(-1).tolist()
         if (set(batch) - {"Ra", "Za", "idx_i", "idx_j", "N", "batch_seg", "offsets"}
                 or z.shape != (len(pos),) or z.device != pos.device or z.dtype != torch.long
-                or (seg is not None and (seg.shape != z.shape or seg.device != pos.device
-                                         or seg.dtype != torch.long or seg.any()))
-                or (counts is not None and torch.as_tensor(counts).reshape(-1).tolist() != [len(z)])):
-            raise ValueError("Expected one nonempty system with positions, species and candidate pairs.")
-        self._model = _copy_model(model).requires_grad_(False)
+                or any(type(n) is not int or n <= 0 for n in sizes) or sum(sizes) != len(z)
+                or (len(sizes) != 1 and (not self._training or seg is None))):
+            raise ValueError("Expected fixed atom counts with positions, species and candidate pairs.")
+        expected = torch.arange(len(sizes), device=pos.device).repeat_interleave(z.new_tensor(sizes))
+        if seg is not None and (seg.dtype != torch.long or seg.device != pos.device or not torch.equal(seg, expected)):
+            raise ValueError("Supply contiguous batch segments consistent with N.")
+        self._model = _copy_model(model)
+        if not self._training:
+            self._model.requires_grad_(False)
         original = getattr(self._model, "layer_plan", None)
-        self._static = dict(Za=z.detach().clone(), batch_seg=torch.zeros_like(z), N=[len(z)])
+        self._static = dict(Za=z.detach().clone(), batch_seg=expected, N=sizes)
         self._precision = self._settings()
         self._images = batch.get("offsets") is not None
         pairs = self._pairs(batch["idx_i"], batch["idx_j"], batch.get("offsets"))
@@ -180,9 +167,14 @@ class RadiusGraphReplay(EnergyForceReplay):
 
         # Replace only the synchronization in nonzero during capture of a
         # private snapshot. Restore ordinary selection for every eager retry.
+        # Record only stateless execution, including for a model with a
+        # custom stochastic operator in eval mode. Restore the caller's RNG.
+        from .recipe.precision_report import _fixed_execution
+
         r._edge_indices = select
         try:
-            self._record(lambda: self._model(dict(self._static, Ra=pos, **self._buffers)))
+            with _fixed_execution((pos.device, pos.dtype), models=(self._model,)):
+                self._capture(dict(self._static, Ra=pos, **self._buffers))
             if self._variable and schedule.calls != schedule.expected:
                 raise ValueError("A block bypassed the checked receiver schedule.")
         finally:
@@ -214,7 +206,7 @@ class RadiusGraphReplay(EnergyForceReplay):
             pairs["offsets"] = offsets
         return pairs
 
-    def __call__(self, positions, idx_i, idx_j, offsets=None):
+    def _dispatch(self, positions, idx_i, idx_j, offsets):
         self._check(positions)
         if (self._settings() != self._precision
                 or torch.is_inference_mode_enabled() or torch.is_autocast_enabled("cuda")):
@@ -230,5 +222,116 @@ class RadiusGraphReplay(EnergyForceReplay):
         self.misses += 1
         with torch.enable_grad():
             x = positions.detach().requires_grad_()
-            out = self._model(dict(self._static, Ra=x, **pairs))
-            return out["E"].detach(), out["Fa"].detach()
+            return self._fallback(dict(self._static, Ra=x, **pairs))
+
+
+class RadiusGraphReplay(_RadiusReplay):
+    """Snapshot a short-range potential on one molecule or periodic cell.
+
+    Supply the current candidate pairs and Cartesian image offsets on *every*
+    call. Species, atom count and model weights are fixed. The endpoints and
+    images may change even on a replay hit. A different number of candidates
+    or a changed strict-cutoff mask normally triggers ordinary evaluation on
+    the same snapshot. Supply `edge_capacity` for a checked receiver program
+    to redirect inactive rows into a separate receiver. This keeps every
+    physical attention denominator and mean unchanged.
+
+    Only capture-safe, deterministic-in-eval operators are supported. Run
+    outside inference mode and autocast. Serialize calls on the same stream.
+    """
+
+    def _capture(self, batch):
+        self._record(lambda: self._model(dict(batch)))
+
+    def _fallback(self, batch):
+        out = self._model(batch)
+        return out["E"].detach(), out["Fa"].detach()
+
+    def __call__(self, positions, idx_i, idx_j, offsets=None):
+        return self._dispatch(positions, idx_i, idx_j, offsets)
+
+
+class ForceLossReplay(_RadiusReplay):
+    """A CUDA training step for a fixed composition and changing configurations.
+
+    The step owns a private trainable copy. Construct the optimizer on
+    ``step.model.parameters()``. Each call replaces their gradients with
+    the derivatives of ``energy_weight * MSE(E) + MSE(Fa)``, returning the
+    detached loss, energies and forces. Clip or update parameters in place
+    outside the graph. Use a new capture after structural or device changes.
+
+    The model must be in training mode with no random draws or mutable
+    statistics. Keep atom order, species and batch segmentation fixed and
+    supply current directed pairs within each structure. As with inference,
+    serialize calls on one stream. No gradient accumulation or AMP.
+    """
+
+    _training = True
+
+    def __init__(self, model, batch, *, edge_capacity, energy_weight=1.):
+        if (type(edge_capacity) is not int or edge_capacity < 1 or type(energy_weight) not in (float, int)
+                or not 0 < energy_weight < float("inf")):
+            raise ValueError("Use a positive edge capacity and finite positive energy weight.")
+        self._energy_weight = float(energy_weight)
+        super().__init__(model, batch, edge_capacity=edge_capacity)
+
+    @property
+    def model(self):
+        """Owned training weights. Optimizers must operate on these parameters."""
+        return self._model
+
+    def _loss(self, batch):
+        out = self.model(dict(batch))
+        e, f = out["E"], out["Fa"]
+        if e.shape != self._target_e.shape or f.shape != self._target_f.shape:
+            raise ValueError("Expected one total energy per structure and one force vector per atom.")
+        loss = self._energy_weight * (e - self._target_e).square().mean() + (f - self._target_f).square().mean()
+        grads = torch.autograd.grad(loss, self._params, allow_unused=True)
+        return loss.detach(), grads, {"E": e.detach(), "Fa": f.detach()}
+
+    def _layout(self):
+        # Recording embeds addresses even for nontrainable coefficients.
+        # Replacing them can otherwise silently keep the old graph alive.
+        return tuple((id(t), t.data_ptr(), t.requires_grad, t.shape, t.stride())
+                     for t in (*self.model.parameters(), *self.model.buffers()))
+
+    def _capture(self, batch):
+        self._params = tuple(p for p in self.model.parameters() if p.requires_grad)
+        if not self._params:
+            raise ValueError("Use a model with trainable parameters.")
+        self._captured_layout = self._layout()
+        self._target_e = self.positions.new_zeros(len(batch["N"]))
+        self._target_f = torch.zeros_like(self.positions)
+
+        def step():
+            self._value, self._grads, out = self._loss(batch)
+            return out
+
+        self._record(step)
+
+    def _publish(self, value, grads, e, f):
+        # The next replay owns all graph outputs. An in-place optimizer
+        # or a saved gradient must never alias this storage.
+        for p, g in zip(self._params, grads, strict=True):
+            p.grad = g.clone() if g is not None else None
+        return value.clone(), e.clone(), f.clone()
+
+    def _outputs(self):
+        return self._publish(self._value, self._grads, self.energy, self.forces)
+
+    def _fallback(self, batch):
+        loss, grads, out = self._loss(batch)
+        return self._publish(loss, grads, out["E"], out["Fa"])
+
+    def __call__(self, positions, idx_i, idx_j, target_e, target_f, offsets=None):
+        """Targets have shapes [structures] and [atoms, 3] in model units."""
+        from .nn.guards import can_inline
+
+        if (any(not m.training or not can_inline(m) for m in self.model.modules())
+                or self._layout() != self._captured_layout):
+            raise ValueError("Restore the captured training state or recapture the model.")
+        for src, dst in ((target_e, self._target_e), (target_f, self._target_f)):
+            if src.shape != dst.shape or src.dtype != dst.dtype or src.device != dst.device:
+                raise ValueError("Match the number of labels, dtype and device to the captured batch.")
+            dst.copy_(src.detach())
+        return self._dispatch(positions, idx_i, idx_j, offsets)

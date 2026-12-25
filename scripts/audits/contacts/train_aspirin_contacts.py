@@ -11,7 +11,7 @@ import torch
 from scripts.audits.contacts.audit_topology_limits import equflash_model
 
 
-def train(path, output, steps, *, recipe=None, seed=2026):
+def train(path, output, steps, *, recipe=None, seed=2026, replay=False):
     with np.load(path, allow_pickle=False) as source:
         frame = source["index"]
         if (not np.array_equal(frame[:256], np.arange(256)) or not np.all(frame[256:] >= 4096)
@@ -34,14 +34,13 @@ def train(path, output, steps, *, recipe=None, seed=2026):
 
     initial = model_digest(net.eval())
     sampled_ids = torch.empty(steps, 8, dtype=torch.long, device=z.device)
-    opt = torch.optim.AdamW(net.parameters(), lr=0.0015, weight_decay=1e-5)
     n = len(z)
     left, right = torch.where(~torch.eye(n, dtype=torch.bool, device="cuda"))
 
-    def batch(ids):
+    def inputs(ids):
         size = ids.numel()
         shifts = n * torch.arange(size, device=z.device)[:, None]
-        data = dict(
+        return dict(
             Ra=r[ids].reshape(-1, 3).requires_grad_(),
             Za=z.repeat(size),
             N=[n] * size,
@@ -49,9 +48,24 @@ def train(path, output, steps, *, recipe=None, seed=2026):
             idx_i=(left + shifts).flatten(),
             idx_j=(right + shifts).flatten(),
         )
-        result = net(data)
+
+    def batch(ids):
+        result = net(inputs(ids))
         return result["E"].flatten() - e[ids], result["Fa"].view(-1, n, 3) - f[ids]
 
+    setup = 0.
+    if replay:
+        from enerzyme.models.mp.replay import ForceLossReplay
+
+        torch.cuda.synchronize()
+        t0 = perf_counter()
+        first = inputs(torch.arange(256, 264, device=z.device))
+        capture = ForceLossReplay(net.train(), first, edge_capacity=len(first["idx_i"]), energy_weight=.2)
+        net = capture.model
+        torch.cuda.synchronize()
+        setup = perf_counter() - t0
+    opt = torch.optim.AdamW(net.parameters(), lr=0.0015, weight_decay=1e-5)
+    torch.cuda.synchronize()
     start = perf_counter()
     best = math.inf
     for step in range(steps + 1):
@@ -87,11 +101,18 @@ def train(path, output, steps, *, recipe=None, seed=2026):
         opt.zero_grad(set_to_none=True)
         ids = torch.randint(256, 1206, (8,), device=z.device)
         sampled_ids[step].copy_(ids)
-        de, df = batch(ids)
-        loss = df.square().mean() + 0.2 * de.square().mean()
-        loss.backward()
+        if replay:
+            data = inputs(ids)
+            capture(data["Ra"], data["idx_i"], data["idx_j"], e[ids], f[ids].reshape(-1, 3))
+        else:
+            de, df = batch(ids)
+            loss = 0.2 * de.square().mean() + df.square().mean()
+            loss.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 10.0, error_if_nonfinite=True)
         opt.step()
+    torch.cuda.synchronize()
+    return dict(seconds=perf_counter() - start, setup_seconds=setup, steps=steps, validation_force_mae=float(best),
+                hits=capture.hits if replay else 0, misses=capture.misses if replay else 0)
 
 
 if __name__ == "__main__":
@@ -101,5 +122,6 @@ if __name__ == "__main__":
     parser.add_argument("--steps", type=int, default=3000)
     parser.add_argument("--recipe", type=Path, help="standalone recipe YAML, default is EquFlashV2")
     parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument("--replay", action="store_true", help="capture the training step on a fixed composition")
     args = parser.parse_args()
-    train(args.data, args.out, args.steps, recipe=args.recipe, seed=args.seed)
+    print(train(args.data, args.out, args.steps, recipe=args.recipe, seed=args.seed, replay=args.replay))
