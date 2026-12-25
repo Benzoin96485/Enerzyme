@@ -23,7 +23,7 @@ def _source_arguments(parser):
     model_arguments(parser)
 
 
-def model_arguments(parser):
+def model_arguments(parser, *, dataset_help="XYZ, extended XYZ, graph JSON or JSON Lines"):
     deterministic_argument(parser)
     parser.add_argument("source", help="preset name, Modelhub config or standalone recipe")
     parser.add_argument("--ff", default="FF01", help="Modelhub force field ID")
@@ -39,7 +39,7 @@ def model_arguments(parser):
                         help="match the test_only and test_exclude branches of enerzyme predict")
     parser.add_argument("--dtype", choices=("float32", "float64"), help="cast weights before evaluation")
     parser.add_argument("--device", default="cpu", help="sampling device, e.g. cpu or cuda")
-    parser.add_argument("--dataset", type=Path, help="XYZ, extended XYZ, graph JSON or JSON Lines")
+    parser.add_argument("--dataset", type=Path, help=dataset_help)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--frames", type=int, nargs="+", help="zero-based frame indices (default 0)")
     selection.add_argument("--all-frames", action="store_true", help="explicitly evaluate every frame")

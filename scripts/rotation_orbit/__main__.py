@@ -21,6 +21,7 @@ from enerzyme.models.mp.recipe import analyze_symmetry, load_recipe, require_sym
 from enerzyme.models.mp.recipe.ir import modelhub_entry
 
 from .network import evaluate
+from .validation import tables
 
 CONFIG = Path(__file__).resolve().parents[2] / "enerzyme/config/recipe_equiformer_v3.yaml"
 
@@ -55,23 +56,6 @@ def build():
             if not torch.equal(s, reference.to_grid_mat) or not torch.equal(p, reference.from_grid_mat):
                 raise ValueError("the recipe and replay use different default grids")
     return model
-
-
-def tables(model, precise):
-    for block in model.blocks[1:]:
-        f = block.fn
-        for local in (False, True):
-            grid = SO3Grid(
-                2, 2, resolution=8, use_m_primary=local, table_dtype=torch.double if precise else None
-            ).double()
-            if local:
-                # Preserve the registered layer, including eval mode and
-                # any references captured when building the program.
-                f.op_act.so3_grid.to_grid_mat = grid.to_grid_mat
-                f.op_act.so3_grid.from_grid_mat = grid.from_grid_mat
-            else:
-                f.op_grid.matrix = grid.to_grid_mat
-                f.op_coefficients.matrix = grid.from_grid_mat
 
 
 def example(key):

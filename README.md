@@ -15,13 +15,14 @@ Towards next-generation computational enzymatic catalysis with neural network po
 [Install Enerzyme](docs/getting_started/installation.rst), then try the packaged SchNet example on CPU. It uses untrained weights and a small molecule.
 
 ```bash
-enerzyme certify schnet --gradient-consistency
+enerzyme assess schnet --block-backend recipe
 enerzyme examples water.extxyz --output water.extxyz
-enerzyme certify schnet --init-seed 105 --dataset water.extxyz --method sampled --pairs 8
+enerzyme assess schnet --block-backend recipe --dataset water.extxyz --repeats 5
 ```
 
-The first command checks the model definition. The last compares rotated predictions on the first frame. Neither measures accuracy against reference data.
+The first command checks the design. The second saves example geometries. The last measures fixed-pose errors and timing on one graph. Accuracy against reference labels needs fitted weights.
 
+- [Evaluate a new design](docs/user_guide/models/recipe_assessment.rst) with a named model, recipe file or Python dictionary. Compare errors, topology changes and compute costs on the same inputs.
 - **Check a trained potential.** The [water walkthrough](docs/user_guide/models/recipe_certification.rst) continues with checkpoints, multiple frames and error budgets.
 - **Check precision.** [Trace an FP32 force](docs/user_guide/models/recipe_trace.rst) to separate forward and backward errors. [Select inference precision](docs/user_guide/models/recipe_rotation_selection.rst) under separate rotation, prediction-change and arithmetic budgets.
 - **Use a named model.** Keep `architecture`, `layers` and `Core.params`. [Run a two-interaction PaiNN](example/L3-COMT-aselmdb-smoke/config/train_otf_batch_painn.yaml) or follow the [guide to optional compiler settings](docs/user_guide/models/named_models.rst). Inspect your own configuration with `enerzyme recipe train.yaml --ff FF01`.

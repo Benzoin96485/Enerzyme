@@ -12,6 +12,7 @@ def get_parser():
     )
     subparsers = parser.add_subparsers(title="Valid subcommands", dest="command")
     from .certification.cli import add_arguments
+    from .diagnostics.assessment import add_arguments as add_assessment
     from .diagnostics.ase_benchmark import add_arguments as add_ase_benchmarks
     from .diagnostics.audit import add_arguments as add_audits
     from .diagnostics.benchmark import add_arguments as add_benchmarks
@@ -20,6 +21,7 @@ def get_parser():
 
     add_arguments(subparsers)
     add_audits(subparsers)
+    add_assessment(subparsers)
     add_benchmarks(subparsers)
     add_ase_benchmarks(subparsers)
     add_examples(subparsers)
@@ -304,8 +306,7 @@ def request(args):
 
 def kill(args):
     import requests
-    import time
-    
+
     try:
         # Send shutdown request to the server
         response = requests.post(f'http://{args.url}/shutdown', timeout=5)
@@ -351,6 +352,9 @@ def _dispatch(args):
             argparse.ArgumentParser(prog="enerzyme collect-terachem").error(str(exc))
         print(f"Wrote {len(rows)} structures to {args.output}")
         return 0
+    if args.command == "assess":
+        from .diagnostics.assessment import run
+        return run(args)
     if args.command == "audit":
         from .diagnostics.audit import run
         return run(args)

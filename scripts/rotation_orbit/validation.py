@@ -9,11 +9,28 @@ from pathlib import Path
 import torch
 
 from enerzyme.certification._witness import rotations
+from enerzyme.models.mp.equivariant.s2.grid import SO3Grid
 from enerzyme.models.mp.recipe import analyze_roundoff, measure_force_response
 
-from .__main__ import tables
 from .backend import environment
 from .ethanol import BATCH, TRAIN, VALIDATION, batch, digest, forward, load
+
+
+def tables(model, precise):
+    for block in model.blocks[1:]:
+        f = block.fn
+        for local in (False, True):
+            grid = SO3Grid(
+                2, 2, resolution=8, use_m_primary=local, table_dtype=torch.double if precise else None
+            ).double()
+            if local:
+                # Preserve the registered layer, including eval mode and
+                # any references captured when building the program.
+                f.op_act.so3_grid.to_grid_mat = grid.to_grid_mat
+                f.op_act.so3_grid.from_grid_mat = grid.from_grid_mat
+            else:
+                f.op_grid.matrix = grid.to_grid_mat
+                f.op_coefficients.matrix = grid.from_grid_mat
 
 
 def predictions(model, inputs, scale, q=None, *, autocast=False):

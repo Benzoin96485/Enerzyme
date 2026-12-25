@@ -1,0 +1,214 @@
+Evaluate a new potential
+========================
+
+Use ``enerzyme assess`` to decide which questions a **fixed design** has
+answered. It accepts a named model, a Modelhub file or a standalone recipe.
+Python also accepts the definition as a dictionary or a built model. The
+command runs the model you supply. It never fits weights, edits your model
+or chooses an architecture.
+
+Start with the definition
+-------------------------
+
+.. code-block:: bash
+
+   enerzyme assess schnet --block-backend recipe
+   enerzyme assess my_model.yaml --json --output design.json
+
+The first command needs no data. The second writes a new JSON file.
+When no checkpoint is given, the loader uses seed 105. A pass at this
+stage says nothing about test error, speed or stability over an MD run.
+
+The report checks the output symmetry, permutation behavior, the force
+path through the energy, static recipe rewrites where applicable and
+local continuity at graph changes. An individual proof has a scope and
+assumptions. For example, real arithmetic, ideal coefficients and a graph
+that transforms with the input are stronger conditions than an actual
+FP32 deployment provides. Use ``--symmetry 'SE(3)'`` when the task allows
+a distinction between mirror images. The default ``E(3)`` includes inversion.
+
+A specific design decision
+--------------------------
+
+Consider two scalar messages with the same parameters. Let :math:`b(r)` be a
+radial basis, :math:`W` a learned matrix, :math:`c` a bias, and :math:`x_j`
+the sender's features. A window :math:`w` at the graph radius :math:`r_c`
+satisfies :math:`w(r_c)=w'(r_c)=0`.
+
+.. math::
+
+   m_{ij}^{(1)} = (W b(r_{ij})+c)\odot x_j,\qquad
+   m_{ij}^{(2)} = w(r_{ij})\,m_{ij}^{(1)}.
+
+Both respect rotations and permutations. With the first message a nonzero
+bias can survive when the edge disappears, even if :math:`b(r_c)=0`.
+With the second message both its value and first derivative go to zero
+for bounded smooth inputs. The following example constructs one block
+and changes only that choice. It runs in an installed copy of Enerzyme.
+
+.. code-block:: python
+
+   from enerzyme import assess
+
+   design = {
+       "schema": 1, "channels": 8, "num_rbf": 4, "cutoff": 5.0,
+       "edge_convention": "receiver_i", "vectors": False,
+       "blocks": {"exchange": {"ops": [
+           ["filter", "linear", "rbf", "C"],
+           ["neighbor", "sender", "x"],
+           ["message", "mul", "filter", "neighbor"],
+           ["total", "sum_receiver", "message"],
+           ["next_x", "add", "x", "total"],
+       ], "returns": ["next_x"]}},
+       "schedule": ["exchange", "exchange"],
+   }
+   first = assess(design)
+   print(first["contracts"]["E"]["status"])        # certified
+   print(first["continuity"]["issues"][0]["witness"]["reason"])  # affine_bias
+
+   ops = design["blocks"]["exchange"]["ops"]
+   ops[2][2] = "weight"
+   ops.insert(1, ["weight", "mul", "filter", "window"])
+   second = assess(design)
+   print(second["continuity"]["status"])           # guarded
+
+Each issue gives the first operator path and a count. A proposed edit
+needs a new accuracy check. For attention, follow the normalization
+denominator too. Tapering the values alone can leave a changing set of
+keys in the denominator. With an external neighbor cap, add
+``--max-neighbors K`` to the static check to flag possible replacements
+inside the cutoff. See :doc:`recipe_continuity_sources`.
+
+Measure what matters to the application
+---------------------------------------
+
+Set limits in the units of the reference data **before** comparing
+models. The values below illustrate the syntax. Pick the tolerances,
+coordinates, splits, time step and compute budget for your task.
+
+.. code-block:: bash
+
+   enerzyme assess my_model.yaml --checkpoint trained.pt \
+       --dataset heldout.npz --frames 0 5 9 --dtype float64 \
+       --limit force_mae=0.05 --limit symmetry_Fa=1e-6 \
+       --trajectory unwrapped.npz --cutoff 5 \
+       --limit contact_work=1e-5 --output evidence.json --json --require-pass
+
+* **Inputs.** A dataset is graph JSON, JSON Lines, XYZ, extended XYZ or
+  nonperiodic MD17 NPZ with ``R[frames,atoms,3]`` and ``z[atoms]``.
+  Optional labels are total energy ``E`` and forces ``Fa`` in graph JSON,
+  ``energy`` and ``forces`` in extended XYZ, or ``E`` and ``F`` in NPZ.
+  The first frame is selected by default. Use ``--all-frames`` explicitly.
+  Without indices ``idx_i`` and ``idx_j`` the input contains every directed
+  non-self pair. For large or periodic systems supply a sparse graph with
+  Cartesian sender image offsets. See :doc:`recipe_certification`.
+* **Units.** The loader takes EMA weights when present unless you choose
+  ``--weights stored``. For predictions :math:`(E,F)` the reported
+  comparisons use :math:`\hat E=sE+t` and :math:`\hat F=sF`.
+  Set ``--energy-scale`` and ``--energy-shift`` to numbers or explicitly
+  select ``--energy-scale std --energy-shift mean`` for checkpoints with
+  those scalar training statistics. Defaults are 1 and 0. Use identical
+  length units throughout. For a built model the caller owns the weights
+  and normalization. A seeded initialization skips label errors.
+* **Error.** For :math:`B` frames with :math:`N_b` atoms each,
+  ``energy_mae_per_atom`` is
+  :math:`B^{-1}\sum_b|\hat E_b-E_b^\star|/N_b` and ``force_mae`` is
+  :math:`\sum_{b,i,k}|\hat F_{bik}-F^\star_{bik}|/(3\sum_b N_b)`.
+  Report different training seeds and holdout splits separately.
+* **Symmetry.** One reproducible rotation per frame, translation, atom
+  and edge reordering, repeated execution and, for E(3), inversion
+  measure sensitivity. ``symmetry_E`` is the largest absolute energy
+  change. ``symmetry_Fa`` is the largest Frobenius norm of the force
+  difference after undoing the transformation. The worst frame and
+  action are in ``sample.symmetry_witnesses``. These controls give
+  witnesses without a probability guarantee.
+* **Topology.** Use a separate trajectory NPZ with unwrapped ``R``,
+  ``z`` and optionally a fixed three-dimensional ``cell`` in row vectors.
+  The tool finds crossings along straight segments between frames,
+  including exits followed by reentry. The actual path between saved
+  frames can differ. The built-in evaluator rebuilds an uncapped graph
+  on a private FP64 copy. For a radius shared by several paths, an
+  observation belongs to the full model. A custom graph needs the
+  ``evaluate`` callback of ``calibrate_continuity``.
+* **Cost.** Add ``--device cuda --repeats 20 --mode frozen`` to time
+  energy and forces with frozen weights. ``eval`` retains parameter
+  gradients. ``train`` includes backpropagation through
+  :math:`\operatorname{mean}(E^2)+\operatorname{mean}(F^2)` with no
+  optimizer step. ``median_ms`` is the median of per-graph medians
+  after warmup. ``incremental_peak_mib`` is the largest incremental
+  CUDA allocation above the warm state. CPU memory stays unmeasured.
+  Graph construction, loading, checking and compilation are outside
+  the timed steps. Time one size range at a time.
+
+For a crossing at :math:`R_*`, let :math:`R_\pm=R_*\pm\epsilon D`
+with frame displacement :math:`D`. The two contact metrics take maxima
+over the finest isolated probes. They estimate changes across a finite
+interval.
+
+.. math::
+
+   J = \left|\hat E_+-\hat E_-+
+        \epsilon\,\langle \hat F_++\hat F_-,D\rangle\right|,
+   \qquad \Delta_F=\max_{i,k}|\hat F_{+,ik}-\hat F_{-,ik}|.
+
+``contact_work`` reports :math:`J` and ``contact_dF`` reports
+:math:`\Delta_F`. Compare the two probe sizes in ``contacts.summary``.
+A shrinking force difference is expected even for a smooth changing
+force. On a large trajectory, ``--max-probes 0`` counts all crossings
+without evaluating the potential. A positive budget probes the first
+K in time order. Partial coverage prevents a pass and a cumulative
+energy attribution. Missing events carry no evidence of smoothness.
+
+Use the result in a workflow
+-----------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 42 44
+
+   * - Status
+     - Meaning
+     - Next decision
+   * - ``fail``
+     - A measured quantity exceeds a supplied limit.
+     - Inspect ``exceeded``, the original values and the witness. Missing
+       evidence remains visible.
+   * - ``review``
+     - A required measurement is missing, coverage is incomplete or a
+       source rule remains open.
+     - Inspect ``missing`` and ``review``. Distinguish unsupported operators
+       from an observed defect.
+   * - ``pass``
+     - The requested limits and source checks passed within scope.
+     - Check which limits, targets, samples and assumptions were recorded
+       before making a claim.
+
+With ``--require-pass``, a review or failure exits with code 1. An invalid
+request exits with code 2. Each JSON report contains the model digest,
+limits, parameter count and, when measured, input and label digests,
+hardware and numeric settings. Compare reports from matched experiments.
+
+.. code-block:: python
+
+   import json
+   from pathlib import Path
+   from enerzyme.diagnostics import compare_assessments
+
+   baseline = json.loads(Path("baseline.json").read_text())
+   candidate = json.loads(Path("evidence.json").read_text())
+   changes = compare_assessments(baseline, candidate)
+   print(changes["candidate_minus_baseline"])
+
+The helper rejects changes of graphs, labels, timing mode, target or
+precision. Use one comparison per target. Match training effort, reference
+units and data provenance independently. A speedup on a V100 needs a fresh
+measurement on another GPU. An out-of-memory result is a capacity limit.
+
+When a rotation limit fails, replay the same frames with the same
+checkpoint in FP64. A cast retains rounding already stored in fixed
+coefficients. To test its contribution, call ``rebuild_precision_tables``
+on a copy and remeasure both symmetry and label errors. The
+:doc:`public variant checks <recipe_public_variants>` include such a
+control. For a deeper investigation use :doc:`recipe_trace` or
+:doc:`recipe_rotation_selection`. A single bound for one graph cannot
+establish test accuracy or stable dynamics for another trajectory.

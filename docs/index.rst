@@ -3,7 +3,7 @@ Enerzyme
 
 Train, check and run neural interatomic potentials.
 Start with :doc:`installation <getting_started/installation>` or
-:doc:`compare rotated water molecules on CPU <user_guide/models/recipe_certification>`.
+:doc:`evaluate a new potential <user_guide/models/recipe_assessment>`.
 
 .. grid:: 1 1 2 2
 

@@ -11,18 +11,29 @@ import numpy as np
 from .continuity import explain_continuity
 
 
+_PROBES = (1e-3, 1e-6)
+
+
 class Pairs:
     """Track each undirected contact by atom numbers AND lattice shift."""
 
-    def __init__(self, atoms, cutoff=6.0, skin=2.0, *, outer=None):
+    def __init__(self, atoms, cutoff=6.0, skin=2.0, *, outer=None, sparse=False):
         self.cutoff = cutoff
         self.initial = atoms.positions.copy()
         self.periodic = bool(atoms.pbc.any())
-        self.skin = skin if self.periodic else np.inf
-        if self.periodic:
-            from ase.neighborlist import neighbor_list
+        self.skin = skin if self.periodic or sparse else np.inf
+        if sparse or self.periodic:
+            from ....data.neighbor_list import cutoff_neighbor_list
 
-            i, j, s = neighbor_list("ijS", atoms, max(cutoff, outer or cutoff) + skin)
+            cell = atoms.cell.array
+            i, j, offsets = cutoff_neighbor_list(
+                atoms.positions, max(cutoff, outer or cutoff) + skin, cell, atoms.pbc,
+            )
+            # Only fully periodic fixed cells are used for calibration.
+            if self.periodic:
+                s = np.rint(offsets @ np.linalg.inv(atoms.cell.complete().array)).astype(np.int64)
+            else:
+                s = np.zeros_like(offsets, dtype=np.int64)
             # Self images have constant length in the fixed cell. Keep one
             # member of every reciprocal pair and expand it below.
             keep = (i < j) | ((i == j) & (s[np.arange(len(s)), np.argmax(s != 0, axis=1)] > 0))
@@ -48,8 +59,8 @@ class Pairs:
         i, j = self.i[ids], self.j[ids]
         return np.stack([np.r_[j, i], np.r_[i, j]]), np.vstack([self.offsets[ids], -self.offsets[ids]])
 
-    def events(self, frames, radius=None):
-        """Find both simple roots of |d + t v|² = rc², including short reentries."""
+    def _roots(self, frames, radius):
+        """Both simple roots of |d + t v|² = rc², including short reentries."""
 
         def dot(u, w):
             return np.einsum("ij,ij->i", u, w)
@@ -68,10 +79,15 @@ class Pairs:
             switches = []
             for sign in (-1, 1):
                 alpha = (-av[ids] + sign * np.sqrt(disc[ids])) / aa[ids]
-                for k, t in zip(ids, alpha):
-                    if (sign < 0 and 0 <= t < 1) or (sign > 0 and 0 < t <= 1):
-                        switches.append((float(t), int(k), sign > 0))
-            for t, k, leaving in sorted(switches):
+                inside = (0 <= alpha) & (alpha < 1) if sign < 0 else (0 < alpha) & (alpha <= 1)
+                switches.append((alpha[inside], ids[inside], sign > 0))
+            yield step, switches
+            a = b
+
+    def events(self, frames, radius=None):
+        for step, switches in self._roots(frames, radius):
+            events = ((float(t), int(k), leaving) for times, ids, leaving in switches for t, k in zip(times, ids))
+            for t, k, leaving in sorted(events):
                 yield dict(
                     step=step,
                     alpha=t,
@@ -81,7 +97,6 @@ class Pairs:
                     j=int(self.j[k]),
                     shift=self.shifts[k].tolist(),
                 )
-            a = b
 
 
 def epsilon_effect(scores, weights, row, eps=1e-16):
@@ -114,13 +129,14 @@ def epsilon_effect(scores, weights, row, eps=1e-16):
     )
 
 
-def probe_events(pairs, frames, evaluate, *, other_radii=()):
-    events = list(pairs.events(frames))
+def probe_events(pairs, frames, evaluate, *, other_radii=(), events=None):
+    if events is None:
+        events = list(pairs.events(frames))
     for event in events:
         event["probes"] = []
     # Bound the coordinate batch even for trajectories with many switches.
     for start in range(0, len(events), 32):
-        for eps in (1e-3, 1e-6):
+        for eps in _PROBES:
             samples = []
             for event in events[start : start + 32]:
                 t = event["step"]
@@ -223,6 +239,41 @@ def _pipeline_evaluator(model, numbers, pairs, radius, scale, hoh_o_mask=None):
     return evaluate
 
 
+def _intervals(x):
+    """Cover whole time intervals and both probing poses by a reusable neighbor list."""
+    # If both endpoints are at distance <= d from the start, extrapolating
+    # by epsilon changes either atom's bound to (1+2*epsilon)*d. The two
+    # atoms can move in opposite directions. Increase the skin for a large
+    # single step, otherwise rebuild before an interval could be missed.
+    factor = 2 * (1 + 2 * max(_PROBES))
+    start = 0
+    skin = 2.
+    for t in range(1, len(x)):
+        required = factor * np.linalg.norm(x[t] - x[start], axis=-1).max()
+        if required >= skin:
+            if t > start + 1:
+                yield start, t, skin
+                start = t - 1
+                required = factor * np.linalg.norm(x[t] - x[start], axis=-1).max()
+            skin = max(2., required * 1.01)
+    yield start, len(x), skin
+
+
+def _calibrate_file(model, path, *, energy_balance=False, **options):
+    """Read only the geometry and explicitly requested energy history."""
+    with np.load(path, allow_pickle=False) as data:
+        required = {"R", "z"}
+        if energy_balance:
+            required.update({"U", "K"})
+        if not required.issubset(data.files):
+            raise ValueError(f"missing trajectory fields: {sorted(required-set(data.files))}")
+        return calibrate_continuity(
+            model, data["R"], atomic_numbers=data["z"], cell=data.get("cell"),
+            hoh_o_mask=data.get("hoh_o_mask"), total_energy=data["U"] + data["K"] if energy_balance else None,
+            **options,
+        )
+
+
 def calibrate_continuity(
     model,
     frames,
@@ -239,6 +290,7 @@ def calibrate_continuity(
     order=1,
     max_neighbors=None,
     external_cutoff=None,
+    max_probes=None,
     suggest=False,
 ):
     """Measure isolated radius crossings without changing the static verdict.
@@ -253,9 +305,16 @@ def calibrate_continuity(
     of the optional absolute tolerances must match the returned predictions.
 
     Scores are for the entire model at a radius, not for individual paths.
+    With max_probes, count all events but probe only the first K in time
+    order. Set it to zero for a geometric census with no network calls.
     A zero event count carries no evidence. Hessian continuity is static only.
     """
+    from itertools import islice
+
     from ase import Atoms
+
+    if max_probes is not None and (type(max_probes) is not int or max_probes < 0):
+        raise ValueError("max_probes must be a nonnegative integer")
 
     report = explain_continuity(
         model, order=order, max_neighbors=max_neighbors, external_cutoff=external_cutoff, suggest=suggest
@@ -308,7 +367,6 @@ def calibrate_continuity(
         cutoff = next(iter(cutoffs))
     if cutoff not in cutoffs or not np.isfinite(cutoff) or cutoff <= 0:
         raise ValueError("cutoff must identify a reported atomic boundary")
-    atoms = Atoms(numbers=z, positions=x[0], cell=cell, pbc=cell is not None)
     radius = max(cutoffs)
     if evaluate is None:
         if len(atomic) != len(report["checks"]) or any(
@@ -319,13 +377,28 @@ def calibrate_continuity(
         radius = external_cutoff or max(
             radius, (getattr(model, "recipe_spec", None) or {}).get("cutoff", 0.0)
         )
-        pairs = Pairs(atoms, cutoff, outer=radius)
-        evaluate = _pipeline_evaluator(model, z, pairs, radius, energy_scale, hoh_o_mask)
-    else:
-        if energy_scale != 1.0:
-            raise ValueError("scale predictions in the evaluate callback")
-        pairs = Pairs(atoms, cutoff, outer=radius)
-    events = probe_events(pairs, x, evaluate, other_radii=cutoffs - {cutoff})
+    elif energy_scale != 1.0:
+        raise ValueError("scale predictions in the evaluate callback")
+    events, count = [], 0
+    for start, stop, skin in _intervals(x):
+        atoms = Atoms(numbers=z, positions=x[start], cell=cell, pbc=cell is not None)
+        pairs = Pairs(atoms, cutoff, outer=radius, skin=skin, sparse=True)
+        frames = x[start:stop]
+        if max_probes is not None:
+            count += sum(len(ids) for _, roots in pairs._roots(frames, cutoff) for _, ids, _ in roots)
+            rows = list(islice(pairs.events(frames), max_probes - len(events)))
+        else:
+            rows = list(pairs.events(frames))
+            count += len(rows)
+        if rows:
+            evaluator = evaluate if evaluate is not None else _pipeline_evaluator(
+                model, z, pairs, radius, energy_scale, hoh_o_mask
+            )
+            probe_events(pairs, frames, evaluator, other_radii=cutoffs - {cutoff}, events=rows)
+            for row in rows:
+                row["step"] += start
+                row["list_start"] = start
+            events.extend(rows)
     fine = [row["probes"][-1] for row in events if row["probes"][-1]["isolated"]]
     exceed = sum(
         (energy_tolerance is not None and abs(p["jump"]) > energy_tolerance)
@@ -346,7 +419,7 @@ def calibrate_continuity(
                     max_dF=max(p["max_dF"] for p in probes),
                 )
             )
-    complete = len(fine) == len(events) and bool(fine)
+    complete = len(fine) == count and bool(fine)
     related = [i for i, c in atomic.items() if c["cutoff"] == cutoff]
     graphs = sorted({atomic[i]["graph"] for i in related})
     if suggest and exceed:
@@ -364,9 +437,10 @@ def calibrate_continuity(
         graph=graphs[0] if len(graphs) == 1 else "shared",
         cutoff=cutoff,
         frames=len(x),
-        events=len(events),
+        events=count,
+        probed=len(events),
         isolated=len(fine),
-        coverage="complete" if complete else "partial" if fine else "unresolved" if events else "no_events",
+        coverage="complete" if complete else "partial" if fine else "unresolved" if count else "no_events",
         energy_tolerance=energy_tolerance,
         force_tolerance=force_tolerance,
         above_tolerance=exceed

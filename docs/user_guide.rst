@@ -8,10 +8,8 @@ Use :doc:`user_guide/models/named_models` to tune a preset or follow
 :doc:`user_guide/models/recipe_tutorial` to write your own network.
 The :doc:`user_guide/models/recipe_operators` index links each instruction
 to its equation and a complete configuration.
-Use :doc:`user_guide/models/recipe_certification` to check a trained
-model. Follow :doc:`user_guide/models/recipe_trace` to locate precision
-loss and :doc:`user_guide/models/recipe_rotation_selection` to choose
-an inference precision on your device.
+Use :doc:`user_guide/models/recipe_assessment` to evaluate one design
+against reference labels, topology changes and performance budgets.
 
 .. toctree::
    :maxdepth: 2
@@ -37,14 +35,28 @@ an inference precision on your device.
    user_guide/models/modelhub_reference
    user_guide/models/layer_stack
    user_guide/models/named_models
-   user_guide/models/recipe_certification
-   user_guide/models/recipe_trace
-   user_guide/models/recipe_rotation_selection
    user_guide/models/recipe
+   user_guide/models/recipe_assessment
    user_guide/models/architecture_catalog
    user_guide/models/tucip
    user_guide/models/loss_metrics_uncertainty
    user_guide/models/checkpoints_resume
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Advanced verification
+
+   user_guide/models/recipe_certification
+   user_guide/models/recipe_trace
+   user_guide/models/recipe_rotation_selection
+   user_guide/models/recipe_symmetry
+   user_guide/models/recipe_preservation
+   user_guide/models/recipe_precision_report
+   user_guide/models/recipe_checkpoint_audit
+   user_guide/models/recipe_numerics
+   user_guide/models/recipe_spherical_bounds
+   user_guide/models/recipe_wigner_bounds
+   user_guide/models/recipe_nonpolynomial
 
 .. toctree::
    :maxdepth: 2

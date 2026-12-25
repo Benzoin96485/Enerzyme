@@ -1,6 +1,9 @@
 Check a potential before deployment
 ===================================
 
+For a new architecture, start with :doc:`recipe_assessment`. Come here
+for a particular obligation or for statistical evidence on one checkpoint.
+
 Use this walkthrough to check a named model, a training configuration or a
 recipe. You can start with an installed copy of Enerzyme and an empty
 directory. The commands use three toy water geometries and untrained

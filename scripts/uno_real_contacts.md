@@ -5,6 +5,38 @@
 旧的 EquFlashV2 告警随默认实现对齐消失，新增的 M3GNet MP 和两个 MatterSim v1.0.0 配置均通过。
 原有 MatGL 和混合注意力变体的诊断保持不变。
 
+### 对齐后重新训练的 EquFlashV2
+
+在原始 MD17 aspirin 上固定训练集 950 帧、验证集 50 帧、独立留出集 256 帧。
+三组实验的种子均为 2026，优化器执行 3,000 步，以验证集力 MAE 选择权重。
+下面的能量误差按整个分子计，力误差按分量计。能量单位为 kcal/mol，距离单位为 Å。
+
+| 径向网络 | 留出力 MAE | 结论 |
+|---|---:|---|
+| 已删除的带偏置迁移 | 4.162 | 四个初态都有有限截断跳变 |
+| 旧迁移的额外窗函数实验 | 4.439 | 改善截断，力误差增加 |
+| 对齐发布实现的无偏置 e3nn 网络 | 2.566 | 第 3,000 步入选，留出总能量 MAE 为 1.093 |
+
+只训练了一个种子。最后一行的训练使用 V100 和 FP32。按双精度回放留出集，
+50 次穿越的最大功残差在 CPU 上为 2.05e-13，在 V100 上为 2.36e-13。
+V100 上编译前后逐帧比较，FP64 最大力分量差为 1.63e-13，FP32 为 8.77e-5。
+
+用最后一行的相同权重从留出帧 0、64、128、192 各积分 200 fs。
+CPU 双精度 NVE 的结果如下。每条轨迹先取每原子能量相对起点的最大绝对偏移，
+再取四组初态的中位数。短时间内这种步长依赖与二阶积分截断误差一致。
+
+| 步长 fs | 穿越数 | 成功隔离 | 最大绝对功残差 | 每原子最大偏移的中位数 |
+|---:|---:|---:|---:|---:|
+| 0.50 | 336 | 336 | 3.01e-13 | 4.244e-3 |
+| 0.25 | 336 | 336 | 2.73e-13 | 1.053e-3 |
+
+用 `enerzyme.assess` 逐帧读取原始标签和检查点中训练集的 `std`、`mean`，复得同一能量和力 MAE。
+对每帧各作一次固定的旋转及平移、反演、原子与边重排等对照。力取所有原子分量的 Frobenius 范数。
+仅将存储的 FP32 权重及系数转为 FP64 后，最大旋转能量差 8.36e-7（第 112 帧），
+最大旋转力差 1.87e-6（第 219 帧）。在副本上执行 `rebuild_precision_tables`，
+仅重新生成六张 Wigner 表。全 256 帧的这两个最大值降到 2.61e-13、2.74e-12，
+力 MAE 改变了 3.4e-8。该对照检验有限精度的固定系数，无法证明任意旋转上的误差上界。
+
 ### 公开权重的截断和周期复核
 
 用 [复测脚本](audits/contacts/audit_public_variants.py) 加载四份模型。MP 变量的导出方法和各权重链接见上方说明。
@@ -47,7 +79,7 @@ Clebsch–Gordan 收缩复核。最大能量差 $1.08\times10^{-8}$ eV，力分�
 | 需要区分本地实现、论文和发布版本 | 3 | 分别记录下列差异。凡涉及原方法的论文结论，先明确比较目标。 |
 | 本地设计 | 6 | AllScAIP 是实验性改写，另外五份是独立算子示例。均不据此评价上游架构。 |
 
-- **EquFlashV2。** 旧版具名模型和 recipe 都用了带偏置的径向网络。[GGNN 两种卷积](https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/convolution.py#L131-L210)均使用 e3nn 的无偏置网络。下文的 MD17 结果只说明本地变体的行为。给消息额外乘窗和恢复参考径向网络是两种不同实验。
+- **EquFlashV2。** 旧版具名模型和 recipe 都用了带偏置的径向网络。[GGNN 两种卷积](https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/convolution.py#L131-L210)均使用 e3nn 的无偏置网络。下文历史基线的 MD17 结果只说明本地变体的行为。给消息额外乘窗和恢复参考径向网络是两种不同实验。
 - **M3GNet。** [原论文](https://doi.org/10.1038/s43588-022-00349-3)与[原版代码](https://github.com/materialyzeai/m3gnet/blob/c00c1be927ea60ab9708ac55c99953a7651d6f27/m3gnet/models/_m3gnet.py#L147-L159)采用平滑的两体基。[MatGL 的默认配置](https://github.com/materialyzeai/matgl/blob/12de876b2a4a557142bc07ffc9e9e95fe24d105b/src/matgl/models/_m3gnet.py#L55-L102)关闭了平滑选项。本地跟随后者，5 Å 处基函数值趋零，导数可以非零。4 Å 的三体窗不改变这个结论。
 - **MatterSim。** 本地配置交错使用 M3GNet 和 Graphormer，论文补充材料 S1.2 和 S1.3 分开描述这两套架构。[公开 M3GNet](https://github.com/microsoft/mattersim/blob/65aab86a76f60bce5802f749ca99d5b0dab81a0c/src/mattersim/forcefield/m3gnet/m3gnet.py#L35-L51)使用平滑两体基。Graphormer 式 (3) 没有指定中心性线性层的偏置，本地启用了偏置。式 (4) 在 softmax 后乘窗，分母是否跳变还取决于参与归一化的键集合。三条告警均不能直接套到公开权重上。
 
@@ -209,7 +241,26 @@ python -m enerzyme.models.mp.recipe enerzyme/config/recipe_equflashv2.yaml \
     --energy-tolerance 1e-5 > "$A/diagnosis.json"
 ```
 
-两份历史权重的 SHA-256 分别为 `f33cf8fd23373c145db4944c204a61dd23f0f3b4ebd25c698c67ede602a1e05c` 和 `b4c84379c1f09d8888b40a885c751052f8059aeaaa7b0fc67789ee9afc243197`。当前实现需要重新训练，不能载入这两份权重。公开材料权重较大，下例只在临时目录中保留一份。实际集群运行将通过校验的张量和配置复制到计算节点可读的临时目录，跳过优化器和重复的编译模型副本。
+```python
+from pathlib import Path
+
+import torch
+from enerzyme import assess, rebuild_precision_tables
+from enerzyme.certification import load_model
+
+data = Path("paper/enerzyme-uno/p0/md-public")
+run = data / "topology-aligned"
+net = load_model("enerzyme/config/recipe_equflashv2.yaml",
+                 checkpoint=run / "equflashv2.pt", dtype=torch.float64)
+control, tables = rebuild_precision_tables(net)
+for model in (net, control):
+    result = assess(model, dataset=data / "aspirin.npz", indices=range(256),
+                    trajectory=run / "aspirin-equflashv2-0.5fs.npz",
+                    energy_scale="std", energy_shift="mean")
+    print(result["metrics"], result["sample"]["symmetry_witnesses"])
+```
+
+两份历史权重的 SHA-256 分别为 `f33cf8fd23373c145db4944c204a61dd23f0f3b4ebd25c698c67ede602a1e05c` 和 `b4c84379c1f09d8888b40a885c751052f8059aeaaa7b0fc67789ee9afc243197`。当前实现不能载入这两份权重。重新训练的对齐版检查点 SHA-256 为 `7353f9f26c27f6b33d0537a683dc43d6ab392d4557448ce82b0d542b37ecb542`。公开材料权重较大，下例只在临时目录中保留一份。实际集群运行将通过校验的张量和配置复制到计算节点可读的临时目录，跳过优化器和重复的编译模型副本。
 
 ```bash
 scratch=$(mktemp -d)

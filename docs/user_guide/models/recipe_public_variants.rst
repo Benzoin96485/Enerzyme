@@ -219,3 +219,25 @@ linearly with displacement. The work residual
 :math:`4\times10^{-15}` eV at the smallest step. These are local
 observations with complete neighbor lists. They do not certify other
 topology changes, an active neighbor cap or long-run MD stability.
+
+
+A numerical control with trained weights
+-----------------------------------------
+
+The original EquFlashV2 migration put biases in the radial network.
+The released implementation uses the bias-free e3nn network. After
+alignment we trained the small two-block recipe on 950 MD17 aspirin
+frames and selected a checkpoint on 50 other frames. At 3,000 steps
+the force component MAE on 256 held-out frames was 2.566 kcal/(mol Å).
+The old migration gave 4.162 under the same budget. This is a single-seed
+comparison. The published OAM checkpoint above is a separate experiment.
+
+On those 256 frames :doc:`recipe_assessment` reported a maximum rotation
+force difference of :math:`1.87\times10^{-6}` kcal/(mol Å) after
+casting the checkpoint to FP64. Rebuilding six Wigner tables reduced it
+to :math:`2.74\times10^{-12}`. The force MAE changed by just
+:math:`3.4\times10^{-8}` kcal/(mol Å). The same test inputs and
+rotation seeds were used on both copies. A stored table can therefore
+explain a failed rotation budget even with accurate source symmetry
+rules. See ``scripts/uno_real_contacts.md`` in the repository for
+training, contact replay and NVE measurements.

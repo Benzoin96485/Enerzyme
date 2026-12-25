@@ -3,6 +3,7 @@
 import pickle
 import random
 from contextlib import contextmanager
+from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 
@@ -27,22 +28,25 @@ def _construction(seed):
 
 
 def _definition(source, ff_id):
-    from ..models.mp.recipe.ir import check_recipe, load_model_document
+    from ..models.mp.recipe.ir import check_recipe, load_model_document, modelhub_entry
     from ..models.presets import get_architecture
 
-    path = Path(source)
-    if path.is_file():
+    if isinstance(source, dict):
+        spec = deepcopy(source)
+        entry = modelhub_entry(spec, ff_id, allow_named=True)
+    else:
+        path = Path(source)
+        if not path.is_file():
+            if path.suffix or path.parent != Path("."):
+                raise FileNotFoundError(path)
+            return get_architecture(str(source)).name, None, None
         spec, entry = load_model_document(path, ff_id)
-        if entry is None:
-            check_recipe(spec)
-            params = dict(recipe=spec, dim_embedding=spec["channels"], num_rbf=spec["num_rbf"],
-                          cutoff_sr=spec["cutoff"], max_Za=94)
-            return "recipe", None, params
+    if entry is not None:
         return entry["architecture"], entry.get("layers"), entry.get("build_params")
-    if path.suffix or path.parent != Path("."):
-        raise FileNotFoundError(path)
-    name = get_architecture(str(source)).name
-    return name, None, None
+    check_recipe(spec)
+    params = dict(recipe=spec, dim_embedding=spec["channels"], num_rbf=spec["num_rbf"],
+                  cutoff_sr=spec["cutoff"], max_Za=94)
+    return "recipe", None, params
 
 
 def _weights(path):
@@ -59,7 +63,9 @@ def _weights(path):
         info = _convert_lightning_state_dict(info)
     if "model_state_dict" not in info:
         state = info.get("state_dict", info.get("state", info))
-        info = dict(model_state_dict=state)
+        if state is info and isinstance(info.get("model"), dict):
+            state = info["model"]
+        info = dict(model_state_dict=state) if state is info else dict(info, model_state_dict=state)
     state = info["model_state_dict"]
     if not isinstance(state, dict) or not all(isinstance(k, str) and torch.is_tensor(v) for k, v in state.items()):
         raise ValueError("Expected a tensor state_dict.")
@@ -125,11 +131,21 @@ def _check_state(model, state):
             raise ValueError(f"Conflicting checkpoint values for a shared tensor ({other}, {name}).")
 
 
-def _load_checkpoint(model, checkpoint, *, weights, dtype):
+def _load_checkpoint(model, checkpoint, *, weights, dtype, normalization=None):
     """Apply the same strict storage and EMA rules to all offline diagnostics."""
     from ..models.compat import upgrade_checkpoint
 
     info = upgrade_checkpoint(model, _weights(checkpoint))
+    if normalization is not None:
+        import math
+        import torch
+
+        for key in ("std", "mean"):
+            value = info.get(key)
+            if torch.is_tensor(value) and value.numel() == 1:
+                value = value.item()
+            if type(value) in (int, float) and math.isfinite(value):
+                normalization[key] = float(value)
     state = info["model_state_dict"]
     if dtype is None:
         _match_storage(model, state)
@@ -159,7 +175,7 @@ def _load_checkpoint(model, checkpoint, *, weights, dtype):
 
 def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=None, device="cpu",
                weights="inference", block_backend=None, test_mode=False):
-    """Build an eval model from a preset, Modelhub YAML or standalone recipe.
+    """Build an eval model from a preset, Modelhub or standalone recipe (file or mapping).
 
     Select either a checkpoint or an explicit initialization seed. By default
     keep the checkpoint's floating precision and use EMA when available, as
@@ -197,17 +213,25 @@ def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=N
     with _construction(105 if init_seed is None else init_seed):
         model = build_model(name, layers, params, verbose=0)
     label = f"untrained, seed {init_seed}"
+    normalization = {}
     if checkpoint is not None:
-        label = _load_checkpoint(model, checkpoint, weights=weights, dtype=dtype)
+        label = _load_checkpoint(model, checkpoint, weights=weights, dtype=dtype, normalization=normalization)
     model = model.to(device=device, dtype=dtype).eval()
     if test_mode:
         if not hasattr(model, "test_mode"):
             raise ValueError("This model has no prediction test mode.")
         model.test_mode = True
     model._certification_source = dict(architecture=name, weights=label)
+    if normalization:
+        model._certification_source["normalization"] = normalization
     if get_architecture(name).family not in ("recipe", "wrapper"):
         model._certification_source["block_backend"] = "recipe" if hasattr(model, "block_recipe") else "native"
-    if Path(source).is_file():
+    if isinstance(source, dict):
+        import yaml
+
+        payload = yaml.safe_dump(source, sort_keys=True).encode()
+        model._certification_source.update(config_sha256=sha256(payload).hexdigest(), ff_id=ff_id)
+    elif Path(source).is_file():
         model._certification_source.update(config_sha256=sha256(Path(source).read_bytes()).hexdigest(), ff_id=ff_id)
     return model
 

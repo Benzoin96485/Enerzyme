@@ -11,9 +11,34 @@ from .inputs import molecular_graph
 from .journal import _decode, _digest
 
 
-def _read(path):
+def _npz_graphs(path):
+    """The MD17 layout describes isolated molecules. Never infer a periodic graph."""
+    import numpy as np
+
+    with np.load(path, allow_pickle=False) as d:
+        if "R" not in d or "z" not in d or {"cell", "cells", "pbc", "lattice", "offsets"} & set(d.files):
+            raise ValueError("Use nonperiodic R, z arrays, or explicit graph inputs with image offsets.")
+        xyz, z = d["R"], d["z"]
+        if xyz.ndim != 3 or xyz.shape[1:] != (z.size, 3) or z.ndim != 1:
+            raise ValueError("Use R[frames, atoms, 3] and z[atoms].")
+        labels = {}
+        for key, dest, shape in (("E", "E", (len(xyz),)), ("F", "Fa", xyz.shape)):
+            if key in d:
+                y = d[key]
+                if key == "E" and y.shape == (len(xyz), 1):
+                    y = y[:, 0]
+                if y.shape != shape:
+                    raise ValueError(f"Expected {key} with shape {shape}.")
+                labels[dest] = y
+        for i, positions in enumerate(xyz):
+            yield dict(Ra=positions, Za=z, **{k: v[i] for k, v in labels.items()})
+
+
+def _read(path, with_labels=False):
     suffix = path.suffix.lower()
-    if suffix == ".json":
+    if suffix == ".npz" and with_labels:
+        yield from _npz_graphs(path)
+    elif suffix == ".json":
         frames = json.loads(path.read_text())
         yield from frames if isinstance(frames, list) else [frames]
     elif suffix == ".jsonl":
@@ -28,6 +53,11 @@ def _read(path):
             if atoms.pbc.any():
                 raise ValueError("Supply an explicit graph with Cartesian image offsets for periodic inputs.")
             frame = dict(Ra=atoms.positions, Za=atoms.numbers)
+            if with_labels and atoms.calc is not None:
+                # Only labels already read from the file. Never call a calculator.
+                for name, key in (("energy", "E"), ("forces", "Fa")):
+                    if name in atoms.calc.results:
+                        frame[key] = atoms.calc.results[name]
             if "charge" in atoms.info:
                 frame["Q"] = atoms.info["charge"]
             for key in ("multiplicity", "spin"):
@@ -47,7 +77,7 @@ def _read(path):
         raise ValueError("Use XYZ, extended XYZ, graph JSON or JSON Lines.")
 
 
-def frames(path, selected, all_frames):
+def frames(path, selected, all_frames, *, with_labels=False):
     """Read in dataset order without materializing the trajectory."""
     if path is None:
         raise ValueError("Select --dataset for numerical analysis.")
@@ -60,7 +90,7 @@ def frames(path, selected, all_frames):
     seen = False
     if isinstance(path, dict):
         path = [path]
-    source = _read(Path(path)) if isinstance(path, (str, PathLike)) else path
+    source = _read(Path(path), with_labels) if isinstance(path, (str, PathLike)) else path
     for index, frame in enumerate(source):
         seen = True
         if all_frames or index in pending:

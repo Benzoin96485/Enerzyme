@@ -414,14 +414,14 @@ def _metadata(model, data):
 def _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode):
     from torch.nn import Module
 
-    if isinstance(model, (str, PathLike)):
+    if isinstance(model, (str, PathLike, dict)):
         if method == "static" and init_seed is None and checkpoint is None:
             init_seed = 105
         return load_model(model, checkpoint=checkpoint, ff_id=ff_id, init_seed=init_seed,
                           dtype=dtype, device=device or "cpu", weights=weights, block_backend=block_backend,
                           test_mode=test_mode)
     if not isinstance(model, Module):
-        raise ValueError("Use a built model, preset name or YAML path.")
+        raise ValueError("Use a built model, preset name, YAML path or definition mapping.")
     if (checkpoint is not None or init_seed is not None or ff_id != "FF01" or block_backend is not None
             or dtype is not None or device is not None or weights != "inference" or test_mode is not False):
         raise ValueError("Choose weights, backend, dtype, device, ff_id and test_mode when loading a preset or file.")
@@ -431,7 +431,7 @@ def _resolve(model, method, checkpoint, ff_id, init_seed, dtype, device, weights
 def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=...,
             tolerance=None, checkpoint=None, ff_id="FF01", init_seed=None, dtype=None, device=None,
             weights="inference", block_backend=None, test_mode=False, **options):
-    """Check a built model, preset name, or path to a Modelhub or recipe YAML file.
+    """Check a built model, preset name, or Modelhub or recipe definition (path or mapping).
 
     Static checks inspect the current mode. Numerical methods require eval
     mode and a single graph. The risk method also accepts a list or tuple

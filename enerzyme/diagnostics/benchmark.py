@@ -102,6 +102,7 @@ def benchmark(model, data, *, mode="eval", repeats=10, warmup=3, profile=0, seed
     a backward pass on mean(E²)+mean(Fa²), without an optimizer update).
     CUDA timing synchronizes each sample and resets peak allocation counters.
     The process peak includes the source and benchmark model copies.
+    The incremental CUDA peak subtracts allocations live after warmup.
     A breakdown by layers or approximate stages collects CUDA activities
     on an extra step. Its percentages represent summed device activity.
     """
@@ -139,14 +140,17 @@ def benchmark(model, data, *, mode="eval", repeats=10, warmup=3, profile=0, seed
             with torch.cuda.device(device):
                 torch.cuda.manual_seed(seed)
         meta = _metadata(net, data)
-        median, peak, (energy, forces) = measure_steps(run, device, repeats, warmup=warmup, samples=samples)
+        memory = {}
+        median, peak, (energy, forces) = measure_steps(
+            run, device, repeats, warmup=warmup, samples=samples, memory_stats=memory,
+        )
         grads = [p.grad for p in net.parameters() if p.grad is not None]
         if mode == "train" and not grads:
             raise ValueError("The training probe produced no parameter gradients.")
         if not all(torch.isfinite(x).all() for x in (energy, forces, *grads)):
             raise ValueError("Non-finite benchmark outputs or gradients.")
         result = dict(metadata=meta, target=numerical_target(device), mode=mode, seed=seed, warmup=warmup,
-                      repeats=repeats, median_ms=median, samples_ms=samples, process_peak_mib=peak,
+                      repeats=repeats, median_ms=median, samples_ms=samples, process_peak_mib=peak, **memory,
                       gradients=len(grads), last_energy=energy.flatten().tolist(),
                       last_force_norm=float(forces.double().norm()))
         if profile:

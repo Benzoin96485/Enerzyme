@@ -164,7 +164,7 @@ def force_step(model, batch):
     return out["E"].detach(), out["Fa"].detach()
 
 
-def measure_steps(run, device, repeats, *, warmup=3, samples=None):
+def measure_steps(run, device, repeats, *, warmup=3, samples=None, memory_stats=None):
     """Time identical warmed-up steps, synchronizing every GPU sample."""
     import statistics
     import time
@@ -177,14 +177,19 @@ def measure_steps(run, device, repeats, *, warmup=3, samples=None):
     if cuda:
         torch.cuda.synchronize(device)
         torch.cuda.reset_peak_memory_stats(device)
+        baseline = torch.cuda.memory_allocated(device) / 2**20
     times = []
     for _ in range(repeats):
+        # A retained output can otherwise dominate the next step's measured peak.
+        outputs = None
         start = time.perf_counter()
         outputs = run()
         if cuda:
             torch.cuda.synchronize(device)
         times.append((time.perf_counter() - start) * 1000)
     memory = torch.cuda.max_memory_allocated(device) / 2**20 if cuda else None
+    if memory_stats is not None:
+        memory_stats["incremental_peak_mib"] = memory - baseline if cuda else None
     if samples is not None:
         samples.extend(times)
     return statistics.median(times), memory, outputs

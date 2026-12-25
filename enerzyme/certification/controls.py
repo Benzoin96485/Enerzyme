@@ -16,6 +16,10 @@ def _reindex(data, order):
 
 
 def fixed_controls(model, data, actions, *, seed, fields, autocast_dtype):
+    return _probe(model, data, actions, seed=seed, fields=fields, autocast_dtype=autocast_dtype)[0]
+
+
+def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=None, rotate=False):
     """Use the original pose as reference and restore atom order before comparing forces."""
     import torch
 
@@ -37,6 +41,10 @@ def fixed_controls(model, data, actions, *, seed, fields, autocast_dtype):
     with _fixed_execution(fmt, models=(model,)):
         base = _run(model, data, fmt, eye, autocast_dtype)
         observe("repeat", data)
+        if rotate:
+            from ..models.mp.recipe.precision_report import _haar
+
+            observe("rotation", data, _haar(torch.Generator().manual_seed(seed)))
         if "inversion" in actions:
             observe("inversion", data, -eye)
         if "translation" in actions:
@@ -55,4 +63,4 @@ def fixed_controls(model, data, actions, *, seed, fields, autocast_dtype):
         controls["translation"] = shift.tolist()
     if "permutation" in actions:
         controls["shuffle_seed"] = seed
-    return controls
+    return controls, base

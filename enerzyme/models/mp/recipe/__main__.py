@@ -55,43 +55,21 @@ def _named_plan(core, entry, ff_id):
 
 
 def _trajectory_report(core, args, options):
-    import numpy as np
     import torch
-    from .contacts import calibrate_continuity
 
-    checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
-    if not isinstance(checkpoint, dict):
-        raise ValueError("expected a PyTorch state dictionary")
-    weights = checkpoint.get("state_dict", checkpoint.get("model", checkpoint))
-    try:
-        core.double().load_state_dict(weights, strict=True)
-    except RuntimeError as error:
-        raise ValueError(f"checkpoint does not match the pipeline: {error}") from error
+    from ....certification.inputs import _load_checkpoint
+    from .contacts import _calibrate_file
+
+    normalization = {}
+    _load_checkpoint(core, args.checkpoint, weights="inference", dtype=torch.float64, normalization=normalization)
     scale = args.energy_scale or "1"
     if scale == "std":
-        if "std" not in checkpoint:
+        if "std" not in normalization:
             raise ValueError("--energy-scale std requires a checkpoint with std")
-        scale = checkpoint["std"]
-    with np.load(args.trajectory, allow_pickle=False) as data:
-        required = {"R", "z"}
-        if args.energy_balance:
-            required.update({"U", "K"})
-        if not required.issubset(data.files):
-            raise ValueError(f"missing trajectory fields: {sorted(required-set(data.files))}")
-        total = data["U"] + data["K"] if args.energy_balance else None
-        return calibrate_continuity(
-            core,
-            data["R"],
-            atomic_numbers=data["z"],
-            cell=data.get("cell"),
-            hoh_o_mask=data.get("hoh_o_mask"),
-            cutoff=args.probe_cutoff,
-            energy_scale=float(scale),
-            total_energy=total,
-            energy_tolerance=args.energy_tolerance,
-            force_tolerance=args.force_tolerance,
-            **options,
-        )
+        scale = normalization["std"]
+    return _calibrate_file(core, args.trajectory, cutoff=args.probe_cutoff, energy_scale=float(scale),
+                           energy_balance=args.energy_balance, energy_tolerance=args.energy_tolerance,
+                           force_tolerance=args.force_tolerance, **options)
 
 
 def _continuity_report(spec, entry, args):

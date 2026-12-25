@@ -261,3 +261,40 @@ def test_shared_sequence_edits_round_trip_the_pipeline(name):
         assert all(e["insert"][2:] == ["window", "global_update"] for e in edits)
         assert contact_scan(model, 6.0)["curves"][-1]["work_residual"] > 1e-6
         assert contact_scan(trial, 6.0)["curves"][-1]["work_residual"] < 1e-10
+
+
+def test_first_probe_budget_counts_remaining_crossings_and_withholds_balance():
+    coordinates = frames(4.99, 5.01, 4.99, 5.01)
+    data = calibrate_continuity(scalar(), coordinates, evaluate=biased_step, max_probes=1,
+                                total_energy=[1., 0., 1., 0.])["calibration"]
+    assert data["events"] == 3 and data["probed"] == data["isolated"] == 1
+    assert data["coverage"] == "partial"
+    assert data["net_jump"] is None and data["balance"] is None
+    assert data["summary"][-1]["max_jump"] == pytest.approx(2.)
+
+    def forbidden(_):
+        pytest.fail("A count-only request must avoid model execution")
+
+    data = calibrate_continuity(scalar(), coordinates, evaluate=forbidden, max_probes=0)["calibration"]
+    assert data["events"] == 3 and data["probed"] == 0 and data["coverage"] == "unresolved"
+    assert data["measurements"] == [] and data["summary"] == []
+    for value in (-1, False, 1.5):
+        with pytest.raises(ValueError, match="max_probes"):
+            calibrate_continuity(scalar(), coordinates, evaluate=forbidden, max_probes=value)
+
+
+@pytest.mark.parametrize("periodic", [True, False])
+def test_refresh_preserves_steps_images_and_two_roots(periodic):
+    # Each interval traverses the cutoff twice with the same endpoint masks.
+    # The far third atom forces a list rebuild without affecting the contact.
+    xyz = np.zeros((4, 3, 3))
+    xyz[:, 1, 0] = np.array([-5.1, 5.1, -5.1, 5.1]) + (24 if periodic else 0)
+    xyz[:, 1, 1] = .6
+    xyz[:, 2, 2] = np.arange(4) * 5.5 + 9
+    cell = np.diag([24., 32., 36.]) if periodic else None
+    data = calibrate_continuity(scalar(), xyz, cell=cell, evaluate=biased_step)["calibration"]
+    expected = [1, 1, 2, 2, 3, 3]
+    assert [r["step"] for r in data["measurements"]] == expected
+    assert data["isolated"] == 6 and data["coverage"] == "complete"
+    assert all(r["shift"] == ([-1, 0, 0] if periodic else [0, 0, 0]) for r in data["measurements"])
+    assert len({r["list_start"] for r in data["measurements"]}) > 1
