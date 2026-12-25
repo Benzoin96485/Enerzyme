@@ -42,6 +42,47 @@ CPU 双精度 NVE 的结果如下。每条轨迹先取每原子能量相对起�
 仅重新生成六张 Wigner 表。全 256 帧的这两个最大值降到 2.61e-13、2.74e-12，
 力 MAE 改变了 3.4e-8。该对照检验有限精度的固定系数，无法证明任意旋转上的误差上界。
 
+### 独立积分和训练重放
+
+下面两个实验都使用 V100。第一个实验检验重放得到的力是否能在真实积分中持续使用。第二个实验检验含力损失的训练过程。二者都需要先用下文的准备命令生成 `aspirin.npz`。以下命令中的 `A` 是新目录，避免覆盖现有权重。
+
+```bash
+D=paper/enerzyme-uno/p0/md-public
+A="$D/paired-replay"
+mkdir "$A"
+python -m scripts.audits.contacts.train_aspirin_contacts "$D/aspirin.npz" "$A/equflashv2.pt"
+python -m scripts.audits.contacts.audit_aspirin_contacts "$D" "$A" \
+    --device cuda --duration 200 --time-replay "$A/closed.json"
+```
+
+对起始帧 0、64、128、192 分别初始化 300 K 的速度，采用 0.5 和 0.25 fs 时间步，各积分 200 fs。
+两条路径从相同的坐标和速度出发，每步用各自的力推进。计时包含积分、构图和主机传输，单列首次捕获成本。
+在每条轨迹中先计算单次力评估的平均耗时，表中再取 8 条轨迹的中位数。
+
+| 精度 | 常规，ms | 重放，ms | 捕获，ms | 重放命中 | 两条轨迹的最大坐标分量差，Å |
+|---|---:|---:|---:|---:|---:|
+| FP32 | 21.88 | 3.54 | 239 | 4808 / 4808 | 3.93e-6 |
+| FP64 | 21.76 | 4.22 | 311 | 4808 / 4808 | 2.43e-14 |
+
+这里按 21 个原子取 420 个有向边槽位。每条轨迹的有效边数改变了 65 至 92 次。两条路径每个积分步的边数一致，单这一点不能判断邻居身份。短时间内的轨迹一致性也无法证明长期稳定性。
+
+训练对照使用同一初始参数和相同批次顺序。每种子各训练 3,000 步，每次独立选择验证集最优检查点。比较入选步之前公共前缀上的采样索引，计时包含模型初始化、捕获、优化器更新、验证和写入权重。单次实验可使用下面的命令。将种子改为 2027 和 2028 后重复。对两个自定义网络分别给所有命令加上 `--recipe example/compiler/exchange_unwindowed.yaml` 或 `--recipe example/compiler/exchange_windowed.yaml`，使用不同的输出文件名。
+
+```bash
+python -m scripts.audits.contacts.train_aspirin_contacts "$D/aspirin.npz" "$A/plain.pt" --seed 2026
+python -m scripts.audits.contacts.train_aspirin_contacts "$D/aspirin.npz" "$A/repeat.pt" --seed 2026
+python -m scripts.audits.contacts.train_aspirin_contacts "$D/aspirin.npz" "$A/replay.pt" --seed 2026 --replay
+```
+
+| 三个种子的中位数 | 常规总耗时，s | 重放总耗时，s | 常规 / 再次常规 / 重放的留出力 MAE，kcal/(mol·Å) |
+|---|---:|---:|---:|
+| EquFlashV2 | 175.53 | 40.45 | 2.384 / 2.424 / 2.429 |
+| 自定义交换块，无窗 | 15.75 | 6.78 | 6.334 / 6.208 / 6.262 |
+| 自定义交换块，带窗 | 18.26 | 7.15 | 5.045 / 5.188 / 5.074 |
+
+重放共命中 27,000 步，训练峰值显存也有所上升。以 EquFlashV2 为例，中位数从 194 增至 211 MiB。
+常规训练重复运行也会产生不同的权重。三个种子的统计量不足以证明两条训练路径精度等价。这里使用单独训练的检查点，不能与下文的无窗和带窗网络消融混作配对样本。
+
 ### 公开权重的截断和周期复核
 
 用 [复测脚本](audits/contacts/audit_public_variants.py) 加载四份模型。MP 变量的导出方法和各权重链接见上方说明。

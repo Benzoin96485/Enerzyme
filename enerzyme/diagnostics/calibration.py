@@ -4,19 +4,20 @@ import argparse
 import json
 from pathlib import Path
 import random
+from statistics import median
 
 import numpy as np
 import torch
 import yaml
 
-from enerzyme.models.mp.calibration import _compare, _snapshot, calibrate_layers
+from enerzyme.models.mp.calibration import _step_timer, calibrate_layers, compare_snapshots
 from enerzyme.models.mp.fusion import compile_layers, supports_recipe_search
 from enerzyme.models.mp.fusion_cost import DEFAULT_MAX_VARIANTS, FORMAT, SEARCH_STRATEGIES, FusionPolicy, trace_fusions
 from enerzyme.models.mp.precision_identity import numerical_target
 from enerzyme.certification.frames import frames
 from enerzyme.certification.inputs import _load_checkpoint, molecular_graph, tensor_digest
 from enerzyme.diagnostics.harness import (
-    build, hcg_batch, make_batch, measure_energy_forces, random_molecules, recipe_pipeline, role_probe_inputs,
+    build, hcg_batch, make_batch, random_molecules, recipe_pipeline, role_probe_inputs,
     with_core_params,
 )
 
@@ -57,7 +58,21 @@ def _validation_inputs(args, model, dtype):
 def _replay(model, batch, policy, repeats, *, tolerance=None):
     """Use the installed policy on a new geometry, without adding evidence to it."""
 
-    def run(active):
+    device = batch["Ra"].device
+    if tolerance is None:
+        tolerance = 1e-8 if batch["Ra"].dtype == torch.float64 else 1e-4
+    step = _step_timer(batch, False, total_peak=True)
+    failures, errors = {}, {}
+
+    def verify(left, right, route, index):
+        check = compare_snapshots(left, right, tolerance, details=False)
+        if not check["verified"] and route not in failures:
+            failures[route] = dict(step=index, errors=check["errors"])
+        if route == "vs_plain":
+            for key, value in check["errors"].items():
+                errors[key] = max(value, errors.get(key, 0.)) if isinstance(value, (int, float)) else value
+
+    def run(active, reference=None):
         # Calibration works on a copy. The caller may have no installed plan yet.
         if not active and supports_recipe_search(model, algebra=policy.algebra):
             compile_layers(model, policy=FusionPolicy(
@@ -65,27 +80,36 @@ def _replay(model, batch, policy, repeats, *, tolerance=None):
             ))
         else:
             compile_layers(model, enabled=active, policy=policy if active else None)
-        with torch.random.fork_rng(devices=[batch["Ra"].device] if batch["Ra"].is_cuda else []):
-            duration, peak, (energy, forces) = measure_energy_forces(model, batch, model.training, repeats)
-        # The last measured step leaves its gradients on the live weights.
-        # Snapshot before switching plans and outside the measured region.
-        return duration, peak, _snapshot(model, {"E": energy, "Fa": forces})
+        for _ in range(3):
+            step(model, check=False)
+        times, peak = [], 0
+        for i in range(repeats):
+            ms, memory, observation = step(model)
+            times.append(ms)
+            peak = max(peak, memory)
+            if not i:
+                first = observation
+            else:
+                verify(first, observation, "candidate" if active else "reference", i)
+            if active:
+                verify(reference, observation, "vs_plain", i)
+        return median(times), peak / 2**20 if device.type == "cuda" else None, first
 
-    ref, ref_peak, base = run(False)
-    duration, peak, out = run(True)
-    if tolerance is None:
-        tolerance = 1e-8 if batch["Ra"].dtype == torch.float64 else 1e-4
-    verified, errors = _compare(base, out, tolerance, elementwise=True)
-    with trace_fusions() as events:
-        model({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
+    with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
+        ref, ref_peak, base = run(False)
+        duration, peak, _ = run(True, base)
+        with trace_fusions() as events:
+            step(model, check=False)
     return dict(
         plain_ms=ref,
         auto_ms=duration,
         plain_peak_mib=ref_peak,
         auto_peak_mib=peak,
-        verified=verified,
+        verified=not failures,
+        checked_steps=repeats,
+        failures=failures,
         errors=errors,
-        abs_error_vs_plain={k: (base[0][k] - out[0][k]).abs().max().item() for k in ("E", "Fa")},
+        abs_error_vs_plain={k: errors.get(k) for k in ("E", "Fa")},
         choices=[
             dict(
                 rule=e["workload"]["rule"],
@@ -151,6 +175,8 @@ def main(argv=None):
     parser.add_argument("--frame", type=int, help="zero-based dataset index (default 0)")
     parser.add_argument("--hcg-data", type=Path, help="path to the historical HcgC benchmark NPZ")
     parser.add_argument("--holdout", type=int, nargs="+", help="replay on separate dataset or HcgC frames")
+    parser.add_argument("--edge-frame", type=int,
+                        help="second calibration frame for channel products between two measured edge counts")
     parser.add_argument("--calibration-frames", type=int, nargs="+",
                         help="additional dataset frames for --auto-precision, disjoint from holdouts")
     parser.add_argument("--holdout-seeds", type=int, nargs="+",
@@ -210,6 +236,10 @@ def _run(parser, args):
         parser.error("--core-params requires one named preset via --only")
     index = args.frame if args.dataset else args.hcg_frame
     requested = [index, *(args.holdout or ()), *(args.calibration_frames or ())]
+    if args.edge_frame is not None:
+        if not args.algebra or index is None:
+            parser.error("--edge-frame needs --algebra and --dataset or --hcg-frame.")
+        requested.append(args.edge_frame)
     if len(requested) > 1 and index is None:
         parser.error("--holdout needs --dataset or --hcg-frame")
     if index is not None and (min(requested) < 0 or len(set(requested)) != len(requested)
@@ -237,6 +267,14 @@ def _run(parser, args):
         data = make_batch(random_molecules(25, [args.atoms]), dtype)
         source = f"{args.atoms} atoms, seed 25"
     base_batch = _transfer(data, args.device, dtype)
+    edge_batch = None
+    if args.edge_frame is not None:
+        if args.dataset:
+            _, raw = next(frames(args.dataset, [args.edge_frame], False))
+            other = molecular_graph(raw)
+        else:
+            other = hcg_batch(args.edge_frame, "cpu", args.hcg_data)
+        edge_batch = _transfer(other, args.device, dtype)
     report = dict(
         format=FORMAT,
         target=numerical_target(args.device),
@@ -327,6 +365,7 @@ def _run(parser, args):
             max_variants=args.max_variants,
             algebra=args.algebra,
             search_strategy=args.search_strategy,
+            edge_batch=edge_batch,
         )
         if "search" in result:
             search = result["search"]
@@ -339,6 +378,9 @@ def _run(parser, args):
             details["search"] = result["search"]
         else:
             details = report if len(names) == 1 else report.setdefault("controls", {}).setdefault(name, {})
+        if "edge_controls" in result:
+            report.update(interpolate_edges=True, edge_frame=args.edge_frame)
+            details["edge_controls"] = result["edge_controls"]
         if not result["reference_repeat_verified"]:
             print(name, "reference repeat exceeded tolerance", result["reference_repeat_errors"])
         for key in ("reference_repeat_errors", "reference_repeat_verified", "reference_controls",

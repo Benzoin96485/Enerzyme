@@ -292,12 +292,12 @@ def estimate(row, *, comparisons=None):
     return Estimate(saving, startup, calls, peak, adjusted_tail)
 
 
-def _node_workload(key):
+def _row_workload(key):
     """Remove only the common positive row count of a plain edge layout.
 
-    The caller must independently establish that *all* changes are local
-    to nodes. Keep the node count, strides, feature sizes, stage count,
-    model, graph, gradient modes and every other workload field intact.
+    The caller checks the live rewrite. Keep the node count, strides,
+    feature sizes, stage count, model, graph, gradient modes and every
+    other workload field intact.
     """
     shape, layout = key.get("shape"), key.get("layout")
     if (
@@ -352,6 +352,7 @@ class FusionPolicy:
             max_variants = profile.get("max_variants", DEFAULT_MAX_VARIANTS)
         self.max_variants = variant_limit(max_variants)
         self.algebra = profile.get("algebra", False) if algebra is None else algebra
+        self.interpolate_edges = self.algebra and profile.get("interpolate_edges") is True
         self.search_strategy = resolve_search_strategy(search_strategy, self.algebra)
         self.records = []
         self.rejections = []
@@ -446,7 +447,7 @@ class FusionPolicy:
             for _, w, verified, cost in self.records
         )
 
-    def decide(self, device, workload, workspace, *, node_local=False):
+    def decide(self, device, workload, workspace, *, node_local=False, edge_kernel=False):
         if workspace > self.workspace_bytes:
             return False, "workspace budget", None
         if self._trial is not None:
@@ -465,24 +466,25 @@ class FusionPolicy:
             here = device in self._targets if indexed else any(r[0] == device for r in self.records)
             if not here:
                 return False, "target mismatch", None
-            if node_local:
-                key = _node_workload(workload)
+            if node_local or (edge_kernel and self.interpolate_edges):
+                key = _row_workload(workload)
                 if key is not None:
-                    return self._transfer_nodes(device, key, records, rejected)
+                    edges = None if node_local else workload["shape"][0]
+                    return self._transfer(device, key, records, rejected, edges)
             return False, "unmeasured workload", None
         if len(matches) > 1:
             return False, "ambiguous measurements", None
         return self._admit(*matches[0][2:])
 
-    def _transfer_nodes(self, device, key, records, rejected):
+    def _transfer(self, device, key, records, rejected, destination):
         # Never cherry-pick a geometry. Every matching measurement must
         # survive independent confirmation, budgets and the search screen.
         for hardware, source, reason in rejected:
-            if hardware == device and _node_workload(source) == key:
+            if hardware == device and _row_workload(source) == key:
                 return False, reason, None
         costs = {}
         for hardware, source, verified, cost in records:
-            if hardware != device or _node_workload(source) != key:
+            if hardware != device or _row_workload(source) != key:
                 continue
             edges = source["shape"][0]
             if edges in costs:
@@ -491,12 +493,15 @@ class FusionPolicy:
             if not apply:
                 return False, reason, cost
             if cost.adjusted_tail is None:
-                return False, "unconfirmed node saving", cost
+                return False, "unconfirmed node saving" if destination is None else "unconfirmed edge saving", cost
             costs[edges] = cost
         if not costs:
             return False, "unmeasured workload", None
+        if destination is not None and not min(costs) < destination < max(costs):
+            return False, "outside measured edge range", None
         worst = min(costs.values(), key=lambda c: c.saving_ms - c.startup_ms / self.expected_calls)
-        return True, "measured node saving", replace(worst, source_edges=tuple(sorted(costs)))
+        reason = "measured node saving" if destination is None else "between measured edge counts"
+        return True, reason, replace(worst, source_edges=tuple(sorted(costs)))
 
     def _admit(self, verified, cost):
         if not verified:
@@ -517,7 +522,7 @@ class FusionPolicy:
             self.select(model, rule, x, [(True, {}, workspace)], traffic=traffic, flops=flops, **features) is True
         )
 
-    def select(self, model, rule, x, variants, *, traffic=0, flops=0, node_graphs=(), **features):
+    def select(self, model, rule, x, variants, *, traffic=0, flops=0, node_graphs=(), edge_kernels=(), **features):
         """Select one measured variant by net savings over the requested horizon.
 
         Each entry supplies a return value, workload fields and workspace.
@@ -554,7 +559,8 @@ class FusionPolicy:
             key = {**base, **extra}
             # This proof comes from the live compiler, never from the profile.
             node_local = key.get("graph_id") in node_graphs
-            apply, reason, cost = self.decide(hardware, key, workspace, node_local=node_local)
+            edge_kernel = key.get("graph_id") in edge_kernels
+            apply, reason, cost = self.decide(hardware, key, workspace, node_local=node_local, edge_kernel=edge_kernel)
             entry = None
             if rows is not None:
                 entry = dict(
@@ -569,6 +575,8 @@ class FusionPolicy:
                 )
                 if rule == "recipe_contractions":
                     entry["node_local"] = node_local
+                    if edge_kernel:
+                        entry["edge_kernel"] = True
                 if cost and cost.source_edges:
                     entry["source_edges"] = list(cost.source_edges)
                 rows.append(entry)

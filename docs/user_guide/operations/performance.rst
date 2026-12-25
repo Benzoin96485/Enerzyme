@@ -490,6 +490,36 @@ and ``source_edges`` in the trace to distinguish this case. The device,
 atom count, precision, strides, training and gradient settings still
 have to match.
 
+For an edge reduction, a new edge count can change launch geometry,
+temporary storage and the last bits of an atomic sum. The same evidence
+cannot extend to every size. With ``--algebra``, add ``--edge-frame``
+to measure a second input for channel products. Both inputs must have
+the same atom count. Use independent frames to check the choice.
+
+.. code-block:: bash
+
+   enerzyme calibrate --recipe enerzyme/config/recipes/weighted_paths.yaml \
+       --device cuda --mode frozen --algebra --hcg-frame 0 --edge-frame 6 \
+       --holdout 1 2 3 4 5 --workspace-mib 256 --max-variants 5 \
+       --expected-calls 10000 --repeats 12 --out profile.json
+
+The Python equivalent is ``calibrate_layers(net, batch, algebra=True,
+edge_batch=other)``. Choose two representative inputs that **bracket**
+the expected number of edges after filtering. Reuse between those counts
+requires the live compiler to identify a kernel substitution on a plain
+edge layout. Both endpoints must pass the numerical, timing, confidence,
+startup and memory checks. Use the smaller predicted net saving. Exact
+measurements have priority. A change in hardware, execution mode,
+precision, channel layout, atom count or the presence of a slot or
+triplet domain blocks the transfer. Each invocation checks live kernel
+workspace before allocation. A measured range gives no performance
+or numerical guarantee at intermediate counts.
+
+Check ``source_edges`` in the trace and look for ``between measured
+edge counts``. The benchmark includes :doc:`changing neighbor counts
+<receiver_execution>` with exact matches, interpolation and declined
+training runs. Neither option changes an edge, cutoff or weight.
+
 For :doc:`recipe programs </user_guide/models/recipe>`, calibration tests
 whole graphs. It divides the absolute error of **each entry** by one plus
 the absolute reference entry. This catches cancellation in small entries
@@ -508,8 +538,12 @@ see :ref:`the sensitivity probe <conditioning-probe>`.
 Use ``--holdout-seeds`` with synthetic inputs or ``--holdout`` with
 HcgC to check other geometries. Check ``choices`` to see whether the
 candidate ran on each input. A different edge count may exercise only
-the reference. If an active recipe graph fails verification during
-replay or a holdout, the calibration command marks that model's
+the reference. On a replay or holdout every timed step uses the same
+random draws. Inspect ``failures.reference`` and ``failures.candidate``
+for variation within a route. ``failures.vs_plain`` tests each scheduled
+step against the first timed reference. These checks include parameter
+gradients in training mode and take place outside the timer.
+If an active recipe graph fails verification, calibration marks that model's
 recipe records ``verified: false`` and lists the failed checks under
 ``failed_replays``. This keeps the timing evidence and avoids selecting
 an unchecked runner-up.

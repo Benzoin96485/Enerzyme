@@ -169,6 +169,24 @@ python -m scripts.benchmarks.architectures.bench_replay aspirin.npz \
 
 With ``--source`` the tool accepts an independent definition and optional ``--checkpoint`` without upstream model packages. Inputs are already on the GPU. The timed path includes retries and output copies. Graph construction and capture are reported separately. For 40 aspirin frames with 302 to 310 edges, a fixed-count graph hit 80 of 160 calls. A capacity of 352 hit all calls. The masked median was 1.16 ms for SchNet, 1.76 ms for PaiNN and 9.11 ms for Equiformer. At 19,772 to 19,790 pairs on HcgC, overallocating to 22,272 slots slowed down PaiNN. See [memory and replay](../../../docs/user_guide/operations/receiver_execution.rst) for the limits, break-even calculation, changing labels and full ASE runs.
 
+With `--source` we also tested the first 40 MD22 buckyball catcher frames, three timed traversals and the automatically chosen capacity. These V100 FP32 measurements include input updates for the changing graph and exclude neighbor construction. All recorded a hit on each of the 120 calls. We used seeded initial weights for this test.
+
+```bash
+python -m scripts.benchmarks.architectures.bench_replay catcher.npz \
+    --source enerzyme/config/recipe_esen.yaml --frames 40 --repeats 3
+```
+
+| Source | Ordinary ms | Padded replay ms | Edge capacity |
+| --- | ---: | ---: | ---: |
+| `example/compiler/attention_so2.yaml` | 12.82 | 4.82 | 5216 |
+| `example/compiler/rotation_bounds.yaml` | 13.13 | 5.82 | 7776 |
+| eSCN | 25.56 | 25.40 | 7776 |
+| eSEN | 21.45 | 9.13 | 7776 |
+| Equiformer V2 | 24.77 | 13.53 | 5216 |
+| Equiformer V3 | 26.19 | 15.47 | 5216 |
+
+The eSCN timing has little headroom in this setting despite perfect hit coverage. Use the [closed-loop test](../../uno_real_contacts.md) to evaluate a trained system when integration and graph construction matter.
+
 ## Channel-preserving convolutions
 
 Use the [NequIP S and M builders](https://github.com/mir-group/nequip/tree/627ea6cea84836117e20f15731ac841e176667c0) (seed 123, H/C/N/O/S) and [MACE](https://github.com/ACEsuit/mace/tree/667eee4e58d23a38ff5a75122109ec2025809649) (seed 43). All three use 5 Å and a fixed mean degree of 20. MACE uses two residual interactions, eight Bessel features, harmonics through degree two, `32x0e+32x1o` hidden features, correlation order two, 17 element slots indexed by atomic number and zero atomic offsets. The MACE comparison uses full CG products.

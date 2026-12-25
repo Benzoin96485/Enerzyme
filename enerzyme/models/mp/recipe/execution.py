@@ -54,6 +54,7 @@ class Execution:
     per_triplet: tuple[int, ...]
     per_slot: int = 0
     node_local: bool = False
+    edge_kernel: bool = False
 
     def workspace(self, ctx, layout, *, nodes=None):
         # Additional table, projected and packed values. CUDA calibration
@@ -456,6 +457,7 @@ class RecipeSearch:
             trainable.extend(p.requires_grad for p in model.embed.parameters())
         variants = []
         node_graphs = set()
+        edge_kernels = set()
         plain_rows = (
             model.node_field != "edge_embedding" and "stages" not in binding
             and "biknn_graph" not in ctx.inputs
@@ -470,6 +472,8 @@ class RecipeSearch:
                 key = dict(key, slot_shape=list(ctx.inputs["biknn_graph"].neighbor_index.shape[1:]))
             if c.node_local and plain_rows:
                 node_graphs.add(key["graph_id"])
+            if c.edge_kernel and plain_rows:
+                edge_kernels.add(key["graph_id"])
             variants.append((c, key, c.workspace(ctx, layout, nodes=nodes)))
         if not variants:
             return self.reference
@@ -479,6 +483,7 @@ class RecipeSearch:
             x,
             variants,
             node_graphs=node_graphs,
+            edge_kernels=edge_kernels,
             nodes=nodes,
             layout=layout,
             trainable=trainable,
@@ -522,7 +527,7 @@ def _channel_choice(reference, budget, schedule):
     if not sites:
         return
     key = sha256((reference.key["graph_id"] + f"/{rule}/v1").encode()).hexdigest()
-    return replace(reference, blocks=tuple(code), node_local=False,
+    return replace(reference, blocks=tuple(code), node_local=False, edge_kernel=True,
                    key=dict(graph_id=key, operations=[rule], sites=sites))
 
 

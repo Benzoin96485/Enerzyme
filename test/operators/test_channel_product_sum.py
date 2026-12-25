@@ -299,3 +299,41 @@ def test_calibration_requires_actual_dispatch_and_honors_workload_and_workspace(
     assert record["workload"]["training"] and record["verified"]
     assert record["backend_workspace_bytes"] > 1
     assert record["errors"]["gradients"] > 0
+
+
+@CUDA
+def test_channel_products_reuse_an_interval_only_inside_the_same_graph_family():
+    pytest.importorskip("triton")
+    from pathlib import Path
+
+    from enerzyme.certification import load_model
+    from enerzyme.diagnostics.harness import force_step
+    from enerzyme.models.mp.calibration import calibrate_layers
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FusionPolicy, trace_fusions
+
+    spec = Path(__file__).resolve().parents[2] / "enerzyme/config/recipes/weighted_paths.yaml"
+    net = load_model(spec, device="cuda", dtype=torch.float32, init_seed=28).eval().requires_grad_(False)
+    x = torch.tensor([[.1, .4, .3], [.9, 0., 0.], [-.5, .8, .7], [.4, .3, 1.]], device="cuda")
+    i, j = torch.triu_indices(4, 4, offset=1, device="cuda")
+
+    def inputs(pairs):
+        return dict(Ra=x, Za=i.new_tensor([8, 1, 1, 6]), batch_seg=i.new_zeros(4), N=[4],
+                    idx_i=torch.cat([i[:pairs], j[:pairs]]), idx_j=torch.cat([j[:pairs], i[:pairs]]))
+
+    report = calibrate_layers(net, inputs(3), repeats=3, algebra=True, max_variants=1, edge_batch=inputs(5))
+    assert report["interpolate_edges"] and len(report["records"]) == 2
+    for row in report["records"]:
+        assert row["edge_kernel"] and row["verified"]
+        # Ignore timing noise on a four-atom input. Use real guard checks.
+        timings = dict(plain_ms=[4.] * 8, candidate_ms=[3.] * 8)
+        row.update(**timings, confirmation=timings, first_ms=2.)
+    ref = force_step(net, inputs(4))
+    compile_layers(net, policy=FusionPolicy(report, expected_calls=10000))
+    with trace_fusions() as rows:
+        actual = force_step(net, inputs(4))
+        force_step(net, inputs(6))
+    torch.testing.assert_close(actual, ref, atol=1.e-5, rtol=1.e-5)
+    assert [r["selected"] for r in rows] == [True, False]
+    assert rows[0]["source_edges"] == [6, 10]
+    assert rows[1]["reason"] == "outside measured edge range"

@@ -232,6 +232,65 @@ a parameter update. Floating-point reduction order can then lead two
 long runs to different checkpoints. Compare held-out errors over multiple
 seeds and include repeated ordinary training as a control.
 
+On three training seeds of MD17 aspirin the median wall time for 3,000
+EquFlashV2 updates changed from 175.53 to 40.45 s on a V100. Median
+peak allocation increased from 194 to 211 MiB. The corresponding times
+for the two custom exchange recipes were 15.75 to 6.78 s and 18.26 to
+7.15 s. For a separate trained checkpoint, independent 200 fs NVE
+runs gave 21.88 and 3.54 ms per FP32 force evaluation including the
+integrator. See the `training and MD controls <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/uno_real_contacts.md>`_
+for the repeats, held-out errors and trajectory comparisons.
+
+Changing edge counts during an ordinary step
+---------------------------------------------
+
+A calibrated operator can also run on a new graph without recording
+a CUDA graph. We measured two end frames of the seven-frame HcgC
+sequence and used the remaining five only for validation. Each
+545-atom frame supplied a directed list at 6 Å before the model's own
+filter. This setup keeps edge construction outside the timer. See
+:doc:`performance` for the calibration command. The command there
+supplies a full list before filtering. The smaller list in this
+experiment is sufficient for the five models tested here (cutoffs 4, 5 and 6 Å).
+
+The table gives median milliseconds per step across the five unseen
+inputs on a V100 (PyTorch 2.13, FP32). Each input used 12 timed steps
+per route, 256 MiB workspace, five candidates, 10,000 expected calls
+and fixed initialization seed 241. The training objective adds the
+mean squared total energy and mean squared force components, with
+zero targets. The threshold on each output and parameter derivative
+was :math:`10^{-4}(1+|x_\mathrm{ref}|)`. The comparison excludes
+calibration and optimizer updates.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Model
+     - Frozen, plain → scheduled
+     - Training, plain → scheduled
+   * - ``weighted_paths.yaml``
+     - 7.15 → 4.87
+     - declined
+   * - NequIP
+     - 20.22 → 16.15
+     - 54.35 → 40.51
+   * - MACE
+     - 15.99 → 13.93
+     - 44.03 → 36.67
+   * - BOTNet
+     - 14.69 → 10.79
+     - 39.99 → 27.70
+   * - EquFlashV2
+     - 19.80 → 14.95
+     - declined
+
+Of 25 frozen cases, six used an exact measurement after the model
+cutoff and 19 used the measured interval. All passed. The three
+admitted training schedules passed all 15 cases. In the two declined
+runs the reference itself exceeded the gradient limit on four of five
+and five of five holdout frames respectively. A speedup measured in
+frozen mode gives no evidence about the stability of force training.
+
 Choose settings on the deployment target
 ----------------------------------------
 

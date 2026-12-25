@@ -161,6 +161,7 @@ def calibrate_layers(
     algebra=False,
     search_strategy=None,
     stress=False,
+    edge_batch=None,
 ):
     """Return JSON-compatible evidence for the current model mode and representative batch.
 
@@ -171,6 +172,9 @@ def calibrate_layers(
     Check startup, warmed and timed steps. Copy and compare snapshots
     outside the timer. An optional FP64 control checks the original too.
     Calibration deliberately runs candidates, including their first compilations.
+    With algebra=True, edge_batch measures a second geometry. A channel
+    product kernel may be reused at intermediate edge counts only when
+    both endpoints passed all checks on the same hardware.
     """
     if type(repeats) is not int or repeats < 3:
         raise ValueError("repeats must be an integer >= 3")
@@ -190,40 +194,45 @@ def calibrate_layers(
         tolerance = 1.0e-8 if batch["Ra"].dtype == torch.float64 else 1.0e-4
     if not 0 < tolerance < float("inf"):
         raise ValueError("tolerance must be finite and positive")
-    with torch.random.fork_rng(devices=[device] if cuda else []):
-        return _measure(
-            _copy_model(model),
-            batch,
-            repeats,
-            device,
-            workspace_bytes,
-            tolerance,
-            reference,
-            max_variants,
-            stress,
-            algebra,
-            search_strategy,
-        )
+    def measure(fields):
+        with torch.random.fork_rng(devices=[device] if cuda else []):
+            return _measure(_copy_model(model), fields, repeats, device, workspace_bytes, tolerance,
+                            reference, max_variants, stress, algebra, search_strategy)
+
+    if edge_batch is None:
+        return measure(batch)
+    if not algebra:
+        raise ValueError("An edge calibration batch requires algebra=True.")
+    if (batch["Ra"].shape != edge_batch["Ra"].shape or device != edge_batch["Ra"].device
+            or batch["Ra"].dtype != edge_batch["Ra"].dtype):
+        raise ValueError("Use the same atom count, device and precision for both edge batches.")
+    if stress:
+        _validate_stress_batch(edge_batch)
+    report, other = measure(batch), measure(edge_batch)
+    # Keep only whole-program kernel substitutions from the second run.
+    # Never manufacture a timing for an interior graph. A repeated edge
+    # count gives no new range, and duplicate evidence is ambiguous.
+    for key in ("records", "skipped"):
+        report[key].extend(row for row in other.pop(key) if row.get("edge_kernel"))
+    report.update(interpolate_edges=True, edge_controls=other)
+    return report
 
 
-def _measure(model, batch, repeats, device, budget, tolerance, reference, max_variants, stress, algebra, search_strategy):
+def _step_timer(batch, stress, *, total_peak=False):
+    """Reset random draws every step. Keep all input setup and snapshots outside the timer."""
+    device = batch["Ra"].device
     cuda = device.type == "cuda"
-    policy = FusionPolicy(
-        workspace_bytes=budget, max_variants=max_variants, algebra=algebra, search_strategy=search_strategy,
-    )
-    compile_layers(model, policy=policy)
     cpu_rng = torch.random.get_rng_state()
     gpu_rng = torch.cuda.get_rng_state(device) if cuda else None
 
-    def step(trial, check=False, net=model):
-        policy._trial = trial
-        fields = _step_fields(batch, stress, promote=net is not model)
+    def step(net, *, check=True, promote=False):
+        fields = _step_fields(batch, stress, promote=promote)
         net.zero_grad(set_to_none=True)
         torch.random.set_rng_state(cpu_rng)
         if cuda:
             torch.cuda.set_rng_state(gpu_rng, device)
             torch.cuda.synchronize(device)
-            baseline = torch.cuda.memory_allocated(device)
+            baseline = 0 if total_peak else torch.cuda.memory_allocated(device)
             torch.cuda.reset_peak_memory_stats(device)
         start = perf_counter()
         out = _force_step(net, fields, stress)
@@ -232,6 +241,21 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         elapsed = (perf_counter() - start) * 1000
         peak = torch.cuda.max_memory_allocated(device) - baseline if cuda else 0
         return elapsed, peak, _snapshot(net, out) if check else None
+
+    return step
+
+
+def _measure(model, batch, repeats, device, budget, tolerance, reference, max_variants, stress, algebra, search_strategy):
+    cuda = device.type == "cuda"
+    policy = FusionPolicy(
+        workspace_bytes=budget, max_variants=max_variants, algebra=algebra, search_strategy=search_strategy,
+    )
+    compile_layers(model, policy=policy)
+    measure = _step_timer(batch, stress)
+
+    def step(trial, check=False, net=model):
+        policy._trial = trial
+        return measure(net, check=check, promote=net is not model)
 
     report = dict(format=FORMAT, records=[], skipped=[], tolerance=tolerance, reference=reference, stress=stress)
     if model.layer_plan.recipe_search is not None:

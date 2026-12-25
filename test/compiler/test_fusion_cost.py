@@ -109,23 +109,27 @@ def test_recipe_shortlist_tracks_program_horizon_and_budget():
     assert policy.decide(row["target"], key, 0)[1] == "ambiguous measurements"
 
 
-def test_holdout_rejects_gradient_drift_with_identical_predictions(monkeypatch):
+@pytest.mark.parametrize("route", ["candidate", "reference"])
+def test_holdout_rejects_gradient_drift_with_identical_predictions(monkeypatch, route):
     from enerzyme.diagnostics import calibration as cli
 
     model = build("schnet").double().train()
     data = make_batch(random_molecules(3, [5]), torch.double)
-    parameter = next(model.parameters())
-    values = iter((0.0, 0.01))
+    reference = [0., .01 if route == "reference" else 0., 0.]
+    candidate = [0., .01 if route == "candidate" else 0., 0.]
+    values = iter([*reference, *candidate])
 
-    def measure(net, fields, training, repeats):
-        parameter.grad = torch.full_like(parameter, next(values))
-        return 1.0, None, (fields["Ra"].sum(), fields["Ra"])
+    def step(net, *, check=True):
+        if check:
+            grad = torch.tensor([next(values)], dtype=torch.double)
+            return 1., 0, ({"E": data["Ra"].sum(), "Fa": data["Ra"]}, {"w": grad})
 
-    monkeypatch.setattr(cli, "measure_energy_forces", measure)
+    monkeypatch.setattr(cli, "_step_timer", lambda *a, **kw: step)
     replay = cli._replay(model, data, FusionPolicy(), repeats=3, tolerance=1e-4)
     assert replay["abs_error_vs_plain"] == {"E": 0.0, "Fa": 0.0}
     assert not replay["verified"]
-    assert replay["errors"]["gradients_elementwise"] == pytest.approx(0.01)
+    assert replay["failures"][route]["step"] == 1
+    assert replay["failures"][route]["errors"]["gradients_elementwise"] == pytest.approx(0.01)
 
 
 def test_failed_recipe_replay_disables_the_runner_up_too():

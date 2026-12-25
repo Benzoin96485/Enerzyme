@@ -1,4 +1,4 @@
-"""Calibrated node-only rewrites on unmeasured neighbor counts."""
+"""Transferring node rewrites and measured kernels to other neighbor counts."""
 
 import pytest
 import torch
@@ -49,6 +49,34 @@ def decide(active, destination=None, *, workspace=0):
         workspace,
         node_local=True,
     )
+
+
+def test_edge_kernels_require_live_eligibility_and_confirmed_measurements_on_both_sides():
+    low = measured(event(24), .5)
+    high = measured(event(28))
+
+    def trial(*records, edges=26, live=True, enabled=True, skipped=(), **changes):
+        profile = dict(format=FORMAT, algebra=True, interpolate_edges=enabled, records=list(records),
+                       skipped=list(skipped))
+        active = FusionPolicy(profile)
+        return active.decide(low["target"], event(edges, **changes)["workload"], 0, edge_kernel=live)
+
+    ok, reason, cost = trial(low, high)
+    assert ok and reason == "between measured edge counts"
+    assert cost.source_edges == (24, 28) and cost.saving_ms == .5
+    assert trial(low, high, edges=28)[1] == "measured saving"
+    assert not trial(low, high, enabled=False)[0]
+    assert not trial(low, high, live=False)[0]
+    assert not trial(low, high, edges=22)[0]
+    assert not trial(low, high, edges=29)[0]
+    assert not trial(low, high, nodes=7)[0]
+    assert not trial(low, high, layout=[[26, 1], [26, 0]])[0]
+    assert not trial(low, high, trainable=[False])[0]
+    assert not trial(low, dict(high, verified=False))[0]
+    assert not trial(low, dict(high, target={"device": "other"}))[0]
+    assert not trial(low, high, high)[0]
+    assert not trial(low, high, skipped=[dict(event(27), reason="unstable")])[0]
+    assert not trial(low, dict(high, peak_extra_bytes=2**30))[0]
 
 
 def test_node_replay_requires_strict_guards_and_independent_confirmation():
