@@ -241,6 +241,53 @@ runs gave 21.88 and 3.54 ms per FP32 force evaluation including the
 integrator. See the `training and MD controls <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/uno_real_contacts.md>`_
 for the repeats, held-out errors and trajectory comparisons.
 
+How edge order changes the cost of a reduction
+-----------------------------------------------
+
+For a private gather, channel product and receiver sum, compare
+``channels_last`` and ``segmented`` on the same inputs. The latter
+:doc:`groups adjacent writes <../models/recipe_irreps>`. It can make
+good use of a list grouped by receiver. It also works when a replay
+gets a different ordering on the next step.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.nn.md_kernels import channel_product_kernels
+   from enerzyme.models.mp.replay import PeriodicStressReplay
+
+   with md_inference_kernels(), channel_product_kernels("segmented") as counts:
+       run = PeriodicStressReplay(net.eval(), first)
+       print(counts["segmented"])
+       energy, forces, stress = run(Ra, idx_i, idx_j, offsets, cell)
+
+For example, on 64-atom periodic Si, LiF and MgO, we captured a trained
+EquFlashV2 OAM step on receiver-ordered pairs. We then reused it with
+the same rows randomly permuted, including their image shifts.
+The table reports the median across the three crystals of the ratio
+of ``channels_last`` to ``segmented`` median CUDA event times. Each
+ordering used 14 alternating trials after three warmups on a V100.
+
+.. list-table::
+   :header-rows: 1
+
+   * - PyTorch
+     - Receiver order
+     - Shuffled
+   * - 2.5.1
+     - 1.063×
+     - 1.020×
+   * - 2.13.0
+     - 1.093×
+     - 1.017×
+
+On the 8-atom systems the ordered ratios fell to 1.020× and 1.026×.
+Over both sizes, orders and environments, absolute differences against
+the ordinary joint derivative were at most :math:`7.63\,10^{-6}` eV,
+:math:`9.54\,10^{-7}` eV/Å and :math:`5.22\,10^{-8}` eV/Å³ for energy,
+force components and symmetric stress. These checks use one GPU family.
+On a different target remeasure the whole step with the actual
+neighbor-list builder and the same reporting convention.
+
 Changing edge counts during an ordinary step
 ---------------------------------------------
 

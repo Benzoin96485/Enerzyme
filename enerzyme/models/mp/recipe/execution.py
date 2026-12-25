@@ -498,6 +498,7 @@ def _channel_choice(reference, budget, schedule):
     from hashlib import sha256
 
     from ..equivariant.product_sum import channel_product, product_sum
+    from ..nn.md_kernels import GATHER_SCHEDULES
 
     rule = "channel_products" if schedule == "joint" else schedule + "_channel_products"
     sites, code = [], []
@@ -506,7 +507,7 @@ def _channel_choice(reference, budget, schedule):
         return n.op == "call_function" and n.target in (channel_product, product_sum)
 
     if schedule != "joint" and not any(
-        channel_node(n) and n.target is product_sum and (schedule != "channels_last" or n.args[-1] is not None)
+        channel_node(n) and n.target is product_sum and (schedule not in GATHER_SCHEDULES or n.args[-1] is not None)
         for block in reference.blocks for n in block.fn.graph.nodes
     ):
         return
@@ -612,7 +613,9 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
     baseline = compile_one(reference)
     choices = []
     if channels:
-        for layout in ("joint", "grouped", "channels_last"):
+        from ..nn.md_kernels import CHANNEL_SCHEDULES
+
+        for layout in CHANNEL_SCHEDULES:
             if layout == "grouped" and not _mixed_shapes(model):
                 continue
             trial = _channel_choice(baseline, workspace_bytes, layout)

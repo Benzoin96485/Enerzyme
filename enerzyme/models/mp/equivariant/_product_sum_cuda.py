@@ -1,10 +1,47 @@
-"""One workgroup per edge and channel-preserving coupling path."""
+"""Channel-preserving paths with per-edge or segmented receiver accumulation."""
 
 import torch
 import triton
 import triton.language as tl
 
 from ..ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+
+
+@triton.jit
+def _segment_sum(X, H, W, Endpoint, Source, Paths, Out, edges, n, nx, sx, sh, sw, so,
+                 C: tl.constexpr, K: tl.constexpr, D: tl.constexpr, ROWS: tl.constexpr):
+    # Coalesce a run of equal destinations in registers. A run may
+    # straddle tiles, and another path may address the same output slot.
+    start = tl.program_id(0).to(tl.int64) * ROWS
+    end = tl.minimum(start + ROWS, edges)
+    entry = Paths + tl.program_id(1) * 8
+    x0 = tl.load(entry)
+    h0 = tl.load(entry + 1)
+    o0 = tl.load(entry + 2)
+    a = tl.load(entry + 3)
+    channels = tl.load(entry + 5)
+    u = tl.arange(0, C)
+    k = tl.arange(0, K)
+    wi = tl.load(entry + 6) + u * tl.load(entry + 7)
+    col = o0 + k[:, None] * channels + u[None, :]
+    mask = (k[:, None] < D) & (u[None, :] < channels)
+    pending = tl.full((K, C), 0., tl.float32)
+    for e in range(start, end):
+        j = tl.load(Endpoint + e).to(tl.int64)
+        source = tl.load(Source + e).to(tl.int64)
+        valid = (j >= 0) & (j < n) & (source >= 0) & (source < nx)
+        tl.device_assert(valid, "Product reduction endpoint outside output")
+        w = tl.load(W + e * sw + wi, u < channels, other=0.)
+        total = tl.full((K, C), 0., tl.float32)
+        for r in range(a):
+            x = tl.load(X + source * sx + x0 + r * channels + u, valid & (u < channels), other=0.)
+            h = tl.load(H + e * sh + h0 + r * D + k, k < D, other=0.)
+            total += x[None, :] * h[:, None]
+        pending += total * w[None, :]
+        nxt = tl.load(Endpoint + e + 1, e + 1 < end, other=-1)
+        if nxt != j:
+            tl.atomic_add(Out + j * so + col, pending, mask & valid, sem="relaxed")
+            pending = tl.full((K, C), 0., tl.float32)
 
 
 @triton.jit
@@ -112,6 +149,16 @@ def _launch(x, h, w, i, source, layout, out, dx=None, dh=None, dw=None, *, probe
         for start, end, channels, columns in layout.launches:
             c = triton.next_power_of_2(channels)
             k = triton.next_power_of_2(columns)
+            if layout.segmented and dx is None:
+                # The reverse pass reads the same cotangent per edge
+                # regardless of how receiver contributions were grouped.
+                rows = 4
+                _segment_sum[(triton.cdiv(len(w), rows), end - start)](
+                    x, h, w, i, source, layout.offsets[start:end], out, len(w), out.shape[0], x.shape[0],
+                    x.stride(0), h.stride(0), w.stride(0), out.stride(0), c, k, columns, rows,
+                    num_warps=max(1, c * k // 2048), debug=True,
+                )
+                continue
             _contract[(w.shape[0], end - start)](
                 x, h, w, i, source, layout.offsets[start:end], out, dx, dh, dw, *probes, out.shape[0], x.shape[0],
                 x.stride(0), h.stride(0), w.stride(0), out.stride(0), x.shape[1], w.shape[1],

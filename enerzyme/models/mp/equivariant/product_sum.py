@@ -8,7 +8,7 @@ from typing import NamedTuple
 import torch
 
 from ..nn.guards import can_inline
-from ..nn.md_kernels import _product_event, channel_cuda_enabled, channel_schedule, staged_tables
+from ..nn.md_kernels import GATHER_SCHEDULES, _product_event, channel_cuda_enabled, channel_schedule, staged_tables
 from ..ops.scatter import gather_sender, scatter_sum
 
 
@@ -40,6 +40,7 @@ class Layout(NamedTuple):
     x_inverse: torch.Tensor | None
     z_order: torch.Tensor | None
     z_inverse: torch.Tensor | None
+    segmented: bool = False
 
 
 def _permutation(terms, device):
@@ -53,7 +54,7 @@ def _permutation(terms, device):
 def _launches(paths, channels, columns, schedule):
     """Partition paths by the actual padded workgroup shape, never by degree names."""
     def shape(path):
-        c = path.c if schedule == "channels_last" else 1 << (path.c - 1).bit_length()
+        c = path.c if schedule in GATHER_SCHEDULES else 1 << (path.c - 1).bit_length()
         return (path.channels - 1).bit_length(), c
 
     if schedule == "joint":
@@ -135,11 +136,12 @@ def _layout(left, right, output, instructions, specialized, device, stream_id=No
         schedule = "joint"
     ordered, launches = _launches(paths, u, columns, schedule)
     permutations = (None,) * 4
-    if schedule == "channels_last":
+    if schedule in GATHER_SCHEDULES:
         permutations = (*_permutation(left, device), *_permutation(output, device))
     return Layout(tuple(paths), tuple(tables), torch.tensor(ordered, device=device, dtype=torch.int32), launches,
                   base.to(device), torch.tensor(positions, device=device, dtype=torch.long),
-                  torch.tensor(scales, device=device, dtype=torch.float32), u, output.dim, columns, order, inverse, *permutations)
+                  torch.tensor(scales, device=device, dtype=torch.float32), u, output.dim, columns, order, inverse,
+                  *permutations, segmented=schedule == "segmented")
 
 
 def _coefficients(plan, kernel):
@@ -191,7 +193,7 @@ def _accelerated(tp, x, y, w, index, n, source, budget, schedule):
             return _accelerated(tp, x, y, w, index, n, source, budget, schedule)
     # An entry contains asynchronous host-to-device transfers. Avoid a
     # first-use race if another stream is constructing the same layout.
-    if source is None and schedule == "channels_last":
+    if source is None and schedule in GATHER_SCHEDULES:
         schedule = "grouped"  # No node gather to amortize the change of layout.
     key += (torch.cuda.current_stream().cuda_stream, schedule)
     tables = staged_tables()
@@ -244,7 +246,7 @@ def _accelerated(tp, x, y, w, index, n, source, budget, schedule):
     if bank is not None:
         result = backend(x, y, w, index, n, layout, bank, source)
         if result is not None:
-            _product_event(len(layout.launches), reordered=layout.x_order is not None)
+            _product_event(len(layout.launches), reordered=layout.x_order is not None, segmented=layout.segmented)
         return result
 
 

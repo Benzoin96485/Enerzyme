@@ -10,7 +10,7 @@ import torch
 
 from enerzyme.diagnostics.harness import measure_steps
 from enerzyme.models.mp.calibration import _step_fields, _stress
-from enerzyme.models.mp.nn.md_kernels import channel_product_kernels, md_inference_kernels
+from enerzyme.models.mp.nn.md_kernels import CHANNEL_SCHEDULES, channel_product_kernels, md_inference_kernels
 from enerzyme.models.mp.stress import _stress_output, _validate_stress_batch
 from scripts.audits.contacts.check_crystal_releases import (
     _FLASH, _MP, _frames, _gg_graph, _port_fields, _release, load_port, material_graph,
@@ -62,6 +62,8 @@ def _replay(model, batch, schedule):
         graph = PeriodicStressReplay(model, _port_fields(batch))
     if schedule == "channels_last" and not dispatch["reordered"]:
         raise ValueError("The capture did not use channels_last.")
+    if schedule == "segmented" and not dispatch["segmented"]:
+        raise ValueError("The capture did not use segmented reduction.")
 
     def step():
         with md_inference_kernels(), channel_product_kernels(schedule):
@@ -184,7 +186,7 @@ def main():
     parser.add_argument("--mp-variables", type=Path, help="variables exported with the MP reference")
     parser.add_argument("--native", action="store_true")
     parser.add_argument("--train", action="store_true")
-    parser.add_argument("--schedule", choices=("joint", "grouped", "channels_last"), default="joint")
+    parser.add_argument("--schedule", choices=CHANNEL_SCHEDULES, default="joint")
     parser.add_argument("--md-kernels", action="store_true", help="also measure MD kernels on CUDA in evaluation mode")
     parser.add_argument("--ggnn", type=Path, help="also time GGNN with uniform_1d, inference only")
     parser.add_argument("--ggnn-compiled", action="store_true", help="include the publisher's fullgraph wrapper")

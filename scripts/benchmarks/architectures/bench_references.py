@@ -12,7 +12,7 @@ import torch
 
 from enerzyme.certification.inputs import tensor_digest
 from enerzyme.models.mp.fusion import compile_layers
-from enerzyme.models.mp.nn.md_kernels import channel_product_kernels
+from enerzyme.models.mp.nn.md_kernels import CHANNEL_SCHEDULES, channel_product_kernels
 from enerzyme.models.mp.calibration import _copy_model, _details
 from enerzyme.models.mp.fusion_cost import FusionPolicy
 from enerzyme.models.mp.precision_identity import numerical_target
@@ -20,6 +20,7 @@ from .references import NAMES, build, graph, prepare, read_frames, reference, tr
 
 
 COUPLINGS = ("nequip-s", "nequip-m", "mace")
+PRODUCTS = ("products", *(s for s in CHANNEL_SCHEDULES if s != "joint"))
 
 
 def _adapter(name):
@@ -39,7 +40,7 @@ def _couplings(name, routes, dtype):
             ref, ours, pullback = adapter.models()
         else:
             ref, ours, pullback = adapter.models(name[-1].upper(), dtype)
-        nets = {k: (ours, pullback) for k in routes if k in ("recipe", "products", "grouped", "channels_last")}
+        nets = {k: (ours, pullback) for k in routes if k in ("recipe", *PRODUCTS)}
         if "oeq" in routes:
             nets["oeq"] = adapter.optimized(ref), None
         return ref, nets
@@ -111,7 +112,7 @@ def _runner(name, route, upstream, models, batch, per_atom=False):
         out = net({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
         return finish(net, out["E"], out["Fa"])
 
-    if route in ("products", "grouped", "channels_last"):
+    if route in PRODUCTS:
         def fused():
             with channel_product_kernels("joint" if route == "products" else route) as dispatch:
                 fused.events = dispatch
@@ -229,9 +230,9 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                 row["peak_mib"] = max(row["peak_mib"] or 0., peak / 2**20)
             if route not in results:
                 results[route] = _arrays(out, model, pullback)
-                if route in ("products", "grouped", "channels_last"):
+                if route in PRODUCTS:
                     row["forward_dispatch"] = fn.events
-            if route in ("products", "grouped", "channels_last") and row["forward_dispatch"] != fn.events:
+            if route in PRODUCTS and row["forward_dispatch"] != fn.events:
                 raise ValueError("The channel product dispatch changed between timed steps.")
 
     # Reverse the order on alternate trials. Never time a failed path.
@@ -282,7 +283,7 @@ def main():
     parser.add_argument("data", nargs="+", type=Path, help="NPZ containing z, R (or r), optional fixed cell")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--models", nargs="+", choices=NAMES + COUPLINGS, default=NAMES)
-    parser.add_argument("--routes", nargs="+", choices=("upstream", "api", "recipe", "native", "oeq", "products", "grouped", "channels_last"),
+    parser.add_argument("--routes", nargs="+", choices=("upstream", "api", "recipe", "native", "oeq", *PRODUCTS),
                         default=["upstream", "recipe"])
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
     parser.add_argument("--tile", action="append", default=[], metavar="EDGES[/KEEP]",
@@ -309,11 +310,11 @@ def main():
     if args.replay and (args.device != "cuda" or set(args.routes) != {"upstream", "recipe"}):
         parser.error("--replay requires CUDA and the two default routes")
     if set(args.models).intersection(COUPLINGS):
-        if args.replay or set(args.routes) - {"upstream", "recipe", "products", "grouped", "channels_last", "oeq"}:
-            parser.error("Use upstream, recipe, products, grouped, channels_last or oeq without replay for NequIP and MACE.")
-    if set(args.routes).intersection({"products", "grouped", "channels_last", "oeq"}):
+        if args.replay or set(args.routes) - {"upstream", "recipe", *PRODUCTS, "oeq"}:
+            parser.error("Use upstream, recipe, a product schedule or oeq without replay for NequIP and MACE.")
+    if set(args.routes).intersection({*PRODUCTS, "oeq"}):
         if set(args.models) - set(COUPLINGS) or args.device != "cuda" or args.dtype != "float32":
-            parser.error("Use CUDA FP32 and the NequIP or MACE models for products, grouped, channels_last and oeq.")
+            parser.error("Use CUDA FP32 and the NequIP or MACE models for product schedules and oeq.")
     device, dtype = torch.device(args.device), getattr(torch, args.dtype)
     target = numerical_target(device)
     for name in args.models:

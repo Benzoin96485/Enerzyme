@@ -414,6 +414,25 @@ neighbors and broad slots. For edge inputs the same request runs the
 grouped schedule. Inspect ``counts["reordered"]`` to tell how many
 forward sites actually changed layout.
 
+``segmented`` uses the same layout for a gathered product. Let
+:math:`b_e` be one path's weighted contribution and :math:`t(e)`
+its destination. Within each tile of four consecutive edges, split
+the rows into maximal runs :math:`S` of equal destination. The resulting
+sets :math:`\mathcal S` partition the edges, so in real arithmetic
+
+.. math::
+
+   \sum_{e:\,t(e)=i} b_e =
+   \sum_{S\in\mathcal S:\,t(S)=i} \left(\sum_{e\in S} b_e\right).
+
+The inner sum stays in registers. Only the outer sum needs atomic adds.
+A run ends at each change of destination or tile boundary, including the
+last partial tile. This needs no sort, stored run lengths or assumption
+about edge order. Each edge still receives the same output adjoint
+during the reverse pass. The extra comparisons and register pressure
+can outweigh the reduction in writes. Check ``counts["segmented"]``
+for actual uses of this schedule.
+
 The ordinary route is always a candidate.
 Use ``calibrate_layers(..., algebra=True)`` for a recipe on a
 representative CUDA FP32 batch. Repeat for changes of size, device

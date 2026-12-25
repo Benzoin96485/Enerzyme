@@ -7,6 +7,9 @@ import torch
 
 from .guards import can_inline
 
+GATHER_SCHEDULES = ("channels_last", "segmented")
+CHANNEL_SCHEDULES = ("joint", "grouped", *GATHER_SCHEDULES)
+
 _nvrtc_unavailable = set()
 _edge_limit = ContextVar("enerzyme_md_edge_limit", default=0)
 _enabled = ContextVar("enerzyme_md_kernels", default=None)
@@ -44,9 +47,9 @@ def md_inference_kernels(enabled=True, edge_limit=0):
 @contextmanager
 def channel_product_kernels(schedule="joint"):
     """Opt in to channel contraction for inference or training, including force losses."""
-    if schedule not in ("joint", "grouped", "channels_last"):
-        raise ValueError("Use joint, grouped or channels_last.")
-    counts = dict(attempts=0, executed=0, launches=0, reordered=0)
+    if schedule not in CHANNEL_SCHEDULES:
+        raise ValueError("Select a channel product schedule from " + ", ".join(CHANNEL_SCHEDULES))
+    counts = dict(attempts=0, executed=0, launches=0, reordered=0, segmented=0)
     token = _products.set((schedule, counts))
     try:
         yield counts
@@ -84,7 +87,7 @@ def channel_schedule():
     return active[0] if active else "joint"
 
 
-def _product_event(launches=None, *, reordered=False):
+def _product_event(launches=None, *, reordered=False, segmented=False):
     active = _products.get()
     if active:
         counts = active[1]
@@ -94,6 +97,7 @@ def _product_event(launches=None, *, reordered=False):
             counts["executed"] += 1
             counts["launches"] += launches
             counts["reordered"] += int(reordered)
+            counts["segmented"] += int(segmented)
 
 
 def channel_cuda_enabled(x, training, *, planned=False):

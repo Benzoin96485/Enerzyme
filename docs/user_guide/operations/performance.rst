@@ -538,7 +538,7 @@ the same atom count. Use independent frames to check the choice.
 
    enerzyme calibrate --recipe enerzyme/config/recipes/weighted_paths.yaml \
        --device cuda --mode frozen --algebra --hcg-frame 0 --edge-frame 6 \
-       --holdout 1 2 3 4 5 --workspace-mib 256 --max-variants 5 \
+       --holdout 1 2 3 4 5 --workspace-mib 256 --max-variants 6 \
        --expected-calls 10000 --repeats 12 --out profile.json
 
 The Python equivalent is ``calibrate_layers(net, batch, algebra=True,
@@ -552,6 +552,13 @@ precision, channel layout, atom count or the presence of a slot or
 triplet domain blocks the transfer. Each invocation checks live kernel
 workspace before allocation. A measured range gives no performance
 or numerical guarantee at intermediate counts.
+
+The optional ``segmented_channel_products`` candidate sums adjacent
+edges with a common destination before writing to the node table.
+Measure on the same ordering as deployment. Reordering edges can affect
+performance and atomic rounding even without a change in edge count.
+See :doc:`the contraction <../models/recipe_irreps>` and the
+:doc:`replay comparison <receiver_execution>`.
 
 Check ``source_edges`` in the trace and look for ``between measured
 edge counts``. The benchmark includes :doc:`changing neighbor counts

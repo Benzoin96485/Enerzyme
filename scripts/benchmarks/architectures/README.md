@@ -195,7 +195,7 @@ In the benchmark environment alone we used PyTorch 2.13.0+cu126, e3nn 0.6.0 and 
 
 * `upstream` runs the reference, `oeq` the publisher's optimized option and `recipe` the ordinary bound program.
 * `products` contracts incoming channels with the angular table and accumulates on the receiver. `grouped` partitions those paths by padded channel and output dimensions. When every path has the same padded shape these two flags run the same kernel.
-* `channels_last` permutes gathered node slots so adjacent channels have unit stride. All three schedules use the same recipe object. Inspect `forward_dispatch` for attempts, launches and the number of sites that reordered data.
+* `channels_last` permutes gathered node slots so adjacent channels have unit stride. The `segmented` schedule also accumulates adjacent edges with a common destination in registers. It works with any edge order. All schedules use the same recipe object. Inspect `forward_dispatch` for attempts, launches, reordered sites and actual segmented reductions.
 * Each transfer records the map $T$ from the original parameters to the weights consumed by the recipe. Compare $J_T^\mathsf{T}\nabla_{T(\theta)}L$ with the publisher gradient. This includes radial rescaling, coupling path permutations, the embedding map and any unused output slice.
 
 Use the first frame from the NPZ inputs above. For the static OpenMM benchmark, order intact waters by increasing distance from their oxygen to the closest protein heavy atom in the PDB coordinates. Restore PDB order at 7,023 waters. `dhfr7023` and `dhfr-box` differ only in the periodic convention. `--shells` writes a new directory from the pinned OpenMM PDB and requires only NumPy.
@@ -249,6 +249,33 @@ All three protein runs passed the pointwise check, including the force-loss grad
 To isolate amplification by the factor $2E$ in the derivative of the first loss term, rerun training with `--per-atom`. Every route then differentiates $L=\operatorname{mean}((E/N)^2)+\operatorname{mean}(F^2)$ while the output check still compares **total** energies. Include aspirin, the triclinic cell, HcgC and the five DHFR cases. All 64 completed comparisons of recipe routes passed the pointwise $10^{-4}$ check on outputs and gradients, 57 against upstream and seven against OEQ. NequIP-M training did not fit for either full box. This experiment changes the objective and uses zero targets. Keep the original failures and check the [actual supervised loss](../../../docs/user_guide/models/recipe_devices.rst) before selecting a training schedule.
 
 A separate comparison included `products`. For NequIP-M on the protein the single launch took 62.9 ms, grouping 41.8 ms. On 21-atom aspirin the same choices took 17.5 and 19.1 ms. [Calibrate](../../../docs/user_guide/operations/performance.rst) including scratch, startup and repeat checks on each target. No atom-count threshold from this table is compiled into a model.
+
+### Adjacent receivers
+
+For the follow-up, use the same eight inputs including `shear.npz` and
+`--routes upstream recipe channels_last segmented oeq`. For training
+use `--train --per-atom`. This run again alternated the route order and
+used fixed weights. All times include energy and forces. Training also
+includes loss backward. Entries are median milliseconds / peak additional
+MiB. The last two columns compare identical parameters on a V100.
+
+| Periodic DHFR box | Upstream | Channels last | Segmented | OEQ |
+| --- | ---: | ---: | ---: | ---: |
+| NequIP-S frozen | 135.6 / 8515 | 57.9 / 4234 | 53.5 / 4234 | 61.8 / 4056 |
+| NequIP-M frozen | OOM | 349.3 / 17648 | 320.6 / 17648 | 348.0 / 15832 |
+| MACE frozen | 396.3 / 12237 | 122.7 / 5424 | 113.0 / 5424 | 111.7 / 5048 |
+| NequIP-S training | 422.7 / 19801 | 220.8 / 14616 | 216.7 / 14616 | 248.3 / 14423 |
+| NequIP-M training | OOM | OOM | OOM | OOM |
+| MACE training | OOM | 449.2 / 19218 | 439.3 / 19218 | 401.0 / 19024 |
+
+Across all 48 combinations, segmented execution fit in 46. Use the
+ordinary publisher result for 41 and OEQ for the remaining five.
+The largest scaled component errors were 3.22e−6 frozen and 3.56e−6
+training including gradients. Both missing cases are NequIP-M training
+with 7,023 waters. At 2,489 atoms the same model took 196.4, 35.6,
+33.3 and 34.4 ms frozen, respectively. For 21 atoms, NequIP-S took
+7.8, 7.9, 7.9 and 6.3 ms. A small system or a different edge order
+can remove the benefit. See the [order control](../../../docs/user_guide/operations/receiver_execution.rst).
 
 ## Periodic checkpoints and stress
 

@@ -224,13 +224,17 @@ def test_mixed_width_schedule_preserves_each_weight_and_path():
     for start, end, c, k in plan.launches:
         for p in plan.offsets[start:end]:
             assert int(p[4]) == k and int(p[5]) <= c
+    segments = ops._layout(tp.irreps_in1, tp.irreps_in2, tp.irreps_out, tuple(tp.instructions),
+                           tp._specialized_code, torch.device("cpu"), schedule="segmented")
+    assert segments.segmented and not plan.segmented
+    assert segments.launches == plan.launches and torch.equal(segments.offsets, plan.offsets)
     with pytest.raises(ValueError, match="channels_last"):
         with channel_product_kernels("bad"):
             pass
 
 
 @CUDA
-@pytest.mark.parametrize("schedule", ["joint", "grouped", "channels_last"])
+@pytest.mark.parametrize("schedule", ["joint", "grouped", "channels_last", "segmented"])
 def test_unequal_channel_widths_and_multiple_right_channels(schedule):
     pytest.importorskip("triton")
     torch.manual_seed(152)
@@ -256,7 +260,62 @@ def test_unequal_channel_widths_and_multiple_right_channels(schedule):
                 torch.testing.assert_close(a, b, atol=3.e-5, rtol=2.e-4)
     assert counts["attempts"] == counts["executed"] == 2
     assert (counts["launches"] > 2) == (schedule != "joint")
-    assert counts["reordered"] == 2 * int(schedule == "channels_last")
+    assert counts["reordered"] == 2 * int(schedule in ("channels_last", "segmented"))
+    assert counts["segmented"] == 2 * int(schedule == "segmented")
+
+
+@CUDA
+@pytest.mark.parametrize("index_type", [torch.int32, torch.int64])
+def test_segmented_replay_flushes_every_run_even_after_edge_changes(index_type):
+    pytest.importorskip("triton")
+    torch.manual_seed(89)
+    tp = _product("uvu", 17).cuda().eval()
+    x, y, w = _inputs(tp, 11, "cuda", gather=True)
+    # Both runs cross tile boundaries. The last tile is partial.
+    i = torch.tensor([2] * 5 + [0] * 6, dtype=index_type, device="cuda")
+    j = torch.randint(-5, 5, i.shape, device="cuda", dtype=index_type)
+
+    def step():
+        return ops.product_sum(tp, x, y, w, i, 4, j)
+
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream), stage_md_tables(), channel_product_kernels("segmented") as dispatch:
+        step()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            out = step()
+        assert dispatch["segmented"] == 2
+    torch.cuda.current_stream().wait_stream(stream)
+    for rows in [i.clone(), i.new_tensor([0, 2, 0, 2, 0, 0, 2, 1, 0, 1, 0]), i.new_zeros(len(i))]:
+        i.copy_(rows)
+        graph.replay()
+        torch.testing.assert_close(out, step(), atol=3e-5, rtol=1e-4)
+    # No source gather means the extra layout would just copy edge data.
+    with channel_product_kernels("segmented") as dispatch:
+        ops.product_sum(tp, x[j.long()], y, w, i, 4)
+        assert dispatch["executed"] == 1 and dispatch["segmented"] == 0
+
+
+@CUDA
+def test_segmented_wide_output_across_warps():
+    pytest.importorskip("triton")
+    torch.manual_seed(5)
+    # A 16 by 256 padded tile. Both the angular and channel axes have tails.
+    tp = o3.TensorProduct("129x1o", "1x3o", "129x4e", [(0, 0, 0, "uvu", True)],
+                          internal_weights=False, shared_weights=False).train().cuda()
+    x, y, w = _inputs(tp, 17, "cuda", gather=True)
+    i = torch.arange(17, device="cuda") // 6
+    j = torch.randint(5, (17,), device="cuda")
+    expected = scatter_sum(tp(x[j], y, w), i, 3)
+    with channel_product_kernels("segmented") as counts:
+        out = ops.product_sum(tp, x, y, w, i, 3, j)
+    assert counts["segmented"] == 1
+    torch.testing.assert_close(out, expected, atol=3.e-5, rtol=1.e-4)
+    grad = torch.randn_like(out)
+    for a, b in zip(torch.autograd.grad(out, (x, y, w), grad),
+                    torch.autograd.grad(expected, (x, y, w), grad), strict=True):
+        torch.testing.assert_close(a, b, atol=3.e-5, rtol=1.e-4)
 
 
 @CUDA
@@ -276,11 +335,13 @@ def test_calibration_requires_actual_dispatch_and_honors_workload_and_workspace(
     i, j = torch.where(~torch.eye(3, dtype=torch.bool, device="cuda"))
     data = dict(Ra=x, Za=i.new_tensor([8, 1, 1]), idx_i=i, idx_j=j, batch_seg=i.new_zeros(3), N=[3])
 
-    def trial(budget):
-        compile_layers(net, policy=FusionPolicy(max_variants=1, workspace_bytes=budget, algebra=True))
+    def trial(budget, segmented=False):
+        variants = 4 if segmented else 1
+        compile_layers(net, policy=FusionPolicy(max_variants=variants, workspace_bytes=budget, algebra=True))
         with trace_fusions() as rows:
             ref = force_step(net, data)
-        active, = [r for r in rows if r["workload"].get("operations") == ["channel_products"]]
+        rule = "segmented_channel_products" if segmented else "channel_products"
+        active, = [r for r in rows if r["workload"].get("operations") == [rule]]
         assert not active["selected"]
         # Override scheduling cost only. Validate real values and gradients below.
         net.layer_plan.policy._trial = active["workload"]
@@ -291,6 +352,9 @@ def test_calibration_requires_actual_dispatch_and_honors_workload_and_workspace(
 
     assert trial(1)["reason"] == "backend declined"
     assert trial(2**25)["selected"]
+    with channel_product_kernels("joint") as counts:
+        assert trial(2**25, segmented=True)["selected"]
+        assert counts["segmented"] == 1
     with md_inference_kernels(False):
         assert trial(2**25)["reason"] == "backend declined"
     net.layer_plan.policy._trial = None
