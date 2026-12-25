@@ -302,6 +302,110 @@ held fixed also reduced the maximum work residual below
 mechanism. An architecture edit warrants retraining and fresh label
 checks before deployment.
 
+.. _assessment-training-repeats:
+
+Can a faster training run change the comparison?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A compounding effect along an optimizer trajectory can outgrow the error
+of any one force evaluation. Before attributing a difference to a new
+architecture, keep the program fixed and change just its execution.
+First repeat an ordinary fit. Then verify each schedule on the **same
+weights**, including after training.
+
+We did this for the :ref:`two-hop example <short-channel-products>` on
+MD17 aspirin using the split above, three seeds and 3,000 AdamW updates
+of eight molecules. Each seed gave identical initial parameter and
+minibatch digests across the five runs. We selected checkpoints by
+validation force error every 200 steps and evaluated all 256 test frames
+with ordinary FP32. The V100 wall times below include model setup, any
+recording, validation and saving improved checkpoints. The speedup is
+the median of the three paired ratios. Errors and allocation are also
+medians. Energy error is per atom in kcal/mol, force error in kcal/mol/Å.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Training path
+     - Seconds
+     - Speedup
+     - Peak MiB
+     - Energy MAE
+     - Force MAE
+   * - Ordinary
+     - 46.56
+     - 1.00×
+     - 88.0
+     - 0.129
+     - 6.628
+   * - Ordinary repeat
+     - 46.86
+     - 1.03×
+     - 88.0
+     - 0.144
+     - 6.700
+   * - Direct products
+     - 36.66
+     - 1.28×
+     - 88.0
+     - 0.147
+     - 6.688
+   * - Graph replay
+     - 16.17
+     - 2.89×
+     - 104.5
+     - 0.136
+     - 6.663
+   * - Both
+     - 11.96
+     - 3.91×
+     - 104.5
+     - 0.118
+     - 6.727
+
+Relative to ordinary training, the changes in force MAE were
+:math:`(+0.164,+0.099,-0.041)` with both optimizations and
+:math:`(-0.065,+0.072,-0.014)` for the ordinary repeat. Three seeds
+leave uncertainty about convergence. Keep the same execution policy
+across designs or repeat the comparison with both policies.
+
+To isolate arithmetic, we took all 15 selected checkpoints, each on the
+first eight batches of eight test frames, with the normalized FP32 labels
+used by the training loop. We checked loss, energy, forces and every
+active parameter gradient. Each accelerated path passed 120/120
+comparisons with ordinary FP32 at the scaled :math:`10^{-4}` limit.
+Widening the same rounded inputs, labels and stored coefficients gave
+a stricter control. Against this FP64 calculation, ordinary FP32 passed
+116/120, direct products 116/120, replay 115/120 and both 116/120.
+Some failures occurred on different batches. Agreement with an
+implementation alone gives insufficient evidence of gradient accuracy.
+
+Reproduce a paired fit from the repository root. Supply the
+``aspirin.npz`` split above. For a fresh download use
+``python -m scripts.audits.contacts.contact_md work``, then set
+``data=work/aspirin.npz``. Use separate output paths per seed.
+
+.. code-block:: bash
+
+   data=work/aspirin.npz
+   model=example/compiler/two_hop_channels.yaml
+   python -m scripts.audits.contacts.train_aspirin_contacts "$data" work/plain.pt \
+       --recipe "$model" --seed 2026
+   python -m scripts.audits.contacts.train_aspirin_contacts "$data" work/fast.pt \
+       --recipe "$model" --seed 2026 --channel-schedule direct --replay
+   for run in plain fast; do
+       enerzyme assess "$model" --checkpoint "work/$run.pt" --device cuda --dtype float32 \
+           --dataset "$data" --frames $(seq 0 255) --control-frames $(seq 0 63) \
+           --energy-scale std --energy-shift mean --loss E=0.2 --loss Fa=1 \
+           --mode train --train-batch-size 8 --limit fp64_dL=1e-4 --output "work/$run.json"
+   done
+
+Here ``assess`` evaluates the selected weights on an ordinary step.
+It normalizes the original labels independently in each precision.
+The two training flags affect fitting only. See
+:doc:`../operations/receiver_execution` for the replay contract and
+:doc:`../operations/performance` for testing a precision interval.
+
 Test a force loss before a training run
 -----------------------------------------
 

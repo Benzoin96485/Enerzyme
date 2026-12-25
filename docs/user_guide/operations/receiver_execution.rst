@@ -318,6 +318,10 @@ runs gave 21.88 and 3.54 ms per FP32 force evaluation including the
 integrator. See the `training and MD controls <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/uno_real_contacts.md>`_
 for the repeats, held-out errors and trajectory comparisons.
 
+:ref:`Compare paired training runs <assessment-training-repeats>` on the
+two-hop example for a worked comparison of channel products, replay and
+their combined effect on time, memory and held-out errors.
+
 How edge order changes the cost of a reduction
 -----------------------------------------------
 

@@ -265,6 +265,26 @@ batches of eight (worst at 160–167). The gradient of an average can
 hide an individual discrepancy. Small batches can also exercise
 different reduction schedules.
 
+What a small control can miss
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For one five-atom test with initialized DimeNet weights, seed 105,
+the CPU FP32 parameter gradient of the zero-target loss had a relative
+L2 discrepancy of :math:`7.07\times10^{-4}`. In one path tensor with
+entries up to :math:`2.59\times10^9`, entry 11360 was about
+:math:`-1159` instead of :math:`-3.62`. Identical FP32 repeats on CPU
+did not reveal this error. On a V100 the FP64 repeat itself
+varied by :math:`3.96\times10^{-7}` on the scaled test, so that
+comparison remained open. Initialization and the synthetic target both
+matter. Inspect the actual loss at several training checkpoints.
+
+On the same pose over 108 YAML definitions, six training controls on
+each device were inconclusive due to a zero gradient, randomness or
+state changes. At a :math:`10^{-4}` gradient budget five definitions
+exceeded the limit on CPU and three on V100. The other gradient
+comparisons met that limit, apart from the unstable FP64 case above.
+Source, symmetry and contact checks each have their own conditions.
+
 Isolate the cost of acceleration
 ----------------------------------
 
