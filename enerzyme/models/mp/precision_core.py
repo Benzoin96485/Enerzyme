@@ -31,9 +31,10 @@ _CONTEXT_FIELDS = tuple(field.name for field in fields(GraphContext))
 
 def _wide_context(ctx, names, cache):
     data = {k: getattr(ctx, k) for k in _CONTEXT_FIELDS}
+    # Cloud stages declare the floating geometry inside the cache itself.
+    data["cache"] = cache
     for k in names:
         data[k] = _cast(data[k], torch.float64)
-    data["cache"] = cache
     return GraphContext(**data)
 
 
