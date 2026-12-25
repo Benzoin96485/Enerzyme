@@ -506,9 +506,7 @@ Check the arithmetic and the selected kernels
 
    python -m scripts.rotation_orbit.validation ethanol.pt model.pt --mode roundoff --dtype float32 --elementary-units 4
    python -m scripts.rotation_orbit.validation ethanol.pt model.pt --mode roundoff --dtype float64 --elementary-units 4
-   python -m scripts.rotation_orbit.backend --device cpu
    python -m scripts.rotation_orbit.compare ethanol.pt model.pt --device cpu
-   python -m scripts.rotation_orbit.backend --device cuda
    python -m scripts.rotation_orbit.compare ethanol.pt model.pt --device cuda
    python -m scripts.rotation_orbit.compare ethanol.pt model.pt --device cuda --autocast
    python -m scripts.rotation_orbit.validation ethanol.pt model.pt --device cuda --size 12 --dtype float32 --autocast
@@ -622,21 +620,10 @@ The 16-channel checkpoint exercised fused radial rotation, grid product,
 gate merge and attention score on a V100 in FP32. The specialized
 ``rotated_sum`` required 64 channels and declined this shape.
 
-``backend`` separately tests that shape using dyadic edge coordinates
-:math:`x_i`, four head weights :math:`\theta_h` and
-:math:`c=(1,-2,3,-4)`. It uses a scaled permutation matrix as a
-linear map. With :math:`a=9c/16`, :math:`p(x)=x^2+x^3/2` and
-:math:`b=a^\top\theta` the rational reference is
-
-.. math::
-
-   E=b\sum_i p(x_i),\qquad F_i=-b p'(x_i),\qquad
-   \nabla_\theta E=a\sum_i p(x_i),\qquad
-   \nabla_\theta\frac{\|F\|^2}{2}=ab\sum_i p'(x_i)^2 .
-
-This checks a mixed derivative even when the first derivative matches
-exactly. The scalar polynomial is an arithmetic control, separate from
-the molecular force field.
+For a new design, compare the gradient with the same weights on
+two targets using :doc:`recipe_assessment`. The exact polynomial used to
+test the rotated reduction remains a regression in
+``test_rotation_checkpoint.py``.
 
 **Check precision on the intended workload.** In the V100 sweep over 50
 frames and 16 rotations per frame, the largest stored-grid force gaps
@@ -677,76 +664,27 @@ initializes the spherical state in the position dtype, which can keep
 the residual in FP32. The isolated result only applies when the layer
 actually receives half-precision features.
 
-Locate autocast sensitivity
----------------------------
+Which part of the gradient changed?
+------------------------------------
 
-Start with the controls on CUDA. The first command compares three
-repeats of selected policies with the two ordinary executions. The
-second evaluates every subset of eight regions on the same 12 frames
-and 16 rotations. Both use FP32 parameters and FP16 autocast.
+The initial V3 study enumerated 256 autocast placements in a fixed
+two-interaction network. Its
+`archived scripts and exact reproduction commands <https://github.com/Benzoin96485/Enerzyme/blob/a4045457ebbfb82ae865e6639f7986ec3255bcd3/docs/user_guide/models/recipe_checkpoint_audit.rst#locate-autocast-sensitivity>`_
+cover the original model. Changing a projection can also change its
+reverse pass. Start with the operator and parameter named in the
+training comparison before trying local precision changes.
+
+The Wigner control is independent of the rest of the model.
 
 .. code-block:: bash
 
-   export CUBLAS_WORKSPACE_CONFIG=:4096:8
-   python -m scripts.rotation_orbit.precision ethanol.pt model.pt --frames --coordinate --deterministic --controls 3
-   python -m scripts.rotation_orbit.precision ethanol.pt model.pt --frames --coordinate --deterministic
    python -m scripts.rotation_orbit.upstream_wigner ethanol.pt model.pt --device cuda
 
-The three graph calls, dense readout, Wigner construction, order
-projection, coordinate derivative and remaining outer scope can be
-switched independently. A disabled graph region promotes its incoming
-half-precision tensors to FP32. This cannot recover lost bits.
-The measurement checks the number of calls at each boundary.
-
-**The force layer runs a backward pass inside forward.** Ambient
-autocast can lower the precision of that backward pass even when a
-projection ran in FP32. ``ForceLayer`` disables autocast while requesting
-the coordinate derivative. This preserves the dtypes recorded in
-forward. The ``coordinate`` switch deliberately re-enables the old
-behavior for diagnosis. In this experiment, the usual autocast
-endpoint has every region except ``coordinate`` enabled.
-
-For a subset :math:`S` the force cost :math:`C(S)` is the mean squared
-norm of the rotation differences. For a training derivative it is
-the mean squared component change relative to the FP32 training step.
-With region set :math:`N`, :math:`n=|N|`, the reported marginal for
-region :math:`i` averages over all insertion orders,
-
-.. math::
-
-   \phi_i=\sum_{S\subseteq N\setminus\{i\}}
-        \frac{C(S\cup\{i\})-C(S)}{n\binom{n-1}{|S|}} .
-
-These signed contributions sum to :math:`C(N)-C(\varnothing)`.
-Interactions can make them negative. A share of the measured cost
-is specific to this checkpoint, workload, metric and execution mode.
-
-On one V100 the coordinate derivative alone changed the maximum force
-rotation discrepancy from 0.000474 to 0.0993 kcal/mol/Å at unchanged
-energies. Wigner construction alone gave 0.250. It accounted for about
-56% of the increase in mean squared force discrepancy, compared with
-8% for the force-loss parameter gradient. With all other regions in
-autocast, protecting just the coordinate derivative changed the force
-maximum from 0.2748 to 0.2750. Protecting Wigner construction as well
-gave 0.1828. The force-loss parameter gradient error norm in the
-same three runs was 0.00911, 0.00789 and 0.00798.
-
-The last command checks :math:`\max_e\|W_e^\top W_e-I\|_F` on 864
-identical frames against the pinned
-`upstream rotation routine <https://github.com/atomicarchitects/equiformer_v3/blob/a7300c58df683dc99cb48027d5bfd4c887486c48/experimental/models/equiformer_v3/so3.py#L373-L430>`_.
-Both unmasked routines went from about :math:`6\,10^{-7}` in FP32 to
-roughly :math:`3\,10^{-3}` under FP16 autocast. The upstream unmasked
-routine detaches its result. The test compares one forward matrix,
-and makes no claim about upstream force or training errors.
-
-Distinguish readout values from their derivatives
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. code-block:: bash
-
-   export CUBLAS_WORKSPACE_CONFIG=:4096:8
-   python -m scripts.rotation_orbit.readout ethanol.pt model.pt
-   python -m scripts.rotation_orbit.readout ethanol.pt model.pt --device cuda
+On 864 frames, both unmasked routines went from about
+:math:`6\,10^{-7}` in FP32 to roughly :math:`3\,10^{-3}`
+under FP16 autocast in :math:`\max_e\|W_e^\top W_e-I\|_F`.
+The `upstream routine <https://github.com/atomicarchitects/equiformer_v3/blob/a7300c58df683dc99cb48027d5bfd4c887486c48/experimental/models/equiformer_v3/so3.py#L373-L430>`_
+detaches its result. This control only compares matrices.
 
 With summed features :math:`h(R)` and affine energy
 :math:`w^\top h(R)+b`, the force is :math:`-J_h^\top w`.

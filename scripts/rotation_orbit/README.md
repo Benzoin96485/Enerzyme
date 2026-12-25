@@ -87,9 +87,10 @@ The real-arithmetic decision uses the reference constants. With
 `--pairs` greater than zero the same threshold also controls a
 separate exceedance count on the candidate device.
 
-To isolate the energy head in the 50-frame training audit, run
-`python -m scripts.rotation_orbit.readout ethanol.pt model.pt`. For CUDA
-append `--device cuda` and set `CUBLAS_WORKSPACE_CONFIG=:4096:8` first.
+For a new design, compare the actual parameter gradients with
+`enerzyme assess --mode train --reference-device cpu` and a dataset.
+The [original checkpoint study](https://github.com/Benzoin96485/Enerzyme/blob/a4045457ebbfb82ae865e6639f7986ec3255bcd3/docs/user_guide/models/recipe_checkpoint_audit.rst#locate-autocast-sensitivity)
+records the exhaustive two-block autocast and affine readout experiments.
 
 ## Check the compiled program
 
