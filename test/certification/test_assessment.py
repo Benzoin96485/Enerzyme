@@ -331,6 +331,35 @@ def test_compare_prevents_cross_target_or_label_rankings():
         compare_assessments(first, new)
 
 
+def test_paired_fits_retain_budget_failures_and_block_incomplete_comparisons(tmp_path, capsys):
+    from example.compiler.paired import main as compare_files, summarize
+
+    def measured(seed, spec):
+        file = tmp_path / f"{seed}.pt"
+        torch.save({"model": load_model(spec, init_seed=seed).state_dict()}, file)
+        report = assess(spec, dataset=dict(WATER, E=20.), checkpoint=file, limits={"energy_mae_per_atom": 0.})
+        file.with_suffix(".json").write_text(json.dumps(report))
+        return report
+
+    pairs = [(i, measured(i, design(False)), measured(i + 2, design(True))) for i in (1, 2)]
+    metric = "energy_mae_per_atom"
+    expected = [b["metrics"][metric] - a["metrics"][metric] for _, a, b in pairs]
+    args = []
+    for i in (1, 2):
+        args.extend(["--pair", str(i), str(tmp_path / f"{i}.json"), str(tmp_path / f"{i+2}.json")])
+    assert compare_files([metric, *args]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["pairs"]["1"]["candidate"]["exceeded"] == [metric]
+    assert result["summary"][metric]["median_delta"] == pytest.approx(sum(expected) / 2)
+    assert result["summary"][metric]["lower"] == sum(x < 0 for x in expected)
+    assert compare_files(["force_mae", *args]) == 1
+    assert not json.loads(capsys.readouterr().out)["summary"]
+    duplicate = [pairs[0], (2, pairs[0][1], pairs[1][2])]
+    assert "2.baseline" in summarize(duplicate, [metric])["incomplete"]
+    pairs[1][2]["sample"]["target"] = {"device": "another"}
+    assert not summarize(pairs, [metric])["summary"]
+
+
 def test_reference_device_compares_original_pose_and_checks_once_per_stream(monkeypatch):
     import enerzyme.certification.inputs as inputs
 

@@ -320,6 +320,31 @@ for seed in 2026 2027 2028; do
 done
 ```
 
+### 把同一批权重交给一套新的检查
+
+沿用上面的 ``A``、权重和测试集。256 帧全部参与标签误差与接触检查。训练用控制点分为四批，每批八个分子。每对实验必须使用相同的控制点和目标环境。
+
+```bash
+for seed in 2026 2027 2028; do
+    for kind in unwindowed windowed; do
+        prefix="$A/$kind-$seed"
+        enerzyme assess "example/compiler/exchange_$kind.yaml" \
+            --checkpoint "$prefix.pt" --dataset "$A/heldout.npz" --all-frames \
+            --trajectory "$A/heldout.npz" --mode train --device cpu --dtype float32 \
+            --control-frames {0..7} {64..71} {128..135} {192..199} --train-batch-size 8 \
+            --loss E=.2 --loss Fa=1 --energy-scale std --energy-shift mean --repeats 8 \
+            --compare-fp64 --limit contact_work=1e-5 --limit fp64_dL=1e-4 \
+            --output "$prefix-cpu.json"
+    done
+done
+python -m example.compiler.paired force_mae energy_mae_per_atom contact_work fp64_dL median_ms \
+    --pair 2026 "$A/unwindowed-2026-cpu.json" "$A/windowed-2026-cpu.json" \
+    --pair 2027 "$A/unwindowed-2027-cpu.json" "$A/windowed-2027-cpu.json" \
+    --pair 2028 "$A/unwindowed-2028-cpu.json" "$A/windowed-2028-cpu.json"
+```
+
+此例在单线程 Xeon 上复核。加窗后，三个种子的力 MAE 降幅为 0.73 至 2.04 kcal/(mol Å)，每批训练耗时的配对中位数增加 1.16 ms，三个种子的接触功残差都低于阈值。种子 2028 的两个模型仍有训练梯度越限，最大分量的归一化误差分别约为 $1.13\times10^{-4}$ 和 $1.70\times10^{-4}$。``pairs`` 保留了这两次越限。``summary`` 按指标分别统计，不负责为架构打分。
+
 ### 单独改变注意力的分母
 
 从 `sparse_attention.yaml` 保留四个头、两个消息传递步骤和 29,189 个参数。两个版本共享分子 $w_j^2 \exp(s_j)$，分母分别是 $1+\sum_k\exp(s_k)$ 和 $1+\sum_k w_k\exp(s_k)$。这里 $s_k$ 是每个头的边分数，$w_k$ 是 5 Å 截断窗，常数 1 保护空邻域。
@@ -340,6 +365,7 @@ done
 
 ```python
 from statistics import median
+import json
 import torch
 from enerzyme.diagnostics import compare_assessments
 from scripts.audits.contacts.train_aspirin_contacts import train
@@ -362,6 +388,7 @@ for seed in (2026, 2027, 2028):
         train(data / "aspirin.npz", weights, 3000, recipe=path, seed=seed)
         r = assess(path, checkpoint=weights, reference_device="cpu", **options)
         pair[path] = r
+        weights.with_suffix(".json").write_text(json.dumps(r, allow_nan=False))
         print(seed, path, r["status"], r["missing"], r["review"], r["metrics"])
         fixed = [assess(p, checkpoint=weights, dtype=torch.float64, **options) for p in cases]
         assert fixed[0]["model"]["tensors_sha256"] == fixed[1]["model"]["tensors_sha256"]
@@ -369,6 +396,16 @@ for seed in (2026, 2027, 2028):
     diff = compare_assessments(*(pair[p] for p in cases))
     deltas.append(diff["candidate_minus_baseline"]["energy_mae_per_atom"])
 print(deltas, median(deltas))
+```
+
+接着用同一条命令汇总原始报告，保留每个种子的判定。
+
+```bash
+A="$D/denominator"
+python -m example.compiler.paired force_mae energy_mae_per_atom contact_work \
+    --pair 2026 "$A/all-2026.json" "$A/tapered-2026.json" \
+    --pair 2027 "$A/all-2027.json" "$A/tapered-2027.json" \
+    --pair 2028 "$A/all-2028.json" "$A/tapered-2028.json"
 ```
 
 ## 当前模型的训练、回放与输出

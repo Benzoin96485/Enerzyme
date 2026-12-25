@@ -295,6 +295,28 @@ energy errors would suggest an improvement of 0.0377 kcal/mol per
 atom. The median of the paired changes is **+0.0215**. Keep the run
 identifiers and report individual differences before summarizing them.
 
+From the repository root, use the full JSON reports written by
+``enerzyme assess --output``. For example, if ``A`` contains one
+report per design and seed, compare the attention runs with
+
+.. code-block:: bash
+
+   python -m example.compiler.paired force_mae energy_mae_per_atom contact_work \
+       --pair 2026 "$A/all-2026.json" "$A/tapered-2026.json" \
+       --pair 2027 "$A/all-2027.json" "$A/tapered-2027.json" \
+       --pair 2028 "$A/all-2028.json" "$A/tapered-2028.json"
+
+``pairs`` keeps both verdicts, tensor digests and candidate minus
+baseline changes. ``summary`` counts lower, tied and higher values
+for **each** quantity. A measured limit violation stays in the
+comparison. Incompatible targets, missing evidence, invalid training
+checks or duplicate weights within one side withhold the summary and
+produce exit code 1. Code 0 means comparable reports. Inspect the
+verdicts separately. The identifiers come from you. Verify the split,
+initialization protocol and training effort in your run records.
+Three seeds show the observed spread and cannot establish a population
+effect.
+
 Swapping :math:`a` for :math:`b` with the three :math:`a` checkpoints
 held fixed also reduced the maximum work residual below
 :math:`4.5\times10^{-13}`. It raised the force MAE from 5.51–6.47 to
