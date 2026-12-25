@@ -52,14 +52,20 @@ class DistanceLayer(BaseFFLayer):
         else:
             Ri = Ra.gather(0, idx_i.view(-1, 1).expand(-1, 3))
             Rj = Ra.gather(0, idx_j.view(-1, 1).expand(-1, 3))
+        # Match the neighbor builder. Reversing a pair now negates both
+        # addends exactly, even for unwrapped coordinates far from zero.
+        # Shifting a single endpoint first can admit just one direction
+        # at a strict cutoff. Keep any wider input precision.
+        if offsets is not None and offsets.dtype != Ri.dtype:
+            dtype = torch.promote_types(Ri.dtype, offsets.dtype)
+            Ri, Rj = Ri.to(dtype), Rj.to(dtype)
+        vij = Rj - Ri
         if offsets is not None:
-            Rj_ = Rj + offsets
-        else:
-            Rj_ = Rj
-        vij = Rj_ - Ri
-        # CUDA autocast promotes pairwise distances before the subtraction.
+            vij = vij + offsets
+        # Promote both operands before a CUDA autocast subtraction.
         if vij.dtype in (torch.float16, torch.bfloat16) and vij.is_cuda and torch.is_autocast_enabled():
-            distance = radial_distance(Rj_.float() - Ri.float())
+            work = Rj.float() - Ri.float()
+            distance = radial_distance(work if offsets is None else work + offsets.float())
         else:
             distance = radial_distance(vij)
         return {"Dij": distance, "vij": vij} if self._with_vector else {"Dij": distance}

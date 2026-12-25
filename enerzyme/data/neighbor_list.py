@@ -59,7 +59,7 @@ def cutoff_neighbor_list(
     """Short-range, cutoff-limited, periodic-boundary-aware neighbor list.
 
     Builds every pair ``(i, j)`` (including periodic images of ``j``) with
-    ``|Ra[j] + offsets - Ra[i]| <= cutoff``, via a linked-cell-list search (see
+    ``|Ra[j] - Ra[i] + offsets| <= cutoff``, via a linked-cell-list search (see
     :func:`_backend_neighbor_list`) instead of ``full_neighbor_list``'s O(N^2)
     all-pairs scan. This is the datahub-level analogue of MACE's
     ``mace.data.neighborhood.get_neighborhood`` (github.com/ACEsuit/mace) and
@@ -67,7 +67,7 @@ def cutoff_neighbor_list(
     (github.com/facebookresearch/fairchem): non-periodic axes are padded with an
     oversized cell so they never spuriously wrap, and the returned ``offsets`` use
     the same additive convention as Enerzyme's own
-    :class:`enerzyme.models.layers.geometry.DistanceLayer` (``Rj + offsets``).
+    :class:`enerzyme.models.layers.geometry.DistanceLayer` (``Rj - Ri + offsets``).
 
     Parameters
     ----------
@@ -90,7 +90,7 @@ def cutoff_neighbor_list(
     idx_i, idx_j: ``int64`` arrays of pair indices, shape ``(N_pair,)``.
 
     offsets: ``float64`` array of Cartesian shift vectors, shape ``(N_pair, 3)``,
-        such that ``positions[idx_j] + offsets - positions[idx_i]`` are the true
+        such that ``positions[idx_j] - positions[idx_i] + offsets`` are the true
         (possibly periodic-image) displacement vectors -- i.e. exactly the
         ``offsets`` input expected by :class:`DistanceLayer`.
     """

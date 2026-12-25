@@ -18,7 +18,7 @@ from ..certification.inputs import _real, molecular_graph, tensor_digest
 
 
 METRICS = (
-    "energy_mae_per_atom", "force_mae", "symmetry_E", "symmetry_Fa",
+    "energy_mae_per_atom", "force_mae", "symmetry_E", "symmetry_Fa", "cutoff_flips",
     "contact_work", "contact_dF", "median_ms", "incremental_peak_mib", "device_E", "device_Fa",
 )
 
@@ -40,6 +40,56 @@ def _boundaries(report):
     return dict(status=report["status"], scope=report["scope"], order=report["order"],
                 source=report["source"], counts=dict(Counter(r["status"] for r in rows)),
                 issues=list(groups.values()), proposed_edits=candidate["edits"] if candidate else [])
+
+
+class _CutoffMonitor:
+    """Track edge membership at the first strict cutoff using the actual prepared inputs."""
+
+    def __init__(self, prefix):
+        self.distance, layer = prefix
+        self.cutoff = float(layer.cutoff_sr)
+        self.totals = Counter()
+        self.maximum = 0
+        self.witness = None
+
+    def start(self, index, graph):
+        self.index, self.graph = index, graph
+        return self
+
+    def __call__(self, label, data):
+        import torch
+
+        if label not in ("identity", "rotation", "translation", "inversion", "reference_device"):
+            return
+
+        def lengths(args):
+            with torch.no_grad():
+                return self.distance.get_output(
+                    args["Ra"], args["idx_i"], args["idx_j"], args["offsets"]
+                )["Dij"]
+
+        dist = lengths(data)
+        if label == "identity":
+            self.base = dist
+            # Compare the deployed input conversion to the supplied coordinates.
+            label = "input_precision"
+            previous = lengths(self.graph)
+        else:
+            previous = self.base
+        # The comparison itself must use the execution dtype on each side.
+        changed = (previous < self.cutoff).to(dist.device) != (dist < self.cutoff)
+        count = int(changed.sum())
+        self.totals[label] += count
+        if count > self.maximum:
+            self.maximum = count
+            edge = int(changed.to(torch.int8).argmax())
+            self.witness = dict(frame=self.index, action=label, directed_row=edge,
+                                i=int(self.graph["idx_i"][edge]), j=int(self.graph["idx_j"][edge]),
+                                before=float(previous[edge]), after=float(dist[edge]))
+
+    def report(self):
+        return dict(cutoff=self.cutoff, directed_flips=dict(self.totals), witness=self.witness,
+                    scope="first strict cutoff on the supplied candidates")
 
 
 def _samples(model, dataset, indices, all_frames, symmetry, scale, shift, initialized, repeats, mode, reference_device):
@@ -75,7 +125,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     import torch
 
     from ..models.mp.precision_identity import numerical_target
-    from ..models.mp.recipe.precision_report import _distance, _dtypes, _format, _run
+    from ..models.mp.fusion import direct_range
+    from ..models.mp.recipe.precision_report import _distance, _dtypes, _evaluate, _format, _prepare
     from ..models.mp.recipe.symmetry import GROUPS
     from .benchmark import benchmark
 
@@ -87,6 +138,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     fields = None
     worst_device, worst_labels = {}, {}
     ref = _format(reference) if reference is not None else None
+    prefix = direct_range(model) if not hasattr(model, "precision_input_dtype") else None
+    monitor = _CutoffMonitor(prefix) if prefix else None
     for index, sample in stream:
         if not isinstance(sample, dict):
             raise ValueError("Provide graph mappings with Ra and Za and optional E and Fa labels.")
@@ -101,8 +154,10 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         inputs.update(f"{index}/".encode())
         inputs.update(tensor_digest([(k, v) for k, v in graph.items() if torch.is_tensor(v)]).encode())
         # Reuse the same identity pass for symmetry controls and reference errors.
-        controls, (energy, force) = _probe(model, graph, GROUPS[symmetry] + ("permutation",),
-                                           seed=(419 + index) % 2**32, rotate=True)
+        controls, (energy, force) = _probe(
+            model, graph, GROUPS[symmetry] + ("permutation",), seed=(419 + index) % 2**32, rotate=True,
+            monitor=monitor.start(index, graph) if monitor else None,
+        )
         for action, differences in controls["errors"].items():
             for field, value in differences.items():
                 name = f"symmetry_{field}"
@@ -110,7 +165,11 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                     metrics[name] = value * scale
                     maxima[name] = dict(frame=index, action=action)
         if ref is not None:
-            other = _run(reference, graph, ref, torch.eye(3, dtype=torch.double))
+            eye = torch.eye(3, dtype=torch.double)
+            args = _prepare(graph, *ref, eye)
+            if monitor:
+                monitor("reference_device", args)
+            other = _evaluate(reference, args, eye)
             for name, delta in zip(("device_E", "device_Fa"), _distance(energy, force, *other), strict=True):
                 if name not in metrics or delta * scale > metrics[name]:
                     metrics[name] = delta * scale
@@ -149,6 +208,9 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                   labels=fields, labels_sha256=targets.hexdigest() if fields else None,
                   label_errors="untrained" if initialized else "measured" if fields else "unavailable",
                   symmetry_witnesses=maxima, target=numerical_target(device), **_dtypes(model, (device, dtype)))
+    if monitor and count:
+        metrics["cutoff_flips"] = monitor.maximum
+        result["neighborhood"] = monitor.report()
     if worst_labels:
         result["label_witnesses"] = worst_labels
     if ref is not None:

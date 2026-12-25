@@ -22,18 +22,24 @@ def fixed_controls(model, data, actions, *, seed, fields, autocast_dtype):
         return _probe(model, data, actions, seed=seed, fields=fields, autocast_dtype=autocast_dtype)[0]
 
 
-def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=None, rotate=False):
+def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=None, rotate=False, monitor=None):
     """Evaluate one graph inside the caller's fixed execution context."""
     import torch
 
-    from ..models.mp.recipe.precision_report import _distance, _format, _run
+    from ..models.mp.recipe.precision_report import _distance, _evaluate, _format, _prepare
 
     eye = torch.eye(3, dtype=torch.double)
     fmt = _format(model)
     results = {}
 
+    def evaluate(label, graph, q):
+        args = _prepare(graph, *fmt, q)
+        if monitor is not None:
+            monitor(label, args)
+        return _evaluate(model, args, q, autocast_dtype)
+
     def observe(label, graph, q=eye, inverse=None):
-        e, f = _run(model, graph, fmt, q, autocast_dtype)
+        e, f = evaluate(label, graph, q)
         if inverse is not None:
             f = f[:, inverse]
         delta = _distance(*base, e, f)
@@ -41,7 +47,7 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
             raise ValueError(f"Non-finite difference in {label} control.")
         results[label] = {k: v for k, v in zip(("E", "Fa"), delta) if k in fields}
 
-    base = _run(model, data, fmt, eye, autocast_dtype)
+    base = evaluate("identity", data, eye)
     observe("repeat", data)
     if rotate:
         from ..models.mp.recipe.precision_report import _haar

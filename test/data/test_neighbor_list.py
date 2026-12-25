@@ -9,6 +9,7 @@ via cartesian ``offsets`` (the same additive convention as
 """
 import numpy as np
 import pytest
+import torch
 
 from enerzyme.data.neighbor_list import cutoff_neighbor_list, full_neighbor_list
 
@@ -175,3 +176,41 @@ def test_self_images_and_inclusive_cutoff(monkeypatch, use_ase):
 def test_invalid_neighbor_geometry_is_rejected(cutoff, cell, pbc):
     with pytest.raises(ValueError):
         cutoff_neighbor_list(np.zeros((2, 3)), cutoff, cell, pbc)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA"))])
+def test_periodic_reverse_pair_agrees_at_strict_cutoff(device):
+    from enerzyme.models.layers.geometry import DistanceLayer
+
+    # A pair in the translated DHFR box. Shifting just one endpoint in FP32
+    # gave lengths 5.000059 and 4.999879 for the same physical interaction.
+    x = torch.tensor([[4095.353271484375, 4108.4736328125, 4119.30810546875],
+                      [4161.2724609375, 4107.890625, 4115.98388671875]],
+                     device=device, dtype=torch.float32, requires_grad=True)
+    i = torch.arange(2, device=device)
+    j = i.flip(0)
+    cell = torch.diag(x.new_tensor([62.23, 62.23, 62.23])).requires_grad_()
+    images = x.new_tensor([[-1., 0., 0.], [1., 0., 0.]])
+    layer = DistanceLayer()
+    layer.with_vector_on()
+    out = layer.get_output(x, i, j, images @ cell)
+    v, d = out["vij"], out["Dij"]
+    torch.testing.assert_close(v[0], -v[1], rtol=0., atol=0.)
+    assert d[0] == d[1]
+    assert torch.equal(d < 5., torch.linalg.vector_norm(x[j].double() - x[i].double() +
+                                                        (images @ cell).double(), dim=1) < 5.)
+    forces, lattice = torch.autograd.grad(d.sum(), (x, cell))
+    torch.testing.assert_close(forces, 2 * v[j] / d[:, None])
+    torch.testing.assert_close(lattice, images.T @ (v / d[:, None]))
+
+
+@pytest.mark.parametrize("xyz_dtype,shift_dtype", [(torch.float32, torch.float64), (torch.float64, torch.float32)])
+def test_wider_images_or_coordinates_preserve_subtraction_precision(xyz_dtype, shift_dtype):
+    from enerzyme.models.layers.geometry import DistanceLayer
+
+    x = torch.tensor([[1.0001, 0., 0.], [2048., 0., 0.]], dtype=xyz_dtype)
+    shift = torch.tensor([[-2046., 0., 0.]], dtype=shift_dtype)
+    out = DistanceLayer().get_output(x, torch.tensor([0]), torch.tensor([1]), shift)
+    expected = torch.linalg.vector_norm(x[1:].double() - x[:1].double() + shift.double(), dim=1)
+    torch.testing.assert_close(out["Dij"], expected, rtol=0., atol=0.)

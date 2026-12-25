@@ -18,7 +18,7 @@ from ..layers._base_layer import BaseFFCore
 from ..layers.dispersion.ts_qdo import TSQDODispersionEnergyLayer
 from ..layers.electrostatics import AtomicCharge2DipoleLayer, ElectrostaticEnergyLayer
 from ..layers.denormalize import AtomicAffineLayer
-from ..layers.geometry import RangeSeparationLayer
+from ..layers.geometry import DistanceLayer, RangeSeparationLayer
 from ..layers.drude import DrudeEnergyLayer
 from ..layers.rbf import ExponentialGaussianRBFLayer
 from ..layers.zbl import ZBLRepulsionEnergyLayer
@@ -51,6 +51,24 @@ def _plain(layer, *methods):
 
 def _fields(layer, names):
     return tuple(layer._name_mapping[name] for name in names)
+
+
+def direct_range(model):
+    """Recognize an unmodified distance and strict cutoff on the input pair list."""
+    pre = getattr(model, "pre_sequence", ())
+    if len(pre) < 2:
+        return None
+    d, r = pre[:2]
+    if (type(d) is DistanceLayer and type(r) is RangeSeparationLayer
+            and _plain(d) and _plain(r, "_edge_indices", "_select_edges")
+            and _active(model, d) and _active(model, r) and not r.include_self
+            and d._name_mapping["Dij"] == r._name_mapping["Dij_lr"]
+            and _fields(r, ("idx_i_lr", "idx_j_lr")) == ("idx_i", "idx_j")
+            and not any(k != v for k, v in r._name_mapping.items() if k not in ("idx_i_lr", "idx_j_lr"))
+            and (not d._with_vector or d._name_mapping["vij"] == r._name_mapping["vij_lr"])
+            and _fields(d, ("Ra", "idx_i", "idx_j", "offsets")) == ("Ra", "idx_i", "idx_j", "offsets")):
+        return d, r
+    return None
 
 
 def _window_source(model):

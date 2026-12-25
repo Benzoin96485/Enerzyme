@@ -262,3 +262,19 @@ def test_certify_shows_only_options_for_the_chosen_method(monkeypatch, capsys):
         assert ("--adjoint-caps" in text) == (method == "roundoff")
         assert ("--permutation" in text) == (method == "static")
         assert ("--max-probability" in text) == (method == "risk")
+
+
+def test_near_cutoff_precision_can_change_the_graph_despite_safe_window():
+    # The same two directed rows lie just inside in FP64 and exactly on
+    # the strict cutoff in FP32. No conclusion about the force jump follows.
+    data = dict(Ra=[[0., 0., 0.], [5. - 1.e-8, 0., 0.], [0., .8, 0.]], Za=[6, 1, 8])
+    opts = dict(dataset=data, limits={"cutoff_flips": 0})
+    low = assess(design(), dtype=torch.float32, **opts)
+    high = assess(design(), dtype=torch.float64, **opts)
+    assert low["status"] == "fail" and low["continuity"]["status"] == "guarded"
+    assert low["exceeded"] == ["cutoff_flips"] and low["metrics"]["cutoff_flips"] == 2
+    witness = low["sample"]["neighborhood"]["witness"]
+    assert witness["action"] == "input_precision"
+    assert witness["before"] < 5. == witness["after"]
+    assert high["status"] == "pass" and high["metrics"]["cutoff_flips"] == 0
+    assert high["sample"]["neighborhood"]["witness"] is None
