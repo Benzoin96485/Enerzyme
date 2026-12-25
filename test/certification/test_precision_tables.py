@@ -1,6 +1,7 @@
 """Canonical numerical coefficients are opt-in and keep learned tensors intact."""
 
 import json
+from pathlib import Path
 
 import pytest
 import torch
@@ -9,6 +10,35 @@ from enerzyme.certification import load_model
 from enerzyme.models.mp.equivariant.s2.grid import SO3Grid
 from enerzyme.models.mp.precision_tables import rebuild_precision_tables
 from enerzyme.models.mp.recipe import analyze_symmetry
+
+
+def test_inline_depthwise_product_keeps_live_coefficients_on_copy_and_promotion():
+    from enerzyme.certification.inputs import model_digest
+    from enerzyme.models.mp.calibration import _copy_model
+    from enerzyme.models.mp.recipe.precision_report import _promoted
+
+    path = Path(__file__).resolve().parents[2] / "enerzyme/config/recipe_equiformer.yaml"
+    model = load_model(path, init_seed=105, dtype=torch.float32).requires_grad_(False)
+    replica = _copy_model(model)
+    assert model_digest(model) == model_digest(replica)
+    assert model.state_dict().keys() == replica.state_dict().keys()
+    wide, _ = _promoted(model)
+
+    def product(net):
+        return net.blocks[0].fn.op_dw.tp
+
+    tp = product(wide)
+    gen = torch.Generator().manual_seed(71)
+    x, y, w = (torch.randn(3, dim, dtype=torch.float64, generator=gen)
+               for dim in (tp.irreps_in1.dim, tp.irreps_in2.dim, tp.weight_numel))
+    original = tp(x, y, w)
+    for name, value in tp.named_buffers():
+        if "_w3j_" in name:
+            value.zero_()
+    # A constant folded into a private copy of the graph ignores later
+    # checkpoint assignments. The live operand must actually change.
+    assert not torch.equal(tp(x, y, w), original)
+    assert model_digest(model) == model_digest(replica)
 
 
 @pytest.mark.parametrize("name,expected", [

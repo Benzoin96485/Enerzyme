@@ -37,6 +37,10 @@ class TensorProductRescale(torch.nn.Module):
             instructions=instructions, normalization=normalization,
             internal_weights=internal_weights, shared_weights=shared_weights, 
             path_normalization='none')
+        # e3nn serializes its generated kernels even during deepcopy.
+        # Keep scaled Clebsch–Gordan paths tied to the registered tables.
+        from .dispatch import preserve_buffer_keys
+        preserve_buffer_keys(self.tp)
         
         self.init_rescale_bias()
     
