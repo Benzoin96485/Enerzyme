@@ -268,6 +268,23 @@ through head normalization and scoring. It checks that every
 intermediate it removes has no other consumer. A changed connection
 can therefore invalidate a transfer even if all tensor shapes match.
 
+The transfer also checks its external inputs. In particular, a spherical
+attention sum may use ``[out, index_add_receiver, world, s]``. Here
+:math:`s_i` is a live initial node value. Write :math:`p_i` for the sum
+after undoing the edge rotations. A valid transfer in real arithmetic is
+
+.. math::
+
+   y_i=s_i+p_i,\qquad J_{y_i}=J_{s_i}+J_{p_i},\qquad
+   r_{y_i}=r_{s_i}+r_{p_i},\qquad g_{y_i}=g_{s_i}+g_{p_i}.
+
+Dropping :math:`s_i` can leave the output shape unchanged while bounding
+a different function. The compiler compares the inputs of the transfer
+with the values entering the source operations, including any recomputed
+projection. A missing input stops compilation of the bound. The separate
+:doc:`../operations/receiver_execution` checks explain why the order of
+floating-point accumulation still matters.
+
 Use the following Python code to inspect the static transfers.
 This step only needs the standard model dependencies.
 

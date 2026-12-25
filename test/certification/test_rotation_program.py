@@ -93,13 +93,38 @@ def test_reject_unreviewed_gate_and_stale_binding():
         compile_rotation_bounds(model)
 
 
+def seed_attention(spec):
+    for block in spec["blocks"].values():
+        for group in block["ops"]:
+            if isinstance(group, dict):
+                for op in group["sequence"]:
+                    if op[:2] == ["aggregate", "sum_receiver"]:
+                        op[1] = "index_add_receiver"
+                        op.append("s")
+
+
 def test_check_all_coordinate_entries_and_pairwise_radii():
+    _check_coordinate_entries(build())
+
+
+def test_attention_bound_keeps_initial_node_features():
+    model = build(edit=seed_attention)
+    plan = compile_rotation_bounds(model)
+    steps = [s for b in plan.blocks for s in b.steps if s.rule == "graph_attention"]
+    assert len(steps) == 2
+    for step in steps:
+        assert step.root.kind == "index_add_receiver"
+        assert step.inputs[-1] == step.root.inputs[1] == "s"
+    _check_coordinate_entries(model)
+
+
+def _check_coordinate_entries(model):
     ctx = pytest.importorskip("flint").ctx
     from enerzyme.certification._orbit.compiled import evaluate
     from enerzyme.certification._orbit.proof import radii
     from scripts.rotation_orbit.__main__ import example, probe
 
-    model, data = build(), example("image")
+    data = example("image")
     # Compare the interpreter with the actual model at the input to each
     # residual normalization. Exercise every Cartesian basis direction.
     first, last = (b.fn for b in model.blocks[1:])
