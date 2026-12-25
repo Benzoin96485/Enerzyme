@@ -79,7 +79,10 @@ class XPaiNNEmbed(Embed):
     def forward(self, inputs, ctx):
         scalar, harmonics = inputs["atom_embedding"], inputs["edge_harmonics"]
         equi = scalar.new_zeros((ctx.num_nodes, harmonics.shape[-1]))
-        edge_index = torch.stack((ctx.receiver, ctx.sender))
+        # Tiled programs check identity against the graph that was partitioned.
+        edge_index = ctx.cache.get("tile_edges")
+        if edge_index is None:
+            edge_index = torch.stack((ctx.receiver, ctx.sender))
         edge = (inputs["rbf"], inputs["edge_envelope_weight"], harmonics, edge_index)
         return BlockState(scalar=scalar, equi=equi, edge=edge)
 

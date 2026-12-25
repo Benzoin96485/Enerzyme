@@ -253,6 +253,62 @@ def test_untrusted_receiver_slots_and_code_are_checked():
         assert analyze_rewrites(model, layers=model.layer_plan)["status"] == "unknown"
 
 
+@pytest.mark.parametrize("retain", [False, True])
+def test_seeded_receiver_uses_local_residual_global_senders_and_empty_rows(retain):
+    from enerzyme.models.mp.dataflow import Op
+    from enerzyme.models.mp.recipe.ir import Port, Program
+    from enerzyme.models.mp.recipe.receivers import _region
+
+    node, edge = Port("node", "0e", 1), Port("edge", "0e", 1)
+    program = Program(
+        dict(x=node, send=edge, updated=node, total=node),
+        [Op(("send",), "sender", ("x",)),
+         Op(("updated",), "index_add_receiver", ("send", "x")),
+         Op(("total",), "sum_receiver", ("send",))],
+        ("updated", "total"), None,
+    )
+    region = _region(program, (), None)
+    owner = torch.nn.Module()
+    # Unsorted rows. The first tile contains only isolated atom zero.
+    # Receiver one must see (1e8 - 1e8) + 1, not 1e8 + (-1e8 + 1).
+    i = torch.tensor([2, 1, 1, 2])
+    j = torch.tensor([0, 3, 4, 1])
+    layout = Layout(i, 5, 1)
+    assert layout.sizes[0] == 0
+    x = torch.tensor([[7.], [1.e8], [3.], [-1.e8], [1.]], requires_grad=True)
+    updated, total = region.run(layout, retain, owner, x=x, i=i, j=j, n=len(x))
+    reference = x.index_add(0, i, x[j])
+    assert reference[1].item() == 1.
+    torch.testing.assert_close(updated, reference, atol=0, rtol=0)
+    torch.testing.assert_close(total, torch.zeros_like(x).index_add(0, i, x[j]), atol=0, rtol=0)
+    # The padded row is an extra receiver, never an additional sender.
+    redirected = i.clone()
+    redirected[0] = len(x)
+    masked, _ = region.masked(redirected, i, len(x), owner, x=x, i=i, j=j, n=len(x))
+    torch.testing.assert_close(masked, x.index_add(0, i[1:], x[j[1:]]), rtol=0, atol=0)
+
+    def derivatives(y):
+        g, = torch.autograd.grad(y.square().sum(), x, create_graph=True)
+        return g, torch.autograd.grad(g.sum(), x)[0]
+
+    torch.testing.assert_close(derivatives(updated), derivatives(reference))
+
+
+def test_seeded_receiver_binding_preserves_full_force_loss():
+    pytest.importorskip("xequinet.nn.model")
+    model = build("xpainn")
+    data = graph()
+    expected = train_step(model, data)
+    compile_layers(model, policy=FusionPolicy(receiver_tile_edges=2))
+    plan = model.layer_plan
+    assert analyze_rewrites(model, layers=plan)["status"] == "certified"
+    torch.testing.assert_close(train_step(model, data), expected, rtol=2e-10, atol=2e-10)
+    path, region = plan.receiver_plan.regions[0]
+    changed = replace(region, initial=(None,) * len(region.initial))
+    plan.receiver_plan.regions = ((path, changed), *plan.receiver_plan.regions[1:])
+    assert analyze_rewrites(model, layers=plan)["status"] == "unknown"
+
+
 def test_unsplittable_neighborhood_and_invalid_schedules():
     order = torch.tensor([1, 1, 1, 1, 2, 2])
     layout = Layout(order, 4, 2)

@@ -54,6 +54,34 @@ neighbor softmax still sees all keys for that receiver. Try
 weights. The eSCN and eSEN recipes exercise the node initializer and
 carried edge features, respectively.
 
+A residual can also initialize the reduction itself. Suppose a program
+uses ``split_widths`` to separate two gates and a scalar message.
+For an irreducible block of degree :math:`\ell` and copy :math:`c`,
+``irreps_scale`` uses one scalar for all :math:`2\ell+1` components.
+A typical edge message and update are
+
+.. math::
+
+   m_{ij,\ell c}=u_{ij,\ell c} h_{j,\ell c}
+                  +v_{ij,\ell c} Y_{\ell c}(\widehat r_{ij}),\qquad
+   h'_{i,\ell c}=h_{i,\ell c}+\sum_{j\in\mathcal N_i}m_{ij,\ell c}.
+
+The same table supplies global senders and the initial rows of
+``index_add_receiver``. The scheduler slices only the latter. An isolated
+row keeps its initial value. Accumulating into zero first can change the
+answer. In FP32 with sequential additions, :math:`(10^8-10^8)+1=1`
+while :math:`10^8+(-10^8+1)` rounds to zero. A parallel reduction can
+still reorder contributions. Measure repeated force-loss derivatives.
+
+With :ref:`the optional XequiNet components <xpainn-install>`, a
+65,536-edge target let the xPaiNN recipe differentiate a force loss on a
+23,558-atom DHFR snapshot with 1,029,204 directed edges. This example uses the full set
+of water coordinates without periodic images. A backward pass through
+the energy and forces took 6.51 s and peaked at 12,441 MiB above the
+initial allocation on a 32 GiB V100. The unpartitioned paths ran out
+of device memory. With a smaller graph, tiling can cost time. Check
+the peak memory and whether the plan actually ran.
+
 One neighborhood larger
 than the requested edge count runs intact. The edge count is a target
 for intermediate sizes. Other tensors, including the input graph and

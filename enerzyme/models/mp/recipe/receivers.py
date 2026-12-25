@@ -5,7 +5,7 @@ Only independent edge maps and complete receiver reductions run per tile.
 Node projections and updates run once for the entire graph.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 
 import torch
@@ -23,7 +23,7 @@ from .optimize import plan, split_radial, subprogram
 # softmax also stays local because a tile contains complete neighborhoods.
 _EDGE_MAPS = {
     "ones", "linear", "linear_no_bias", "layer_norm", "silu", "softplus", "shifted_softplus",
-    "add", "mul", "dot", "norm", "split", "concat", "concat_many", "radial_mlp",
+    "add", "mul", "dot", "norm", "split", "split_widths", "irreps_scale", "concat", "concat_many", "radial_mlp",
     "irreps_tp", "irreps_harmonics", "irreps_so3_harmonics", "irreps_depthwise", "irreps_depthwise_shared",
     "irreps_channelwise", "irreps_linear_rs", "irreps_sigmoid_gate", "normalized_silu",
     "normalized_smooth_leaky_relu", "head_score", "head_mul", "irreps_head_mul", "head_split",
@@ -45,6 +45,7 @@ def partition(program):
     """Cut one message pass. Allow explicit edge state along the same incidence."""
     ports = program.ports
     roles, pools, edges = {}, [], set()
+    seeds = {}
 
     def endpoint(key, role):
         if role not in ("sender", "receiver") or ports[key].domain != "node":
@@ -77,6 +78,8 @@ def partition(program):
                 endpoint(*nodes, "sender")
             elif op.kind in ("factor_sum", "gather_weighted_sum") and op.literal["reduce"] == "sum_receiver":
                 endpoint(*nodes, op.literal["gather"])
+            elif op.kind == "index_add_receiver" and len(op.inputs) == 2:
+                seeds[op.name] = op.inputs[1]
             elif op.kind not in _SUMS or nodes:
                 raise ValueError(f"Unsupported receiver boundary {op.kind}.")
             pools.append(op.name)
@@ -87,6 +90,10 @@ def partition(program):
     # Each carried edge field must come from a local map or pass through
     # unchanged. Compute new edge rows alongside the receiver reductions.
     outputs = (*pools, *(k for k in program.returns if k in edges))
+    # An initial value belongs to the output row, even when the same
+    # node table is also read by a sender gather.
+    for seed in seeds.values():
+        roles.setdefault(seed, "receiver")
     before = subprogram(program, roles)
     after = subprogram(program, program.returns, inputs=outputs)
     if any(edges.intersection(op.outputs) or op.name in pools for op in (*before.ops, *after.ops)):
@@ -112,7 +119,26 @@ def partition(program):
     access = tuple(roles.values())
     if "both" in access:
         access = ("both",) * len(access)
-    return before, body, after, access, taps
+    # Preserve index_add rounding. A sum into zero followed by adding the
+    # initial value would differ. Give a global gather table a second,
+    # receiver-local view only if it also initializes a reduction.
+    names = list(roles)
+    sources = list(roles)
+    for i, op in enumerate(body.ops):
+        seed = seeds.get(op.name)
+        if seed is None or access[names.index(seed)] == "receiver":
+            continue
+        alias = f"{op.name}:initial"
+        if alias in ports:
+            raise ValueError("Conflicting receiver initial slot.")
+        body.ports = {**body.ports, alias: ports[seed]}
+        body.ops[i] = replace(op, inputs=(op.inputs[0], alias))
+        sources.append(seed)
+        names.append(alias)
+        access = (*access, "receiver")
+    before.returns = (*sources, *before.returns[len(roles):])
+    initial = tuple(names.index(seeds[k]) if k in seeds else None for k in pools)
+    return before, body, after, access, taps, tuple(names), initial
 
 
 class Layout:
@@ -169,7 +195,7 @@ class Region:
     taps: tuple
     extra: int
     edge_extra: tuple
-    reductions: int
+    initial: tuple  # One optional node table index per reduction.
 
     def inputs(self, owner, args, kwargs):
         # Standalone recipes use the positional layer ABI. Named bindings
@@ -194,7 +220,7 @@ class Region:
         pooled = self.body(dict(fields, read_i=receiver, i=index, n=n + 1, extra=extra))
         # Keep edge state aligned to the same padded rows at the next
         # layer. Only the additional receiver row is discarded here.
-        values = tuple(x[:n] if k < self.reductions else x for k, x in enumerate(pooled))
+        values = tuple(x[:n] if k < len(self.initial) else x for k, x in enumerate(pooled))
         return self.finish(fields, tables, values)
 
     def run(self, layout, retain, owner, *args, **kwargs):
@@ -224,9 +250,12 @@ class Region:
         sample = next(x for x in pieces if x is not None)
         pooled = []
         for k, x in enumerate(sample):
-            if k < self.reductions:
+            if k < len(self.initial):
+                seed = self.initial[k]
                 pooled.append(torch.cat([
-                    tile[k] if tile is not None else x.new_zeros(b-a, *x.shape[1:])
+                    tile[k] if tile is not None else (
+                        tables[seed][a:b] if seed is not None else x.new_zeros(b-a, *x.shape[1:])
+                    )
                     for (a, b), tile in zip(layout.ranges, pieces, strict=True)
                 ]))
             else:
@@ -260,7 +289,7 @@ def _check_node_inputs(call, edge_extra):
 
 
 def _region(program, extra, paths, adapter=None):
-    before, body, after, roles, taps = partition(program)
+    before, body, after, roles, taps, names, initial = partition(program)
     shared = "both" in roles
     if shared and paths is not None:
         raise ValueError("This binding cannot separate gather and reduction indices.")
@@ -285,10 +314,10 @@ def _region(program, extra, paths, adapter=None):
     edge = tuple(i for i, domain in enumerate(domains) if domain == "edge")
     if any(domain not in ("node", "edge") for domain in domains):
         raise ValueError("Unknown incidence at receiver boundary.")
-    body_inputs = (*before.returns[:len(roles)], *(extra[k] for k in edge))
+    body_inputs = (*names, *(extra[k] for k in edge))
     region = Region(emit(before, extra), emit(body, body_inputs), emit(after, (*extra, *taps, *body.returns)),
                     roles, tuple(before.returns.index(k) for k in taps), len(extra), edge,
-                    sum(program.ports[k].domain == "node" for k in body.returns))
+                    initial)
     if set(region.body.fields) - _EDGE_ROWS - {"owner", "extra", "read_i", "i", "n", "radial_cache"}:
         raise ValueError("Unexpected inputs in the receiver region.")
     _check_node_inputs(region.before, edge)
@@ -426,6 +455,7 @@ class ReceiverPlan:
                 or any(not can_inline(m) for m in model.modules())):
             return
         layout = Layout(ctx.receiver, ctx.num_nodes, self.limit)
+        ctx.cache["tile_edges"] = (ctx.receiver, ctx.sender)
         if self.radial is not None:
             ctx.cache["tile_radial"] = model.get_submodule(self.radial)
         for k, (name, region) in enumerate(self.regions):
