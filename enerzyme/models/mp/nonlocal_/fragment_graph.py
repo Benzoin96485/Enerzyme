@@ -201,7 +201,7 @@ def _fragment_indices(
     positions: Tensor, batch: Tensor, mode: str, center: str,
     numbers: Optional[Tensor], labels: Optional[Tensor],
     min_nodes: int, seed: int, cutoff: float,
-) -> Tuple[Tensor, Tensor]:
+) -> tuple[Tensor, Tensor]:
     """Discrete clustering and radius selection, independent of the force pullback."""
     ids, centers, cluster_batch = resolve_long_range_fragments(
         positions, batch, mode, center, numbers, labels, min_nodes, seed

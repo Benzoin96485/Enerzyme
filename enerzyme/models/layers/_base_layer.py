@@ -93,7 +93,9 @@ class BaseFFModule(ABC, Module):
                 else:
                     relevant_input[k] = net_input.get(self._name_mapping.get(k, k), None)
         else:
-            net_output = net_input.copy()
+            # Dynamo 2.5 treats dict.copy() as the original source when
+            # reconstructing a returned dictionary, dropping added fields.
+            net_output = {**net_input} if torch.compiler.is_compiling() else net_input.copy()
             for k in relevant_input_fields:
                 relevant_input[k] = net_input.get(self._name_mapping.get(k, k), None)
         if extra_inputs is not None:

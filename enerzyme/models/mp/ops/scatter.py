@@ -14,7 +14,7 @@ from typing import Optional
 
 import torch
 from torch import Tensor
-from torch.fx.experimental.symbolic_shapes import statically_known_true
+from torch.fx.experimental.symbolic_shapes import statically_known_true as _known_true
 
 from ..nn.guards import has_hooks
 
@@ -24,6 +24,16 @@ except ImportError:  # pragma: no cover - optional dependency
     _torch_scatter = None
 
 TORCH_SCATTER_MAX_NUMEL = 4 * 2**20
+
+
+if torch.__version__ < (2, 6):
+    def statically_known_true(condition):
+        # Dynamo 2.5 skips symbolic_shapes helpers, even on static sizes.
+        if torch.compiler.is_compiling():
+            return condition is True
+        return _known_true(condition)
+else:
+    statically_known_true = _known_true
 
 
 def validate_accumulation_precision(precision: str) -> str:

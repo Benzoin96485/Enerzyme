@@ -51,6 +51,9 @@ class EnergyReduceLayer(BaseFFLayer):
         else:
             batch_seg = torch.zeros_like(relevant_input["Za"])
         size = batch_size_from_counts(relevant_input.get("N"))
+        if size is None and relevant_input["batch_seg"] is None:
+            # The implicit segment is all zeros. Avoid a device read to size it.
+            size = 1 if batch_seg.numel() else 0
         total = scatter_sum(Ea, batch_seg, size)
         if promote:
             # Round only after summing all atoms, including physical terms.

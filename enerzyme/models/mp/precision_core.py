@@ -8,11 +8,12 @@ Preprocessors may expose shorter closed intervals with their own round trips.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 
 import torch
 from torch.utils._pytree import tree_map
 
+from .graph import GraphContext
 from .nn.guards import can_inline, has_hooks
 from .precision_regions import unconditional
 
@@ -24,18 +25,30 @@ def _cast(tree, dtype):
     return tree_map(convert, tree)
 
 
+# Collect at import time. Dynamo 2.5 cannot inline dataclasses.replace.
+_CONTEXT_FIELDS = tuple(field.name for field in fields(GraphContext))
+
+
+def _wide_context(ctx, names, cache):
+    data = {k: getattr(ctx, k) for k in _CONTEXT_FIELDS}
+    for k in names:
+        data[k] = _cast(data[k], torch.float64)
+    data["cache"] = cache
+    return GraphContext(**data)
+
+
 def _wide_call(module, data, ctx, contexts):
     fields = module.precision_fields
     keys = getattr(module, "precision_cache_inputs", None)
     if keys is None:
-        ctx = replace(ctx, **{k: _cast(getattr(ctx, k), torch.float64) for k in fields})
+        ctx = _wide_context(ctx, fields, ctx.cache)
     else:
         # Rebuild floating geometry and projections inside the interval.
         # Only declared discrete inputs cross from the original cache.
         key = fields, keys
         if key not in contexts:
             cache = {k: ctx.cache[k] for k in keys if k in ctx.cache}
-            contexts[key] = replace(ctx, cache=cache, **{k: _cast(getattr(ctx, k), torch.float64) for k in fields})
+            contexts[key] = _wide_context(ctx, fields, cache)
         ctx = contexts[key]
     return _call_double(module, data, ctx)
 
@@ -96,7 +109,7 @@ def execute_radial_prefix(model, data, edges=None):
     short = dict(idx_i_sr=i.index_select(0, edges), idx_j_sr=j.index_select(0, edges))
     wide = distance.get_output(positions.double(), short["idx_i_sr"], short["idx_j_sr"],
                                offsets.index_select(0, edges).double() if offsets is not None else None)
-    short.update(Dij_sr=wide["Dij"], vij_sr=wide["vij"])
+    short["Dij_sr"], short["vij_sr"] = wide["Dij"], wide["vij"]
     if ranges.cutoff_fn is not None:
         short["cutoff_values_sr"] = ranges.cutoff_fn(wide["Dij"], ranges.cutoff_sr, ranges.cuton)
     short = _call_double(basis, short)

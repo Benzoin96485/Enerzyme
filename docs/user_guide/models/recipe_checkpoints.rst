@@ -315,6 +315,26 @@ operations in the training graph. On CPU also use ``backend="aot_eager"``.
 For joint energy and charge training, the ordinary compilation wrapper
 keeps independent charge parameters outside the energy derivative.
 
+A strict cutoff selects a variable number of edges. With PyTorch 2.5.1
+and an explicit ``torch.compile(model, fullgraph=True)``, enable dynamic
+output shapes before importing PyTorch. For example, the following
+command exercises two different neighbor counts, parameter gradients
+through forces and the graph batch interface.
+
+.. code-block:: bash
+
+   TORCHDYNAMO_CAPTURE_DYNAMIC_OUTPUT_SHAPE_OPS=1 TORCHDYNAMO_CAPTURE_SCALAR_OUTPUTS=1 \
+     python -m pytest test/compiler/test_compiled_forces.py \
+       -k 'compiled_energy_force_and_parameter_gradients or compiled_force_graph_batch'
+
+For the standard distance and range layers the 2.5 trace selects
+neighbors on the current input before differentiating the energy.
+Displacements, distances and windows are evaluated on the gradient
+tape. This does not fix the topology across calls. The same tests
+on PyTorch 2.13 require no environment overrides. This is a check of
+SchNet on two software stacks. Other models can have additional
+dynamic selections inside the Core.
+
 DPA3, AllScAIP, SpinConv and Cartesian HyFF use joint energy and force
 inference with Inductor for the bound defaults and the corresponding
 standalone examples. Use ``cuda_force_inference: split`` in
