@@ -154,6 +154,38 @@ def test_new_design_keeps_source_obligations_separate_from_contacts(tmp_path):
         compare_assessments(risk, guarded)
 
 
+def test_attention_denominator_changes_a_surviving_message_with_the_same_numerator(tmp_path):
+    from enerzyme.diagnostics.assessment import _summary
+
+    case = yaml.safe_load((EXAMPLE.parents[2] / "enerzyme/config/recipes/sparse_attention.yaml").read_text())
+    ops = case["blocks"]["attention"]["ops"]
+    start = next(i for i, op in enumerate(ops) if op[0] == "normalized")
+    crossing = tmp_path / "cross.npz"
+    np.savez(crossing, R=[[[0, 0, 0], [d, 0, 0], [0, .8, 0]] for d in (4.99, 5.01)], z=[6, 1, 8])
+
+    def check(taper):
+        # Both effective numerators equal window**2 * exp(logits).
+        end = next(i for i, op in enumerate(ops) if op[0] == "v_src")
+        ops[start:end] = [
+            ["unit", "ones_like", "window"],
+            ["normalized", "attention", "logits", "window" if taper else "unit",
+             {"normalization": "softmax", "null_mass": 1., "eps": 0.}],
+            ["mask", "mul", "window", "unit" if taper else "window"],
+            ["weights", "mul", "mask", "normalized"],
+        ]
+        return assess(case, init_seed=2026, trajectory=crossing, limits={"contact_work": 1.e-7})
+
+    raw, smooth = check(False), check(True)
+    assert raw["model"]["tensors_sha256"] == smooth["model"]["tensors_sha256"]
+    assert raw["status"] == "fail" and raw["exceeded"] == ["contact_work"]
+    issue, = raw["continuity"]["issues"]
+    assert issue["witness"]["role"] == "denominator" and issue["count"] == 2
+    assert issue["action"] == "protect_normalization"
+    assert "inside the denominator" in _summary(raw)
+    assert not raw["continuity"]["proposed_edits"]
+    assert smooth["status"] == "pass" and smooth["metrics"]["contact_work"] < 1.e-9
+
+
 def test_timing_and_missing_evidence(tmp_path):
     np.savez(tmp_path / "no_change.npz", R=[WATER["Ra"]] * 2, z=WATER["Za"])
     model = load_model(EXAMPLE, init_seed=23).train()

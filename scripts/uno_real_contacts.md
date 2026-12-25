@@ -320,6 +320,57 @@ for seed in 2026 2027 2028; do
 done
 ```
 
+### 单独改变注意力的分母
+
+从 `sparse_attention.yaml` 保留四个头、两个消息传递步骤和 29,189 个参数。两个版本共享分子 $w_j^2 \exp(s_j)$，分母分别是 $1+\sum_k\exp(s_k)$ 和 $1+\sum_k w_k\exp(s_k)$。这里 $s_k$ 是每个头的边分数，$w_k$ 是 5 Å 截断窗，常数 1 保护空邻域。
+
+每个种子配对训练 3,000 步。两边初始参数逐字节相同，在共同训练区间内逐批核对样本编号。每个检查点复核相同的 80 次穿越。下表的误差变化均为分母加窗减去分母不加窗，正数表示变差。功残差取穿越中的最大绝对值，单位为 kcal/mol。
+
+| 种子 | 每原子能量 MAE 变化 | 力 MAE 变化 | 原分母功残差 | 加窗分母功残差 |
+|---|---:|---:|---:|---:|
+| 2026 | +0.1541 | −0.1723 | 1.530 | 2.49e−13 |
+| 2027 | +0.0215 | +0.1320 | 2.702 | 2.67e−13 |
+| 2028 | −0.0665 | −0.1349 | 3.567 | 2.49e−13 |
+
+只比较每组的能量 MAE 中位数，会看到 0.1506 降到 0.1129 kcal/mol 每原子。配对后却有两次退步。三次配对足以说明两种汇总可能给出相反方向，不能据此断言哪种写法的泛化误差更小。
+
+另用 FP64 把六套权重分别装进两份定义，逐套核对张量摘要。把原分母的权重放进加窗版本，穿越功残差降至 $4.5\times10^{-13}$ 以下，力 MAE 却从 5.51–6.47 增到 19.35–38.98 kcal/(mol·Å)。反过来去掉分母的窗，功残差回到 4.24–7.68 kcal/mol。这组干预只用于定位原因。实际部署需重新训练并核对标签。
+
+复现时沿用上一节的 `D` 和 `A/heldout.npz`，先用[设计对照示例](../docs/user_guide/models/recipe_assessment.rst)定义 `attention_case`，然后在同一 Python 会话运行下列代码。核对每次结果的 `status`、`missing` 和 `review`，再汇总同一指标。
+
+```python
+from statistics import median
+import torch
+from enerzyme.diagnostics import compare_assessments
+from scripts.audits.contacts.train_aspirin_contacts import train
+
+data = Path("paper/enerzyme-uno/p0/md-public")
+out = data / "denominator"
+out.mkdir()
+test = data / "exchange/heldout.npz"
+cases = [out / "all.yaml", out / "tapered.yaml"]
+for i, path in enumerate(cases):
+    path.write_text(yaml.safe_dump(attention_case(bool(i)), sort_keys=False))
+
+options = dict(device="cuda", dataset=test, all_frames=True, control_indices=(0, 64, 128, 192),
+               energy_scale="std", energy_shift="mean", trajectory=test, limits={"contact_work": 1e-5})
+deltas = []
+for seed in (2026, 2027, 2028):
+    pair = {}
+    for path in (cases if seed % 2 == 0 else cases[::-1]):
+        weights = out / f"{path.stem}-{seed}.pt"
+        train(data / "aspirin.npz", weights, 3000, recipe=path, seed=seed)
+        r = assess(path, checkpoint=weights, reference_device="cpu", **options)
+        pair[path] = r
+        print(seed, path, r["status"], r["missing"], r["review"], r["metrics"])
+        fixed = [assess(p, checkpoint=weights, dtype=torch.float64, **options) for p in cases]
+        assert fixed[0]["model"]["tensors_sha256"] == fixed[1]["model"]["tensors_sha256"]
+        print("fixed", [x["metrics"]["force_mae"] for x in fixed])
+    diff = compare_assessments(*(pair[p] for p in cases))
+    deltas.append(diff["candidate_minus_baseline"]["energy_mae_per_atom"])
+print(deltas, median(deltas))
+```
+
 ## 当前模型的训练、回放与输出
 
 从仓库根目录使用现有开发环境。分子训练和下方周期 MD 命令使用 CUDA，参考核对使用 CPU。训练的 GPU 归约顺序可能带来微小差异。示例用独立输出目录。若已保留同一数据切分和模型权重，可跳过下载或训练。

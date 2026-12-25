@@ -40,15 +40,17 @@ def _boundaries(report):
     for i, row in enumerate(rows):
         if row["status"] == "guarded":
             continue
-        key = tuple(row.get(k) for k in ("status", "graph", "cutoff", "reason", "block", "operation", "output"))
+        key = tuple(row.get(k) for k in ("status", "graph", "cutoff", "reason", "block", "operation",
+                                         "output", "role", "leg", "power"))
         if key not in groups:
             action = actions.get(i, {})
-            groups[key] = dict(witness=row, count=0, advice=action.get("advice"))
+            groups[key] = dict(witness=row, count=0, action=action.get("action"), advice=action.get("advice"))
         groups[key]["count"] += 1
     candidate = report["design"]["candidate"]
     return dict(status=report["status"], scope=report["scope"], order=report["order"],
                 source=report["source"], counts=dict(Counter(r["status"] for r in rows)),
                 input_pair_consumers=report.get("input_pair_consumers", []),
+                input_contract=report["design"].get("input_contract"),
                 issues=list(groups.values()), proposed_edits=candidate["edits"] if candidate else [])
 
 
@@ -800,7 +802,8 @@ def _summary(report):
     lines.append(f"Local topology  {boundary['status']}")
     for issue in boundary["issues"][:3]:
         row = issue["witness"]
-        lines.append(f"  {row['reason']}  {' -> '.join(row.get('path', []))}  {issue['advice'] or ''}".rstrip())
+        cause = " ".join(filter(None, (row.get("role"), row["reason"])))
+        lines.append(f"  {cause}  {' -> '.join(row.get('path', []))}  {issue['advice'] or ''}".rstrip())
     if "contacts" in report:
         obs = report["contacts"]
         lines.append(f"Isolated crossings  {obs['isolated']}/{obs['events']} ({obs['coverage']})")

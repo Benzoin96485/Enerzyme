@@ -40,10 +40,6 @@ _ADVICE = {
         "check_replacements",
         "Test neighbor swaps at the cap. A radial window alone cannot protect these swaps.",
     ),
-    "softmax_denominator": (
-        "protect_normalization",
-        "Window the denominator and test joint exits and the empty neighborhood.",
-    ),
     "max_rescale_epsilon": (
         "measure_logit_gap",
         "Measure the exiting logit's advantage and the surviving mass in each head.",
@@ -208,7 +204,15 @@ def design_advice(model, report, max_neighbors):
             "Check graph construction and the affected rows before changing the message.",
         )
         action, message = _ADVICE.get(row["reason"], fallback)
-        if row.get("leg") and row["graph"] != "triplet":
+        if row.get("role") == "denominator" and row["status"] == "risk":
+            # The value path may already vanish. A disappearing row can
+            # still change every surviving weight through normalization.
+            action = "protect_normalization"
+            message = (
+                "Window each edge's mass inside the denominator at this cutoff. "
+                "Probe a crossing with a surviving neighbor and removal of the last neighbor."
+            )
+        elif row.get("leg") and row["graph"] != "triplet":
             action, message = (
                 "inspect_view_leg",
                 "Check the radial input and row map for this leg at the reported view radius.",

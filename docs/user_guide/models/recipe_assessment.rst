@@ -207,6 +207,101 @@ before the cutoff kernel changes, with no CUDA Graph replay. See the
 `experiment and commands <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/uno_real_contacts.md>`_
 for the exact split, units and reproduction steps.
 
+Compare paired changes in an attention denominator
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The two designs below share the numerator. Let :math:`s_j` be an edge
+logit in one head and :math:`w_j` the cutoff window. Both heads have a
+null mass of one. Compare
+
+.. math::
+
+   a_j = \frac{w_j^2\exp(s_j)}{1+\sum_k\exp(s_k)}, \qquad
+   b_j = \frac{w_j^2\exp(s_j)}{1+\sum_k w_k\exp(s_k)}.
+
+As edge :math:`k` disappears, its own value contribution vanishes in
+both designs. In :math:`a_j`, removing :math:`k` can still change a
+surviving edge :math:`j`. Another window on the output cannot fix that
+denominator. With two zero logits, :math:`w_j=1` and :math:`w_k\to0`,
+:math:`a_j` jumps from :math:`1/3` to :math:`1/2`, while :math:`b_j`
+approaches :math:`1/2`. The null mass also protects joint exits.
+
+Start from the supplied sparse attention block. Keep its projections
+and schedule. The following check needs no training data.
+
+.. code-block:: python
+
+   from copy import deepcopy
+   from pathlib import Path
+   import yaml
+   from enerzyme import assess
+
+   source = Path("enerzyme/config/recipes/sparse_attention.yaml")
+   template = yaml.safe_load(source.read_text())
+
+   def attention_case(taper):
+       spec = deepcopy(template)
+       ops = spec["blocks"]["attention"]["ops"]
+       assert [line[0] for line in ops[8:10]] == ["normalized", "weights"]
+       ops[8:10] = [
+           ["unit", "ones_like", "window"],
+           ["normalized", "attention", "logits", "window" if taper else "unit",
+            {"normalization": "softmax", "null_mass": 1., "eps": 0.}],
+           ["mask", "mul", "window", "unit" if taper else "window"],
+           ["weights", "mul", "mask", "normalized"],
+       ]
+       return spec
+
+   a = assess(attention_case(False), init_seed=2026)
+   b = assess(attention_case(True), init_seed=2026)
+   assert a["model"]["tensors_sha256"] == b["model"]["tensors_sha256"]
+   issue, = a["continuity"]["issues"]
+   print(issue["witness"]["role"], issue["action"])  # denominator protect_normalization
+   print(b["continuity"]["status"])                  # guarded
+
+We fitted both 29,189-parameter designs with the same split, optimizer,
+update count and seed pairing as above. All 80 isolated crossings at
+5 Å were measured for each checkpoint. Each row below is the change
+:math:`b-a` **within one training seed** for the errors. The last two
+columns are absolute maxima of the work residual in kcal/mol.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Seed
+     - Energy MAE per atom (kcal/mol)
+     - Force MAE (kcal/mol/Å)
+     - Work for :math:`a`
+     - Work for :math:`b`
+   * - 2026
+     - +0.1541
+     - −0.1723
+     - 1.530
+     - 2.49e−13
+   * - 2027
+     - +0.0215
+     - +0.1320
+     - 2.702
+     - 2.67e−13
+   * - 2028
+     - −0.0665
+     - −0.1349
+     - 3.567
+     - 2.49e−13
+
+The work budget resolves the continuity question in all three pairs.
+The accuracy result is mixed. Subtracting the two separate median
+energy errors would suggest an improvement of 0.0377 kcal/mol per
+atom. The median of the paired changes is **+0.0215**. Keep the run
+identifiers and report individual differences before summarizing them.
+
+Swapping :math:`a` for :math:`b` with the three :math:`a` checkpoints
+held fixed also reduced the maximum work residual below
+:math:`4.5\times10^{-13}`. It raised the force MAE from 5.51–6.47 to
+19.35–38.98 kcal/mol/Å. This FP64 intervention isolates the boundary
+mechanism. An architecture edit warrants retraining and fresh label
+checks before deployment.
+
 Test a force loss before a training run
 -----------------------------------------
 
