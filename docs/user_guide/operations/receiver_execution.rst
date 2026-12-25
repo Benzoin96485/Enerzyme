@@ -38,9 +38,23 @@ graph. An eligible linear bank of radial filters is materialized by tile
 and by output slice.
 
 The compiler follows typed input roles and data dependencies. It checks
-the cut and its lowered operations. An unsupported incidence, escaping
-edge state or a change to random draw order rules out this partition.
-An unsorted input is stably grouped by receiver. One neighborhood larger
+the cut and its lowered operations. A change of incidence or random
+draw order rules out this partition. A node-only initializer remains
+outside the cut. An unsorted input is stably grouped by receiver.
+Explicit edge state is restored to the original order before the next
+block. This can keep one additional full edge tensor alive.
+
+A spherical message can read one feature table at both endpoints,
+rotate into an edge frame, mix orders, then rotate back before reduction.
+For a receiver tile starting at node :math:`a`, both reads use global
+indices :math:`i,j` and the output row is :math:`i-a`. Wigner matrices,
+species and radial features follow the same edge permutation. A
+neighbor softmax still sees all keys for that receiver. Try
+``example/compiler/attention_so2.yaml`` for a small example with tied
+weights. The eSCN and eSEN recipes exercise the node initializer and
+carried edge features, respectively.
+
+One neighborhood larger
 than the requested edge count runs intact. The edge count is a target
 for intermediate sizes. Other tensors, including the input graph and
 derivatives, still contribute to peak memory.

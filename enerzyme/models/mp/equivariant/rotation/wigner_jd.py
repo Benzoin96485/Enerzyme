@@ -13,6 +13,8 @@ Adapted from fairchem v1 eSCN / e3nn 0.4.0 (MIT).
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Tuple
 
 import torch
@@ -25,6 +27,30 @@ _Jd = torch.load(
     map_location="cpu",
     weights_only=False,
 )
+
+
+_STAGED = ContextVar("enerzyme_wigner_tables", default=None)
+
+
+@contextmanager
+def stage_wigner_tables():
+    """Copy the fixed J matrices during warmup and keep them alive with the graph."""
+    tables = {}
+    token = _STAGED.set(tables)
+    try:
+        yield tables
+    finally:
+        _STAGED.reset(token)
+
+
+def _matrix(lval, angle):
+    tables = None if torch.compiler.is_compiling() or not angle.is_cuda else _STAGED.get()
+    if tables is None:
+        return _Jd[lval].to(angle)
+    key = (lval, angle.device, angle.dtype)
+    if key not in tables:
+        tables[key] = _Jd[lval].to(angle)
+    return tables[key]
 
 
 def max_wigner_lmax() -> int:
@@ -69,7 +95,7 @@ def wigner_D(
 
 
 def _wigner_block(lval, alpha, beta, gamma, swapped=None):
-    J = _Jd[lval].to(dtype=alpha.dtype, device=alpha.device)
+    J = _matrix(lval, alpha)
     Xa = z_rot_mat(alpha, lval)
     Xb = z_rot_mat(beta, lval)
     Xc = z_rot_mat(gamma, lval)

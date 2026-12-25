@@ -28,8 +28,13 @@ _EDGE_MAPS = {
     "irreps_channelwise", "irreps_linear_rs", "irreps_sigmoid_gate", "normalized_silu",
     "normalized_smooth_leaky_relu", "head_score", "head_mul", "irreps_head_mul", "head_split",
     "irreps_pack", "irreps_unpack", "softmax_receiver", "head_dot", "scale", "attention",
+    "rotate", "rotate_inv", "rotate_transpose", "degree_gate", "so3_linear", "so2_linear", "s2_swiglu",
+    "head_norm", "activation_head_score", "species", "species_table", "species_projection", "zonal_inverse",
+    "so2_modulate", "s2_grid", "s2_project", "replace_scalar", "so2_split", "so2_complex", "so2_merge",
+    "sphere_gate",
 }
-_SUMS = {"sum_receiver", "mean_receiver", "weighted_sum", "irreps_weighted_sum"}
+_SUMS = {"sum_receiver", "mean_receiver", "weighted_sum", "irreps_weighted_sum", "rotated_sum", "index_add_receiver"}
+_EDGE_ROWS = {"rbf", "window", "unit", "sh", "j", "wigner", "inverse", "source_z", "target_z"}
 _TRANSPORT = {"transport_sum", "scaled_transport_sum", "addcmul_transport_sum"}
 _FIXED = ("rbf", "window", "x", "v", "extra", "unit", "i", "j", "n", "incoming", "outgoing", "ne",
           "sh", "rotation", "source_z", "target_z", "wigner", "inverse",
@@ -37,14 +42,15 @@ _FIXED = ("rbf", "window", "x", "v", "extra", "unit", "i", "j", "n", "incoming",
 
 
 def partition(program):
-    """Cut a single message pass. Reject hidden incidences and escaping edge state."""
+    """Cut one message pass. Allow explicit edge state along the same incidence."""
     ports = program.ports
     roles, pools, edges = {}, [], set()
 
     def endpoint(key, role):
-        if (role not in ("sender", "receiver") or ports[key].domain != "node"
-                or roles.setdefault(key, role) != role):
-            raise ValueError("A tile input needs a single endpoint role.")
+        if role not in ("sender", "receiver") or ports[key].domain != "node":
+            raise ValueError("Expected a node table and a pair endpoint.")
+        if roles.setdefault(key, role) != role:
+            roles[key] = "both"
 
     for op in program.ops:
         domains = {ports[k].domain for k in op.outputs}
@@ -54,6 +60,9 @@ def partition(program):
         if domains == {"edge"}:
             if op.kind in ("sender", "receiver"):
                 endpoint(*op.inputs, op.kind)
+            elif op.kind == "gather_degree_rotate":
+                for role in op.literal["endpoints"]:
+                    endpoint(*nodes, role)
             elif op.kind == "sparse_head_dot":
                 query, key = op.inputs
                 endpoint(query, "receiver")
@@ -73,19 +82,22 @@ def partition(program):
             pools.append(op.name)
         else:
             raise ValueError(f"Unsupported tiling domain in {op.kind}.")
-    if not roles or not pools or any(ports[k].domain != "node" for k in program.returns):
-        raise ValueError("Receiver tiling needs a closed node-to-node program.")
+    if not pools or any(ports[k].domain not in ("node", "edge") for k in program.returns):
+        raise ValueError("Receiver tiling needs a complete receiver reduction.")
+    # Each carried edge field must come from a local map or pass through
+    # unchanged. Compute new edge rows alongside the receiver reductions.
+    outputs = (*pools, *(k for k in program.returns if k in edges))
     before = subprogram(program, roles)
-    after = subprogram(program, program.returns, inputs=pools)
+    after = subprogram(program, program.returns, inputs=outputs)
     if any(edges.intersection(op.outputs) or op.name in pools for op in (*before.ops, *after.ops)):
         raise ValueError("A second message pass crosses the receiver boundary.")
-    body = subprogram(program, pools, inputs=roles)
+    body = subprogram(program, outputs, inputs=roles)
     if any(op.name not in edges and op.name not in pools for op in body.ops):
         raise ValueError("Unexpected node dependency inside the edge program.")
     # Avoid recomputing a shared prefix on a residual branch.
     shared = {k for op in before.ops for k in op.outputs}
     if shared:
-        after = subprogram(program, program.returns, inputs=shared.union(pools))
+        after = subprogram(program, program.returns, inputs=shared.union(outputs))
     live = set(program.returns).union(*(op.inputs for op in after.ops))
     taps = tuple(sorted(shared.intersection(live)))
     before = subprogram(program, dict.fromkeys((*roles, *taps)))
@@ -95,7 +107,12 @@ def partition(program):
 
     if stochastic((*before.ops, *after.ops)) != stochastic(program.ops):
         raise ValueError("Receiver tiling would change random draw order.")
-    return before, body, after, tuple(roles.values()), taps
+    # If even one table serves both endpoints, all gathers use global
+    # node indices. Only reductions and normalizers receive local indices.
+    access = tuple(roles.values())
+    if "both" in access:
+        access = ("both",) * len(access)
+    return before, body, after, access, taps
 
 
 class Layout:
@@ -152,6 +169,7 @@ class Region:
     taps: tuple
     extra: int
     edge_extra: tuple
+    reductions: int
 
     def inputs(self, owner, args, kwargs):
         # Standalone recipes use the positional layer ABI. Named bindings
@@ -173,15 +191,20 @@ class Region:
         # The extra receiver is absent from every sender table.
         inputs = tuple(torch.cat((x, x[:1])) if role == "receiver" else x for x, role in zip(tables, self.roles))
         extra = (*inputs, *(fields["extra"][k] for k in self.edge_extra))
-        pooled = self.body(dict(fields, i=index, n=n + 1, extra=extra))
-        return self.finish(fields, tables, (x[:n] for x in pooled))
+        pooled = self.body(dict(fields, read_i=receiver, i=index, n=n + 1, extra=extra))
+        # Keep edge state aligned to the same padded rows at the next
+        # layer. Only the additional receiver row is discarded here.
+        values = tuple(x[:n] if k < self.reductions else x for k, x in enumerate(pooled))
+        return self.finish(fields, tables, values)
 
     def run(self, layout, retain, owner, *args, **kwargs):
         fields, tables = self.inputs(owner, args, kwargs)
         if fields.get("i", layout.receiver) is not layout.receiver:
             raise ValueError("The receiver binding selected another graph.")
         extra = fields["extra"]
-        rows = {k: layout.split(fields[k]) for k in self.body.fields if k in ("rbf", "window", "unit", "sh", "j")}
+        rows = {k: layout.split(fields[k]) for k in self.body.fields if k in _EDGE_ROWS}
+        if "read_i" in self.body.fields:
+            rows["read_i"] = layout.split(layout.receiver)
         edge_extra = [v.tiles(layout.split) if isinstance(v, WindowedSlice) else layout.split(v)
                       for v in (extra[t] for t in self.edge_extra)]
         pieces = []
@@ -198,10 +221,18 @@ class Region:
                 part = self.body.tile(tile)
             pieces.append(part)
         sample = next(x for x in pieces if x is not None)
-        pooled = tuple(torch.cat([
-            tile[k] if tile is not None else x.new_zeros(b-a, *x.shape[1:])
-            for (a, b), tile in zip(layout.ranges, pieces, strict=True)
-        ]) for k, x in enumerate(sample))
+        pooled = []
+        for k, x in enumerate(sample):
+            if k < self.reductions:
+                pooled.append(torch.cat([
+                    tile[k] if tile is not None else x.new_zeros(b-a, *x.shape[1:])
+                    for (a, b), tile in zip(layout.ranges, pieces, strict=True)
+                ]))
+            else:
+                rows = torch.cat([tile[k] for tile in pieces if tile is not None])
+                if layout.perm is not None:
+                    rows = torch.empty_like(rows).index_copy_(0, layout.perm, rows)
+                pooled.append(rows)
         return self.finish(fields, tables, pooled)
 
 
@@ -215,7 +246,8 @@ def _check_node_inputs(call, edge_extra):
         if node.op != "placeholder" or not node.users or node.target in allowed:
             continue
         if node.target == "extra" and all(
-            u.target is operator.getitem and (not u.users or u.args[1] not in edge_extra) for u in node.users
+            u.target is operator.getitem and (u.args[1] not in edge_extra or all(v.op == "output" for v in u.users))
+            for u in node.users
         ):
             continue
         if node.target == "i" and all(
@@ -228,10 +260,13 @@ def _check_node_inputs(call, edge_extra):
 
 def _region(program, extra, paths, adapter=None):
     before, body, after, roles, taps = partition(program)
+    shared = "both" in roles
+    if shared and paths is not None:
+        raise ValueError("This binding cannot separate gather and reduction indices.")
 
     def emit(p, inputs):
         if paths is None:
-            fn = lower(p, inputs, True, borrowed=True, prune_inputs=True)
+            fn = lower(p, inputs, True, borrowed=True, prune_inputs=True, separate_receiver=shared and p is body)
         else:
             live = {k for op in p.ops for k in op.outputs}
             implicit = getattr(adapter, "IMPLICIT_BINDINGS", {})
@@ -247,8 +282,9 @@ def _region(program, extra, paths, adapter=None):
         raise ValueError("Unknown incidence at receiver boundary.")
     body_inputs = (*before.returns[:len(roles)], *(extra[k] for k in edge))
     region = Region(emit(before, extra), emit(body, body_inputs), emit(after, (*extra, *taps, *body.returns)),
-                    roles, tuple(before.returns.index(k) for k in taps), len(extra), edge)
-    if set(region.body.fields) - {"owner", "rbf", "window", "unit", "sh", "extra", "i", "j", "n", "radial_cache"}:
+                    roles, tuple(before.returns.index(k) for k in taps), len(extra), edge,
+                    sum(program.ports[k].domain == "node" for k in body.returns))
+    if set(region.body.fields) - _EDGE_ROWS - {"owner", "extra", "read_i", "i", "n", "radial_cache"}:
         raise ValueError("Unexpected inputs in the receiver region.")
     _check_node_inputs(region.before, edge)
     _check_node_inputs(region.after, edge)
@@ -285,8 +321,14 @@ def _regions(model):
         _, programs = check_recipe(model.recipe_spec)
         for k, (program, block) in enumerate(zip(programs.values(), model.blocks, strict=True)):
             if (type(block) is not RecipeBlock or program.cutoff is not None or block.isolated_shift is not None
-                    or any(edge for _, edge in block.extra) or block.fixed_inputs):
-                raise ValueError("Receiver tiling requires a common edge set and only node state.")
+                    or block.fixed_inputs or block.triplets):
+                raise ValueError("Receiver tiling requires a common edge set without auxiliary incidences.")
+            if (block.radial is None and not any(edge for _, edge in block.extra) and
+                    all(program.ports[n].domain == "node" for op in program.ops for n in (*op.inputs, *op.outputs))):
+                # A node-only initializer needs no replacement. Still inspect
+                # implicit FX inputs before admitting the padded schedule.
+                _check_node_inputs(Call.from_graph(block.fn), ())
+                continue
             program, _ = plan(program, True, fuse_edges=saved["fuse_edges"])
             radial, program = split_radial(program) if block.radial is not None else (None, program)
             extra = tuple(k for k, _ in block.extra) + (radial.returns if radial else ())
@@ -363,15 +405,16 @@ class MaskedReceivers:
         if (any(not _plain(m) or any(k != v for k, v in m._name_mapping.items()) for m in layers)
                 or not model._input_fields <= {
                     "idx_i_sr", "idx_j_sr", "Dij_sr", "vij_sr", "cutoff_values_sr", "rbf",
-                    "atom_embedding", "Za", "N", "batch_seg",
+                    "atom_embedding", "Za", "N", "batch_seg", "edge_rot_mat", "edge_envelope_weight",
                 }):
             raise ValueError("Expected a standard field flow for masked receivers.")
         require_rewrites(analyze_rewrites(model))
         self.regions = tuple(_regions(model))
         if not self.regions:
             raise ValueError("Expected at least one receiver region.")
-        self.expected = [f"blocks.{k}" for k in model.schedule]
-        if any(path == "embed" for path, _ in self.regions):
+        replaced = {path for path, _ in self.regions}
+        self.expected = [f"blocks.{k}" for k in model.schedule if f"blocks.{k}" in replaced]
+        if "embed" in replaced:
             self.expected.insert(0, "embed")
         self.calls = []
 

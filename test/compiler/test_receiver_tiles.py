@@ -16,6 +16,10 @@ from enerzyme.models.mp.recipe.receivers import Layout, Region
 
 
 RECIPES = Path(__file__).resolve().parents[2] / "enerzyme/config/recipes"
+SPHERES = ["example/compiler/attention_so2.yaml", "example/compiler/rotation_bounds.yaml",
+           "so2_transport.yaml", "so2_bottleneck.yaml", "enerzyme/config/recipe_equiformer_v2.yaml",
+           "enerzyme/config/recipe_equiformer_v3.yaml", "enerzyme/config/recipe_escn.yaml",
+           "enerzyme/config/recipe_esen.yaml"]
 
 
 def graph():
@@ -32,7 +36,7 @@ def graph():
 
 def build(name):
     if name.endswith(".yaml"):
-        return load_model(RECIPES / name, init_seed=43, dtype=torch.float64)
+        return load_model((RECIPES.parents[2] if "/" in name else RECIPES) / name, init_seed=43, dtype=torch.float64)
     return load_model(name, init_seed=43, dtype=torch.float64, block_backend="recipe")
 
 
@@ -45,7 +49,7 @@ def train_step(model, data):
 
 @pytest.mark.parametrize("name", [
     "schnet", "painn", "equiformer", "equflashv2", "windowed_attention.yaml", "coordination_attention.yaml",
-    "vector.yaml", "sparse_attention.yaml", "species_filter.yaml",
+    "vector.yaml", "sparse_attention.yaml", "species_filter.yaml", "hybrid.yaml", *SPHERES,
 ])
 def test_receiver_replay_and_higher_derivatives(name, monkeypatch):
     model = build(name)
@@ -65,7 +69,9 @@ def test_receiver_replay_and_higher_derivatives(name, monkeypatch):
 
     monkeypatch.setattr(Region, "run", record)
     actual = train_step(model, data)
-    assert len(visits) >= len(model.schedule) and all(len(x) > 1 for x in visits)
+    active = proof["layer_transfers"]["receivers"]["regions"]
+    expected = sum(f"blocks.{i}" in active for i in model.schedule) + ("embed" in active)
+    assert len(visits) >= expected > 0 and all(len(x) > 1 for x in visits)
     torch.testing.assert_close(actual, reference, rtol=2e-10, atol=2e-10)
     assert keys == tuple(model.state_dict()) and owners == {k: id(p) for k, p in model.named_parameters()}
 
@@ -116,15 +122,14 @@ def test_unsplittable_neighborhood_and_invalid_schedules():
                     dict(receiver_tile_edges=8, max_variants=2), dict(receiver_tile_edges=8, retain_regions=[1, 1])):
         with pytest.raises(ValueError):
             FusionPolicy(**options)
-    for name in ("angular.yaml", "hybrid.yaml"):
-        with pytest.raises(ValueError, match="Receiver tiling"):
-            compile_layers(build(name), policy=FusionPolicy(receiver_tile_edges=4))
+    with pytest.raises(ValueError, match="Receiver tiling"):
+        compile_layers(build("angular.yaml"), policy=FusionPolicy(receiver_tile_edges=4))
     with pytest.raises(ValueError, match="retained"):
         compile_layers(build("scalar.yaml"), policy=FusionPolicy(receiver_tile_edges=8, retain_regions=[1]))
 
 
 @pytest.mark.parametrize("name", ["painn", "sparse_attention.yaml", "coordination_attention.yaml",
-                                  "windowed_attention.yaml", "vector.yaml"])
+                                  "windowed_attention.yaml", "vector.yaml", "hybrid.yaml", *SPHERES])
 def test_masked_receivers_do_not_change_softmax_or_gradients(name):
     from enerzyme.models.mp.recipe.receivers import MaskedReceivers
 
@@ -162,7 +167,7 @@ def test_masked_schedule_rejects_remapped_edges_and_physical_pairs():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture")
 @pytest.mark.parametrize("capacity", [None, 16])
-@pytest.mark.parametrize("name", ["painn", "sparse_attention.yaml", "windowed_attention.yaml"])
+@pytest.mark.parametrize("name", ["painn", "sparse_attention.yaml", "windowed_attention.yaml", *SPHERES])
 def test_radius_graph_capture_guards_and_new_images(name, capacity):
     from enerzyme.models.mp.replay import RadiusGraphReplay
 
@@ -203,7 +208,7 @@ def test_radius_graph_capture_guards_and_new_images(name, capacity):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture")
-@pytest.mark.parametrize("name", ["painn", "sparse_attention.yaml", "equflashv2", "vector.yaml"])
+@pytest.mark.parametrize("name", ["painn", "sparse_attention.yaml", "equflashv2", "vector.yaml", *SPHERES[:2], *SPHERES[-2:]])
 def test_force_loss_replay_updates_match_and_preserve_gradient_ownership(name):
     from enerzyme.models.mp.replay import ForceLossReplay
 

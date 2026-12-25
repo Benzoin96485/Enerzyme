@@ -230,7 +230,7 @@ def _prune_unused_views(graph):
 def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_edges=True, borrowed=False,
           bindings=None, radial_sources=None, functional_activations=False, emit_bound_module=None,
           return_degrees=False, prune_inputs=False, emit_bound_op=None, mapping_paths=(), prune_views=False,
-          replay_owner=None):
+          replay_owner=None, separate_receiver=False):
     # A preset can lend its own module tree instead of the op_* namespace.
     # Resolve paths on each call so assign=True loads and device moves work.
     used = set()
@@ -251,6 +251,9 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
         auxiliary += molecules
     if any(op.kind == "performer" for op in program.ops):
         auxiliary += (graph.placeholder("molecule_mask"),)
+    # A receiver tile can reduce to local rows while reading the original
+    # node table through both endpoints (including fused rotation gathers).
+    read_i = graph.placeholder("read_i") if separate_receiver else i
     projections = radial_names(program, optimize)
     if radial_sources:
         # The projection cache is keyed by the actual pre-Core field.
@@ -263,7 +266,7 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
     extra_names = tuple(extra_names)
     for idx, name in enumerate(extra_names):
         values[name] = call(operator.getitem, (extra, idx))
-    gathers = {"sender": j, "receiver": i, "incoming": incoming, "outgoing": outgoing}
+    gathers = {"sender": j, "receiver": read_i, "incoming": incoming, "outgoing": outgoing}
     sums = {"sum_sender": (j, n), "sum_receiver": (i, n), "sum_triplets": (outgoing, ne)}
     # Incoming-only triplet paths have no second endpoint gather to protect.
     # The column-wise CPU workaround changes second-derivative accumulation.
@@ -567,7 +570,7 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
                 args,
                 program.sphere,
                 optimize,
-                i,
+                read_i if kind in ("sparse_head_dot", "gather_degree_rotate") else i,
                 j,
                 n,
                 *auxiliary,

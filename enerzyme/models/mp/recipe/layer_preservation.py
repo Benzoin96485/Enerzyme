@@ -85,7 +85,7 @@ def _receivers(core, layers):
     _require(actual.radial == expected.radial, "Different deferred radial provider.")
     for (path, left), (key, right) in zip(actual.regions, expected.regions, strict=True):
         _require(path == key and type(left) is Region and vars(left).keys() == vars(right).keys() and all(
-            _same(getattr(left, k), getattr(right, k)) for k in ("roles", "taps", "extra", "edge_extra")
+            _same(getattr(left, k), getattr(right, k)) for k in ("roles", "taps", "extra", "edge_extra", "reductions")
         ), "Different receiver endpoints, transfer slots or node taps.")
         for name in ("before", "body", "after"):
             a, b = getattr(left, name), getattr(right, name)
