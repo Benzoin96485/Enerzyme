@@ -65,6 +65,23 @@ def make_batch(mols, dtype=torch.float64) -> Dict:
     return features
 
 
+def pack_graphs(graphs):
+    """Collate normalized single-molecule CPU graphs with local indices."""
+    if any(graph.keys() != graphs[0].keys() for graph in graphs):
+        raise ValueError("Provide the same optional inputs for each molecule in a batch.")
+
+    def sample(graph):
+        # The collator expects scalar molecule metadata and local edge
+        # indices. It owns the atom offsets and batch_seg construction.
+        data = {k: v.numpy() for k, v in graph.items() if k not in ("N", "batch_seg")}
+        for key in ("Q", "S"):
+            if key in data:
+                data[key] = data[key].item()
+        return dict(data, N=len(graph["Za"]))
+
+    return make_batch([sample(g) for g in graphs])
+
+
 def role_probe_inputs(model, batch):
     """Give each preset a private mapping for its optional probe fields."""
     if "hoh_o_mask" not in model._input_fields or "hoh_o_mask" in batch:

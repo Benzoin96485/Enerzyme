@@ -183,8 +183,11 @@ to compare the potential execution time.
   use that same frozen model. ``eval`` retains parameter gradients.
   ``train`` keeps observations in evaluation mode and times a separate
   training copy including backpropagation through the selected
-  objective without an optimizer step. ``median_ms`` is the median of per-graph medians
-  after warmup. ``incremental_peak_mib`` is the largest incremental
+  objective without an optimizer step. ``median_ms`` is the median of
+  per-graph medians after warmup. With ``--train-batch-size N`` it
+  measures one collated batch of N selected controls per step. Keep
+  the batch size fixed when comparing two reports. See
+  :doc:`recipe_devices` for label weighting. ``incremental_peak_mib`` is the largest incremental
   CUDA allocation above the warm state. CPU memory stays unmeasured.
   Graph construction, loading, checking and compilation are outside
   the timed steps. Time one size range at a time.

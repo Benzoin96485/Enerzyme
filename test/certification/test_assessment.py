@@ -772,6 +772,76 @@ def test_label_gradients_and_timing_use_the_same_physical_targets(monkeypatch, p
         compare_assessments(r, different)
 
 
+def test_assess_training_uses_the_selected_collated_batch_for_loss_and_timing(monkeypatch):
+    from enerzyme.diagnostics import compare_assessments
+    from enerzyme.diagnostics.assessment import _summary
+    from enerzyme.diagnostics.harness import make_batch
+    from enerzyme.models.mp import calibration
+
+    model = load_model(EXAMPLE, init_seed=54, dtype=torch.double).train()
+    shift = 2.**35
+    a = dict(WATER, E=shift + 1., Fa=np.arange(9).reshape(3, 3))
+    b = dict(Za=[6, 1], Ra=[[.2, .15, .1], [1.35, -.56, .12]], E=[shift - 3.], Fa=np.ones((2, 3)))
+    # One energy per molecule. Average the force error over all five
+    # atoms, not the two separate molecule means.
+    inputs = make_batch([dict(Ra=np.array(g["Ra"]), Za=np.array(g["Za"]), N=len(g["Za"])) for g in (a, b)])
+    out = model(inputs)
+    loss = .2 * (out["E"] - torch.tensor([.5, -1.5])).square().mean()
+    loss = loss + (out["Fa"] - torch.from_numpy(np.concatenate([a["Fa"], b["Fa"]])) / 2.).square().mean()
+    loss.backward()
+    expected = {k: p.grad for k, p in model.named_parameters() if p.grad is not None}
+    model.zero_grad(set_to_none=True)
+    call, snapshots = calibration._force_step, []
+
+    def record(net, *args, **kwargs):
+        value = call(net, *args, **kwargs)
+        snapshots.append({k: p.grad for k, p in net.named_parameters() if p.grad is not None})
+        return value
+
+    monkeypatch.setattr(calibration, "_force_step", record)
+    report = assess(model, dataset=[b, a, a, b], all_frames=True, control_indices=[3, 1],
+                    mode="train", train_batch_size=2, check_batch=True, reference_device="cpu",
+                    loss_weights={"E": .2, "Fa": 1}, energy_scale=2., energy_shift=shift, repeats=1)
+    sample = report["sample"]
+    assert len(snapshots) == 1 + 2 + 3 + 1
+    for actual in snapshots:
+        torch.testing.assert_close(actual, expected)
+    assert sample["frames"] == 4 and sample["checked_frames"] == sample["train_batch_size"] == 2
+    assert sample["batch_check"]["pairs"] == 1
+    timing, = sample["timing"]["graphs"]
+    assert timing["frames"] == sample["training_gradients"]["device_dL"]["frames"] == [1, 3]
+    assert "frames [1, 3]" in _summary(report) and report["metrics"]["device_dL"] == 0.
+    assert model.training and all(p.grad is None for p in model.parameters())
+    other = deepcopy(report)
+    del other["sample"]["train_batch_size"]
+    with pytest.raises(ValueError, match="train_batch_size"):
+        compare_assessments(other, report)
+
+
+def test_training_batches_require_complete_controls_and_preserve_their_ids(tmp_path, monkeypatch, capsys):
+    opts = dict(mode="train", dataset=[WATER] * 5, all_frames=True)
+    for invalid in (True, 0, 2.5):
+        with pytest.raises(ValueError, match="train_batch_size"):
+            assess(EXAMPLE, train_batch_size=invalid, **opts)
+    with pytest.raises(ValueError, match="whole number"):
+        assess(EXAMPLE, train_batch_size=2, **opts)
+    with pytest.raises(ValueError, match="train mode"):
+        assess(EXAMPLE, train_batch_size=2, dataset=WATER)
+    with pytest.raises(ValueError, match="without stress"):
+        assess(EXAMPLE, train_batch_size=2, stress=True, **opts)
+    with pytest.raises(ValueError, match="optional inputs"):
+        assess(EXAMPLE, mode="train", train_batch_size=2, dataset=[WATER, dict(WATER, Q=1.)], all_frames=True)
+    path = tmp_path / "train.json"
+    path.write_text(json.dumps([WATER] * 5))
+    monkeypatch.setattr(sys, "argv", ["enerzyme", "assess", str(EXAMPLE), "--dataset", str(path), "--all-frames",
+                                     "--control-frames", "0", "1", "2", "4", "--train-batch-size", "2", "--mode",
+                                     "train", "--json", "--dtype", "float32", "--compare-fp64", "--repeats", "1"])
+    assert main() == 0
+    sample = json.loads(capsys.readouterr().out)["sample"]
+    assert [v["frames"] for v in sample["timing"]["graphs"]] == [[0, 1], [2, 4]]
+    assert sample["training_gradients"]["fp64_dL"]["frames"] in ([0, 1], [2, 4])
+
+
 def test_single_device_loss_checks_repeats_without_timing_or_a_second_device():
     from enerzyme.diagnostics.assessment import _summary
 

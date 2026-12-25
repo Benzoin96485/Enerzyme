@@ -75,23 +75,14 @@ def _check_pair(model, fmt, previous, current, scale, report):
     import torch
 
     from ..models.mp.recipe.precision_report import _aligned, _prepare
-    from ..diagnostics.harness import make_batch
+    from ..diagnostics.harness import pack_graphs
 
     if previous[1].keys() != current[1].keys():
         report["reason"] = f"Frames {previous[0]} and {current[0]} have different optional inputs."
         return
 
-    def sample(graph):
-        # The collator expects scalar molecule metadata and local edge
-        # indices. It owns the atom offsets and batch_seg construction.
-        data = {k: v.numpy() for k, v in graph.items() if k not in ("N", "batch_seg")}
-        for key in ("Q", "S"):
-            if key in data:
-                data[key] = data[key].item()
-        return dict(data, N=len(graph["Za"]))
-
     for pair in ((previous, current), (current, previous)):
-        packed = make_batch([sample(g) for _, g, _ in pair])
+        packed = pack_graphs([g for _, g, _ in pair])
         inputs = _prepare(packed, *fmt, None)
         xyz = inputs["Ra"]
         with torch.autocast(fmt[0].type, enabled=False):

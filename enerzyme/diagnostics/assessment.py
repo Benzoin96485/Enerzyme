@@ -163,7 +163,7 @@ def _explain_force(model, high, witness, scale):
 
 
 def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference_device, proof,
-             compare_fp64, observables, loss_weights, check_batch):
+             compare_fp64, observables, loss_weights, check_batch, train_batch_size):
     """One tensor and RNG integrity check for the entire stream of observations."""
     import torch
 
@@ -194,7 +194,7 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         witness = {} if compare_fp64 else None
         high = _promoted(model)[0] if compare_fp64 else None
         report, metrics = _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode,
-                                   reference, proof, witness, observables, loss_weights, check_batch, high)
+                                   reference, proof, witness, observables, loss_weights, check_batch, high, train_batch_size)
         if witness is not None:
             report["fp64_control"] = _explain_force(model, high, witness, scale)
         if any(t._version != version for t, version in versions):
@@ -261,8 +261,25 @@ def _periodic_graph(raw):
     return graph
 
 
+def _training_batch(rows):
+    """Keep labels separate from collated inputs and preserve the frame order."""
+    import torch
+
+    from .harness import pack_graphs
+
+    indices, graphs, terms = zip(*rows)
+    targets = None
+    if terms[0] is not None:
+        targets = []
+        for field in zip(*terms, strict=True):
+            key, weight, _ = field[0]
+            values = [y.reshape(1) if key == "E" else y for _, _, y in field]
+            targets.append((key, weight, torch.cat(values)))
+    return dict(frames=list(indices)), pack_graphs(graphs), targets
+
+
 def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof, witness,
-             observables, loss_weights, check_batch, high):
+             observables, loss_weights, check_batch, high, train_batch_size):
     import torch
 
     from ..models.mp.precision_identity import numerical_target
@@ -282,6 +299,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     inputs, targets = sha256(), sha256()
     fields = None
     worst_device, worst_labels, worst_kernel = {}, {}, {}
+    pending = []
     gradients = {} if mode == "train" else None
     ref = _format(reference) if reference is not None else None
     prefix = direct_range(model) if not hasattr(model, "precision_input_dtype") else None
@@ -349,21 +367,31 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             predictions = _pose(model, _prepare(graph, device, dtype, eye), eye)
         if check and ref is not None:
             compare_pose(reference, ref, "device", worst_device)
-        if check and gradients is not None and "failure" not in gradients:
+        # Rotation and label checks are per graph. Only the force-loss
+        # backward and its timer run on the requested batches of controls.
+        step = check
+        ids, inputs_step = dict(frame=index), graph
+        if check and train_batch_size > 1:
+            pending.append((index, graph, terms))
+            step = len(pending) == train_batch_size
+            if step:
+                ids, inputs_step, terms = _training_batch(pending)
+                pending.clear()
+        if step and gradients is not None and "failure" not in gradients:
             try:
-                comparisons = _compare_training_gradients(model, reference, graph, repeats, terms, high=high)
+                comparisons = _compare_training_gradients(model, reference, inputs_step, repeats, terms, high=high)
             except NonfiniteTraining as exc:
-                gradients = dict(frame=index, failure=exc.witness)
+                gradients = dict(**ids, failure=exc.witness)
                 timings.clear()
             except MutableExecution as exc:
                 # An inconclusive pair must not hide an invalid later step.
                 if "reason" not in gradients:
-                    gradients = dict(frame=index, reason=str(exc))
+                    gradients = dict(**ids, reason=str(exc))
             else:
                 if "reason" not in gradients:
                     for k, row in comparisons.items():
                         if k not in gradients or row["worst"]["error"] > gradients[k]["worst"]["error"]:
-                            gradients[k] = dict(frame=index, **row)
+                            gradients[k] = dict(**ids, **row)
         if check and mode == "md":
             with md_inference_kernels(False):
                 compare_pose(model, (device, dtype), "kernel", worst_kernel)
@@ -387,7 +415,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                     elif key == "stress":
                         worst_labels[key].update(component="xyz"[k // 3] + "xyz"[k % 3])
         targets.update(tensor_digest(labels.items()).encode())
-        if check and repeats and "failure" not in (gradients or {}):
+        if step and repeats and "failure" not in (gradients or {}):
             if mode == "md":
                 # Measure both configurations on this exact graph. Alternate
                 # the first arm to distribute warm-cache effects across frames.
@@ -399,19 +427,21 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             else:
                 net = _benchmark_copy(model, mode) if mode == "train" else model
                 try:
-                    timings.append(dict(frame=index, **_measure(net, graph, mode, repeats, compact=True, terms=terms)))
+                    timings.append(dict(**ids, **_measure(net, inputs_step, mode, repeats, compact=True, terms=terms)))
                 except NonfiniteTraining as exc:
-                    gradients = dict(frame=index, failure=dict(exc.witness, phase="timing"))
+                    gradients = dict(**ids, failure=dict(exc.witness, phase="timing"))
                     timings.clear()
                 except MutableExecution as exc:
                     if mode != "train":
                         raise
-                    gradients = dict(frame=index, reason=str(exc))
+                    gradients = dict(**ids, reason=str(exc))
                 finally:
                     del net
         count += len(graph["idx_i"])
         atoms += size
         n += 1
+    if pending:
+        raise ValueError("Select a whole number of training batches among the control frames.")
     if not n:
         raise ValueError("Select at least one graph.")
     if not initialized:
@@ -464,7 +494,9 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             result["training_gradients"]["repetitions"] = max(2, repeats)
     if mode == "md":
         result["kernel_witnesses"] = worst_kernel
-    if timings and len(timings) == checked:
+    if train_batch_size > 1:
+        result["train_batch_size"] = train_batch_size
+    if timings and len(timings) * train_batch_size == checked:
         metrics["median_ms"] = median(t["median_ms"] for t in timings)
         if device.type == "cuda":
             metrics["incremental_peak_mib"] = max(t["incremental_peak_mib"] for t in timings)
@@ -510,7 +542,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
            ff_id="FF01", block_backend=None, dtype=None, device=None, weights="inference", test_mode=False,
            symmetry="E(3)", trajectory=None, cutoff=None, graph_radius=None, max_neighbors=None, max_probes=None,
            energy_scale=1., energy_shift=0., repeats=0, mode="frozen", limits=None, reference_device=None,
-           compare_fp64=False, stress=False, loss_weights=None, check_batch=False):
+           compare_fp64=False, stress=False, loss_weights=None, check_batch=False, train_batch_size=1):
     """Assess one fixed design in evaluation mode and return a compact JSON-compatible report.
 
     Accept a model, preset name, YAML file or definition mapping. All requested
@@ -524,6 +556,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     check_batch compares consecutive molecular controls run separately
     and packed together in both orders through the training collator.
     It also differentiates each energy against the other molecule.
+    train_batch_size groups consecutive control frames for the training
+    backward and timer only. Select full batches of molecular graphs.
     graph_radius builds a sparse list on the supplied coordinates before
     conversion. For a Core using the original list this declares its boundary.
     reference_device evaluates a copy of the same tensors on the same
@@ -537,7 +571,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     compare_fp64 replays the largest force discrepancy on two pairs of
     FP64 inputs to distinguish input rounding from execution differences.
     In training it also compares active parameter gradients to repeated
-    FP64 steps on the rounded inputs of every control frame.
+    FP64 steps on the rounded inputs of every control graph or batch.
     stress requests all nine components of the homogeneous strain derivative
     per unit volume for one fully periodic cell per graph.
     mode="md" uses frozen inference kernels and compares the same inputs
@@ -560,6 +594,10 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         raise ValueError("Use E(3) or SE(3).")
     if type(repeats) is not int or repeats < 0 or mode not in ("frozen", "eval", "train", "md"):
         raise ValueError("Use a nonnegative repeat count and frozen, eval, train or md timing.")
+    if type(train_batch_size) is not int or train_batch_size < 1:
+        raise ValueError("Use a positive integer train_batch_size.")
+    if train_batch_size > 1 and (mode != "train" or stress):
+        raise ValueError("Training batches require train mode without stress.")
     if loss_weights is not None:
         if mode != "train":
             raise ValueError("A supervised loss requires train mode.")
@@ -650,6 +688,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
             report["sample"], values = _samples(
                 model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
                 initialized, repeats, mode, reference_device, proof, compare_fp64, observables, loss_weights, check_batch,
+                train_batch_size,
             )
         report["sample"]["control_indices"] = control_indices
         batch = report["sample"].get("batch_check", {})
@@ -725,7 +764,8 @@ def compare_assessments(baseline, candidate):
     a, b = baseline.get("sample", {}), candidate.get("sample", {})
     if a or b:
         for key in ("graphs_sha256", "labels_sha256", "target", "reference_target", "dtype", "input_dtype", "frozen",
-                    "graph_after_geometry", "control_indices", "checked_frames", "mode", "training_loss"):
+                    "graph_after_geometry", "control_indices", "checked_frames", "mode", "training_loss",
+                    "train_batch_size"):
             if a.get(key) != b.get(key):
                 raise ValueError(f"Incompatible assessment samples ({key}).")
         for key in ("mode", "repeats"):
@@ -759,6 +799,8 @@ def add_arguments(subparsers):
     parser.add_argument("--symmetry", choices=("E(3)", "SE(3)"), default="E(3)")
     parser.add_argument("--check-batch", action="store_true",
                         help="compare molecular controls alone and paired in both orders")
+    parser.add_argument("--train-batch-size", type=int, default=1, metavar="N",
+                        help="group control frames in batches of N for force-loss gradients and training time")
     parser.add_argument("--control-frames", nargs="+", type=int, metavar="I",
                         help="limit transformations, device comparisons and timing to these selected frame indices")
     parser.add_argument("--reference-device", help="also compare identical weights at the original pose on this device")
@@ -767,13 +809,13 @@ def add_arguments(subparsers):
     parser.add_argument("--compare-fp64", action="store_true",
                         help="split the worst FP32 force error and check FP64 gradients in train mode")
     parser.add_argument("--baseline", type=Path, help="compare with a saved assessment using the same limits and inputs")
-    parser.add_argument("--trajectory", type=Path, help="NPZ with unwrapped R, z and optional fixed cell")
+    parser.add_argument("--trajectory", type=Path, help="NPZ with unwrapped R, z and optional fixed or time-dependent cell")
     parser.add_argument("--cutoff", type=float, help="which reported atomic boundary to probe")
     parser.add_argument("--graph-radius", type=float, help="build uncapped sparse inputs, declare an external list radius")
     parser.add_argument("--max-probes", type=int, help="probe at most this many crossings, zero counts only")
     parser.add_argument("--max-neighbors", type=int, help="include a cap in the static topology check")
     label_arguments(parser, stress=True)
-    parser.add_argument("--repeats", type=int, default=0, help="enable synchronized per-graph timing")
+    parser.add_argument("--repeats", type=int, default=0, help="enable synchronized measurements per graph or training batch")
     parser.add_argument("--mode", choices=("frozen", "eval", "train", "md"), default="frozen",
                         help="md compares frozen inference with MD kernels enabled and disabled. "
                              "train checks parameter gradients, optionally against --reference-device")
@@ -832,20 +874,23 @@ def _summary(report):
         if "training_loss" in data:
             lines.append(f"  Training loss  weighted MSE in model units {data['training_loss']['mean_square']}")
         if "training_gradients" in data:
+            def location(row):
+                return f"frames {row['frames']}" if "frames" in row else f"frame {row['frame']}"
+
             rows = data["training_gradients"]
             if "failure" in rows:
                 w = rows["failure"]
-                lines.append(f"  Non-finite training {w['kind']} on frame {rows['frame']}  "
+                lines.append(f"  Non-finite training {w['kind']} on {location(rows)}  "
                              f"{w['name']}[{w['index']}] = {w['value']}")
             elif "reason" in rows:
-                lines.append(f"  Training comparison unavailable on frame {rows['frame']}  {rows['reason']}")
+                lines.append(f"  Training comparison unavailable on {location(rows)}  {rows['reason']}")
             else:
                 for key, g in rows.items():
                     if key == "repetitions":
                         continue
                     worst = g["worst"]
-                    lines.append(f"  Training gradient {key}  frame {g['frame']}  {worst['name']}[{worst['index']}]  "
-                                 f"relative L2 on this frame {g['relative_l2']:.5g}")
+                    lines.append(f"  Training gradient {key}  {location(g)}  {worst['name']}[{worst['index']}]  "
+                                 f"relative L2 {g['relative_l2']:.5g}")
         if "fp64_control" in data:
             split = data["fp64_control"]
             lines.append(f"  FP64 residual {split['promoted']:.5g}  input rounding {split['input_rounding']:.5g}  "
@@ -889,7 +934,7 @@ def run(args):
             repeats=args.repeats, mode=args.mode, reference_device=args.reference_device, compare_fp64=args.compare_fp64,
             limits=_limits(args.limit, (*METRICS, *_ACTION_METRICS)), stress=args.stress,
             loss_weights=_limits(args.loss, ("E", "Fa", "stress")) if args.loss else None,
-            check_batch=args.check_batch,
+            check_batch=args.check_batch, train_batch_size=args.train_batch_size,
         )
         if args.baseline:
             baseline = json.loads(args.baseline.read_text(encoding="utf8"))

@@ -23,7 +23,7 @@ angular paths.
        --limit device_dL=1e-4 --json
 
 Use the tolerance appropriate for the objective and parameterization.
-Each control graph gives a step with the original trainable parameters
+By default each control gives a step with the original trainable parameters
 and no optimizer update. The two targets receive the same weights,
 input graph and tables. With ``--stress`` the indicator :math:`s` below
 is one, otherwise it is zero. The probe uses model units, before label
@@ -41,8 +41,8 @@ Forces :math:`F=-\partial_R E` enter this derivative through
 largest :math:`d` over the controls, with :math:`h` on the reference
 device. ``repeat_dL`` takes the first result as :math:`h` and repeats
 on the target device. Inspect ``sample.training_gradients`` for the
-original frame, tensor name, flat index, both entries and
-:math:`\|g-h\|_2/\|h\|_2` on that frame. Budget checks cover the
+original frame or batch, tensor name, flat index, both entries and
+:math:`\|g-h\|_2/\|h\|_2` on that step. Budget checks cover the
 requested probe.
 
 For labelled data, use the weights of the intended training objective.
@@ -70,10 +70,36 @@ fields supplied with ``--loss``. Use ``--stress --loss stress=1`` to
 include the nine strain components. Each selected field needs labels.
 The targets are converted on CPU in FP64 before the cast to model
 input precision. The same loss runs in gradient controls and timings.
-This checks a single-structure backward pass. Batch weighting, optimizer
-updates and training trajectories need separate measurements.
+The default step contains one structure. To test a molecular minibatch
+directly, select a multiple of its size among the control frames.
 
-On each control graph the probe performs ``max(2, repeats)`` target
+.. code-block:: bash
+
+   enerzyme assess my_model.yaml --checkpoint trained.pt --dataset heldout.npz \
+       --frames 160 161 162 163 164 165 166 167 192 193 194 195 196 197 198 199 \
+       --mode train --train-batch-size 8 --device cpu --dtype float32 \
+       --energy-scale std --energy-shift mean --loss E=0.2 --loss Fa=1 \
+       --limit fp64_dL=1e-4 --repeats 3
+
+The two steps above use frames 160–167 and 192–199, respectively.
+The training collator packs consecutive selected controls in dataset
+order. For :math:`B` molecules of sizes :math:`N_b` the objective is
+
+.. math::
+
+   L_*=\frac{w_E}{B}\sum_{b=1}^B (E_b-t_{E,b})^2+
+       \frac{w_F}{3\sum_b N_b}\sum_{b=1}^B\sum_{i=1}^{N_b}
+          \|F_{bi}-t_{F,bi}\|_2^2 .
+
+The force term weights atoms equally even when molecules differ in
+size. The Python keyword is ``train_batch_size``. Gradient witnesses
+and timings include the exact list of ``frames`` for each batch.
+Labels and symmetry checks still use individual graphs. In particular,
+use ``--check-batch`` separately or alongside this option to detect a
+dependence on the other molecule in a pair. Stress steps require a
+single cell. No optimizer update is performed.
+
+On each control graph or batch the probe performs ``max(2, repeats)`` target
 steps and, if requested, one reference step outside the timer. It
 records the worst case, including its zero-based repetition. Repetitions are
 executions of one input. They do not increase the number of independent
@@ -222,6 +248,22 @@ batches of the tapered 2027 model. Median V100 training time per batch
 for the tapered model rose from 11.39 to 11.59 ms. The analytic test
 finds a real loss of curvature. It does not explain these two training
 discrepancies.
+
+The ``assess`` command above can replay the two CPU exceptions. Both
+involved entries of the first query projection. With the same rounded
+inputs, promoting the radial layers alone left a maximum of
+:math:`1.72\times 10^{-4}` over the eight batches of that model.
+Promoting the first attention block alone brought it to
+:math:`3.79\times 10^{-5}`. The control frames used for precision
+selection had accepted ordinary FP32. Reserve fresh batches for
+evaluation even after a policy passes its holdouts.
+
+On a V100, running the same 64 frames of this model through ``assess``
+with three repeats gave :math:`1.84\times10^{-4}` for ``fp64_dL`` on
+individual frames (worst at 165) and :math:`5.83\times10^{-5}` on
+batches of eight (worst at 160–167). The gradient of an average can
+hide an individual discrepancy. Small batches can also exercise
+different reduction schedules.
 
 Isolate the cost of acceleration
 ----------------------------------
