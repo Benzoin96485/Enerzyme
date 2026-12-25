@@ -24,11 +24,18 @@ import torch
 from torch import Tensor
 
 
+def _coordinate(x: Tensor, cutoff: float, cuton: float) -> Tensor:
+    # A learnable cuton must keep its derivative even at zero.
+    if isinstance(cuton, (float, int)) and cuton == 0:
+        return x / cutoff
+    return (x - cuton) / (cutoff - cuton)
+
+
 def scale(cutoff_fn: Callable[[Tensor, Tensor, Tensor], Tensor]):
     def scaled_transition_fn(x: Tensor, cutoff: float, cuton: float=0) -> Tensor:
         zeros = torch.zeros_like(x)
         ones = torch.ones_like(x)
-        x_ = (x - cuton) / (cutoff - cuton)
+        x_ = _coordinate(x, cutoff, cuton)
         kernel = cutoff_fn(x_, zeros, ones)
         return torch.where(x_ > 0, torch.where(x_ < 1, kernel, zeros), ones)
     # A serialized layer resolves its cutoff by the decorated module-level
@@ -102,8 +109,7 @@ def polynomial_p5_transition(x: Tensor, zeros: Tensor, ones: Tensor) -> Tensor:
     return _polynomial_window(x.clamp(0, 1), 5, 3)
 
 
-@scale
-def bump_transition(x_: Tensor, zeros: Tensor, ones: Tensor) -> Tensor:
+def bump_transition(x: Tensor, cutoff: float, cuton: float = 0) -> Tensor:
     """
     Smooth cutoff function that goes from f(x) = 1 to f(x) = 0 in the interval
     from x = 0 to x = cutoff [1].
@@ -118,9 +124,13 @@ def bump_transition(x_: Tensor, zeros: Tensor, ones: Tensor) -> Tensor:
     -----
     [1] Nat. Commun., 2021, 12, 7273.
     """
-    x_ = torch.where((0 < x_) & (x_ < 1), x_, zeros)
-    x2 = x_ ** 2
-    return torch.exp(-x2 / (1 - x2))
+    # Never differentiate exp at a pole. The lower endpoint maps to the
+    # constant argument 0, where the kernel has its exact value 1.
+    u = _coordinate(x, cutoff, cuton)
+    positive = torch.where(u > 0, u, 0.)
+    inside = positive < 1
+    x2 = torch.where(inside, positive, 0.).square()
+    return torch.where(inside, torch.exp(-x2 / (1 - x2)), 0.)
 
 
 def _smooth_transition(x_: Tensor, ones: Tensor) -> Tensor:
@@ -134,17 +144,15 @@ def smooth_transition(x_: Tensor, zeros: Tensor, ones: Tensor) -> Tensor:
     return fm / (fp + fm)
 
 
-@scale
-def cosine_transition(x_: Tensor, zeros: Tensor, ones: Tensor) -> Tensor:
+def cosine_transition(x: Tensor, cutoff: float, cuton: float = 0) -> Tensor:
     """
     Cosine cutoff on the scaled interval ``[0, 1]`` (So3krates / Eq. 17 style).
     For x <= 0 return 1; for x >= 1 return 0; else ``0.5 * (cos(pi * x) + 1)``.
     """
-    return torch.where(
-        x_ <= 0,
-        ones,
-        torch.where(x_ >= 1, zeros, 0.5 * (torch.cos(torch.pi * x_) + 1.0)),
-    )
+    t = _coordinate(x, cutoff, cuton)
+    # A single interval check also fixes the derivatives at the endpoints.
+    value = 0.5 * (torch.cos(torch.pi * t) + 1.0)
+    return torch.where(t > 0, torch.where(t < 1, value, 0.), 1.)
 
 
 def exponential_switch(
@@ -347,7 +355,12 @@ def polynomial_envelope(distance: Tensor, cutoff, exponent: int) -> Tensor:
     """
     if int(exponent) <= 0:
         raise ValueError(f"exponent must be positive, got {exponent}")
-    cutoff_t = torch.as_tensor(cutoff, dtype=distance.dtype, device=distance.device)
+    # Materialize scalar radii on the device. Preserve the tensor division
+    # (including its rounding) and gradients on learned per-edge cutoffs.
+    if isinstance(cutoff, (int, float)):
+        cutoff_t = distance.new_full((), cutoff)
+    else:
+        cutoff_t = torch.as_tensor(cutoff, dtype=distance.dtype, device=distance.device)
     return _polynomial_window((distance / cutoff_t).clamp(max=1), int(exponent), 3)
 
 

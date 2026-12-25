@@ -11,6 +11,10 @@ from .irreps_templates import harmonics, make_spec, radial
 from .lower import lower
 
 
+# The radial offset belongs to the depthwise product even in a split program.
+IMPLICIT_BINDINGS = {"irreps_depthwise": ("offset",)}
+
+
 def _types(tp):
     return list(dict.fromkeys(str(ir) for _, ir in tp.irreps_out))
 

@@ -136,7 +136,7 @@ def _static(model, fields, group, *, assume_spherical_activation=False, permutat
         else:
             checks["gradient_consistency"] = dict(status="certified")
     if verify_rewrites:
-        proof = evidence["rewrites"] = analyze_rewrites(model)
+        proof = evidence["rewrites"] = analyze_rewrites(model, layers=getattr(model, "layer_plan", None))
         try:
             require_rewrites(proof)
         except ValueError as error:

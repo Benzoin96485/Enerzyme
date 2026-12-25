@@ -1,12 +1,42 @@
 """Project one edge basis through independent linear maps."""
 
-from typing import Sequence
+from typing import NamedTuple, Sequence
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
 from .guards import can_inline
+
+
+class WindowedSlice(NamedTuple):
+    """An unevaluated row and output-channel slice of a radial filter bank."""
+
+    rbf: Tensor
+    window: Tensor
+    weight: Tensor
+    bias: Tensor | None
+
+    def materialize(self):
+        return F.linear(self.rbf, self.weight, self.bias) * self.window
+
+    def tiles(self, split):
+        return tuple(self._replace(rbf=x, window=w) for x, w in
+                     zip(split(self.rbf), split(self.window), strict=True))
+
+
+def windowed_slices(layer, ctx, window, width):
+    """Keep the original projection unless every consumer runs complete receiver tiles."""
+    window = window.reshape(-1, 1)
+    if not torch.compiler.is_compiling() and getattr(ctx, "cache", {}).get("tile_radial") is layer:
+        from .mlp import DenseLayer
+
+        if (type(layer) is nn.Linear or (type(layer) is DenseLayer and layer.shallow_ensemble_size == 1
+                and layer.activation_fn is None and not layer._wide_bias)) and can_inline(layer):
+            weights = layer.weight.split(width)
+            biases = layer.bias.split(width) if layer.bias is not None else (None,) * len(weights)
+            return tuple(WindowedSlice(ctx.rbf, window, w, b) for w, b in zip(weights, biases, strict=True))
+    return (layer(ctx.rbf) * window).split(width, dim=-1)
 
 
 def projection_key(layer, source):

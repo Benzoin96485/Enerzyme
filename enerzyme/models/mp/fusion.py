@@ -8,7 +8,7 @@ the same predicates guard against remapping, instrumentation and mixed precision
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 import math
 
@@ -32,6 +32,7 @@ from .nn.radial_projection import project_radial_group, projection_key
 
 
 if TYPE_CHECKING:
+    from .recipe.receivers import ReceiverPlan
     from .recipe.execution import RecipeSearch
 
 
@@ -362,9 +363,12 @@ class LayerPlan:
     recipe_search: "RecipeSearch | None" = field(default=None, repr=False, compare=False)
     projection_fields: tuple[str, ...] = ()
     boundary_projection: bool = False
+    receiver_plan: "ReceiverPlan | None" = field(default=None, repr=False, compare=False)
 
     def describe(self):
-        result = {k: v for k, v in vars(self).items() if k not in ("policy", "signature", "recipe_search")}
+        result = {k: v for k, v in vars(self).items() if k not in ("policy", "signature", "recipe_search", "receiver_plan")}
+        if self.receiver_plan is not None:
+            result["receiver_plan"] = self.receiver_plan.describe()
         if self.recipe_search is not None:
             result["recipe_search"] = self.recipe_search.describe()
         return result
@@ -401,6 +405,9 @@ class LayerPlan:
         return layer(state), None
 
     def prepare(self, model, ctx):
+        if self.receiver_plan is not None:
+            self.receiver_plan.prepare(model, ctx)
+            return
         # Respect the MD edge budget before materializing full-graph projections,
         # including projections selected by a measured recipe plan.
         if self.projections and md_edge_limit(ctx.num_edges):
@@ -599,6 +606,12 @@ def plan_layers(model, *, policy=None):
     """Analyze the actual resolved stack, including field aliases and block schedule."""
     if not isinstance(model, BaseFFCore):
         raise TypeError("A built Enerzyme Core is required")
+    if getattr(policy, "receiver_tile_edges", None) is not None:
+        from .recipe.receivers import ReceiverPlan
+
+        plan = ReceiverPlan(model, policy.receiver_tile_edges, policy.retain_regions)
+        return replace(plan_layers(model), projections=(), projection_fields=(),
+                       boundary_projection=False, receiver_plan=plan)
     source = None
     consumers = []
     groups = []

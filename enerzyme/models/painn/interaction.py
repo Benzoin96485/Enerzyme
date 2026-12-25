@@ -12,6 +12,7 @@ import torch
 from torch import Tensor
 from torch.nn import Module, Sequential
 
+from ..mp.nn.radial_projection import windowed_slices
 from ..mp.basis.envelope import cosine_transition
 from ..mp.block import Block, BlockState
 from ..mp.core import FieldEmbed
@@ -126,8 +127,7 @@ class PaiNNEmbed(FieldEmbed):
         window = ctx.cutoff_values
         if window is None:
             window = cosine_transition(ctx.dist, self.cutoff)
-        filters = self.filter_net(ctx.rbf) * window.reshape(-1, 1)
-        slices = filters.split(3 * self.width, dim=-1)
+        slices = windowed_slices(self.filter_net, ctx, window, 3 * self.width)
         return BlockState(state.scalar, state.equi, slices)
 
 

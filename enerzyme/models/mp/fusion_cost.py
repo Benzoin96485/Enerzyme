@@ -293,8 +293,17 @@ class FusionPolicy:
 
     def __init__(
         self, profile=None, *, expected_calls=1, workspace_bytes=32 * 1024**2, max_variants=None,
-        algebra=None, search_strategy=None,
+        algebra=None, search_strategy=None, receiver_tile_edges=None, retain_regions=(),
     ):
+        self.receiver_tile_edges = receiver_tile_edges
+        if receiver_tile_edges is not None:
+            _positive(receiver_tile_edges, "receiver_tile_edges")
+            if profile is not None or max_variants is not None or algebra or search_strategy:
+                raise ValueError("A receiver schedule and a measured fusion search are separate plans.")
+        if (not isinstance(retain_regions, (list, tuple)) or any(type(k) is not int or k < 0 for k in retain_regions)
+                or len(set(retain_regions)) != len(retain_regions) or (retain_regions and receiver_tile_edges is None)):
+            raise ValueError("Use distinct nonnegative retain_regions with receiver_tile_edges.")
+        self.retain_regions = tuple(retain_regions)
         self.expected_calls = _positive(expected_calls, "expected_calls")
         self.workspace_bytes = _positive(workspace_bytes, "workspace_bytes")
         if isinstance(profile, (str, Path)):

@@ -11,6 +11,8 @@ from enerzyme.models.layers.electrostatics import (
 )
 from enerzyme.models.layers.reduce import EnergyReduceLayer
 from enerzyme.models.mp.basis.envelope import (
+    bump_transition,
+    cosine_transition,
     c3_cutoff_envelope,
     facto_pair_window,
     facto_polynomial_cutoff,
@@ -315,3 +317,26 @@ def test_centered_shared_bias_derivative_matches_analytic_projection():
         * affine.scales["Qa"][z].detach().double()
     ).sum()
     torch.testing.assert_close(grad[1].double(), expected, atol=1e-9, rtol=0)
+
+
+@pytest.mark.parametrize("transition", [bump_transition, cosine_transition])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("start", [0., .75])
+def test_scaled_window_endpoints_and_poles(transition, dtype, start):
+    # Test strict endpoint derivatives and a tensor cuton with value zero.
+    # One value lies at the pole of the unmasked bump on the negative side.
+    distance = torch.tensor([2 * start - 5, -.1, start, 1.3, 4.5, 5., 5.1], dtype=dtype, requires_grad=True)
+    cuton = torch.tensor(start, dtype=dtype, requires_grad=True)
+
+    def evaluate(c):
+        value = transition(distance, 5., c)
+        dx, = torch.autograd.grad(value.sum(), distance, create_graph=True)
+        ddx, = torch.autograd.grad(dx.sum(), distance)
+        return torch.stack((value, dx, ddx))
+
+    result = evaluate(start)
+    torch.testing.assert_close(evaluate(cuton), result, atol=0, rtol=0)
+    assert result[0].tolist()[:3] == [1.] * 3 and result[0].tolist()[-2:] == [0.] * 2
+    assert (result[1:, [0, 1, 2, 5, 6]] == 0).all() and torch.isfinite(result).all()
+    dt, = torch.autograd.grad(transition(distance, 5., cuton).sum(), cuton)
+    torch.testing.assert_close(dt, (result[1] * (distance - 5.) / (5. - start)).sum())
