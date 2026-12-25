@@ -24,29 +24,90 @@ def _cast(tree, dtype):
     return tree_map(convert, tree)
 
 
-def _wide_call(module, data, ctx):
-    fields = {k: _cast(getattr(ctx, k), torch.float64) for k in module.precision_fields}
-    ctx = replace(ctx, **fields)
+def _wide_call(module, data, ctx, contexts):
+    fields = module.precision_fields
+    keys = getattr(module, "precision_cache_inputs", None)
+    if keys is None:
+        ctx = replace(ctx, **{k: _cast(getattr(ctx, k), torch.float64) for k in fields})
+    else:
+        # Rebuild floating geometry and projections inside the interval.
+        # Only declared discrete inputs cross from the original cache.
+        key = fields, keys
+        if key not in contexts:
+            cache = {k: ctx.cache[k] for k in keys if k in ctx.cache}
+            contexts[key] = replace(ctx, cache=cache, **{k: _cast(getattr(ctx, k), torch.float64) for k in fields})
+        ctx = contexts[key]
+    return _call_double(module, data, ctx)
+
+
+def _call_double(module, *args):
+    # Cast live coefficients on the tape. Tied parameters keep one leaf
+    # and the selected plan owns no copy of the weights.
     params = {
         name: value.double()
-        for name, value in module.named_parameters()
+        for name, value in (*module.named_parameters(), *module.named_buffers())
         if value.is_floating_point()
     }
-    params.update(
-        {
-            name: value.double()
-            for name, value in module.named_buffers()
-            if value.is_floating_point()
-        }
+    return torch.func.functional_call(module, params, args)
+
+
+def _radial_prefix(model):
+    """Require a closed distance, strict selection and radial basis chain."""
+    from ..layers.rbf import BesselRBFLayer, GaussianRBFLayer, ExpNormalSmearing, SmoothBesselRBFLayer
+    from .fusion import direct_range, _plain
+
+    if len(model.pre_sequence) < 3 or not direct_range(model):
+        return False
+    distance, ranges, basis = model.pre_sequence[0], model.pre_sequence[1], model.pre_sequence[2]
+    return (
+        distance._with_vector
+        and distance._name_mapping["Dij"] == "Dij_lr"
+        and type(basis) in (BesselRBFLayer, GaussianRBFLayer, ExpNormalSmearing, SmoothBesselRBFLayer)
+        and _plain(basis, "get_rbf", "_get_rbf", "_cutoff_column")
+        and _plain_stage(basis)
+        and all(unconditional(layer) for layer in (distance, ranges, basis))
+        and all(k == v for k, v in basis._name_mapping.items())
+        and ("cutoff_values_sr" not in basis._input_fields or ranges.cutoff_fn is not None)
+        and not hasattr(model, "_precision_after_geometry")
+        and ranges.cutoff_sr == basis.cutoff_sr
     )
-    # Keep differentiable casts to the actual parameters, including mixed
-    # force-loss derivatives. Never store converted weights in the plan.
-    return torch.func.functional_call(module, params, (data, ctx))
+
+
+def execute_radial_prefix(model, data, edges=None):
+    """Keep the original neighbor mask and widen only the selected geometry."""
+    distance, ranges, basis = model.pre_sequence[0], model.pre_sequence[1], model.pre_sequence[2]
+    if torch.compiler.is_compiling():
+        # The selected path bypasses the range module after choosing the
+        # neighbors. A hook added since planning must never be skipped.
+        torch._assert(not (has_hooks(distance) or has_hooks(ranges) or has_hooks(basis)),
+                      "The radial precision prefix changed after selection.")
+    elif not _radial_prefix(model):
+        raise ValueError("The radial precision prefix changed after selection.")
+    positions = data["Ra"]
+    if positions.dtype not in (torch.float32, torch.float64) or torch.is_autocast_enabled(positions.device.type):
+        raise ValueError("A radial precision span requires FP32 or FP64 without autocast.")
+    state = distance(data)
+    i, j = state["idx_i"], state["idx_j"]
+    if edges is None:
+        edges = ranges._edge_indices(state["Dij_lr"], i, j, state["vij_lr"], positions)
+    # Recompute the subtraction itself. Widening a rounded displacement
+    # leaves the original input to the distance and basis derivatives.
+    offsets = data.get("offsets")
+    short = dict(idx_i_sr=i.index_select(0, edges), idx_j_sr=j.index_select(0, edges))
+    wide = distance.get_output(positions.double(), short["idx_i_sr"], short["idx_j_sr"],
+                               offsets.index_select(0, edges).double() if offsets is not None else None)
+    short.update(Dij_sr=wide["Dij"], vij_sr=wide["vij"])
+    if ranges.cutoff_fn is not None:
+        short["cutoff_values_sr"] = ranges.cutoff_fn(wide["Dij"], ranges.cutoff_sr, ranges.cuton)
+    short = _call_double(basis, short)
+    state.update(_cast(short, state["Dij_lr"].dtype))
+    return state
 
 
 def execute_span(model, inputs, ctx):
     """Keep internal activations wide. Side exits, including taps, stay public."""
     first, last = model._precision_steps
+    contexts = {}
     dtype = inputs[model.node_field].dtype
     if dtype not in (torch.float32, torch.float64) or torch.is_autocast_enabled(
         inputs[model.node_field].device.type
@@ -57,7 +118,7 @@ def execute_span(model, inputs, ctx):
         for field in model.embed.input_fields:
             if field in data:
                 data[field] = _cast(data[field], torch.float64)
-        state = _wide_call(model.embed, data, ctx)
+        state = _wide_call(model.embed, data, ctx, contexts)
     else:
         state = model.embed(inputs, ctx)
 
@@ -71,7 +132,7 @@ def execute_span(model, inputs, ctx):
             if first <= pos <= last:
                 if first == pos:
                     state = _cast(state, torch.float64)
-                state = _wide_call(block, state, ctx)
+                state = _wide_call(block, state, ctx, contexts)
             else:
                 state = block(state, ctx)
         if pos == last:
@@ -109,6 +170,7 @@ class CoreRegion:
     operations: tuple[str, ...]
     steps: tuple[int, int] | None = None
     provider: int | None = None
+    radial: bool = False
     projection: str | None = None
     prefix: CoreRegion | None = None
 
@@ -129,7 +191,9 @@ class CoreRegion:
     def install(self, model):
         if self.prefix is not None:
             self.prefix.install(model)
-        if self.provider is not None:
+        if self.radial:
+            model._precision_radial = True
+        elif self.provider is not None:
             layer = model.pre_sequence[self.provider]
             layer.bind_precision_path(
                 tuple(op.split(".", 2)[2] for op in self.operations)
@@ -161,6 +225,8 @@ def core_regions(model):
     if (
         not isinstance(model, ComposableCore)
         or getattr(model, "precision_spans", None)
+        or getattr(model.embed, "edge_only", False)
+        or getattr(model, "_match_training_dropout", False)
         or not can_inline(model)
         or not _plain_stage(model.head)
         or "get_output" in vars(model)
@@ -193,6 +259,14 @@ def core_regions(model):
         getattr(m, "precision_fields", None) is not None and _plain_stage(m)
         for m in stages
     ]
+    # A typed interaction with its own cache can consume a separately
+    # rounded radial prefix. The atom embedding remains at model precision.
+    radial = None
+    if (len(valid) > 1 and valid[1] and hasattr(stages[1], "precision_cache_inputs")
+            and _radial_prefix(model)):
+        radial = CoreRegion(("pre_sequence.0.distance", "pre_sequence.1.cutoff", "pre_sequence.2.rbf"),
+                            provider=2, radial=True)
+        yield radial
     counts = Counter(model.schedule)
     for pos, index in enumerate(model.schedule, 1):
         if not valid[pos] or counts[index] != 1:
@@ -212,6 +286,8 @@ def core_regions(model):
                 break
             region = CoreRegion(tuple(names[start : stop + 1]), (start, stop))
             yield region
+            if start == 1 and radial is not None:
+                yield replace(region, prefix=radial)
             # The preprocessor has its own public outputs. A second span
             # can start at the embedding, after the explicit round trip.
             if start == 0:

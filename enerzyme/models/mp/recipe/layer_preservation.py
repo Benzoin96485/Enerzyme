@@ -105,7 +105,8 @@ def validate(core, layers, static):
     if layers.window_source is not None or layers.window_consumers:
         result["window"] = _window(core, layers)
     if layers.projections or layers.projection_fields or layers.boundary_projection:
-        _require(getattr(core, "_precision_steps", None) is None, "Projection crosses a precision boundary.")
+        _require(getattr(core, "_precision_steps", None) is None and not getattr(core, "_precision_radial", False),
+                 "Projection crosses a precision boundary.")
         if layers.boundary_projection:
             result["prefix"] = _prefix(core, layers)
         else:

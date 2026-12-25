@@ -598,6 +598,10 @@ def forward_with_coordinate_gradients(core, inputs: Dict[str, Any], edges=None, 
         for pos, layer in enumerate(stages):
             if getattr(layer, "_uses_prepared_topology", False):
                 stages[pos] = partial(layer._forward, extra_inputs={"_prepared_topology": topology})
+    if getattr(core, "_precision_radial", False):
+        from ..mp.precision_core import execute_radial_prefix
+
+        stages[:3] = [partial(execute_radial_prefix, core, edges=edges)]
     if core_stage is None:
         core_stage = core._forward if topology is None else partial(
             core._forward, extra_inputs={"_prepared_topology": topology}

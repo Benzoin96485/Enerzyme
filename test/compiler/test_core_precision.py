@@ -288,3 +288,157 @@ def test_shared_precision_option_in_named_preset_overrides():
     assert not hasattr(build("schnet", layers, params), "precision_spans")
     with pytest.raises(ValueError, match="invalid core_params"):
         with_core_params("schnet", layers, dict(precision_span=[["steps.0"]]))
+
+
+_RADIUS = ["pre_sequence.0.distance", "pre_sequence.1.cutoff", "pre_sequence.2.rbf"]
+
+
+def _recipe_example(name):
+    from pathlib import Path
+    from enerzyme.certification import load_model
+
+    path = Path(__file__).resolve().parents[2] / "enerzyme/config/recipes" / (name + ".yaml")
+    model = load_model(path, init_seed=49, dtype=torch.float32).train()
+    return compile_layers(model, enabled=False)
+
+
+def _recipe_graph():
+    from enerzyme.certification import molecular_graph
+
+    data = molecular_graph(dict(Za=[6, 1, 8, 7], Ra=[[.4, .1, -.6], [.1, .6, .4],
+                                                     [-.2, -.3, .1], [8., 3., 2.1]]))
+    data["Ra"] = data["Ra"].float().requires_grad_()
+    data["offsets"] = data["offsets"].float()
+    data["offsets"][1::2, 1] = .178
+    return data
+
+
+def test_execution_settings_replay_precision_with_default_pipeline():
+    from pathlib import Path
+    import yaml
+    from enerzyme.certification import load_model
+
+    config = dict(architecture="schnet", build_params=dict(precision_spans=[["steps.0.message.pre"]]))
+    model = load_model(config, init_seed=49)
+    assert model.precision_spans == (("steps.0.message.pre",),)
+    assert tuple(model.state_dict()) == tuple(load_model("schnet", init_seed=49).state_dict())
+
+    path = Path(__file__).resolve().parents[2] / "enerzyme/config/recipes/vector.yaml"
+    recipe = yaml.safe_load(path.read_text())
+    options = dict(recipe=recipe, cutoff_sr=recipe["cutoff"], dim_embedding=recipe["channels"],
+                   num_rbf=recipe["num_rbf"], max_Za=94, precision_spans=[_RADIUS, ["steps.0"]])
+    from_config = load_model(dict(architecture="recipe", build_params=options), init_seed=49).train()
+    manual = _recipe_example("vector")
+    bind_precision_spans(manual, [_RADIUS, ["steps.0"]])
+    assert from_config.precision_spans == manual.precision_spans
+    torch.testing.assert_close(from_config(_recipe_graph())["Fa"], manual(_recipe_graph())["Fa"])
+
+
+def test_recipe_prefix_keeps_pair_membership_even_when_wide_norm_disagrees():
+    from enerzyme.models.mp.precision_core import execute_radial_prefix
+
+    model = _recipe_example("vector")
+    bind_precision_spans(model, [_RADIUS])
+    data = _recipe_graph()
+    # The second coordinate rounds the FP32 norm to exactly 5.
+    pair = torch.tensor([3., 4., 0.])
+    pair[1] = pair[1].nextafter(torch.tensor(0.))
+    assert pair.norm() == 5. and pair.double().norm() < 5.
+    data["Ra"].detach()[1] = pair
+    data["Ra"].detach()[0] = 0
+    original = model.pre_sequence[1](model.pre_sequence[0](data))
+    trial = execute_radial_prefix(model, data)
+    assert not ((trial["idx_i_sr"] == 0) & (trial["idx_j_sr"] == 1)).any()
+    assert trial["Ra"] is data["Ra"]
+    for key in ("idx_i_sr", "idx_j_sr"):
+        assert torch.equal(original[key], trial[key])
+    edges = (original["Dij_lr"] < 5.).nonzero().flatten()
+    displacement = (data["Ra"].double()[trial["idx_j_sr"]] - data["Ra"].double()[trial["idx_i_sr"]]
+                    + data["offsets"][edges].double())
+    for name in ("vij_sr", "Dij_sr", "cutoff_values_sr", "rbf"):
+        if name in trial:
+            assert trial[name].dtype == torch.float32
+    torch.testing.assert_close(trial["vij_sr"], displacement.float(), rtol=0., atol=0.)
+    torch.testing.assert_close(trial["Dij_sr"], displacement.norm(dim=-1).float(), rtol=0., atol=0.)
+    with torch.autocast("cpu"), pytest.raises(ValueError, match="autocast"):
+        model(data)
+    hook = model.pre_sequence[1].register_forward_hook(lambda *a: None)
+    try:
+        with pytest.raises(ValueError, match="changed after selection"):
+            model(data)
+    finally:
+        hook.remove()
+
+
+@pytest.mark.parametrize("name", ["vector", "weighted_paths", "species_filter"])
+def test_recipe_spans_share_only_within_the_same_precision(name):
+    from enerzyme.models.mp.calibration import _copy_model, _step_timer
+
+    model = _recipe_example(name)
+    data = _recipe_graph()
+    data["Fa"] = torch.sin(data["Ra"].detach())
+    step = _step_timer(data, False, loss_weights={"Fa": 1.})
+    reference = step(_copy_model(model).double(), promote=True)[2]
+    state = tuple(model.state_dict())
+    plans = list(core_regions(model))
+    assert any(region.radial for region in plans)
+    assert any(region.prefix for region in plans)
+    if len(model.schedule) > 1:
+        assert model.schedule[0] == model.schedule[1]
+        assert any(region.steps == (2, 2) for region in plans)
+    for region in plans:
+        trial = _copy_model(model)
+        parameters = tuple(id(p) for p in trial.parameters())
+        bind_precision_spans(trial, region.spans)
+        assert tuple(trial.state_dict()) == state
+        outputs, gradients = step(trial)[2]
+        assert set(outputs) == set(reference[0]) and set(gradients) == set(reference[1])
+        for x in (*outputs.values(), *gradients.values()):
+            assert x.isfinite().all() and x.dtype == torch.float32
+        assert tuple(id(p) for p in trial.parameters()) == parameters
+        actual = step(trial.double(), promote=True)[2]
+        torch.testing.assert_close(actual, reference, rtol=1e-10, atol=1e-10)
+
+
+def test_recipe_radial_span_guards_instrumentation_and_mutable_stages():
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+    assert not list(core_regions(_recipe_example("moment_normalization")))
+    net = _recipe_example("vector")
+    bind_precision_spans(net, [_RADIUS, ["steps.0"]])
+    compile_layers(net)
+    assert not net.layer_plan.projections and not net.layer_plan.window_consumers
+    with pytest.raises(ValueError, match="precision"):
+        compile_layers(net, policy=FusionPolicy(receiver_tile_edges=2))
+    net = _recipe_example("vector")
+    net.pre_sequence[2].reset_field_name(rbf="custom")
+    with pytest.raises(ValueError, match="precision_spans"):
+        bind_precision_spans(net, [_RADIUS])
+
+
+def test_recipe_wide_geometry_and_shared_block_survive_compiled_force_loss():
+    from enerzyme.models.layers.compiled_grad import _prepare_radius_graph, forward_with_coordinate_gradients
+
+    net = _recipe_example("vector")
+    bind_precision_spans(net, [_RADIUS, ["steps.0"]])
+
+    def step(compiled):
+        data = _recipe_graph()
+        net.zero_grad(set_to_none=True)
+        if compiled:
+            edges, topology = _prepare_radius_graph(net, data)
+            fn = torch.compile(forward_with_coordinate_gradients, backend="eager", fullgraph=True)
+            out = fn(net, data, edges, topology)
+        else:
+            out = net(data)
+        (out["E"].square().mean() + out["Fa"].square().mean()).backward()
+        return out["E"], out["Fa"], {k: p.grad for k, p in net.named_parameters()}
+
+    torch.testing.assert_close(step(False), step(True), atol=5.e-6, rtol=5.e-5)
+    from torch._dynamo.exc import TorchRuntimeError
+    hook = net.pre_sequence[1].register_forward_hook(lambda *a: None)
+    try:
+        with pytest.raises((AssertionError, TorchRuntimeError), match="Replaced force coordinates|prefix changed after selection"):
+            step(True)
+    finally:
+        hook.remove()

@@ -11,6 +11,35 @@ from enerzyme.diagnostics.numerics import _select, compare, diagnose
 from ..recipes.test_recipe import HERE, full_model
 
 
+def test_cpu_observation_owns_the_preceding_values():
+    from enerzyme.models.mp.calibration import _snapshot
+
+    model = torch.nn.Linear(1, 2)
+    out = {"E": torch.ones(2)}
+    model.bias.grad = torch.ones(2)
+    values, grads = _snapshot(model, out)
+    model.bias.grad.zero_()
+    out["E"].zero_()
+    assert values["E"].eq(1).all() and grads["bias"].eq(1).all()
+
+
+def test_training_control_keeps_rebuilt_tables_at_the_stored_values():
+    from enerzyme.models.mp.precision_tables import _control_double
+
+    class Rebuilding(torch.nn.Linear):
+        def _apply(self, fn, recurse=True):
+            super()._apply(fn, recurse)
+            self.table = torch.tensor([1. / 3], dtype=self.weight.dtype)
+            return self
+
+    net = Rebuilding(1, 1)
+    net.register_buffer("table", torch.tensor([1. / 3], dtype=torch.float), persistent=False)
+    high, restored, _ = _control_double(net)
+    assert restored == ["table"]
+    assert high.table.item() == net.table.item() != 1. / 3
+    assert high.training and high.weight.dtype == high.table.dtype == torch.double
+
+
 def test_locate_small_gradient_hidden_by_tensor_peak():
     a = torch.tensor([[1e6, 0.01], [0.0, 0.0]])
     b = torch.tensor([[1e6, -0.01], [0.0, 1e-7]])
@@ -109,7 +138,7 @@ def test_unstable_repeats_reject_an_initially_matching_trial(monkeypatch, arm, r
         ):
             count += 1
             if count == 3:
-                out = dict(out, E=out["E"] + 1.0)
+                out = dict(out, E=out["E"] + (5e-7 * (1 + out["E"].abs()) if arm == "float64" else 1.0))
         return original(net, out)
 
     monkeypatch.setattr(calibration, "_snapshot", drift)
@@ -118,6 +147,7 @@ def test_unstable_repeats_reject_an_initially_matching_trial(monkeypatch, arm, r
     assert not report["records"]
     (row,) = report["skipped"]
     assert row["reason"] == reason
+    assert report["float64_controls"]["tolerance"] == 1e-8
     control = (
         row["candidate_controls"] if arm == "trial" else report["float64_controls"]
     )

@@ -10,10 +10,13 @@ import numpy as np
 import torch
 import yaml
 
-from enerzyme.models.mp.calibration import _loss_weights, _step_timer, calibrate_layers, compare_snapshots
-from enerzyme.models.mp.fusion import compile_layers, supports_recipe_search
+from enerzyme.models.mp.calibration import (
+    _double_snapshot, _loss_weights, _step_timer, _unselected, calibrate_layers, compare_snapshots,
+)
+from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.fusion_cost import DEFAULT_MAX_VARIANTS, FORMAT, SEARCH_STRATEGIES, FusionPolicy, trace_fusions
 from enerzyme.models.mp.precision_identity import numerical_target
+from enerzyme.models.mp.precision_tables import _control_double
 from enerzyme.certification.frames import frames
 from enerzyme.certification.cli import _limits
 from enerzyme.certification.inputs import _load_checkpoint, tensor_digest
@@ -67,7 +70,7 @@ def _validation_inputs(args, model, dtype, targets):
         yield "holdout_seeds", seed, role_probe_inputs(model, _transfer(sample, args.device, dtype))
 
 
-def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None):
+def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None, reference="native"):
     """Use the installed policy on a new geometry, without adding evidence to it."""
 
     device = batch["Ra"].device
@@ -75,23 +78,28 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None)
         tolerance = 1e-8 if batch["Ra"].dtype == torch.float64 else 1e-4
     step = _step_timer(batch, False, total_peak=True, loss_weights=loss_weights)
     failures, errors = {}, {}
+    wide = {}
+    gold = None
 
     def verify(left, right, route, index):
-        check = compare_snapshots(left, right, tolerance, details=False)
+        limit = min(tolerance, 1.e-8) if route == "float64_repeat" else tolerance
+        check = compare_snapshots(left, right, limit, details=False)
+        if route in ("float64_repeat", "plain_vs_float64", "candidate_vs_float64"):
+            summary = wide.setdefault(route, dict(tolerance=limit))
+            for key in ("outputs_elementwise", "gradients_elementwise"):
+                if key in check["errors"]:
+                    summary[key] = max(summary.get(key, 0.), check["errors"][key])
         if not check["verified"] and route not in failures:
             failures[route] = dict(step=index, errors=check["errors"])
         if route == "vs_plain":
             for key, value in check["errors"].items():
                 errors[key] = max(value, errors.get(key, 0.)) if isinstance(value, (int, float)) else value
 
-    def run(active, reference=None):
-        # Calibration works on a copy. The caller may have no installed plan yet.
-        if not active and supports_recipe_search(model, algebra=policy.algebra):
-            compile_layers(model, policy=FusionPolicy(
-                max_variants=policy.max_variants, algebra=policy.algebra, search_strategy=policy.search_strategy,
-            ))
+    def run(active, plain=None):
+        if active:
+            compile_layers(model, policy=policy)
         else:
-            compile_layers(model, enabled=active, policy=policy if active else None)
+            _unselected(model, policy)
         for _ in range(3):
             step(model, check=False)
         times, peak = [], 0
@@ -104,10 +112,20 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None)
             else:
                 verify(first, observation, "candidate" if active else "reference", i)
             if active:
-                verify(reference, observation, "vs_plain", i)
+                verify(plain, observation, "vs_plain", i)
+            if gold is not None:
+                verify(gold, _double_snapshot(observation), "candidate_vs_float64" if active else "plain_vs_float64", i)
         return median(times), peak / 2**20 if device.type == "cuda" else None, first
 
     with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
+        if reference == "float64":
+            # Both timed arms can agree while sharing the same FP32 error.
+            # Build and release this independent control outside both timers.
+            high = _unselected(_control_double(model)[0], policy)
+            gold = step(high, promote=True)[2]
+            for i in (1, 2):
+                verify(gold, step(high, promote=True)[2], "float64_repeat", i)
+            del high
         ref, ref_peak, base = run(False)
         duration, peak, _ = run(True, base)
         with trace_fusions() as events:
@@ -119,6 +137,7 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None)
         auto_peak_mib=peak,
         verified=not failures,
         checked_steps=repeats,
+        **({"float64_controls": wide} if wide else {}),
         failures=failures,
         errors=errors,
         abs_error_vs_plain={k: errors.get(k) for k in ("E", "Fa")},
@@ -139,22 +158,25 @@ def _replay(model, batch, policy, repeats, *, tolerance=None, loss_weights=None)
     )
 
 
-def _guard_recipe_replay(records, trials):
-    """Disable this model's graph search if its selected graph failed replay.
+def _guard_replay(records, trials):
+    """Veto selected rules for this model when their joint replay fails.
 
-    A runner-up also lacks evidence on the failing geometry. Keep timings
-    for inspection but do not silently dispatch another graph instead.
+    A failing composite step cannot identify a single guilty rewrite.
+    Timings stay visible, including runners-up with no independent evidence.
     """
-    failed = [
-        label for label, replay in trials.items()
-        if not replay["verified"] and any(
-            item["selected"] and item["rule"] == "recipe_contractions" for item in replay["choices"]
-        )
-    ]
-    if failed:
-        for row in records:
-            if row["workload"]["rule"] == "recipe_contractions":
-                row.update(verified=False, failed_replays=failed)
+    failed, by_rule = [], {}
+    for label, replay in trials.items():
+        if replay["verified"]:
+            continue
+        selected = {e["rule"] for e in replay["choices"] if e["selected"]}
+        if selected:
+            failed.append(label)
+        for rule in selected:
+            by_rule.setdefault(rule, []).append(label)
+    for row in records:
+        labels = by_rule.get(row["workload"]["rule"])
+        if labels:
+            row.update(verified=False, failed_replays=labels)
     return failed
 
 
@@ -442,7 +464,8 @@ def _run(parser, args):
         report["records"].extend(result["records"])
         report["skipped"].extend(result["skipped"])
         report["tolerance"] = result["tolerance"]
-        replay_options = dict(repeats=args.repeats, tolerance=result["tolerance"], loss_weights=weights)
+        replay_options = dict(repeats=args.repeats, tolerance=result["tolerance"], loss_weights=weights,
+                              reference=args.reference)
         if args.replay:
             replay = _replay(model, batch, policy, **replay_options)
             report.setdefault("replay", {})[name] = replay
@@ -458,9 +481,9 @@ def _run(parser, args):
         for group in ("holdout", "holdout_seeds"):
             for key, trial in report.get(group, {}).get(name, {}).items():
                 checks[f"{group}.{key}"] = trial
-        failed = _guard_recipe_replay(result["records"], checks)
+        failed = _guard_replay(result["records"], checks)
         if failed:
-            print(name, "disabled recipe candidates after failed verification on", ", ".join(failed))
+            print(name, "disabled selected rules after failed verification on", ", ".join(failed))
         del model
     args.out.write_text(json.dumps(report, allow_nan=False, indent=2) + "\n")
 

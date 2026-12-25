@@ -265,7 +265,13 @@ class BaseFFCore(BaseFFModule):
         projection = None
         boundary = getattr(self, "_precision_after_geometry", None)
         coordinates = net_input["Ra"] if boundary is not None else None
-        for layer in self.pre_sequence:
+        stages = self.pre_sequence
+        if getattr(self, "_precision_radial", False):
+            from ..mp.precision_core import execute_radial_prefix
+
+            net_input = execute_radial_prefix(self, net_input)
+            stages = tuple(stages)[3:]
+        for layer in stages:
             if layer.test_only and not self.test_mode:
                 continue
             elif layer.test_exclude and self.test_mode:

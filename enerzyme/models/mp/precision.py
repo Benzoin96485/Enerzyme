@@ -14,6 +14,7 @@ from ..layers.electrostatics import ChargeConservationLayer
 from ..layers.reduce import EdgeEnergyReduceLayer, EnergyReduceLayer
 from .calibration import (
     _copy_model,
+    _double_snapshot,
     _force_step,
     _loss_weights,
     _split_labels,
@@ -26,6 +27,7 @@ from .calibration import (
 from .fusion import _plain, compile_layers
 from .fusion_cost import DEFAULT_MAX_VARIANTS, program_signature, target, variant_limit
 from .precision_regions import affine_sources, bind_affines, unconditional
+from .precision_tables import _control_double
 from .precision_core import BoundaryTrace, boundary_errors, core_regions, order_regions
 
 
@@ -215,15 +217,10 @@ class _Probe:
         layout = {k: (v.shape, v.dtype) for k, v in out.items() if torch.is_tensor(v)}
         snapshot = _snapshot(net, out, extra_outputs=("Ea", "Qa", "Q"))
         gradients = {k: (v.shape, v.dtype) for k, v in snapshot[1].items()}
-        # CPU buffers can be updated in place by a subsequent call.
-        if self.device.type == "cpu":
-            snapshot = tuple(
-                {k: v.clone() for k, v in group.items()} for group in snapshot
-            )
         return snapshot, (layout, gradients)
 
     def reference(self):
-        high = _copy_model(self.net).double()
+        high = _control_double(self.net)[0]
         first, _ = self.step(high, True)
         if any(
             x.dtype != torch.float64
@@ -251,7 +248,7 @@ class _Probe:
                 captured = trace.finish()
             return values, captured
 
-        high, reference = traced(_copy_model(self.net).double(), True)
+        high, reference = traced(_control_double(self.net)[0], True)
         if not _check(gold, high, min(1e-8, self.tolerance))["verified"]:
             return None
         measured, actual = traced(_install(_copy_model(self.net), plan), False)
@@ -285,10 +282,7 @@ class _Probe:
                 repeats.append(_check(first, values, self.tolerance))
             else:
                 first = values
-            promoted = tuple(
-                {k: x.double() if x.is_floating_point() else x for k, x in part.items()}
-                for part in values
-            )
+            promoted = _double_snapshot(values)
             check = _check(gold, promoted, self.tolerance)
             accuracy.append(check)
             if self.hotspot is None and not plan:

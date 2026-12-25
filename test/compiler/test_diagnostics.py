@@ -294,6 +294,11 @@ def test_supervised_calibration_uses_matching_labels_for_precision_timing_and_re
     assert result["edge_controls"]["training_loss"] == result["precision"]["schnet"]["training_loss"] == loss
     assert result["precision"]["schnet"]["calibration_frames"] == [2, 1, 0]
     assert result["holdout"]["schnet"]["3"]["verified"] and result["replay"]["schnet"]["verified"]
+    for check in (result["holdout"]["schnet"]["3"], result["replay"]["schnet"]):
+        controls = check["float64_controls"]
+        assert controls["float64_repeat"]["tolerance"] == 1e-8
+        for key in ("plain_vs_float64", "candidate_vs_float64"):
+            assert controls[key]["gradients_elementwise"] <= controls[key]["tolerance"] == .005
     assert seen == {(True, k, t) for k in range(1, 5) for t in [torch.float, torch.double]}
 
 

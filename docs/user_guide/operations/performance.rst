@@ -209,6 +209,102 @@ optimizer keep their original precision. These choices depend on
 the model and the workload. Check ``evidence["selected"]`` on your target
 before using a measured example. Use FP32 without autocast for replay.
 
+**Keep graph construction separate from a precision decision**
+
+A standalone recipe with self-contained blocks can widen a contiguous
+run of interactions. ``steps.0`` means the first scheduled call, even if
+the same weights appear at later steps. The widened calls share a
+private cache for floating geometry and radial projections. Only declared
+discrete inputs such as atom types enter from the ordinary cache.
+The compiler skips blocks that require a separate frame or triplet
+list, stochastic execution or mutable statistics.
+
+For a supported distance, range and radial basis prefix, one can also
+widen the geometry **after** the usual neighbor selection. For example,
+a model using the default layer list can set the following execution
+option alongside its other ``build_params``. A ``Core`` layer's explicit
+``params.precision_spans`` takes precedence. In a standalone recipe file
+keep these execution options outside the operator definitions. Use
+``compile_precision`` on the resulting model or place the program under
+``build_params.recipe`` in a Modelhub entry.
+
+.. code-block:: yaml
+
+   precision_spans:
+     - [pre_sequence.0.distance, pre_sequence.1.cutoff, pre_sequence.2.rbf]
+     - [steps.0]
+
+Write :math:`p` for model precision and :math:`s_{ij}` for the periodic
+translation. For each edge already selected in precision :math:`p`,
+the first interval computes
+
+.. math::
+
+   v^*_{ij} &= \mathrm{fp64}(R_j)-\mathrm{fp64}(R_i)
+                +\mathrm{fp64}(s_{ij}), \qquad r^*_{ij}=\|v^*_{ij}\|_2, \\
+   h_{ij} &= \mathrm{round}_p\left(v^*_{ij},r^*_{ij},w(r^*_{ij}),b(r^*_{ij})\right).
+
+Here :math:`b` is the configured radial basis, including its own envelope
+when applicable. The optional second interval consumes the rounded
+fields and returns its state in model precision. This cannot restore
+digits lost in the input or recover a pair rejected at the cutoff.
+Use :doc:`../models/recipe_devices` to investigate a changed edge set.
+Receiver tiling and cross-layer projection sharing cannot cross these
+boundaries.
+
+**Measure accuracy and cost again on unseen inputs**
+
+In a controlled MD17 aspirin check, we forced several policies on
+three trained checkpoints per recipe, with the same normalized labels
+and mean square weights ``E=0.2`` and ``Fa=1``. The table counts repeated
+training steps whose energy, forces and all participating weight
+gradients met the componentwise FP64 comparison. There were eight
+new batches of eight frames per checkpoint. Repeats of the same batch
+are useful for detecting variation and do not add independent samples.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Model and target
+     - Limit
+     - FP32
+     - All interactions wide
+     - Radial prefix and all interactions wide
+     - Full FP64
+   * - ``weighted_paths``, CPU
+     - 1e-4
+     - 96/96
+     - 92/96
+     - 96/96
+     - 96/96
+   * - ``weighted_paths``, V100
+     - 1e-4
+     - 171/192
+     - 192/192
+     - 192/192
+     - 192/192
+   * - EquFlashV2, CPU
+     - 1e-5
+     - 0/96
+     - 4/96
+     - 96/96
+     - 96/96
+   * - EquFlashV2, V100
+     - 1e-5
+     - 0/192
+     - 0/192
+     - 184/192
+     - 192/192
+
+At the tighter limit, the widest local plan passed only 116/192
+``weighted_paths`` steps on V100. Its median time across seed medians
+was 32.3 ms, compared with 30.4 ms in FP32 and 28.8 ms in full FP64.
+The automatic check also has finite coverage. On EquFlashV2 seed 2026,
+the radial and interaction plan passed two calibration batches and
+two veto batches on V100 at ``1e-5``. It passed 56 of 64 new steps,
+with a maximum scaled error of ``1.48e-5``. Check the selected plan on a
+separate test split and compare a full FP64 step before deploying it.
+
 **Set a reduction explicitly**
 
 In an existing layer list, set ``accumulation_precision`` on a reduction
@@ -588,10 +684,18 @@ random draws. Inspect ``failures.reference`` and ``failures.candidate``
 for variation within a route. ``failures.vs_plain`` tests each scheduled
 step against the first timed reference. These checks include parameter
 gradients in training mode and take place outside the timer.
-If an active recipe graph fails verification, calibration marks that model's
-recipe records ``verified: false`` and lists the failed checks under
-``failed_replays``. This keeps the timing evidence and avoids selecting
-an unchecked runner-up.
+With ``--reference float64`` (also used by ``--auto-precision``), a fresh
+FP64 control runs on each replay and holdout input. The control repeats
+must agree at :math:`\min(\epsilon,10^{-8})`. Both timed paths must match
+the FP64 control at :math:`\epsilon`, even if they agree exactly with
+each other. See ``float64_controls`` for the three comparisons.
+
+If a joint step fails verification, the failing step alone cannot
+isolate the cause. Calibration marks the records of the selected rules
+for that model ``verified: false`` and lists the checks under
+``failed_replays``. It keeps their timings and disables unchecked
+runners-up for the same rules. A holdout on which the ordinary path ran
+provides no verification for an unselected rule.
 
 For :ref:`weighted angular projections <recipe-uvu-projection>`, the
 named architecture and Core parameters can stay in place. Select

@@ -132,8 +132,48 @@ def test_holdout_rejects_gradient_drift_with_identical_predictions(monkeypatch, 
     assert replay["failures"][route]["errors"]["gradients_elementwise"] == pytest.approx(0.01)
 
 
+@pytest.mark.parametrize("unstable", [False, True])
+def test_replay_checks_fp64_independently_of_plain_agreement(monkeypatch, unstable):
+    from enerzyme.diagnostics import calibration as cli
+
+    model = build("schnet").float().train()
+    data = make_batch(random_molecules(3, [5]), torch.float)
+    gold = iter([0., 0., 5e-7 if unstable else 0.])
+
+    def step(net, *, check=True, promote=False):
+        if check:
+            expected = torch.double if promote else torch.float
+            assert next(net.parameters()).dtype == expected
+            grad = next(gold) if promote else (0. if unstable else 2e-4)
+            return 1., 0, ({"E": data["Ra"].sum().to(expected)}, {"w": torch.tensor([grad], dtype=expected)})
+
+    monkeypatch.setattr(cli, "_step_timer", lambda *a, **kw: step)
+    result = cli._replay(model, data, FusionPolicy(), repeats=3, reference="float64", tolerance=1e-4)
+    assert not result["verified"] and result["errors"]["gradients_elementwise"] == 0.
+    assert result["float64_controls"]["float64_repeat"]["tolerance"] == 1e-8
+    if unstable:
+        assert list(result["failures"]) == ["float64_repeat"]
+        assert result["failures"]["float64_repeat"]["step"] == 2
+    else:
+        assert set(result["failures"]) == {"plain_vs_float64", "candidate_vs_float64"}
+        for item in result["failures"].values():
+            assert item["errors"]["gradients_details"]["worst"]["name"] == "w"
+
+
+def test_joint_replay_vetoes_only_participating_rules():
+    from enerzyme.diagnostics.calibration import _guard_replay
+
+    records = [record(workload=dict(rule=name)) for name in ("radial_projection", "recipe_contractions", "other")]
+    choices = [dict(item["workload"], selected=i < 2) for i, item in enumerate(records)]
+    checks = dict(first=dict(verified=False, choices=choices), second=dict(verified=False, choices=choices[:1]))
+    assert _guard_replay(records, checks) == ["first", "second"]
+    assert records[0]["failed_replays"] == ["first", "second"]
+    assert records[1]["failed_replays"] == ["first"]
+    assert [r["verified"] for r in records] == [False, False, True]
+
+
 def test_failed_recipe_replay_disables_the_runner_up_too():
-    from enerzyme.diagnostics.calibration import _guard_recipe_replay
+    from enerzyme.diagnostics.calibration import _guard_replay
 
     key = dict(rule="recipe_contractions", program="encoder")
     graphs = [record(workload=dict(key, graph_id=name)) for name in ("winner", "runner_up")]
@@ -143,10 +183,10 @@ def test_failed_recipe_replay_disables_the_runner_up_too():
         "replay": dict(verified=True, choices=[choice]),
         "holdout_seeds.81": dict(verified=False, choices=[dict(choice, selected=False)]),
     }
-    assert not _guard_recipe_replay(data["records"], checks)
+    assert not _guard_replay(data["records"], checks)
     assert FusionPolicy(data, expected_calls=11).recipe_graph_ids("encoder") == {"winner", "runner_up"}
     checks["holdout_seeds.207"] = dict(verified=False, choices=[choice])
-    assert _guard_recipe_replay(data["records"], checks) == ["holdout_seeds.207"]
+    assert _guard_replay(data["records"], checks) == ["holdout_seeds.207"]
     policy = FusionPolicy(json.loads(json.dumps(data)), expected_calls=11)
     assert not policy.recipe_graph_ids("encoder")
     for row in graphs:

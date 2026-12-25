@@ -33,7 +33,9 @@ def build_layer(layer: Callable, layer_params: Dict[str, Any], build_params: Dic
 
 
 # Adding only execution settings to a preset must keep its physical defaults.
-_EXECUTION_SETTINGS = frozenset({"block_backend", "fuse_layers", "e3nn_codegen", "cuda_force_inference"})
+_EXECUTION_SETTINGS = frozenset({
+    "block_backend", "fuse_layers", "e3nn_codegen", "cuda_force_inference", "precision_spans",
+})
 
 
 def build_model(
@@ -116,7 +118,7 @@ def _build_layers(Core, layer_params, build_params, verbose, preset=None):
         params = layer_param.get("params", dict())
         if layer_name == "Core":
             params = dict(params)
-            precision_spans = params.pop("precision_spans", None)
+            precision_spans = params.pop("precision_spans", build_params.get("precision_spans"))
             block_backend = params.pop("block_backend", build_params.get("block_backend", "native"))
             if block_backend not in ("native", "recipe"):
                 raise ValueError("block_backend must be native or recipe")

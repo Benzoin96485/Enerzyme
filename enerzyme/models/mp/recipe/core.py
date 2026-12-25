@@ -312,6 +312,20 @@ class _ReferenceHead(_FeatureOutputs):
 
 
 class RecipeBlock(Block):
+    precision_cache_inputs = (("recipe_input", "_atomic_numbers"),)
+
+    @property
+    def precision_fields(self):
+        # State enters and leaves through the explicit block result. A
+        # private cache can then safely recompute geometry and radial banks.
+        if (type(self) is not RecipeBlock or not self._precision_local or self.triplets
+                or self.cutoff is not None or self.frame is not None or self.rotation
+                or self.needs_mask or self.needs_positions or self.needs_batch
+                or self.isolated_shift is not None or self.isolated_nodes is not None
+                or any(key != "_atomic_numbers" for key in self.fixed_inputs)):
+            return None
+        return ("dist", "vec", "rbf", "cutoff_values")
+
     def __init__(self, program, state, spec, optimize, shared_name, frame, fuse_edges):
         super().__init__()
         self.vectors = "v" in state
@@ -320,6 +334,8 @@ class RecipeBlock(Block):
         self.window = _window(spec, self.cutoff)
         self.window_input = spec.get("window_input")
         ops = program.ops
+        self._precision_local = not any(op.kind in ("irreps_batch_norm", "dropout", "graph_drop_path")
+                                        or isinstance(op.literal, dict) and op.literal.get("dropout") for op in ops)
         self.needs_positions = any(op.kind == "euclidean_attention" for op in ops)
         self.needs_mask = any(op.kind == "performer" for op in ops)
         self.needs_batch = any(op.kind in ("equilibrate_charge", "graph_softmax", "graph_drop_path") for op in ops)

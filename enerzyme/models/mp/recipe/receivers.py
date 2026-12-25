@@ -299,7 +299,7 @@ def _region(program, extra, paths, adapter=None):
 def _regions(model):
     from .bind import interaction_adapter
 
-    if getattr(model, "_precision_steps", None) is not None:
+    if getattr(model, "_precision_steps", None) is not None or getattr(model, "_precision_radial", False):
         raise ValueError("A receiver plan cannot cross a precision span.")
     binding = getattr(model, "block_recipe", None)
     if binding:
@@ -368,7 +368,7 @@ class ReceiverPlan:
                 or torch.jit.is_tracing() or torch._C._are_functorch_transforms_active()
                 or getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0
                 or (ctx.rbf.is_cuda and torch.cuda.is_current_stream_capturing())
-                or getattr(model, "_precision_steps", None) is not None
+                or getattr(model, "_precision_steps", None) is not None or getattr(model, "_precision_radial", False)
                 or any(not can_inline(m) for m in model.modules())):
             return
         layout = Layout(ctx.receiver, ctx.num_nodes, self.limit)

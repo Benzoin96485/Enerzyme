@@ -639,7 +639,7 @@ def plan_layers(model, *, policy=None):
     skipped = []
     from .core import ComposableCore
 
-    if getattr(model, "_precision_steps", None) is not None:
+    if getattr(model, "_precision_steps", None) is not None or getattr(model, "_precision_radial", False):
         # A projection or a window evaluated before a dtype boundary has
         # already rounded. Never lend it to an FP64 consumer.
         skipped.append("cross-layer projections and windows cross a precision span")

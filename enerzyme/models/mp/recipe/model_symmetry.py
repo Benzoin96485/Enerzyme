@@ -313,7 +313,8 @@ def _named_source(core):
 def _core_source(core):
     _expect(type(core) is ComposableCore and core.schedule
             and all(0 <= i < len(core.blocks) for i in core.schedule), "Expected a scheduled ComposableCore.")
-    _expect(getattr(core, "layer_plan", None) is None and not getattr(core, "_precision_steps", None),
+    _expect(getattr(core, "layer_plan", None) is None and not getattr(core, "_precision_steps", None)
+            and not getattr(core, "_precision_radial", False),
             "Layer execution plans and precision spans need separate rules.")
     _expect(_standard(core) and all(_standard(m) for parent in (core.embed, core.blocks, core.head)
                                    for m in parent.modules()), "A Core hook or call override needs its own rule.")
@@ -1380,7 +1381,8 @@ class _Pipeline:
 def _named_pipeline(core, **options):
     from .named_symmetry import specialize
 
-    _expect(getattr(core, "layer_plan", None) is None and not getattr(core, "_precision_steps", None),
+    _expect(getattr(core, "layer_plan", None) is None and not getattr(core, "_precision_steps", None)
+            and not getattr(core, "_precision_radial", False),
             "Layer execution plans and precision spans need separate rules.")
     _expect(_standard(core) and all(_standard(m) for parent in (core.embed, core.blocks, core.head)
                                    for m in parent.modules()), "A Core hook or call override needs its own rule.")

@@ -9,6 +9,7 @@ from time import perf_counter
 import torch
 
 from .fusion import compile_layers
+from .precision_tables import _control_double
 from .stress import _stress as _stress, _stress_output, _validate_stress_batch
 from .fusion_cost import DEFAULT_MAX_VARIANTS, FORMAT, MAX_ADJUSTED_TAIL, FusionPolicy, estimate, trace_fusions
 
@@ -23,12 +24,14 @@ def _copy_model(model):
 
 
 def _snapshot(model, out, *, extra_outputs=()):
+    """Own both outputs and gradients even when execution reuses CPU storage."""
     outputs = {
-        k: out[k].detach().cpu()
+        k: out[k].detach().to(device="cpu", copy=True)
         for k in ("E", "Fa", "M2", "E_ele_a", "E_disp_a", "E_pol_a", "drude_offset", "stress", *extra_outputs)
         if torch.is_tensor(out.get(k))
     }
-    gradients = {k: p.grad.detach().cpu() for k, p in model.named_parameters() if p.grad is not None}
+    gradients = {k: p.grad.detach().to(device="cpu", copy=True) for k, p in model.named_parameters()
+                 if p.grad is not None}
     return outputs, gradients
 
 
@@ -290,6 +293,21 @@ def _step_timer(batch, stress, *, total_peak=False, loss_weights=None):
     return step
 
 
+def _double_snapshot(snapshot):
+    return tuple({k: x.double() if x.is_floating_point() else x for k, x in part.items()} for part in snapshot)
+
+
+def _unselected(model, policy):
+    """Match the ordinary control in calibration and held-out replay."""
+    from .fusion import supports_recipe_search
+
+    if supports_recipe_search(model, algebra=policy.algebra):
+        return compile_layers(model, policy=FusionPolicy(
+            max_variants=policy.max_variants, algebra=policy.algebra, search_strategy=policy.search_strategy,
+        ))
+    return compile_layers(model, enabled=False)
+
+
 def _measure(model, batch, repeats, device, budget, tolerance, reference, max_variants, stress, algebra,
              search_strategy, loss_weights):
     cuda = device.type == "cuda"
@@ -336,8 +354,9 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
         _, repeat = trial_step(trial, net)
         if warm is None or repeat is None:
             return None, None
-        startup = check(first, warm, pointwise)
-        again = check(warm, repeat, pointwise)
+        limit = tolerance if net is model else min(1.e-8, tolerance)
+        startup = compare_snapshots(first, warm, limit, elementwise=pointwise, details=False)
+        again = compare_snapshots(warm, repeat, limit, elementwise=pointwise, details=False)
         return warm, dict(
             verified=startup["verified"] and again["verified"],
             first_to_warm=startup,
@@ -347,15 +366,10 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
     strict = stress or loss_weights is not None or "search" in report or reference == "float64"
     if reference == "float64":
         # Promote identical weights and coordinates, leaving all trials off.
-        high = _copy_model(model).double()
-        if model.layer_plan.recipe_search is not None:
-            compile_layers(high, policy=FusionPolicy(
-                max_variants=policy.max_variants, algebra=policy.algebra, search_strategy=policy.search_strategy,
-            ))
-        else:
-            compile_layers(high, enabled=False)
+        high = _unselected(_control_double(model)[0], policy)
         _, _, gold = step(None, True, high)
         warm_gold, report["float64_controls"] = controls(None, gold, strict, high)
+        report["float64_controls"]["tolerance"] = min(1.e-8, tolerance)
         del high
     with trace_fusions() as candidates:
         _, _, ref = step(None, True)
@@ -368,12 +382,9 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
     repeat = original["warm_repeat"] if original["first_to_warm"]["verified"] else original["first_to_warm"]
     report["reference_repeat_errors"] = repeat["errors"]
 
-    def promote(snapshot):
-        return tuple({key: x.double() for key, x in section.items()} for section in snapshot)
-
     if reference == "float64":
-        native = check(gold, promote(ref), strict)
-        warm_native = check(warm_gold, promote(warm_ref), strict)
+        native = check(gold, _double_snapshot(ref), strict)
+        warm_native = check(warm_gold, _double_snapshot(warm_ref), strict)
         report["native_errors"] = native["errors"]
         report["native_vs_float64"] = dict(first=native, warm=warm_native)
         report["native_verified"] = native["verified"] and warm_native["verified"]
@@ -381,7 +392,7 @@ def _measure(model, batch, repeats, device, budget, tolerance, reference, max_va
     def validate(values, elementwise, *, warm=False):
         same = check(warm_ref if warm else ref, values, elementwise)
         if reference == "float64" and "reason" not in same["errors"]:
-            anchor = check(warm_gold if warm else gold, promote(values), elementwise)
+            anchor = check(warm_gold if warm else gold, _double_snapshot(values), elementwise)
             anchor["errors"]["vs_native"] = same["errors"]
             anchor["verified"] = same["verified"] and anchor["verified"]
             return anchor
