@@ -153,6 +153,53 @@ def check_routes(data, out, device):
     print("equflashv2", results["optimized"], flush=True)
 
 
+def time_replay(data, out, device, duration, destination):
+    """Run both forces in the integrator. Include graph builds and host transfers."""
+    from time import perf_counter
+
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.precision_identity import numerical_target
+    from enerzyme.models.mp.replay import RadiusGraphReplay
+
+    if torch.device(device).type != "cuda" or duration < 1:
+        raise ValueError("Use CUDA with a positive integration duration.")
+    result = dict(target=numerical_target(torch.device(device)), duration_fs=duration, runs=[])
+    for dtype in (torch.float64, torch.float32):
+        system = Aspirin(data, load_checkpoint(out), device)
+        compile_layers(system.model.to(dtype))
+        field = system.fields(system.r[0], dtype)
+        # Absolute bound for the directed, nonperiodic candidate list.
+        capacity = system.n * (system.n - 1)
+        for _ in range(4):
+            system.evaluate(system.r[0], dtype)
+        t = perf_counter()
+        replay = RadiusGraphReplay(system.model, field, edge_capacity=capacity)
+        system.evaluate(system.r[0], dtype, replay=replay)
+        setup = 1e3 * (perf_counter() - t)
+        for start in (0, 64, 128, 192):
+            seed = 2026 + start // 64
+            for dt in (0.5, 0.25):
+                row = dict(dtype=str(dtype), start=start, seed=seed, dt=dt, capacity=capacity, setup_ms=setup)
+                hits, misses = replay.hits, replay.misses
+                trajectories = {}
+                order = ("eager", "replay") if (seed + int(4 * dt)) % 2 else ("replay", "eager")
+                for route in order:
+                    kernel = replay if route == "replay" else None
+                    v = velocities(system.mass, seed, 300.)
+                    trajectories[route], row[route] = integrate(
+                        lambda x: system.evaluate(x, dtype, replay=kernel), system.r[start], v, system.mass,
+                        round(duration / dt), dt,
+                    )
+                a, b = trajectories["eager"], trajectories["replay"]
+                row.update(hits=replay.hits - hits, misses=replay.misses - misses,
+                           max_position_difference=float(abs(a["R"] - b["R"]).max()),
+                           different_edge_counts=int(np.count_nonzero(a["edges"] != b["edges"])))
+                result["runs"].append(row)
+                print(dtype, start, dt, row["hits"], row["misses"], row["eager"]["ms_per_eval"],
+                      row["replay"]["ms_per_eval"], row["max_position_difference"], flush=True)
+    save(destination, result)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path)
@@ -168,10 +215,13 @@ if __name__ == "__main__":
         action="store_true",
         help="only compare explicit and optimized execution on held-out frames",
     )
+    mode.add_argument("--time-replay", type=Path, help="write paired, closed-loop CUDA NVE measurements")
     args = parser.parse_args()
     with np.load(args.data / "aspirin.npz", allow_pickle=False) as data:
         if args.replica:
             replica(data, args.out, args.device, args.duration, args.replica)
+        elif args.time_replay:
+            time_replay(data, args.out, args.device, args.duration, args.time_replay)
         elif args.check_routes:
             check_routes(data, args.out, args.device)
         else:

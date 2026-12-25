@@ -62,12 +62,16 @@ class System:
         x = torch.tensor(r, device=self.device, dtype=dtype, requires_grad=True)
         return dict(self.fixed, Ra=x, idx_i=i, idx_j=j)
 
-    def evaluate(self, r, dtype):
+    def evaluate(self, r, dtype, *, replay=None):
         inputs = self.fields(r, dtype)
-        out = self.model(inputs)
+        if replay is None:
+            out = self.model(inputs)
+            energy, force = out["E"], out["Fa"]
+        else:
+            energy, force = replay(inputs["Ra"], inputs["idx_i"], inputs["idx_j"])
         # One device -> host transfer per frame. No quantization of the large
         # molecular reference energy in the force calculation or drift metric.
-        values = torch.cat((out["E"].reshape(1), out["Fa"].reshape(-1))).detach().cpu().numpy()
+        values = torch.cat((energy.reshape(1), force.reshape(-1))).detach().cpu().numpy()
         result = values.astype(float) * self.std
         if not np.isfinite(result).all():
             raise FloatingPointError("non-finite prediction")

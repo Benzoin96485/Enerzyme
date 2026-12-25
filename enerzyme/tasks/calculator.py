@@ -61,6 +61,7 @@ class ASECalculator(Calculator):
             self, restart=restart, label=label, atoms=atoms, **params
         )
         self.model = model
+        self._force_replay = None
         self.positions = None
         self._full_input_key = None
         self._full_static_input = {}
@@ -126,6 +127,8 @@ class ASECalculator(Calculator):
             )
 
     def __copy__(self):
+        if self._force_replay is not None:
+            raise TypeError("Capture each trajectory separately from the original calculator.")
         # ASE simulations can share the weights across independent trajectories.
         other = type(self).__new__(type(self))
         other.__dict__ = self.__dict__.copy()
@@ -134,6 +137,47 @@ class ASECalculator(Calculator):
         other._full_input_key = None
         other._full_static_input = {}
         return other
+
+    def with_force_replay(self, atoms, *, edge_capacity):
+        """Return an independent, frozen CUDA calculator for one species sequence.
+
+        Choose a positive candidate-edge capacity including the neighbor skin.
+        Current pairs and periodic offsets are still rebuilt as usual. Larger
+        lists use eager evaluation on the same snapshot. Use the original
+        calculator for other properties or after changing the weights. Serialize
+        calls and capture each concurrent trajectory independently.
+        """
+        from copy import copy
+        from ..models.mp.replay import RadiusGraphReplay
+
+        if (self.device is None or torch.device(self.device).type != "cuda" or type(edge_capacity) is not int
+                or edge_capacity <= 0 or self.md_edge_limit or self.uncertainty_calculator_config is not None
+                or not self.use_internal_calculator or self.use_external_calculator
+                or (self.transform is not None and type(self.transform) is not Transform)):
+            raise ValueError("Replay needs one CUDA potential, a positive edge capacity and no other MD schedules.")
+        other = copy(self)
+        other.reset()
+        other.use_fused_kernels = False
+        batch = other._prepare_input(atoms)
+        # The masked schedule checks all actual readers before allowing an
+        # energy/force-only snapshot. Charge or topology inputs cannot be lost.
+        inputs = {k: batch[k] for k in ("Ra", "Za", "idx_i", "idx_j", "batch_seg", "N", "offsets") if k in batch}
+        replay = RadiusGraphReplay(self.model, inputs, edge_capacity=edge_capacity)
+        if replay.energy.numel() != 1 or replay.forces.shape != batch["Ra"].shape:
+            raise ValueError("Force replay requires one energy and one Cartesian force per atom.")
+        if (self.neighbor_list_type == "cutoff"
+                and self.neighbor_list_cutoff < self.model.pre_sequence[1].cutoff_sr):
+            raise ValueError("The neighbor list must cover the model's cutoff.")
+        other.model = replay._model
+        other._force_replay = replay
+        other._replay_numbers = atoms.numbers.copy()
+        other.implemented_properties = ["energy", "forces"]
+        return other
+
+    @property
+    def force_replay_counts(self):
+        """Return successful replays and eager retries since capture."""
+        return (self._force_replay.hits, self._force_replay.misses) if self._force_replay is not None else (0, 0)
 
     def freeze_inference_weights(self):
         """Disable parameter gradients for a model owned by a molecular simulation."""
@@ -327,9 +371,10 @@ class ASECalculator(Calculator):
             inputs["_md_weighted_coulomb"] = True
         return inputs
 
-    def _calculate_internal(self, atoms: ase.Atoms) -> None:
-        results = dict()
-        net_input = self._prepare_input(atoms)
+    def _energy_forces(self, net_input):
+        if self._force_replay is not None:
+            e, f = self._force_replay(net_input["Ra"], net_input["idx_i"], net_input["idx_j"], net_input.get("offsets"))
+            return {"E": e, "Fa": f}
         edge_limit = self.md_edge_limit
         if edge_limit:
             from torch.nn.modules import module
@@ -348,9 +393,14 @@ class ASECalculator(Calculator):
             mean_forces = self.uncertainty_calculator_config is None and (
                 self.transform is None or type(self.transform) is Transform
             )
-            net_output = molecular_dynamics_output(
-                self.model, net_input, mean_forces=mean_forces
-            )
+            return molecular_dynamics_output(self.model, net_input, mean_forces=mean_forces)
+
+    def _calculate_internal(self, atoms: ase.Atoms):
+        if self._force_replay is not None and not np.array_equal(atoms.numbers, self._replay_numbers):
+            raise ValueError("Capture a new calculator after changing species or atom count.")
+        results = dict()
+        net_input = self._prepare_input(atoms)
+        net_output = self._energy_forces(net_input)
         output, _ = _decorate_batch_output(
             output=net_output,
             features=net_input,
