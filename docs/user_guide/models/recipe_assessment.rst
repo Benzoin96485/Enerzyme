@@ -157,6 +157,23 @@ coordinates, splits, time step and compute budget for your task.
        --trajectory unwrapped.npz --cutoff 5 \
        --limit contact_work=1e-5 --output evidence.json --json --require-pass
 
+Keep the full holdout for accuracy. On a large dataset, specify a smaller
+set of controls in advance. For example, if the holdout has 256 frames,
+
+.. code-block:: bash
+
+   enerzyme assess my_model.yaml --checkpoint trained.pt \
+       --dataset heldout.npz --all-frames --control-frames 0 64 128 192 \
+       --reference-device cpu --device cuda --repeats 10
+
+All 256 frames still contribute to label errors. Only the four listed
+frames contribute to transformations, device differences, graph changes
+under those transformations and timing. They use their original dataset
+indices. Python calls the option ``control_indices``. By default the
+controls cover every selected frame. They are independent of trajectory
+crossings. Use the same subset for both designs. A smaller set of controls
+can miss a bad pose, even when accuracy is unchanged.
+
 * **Inputs.** A dataset is graph JSON, JSON Lines, XYZ, extended XYZ or
   NPZ with ``R[frames,atoms,3]`` and ``z[atoms]``.
   Optional labels are total energy ``E`` and forces ``Fa`` in graph JSON,
@@ -203,23 +220,27 @@ coordinates, splits, time step and compute budget for your task.
   residual with the largest absolute value (per atom for total energy,
   per component for forces, with zero-based atom index and Cartesian
   axis). Report different training seeds and holdout splits separately.
-* **Symmetry.** One reproducible rotation per frame, translation, atom
-  and edge reordering, repeated execution and, for E(3), inversion
+* **Symmetry.** One reproducible rotation per control frame, translation,
+  atom and edge reordering and, for E(3), inversion
   measure sensitivity. ``symmetry_E`` is the largest absolute energy
   change. ``symmetry_Fa`` is the largest Frobenius norm of the force
   difference after undoing the transformation. The worst frame and
-  action are in ``sample.symmetry_witnesses``. These controls give
-  witnesses without a probability guarantee.
+  action are in ``sample.symmetry_witnesses``. Inspect
+  ``sample.control_maxima`` for individual controls. In particular
+  ``repeat_E`` and ``repeat_Fa`` measure repeated execution at exactly
+  the same pose. They expose reduction noise separately from the
+  transformed inputs. These controls give witnesses without a probability
+  guarantee.
 * **Devices.** Add ``--device cuda --reference-device cpu`` to evaluate
   the original pose on both targets. The copy uses the same weights,
   coefficient tensors, graph and input precision. For the identity pose
-  on each frame, ``device_E`` is the maximum absolute energy difference
+  on each control frame, ``device_E`` is the maximum absolute energy difference
   and ``device_Fa`` the maximum Frobenius norm of the force difference
   across devices. Both use your requested units. Inspect
   ``sample.device_witnesses`` for the worst frames. Only the target named
   by ``--device`` contributes to the timing.
 * **Missing force terms.** If the force contract is conditional,
-  ``sample.gradient_probe`` inspects the first selected graph in a CPU
+  ``sample.gradient_probe`` inspects the first control graph in a CPU
   FP64 source copy. For a detached value :math:`q(R)` it evaluates the
   omitted term :math:`-s(\partial q/\partial R)^T(\partial E/\partial q)`.
   Several sites are processed in reverse order, including their effect on
@@ -382,7 +403,7 @@ individual verdicts first. The comparison has no aggregate score.
    print(changes["candidate_minus_baseline"])
 
 The helper rejects changes of limits, input radius, neighbor cap, graphs,
-labels, weight freezing, timing mode, target, reference target or
+labels, control frames, weight freezing, timing mode, target, reference target or
 precision. Use one comparison per target. Match training effort, reference units and data provenance
 independently. A speedup on a V100 needs a fresh
 measurement on another GPU. An out-of-memory result is a capacity limit.

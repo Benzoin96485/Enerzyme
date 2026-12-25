@@ -18,7 +18,7 @@ from ..certification.inputs import _real, molecular_graph, tensor_digest
 
 
 METRICS = (
-    "energy_mae_per_atom", "force_mae", "symmetry_E", "symmetry_Fa", "cutoff_flips",
+    "energy_mae_per_atom", "force_mae", "symmetry_E", "symmetry_Fa", "repeat_E", "repeat_Fa", "cutoff_flips",
     "contact_work", "contact_dF", "median_ms", "incremental_peak_mib", "device_E", "device_Fa",
 )
 
@@ -151,6 +151,28 @@ def _complete_pairs(graph):
             and torch.unique(i * n + j).numel() == len(i))
 
 
+def _control_stream(stream, selected):
+    """Keep label coverage independent of the budget for deployment checks."""
+    pending = None if selected is None else set(selected)
+    for index, frame in stream:
+        check = pending is None or index in pending
+        if pending is not None:
+            pending.discard(index)
+        yield index, frame, check
+    if pending:
+        raise ValueError("All control_indices must occur among the selected dataset frames.")
+
+
+def _record_controls(maxima, controls, index, scale):
+    # Keep a separate witness for each action. A large inversion error
+    # should not conceal a permutation problem or identical-input noise.
+    for action, fields in controls["errors"].items():
+        worst = maxima.setdefault(action, {})
+        for field, value in fields.items():
+            if field not in worst or value * scale > worst[field]["value"]:
+                worst[field] = dict(frame=index, value=value * scale)
+
+
 def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof):
     import torch
 
@@ -175,7 +197,9 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     needs_cell, incomplete = requires_cell(model), None
     check_pairs = bool(input_pair_consumers(model))
     probe = None
-    for index, sample in stream:
+    checked, checked_pairs = 0, 0
+    eye = torch.eye(3, dtype=torch.double)
+    for index, sample, check in stream:
         if not isinstance(sample, dict):
             raise ValueError("Provide graph mappings with Ra and Za and optional E and Fa labels.")
         raw = dict(sample)
@@ -188,28 +212,26 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         size = len(graph["Za"])
         if fields is None:
             fields = sorted(labels)
-            if proof.evidence.get("gradient_consistency") == "conditional":
-                from ..certification.api import _source_view
-
-                view = _source_view(model) if "layer_transfers" in proof.checks.get("rewrites", {}) else model
-                probe = _gradient_probe(view, graph, index, scale)
         if fields != sorted(labels):
             raise ValueError("Provide the same labels for every selected frame.")
         inputs.update(f"{index}/".encode())
         inputs.update(tensor_digest([(k, v) for k, v in graph.items() if torch.is_tensor(v)]).encode())
-        # Reuse the same identity pass for symmetry controls and reference errors.
-        controls, (energy, force) = _probe(
-            model, graph, GROUPS[symmetry] + ("permutation",), seed=(419 + index) % 2**32, rotate=True,
-            monitor=monitor.start(index, graph) if monitor else None,
-        )
-        for action, differences in controls["errors"].items():
-            for field, value in differences.items():
-                name = f"symmetry_{field}"
-                if name not in metrics or value * scale > metrics[name]:
-                    metrics[name] = value * scale
-                    maxima[name] = dict(frame=index, action=action)
-        if ref is not None:
-            eye = torch.eye(3, dtype=torch.double)
+        if check:
+            if not checked and proof.evidence.get("gradient_consistency") == "conditional":
+                from ..certification.api import _source_view
+
+                view = _source_view(model) if "layer_transfers" in proof.checks.get("rewrites", {}) else model
+                probe = _gradient_probe(view, graph, index, scale)
+            controls, (energy, force) = _probe(
+                model, graph, GROUPS[symmetry] + ("permutation",), seed=(419 + index) % 2**32, rotate=True,
+                monitor=monitor.start(index, graph) if monitor else None,
+            )
+            _record_controls(maxima, controls, index, scale)
+            checked += 1
+            checked_pairs += len(graph["idx_i"])
+        else:
+            energy, force = _evaluate(model, _prepare(graph, device, dtype, eye), eye)
+        if check and ref is not None:
             args = _prepare(graph, *ref, eye)
             if monitor:
                 monitor("reference_device", args)
@@ -234,7 +256,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                     if key == "Fa":
                         worst_labels[key].update(atom=k // 3, axis="xyz"[k % 3])
         targets.update(tensor_digest(labels.items()).encode())
-        if repeats:
+        if check and repeats:
             net = _benchmark_copy(model, mode) if mode == "train" else model
             timings.append(dict(frame=index, **_measure(net, graph, mode, repeats, compact=True)))
             del net
@@ -248,16 +270,24 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             metrics["energy_mae_per_atom"] = errors["E"] / n
         if "Fa" in fields:
             metrics["force_mae"] = errors["Fa"] / (3 * atoms)
+    witnesses = {}
+    for field in ("E", "Fa"):
+        metrics[f"repeat_{field}"] = maxima["repeat"][field]["value"]
+        action = max((k for k in maxima if k != "repeat"), key=lambda k: maxima[k][field]["value"])
+        key = f"symmetry_{field}"
+        metrics[key] = maxima[action][field]["value"]
+        witnesses[key] = dict(frame=maxima[action][field]["frame"], action=action)
     result = dict(frames=n, atoms=atoms, directed_pairs=count, graphs_sha256=inputs.hexdigest(),
                   frozen=not any(p.requires_grad for p in model.parameters()),
                   labels=fields, labels_sha256=targets.hexdigest() if fields else None,
                   label_errors="untrained" if initialized else "measured" if fields else "unavailable",
-                  symmetry_witnesses=maxima, target=numerical_target(device), **_dtypes(model, (device, dtype)))
+                  symmetry_witnesses=witnesses, control_maxima=maxima, checked_frames=checked,
+                  target=numerical_target(device), **_dtypes(model, (device, dtype)))
     if incomplete is not None:
         result["first_noncomplete_graph"] = incomplete
     if probe is not None:
         result["gradient_probe"] = probe
-    if monitor and count:
+    if monitor and checked_pairs:
         metrics["cutoff_flips"] = monitor.maximum
         result["neighborhood"] = monitor.report()
     if worst_labels:
@@ -298,7 +328,7 @@ def _contacts(model, trajectory, cutoff, scale, max_probes, external):
     return result, observations
 
 
-def assess(source, *, dataset=None, indices=None, all_frames=False, checkpoint=None, init_seed=None,
+def assess(source, *, dataset=None, indices=None, all_frames=False, control_indices=None, checkpoint=None, init_seed=None,
            ff_id="FF01", block_backend=None, dtype=None, device=None, weights="inference", test_mode=False,
            symmetry="E(3)", trajectory=None, cutoff=None, graph_radius=None, max_neighbors=None, max_probes=None,
            energy_scale=1., energy_shift=0., repeats=0, mode="frozen", limits=None, reference_device=None):
@@ -310,6 +340,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, checkpoint=N
     For graphs with labels supply total E and Cartesian Fa. Prediction units are
     converted with E' = scale E + shift and Fa' = scale Fa before comparison.
     The first frame is used unless indices or all_frames are specified.
+    Use control_indices to restrict symmetry, device and timing probes
+    to selected dataset indices while still evaluating every requested label.
     graph_radius builds a sparse list on the supplied coordinates before
     conversion. For a Core using the original list this declares its boundary.
     reference_device evaluates a copy of the same tensors on the same
@@ -327,6 +359,12 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, checkpoint=N
         raise ValueError("Use E(3) or SE(3).")
     if type(repeats) is not int or repeats < 0 or mode not in ("frozen", "eval", "train"):
         raise ValueError("Use a nonnegative repeat count and frozen, eval or train timing.")
+    if control_indices is not None:
+        control_indices = list(control_indices)
+        if (dataset is None or not control_indices or any(type(k) is not int or k < 0 for k in control_indices)
+                or len(set(control_indices)) != len(control_indices)):
+            raise ValueError("Use distinct nonnegative control_indices with a dataset.")
+        control_indices.sort()
     if dataset is None and (indices is not None or all_frames or repeats or reference_device is not None):
         raise ValueError("Frame selection, timing and device comparisons require a dataset.")
     if (cutoff is not None or max_probes is not None) and trajectory is None:
@@ -338,7 +376,10 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, checkpoint=N
         if key not in METRICS or type(value) not in (float, int) or not math.isfinite(value) or value < 0:
             raise ValueError(f"Unknown metric or invalid upper limit for {key}.")
     model = _resolve(source, "static", checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode)
-    if model is source:
+    # Source analysis reads the live eval module. Contact probes already run
+    # on their own FP64 copy. Only a mode change or an observed forward needs
+    # isolation here, especially for potentials with large parameter tables.
+    if model is source and (dataset is not None or any(m.training for m in model.modules())):
         model = _copy_model(model).eval()
     external = None
     if graph_radius is not None:
@@ -390,8 +431,10 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, checkpoint=N
         stream = frames(dataset, indices, all_frames, with_labels=True, graph_radius=graph_radius,
                         allow_images=not requires_cell(model))
         report["sample"], values = _samples(
-            model, stream, symmetry, energy_scale, energy_shift, initialized, repeats, mode, reference_device, proof,
+            model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
+            initialized, repeats, mode, reference_device, proof,
         )
+        report["sample"]["control_indices"] = control_indices
         if external is None and boundary.get("input_pair_consumers") and "first_noncomplete_graph" in report["sample"]:
             missing.append("input_pair_coverage")
         metrics.update(values)
@@ -437,7 +480,7 @@ def compare_assessments(baseline, candidate):
     a, b = baseline.get("sample", {}), candidate.get("sample", {})
     if a or b:
         for key in ("graphs_sha256", "labels_sha256", "target", "reference_target", "dtype", "input_dtype", "frozen",
-                    "graph_after_geometry"):
+                    "graph_after_geometry", "control_indices", "checked_frames"):
             if a.get(key) != b.get(key):
                 raise ValueError(f"Incompatible assessment samples ({key}).")
         for key in ("mode", "repeats"):
@@ -469,6 +512,8 @@ def add_arguments(subparsers):
     parser = subparsers.add_parser("assess", help="check one design against source rules and explicit budgets")
     model_arguments(parser, dataset_help="MD17 NPZ, XYZ, extended XYZ, graph JSON or JSON Lines")
     parser.add_argument("--symmetry", choices=("E(3)", "SE(3)"), default="E(3)")
+    parser.add_argument("--control-frames", nargs="+", type=int, metavar="I",
+                        help="limit transformations, device comparisons and timing to these selected frame indices")
     parser.add_argument("--reference-device", help="also compare identical weights at the original pose on this device")
     parser.add_argument("--baseline", type=Path, help="compare with a saved assessment using the same limits and inputs")
     parser.add_argument("--trajectory", type=Path, help="NPZ with unwrapped R, z and optional fixed cell")
@@ -493,8 +538,17 @@ def _summary(report):
         f"{report['status'].upper()}  {model['architecture']} ({model['weights']})  "
         f"{report['trainable_parameters']:,} trainable parameters",
         "  ".join(f"{k}={v['status']}" for k, v in report["contracts"].items()),
-        f"Local topology  {boundary['status']}",
     ]
+    reasons = {}
+    for key, check in report["contracts"].items():
+        if check.get("reason"):
+            reason = check["reason"].removeprefix(f"{key} ").partition(" Path:")[0]
+            reasons.setdefault(reason, []).append(key)
+    for reason, fields in reasons.items():
+        lines.append(f"  {', '.join(fields)}  {reason}")
+    if report.get("unsupported"):
+        lines.append(f"  {report['unsupported']}")
+    lines.append(f"Local topology  {boundary['status']}")
     for issue in boundary["issues"][:3]:
         row = issue["witness"]
         lines.append(f"  {row['reason']}  {' -> '.join(row.get('path', []))}  {issue['advice'] or ''}".rstrip())
@@ -504,7 +558,7 @@ def _summary(report):
     if "sample" in report:
         data = report["sample"]
         lines.append(f"{data['frames']} graph(s)  {data['target']['device']}  {data['dtype']}  "
-                     f"label errors {data['label_errors']}")
+                     f"control frames {data['checked_frames']}  label errors {data['label_errors']}")
         if "gradient_probe" in data:
             probe = data["gradient_probe"]
             lines.append(f"Frame {probe['frame']}  CPU FP64 omitted force response  "
@@ -537,7 +591,7 @@ def run(args):
             checkpoint=args.checkpoint, init_seed=args.init_seed, weights=args.weights, test_mode=args.test_mode,
             block_backend=args.block_backend, device=args.device, dtype=getattr(torch, args.dtype) if args.dtype else None,
             symmetry=args.symmetry, trajectory=args.trajectory, cutoff=args.cutoff, max_neighbors=args.max_neighbors,
-            graph_radius=args.graph_radius, max_probes=args.max_probes,
+            graph_radius=args.graph_radius, max_probes=args.max_probes, control_indices=args.control_frames,
             energy_scale=args.energy_scale, energy_shift=args.energy_shift,
             repeats=args.repeats, mode=args.mode, reference_device=args.reference_device,
             limits=_limits(args.limit, METRICS),

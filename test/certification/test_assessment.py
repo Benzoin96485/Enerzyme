@@ -36,6 +36,18 @@ def design(taper=True):
     return spec
 
 
+def test_source_only_assessment_reads_eval_models_without_cloning(monkeypatch):
+    from enerzyme.models.mp import calibration
+
+    model = load_model(EXAMPLE, init_seed=23).eval()
+    before = {k: (t.data_ptr(), t._version) for k, t in model.state_dict().items()}
+    monkeypatch.setattr(calibration, "_copy_model", lambda _: pytest.fail("unnecessary clone"))
+    report = assess(model)
+    assert report["status"] == "pass"
+    assert before == {k: (t.data_ptr(), t._version) for k, t in model.state_dict().items()}
+    assert not any(m.training for m in model.modules())
+
+
 def test_new_design_keeps_source_obligations_separate_from_contacts(tmp_path):
     case = design(False)
     original = deepcopy(case)
@@ -299,6 +311,9 @@ def test_first_conditional_force_probe_reuses_the_stream_and_skips_jacobians(mon
     assert probe["kinds"] == ["detached_max"] and probe["held_poles"] == 0
     assert probe["omitted_Fa"] == 3 * source.checks["Fa"]["gap"]
     assert "gradient_consistency" in report["review"]
+    from enerzyme.diagnostics.assessment import _summary
+
+    assert "softmax_receiver" in _summary(report)
 
 
 def test_sparse_input_graph_reuses_periodic_images_and_labels(tmp_path):
@@ -424,3 +439,34 @@ def test_cell_dependent_readouts_cannot_be_checked_on_image_offsets_alone():
     net = load_model(EXAMPLE.parents[2] / "enerzyme/config/recipe_penne.yaml", init_seed=105)
     with pytest.raises(ValueError, match="PBC flags"):
         assess(net, dataset=dict(WATER, cell=np.eye(3) * 50), graph_radius=12.)
+
+
+def test_label_stream_keeps_unprobed_errors_and_separates_each_control(tmp_path):
+    from enerzyme.diagnostics import compare_assessments
+
+    file = tmp_path / "weights.pt"
+    torch.save({"model": load_model(EXAMPLE, init_seed=42).state_dict()}, file)
+    frames = [dict(WATER, E=e, Fa=np.full((3, 3), e)) for e in (0., 100., 1., 2.)]
+    opts = dict(checkpoint=file, all_frames=True, reference_device="cpu", repeats=1)
+    full = assess(EXAMPLE, dataset=iter(frames), **opts)
+    sample = assess(EXAMPLE, dataset=iter(frames), control_indices=[3, 2], **opts)
+    assert sample["sample"]["frames"] == 4 and sample["sample"]["checked_frames"] == 2
+    assert sample["sample"]["control_indices"] == [2, 3]
+    for k in ("energy_mae_per_atom", "force_mae"):
+        assert sample["metrics"][k] == full["metrics"][k]
+    assert sample["sample"]["label_witnesses"]["Fa"]["frame"] == 1
+    assert [t["frame"] for t in sample["sample"]["timing"]["graphs"]] == [2, 3]
+    assert sample["sample"]["device_witnesses"] == dict(device_E=2, device_Fa=2)
+    controls = sample["sample"]["control_maxima"]
+    assert set(controls) == {"rotation", "inversion", "translation", "repeat",
+                             "reverse_atoms", "shuffle_atoms", "reverse_edges"}
+    for field in ("E", "Fa"):
+        assert all(v[field]["frame"] in (2, 3) for v in controls.values())
+        assert sample["metrics"]["repeat_" + field] == controls["repeat"][field]["value"]
+        assert sample["metrics"]["symmetry_" + field] == max(
+            v[field]["value"] for key, v in controls.items() if key != "repeat")
+    with pytest.raises(ValueError, match="control_indices"):
+        compare_assessments(full, sample)
+    for bad in ([3, 3], [4], [], [-1], [True]):
+        with pytest.raises(ValueError, match="control_indices"):
+            assess(EXAMPLE, dataset=frames, all_frames=True, control_indices=bad)
