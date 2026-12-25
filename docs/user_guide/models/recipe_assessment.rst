@@ -79,6 +79,9 @@ and a model selection decision unchanged.
      - Inspect ``sample.gradient_probe``. Check a second geometry near
        the reported operation before changing a derivative.
      - A missing contribution of relevant size.
+   * - Forces repeat precisely but are sensitive to precision.
+     - Compare the original predictions with :ref:`a repeated FP64 control <original-pose-budget>`.
+     - A prediction gap above the intended limit with a stable control.
    * - The same pose changes on another device.
      - Compare the repeat, edge reversal and cutoff diagnostics.
        Check identical stored weights and coefficients first.
@@ -568,6 +571,51 @@ the first derivative sign at the changed scalar entries in that same
 backward pass. Maximum discrepancies against the first forces fell below
 :math:`7\times 10^{-8}` on all three frames. We keep the original
 failures. Modifying a derivative would change the force law.
+
+What changes under deterministic execution?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On the same three frames we compared five ordinary and three
+deterministic FP32 calls per frame with the first FP64 call at the
+same rounded positions. We used the 65,536-edge schedule in both
+precisions. The FP64 force repeat differences were below
+:math:`6\times10^{-14}`. The following counts use the **component**
+test above. The :ref:`original-pose budget <original-pose-budget>`
+in ``assess`` instead covers the full norm.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Model
+     - Execution
+     - FP32 calls outside force limit against own FP64
+     - Largest absolute change against own FP64
+   * - Publisher convention
+     - Ordinary
+     - 7 / 15
+     - 6.49e-4
+   * - Publisher convention
+     - Deterministic
+     - 6 / 9
+     - 6.49e-4
+   * - ``norm_smoothing=1e-6``
+     - Ordinary
+     - 0 / 15
+     - 7.45e-5
+   * - ``norm_smoothing=1e-6``
+     - Deterministic
+     - 0 / 9
+     - 6.58e-5
+
+Deterministic calls repeated exactly within each frame, including
+the failed ones. Energy and force-loss gradient components met the
+same numerical budget against each model's own FP64 calculation.
+With unchanged learned tensors the two **FP64 models** differed by up
+to :math:`1.03\times10^{-3}` in force and exceeded the component
+budget on every frame. The existing smoothing option changes both the
+update and normalization. Treat it as a design choice and validate
+against labels. This study used initialized parameters and gives no
+evidence of predictive accuracy.
 
 Use the result in a workflow
 -----------------------------

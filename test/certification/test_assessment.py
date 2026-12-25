@@ -652,11 +652,15 @@ def test_periodic_assessment_measures_tensor_labels_and_rotates_the_cell(tmp_pat
     with pytest.raises(ValueError, match="observables"):
         certify(model, graph, method="sampled", observables=["stress"])
     monkeypatch.setattr(sys, "argv", ["enerzyme", "assess", str(EXAMPLE), "--json", "--dataset", str(file),
-                                      "--stress", "--dtype", "float32", "--compare-fp64", "--graph-radius", "5.1"])
+                                      "--stress", "--dtype", "float32", "--limit", "fp64_stress=1",
+                                      "--graph-radius", "5.1"])
     assert main() == 0
     data = json.loads(capsys.readouterr().out)
     assert "symmetry_stress" in data["metrics"] and "stress_mae" not in data["metrics"]
     assert "fp64_control" in data["sample"]
+    contact = data["sample"]["fp64_predictions"]["fp64_stress"]
+    assert contact["value"] == data["metrics"]["fp64_stress"] > 0
+    assert contact["index"] in range(9)
 
 
 def test_periodic_assessment_preserves_full_cells_and_checks_explicit_images():
@@ -970,6 +974,68 @@ def test_fp64_training_control_uses_rounded_graph_and_supervised_loss(monkeypatc
     assert row["frame"] == 1 and 0 < row["worst"]["error"] == metrics["fp64_dL"]
     assert row["worst"]["name"] in _summary(result)
     assert all(p.grad is None for p in source.parameters())
+
+
+def test_original_pose_budget_uses_both_recorded_calls_and_rounded_inputs(monkeypatch):
+    from enerzyme.certification import controls
+    from enerzyme.diagnostics import assessment, compare_assessments
+
+    # The selected graph is frame 1. Its second call alone has a transient
+    # force error. No other action or reference should inherit that error.
+    candidate, control = controls._pose, assessment._pose
+    low, high = [], []
+
+    def transient(*args, **kwargs):
+        e, f = candidate(*args, **kwargs)
+        low.append(args[1]["Ra"].detach().clone())
+        if len(low) == 2:
+            f = f.clone()
+            f[0, 1, 2] += 1.
+        return e, f
+
+    def observe(*args, **kwargs):
+        if kwargs.get("require_double"):
+            high.append(args[1]["Ra"].detach().clone())
+        return control(*args, **kwargs)
+
+    monkeypatch.setattr(controls, "_pose", transient)
+    monkeypatch.setattr(assessment, "_pose", observe)
+    report = assess(EXAMPLE, init_seed=9, dataset=[WATER, WATER], control_indices=[1], all_frames=True,
+                    dtype=torch.float, energy_scale=2., limits={"fp64_Fa": .01, "fp64_E": 1., "fp64_repeat_Fa": 0.})
+    assert report["exceeded"] == ["fp64_Fa"]
+    assert torch.equal(high[0], low[0].double()) and torch.equal(high[1], low[1].double())
+    assert not torch.equal(high[0], torch.tensor(WATER["Ra"], dtype=torch.double))
+    site = report["sample"]["fp64_predictions"]["fp64_Fa"]
+    assert (site["frame"], site["repetition"], site["index"]) == (1, 1, 5)
+    assert site["shape"] == [1, 3, 3]
+    assert site["value"] == report["metrics"]["fp64_Fa"] == pytest.approx(2., abs=1e-5)
+    assert site["difference"] == pytest.approx(2., abs=1e-5)
+    assert report["metrics"]["fp64_repeat_Fa"] == 0.
+    assert compare_assessments(report, report)["candidate_minus_baseline"]["fp64_Fa"] == 0.
+
+
+def test_drifting_promoted_force_leaves_only_its_own_field_open(monkeypatch):
+    from enerzyme.diagnostics import assessment
+
+    original = assessment._pose
+    calls = 0
+
+    def drift(*args, **kwargs):
+        nonlocal calls
+        e, f = original(*args, **kwargs)
+        if kwargs.get("require_double"):
+            calls += 1
+            if calls == 2:
+                f = f + 1.
+        return e, f
+
+    monkeypatch.setattr(assessment, "_pose", drift)
+    result = assess(EXAMPLE, init_seed=9, dataset=WATER, dtype=torch.float,
+                    limits={"fp64_E": 1., "fp64_Fa": 1.e-3})
+    assert result["status"] == "review" and not result["exceeded"]
+    assert result["missing"] == ["fp64_Fa"] and "unstable_fp64_Fa" in result["review"]
+    assert "fp64_Fa" not in result["metrics"] and "fp64_E" in result["metrics"]
+    assert result["sample"]["fp64_predictions"]["fp64_repeat_Fa"]["value"] == pytest.approx(3.)
 
 
 def test_fp64_control_drift_does_not_convict_the_target(monkeypatch):

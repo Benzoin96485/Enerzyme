@@ -34,6 +34,8 @@ def _pose(model, args, q, autocast_dtype=None, *, require_double=False):
 
     out = energy_forces_stress(model, args)
     e, f = _aligned(out, args["Ra"].shape, q, require_double=require_double)
+    if require_double and out["stress"].dtype != torch.float64:
+        raise ValueError("FP64 control needs double precision stress.")
     stress = out["stress"].detach().cpu().double()
     if not torch.isfinite(stress).all():
         raise ValueError("Nonfinite periodic stress.")
@@ -145,9 +147,10 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
                 witness.update(rank=rank, base=data, transformed=graph, q=q,
                                inverse=inverse, residual=f - base[1], action=label)
         results[label] = {k: v for k, v in zip(("E", "Fa", "stress"), delta) if k in fields}
+        return e, f, *extra
 
     base = evaluate("identity", data, eye)
-    observe("repeat", data)
+    repeat = observe("repeat", data)
     if rotate:
         from ..models.mp.recipe.precision_report import _haar
 
@@ -173,4 +176,8 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
         controls["translation"] = shift.tolist()
     if "permutation" in actions:
         controls["shuffle_seed"] = seed
+    if witness is not None:
+        # Let the caller check both original-pose calls against one FP64
+        # prediction. A new call could miss a transient discrepancy.
+        witness["identity_repeat"] = repeat
     return controls, base

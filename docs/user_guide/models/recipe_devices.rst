@@ -594,6 +594,73 @@ The cast made the two devices agree much more closely. The residual
 rotation error required a separate coefficient check. The force MAE
 remained 2.566 kcal/mol/Å to the displayed precision in all three cases.
 
+.. _original-pose-budget:
+
+Does a stable prediction agree with FP64?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Run the original input twice at the target precision. Two identical
+answers can still be inaccurate. With ``--compare-fp64``, the assessment
+also runs the stored model twice at FP64 on **each selected control
+frame**, using the device of the FP32 candidate. It promotes positions,
+cell and image offsets *after* rounding to the candidate input dtype.
+The supplied graph stays fixed. Internal distance tests may still
+select different edges. The comparison includes that effect.
+
+.. code-block:: bash
+
+   enerzyme assess my_model.yaml --checkpoint trained.pt --dtype float32 \
+       --dataset heldout.npz --frames 0 5 9 --compare-fp64 \
+       --limit fp64_Fa=0.0001 --limit fp64_repeat_Fa=1e-8 --json
+
+For an observable :math:`Y` at frame :math:`i`, let :math:`L_{ij}`
+be the two original FP32 predictions and :math:`H_{ij}` the two
+promoted results, in reporting units, with :math:`j=0,1`. The direct
+gap and control drift are
+
+.. math::
+
+   d_Y=\max_{i,j}\|L_{ij}-H_{i0}\|,\qquad
+   r_Y=\max_i\|H_{i1}-H_{i0}\|.
+
+Use absolute total energy error, the Euclidean norm of all Cartesian
+force errors, or the Frobenius norm of the stress error. For ensembles
+take the largest member norm. A force tolerance on this norm depends
+on system size. At a fixed component RMS error :math:`u`, the norm
+is :math:`\sqrt{3N}\,u` for :math:`N` atoms.
+
+* Read ``sample.fp64_predictions`` for both gaps, including the
+  frame and zero-based repetition. ``shape`` and the flattened ``index``
+  locate the largest absolute component on that call. ``difference``
+  gives its signed change from the first FP64 result. A single
+  force member has shape ``[1, N, 3]``.
+* Limits ``fp64_E``, ``fp64_Fa`` or ``fp64_stress`` request those
+  metrics and enable the comparison. The corresponding control
+  limits are ``fp64_repeat_E``, ``fp64_repeat_Fa`` and
+  ``fp64_repeat_stress``. Use ``--stress`` for a periodic cell.
+  If control drift exceeds the requested direct limit or a tighter
+  repeat limit, the direct metric for that field is withheld for
+  review. An explicit repeat violation still fails its own limit.
+* Check ``repeat_Fa`` for target noise. The separate ``fp64_dL``
+  check uses a scaled component error on the gradient of a loss.
+  It can pass while individual predictions fail. Promoting stored
+  coefficients cannot measure their original rounding error.
+
+For a concrete example take the 21-atom MD17 aspirin molecule. We used
+18 fitted checkpoints, three seeds each for the two exchange recipes,
+the two attention denominators, the two-hop recipe and the weighted
+paths. Each fit saw 32 held-out inputs, eight each from offsets
+0, 64, 128 and 192 in its evaluation split. We checked the gradients
+on these four batches with :math:`w_E=0.2,w_F=1`. On a single Xeon
+thread all 18 had zero repeat force gap. Three exceeded the scaled
+gradient budget of :math:`10^{-4}`. The worst original-pose force
+gap per fit ranged from :math:`3.97\times10^{-4}` to
+:math:`6.01\times10^{-4}` kcal/(mol Å). All 18 therefore exceeded
+the example absolute force limit. Their force MAEs against labels
+were 4.25 to 8.00 kcal/(mol Å). The tight numerical limit here
+tests a proposed implementation contract. Choose it separately from
+the accuracy needed for the application.
+
 Why did a force control fail?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
