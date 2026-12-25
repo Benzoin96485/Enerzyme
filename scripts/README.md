@@ -1,10 +1,12 @@
 # Source checkout utilities
 
-For a model or checkpoint, start with the installed commands. The [user guide](../docs/user_guide/models/recipe_certification.rst) explains how to choose a check and read its result.
+Start with the installed commands. The [design assessment guide](../docs/user_guide/models/recipe_assessment.rst) shows how to interpret a verdict and its limits. See [matched upstream benchmarks](benchmarks/architectures/README.md) for fixed-graph timings, training, periodic images and memory measurements.
 
 | Goal | Command |
 | --- | --- |
 | Start from a packaged example | `enerzyme examples --match schnet` |
+| Check any fixed recipe against application budgets | `enerzyme assess --help` |
+| Reproduce a paired training experiment | [MD17 exchange recipes](uno_real_contacts.md#新架构的匹配对照) |
 | Inspect the symmetry of a named model | `enerzyme certify schnet --gradient-consistency` |
 | Find the largest errors in saved results | `enerzyme audit reports trace.jsonl` |
 | Check for conflicting rotation and change limits | `enerzyme precision --check-budgets --help` |

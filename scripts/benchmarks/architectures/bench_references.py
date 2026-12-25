@@ -1,0 +1,265 @@
+"""Measure matched fixed-graph energy and force steps on recorded coordinates."""
+
+import argparse
+import gc
+import json
+from pathlib import Path
+from statistics import median
+from time import perf_counter
+
+import numpy as np
+import torch
+
+from enerzyme.certification.inputs import tensor_digest
+from enerzyme.diagnostics.harness import force_step
+from enerzyme.models.mp.fusion import compile_layers
+from enerzyme.models.mp.calibration import _copy_model, _details
+from enerzyme.models.mp.fusion_cost import FusionPolicy
+from enerzyme.models.mp.precision_identity import numerical_target
+from .references import NAMES, build, graph, prepare, read_frames, reference, transfer
+
+
+def _models(name, routes, device, dtype, train):
+    torch.manual_seed(43)
+    ref = reference(name).to(device=device, dtype=dtype)
+    models = {}
+    for route in routes:
+        if route in ("upstream", "api"):
+            continue
+        if route.startswith("tile") and "recipe" in models:
+            original, pullback = models["recipe"]
+            model = _copy_model(original)
+        else:
+            model = build(name, "native" if route == "native" else "recipe").to(device=device, dtype=dtype)
+            pullback = transfer(name, ref, model)
+        options = None
+        if route.startswith("tile"):
+            count, _, retain = route[4:].partition("/")
+            options = FusionPolicy(receiver_tile_edges=int(count),
+                                   retain_regions=list(map(int, retain.split(","))) if retain else ())
+        compile_layers(model, enabled=route != "native", policy=options)
+        models[route] = model, pullback
+    for net in [ref, *(v[0] for v in models.values())]:
+        net.train(train)
+        if not train:
+            net.requires_grad_(False)
+    return ref, models
+
+
+def _runner(name, route, upstream, models, batch):
+    if route not in models:
+        call = prepare(name, upstream, batch, upstream.training, api=route == "api")
+
+        def run():
+            upstream.zero_grad(set_to_none=True)
+            e, f = call(batch["Ra"].detach().requires_grad_())
+            if upstream.training:
+                (e.square().mean() + f.square().mean()).backward()
+            return e.detach(), f.detach()
+
+        return run, upstream, lambda x: x
+
+    net, pullback = models[route]
+    return lambda: force_step(net, batch), net, pullback
+
+
+def _arrays(out, model, pullback):
+    e, f = out
+    values = dict(E=e.flatten(), Fa=f)
+    if model.training:
+        params = pullback({k: p.grad for k, p in model.named_parameters() if p.requires_grad})
+        layout = [(k, params[k].shape if params[k] is not None else None) for k in sorted(params)]
+        values["dL"] = torch.cat([params[k].flatten() for k, shape in layout if shape is not None])
+    result = {k: v.detach().cpu().double().clone() for k, v in values.items()}
+    if not all(torch.isfinite(v).all() for v in result.values()):
+        raise ValueError("Nonfinite prediction or derivative.")
+    return result, layout if model.training else None
+
+
+def _deltas(outputs, ref, tolerance):
+    (outputs, actual), (ref, expected) = outputs, ref
+    if actual != expected:
+        raise ValueError("Different parameters contributed to the force loss.")
+    diff = {}
+    for k, value in outputs.items():
+        if value.shape != ref[k].shape:
+            raise ValueError(f"Inconsistent {k} shapes")
+        delta = value - ref[k]
+        diff[k] = dict(max_abs=float(delta.abs().max()), rms=float(delta.square().mean().sqrt()),
+                       ref_rms=float(ref[k].square().mean().sqrt()))
+        # A small global RMS can hide large relative errors in individual
+        # gradients. Reuse the compiler's pointwise check and name the site.
+        def fields(tensor):
+            if k != "dL":
+                return {k: tensor}
+            sizes = {name: shape.numel() for name, shape in expected if shape is not None}
+            return dict(zip(sizes, tensor.split(list(sizes.values())), strict=True))
+
+        diff[k].update(_details(fields(ref[k]), fields(value), tolerance))
+    return diff
+
+
+def _capture(name, steps, rows, batch):
+    from enerzyme.models.mp.replay import ForceLossReplay, RadiusGraphReplay
+    from .capture import ReferenceReplay
+
+    device = batch["Ra"].device
+    for route in ("upstream", "recipe"):
+        fn, model, pullback = steps[route]
+        fn()  # exclude lazy module initialization from capture time
+        gc.collect()
+        torch.cuda.synchronize(device)
+        torch.cuda.empty_cache()
+        base = torch.cuda.memory_allocated(device)
+        reserved = torch.cuda.memory_reserved(device)
+        torch.cuda.reset_peak_memory_stats(device)
+        start = perf_counter()
+        if route == "upstream":
+            ref = ReferenceReplay(name, model, batch)
+            def step():
+                return ref.step(batch)
+        elif model.training:
+            compiled = ForceLossReplay(model, batch, edge_capacity=len(batch["idx_i"]))
+            model = compiled.model
+            y = batch["Ra"].new_zeros(1)
+            dy = torch.zeros_like(batch["Ra"])
+
+            def step():
+                return compiled(batch["Ra"], batch["idx_i"], batch["idx_j"], y, dy, batch.get("offsets"))[1:]
+        else:
+            compiled = RadiusGraphReplay(model, batch)
+
+            def step():
+                return compiled(batch["Ra"], batch["idx_i"], batch["idx_j"], batch.get("offsets"))
+        step()
+        torch.cuda.synchronize(device)
+        label = route + "_replay"
+        steps[label] = step, model, pullback
+        rows[label] = dict(samples_ms=[], peak_mib=None, capture_ms=1e3 * (perf_counter() - start),
+                           capture_peak_mib=(torch.cuda.max_memory_allocated(device) - base) / 2**20,
+                           retained_mib=(torch.cuda.memory_reserved(device) - reserved) / 2**20)
+    return compiled
+
+
+def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, replay=False):
+    device = batch["Ra"].device
+    cuda = device.type == "cuda"
+    steps = {r: _runner(name, r, *nets, batch) for r in routes}
+    rows = {r: dict(samples_ms=[], peak_mib=None) for r in routes}
+    if replay:
+        captured = _capture(name, steps, rows, batch)
+        routes = list(steps)
+    results = {}
+
+    def run(route, measure):
+        fn, model, pullback = steps[route]
+        model.zero_grad(set_to_none=True)
+        if cuda:
+            torch.cuda.synchronize(device)
+            torch.cuda.reset_peak_memory_stats(device)
+            base = torch.cuda.memory_allocated(device)
+        start = perf_counter()
+        out = fn()
+        if cuda:
+            torch.cuda.synchronize(device)
+        elapsed = (perf_counter() - start) * 1e3
+        if measure:
+            row = rows[route]
+            row["samples_ms"].append(elapsed)
+            if cuda:
+                peak = torch.cuda.max_memory_allocated(device) - base
+                row["peak_mib"] = max(row["peak_mib"] or 0., peak / 2**20)
+            if route not in results:
+                results[route] = _arrays(out, model, pullback)
+
+    # Reverse the order on alternate trials. Never time a failed path.
+    for i in range(warmup + repeats):
+        for route in (routes if i % 2 == 0 else routes[::-1]):
+            if "error" in rows[route]:
+                continue
+            try:
+                run(route, i >= warmup)
+            except RuntimeError as error:
+                # TorchScript can wrap the allocator exception in RuntimeError.
+                if not cuda or not (isinstance(error, torch.cuda.OutOfMemoryError)
+                                    or "CUDA out of memory" in str(error)):
+                    raise
+                rows[route] = dict(error="CUDA OOM")
+            if "error" in rows[route]:
+                steps[route][1].zero_grad(set_to_none=True)
+                results.pop(route, None)
+                gc.collect()
+                torch.cuda.empty_cache()
+    if replay and captured.misses:
+        raise ValueError("Static replay fell back to eager evaluation.")
+    if offload_reference and "error" in rows.get("upstream", {}):
+        # Restore reference outputs without claiming a device-only timing.
+        # The same forward and backward kernels execute on CUDA.
+        fn, upstream, identity = steps["upstream"]
+        with torch.autograd.graph.save_on_cpu():
+            results["upstream"] = _arrays(fn(), upstream, identity)
+        rows["upstream"]["correctness_only"] = "saved tensors offloaded to CPU"
+    tolerance = 1.e-8 if batch["Ra"].dtype == torch.float64 else 1.e-4
+    for route, outputs in results.items():
+        if "error" in rows[route]:
+            continue
+        rows[route]["median_ms"] = median(rows[route]["samples_ms"])
+        for ref in ("upstream", "native", "recipe"):
+            if ref in results and ref != route:
+                rows[route]["pointwise_tolerance"] = tolerance
+                rows[route][f"vs_{ref}"] = _deltas(outputs, results[ref], tolerance)
+    return rows
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("data", nargs="+", type=Path, help="NPZ containing z, R (or r), optional fixed cell")
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--models", nargs="+", choices=NAMES, default=NAMES)
+    parser.add_argument("--routes", nargs="+", choices=("upstream", "api", "recipe", "native"),
+                        default=["upstream", "recipe"])
+    parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
+    parser.add_argument("--tile", action="append", default=[], metavar="EDGES[/KEEP]",
+                        help="receiver edge budget and optional retained regions, e.g. 65536/0,2")
+    parser.add_argument("--frames", nargs="+", type=int, default=[0])
+    parser.add_argument("--warmup", type=int, default=3)
+    parser.add_argument("--repeats", type=int, default=10)
+    parser.add_argument("--replay", action="store_true", help="also capture upstream and recipe for CUDA runs")
+    parser.add_argument("--train", action="store_true")
+    parser.add_argument("--offload-reference", action="store_true",
+                        help="after upstream OOM only, use host storage to check outputs outside timing")
+    args = parser.parse_args()
+    args.routes.extend("tile" + spec for spec in args.tile)
+    if min(args.warmup, args.repeats) < 1 or min(args.frames) < 0:
+        parser.error("Use positive counts and nonnegative frame indices.")
+    if len(set(args.frames)) != len(args.frames):
+        parser.error("Use distinct frame indices.")
+    if len(set(args.routes)) != len(args.routes):
+        parser.error("Use each route once")
+    if args.replay and (args.device != "cuda" or set(args.routes) != {"upstream", "recipe"}):
+        parser.error("--replay requires CUDA and the two default routes")
+    device, dtype = torch.device(args.device), getattr(torch, args.dtype)
+    target = numerical_target(device)
+    for name in args.models:
+        nets = _models(name, args.routes, device, dtype, args.train)
+        for path in args.data:
+            with np.load(path, allow_pickle=False) as data:
+                z, positions, cell = read_frames(data)
+            for frame in args.frames:
+                batch = graph(z, positions[frame], cell=cell, device=device, dtype=dtype)
+                row = dict(model=name, target=target, dtype=args.dtype, train=args.train,
+                           seed=43, system=path.stem, frame=frame, atoms=len(z), edges=len(batch["idx_i"]),
+                           periodic=cell is not None, image_adapter=cell is not None and name == "equiformer",
+                           inputs=tensor_digest((k, v) for k, v in batch.items() if torch.is_tensor(v)))
+                row["routes"] = _measure(name, args.routes, nets, batch, args.warmup, args.repeats,
+                                         args.offload_reference, args.replay)
+                print(json.dumps(row, allow_nan=False), flush=True)
+                del batch
+        del nets
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+
+
+if __name__ == "__main__":
+    main()
