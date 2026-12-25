@@ -1,4 +1,4 @@
-"""Reduce externally weighted channel products directly onto their endpoints."""
+"""Channel products with shared or per-row weights and optional reduction."""
 
 from functools import lru_cache
 from itertools import groupby
@@ -8,7 +8,7 @@ from typing import NamedTuple
 import torch
 
 from ..nn.guards import can_inline
-from ..nn.md_kernels import GATHER_SCHEDULES, _product_event, channel_cuda_enabled, channel_schedule, staged_tables
+from ..nn.md_kernels import GATHER_SCHEDULES, _product_event, channel_kernel_enabled, channel_schedule, staged_tables
 from ..ops.scatter import gather_sender, scatter_sum
 
 
@@ -253,14 +253,23 @@ def _accelerated(tp, x, y, w, index, n, source, budget, schedule):
 def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, schedule):
     if torch.compiler.is_compiling():
         return
-    _product_event()
     planned = budget is not None
-    if channel_cuda_enabled(x, tp.training, planned=planned):
+    schedule = schedule if planned else channel_schedule()
+    if index is not None and schedule == "direct":
+        return
+    _product_event()
+    portable = weights is None or (index is None and (not x.is_cuda or x.dtype != torch.float32))
+    direct = schedule == "direct"
+    if channel_kernel_enabled(x, tp.training, planned=planned, portable=portable):
         rows = source
-        if source is not None and python_index and source.dtype in (torch.int32, torch.int64):
+        if not direct and source is not None and python_index and source.dtype in (torch.int32, torch.int64):
             rows = torch.where(source < 0, source + len(x), source)
-        result = _accelerated(tp, x, y, weights, index, size, rows, budget,
-                              schedule if planned else channel_schedule())
+        if portable or direct:
+            result = _analytic_channels(tp, x, y, weights, budget, direct=direct, rows=rows, python_index=python_index)
+            if result is not None:
+                _product_event(int(direct))
+        else:
+            result = _accelerated(tp, x, y, weights, index, size, rows, budget, schedule)
         if result is not None:
             return result
     if planned:
@@ -279,9 +288,153 @@ def product_sum(tp, x, y, weights, index, size, source=None, *, python_index=Tru
     return scatter_sum(tp(x, y, weights), index, size)
 
 
-def channel_product(tp, x, y, weights, *, budget=None):
-    """Row-local coupling with one right operand per feature channel."""
-    result = _maybe_fused(tp, x, y, weights, None, len(x), None, False, budget, "joint")
+class AnalyticPath(NamedTuple):
+    left: int
+    right: int
+    output: int
+    width: int
+    a: int
+    b: int
+    c: int
+    divisor: float
+
+    @property
+    def components(self):
+        return max(self.a, self.b, self.c)
+
+    @property
+    def terms(self):
+        return 6 if self.a == self.b == self.c == 3 else self.components
+
+
+@lru_cache(maxsize=256)
+def analytic_paths(left, right, output, paths):
+    """Whether every ordered uuu path has a simple 3j coefficient.
+
+    Use the same test on a recipe coupling and on the live tensor product.
+    A scalar operand or result gives 1/sqrt(d), the vector cross gives
+    1/sqrt(6). Path normalization and weights remain live.
+    """
+    if not paths or {k for _, _, k in paths} != set(range(len(output))):
+        return
+    terms = []
+    for i, j, k in paths:
+        width = left[i].mul
+        a, b, c = left[i].ir.dim, right[j].ir.dim, output[k].ir.dim
+        if width != right[j].mul or width != output[k].mul:
+            return
+        if 1 not in (a, b, c) and (a, b, c) != (3, 3, 3):
+            return
+        terms.append(AnalyticPath(i, j, k, width, a, b, c, math.sqrt(6 if a == b == c == 3 else max(a, b, c))))
+    return tuple(terms)
+
+
+def _analytic_channels(layer, x, y, weights, budget, *, direct, rows, python_index):
+    from e3nn import o3
+
+    from .e3nn.channel_product import ChannelTensorProduct
+    from .e3nn.dispatch import _GeneratedKernel
+
+    per_path = False
+    if type(layer) is ChannelTensorProduct:
+        tp = layer.tp
+        per_path = not layer.path_channel_coupling
+        if (type(tp) is not o3.TensorProduct or weights is not None or not tp.shared_weights
+                or tp.internal_weights == per_path or tp.irreps_in1 != layer.irreps_in1
+                or tp.irreps_in2 != layer.irreps_in2 or tp.irreps_out != layer.irreps_out):
+            return
+        weights = layer.path_weight if per_path else tp.weight
+    else:
+        tp = layer
+        if (type(tp) is not o3.TensorProduct or tp.shared_weights != (weights is None)
+                or tp.internal_weights != tp.shared_weights):
+            return
+        if weights is None:
+            weights = tp.weight
+    if (not tp._specialized_code or not all(can_inline(m) for m in layer.modules())
+            or not isinstance(tp._compiled_main_left_right,
+                              (torch.fx.GraphModule, torch.jit.ScriptModule, _GeneratedKernel))
+            or x.ndim != 2 or y.ndim != 2 or not len(x) or not len(y) or (rows is None and len(x) != len(y))
+            or x.shape[1] != tp.irreps_in1.dim or y.shape[1] != tp.irreps_in2.dim
+            or any(v.dtype != x.dtype or v.device != x.device or v.layout != torch.strided for v in (x, y, weights))
+            or any(p.connection_mode != "uuu" or not p.has_weight for p in tp.instructions)):
+        return
+    paths = analytic_paths(tp.irreps_in1, tp.irreps_in2, tp.irreps_out,
+                           tuple((p.i_in1, p.i_in2, p.i_out) for p in tp.instructions))
+    if not paths:
+        return
+    sizes = [1 if per_path else p.width for p in paths]
+    expected = (sum(sizes),) if tp.shared_weights else (len(x), sum(sizes))
+    if weights.shape != expected:
+        return
+    width = paths[0].width
+    if direct:
+        if (not x.is_cuda or x.dtype != torch.float32 or torch.are_deterministic_algorithms_enabled()
+                or torch.get_float32_matmul_precision() != "highest" or sum(p.terms for p in paths) > 32
+                or width < 1 or width > 256 or width & (width - 1) or any(p.width != width for p in paths)
+                or (rows is not None and (rows.device != x.device or rows.shape != (len(x),)
+                    or rows.dtype not in (torch.int32, torch.int64) or not rows.is_contiguous()))):
+            return
+        try:
+            from ._analytic_cuda import fused, reduction_blocks
+        except ImportError:
+            return
+    if budget is not None:
+        from ..fusion_cost import backend_workspace
+
+        if direct:
+            # Only shared weight pullbacks reduce row blocks. No materialized
+            # gathers, angular banks or contiguous copies of the adjoints.
+            blocks = reduction_blocks(len(x), width) if tp.shared_weights and weights.requires_grad else 0
+            temporary = (blocks + int(per_path)) * len(paths) * width
+        else:
+            # Allow a product, rescaled operand and accumulated result per path.
+            temporary = 3 * len(x) * sum(p.width * p.components for p in paths)
+        size = temporary * x.element_size()
+        backend_workspace("recipe_contractions", size)
+        if size > budget:
+            return
+    if direct:
+        with torch.cuda.device(x.device):
+            if per_path:
+                weights = weights.repeat_interleave(width)
+            return fused(tp, x, y, weights, rows, paths, python_index)
+    left = x.split([t.dim for t in tp.irreps_in1], -1)
+    right = y.split([t.dim for t in tp.irreps_in2], -1)
+    outputs = [None] * len(tp.irreps_out)
+    for w, ins, path in zip(weights.split(sizes, -1), tp.instructions, paths, strict=True):
+        i, j, k, width, a, b, c, divisor = path
+        factor = ins.path_weight / divisor
+        if factor != 1.:
+            w = w * factor
+        if c == 1:
+            term = left[i] * right[j]
+            if a != 1:
+                term = term.unflatten(-1, (width, a)).sum(-1)
+            term = term * w
+        elif a == 1 or b == 1:
+            scalar, other = (left[i], right[j]) if a == 1 else (right[j], left[i])
+            term = (scalar * w).unsqueeze(-1) * other.unflatten(-1, (width, c))
+        else:
+            term = torch.linalg.cross(left[i].unflatten(-1, (width, 3)), right[j].unflatten(-1, (width, 3)))
+            term = w.unsqueeze(-1) * term
+        term = term.flatten(1)
+        outputs[k] = term if outputs[k] is None else outputs[k] + term
+    return outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=-1)
+
+
+def channel_product(tp, x, y, weights=None, *, budget=None, schedule="joint", right_index=None, python_index=False):
+    """Row-local channel product, optionally reading a private endpoint."""
+    def gather():
+        return y[right_index] if python_index else gather_sender(y, right_index)
+
+    direct = (not torch.compiler.is_compiling()
+              and (schedule if budget is not None else channel_schedule()) == "direct")
+    rows = right_index if direct else None
+    other = gather() if not direct and right_index is not None else y
+    result = _maybe_fused(tp, x, other, weights, None, len(x), rows, python_index, budget, schedule)
     if result is not None:
         return result
-    return tp(x, y, weights)
+    if rows is not None:
+        other = gather()
+    return tp(x, other) if weights is None else tp(x, other, weights)

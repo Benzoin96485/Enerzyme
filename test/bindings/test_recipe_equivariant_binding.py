@@ -188,6 +188,22 @@ def test_embedding_layout_can_differ_from_head(layout):
     assert calls == ["bound"]
 
 
+@pytest.mark.parametrize("gate", ["bilinear_gate", "symmetric_contraction"])
+def test_channel_trial_on_dynamic_and_shared_node_weights(gate):
+    native, bound = _pair("equflashv2", num_layers=2, lmax=1, nonlinear_type=gate, ff_nonlinear_type=gate)
+    batch = _batch("batch", "cpu")
+    policy = FusionPolicy(algebra=True, max_variants=1)
+    compile_layers(bound, policy=policy)
+    with trace_fusions() as events:
+        evaluate(bound, batch)
+    row, = (r for r in events if r["workload"].get("operations") == ["channel_products"])
+    policy._trial = row["workload"]
+    with trace_fusions() as trial:
+        _check(native, bound, batch)
+    site, = (r for r in trial if r["workload"] == row["workload"])
+    assert site["selected"] and site["backend_workspace_bytes"] > 0
+
+
 @pytest.mark.parametrize("name", NAMES)
 def test_equivariant_replay_and_hooks(name):
     native, bound = _pair(name)

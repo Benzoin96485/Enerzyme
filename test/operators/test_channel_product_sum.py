@@ -16,6 +16,182 @@ from enerzyme.models.mp.recipe.lower import _product_sums
 CUDA = pytest.mark.skipif(not torch.cuda.is_available() or not torch.version.cuda, reason="CUDA")
 
 
+@pytest.mark.parametrize("per_channel", [True, False])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=CUDA)])
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
+def test_shared_product_uses_live_scalar_paths_and_vector_cross(per_channel, device, dtype):
+    from enerzyme.models.mp.equivariant.e3nn.channel_product import ChannelTensorProduct
+
+    # The order and parity differ between inputs. Include two paths
+    # into the scalar, an axial vector and a rank-two scalar contraction.
+    for left, right, result in [
+        ("1o + 0e", "0e + 1o", "1e + 0e + 1o"),
+        ("2e + 0o", "0o + 2e", "2o + 0e"),
+    ]:
+        layer = ChannelTensorProduct(left, right, result, 5, path_channel_coupling=per_channel).to(device, dtype)
+        weight = layer.tp.weight if per_channel else layer.path_weight
+        x, y = [torch.randn(6, d + 2, dtype=dtype, device=device)[:, 1:-1].requires_grad_()
+                for d in (layer.pair_width, layer.environment_width)]
+        delta = tuple(torch.randn_like(v) for v in (x, y, weight))
+        probe = torch.randn(6, layer.output_width, dtype=dtype, device=device)
+
+        def check(out):
+            d = torch.autograd.grad((out * probe).square().mean(), (x, y, weight), create_graph=True)
+            return out, d, torch.autograd.grad(d, (x, y, weight), delta)
+
+        for scale in (1., -.7):
+            with torch.no_grad():
+                weight.mul_(scale)
+            with channel_product_kernels() as events:
+                got = check(ops.channel_product(layer, x, y))
+            assert events["executed"] == events["attempts"] == 1 and events["launches"] == 0
+            torch.testing.assert_close(got, check(layer(x, y)), rtol=2.e-5 if dtype == torch.float32 else 1.e-12,
+                                       atol=2.e-5 if dtype == torch.float32 else 1.e-12)
+
+
+def test_shared_product_declines_unhandled_paths_and_preserves_hooks_and_opt_out():
+    from enerzyme.models.mp.equivariant.e3nn.channel_product import ChannelTensorProduct
+
+    x = torch.randn(5, 12)
+    layer = ChannelTensorProduct("1o", "1o", "0e", 4)
+
+    def fallback(module, **kwargs):
+        with channel_product_kernels() as events:
+            actual = ops.channel_product(module, x, x, **kwargs)
+        assert events["executed"] == 0
+        torch.testing.assert_close(actual, module(x, x))
+
+    fallback(ChannelTensorProduct("1o", "1o", "2e", 4))
+    fallback(layer, budget=1)
+    with md_inference_kernels(False):
+        fallback(layer)
+    with layer.tp.register_forward_hook(lambda module, args, out: out + 1):
+        fallback(layer)
+    with layer.register_forward_pre_hook(lambda module, args: (x + 1., x)):
+        fallback(layer)
+    with channel_product_kernels() as events:
+        assert ops.channel_product(layer, x[:0], x[:0]).shape == (0, 4)
+        assert events["executed"] == 0
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_analytic_path_with_unequal_multiplicities_and_distinct_row_weights(shared):
+    layout = "2x1o + 3x0e + 3x1o"
+    paths = [(2, 2, 1), (0, 0, 0), (1, 2, 2), (1, 1, 1)]
+    tp = o3.TensorProduct(layout, layout, "2x1e + 3x0e + 3x1o",
+                          [(*p, "uuu", True) for p in paths], shared_weights=shared, internal_weights=shared).double()
+    x, y, w = (t.detach().double().requires_grad_() for t in _inputs(tp, 7, "cpu"))
+    args = () if shared else (w,)
+    variables = (x, y, tp.weight if shared else w)
+
+    def check(out):
+        (dx,) = torch.autograd.grad(out.square().sum(), x, create_graph=True)
+        return out, dx, torch.autograd.grad(dx.sin().sum(), variables)
+
+    expected = check(tp(x, y, *args))
+    with channel_product_kernels() as dispatch:
+        observed = check(ops.channel_product(tp, x, y, *args))
+    assert dispatch["executed"] == 1
+    torch.testing.assert_close(observed, expected, atol=1.e-10, rtol=1.e-10)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=CUDA)])
+def test_two_hop_dynamic_gate_in_a_force_loss(device):
+    from pathlib import Path
+
+    from enerzyme import assess
+    from enerzyme.certification import load_model
+    from enerzyme.diagnostics.harness import force_step
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+    if device == "cuda":
+        pytest.importorskip("triton")
+    spec = Path(__file__).resolve().parents[2] / "example/compiler/two_hop_channels.yaml"
+    if device == "cpu":
+        assert assess(spec)["status"] == "pass"
+    dtype = torch.float32 if device == "cuda" else torch.float64
+    net = load_model(spec, init_seed=71, device=device, dtype=dtype).train()
+    x = torch.tensor([[0., 0., 0.], [.9, 0., 0.], [-.5, .8, .7], [.2, -.6, 1.]], device=device, dtype=dtype)
+    i, j = torch.where(~torch.eye(4, dtype=torch.bool, device=device))
+    data = dict(Ra=x, Za=i.new_tensor([6, 8, 1, 7]), idx_i=i, idx_j=j, batch_seg=i.new_zeros(4), N=[4])
+
+    def step():
+        value = force_step(net, data)
+        return value, {k: p.grad for k, p in net.named_parameters() if p.grad is not None}
+
+    expected = step()
+    assert expected[0][1].norm() > 0 and expected[1]
+    compile_layers(net, policy=FusionPolicy(algebra=True))
+    with channel_product_kernels("direct" if device == "cuda" else "joint") as counts:
+        result = step()
+    assert counts["executed"] == 1
+    assert counts["launches"] == int(device == "cuda")
+    torch.testing.assert_close(result, expected, **({"rtol": 1e-4, "atol": 1e-5} if device == "cuda" else {}))
+
+
+@CUDA
+@pytest.mark.parametrize("weight", ["path", "shared", "row"])
+@pytest.mark.parametrize("endpoint", [False, True])
+def test_direct_product_and_transposed_programs(weight, endpoint):
+    from enerzyme.models.mp.equivariant.e3nn.channel_product import ChannelTensorProduct
+
+    pytest.importorskip("triton")
+    torch.manual_seed(19)
+    layer = ChannelTensorProduct("0e + 1o", "1o + 0e", "1e + 0e + 1o", 8,
+                                 path_channel_coupling=weight != "path").cuda()
+    if weight == "row":
+        src = layer.tp
+        layer = o3.TensorProduct(src.irreps_in1, src.irreps_in2, src.irreps_out,
+                                 [ins[:5] for ins in src.instructions], shared_weights=False).cuda()
+        args = (torch.randn(37, layer.weight_numel, device="cuda", requires_grad=True),)
+        w, = args
+    else:
+        args = ()
+        w = layer.path_weight if weight == "path" else layer.tp.weight
+    x = torch.randn(37, 34, device="cuda")[:, 1:-1].requires_grad_()
+    y = torch.randn(7 if endpoint else 37, 32, device="cuda", requires_grad=True)
+    j = torch.randint(-7, 7, (37,), device="cuda") if endpoint else None
+    inputs = x, y, w
+    directions = tuple(torch.randn_like(v) for v in inputs)
+
+    def check(z):
+        gradients = torch.autograd.grad(z.sin().square().sum(), inputs, create_graph=True)
+        return z, gradients, torch.autograd.grad(gradients, inputs, directions)
+
+    expected = check(layer(x, y[j] if endpoint else y, *args))
+    with channel_product_kernels("direct") as dispatch:
+        z = ops.channel_product(layer, x, y, *args, right_index=j, python_index=True)
+    assert dispatch["executed"] == dispatch["launches"] == 1
+    # The transpose must still run after leaving the execution context.
+    torch.testing.assert_close(check(z), expected, atol=2.e-4, rtol=1.e-4)
+
+
+@CUDA
+def test_direct_product_preserves_endpoint_and_unused_input_gradients():
+    pytest.importorskip("triton")
+    tp = o3.TensorProduct("4x2e + 4x1o", "4x2e", "4x0e", [(0, 0, 0, "uuu", True)]).cuda()
+    x = torch.randn(43, 32, device="cuda", requires_grad=True)
+    y = torch.randn(7, 20, device="cuda", requires_grad=True)
+    index = torch.randint(0, 5, (43,), device="cuda", dtype=torch.int32)
+
+    def values(out):
+        return out, torch.autograd.grad(out.sum(), (x, y, tp.weight))
+
+    expected = values(tp(x, y.index_select(0, index)))
+    with channel_product_kernels("direct") as dispatch:
+        actual = values(ops.channel_product(tp, x, y, right_index=index))
+    assert dispatch["executed"] == 1
+    torch.testing.assert_close(actual, expected, atol=1.e-5, rtol=1.e-5)
+    assert not actual[1][0][:, 20:].count_nonzero()
+    assert not actual[1][1][5:].count_nonzero()
+    with channel_product_kernels("direct") as dispatch:
+        with tp.register_forward_hook(lambda module, args, out: out + 1):
+            declined = ops.channel_product(tp, x, y, right_index=index)
+        torch.testing.assert_close(declined, expected[0] + 1)
+    assert not dispatch["executed"]
+
+
 def _product(mode, channels, specialized=True):
     u = channels
     v = 1 if mode == "uvu" else u

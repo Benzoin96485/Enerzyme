@@ -8,7 +8,7 @@ import torch
 from .guards import can_inline
 
 GATHER_SCHEDULES = ("channels_last", "segmented")
-CHANNEL_SCHEDULES = ("joint", "grouped", *GATHER_SCHEDULES)
+CHANNEL_SCHEDULES = ("joint", "grouped", *GATHER_SCHEDULES, "direct")
 
 _nvrtc_unavailable = set()
 _edge_limit = ContextVar("enerzyme_md_edge_limit", default=0)
@@ -118,10 +118,14 @@ def _product_event(launches=None, *, reordered=False, segmented=False):
             counts["segmented"] += int(segmented)
 
 
-def channel_cuda_enabled(x, training, *, planned=False):
+def channel_kernel_enabled(x, training, *, planned=False, portable=False):
     if (planned or _products.get()) and allow_eager_kernels():
+        if portable and x.device.type == "cpu":
+            return (x.dtype in (torch.float32, torch.float64) and not torch.is_autocast_enabled("cpu")
+                    and getattr(torch.autograd.forward_ad, "_current_level", 0) < 0
+                    and not torch._C._are_functorch_transforms_active())
         return _cuda_enabled(x)
-    return not training and md_cuda_enabled(x)
+    return not portable and not training and md_cuda_enabled(x)
 
 
 def _cuda_enabled(x):

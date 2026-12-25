@@ -293,6 +293,7 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
                             and op.literal.get("gather") == "outgoing") for op in program.ops)
     reductions = affine_sums(program)
     channels = optimize and fuse_edges and emit_bound_op is None and emit_bound_module is None
+    local_products = []
     products, sources = _product_sums(program) if channels else ({}, {})
     ports = program.ports
     # Share FX nodes for common prefixes, without caching live modules or
@@ -343,12 +344,20 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
                 source = gathers.get(sources.get(op.inputs[0]))
                 python_index = bindings is not None and args[0].irrep.startswith("irreps:")
                 return call(product_sum, (tp, *nodes, *sums[products[op.name]], source), {"python_index": python_index})
-            if (not attribute and channels and kind == "irreps_channelwise"
-                    and len(nodes) == 3 and literal["mode"] == "uuu"):
-                from ..equivariant.product_sum import channel_product
+            if (not attribute and channels and (kind == "channel_product" or
+                    kind == "irreps_channelwise" and literal["mode"] == "uuu")):
+                from ..equivariant.product_sum import analytic_paths, channel_product
+                from .products import coupling
 
-                tp = module(factory, name=name, attribute=True)
-                return call(channel_product, (tp, *nodes))
+                product = coupling(op, ports)
+                simple = analytic_paths(product.left, product.right, product.output, product.paths)
+                if simple or len(nodes) == 3:
+                    tp = module(factory, name=name, attribute=True)
+                    result = call(channel_product, (tp, *nodes))
+                    result.meta["analytic_uuu"] = bool(simple)
+                    if simple:
+                        local_products.append(result)
+                    return result
             if borrowed:
                 layer = resolve(key) if bindings is None else native(label)
                 if not attribute and emit_bound_module is not None:
@@ -626,6 +635,16 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
         graph.output(tuple(_unpack(graph, values[k], *_dimensions(ports[k])) for k in program.returns))
     else:
         graph.output(tuple(values[key] for key in program.returns))
+    # After wiring all taps, a private right gather can stay inside a
+    # channel product. Keep Python indexing distinct from index_select.
+    for product in local_products:
+        right = product.args[2]
+        if (right.op == "call_function" and right.target in (operator.getitem, gather_sender)
+                and len(right.users) == 1 and right.args[1] in (read_i, j)):
+            source, rows = right.args
+            product.args = (*product.args[:2], source, *product.args[3:])
+            product.kwargs = dict(right_index=rows, python_index=right.target is operator.getitem)
+            graph.erase_node(right)
     if any(op.kind in ("degree_mix", "sparse_cg", "exchange_cg", "shared_cg") for op in program.ops):
         from .ladder import trim_unused_packs
 

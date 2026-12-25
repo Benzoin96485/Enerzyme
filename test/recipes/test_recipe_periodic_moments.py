@@ -15,7 +15,7 @@ from enerzyme.diagnostics.harness import build, make_batch, random_molecules, re
     "name,count",
     [
         ("mace", 16),
-        ("allegro", 3),
+        ("allegro", 4),
         ("cace", 3),
         ("cace_ethanol", 3),
         ("reann", 3),
@@ -65,7 +65,7 @@ def test_periodic_moment_rewrites(name, count, device):
     assert len(report["records"]) == len(report["search"]["candidates"]) == count
     families = {
         "mace": {"indexed_contraction", "scalar_tp_sum", "project_uvw", "project_uvu", "factor_uvu", "reduce_product"},
-        "allegro": {"weighted_channels_sum", "parallel_linear"},
+        "allegro": {"weighted_channels_sum", "parallel_linear", "channel_products"},
         "grace": {"degree_modulate_sum", "exchange_cg", "shared_cg"},
     }
     family = "grace" if name == "grace_fs" else name

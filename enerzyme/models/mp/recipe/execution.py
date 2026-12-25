@@ -458,10 +458,11 @@ class RecipeSearch:
         variants = []
         node_graphs = set()
         edge_kernels = set()
-        plain_rows = (
-            model.node_field != "edge_embedding" and "stages" not in binding
-            and "biknn_graph" not in ctx.inputs
-        )
+        # A pair program has an edge-indexed state, so its local maps
+        # cannot borrow timings by node count. Whole-program channel trials
+        # can still interpolate between two checked edge counts. The
+        # workload keeps the actual center count and checks every layout.
+        plain_rows = "stages" not in binding and "biknn_graph" not in ctx.inputs
         for c in candidates:
             key = c.key
             # Canonicalize dormant stages first. An unmeasured equivalent
@@ -470,7 +471,7 @@ class RecipeSearch:
                 continue
             if c.per_slot:
                 key = dict(key, slot_shape=list(ctx.inputs["biknn_graph"].neighbor_index.shape[1:]))
-            if c.node_local and plain_rows:
+            if c.node_local and plain_rows and model.node_field != "edge_embedding":
                 node_graphs.add(key["graph_id"])
             if c.edge_kernel and plain_rows:
                 edge_kernels.add(key["graph_id"])
@@ -491,7 +492,7 @@ class RecipeSearch:
         return winner or self.reference
 
 
-def _channel_choice(reference, budget, schedule):
+def _channel_choice(reference, budget, schedule, *, cuda):
     """Try a backend on the unmodified program. Reuse live modules and weights."""
     from copy import deepcopy
     from dataclasses import replace
@@ -504,9 +505,10 @@ def _channel_choice(reference, budget, schedule):
     sites, code = [], []
 
     def channel_node(n):
-        return n.op == "call_function" and n.target in (channel_product, product_sum)
+        return (n.op == "call_function" and n.target in (channel_product, product_sum)
+                and ((cuda and schedule != "direct") or n.meta.get("analytic_uuu", False)))
 
-    if schedule != "joint" and not any(
+    if schedule not in ("joint", "direct") and not any(
         channel_node(n) and n.target is product_sum and (schedule not in GATHER_SCHEDULES or n.args[-1] is not None)
         for block in reference.blocks for n in block.fn.graph.nodes
     ):
@@ -521,7 +523,7 @@ def _channel_choice(reference, budget, schedule):
         for n in graph.nodes:
             if channel_node(n):
                 n.kwargs = dict(n.kwargs, budget=budget)
-                if n.target is product_sum:
+                if n.target is product_sum or schedule == "direct":
                     n.kwargs = dict(n.kwargs, schedule=schedule)
                 sites.append(f"block{index}.{n.name}:{rule}")
         code.append(replace(block, fn=fx.GraphModule(block.fn, graph)))
@@ -559,10 +561,10 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
         algebra=algebra,
         search_strategy=strategy,
     )
-    channels = (algebra and fuse_edges and workspace_bytes is not None
-                and any(p.is_cuda and p.dtype == torch.float32 for p in model.parameters())
-                and any(op.kind in ("irreps_tp", "irreps_channelwise")
-                        for program in programs.values() for op in program.ops))
+    channels = algebra and fuse_edges and workspace_bytes is not None and any(
+        op.kind in ("irreps_tp", "irreps_channelwise", "channel_product")
+        for program in programs.values() for op in program.ops
+    )
     if not candidates and not channels:
         return None
     packed = columns = 0
@@ -615,10 +617,11 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
     if channels:
         from ..nn.md_kernels import CHANNEL_SCHEDULES
 
-        for layout in CHANNEL_SCHEDULES:
+        cuda = any(p.is_cuda and p.dtype == torch.float32 for p in model.parameters())
+        for layout in CHANNEL_SCHEDULES if cuda else ("joint",):
             if layout == "grouped" and not _mixed_shapes(model):
                 continue
-            trial = _channel_choice(baseline, workspace_bytes, layout)
+            trial = _channel_choice(baseline, workspace_bytes, layout, cuda=cuda)
             if trial is not None:
                 if len(choices) >= max_variants:
                     truncated = True

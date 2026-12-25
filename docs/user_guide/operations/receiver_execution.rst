@@ -396,6 +396,71 @@ all their held-out cases. The V100 training medians for NequIP, MACE
 and BOTNet were 51.64 → 40.38, 40.51 → 34.13 and 39.25 → 27.35 ms
 respectively. This checks two software environments on one GPU family.
 
+.. _channel-holdout:
+
+Testing channel products on unseen inputs
+-------------------------------------------
+
+We used the :ref:`two-hop example <short-channel-products>`, a named
+Allegro and its standalone recipe. We also checked two forms of the
+same three-block EquFlashV2 with 64 channels and maximum degree one.
+For each model we calibrated a separate FP32 policy with
+``algebra=True`` on the smallest and largest candidate lists at 5 Å.
+The HcgC lists ranged from 19,772 to 19,790 edges. On CPU we used
+21-atom aspirin on one Xeon Platinum 8260 thread. Both sets used seed 71,
+at most five candidates, 12 calibration
+steps and a 10,000-call horizon. Force training used
+
+.. math::
+
+   L = (E/N)^2 + \frac{1}{3N} \sum_{i,\alpha} F_{i\alpha}^2.
+
+Each cell below gives two median speedups against the compiled recipe
+with scheduling off, first for frozen energy and forces and then with
+the loss backward pass. We took the ratio of ten-step medians on each
+of five other inputs, then the median across those inputs.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Fixed model
+     - CPU 2.13
+     - V100 2.5.1
+     - V100 2.13
+   * - Two-hop example
+     - 1.18× / 1.16×
+     - 1.30× / 1.36×
+     - 1.29× / 1.34×
+   * - Allegro
+     - 1.12× / 1.17×
+     - 1.83× / 1.98×
+     - 1.77× / 1.87×
+   * - Standalone pair recipe
+     - 1.32× / 1.25×
+     - 1.91× / 2.02×
+     - 1.85× / 1.87×
+   * - Bilinear gate
+     - 1.01× / 1.04×
+     - 1.06× / 1.13×
+     - 1.13× / 1.21×
+   * - Symmetric contraction
+     - 1.06× / 1.12×
+     - 1.13× / 1.18×
+     - 1.22× / 1.29×
+
+All 150 held-out comparisons passed the output and applicable gradient
+checks. The first three rows used the short direct schedule on CUDA
+and analytic PyTorch operations on CPU. The last two rows used other
+channel schedules on CUDA. Times include the remaining layers. They
+exclude the setup, optimizer and neighbor builder. These tests measure
+the compiler's choices within each model. The CPU and GPU inputs differ.
+
+A pair model keeps state per edge. A local map on that state cannot use
+a time selected by atom count. Whole channel programs may interpolate
+between two verified edge counts at the same number of atoms when
+the remaining workload and execution settings match. No extrapolation
+is allowed.
+
 Choose settings on the deployment target
 ----------------------------------------
 

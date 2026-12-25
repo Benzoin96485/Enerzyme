@@ -447,6 +447,71 @@ original contraction. Atomics can change reduction order. Check
 :doc:`training gradients <recipe_devices>` on held-out data before
 using a measured schedule.
 
+.. _short-channel-products:
+
+Scalar legs and vector cross products
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Try :download:`two_hop_channels.yaml <../../../example/compiler/two_hop_channels.yaml>`.
+It sums gated scalar and vector features into each atom's local
+environment. A second edge mixes the two endpoint environments. Its
+five radial gates control two scalar paths, two polar paths and one
+axial path. The following operation works with no architecture preset.
+
+.. code-block:: yaml
+
+   - [source, sender, environment]
+   - [target, receiver, environment]
+   - [radial, radial_mlp, rbf, [C, 5C]]
+   - [weights, mul, radial, window]
+   - [messages, irreps_channelwise, source, target, weights,
+      {out: Cx0e + Cx1o + Cx1e, mode: uuu}]
+
+Consider one channel with inputs :math:`(s,\mathbf x)` and
+:math:`(t,\mathbf y)`. Absorb the path normalization into the five
+weights :math:`w_p`, keeping the real Wigner coefficients explicit.
+Numbering the paths by their terms here, the three outputs are
+
+.. math::
+
+   h_{0e} &= w_1 s t + w_2 \mathbf x^\top\mathbf y / \sqrt{3},\\
+   \mathbf h_{1o} &= (w_3 s \mathbf y + w_4 t \mathbf x) / \sqrt{3},\\
+   \mathbf h_{1e} &= w_5 (\mathbf x \times \mathbf y) / \sqrt{6}.
+
+The compiler uses the ordered paths in the actual product. It preserves
+parity, normalization and every independent weight. The scalar rules
+also apply at arbitrary degree :math:`\ell` with divisor
+:math:`\sqrt{2\ell+1}`. The same rules handle the shared parameters in
+``channel_product``. On CPU the compiler can evaluate this form directly
+in PyTorch for FP32 and FP64 inputs.
+
+For a short product the CUDA ``direct`` schedule expands the terms
+once. For a test tensor :math:`G`, write its pairing with the output as
+
+.. math::
+
+   \Phi(X,Y,W,G) =
+   \sum_{e,u,t} c_t X_{e,i_t,u} Y_{j(e),k_t,u}
+   W_{b(e),p_t,u} G_{e,o_t,u} .
+
+Here :math:`u` indexes channels and :math:`t` selects a signed product
+of components. :math:`j(e)` is either the edge or a private endpoint
+read. :math:`b(e)` is the edge for radial weights and one common row for
+shared weights. Writing :math:`\partial_G\Phi` gives the output.
+Writing :math:`\partial_X\Phi`, :math:`\partial_Y\Phi` or
+:math:`\partial_W\Phi` gives a pullback with the same coefficients.
+Applying the rule again differentiates a force loss. An endpoint
+pullback adds contributions to the owning atom. A shared weight
+pullback reduces partial sums over blocks of edges.
+
+To inspect a single compiled step, use
+``channel_product_kernels("direct")`` in the example above. Only a
+whole product made of these paths qualifies. The current CUDA FP32
+kernel allows up to 32 terms and one common power-of-two channel count
+through 256. Other products can still use the schedules above. Inspect
+the counters and compare with the ordinary step. For the automatic
+choice and a held-out example see :ref:`channel-holdout`.
+
 .. _equflashv2-gate-witness:
 
 EquFlashV2 layouts and checkpoints
