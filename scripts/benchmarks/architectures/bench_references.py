@@ -11,7 +11,6 @@ import numpy as np
 import torch
 
 from enerzyme.certification.inputs import tensor_digest
-from enerzyme.diagnostics.harness import force_step
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.nn.md_kernels import channel_product_kernels
 from enerzyme.models.mp.calibration import _copy_model, _details
@@ -84,7 +83,13 @@ def _models(name, routes, device, dtype, train):
     return ref, models
 
 
-def _runner(name, route, upstream, models, batch):
+def _runner(name, route, upstream, models, batch, per_atom=False):
+    def finish(net, e, f):
+        if net.training:
+            y = e / len(batch["Ra"]) if per_atom else e
+            (y.square().mean() + f.square().mean()).backward()
+        return e.detach(), f.detach()
+
     if route in ("upstream", "api", "oeq"):
         if route == "oeq":
             upstream = models[route][0]
@@ -95,22 +100,25 @@ def _runner(name, route, upstream, models, batch):
 
         def run():
             upstream.zero_grad(set_to_none=True)
-            e, f = call(batch["Ra"].detach().requires_grad_())
-            if upstream.training:
-                (e.square().mean() + f.square().mean()).backward()
-            return e.detach(), f.detach()
+            return finish(upstream, *call(batch["Ra"].detach().requires_grad_()))
 
         return run, upstream, lambda x: x
 
     net, pullback = models[route]
+
+    def step():
+        net.zero_grad(set_to_none=True)
+        out = net({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
+        return finish(net, out["E"], out["Fa"])
+
     if route in ("products", "grouped", "channels_last"):
         def fused():
             with channel_product_kernels("joint" if route == "products" else route) as dispatch:
                 fused.events = dispatch
-                return force_step(net, batch)
+                return step()
 
         return fused, net, pullback
-    return lambda: force_step(net, batch), net, pullback
+    return step, net, pullback
 
 
 def _arrays(out, model, pullback):
@@ -191,10 +199,10 @@ def _capture(name, steps, rows, batch):
     return compiled
 
 
-def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, replay=False):
+def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, replay=False, per_atom=False):
     device = batch["Ra"].device
     cuda = device.type == "cuda"
-    steps = {r: _runner(name, r, *nets, batch) for r in routes}
+    steps = {r: _runner(name, r, *nets, batch, per_atom) for r in routes}
     rows = {r: dict(samples_ms=[], peak_mib=None) for r in routes}
     if replay:
         captured = _capture(name, steps, rows, batch)
@@ -284,6 +292,8 @@ def main():
     parser.add_argument("--repeats", type=int, default=10)
     parser.add_argument("--replay", action="store_true", help="also capture upstream and recipe for CUDA runs")
     parser.add_argument("--train", action="store_true")
+    parser.add_argument("--per-atom", action="store_true",
+                        help="in training, square energy per atom to isolate amplification by system size")
     parser.add_argument("--offload-reference", action="store_true",
                         help="after upstream OOM only, use host storage to check outputs outside timing")
     args = parser.parse_args()
@@ -294,6 +304,8 @@ def main():
         parser.error("Use distinct frame indices.")
     if len(set(args.routes)) != len(args.routes):
         parser.error("Use each route once")
+    if args.per_atom and (not args.train or args.replay):
+        parser.error("--per-atom requires --train without replay.")
     if args.replay and (args.device != "cuda" or set(args.routes) != {"upstream", "recipe"}):
         parser.error("--replay requires CUDA and the two default routes")
     if set(args.models).intersection(COUPLINGS):
@@ -318,8 +330,10 @@ def main():
                            seed=123 if name.startswith("nequip-") else 43, parameters=weights, system=path.stem, frame=frame, atoms=len(z), edges=len(batch["idx_i"]),
                            periodic=cell is not None, image_adapter=cell is not None and name == "equiformer",
                            inputs=tensor_digest((k, v) for k, v in batch.items() if torch.is_tensor(v)))
+                if args.train:
+                    row["energy_loss"] = "per_atom" if args.per_atom else "total"
                 row["routes"] = _measure(name, args.routes, nets, batch, args.warmup, args.repeats,
-                                         args.offload_reference, args.replay)
+                                         args.offload_reference, args.replay, args.per_atom)
                 print(json.dumps(row, allow_nan=False), flush=True)
                 del batch
         del nets

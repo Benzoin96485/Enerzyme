@@ -204,28 +204,74 @@ np.savez("shear.npz", z=[1, 1, 6, 7, 8, 16],
 
 On aspirin, the triclinic cell and HcgC, all three models agreed with the ordinary publisher reference on CPU and V100 in both training and frozen evaluation. With $d(x,y)=\max_i|x_i-y_i|/(1+|y_i|)$ we used $10^{-4}$ for FP32 and $10^{-8}$ for FP64. The largest absolute FP64 differences were $5.7\times10^{-14}$ in energy, $1.1\times10^{-15}$ in forces and $1.5\times10^{-12}$ in the parameter gradient.
 
-### One V100 scaling run
+### V100 scaling and the choice of loss
 
-The following entries are median ms / maximum incremental MiB for eight FP32 steps with order reversed between repetitions. All weights were fixed during measurement. The protein alone has 2,489 atoms and 104,030 directed edges. The periodic box has 23,558 atoms and 1,194,232 edges. OOM means that path could not run inside this 32 GiB process. Where the ordinary publisher path did not fit, the report gives differences against OEQ if available.
+Entries give median ms / maximum incremental MiB for eight FP32 steps after four warmups. The run used `--routes upstream recipe grouped channels_last oeq` in forward and reverse order. Weights stayed fixed throughout. The protein has 2,489 atoms and 104,030 directed edges. The periodic box has 23,558 atoms and 1,194,232 edges. OOM means that the step did not fit in this 32 GiB process. Use OEQ for the numerical comparison when the ordinary publisher path does not fit.
 
-| Frozen energy and forces | Upstream | Recipe | Products | Grouped | OEQ |
+| Frozen energy and forces | Upstream | Recipe | Grouped | Channels last | OEQ |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| NequIP-S, protein | 13.4 / 745 | 14.1 / 840 | 7.7 / 376 | 7.9 / 376 | 6.9 / 360 |
-| NequIP-M, protein | 196 / 4305 | 196 / 4812 | 62.9 / 1555 | 41.8 / 1555 | 34.0 / 1410 |
-| MACE, protein | 38.0 / 1074 | 37.4 / 1090 | 15.9 / 479 | 14.6 / 479 | 13.9 / 448 |
-| NequIP-S, box | 136 / 8515 | 136 / 9561 | 58.6 / 4232 | 58.6 / 4232 | 61.9 / 4055 |
-| NequIP-M, box | OOM | OOM | 671 / 17390 | 422 / 17390 | 343 / 15834 |
-| MACE, box | 396 / 12239 | 393 / 12418 | 150 / 5380 | 132 / 5380 | 112 / 5047 |
+| NequIP-S, protein | 13.4 / 745 | 14.2 / 840 | 7.8 / 376 | 7.8 / 376 | 6.8 / 360 |
+| NequIP-M, protein | 196.6 / 4305 | 196.8 / 4812 | 41.9 / 1555 | 34.7 / 1585 | 34.1 / 1410 |
+| MACE, protein | 37.9 / 1074 | 37.4 / 1090 | 14.3 / 479 | 13.9 / 485 | 13.8 / 448 |
+| NequIP-S, box | 135.7 / 8515 | 135.6 / 9562 | 58.6 / 4234 | 58.0 / 4234 | 61.9 / 4056 |
+| NequIP-M, box | OOM | OOM | 423.8 / 17390 | 345.5 / 17649 | 347.8 / 15834 |
+| MACE, box | 396.7 / 12237 | 393.6 / 12419 | 130.0 / 5381 | 122.7 / 5424 | 111.8 / 5048 |
 
-| Same inputs with loss backward | Upstream | Recipe | Products | Grouped | OEQ |
+| Same inputs with loss backward | Upstream | Recipe | Grouped | Channels last | OEQ |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| NequIP-S, protein | 40.9 / 1756 | 42.7 / 1773 | 24.6 / 1302 | 24.7 / 1302 | 24.8 / 1288 |
-| NequIP-M, protein | 630 / 10706 | 635 / 10719 | 203 / 3886 | 131 / 3886 | 113 / 3866 |
-| MACE, protein | 121 / 2507 | 123 / 2521 | 54.4 / 1710 | 48.7 / 1710 | 43.2 / 1696 |
-| NequIP-S, box | 423 / 19799 | 434 / 19969 | 225 / 14609 | 224 / 14609 | 248 / 14422 |
+| NequIP-S, protein | 41.0 / 1757 | 43.0 / 1772 | 24.7 / 1305 | 24.7 / 1304 | 24.8 / 1288 |
+| NequIP-M, protein | 630 / 10703 | 635.7 / 10722 | 126.6 / 3884 | 106.6 / 3884 | 113.6 / 3868 |
+| MACE, protein | 121.2 / 2507 | 123.1 / 2521 | 47.7 / 1710 | 45.8 / 1710 | 43.0 / 1696 |
+| NequIP-S, box | 422.9 / 19801 | 434.8 / 19971 | 223.9 / 14614 | 221 / 14616 | 248.4 / 14423 |
 | NequIP-M, box | OOM | OOM | OOM | OOM | OOM |
-| MACE, box | OOM | 1334 / 28492 | 555 / 19215 | 485 / 19215 | 401 / 19024 |
+| MACE, box | OOM | 1335 / 28492 | 477.8 / 19215 | 449.3 / 19218 | 401 / 19024 |
 
-All three protein examples passed the pointwise check including the force-loss gradient. The solvent series shows why a larger training graph needs its own test. In the periodic NequIP-S box, the ordinary recipe, products, grouped and OEQ exceeded the publisher gradient limit on 53, 50, 36 and 5 entries respectively out of 613,664. The grouped gradient had relative L2 error $1.3\times10^{-6}$ and a worst scaled error of $6.5\times10^{-4}$. For MACE on that box, comparing to OEQ gave 10, 9 and 7 gradient entries outside the same limit for the three recipe routes. The loss here squares the total energy of the entire box. Inspect the actual supervised loss before extrapolating. These are diagnostic timings and do not authorize deploying a schedule that misses the requested limit.
+All three protein runs passed the pointwise check, including the force-loss gradient. In the periodic NequIP-S box, recipe, grouped, channels last and OEQ exceeded the ordinary publisher gradient tolerance on 44, 39, 53 and 1 entries respectively out of 613,664. For MACE on that box the first three routes exceeded the tolerance on 8, 6 and 9 entries against OEQ.
 
-On 21-atom aspirin, grouping NequIP-M took 19.1 ms against 17.5 ms with the single launch schedule. The ranking reversed on the protein. For deployment, [calibrate the schedule](../../../docs/user_guide/operations/performance.rst) including scratch, startup and repeat checks on each target. No atom-count threshold from this table is compiled into a model.
+To isolate amplification by the factor $2E$ in the derivative of the first loss term, rerun training with `--per-atom`. Every route then differentiates $L=\operatorname{mean}((E/N)^2)+\operatorname{mean}(F^2)$ while the output check still compares **total** energies. Include aspirin, the triclinic cell, HcgC and the five DHFR cases. All 64 completed comparisons of recipe routes passed the pointwise $10^{-4}$ check on outputs and gradients, 57 against upstream and seven against OEQ. NequIP-M training did not fit for either full box. This experiment changes the objective and uses zero targets. Keep the original failures and check the [actual supervised loss](../../../docs/user_guide/models/recipe_devices.rst) before selecting a training schedule.
+
+A separate comparison included `products`. For NequIP-M on the protein the single launch took 62.9 ms, grouping 41.8 ms. On 21-atom aspirin the same choices took 17.5 and 19.1 ms. [Calibrate](../../../docs/user_guide/operations/performance.rst) including scratch, startup and repeat checks on each target. No atom-count threshold from this table is compiled into a model.
+
+## Periodic checkpoints and stress
+
+First [compare the release against the publisher](../../../docs/user_guide/models/recipe_public_variants.rst) on identical snapshots. For the benchmark, use frame 50 of the three unwrapped crystal trajectories at 1 fs. Repeat the lattice along all three axes and build the fixed graph **before** timing. Each route runs a full step with energy, forces and all nine stress entries. We measured eight repetitions after three warmups, then repeated in reverse route order. Earlier runs used the same fixed graphs and allowed gradients of input leaves to accumulate between steps. The benchmark clears those gradients as well as the model gradients on training steps.
+
+```bash
+python -m scripts.benchmarks.architectures.bench_periodic mattersim-v1.0.0-1M.pth \
+    flash-{Si,LiF,MgO}-1fs.npz --frames 50 --cells 1 2 --device cuda --repeats 8
+```
+
+Repeat on CPU and with `--train`. For MP supply the bundle directory in place of the checkpoint and pass `--mp-variables upstream-mp.npz` from the TensorFlow export. The `separate` route differentiates the same energy twice. The `joint` route shares a reverse pass over coordinates, cell and offsets. The loss for this stress test adds $\frac{1}{9}\sum_{ij}\sigma_{ij}^2$ to the total-energy and force loss above. These are **within-Enerzyme** speedups.
+
+| Median separate / joint across MP and both MatterSim releases, 18 cases | Frozen | With loss backward |
+| --- | ---: | ---: |
+| CPU, one thread | 1.49× | 1.62× |
+| V100 | 1.48× | 1.57× |
+
+The largest absolute V100 differences were $6.11\times10^{-5}$ eV, $1.38\times10^{-6}$ eV/Å and $5.22\times10^{-8}$ eV/Å³. The CPU outputs agreed exactly. The maximum relative L2 gradient difference on V100 was $8.71\times10^{-7}$. The largest **componentwise** scaled error was 0.00182. Repeating the ordinary route alone reached 0.000414, already outside a $10^{-4}$ tolerance. Check the scale and repeat noise on the intended target.
+
+### EquFlashV2 OAM and GGNN
+
+Use the GGNN checkout and CUDA prerequisites in the [release comparison](../../../docs/user_guide/models/recipe_public_variants.rst). The following run used PyTorch 2.5.1, cuEquivariance 0.6.0 and a V100. GGNN reports symmetric strain derivatives so both sides use $(\sigma+\sigma^\mathsf{T})/2$.
+
+```bash
+python -m scripts.benchmarks.architectures.bench_periodic equflashv2-oam.pt \
+    flash-{Si,LiF,MgO}-1fs.npz --frames 50 --cells 1 2 --device cuda --repeats 8 \
+    --ggnn /path/to/GGNN --md-kernels --schedule channels_last \
+    --ggnn-compiled --replay --ggnn-replay
+```
+
+`--ggnn-compiled` invokes the publisher's symbolic trace and full-graph compiler. The two replay columns capture the warmed MD and compiled GGNN steps in CUDA graphs. For `--ggnn-replay` the adapter moves the static species table to CUDA before tracing and stages only scalar FP32 ones lifted onto the CPU by the trace. Unexpected constants raise an error. This avoids a host copy that breaks capture. Omit `--ggnn-replay` to run the original unstaged paths. Shared 6 Å graphs have fixed dimensions. Replay copies step inputs and returns independent outputs. The GGNN replay here has no guard for changes in atom or edge counts.
+
+| Median ms | Edges | Joint | MD | GGNN cuEq | GGNN compiled | MD replay | GGNN compiled replay |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Si 8 | 360 | 346.4 | 122.3 | 219.5 | 115.5 | 27.4 | 11.9 |
+| Si 64 | 2880 | 442.0 | 122.3 | 219.2 | 117.2 | 67.1 | 27.1 |
+| LiF 8 | 802 | 325.9 | 117.1 | 209.2 | 113.2 | 30.9 | 13.6 |
+| LiF 64 | 6416 | 815.5 | 117.5 | 210.5 | 116.7 | 95.2 | 41.5 |
+| MgO 8 | 736 | 326.8 | 117.0 | 208.9 | 113.4 | 30.4 | 13.4 |
+| MgO 64 | 5888 | 755.7 | 117.4 | 210.5 | 116.2 | 90.8 | 39.3 |
+
+MD used the channel-preserving kernel at 28 sites and reordered ten. The first 8-atom Si call took 16.8 s with MD and 322 s for the compiled publisher route in that process. Median additional capture costs were 9.6 and 2.2 s. Replay reduced dispatch costs for both sides and revealed a remaining 2.3× median time ratio against compiled GGNN replay. On LiF 64 the respective capture peaks above the live allocation were 1,629 and 1,407 MiB. The persistent graph pools explain the near-zero **additional** allocations during replay. Report capture peaks separately from step peaks. Reserved-memory changes can be negative when the allocator releases its cache.
+
+Against the same separate Enerzyme reference, MD replay differed by at most $3.82\times10^{-6}$ eV, $7.46\times10^{-7}$ eV/Å and $5.97\times10^{-8}$ eV/Å³. Compiled GGNN replay differed by at most $3.06\times10^{-5}$, $3.18\times10^{-6}$ and $4.48\times10^{-8}$ in those units. These are comparisons to a common fixed-graph reference. The direct publisher controls above also check the original uncompiled computation.

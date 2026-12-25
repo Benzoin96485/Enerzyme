@@ -1,0 +1,245 @@
+"""Paired periodic energy, force and stress measurements on one fixed graph at a time."""
+
+import argparse
+import json
+from pathlib import Path
+from statistics import median
+from time import perf_counter
+
+import torch
+
+from enerzyme.diagnostics.harness import measure_steps
+from enerzyme.models.mp.calibration import _step_fields, _stress
+from enerzyme.models.mp.nn.md_kernels import channel_product_kernels, md_inference_kernels
+from enerzyme.models.mp.stress import _stress_output, _validate_stress_batch
+from scripts.audits.contacts.check_crystal_releases import (
+    _FLASH, _MP, _frames, _gg_graph, _port_fields, _release, load_port, material_graph,
+)
+
+
+def _step(net, batch, joint, symmetric):
+    def run():
+        if net.training:
+            net.zero_grad(set_to_none=True)
+            for key in ("Ra", "cell", "offsets"):
+                if key in batch:
+                    batch[key].grad = None
+        if joint:
+            out = _stress_output(net, batch)
+        else:
+            out = net(batch)
+            out["stress"] = _stress(batch, out, net.training)
+        stress = out["stress"]
+        if symmetric:
+            stress = (stress + stress.T) / 2
+        result = dict(E=out["E"].reshape(1), Fa=out["Fa"], stress=stress)
+        if net.training:
+            sum(x.square().mean() for x in result.values()).backward()
+        return result
+
+    return run
+
+
+def _difference(ref, out):
+    result = {}
+    if out.keys() != ref.keys():
+        raise ValueError("Different output or gradient sets.")
+    for k, value in ref.items():
+        if value.shape != out[k].shape or not torch.isfinite(out[k]).all() or not torch.isfinite(value).all():
+            raise ValueError(f"Incompatible or nonfinite {k}.")
+        d = (out[k] - value).abs()
+        norm = value.double().norm().item()
+        result[k] = dict(max_abs=d.max().item(), max_scaled=(d / (1 + value.abs())).max().item(),
+                         reference_norm=norm, error_norm=d.double().norm().item())
+    return result
+
+
+def _replay(model, batch, schedule):
+    from enerzyme.models.mp.replay import PeriodicStressReplay
+
+    args = ("Ra", "idx_i", "idx_j", "offsets", "cell")
+    with md_inference_kernels(), channel_product_kernels(schedule) as dispatch:
+        graph = PeriodicStressReplay(model, _port_fields(batch))
+    if schedule == "channels_last" and not dispatch["reordered"]:
+        raise ValueError("The capture did not use channels_last.")
+
+    def step():
+        with md_inference_kernels(), channel_product_kernels(schedule):
+            e, f, s = graph(*(batch[k] for k in args))
+        if graph.misses:
+            raise ValueError("Unexpected fallback on a fixed input.")
+        return dict(E=e.reshape(1), Fa=f, stress=(s + s.T) / 2)
+
+    return step
+
+
+def _publisher_replay(call, batch):
+    # Supply fresh coordinates, lattice, endpoints and images on each call.
+    fields = ("Ra", "idx_i", "idx_j", "offsets", "cell", "cell_offsets")
+    static = dict(batch, **{k: batch[k].clone() for k in fields})
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for _ in range(3):
+            call(static)
+    torch.cuda.current_stream().wait_stream(stream)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        result = call(static)
+
+    def step():
+        for k in fields:
+            static[k].copy_(batch[k])
+        graph.replay()
+        return {k: v.clone() for k, v in result.items()}
+
+    return step
+
+
+def _capture(steps, net, batch, upstream, publisher, schedule):
+    setups = {}
+    for k in (("md", publisher) if publisher else ("md",)):
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        baseline = torch.cuda.memory_allocated()
+        reserved = torch.cuda.memory_reserved()
+        start = perf_counter()
+        name = k + "_replay"
+        # A failed CUDA capture can invalidate all graphs in this process.
+        # Propagate the original error before collecting any timings.
+        steps[name] = _replay(net, batch, schedule) if k == "md" else _publisher_replay(upstream[k], batch)
+        steps[name]()
+        torch.cuda.synchronize()
+        setups[name] = dict(capture_s=perf_counter() - start,
+                            peak_mib=(torch.cuda.max_memory_allocated() - baseline) / 2**20,
+                            allocated_delta_mib=(torch.cuda.memory_allocated() - baseline) / 2**20,
+                            reserved_delta_mib=(torch.cuda.memory_reserved() - reserved) / 2**20)
+    return setups
+
+
+def _pair(args, net, batch, upstream, name):
+    fields = _step_fields(_port_fields(batch), True)
+    _validate_stress_batch(fields)
+    device = fields["Ra"].device
+    steps = {route: _step(net, fields, route == "joint", name == _FLASH) for route in ("separate", "joint")}
+    if args.md_kernels:
+        def md():
+            with md_inference_kernels(), channel_product_kernels(args.schedule) as dispatch:
+                result = steps["joint"]()
+            md.dispatch = dispatch
+            return result
+
+        steps["md"] = md
+    for key, evaluator in upstream.items():
+        steps[key] = lambda call=evaluator: call(batch)
+    first = {}
+    for key, run in steps.items():
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        start = perf_counter()
+        run()
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        first[key] = perf_counter() - start
+    capture = "compiled" if args.ggnn_compiled else "publisher"
+    setups = {}
+    if args.replay:
+        setups = _capture(steps, net, batch, upstream, capture if args.ggnn_replay else None, args.schedule)
+    times = {k: [] for k in steps}
+    memory = {k: [] for k in steps}
+    delta = {k: [] for k in steps}
+    ref = active = None
+    for key in [*steps, *reversed(steps)]:
+        stats = {}
+        _, _, result = measure_steps(steps[key], device, args.repeats, warmup=args.warmup,
+                                     samples=times[key], memory_stats=stats)
+        memory[key].append(stats["incremental_peak_mib"])
+        snapshot = {k: t.detach().cpu() for k, t in result.items()}
+        if net.training:
+            grads = {k: p.grad for k, p in net.named_parameters() if p.grad is not None}
+            if active is None:
+                active = tuple(grads)
+            if not active or active != tuple(grads):
+                raise ValueError("Empty or different parameter gradient sets.")
+            snapshot["grad"] = torch.cat([g.detach().cpu().flatten() for g in grads.values()])
+        if ref is None:
+            ref = snapshot
+        else:
+            delta[key].append(_difference(ref, snapshot))
+        del result
+    report = {k: dict(first_call_s=first.get(k), capture=setups.get(k), median_ms=median(t), times_ms=t,
+                      incremental_peak_mib=memory[k], differences=delta[k])
+              for k, t in times.items()}
+    if args.md_kernels:
+        report["md"].update(schedule=args.schedule, forward_dispatch=md.dispatch)
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("release", type=Path)
+    parser.add_argument("trajectory", type=Path, nargs="+")
+    parser.add_argument("--frames", nargs="+", type=int, default=[0])
+    parser.add_argument("--cells", nargs="+", type=int, default=[1], help="repeat each crystal k times along each axis")
+    parser.add_argument("--mp-variables", type=Path, help="variables exported with the MP reference")
+    parser.add_argument("--native", action="store_true")
+    parser.add_argument("--train", action="store_true")
+    parser.add_argument("--schedule", choices=("joint", "grouped", "channels_last"), default="joint")
+    parser.add_argument("--md-kernels", action="store_true", help="also measure MD kernels on CUDA in evaluation mode")
+    parser.add_argument("--ggnn", type=Path, help="also time GGNN with uniform_1d, inference only")
+    parser.add_argument("--ggnn-compiled", action="store_true", help="include the publisher's fullgraph wrapper")
+    parser.add_argument("--replay", action="store_true", help="also replay the fixed-size Enerzyme OAM step")
+    parser.add_argument("--ggnn-replay", action="store_true",
+                        help="also replay GGNN. Stage species indices and any scalar fills lifted during tracing")
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--warmup", type=int, default=3)
+    parser.add_argument("--repeats", type=int, default=10)
+    args = parser.parse_args()
+    if min(args.repeats, args.warmup) < 1 or min(args.frames) < 0:
+        parser.error("Use positive counts and nonnegative frame indices.")
+    if len(set(args.frames)) != len(args.frames) or len(set(args.cells)) != len(args.cells):
+        parser.error("Use distinct frame indices and distinct cell sizes.")
+    if args.ggnn_compiled and not args.ggnn:
+        parser.error("--ggnn-compiled requires --ggnn.")
+    if args.ggnn_replay and (not args.replay or not args.ggnn):
+        parser.error("--ggnn-replay requires --ggnn and --replay.")
+    if args.md_kernels and (args.device != "cuda" or args.train):
+        parser.error("--md-kernels needs CUDA inference.")
+    name, digest = _release(args.release)
+    if args.schedule != "joint" and (name != _FLASH or not args.md_kernels):
+        parser.error("Product schedules require OAM and --md-kernels.")
+    if args.replay and (name != _FLASH or not args.md_kernels):
+        parser.error("--replay requires an OAM checkpoint and --md-kernels.")
+    if name is None or bool(args.mp_variables) != (name == _MP) or min(args.cells) < 1:
+        parser.error("Choose a release and positive repeat sizes. Supply --mp-variables for MP only.")
+    net = load_port(name, args.release, args.device, not args.native, args.mp_variables)
+    net.train(args.train).requires_grad_(args.train)
+    extra = {}
+    upstream = {}
+    if args.ggnn:
+        if name != _FLASH or args.device != "cuda" or args.train:
+            parser.error("Use --ggnn for the OAM CUDA evaluation.")
+        from scripts.audits.contacts.ggnn_reference import publisher
+
+        raw = torch.load(args.release, map_location="cpu", weights_only=True, mmap=True)
+        upstream["publisher"], extra = publisher(args.ggnn, raw, args.device, stage_species=args.ggnn_replay)
+        if args.ggnn_compiled:
+            upstream["compiled"], compiled = publisher(
+                args.ggnn, raw, args.device, compiled=True, stage_species=args.ggnn_replay)
+            extra.update(compiled=compiled["compiled"], staged_constants=args.ggnn_replay)
+    for source, atoms in _frames(args.trajectory, args.frames):
+        for k in args.cells:
+            key = dict(source, cells=k)
+            structure = atoms.repeat(k)
+            graph = (_gg_graph(key, structure, args.device) if name == _FLASH
+                     else material_graph(structure, args.device))
+            rows = _pair(args, net, graph, upstream, name)
+            key.update(pairs=len(graph["idx_i"]), atoms=len(structure))
+            info = dict(model=name, release=digest, device=args.device, torch=torch.__version__,
+                        gpu=torch.cuda.get_device_name() if args.device == "cuda" else None,
+                        threads=torch.get_num_threads(), training=args.train, native=args.native, **extra)
+            print(json.dumps(dict(**key, **info, results=rows), allow_nan=False), flush=True)
+
+
+if __name__ == "__main__":
+    main()
