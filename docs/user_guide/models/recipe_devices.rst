@@ -290,11 +290,17 @@ excluding screening (10–13 s) and model loading.
      - 0.00203
      - 154
      - 623
+   * - V3 same-size FP64 tables
+     - 2
+     - 1.68e−14
+     - 1.49e−10
+     - 153
+     - 602
 
-All three lower bounds exceed the limit and agree with the lower
-bounds returned by the full runs. The loose V2 upper bounds alone
-could not justify rejecting a design. Rebuilding the V3 tables at the
-same size reduces the lower bound on that pair to :math:`1.68\times10^{-14}`,
-which leaves the pair-only test ``undetermined``. Check inversion
-separately if the application requires it. The measured inversion
-discrepancy still exceeded 3 kcal/(mol Å) on every model in this study.
+All four pair bounds agree with the lower bounds in the full runs.
+The first three exceed the limit. The loose V2 upper bounds alone could
+not justify rejecting a design. After the V3 rebuild the pair-only test
+is ``undetermined``. The upper bound then establishes compliance for
+proper rotations on frame 2. Check inversion separately if required.
+Its measured discrepancy still exceeded 3 kcal/(mol Å) on every model
+in this study.
