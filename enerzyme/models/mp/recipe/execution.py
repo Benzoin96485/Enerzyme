@@ -486,7 +486,56 @@ class RecipeSearch:
         return winner or self.reference
 
 
-def compile_search(model, groups, max_variants, *, algebra=False, search_strategy=None):
+def _channel_choice(reference, budget, *, grouped=False):
+    """Try a backend on the unmodified program. Reuse live modules and weights."""
+    from copy import deepcopy
+    from dataclasses import replace
+    from hashlib import sha256
+
+    from ..equivariant.product_sum import channel_product, product_sum
+
+    rule = "grouped_channel_products" if grouped else "channel_products"
+    sites, code = [], []
+
+    def channel_node(n):
+        return n.op == "call_function" and n.target in (channel_product, product_sum)
+
+    for index, block in enumerate(reference.blocks):
+        if not any(map(channel_node, block.fn.graph.nodes)):
+            code.append(block)
+            continue
+        # Only clone the stateless FX graph. A guarded decline at even
+        # one site disqualifies this trial from calibration.
+        graph = deepcopy(block.fn.graph)
+        for n in graph.nodes:
+            if channel_node(n):
+                n.kwargs = dict(n.kwargs, budget=budget)
+                if grouped and n.target is product_sum:
+                    n.kwargs = dict(n.kwargs, grouped=True)
+                sites.append(f"block{index}.{n.name}:{rule}")
+        code.append(replace(block, fn=fx.GraphModule(block.fn, graph)))
+    if not sites:
+        return
+    key = sha256((reference.key["graph_id"] + f"/{rule}/v1").encode()).hexdigest()
+    return replace(reference, blocks=tuple(code), node_local=False,
+                   key=dict(graph_id=key, operations=[rule], sites=sites))
+
+
+def _mixed_shapes(model):
+    from e3nn import o3
+
+    for m in model.modules():
+        if type(m) is not o3.TensorProduct or m.internal_weights or m.shared_weights:
+            continue
+        shapes = {((m.irreps_in1[i.i_in1].mul - 1).bit_length(),
+                   (m.irreps_out[i.i_out].ir.dim - 1).bit_length())
+                  for i in m.instructions if i.connection_mode == "uvu"}
+        if len(shapes) > 1:
+            return True
+    return False
+
+
+def compile_search(model, groups, max_variants, *, algebra=False, search_strategy=None, workspace_bytes=None):
     """Share stateless code between alternatives and scheduled uses of each block."""
     bound = getattr(model, "block_recipe", {})
     spec, programs, fuse_edges = search_inputs(model)
@@ -499,7 +548,11 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
         algebra=algebra,
         search_strategy=strategy,
     )
-    if not candidates:
+    channels = (algebra and fuse_edges and workspace_bytes is not None
+                and any(p.is_cuda and p.dtype == torch.float32 for p in model.parameters())
+                and any(op.kind in ("irreps_tp", "irreps_channelwise")
+                        for program in programs.values() for op in program.ops))
+    if not candidates and not channels:
         return None
     packed = columns = 0
     for group in groups:
@@ -546,4 +599,15 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
             packed_shells=0 if shells is None else shells.numel(),
         )
 
-    return RecipeSearch(compile_one(reference), tuple(map(compile_one, candidates)), truncated, strategy)
+    baseline = compile_one(reference)
+    option = _channel_choice(baseline, workspace_bytes) if channels else None
+    choices = [option] if option is not None else []
+    if choices and _mixed_shapes(model):
+        if max_variants > 1:
+            choices.append(_channel_choice(baseline, workspace_bytes, grouped=True))
+        else:
+            truncated = True
+    remaining = max_variants - len(choices)
+    truncated = truncated or len(candidates) > remaining
+    choices.extend(map(compile_one, candidates[:remaining]))
+    return RecipeSearch(baseline, tuple(choices), truncated, strategy) if choices else None

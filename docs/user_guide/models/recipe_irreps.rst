@@ -348,6 +348,70 @@ order for ``uuu``.
   ``irreps_unpack`` gives one output per packed term, with the magnetic
   axis before channels for nonzero degrees.
 
+Contract into the receiver
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For a channel-preserving path :math:`p` with a separate radial weight
+per edge, first contract the second operand with its coupling table.
+Include the path normalization in :math:`C^p`. With :math:`s(e)` and
+:math:`t(e)` the two endpoint indices, the same sum can be evaluated as
+
+.. math::
+
+   H^p_{evmM} &= \sum_n b^p_{evn}\, C^p_{mnM},\\
+   z^p_{iuM} &= \sum_{e:t(e)=i}\sum_{m,v}
+       a^p_{s(e)um}\,w^p_{euv}\,H^p_{evmM}.
+
+A single matrix multiplication can compute all the :math:`H^p`
+blocks. The second contraction writes into the final receiver. It
+can omit both the repeated sender features and the per-edge output.
+For a row-local ``uuu`` gate, use only :math:`v=u`, with no endpoint
+reduction. Independent paths stay independent, also when their degrees
+coincide. The implementation caches layout indices and reads the current
+coupling buffers on every call.
+
+For an upstream gradient :math:`g^p_{iuM}`, the radial derivative is
+
+.. math::
+
+   \bar w^p_{euv}=\sum_{m,M}g^p_{t(e)uM}\,a^p_{s(e)um}\,H^p_{evmM}.
+
+Differentiating this expression and the analogous contractions for
+:math:`\bar a` and :math:`\bar H` gives the mixed derivatives needed
+when training on forces. The backward pass recomputes :math:`H` to
+reduce saved activations. A differentiable PyTorch path handles
+higher derivatives.
+
+The recipe compiler recognizes a private tensor product followed by
+an endpoint sum. A gather can move into it only when no other use needs
+the gathered values. An externally weighted path can also start from
+edge features. The same runtime supports native convolutions and gates.
+A developer can check dispatch on a specific call.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.nn.md_kernels import channel_product_kernels
+
+   with channel_product_kernels(grouped=True) as counts:
+       out = net(batch)
+   print(counts["executed"], counts["attempts"], counts["launches"])
+
+The counters describe forward sites and contraction launches. Grouping
+paths with similar channel and output widths can reduce padded work,
+but costs more launches. The ordinary route is always a candidate.
+Use ``calibrate_layers(..., algebra=True)`` for a recipe on a
+representative CUDA FP32 batch. Repeat for changes of size, device
+or training mode. The schedule must execute at the proposed sites and
+pass the value and gradient checks to receive timing credit.
+See :doc:`../operations/receiver_execution` for MD and replay.
+
+This optimization requires full FP32 matmul precision, standard products
+and supported shapes. Deterministic algorithms, autocast, hooks on the
+product, functional transforms or an unavailable backend keep the
+original contraction. Atomics can change reduction order. Check
+:doc:`training gradients <recipe_assessment>` on held-out data before
+using a measured schedule.
+
 .. _equflashv2-gate-witness:
 
 EquFlashV2 layouts and checkpoints

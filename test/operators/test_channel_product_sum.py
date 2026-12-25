@@ -9,7 +9,7 @@ import torch
 
 from enerzyme.models.mp.dataflow import Op
 from enerzyme.models.mp.equivariant import product_sum as ops
-from enerzyme.models.mp.nn.md_kernels import md_inference_kernels, stage_md_tables
+from enerzyme.models.mp.nn.md_kernels import channel_product_kernels, md_inference_kernels, stage_md_tables
 from enerzyme.models.mp.ops.scatter import scatter_sum
 from enerzyme.models.mp.recipe.lower import _product_sums
 
@@ -60,7 +60,7 @@ def test_packed_coefficients_read_live_tables(mode, specialized):
             torch.testing.assert_close(rows.index_select(1, plan.inverse), y)
             h = rows.view(7, 3, -1) @ bank
         z = torch.zeros(7, tp.irreps_out.dim)
-        for p, (xs, hs, zs, a, c) in enumerate(plan.paths):
+        for p, (xs, hs, zs, a, c, *_) in enumerate(plan.paths):
             left = x[:, xs:xs + 3 * a].view(7, 3, a)
             right = h[:, :, hs:hs + a * c].unflatten(-1, (a, c))
             term = torch.einsum("nui,nuik,nu->nuk", left, right, w[:, 3 * p:3 * p + 3])
@@ -160,3 +160,131 @@ def test_training_opt_out_and_capture_table_lifetime():
         getattr(tp._compiled_main_left_right, "_w3j_1_1_2").mul_(.5)
     graph.replay()
     torch.testing.assert_close(captured, step(), rtol=3e-5, atol=2e-5)
+
+
+@CUDA
+@pytest.mark.parametrize("mode,gather", [("uvu", True), ("uvu", False), ("uuu", False)])
+def test_training_contraction_including_higher_derivatives(mode, gather):
+    pytest.importorskip("triton")
+    torch.manual_seed(283)
+    tp = _product(mode, 7).train().cuda()
+    x, y, w = _inputs(tp, 19, "cuda", gather)
+    i = torch.randint(6, (19,), device="cuda")
+    j = torch.randint(5, (19,), device="cuda") if gather else None
+
+    def compute():
+        if mode == "uuu":
+            return ops.channel_product(tp, x, y, w)
+        return ops.product_sum(tp, x, y, w, i, 6, j)
+
+    def derivatives(fused):
+        out = compute()
+        assert ("ProductSumBackward" in type(out.grad_fn).__name__) == fused
+        # Include the derivative wrt the incoming adjoint. A single mixed
+        # derivative may request only one of the three output gradients.
+        loss = out.sin().mean()
+        first = torch.autograd.grad(loss, x, create_graph=True)[0]
+        second = torch.autograd.grad(first.square().sum(), (x, y, w), create_graph=True)
+        third = torch.autograd.grad(sum(t.sin().sum() for t in second), (x, y, w))
+        return out, first, *second, *third
+
+    with channel_product_kernels():
+        actual = derivatives(True)
+        with md_inference_kernels(False):
+            assert "ProductSumBackward" not in type(compute().grad_fn).__name__
+    expected = derivatives(False)
+    for a, b in zip(actual, expected, strict=True):
+        torch.testing.assert_close(a, b, atol=3.e-5, rtol=3.e-4)
+
+
+def _mixed():
+    return o3.TensorProduct(
+        "23x1o + 5x0e + 7x2e", "2x1o + 1x0e + 3x2e", "5x1o + 23x1o + 7x1o + 5x2e + 23x0e",
+        [(0, 1, 1, "uvu", True), (1, 0, 0, "uvu", True), (2, 0, 2, "uvu", True),
+         (1, 2, 3, "uvu", True), (0, 0, 4, "uvu", True), (0, 2, 1, "uvu", True)],
+        shared_weights=False, internal_weights=False,
+    )
+
+
+def test_mixed_width_schedule_preserves_each_weight_and_path():
+    tp = _mixed()
+    plan = ops._layout(tp.irreps_in1, tp.irreps_in2, tp.irreps_out, tuple(tp.instructions),
+                       tp._specialized_code, torch.device("cpu"))
+    assert plan.channels == 23 and len(plan.paths) == 13
+    used = [p.weight + i * p.stride for p in plan.paths for i in range(p.channels)]
+    assert sorted(used) == list(range(tp.weight_numel))
+    packed, splits = ops._launches(plan.paths, plan.channels, plan.columns, True)
+    assert len(splits) > 1 and sorted(packed) == sorted(plan.paths)
+    assert [i for start, end, _, _ in splits for i in range(start, end)] == list(range(len(packed)))
+    assert all(p.channels <= c and p.c <= k for start, end, c, k in splits for p in packed[start:end])
+
+
+@CUDA
+@pytest.mark.parametrize("grouped", [False, True])
+def test_unequal_channel_widths_and_multiple_right_channels(grouped):
+    pytest.importorskip("triton")
+    torch.manual_seed(152)
+    tp = _mixed().train().cuda()
+    x, y, w = _inputs(tp, 61, "cuda", gather=True)
+    i, j = torch.randint(7, (61,), device="cuda"), torch.randint(5, (61,), device="cuda")
+    p = torch.randn(7, tp.irreps_out.dim, device="cuda").requires_grad_()
+    args = x, y, w
+
+    def derivatives(higher):
+        out = ops.product_sum(tp, x, y, w, i, 7, j)
+        first = torch.autograd.grad(out, args, p, create_graph=True)
+        obj = sum(t.square().mean() for t in first)
+        second = torch.autograd.grad(obj, (*args, p), create_graph=higher)
+        return out, *first, *second
+
+    expected = derivatives(False)
+    with channel_product_kernels(grouped=grouped) as counts:
+        for higher in (True, False):
+            actual = derivatives(higher)
+            assert "ProductSumBackward" in type(actual[0].grad_fn).__name__
+            for a, b in zip(actual, expected, strict=True):
+                torch.testing.assert_close(a, b, atol=3.e-5, rtol=2.e-4)
+    assert counts["attempts"] == counts["executed"] == 2
+    assert (counts["launches"] > 2) == grouped
+
+
+@CUDA
+def test_calibration_requires_actual_dispatch_and_honors_workload_and_workspace():
+    pytest.importorskip("triton")
+    from pathlib import Path
+
+    from enerzyme.certification import load_model
+    from enerzyme.diagnostics.harness import force_step
+    from enerzyme.models.mp.calibration import calibrate_layers
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FusionPolicy, trace_fusions
+
+    spec = Path(__file__).resolve().parents[2] / "enerzyme/config/recipes/weighted_paths.yaml"
+    net = load_model(spec, device="cuda", dtype=torch.float32, init_seed=28).train()
+    x = torch.tensor([[.1, .4, .3], [.9, 0., 0.], [-.5, .8, .7]], device="cuda")
+    i, j = torch.where(~torch.eye(3, dtype=torch.bool, device="cuda"))
+    data = dict(Ra=x, Za=i.new_tensor([8, 1, 1]), idx_i=i, idx_j=j, batch_seg=i.new_zeros(3), N=[3])
+
+    def trial(budget):
+        compile_layers(net, policy=FusionPolicy(max_variants=1, workspace_bytes=budget, algebra=True))
+        with trace_fusions() as rows:
+            ref = force_step(net, data)
+        active, = [r for r in rows if r["workload"].get("operations") == ["channel_products"]]
+        assert not active["selected"]
+        # Override scheduling cost only. Validate real values and gradients below.
+        net.layer_plan.policy._trial = active["workload"]
+        with trace_fusions() as run:
+            current = force_step(net, data)
+        torch.testing.assert_close(ref, current, atol=2.e-4, rtol=2.e-4)
+        return next(r for r in run if r["workload"] == active["workload"])
+
+    assert trial(1)["reason"] == "backend declined"
+    assert trial(2**25)["selected"]
+    with md_inference_kernels(False):
+        assert trial(2**25)["reason"] == "backend declined"
+    net.layer_plan.policy._trial = None
+    report = calibrate_layers(net, data, repeats=3, algebra=True, max_variants=1, tolerance=2.e-3)
+    record, = [r for r in report["records"] if r["workload"].get("operations") == ["channel_products"]]
+    assert record["workload"]["training"] and record["verified"]
+    assert record["backend_workspace_bytes"] > 1
+    assert record["errors"]["gradients"] > 0

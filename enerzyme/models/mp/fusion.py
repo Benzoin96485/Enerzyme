@@ -685,6 +685,7 @@ def plan_layers(model, *, policy=None):
         interaction_groups = () if boundary_projection else groups
         search = compile_search(
             model, interaction_groups, policy.max_variants, algebra=policy.algebra,
+            workspace_bytes=policy.workspace_bytes,
             search_strategy=getattr(policy, "search_strategy", "breadth_first"),
         )
     return LayerPlan(

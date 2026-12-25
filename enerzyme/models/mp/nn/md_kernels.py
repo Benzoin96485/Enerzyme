@@ -10,6 +10,7 @@ from .guards import can_inline
 _nvrtc_unavailable = set()
 _edge_limit = ContextVar("enerzyme_md_edge_limit", default=0)
 _enabled = ContextVar("enerzyme_md_kernels", default=None)
+_products = ContextVar("enerzyme_channel_products", default=False)
 _tables = ContextVar("enerzyme_md_tables", default=None)
 
 
@@ -40,6 +41,19 @@ def md_inference_kernels(enabled=True, edge_limit=0):
         _enabled.reset(token)
 
 
+@contextmanager
+def channel_product_kernels(*, grouped=False):
+    """Opt in to channel contraction for inference or training, including force losses."""
+    if type(grouped) is not bool:
+        raise ValueError("grouped must be a boolean.")
+    counts = dict(attempts=0, executed=0, launches=0)
+    token = _products.set(("grouped" if grouped else "joint", counts))
+    try:
+        yield counts
+    finally:
+        _products.reset(token)
+
+
 def md_edge_limit(edge_count):
     """Return the requested budget only for a graph large enough to split."""
     if torch.compiler.is_compiling():
@@ -55,11 +69,40 @@ def allow_eager_kernels():
 
 def md_kernel_settings():
     """Execution context for offline policy checks, including explicit opt-out."""
-    return dict(enabled=_enabled.get(), edge_limit=_edge_limit.get())
+    settings = dict(enabled=_enabled.get(), edge_limit=_edge_limit.get())
+    if _products.get():
+        settings["channel_products"] = _products.get()[0]
+    return settings
 
 
 def md_cuda_enabled(x):
-    return (_enabled.get() is True and x.is_cuda and torch.version.cuda is not None
+    return _enabled.get() is True and _cuda_enabled(x)
+
+
+def group_channel_paths():
+    active = _products.get()
+    return bool(active and active[0] == "grouped")
+
+
+def _product_event(launches=None):
+    active = _products.get()
+    if active:
+        counts = active[1]
+        if launches is None:
+            counts["attempts"] += 1
+        else:
+            counts["executed"] += 1
+            counts["launches"] += launches
+
+
+def channel_cuda_enabled(x, training, *, planned=False):
+    if (planned or _products.get()) and allow_eager_kernels():
+        return _cuda_enabled(x)
+    return not training and md_cuda_enabled(x)
+
+
+def _cuda_enabled(x):
+    return (x.is_cuda and torch.version.cuda is not None
             and x.dtype in (torch.float32, torch.float64) and not torch.is_autocast_enabled()
             and getattr(torch.autograd.forward_ad, "_current_level", 0) < 0
             and not torch._C._are_functorch_transforms_active())
