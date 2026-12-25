@@ -129,28 +129,53 @@ def test_two_hop_dynamic_gate_in_a_force_loss(device):
     assert counts["launches"] == int(device == "cuda")
     torch.testing.assert_close(result, expected, **({"rtol": 1e-4, "atol": 1e-5} if device == "cuda" else {}))
 
+    # Recreate the private geometry in double precision. A selected
+    # execution must still reach the backend inside functional_call.
+    from enerzyme.models.mp.fusion_cost import trace_fusions
+    from enerzyme.models.mp.precision_core import bind_precision_spans
+
+    compile_layers(net, enabled=False)
+    net.float()
+    data["Ra"] = x.float()
+    bind_precision_spans(net, [["pre_sequence.0.distance", "pre_sequence.1.cutoff", "pre_sequence.2.rbf", "steps.0"]])
+    wide = step()
+    compile_layers(net, policy=FusionPolicy(algebra=True))
+    with trace_fusions() as choices:
+        step()
+    rule = "direct_channel_products" if device == "cuda" else "channel_products"
+    trial, = [r["workload"] for r in choices if r["workload"].get("operations") == [rule]]
+    assert trial["wide_steps"] == [1, 1]
+    net.layer_plan.policy._trial = trial
+    with trace_fusions() as choices, channel_product_kernels() as counts:
+        actual = step()
+    assert any(r["workload"] == trial and r["selected"] for r in choices)
+    assert counts["executed"] == counts["attempts"] == 1
+    assert counts["launches"] == int(device == "cuda")
+    torch.testing.assert_close(actual, wide, rtol=1.e-5, atol=1.e-5)
+
 
 @CUDA
 @pytest.mark.parametrize("weight", ["path", "shared", "row"])
 @pytest.mark.parametrize("endpoint", [False, True])
-def test_direct_product_and_transposed_programs(weight, endpoint):
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_direct_product_and_transposed_programs(weight, endpoint, dtype):
     from enerzyme.models.mp.equivariant.e3nn.channel_product import ChannelTensorProduct
 
     pytest.importorskip("triton")
     torch.manual_seed(19)
     layer = ChannelTensorProduct("0e + 1o", "1o + 0e", "1e + 0e + 1o", 8,
-                                 path_channel_coupling=weight != "path").cuda()
+                                 path_channel_coupling=weight != "path").to(device="cuda", dtype=dtype)
     if weight == "row":
         src = layer.tp
         layer = o3.TensorProduct(src.irreps_in1, src.irreps_in2, src.irreps_out,
-                                 [ins[:5] for ins in src.instructions], shared_weights=False).cuda()
-        args = (torch.randn(37, layer.weight_numel, device="cuda", requires_grad=True),)
+                                 [ins[:5] for ins in src.instructions], shared_weights=False).to(device="cuda", dtype=dtype)
+        args = (torch.randn(37, layer.weight_numel, device="cuda", dtype=dtype, requires_grad=True),)
         w, = args
     else:
         args = ()
         w = layer.path_weight if weight == "path" else layer.tp.weight
-    x = torch.randn(37, 34, device="cuda")[:, 1:-1].requires_grad_()
-    y = torch.randn(7 if endpoint else 37, 32, device="cuda", requires_grad=True)
+    x = torch.randn(37, 34, device="cuda", dtype=dtype)[:, 1:-1].requires_grad_()
+    y = torch.randn(7 if endpoint else 37, 32, device="cuda", dtype=dtype, requires_grad=True)
     j = torch.randint(-7, 7, (37,), device="cuda") if endpoint else None
     inputs = x, y, w
     directions = tuple(torch.randn_like(v) for v in inputs)
@@ -164,7 +189,8 @@ def test_direct_product_and_transposed_programs(weight, endpoint):
         z = ops.channel_product(layer, x, y, *args, right_index=j, python_index=True)
     assert dispatch["executed"] == dispatch["launches"] == 1
     # The transpose must still run after leaving the execution context.
-    torch.testing.assert_close(check(z), expected, atol=2.e-4, rtol=1.e-4)
+    tol = 2.e-4 if dtype == torch.float32 else 1.e-11
+    torch.testing.assert_close(check(z), expected, atol=tol, rtol=tol / 2)
 
 
 @CUDA

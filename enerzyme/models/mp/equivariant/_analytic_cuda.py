@@ -56,7 +56,7 @@ def _contract(
     aa = A + (j if INDEX == 0 else row) * sa
     bb = B + (j if INDEX == 1 else row) * sb
     cc = C + (j if INDEX == 2 else row) * sc
-    acc = tl.full((ROWS * U,), 0.0, tl.float32)
+    acc = tl.full((ROWS * U,), 0.0, A.dtype.element_ty)
     # Each entry contains four (offset, channel stride) pairs, the
     # coefficient and a flag ending one output column. Read the Python
     # constants directly so this works on frontends without tl.tuple.
@@ -64,7 +64,10 @@ def _contract(
         a = tl.load(aa + ka * (TERMS.value[t][0] + channel * TERMS.value[t][1]), valid, 0.0)
         b = tl.load(bb + kb * (TERMS.value[t][2] + channel * TERMS.value[t][3]), valid, 0.0)
         c = tl.load(cc + kc * (TERMS.value[t][4] + channel * TERMS.value[t][5]), valid, 0.0)
-        acc += (a * b) * (c * TERMS.value[t][8])
+        # Materialize each normalization in the working precision. A
+        # default FP32 literal would round a wide coefficient too early.
+        factor = tl.full((), TERMS.value[t][8], A.dtype.element_ty)
+        acc += (a * b) * (c * factor)
         if TERMS.value[t][9]:
             if REDUCE:
                 total = tl.sum(tl.reshape(acc, (ROWS, U)), 0)
@@ -77,7 +80,7 @@ def _contract(
                 # even if device assertions were compiled out.
                 ptr = D + row * sd + TERMS.value[t][6] + channel * TERMS.value[t][7]
                 tl.store(ptr, tl.where(valid, acc, float("nan")), row < edges)
-            acc = tl.full((ROWS * U,), 0.0, tl.float32)
+            acc = tl.full((ROWS * U,), 0.0, A.dtype.element_ty)
 
 
 def _angular(a, b, c):

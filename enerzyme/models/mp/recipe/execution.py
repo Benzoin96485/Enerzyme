@@ -463,6 +463,7 @@ class RecipeSearch:
         # can still interpolate between two checked edge counts. The
         # workload keeps the actual center count and checks every layout.
         plain_rows = "stages" not in binding and "biknn_graph" not in ctx.inputs
+        wide_steps = getattr(model, "_precision_steps", None)
         for c in candidates:
             key = c.key
             # Canonicalize dormant stages first. An unmeasured equivalent
@@ -475,7 +476,13 @@ class RecipeSearch:
                 node_graphs.add(key["graph_id"])
             if c.edge_kernel and plain_rows:
                 edge_kernels.add(key["graph_id"])
-            variants.append((c, key, c.workspace(ctx, layout, nodes=nodes)))
+            workspace = c.workspace(ctx, layout, nodes=nodes)
+            if wide_steps is not None:
+                # A mixed block schedule can use eight bytes per element
+                # even with FP32 inputs. Never reuse a pre-span timing.
+                key = dict(key, wide_steps=list(wide_steps))
+                workspace *= 8 // x.element_size()
+            variants.append((c, key, workspace))
         if not variants:
             return self.reference
         winner = policy.select(

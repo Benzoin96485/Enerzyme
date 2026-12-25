@@ -369,8 +369,10 @@ def _analytic_channels(layer, x, y, weights, budget, *, direct, rows, python_ind
         return
     width = paths[0].width
     if direct:
-        if (not x.is_cuda or x.dtype != torch.float32 or torch.are_deterministic_algorithms_enabled()
-                or torch.get_float32_matmul_precision() != "highest" or sum(p.terms for p in paths) > 32
+        if (not x.is_cuda or x.dtype not in (torch.float32, torch.float64)
+                or torch.are_deterministic_algorithms_enabled()
+                or (x.dtype == torch.float32 and torch.get_float32_matmul_precision() != "highest")
+                or sum(p.terms for p in paths) > 32
                 or width < 1 or width > 256 or width & (width - 1) or any(p.width != width for p in paths)
                 or (rows is not None and (rows.device != x.device or rows.shape != (len(x),)
                     or rows.dtype not in (torch.int32, torch.int64) or not rows.is_contiguous()))):

@@ -53,7 +53,15 @@ def _wide_call(module, data, ctx, contexts, geometry=None):
         if key not in contexts:
             cache = {k: ctx.cache[k] for k in keys if k in ctx.cache}
             contexts[key] = _wide_context(ctx, fields, cache, geometry)
-        ctx = contexts[key]
+        wide = contexts[key]
+        if not torch.compiler.is_compiling():
+            # The lowering takes the live module as its first argument.
+            # Its instructions can cross the precision boundary. Projections
+            # and cached geometry from the narrower call cannot.
+            execution = ("recipe_execution", module)
+            if execution in ctx.cache:
+                wide.cache[execution] = ctx.cache[execution]
+        ctx = wide
     return _call_double(module, data, ctx)
 
 
