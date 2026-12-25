@@ -8,7 +8,7 @@ from time import perf_counter
 import numpy as np
 import torch
 
-from scripts.audit_topology_limits import equflash_model
+from scripts.audits.contacts.audit_topology_limits import equflash_model
 
 
 def train(path, output, steps):

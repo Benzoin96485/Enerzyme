@@ -20,7 +20,7 @@ for the exact choices, checkpoint tests and finite-step results.
 
 .. code-block:: bash
 
-   python -m scripts.audit_topology_catalog results/contacts --order 1
+   python -m scripts.audits.contacts.audit_topology_catalog results/contacts --order 1
    python -m enerzyme.models.mp.recipe enerzyme/config/recipe_equflashv2.yaml --continuity
 
 Filter ``topology-summary.csv`` by ``status=risk``. Use the full configuration
@@ -238,7 +238,7 @@ and operation path. For a measured event, add the weights, geometry,
 units and displacement scale. The CAMP and GemNet-OC comparisons above
 use initialized weights, seed 2026, displacements of :math:`10^{-6}` Å
 on each side and each model's own energy units. Reproduce them with
-``python -m scripts.audit_topology_boundaries results/contacts/boundaries.json``.
+``python -m scripts.audits.contacts.audit_topology_boundaries results/contacts/boundaries.json``.
 
 A matching reference mechanism is a documented limitation of that choice.
 Keep it when reproducing the reference. Investigate an unexplained mismatch

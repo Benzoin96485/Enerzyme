@@ -12,7 +12,7 @@ from enerzyme.models.mp.recipe import build_recipe, explain_continuity, load_rec
 from enerzyme.models.mp.recipe.__main__ import main
 from enerzyme.models.mp.recipe.ir import load_model_document
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "example" / "compiler"
 CONFIG = ROOT / "enerzyme" / "config"
 
@@ -328,7 +328,7 @@ def test_named_topology_templates(name, expected):
 
 
 def test_inner_and_outer_contact_limits():
-    from scripts.audit_topology_limits import contact_scan, line_model
+    from scripts.audits.contacts.audit_topology_limits import contact_scan, line_model
 
     bare = contact_scan(line_model(False), 4.0)
     tapered = contact_scan(line_model(True), 4.0)
@@ -340,7 +340,7 @@ def test_inner_and_outer_contact_limits():
 
 
 def test_root_zero_is_not_a_force_gate():
-    from scripts.audit_topology_limits import contact_scan, pipeline as seeded
+    from scripts.audits.contacts.audit_topology_limits import contact_scan, pipeline as seeded
 
     model = seeded("m3gnet")
     assert explain_continuity(model, order=0)["status"] == "guarded"
@@ -359,7 +359,7 @@ def test_root_zero_is_not_a_force_gate():
 
 
 def test_pair_readout_bias_and_unknown_head():
-    from scripts.audit_topology_limits import contact_scan, pipeline as seeded
+    from scripts.audits.contacts.audit_topology_limits import contact_scan, pipeline as seeded
 
     model = seeded("allegro")
     assert explain_continuity(model.recipe_spec)["status"] == "unknown"
@@ -384,7 +384,7 @@ def test_pair_readout_bias_and_unknown_head():
 
 
 def test_joint_exit_and_null_mass():
-    from scripts.audit_topology_limits import joint_exit
+    from scripts.audits.contacts.audit_topology_limits import joint_exit
 
     r = explain_continuity(load_recipe(CONFIG / "recipes/focus_attention.yaml"), order=2)
     assert r["status"] == "guarded"
@@ -401,7 +401,7 @@ def test_joint_exit_and_null_mass():
 
 
 def test_rescaling_the_exponentials_after_the_maximum():
-    from scripts.audit_topology_limits import survivor
+    from scripts.audits.contacts.audit_topology_limits import survivor
 
     r = explain_continuity(load_recipe(CONFIG / "recipes/equivariant_attention.yaml"))
     problem = next(c for c in r["checks"] if c.get("role") == "segment_max")
@@ -435,7 +435,7 @@ def test_spherical_coordinate_initial_sum():
 
 @pytest.mark.parametrize("name", ["grace", "so3krates"])
 def test_double_zero_in_degree_messages(name):
-    from scripts.audit_topology_limits import contact_scan, pipeline as seeded
+    from scripts.audits.contacts.audit_topology_limits import contact_scan, pipeline as seeded
 
     model = seeded(name)
     result = contact_scan(model, model.recipe_spec["cutoff"])
@@ -446,7 +446,7 @@ def test_double_zero_in_degree_messages(name):
 
 
 def test_projected_tensor_product_weights():
-    from scripts.audit_topology_limits import contact_scan, pipeline
+    from scripts.audits.contacts.audit_topology_limits import contact_scan, pipeline
 
     model = pipeline("equflashv2")
     result = contact_scan(model, model.recipe_spec["cutoff"])

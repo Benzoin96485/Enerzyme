@@ -114,7 +114,7 @@ retain their respective layouts introduced in ``b2accde``.
 Reproduce the checks
 ---------------------
 
-Run ``python -m scripts.audit_public_variants`` from the repository root
+Run ``python -m scripts.audits.contacts.audit_public_variants`` from the repository root
 with one or more local releases. For MP, export the original TensorFlow
 variables once in an environment that reads the bundle. The audit itself
 uses NumPy and PyTorch.
@@ -132,7 +132,7 @@ uses NumPy and PyTorch.
 
 .. code-block:: bash
 
-   python -m scripts.audit_public_variants results.json \\
+   python -m scripts.audits.contacts.audit_public_variants results.json \\
        --mp mp.npz --mp-config MP-2021.2.8-EFS/m3gnet.json \\
        --matter-1m mattersim-v1.0.0-1M.pth --matter-5m mattersim-v1.0.0-5M.pth \\
        --flash equflashv2-oam.pt

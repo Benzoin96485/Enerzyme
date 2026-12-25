@@ -8,10 +8,10 @@ import torch
 from ase import Atoms
 from ase.neighborlist import neighbor_list
 
-from scripts.audit_aspirin_contacts import balance, scan
-from scripts.audit_real_contacts import Pairs, epsilon_effect, probe
-from scripts.audit_topology_limits import equflash_model, survivor
-from scripts.uno_crystal_models import release, resolved_product
+from scripts.audits.contacts.audit_aspirin_contacts import balance, scan
+from scripts.audits.contacts.audit_real_contacts import Pairs, epsilon_effect, probe
+from scripts.audits.contacts.audit_topology_limits import equflash_model, survivor
+from scripts.audits.contacts.uno_crystal_models import release, resolved_product
 
 
 def test_lattice_images_and_skin():
@@ -146,8 +146,8 @@ def test_training_and_replay_share_guarded_recipe():
 
 
 def test_propagation_and_report_use_saved_start(tmp_path):
-    from scripts.audit_aspirin_contacts import propagate
-    from scripts.report_real_contacts import molecules
+    from scripts.audits.contacts.audit_aspirin_contacts import propagate
+    from scripts.audits.contacts.report_real_contacts import molecules
 
     atoms = Atoms("HH", positions=[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
     system = SimpleNamespace(
@@ -167,7 +167,7 @@ def test_propagation_and_report_use_saved_start(tmp_path):
 
 
 def test_aspirin_only_does_not_request_other_data(tmp_path, monkeypatch):
-    from scripts import contact_md
+    from scripts.audits.contacts import contact_md
 
     def mock(path, url, digest):
         assert url.endswith("md17_aspirin.npz")

@@ -15,7 +15,7 @@ from enerzyme.models.mp.ops.attention import attention_weights
 from enerzyme.models.mp.recipe import explain_continuity
 from enerzyme.models.mp.recipe.ir import load_model_document
 
-CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config"
+CONFIG = Path(__file__).resolve().parents[3] / "enerzyme" / "config"
 
 
 def pipeline(name):

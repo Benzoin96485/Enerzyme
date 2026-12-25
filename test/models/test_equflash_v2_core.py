@@ -156,7 +156,7 @@ def test_gates_require_complete_copies():
 def test_imported_gate_projection_preserves_both_factors():
     from e3nn import o3
     from enerzyme.models.mp.equivariant.e3nn.channelwise import bilinear_factors
-    from scripts.audit_public_variants import _copy_gate_projection
+    from scripts.audits.contacts.audit_public_variants import _copy_gate_projection
 
     left = o3.Irreps("6x0e+8x1o+4x2e")
     grouped = o3.Linear(left, "16x0e+4x1o+4x2e").double()

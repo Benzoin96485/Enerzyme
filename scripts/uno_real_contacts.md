@@ -7,11 +7,11 @@
 
 ### 公开权重的截断和周期复核
 
-用 [复测脚本](audit_public_variants.py) 加载四份模型。MP 变量的导出方法和各权重链接见上方说明。
+用 [复测脚本](audits/contacts/audit_public_variants.py) 加载四份模型。MP 变量的导出方法和各权重链接见上方说明。
 `A` 是下文的轨迹目录。`P` 是本地保存发布文件的目录。
 
 ```bash
-python -m scripts.audit_public_variants public-variants.json \
+python -m scripts.audits.contacts.audit_public_variants public-variants.json \
     --mp "$P/mp.npz" --mp-config "$P/MP-2021.2.8-EFS/m3gnet.json" \
     --matter-1m "$P/mattersim-v1.0.0-1M.pth" --matter-5m "$P/mattersim-v1.0.0-5M.pth" \
     --flash "$P/equflashv2-oam.pt" \
@@ -31,7 +31,7 @@ Clebsch–Gordan 收缩复核。最大能量差 $1.08\times10^{-8}$ eV，力分�
 在 `b2accde` 可查。旧模型的权重、台阶和重训结果只适用于当时的实现。
 当前实现已移除这条路径，文末命令会在独立目录训练对齐后的模型。
 
-在 [101 份配置的静态检查](audit_topology_catalog.py)中，径向投影的偏置和注意力分母都可能破坏连续性。这里分别在有标签的分子构型和公开材料模型的短程 NVE 轨迹上量化影响。所有结论限于列出的权重、几何和轨迹。
+在 [101 份配置的静态检查](audits/contacts/audit_topology_catalog.py)中，径向投影的偏置和注意力分母都可能破坏连续性。这里分别在有标签的分子构型和公开材料模型的短程 NVE 轨迹上量化影响。所有结论限于列出的权重、几何和轨迹。
 
 - **旧版 Enerzyme EquFlashV2 示例。** 训练后，径向投影仍能在截断处产生有限跳变。四种初态均能复现。投影后乘窗并重训使能量偏移随步长减半约缩至四分之一。留出集力 MAE 从 4.162 升到 4.439 kcal/(mol·Å)。
 - **公开 EquFlashV2-OAM。** 作者的径向网络无偏置。周期硅和 LiF 的 16 个定点复算没有检出超出舍入量级的跳变。MgO 在测试时段内没有切换。
@@ -66,17 +66,17 @@ Clebsch–Gordan 收缩复核。最大能量差 $1.08\times10^{-8}$ eV，力分�
 
 - eSCN 的独立偏置分支在归约前汇合。给最终球谐消息乘窗后，固定种子 2026、两侧位移各 1e-5 Å 的功残差从 1.84e-4 降至 2.56e-20，单位为模型能量。
 - ViSNet-PiMA 的 5 Å 局部消息与 15 Å 多极场共用同一份外部邻居表。用 5 Å 截断整张表会在内边界制造假的场跳变。保留完整列表后，四原子对照在内边界的细探针残差约为 1.12e-15，在外边界仍为 1.63e-5。两种探针尺度都复现了外边界台阶。编译器单列外边界，拒绝只保护短程分支的候选。
-- 这些探针使用固定种子的初始化权重。完整的回归和结构对照见[测试程序](../test/test_continuity_calibration.py)。静态诊断的 `guarded` 范围仅为已识别的局部路径。缺少邻居切换或无法隔离事件时，校准记录会明确给出覆盖状态。
+- 这些探针使用固定种子的初始化权重。完整的回归和结构对照见[测试程序](../test/certification/test_continuity_calibration.py)。静态诊断的 `guarded` 范围仅为已识别的局部路径。缺少邻居切换或无法隔离事件时，校准记录会明确给出覆盖状态。
 
 ```bash
-python -m scripts.audit_topology_catalog results/contacts --suggest
-python -m scripts.audit_topology_limits results/contacts/limits.json
-python -m scripts.audit_topology_boundaries results/contacts/boundaries.json
+python -m scripts.audits.contacts.audit_topology_catalog results/contacts --suggest
+python -m scripts.audits.contacts.audit_topology_limits results/contacts/limits.json
+python -m scripts.audits.contacts.audit_topology_boundaries results/contacts/boundaries.json
 ```
 
 ### 逐项复查原来证据不足的 21 份配置
 
-[边界探针](audit_topology_boundaries.py)固定种子 2026，以同一初始化状态分别测试原设计与对照。以下数值为两侧位移各 $10^{-6}$ Å 的绝对功残差，使用各自的模型能量单位。程序还输出 $10^{-3}$ Å 的结果及两侧最大力分量差。几何是合成的，不能把不同网络的绝对数值直接排序或当作训练误差。
+[边界探针](audits/contacts/audit_topology_boundaries.py)固定种子 2026，以同一初始化状态分别测试原设计与对照。以下数值为两侧位移各 $10^{-6}$ Å 的绝对功残差，使用各自的模型能量单位。程序还输出 $10^{-3}$ Å 的结果及两侧最大力分量差。几何是合成的，不能把不同网络的绝对数值直接排序或当作训练误差。
 
 | 配置 | 一阶诊断的依据 |
 | --- | --- |
@@ -150,7 +150,7 @@ $$
 
 ### 权重与实现的边界
 
-[适配器](uno_crystal_models.py)核对原始文件 SHA-256，再用 `weights_only=True` 读取有名字的 `state_dict`，不按顺序替换 EMA。两套权重都以能量求导得到力。未在这里运行作者发布的完整训练环境，也没有给 Enerzyme 添加依赖。
+[适配器](audits/contacts/uno_crystal_models.py)核对原始文件 SHA-256，再用 `weights_only=True` 读取有名字的 `state_dict`，不按顺序替换 EMA。两套权重都以能量求导得到力。未在这里运行作者发布的完整训练环境，也没有给 Enerzyme 添加依赖。
 
 | 模型 | 权重 | SHA-256 |
 | --- | --- | --- |
@@ -158,13 +158,13 @@ $$
 | [EquFlashV2](https://github.com/SamsungDS/GGNN#checkpoints) | [OAM](https://ndownloader.figshare.com/files/65435007) | `068ce25767d5064fae41ffac352484ae59a8544ee671607a09dffdc6d62402a2` |
 
 - EquiformerV3 使用 7 层、8 个头、最大阶 4、磁量子数上限 2，保留训练时的径向宽度、能量缩放和元素参考能。用确定性横轴建立边局部坐标系，避免删除一行后给其他边重新抽样。与[固定的上游模块](../test/fixtures/equiformer_v3_upstream)使用相同的坐标系，在三种受扰动的 8 原子晶胞上比较。固定晶胞下自镜像位移恒定，参考实现对这些位移停止坐标梯度，避免极轴方位角导数未定义。总能量一致，最大力分量差 1.38e-14 eV/Å。
-- EquFlashV2-OAM 使用 10 层、128 通道、最大阶 4。[作者的卷积](https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/convolution.py)以无偏置网络生成张量积权重，隐藏层保留各条耦合路径直至线性混合。[双线性门控](https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/nonlinears.py)的权重顺序与输出顺序不同。适配器在 e3nn 中显式保留这两个顺序。[独立核对](check_crystal_models.py)在三种受扰动的 2 原子原胞上，用另一种分量布局和逐路径 Clebsch–Gordan 收缩实现，最大总能量差 2.74e-9 eV，最大力分量差 1.39e-10 eV/Å。两者共用球谐与径向激活库。这里未直接核对作者的 cuEquivariance CUDA 执行器。
+- EquFlashV2-OAM 使用 10 层、128 通道、最大阶 4。[作者的卷积](https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/convolution.py)以无偏置网络生成张量积权重，隐藏层保留各条耦合路径直至线性混合。[双线性门控](https://github.com/SamsungDS/GGNN/blob/a25dfa4735582ade72b3e3a2dd33074c43d9fe73/GGNN/model/EquFlashV2/nn/nonlinears.py)的权重顺序与输出顺序不同。适配器在 e3nn 中显式保留这两个顺序。[独立核对](audits/contacts/check_crystal_models.py)在三种受扰动的 2 原子原胞上，用另一种分量布局和逐路径 Clebsch–Gordan 收缩实现，最大总能量差 2.74e-9 eV，最大力分量差 1.39e-10 eV/Å。两者共用球谐与径向激活库。这里未直接核对作者的 cuEquivariance CUDA 执行器。
 
 ### 周期镜像和定点复算
 
 用 ASE 构造金刚石 Si、岩盐 MgO 和岩盐 LiF 的常规立方胞，各 8 个原子。晶格常数分别取 5.43、4.21 和 4.027 Å，给坐标添加标准差 0.025 Å 的高斯扰动，种子 42。每个体系使用种子 2026 的 300 K 初速，固定晶胞、无热浴，FP64 在 V100 上传播 100 fs。实际均温约 172–201 K。小晶胞重复的镜像彼此相关，不能把事件数当成独立样本数。
 
-[事件程序](audit_real_contacts.py)以原子对和整数晶格位移标识接触，保留 6 Å 内所有镜像。以 2 Å 余量构造候选边，若原子位移超过余量的一半或触发作者邻居上限则停止。下表的每一格依次给出 1 fs 和 0.5 fs 的值。最大偏移采用与分子相同的定义，单位 meV/atom。
+[事件程序](audits/contacts/audit_real_contacts.py)以原子对和整数晶格位移标识接触，保留 6 Å 内所有镜像。以 2 Å 余量构造候选边，若原子位移超过余量的一半或触发作者邻居上限则停止。下表的每一格依次给出 1 fs 和 0.5 fs 的值。最大偏移采用与分子相同的定义，单位 meV/atom。
 
 | 权重 | 晶体 | 无向切换数 | 最大能量偏移 |
 | --- | --- | ---: | ---: |
@@ -186,7 +186,7 @@ $$
 \frac{\epsilon (\exp(g)-1)}{D+\epsilon (\exp(g)-1)}.
 $$
 
-这里保留了归一化前后两次窗。相邻帧的最大 $g$ 为 2.220，最大估计变化为 6.71e-17，两个最大值来自不同事件。LiF 的最大分差事件在交点处 $g=2.243$，估计变化 6.87e-18，完整重算对应的保留边最大权重差 2.50e-16。所有 20 个 MPTrj 定点重算的最大权重差为 2.78e-16。直接相减在这一尺度受舍入影响，不能用它精确验证更小的解析值。[分数差 40 的压力实验](audit_topology_limits.py)解释了风险来源，本组轨迹没有达到该条件。
+这里保留了归一化前后两次窗。相邻帧的最大 $g$ 为 2.220，最大估计变化为 6.71e-17，两个最大值来自不同事件。LiF 的最大分差事件在交点处 $g=2.243$，估计变化 6.87e-18，完整重算对应的保留边最大权重差 2.50e-16。所有 20 个 MPTrj 定点重算的最大权重差为 2.78e-16。直接相减在这一尺度受舍入影响，不能用它精确验证更小的解析值。[分数差 40 的压力实验](audits/contacts/audit_topology_limits.py)解释了风险来源，本组轨迹没有达到该条件。
 
 ## 当前模型的训练、回放与输出
 
@@ -196,13 +196,13 @@ $$
 D=paper/enerzyme-uno/p0/md-public
 A="$D/topology-aligned"
 mkdir -p "$A"
-python -m scripts.contact_md "$D"
-python -m scripts.train_aspirin_contacts "$D/aspirin.npz" "$A/equflashv2.pt"
-python -m scripts.audit_aspirin_contacts "$D" "$A"
+python -m scripts.audits.contacts.contact_md "$D"
+python -m scripts.audits.contacts.train_aspirin_contacts "$D/aspirin.npz" "$A/equflashv2.pt"
+python -m scripts.audits.contacts.audit_aspirin_contacts "$D" "$A"
 for frame in 64 128 192; do
-    python -m scripts.audit_aspirin_contacts "$D" "$A" --replica "$frame"
+    python -m scripts.audits.contacts.audit_aspirin_contacts "$D" "$A" --replica "$frame"
 done
-python -m scripts.audit_aspirin_contacts "$D" "$A" --check-routes
+python -m scripts.audits.contacts.audit_aspirin_contacts "$D" "$A" --check-routes
 python -m enerzyme.models.mp.recipe enerzyme/config/recipe_equflashv2.yaml \
     --continuity --suggest --trajectory "$A/aspirin-equflashv2-0.5fs.npz" \
     --checkpoint "$A/equflashv2.pt" --energy-scale std --energy-balance \
@@ -216,17 +216,17 @@ scratch=$(mktemp -d)
 curl -fL --retry 3 https://huggingface.co/mirror-physics/equiformer_v3/resolve/main/checkpoint/mptrj_gradient.pt -o "$scratch/mptrj.pt"
 curl -fL --retry 3 https://ndownloader.figshare.com/files/65435007 -o "$scratch/flash.pt"
 for m in mptrj flash; do
-    python -m scripts.check_crystal_models "$m" "$scratch/$m.pt" "$A/$m-parity.json"
-    python -m scripts.audit_real_contacts "$m" "$scratch/$m.pt" "$A"
+    python -m scripts.audits.contacts.check_crystal_models "$m" "$scratch/$m.pt" "$A/$m-parity.json"
+    python -m scripts.audits.contacts.audit_real_contacts "$m" "$scratch/$m.pt" "$A"
 done
-python -m scripts.audit_real_contacts mptrj "$scratch/mptrj.pt" "$A" --replay-peaks --device cpu
+python -m scripts.audits.contacts.audit_real_contacts mptrj "$scratch/mptrj.pt" "$A" --replay-peaks --device cpu
 rm -- "$scratch/mptrj.pt" "$scratch/flash.pt"
 rmdir "$scratch"
-python -m scripts.report_real_contacts "$A" --plot
-python -m pytest -q test/test_continuity_calibration.py test/test_real_contacts.py test/test_recipe_continuity.py
+python -m scripts.audits.contacts.report_real_contacts "$A" --plot
+python -m pytest -q test/certification/test_continuity_calibration.py test/certification/test_real_contacts.py test/certification/test_recipe_continuity.py
 ```
 
-[汇总程序](report_real_contacts.py)从 NPZ 独立重算最大能量偏移，还按逐步切换数核对每条轨迹的有向边数。去掉 `--plot` 可仅生成 CSV。可选绘图使用 Matplotlib。
+[汇总程序](audits/contacts/report_real_contacts.py)从 NPZ 独立重算最大能量偏移，还按逐步切换数核对每条轨迹的有向边数。去掉 `--plot` 可仅生成 CSV。可选绘图使用 Matplotlib。
 
 | 文件 | 用途 |
 | --- | --- |

@@ -17,9 +17,9 @@ from enerzyme.models.ff import build_model
 from enerzyme.models.mp.recipe import calibrate_continuity, explain_continuity, load_recipe
 from enerzyme.models.mp.recipe.contacts import Pairs, _pipeline_evaluator
 from enerzyme.models.mp.recipe.ir import load_model_document
-from scripts.audit_topology_catalog import default_entry
+from scripts.audits.contacts.audit_topology_catalog import default_entry
 
-CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config"
+CONFIG = Path(__file__).resolve().parents[3] / "enerzyme" / "config"
 RADII = {
     "cace": [5.5],
     "cace_ethanol": [4.0],

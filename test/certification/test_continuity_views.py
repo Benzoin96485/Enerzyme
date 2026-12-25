@@ -9,7 +9,7 @@ import pytest
 from enerzyme.models.mp.recipe import calibrate_continuity, check_recipe, explain_continuity, load_recipe
 from enerzyme.models.mp.recipe.ir import load_model_document
 from enerzyme.models.presets.recipe import resolve_recipe
-from scripts.audit_topology_boundaries import (
+from scripts.audits.contacts.audit_topology_boundaries import (
     CONFIG,
     STANDALONE,
     build,
@@ -187,7 +187,7 @@ def test_rank_exchange_inside_a_guarded_radius():
 
 def test_optional_unclamped_gate_needs_matching_radius():
     pytest.importorskip("xequinet.nn.xpainn")
-    from scripts.audit_topology_boundaries import external_list_control
+    from scripts.audits.contacts.audit_topology_boundaries import external_list_control
 
     results = external_list_control()
     assert results["5.0"]["status"] == "guarded"

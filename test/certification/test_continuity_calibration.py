@@ -11,9 +11,9 @@ import torch
 
 from enerzyme.models.mp.recipe import build_recipe, calibrate_continuity, explain_continuity, load_recipe
 from enerzyme.models.mp.recipe.__main__ import main
-from scripts.audit_topology_limits import equflash_model, pipeline
+from scripts.audits.contacts.audit_topology_limits import equflash_model, pipeline
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "enerzyme/config/recipe_equflashv2.yaml"
 
 
@@ -243,7 +243,7 @@ def test_long_range_field_requires_its_own_boundary():
 def test_shared_sequence_edits_round_trip_the_pipeline(name):
     from enerzyme.models.ff import build_model
     from enerzyme.models.mp.recipe.ir import load_model_document
-    from scripts.audit_topology_limits import contact_scan
+    from scripts.audits.contacts.audit_topology_limits import contact_scan
 
     model = pipeline(name)
     before = deepcopy(model.recipe_spec)

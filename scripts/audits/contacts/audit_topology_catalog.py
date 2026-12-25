@@ -13,7 +13,7 @@ import torch
 from enerzyme.models.mp.recipe.__main__ import _continuity_report
 from enerzyme.models.mp.recipe.ir import load_model_document
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 
 
 def default_entry(spec):

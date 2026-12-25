@@ -329,7 +329,7 @@ def test_material_recipe_search(models, device):
 
 @pytest.mark.parametrize("name", ["m3gnet_mp", "mattersim_v1_1m", "mattersim_v1_5m"])
 def test_released_material_graphs(name):
-    from scripts.audit_public_variants import build as released
+    from scripts.audits.contacts.audit_public_variants import build as released
     from enerzyme.models.mp.recipe import analyze_symmetry, explain_continuity, require_gradient_consistency, require_symmetry
 
     native = released(name).double()

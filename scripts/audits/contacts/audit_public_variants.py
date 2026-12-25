@@ -12,7 +12,7 @@ from torch import nn
 from enerzyme.models.ff import build_model
 from enerzyme.models.mp.recipe import explain_continuity
 
-CONFIG = Path(__file__).resolve().parents[1] / "enerzyme" / "config"
+CONFIG = Path(__file__).resolve().parents[3] / "enerzyme" / "config"
 
 
 def build(name, bound=False):
@@ -253,9 +253,9 @@ def main():
             load_matter(model, torch.load(path, map_location="cpu", weights_only=True, mmap=True))
             results[name] = audit(model, name, trajectories=args.trajectory)
     if args.flash:
-        from scripts.uno_crystal_models import Flash, release
+        from scripts.audits.contacts.uno_crystal_models import Flash, release
 
-        from scripts.check_crystal_models import flash_reference
+        from scripts.audits.contacts.check_crystal_models import flash_reference
 
         checkpoint = release(args.flash, "flash")
         adapter = Flash(checkpoint).double().eval()

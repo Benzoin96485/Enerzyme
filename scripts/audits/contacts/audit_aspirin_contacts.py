@@ -10,9 +10,9 @@ import numpy as np
 import torch
 from ase import Atoms
 
-from scripts.audit_real_contacts import Pairs, save
-from scripts.audit_topology_limits import equflash_model
-from scripts.contact_md import System, integrate, velocities, evaluate_batch
+from scripts.audits.contacts.audit_real_contacts import Pairs, save
+from scripts.audits.contacts.audit_topology_limits import equflash_model
+from scripts.audits.contacts.contact_md import System, integrate, velocities, evaluate_batch
 from enerzyme.models.mp.recipe.contacts import balance, probe_events
 
 

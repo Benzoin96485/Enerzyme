@@ -13,7 +13,7 @@ import torch
 from ase.build import bulk
 from enerzyme.models.mp.recipe.contacts import Pairs, epsilon_effect
 
-from scripts.contact_md import EV, integrate, velocities
+from scripts.audits.contacts.contact_md import EV, integrate, velocities
 
 
 def save(path, data):
@@ -230,7 +230,7 @@ def replay_peaks(model, name, out, systems):
 
 
 if __name__ == "__main__":
-    from scripts.uno_crystal_models import MPTrj, Flash, release
+    from scripts.audits.contacts.uno_crystal_models import MPTrj, Flash, release
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", choices=("flash", "mptrj"))

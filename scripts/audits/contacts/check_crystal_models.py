@@ -16,12 +16,12 @@ from torch import nn
 from torch.nn import functional as F
 from ase.build import bulk
 
-from scripts.audit_real_contacts import CRYSTALS, Crystal, save
-from scripts.uno_crystal_models import MPTrj, Flash, release, init_edge_rot_mat
+from scripts.audits.contacts.audit_real_contacts import CRYSTALS, Crystal, save
+from scripts.audits.contacts.uno_crystal_models import MPTrj, Flash, release, init_edge_rot_mat
 
 
 def transformer_reference(ck):
-    fixture = Path(__file__).resolve().parents[1] / "test/fixtures/equiformer_v3_upstream"
+    fixture = Path(__file__).resolve().parents[3] / "test/fixtures/equiformer_v3_upstream"
     sys.path.insert(0, str(fixture))
     try:
         from eqv3_so3 import SO3Rotation

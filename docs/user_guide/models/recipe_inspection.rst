@@ -294,7 +294,7 @@ It isolates the effect of maximum subtraction. A second forward pass at
 the same coordinates with both directed edges removed measures the net
 effect through subsequent layers. In periodic systems, identify each
 contact by its atom indices and lattice shift. The example in
-``scripts/audit_real_contacts.py`` records both quantities. Inspect the
+``scripts/audits/contacts/audit_real_contacts.py`` records both quantities. Inspect the
 unmodified checkpoint before testing a different window. A new window
 can change predictions throughout the transition region.
 
@@ -522,7 +522,7 @@ When a standalone recipe lacks an input condition
 .. code-block:: bash
 
    python -m enerzyme.models.mp.recipe enerzyme/config/recipes/weighted_paths.yaml --continuity --suggest
-   python -m scripts.audit_topology_catalog results/contacts --suggest
+   python -m scripts.audits.contacts.audit_topology_catalog results/contacts --suggest
 
 Read ``design.input_contract`` when the upstream layer is unspecified.
 For one missing input, the compiler retries the same analysis with
