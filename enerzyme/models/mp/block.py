@@ -32,10 +32,14 @@ class BlockState(NamedTuple):
     edge: Any = None
     aux: Optional[Dict[str, Any]] = None
 
+    def with_equi(self, value: Any) -> "BlockState":
+        # Some graph compilers skip NamedTuple._replace in the stdlib.
+        return BlockState(self.scalar, value, self.edge, self.aux)
+
     def with_aux(self, **items: Any) -> "BlockState":
         aux = dict(self.aux) if self.aux else {}
         aux.update(items)
-        return self._replace(aux=aux)
+        return BlockState(self.scalar, self.equi, self.edge, aux)
 
     def get(self, key: str, default: Any = None) -> Any:
         return self.aux.get(key, default) if self.aux else default

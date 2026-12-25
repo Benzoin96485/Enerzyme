@@ -189,4 +189,4 @@ def step(block, state, ctx):
         n=ctx.num_nodes,
         **options,
     )
-    return state._replace(equi=value)
+    return state.with_equi(value)
