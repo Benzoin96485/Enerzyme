@@ -174,6 +174,23 @@ def affine_sums(program):
     }
 
 
+def _product_sums(program):
+    """A private coupling may consume a private endpoint row directly."""
+    flow = Dataflow(program.ops, program.returns)
+    products, sources = {}, {}
+    for op in program.ops:
+        if op.kind not in ("sum_receiver", "sum_sender"):
+            continue
+        src = flow.private(op.inputs[0], "irreps_tp", "irreps_channelwise")
+        if src is None or len(src.inputs) != 3 or (src.kind == "irreps_channelwise" and src.literal["mode"] != "uvu"):
+            continue
+        products[src.name] = op.kind
+        endpoint = flow.private(src.inputs[0], "sender", "receiver")
+        if endpoint is not None:
+            sources[endpoint.name] = endpoint.kind
+    return products, sources
+
+
 def _affine_sum(layer, x, index, size, cache, source):
     if cache is not None and source is not None:
         return scatter_sum(_project_or_read(layer, x, cache, source), index, size)
@@ -273,6 +290,8 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
     rowwise_paths = not any(op.kind == "outgoing" or (isinstance(op.literal, dict)
                             and op.literal.get("gather") == "outgoing") for op in program.ops)
     reductions = affine_sums(program)
+    channels = optimize and fuse_edges and emit_bound_op is None and emit_bound_module is None
+    products, sources = _product_sums(program) if channels else ({}, {})
     ports = program.ports
     # Share FX nodes for common prefixes, without caching live modules or
     # tensors across calls. A binding can name a layer, parameter or buffer.
@@ -298,6 +317,9 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
     for op in program.ops:
         kind, literal = op.kind, op.literal
         inputs = tuple(values[k] for k in op.inputs)
+        if op.name in sources:
+            values[op.name] = inputs[0]
+            continue
         if kind == "axial_product":
             inputs += (values["_axial_frame"],)
         if kind == "species_mlp":
@@ -312,6 +334,19 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
             # Optimizer temporaries start with "_" and keep the source parameter path.
             label = (name or op.name).lstrip("_")
             key = "op_" + label
+            if not attribute and op.name in products:
+                from ..equivariant.product_sum import product_sum
+
+                tp = module(factory, name=name, attribute=True)
+                source = gathers.get(sources.get(op.inputs[0]))
+                python_index = bindings is not None and args[0].irrep.startswith("irreps:")
+                return call(product_sum, (tp, *nodes, *sums[products[op.name]], source), {"python_index": python_index})
+            if (not attribute and channels and kind == "irreps_channelwise"
+                    and len(nodes) == 3 and literal["mode"] == "uuu"):
+                from ..equivariant.product_sum import channel_product
+
+                tp = module(factory, name=name, attribute=True)
+                return call(channel_product, (tp, *nodes))
             if borrowed:
                 layer = resolve(key) if bindings is None else native(label)
                 if not attribute and emit_bound_module is not None:
@@ -505,7 +540,8 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
         elif kind in sums:
             components = args[0].irrep == "sphere" or args[0].irrep.startswith("polynomial:")
             reducer = component_sum if components else scatter_sum
-            out = inputs[0] if op.inputs[0] in reductions else call(reducer, (*inputs, *sums[kind]))
+            fused = op.inputs[0] in reductions or op.inputs[0] in products
+            out = inputs[0] if fused else call(reducer, (*inputs, *sums[kind]))
         elif kind in ("factor_sum", "gather_weighted_sum"):
             target, count = sums[literal["reduce"]]
             gather = literal["gather"]

@@ -17,6 +17,7 @@ from e3nn import o3
 from torch import Tensor, nn
 
 from ..mp.nn.radial_mlp import RadialMLP
+from ..mp.equivariant.product_sum import channel_product
 from ..mp.equivariant.e3nn.channelwise import (
     IrrepsEmbed,
     bilinear_factors,
@@ -197,7 +198,7 @@ class BiLinearGate(nn.Module):
             self._higher_layout,
             self.copy_major,
         )
-        mixed = self.tp(left, right, weights)
+        mixed = channel_product(self.tp, left, right, weights)
         return torch.cat([act, mixed], dim=-1)
 
 

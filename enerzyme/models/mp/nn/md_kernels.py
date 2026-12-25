@@ -10,6 +10,22 @@ from .guards import can_inline
 _nvrtc_unavailable = set()
 _edge_limit = ContextVar("enerzyme_md_edge_limit", default=0)
 _enabled = ContextVar("enerzyme_md_kernels", default=None)
+_tables = ContextVar("enerzyme_md_tables", default=None)
+
+
+@contextmanager
+def stage_md_tables():
+    """Keep static device tables and indices alive for the lifetime of a CUDA graph."""
+    tables = {}
+    token = _tables.set(tables)
+    try:
+        yield tables
+    finally:
+        _tables.reset(token)
+
+
+def staged_tables():
+    return _tables.get()
 
 
 @contextmanager

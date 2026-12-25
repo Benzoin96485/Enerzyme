@@ -6,7 +6,6 @@ from torch.nn import functional as F
 from ..basis.envelope import polynomial_envelope
 from ..block import Block, BlockState
 from ..core import Embed
-from ..ops import scatter_sum
 
 
 def weighted_messages(tp, features, sender, edge_sh, weights):
@@ -20,8 +19,9 @@ def irreps_convolution(tp, radial, features, sender, receiver, edge_sh, rbf, *, 
         return features.new_zeros(features.shape[0], tp.output_mask.numel())
     if weights is None:
         weights = radial(rbf)
-    messages = weighted_messages(tp, features, sender, edge_sh, weights)
-    aggregated = scatter_sum(messages, receiver, features.shape[0])
+    from ..equivariant.product_sum import product_sum
+
+    aggregated = product_sum(tp, features, edge_sh, weights, receiver, features.shape[0], sender)
     return aggregated if denominator is None else aggregated / denominator
 
 

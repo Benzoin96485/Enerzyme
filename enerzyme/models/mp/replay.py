@@ -5,7 +5,7 @@ from typing import Callable, Mapping, Optional
 import torch
 from torch import Tensor
 
-from .nn.md_kernels import md_kernel_settings
+from .nn.md_kernels import md_kernel_settings, stage_md_tables
 
 
 class EnergyForceReplay:
@@ -29,16 +29,14 @@ class EnergyForceReplay:
         self.positions = positions.detach().clone().requires_grad_()
 
     def _record(self, step: Callable[[], Mapping[str, Tensor]]) -> None:
-        from .equivariant.rotation.wigner_jd import stage_wigner_tables
-
         # Replay bypasses Python dispatch. A stricter request after capture
         # cannot turn off atomic reductions in an already recorded graph.
         self._determinism = torch.get_deterministic_debug_mode()
         self._kernel_settings = md_kernel_settings()
         # Force layers differentiate energy wrt positions, even in eval mode.
-        # Jd starts on the host. A process-wide cache risks freeing pointers
+        # Tables start on the host. A process-wide cache risks freeing pointers
         # held by another graph or reusing a lower-precision conversion.
-        with torch.cuda.device(self.positions.device), torch.enable_grad(), stage_wigner_tables() as self._tables:
+        with torch.cuda.device(self.positions.device), torch.enable_grad(), stage_md_tables() as self._tables:
             stream = torch.cuda.Stream(device=self.positions.device)
             current = torch.cuda.current_stream()
             stream.wait_stream(current)

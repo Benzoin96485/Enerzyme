@@ -13,12 +13,12 @@ Adapted from fairchem v1 eSCN / e3nn 0.4.0 (MIT).
 from __future__ import annotations
 
 import os
-from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import Tuple
 
 import torch
 from e3nn import o3
+
+from ...nn.md_kernels import staged_tables
 
 # Borrowed from e3nn @ 0.4.0:
 # https://github.com/e3nn/e3nn/blob/0.4.0/e3nn/o3/_wigner.py#L10
@@ -29,22 +29,8 @@ _Jd = torch.load(
 )
 
 
-_STAGED = ContextVar("enerzyme_wigner_tables", default=None)
-
-
-@contextmanager
-def stage_wigner_tables():
-    """Copy the fixed J matrices during warmup and keep them alive with the graph."""
-    tables = {}
-    token = _STAGED.set(tables)
-    try:
-        yield tables
-    finally:
-        _STAGED.reset(token)
-
-
 def _matrix(lval, angle):
-    tables = None if torch.compiler.is_compiling() or not angle.is_cuda else _STAGED.get()
+    tables = None if torch.compiler.is_compiling() or not angle.is_cuda else staged_tables()
     if tables is None:
         return _Jd[lval].to(angle)
     key = (lval, angle.device, angle.dtype)
