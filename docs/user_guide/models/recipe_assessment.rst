@@ -299,8 +299,11 @@ to compare the potential execution time.
   ``sample.control_maxima`` for individual controls. In particular
   ``repeat_E`` and ``repeat_Fa`` measure repeated execution at exactly
   the same pose. They expose reduction noise separately from the
-  transformed inputs. These controls give witnesses without a probability
-  guarantee.
+  transformed inputs. Each force maximum includes the atom count and
+  original force norm (``reference_norm``, largest ensemble member).
+  Neither rescales your limit. Check ``sample.nonzero_force_controls``.
+  If every tested pose gives zero force, ``zero_force_controls`` asks for
+  review. Try an off-equilibrium input and check the output head.
 * **Devices.** Add ``--device cuda --reference-device cpu`` to evaluate
   the original pose on both targets. The copy uses the same weights,
   coefficient tensors, graph and input precision. For the identity pose
@@ -503,6 +506,46 @@ V100. The third repeats the experiment with regenerated coefficients.
 The cast made the two devices agree much more closely. The residual
 rotation error required a separate coefficient check. The force MAE
 remained 2.566 kcal/mol/Å to the displayed precision in all three cases.
+
+Why did a force control fail?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Run this only when a discrepancy is worth investigating. Use an FP32
+candidate with a dataset. Keep the original budget.
+
+.. code-block:: bash
+
+   enerzyme assess my_model.yaml --checkpoint trained.pt --dtype float32 \
+       --dataset heldout.npz --all-frames --compare-fp64 --limit symmetry_Fa=1e-5
+
+``sample.fp64_control`` selects the frame, action and member with the
+largest observed transformation error. For that pair let :math:`d_p(X)`
+be the transformed forces pulled back to the original frame, minus the
+original forces, at precision :math:`p`. Here :math:`X` contains both
+poses, including image offsets. Let :math:`Q` round both inputs to FP32.
+Two FP64 evaluations of the pair on the target device give
+
+.. math::
+
+   d_{32}(X) = \underbrace{d_{64}(X)}_{\text{promoted}}
+       + \underbrace{d_{64}(QX) - d_{64}(X)}_{\text{input rounding}}
+       + \underbrace{d_{32}(X) - d_{64}(QX)}_{\text{execution}}.
+
+The report stores norms in your force units. The vectors can cancel.
+Promotion preserves stored weights and coefficients. Input rounding can
+change a neighbor list. Execution includes dispatch, reduction noise
+and changes in internal cutoffs. These diagnostics never change a verdict.
+
+For example, in three 21-atom aspirin frames with untrained weights
+(seed 105), ``chiral_moment.yaml`` gave a force difference of 0.0434
+under inversion. It persisted in FP64, as expected for a signed volume.
+Choose the symmetry group from the physics of the task. A similar
+translation error (0.0425) in ``frame_response.yaml`` fell below
+:math:`4\times10^{-16}` on promotion. Its cause was normalization of
+a roundoff residual in a complete neighborhood. After checking the
+:doc:`neighbor set <recipe_graphs>` the worst FP32 difference over
+all controls was :math:`2.6\times10^{-7}`. Neither observation measures
+prediction accuracy.
 
 When a rotation limit fails, replay the same frames with the same
 checkpoint in FP64. A cast retains rounding already stored in fixed

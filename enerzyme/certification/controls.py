@@ -22,7 +22,8 @@ def fixed_controls(model, data, actions, *, seed, fields, autocast_dtype):
         return _probe(model, data, actions, seed=seed, fields=fields, autocast_dtype=autocast_dtype)[0]
 
 
-def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=None, rotate=False, monitor=None):
+def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=None, rotate=False,
+           monitor=None, witness=None):
     """Evaluate one graph inside the caller's fixed execution context."""
     import torch
 
@@ -45,6 +46,14 @@ def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=Non
         delta = _distance(*base, e, f)
         if not all(map(math.isfinite, delta)):
             raise ValueError(f"Non-finite difference in {label} control.")
+        if witness is not None and label != "repeat":
+            # Match the report's ties in action order, then frame order.
+            # Save just this pair and its *observed* residual, including
+            # any device noise. Never rerun the candidate to explain it.
+            rank = (delta[1], -len(results))
+            if not witness or rank > witness["rank"]:
+                witness.update(rank=rank, base=data, transformed=graph, q=q,
+                               inverse=inverse, residual=f - base[1], action=label)
         results[label] = {k: v for k, v in zip(("E", "Fa"), delta) if k in fields}
 
     base = evaluate("identity", data, eye)

@@ -48,6 +48,66 @@ def test_source_only_assessment_reads_eval_models_without_cloning(monkeypatch):
     assert not any(m.training for m in model.modules())
 
 
+def test_a_constant_output_cannot_supply_evidence_about_nonzero_force_transforms():
+    from enerzyme.diagnostics.assessment import _summary
+
+    model = load_model(design(), init_seed=2, dtype=torch.double)
+    active = assess(model, dataset=WATER)
+    assert active["sample"]["nonzero_force_controls"] == 1
+    for values in active["sample"]["control_maxima"].values():
+        assert values["Fa"]["reference_norm"] > 0. and values["Fa"]["atoms"] == 3
+    with torch.no_grad():
+        for param in model.parameters():
+            param.zero_()
+    report = assess(model, dataset=WATER, limits={"symmetry_Fa": 0.})
+    assert report["status"] == "review" and report["review"] == ["zero_force_controls"]
+    assert report["metrics"]["symmetry_Fa"] == 0 and not report["exceeded"]
+    assert "All tested poses have zero force" in _summary(report)
+
+
+def test_fp64_control_preserves_real_inversion_failures_and_selection():
+    chiral = EXAMPLE.parents[2] / "enerzyme/config/recipes/chiral_moment.yaml"
+    tetra = dict(Za=[8, 1, 6, 7], Ra=WATER["Ra"] + [[.2, .1, 1.4]])
+    frames = [tetra, WATER, tetra]
+    kw = dict(all_frames=True, control_indices=[1, 2], init_seed=105, dtype=torch.float32, energy_scale=3.)
+    base = assess(chiral, dataset=iter(frames), **kw)
+    assert "fp64_control" not in base["sample"]
+    replay = assess(chiral, dataset=iter(frames), compare_fp64=True, **kw)
+    assert base["metrics"] == replay["metrics"]
+    item = replay["sample"]["fp64_control"]
+    assert (item["frame"], item["action"], item["member"]) == (2, "inversion", 0)
+    assert item["observed"] == pytest.approx(base["metrics"]["symmetry_Fa"])
+    assert item["promoted"] > 1e-6
+    assert item["promoted"] > (item["input_rounding"] + item["execution"]) * 100
+    proper = assess(chiral, dataset=iter(frames), symmetry="SE(3)", compare_fp64=True, **kw)
+    assert proper["sample"]["fp64_control"]["promoted"] < 1e-10
+    assert proper["metrics"]["symmetry_Fa"] < item["observed"] / 100
+
+
+def test_fp64_control_matches_cli_and_never_relaxes_budgets(monkeypatch, capsys, tmp_path):
+    from enerzyme.diagnostics.assessment import _summary
+
+    with pytest.raises(ValueError, match="dataset"):
+        assess(EXAMPLE, compare_fp64=True)
+    with pytest.raises(ValueError, match="FP32"):
+        assess(EXAMPLE, dataset=WATER, dtype=torch.double, compare_fp64=True)
+    x = tmp_path / "input.npz"
+    np.savez(x, z=WATER["Za"], R=[WATER["Ra"]])
+    args = dict(dataset=x, init_seed=5, dtype=torch.float32, limits={"symmetry_Fa": 0.})
+    report = assess(EXAMPLE, compare_fp64=True, **args)
+    assert report["exceeded"] == ["symmetry_Fa"]
+    ctrl = report["sample"]["fp64_control"]
+    assert ctrl["action"] == report["sample"]["symmetry_witnesses"]["symmetry_Fa"]["action"]
+    assert ctrl["promoted"] < ctrl["observed"] / 100
+    assert ctrl["input_rounding"] + ctrl["execution"] >= ctrl["observed"] - ctrl["promoted"] - 1e-14
+    assert "input rounding" in _summary(report)
+    monkeypatch.setattr(sys, "argv", ["enerzyme", "assess", str(EXAMPLE), "--json", "--init-seed", "5",
+                                      "--dataset", str(x), "--dtype", "float32", "--compare-fp64",
+                                      "--limit", "symmetry_Fa=0", "--require-pass"])
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["sample"]["fp64_control"] == ctrl
+
+
 def test_new_design_keeps_source_obligations_separate_from_contacts(tmp_path):
     case = design(False)
     original = deepcopy(case)

@@ -109,7 +109,50 @@ def _gradient_probe(model, graph, frame, scale):
     return result
 
 
-def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference_device, proof):
+def _explain_force(model, witness, scale):
+    """Separate input rounding from execution on one observed force pair."""
+    import torch
+
+    from ..models.mp.recipe.precision_report import _evaluate, _fixed_execution, _format, _prepare, _promoted
+
+    high, _ = _promoted(model)
+    fmt, wide = _format(model), _format(high)
+
+    def evaluate(graph, q, rounded):
+        if rounded:
+            args = _prepare(_prepare(graph, *fmt, q), *wide, None)
+        else:
+            args = _prepare(graph, *wide, q)
+        return _evaluate(high, args, q, require_double=True)[1]
+
+    def difference(rounded):
+        a = evaluate(witness["base"], torch.eye(3, dtype=torch.double), rounded)
+        b = evaluate(witness["transformed"], witness["q"], rounded)
+        if witness["inverse"] is not None:
+            b = b[:, witness["inverse"]]
+        return b - a
+
+    with _fixed_execution(wide, models=(high,)):
+        unrounded = difference(False)
+        rounded = difference(True)
+    observed = witness["residual"]
+    if observed.shape != unrounded.shape or observed.shape != rounded.shape:
+        raise ValueError("The FP64 control changed the force layout.")
+    member = int(observed.flatten(1).norm(dim=1).argmax())
+
+    def norm(v):
+        value = float(v[member].norm()) * scale
+        if not math.isfinite(value):
+            raise ValueError("Nonfinite value in FP64 force replay.")
+        return value
+
+    return dict(frame=witness["frame"], action=witness["action"], member=member, observed=norm(observed),
+                promoted=norm(unrounded), input_rounding=norm(rounded - unrounded),
+                execution=norm(observed - rounded),
+                scope="One force pair with stored coefficients. Vector contributions can cancel.")
+
+
+def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference_device, proof, compare_fp64):
     """One tensor and RNG integrity check for the entire stream of observations."""
     import torch
 
@@ -117,6 +160,8 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     from ..models.mp.recipe.precision_report import _fixed_execution, _format
 
     reference = None
+    if compare_fp64 and _format(model)[1] != torch.float32:
+        raise ValueError("Use --compare-fp64 for a model with FP32 inputs.")
     # Use the same private module and dispatch for observations and timing.
     # Training timings still need a fresh copy per graph for mutable statistics.
     if mode == "frozen":
@@ -135,10 +180,13 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
             raise ValueError("Device transfer changed model parameters or effective coefficient tables.")
         # A final digest alone misses a parameter modified and restored in place.
         versions = [(t, t._version) for m in models for t in (*m.parameters(), *m.buffers()) if not t.is_inference()]
-        result = _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof)
+        witness = {} if compare_fp64 else None
+        report, metrics = _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof, witness)
+        if witness is not None:
+            report["fp64_control"] = _explain_force(model, witness, scale)
         if any(t._version != version for t, version in versions):
             raise ValueError("Model tensors were mutated during assessment.")
-        return result
+        return report, metrics
 
 
 def _complete_pairs(graph):
@@ -163,17 +211,24 @@ def _control_stream(stream, selected):
         raise ValueError("All control_indices must occur among the selected dataset frames.")
 
 
-def _record_controls(maxima, controls, index, scale):
+def _record_controls(maxima, controls, index, scale, force):
     # Keep a separate witness for each action. A large inversion error
     # should not conceal a permutation problem or identical-input noise.
+    # Norms are context, never a divisor or a replacement for the budget.
+    size = force.shape[1]
+    reference = force.flatten(1).norm(dim=1).max().item() * scale
+    if not math.isfinite(reference):
+        raise ValueError(f"Nonfinite reference force norm at frame {index}.")
     for action, fields in controls["errors"].items():
         worst = maxima.setdefault(action, {})
         for field, value in fields.items():
             if field not in worst or value * scale > worst[field]["value"]:
                 worst[field] = dict(frame=index, value=value * scale)
+                if field == "Fa":
+                    worst[field].update(atoms=size, reference_norm=reference)
 
 
-def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof):
+def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, reference, proof, witness):
     import torch
 
     from ..models.mp.precision_identity import numerical_target
@@ -197,7 +252,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     needs_cell, incomplete = requires_cell(model), None
     check_pairs = bool(input_pair_consumers(model))
     probe = None
-    checked, checked_pairs = 0, 0
+    checked, checked_pairs, nonzero = 0, 0, 0
     eye = torch.eye(3, dtype=torch.double)
     for index, sample, check in stream:
         if not isinstance(sample, dict):
@@ -224,9 +279,12 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                 probe = _gradient_probe(view, graph, index, scale)
             controls, (energy, force) = _probe(
                 model, graph, GROUPS[symmetry] + ("permutation",), seed=(419 + index) % 2**32, rotate=True,
-                monitor=monitor.start(index, graph) if monitor else None,
+                monitor=monitor.start(index, graph) if monitor else None, witness=witness,
             )
-            _record_controls(maxima, controls, index, scale)
+            if witness is not None and witness["base"] is graph:
+                witness["frame"] = index
+            _record_controls(maxima, controls, index, scale, force)
+            nonzero += int(force.any())
             checked += 1
             checked_pairs += len(graph["idx_i"])
         else:
@@ -281,6 +339,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                   frozen=not any(p.requires_grad for p in model.parameters()),
                   labels=fields, labels_sha256=targets.hexdigest() if fields else None,
                   label_errors="untrained" if initialized else "measured" if fields else "unavailable",
+                  nonzero_force_controls=nonzero,
                   symmetry_witnesses=witnesses, control_maxima=maxima, checked_frames=checked,
                   target=numerical_target(device), **_dtypes(model, (device, dtype)))
     if incomplete is not None:
@@ -331,7 +390,8 @@ def _contacts(model, trajectory, cutoff, scale, max_probes, external):
 def assess(source, *, dataset=None, indices=None, all_frames=False, control_indices=None, checkpoint=None, init_seed=None,
            ff_id="FF01", block_backend=None, dtype=None, device=None, weights="inference", test_mode=False,
            symmetry="E(3)", trajectory=None, cutoff=None, graph_radius=None, max_neighbors=None, max_probes=None,
-           energy_scale=1., energy_shift=0., repeats=0, mode="frozen", limits=None, reference_device=None):
+           energy_scale=1., energy_shift=0., repeats=0, mode="frozen", limits=None, reference_device=None,
+           compare_fp64=False):
     """Assess one fixed design in evaluation mode and return a compact JSON-compatible report.
 
     Accept a model, preset name, YAML file or definition mapping. All requested
@@ -346,6 +406,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     conversion. For a Core using the original list this declares its boundary.
     reference_device evaluates a copy of the same tensors on the same
     graphs without changing precision or rebuilding coefficient tables.
+    compare_fp64 replays the largest force discrepancy on two pairs of
+    FP64 inputs to distinguish input rounding from execution differences.
     """
     from ..models.mp.calibration import _copy_model
     from ..models.mp.recipe import explain_continuity
@@ -355,6 +417,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     if torch.is_inference_mode_enabled() and (dataset is not None or trajectory is not None):
         raise ValueError("Measuring forces requires leaving torch.inference_mode().")
 
+    if type(compare_fp64) is not bool or compare_fp64 and dataset is None:
+        raise ValueError("Use a boolean compare_fp64 with a dataset.")
     if symmetry not in ("E(3)", "SE(3)"):
         raise ValueError("Use E(3) or SE(3).")
     if type(repeats) is not int or repeats < 0 or mode not in ("frozen", "eval", "train"):
@@ -432,7 +496,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                         allow_images=not requires_cell(model))
         report["sample"], values = _samples(
             model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
-            initialized, repeats, mode, reference_device, proof,
+            initialized, repeats, mode, reference_device, proof, compare_fp64,
         )
         report["sample"]["control_indices"] = control_indices
         if external is None and boundary.get("input_pair_consumers") and "first_noncomplete_graph" in report["sample"]:
@@ -443,6 +507,9 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     failed = [k for k, threshold in limits.items() if k in metrics and metrics[k] > threshold]
     missing.extend(k for k in limits if k not in metrics)
     review = [k for k, v in proof.checks.items() if v["status"] != "certified"]
+    if (dataset is not None and not report["sample"]["nonzero_force_controls"]
+            and metrics["symmetry_Fa"] == metrics["repeat_Fa"] == 0):
+        review.append("zero_force_controls")
     if proof.status == "unsupported":
         review.append("unsupported")
         report["unsupported"] = proof.evidence.get("reason")
@@ -515,6 +582,8 @@ def add_arguments(subparsers):
     parser.add_argument("--control-frames", nargs="+", type=int, metavar="I",
                         help="limit transformations, device comparisons and timing to these selected frame indices")
     parser.add_argument("--reference-device", help="also compare identical weights at the original pose on this device")
+    parser.add_argument("--compare-fp64", action="store_true",
+                        help="separate input and execution errors on the worst FP32 force control")
     parser.add_argument("--baseline", type=Path, help="compare with a saved assessment using the same limits and inputs")
     parser.add_argument("--trajectory", type=Path, help="NPZ with unwrapped R, z and optional fixed cell")
     parser.add_argument("--cutoff", type=float, help="which reported atomic boundary to probe")
@@ -559,6 +628,16 @@ def _summary(report):
         data = report["sample"]
         lines.append(f"{data['frames']} graph(s)  {data['target']['device']}  {data['dtype']}  "
                      f"control frames {data['checked_frames']}  label errors {data['label_errors']}")
+        action = data["symmetry_witnesses"]["symmetry_Fa"]["action"]
+        worst = data["control_maxima"][action]["Fa"]
+        lines.append(f"Frame {worst['frame']}  {action} on {worst['atoms']} atoms  "
+                     f"force difference {worst['value']:.5g}  original norm {worst['reference_norm']:.5g}")
+        if "fp64_control" in data:
+            split = data["fp64_control"]
+            lines.append(f"  FP64 residual {split['promoted']:.5g}  input rounding {split['input_rounding']:.5g}  "
+                         f"execution {split['execution']:.5g}  (vector contributions can cancel)")
+        if "zero_force_controls" in report["review"]:
+            lines.append("All tested poses have zero force. Check an off-equilibrium input and the output head.")
         if "gradient_probe" in data:
             probe = data["gradient_probe"]
             lines.append(f"Frame {probe['frame']}  CPU FP64 omitted force response  "
@@ -593,7 +672,7 @@ def run(args):
             symmetry=args.symmetry, trajectory=args.trajectory, cutoff=args.cutoff, max_neighbors=args.max_neighbors,
             graph_radius=args.graph_radius, max_probes=args.max_probes, control_indices=args.control_frames,
             energy_scale=args.energy_scale, energy_shift=args.energy_shift,
-            repeats=args.repeats, mode=args.mode, reference_device=args.reference_device,
+            repeats=args.repeats, mode=args.mode, reference_device=args.reference_device, compare_fp64=args.compare_fp64,
             limits=_limits(args.limit, METRICS),
         )
         if args.baseline:
