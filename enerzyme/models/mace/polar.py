@@ -578,10 +578,7 @@ class PolarFieldLayer(BaseFFLayer):
         raw = self.sources(layers).view(n_atoms, 2, self.nlm)
         initial_fukui = self.fukui(layers[:, :, -1])
         density = self._equilibrate(raw, initial_fukui, charge, spin, batch_seg)
-        if torch.compiler.is_compiling():
-            one_hot = one_hot_species(Za.long(), self.max_Za + 1, layers.dtype)
-        else:
-            one_hot = torch.nn.functional.one_hot(Za.long(), num_classes=self.max_Za + 1).to(layers.dtype)
+        one_hot = one_hot_species(Za.long(), self.max_Za + 1, layers.dtype)
         # Scalar node irreps generate only monopoles and consume only l=0 fields.
         # Keep the full public layout and self-overlap buffers for old checkpoints.
         scalar_only = (not torch.compiler.is_compiling() and type(self) is PolarFieldLayer

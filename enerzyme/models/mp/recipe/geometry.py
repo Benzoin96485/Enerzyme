@@ -8,6 +8,7 @@ from ..basis.fourier_bessel import SphericalFourierBesselBasis
 from ..basis.radial import SphericalBesselBasis, alignn_gaussian_terms, gaussian_expansion
 from ..basis.triplet import bond_angle, joint_zonal_basis, line_graph_cosine, triplet_angles
 from ..core import initial_angular_features
+from ..ops import one_hot
 from ..graph import TripletRequest
 from . import bonds
 from .v2 import geometry_ports
@@ -279,9 +280,9 @@ class Geometry(nn.Module):
                 vector, _ = frame_inputs(ctx, self.swap)
             ctx.cache["recipe_input", "bond_vector"] = vector.unsqueeze(-1)
         if self.element_types is not None:
-            ctx.cache["recipe_input", "attributes"] = torch.nn.functional.one_hot(
-                ctx.inputs["Za"].reshape(-1).long(), num_classes=self.element_types
-            ).to(ctx.rbf.dtype)
+            ctx.cache["recipe_input", "attributes"] = one_hot(
+                ctx.inputs["Za"].reshape(-1).long(), self.element_types, ctx.rbf.dtype
+            )
         if self.local_frame is not None:
             _local_frames(ctx, *self.local_frame)
         for key, width in self.embeddings:

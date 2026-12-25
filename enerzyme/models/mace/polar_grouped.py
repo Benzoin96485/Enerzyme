@@ -4,6 +4,7 @@ import torch
 from torch.nn import functional as F
 from torch.autograd.function import once_differentiable
 
+from ..mp.ops import one_hot
 from .polar_product import ScalarProduct, product_tables
 
 import triton
@@ -100,7 +101,7 @@ def grouped_features(model, ids, send, recv, sh, radial, cutoff):
 
     species, types = torch.unique(ids, sorted=True, return_inverse=True)
     count = species.numel()
-    attrs = F.one_hot(species, model.atomic_numbers.numel()).to(radial)
+    attrs = one_hot(species, model.atomic_numbers.numel(), radial.dtype)
     x = model.embed(attrs)
     block = model.interaction
     readout = _product_readout(model)

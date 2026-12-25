@@ -5,13 +5,8 @@ import numpy as np
 import torch
 from torch import Tensor
 from torch.nn import Embedding, Parameter, Linear, init
+from ..mp.ops import one_hot as one_hot_species
 from . import BaseFFLayer
-
-
-def one_hot_species(indices: Tensor, width: int, dtype: torch.dtype) -> Tensor:
-    """Encode species directly in the model dtype, including empty batches."""
-    rows = indices.new_zeros((*indices.shape, width), dtype=dtype)
-    return rows.scatter_(-1, indices.unsqueeze(-1), 1)
 
 
 class BaseAtomEmbedding(BaseFFLayer):

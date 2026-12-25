@@ -13,7 +13,7 @@ import torch.nn.functional as F
 from torch import Tensor
 from torch.nn import Linear, Module, Parameter, Sequential, SiLU
 from ..mp.nn.guards import can_inline
-from ..mp.ops import batch_size_from_counts, scatter_sum
+from ..mp.ops import batch_size_from_counts, one_hot, scatter_sum
 
 from . import BaseFFLayer
 
@@ -113,7 +113,7 @@ class ChargeSpinEmbeddingLayer(BaseFFLayer):
             v = self.Wv[rows]
         else:
             # In autocast the original linear only rounds the query.
-            q = self.Wq(F.one_hot(z_idx, self.num_elements).to(dtype=psi.dtype))
+            q = self.Wq(one_hot(z_idx, self.num_elements, psi.dtype))
             rows = idx[batch_seg]
             y = F.softplus((q * self.Wk[rows]).sum(dim=-1) / self.sqrt_dim)
             v = self.Wv[rows]

@@ -294,6 +294,27 @@ apply to the enabled execution. No CUDA Graph capture or neighbor-list
 construction is included. For end-to-end MD see
 :doc:`../operations/receiver_execution`.
 
+Check the actual compiled callable
+-----------------------------------
+
+When wrapping the model in ``torch.compile`` yourself, compare its
+forces and force-loss gradients with the unwrapped model. Keep one
+geometry with nonzero forces. Check a graph break inside a coordinate
+pullback even if the forward values match. ``assess`` does not apply an
+extra ``torch.compile`` around the model.
+
+For example, on CPU in FP64, a one-block Equiformer with
+``backend="aot_eager"`` on PyTorch 2.5.1 reproduced the energy exactly
+but gave zero forces after a graph break around species encoding. The
+reference force norm was 0.62145. The largest absolute parameter
+gradient difference was 1.418 for the sum of squared energies, forces,
+atomic charges and molecular dipoles. Replacing just the one-hot operation
+by a fixed-width scatter restored the forces exactly and reduced the
+gradient difference to :math:`4.44\times10^{-15}`. On 2.13.0 both
+encodings passed this particular check. The shared indicator operation
+uses the fixed width for embedding, charge and frame inputs. A regression
+test also requires a complete graph for an isolated pullback.
+
 Distinguish device and coefficient errors
 -------------------------------------------
 

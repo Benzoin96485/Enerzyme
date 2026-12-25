@@ -43,6 +43,17 @@ def validate_accumulation_precision(precision: str) -> str:
     return precision
 
 
+def one_hot(indices: Tensor, width: int, dtype: torch.dtype) -> Tensor:
+    """Fixed width indicators, including empty inputs, in the requested dtype.
+
+    Keep this operation inside the coordinate VJP. Some one_hot frontends
+    read a tensor scalar even with an explicit class count, breaking the
+    graph and disconnecting the energy from the transformed positions.
+    """
+    rows = indices.new_zeros((*indices.shape, width), dtype=dtype)
+    return rows.scatter_(-1, indices.unsqueeze(-1), 1)
+
+
 def batch_size_from_counts(counts) -> Optional[int]:
     """Number of structures described by the batch's per-structure atom counts."""
     if isinstance(counts, (tuple, list)) or getattr(counts, "ndim", 0) > 0:

@@ -3,7 +3,25 @@
 import pytest
 import torch
 
-from enerzyme.models.mp.ops import scatter_sum
+from enerzyme.models.mp.ops import one_hot, scatter_sum
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_fixed_indicators_keep_a_coordinate_vjp_in_one_graph(dtype):
+    def energy(x):
+        ids = x.abs().argmin(-1)
+        return (one_hot(ids, 3, x.dtype) * x.square()).sum()
+
+    def forces(x):
+        value, pullback = torch.func.vjp(energy, x)
+        return value, pullback(torch.ones_like(value))[0]
+
+    x = torch.tensor([[.3, .1, -.8], [-.4, -.6, .2]], dtype=dtype)
+    expected = torch.nn.functional.one_hot(x.abs().argmin(-1), 3).to(x)
+    assert one_hot(torch.empty(0, 2, dtype=torch.long), 3, dtype).shape == (0, 2, 3)
+    value, deriv = torch.compile(forces, fullgraph=True, backend="eager")(x)
+    torch.testing.assert_close(value, (expected * x.square()).sum())
+    torch.testing.assert_close(deriv, 2 * expected * x)
 
 
 def _assert_sum(actual, reference, src, index, dim):
