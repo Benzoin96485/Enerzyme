@@ -425,7 +425,7 @@ def _graph_metadata(data):
                 graph_sha256=tensor_digest((k, v) for k, v in data.items() if torch.is_tensor(v)))
 
 
-def _metadata(model, data):
+def _metadata(model, data, checked_digest=None):
     import torch
 
     from ..models.mp.precision_identity import runtime
@@ -445,7 +445,7 @@ def _metadata(model, data):
         meta.update(architecture=model._preset_source[0],
                     block_backend="recipe" if hasattr(model, "block_recipe") else "native",
                     core=type(model).__name__)
-    meta["tensors_sha256"] = model_digest(model)
+    meta["tensors_sha256"] = (checked_digest or model_digest)(model)
     if data is not None:
         floats = [v for v in (*model.parameters(), *model.buffers()) if v.is_floating_point()]
         meta.update(force_norm="frobenius", units="model",
@@ -528,7 +528,7 @@ def certify(model, data=None, *, method="static", symmetry="SO(3)", observables=
                      tolerance=tolerance, **options)
 
 
-def _evaluate(model, data, method, control, /, *, loading=None, symmetry="SO(3)", observables=...,
+def _evaluate(model, data, method, control, /, *, loading=None, checked_digest=None, symmetry="SO(3)", observables=...,
               tolerance=None, **options):
     """Validate the request before reading a checkpoint or running a loaded model."""
     import torch
@@ -567,7 +567,7 @@ def _evaluate(model, data, method, control, /, *, loading=None, symmetry="SO(3)"
             data = tuple(molecular_graph(g) for g in data)
         else:
             data = molecular_graph(data)
-        meta = _metadata(model, data)
+        meta = _metadata(model, data, checked_digest)
         with torch.enable_grad():
             if method == "sampled":
                 report = _sampled(model, data, fields, limits, group=symmetry, **options)

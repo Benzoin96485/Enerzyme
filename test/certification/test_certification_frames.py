@@ -15,23 +15,28 @@ SETTINGS = dict(method="sampled", pairs=1, init_seed=105, dtype=torch.double)
 
 
 def test_one_build_reuse_and_report_recovery(tmp_path, monkeypatch):
-    from enerzyme.certification import frames
+    from enerzyme.certification import api, frames
 
     path = tmp_path / "trace.jsonl"
     model = load_model("schnet", init_seed=105)
     settings = dict(model=model, method="sampled", pairs=2, output=path)
     first, = certify_frames(dataset=[WATER], **settings)
     assert first.metadata["frame"] == 0
+    digest = api.model_digest(model)
+    assert first.metadata["tensors_sha256"] == digest
     prefix = path.read_bytes()
     calls = []
+    evaluate = frames._evaluate
 
-    def counted(model, data, **options):
+    def counted(model, data, *args, **options):
         calls.append(data)
-        return certify(model, data, **options)
+        return evaluate(model, data, *args, **options)
 
-    monkeypatch.setattr(frames, "certify", counted)
+    monkeypatch.setattr(frames, "_evaluate", counted)
+    monkeypatch.setattr(api, "model_digest", lambda _: pytest.fail("metadata rehashed the checked model"))
     reports = list(certify_frames(dataset=iter([WATER, PAIR]), resume=True, **settings))
     assert calls == [PAIR] and first.to_json() == reports[0].to_json()
+    assert reports[1].metadata["tensors_sha256"] == digest
     assert [r.metadata["frame"] for r in reports] == [0, 1]
     assert path.read_bytes().startswith(prefix)
     complete = path.read_bytes()
@@ -72,6 +77,26 @@ def test_checkpoint_edits_between_frames_do_not_enter_an_earlier_run(tmp_path, r
     with pytest.raises(ValueError, match="changed during"):
         next(reports)
     assert len(path.read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_journal_rechecks_the_model_after_graph_conversion(tmp_path, resume):
+    model = load_model("schnet", init_seed=105)
+    path = tmp_path / "frames.jsonl"
+    settings = dict(method="sampled", pairs=1, output=path)
+    if resume:
+        list(certify_frames(model, [PAIR], **settings))
+
+    class Edited(dict):
+        def __getitem__(self, key):
+            if key == "Ra":
+                next(model.parameters()).detach().add_(1.)
+            return super().__getitem__(key)
+
+    prefix = path.read_bytes() if resume else b""
+    with pytest.raises(ValueError, match="changed during"):
+        list(certify_frames(model, [Edited(PAIR)], resume=resume, **settings))
+    assert path.read_bytes() == prefix
 
 
 def test_interrupted_run_and_incomplete_or_edited_record(tmp_path):

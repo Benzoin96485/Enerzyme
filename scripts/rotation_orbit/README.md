@@ -55,8 +55,10 @@ to reproduce the fixed directional examples. For a trained model see
 The [original checkout](https://github.com/Benzoin96485/Enerzyme/tree/a4045457ebbfb82ae865e6639f7986ec3255bcd3/scripts/rotation_orbit)
 preserves the exact drivers for the historical tables.
 
-For a new design, compare the actual parameter gradients with
-`enerzyme assess --mode train --reference-device cpu` and a dataset.
+For a new design, compare parameter gradients across devices with
+`enerzyme assess MODEL --dataset DATA --mode train --device cuda --reference-device cpu`.
+On one device, `--dtype float32 --compare-fp64` compares arithmetic at the
+original coordinates. Choosing the same device twice measures repeatability.
 The [original checkpoint study](https://github.com/Benzoin96485/Enerzyme/blob/a4045457ebbfb82ae865e6639f7986ec3255bcd3/docs/user_guide/models/recipe_checkpoint_audit.rst#locate-autocast-sensitivity)
 records the exhaustive two-block autocast and affine readout experiments.
 

@@ -180,8 +180,11 @@ def _request(model, method, options):
         from ..models.mp.recipe.roundoff.device import comparison_target
 
         versions["comparison"] = comparison_target(settings.pop("compare_device"), settings.get("compare_repeats"))
-    return _digest(dict(version=1, method=method, options=_option(settings), backend=versions,
-                        model=_identity(model), reference=_identity(reference) if reference is not None else None))
+    options = _option(settings)
+    ref = _identity(reference) if reference is not None else None
+    identity = _identity(model)
+    request = _digest(dict(version=1, method=method, options=options, backend=versions, model=identity, reference=ref))
+    return request, identity["tensors_sha256"]
 
 
 @contextmanager
@@ -254,7 +257,16 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
         control = TraceControl(model, (), _format(model), mode=options.get("fp64_mode", "trace"),
                                split_vjp=options.get("split_vjp", False))
     settings = dict(options, reuse_trace=True) if reuse_trace else options
-    request = _request(model, method, settings) if reuse_trace or (output is not None and not joint) else None
+    request = _request(model, method, settings)[0] if reuse_trace or (output is not None and not joint) else None
+
+    def checked_digest(model):
+        # Recheck after each yield and graph conversion. The same freshly
+        # inspected tensors identify the model in the per-frame report.
+        current, digest = _request(model, method, settings)
+        if current != request:
+            raise ValueError("Model, options or runtime changed during the certification stream.")
+        return digest
+
     with (_journal(output, resume) if output is not None else nullcontext()) as file:
         if joint:
             ids, graphs = zip(*rows)
@@ -267,19 +279,18 @@ def certify_frames(model, dataset, *, method, indices=None, output=None, resume=
             return
         reading = resume
         for index, data in rows:
-            if request is not None and _request(model, method, settings) != request:
-                raise ValueError("Model, options or runtime changed during the certification stream.")
             if reading:
                 line = file.readline()
                 if line:
                     graph = _graph_metadata(molecular_graph(data))["graph_sha256"]
+                    checked_digest(model)
                     yield _restore(line, request, index, graph)
                     continue
                 reading = False
-            if control is None:
+            if request is None:
                 report = certify(model, data, method=method, **options)
             else:
-                report = _evaluate(model, data, method, control, **options)
+                report = _evaluate(model, data, method, control, checked_digest=checked_digest, **options)
             report.metadata["frame"] = index
             if file is not None:
                 report.metadata["request_sha256"] = request
