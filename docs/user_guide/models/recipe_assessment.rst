@@ -727,16 +727,19 @@ contains signed differences in each measured metric. A negative value
 means a smaller error, lower latency or lower peak allocation. Read the
 individual verdicts first. The comparison has no aggregate score.
 
+These two static commands leave the metric differences empty. Look
+at ``comparison.parameter_change`` in ``evidence.json``. For an edit
+that changes a verdict, return to the two exchange programs above.
+The window changes the continuity result without adding parameters.
+
 .. code-block:: python
 
-   import json
-   from pathlib import Path
    from enerzyme.diagnostics import compare_assessments
 
-   baseline = json.loads(Path("baseline.json").read_text())
-   candidate = json.loads(Path("evidence.json").read_text())
-   changes = compare_assessments(baseline, candidate)
-   print(changes["candidate_minus_baseline"])
+   changes = compare_assessments(first, second)
+   print(changes["baseline"], changes["candidate"])     # review pass
+   print(changes["changed_checks"]["continuity"])       # ["risk", "guarded"]
+   print(changes["parameter_change"])                   # 0
 
 The helper rejects changes of limits, input radius, neighbor cap, graphs,
 labels, control frames, weight freezing, timing mode, target, reference

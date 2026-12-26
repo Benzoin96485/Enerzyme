@@ -532,6 +532,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         result["label_witnesses"] = worst_labels
     if ref is not None:
         result["reference_target"] = numerical_target(ref[0])
+        # Tensor devices resolve aliases such as cpu:0 and the current CUDA index.
+        result["same_device"] = device == ref[0]
         result["device_witnesses"] = worst_device
     if gradients is not None:
         result["training_gradients"] = gradients
@@ -639,6 +641,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     conversion. For a Core using the original list this declares its boundary.
     reference_device evaluates a copy of the same tensors on the same
     graphs without changing precision or rebuilding coefficient tables.
+    When sample.same_device is true this tests a local copy only.
     Train mode checks finite and repeatable parameter gradients on
     private training copies for each control. A reference device adds
     an independent comparison of the same energy and force loss.
@@ -877,6 +880,16 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                 missing=missing, review=review, status=status)
 
 
+def _same_device(sample):
+    """Older reports omit CUDA ordinals, so matching hardware can mean two cards."""
+    ref = sample.get("reference_target")
+    if "same_device" in sample or ref is None:
+        return sample.get("same_device")
+    if ref != sample.get("target"):
+        return False
+    return True if isinstance(ref, dict) and ref.get("device") == "cpu" else None
+
+
 def compare_assessments(baseline, candidate):
     """Compare fixed assessments without ranking models or pooling targets.
 
@@ -910,6 +923,8 @@ def compare_assessments(baseline, candidate):
                     "train_batch_size"):
             if a.get(key) != b.get(key):
                 raise ValueError(f"Incompatible assessment samples ({key}).")
+        if _same_device(a) != _same_device(b):
+            raise ValueError("Incompatible reference devices (same_device). Reassess if device identity is unknown.")
         for key in ("mode", "repeats"):
             if a.get("timing", {}).get(key) != b.get("timing", {}).get(key):
                 raise ValueError(f"Incompatible timing {key}.")
@@ -993,7 +1008,7 @@ def add_arguments(subparsers):
     controls.add_argument("--control-frames", nargs="+", type=int, metavar="I",
                           help="limit transformations, device comparisons and timing to these selected indices")
     controls.add_argument("--check-batch", action="store_true", help="compare molecules alone and paired in both orders")
-    controls.add_argument("--reference-device", help="also check the same weights and pose on this device")
+    controls.add_argument("--reference-device", help="compare a copy on this device (same device for a self-check)")
     controls.add_argument("--precision-policy", type=Path, metavar="JSON",
                           help="replay a saved inference precision policy on this dataset in eval mode")
     controls.add_argument("--compare-fp64", action="store_true",
@@ -1088,6 +1103,9 @@ def _summary(report):
                 fmt += f"  after geometry {data['graph_after_geometry']}"
         lines.append(f"{data['frames']} graph(s)  {data['target']['device']}  {fmt}  "
                      f"control frames {data['checked_frames']}  label errors {data['label_errors']}")
+        if "reference_target" in data:
+            scope = {True: "same-device copy only", False: "different device", None: "device identity unknown"}
+            lines.append(f"  Reference {data['reference_target']['device']}  {scope[_same_device(data)]}")
         if "fit_id_matches" in data:
             matches = "  ".join(f"{k} {v}" for k, v in data["fit_id_matches"].items())
             lines.append("  Checkpoint frame ID matches  " + (matches or "unverified (no source indices)"))

@@ -22,6 +22,14 @@ angular paths.
        --dataset heldout.npz --frames 0 5 9 --repeats 10 \
        --limit device_dL=1e-4 --json
 
+Read ``sample.same_device`` when a reference device is specified.
+If it is true, both evaluations used the same device. Zero error
+in a local copy check cannot establish transfer to a different
+processor. For example, omitting ``--device`` in a CPU run and
+specifying ``--reference-device cpu`` only exercises the local
+copy. Two distinct cards of the same model can share a hardware
+description. Older reports may leave that distinction unknown.
+
 Use the tolerance appropriate for the objective and parameterization.
 By default each control gives a step with the original trainable parameters
 and no optimizer update. The two targets receive the same weights,
@@ -731,6 +739,34 @@ gradient in different orders. Selecting coordinate rows with
 for both the native and recipe implementations. Captured graphs and
 other devices use separate implementations. Repeat controls are
 still necessary when the thread count or runtime changes.
+
+Separate a change of software from a change of graph order
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To test a software update, first save the full input tensors, including
+the **ordered** sender and receiver arrays. Compare the two software
+stacks on that input. Then rebuild the neighbor list on the new target.
+For this second comparison, check whether the directed edge multisets
+agree, including image shifts for a periodic input. A change of order
+alone can affect a floating-point sum.
+
+For example, we transferred the same weights for two GRACE recipes and
+two Allegro configurations. Five fresh aspirin frames, two modes and
+four models gave 40 paired observations. On the same Xeon CPU with one
+thread, PyTorch 2.13 and 2.5.1 gave zero measured output and gradient
+differences on the same ordered tensors for ordinary execution and for
+the separately calibrated ``packed_cg`` contraction. On the older
+stack we also used ASE in place of matscipy. All 40 raw input hashes
+changed. The directed edges agreed after sorting. On that stack the
+largest scaled gradient difference due to the changed order was
+:math:`3.61\times10^{-6}` for ordinary execution and
+:math:`3.97\times10^{-6}` for the packed contraction.
+
+A policy fitted on the newer software selected no trial on the older
+one. Recalibrating on the older stack recovered a median speedup of
+1.66× over ordinary execution on the original graphs and 1.64× with
+rebuilt graphs. This example checks a software change on one CPU.
+Repeat both comparisons when the device changes.
 
 Why did a force control fail?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

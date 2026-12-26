@@ -557,10 +557,38 @@ def test_reference_device_compares_original_pose_and_checks_once_per_stream(monk
     assert report["metrics"]["device_E"] == 0 and report["metrics"]["device_Fa"] == 0
     assert report["sample"]["device_witnesses"] == dict(device_E=0, device_Fa=0)
     assert report["sample"]["reference_target"] == report["sample"]["target"]
+    assert report["sample"]["same_device"] is True
     assert len(calls) == 4
     for kwargs in (dict(reference_device="cpu"), dict(reference_device="meta", dataset=WATER)):
         with pytest.raises(ValueError):
             assess(EXAMPLE, **kwargs)
+
+
+def test_reference_copy_scope_survives_device_aliases_and_old_reports():
+    from enerzyme.diagnostics.assessment import _summary, compare_assessments
+
+    report = assess(EXAMPLE, dataset=WATER, device="cpu", reference_device="cpu:0", limits={"device_Fa": 0.})
+    assert report["status"] == "pass" and report["sample"]["same_device"] is True
+    assert "Reference cpu  same-device copy only" in _summary(report)
+    old = deepcopy(report)
+    del old["sample"]["same_device"]
+    compare_assessments(report, old)
+
+    # Simulate the metadata on a host with two identical cards. Its
+    # device ordinals are intentionally absent from hardware descriptions.
+    for data in (report["sample"], old["sample"]):
+        data["target"] = {"device": "cuda"}
+    report["sample"]["same_device"] = False
+    assert "Reference cpu  different device" in _summary(report)
+    compare_assessments(report, old)
+    for data in (report["sample"], old["sample"]):
+        data["reference_target"] = {"device": "cuda"}
+    local = deepcopy(report)
+    local["sample"]["same_device"] = True
+    assert "device identity unknown" in _summary(old)
+    for other in (local, old):
+        with pytest.raises(ValueError, match="same_device"):
+            compare_assessments(report, other)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -568,7 +596,10 @@ def test_paired_device_observations():
     report = assess(EXAMPLE, dataset=WATER, device="cuda", reference_device="cpu", init_seed=11)
     assert report["sample"]["reference_target"]["device"] == "cpu"
     assert report["sample"]["target"]["device"] == "cuda"
+    assert report["sample"]["same_device"] is False
     assert 0 <= report["metrics"]["device_Fa"] < 1.e-4
+    local = assess(EXAMPLE, dataset=WATER, device="cuda", reference_device=f"cuda:{torch.cuda.current_device()}")
+    assert local["sample"]["same_device"] is True
 
 
 def test_source_comparison_names_changed_scope_and_requires_same_limits():

@@ -776,6 +776,20 @@ different quantities. See the
 `Allegro release comparison <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/benchmarks/architectures/allegro.md>`_
 for timings against the independent implementation.
 
+For a standalone GRACE program, the following runs calibration and
+tests the selected profile. Provide an aspirin NPZ with at least
+100 frames and separate source IDs. The two calibration indices here
+are specific to the split used above. Choose the two edge counts
+again when the trajectory changes.
+
+.. code-block:: bash
+
+   enerzyme calibrate --recipe enerzyme/config/recipe_grace.yaml \
+       --dataset aspirin.npz --device cpu --mode train --dtype float32 \
+       --frame 6 --edge-frame 42 --test-frames 51 63 75 87 99 \
+       --expected-calls 200 --repeats 5 --algebra --max-variants 10 \
+       --out packed-grace.json
+
 Choose settings on the deployment target
 ----------------------------------------
 
