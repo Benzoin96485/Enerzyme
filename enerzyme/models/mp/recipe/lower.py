@@ -373,6 +373,9 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
                     result.meta["polynomial_uuu"] = args[0].domain
                     if shared:
                         result.meta["packed_cg"] = args[0].domain
+                        result.meta["cg_widths"] = tuple(
+                            sum(ir.dim for _, ir in axis) for axis in (product.left, product.output)
+                        )
                     elif not simple and shared_right(product.left, product.right, product.output, product.paths):
                         result.meta["grouped_uuu"] = True
                     local_products.append(result)
@@ -661,7 +664,10 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
     for product in local_products:
         right = product.args[2]
         if (right.op == "call_function" and right.target in (operator.getitem, gather_sender)
-                and len(right.users) == 1 and right.args[1] in (read_i, j)):
+                # FX counts users, not occurrences. A self-product can
+                # still read this gather as its left operand.
+                and len(right.users) == 1 and sum(arg is right for arg in product.args) == 1
+                and right.args[1] in (read_i, j)):
             source, rows = right.args
             product.args = (*product.args[:2], source, *product.args[3:])
             product.kwargs = dict(right_index=rows, python_index=right.target is operator.getitem)

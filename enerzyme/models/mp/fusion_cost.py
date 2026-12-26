@@ -337,7 +337,13 @@ def _row_workload(key):
             return None
     if any(row != [shape[0], paths] for row in layout):
         return None
-    return dict(key, shape=shape[1:], layout=len(layout))
+    normalized = dict(key, shape=shape[1:], layout=len(layout))
+    if key.get("operations") == ["indexed_cg"] and key.get("indexed_layout"):
+        # Exact records include the histogram. Between two independently
+        # confirmed edge counts require identical matrix dimensions,
+        # splitting, input grouping and unpadded fast path at every site.
+        normalized.pop("indexed_histograms", None)
+    return normalized
 
 
 class FusionPolicy:

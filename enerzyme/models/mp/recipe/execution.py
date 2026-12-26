@@ -424,29 +424,26 @@ def _active_variants(stages, layout, reference, candidates):
 
 
 def _indexed_layout(model, ctx, binding, layout, nodes, endpoints, budget):
-    """Key replay by the degree distribution at each actual gather."""
-    from ..equivariant._packed_cg import indexed_plan_bytes
+    """Record the exact degree histogram and the contraction it induces."""
+    from ..equivariant._packed_cg import _indexed_rows
 
-    result = []
-    for block, end in endpoints:
+    shapes, histograms = [], []
+    for block, end, a, c in endpoints:
         local = ctx if binding else ctx.within(model.blocks[block].cutoff)
         edges = local.num_edges
-        if edges != layout[block][0] or not 0 < nodes <= edges or indexed_plan_bytes(nodes, edges) > budget:
+        if edges != layout[block][0]:
             return
-        rows = getattr(local, end, None)
-        if (type(rows) is not torch.Tensor or rows.device.type != "cpu" or rows.shape != (edges,)
-                or rows.dtype not in (torch.int32, torch.int64) or rows.layout != torch.strided):
+        plan = _indexed_rows(getattr(local, end, None), False, nodes, edges, a, c, budget)
+        if plan is None:
             return
-        lo, hi = torch.aminmax(rows)
-        if lo < 0 or hi >= nodes:
-            return
-        counts = torch.bincount(rows, minlength=nodes)
-        # Degree multiplicities determine split count and padding at every
-        # candidate width. The exact edge count alone cannot distinguish them.
+        counts = plan.counts if plan.counts is not None else torch.bincount(plan.index, minlength=nodes)
         hist = torch.bincount(counts)
         degrees = hist.nonzero().flatten()
-        result.append([bool((rows[1:] < rows[:-1]).any()), degrees.tolist(), hist[degrees].tolist()])
-    return result
+        histograms.append([degrees.tolist(), hist[degrees].tolist()])
+        shuffled = bool((plan.index[1:] < plan.index[:-1]).any())
+        direct = plan.rows * plan.width == edges and not shuffled
+        shapes.append([plan.rows, plan.width, plan.blocks is not None, shuffled, direct])
+    return dict(indexed_layout=shapes, indexed_histograms=histograms)
 
 
 @dataclass(frozen=True)
@@ -549,7 +546,7 @@ class RecipeSearch:
                 )
                 if signature is None:
                     continue
-                key = dict(key, indexed_layout=signature)
+                key = dict(key, **signature)
             if c.per_slot:
                 key = dict(key, slot_shape=list(ctx.inputs["biknn_graph"].neighbor_index.shape[1:]))
             if c.node_local and plain_rows and model.node_field != "edge_embedding":
@@ -680,7 +677,7 @@ def _channel_choice(reference, budget, schedule, *, cuda):
 
                 domains.add(n.meta["packed_cg"])
                 if indexed:
-                    endpoints.add((index, n.meta["indexed_cg"]))
+                    endpoints.add((index, n.meta["indexed_cg"], *n.meta["cg_widths"]))
                     n.kwargs = dict(n.kwargs, indexed=True)
                 n.op, n.target = "call_function", packed_cg
                 n.meta["is_wrapped"] = True
@@ -700,10 +697,8 @@ def _channel_choice(reference, budget, schedule, *, cuda):
     trial = dict(graph_id=key, operations=[rule], sites=sites)
     if indexed:
         trial["indexed_endpoints"] = [list(pair) for pair in sorted(endpoints)]
-    # A changed degree distribution can change the padded matrix shapes.
-    # Keep indexed projections out of the interpolated edge-count policy.
     return replace(reference, blocks=tuple(code), node_local=domains == {"node"},
-                   edge_kernel=not indexed and (not (packed or polynomial) or domains == {"edge"}),
+                   edge_kernel=not (packed or polynomial) or domains == {"edge"},
                    atomic_products=atomic, key=trial)
 
 

@@ -227,7 +227,7 @@ def test_private_gather_is_an_independent_measured_choice():
     trials = {tuple(row["workload"].get("operations", [])): row["workload"] for row in events}
     selected = trials["indexed_cg",]
     assert selected["graph_id"] != trials["packed_cg",]["graph_id"]
-    assert {e for _, e in selected["indexed_endpoints"]} == {"receiver"} and selected["indexed_layout"]
+    assert {e for _, e, *_ in selected["indexed_endpoints"]} == {"receiver"} and selected["indexed_layout"]
     policy._trial = selected
     with trace_fusions() as hits:
         observed = evaluate(net, data)
@@ -239,6 +239,27 @@ def test_private_gather_is_an_independent_measured_choice():
         reference = evaluate(net, data)
     torch.testing.assert_close(reference, expected, rtol=0., atol=0.)
     assert not any(r["selected"] for r in misses if r["workload"] == selected)
+
+
+def test_self_coupling_keeps_shared_gather_and_optimizes_next_endpoint():
+    from enerzyme.certification import load_model
+    from .test_recipe_search import batch, measured, step
+
+    path = Path(__file__).resolve().parents[2] / "example/compiler/indexed_channels.yaml"
+    spec = yaml.safe_load(path.read_text())
+    mixed = next(op for op in spec["blocks"]["update"]["ops"] if op[0] == "mixed")
+    mixed[2] = mixed[3]  # Both operands are the same sender gather.
+    net = load_model(spec, dtype=torch.double, init_seed=43).train()
+    data = batch(5)
+    expected, _ = step(net, data)
+    compile_layers(net, policy=FusionPolicy(algebra=True))
+    _, events = step(net, data)
+    trial, = [t for t in events if t["workload"].get("operations") == ["indexed_cg"]]
+    assert trial["workload"]["indexed_endpoints"] == [[0, "receiver", 9, 1]]
+    compile_layers(net, policy=FusionPolicy(dict(measured(trial), algebra=True)))
+    actual, replay = step(net, data)
+    assert [t["workload"] for t in replay if t["selected"]] == [trial["workload"]]
+    torch.testing.assert_close(actual, expected, atol=1.e-9, rtol=1.e-9)
 
 
 def test_indexed_example_replay_needs_both_endpoint_layouts():
@@ -255,7 +276,8 @@ def test_indexed_example_replay_needs_both_endpoint_layouts():
     expected, trials = step(model, data)
     trial, = [t for t in trials if t["workload"].get("operations") == ["indexed_cg"]]
     key = trial["workload"]
-    assert key["indexed_endpoints"] == [[0, "receiver"], [0, "sender"]] and len(key["sites"]) == 2
+    assert key["indexed_endpoints"] == [[0, "receiver", 9, 1], [0, "sender", 9, 9]]
+    assert len(key["sites"]) == 2 and len(key["indexed_layout"]) == 2
     profile = dict(measured(trial), algebra=True)
     compile_layers(model, policy=FusionPolicy(profile))
     actual, replay = step(model, data)
@@ -296,3 +318,47 @@ def test_indexed_layout_after_block_cutoff():
     _, misses = step(model, star)
     assert any(t["selected"] for t in hits)
     assert not any(t["selected"] for t in misses)
+
+
+def test_indexed_span_keeps_each_site_shape_and_requires_two_qualified_ends():
+    from enerzyme.certification import load_model
+    from enerzyme.models.mp.fusion_cost import FORMAT
+    from .test_recipe_node_replay import measured
+    from .test_recipe_search import batch, step
+
+    path = Path(__file__).resolve().parents[2] / "example/compiler/indexed_channels.yaml"
+    model = load_model(path, dtype=torch.double, init_seed=43).train()
+    base = batch(6)
+
+    def graph(edges):
+        ids = torch.arange(edges)
+        i = ids % 6
+        j = (i + 1 + ids // 6) % 6
+        order = i.argsort(stable=True)
+        return dict(base, idx_i=i[order], idx_j=j[order])
+
+    def run(data, **kw):
+        profile = dict(format=FORMAT, algebra=True, interpolate_edges=True, records=[])
+        compile_layers(model, policy=FusionPolicy({**profile, **kw}))
+        result, trace = step(model, data)
+        row, = [t for t in trace if t["workload"].get("operations") == ["indexed_cg"]]
+        return result, row
+
+    lo, hi = [measured(run(graph(n))[1]) for n in (13, 17)]
+    middle = graph(15)
+    ref, event = run(middle)
+    assert lo["edge_kernel"] and hi["edge_kernel"] and event["edge_kernel"]
+    assert lo["workload"]["indexed_histograms"] != hi["workload"]["indexed_histograms"]
+    assert lo["workload"]["indexed_layout"] == hi["workload"]["indexed_layout"]
+    actual, chosen = run(middle, records=[lo, hi])
+    assert chosen["selected"] and chosen["source_edges"] == [13, 17]
+    torch.testing.assert_close(actual, ref, atol=1.e-9, rtol=1.e-9)
+    assert not run(middle, records=[lo])[1]["selected"]
+    assert not run(middle, records=[lo, hi], interpolate_edges=False)[1]["selected"]
+    assert not run(middle, records=[lo, dict(hi, verified=False)])[1]["selected"]
+    # Same number of edges, different sender degree and hence matrix width.
+    other = graph(15)
+    other["idx_j"][0] = 4
+    _, different = run(other, records=[lo, hi])
+    assert different["workload"]["indexed_layout"] != event["workload"]["indexed_layout"]
+    assert not different["selected"]
