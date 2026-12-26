@@ -359,7 +359,7 @@ Choose the coverage and limits for each mechanism separately.
 .. _contact-input-resolution:
 
 Can the input format resolve the crossing?
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The work and force probes above use an isolated FP64 copy. Before using
 their *brackets* in an FP32 regression test, check whether both calls

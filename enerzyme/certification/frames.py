@@ -11,7 +11,7 @@ from .inputs import _npz_inputs, molecular_graph
 from .journal import _decode, _digest
 
 
-def _npz_graphs(path, sparse, stress=False):
+def _npz_graphs(path, sparse, stress=False, source_ids=None):
     """Read MD17 coordinates or a periodic cell with an explicit graph radius."""
     import numpy as np
 
@@ -28,6 +28,11 @@ def _npz_graphs(path, sparse, stress=False):
         if cells is not None and cells.shape not in ((3, 3), (len(xyz), 3, 3)):
             raise ValueError("Use cell[3, 3] or cell[frames, 3, 3] with row lattice vectors.")
         shared, columns = _npz_inputs(d, len(xyz), len(z))
+        if source_ids is not None and "index" in d:
+            ids = d["index"]
+            if ids.shape != (len(xyz),) or ids.dtype.kind not in "iu":
+                raise ValueError("Expected one integer source index per NPZ frame.")
+            source_ids["index"] = ids
         shapes = [("E", "E", (len(xyz),)), ("F", "Fa", xyz.shape)]
         if stress:
             shapes.append(("stress", "stress", (len(xyz), 3, 3)))
@@ -45,10 +50,10 @@ def _npz_graphs(path, sparse, stress=False):
             yield dict(Ra=positions, Za=z, **box, **shared, **{k: v[i] for k, v in columns.items()})
 
 
-def _read(path, with_labels=False, sparse=False, stress=False):
+def _read(path, with_labels=False, sparse=False, stress=False, source_ids=None):
     suffix = path.suffix.lower()
     if suffix == ".npz" and with_labels:
-        yield from _npz_graphs(path, sparse, stress)
+        yield from _npz_graphs(path, sparse, stress, source_ids)
     elif suffix == ".json":
         frames = json.loads(path.read_text())
         yield from frames if isinstance(frames, list) else [frames]
@@ -117,7 +122,8 @@ def _radius_graph(frame, radius, allow_images, stress=False):
     return dict(data, idx_i=i, idx_j=j, offsets=offsets)
 
 
-def frames(path, selected, all_frames, *, with_labels=False, graph_radius=None, allow_images=True, stress=False):
+def frames(path, selected, all_frames, *, with_labels=False, graph_radius=None, allow_images=True, stress=False,
+           source_ids=None):
     """Read in dataset order without materializing the trajectory."""
     if path is None:
         raise ValueError("Select --dataset for numerical analysis.")
@@ -130,7 +136,7 @@ def frames(path, selected, all_frames, *, with_labels=False, graph_radius=None, 
     seen = False
     if isinstance(path, dict):
         path = [path]
-    source = (_read(Path(path), with_labels, graph_radius is not None, stress)
+    source = (_read(Path(path), with_labels, graph_radius is not None, stress, source_ids)
               if isinstance(path, (str, PathLike)) else path)
     for index, frame in enumerate(source):
         seen = True

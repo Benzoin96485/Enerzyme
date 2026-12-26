@@ -345,9 +345,33 @@ schedule and non-tensor options such as cutoffs and operator choices.
 Regenerate older reports that identify neither the configuration nor
 the in-memory program and its options. These fingerprints catch common
 mix-ups and do not compare arbitrary Python source or closures.
-Code 0 means comparable reports. Inspect the
-verdicts separately. The identifiers come from you. Verify the split,
-initialization protocol and training effort in your run records.
+Code 0 means the available records agree. Inspect the verdicts and
+``pairs[ID].unverified`` separately.
+
+* The pair label is yours. Matching uses the recorded checkpoint
+  ``seed`` when present. The script rejects a different seed within a
+  pair or a repeated seed within a design. It compares the training and
+  validation ID sets recorded in ``train`` and ``valid``, allowing the
+  order to differ. Two fits can select different best steps.
+* Preserve the source ``index`` array when exporting an NPZ subset.
+  Its integer IDs must refer to the same corpus as the checkpoint.
+  ``sample.fit_id_matches`` counts selected frames sharing training or
+  validation IDs. An overlap on labeled data triggers review and
+  prevents a held-out summary. Without original indices the check
+  remains unverified. Local row numbers can be reused in another file.
+* Check the input files, initialization protocol, training effort and
+  units independently. The report does not establish that an ID
+  denotes the same geometry in two different corpora.
+
+For example, swapping the 2026 and 2027 candidate files in the command
+above changes the apparent median energy difference from +0.0215 to
+−0.0377. With the recorded seeds this command now exits with code 1
+and withholds the summary. In a separate test of the windowed exchange
+fit, the force MAE on 256 withheld frames was 4.872 kcal/mol/Å.
+Including 950 training and 50 validation frames brought the reported
+value below an illustrative limit of 4.84, to 4.814. The report keeps
+the measurement and flags ``checkpoint_frame_overlap``.
+
 Three seeds show the observed spread and cannot establish a population
 effect.
 
@@ -719,6 +743,16 @@ Use held-out data and explicit limits for a deployment decision.
    enerzyme assess my_model.yaml --checkpoint trained.pt \
        --dataset heldout.npz --all-frames --device cuda --reference-device cpu \
        --limit force_mae=0.05 --limit device_Fa=1e-4 --json --require-pass
+
+For a checkpoint trained on normalized energies
+:math:`(E-\mu)/s`, use ``--energy-scale std --energy-shift mean``
+when the stored statistics describe that transformation. With raw
+predictions :math:`(\hat E,\hat F)`, the report compares
+:math:`s\hat E+\mu` and :math:`s\hat F` to the labels. The text summary
+shows the conversion and points out unused nontrivial statistics.
+A model can also include the conversion in its readout. Check the fit
+before applying a second conversion. Changing the scale of the same
+predictor cannot count as an improvement in symmetry error.
 
 Choose limits in the units of your application. The next two pages cover
 the measurements and what to do when one fails.

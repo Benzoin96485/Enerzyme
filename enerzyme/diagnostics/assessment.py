@@ -210,11 +210,12 @@ def _samples(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     import torch
 
     from ..models.mp.calibration import _copy_model
-    from ..models.mp.recipe.precision_report import _fixed_execution, _format, _promoted
+    from ..models.mp.recipe.precision_report import _fixed_execution, _format, _parameter_format, _promoted
 
     reference = None
-    if compare_fp64 and _format(model)[1] != torch.float32:
-        raise ValueError("Use --compare-fp64 for a model with FP32 inputs.")
+    # Mixed policies retain FP64 inputs even when the network runs in FP32.
+    if compare_fp64 and _parameter_format(model)[1] != torch.float32:
+        raise ValueError("Use --compare-fp64 for an FP32 model, including mixed policies with FP64 inputs.")
     # Use the same private module and dispatch for observations and timing.
     # Training timings still need a fresh copy per graph for mutable statistics.
     if mode in ("frozen", "md"):
@@ -575,16 +576,32 @@ def _contacts(model, trajectory, cutoff, scale, max_probes, external, stress, ma
     return result, observations
 
 
+def _split_matches(splits, source_ids, indices, all_frames):
+    """Compare explicit IDs only. File row numbers have no meaning across data subsets."""
+    if "index" not in source_ids:
+        return {}
+    import numpy as np
+
+    ids = source_ids["index"]
+    if not all_frames:
+        ids = ids[indices if indices is not None else [0]]
+    return {key: int(np.isin(ids, stored.numpy()).sum()) for key, stored in splits.items()}
+
+
 def assess(source, *, dataset=None, indices=None, all_frames=False, control_indices=None, checkpoint=None, init_seed=None,
            ff_id="FF01", block_backend=None, dtype=None, device=None, weights="inference", test_mode=False,
            symmetry="E(3)", trajectory=None, cutoff=None, graph_radius=None, max_neighbors=None, max_probes=None,
-           energy_scale=1., energy_shift=0., repeats=0, mode="frozen", limits=None, reference_device=None,
-           compare_fp64=False, stress=False, loss_weights=None, check_batch=False, train_batch_size=1):
+           energy_scale=1., energy_shift=0., repeats=0, mode=None, limits=None, reference_device=None,
+           compare_fp64=False, stress=False, loss_weights=None, check_batch=False, train_batch_size=1,
+           precision_policy=None):
     """Assess one fixed design in evaluation mode and return a compact JSON-compatible report.
 
     Accept a model, preset name, YAML file or definition mapping. All requested
     limits are absolute upper bounds. Missing evidence keeps a case open.
     A pass is scoped to requested checks, never a statement of physical accuracy.
+    precision_policy accepts a saved rotation precision report or its JSON path.
+    This selects eval mode on the original target. The default without a policy
+    is frozen mode. New frames receive their own measurements and verdict.
     For graphs with labels supply total E and Cartesian Fa. Prediction units are
     converted with E' = scale E + shift and Fa' = scale Fa before comparison.
     The first frame is used unless indices or all_frames are specified.
@@ -630,6 +647,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         raise ValueError("Use a boolean compare_fp64 with a dataset.")
     if symmetry not in ("E(3)", "SE(3)"):
         raise ValueError("Use E(3) or SE(3).")
+    if mode is None:
+        mode = "eval" if precision_policy is not None else "frozen"
     if type(repeats) is not int or repeats < 0 or mode not in ("frozen", "eval", "train", "md"):
         raise ValueError("Use a nonnegative repeat count and frozen, eval, train or md timing.")
     if type(train_batch_size) is not int or train_batch_size < 1:
@@ -668,12 +687,22 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     check_batch = check_batch or bool({"batch_E", "batch_Fa", "batch_cross_Fa"} & limits.keys())
     if check_batch and stress:
         raise ValueError("The batch check needs molecular inputs without stress.")
+    if precision_policy is not None and (mode != "eval" or dataset is None or trajectory is not None
+                                         or stress or check_batch or reference_device is not None):
+        raise ValueError("Use --precision-policy with a dataset in eval mode on the selected device, "
+                         "without trajectory, stress, batch or reference-device checks.")
     model = _resolve(source, "static", checkpoint, ff_id, init_seed, dtype, device, weights, block_backend, test_mode)
     # Source analysis reads the live eval module. Contact probes already run
     # on their own FP64 copy. Only a mode change or an observed forward needs
     # isolation here, especially for potentials with large parameter tables.
     if model is source and (dataset is not None or any(m.training for m in model.modules())):
         model = _copy_model(model).eval()
+    if precision_policy is not None:
+        from ..models.mp.rotation_precision import apply_rotation_precision
+
+        if isinstance(precision_policy, (str, Path)):
+            precision_policy = json.loads(Path(precision_policy).read_text(encoding="utf8"))
+        model = apply_rotation_precision(model, precision_policy)
     external = None
     if graph_radius is not None:
         if type(graph_radius) not in (int, float) or not 0 < graph_radius < math.inf or max_neighbors is not None:
@@ -708,6 +737,9 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                   contracts=proof.checks, scope="source rules and requested observations only",
                   assumptions=proof.assumptions,
                   energy_scale=energy_scale, energy_shift=energy_shift)
+    if precision_policy is not None:
+        report["precision_policy"] = {k: precision_policy[k] for k in ("format", "selected", "policy_sha256")}
+        report["precision_policy"]["scope"] = "Only the current assessment contributes to this verdict."
     # A differentiable-branch contract does not establish smoothness at
     # every point inside a fixed neighbor list. Keep these sites separate
     # from the edge insertion and removal checks.
@@ -741,8 +773,12 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     report["continuity"] = _boundaries(boundary)
     if dataset is not None:
         initialized = weights_source.startswith("untrained")
+        splits = getattr(model, "_certification_splits", None)
+        source_ids = {} if splits else None
+        if splits and indices is not None:
+            indices = list(indices)
         stream = frames(dataset, indices, all_frames, with_labels=True, graph_radius=graph_radius,
-                        allow_images=stress or not requires_cell(model), stress=stress)
+                        allow_images=stress or not requires_cell(model), stress=stress, source_ids=source_ids)
         from ..models.mp.nn.md_kernels import md_inference_kernels
 
         with md_inference_kernels() if mode == "md" else nullcontext():
@@ -752,6 +788,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
                 train_batch_size,
             )
         report["sample"]["control_indices"] = control_indices
+        if splits:
+            report["sample"]["fit_id_matches"] = _split_matches(splits, source_ids, indices, all_frames)
         batch = report["sample"].get("batch_check", {})
         if "reason" in batch:
             missing.append("batch_check")
@@ -793,6 +831,9 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     missing.extend(k for k in limits if k not in metrics)
     review = [k for k, v in proof.checks.items() if v["status"] != "certified"]
     review.extend(unstable_poses)
+    sample = report.get("sample", {})
+    if sample.get("label_errors") == "measured" and any(sample.get("fit_id_matches", {}).values()):
+        review.append("checkpoint_frame_overlap")
     if (dataset is not None and not report["sample"]["nonzero_force_controls"]
             and metrics["symmetry_Fa"] == metrics["repeat_Fa"] == 0):
         review.append("zero_force_controls")
@@ -823,7 +864,7 @@ def compare_assessments(baseline, candidate):
                 or type(r.get("trainable_parameters")) is not int or "symmetry" not in r
                 or not all(isinstance(r.get(name), dict) for name in ("limits", "metrics", "contracts", "continuity"))
                 or any(not isinstance(v, dict) or "status" not in v for v in (*r["contracts"].values(), r["continuity"]))
-                or any(not isinstance(r.get(name, {}), dict) for name in ("sample", "contacts", "swaps"))
+                or any(not isinstance(r.get(name, {}), dict) for name in ("model", "sample", "contacts", "swaps"))
                 or not isinstance(r.get("contacts", {}).get("input_resolution", {}), dict)
                 or not isinstance(r.get("sample", {}).get("timing", {}), dict)
                 or any(k not in _LIMIT_NAMES or type(v) not in (float, int) or not math.isfinite(v) or v < 0
@@ -867,6 +908,18 @@ def compare_assessments(baseline, candidate):
             raise ValueError("Use the same neighbor swap probes, input cap and target.")
     if baseline["metrics"].keys() != candidate["metrics"].keys():
         raise ValueError("Missing comparison evidence. Check weights, labels and timing options.")
+    # Distinct fits can need distinct conversions. Changing the units of
+    # one fixed predictor cannot establish a smaller error.
+    a, b = baseline.get("model", {}), candidate.get("model", {})
+    identity = ("architecture", "tensors_sha256", "normalization")
+    if a.get("program_sha256") and b.get("program_sha256"):
+        identity += ("program_sha256", "options_sha256")
+    else:  # Earlier reports identify the definition by its configuration.
+        identity += ("config_sha256", "ff_id", "block_backend", "test_mode")
+    conversions = ("energy_scale", "energy_shift") if "energy_mae_per_atom" in baseline["metrics"] else ("energy_scale",)
+    if (baseline["metrics"] and a.get("tensors_sha256") and all(a.get(k) == b.get(k) for k in identity)
+            and any(baseline.get(k) != candidate.get(k) for k in conversions)):
+        raise ValueError("Use the same --energy-scale and --energy-shift for the same model and weights.")
     delta = {k: v - baseline["metrics"][k] for k, v in candidate["metrics"].items()}
 
     def checks(r):
@@ -910,8 +963,10 @@ def add_arguments(subparsers):
                           help="limit transformations, device comparisons and timing to these selected indices")
     controls.add_argument("--check-batch", action="store_true", help="compare molecules alone and paired in both orders")
     controls.add_argument("--reference-device", help="also check the same weights and pose on this device")
+    controls.add_argument("--precision-policy", type=Path, metavar="JSON",
+                          help="replay a saved inference precision policy on this dataset in eval mode")
     controls.add_argument("--compare-fp64", action="store_true",
-                          help="compare FP32 and FP64 predictions, split force errors and check train gradients")
+                          help="compare FP32 or mixed predictions and training gradients to FP64")
     events = parser.add_argument_group("Topology along a trajectory")
     events.add_argument("--trajectory", type=Path, help="NPZ with unwrapped R, z and optional fixed or changing cell")
     events.add_argument("--cutoff", type=float, help="atomic boundary to probe or external swap radius")
@@ -920,8 +975,8 @@ def add_arguments(subparsers):
     events.add_argument("--max-probes", type=int, help="limit crossings or swap candidates, zero counts only")
     steps = parser.add_argument_group("Units, training and cost")
     label_arguments(steps, stress=True)
-    steps.add_argument("--mode", choices=("frozen", "eval", "train", "md"), default="frozen",
-                       help="md compares frozen inference with and without MD kernels. train checks loss gradients")
+    steps.add_argument("--mode", choices=("frozen", "eval", "train", "md"),
+                       help="default frozen, eval with --precision-policy. md checks MD kernels, train checks gradients")
     steps.add_argument("--train-batch-size", type=int, default=1, metavar="N",
                        help="group controls in batches of N for loss gradients and training time")
     steps.add_argument("--repeats", type=int, default=0, help="time synchronized steps per graph or training batch")
@@ -939,6 +994,20 @@ def _summary(report):
         f"{report['trainable_parameters']:,} trainable parameters",
         "  ".join(f"{k}={v['status']}" for k, v in report["contracts"].items()),
     ]
+    if policy := report.get("precision_policy"):
+        lines.append(f"Precision policy {policy['selected']}  {policy['policy_sha256'][:12]}  current assessment only")
+    scale, shift = report["energy_scale"], report["energy_shift"]
+    stats = model.get("normalization", {})
+    std, mean = stats.get("std", 1), stats.get("mean", 0)
+    unused = []
+    if scale == 1 and std > 0 and std != 1:
+        unused.append(f"std={std} (--energy-scale std)")
+    if shift == 0 and mean != 0 and "energy_mae_per_atom" in report["metrics"]:
+        unused.append(f"mean={mean} (--energy-shift mean)")
+    if report["metrics"] and ((scale, shift) != (1, 0) or unused):
+        lines.append(f"Prediction conversion  energy_scale={scale}  energy_shift={shift}")
+        if unused:
+            lines.append("  Check units. Unused checkpoint values  " + "  ".join(unused))
     reasons = {}
     for key, check in report["contracts"].items():
         if check.get("reason"):
@@ -981,8 +1050,16 @@ def _summary(report):
             lines.append(f"  Measured together  {obs['coincident_groups']} group(s)  individual jumps unresolved")
     if "sample" in report:
         data = report["sample"]
-        lines.append(f"{data['frames']} graph(s)  {data['target']['device']}  {data['dtype']}  "
+        fmt = data["dtype"]
+        if "input_dtype" in data:
+            fmt += f"  inputs {data['input_dtype']}"
+            if "graph_after_geometry" in data:
+                fmt += f"  after geometry {data['graph_after_geometry']}"
+        lines.append(f"{data['frames']} graph(s)  {data['target']['device']}  {fmt}  "
                      f"control frames {data['checked_frames']}  label errors {data['label_errors']}")
+        if "fit_id_matches" in data:
+            matches = "  ".join(f"{k} {v}" for k, v in data["fit_id_matches"].items())
+            lines.append("  Checkpoint frame ID matches  " + (matches or "unverified (no source indices)"))
         action = data["symmetry_witnesses"]["symmetry_Fa"]["action"]
         worst = data["control_maxima"][action]["Fa"]
         lines.append(f"Frame {worst['frame']}  {action} on {worst['atoms']} atoms  "
@@ -1064,7 +1141,7 @@ def run(args):
             graph_radius=args.graph_radius, max_probes=args.max_probes, control_indices=args.control_frames,
             energy_scale=args.energy_scale, energy_shift=args.energy_shift,
             repeats=args.repeats, mode=args.mode, reference_device=args.reference_device, compare_fp64=args.compare_fp64,
-            limits=_limits(args.limit, _LIMIT_NAMES), stress=args.stress,
+            limits=_limits(args.limit, _LIMIT_NAMES), stress=args.stress, precision_policy=args.precision_policy,
             loss_weights=_limits(args.loss, ("E", "Fa", "stress")) if args.loss else None,
             check_batch=args.check_batch, train_batch_size=args.train_batch_size,
         )

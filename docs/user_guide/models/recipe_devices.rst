@@ -600,6 +600,40 @@ The cast made the two devices agree much more closely. The residual
 rotation error required a separate coefficient check. The force MAE
 remained 2.566 kcal/mol/Å to the displayed precision in all three cases.
 
+Replay a precision policy on new frames
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use a separate set of inputs to see how well a
+:doc:`saved inference policy <recipe_rotation_selection>` transfers.
+This example uses untrained weights. Frame 0 screens the candidates,
+frame 1 joins the rotation validation, and only frame 2 enters the
+assessment.
+
+.. code-block:: bash
+
+   enerzyme examples water.extxyz --output water.extxyz
+   enerzyme precision schnet --init-seed 105 --dtype float32 \
+       --dataset water.extxyz --frames 0 --holdout-frames 1 --try-fp64-inputs \
+       --tolerance E=0.001 --tolerance Fa=0.001 --output selection.json
+   enerzyme assess schnet --init-seed 105 --dtype float32 \
+       --dataset water.extxyz --frames 2 --precision-policy selection.json \
+       --limit rotation_Fa=0.001 --require-pass --json
+
+Use the same model, checkpoint, source dtype, device and runtime
+settings in both commands. Replay verifies the saved selection and
+uses evaluation mode without freezing the model. The JSON field
+``precision_policy`` identifies the selection by name and digest.
+Only the current checks and limits determine the new verdict.
+``rotation_Fa`` here checks a fixed rotation. To estimate exceedance
+probability on the new inputs, use ``enerzyme certify --method risk``.
+
+In Python, pass the saved report or its path as ``precision_policy``
+to ``assess``. This option measures one graph at a time on the selected
+target. Use separate runs for training, frozen or MD execution, batch
+checks, stress, trajectories and device comparisons. Preserve the
+parameter gradient flags used during selection. The v2 policy format
+does not record custom changes to those flags.
+
 .. _original-pose-budget:
 
 Does a stable prediction agree with FP64?
@@ -608,10 +642,20 @@ Does a stable prediction agree with FP64?
 Run the original input twice at the target precision. Two identical
 answers can still be inaccurate. With ``--compare-fp64``, the assessment
 also runs the stored model twice at FP64 on **each selected control
-frame**, using the device of the FP32 candidate. It promotes positions,
+frame**, using the device of the FP32 or mixed candidate. It promotes positions,
 cell and image offsets *after* rounding to the candidate input dtype.
 The supplied graph stays fixed. Internal distance tests may still
 select different edges. The comparison includes that effect.
+
+For a mixed policy, ``sample.input_dtype`` gives the graph input
+precision and ``sample.dtype`` gives the primary model precision.
+Both ``fp32_fp64_inputs`` and ``fp32_fp64_geometry`` preserve FP64
+coordinates and image offsets. The latter casts the first geometry
+layer's outputs to FP32. When Distance feeds RangeSeparation directly,
+the strict cutoff therefore sees FP32 distances. The promoted control
+keeps those distances in FP64.
+For a selection already running in FP64, omit ``--compare-fp64``
+and the associated limits.
 
 .. code-block:: bash
 
@@ -620,7 +664,7 @@ select different edges. The comparison includes that effect.
        --limit fp64_Fa=0.0001 --limit fp64_repeat_Fa=1e-8 --json
 
 For an observable :math:`Y` at frame :math:`i`, let :math:`L_{ij}`
-be the two original FP32 predictions and :math:`H_{ij}` the two
+be the two original target predictions and :math:`H_{ij}` the two
 promoted results, in reporting units, with :math:`j=0,1`. The direct
 gap and control drift are
 
@@ -670,7 +714,7 @@ the accuracy needed for the application.
 Why did a force control fail?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Run this only when a discrepancy is worth investigating. Use an FP32
+Run this only when a discrepancy is worth investigating. Use an FP32 or mixed
 candidate with a dataset. Keep the original budget.
 
 .. code-block:: bash
@@ -682,14 +726,16 @@ candidate with a dataset. Keep the original budget.
 largest observed transformation error. For that pair let :math:`d_p(X)`
 be the transformed forces pulled back to the original frame, minus the
 original forces, at precision :math:`p`. Here :math:`X` contains both
-poses, including image offsets. Let :math:`Q` round both inputs to FP32.
+poses, including image offsets. Let :math:`Q` convert both inputs to the
+target input precision. For a policy with FP64 inputs, :math:`Q` is the
+identity. A later cast inside the model contributes to execution error.
 Two FP64 evaluations of the pair on the target device give
 
 .. math::
 
-   d_{32}(X) = \underbrace{d_{64}(X)}_{\text{promoted}}
+   d_{\mathrm{target}}(X) = \underbrace{d_{64}(X)}_{\text{promoted}}
        + \underbrace{d_{64}(QX) - d_{64}(X)}_{\text{input rounding}}
-       + \underbrace{d_{32}(X) - d_{64}(QX)}_{\text{execution}}.
+       + \underbrace{d_{\mathrm{target}}(X) - d_{64}(QX)}_{\text{execution}}.
 
 The report stores norms in your force units. The vectors can cancel.
 Promotion preserves stored weights and coefficients. Input rounding can

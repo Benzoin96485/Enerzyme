@@ -577,7 +577,7 @@ failures even when the ordinary path runs.
 .. _cpu-receiver-contraction:
 
 Fuse a channel product and its receiver sum on CPU
--------------------------------------------------
+--------------------------------------------------
 
 A common convolution sends a feature :math:`X_{s(e),ua}` along edge
 :math:`e`. Here :math:`s(e)` and :math:`t(e)` denote its sender and

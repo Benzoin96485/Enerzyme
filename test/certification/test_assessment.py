@@ -448,6 +448,7 @@ def test_paired_fits_retain_budget_failures_and_block_incomplete_comparisons(tmp
     assert compare_files([metric, *args]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["pairs"]["1"]["candidate"]["exceeded"] == [metric]
+    assert result["pairs"]["1"]["unverified"] == ["seed", "train", "valid", "held_out_ids"]
     assert result["summary"][metric]["median_delta"] == pytest.approx(sum(expected) / 2)
     assert result["summary"][metric]["lower"] == sum(x < 0 for x in expected)
     assert compare_files(["force_mae", *args]) == 1
@@ -456,6 +457,53 @@ def test_paired_fits_retain_budget_failures_and_block_incomplete_comparisons(tmp
     assert "2.baseline" in summarize(duplicate, [metric])["incomplete"]
     pairs[1][2]["sample"]["target"] = {"device": "another"}
     assert not summarize(pairs, [metric])["summary"]
+
+
+def test_fit_seeds_and_explicit_frame_ids_guard_held_out_pairs(tmp_path):
+    from example.compiler.paired import summarize
+
+    # Local row numbers are unrelated to the recorded training frame IDs.
+    payload = dict(z=WATER["Za"], R=[WATER["Ra"]] * 3, E=np.arange(3.))
+    data = tmp_path / "source.npz"
+    np.savez(data, **payload, index=[900, 5, 2])
+
+    def measured(seed, taper, indices=(0,), *, train=(2, 1)):
+        model = design(taper)
+        checkpoint = tmp_path / "model.pt"
+        torch.save(dict(model=load_model(model, init_seed=seed).state_dict(), seed=seed,
+                        step=50 if taper else 75, train=torch.tensor(train), valid=torch.tensor([5]),
+                        std=2. + seed), checkpoint)
+        return assess(model, dataset=data, indices=iter(indices), checkpoint=checkpoint, energy_scale="std")
+
+    metric = ["energy_mae_per_atom"]
+    a, b = measured(0, False), measured(0, True, train=(1, 2))
+    c, d = measured(1, False), measured(1, True)
+    ab = ("first", a, b)
+    assert a["sample"]["fit_id_matches"] == {"train": 0, "valid": 0}
+    assert a["model"]["fit"]["train"] == b["model"]["fit"]["train"]
+    correct = summarize([ab, ("next", c, d)], metric)
+    assert correct["summary"] and not correct["pairs"]["first"]["unverified"]
+    crossed = summarize([("first", a, d), ("next", c, b)], metric)
+    assert not crossed["summary"] and "seed" in crossed["incomplete"]["next"]
+    for wrong in (measured(0, True, train=(1, 7)), measured(0, True, (1, 2))):
+        assert not summarize([("a", a, wrong)], metric)["summary"]
+    mixed = measured(0, False, (0, 1, 2))
+    assert "checkpoint_frame_overlap" in mixed["review"]
+    assert mixed["sample"]["fit_id_matches"] == {"train": 1, "valid": 1}
+    duplicate = deepcopy(d)
+    duplicate["model"]["fit"]["seed"] = 0
+    assert "next.candidate" in summarize([ab, ("next", c, duplicate)], metric)["incomplete"]
+    changed = deepcopy(c)
+    changed["energy_scale"] = 1.
+    assert "next.baseline" in summarize([ab, ("next", changed, d)], metric)["incomplete"]
+    np.savez(data, **payload)
+    legacy = measured(0, False, (2,))
+    assert legacy["sample"]["fit_id_matches"] == {}
+    unknown = summarize([("id", legacy, measured(0, True, (2,)))], metric)
+    assert unknown["summary"] and unknown["pairs"]["id"]["unverified"] == ["held_out_ids"]
+    np.savez(data, **payload, index=[10])
+    with pytest.raises(ValueError, match="source index"):
+        measured(0, False)
 
 
 def test_python_fits_differ_even_with_identical_parameter_counts_and_names():

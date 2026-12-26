@@ -131,11 +131,31 @@ def _check_state(model, state):
             raise ValueError(f"Conflicting checkpoint values for a shared tensor ({other}, {name}).")
 
 
-def _load_checkpoint(model, checkpoint, *, weights, dtype, normalization=None):
+def _fit_record(model, info):
+    """Read optional fit metadata once. Frame IDs never become model inputs or weights."""
+    import torch
+
+    fit = {k: info[k] for k in ("seed", "step") if type(info.get(k)) is int and info[k] >= 0}
+    splits = {}
+    for name in ("train", "valid"):
+        ids = info.get(name)
+        if (torch.is_tensor(ids) and ids.device.type == "cpu" and ids.layout == torch.strided
+                and ids.ndim == 1 and ids.dtype in (torch.int32, torch.int64)):
+            ordered = ids.long().sort().values
+            splits[name] = ordered
+            fit[name] = dict(count=len(ids), sha256=tensor_digest([("index", ordered)]))
+    if splits:
+        model._certification_splits = splits
+    return fit
+
+
+def _load_checkpoint(model, checkpoint, *, weights, dtype, normalization=None, fit=None):
     """Apply the same strict storage and EMA rules to all offline diagnostics."""
     from ..models.compat import upgrade_checkpoint
 
     info = upgrade_checkpoint(model, _weights(checkpoint))
+    if fit is not None:
+        fit.update(_fit_record(model, info))
     if normalization is not None:
         import math
         import torch
@@ -213,15 +233,17 @@ def load_model(source, *, checkpoint=None, ff_id="FF01", init_seed=None, dtype=N
     with _construction(105 if init_seed is None else init_seed):
         model = build_model(name, layers, params, verbose=0)
     label = f"untrained, seed {init_seed}"
-    normalization = {}
+    normalization, fit = {}, {}
     if checkpoint is not None:
-        label = _load_checkpoint(model, checkpoint, weights=weights, dtype=dtype, normalization=normalization)
+        label = _load_checkpoint(model, checkpoint, weights=weights, dtype=dtype, normalization=normalization, fit=fit)
     model = model.to(device=device, dtype=dtype).eval()
     if test_mode:
         if not hasattr(model, "test_mode"):
             raise ValueError("This model has no prediction test mode.")
         model.test_mode = True
     model._certification_source = dict(architecture=name, weights=label)
+    if fit:
+        model._certification_source["fit"] = fit
     if normalization:
         model._certification_source["normalization"] = normalization
     if get_architecture(name).family not in ("recipe", "wrapper"):

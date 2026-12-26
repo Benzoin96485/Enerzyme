@@ -8,10 +8,20 @@ from statistics import median
 from enerzyme.diagnostics import compare_assessments
 
 
+def _units(report):
+    """Allow run-specific normalization, but catch a dropped conversion within a design."""
+    stats = report["model"].get("normalization", {})
+    keys = [("energy_scale", "std")]
+    if "energy_mae_per_atom" in report["metrics"]:
+        keys.append(("energy_shift", "mean"))
+    return [name if name in stats and report.get(k) == stats[name] else report.get(k) for k, name in keys]
+
+
 def summarize(pairs, metrics):
     """Keep failed budgets visible and withhold aggregates for incomplete comparisons."""
     runs, problems = {}, {}
     first, seen = {}, {"baseline": set(), "candidate": set()}
+    seeds = {"baseline": set(), "candidate": set()}
     for key, before, after in pairs:
         key = str(key)
         if key in runs:
@@ -19,9 +29,19 @@ def summarize(pairs, metrics):
         row = runs[key] = {}
         for side, report in (("baseline", before), ("candidate", after)):
             model = report["model"]
+            fit = model.get("fit", {})
+            seed = fit.get("seed")
+            matches = report.get("sample", {}).get("fit_id_matches", {})
+            if any(matches.values()):
+                problems[f"{key}.{side}"] = "Evaluation IDs overlap the recorded training or validation set."
+            if seed is not None:
+                if type(seed) is not int or seed in seeds[side]:
+                    problems[f"{key}.{side}"] = "Invalid or repeated fit seed on this side."
+                seeds[side].add(seed)
             digest = model.get("tensors_sha256")
             row[side] = dict(
                 status=report["status"], tensors_sha256=digest,
+                fit=fit, fit_id_matches=matches, units=_units(report),
                 **{k: report.get(k, []) for k in ("exceeded", "invalid", "review", "missing")},
             )
             if report.get("sample", {}).get("label_errors") != "measured" or not digest:
@@ -35,10 +55,20 @@ def summarize(pairs, metrics):
             if not (model.get("config_sha256") or (model.get("program_sha256") and model.get("options_sha256"))):
                 problems[f"{key}.{side}"] = "Missing model definition. Reassess with this version."
             if (ref["trainable_parameters"] != report["trainable_parameters"]
+                    or _units(ref) != _units(report)
                     or any(ref["model"].get(k) != model.get(k) for k in
                            ("architecture", "config_sha256", "program_sha256", "options_sha256",
                             "ff_id", "block_backend", "test_mode", "weights"))):
-                problems[f"{key}.{side}"] = "Model definition or weight selection changed."
+                problems[f"{key}.{side}"] = "Model definition, weight selection or unit conversion changed."
+        left, right = (row[s]["fit"] for s in ("baseline", "candidate"))
+        row["unverified"] = []
+        for field in ("seed", "train", "valid"):
+            if left.get(field) is None or right.get(field) is None:
+                row["unverified"].append(field)
+            elif left[field] != right[field]:
+                problems[key] = f"Checkpoint {field} differs within this pair."
+        if not all({"train", "valid"} <= row[side]["fit_id_matches"].keys() for side in seeds):
+            row["unverified"].append("held_out_ids")
         try:
             # Validate the same experimental setting across and within pairs.
             compare_assessments(first["baseline"], before)

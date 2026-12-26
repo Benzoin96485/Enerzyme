@@ -298,7 +298,7 @@ import numpy as np
 
 with np.load(sys.argv[1], allow_pickle=False) as d:
     np.testing.assert_array_equal(d["index"][:256], np.arange(256))
-    np.savez(sys.argv[2], z=d["z"], R=d["R"][:256], E=d["E"][:256], F=d["F"][:256])
+    np.savez(sys.argv[2], z=d["z"], index=d["index"][:256], R=d["R"][:256], E=d["E"][:256], F=d["F"][:256])
 PY
 for seed in 2026 2027 2028; do
     for kind in unwindowed windowed; do
