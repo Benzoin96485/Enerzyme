@@ -716,6 +716,66 @@ experiment keeps site-by-site fallback. Inspect ``shared_right`` as
 well as the total execution count. The CUDA schedule of the same
 name uses a different kernel and requires its own measurements.
 
+Reuse the same coefficients on every row
+-----------------------------------------
+
+A different contraction is possible when the path weight depends
+on the channel :math:`u` but is shared over all nodes or edges.
+This happens in both a product of two spherical features and a
+pair update conditioned on an environment. An ordinary program uses
+a single ``sparse_cg`` or ``channel_product`` operation. No model
+name or extra recipe annotation is needed.
+
+Pack each input in channel-major order. Let :math:`I_i,J_j,K_k`
+index the angular components of slots :math:`i,j,k` in the packed
+axes. For each path :math:`p=(i,j,k)`, fill a disjoint block of
+a zero tensor :math:`B`. Then evaluate two contractions.
+
+.. math::
+
+   \begin{aligned}
+   B_{u,I_i(a),J_j(b),K_k(c)} &= w_{pu}\,s_p C_{p,abc},\\
+   H_{rubc} &= \sum_a X_{rua} B_{uabc},\\
+   Z_{ruc} &= \sum_b Y_{rub} H_{rubc}.
+   \end{aligned}
+
+Here :math:`C` is the live coupling table and :math:`s_p` its path
+normalization. Analytic scalar and cross products use the corresponding
+normalized coefficients. If channels also share weights, only one
+copy of :math:`B` is needed. Splitting :math:`Z` restores the original
+output order. Paths that overlap in all three slots, row-dependent
+weights and incomplete layouts are excluded. The contractions change
+the summation order. They keep gradients with respect to the path
+weights, including derivatives of a force loss. Reloading weights or
+tables takes effect on the next call.
+
+For CPU execution, ``calibrate_layers(..., algebra=True)`` can measure
+``packed_cg``. Test at the deployment thread count and set the
+workspace limit deliberately. The intermediate :math:`H` alone has
+:math:`R U D_Y D_Z` entries for :math:`R` rows and :math:`U` channels.
+A rare large operand can overflow a partial projection or a sum over
+rows in the weight derivative even when the original output is small.
+Range checks, hooks, incompatible arithmetic and an excessive per-site
+workspace estimate can all prevent execution. A refusal during measured
+replay discards the partial step.
+
+For a concrete check, we used unchanged GRACE 1L and FS recipes and
+two Allegro configurations with maximum degrees two and three. With
+one Xeon thread, FP32, a 1 GiB workspace ceiling and a horizon of
+200 calls, calibration considered up to ten candidates. The two input
+graphs for each model were the smallest and largest by edge count
+among even frames 0 through 48 of an MD17 aspirin split. On frames
+51, 63, 75, 87 and 99 all 40 model, mode and frame combinations
+selected the packed contraction and met the component budget. The
+median time ratio was 1.706× against ordinary execution and 1.265×
+against selection from the other measured candidates. This comparison
+used energy and forces, then the same step with a force-loss backward.
+The largest observed estimate was 38.8 MiB per site, above the
+default 32 MiB. Workspace estimates and process peaks measure
+different quantities. See the
+`Allegro release comparison <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/benchmarks/architectures/allegro.md>`_
+for timings against the independent implementation.
+
 Choose settings on the deployment target
 ----------------------------------------
 

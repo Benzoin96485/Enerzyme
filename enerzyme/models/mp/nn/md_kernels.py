@@ -106,7 +106,7 @@ def channel_schedule():
     return active[0] if active else "joint"
 
 
-def _product_event(launches=None, *, reordered=False, segmented=False, shared_right=False):
+def _product_event(launches=None, *, reordered=False, segmented=False, shared_right=False, packed_cg=False):
     active = _products.get()
     if active:
         counts = active[1]
@@ -119,6 +119,8 @@ def _product_event(launches=None, *, reordered=False, segmented=False, shared_ri
             counts["segmented"] += int(segmented)
             if shared_right:
                 counts["shared_right"] = counts.get("shared_right", 0) + 1
+            if packed_cg:
+                counts["packed_cg"] = counts.get("packed_cg", 0) + 1
 
 
 def channel_kernel_enabled(x, training, *, planned=False, portable=False):

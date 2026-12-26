@@ -1,0 +1,189 @@
+"""Pack row-independent channel couplings for a measured CPU contraction."""
+
+from functools import lru_cache
+import math
+
+import torch
+from e3nn import o3
+
+from ._grouped_product import _peak
+from .cg import tower_paths
+from .e3nn.channel_product import ChannelTensorProduct
+from .e3nn.dispatch import _GeneratedKernel
+from .product_ladder import SparseCGProduct
+from .product_sum import RetryProducts
+from ..backend_precision import full_precision_matmul
+from ..fusion_cost import backend_workspace, declined
+from ..nn.guards import can_inline
+from ..nn.md_kernels import channel_kernel_enabled
+from ..ops.scatter import gather_sender
+
+
+@lru_cache(maxsize=32)
+@torch.inference_mode(False)
+def _slots(widths, paths):
+    """A path owns a disjoint brick of the three angular axes."""
+    slots = torch.arange(math.prod(map(sum, widths)), device="cpu").view(*map(sum, widths))
+    columns, owner, shapes = [], [], []
+    for p, path in enumerate(paths):
+        slices = tuple(slice(sum(axis[:i]), sum(axis[:i + 1])) for axis, i in zip(widths, path, strict=True))
+        tile = slots[slices]
+        columns.append(tile.flatten())
+        owner.append(torch.full((tile.numel(),), p, dtype=torch.long, device="cpu"))
+        shapes.append(tile.shape)
+    return torch.cat(columns), torch.cat(owner), tuple(shapes)
+
+
+@lru_cache(maxsize=32)
+@torch.inference_mode(False)
+def _channels(widths, instructions, specialized, dtype):
+    """Use analytic tables for scalar paths and crosses only when e3nn does."""
+    names, scales = [], []
+    for t in instructions:
+        a, b, c = widths[0][t.i_in1], widths[1][t.i_in2], widths[2][t.i_out]
+        scale = t.path_weight
+        if specialized and min(a, b, c) == 1:
+            coeff = torch.eye(max(a, b, c), dtype=dtype, device="cpu").view(a, b, c)
+            scale /= math.sqrt(max(a, b, c))
+        elif specialized and a == b == c == 3:
+            eye = torch.eye(3, dtype=dtype, device="cpu")
+            coeff = torch.linalg.cross(eye[:, None], eye[None, :], dim=-1)
+            scale /= math.sqrt(6.)
+        else:
+            coeff = f"_w3j_{a // 2}_{b // 2}_{c // 2}"
+        names.append(coeff)
+        scales.append(scale)
+    return names, torch.tensor(scales, dtype=dtype, device="cpu")
+
+
+def _terms(layer, x):
+    if type(layer) is SparseCGProduct:
+        # Equal towers ensure a path from every input degree to every
+        # output degree. Keep the full tower first-order dependencies.
+        lmax, out = layer.lmax_left, layer.Lmax
+        if (lmax != layer.lmax_right or not 0 <= out <= lmax <= 5 or "_coefficients" in vars(layer)
+                or tuple(layer.paths) != tower_paths(lmax, lmax, out)):
+            return
+        widths = tuple(tuple(range(1, 2 * degree + 2, 2)) for degree in (lmax, lmax, out))
+        tables = [getattr(layer, f"cg_{i}", None) for i in range(len(layer.paths))]
+        norm = layer.path_norm
+        if not isinstance(norm, torch.Tensor) or norm.requires_grad:
+            return
+        return widths, tuple(layer.paths), tables, layer.path_weight, norm.to(layer.path_weight)
+
+    if type(layer) is not ChannelTensorProduct or "_shared_channel_weight" in vars(layer):
+        return
+    tp = layer.tp
+    if (type(tp) is not o3.TensorProduct or not tp.shared_weights or tp.internal_weights != layer.path_channel_coupling
+            or not isinstance(tp._compiled_main_left_right, (torch.fx.GraphModule, torch.jit.ScriptModule, _GeneratedKernel))
+            or not 0 < len(tp.instructions) == layer.num_paths <= 256
+            or any(t.connection_mode != "uuu" or not t.has_weight or t.path_shape != (layer.mul,)
+                   for t in tp.instructions)):
+        return
+    layouts = tp.irreps_in1, tp.irreps_in2, tp.irreps_out
+    if (layouts != (layer.irreps_in1, layer.irreps_in2, layer.irreps_out)
+            or any(m != layer.mul for axis in layouts for m, _ in axis)):
+        return
+    widths = tuple(tuple(ir.dim for _, ir in axis) for axis in layouts)
+    paths = tuple((t.i_in1, t.i_in2, t.i_out) for t in tp.instructions)
+    if len(set(paths)) != len(paths) or max(map(sum, widths)) > 36:
+        return
+    tables, scales = _channels(widths, tuple(tp.instructions), tp._specialized_code, x.dtype)
+    live = [getattr(tp._compiled_main_left_right, t, None) if isinstance(t, str) else t for t in tables]
+    return widths, paths, live, tp.weight if layer.path_channel_coupling else layer.path_weight, scales
+
+
+def _project(layer, left, right, budget):
+    tower = type(layer) is SparseCGProduct
+    if tower and (not isinstance(left, (list, tuple)) or not left or not isinstance(right, (list, tuple))):
+        return
+    x = left[0] if tower else left
+    if (not torch.is_tensor(x) or x.device.type != "cpu" or not x.ndim or not len(x)
+            or not channel_kernel_enabled(x, layer.training, planned=True, portable=True)
+            or (x.dtype == torch.float32 and not full_precision_matmul())
+            or torch.are_deterministic_algorithms_enabled()
+            or not all(can_inline(m) for m in layer.modules())):
+        return
+    terms = _terms(layer, x)
+    if terms is None:
+        return
+    widths, paths, tables, weight, scale = terms
+    a, b, c = map(sum, widths)
+    n, u = len(x), layer.channels if tower else layer.mul
+    channels = not tower and layer.path_channel_coupling
+    banks = u if channels else 1
+    # Live tables and their adjoints, packed values and the retained
+    # partial projection for a force-loss backward. Count the index maps.
+    entries = sum(widths[0][i] * widths[1][j] * widths[2][k] for i, j, k in paths)
+    scratch = n * u * (a + b + b * c + 2 * c) + banks * (a * b * c + 2 * entries)
+    size = 3 * scratch * x.element_size() + 16 * entries
+    backend_workspace("recipe_contractions", size)
+    if budget is not None and size > budget:
+        return
+    dest, source, shapes = _slots(widths, paths)
+
+    def valid(t, shape):
+        return (type(t) in (torch.Tensor, torch.nn.Parameter) and t.shape == shape
+                and t.layout == torch.strided and t.dtype == x.dtype and t.device == x.device)
+
+    if (not valid(weight, (banks * len(paths),)) or not valid(scale, (len(paths),)) or scale.requires_grad
+            or any(not valid(t, s) or t.requires_grad for t, s in zip(tables, shapes, strict=True))):
+        return
+    if tower:
+        for seq in (left, right):
+            if len(seq) != len(widths[0]) or any(not valid(t, (n, u, s)) for t, s in zip(seq, widths[0])):
+                return
+        lhs = torch.cat(left, -1)
+        rhs = lhs if right is left else torch.cat(right, -1)
+    else:
+        if not valid(left, (n, u * a)) or not valid(right, (n, u * b)):
+            return
+        def unpack(z, axis):
+            return torch.cat([v.unflatten(1, (u, d)) for v, d in zip(z.split([u * d for d in axis], 1), axis)], 2)
+        lhs, rhs = unpack(left, widths[0]), unpack(right, widths[1])
+    raw = torch.cat([t.flatten() for t in tables])
+    w = weight.reshape(len(paths), banks).T
+    factors = w * scale
+    finfo = torch.finfo(x.dtype)
+    # Contracting X with the coefficients before Y changes the dynamic
+    # range of forward and backward intermediates. Avoid extreme operands
+    # even if a small multiplier would make the final answer finite.
+    peak = _peak(lhs)
+    peaks = peak, peak if lhs is rhs else _peak(rhs), _peak(raw), _peak(factors)
+    # dBank can sum over rows before multiplying by a zero table
+    # coefficient. Guard that reduction as well as the angular sums.
+    reduction = n if channels else n * u
+    if max(peaks) > math.sqrt(finfo.max) or math.prod(peaks) > finfo.max / (2 * a * b * reduction):
+        return
+    multiples = factors.index_select(1, source)
+    values = multiples * raw
+    if (((factors.abs() < finfo.tiny) & (w != 0) & (scale != 0)).any()
+            or ((values.abs() < finfo.tiny) & (multiples != 0) & (raw != 0)).any()):
+        return
+    # Weights are shared over rows. Assemble a live bank, then contract
+    # the two angular axes in turn. No path weights are cached or detached.
+    bank = raw.new_zeros(banks, a * b * c).index_copy_(1, dest, values).view(banks, a, b * c)
+    if channels:
+        first = torch.bmm(lhs.transpose(0, 1), bank).view(u, n, b, c)
+        z = (first * rhs.transpose(0, 1).unsqueeze(-1)).sum(2).transpose(0, 1)
+    else:
+        first = lhs.reshape(-1, a) @ bank[0]
+        if c == 1:
+            z = (first.view(n, u, b) * rhs).sum(-1, keepdim=True)
+        else:
+            z = torch.bmm(rhs.reshape(-1, 1, b), first.view(-1, b, c)).view(n, u, c)
+    blocks = z.split(widths[2], -1)
+    if tower:
+        return [v.clone(memory_format=torch.contiguous_format) for v in blocks]
+    return torch.cat([v.flatten(1) for v in blocks], 1)
+
+
+def packed_cg(layer, left, right, *, budget, right_index=None, python_index=False):
+    """Evaluate a measured static coupling or request a full reference replay."""
+    if right_index is not None:
+        right = right[right_index] if python_index else gather_sender(right, right_index)
+    result = _project(layer, left, right, budget)
+    if result is None:
+        declined("recipe_contractions")
+        raise RetryProducts
+    return result

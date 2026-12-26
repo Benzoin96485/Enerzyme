@@ -33,7 +33,7 @@ def _adapter(name):
     return adapter
 
 
-def _couplings(name, routes, dtype, seed):
+def _couplings(name, routes, dtype, seed, allegro_lmax=1):
     adapter = _adapter(name)
     saved = torch.get_default_dtype()
     try:
@@ -42,7 +42,8 @@ def _couplings(name, routes, dtype, seed):
             ref, ours, pullback = adapter.models()
         else:
             size = name if name == "allegro" else name[-1].upper()
-            ref, ours, pullback = adapter.models(size, dtype, seed=seed)
+            options = {"allegro_lmax": allegro_lmax} if name == "allegro" and allegro_lmax != 1 else {}
+            ref, ours, pullback = adapter.models(size, dtype, seed=seed, **options)
         nets = {k: (ours, pullback) for k in routes if k in ("recipe", *PRODUCTS)}
         if any(k.startswith("tile") for k in routes):
             nets["recipe"] = ours, pullback
@@ -61,10 +62,10 @@ def _seed(name, seed):
     return 123 if name.startswith("nequip-") or name == "allegro" else 43
 
 
-def _models(name, routes, device, dtype, train, seed=None):
+def _models(name, routes, device, dtype, train, seed=None, *, allegro_lmax=1):
     torch.manual_seed(43 if seed is None else seed)
     if name in COUPLINGS:
-        ref, models = _couplings(name, routes, dtype, _seed(name, seed))
+        ref, models = _couplings(name, routes, dtype, _seed(name, seed), allegro_lmax)
         for net in {ref, *(v[0] for v in models.values())}:
             net.to(device=device, dtype=dtype)
         for route, (model, _) in models.items():
@@ -173,10 +174,12 @@ def _deltas(outputs, ref, tolerance):
     return diff
 
 
-def _require_dispatch(route, counts):
+def _require_dispatch(route, counts, name=None):
     """Do not report a refused contraction as an optimized measurement."""
     if not counts["attempts"] or counts["executed"] != counts["attempts"]:
         raise ValueError(f"Incomplete {route} dispatch: {counts}")
+    if name == "allegro" and route == "grouped" and counts.get("packed_cg") != counts["executed"]:
+        raise ValueError(f"Incomplete packed coupling dispatch: {counts}")
     check = {"direct": "launches", "channels_last": "reordered", "segmented": "segmented"}.get(route)
     if check and not counts[check]:
         raise ValueError(f"The requested {route} schedule did not execute: {counts}")
@@ -210,7 +213,7 @@ def _capture_route(name, route, model, batch, weight):
             capture = RadiusGraphReplay(model, inputs)
             labels = ()
         if counts is not None:
-            _require_dispatch(route, counts)
+            _require_dispatch(route, counts, name)
 
     def step():
         with context():
@@ -314,7 +317,7 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                     row["tile_schedule"] = tile_schedule
                 if hasattr(fn, "events"):
                     if route in PRODUCTS:
-                        _require_dispatch(route, fn.events)
+                        _require_dispatch(route, fn.events, name)
                     elif tile_schedule == "bmm":
                         _require_dispatch(tile_schedule, fn.events)
                     row["forward_dispatch"] = fn.events
@@ -402,6 +405,8 @@ def main():
                         help="receiver edge budget and optional retained regions, e.g. 65536/0,2")
     parser.add_argument("--tile-schedule", choices=CHANNEL_SCHEDULES,
                         help="combine a channel schedule with each receiver tile run")
+    parser.add_argument("--allegro-lmax", type=int, choices=(1, 2, 3), default=1,
+                        help="set the same maximum degree in both Allegro implementations")
     parser.add_argument("--frames", nargs="+", type=int, default=[0])
     parser.add_argument("--seed", type=int, help="publisher initialization, default 123 for NequIP and Allegro, 43 otherwise")
     parser.add_argument("--warmup", type=int, default=3)
@@ -433,9 +438,16 @@ def main():
             parser.error("For molecular controls use --replay with the two default routes.")
     if args.tile_schedule and not args.tile:
         parser.error("--tile-schedule requires --tile")
+    if args.allegro_lmax != 1 and args.models != ["allegro"]:
+        parser.error("Use --allegro-lmax only for Allegro.")
     if "allegro" in args.models:
-        if args.models != ["allegro"] or set(args.routes) - {"upstream", "recipe", "products", "direct", "cueq"}:
-            parser.error("Run Allegro separately with upstream, recipe, products, direct or cueq.")
+        choices = {"upstream", "recipe", "cueq"}
+        if args.allegro_lmax == 1:
+            choices.update(("products", "direct"))
+        elif args.device == "cpu":
+            choices.add("grouped")
+        if args.models != ["allegro"] or set(args.routes) - choices:
+            parser.error("Run Allegro separately with " + ", ".join(sorted(choices)))
         if {"cueq", "direct"}.intersection(args.routes) and (args.device != "cuda" or args.dtype != "float32"):
             parser.error("Use CUDA FP32 for direct and cueq.")
     elif {"cueq", "direct"}.intersection(args.routes) or args.tile_schedule == "direct":
@@ -453,7 +465,7 @@ def main():
     device, dtype = torch.device(args.device), getattr(torch, args.dtype)
     target = numerical_target(device)
     for name in args.models:
-        nets = _models(name, args.routes, device, dtype, args.train, args.seed)
+        nets = _models(name, args.routes, device, dtype, args.train, args.seed, allegro_lmax=args.allegro_lmax)
         weights = tensor_digest(nets[0].named_parameters())
         for path in args.data:
             with np.load(path, allow_pickle=False) as data:
@@ -467,6 +479,8 @@ def main():
                            parameters=weights, system=path.stem, frame=frame, atoms=len(z), edges=len(batch["idx_i"]),
                            periodic=cell is not None, image_adapter=cell is not None and name == "equiformer",
                            inputs=tensor_digest((k, v) for k, v in batch.items() if torch.is_tensor(v)))
+                if name == "allegro":
+                    row["lmax"] = args.allegro_lmax
                 if args.train:
                     row["energy_loss"] = "per_atom" if args.per_atom else "total"
                 row["routes"] = _measure(name, args.routes, nets, batch, args.warmup, args.repeats,

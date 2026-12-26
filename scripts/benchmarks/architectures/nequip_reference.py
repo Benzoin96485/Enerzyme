@@ -12,7 +12,7 @@ from enerzyme.models.presets import default_params
 SPECIES = (1, 6, 7, 8, 16)
 
 
-def models(size, dtype, *, seed=123):
+def models(size, dtype, *, seed=123, allegro_lmax=1):
     original = torch.get_default_dtype()
     set_global_state()
     try:
@@ -29,7 +29,8 @@ def models(size, dtype, *, seed=123):
             from allegro.model import AllegroEnergyModel
 
             ref = AllegroEnergyModel(
-                **options, l_max=1, parity=True, num_tensor_features=32, readout_mlp_hidden_layers_width=64,
+                **options, l_max=allegro_lmax, parity=True, num_tensor_features=32,
+                readout_mlp_hidden_layers_width=64,
                 radial_chemical_embed=dict(_target_="allegro.nn.TwoBodyBesselScalarEmbed"),
             )
         else:
@@ -49,6 +50,8 @@ def models(size, dtype, *, seed=123):
             )
         else:
             params["avg_num_neighbors"] = 20.
+            core = next(layer for layer in layers if layer["name"] == "Core")
+            core.setdefault("params", {})["l_max"] = allegro_lmax
         params.update(block_backend="recipe", max_Za=max(SPECIES))
         ours = build_model(name, layers, params, verbose=0)
         return ref, ours, transfer(ref, ours, name)

@@ -365,11 +365,14 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
 
                 product = coupling(op, ports)
                 simple = analytic_paths(product.left, product.right, product.output, product.paths)
-                if simple or len(nodes) == 3:
+                shared = (kind == "channel_product" and product.left.lmax >= 2)
+                if simple or len(nodes) == 3 or (shared and borrowed):
                     tp = module(factory, name=name, attribute=True)
                     result = call(channel_product, (tp, *nodes))
                     result.meta["analytic_uuu"] = bool(simple)
-                    if not simple and shared_right(product.left, product.right, product.output, product.paths):
+                    if shared:
+                        result.meta["packed_cg"] = args[0].domain
+                    elif not simple and shared_right(product.left, product.right, product.output, product.paths):
                         result.meta["grouped_uuu"] = True
                     if simple:
                         local_products.append(result)

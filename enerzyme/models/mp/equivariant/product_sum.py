@@ -437,6 +437,15 @@ def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, s
         if not direct and source is not None and python_index and source.dtype in (torch.int32, torch.int64):
             rows = torch.where(source < 0, source + len(x), source)
         if portable or direct:
+            if grouped and not planned and weights is None:
+                from ._packed_cg import _project
+                from .e3nn.channel_product import ChannelTensorProduct
+
+                if type(tp) is ChannelTensorProduct and tp.irreps_in1.lmax >= 2:
+                    result = _project(tp, x, y, budget)
+                    if result is not None:
+                        _product_event(0, packed_cg=True)
+                    return result
             result = _analytic_channels(tp, x, y, weights, budget, direct=direct, rows=rows, python_index=python_index)
             shared_right = grouped and result is None and weights is not None
             if shared_right:

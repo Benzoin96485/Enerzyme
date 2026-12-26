@@ -521,15 +521,20 @@ def _channel_choice(reference, budget, schedule, *, cuda):
     from ..equivariant.product_sum import channel_product, product_sum
     from ..nn.md_kernels import GATHER_SCHEDULES
 
-    rule = "channel_products" if schedule == "joint" else schedule + "_channel_products"
-    sites, code = [], []
+    packed = schedule == "packed_cg"
+    rule = {"joint": "channel_products", "packed_cg": "packed_cg"}.get(schedule, schedule + "_channel_products")
+    sites, code, domains = [], [], set()
     gated = False
     # On CPU, group row products sharing a right factor together with
     # the packed receiver schedule. Keep the receiver-only trial too.
     grouped_cpu = schedule == "grouped" and not cuda
-    atomic = grouped_cpu or schedule == "bmm"
+    atomic = packed or grouped_cpu or schedule == "bmm"
 
     def channel_node(n):
+        if packed:
+            return "packed_cg" in n.meta
+        if "packed_cg" in n.meta and not n.meta.get("analytic_uuu"):
+            return False
         if grouped_cpu:
             return n.op == "call_function" and (n.target is product_sum or n.meta.get("grouped_uuu", False))
         if schedule == "bmm":
@@ -541,7 +546,7 @@ def _channel_choice(reference, budget, schedule, *, cuda):
     if grouped_cpu:
         if not any(n.meta.get("grouped_uuu", False) for n in nodes):
             return
-    elif schedule not in ("joint", "direct") and not any(
+    elif not packed and schedule not in ("joint", "direct") and not any(
         channel_node(n) and n.target is product_sum and (schedule not in GATHER_SCHEDULES or n.args[-1] is not None)
         for n in nodes
     ):
@@ -554,20 +559,30 @@ def _channel_choice(reference, budget, schedule, *, cuda):
         # one site disqualifies this trial from calibration.
         graph = deepcopy(block.fn.graph)
         for n in graph.nodes:
-            if channel_node(n):
-                n.kwargs = dict(n.kwargs, budget=budget)
-                if atomic:
-                    n.kwargs = dict(n.kwargs, atomic=True)
-                gated |= "post_scale" in n.kwargs
-                if grouped_cpu or n.target is product_sum or schedule == "direct":
-                    n.kwargs = dict(n.kwargs, schedule=schedule)
-                sites.append(f"block{index}.{n.name}:{rule}")
+            if not channel_node(n):
+                continue
+            sites.append(f"block{index}.{n.name}:{rule}")
+            n.kwargs = dict(n.kwargs, budget=budget)
+            if packed:
+                from ..equivariant._packed_cg import packed_cg
+
+                domains.add(n.meta["packed_cg"])
+                n.op, n.target = "call_function", packed_cg
+                n.meta["is_wrapped"] = True
+                continue
+            if atomic:
+                n.kwargs = dict(n.kwargs, atomic=True)
+            gated |= "post_scale" in n.kwargs
+            if grouped_cpu or n.target is product_sum or schedule == "direct":
+                n.kwargs = dict(n.kwargs, schedule=schedule)
         code.append(replace(block, fn=fx.GraphModule(block.fn, graph)))
     if not sites:
         return
     version = "v2" if gated else "v1"
     key = sha256((reference.key["graph_id"] + f"/{rule}/{version}").encode()).hexdigest()
-    return replace(reference, blocks=tuple(code), node_local=False, edge_kernel=True, atomic_products=atomic,
+    return replace(reference, blocks=tuple(code), node_local=domains == {"node"},
+                   edge_kernel=not packed or domains == {"edge"},
+                   atomic_products=atomic,
                    key=dict(graph_id=key, operations=[rule], sites=sites))
 
 
@@ -599,7 +614,7 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
         search_strategy=strategy,
     )
     channels = algebra and fuse_edges and workspace_bytes is not None and any(
-        op.kind in ("irreps_tp", "irreps_channelwise", "channel_product")
+        op.kind in ("irreps_tp", "irreps_channelwise", "channel_product", "sparse_cg")
         for program in programs.values() for op in program.ops
     )
     if not candidates and not channels:
@@ -657,7 +672,9 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
         cuda = any(p.is_cuda and p.dtype == torch.float32 for p in model.parameters())
         layouts = CUDA_CHANNEL_SCHEDULES if cuda else ("joint",)
         if not cuda and all(p.device.type == "cpu" for p in model.parameters()):
-            layouts += ("bmm", "grouped")
+            # A complete bank can also cover a simple scalar readout.
+            # Try it before the trial that only accelerates the latter.
+            layouts = ("packed_cg", "joint", "bmm", "grouped")
         for layout in layouts:
             if layout == "grouped" and cuda and not _mixed_shapes(model):
                 continue

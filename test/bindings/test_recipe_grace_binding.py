@@ -87,7 +87,10 @@ def test_joint_replay_keeps_both_radial_slices_and_live_indicator(exchange):
     expected = evaluate(native, batch)
     report = explain_rewrites(model, algebra=True)
     compile_layers(model, policy=FusionPolicy(algebra=True))
-    assert model.layer_plan.recipe_search.describe() == report
+    lowered = model.layer_plan.recipe_search.describe()
+    packed = lowered["candidates"].pop(0)
+    assert packed["operations"] == ["packed_cg"] and packed["sites"]
+    assert lowered == report
     with trace_fusions() as events:
         evaluate(model, batch)
     row = next(r for r in events if

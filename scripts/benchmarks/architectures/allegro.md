@@ -73,6 +73,56 @@ and 472.3 ms. Both runs used V100s. A software change alone warrants
 recalibration. The full box training run used about 741 MiB more with
 direct than with cuEq on the first software stack. See [both sides under CUDA Graph replay](README.md#capture-both-sides) for a control of launch overhead.
 
+## Higher angular degrees on CPU
+
+Set the same maximum degree in both implementations. Use the CPU
+`grouped` route to test a row-independent contraction at both sites.
+The command fails if even one product used a different route. For
+example, with the same source revisions as above, PyTorch 2.13 and
+e3nn 0.6.0, run
+
+```bash
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m scripts.benchmarks.architectures.bench_references \
+    aspirin.npz --models allegro --device cpu --allegro-lmax 3 --seed 123 \
+    --routes upstream recipe grouped --train --warmup 2 --repeats 8 --check-repeats
+```
+
+Use both degrees, with and without `--train`. On aspirin we repeated
+the one-thread run in FP64. For FP32 aspirin and MD22 Ac-Ala3-NHMe
+with four threads we used `--per-atom` in training. For FP32 HcgC
+we used four timed calls, one thread at degree two and two threads
+at degree three, also training with `--per-atom`. All use frame 0,
+a fixed graph and the seed above. Compare within rows.
+
+| System and training loss | Degree | Threads | Publisher ms | Ordinary ms | Grouped ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Aspirin, total energy and forces | 2 | 1 | 127.9 | 84.7 | 60.8 |
+| Aspirin, total energy and forces | 3 | 1 | 417.9 | 186.2 | 105.0 |
+| HcgC, energy per atom and forces | 2 | 1 | 8,641 | 4,588 | 3,932 |
+| HcgC, energy per atom and forces | 3 | 2 | 13,899 | 5,687 | 3,608 |
+
+The CPU optimization builds one angular coefficient tensor per
+channel from the current weights and coupling tables. It also works
+for shared weights in a GRACE tower. See the
+[contraction and selection controls](../../../docs/user_guide/operations/receiver_execution.rst).
+Across 20 settings, the median ratio of publisher to grouped time
+was 2.22×, compared with 1.44× for ordinary to grouped. The grouped
+route beat the publisher in 19 cases and the ordinary path in all
+20. On four threads for degree-two aspirin inference, the publisher
+took 16.48 ms and the grouped route took 17.50 ms. All energy, force
+and parameter gradient component checks against both controls and
+the same-route repeat checks passed at $10^{-4}$ for FP32 and
+$10^{-8}$ for FP64.
+
+For memory we used fresh one-thread processes, both models loaded,
+two calls per process, and recorded the Linux peak resident set.
+On the 545-atom, 19,772-edge graph, degree-three FP32 training
+peaked at 22.30 GiB for the publisher, 3.50 GiB for ordinary execution
+and 4.16 GiB for the grouped route. This includes interpreter and
+library memory. The explicit schedule bypasses the default workspace
+ceiling. For deployment prefer calibration with a measured memory
+budget. These timings do not predict GPU performance.
+
 ## Which gradients agree?
 
 On CPU we compared both recipe routes with the publisher at seed 123
