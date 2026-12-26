@@ -212,13 +212,19 @@ def test_equivariant_replay_and_hooks(name):
     # attention, radial and multi-output projection schedules.
     search = dict(algebra=True, max_variants=32, search_strategy="coverage")
     compile_layers(bound, policy=FusionPolicy(**search))
-    assert bound.layer_plan.recipe_search.describe() == explain_rewrites(bound, **search)
+    lowered = bound.layer_plan.recipe_search.describe()
+    if name == "equflashv2":
+        # CPU schedules are added after the source rewrite inspection.
+        assert lowered["candidates"].pop(0)["operations"] == ["bmm_channel_products"]
+    assert lowered == explain_rewrites(bound, **search)
     with trace_fusions() as events:
         evaluate(bound, batch)
     operation = "irreps_weighted_sum" if name == "equiformer" else "scalar_tp_sum"
     candidates = [[operation]]
     if name == "equiformer":
         candidates.append([operation, "radial_projection"])
+    else:
+        candidates.append(["bmm_channel_products"])
     for expected in candidates:
         row = next(r for r in events if sorted(r["workload"].get("operations", [])) == sorted(expected))
         record = dict(row, verified=True, plain_ms=[2.0] * 3, candidate_ms=[1.0] * 3, first_ms=1.0)

@@ -574,6 +574,103 @@ decision of automatic precision and scheduling, use ``--test-frames``
 in :doc:`performance`. Report both the number of active batches and
 failures even when the ordinary path runs.
 
+.. _cpu-receiver-contraction:
+
+Fuse a channel product and its receiver sum on CPU
+-------------------------------------------------
+
+A common convolution sends a feature :math:`X_{s(e),ua}` along edge
+:math:`e`. Here :math:`s(e)` and :math:`t(e)` denote its sender and
+receiver. For one coupling path, including one right channel, write
+:math:`C_{abc}` for its normalized angular coefficients,
+:math:`Y_{eb}` for its angular input and :math:`W_{eu}` for its
+learned edge weights. The output keeps the left channel :math:`u`.
+
+.. math::
+
+   H_{eac} = \sum_b Y_{eb} C_{abc},\qquad
+   Z_{iuc} = \sum_{e:t(e)=i}\sum_a W_{eu} X_{s(e),ua} H_{eac}.
+
+The ``bmm`` schedule uses :math:`(e,a)` as the inner matrix index.
+In each row it multiplies :math:`(WX)^\mathsf{T} H`. This avoids
+materializing a tensor with an output for every edge. The pullback
+recomputes :math:`WX`. Given incoming gradient :math:`G` it forms
+:math:`HG^\mathsf{T}` for the two factors and :math:`(WX)G` for
+the angular matrix. These operations can themselves be differentiated
+when training on forces.
+
+This also covers a private scalar gate after the product, as in this
+replacement for the ``weights``, ``messages`` and ``pooled`` lines in
+``enerzyme/config/recipes/weighted_paths.yaml``.
+
+.. code-block:: yaml
+
+   - [messages, irreps_tp, source, filter, radial, {
+       out: [0e, 1o, 2e],
+       paths: [[1, 1, 2], [0, 0, 0], [1, 1, 0], [1, 0, 1], [0, 1, 1]]
+     }]
+   - [gated, irreps_scale, messages, window]
+   - [pooled, sum_receiver, gated]
+
+If :math:`s_e` is one even scalar for the entire edge, bilinearity gives
+
+.. math::
+
+   \sum_{e:t(e)=i} s_e\,\mathrm{TP}(X_{s(e)},Y_e;W_e)
+   =\sum_{e:t(e)=i}\mathrm{TP}(X_{s(e)},s_e Y_e;W_e).
+
+This moves a multiplication from the expanded edge channels to the
+angular input. Gradients include the gate even at :math:`s_e=0`.
+The product and the gated result must each have one consumer. The
+gate must already be available before the product. A channel-wise
+vector is not a scalar gate. A compatible CUDA schedule can use the
+same identity. In either case the literal fallback multiplies after
+the product. The transformed expression can round differently, so
+test forces and parameter gradients on the intended target.
+
+For a row width :math:`q`, receiver :math:`i` with degree :math:`d_i`
+needs :math:`\lceil d_i/q\rceil` partial rows. The planner compares
+the space for padded inputs and partial outputs with one row per atom,
+keeps edge order within each receiver and sums any partial rows.
+It declines if the chosen layout needs more than twice as many padded
+slots as actual edges. Padding, the angular projection and partial
+sums still require memory. Changed reduction order also changes
+floating-point rounding.
+
+Try the same compiler on your own weighted ``uvu`` coupling followed
+by a private receiver sum. A private sender gather can join the
+operation. Single edges that feed another consumer must stay available.
+
+.. code-block:: bash
+
+   enerzyme calibrate --recipe enerzyme/config/recipes/weighted_paths.yaml \
+       --atoms 36 --mode train --device cpu --dtype float32 --algebra \
+       --workspace-mib 64 --expected-calls 200 --holdout-seeds 30 33 37 \
+       --repeats 5 --out cpu.json
+
+Look for ``bmm_channel_products`` in the decisions. For a workspace
+refusal, compare ``workspace_bytes`` (static) and
+``backend_workspace_bytes`` (observed layout estimate) with the budget.
+The guard applies at a contraction site. A larger site can be reached
+after the first refusal. Measure the process peak separately. A larger
+budget can admit a timing trial even if the original path still wins.
+For a direct experiment, use ``channel_product_kernels("bmm")`` and
+check that ``executed == attempts > 0``. That manual choice bypasses
+the timing and workspace policy.
+
+On the five-path fit above we repeated calibration after adding this
+schedule. At each of the two higher precision settings, it ran on 110
+of 128 unseen batches and reverted on the other 18. With one Xeon
+8260 thread and PyTorch 2.13, median plain and automatic step times
+were 107.43 and 101.21 ms with a single FP64 span through the radial
+layers and updates, and 97.39 and 92.64 ms in full FP64. In ordinary
+FP32 no schedule qualified (80.50 and 80.95 ms). All 384 batch
+comparisons passed the chosen controls. The FP32 run checked against
+ordinary FP32. The two higher precision runs also used a full FP64
+reference. See the
+`matched comparisons <https://github.com/Benzoin96485/Enerzyme/blob/devel/scripts/benchmarks/architectures/README.md#cpu-receiver-contractions>`_
+for larger systems.
+
 Choose settings on the deployment target
 ----------------------------------------
 

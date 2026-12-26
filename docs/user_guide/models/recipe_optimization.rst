@@ -198,6 +198,31 @@ rules. In Python use ``explain_rewrites(core, algebra=True)``
 or ``calibrate_layers(model, batch, algebra=True)``. The profile remembers
 this choice. Static optimization and parameter names stay unchanged.
 
+The typed source and the execution plan answer different questions.
+``explain_rewrites`` lists changes to the source graph. A lowered plan
+also knows the device and the available tensor layouts. To see which
+additional schedules will compete for measurements, inspect the plan
+after placing the model on its target.
+
+.. code-block:: python
+
+   from enerzyme.certification import load_model
+   from enerzyme.models.mp.fusion import plan_layers
+   from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+   net = load_model("enerzyme/config/recipes/weighted_paths.yaml", init_seed=7)
+   plan = plan_layers(net, policy=FusionPolicy(algebra=True, max_variants=8))
+   for candidate in plan.recipe_search.describe()["candidates"]:
+       print(candidate["operations"])
+
+For example, a :ref:`channel product followed by a receiver sum
+<cpu-receiver-contraction>` can add ``bmm_channel_products`` on CPU.
+Schedules are considered before the remaining graph alternatives and
+count towards the same ``max_variants``. Listing one guarantees neither
+its eligibility for every input shape nor a speedup. Verification
+compares observations under the specified error tolerance. It does
+not prove floating-point equality.
+
 With ``--algebra``, the default search order is ``coverage``. It tries
 one rule across compatible sites before spending the remaining budget
 on individual sites. For example, EquiformerV2 can try one SO(2)

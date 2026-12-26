@@ -176,19 +176,29 @@ def affine_sums(program):
 
 def _product_sums(program):
     """A private coupling may consume a private endpoint row directly."""
+    from .rules import _private_product
+
     flow = Dataflow(program.ops, program.returns)
-    products, sources = {}, {}
+    products, sources, gates = {}, {}, {}
     for op in program.ops:
         if op.kind not in ("sum_receiver", "sum_sender"):
             continue
-        src = flow.private(op.inputs[0], "irreps_tp", "irreps_channelwise")
+        src, scale = _private_product(op, flow, program, "irreps_tp", "irreps_channelwise")
         if src is None or len(src.inputs) != 3 or (src.kind == "irreps_channelwise" and src.literal["mode"] != "uvu"):
             continue
+        if scale is not None:
+            # Keep the product at its original call site. In particular a
+            # gate derived from a later computation cannot move before it.
+            gate = scale.inputs[1]
+            if flow.last.get(gate, -1) >= flow.last[src.name]:
+                continue
+            products[scale.name] = op.kind
+            gates[src.name] = gate
         products[src.name] = op.kind
         endpoint = flow.private(src.inputs[0], "sender", "receiver")
         if endpoint is not None:
             sources[endpoint.name] = endpoint.kind
-    return products, sources
+    return products, sources, gates
 
 
 def _affine_sum(layer, x, index, size, cache, source):
@@ -294,7 +304,7 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
     reductions = affine_sums(program)
     channels = optimize and fuse_edges and emit_bound_op is None and emit_bound_module is None
     local_products = []
-    products, sources = _product_sums(program) if channels else ({}, {})
+    products, sources, product_gates = _product_sums(program) if channels else ({}, {}, {})
     ports = program.ports
     # Share FX nodes for common prefixes, without caching live modules or
     # tensors across calls. A binding can name a layer, parameter or buffer.
@@ -320,7 +330,7 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
     for op in program.ops:
         kind, literal = op.kind, op.literal
         inputs = tuple(values[k] for k in op.inputs)
-        if op.name in sources:
+        if op.name in sources or (kind == "irreps_scale" and op.name in products):
             values[op.name] = inputs[0]
             continue
         if kind == "axial_product":
@@ -343,7 +353,10 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
                 tp = module(factory, name=name, attribute=True)
                 source = gathers.get(sources.get(op.inputs[0]))
                 python_index = bindings is not None and args[0].irrep.startswith("irreps:")
-                return call(product_sum, (tp, *nodes, *sums[products[op.name]], source), {"python_index": python_index})
+                options = {"python_index": python_index}
+                if op.name in product_gates:
+                    options["post_scale"] = values[product_gates[op.name]]
+                return call(product_sum, (tp, *nodes, *sums[products[op.name]], source), options)
             if (not attribute and channels and (kind == "channel_product" or
                     kind == "irreps_channelwise" and literal["mode"] == "uuu")):
                 from ..equivariant.product_sum import analytic_paths, channel_product

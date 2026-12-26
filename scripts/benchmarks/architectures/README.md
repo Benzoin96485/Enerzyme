@@ -303,6 +303,41 @@ To isolate amplification by the factor $2E$ in the derivative of the first loss 
 
 A separate comparison included `products`. For NequIP-M on the protein the single launch took 62.9 ms, grouping 41.8 ms. On 21-atom aspirin the same choices took 17.5 and 19.1 ms. [Calibrate](../../../docs/user_guide/operations/performance.rst) including scratch, startup and repeat checks on each target. No atom-count threshold from this table is compiled into a model.
 
+### CPU receiver contractions
+
+For a private channel-preserving product and receiver sum, `bmm` folds the neighbor and input-component indices into one matrix dimension. It reads the live coupling coefficients, packs uneven degrees, and recomputes scaled features in the pullback. See the [derivation and workspace limits](../../../docs/user_guide/operations/receiver_execution.rst#fuse-a-channel-product-and-its-receiver-sum-on-cpu). No accelerator package is needed for this route.
+
+Use the same NequIP and MACE checkouts and copied parameters as above. For the CPU series, use the six positions in `shear.npz` with lattice rows `[[6,.5,.2],[0,6,.6],[0,0,6]]`. These runs used Xeon Platinum 8260, PyTorch 2.13.0, e3nn 0.6.0 and one OpenBLAS thread. For example,
+
+```bash
+export OPENBLAS_NUM_THREADS=1
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+python -m scripts.benchmarks.architectures.bench_references aspirin.npz hcg.npz shear.npz \
+    --models nequip-s nequip-m mace --device cpu --dtype float32 --warmup 2 --repeats 5 \
+    --routes upstream recipe bmm --check-repeats
+export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4
+python -m scripts.benchmarks.architectures.bench_references shells/dhfr{1536,-box}.npz \
+    --models nequip-s mace --device cpu --dtype float32 --warmup 1 --repeats 4 \
+    --routes upstream recipe bmm --check-repeats --train --per-atom
+```
+
+Run both phases, adding or removing `--train --per-atom` together. Repeat the single-thread tests in FP64. The four-thread series also included aspirin, HcgC and `dhfr512` with all three networks. Each of the 62 settings compared energy, force and applicable parameter gradients against the publisher and ordinary recipe on the same fixed graph. No component exceeded $10^{-4}(1+|x_{\rm ref}|)$ in FP32 or $10^{-8}(1+|x_{\rm ref}|)$ in FP64, including repeat controls. The CPU schedule beat the publisher median in 52 settings. NequIP-S on aspirin and the six-atom cell was slower in the single-thread series. These are matched initialized weights, with no optimizer step or neighbor search in the timer.
+
+Selected FP32 medians in milliseconds. Each cell gives publisher / recipe / BMM. Training includes a backward pass through the forces.
+
+| System | Threads | Model | E + F | Training |
+| --- | ---: | --- | ---: | ---: |
+| HcgC, 545 atoms | 1 | NequIP-S | 273 / 250 / 225 | 710 / 706 / 653 |
+| HcgC | 1 | NequIP-M | 3,937 / 3,757 / 1,613 | 11,876 / 12,244 / 4,733 |
+| HcgC | 1 | MACE | 542 / 549 / 298 | 1,817 / 1,808 / 985 |
+| DHFR, 4,025 atoms | 4 | NequIP-S | 869 / 836 / 607 | 2,321 / 2,360 / 1,890 |
+| DHFR | 4 | NequIP-M | 11,224 / 10,982 / 4,506 | 33,582 / 33,511 / 14,240 |
+| DHFR | 4 | MACE | 1,729 / 1,753 / 1,049 | 5,548 / 5,643 / 3,203 |
+| Periodic box, 23,558 atoms | 4 | NequIP-S | 5,235 / 5,092 / 3,845 | 14,631 / 14,894 / 12,004 |
+| Periodic box | 4 | MACE | 10,612 / 10,578 / 5,973 | 34,108 / 34,120 / 19,569 |
+
+Measure memory in a fresh process per model, route and phase. We sampled Linux `getrusage(RUSAGE_SELF).ru_maxrss` after the first complete call, including imports and setup in the high-water mark. On the box, the three MACE peaks in MiB were 13,196 / 17,746 / 11,599 for E + F and 29,540 / 33,931 / 30,699 for training. NequIP-S training used 20,989 / 22,542 / 24,433 MiB. Faster execution can cost more host memory. Check the deployment precision, shape, thread count and budget before selecting a schedule.
+
 ### Adjacent receivers
 
 For the follow-up, use the same eight inputs including `shear.npz` and
@@ -510,6 +545,20 @@ $3.82\times10^{-6}$, $7.16\times10^{-7}$ and $4.48\times10^{-8}$ for
 MD replay and $3.06\times10^{-5}$, $3.43\times10^{-6}$ and
 $5.03\times10^{-8}$ for compiled GGNN replay. The optimized publisher
 path retains a substantial advantage on this checkpoint.
+
+### EquFlashV2 on CPU
+
+The same receiver program applies to the published OAM weights. With the same 6 Å graph, use
+
+```bash
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m scripts.benchmarks.architectures.bench_periodic \
+    equflashv2-oam.pt flash-{Si,LiF,MgO}-1fs.npz --frames 50 --cells 1 2 \
+    --device cpu --schedule bmm --warmup 1 --repeats 2
+```
+
+Check the `bmm` and `joint` entries. Add `--train` with `--cells 1` to include the gradient of the sum of squared total energy, mean squared forces and mean squared symmetric stress. The focused experiment timed only these two routes in alternating order after one warmup. It used four paired steps per case, six with four threads. All ten intended sites ran per call. On one Xeon 8260 thread with PyTorch 2.13 and e3nn 0.5.6, joint / BMM median time ratios ranged from 3.32 to 3.91 on the three eight-atom cells and 4.51 to 5.18 on their 64-atom repeats for inference. Eight-atom training ratios were 4.07 to 5.29. A second PyTorch stack (2.5.1) and four-thread tests also saw improvements. Every tested output and training gradient met the FP32 component budget. Against the GGNN CPU reference with the naive polynomial backend at frames 0, 50 and 100 of each trajectory, maximum differences for BMM were $3.82\times10^{-6}$ eV, $2.21\times10^{-6}$ eV/Å and $4.10\times10^{-8}$ eV/Å³.
+
+We separately calibrated the full stress derivative with `calibrate_layers`, `stress=True`, `algebra=True`, `max_variants=1`, five paired repeats, a 2 GiB workspace ceiling and a horizon of 200 calls. Among even frames 0 through 48 we used one graph at each extreme edge count, or just one for constant counts. Frames 51, 63, 75, 87 and 99 had no role in selection. All 15 fresh poses selected the schedule and passed four alternating pairs against the ordinary path. Median speedups were 3.31× for Si inference (2.13, one thread), 3.78× for MgO inference (2.5.1, one thread), and 3.81× including force and stress backward for LiF (2.13, four threads). The largest estimated workspace at a LiF training site was 381 MiB, above the default 32 MiB. The speed ratios here compare two Enerzyme paths. The independent GPU comparison with compiled GGNN still shows a gap.
 
 ### Receiver tiles with periodic stress
 

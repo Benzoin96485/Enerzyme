@@ -515,6 +515,7 @@ def _channel_choice(reference, budget, schedule, *, cuda):
 
     rule = "channel_products" if schedule == "joint" else schedule + "_channel_products"
     sites, code = [], []
+    gated = False
 
     def channel_node(n):
         if schedule == "bmm":
@@ -537,13 +538,15 @@ def _channel_choice(reference, budget, schedule, *, cuda):
         for n in graph.nodes:
             if channel_node(n):
                 n.kwargs = dict(n.kwargs, budget=budget)
+                gated |= "post_scale" in n.kwargs
                 if n.target is product_sum or schedule == "direct":
                     n.kwargs = dict(n.kwargs, schedule=schedule)
                 sites.append(f"block{index}.{n.name}:{rule}")
         code.append(replace(block, fn=fx.GraphModule(block.fn, graph)))
     if not sites:
         return
-    key = sha256((reference.key["graph_id"] + f"/{rule}/v1").encode()).hexdigest()
+    version = "v2" if gated else "v1"
+    key = sha256((reference.key["graph_id"] + f"/{rule}/{version}").encode()).hexdigest()
     return replace(reference, blocks=tuple(code), node_local=False, edge_kernel=True,
                    key=dict(graph_id=key, operations=[rule], sites=sites))
 

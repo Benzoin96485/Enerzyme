@@ -276,11 +276,11 @@ def test_only_private_products_and_gathers_can_move(end):
         Op(("left",), end, ("x",)), Op(("m",), "irreps_tp", ("left", "y", "w")),
         Op(("z",), "sum_" + end, ("m",)),
     ])
-    assert _product_sums(program) == ({"m": "sum_" + end}, {"left": end})
+    assert _product_sums(program) == ({"m": "sum_" + end}, {"left": end}, {})
     program.returns += ("left",)
-    assert _product_sums(program) == ({"m": "sum_" + end}, {})
+    assert _product_sums(program) == ({"m": "sum_" + end}, {}, {})
     program.returns += ("m",)
-    assert _product_sums(program) == ({}, {})
+    assert _product_sums(program) == ({}, {}, {})
 
 
 def test_literal_sum_preserves_empty_gradients_and_index_conventions():
@@ -469,6 +469,106 @@ def test_receiver_bmm_keeps_angular_paths_and_mixed_derivatives(gather, padded, 
             assert actual[0][2].count_nonzero() == 0
 
 
+def test_private_scalar_gate_must_dominate_product_and_apply_to_every_channel():
+    from enerzyme.models.mp.recipe.ir import Port
+
+    features = Op(("left",), "sender", ("x",))
+    product = Op(("message",), "irreps_tp", ("left", "y", "w"))
+    gate = Op(("g",), "linear", ("radial",))
+    scale = Op(("s",), "irreps_scale", ("message", "g"))
+    reduce = Op(("z",), "sum_receiver", ("s",))
+    program = SimpleNamespace(returns=("z",), ops=[features, gate, product, scale, reduce],
+                              ports={"s": Port("edge", "irreps:3x1o", 9), "g": Port("edge", "0e", 1)})
+    assert _product_sums(program) == (
+        {"message": "sum_receiver", "s": "sum_receiver"}, {"left": "sender"}, {"message": "g"},
+    )
+    for extra in ("message", "s"):
+        program.returns = ("z", extra)
+        assert _product_sums(program) == ({}, {}, {})
+    program.returns = ("z",)
+    program.ops = [features, product, gate, scale, reduce]
+    assert _product_sums(program) == ({}, {}, {})
+    program.ops = [features, gate, product, scale, reduce]
+    program.ports["g"] = Port("edge", "0e", 3)
+    assert _product_sums(program) == ({}, {}, {})
+
+
+def test_bound_scalar_gate_shared_by_spherical_gate_and_two_reductions():
+    from enerzyme.models.mp.recipe.ir import Port, Program
+    from enerzyme.models.mp.recipe.lower import lower
+
+    # One window is both the radial weight and the post-scale. A separate
+    # spherical gate and two products all read it through the same FX node.
+    scalar = Port("edge", "0e", 1)
+    packed = Port("edge", "irreps:1x0e", 1)
+    spherical = Port("edge", "sphc", 3)
+    ports = dict(x=Port("node", packed.irrep, 1), rbf=scalar, window=scalar, source=packed,
+                 sphc=spherical, gated=spherical)
+    rows = [Op(("gated",), "sphc_gate", ("sphc", "window"), (1,)), Op(("source",), "sender", ("x",))]
+    bindings = {"gated": "repeats"}
+    for endpoint in ("sender", "receiver"):
+        name, scale = "tp_" + endpoint, "scaled_" + endpoint
+        rows.extend([Op((name,), "irreps_tp", ("source", "rbf", "window"), "1x0e"),
+                     Op((scale,), "irreps_scale", (name, "window")), Op((endpoint,), "sum_" + endpoint, (scale,))])
+        ports[name] = ports[scale] = packed
+        ports[endpoint] = ports["x"]
+        bindings[name] = "tp"
+    program = Program(ports, rows, ("gated", "sender", "receiver"), 5.)
+    tp = o3.TensorProduct("0e", "0e", "0e", [(0, 0, 0, "uvu", True)], shared_weights=False).double()
+    owner = SimpleNamespace(tp=tp, repeats=torch.tensor([3]))
+    window = torch.tensor([[0.], [.5], [-1.], [2.]], dtype=torch.double, requires_grad=True)
+    i, j = torch.tensor([0, 1, 0, 1]), torch.tensor([2, 1, 1, 2])
+
+    def run(optimize):
+        fn = lower(program, ("sphc",), optimize, bindings=bindings)
+        out = fn(owner, window + 1, window, window[:3], (window.expand(-1, 3),), i, j, 3)
+        grad, = torch.autograd.grad(sum(t.square().sum() for t in out), window, create_graph=True)
+        return out, grad, torch.autograd.grad(grad.sum(), window)
+
+    expected = run(False)
+    with channel_product_kernels("bmm") as counts:
+        actual = run(True)
+    assert counts["executed"] == counts["attempts"] == 2
+    torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.parametrize("device,schedule", [("cpu", "bmm"), pytest.param("cuda", "joint", marks=CUDA)])
+def test_scalar_gate_on_output_is_differentiable_at_zero_and_literal_on_refusal(device, schedule):
+    torch.manual_seed(419)
+    dtype = torch.double if device == "cpu" else torch.float32
+    tp = _mixed().to(device, dtype).train()
+    x, y, w = [a.to(dtype) for a in _inputs(tp, 6, device, gather=True)]
+    g = torch.tensor([0., -.25, 1., 2., 0., .5], dtype=dtype, device=device)[:, None].requires_grad_()
+    i = torch.tensor([0, 1, 0, 2, 1, 0], device=device)
+    j = torch.tensor([1, 3, 3, 1, 2, 0], device=device)
+    delta = torch.randn(3, tp.irreps_out.dim, device=device, dtype=dtype, requires_grad=True)
+
+    def check(out):
+        grad = torch.autograd.grad(out, (x, y, w, g), delta, create_graph=True)
+        h = torch.autograd.grad(sum(r.square().mean() for r in grad), (x, y, w, g, delta))
+        return out, grad, h
+
+    literal = scatter_sum(tp(x[j], y, w) * g, i, 3)
+    ref = check(literal)
+    assert ref[1][-1][0].abs() > 0
+
+    def call():
+        return ops.product_sum(tp, x, y, w, i, 3, j, post_scale=g)
+
+    if device == "cpu":
+        with channel_product_kernels("joint") as declined:
+            torch.testing.assert_close(call(), literal, atol=0., rtol=0.)
+        assert declined["attempts"] == 1 and declined["executed"] == 0
+    with channel_product_kernels(schedule) as counts:
+        actual = check(call())
+        assert counts["executed"] == counts["attempts"] == 1
+        with tp.register_forward_hook(lambda m, args, out: out + 1):
+            torch.testing.assert_close(call(), scatter_sum(tp(x[j], y, w) * g, i, 3))
+        assert counts["executed"] == 1
+    tol = 1.e-10 if device == "cpu" else 1.e-4
+    torch.testing.assert_close(actual, ref, atol=tol, rtol=tol)
+
+
 def test_receiver_bmm_declines_padding_hooks_and_override():
     tp = _mixed().eval()
     args = _inputs(tp, 6, "cpu")
@@ -485,6 +585,80 @@ def test_receiver_bmm_declines_padding_hooks_and_override():
         empty = ops.product_sum(tp, *(a[:0] for a in args), i[:0], 3)
         assert not empty.requires_grad and not empty.count_nonzero()
         assert not hits["executed"]
+
+
+def test_shared_and_paired_row_kernels_cannot_bypass_a_receiver_sum():
+    i = torch.tensor([1, 0, 0, 1])
+    for shared, schedule in ((True, "joint"), (False, "bmm")):
+        tp = o3.TensorProduct("0e", "0e", "0e", [(0, 0, 0, "uuu", True)], shared_weights=shared)
+        x, y, w = _inputs(tp, 4, "cpu")
+        if shared:
+            w = None
+        with patch.object(ops, "_layout", side_effect=AssertionError), channel_product_kernels(schedule) as hits:
+            z = ops.product_sum(tp, x, y, w, i, 2)
+        assert hits["attempts"] == 1 and hits["executed"] == 0
+        torch.testing.assert_close(z, scatter_sum(tp(x, y, w), i, 2))
+
+
+def test_receiver_bmm_padding_never_reads_a_nonfinite_unused_source():
+    tp = o3.TensorProduct("0e", "0e", "0e", [(0, 0, 0, "uvu", True)], shared_weights=False)
+    x = torch.tensor([[float("nan")], [1.], [2.]], requires_grad=True)
+    i, j = torch.tensor([0, 1, 0, 1, 0]), torch.tensor([1, 2, 1, 2, 1])
+    y = torch.ones(5, 1)
+    with channel_product_kernels("bmm") as hits:
+        out = ops.product_sum(tp, x, y, y, i, 3, j, post_scale=y)
+    assert hits["attempts"] == 1 and hits["executed"] == 0
+    torch.testing.assert_close(out, x.new_tensor([[3.], [4.], [0.]]))
+    grad, = torch.autograd.grad(out.sum(), x)
+    torch.testing.assert_close(grad, x.new_tensor([[0.], [3.], [2.]]))
+
+
+def test_gated_bmm_accounts_for_workspace_and_reads_live_angular_coefficients():
+    torch.manual_seed(182)
+    tp = _mixed().double()
+    x, y, w = [a.double() for a in _inputs(tp, 6, "cpu")]
+    g = torch.randn(6, 1, dtype=y.dtype, requires_grad=True)
+    i = torch.tensor([1, 1, 0, 1, 0, 0])
+    table = next(v for k, v in tp.named_buffers() if "_w3j_" in k)
+
+    def run(gate, budget):
+        return ops.product_sum(tp, x, y, w, i, 2, post_scale=gate, budget=budget, schedule="bmm")
+
+    with channel_product_kernels("bmm") as hits, patch("enerzyme.models.mp.fusion_cost.backend_workspace") as record:
+        run(None, 2**24)
+        plain = record.call_args.args[1]
+        table.normal_()
+        literal = scatter_sum(tp(x, y, w) * g, i, 2)
+        torch.testing.assert_close(run(g, plain), literal, atol=0., rtol=0.)
+        gated = record.call_args.args[1]
+        assert gated == plain + 3 * y.numel() * y.element_size()
+        assert hits["executed"] == 1
+        torch.testing.assert_close(run(g, gated), literal, atol=1.e-11, rtol=1.e-11)
+        assert hits["executed"] == 2
+        # A learned angular coefficient must not be detached or frozen by
+        # the layout cache. Its mixed derivative with the gate is observable.
+        table.requires_grad_()
+        out = run(g, gated)
+        assert hits["executed"] == 2
+        grad, = torch.autograd.grad(out.sum(), table, create_graph=True)
+        mixed, = torch.autograd.grad(grad.square().sum(), g)
+        assert torch.isfinite(mixed).all() and mixed.abs().sum() > 0
+
+
+@pytest.mark.parametrize("pattern", [[32] * 8, [4097, 0, 1, 0, 0, 3, 2, 0]])
+def test_receiver_bmm_large_plans_preserve_width_and_only_retain_the_winning_split(pattern):
+    # Repeating a degree histogram multiplies every cost by the same factor.
+    counts = torch.tensor(pattern)
+    copies = 8192
+    width, blocks = ops._bmm_rows(counts, 64, 256)
+    large = counts.repeat(copies)
+    chosen, split = ops._bmm_rows(large, 64, 256)
+    assert chosen == width
+    if blocks is None:
+        assert split is None and chosen == 32
+    else:
+        assert torch.equal(split, blocks.repeat(copies))
+        assert split.untyped_storage().nbytes() == large.numel() * large.element_size()
 
 
 def test_receiver_bmm_splits_hubs_without_dropping_edges_or_isolated_rows():

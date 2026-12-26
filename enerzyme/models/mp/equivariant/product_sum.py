@@ -203,16 +203,27 @@ def _bmm_rows(counts, packed, output):
     longest = int(counts.max())
     # Keep unsplit rows as the first choice, including isolated atoms.
     widths = counts.new_tensor([longest, *(1 << j for j in range(1, (longest - 1).bit_length()))])
-    blocks = (counts[None, :] + widths[:, None] - 1) // widths[:, None]
-    blocks[0] = 1
-    rows = blocks.sum(1)
+    # Plan before the workspace check. Above 2 MiB of int64 block counts,
+    # score one width at a time and rebuild only the winning split.
+    if len(counts) * len(widths) > 2**18:
+        blocks = None
+        rows = counts.new_empty(len(widths))
+        for k, width in enumerate(widths[1:], 1):
+            rows[k] = ((counts + (width - 1)) // width).sum()
+    else:
+        blocks = (counts[None, :] + (widths[:, None] - 1)) // widths[:, None]
+        rows = blocks.sum(1)
+    rows[0] = len(counts)
     slots = rows * widths
     # With split rows we must materialize an extra row per partial sum.
     cost = slots * packed
     cost[1:] += rows[1:] * output
     cost.masked_fill_(slots > 2 * counts.sum(), torch.iinfo(cost.dtype).max)
     best = int(cost.argmin())
-    return int(widths[best]), blocks[best] if best else None
+    if not best:
+        return longest, None
+    degree = int(widths[best])
+    return degree, (counts + (degree - 1)) // degree if blocks is None else blocks[best]
 
 
 def _bmm_edges(index, degree, counts, blocks):
@@ -227,7 +238,7 @@ def _bmm_edges(index, degree, counts, blocks):
     return offsets.index_select(0, index) + ranks
 
 
-def _receiver_bmm(tp, x, y, w, index, n, source, budget, plan):
+def _receiver_bmm(tp, x, y, w, index, n, source, budget, plan, post_scale):
     """Pack CPU receiver rows with at most one extra slot per edge on average."""
     if plan is None or plan.order is not None or type(n) is not int or n > 2 * len(w):
         return
@@ -252,13 +263,21 @@ def _receiver_bmm(tp, x, y, w, index, n, source, budget, plan):
         if blocks is not None:
             elements += 3 * n * plan.output
         elements += 2 * (plan.base.numel() + plan.positions.numel())
+        if post_scale is not None:
+            elements += 3 * y.numel()
         size = elements * x.element_size() + 64 * slots
         backend_workspace("recipe_contractions", size)
         if size > budget:
             return
+    # Padding reads row zero with zero weight. A disconnected source may
+    # contain NaN or infinity, which would then leak into unrelated receivers.
+    if slots != len(w) and not torch.isfinite(x[0]).all():
+        return
     bank = _coefficients(plan, tp._compiled_main_left_right)
     if bank is None:
         return
+    if post_scale is not None:
+        y = y * post_scale
     if slots != len(w) or (index[1:] < index[:-1]).any():
         dest = _bmm_edges(index, degree, counts, blocks)
         if source is None:
@@ -293,7 +312,7 @@ def _receiver_bmm(tp, x, y, w, index, n, source, budget, plan):
     return x.new_zeros(n, plan.output).index_add_(0, receiver, result)
 
 
-def _accelerated(tp, x, y, w, index, n, source, budget, schedule):
+def _accelerated(tp, x, y, w, index, n, source, budget, schedule, post_scale):
     from e3nn import o3
 
     from .e3nn.dispatch import _GeneratedKernel
@@ -311,13 +330,20 @@ def _accelerated(tp, x, y, w, index, n, source, budget, schedule):
             or not len(w) or len(y) != len(w) or (source is None and len(x) != len(w))
             or (x.shape[1], y.shape[1], w.shape[1]) != (tp.irreps_in1.dim, tp.irreps_in2.dim, tp.weight_numel)):
         return
+    if post_scale is not None and (
+            post_scale.shape != (len(y), 1) or post_scale.device != y.device or post_scale.dtype != y.dtype):
+        return
     key = (tp.irreps_in1, tp.irreps_in2, tp.irreps_out, tuple(tp.instructions),
            tp._specialized_code, x.device)
     if schedule == "bmm":
-        return _receiver_bmm(tp, x, y, w, index, n, source, budget, _layout(*key, dtype=x.dtype))
+        # Paired paths can require a large channel permutation. The CPU
+        # reduction cannot use it, so decline before building the cache entry.
+        if not tp.instructions or tp.instructions[0].connection_mode != "uvu":
+            return
+        return _receiver_bmm(tp, x, y, w, index, n, source, budget, _layout(*key, dtype=x.dtype), post_scale)
     if torch.cuda.current_device() != x.device.index:
         with torch.cuda.device(x.device):
-            return _accelerated(tp, x, y, w, index, n, source, budget, schedule)
+            return _accelerated(tp, x, y, w, index, n, source, budget, schedule, post_scale)
     # An entry contains asynchronous host-to-device transfers. Avoid a
     # first-use race if another stream is constructing the same layout.
     if source is None and schedule in GATHER_SCHEDULES:
@@ -353,6 +379,8 @@ def _accelerated(tp, x, y, w, index, n, source, budget, schedule):
     if budget is not None:
         temporary = (3 if tp.training else 2) * elements
         temporary += 2 * layout.base.numel() + 2 * layout.positions.numel()
+        if post_scale is not None:
+            temporary += 3 * y.numel()
         if layout.order is not None:
             temporary += y.numel()
         if layout.x_order is not None:
@@ -371,13 +399,15 @@ def _accelerated(tp, x, y, w, index, n, source, budget, schedule):
         return
     bank = _coefficients(layout, tp._compiled_main_left_right)
     if bank is not None:
+        if post_scale is not None:
+            y = y * post_scale
         result = backend(x, y, w, index, n, layout, bank, source)
         if result is not None:
             _product_event(len(layout.launches), reordered=layout.x_order is not None, segmented=layout.segmented)
         return result
 
 
-def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, schedule):
+def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, schedule, post_scale=None):
     if torch.compiler.is_compiling():
         return
     planned = budget is not None
@@ -388,8 +418,13 @@ def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, s
     _product_event()
     portable = weights is None or (index is None and (not x.is_cuda or x.dtype != torch.float32))
     direct = schedule == "direct"
-    eligible = not bmm or (x.device.type == "cpu" and weights is not None)
-    if eligible and channel_kernel_enabled(x, tp.training, planned=planned, portable=portable or bmm):
+    # Shared weights use the row-local analytic kernel, which has no
+    # receiver reduction or source gather.
+    eligible = (not bmm or x.device.type == "cpu") and (index is None or weights is not None)
+    # Moving the scalar across the coupling changes rounding. Require
+    # explicit product opt-in or a calibrated candidate even in MD mode.
+    explicit = portable or bmm or (post_scale is not None and x.is_cuda)
+    if eligible and channel_kernel_enabled(x, tp.training, planned=planned, portable=explicit):
         rows = source
         if not direct and source is not None and python_index and source.dtype in (torch.int32, torch.int64):
             rows = torch.where(source < 0, source + len(x), source)
@@ -398,7 +433,7 @@ def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, s
             if result is not None:
                 _product_event(int(direct))
         else:
-            result = _accelerated(tp, x, y, weights, index, size, rows, budget, schedule)
+            result = _accelerated(tp, x, y, weights, index, size, rows, budget, schedule, post_scale)
         if result is not None:
             return result
     if planned:
@@ -407,14 +442,16 @@ def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, s
         declined("recipe_contractions")
 
 
-def product_sum(tp, x, y, weights, index, size, source=None, *, python_index=True, budget=None, schedule="joint"):
+def product_sum(tp, x, y, weights, index, size, source=None, *, python_index=True, budget=None, schedule="joint",
+                post_scale=None):
     """Keep the literal layer and sum for unsupported layouts and ordinary calls."""
-    result = _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, schedule)
+    result = _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, schedule, post_scale)
     if result is not None:
         return result
     if source is not None:
         x = x[source] if python_index else gather_sender(x, source)
-    return scatter_sum(tp(x, y, weights), index, size)
+    message = tp(x, y, weights)
+    return scatter_sum(message if post_scale is None else message * post_scale, index, size)
 
 
 class AnalyticPath(NamedTuple):

@@ -653,6 +653,9 @@ scratch space even when total memory usage falls. For example, the
 arrays with a smaller angular matrix. The memory budget must cover both
 the largest local requirement (``backend_workspace_bytes`` when present)
 and the measured increase in peak memory.
+On CPU, see :ref:`cpu-receiver-contraction` for a case where a live
+layout exceeds the static estimate and larger graphs benefit from
+more workspace. Time the whole step and check process memory separately.
 
 For a reproducible experiment with initialized weights, run the following
 from the checkout. The two holdout frames are timed after selection.
