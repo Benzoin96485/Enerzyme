@@ -563,6 +563,49 @@ neighbor list, ``requires_external_radius_graph`` also requires complete
 uncapped pairs through the specified radius. Inspect the real embedding
 and list builder before relying on that conditional result.
 
+Find the branch that changes the energy
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In ``weighted_paths.yaml`` the final tensor product already has a
+window. Trace the inputs of the earlier sum. With sender states
+:math:`x_j`, spherical harmonics :math:`Y_{\ell m}` and radial
+features :math:`b_{c\ell}`, the first environment is
+
+.. math::
+
+   h_{ic\ell m} = \sum_{j \in N(i)}
+   b_{c\ell}(r_{ij})\,x_{jc}\,Y_{\ell m}(\hat r_{ij}).
+
+Deleting an edge changes :math:`h_i`, which other edges can still read.
+The final gate suppresses only the disappearing edge's own message.
+
+To localize the effect, keep the positions on the inside of a crossing
+fixed. Delete both directed edges in one evaluation. In the other,
+leave the graph intact and zero the contribution of those two rows at
+one of the sums, including its derivative. Compare the force components.
+For each of three MD17 aspirin fits, take the maximum over 80 crossings
+at 5 Å, then the median over fits. In FP64 the difference was
+5.604 kcal/(mol Å) for the original network and also 5.604 when masking
+only the final message. Masking the first sum instead reduced it to
+:math:`1.48\times10^{-5}`. Masking both gave zero. This comparison uses
+finite offsets from the crossing. It isolates an observed mechanism.
+
+The following fixed intervention makes the earlier sum vanish smoothly.
+
+.. code-block:: yaml
+
+   - [inner, mul, rbf, window]
+   - [seed, degree_modulate, inner, atoms, angular]
+   - [environment, sum_receiver, seed]
+
+Keep the final gate. With the same weights and this change on every
+edge, the median maximum work residual fell from 1.447 to
+:math:`1.33\times10^{-13}` kcal/mol. Force MAE on 256 withheld frames
+increased from 7.25 to 12.97 kcal/(mol Å). Refit before drawing a
+conclusion about predictive accuracy. The
+:doc:`paired comparison <recipe_assessment>` checks training seeds and
+held-out IDs when available.
+
 Declaring the external list radius
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
