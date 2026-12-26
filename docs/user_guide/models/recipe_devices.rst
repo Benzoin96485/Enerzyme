@@ -720,15 +720,53 @@ For a concrete example take the 21-atom MD17 aspirin molecule. We used
 the two attention denominators, the two-hop recipe and the weighted
 paths. Each fit saw 32 held-out inputs, eight each from offsets
 0, 64, 128 and 192 in its evaluation split. We checked the gradients
-on these four batches with :math:`w_E=0.2,w_F=1`. On a single Xeon
-thread all 18 had zero repeat force gap. Three exceeded the scaled
-gradient budget of :math:`10^{-4}`. The worst original-pose force
-gap per fit ranged from :math:`3.97\times10^{-4}` to
-:math:`6.01\times10^{-4}` kcal/(mol Å). All 18 therefore exceeded
-the example absolute force limit. Their force MAEs against labels
-were 4.25 to 8.00 kcal/(mol Å). The tight numerical limit here
-tests a proposed implementation contract. Choose it separately from
-the accuracy needed for the application.
+on these four batches with :math:`w_E=0.2,w_F=1`. We matched the hashes of the
+parameters, trainable sets, ordered graphs and labels across four
+runs and checked the normalizations. The table counts checkpoints
+above :math:`10^{-4}` out of 18. The last two columns use a force
+norm in kcal/(mol Å) and a scaled parameter component respectively.
+
+.. list-table:: Budget violations at the original poses
+   :header-rows: 1
+
+   * - Target
+     - PyTorch
+     - Repeat force
+     - Force vs FP64
+     - Gradient vs FP64
+   * - Xeon, one thread
+     - 2.13.0
+     - 0
+     - 18
+     - 3
+   * - Xeon, one thread
+     - 2.5.1
+     - 0
+     - 18
+     - 3
+   * - V100
+     - 2.13.0
+     - 11
+     - 18
+     - 5
+   * - V100
+     - 2.5.1
+     - 7
+     - 18
+     - 5
+
+Across the 72 runs, the worst original-pose force norm per fit
+ranged from :math:`3.75\times10^{-4}` to :math:`6.05\times10^{-4}`.
+Dividing these same gaps by :math:`\sqrt{63}` gives component RMS
+errors below :math:`7.62\times10^{-5}`. A limit on RMS error would
+therefore answer a different question for every fit. Prespecify
+the norm with the budget. The FP64 force repeat drift stayed below
+:math:`4.7\times10^{-13}`. The force MAEs against labels were 4.25
+to 8.00 kcal/(mol Å).
+
+The same two exchange fits exceeded the gradient limit on all
+four targets. The other failures differed between CPU and GPU.
+No hardware ranking follows from a single round of repeats.
 
 Repeat the reference on the **same input** before interpreting a
 paired discrepancy. For example, a two-thread CPU run of Equiformer V3

@@ -239,6 +239,16 @@ One thread on a Xeon 8260, FP32, PyTorch 2.13.0 and 2.5.1. Each entry is the med
 
 All 36 comparisons passed. The largest absolute difference was $4.77\times10^{-7}$. The port was faster in 35, with the V3 aspirin forward run on 2.13 at 0.998×. This comparison includes implementation differences throughout the block.
 
+With `--device cuda --repeats 12` on a V100, using the same two PyTorch versions, inputs and seeds, all 36 cases passed and all 36 port medians were lower. The median ratio across all cases was 1.302×. The maximum absolute difference was $4.77\times10^{-7}$ across the observed quantities, including repeat checks.
+
+| Block | Forward | Feature VJP | Mixed loss |
+| --- | ---: | ---: | ---: |
+| eSCN | 1.480 | 1.455 | 1.335 |
+| EquiformerV2 | 1.210 | 1.367 | 1.226 |
+| EquiformerV3 | 1.078 | 1.203 | 1.125 |
+
+The port allocated less peak incremental GPU memory in 28 of 36 cases. The difference ranged from −154.41 to +64.45 MiB. These fixed-frame ratios exclude graph construction, rotation derivatives and the rest of the potential. They do not predict the speed of an entire training or MD step.
+
 **Contribution from CPU rotation changes alone.** A separate experiment kept the complete Enerzyme stack and restored the two earlier rotation routines. We compared the same 64-channel weights (seed 419), graphs and force losses in native and recipe execution. Ordered coefficient masks can use a dense row or column selection. With one resolution the fresh matrix product also makes concatenating an empty tensor unnecessary. The controls used both stacks on aspirin at $(\ell_{\max},m_{\max})=(2,2),(4,2)$ with one thread, and 2.13 on HcgC at $(2,2)$ with two threads. The V3 grid was enlarged to 10 by 10 at degree four. Across 34 cases that reached at least one change, 30 ran faster, median 1.012×, and all component checks passed. Of 26 cases without a hit, two V3 force-loss runs on HcgC exceeded the budget. Repeated calls on the same code also showed outliers there. Keep these controls separate from claims about rotation speed or accuracy.
 
 We isolated the V3 repeat error with the same HcgC graph, 545 atoms, 19,772 directed edges, total-energy loss, PyTorch 2.13 and two Xeon threads. Starting from matching inputs, the first differing output in two reduction traces was an `index_put` into a 545 by 3 coordinate gradient. Forcing deterministic algorithms only at those writes reduced four different force arrays to one. Doing so only for scatter and index addition, or only for embedding backward, left four.

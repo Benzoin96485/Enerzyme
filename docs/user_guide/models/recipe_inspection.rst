@@ -622,10 +622,41 @@ The following fixed intervention makes the earlier sum vanish smoothly.
 Keep the final gate. With the same weights and this change on every
 edge, the median maximum work residual fell from 1.447 to
 :math:`1.33\times10^{-13}` kcal/mol. Force MAE on 256 withheld frames
-increased from 7.25 to 12.97 kcal/(mol Å). Refit before drawing a
-conclusion about predictive accuracy. The
-:doc:`paired comparison <recipe_assessment>` checks training seeds and
-held-out IDs when available.
+increased from 7.25 to 12.97 kcal/(mol Å). That number measures how
+dependent the stored weights were on the removed signal.
+
+We then refit both 1,781-parameter programs for 3,000 AdamW updates
+per seed (2026, 2027, 2028), matching the initial tensors and minibatch
+order within each pair. The 256 evaluation structures had no training
+or validation IDs in common with the fits. We used the same 80 contact
+events and FP64 evaluation for both programs.
+
+.. list-table:: Effect of the inner window after refitting
+   :header-rows: 1
+
+   * - Measure
+     - Original median
+     - Windowed median
+     - Pairs improved
+   * - Maximum absolute work residual (kcal/mol)
+     - 1.581
+     - :math:`2.28\times10^{-13}`
+     - 3/3
+   * - Energy MAE per atom (kcal/mol)
+     - 0.174
+     - 0.130
+     - 2/3
+   * - Force MAE (kcal/(mol Å))
+     - 7.234
+     - 7.333
+     - 1/3
+
+The windowed networks passed a :math:`10^{-5}` kcal/mol work limit on
+these crossings. The three paired force MAE changes were −0.679, +0.032
+and +0.128 kcal/(mol Å). Their median differs from the difference of
+the two medians. Use :doc:`paired comparison <recipe_assessment>` to
+keep the seeds together. Three pairs on one molecule do not determine
+a ranking on new systems.
 
 Declaring the external list radius
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
