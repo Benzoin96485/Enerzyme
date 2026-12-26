@@ -20,7 +20,7 @@ from enerzyme.models.pipeline import build_model
 from enerzyme.models.presets import default_params
 
 NAMES = ("schnet", "painn", "equiformer")
-FIXED_GRAPH_MODELS = NAMES + ("xpainn",)
+FIXED_GRAPH_MODELS = NAMES + ("xpainn", "gemnet-t")
 
 
 def namespace(name):
@@ -56,6 +56,10 @@ def spk_model(name):
 
 
 def build(name, backend="recipe"):
+    if name == "gemnet-t":
+        from .gemnet_reference import build as build_gemnet
+
+        return build_gemnet(backend)
     params, layers = deepcopy(default_params(name))
     params.update(block_backend=backend)
     if name == "schnet":
@@ -155,6 +159,10 @@ def _force_forward(module, keep_graph, **bindings):
 
 def prepare(name, model, batch, training=False, *, api=False):
     """Supply a common discrete graph. Coordinate-dependent geometry stays inside the timed step."""
+    if name == "gemnet-t":
+        from .gemnet_reference import prepare as prepare_gemnet
+
+        return prepare_gemnet(model, batch, training, api=api)
     z = batch["Za"]
     i, j = batch["idx_i"], batch["idx_j"]
     seg = batch["batch_seg"]
@@ -236,6 +244,14 @@ def prepare(name, model, batch, training=False, *, api=False):
 
 
 def reference(name):
+    if name == "gemnet-t":
+        import os
+        from .gemnet_reference import reference as gemnet_reference
+
+        root = os.environ.get("GEMNET_PYTORCH_ROOT")
+        if not root:
+            raise ValueError("Set GEMNET_PYTORCH_ROOT to a local checkout of TUM-DAML/gemnet_pytorch.")
+        return gemnet_reference(root)
     if name == "xpainn":
         from xequinet.nn.model import XPaiNN
         from xequinet.utils.config import NetConfig
@@ -314,6 +330,10 @@ def _cast_one_hot(module, args):
 
 
 def transfer(name, ref, ours):
+    if name == "gemnet-t":
+        from .gemnet_reference import transfer as transfer_gemnet
+
+        return transfer_gemnet(ref, ours)
     if name == "xpainn":
         # Include the element table, fixed tensor products and masks.
         source = ref.state_dict()

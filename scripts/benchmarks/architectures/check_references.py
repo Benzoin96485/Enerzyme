@@ -81,7 +81,8 @@ def check(name, dtype, device, backend="recipe"):
     ours = build(name, backend).to(device=device, dtype=dtype)
     pullback = transfer(name, upstream, ours)
     result = dict(model=name, backend=backend, dtype=str(dtype), device=device)
-    for periodic in (False, True):
+    # TUM-DAML's GemNet-T molecular input contract has no image offsets.
+    for periodic in ((False,) if name == "gemnet-t" else (False, True)):
         key = "images" if periodic else "isolated"
         batch = graph(Z, R, cell=CELL if periodic else None, dtype=dtype, device=device)
         upstream.eval()
@@ -89,10 +90,10 @@ def check(name, dtype, device, backend="recipe"):
         e, f = prepare(name, upstream, batch, api=True)(batch["Ra"].requires_grad_())
         out = ours(dict(batch))
         diff = errors((e, f), (out["E"], out["Fa"]))
-        if name == "xpainn":
+        if name in ("xpainn", "gemnet-t"):
             energy, forces = prepare(name, upstream, batch)(batch["Ra"].detach().requires_grad_())
             if forces.requires_grad or not f.requires_grad:
-                raise RuntimeError("Expected higher derivatives only on the XequiNet API force path.")
+                raise RuntimeError("Expected higher derivatives only on the upstream API force path.")
             diff["frozen_vs_api"] = errors((e, f), (energy, forces))
         if name == "equiformer" and periodic:
             diff["replicas"] = errors(_expanded(upstream, dtype, device), (e, f))
@@ -128,7 +129,7 @@ if __name__ == "__main__":
         if args.atol is not None:
             worst = max(max(case["E"], case["Fa"], case["max_dloss"], case["force_only"]["max_dloss"],
                             *case.get("replicas", {}).values(), *case.get("frozen_vs_api", {}).values())
-                        for case in (row["isolated"], row["images"]))
+                        for case in (row[key] for key in ("isolated", "images") if key in row))
             row.update(atol=args.atol, passed=worst <= args.atol)
             passed &= row["passed"]
         print(json.dumps(row, allow_nan=False), flush=True)

@@ -144,6 +144,86 @@ The 23,558 atoms gave 1,194,232 to 1,194,332 directed image pairs. Each entry gi
 
 When the upstream calculation ran out of GPU memory, we checked its outputs separately with tensors saved on the host. There is no timing ratio against an out-of-memory result. The largest absolute force differences for the smaller tile were 4.8e−6, 3.7e−6 and 5.7e−5 in model units in table order. On a separate 2,489-atom protein-only graph with 104,030 pairs, the untiled steps took 20, 38 and 202 ms, with 934, 3,755 and 3,121 MiB incremental peaks. The protein-only graph and solvated box have different densities. These points illustrate resource use, without fitting a scaling exponent.
 
+## Ordered angular sums with GemNet-T
+
+Use a local [TUM-DAML checkout at a0164f7](https://github.com/TUM-DAML/gemnet_pytorch/tree/a0164f74217155232d39c35f0bb2c016bd3f44da) and its PyTorch dependencies for this optional comparison. The adapter reads the upstream configuration and fitted scales. The Enerzyme recipe has no dependency on that checkout.
+
+```bash
+export GEMNET_PYTORCH_ROOT=/path/to/gemnet_pytorch
+python -m pytest -q test/compatibility/test_gemnet_reference.py
+python -m scripts.benchmarks.architectures.bench_references \
+  aspirin.npz ala.npz catcher.npz hcg.npz --device cuda --models gemnet-t \
+  --routes upstream native recipe angular_bmm --seed 1931 --dtype float64 \
+  --match-basis-constants --warmup 4 --repeats 10 --check-repeats
+```
+
+Add ``--train --per-atom`` for a backward pass on $(E/N)^2+\operatorname{mean}_{ia}F_{ia}^2$.
+For the original FP32 implementations, use ``--dtype float32`` and remove ``--match-basis-constants``.
+All routes receive the same nonperiodic directed neighbor list. The upstream
+API receives precomputed discrete indices, including the triplet and swap
+tables. The local routes construct these tables inside the measured call.
+Geometry and force differentiation run inside each route. The model has
+four interaction blocks, a 5 Å cutoff and a conservative energy head.
+We copy the initialized upstream parameters and scales, shift the Z−1
+embedding rows and exchange sender and receiver columns at both concatenations.
+The same permutations map gradients back. Omitting the two exchanges on the
+six-atom control changes one force component by 2.23 even in FP64.
+
+The [upstream basis](https://github.com/TUM-DAML/gemnet_pytorch/blob/a0164f74217155232d39c35f0bb2c016bd3f44da/gemnet/model/layers/basis_utils.py#L14-L81)
+rounds spherical Bessel roots to FP32 before normalization. Merely converting
+the networks to double retains different constants. The matched comparison
+copies the radial prefactor, roots and normalizers on the local **comparison
+copy only**. Both sides retain their differentiable basis implementations.
+The production model is unchanged.
+
+The following medians in ms use a 32 GiB V100, PyTorch 2.13.0, matched FP64,
+one CPU thread, four warmups and ten interleaved measurements per route.
+Memory is incremental peak allocation in MiB for the three columns shown.
+Frozen runs compute energy and forces. Each angular run checks dispatch in
+all four blocks. The forced route isolates the operator choice.
+
+| Mode | Structure | Upstream | Native | Recipe | Angular BMM | Peak upstream / recipe / BMM |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Frozen | Aspirin | 53.49 | 40.71 | 40.08 | 43.69 | 56 / 94 / 43 |
+| Frozen | AcAla3 | 53.10 | 40.26 | 39.72 | 43.90 | 250 / 486 / 153 |
+| Frozen | Catcher | 58.00 | 61.88 | 61.04 | 43.82 | 1219 / 2424 / 678 |
+| Frozen | HcgC | 159.92 | 239.33 | 238.69 | 97.16 | 5712 / 12179 / 2983 |
+| Backward | Aspirin | 180.91 | 129.29 | 128.11 | 133.58 | 193 / 308 / 187 |
+| Backward | AcAla3 | 178.99 | 128.04 | 126.70 | 132.19 | 748 / 1454 / 677 |
+| Backward | Catcher | 208.00 | 200.54 | 198.91 | 134.92 | 3315 / 6966 / 2879 |
+| Backward | HcgC | 561.91 | OOM | OOM | 331.66 | 14903 / OOM / 12537 |
+
+The matched angular route passed the componentwise $10^{-8}(1+|x|)$
+test for energy, force and, in training, parameter gradients, including
+repeated calls across all 16 V100 comparisons on PyTorch 2.13.0 and 2.5.1.
+The median ratio of upstream to angular times was 1.35. The plain recipe
+was faster than the angular schedule on the two small molecules. These
+are fixed, initialized weights. CPU thread counts can affect the upstream
+initialization. Compare routes within a run and retain the reported input
+and parameter digests.
+
+**FP32 has a different outcome.** Across the two software stacks only
+8 of 20 jointly timed angular and upstream cases passed the full first-call
+and repeat checks at $10^{-4}(1+|x|)$. Four further backward cases on DHFR
+ran out of memory. In one FP32 run on DHFR plus 512 waters (4,025 atoms,
+8,710,684 triplets), the angular route took 370 ms using 13,627 MiB.
+The ordinary recipe ran out of memory. A force discrepancy against upstream
+prevents counting this as a validated FP32 speedup. A separate FP64 run
+using CPU storage for saved upstream tensors confirmed force agreement
+within $4.7\times10^{-11}$ on that input. Offloading supplies a correctness
+control only.
+
+For automatic dispatch see [the calibration example](../../../docs/user_guide/operations/performance.rst#measuring-angular-sums)
+and [the independent nine-operation network](../../../example/compiler/angle_sum.yaml).
+On that program and GemNet-T, 33 two-endpoint CPU and V100 profiles gave
+197 disjoint-from-calibration replays. The policy selected the contraction
+71 times. All 71 passed and had shorter median times than ordinary replay.
+Of the remaining 126, 28 had numerical discrepancies even with no schedule
+selected. The same structures recur across modes and software stacks.
+In the FP64 frozen GemNet-T HcgC run on PyTorch 2.13.0 the selected frames
+alone were 2.46 times faster at the median. Including both unselected frames
+gave a ratio of 1.54 for the sums of frame medians.
+
 ## Gated messages with residual updates
 
 Use the optional [XequiNet checkout](https://github.com/X1X1010/XequiNet/tree/23b902debc1d21b3443056d387df6b0674b26383) and its model dependencies. The external ``XPaiNN`` is instantiated first. Copy its complete state, including buffers, into the native and recipe implementations. The preset shares the publisher's embedding and other components. This checks the mapping, graph execution and derivatives using initialized tensors. It says nothing about the quality of a fitted potential. A private view of ``NegGradOut`` releases the derivative graph for the frozen ``upstream`` route. The ``api`` route preserves the publisher's flags. Both see identical shifts.

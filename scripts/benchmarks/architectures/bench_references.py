@@ -15,7 +15,7 @@ from enerzyme.certification.inputs import tensor_digest
 from enerzyme.models.mp.fusion import compile_layers
 from enerzyme.models.mp.nn.md_kernels import CHANNEL_SCHEDULES, channel_product_kernels
 from enerzyme.models.mp.calibration import _copy_model, _details
-from enerzyme.models.mp.fusion_cost import FusionPolicy
+from enerzyme.models.mp.fusion_cost import FusionPolicy, trace_fusions
 from enerzyme.models.mp.precision_identity import numerical_target
 from .references import FIXED_GRAPH_MODELS, NAMES, build, graph, prepare, read_frames, reference, transfer
 
@@ -23,6 +23,14 @@ from .references import FIXED_GRAPH_MODELS, NAMES, build, graph, prepare, read_f
 COUPLINGS = ("nequip-s", "nequip-m", "mace", "allegro")
 OPTIMIZED = ("oeq", "cueq")
 PRODUCTS = ("products", *(s for s in CHANNEL_SCHEDULES if s != "joint"))
+
+
+class _AngularTrial(FusionPolicy):
+    """Time a requested compiler candidate. Never create an accepted profile."""
+
+    def decide(self, hardware, workload, workspace, **kwargs):
+        wanted = workload.get("operations") == ["angular_bmm"]
+        return wanted and workspace <= self.workspace_bytes, "requested control", None
 
 
 def _adapter(name):
@@ -62,7 +70,7 @@ def _seed(name, seed):
     return 123 if name.startswith("nequip-") or name == "allegro" else 43
 
 
-def _models(name, routes, device, dtype, train, seed=None, *, allegro_lmax=1):
+def _models(name, routes, device, dtype, train, seed=None, *, allegro_lmax=1, match_basis=False):
     torch.manual_seed(43 if seed is None else seed)
     if name in COUPLINGS:
         ref, models = _couplings(name, routes, dtype, _seed(name, seed), allegro_lmax)
@@ -84,7 +92,13 @@ def _models(name, routes, device, dtype, train, seed=None, *, allegro_lmax=1):
         else:
             model = build(name, "native" if route == "native" else "recipe").to(device=device, dtype=dtype)
             pullback = transfer(name, ref, model)
+            if match_basis:
+                from .gemnet_reference import match_basis_constants
+
+                match_basis_constants(ref, model)
         options = None
+        if route == "angular_bmm":
+            options = _AngularTrial(algebra=True, max_variants=1, workspace_bytes=32 << 30)
         if route.startswith("tile"):
             count, _, retain = route[4:].partition("/")
             options = FusionPolicy(receiver_tile_edges=int(count),
@@ -126,6 +140,17 @@ def _runner(name, route, upstream, models, batch, per_atom=False, tile_schedule=
         out = net({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
         return finish(net, out["E"], out["Fa"])
 
+    if route == "angular_bmm":
+        def angular():
+            with trace_fusions() as events:
+                result = step()
+            chosen = [e for e in events if e["selected"] and e["workload"].get("operations") == ["angular_bmm"]]
+            if len(chosen) != 1:
+                raise RuntimeError("Angular BMM unavailable or declined for this graph.")
+            angular.events = dict(sites=chosen[0]["workload"]["sites"], workspace_bound=chosen[0]["workspace_bytes"])
+            return result
+
+        return angular, net, pullback
     if route in PRODUCTS or (route.startswith("tile") and tile_schedule):
         schedule = tile_schedule if route.startswith("tile") else ("joint" if route == "products" else route)
 
@@ -398,9 +423,12 @@ def main():
     parser.add_argument("data", nargs="+", type=Path, help="NPZ containing z, R (or r), optional fixed cell")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--models", nargs="+", choices=FIXED_GRAPH_MODELS + COUPLINGS, default=NAMES)
-    parser.add_argument("--routes", nargs="+", choices=("upstream", "api", "recipe", "native", *OPTIMIZED, *PRODUCTS),
+    parser.add_argument("--routes", nargs="+", choices=("upstream", "api", "recipe", "native",
+                                                        "angular_bmm", *OPTIMIZED, *PRODUCTS),
                         default=["upstream", "recipe"])
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
+    parser.add_argument("--match-basis-constants", action="store_true",
+                        help="FP64 GemNet-T diagnostic. Use the author's rounded constants on both sides.")
     parser.add_argument("--tile", action="append", default=[], metavar="EDGES[/KEEP]",
                         help="receiver edge budget and optional retained regions, e.g. 65536/0,2")
     parser.add_argument("--tile-schedule", choices=CHANNEL_SCHEDULES,
@@ -421,6 +449,10 @@ def main():
                         help="after publisher OOM use host storage to check outputs outside timing, starting with upstream")
     args = parser.parse_args()
     args.routes.extend("tile" + spec for spec in args.tile)
+    if "angular_bmm" in args.routes and args.models != ["gemnet-t"]:
+        parser.error("Only gemnet-t in this suite has a compatible angular_bilinear contraction.")
+    if args.match_basis_constants and (args.models != ["gemnet-t"] or args.dtype != "float64"):
+        parser.error("--match-basis-constants requires --models gemnet-t --dtype float64")
     if min(args.warmup, args.repeats) < 1 or min(args.frames) < 0:
         parser.error("Use positive counts and nonnegative frame indices.")
     if args.check_repeats and args.repeats < 2:
@@ -465,12 +497,15 @@ def main():
     device, dtype = torch.device(args.device), getattr(torch, args.dtype)
     target = numerical_target(device)
     for name in args.models:
-        nets = _models(name, args.routes, device, dtype, args.train, args.seed, allegro_lmax=args.allegro_lmax)
+        nets = _models(name, args.routes, device, dtype, args.train, args.seed, allegro_lmax=args.allegro_lmax,
+                       match_basis=args.match_basis_constants)
         weights = tensor_digest(nets[0].named_parameters())
         for path in args.data:
             with np.load(path, allow_pickle=False) as data:
                 z, positions, cell = read_frames(data)
             for frame in args.frames:
+                if cell is not None and name == "gemnet-t":
+                    parser.error("Use isolated molecular inputs for the GemNet-T reference.")
                 batch = graph(z, positions[frame], cell=cell, device=device, dtype=dtype)
                 if cell is not None and name in COUPLINGS:
                     batch["cell"] = batch["Ra"].new_tensor(cell)
@@ -479,6 +514,14 @@ def main():
                            parameters=weights, system=path.stem, frame=frame, atoms=len(z), edges=len(batch["idx_i"]),
                            periodic=cell is not None, image_adapter=cell is not None and name == "equiformer",
                            inputs=tensor_digest((k, v) for k, v in batch.items() if torch.is_tensor(v)))
+                if name == "gemnet-t":
+                    from .gemnet_reference import _indices
+
+                    indices = _indices(batch)
+                    row.update(active_edges=len(indices["id_a"]), triplets=len(indices["Kidx3"]),
+                               prepared_indices="upstream",
+                               basis_constants="matched" if args.match_basis_constants else "original")
+                    del indices
                 if name == "allegro":
                     row["lmax"] = args.allegro_lmax
                 if args.train:
