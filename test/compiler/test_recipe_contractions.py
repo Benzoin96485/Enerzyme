@@ -316,6 +316,30 @@ def test_serialization_and_compile(spec, tmp_path):
     state, loaded.blocks[0].fn, loaded.blocks[0].radial = torch.load(path, weights_only=False)
     loaded.load_state_dict(state, strict=True)
     torch.testing.assert_close(step(loaded, data), expected)
+    loaded.pre_sequence[0].train_only = True  # An active conditional prefix must retain the guard.
     with torch._dynamo.config.patch(capture_dynamic_output_shape_ops=True):
         traced = torch.compile(loaded, backend="eager", fullgraph=True)
         torch.testing.assert_close(step(traced, data), expected)
+        # The input shapes can stay fixed while the last neighbor
+        # disappears. A single dynamic adjoint cannot switch to grad=None.
+        empty = dict(data, Ra=torch.arange(33, dtype=torch.float64).reshape(11, 3) * 6.)
+        with pytest.raises(RuntimeError, match="empty short-range"):
+            step(traced, empty)
+        torch.testing.assert_close(step(traced, data), expected)
+
+
+def test_training_skips_unused_parameters_after_last_neighbor_leaves(spec):
+    net = network(spec)
+    model = torch.compile(net, backend="eager")
+    optimizer = torch.optim.AdamW(net.parameters(), lr=.02, weight_decay=.2)
+    data = inputs(11)
+    step(model, data)
+    optimizer.step()  # Nonzero moments would also move a parameter with zero grad.
+    empty = dict(data, Ra=torch.arange(33, dtype=torch.float64).reshape(11, 3) * 6.)
+    expected = step(net, empty)
+    unused = {k: v.detach().clone() for k, v in net.named_parameters() if v.grad is None}
+    assert "blocks.0.fn.op_projected.weight" in unused
+    torch.testing.assert_close(step(model, empty), expected)
+    optimizer.step()
+    for key, value in unused.items():
+        assert torch.equal(net.get_parameter(key), value)

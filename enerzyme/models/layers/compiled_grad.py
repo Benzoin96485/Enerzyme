@@ -41,7 +41,16 @@ def _compiler_backend():
         wrapper = InstructionTranslator.current_tx().output.compiler_fn
     except AttributeError:
         return None
-    return getattr(wrapper, "_torchdynamo_orig_backend", wrapper)
+    # Debug wrappers can be nested. In 2.5 they copy instance
+    # options but lose class attributes such as compiler_name.
+    from torch._dynamo.repro.after_dynamo import WrapBackendDebug
+
+    while isinstance(wrapper, WrapBackendDebug):
+        if hasattr(wrapper, "_torchdynamo_orig_backend"):
+            wrapper = wrapper._torchdynamo_orig_backend
+        else:
+            wrapper = wrapper._torchdynamo_orig_callable
+    return wrapper
 
 
 @torch.compiler.assume_constant_result
@@ -284,7 +293,23 @@ def compiled_forces_with_options(core, inputs, device, options):
 _SEPARATE_NONZERO = torch.__version__ < (2, 6)
 
 
-def _radius_selection(core, inputs):
+@torch.library.custom_op("enerzyme::training_edge_rows", mutates_args=())
+def _training_edge_rows(mask: Tensor) -> Tensor:
+    """Keep the nonempty check with the live selection across compiler backends."""
+    rows = torch.where(mask)[0]
+    if not rows.numel():
+        raise RuntimeError("An empty short-range graph can update unused parameters with fullgraph=True. "
+                           "Use ordinary torch.compile for training.")
+    return rows
+
+
+@_training_edge_rows.register_fake
+def _training_edge_rows_fake(mask):
+    length = torch.library.get_ctx().new_dynamic_size(min=1)
+    return mask.new_empty((length,), dtype=torch.long)
+
+
+def _radius_selection(core, inputs, *, require_rows=False):
     """Run only the discrete part of an unmodified distance and range prefix."""
     if len(core.pre_sequence) < 2:
         return None
@@ -292,25 +317,28 @@ def _radius_selection(core, inputs):
     if type(distance) is not DistanceLayer or type(ranges) is not RangeSeparationLayer:
         return None
     for layer in (distance, ranges):
-        if (layer.train_only or layer.eval_only or layer.test_only or layer.test_exclude or has_hooks(layer)
+        if ((layer.train_only and not layer.training) or (layer.eval_only and layer.training)
+                or (layer.test_only and not core.test_mode) or (layer.test_exclude and core.test_mode) or has_hooks(layer)
                 or "forward" in layer.__dict__ or "get_output" in layer.__dict__):
             return None
     if distance._name_mapping["Dij"] != ranges._name_mapping["Dij_lr"]:
         return None
-    with torch.no_grad():
-        fields = {k: inputs.get(distance._name_mapping[k]) for k in distance._input_fields}
-        geometry = distance.get_output(**fields)
-        if ranges.include_self:
-            if any(ranges._name_mapping[k] != distance._name_mapping[v] for k, v in (
-                ("Ra", "Ra"), ("idx_i_lr", "idx_i"), ("idx_j_lr", "idx_j"), ("vij_lr", "vij")
-            )):
-                return None
-            edges = ranges._edge_indices(
-                geometry["Dij"], fields["idx_i"], fields["idx_j"], geometry.get("vij"), fields["Ra"]
-            )
-        else:
-            edges = torch.where(geometry["Dij"] < ranges.cutoff_sr)[0]
-        return ranges, fields, geometry, edges
+    # Do not switch the trace's grad mode around a dynamic selection.
+    # A deferred size assertion can otherwise abort before the restore.
+    fields = {k: inputs.get(distance._name_mapping[k]) for k in distance._input_fields}
+    geometry = distance.get_output(**fields)
+    if ranges.include_self:
+        if any(ranges._name_mapping[k] != distance._name_mapping[v] for k, v in (
+            ("Ra", "Ra"), ("idx_i_lr", "idx_i"), ("idx_j_lr", "idx_j"), ("vij_lr", "vij")
+        )):
+            return None
+        edges = ranges._edge_indices(
+            geometry["Dij"], fields["idx_i"], fields["idx_j"], geometry.get("vij"), fields["Ra"]
+        )
+    else:
+        mask = geometry["Dij"] < ranges.cutoff_sr
+        edges = _training_edge_rows(mask) if require_rows else torch.where(mask)[0]
+    return ranges, fields, geometry, edges
 
 
 @torch.compiler.disable
@@ -319,7 +347,8 @@ def _prepare_radius_graph(core, inputs):
     if hasattr(core, "prepare_internal_topology"):
         with torch.no_grad():
             return None, core.prepare_internal_topology(_input_fields(inputs))
-    prepared = _radius_selection(core, inputs)
+    with torch.no_grad():
+        prepared = _radius_selection(core, inputs)
     if prepared is None:
         return None, None
     ranges, fields, geometry, edges = prepared
@@ -589,8 +618,18 @@ def forward_with_coordinate_gradients(core, inputs: Dict[str, Any], edges=None, 
 
     # PyTorch 2.5 cannot fake a nonzero result inside a VJP. This still
     # selects edges anew on each call. The energy recomputes live geometry.
-    if _SEPARATE_NONZERO and torch.compiler.is_compiling() and edges is None and topology is None:
-        prepared = _radius_selection(core, _input_fields(inputs))
+    # A single dynamic adjoint cannot switch between grad=None and
+    # a tensor. Inductor 2.5 can discard a standalone size assertion.
+    # A range that inserts missing self edges always covers every atom.
+    strict_rows = (core.training and torch.compiler.is_compiling() and compiling_fullgraph()
+                   and getattr(getattr(core, "requires", None), "edge_set", None) == "sr"
+                   and (hasattr(core, "recipe_plan") or hasattr(core, "block_recipe")))
+    if ((_SEPARATE_NONZERO or strict_rows) and torch.compiler.is_compiling()
+            and edges is None and topology is None):
+        prepared = _radius_selection(core, _input_fields(inputs), require_rows=strict_rows)
+        if strict_rows and prepared is None:
+            torch._assert(not any(isinstance(m, RangeSeparationLayer) for m in core.pre_sequence),
+                          "Use ordinary torch.compile for a custom range prefix in force training.")
         if prepared is not None:
             edges = prepared[-1]
     stages = [layer for layer in core.pre_sequence if active(layer)]

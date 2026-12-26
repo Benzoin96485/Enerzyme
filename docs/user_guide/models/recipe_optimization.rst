@@ -150,6 +150,64 @@ measures the calibration geometry. The ``holdout`` section reports decisions
 on separate frames. Changing the edge or triplet count of even one block
 can trigger fallback.
 
+How much search is worth paying for?
+-------------------------------------
+
+Three settings answer different questions. ``--max-variants`` limits
+the number of alternative graphs. ``--expected-calls`` sets the number
+of repeated calls over which each kernel can recover its startup cost.
+To limit the time spent finding kernels as well, give a fraction of
+the projected unoptimized workload.
+
+.. code-block:: bash
+
+   enerzyme calibrate --only schnet --block-backend recipe --algebra \
+       --mode train --atoms 32 --repeats 8 --max-variants 8 \
+       --expected-calls 500 --search-fraction 0.1 --out limited.json
+
+The soft limit here is the cost of 50 ordinary training steps. See
+:doc:`../operations/performance` for the stopping rule and a check of
+whether **all** calibration costs pay back on separate examples.
+
+When deterministic algorithms are required, a kernel that always
+declines that mode no longer consumes a graph slot. A CUDA program
+with external row weights and higher angular degrees can therefore
+try a polynomial contraction with just one slot. The live checks on
+device, dtype, graph, workspace and numerical agreement still apply.
+Use the same execution settings to build and replay the profile.
+
+For one small example, a SchNet training workload used four sets
+of MD17 aspirin frames on a single Xeon Platinum 8260 thread with
+PyTorch 2.5.1 and 2.13.0. At 500 planned steps, the first candidate
+fit a 10% allowance in all eight runs. The search actually consumed
+10.85–11.38% of the projected work including controls and confirmation.
+Independent test timings put the break-even point at 279–304 steps.
+A search over all eight candidates took 1,410–1,577 steps to break
+even. This is an example of a short horizon. Re-estimate on the
+target workload, especially after changing the batch size.
+
+When the last edge disappears
+-------------------------------
+
+For force training on changing neighbor lists, use ordinary
+``torch.compile(model)`` if you use TorchDynamo. It can specialize
+outside the coordinate derivative. Suppose one step in an AdamW
+run has no active short-range pairs. A parameter used only by
+messages then has ``grad=None`` in the original program. A zero tensor
+in its place would allow weight decay or old momentum to move that
+parameter even with identical energies and forces.
+
+A single ``fullgraph=True`` training graph cannot in general switch
+between those gradient structures. For short-range recipes with a
+standard distance and range prefix, joint full-graph training
+requires at least one selected edge. Switch to ordinary compilation
+if a batch can be empty. An explicit check inside the neighbor
+selection keeps this guard active even with backends that discard
+standalone shape assertions. The check covers only the primary
+short-range list. Additional filters or
+triplet paths may empty independently. Include those cases in your
+training checks, including which parameters received a gradient.
+
 .. _recipe-neighbor-replay:
 
 Reusing a profile across neighbor lists

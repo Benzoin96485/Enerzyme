@@ -18,6 +18,21 @@ def isolate_compiler_cache():
     torch.compiler.reset()
 
 
+def test_default_backend_is_recognized_through_dynamo_debug_wrappers(monkeypatch):
+    from enerzyme.models.layers.compiled_grad import using_inductor
+
+    def inspect(x):
+        return x + 1, using_inductor()
+
+    def passthrough(module, *args, **kwargs):
+        return module.forward
+
+    monkeypatch.setattr(torch._inductor, "compile", passthrough)
+    for backend in ("inductor", "eager", passthrough):
+        _, default = torch.compile(inspect, backend=backend, fullgraph=True)(torch.ones(1))
+        assert default is (backend == "inductor")
+
+
 def test_compiled_force_layer_keeps_hooks_added_after_first_call():
     from torch._dynamo.exc import TorchRuntimeError
     from enerzyme.models.layers.gradient import ForceLayer
