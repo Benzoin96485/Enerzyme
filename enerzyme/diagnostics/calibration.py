@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from contextlib import nullcontext
 import json
 import math
 from pathlib import Path
@@ -74,6 +75,23 @@ def _split_matches(args, keys):
     return matches
 
 
+def _radius_input(raw, *, md=False):
+    """Keep the real box used to build the image list, including partial PBC."""
+    from ..certification.inputs import _real, molecular_graph
+
+    if "cell" not in raw:
+        graph = molecular_graph(raw)
+        if md:
+            # ASE's cutoff calculator includes an empty box and three
+            # disabled flags for isolated structures.
+            graph.update(cell=graph["Ra"].new_zeros(3, 3), pbc=graph["Za"].new_zeros(3))
+        return graph
+    # The radius builder checked the lattice, PBC flags and their rank.
+    cell = _real(raw.pop("cell"), "cell")
+    pbc = torch.as_tensor(raw.pop("pbc"), device="cpu", dtype=torch.long)
+    return dict(molecular_graph(raw), cell=cell, pbc=pbc.expand(3).clone())
+
+
 def _dataset_batches(args, model, indices, dtype, targets, graph_hashes, *, source_ids=None):
     # Each CLI index is a batch start. Read in dataset order, collate
     # local indices on CPU, then transfer the complete graph once.
@@ -84,11 +102,18 @@ def _dataset_batches(args, model, indices, dtype, targets, graph_hashes, *, sour
     from .assessment import _periodic_graph
     from ..certification.inputs import molecular_graph
 
+    # Match ASE cutoff inputs even if the requested observable is just
+    # energy and forces. Only stress requires gradients on the box.
+    keep = size == 1 and args.graph_radius is not None
     graph_builder = _periodic_graph if args.stress else molecular_graph
+    if keep and not args.stress:
+        from functools import partial
+
+        graph_builder = partial(_radius_input, md=args.mode == "md")
     needs_cell = requires_cell(model)
     stream = frames(args.dataset, selected, False, with_labels=True, source_ids=source_ids,
                     graph_radius=args.graph_radius, stress=args.stress,
-                    allow_images=args.stress or not needs_cell)
+                    keep_cell=keep, allow_images=keep or not needs_cell)
     for index, data in stream:
         graph, labels = graph_and_labels(data, ("E", "Fa", "stress"), index, graph_builder, needs_cell=needs_cell)
         if graph_hashes is not None and index not in graph_hashes:
@@ -297,7 +322,8 @@ def main(argv=None):
     label_arguments(parser, stress=True)
     parser.add_argument("--core-params", type=json.loads, help="JSON overrides for a single named preset Core.")
     parser.add_argument("--block-backend", choices=("native", "recipe"), help="block implementation for --only")
-    parser.add_argument("--mode", choices=("train", "eval", "frozen"), default="frozen")
+    parser.add_argument("--mode", choices=("train", "eval", "frozen", "md"), default="frozen",
+                        help="md freezes weights and uses the default ASE inference kernels")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
     parser.add_argument("--reference", choices=("native", "float64"))
@@ -346,7 +372,10 @@ def main(argv=None):
     parser.add_argument("--workspace-mib", type=int, default=32)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
-    with execution(args.deterministic):
+    from ..models.mp.nn.md_kernels import md_inference_kernels
+
+    kernels = md_inference_kernels() if args.mode == "md" else nullcontext()
+    with execution(args.deterministic), kernels:
         try:
             return _run(parser, args)
         except ValueError as error:
@@ -529,7 +558,7 @@ def _run(parser, args):
             report["activation_std"] = args.activate_zero_matrices
             report.setdefault("activated_matrices", {})[name] = _activate_zero_matrices(model, args.activate_zero_matrices)
         model.to(device=args.device, dtype=dtype).train(args.mode == "train")
-        if args.mode == "frozen":
+        if args.mode in ("frozen", "md"):
             model.requires_grad_(False)
         validation = _validation_inputs(args, model, dtype, targets, graph_hashes)
         if args.auto_precision:

@@ -37,8 +37,11 @@ Shared Simulation keys
   the cell or periodic axes rebuild the periodic candidates. A positive skin
   reuses candidate pairs until an atom moves at least half the skin. The
   default of zero rebuilds a radius graph each frame when one is in use.
-- :code:`fused_kernels` — enables supported CUDA inference operators in the ASE
-  calculator (default ``true``). Set it to ``false`` for the native PyTorch path.
+- :code:`fused_kernels` — enables supported inference operators in the ASE
+  calculator (default ``true``). This includes measured CPU contractions
+  when a compatible profile is installed. Set it to ``false`` to disable
+  the MD kernels. For the ordinary control also omit ``fuse_layers``
+  and explicit layer-specific optimizations.
 - :code:`idx_start_from` — 1 (1-based) or 0 (0-based) for constraints and scans
 - :code:`Hartree_in_E` — optional override for one Hartree in the energy unit
   after inverse transforms (1 for Hartree, about 27.211386 for eV).
@@ -66,8 +69,21 @@ Without a bond list, ``water_oxygen_mask(atoms)`` estimates connectivity
 using ASE van der Waals radii and the periodic cell. Inspect the assignment
 once and keep it fixed throughout MD. Recomputing it at every step can
 introduce energy jumps. Use a cutoff list covering at least 5 Å for Flash
-or 6 Å for Standard with the default presets. Set ``atoms.info["spin"]``
-to the multiplicity when calling the ASE calculator directly.
+or 6 Å for Standard with the default presets.
+
+When calling ``ASECalculator`` directly, set ``atoms.info["spin"]`` or
+``atoms.info["multiplicity"]`` to the positive integer multiplicity
+:math:`M`. If both are present, their values must agree. The default
+is 1. A triplet therefore uses ``atoms.info["multiplicity"] = 3`` and
+the internal graph has ``S=2``. Earlier versions used ``S=-1`` when
+``spin`` was absent. Recheck spin-sensitive results obtained with
+that default. The simulation configuration supplies the multiplicity
+and charge of the starting structures.
+
+With one internal calculator, a force request also caches the energy
+for the same pose. Changing the charge or multiplicity invalidates
+the cached prediction even when no atom moved. For a measured policy,
+see :ref:`calibrate-ase`.
 
 For ViSNet-LSRM or E2Former-LSR trained with ``fragment_mode: precomputed``,
 supply one integer fragment label per atom in the ASE array ``cluster_ids``

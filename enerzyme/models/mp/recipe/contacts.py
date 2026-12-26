@@ -257,7 +257,7 @@ def _input_resolution(model, events, states, cell, cutoff):
     from ..fusion import direct_range
     from .precision_report import _format
 
-    prefix = direct_range(model)
+    prefix = direct_range(model, allow_added_self=True)
     if prefix is None or prefix[1].cutoff_sr != cutoff:
         return None
     try:

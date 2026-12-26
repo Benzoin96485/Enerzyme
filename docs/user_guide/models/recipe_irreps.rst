@@ -609,3 +609,59 @@ learned weight per path and channel. Its output follows the requested
 type order. A single ``0e`` output can feed a scalar map directly.
 Use ``{out: [0e, 1o], path_channel_coupling: false}`` in place of the
 list to share each path weight across its channels.
+
+.. _indexed-environments:
+
+Build a message from both endpoint environments
+------------------------------------------------
+
+A bond can see the surroundings of both of its atoms. The following
+standalone program needs no named Core. It uses one set of edge features
+twice, first to describe the local environment and then to pass a message.
+
+.. literalinclude:: ../../../example/compiler/indexed_channels.yaml
+   :language: yaml
+
+Write :math:`e=(i,j)` for a directed edge with receiver :math:`i` and
+sender :math:`j`. The embedding supplies atom channels :math:`x` and
+radial features :math:`b`. The radial MLP produces three coefficients
+per channel, one for each degree :math:`\ell=0,1,2`. With the window
+:math:`w` and harmonics :math:`Y`, the first five rows compute
+
+.. math::
+
+   X_{ij,u}^{\ell m}
+   =w(r_{ij})\,\mathrm{MLP}(b_{ij})_{u\ell}\,x_{ju}\,
+     Y_{\ell m}(\hat r_{ij}), \qquad
+   D_{iu}^{\ell m} = \tfrac14\sum_j X_{ij,u}^{\ell m} .
+
+The sum and scaling produce one environment :math:`D_i` per atom.
+The fixed quarter here is a design choice. No division by the changing
+neighbor count is required. The two ``channel_product`` rows have
+independent learned coefficients :math:`\theta^{(q)}_{p,u}` per coupling
+path :math:`p` and channel :math:`u`. For each allowed output degree,
+write the contraction as
+
+.. math::
+
+   \mathcal C_q(A,B)_{u}^{LM} =
+   \sum_{p=(\ell_1,\ell_2,L)}
+   \theta^{(q)}_{p,u}\,s_p\sum_{m,n}
+   C^{LM}_{\ell_1m,\ell_2n} A_u^{\ell_1m} B_u^{\ell_2n} .
+
+Here :math:`s_p` includes path normalization. The first product
+retains ``0e``, ``1o`` and ``2e``. The second returns an even scalar.
+
+.. math::
+
+   U_{ij} = \mathcal C_1(X_{ij},D_j),\qquad
+   m_{ij} = \mathcal C_2(U_{ij},D_i)^{00},\qquad
+   x'_i=x_i+W\sum_j m_{ij}.
+
+To make a controlled change, remove the sender coupling and feed
+``edge`` directly into the remaining product. Remove the unused
+``source`` row as well. This preserves the output type and changes
+the information transmitted by each edge. It also changes the parameter
+set, so compare new fits. To test an implementation change at fixed
+weights, leave the source untouched and compare the
+:ref:`two contraction orders <shared-endpoint-cg>`.

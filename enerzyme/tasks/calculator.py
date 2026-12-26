@@ -10,6 +10,7 @@ import torch
 from ase.calculators.calculator import Calculator, all_changes
 from ase import units
 from ase.units import Bohr, Hartree
+from ..data.datatype import ase_multiplicity
 from ..data.transform import Transform
 from ..data.neighbor_list import CachedCutoffNeighborList, cutoff_neighbor_list, full_neighbor_list
 from ..models.layers.gradient import molecular_dynamics_output
@@ -184,8 +185,9 @@ class ASECalculator(Calculator):
 
     def freeze_inference_weights(self):
         """Disable parameter gradients for a model owned by a molecular simulation."""
+        policy = getattr(getattr(self.model, "layer_plan", None), "policy", None)
         if self.model is not None and self.uncertainty_calculator_config is None and (
-                self.md_edge_limit or molecular_pair_cutoff(self.model) is not None):
+                self.md_edge_limit or molecular_pair_cutoff(self.model) is not None or getattr(policy, "md_inference", False)):
             self.model.requires_grad_(False)
 
     def _calculate_UDD(self, output: Dict[str, Any], A: float, B: float) -> Dict[str, Any]:
@@ -241,6 +243,14 @@ class ASECalculator(Calculator):
 
     def check_state(self, atoms, tol=1e-15):
         changes = super().check_state(atoms, tol)
+        # ASE does not compare atoms.info. In particular, changing the
+        # electronic state can change both energy and forces at fixed Ra.
+        if self.use_internal_calculator and self.atoms is not None and self.results:
+            old, new = self.atoms.info, atoms.info
+            # Missing charge can mean the sum of Q_init_a, distinct from zero.
+            if (ase_multiplicity(old) != ase_multiplicity(new)
+                    or not np.array_equal(old.get("charge"), new.get("charge"))):
+                changes.append("electronic_state")
         # ASE compares standard arrays only. A different partition can
         # change the energy even at fixed coordinates.
         for field in ("cluster_ids", "hoh_o_mask"):
@@ -264,7 +274,7 @@ class ASECalculator(Calculator):
         charge = atoms.info.get("charge", 0)
         if initial is not None and "charge" not in atoms.info:
             charge = initial.sum(dtype=np.float64)
-        spin = atoms.info.get("spin", 0) - 1
+        spin = ase_multiplicity(atoms.info) - 1
         if (self.neighbor_list_type in ("full", "full_pairs") and not atoms.pbc.any()
                 and np.isscalar(charge) and np.isscalar(spin)):
             net_input = self._molecular_input(atoms, charge, spin)
@@ -391,8 +401,9 @@ class ASECalculator(Calculator):
                     or module._global_backward_hooks or module._global_backward_pre_hooks
                     or has_module_hooks(self.model)):
                 edge_limit = 0
-        with md_inference_kernels(edge_limit=edge_limit, enabled=self.use_fused_kernels and not self.model.training
-                                  and net_input["Ra"].is_cuda):
+        # Individual kernels check their supported devices. Disabling the
+        # context on CPU would also veto measured portable contractions.
+        with md_inference_kernels(edge_limit=edge_limit, enabled=self.use_fused_kernels and not self.model.training):
             mean_forces = self.uncertainty_calculator_config is None and (
                 self.transform is None or type(self.transform) is Transform
             )
@@ -434,9 +445,17 @@ class ASECalculator(Calculator):
 
     def calculate(self, atoms=None, properties=["energy", "forces", "dipole", "charges"], system_changes=all_changes) -> None:
         Calculator.calculate(self, atoms, properties, system_changes)
+        # Direct calculate() calls bypass ASE's get_property invalidation.
+        # Do not retain unrequested properties from the previous state.
+        if system_changes:
+            self.results = {}
         internal_results, biases = dict(), dict()
         if self.use_internal_calculator:
             internal_results, biases = self._calculate_internal(atoms)
+            # ASE copies the info dictionary shallowly. Preserve a mutable
+            # charge value so an in-place edit invalidates the cached result.
+            if "charge" in atoms.info and not np.isscalar(atoms.info["charge"]):
+                self.atoms.info["charge"] = np.copy(atoms.info["charge"])
         # External ASE calculators often only implement energy/forces; do not
         # pass dipole/charges even if the caller requested them.
         external_calculator_properties = [
@@ -452,6 +471,11 @@ class ASECalculator(Calculator):
             for property in external_calculator_properties:
                 external_results[property] = self.external_calculator.results[property]
 
+        if (self.use_internal_calculator and not self.use_external_calculator
+                and ("energy" in properties or "forces" in properties)):
+            # The internal step already produced both. Reading the energy
+            # after a force call (e.g. the MD logger) needs no second step.
+            properties = dict.fromkeys((*properties, "energy", "forces"))
         for property in properties:
             if self.use_external_calculator and property in external_calculator_properties:
                 if self.internal_calculator_weight == 0:

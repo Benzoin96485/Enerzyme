@@ -275,7 +275,7 @@ def _input_radius(model, graph_radius, max_neighbors, dataset):
             from ..models.mp.fusion import direct_range
             from ..models.mp.recipe.continuity import input_pair_consumers
 
-            prefix = direct_range(model)
+            prefix = direct_range(model, allow_added_self=True)
             if input_pair_consumers(model):
                 external = graph_radius
             if not prefix or graph_radius < prefix[1].cutoff_sr or dataset is None and external is None:
@@ -424,7 +424,7 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
                          fields=changed)
     signals = {}
     ref = _format(reference) if reference is not None else None
-    prefix = direct_range(model)
+    prefix = direct_range(model, allow_added_self=True)
     monitor = _CutoffMonitor(model, prefix) if prefix else None
     needs_cell, incomplete = requires_cell(model), None
     check_pairs = bool(input_pair_consumers(model))

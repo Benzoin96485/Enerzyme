@@ -383,6 +383,7 @@ class FusionPolicy:
             max_variants = profile.get("max_variants", DEFAULT_MAX_VARIANTS)
         self.max_variants = variant_limit(max_variants)
         self.algebra = profile.get("algebra", False) if algebra is None else algebra
+        self.md_inference = profile.get("mode") == "md"
         self.interpolate_edges = self.algebra and profile.get("interpolate_edges") is True
         self.search_strategy = resolve_search_strategy(search_strategy, self.algebra)
         if "independent_test" in profile:

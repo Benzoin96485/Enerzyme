@@ -126,6 +126,26 @@ def test_rounded_input_match_precludes_payback_even_if_coordinates_differ(tmp_pa
     assert "repeated" in report["independent_test"]["search_payback"]["reason"]
 
 
+@pytest.mark.parametrize("named", [True, False])
+def test_radius_check_allows_self_rows_added_after_masking(named):
+    from pathlib import Path
+
+    from enerzyme.diagnostics.assessment import _input_radius
+    from enerzyme.models.mp.fusion import direct_range
+
+    source = "visnet" if named else Path(__file__).resolve().parents[2] / "enerzyme/config/recipe_visnet.yaml"
+    model = load_model(source, init_seed=241)
+    assert direct_range(model) is None
+    _, select = direct_range(model, allow_added_self=True)
+    assert select.include_self
+    assert _input_radius(model, select.cutoff_sr, None, WATER) is None
+    with pytest.raises(ValueError, match="covering"):
+        _input_radius(model, select.cutoff_sr - .1, None, WATER)
+    # A mapped input can no longer be compared with the original row list.
+    select._name_mapping["idx_j_lr"] = "other"
+    assert direct_range(model, allow_added_self=True) is None
+
+
 def test_cell_dependent_model_cannot_replay_offsets_alone(tmp_path, capsys):
     from enerzyme.diagnostics.calibration import main
 
@@ -137,6 +157,104 @@ def test_cell_dependent_model_cannot_replay_offsets_alone(tmp_path, capsys):
               "--test-frames", "1", "--repeats", "3"])
     assert "Image offsets alone" in capsys.readouterr().err
     assert not output.exists()
+
+
+@pytest.mark.parametrize("pbc", [[True, True, True], [True, True, False]])
+def test_calibration_and_ase_keep_the_same_periodic_force_workload(tmp_path, pbc):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import numpy as np
+    from ase.build import bulk
+    from ase.units import Bohr
+
+    from enerzyme.diagnostics.calibration import _dataset_batches
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy, trace_fusions
+    from enerzyme.models.mp.nn.md_kernels import md_inference_kernels
+    from enerzyme.tasks.calculator import ASECalculator
+
+    recipe = Path(__file__).resolve().parents[2] / "example/compiler/indexed_channels.yaml"
+    model = load_model(recipe, init_seed=241, dtype=torch.float32).eval().requires_grad_(False)
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True)
+    atoms.pbc = pbc
+    if not pbc[2]:
+        atoms.cell[2] = 0.
+    data = tmp_path / "si.npz"
+    np.savez(data, R=atoms.positions[None], cell=atoms.cell.array, z=atoms.numbers, pbc=atoms.pbc)
+    args = SimpleNamespace(dataset=data, train_batch_size=1, stress=False, graph_radius=5., device="cpu", mode="md")
+    (_, sample), = _dataset_batches(args, model, [0], torch.float32, None, None)
+    assert torch.equal(sample["pbc"], torch.tensor(pbc))
+    calc = ASECalculator(model, device="cpu", dtype=torch.float32, neighbor_list_type="cutoff",
+                         neighbor_list_cutoff=5, Bohr_in_R=Bohr, use_fused_kernels=False)
+    real = calc._prepare_input(atoms)
+    for key in ("Ra", "Za", "idx_i", "idx_j", "offsets", "cell", "pbc"):
+        torch.testing.assert_close(sample[key], real[key].reshape_as(sample[key]), rtol=0., atol=0.)
+
+    def run(graph, **settings):
+        policy = FusionPolicy({"format": FORMAT, "algebra": True, "records": [], **settings})
+        compile_layers(model, policy=policy)
+        with trace_fusions() as events:
+            model(dict(graph, Ra=graph["Ra"].clone().requires_grad_()))
+        return [e for e in events if e["workload"].get("operations") == ["indexed_cg"]]
+
+    with md_inference_kernels():
+        event, = run(sample)
+    assert not event["workload"]["cell_grad"] and not event["workload"]["offsets_grad"]
+    row = dict(event, verified=True, plain_ms=[2] * 3, candidate_ms=[1] * 3, first_ms=1)
+    def measured_pose(enabled):
+        calc.use_fused_kernels = enabled
+        calc.reset()
+        with trace_fusions() as events:
+            calc.calculate(atoms, properties=["forces"])
+        return [e for e in events if e["workload"].get("operations") == ["indexed_cg"]]
+
+    compile_layers(model, policy=FusionPolicy(dict(format=FORMAT, algebra=True, records=[row])))
+    hit, = measured_pose(True)
+    assert hit["selected"] and hit["workload"] == event["workload"]
+    assert not any(e["selected"] for e in measured_pose(False))
+    with_derivatives = dict(real, cell=real["cell"].requires_grad_(), offsets=real["offsets"].requires_grad_())
+    with md_inference_kernels():
+        miss, = run(with_derivatives, records=[row])
+    assert not miss["selected"] and miss["workload"]["cell_grad"] and miss["workload"]["offsets_grad"]
+
+
+def test_md_calibration_matches_molecular_ase_and_freezes_only_on_request(tmp_path):
+    from pathlib import Path
+
+    from ase import Atoms
+    from ase.units import Bohr
+
+    from enerzyme.diagnostics.calibration import main
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FusionPolicy, trace_fusions
+    from enerzyme.models.mp.nn.md_kernels import md_kernel_settings
+    from enerzyme.tasks.calculator import ASECalculator
+
+    recipe = Path(__file__).resolve().parents[2] / "example/compiler/indexed_channels.yaml"
+    source, result = tmp_path / "data.json", tmp_path / "md.json"
+    second = deepcopy(WATER)
+    second["Ra"][0][0] += .02
+    source.write_text(json.dumps([WATER, second]))
+    settings = md_kernel_settings()
+    assert main(["--recipe", str(recipe), "--mode", "md", "--device", "cpu", "--dtype", "float32",
+                 "--algebra", "--repeats", "3", "--dataset", str(source), "--graph-radius", "5",
+                 "--test-frames", "1", "--out", str(result)]) == 0
+    assert md_kernel_settings() == settings
+    report = json.loads(result.read_text())
+    assert report["mode"] == "md" and report["records"]
+    model = load_model(recipe, init_seed=241, dtype=torch.float32).eval()
+    compile_layers(model, policy=FusionPolicy(result))
+    calc = ASECalculator(model, device="cpu", dtype=torch.float32, neighbor_list_type="cutoff",
+                         neighbor_list_cutoff=5, Bohr_in_R=Bohr)
+    assert any(p.requires_grad for p in model.parameters())
+    calc.freeze_inference_weights()
+    assert not any(p.requires_grad for p in model.parameters())
+    with trace_fusions() as events:
+        calc.calculate(Atoms(numbers=WATER["Za"], positions=WATER["Ra"]), properties=["forces"])
+    for trial in report["records"]:
+        assert any(trial["target"] == e["target"] and trial["workload"] == e["workload"] for e in events)
+    assert md_kernel_settings() == settings
 
 
 def test_periodic_calibration_uses_same_stress_objective_on_all_splits(tmp_path):

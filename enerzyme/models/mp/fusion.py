@@ -53,15 +53,19 @@ def _fields(layer, names):
     return tuple(layer._name_mapping[name] for name in names)
 
 
-def direct_range(model):
-    """Recognize an unmodified distance and strict cutoff on the input pair list."""
+def direct_range(model, *, allow_added_self=False):
+    """Recognize the input distance and strict cutoff.
+
+    Coverage checks may ignore the extra zero-distance rows synthesized
+    after masking. Rewrites requiring a one-to-one row map may not.
+    """
     pre = getattr(model, "pre_sequence", ())
     if len(pre) < 2:
         return None
     d, r = pre[:2]
     if (type(d) is DistanceLayer and type(r) is RangeSeparationLayer
             and _plain(d) and _plain(r, "_edge_indices", "_select_edges")
-            and _active(model, d) and _active(model, r) and not r.include_self
+            and _active(model, d) and _active(model, r) and (allow_added_self or not r.include_self)
             and d._name_mapping["Dij"] == r._name_mapping["Dij_lr"]
             and _fields(r, ("idx_i_lr", "idx_j_lr")) == ("idx_i", "idx_j")
             and not any(k != v for k, v in r._name_mapping.items() if k not in ("idx_i_lr", "idx_j_lr"))

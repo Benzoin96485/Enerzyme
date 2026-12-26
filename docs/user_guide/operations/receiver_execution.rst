@@ -919,6 +919,65 @@ again when the trajectory changes.
        --expected-calls 200 --repeats 5 --algebra --max-variants 10 \
        --out packed-grace.json
 
+.. _shared-endpoint-cg:
+
+Project a shared environment once
+----------------------------------
+
+The :ref:`two-environment example <indexed-environments>` reads
+:math:`D_j` on every outgoing edge of atom :math:`j` and :math:`D_i` on
+every incoming edge of :math:`i`. The same pattern occurs in Allegro.
+Let :math:`\nu(e)` choose the endpoint and :math:`B` be the packed
+coefficient tensor above. The ordinary product gathers the environment
+before the contraction. The CPU candidate ``indexed_cg`` changes the order.
+
+.. math::
+
+   \begin{aligned}
+   Z_{euc}&=\sum_{a,b} X_{eua} B_{uabc} Y_{\nu(e),ub},\\
+   P_{ruac}&=\sum_b B_{uabc}Y_{rub}, \qquad
+   Z_{euc}=\sum_a X_{eua}P_{\nu(e),uac},\\
+   \bar{P}_{ruac}&=\sum_{e:\nu(e)=r}X_{eua}\bar{Z}_{euc}.
+   \end{aligned}
+
+A bar denotes an incoming derivative. The projection can now be shared
+across many edges. The backward sum still couples all of them. When
+:math:`c` has width one, gather each projected vector and take a dot
+product. Otherwise the planner groups edges, splits long rows if useful,
+and restores the original order after batched matrix products. Each
+split row gets its own projection. At most twice as many slots as real
+edges are allowed. The workspace check includes the projected bank,
+padding, index maps and backward storage.
+
+The compiler needs a private right-hand gather and coefficients shared
+across edges. A gather on both sides of a self-product is still used
+twice. It must remain available. Edge-dependent weights, unsupported
+layouts and a failed range check retain ordinary execution. In
+particular, the adjoint of the bank for a local squared loss can form
+:math:`\sum_e 2 Z_{euc}X_{eua}Y_{\nu(e),ub}` before applying a zero
+coefficient. A finite forward result can hide overflow here. The guard
+checks this local scale. An external loss can supply larger derivatives.
+
+Use ``--algebra`` and inspect ``choices`` on new frames. A single
+measurement matches the exact degree histogram, edge count, ordering
+class and matrix plan at every site. With ``--edge-frame`` the compiler
+may also use the **open interval** between two independently confirmed
+edge counts. Both endpoints and the current graph must agree on matrix
+row count, width, splitting, ordering and use of the unpadded branch.
+The range transfer requires all participating blocks to use the same
+edge count. It never extrapolates. A different degree histogram at
+the same endpoint count cannot borrow that endpoint's time.
+Inspect ``source_edges`` and the selected operation together. Other
+candidates such as ``packed_cg`` can transfer on the very same input.
+
+For a prospective test, reserve a prefix of the trajectory, pick the
+lowest and highest edge counts in that prefix, use a separate short
+segment for vetoes, then test the entire remaining segment. Fit one
+point if all counts agree. A later frame can need a new matrix width
+even if the edge count is in range. Count fallbacks, check force-loss
+gradients, and include the cost of screening frames in any deployment
+estimate.
+
 Choose settings on the deployment target
 ----------------------------------------
 

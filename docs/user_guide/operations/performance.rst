@@ -648,6 +648,16 @@ precision plan, whose search time appears separately under
 Without test results there is no estimate. Failed checks, known test
 overlap, fallback alone or no mean saving give a ``reason`` instead.
 
+A frame number alone cannot establish independence. Inspect
+``frame_checks`` for duplicate inputs across fitting, holdout and test
+batches. ``exact_graph_matches`` includes edge order.
+``edge_multiset_matches`` also catches reordered copies and retains
+parallel images. ``input_matches`` repeats the comparison at the
+model input dtype. Two distinct FP64 coordinates can become identical
+in FP32. A match involving the test split suppresses the payback
+estimate. These checks do not establish statistical independence of
+successive frames.
+
 To limit a new search, pass ``--search-fraction F`` with
 ``--expected-calls H``. The optional allowance is :math:`F H` ordinary
 calls per model, with :math:`0 < F \leq 1`. In Python use
@@ -1069,6 +1079,67 @@ consistent savings. See ``test/fixtures/validation/fusion_cost.json`` for
 both accepted and rejected measurements. These examples supply no default
 timings for other devices.
 
+.. _calibrate-ase:
+
+Calibrate the calculator used for MD
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``--mode md`` to freeze parameter gradients and enable the ASE
+inference kernels during calibration, vetoes and independent tests.
+Coordinate derivatives remain enabled. ``--mode frozen`` measures a
+direct model call in its ordinary execution context. The two contexts
+can run different kernels. To calibrate a named potential, supply the
+same Modelhub file and checkpoint that the simulator will use.
+
+.. code-block:: bash
+
+   enerzyme calibrate --config model.yaml --ff FF01 --checkpoint weights.pt \
+       --dataset cells.npz --graph-radius 5 --frame 0 --holdout 1 2 \
+       --test-frames 8 9 10 --mode md --device cpu --dtype float32 \
+       --reference float64 --algebra --repeats 5 --expected-calls 3000 \
+       --workspace-mib 512 --out ase.json
+
+Here the first short-range cutoff is at most 5 in model length units.
+The NPZ contains ``R[frame,atom,3]`` and ``z[atom]``. Add row lattice
+vectors ``cell[3,3]`` or ``cell[frame,3,3]`` for a crystal and optional
+``pbc[3]`` flags for partial periodicity. Match the simulation's cutoff
+and neighbor construction. A single frame keeps its cell even for
+energy and forces. An isolated MD cutoff graph carries the same empty
+box as ASE. A model reading lattice or periodicity information cannot
+be tested on image offsets alone.
+
+Add the following to the existing ``build_params`` after a passing test.
+Keep any precision settings used to obtain the measurements.
+
+.. code-block:: yaml
+
+   fuse_layers:
+     profile: ase.json
+     expected_calls: 3000
+     workspace_bytes: 536870912
+
+Simulation-owned calculators freeze the weights of an MD profile.
+For a directly constructed calculator, call
+``calc.freeze_inference_weights()`` on a dedicated evaluation model
+before computing forces. Keep ``fused_kernels: true``. Run the actual
+calculator once with a trace to check what was selected.
+
+.. code-block:: python
+
+   from enerzyme.models.mp.fusion_cost import trace_fusions
+
+   with trace_fusions() as events:
+       calc.calculate(atoms, properties=["forces"])
+   for event in events:
+       print(event["workload"]["rule"], event["selected"], event["reason"])
+
+A skin, an edge limit, a new thread count or a different derivative
+request can change the work. Check a succession of poses with fresh
+lists and include the cost of constructing them. A time measured by
+``calibrate`` excludes ASE, integration and neighbor construction.
+A simulation can reuse a computed energy when logging after a force
+request. Count model evaluations as well as integration steps.
+
 Periodic field selection and stress
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -1088,6 +1159,36 @@ positions, lattice and periodic images. Default training adds the sum of
 squared stress entries to the energy and force loss. Cell and offset gradients
 are enabled on private copies. During replay, enable those same gradients
 on the inputs used to compute stress.
+
+With row coordinates :math:`R`, cell :math:`h` and Cartesian image
+offsets :math:`D`, right multiplication by :math:`I+\epsilon` gives
+
+.. math::
+
+   \sigma=\frac{-R^\mathsf{T}F+h^\mathsf{T}\nabla_h E+
+   D^\mathsf{T}\nabla_D E}{|\det h|}.
+
+The sign is positive for tension. Use a full-rank, fully periodic cell,
+one system per batch. Express stress in energy per volume in the same
+units as the model. In the absence of labels the training diagnostic is
+:math:`E^2+\|F\|_F^2/(3N)+\|\sigma\|_F^2`. For a worked example
+with the :ref:`two-environment recipe <indexed-environments>`, run
+
+.. code-block:: bash
+
+   enerzyme calibrate --recipe example/compiler/indexed_channels.yaml \
+       --dataset cells.npz --graph-radius 5 --frame 12 --holdout 16 \
+       --test-frames 23 24 --mode train --device cpu --dtype float32 \
+       --stress --reference float64 --algebra --repeats 3 \
+       --workspace-mib 512 --expected-calls 3000 --out stress.json
+
+Add ``--loss stress=0.3`` and ``stress[frame,3,3]`` labels to test
+:math:`0.3\|\sigma-\sigma^*\|_F^2/9` alone. Repeat ``--loss`` for
+other supervised terms. The calibration, veto and test all use the same
+objective. If both paths agree but fail the FP64 comparison, changing
+the schedule alone may leave the error in place. Compare
+``plain_vs_float64`` and ``candidate_vs_float64`` under
+``float64_controls``. Check which choices ran on each input.
 
 .. code-block:: python
 

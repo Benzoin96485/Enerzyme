@@ -2,7 +2,6 @@
 
 from contextlib import contextmanager, nullcontext
 import json
-from numbers import Real
 from os import PathLike
 from pathlib import Path
 
@@ -59,6 +58,7 @@ def _read(path, with_labels=False, sparse=False, stress=False, source_ids=None):
                     yield json.loads(line)
     elif suffix in (".xyz", ".extxyz"):
         from ase.io import iread
+        from ..data.datatype import ase_multiplicity
 
         for atoms in iread(path, index=":", format="extxyz"):
             frame = dict(Ra=atoms.positions, Za=atoms.numbers)
@@ -77,15 +77,8 @@ def _read(path, with_labels=False, sparse=False, stress=False, source_ids=None):
                     frame["stress"] = voigt_6_to_full_3x3_stress(value) if value.shape == (6,) else value
             if "charge" in atoms.info:
                 frame["Q"] = atoms.info["charge"]
-            for key in ("multiplicity", "spin"):
-                if key in atoms.info:
-                    value = atoms.info[key]
-                    if (not isinstance(value, Real) or isinstance(value, bool)
-                            or not float(value).is_integer() or value < 1):
-                        raise ValueError(f"Expected a positive integer multiplicity in {key}.")
-                    if "S" in frame and frame["S"] != value - 1:
-                        raise ValueError("Inconsistent spin and multiplicity metadata.")
-                    frame["S"] = int(value) - 1
+            if "spin" in atoms.info or "multiplicity" in atoms.info:
+                frame["S"] = ase_multiplicity(atoms.info) - 1
             for key in ("hoh_o_mask", "Q_init_a", "S_init_a", "cluster_ids"):
                 if key in atoms.arrays:
                     frame[key] = atoms.arrays[key]
@@ -94,7 +87,7 @@ def _read(path, with_labels=False, sparse=False, stress=False, source_ids=None):
         raise ValueError("Use XYZ, extended XYZ, graph JSON or JSON Lines.")
 
 
-def _radius_graph(frame, radius, allow_images, stress=False):
+def _radius_graph(frame, radius, allow_images, keep_cell=False):
     """Build only selected graphs, before casting coordinates or aligning frames."""
     import numpy as np
 
@@ -112,13 +105,13 @@ def _radius_graph(frame, radius, allow_images, stress=False):
     if not allow_images and pbc.any():
         raise ValueError("This model reads the cell or PBC flags. Image offsets alone cannot describe the input.")
     i, j, offsets = cutoff_neighbor_list(_real(data["Ra"], "Ra").numpy(), radius, cell, pbc)
-    if stress:
+    if keep_cell and cell is not None:
         data.update(cell=cell, pbc=pbc)
     return dict(data, idx_i=i, idx_j=j, offsets=offsets)
 
 
 def frames(path, selected, all_frames, *, with_labels=False, graph_radius=None, allow_images=True, stress=False,
-           source_ids=None, periodic_frames=None):
+           source_ids=None, periodic_frames=None, keep_cell=False):
     """Read in dataset order without materializing the trajectory."""
     if path is None:
         raise ValueError("Select --dataset for numerical analysis.")
@@ -144,7 +137,9 @@ def frames(path, selected, all_frames, *, with_labels=False, graph_radius=None, 
                 if (np.any(np.asarray(frame.get("pbc", frame.get("cell") is not None)))
                         or np.any(np.asarray(frame.get("offsets", ())))):
                     periodic_frames.append(index)
-            yield index, frame if graph_radius is None else _radius_graph(frame, graph_radius, allow_images, stress)
+            if graph_radius is not None:
+                frame = _radius_graph(frame, graph_radius, allow_images, stress or keep_cell)
+            yield index, frame
             pending.discard(index)
         if not all_frames and not pending:
             return
