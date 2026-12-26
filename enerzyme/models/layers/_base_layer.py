@@ -152,6 +152,19 @@ class BaseFFCore(BaseFFModule):
         self.post_sequence = Sequential()
         self.test_mode = False
 
+    def _apply(self, fn, recurse=True):
+        # A configuration can install a measured policy on CPU before
+        # .to(device, dtype). The candidate graphs depend on both. Rebuild
+        # after child kernels have moved, keeping the original measurements
+        # and all runtime target checks. Static / receiver plans are separate.
+        result = super()._apply(fn, recurse=recurse)
+        policy = getattr(getattr(self, "layer_plan", None), "policy", None)
+        if policy is not None:
+            from ..mp.fusion import plan_layers
+
+            self.layer_plan = plan_layers(self, policy=policy)
+        return result
+
     def forward(self, net_input, *, _readout=None):
         # An explicit mixed policy relies on receiving the original FP64
         # graph. Promoting already narrowed coordinates here loses that input.

@@ -61,6 +61,29 @@ def test_deterministic_search_preserves_analytic_rows_and_skips_rejected_trials(
 
 
 @pytest.mark.skipif(not torch.cuda.is_available() or not torch.version.cuda, reason="CUDA")
+def test_policy_installed_before_device_and_dtype_conversion():
+    policy = FusionPolicy(algebra=True, workspace_bytes=1 << 20)
+    model = compile_layers(_quadrupoles().float(), policy=policy)
+
+    def polynomial():
+        assert model.layer_plan.policy is policy
+        search = model.layer_plan.recipe_search
+        return search is not None and any(
+            c.key["operations"] == ["polynomial_channel_products"] for c in search.candidates
+        )
+
+    assert not polynomial()
+    model.cuda()
+    assert polynomial()
+    model.double()
+    assert not polynomial()
+    model.float()
+    assert polynomial()
+    model.cpu()
+    assert not polynomial()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or not torch.version.cuda, reason="CUDA")
 def test_deterministic_cap_preserves_full_polynomial_replay():
     from enerzyme._execution import execution
     from enerzyme.models.mp.recipe.execution import compile_search
