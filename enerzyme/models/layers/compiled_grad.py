@@ -215,6 +215,49 @@ def inductor_options(options):
 cpu_inductor_options = inductor_options
 
 
+# In 2.5 and 2.6 the single-thread C++ vector store for a contiguous
+# atomic_add overwrites the previous row. It also affects index_select's
+# implicit scatter in the weight backward. PyTorch 2.7 loads the old row.
+_LEGACY_CPU_SCATTER = torch.__version__ < (2, 7)
+
+
+def cpu_scatter_risk(options=None):
+    if not _LEGACY_CPU_SCATTER:
+        return False
+    from torch._inductor import config
+
+    # A temporary global config.patch may be gone by the time the caller
+    # differentiates the loss. Only explicit options cover both lowerings.
+    options = options or {}
+    threads = options.get("cpp.threads", config.cpp.threads)
+    single = threads == 1 or (
+        ("cpp.threads" not in options or threads < 1) and torch.get_num_threads() == 1
+    )
+    return single and options.get("cpp.simdlen") != 1 and not options.get("cpp.dynamic_threads")
+
+
+@torch.compiler.assume_constant_result
+def cpu_scatter_options():
+    """Read the backend only while tracing. Keep explicit kernel choices intact."""
+    backend = _compiler_backend()
+    options = getattr(backend, "config", {})
+    return cpu_scatter_risk(options), bool(options), getattr(backend, "dynamic", None)
+
+
+@lru_cache(maxsize=3)
+def _scatter_forward(dynamic):
+    # Compile just the method so module hooks fire once. Pass the option to
+    # the backend so it also covers the caller's lazy parameter backward.
+    from ._base_layer import BaseFFCore
+
+    return torch.compile(BaseFFCore.forward, dynamic=dynamic, options={"cpp.dynamic_threads": True})
+
+
+@torch.compiler.disable(recursive=False)
+def compile_cpu_scatter(core, inputs, dynamic):
+    return _scatter_forward(dynamic)(core, inputs)
+
+
 def compiled_cpu_forces_with_options(core, inputs, options):
     """Apply the requested Inductor settings to a CPU force graph."""
     return compiled_forces_with_options(core, inputs, "cpu", options)

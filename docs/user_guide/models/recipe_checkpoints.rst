@@ -315,6 +315,44 @@ operations in the training graph. On CPU also use ``backend="aot_eager"``.
 For joint energy and charge training, the ordinary compilation wrapper
 keeps independent charge parameters outside the energy derivative.
 
+Single-thread CPU reductions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On PyTorch 2.5 and 2.6, the CPU Inductor vector store can overwrite
+earlier messages sent to the same node. The same reduction occurs
+when differentiating a gather. Ordinary ``torch.compile(model)``
+uses the dynamic-thread option on the affected CPU path. An explicit
+full-graph call needs the option on the compiler itself so that a
+parameter backward compiled later sees it too.
+
+.. code-block:: python
+
+   runner = torch.compile(model, fullgraph=True,
+                          options={"cpp.dynamic_threads": True})
+
+This option controls kernel generation. It does not add CPU threads
+or enable dynamic tensor shapes. If you already pass Inductor options,
+include this setting too. Ordinary compilation falls back to native
+execution when the options leave the affected reduction exposed. A
+custom backend that calls Inductor must pass its own options. Other
+preset restrictions still apply.
+
+With PyTorch 2.5.1 on one thread, four messages of value one produced
+one in both a forward sum and a gather backward. The guarded version
+gave four. On DPA4 in FP64 with zero matrices activated, the maximum
+force error fell from 5.28 to :math:`5.33\times10^{-15}`. The same
+four-message probe passed on PyTorch 2.7.1 and 2.13 without the option.
+The ``--activate-zero-matrices`` control below exposes the
+attention path that a zero final projection would otherwise hide.
+
+.. code-block:: bash
+
+   OMP_NUM_THREADS=1 enerzyme audit forces dpa4 --dtype float64 \
+       --mode inference --activate-zero-matrices 0.04 --match-rng
+
+Dynamic output shapes
+~~~~~~~~~~~~~~~~~~~~~
+
 A strict cutoff selects a variable number of edges. With PyTorch 2.5.1
 and an explicit ``torch.compile(model, fullgraph=True)``, enable dynamic
 output shapes before importing PyTorch. For example, the following

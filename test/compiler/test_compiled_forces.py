@@ -18,6 +18,65 @@ def isolate_compiler_cache():
     torch.compiler.reset()
 
 
+@pytest.mark.parametrize("training", [False, True])
+@pytest.mark.parametrize("coordinate", ["Ra", "pos"])
+def test_single_thread_wide_receiver_sum_and_lazy_gather_backward(training, coordinate):
+    """A short row can hide the SIMD overwrite in both reduction directions."""
+    from torch._inductor import config
+    from enerzyme.models.layers._base_layer import BaseFFCore
+    from enerzyme.models.layers.compiled_grad import cpu_scatter_risk
+    from enerzyme.models.layers.gradient import ForceLayer
+
+    class Messages(BaseFFCore):
+        def __init__(self):
+            super().__init__({coordinate, "idx_i"}, {"E"})
+            force = ForceLayer()
+            force.reset_field_name(Ra=coordinate)
+            self.post_sequence.append(force)
+            self.table = torch.nn.Parameter(torch.ones(9, 288, dtype=torch.double))
+
+        def build(self):
+            return self
+
+        def get_output(self, idx_i, **coords):
+            messages = self.table.index_select(0, idx_i) * coords[coordinate].square().sum(-1, keepdim=True)
+            reduced = messages.new_zeros(self.table.shape).index_add_(0, idx_i, messages)
+            return {"E": reduced.square().sum().view(1)}
+
+    model = Messages().train(training)
+
+    def step(runner):
+        x = torch.ones(32, 3, dtype=torch.double, requires_grad=True)
+        out = runner({coordinate: x, "idx_i": torch.arange(32) // 4})
+        values = [out["E"], out["Fa"]]
+        if training:
+            loss = out["E"].sum() + out["Fa"].square().mean()
+            values.extend(torch.autograd.grad(loss, model.table))
+        return values
+
+    previous = torch.get_num_threads()
+    dynamic = config.cpp.dynamic_threads
+    try:
+        torch.set_num_threads(1)
+        expected = step(model)
+        runner = torch.compile(model)
+        for _ in range(2):
+            torch.testing.assert_close(step(runner), expected, rtol=0, atol=0)
+        assert config.cpp.dynamic_threads == dynamic
+        if cpu_scatter_risk():
+            with config.patch({"cpp.threads": 4}):
+                assert cpu_scatter_risk()  # Temporary scope ends before the caller's backward.
+                assert not cpu_scatter_risk({"cpp.threads": 4})
+            torch.compiler.reset()
+            with pytest.raises((AssertionError, torch._dynamo.exc.TorchRuntimeError), match="cpp.dynamic_threads"):
+                step(torch.compile(model, fullgraph=True))
+            torch.compiler.reset()
+            runner = torch.compile(model, fullgraph=True, options={"cpp.dynamic_threads": True})
+            torch.testing.assert_close(step(runner), expected, rtol=0, atol=0)
+    finally:
+        torch.set_num_threads(previous)
+
+
 def test_default_backend_is_recognized_through_dynamo_debug_wrappers(monkeypatch):
     from enerzyme.models.layers.compiled_grad import using_inductor
 
@@ -135,6 +194,12 @@ def test_conflicting_cpu_kernel_option_uses_native_gradients(monkeypatch, archit
 
     expected_e, expected_f, expected_g = step(model)
     options = {"cpp.simdlen": 256}
+    # PyTorch 2.5 checks the override's type against the current setting
+    # before it reaches the model. Its default None rejects every integer.
+    if torch.__version__ < (2, 6):
+        from torch._inductor import config
+
+        monkeypatch.setattr(config.cpp, "simdlen", 128)
 
     def delegate(graph, inputs, **kwargs):
         return torch._inductor.compile(graph, inputs, **kwargs)
@@ -472,12 +537,26 @@ def test_cuda_reduction_scope_uses_the_force_layers_coordinate_names():
         assert config.triton.mix_order_reduction
 
 
+@pytest.fixture
+def dynamic_radius(monkeypatch):
+    # torch.where(mask) produces a variable number of edges. PyTorch 2.5
+    # fullgraph callers must opt into capturing that dynamic result.
+    if torch.__version__ < (2, 6):
+        from torch._dynamo import config
+
+        monkeypatch.setattr(config, "capture_dynamic_output_shape_ops", True)
+        monkeypatch.setattr(config, "capture_scalar_outputs", True)
+
+
 @pytest.mark.parametrize("ensemble, backend", [(1, "inductor"), (2, "aot_eager")])
-def test_compiled_energy_force_and_parameter_gradients(ensemble, backend):
+def test_compiled_energy_force_and_parameter_gradients(ensemble, backend, dynamic_radius):
+    from enerzyme.models.layers.compiled_grad import cpu_scatter_risk
+
     torch.manual_seed(37)
     eager = _schnet(ensemble)
     target = copy.deepcopy(eager)
-    compiled = torch.compile(target, fullgraph=True, backend=backend)
+    options = {"cpp.dynamic_threads": True} if backend == "inductor" and cpu_scatter_risk() else None
+    compiled = torch.compile(target, fullgraph=True, backend=backend, options=options)
     # The second geometry brings an additional neighbor pair inside the cutoff.
     for separation in (0.4, 1.8):
         eager.zero_grad(set_to_none=True)
@@ -504,7 +583,7 @@ def test_compiled_energy_force_and_parameter_gradients(ensemble, backend):
     assert not result["Fa"].requires_grad
 
 
-def test_compiled_force_graph_batch():
+def test_compiled_force_graph_batch(dynamic_radius):
     from torch_geometric.data import Data
 
     def graph():

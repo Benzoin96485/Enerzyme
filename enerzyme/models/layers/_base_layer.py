@@ -183,6 +183,7 @@ class BaseFFCore(BaseFFModule):
                 compiled_coordinate_vjp, compiling_fullgraph, forward_with_coordinate_gradients, retained_inference,
                 inductor_force_device, force_backend, native_forces, using_inductor,
                 compiled_forces_with_options, cpu_force_options, inductor_options, requires_native_force_training,
+                _LEGACY_CPU_SCATTER, _force_coordinates, compile_cpu_scatter, cpu_scatter_options,
             )
 
             if requires_native_force_training(self, net_input):
@@ -245,6 +246,22 @@ class BaseFFCore(BaseFFModule):
                     return compiled_forces_with_options(self, net_input, device, required)
                 else:
                     return native_forces(self, net_input)
+            if _LEGACY_CPU_SCATTER and using_inductor():
+                coords = _force_coordinates(self, net_input, ("cpu", "cuda"), True, None)
+                if coords is None:  # Also cover energy-only models.
+                    coords = net_input.get("Ra")
+                if coords is not None and coords.device.type == "cpu":
+                    unsafe, explicit, dynamic = cpu_scatter_options()
+                    if unsafe:
+                        torch._assert(not compiling_fullgraph(),
+                                      "Fullgraph single-thread CPU scatter requires "
+                                      "options={'cpp.dynamic_threads': True} on PyTorch 2.5 and 2.6.")
+                        if explicit:
+                            return native_forces(self, net_input)
+                        # Dynamo 2.5 stores assume_constant_result in a
+                        # shared global that a nested trace can overwrite.
+                        shape_mode = None if dynamic is None else (True if dynamic else False)
+                        return compile_cpu_scatter(self, net_input, shape_mode)
             if compiling_fullgraph():
                 return forward_with_coordinate_gradients(self, net_input)
             if self.training:
