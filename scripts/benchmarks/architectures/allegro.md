@@ -401,6 +401,47 @@ These results support keeping both choices open to calibration.
 Two software stacks on a V100 do not establish portability to other
 accelerator families.
 
+### Add the weighted lift at the embedding and the message layers
+
+For harmonic components $Y_{e\ell m}$ and channel weights $b_{e\ell u}$,
+write $L_{eu\ell m}=b_{e\ell u}Y_{e\ell m}$ directly in the channel layout.
+Each weight derivative sums over $m$. Each input derivative sums over
+$u$. The same operation handles the first pair embedding and the
+subsequent environments. This changes neither the angular basis nor
+the degree truncation.
+
+Repeat the command above with `{Si,LiF,MgO}-{1,2}.npz`,
+`--routes upstream recipe cueq polynomial polynomial_lift` and
+`--warmup 3 --repeats 10 --check-repeats --replay`. Use FP32 weights
+and preserve the release reader's FP64 geometry. Omit `cueq` on the
+second stack. Repeat for frozen forces and force-loss training, with
+both S and L. This forces each route, independent of the automatic
+choice. Check the lift count and absence of a fallback, including
+during graph capture. Count a comparison only when **both** routes
+pass their checks with an external reference.
+
+| PyTorch | Control for `polynomial_lift` | Ordinary calls | Both captured |
+| --- | --- | ---: | ---: |
+| 2.5.1 | Same polynomial contractions without this lift | 1.074× (24/24) | 1.097× (24/24) |
+| 2.5.1 | Publisher, ordinary backend | 2.020× (16/22) | 3.638× (22/22) |
+| 2.5.1 | Publisher, cuEq 0.6.0 | 1.057× (22/24) | 0.975× (9/24) |
+| 2.13.0 | Same polynomial contractions without this lift | 1.072× (22/22) | 1.106× (21/22) |
+| 2.13.0 | Publisher, ordinary backend | 1.869× (15/22) | 3.505× (22/22) |
+
+Each cell gives the median control/candidate ratio and the number
+faster out of all eligible cases on a V100. Each row planned 24 cases.
+The ordinary backend ran out of memory for 64-atom LiF and MgO with
+L in training, so we skipped those two captures. On PyTorch 2.5.1,
+cuEq still supplied an external check. On 2.13 the two internal paths
+agreed but lacked that check. The only eligible loss to polynomial
+alone was L training on eight Si atoms with replay (0.994× on 2.13).
+
+Against cuEq the median relative peak increment was 86.3% in ordinary
+calls. The median relative capture peak was 96.0%. Relative to polynomial
+alone, all four median peak ratios were 100%. The timing advantage over
+cuEq in ordinary calls did not survive bilateral capture. For a deployment
+decision, [test the actual policy on separate frames](../../../docs/user_guide/operations/performance.rst).
+
 ### Project a shared endpoint on CPU
 
 For a fixed interaction, each edge $e$ reads an angular vector

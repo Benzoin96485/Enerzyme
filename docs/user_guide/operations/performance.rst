@@ -1006,6 +1006,32 @@ also requires the same live maximum receiver degree and a common,
 unrestricted edge layout. The two endpoints do not establish an error
 bound between them.
 
+Check the incremental gain by removing every timing record that
+contains ``weighted_lift``, keeping the original trial count for
+multiple comparisons. Reapply the veto frames and test both policies
+on fresh inputs. Compare timings only when both pass, the full policy
+actually uses the lift and removing that operation leaves the same
+other operations in the control. Count unused and failed trials too.
+
+For example, we tried four programs (Allegro OAM S and L,
+``indexed_channels`` and ``two_hop_channels``), two periodic crystals
+(Si and LiF), frozen energy and forces or backpropagation through
+:math:`E^2+\operatorname{mean}(F^2)`, on two V100 software stacks.
+We calibrated on edge-count extremes up to frame 30, vetoed on frames
+34 and 35, then tested on 40, 44, 48 and 50. The full policy passed
+the native-precision check in 25 of 32 groups. Of 128 planned test
+frames, 76 used the lift and had a matching control. It was faster
+on 74 of those, with median control/policy time ratios of 1.069 on
+PyTorch 2.13 and 1.071 on 2.5.1. These are warm step timings. In the
+two-hop example the lift never qualified for a second timing round.
+
+Agreement in FP32 leaves a separate question about precision.
+On LiF, the ``indexed_channels`` training run on 2.5.1 passed the
+native check. Against FP64 on frame 50 the worst scaled gradient
+errors were :math:`2.26\,10^{-4}` for the ordinary step and
+:math:`1.99\,10^{-4}` for the selected step. Both exceed
+:math:`10^{-4}`. Test against the required reference before deploying.
+
 To try a different angular degree in a standalone program, copy
 :file:`example/compiler/two_hop_channels.yaml`. Change
 ``irreps_harmonics, 1`` to ``irreps_harmonics, 2``,
