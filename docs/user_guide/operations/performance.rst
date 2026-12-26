@@ -648,6 +648,36 @@ precision plan, whose search time appears separately under
 Without test results there is no estimate. Failed checks, known test
 overlap, fallback alone or no mean saving give a ``reason`` instead.
 
+Use ``independent_test.calibration_payback`` for a second estimate
+that charges one offline run to the new policy. Its cost
+:math:`C=1000T` uses ``calibration_seconds`` for :math:`T` and includes input loading,
+model construction, optional precision selection, fusion measurements,
+holdouts and the independent replay. The clock starts after argument
+validation and stops after overlap checks, before writing the report.
+The projected net seconds saved at horizon :math:`H` are
+:math:`(H(A-B)-C)/1000`. For the example above, spending 25 ms in
+total makes the first profitable call number 13. At five calls the
+net saving is :math:`-0.015` s. A short job can be faster using the
+ordinary path. These results do not select a policy. Measure actual
+deployment costs such as process startup, graph construction inside
+each MD step and host-device transfers separately.
+
+Read the counts together. ``batches`` includes every replay.
+``with_choices`` counts batches with a recorded dispatch decision,
+``active`` counts those that selected a rewrite and ``faster_batches``
+counts lower warm medians, including timing noise on fallbacks.
+For example, a dedicated MD kernel can bypass every recipe trial.
+An empty trace can pass numerical checks without supplying any timing
+evidence for the proposed rewrites. A selected operation is identified
+by its rule and, where present, the graph ID. Check both in deployment.
+
+With ``--test-frames``, compare ``execution_tensors_sha256`` across
+runs. This fingerprints parameters and effective buffers after device,
+dtype and precision selection. Different execution environments or
+thread counts can produce different initialized tensors from one seed.
+A saved checkpoint's ``tensors_sha256`` describes an earlier stage.
+Neither digest identifies a dataset or proves that two programs agree.
+
 A frame number alone cannot establish independence. Inspect
 ``frame_checks`` for duplicate inputs across fitting, holdout and test
 batches. ``exact_graph_matches`` includes edge order.

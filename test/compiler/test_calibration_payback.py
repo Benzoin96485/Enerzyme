@@ -14,7 +14,7 @@ def test_search_payback_includes_fallback_and_excludes_holdout(tmp_path, monkeyp
     if reordered_test:
         frames[2] = dict(frames[0], idx_i=[2, 2, 1, 1, 0, 0], idx_j=[1, 0, 2, 0, 2, 1])
     src.write_text(json.dumps(frames))
-    ticks = iter([0., .001, .002, .012])
+    ticks = iter([0., 0., .001, .002, .012, .025])
     monkeypatch.setattr(calibration, "perf_counter", lambda: next(ticks))
     steps = iter([(1, 100, False), (10, 5, True), (20, 21, False)])
 
@@ -31,6 +31,10 @@ def test_search_payback_includes_fallback_and_excludes_holdout(tmp_path, monkeyp
     test = report["independent_test"]
     assert test["active"] == 1 and test["median_speedup"] == (2 + 20/21)/2
     assert report["fusion_search_seconds"] == .01
+    assert report["calibration_seconds"] == .025
+    assert len(report["execution_tensors_sha256"]) == 64
+    assert test["with_choices"] == 2 and test["faster_batches"] == 1
+    total = test["calibration_payback"]
     assert report["precision"]["schnet"]["search_seconds"] == .001
     measured = FusionPolicy(report, expected_calls=5)
     del report["fusion_search_seconds"]
@@ -40,9 +44,13 @@ def test_search_payback_includes_fallback_and_excludes_holdout(tmp_path, monkeyp
     if reordered_test:
         assert not report["frame_checks"]["exact_graph_matches"]
         assert payback == {"reason": "test inputs repeated across splits"}
+        assert total == payback
     else:
         # Ten milliseconds of search, two saved per call. Five calls only tie.
         assert payback == dict(mean_saving_ms=2., break_even_calls=6, speedup_at_expected_calls=1.)
+        assert total["break_even_calls"] == 13
+        assert total["speedup_at_expected_calls"] == pytest.approx(15 / 18)
+        assert total["net_seconds_at_expected_calls"] == pytest.approx(-.015)
 
 
 def test_no_payback_from_unverified_fallback_or_slower_batches():

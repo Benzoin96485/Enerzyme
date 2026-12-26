@@ -23,7 +23,7 @@ from enerzyme.models.mp.precision_identity import numerical_target
 from enerzyme.models.mp.precision_tables import _control_double
 from enerzyme.certification.frames import frames
 from enerzyme.certification.cli import _limits
-from enerzyme.certification.inputs import _load_checkpoint, edge_multiset_digest, tensor_digest
+from enerzyme.certification.inputs import _load_checkpoint, edge_multiset_digest, model_digest, tensor_digest
 from enerzyme.diagnostics.harness import (
     build, hcg_batch, make_batch, random_molecules, recipe_pipeline, role_probe_inputs,
     with_core_params,
@@ -275,8 +275,10 @@ def _test_profile(model, report, args, dtype, targets, options, budget, graph_ha
     selected = [{item["rule"] for item in t["choices"] if item["selected"]} for t in trials.values()]
     active_by_rule = Counter(rule for batch in selected for rule in sorted(batch))
     ratios = [t["plain_ms"] / t["auto_ms"] for t in trials.values()]
+    considered = sum(bool(t["choices"]) for t in trials.values())
     return dict(status="fail" if failed else "pass", failed=failed, settings=policy.replay_settings(),
                 active=sum(map(bool, selected)), active_by_rule=active_by_rule, batches=len(trials),
+                with_choices=considered, faster_batches=sum(r > 1. for r in ratios),
                 median_speedup=median(ratios), trials=trials)
 
 
@@ -288,7 +290,7 @@ def _search_clock(device):
 
 
 def _search_payback(test, seconds, overlap):
-    """Estimate the cost of fitting once for the observed mix of warm test batches."""
+    """Charge a one-time cost to the observed mix of warm test batches."""
     if test["status"] != "pass":
         return dict(reason="test not verified")
     if overlap:
@@ -452,6 +454,7 @@ def _run(parser, args):
         parser.error("--search-fraction must be positive and at most one")
     if args.activate_zero_matrices is not None and not 0 < args.activate_zero_matrices < float("inf"):
         parser.error("--activate-zero-matrices expects a positive finite standard deviation")
+    started = perf_counter() if args.test_frames else None
     dtype = getattr(torch, args.dtype)
     if args.dataset:
         source = f"{args.dataset.name}, frame {args.frame}"
@@ -591,6 +594,10 @@ def _run(parser, args):
                     report["independent_test"] = dict(status="not_run", reason="unverified precision",
                                                       requested=args.test_frames)
                 continue
+        if args.test_frames:
+            # Record effective tensors after conversion and precision
+            # selection. A fixed seed can still give different tables.
+            report["execution_tensors_sha256"] = model_digest(model)
         start = _search_clock(batch["Ra"].device)
         result = calibrate_layers(
             model,
@@ -686,7 +693,8 @@ def _run(parser, args):
             test = _test_profile(model, report, args, dtype, targets, replay_options, budget, graph_hashes)
             report["independent_test"] = test
             print(name, "test replay", test["status"], "failed", test["failed"], "active", test["active"],
-                  "of", test["batches"], "median speedup", test["median_speedup"])
+                  "of", test["batches"], "with choices", test["with_choices"],
+                  "faster", test["faster_batches"], "median warm ratio", test["median_speedup"])
         del model
     if graph_hashes is not None:
         exact = _split_matches(args, {i: pair[0] for i, pair in graph_hashes.items()})
@@ -701,12 +709,18 @@ def _run(parser, args):
             print("Repeated input graphs across splits", matches, rounded, scope)
         if args.test_frames and "trials" in report["independent_test"]:
             test = report["independent_test"]
-            payback = _search_payback(test, report["fusion_search_seconds"], "test" in matches or "test" in rounded)
-            test["search_payback"] = payback
+            overlap = "test" in matches or "test" in rounded
+            # Only the test mix can support a projected net saving. Count
+            # fitting and verification separately from graph search alone.
+            elapsed = _search_clock(torch.device(args.device)) - started
+            report["calibration_seconds"] = elapsed
+            test["search_payback"] = _search_payback(test, report["fusion_search_seconds"], overlap)
+            payback = test["calibration_payback"] = _search_payback(test, elapsed, overlap)
             if "reason" in payback:
-                print("No fusion search payback estimate,", payback["reason"])
+                print("No calibration payback estimate,", payback["reason"])
             else:
-                print("Estimated fusion search payback on this test mix including fallbacks",
+                payback["net_seconds_at_expected_calls"] = payback["mean_saving_ms"] * args.expected_calls / 1000 - elapsed
+                print("Estimated calibration payback on this test mix including fallbacks",
                       payback["break_even_calls"], "calls,",
                       f"{payback['speedup_at_expected_calls']:.4g}x at {args.expected_calls} calls")
     args.out.write_text(json.dumps(report, allow_nan=False, indent=2) + "\n")
