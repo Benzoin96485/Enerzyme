@@ -370,12 +370,12 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
                     tp = module(factory, name=name, attribute=True)
                     result = call(channel_product, (tp, *nodes))
                     result.meta["analytic_uuu"] = bool(simple)
+                    result.meta["polynomial_uuu"] = args[0].domain
                     if shared:
                         result.meta["packed_cg"] = args[0].domain
                     elif not simple and shared_right(product.left, product.right, product.output, product.paths):
                         result.meta["grouped_uuu"] = True
-                    if simple:
-                        local_products.append(result)
+                    local_products.append(result)
                     return result
             if borrowed:
                 layer = resolve(key) if bindings is None else native(label)
@@ -645,6 +645,8 @@ def lower(program: Program, extra_names, optimize, *, radial_only=False, fuse_ed
             if len(op.outputs) > 1:
                 values.update(zip(op.outputs, out))
                 continue
+        if kind == "weighted_channels" and out.op == "call_method" and out.target == "__call__":
+            out.meta["weighted_channels"] = True
         values[op.name] = out
     if return_degrees:
         from .ladder import _dimensions, _unpack

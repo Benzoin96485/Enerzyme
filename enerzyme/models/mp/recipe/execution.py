@@ -458,6 +458,9 @@ class RecipeSearch:
             return self.reference
         binding = getattr(model, "block_recipe", {})
         preset = binding.get("preset")
+        if preset == "grace" and not ctx.num_edges:
+            # The empty GRACE graph returns through the native path.
+            return self.reference
         if "stages" in binding:
             if any(not can_inline(m) for owner in (model.embed, model.head) for m in owner.modules()):
                 return self.reference
@@ -490,6 +493,7 @@ class RecipeSearch:
         variants = []
         node_graphs = set()
         edge_kernels = set()
+        moment_degree = None
         # A pair program has an edge-indexed state, so its local maps
         # cannot borrow timings by node count. Edge-local rewrites and
         # channel trials interpolate only between two checked counts. The
@@ -501,6 +505,8 @@ class RecipeSearch:
             # Canonicalize dormant stages first. An unmeasured equivalent
             # may be the canonical live graph and must not be displaced.
             if eligible is not None and key["graph_id"] not in eligible:
+                continue
+            if "receiver_moments_bmm" in key["operations"] and not ctx.num_edges:
                 continue
             if c.atomic_products and any(b.angle_table is not None for b in c.blocks) and (
                 not any(paths for _, paths in layout) or torch.are_deterministic_algorithms_enabled()
@@ -519,6 +525,19 @@ class RecipeSearch:
                     if (layout and layout[0][1] > 0 and ctx.num_edges == len(x) > 0
                             and all(row == [len(x), layout[0][1]] for row in layout)):
                         key = dict(key, angular_degree=int(ctx.csr().counts.max().item()))
+                        edge_kernels.add(key["graph_id"])
+                elif "receiver_moments_bmm" in key["operations"]:
+                    # Compare only identical padded N x K shapes. Use the
+                    # real center count even for an edge-indexed state.
+                    if (not getattr(model, "recipe_spec", {}).get("edge_views") and ctx.num_edges == len(x) > 0
+                            and 0 < nodes <= 3 * len(x) and ctx.receiver is not None
+                            and ctx.receiver.dtype == torch.long and ctx.receiver.shape == (len(x),)
+                            and all(row == [len(x), 0] for row in layout)):
+                        if moment_degree is None:
+                            i = ctx.receiver
+                            counts = i.new_zeros(nodes).scatter_add_(0, i, torch.ones_like(i))
+                            moment_degree = int(counts.max().item())
+                        key = dict(key, moment_degree=moment_degree)
                         edge_kernels.add(key["graph_id"])
                 else:
                     edge_kernels.add(key["graph_id"])
@@ -560,15 +579,18 @@ def _channel_choice(reference, budget, schedule, *, cuda):
     from ..nn.md_kernels import GATHER_SCHEDULES
 
     packed = schedule == "packed_cg"
+    polynomial = schedule == "polynomial"
     rule = {"joint": "channel_products", "packed_cg": "packed_cg"}.get(schedule, schedule + "_channel_products")
     sites, code, domains = [], [], set()
     gated = False
     # On CPU, group row products sharing a right factor together with
     # the packed receiver schedule. Keep the receiver-only trial too.
     grouped_cpu = schedule == "grouped" and not cuda
-    atomic = packed or grouped_cpu or schedule == "bmm"
+    atomic = packed or polynomial or grouped_cpu or schedule == "bmm"
 
     def channel_node(n):
+        if polynomial:
+            return cuda and "polynomial_uuu" in n.meta and n.target is channel_product
         if packed:
             return "packed_cg" in n.meta
         if "packed_cg" in n.meta and not n.meta.get("analytic_uuu"):
@@ -581,7 +603,12 @@ def _channel_choice(reference, budget, schedule, *, cuda):
                 and ((cuda and schedule != "direct") or n.meta.get("analytic_uuu", False)))
 
     nodes = (n for block in reference.blocks for n in block.fn.graph.nodes)
-    if grouped_cpu:
+    if polynomial:
+        # Include terminal scalar contractions once a single site needs
+        # general terms. Preserve the shorter schedule for simple-only graphs.
+        if not any(channel_node(n) and not n.meta.get("analytic_uuu") for n in nodes):
+            return
+    elif grouped_cpu:
         if not any(n.meta.get("grouped_uuu", False) for n in nodes):
             return
     elif not packed and schedule not in ("joint", "direct") and not any(
@@ -610,8 +637,10 @@ def _channel_choice(reference, budget, schedule, *, cuda):
                 continue
             if atomic:
                 n.kwargs = dict(n.kwargs, atomic=True)
+            if polynomial:
+                domains.add(n.meta["polynomial_uuu"])
             gated |= "post_scale" in n.kwargs
-            if grouped_cpu or n.target is product_sum or schedule == "direct":
+            if grouped_cpu or polynomial or n.target is product_sum or schedule == "direct":
                 n.kwargs = dict(n.kwargs, schedule=schedule)
         code.append(replace(block, fn=fx.GraphModule(block.fn, graph)))
     if not sites:
@@ -619,7 +648,7 @@ def _channel_choice(reference, budget, schedule, *, cuda):
     version = "v3" if grouped_cpu else "v2" if gated else "v1"
     key = sha256((reference.key["graph_id"] + f"/{rule}/{version}").encode()).hexdigest()
     return replace(reference, blocks=tuple(code), node_local=domains == {"node"},
-                   edge_kernel=not packed or domains == {"edge"},
+                   edge_kernel=not (packed or polynomial) or domains == {"edge"},
                    atomic_products=atomic,
                    key=dict(graph_id=key, operations=[rule], sites=sites))
 
@@ -661,7 +690,10 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
     angular = algebra and workspace_bytes is not None and (recorded is None or "angular_bmm" in recorded) and any(
         op.kind == "angular_bilinear" for p in programs.values() for op in p.ops
     )
-    if not candidates and not channels and not angular:
+    moments = algebra and workspace_bytes is not None and (recorded is None or "receiver_moments_bmm" in recorded)
+    moments = moments and any(op.kind in ("weighted_channels", "degree_modulate")
+                              for p in programs.values() for op in p.ops)
+    if not candidates and not channels and not angular and not moments:
         return None
     packed = columns = 0
     for group in groups:
@@ -713,7 +745,7 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
     if angular:
         from .angle_bmm import angle_choice
 
-        trial = angle_choice(baseline, spec)
+        trial = angle_choice(baseline, spec, [calls[name] for name in reference.blocks])
         if trial is not None:
             choices.append(trial)
     if channels:
@@ -725,6 +757,8 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
             # A complete bank can also cover a simple scalar readout.
             # Try it before the trial that only accelerates the latter.
             layouts = ("packed_cg", "joint", "bmm", "grouped")
+        if recorded is not None and "polynomial_channel_products" not in recorded:
+            layouts = tuple(k for k in layouts if k != "polynomial")
         for layout in layouts:
             if layout == "grouped" and cuda and not _mixed_shapes(model):
                 continue
@@ -733,6 +767,17 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
                 if len(choices) >= max_variants:
                     truncated = True
                     break
+                choices.append(trial)
+    if moments:
+        from .moment_bmm import moment_choice
+
+        # Keep the individual trials as controls for their composition.
+        for base in [baseline, *(c for c in choices if "polynomial_channel_products" in c.key["operations"])]:
+            if len(choices) >= max_variants:
+                truncated = True
+                break
+            trial = moment_choice(base, workspace_bytes)
+            if trial is not None:
                 choices.append(trial)
     remaining = max_variants - len(choices)
     truncated = truncated or len(candidates) > remaining

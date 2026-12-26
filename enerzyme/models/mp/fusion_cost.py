@@ -318,6 +318,10 @@ def _row_workload(key):
     ):
         return None
     paths = 0
+    if "moment_degree" in key:
+        width = key["moment_degree"]
+        if type(width) is not int or not 0 < width <= shape[0] <= key["nodes"] * width:
+            return None
     if "angular_degree" in key:
         degree = key["angular_degree"]
         if (type(degree) is not int or not 0 < degree <= shape[0] <= key["nodes"] * degree

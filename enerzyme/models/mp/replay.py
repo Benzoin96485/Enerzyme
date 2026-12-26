@@ -80,6 +80,15 @@ class EnergyForceReplay:
             return self._evaluate(positions)
 
 
+def _training_parameters(model):
+    # deepcopy drops parameter hooks, and replay bypasses Python autograd.
+    # Check both the original model and the public trainable snapshot.
+    params = tuple(model.parameters())
+    if any(p._backward_hooks or getattr(p, "_post_accumulate_grad_hooks", None) for p in params):
+        raise ValueError("Remove parameter gradient hooks before training replay.")
+    return params
+
+
 class _RadiusReplay(EnergyForceReplay):
     """Guard the geometry and keep capture and eager retries on the same model."""
 
@@ -121,6 +130,8 @@ class _RadiusReplay(EnergyForceReplay):
         expected = torch.arange(len(sizes), device=pos.device).repeat_interleave(z.new_tensor(sizes))
         if seg is not None and (seg.dtype != torch.long or seg.device != pos.device or not torch.equal(seg, expected)):
             raise ValueError("Supply contiguous batch segments consistent with N.")
+        if self._training:
+            _training_parameters(model)
         self._model = _copy_model(model)
         if not self._training:
             self._model.requires_grad_(False)
@@ -318,7 +329,8 @@ class ForceLossReplay(_RadiusReplay):
     ``step.model.parameters()``. Each call replaces their gradients with
     the derivatives of ``energy_weight * MSE(E) + MSE(Fa)``, returning the
     detached loss, energies and forces. Clip or update parameters in place
-    outside the graph. Use a new capture after structural or device changes.
+    outside the graph. Recapture after structural changes, device moves
+    or edits to buffers, including loading a checkpoint with new coefficients.
 
     Omit ``edge_capacity`` to capture a fixed candidate count and cutoff
     mask, including for programs without masked reductions. Changed counts
@@ -356,10 +368,19 @@ class ForceLossReplay(_RadiusReplay):
         return loss.detach(), grads, {"E": e.detach(), "Fa": f.detach()}
 
     def _layout(self):
-        # Recording embeds addresses even for nontrainable coefficients.
-        # Replacing them can otherwise silently keep the old graph alive.
-        return tuple((id(t), t.data_ptr(), t.requires_grad, t.shape, t.stride())
-                     for t in (*self.model.parameters(), *self.model.buffers()))
+        # A graph reads live parameter values at fixed addresses. A
+        # constant buffer may instead have been lowered to a lookup table
+        # during warmup. Even an in-place edit then requires recapture.
+        def entry(t):
+            return id(t), t.data_ptr(), t.requires_grad, t.shape, t.stride(), t.dtype, t.device
+
+        params = tuple(entry(t) for t in _training_parameters(self.model))
+        buffers = []
+        for t in self.model.buffers():
+            if t.is_inference():
+                raise ValueError("Training replay requires versioned buffers.")
+            buffers.append((entry(t), t._version))
+        return params, tuple(buffers)
 
     def _capture(self, batch):
         self._params = tuple(p for p in self.model.parameters() if p.requires_grad)

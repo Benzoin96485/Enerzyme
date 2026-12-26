@@ -86,6 +86,39 @@ def test_md_route_cannot_claim_a_recipe_trial(monkeypatch):
     assert not any(e["workload"].get("operations") == ["angular_bmm"] for e in events)
 
 
+def test_tied_angle_workspace_counts_step_buffers_in_program_order():
+    from enerzyme.models.mp.recipe import load_recipe
+    from enerzyme.models.pipeline import build_model
+
+    spec = load_recipe(base.RECIPE.parents[2] / "example/compiler/angle_sum.yaml")
+    # Declaration order, unique program order and actual steps all differ.
+    update = spec["blocks"]["angular_update"]
+    spec["blocks"] = {"once": deepcopy(update), "tied": update}
+    spec["schedule"] = ["tied", "once", "tied", "tied"]
+    params = dict(max_Za=94, cutoff_sr=5., dim_embedding=spec["channels"], num_rbf=spec["num_rbf"], recipe=spec)
+    net = build_model("recipe", build_params=params, verbose=0).double()
+    compile_layers(net, policy=FusionPolicy(algebra=True))
+    plan, = (c for c in net.layer_plan.recipe_search.candidates if c.key["operations"] == ["angular_bmm"])
+    tied, once = (code.angle_table for code in plan.blocks)
+    assert net.schedule == [0, 1, 0, 0] and (tied.calls, once.calls) == (3, 1)
+    data = oc._batch("triangle")
+    expected, rows = _step(net, data)
+    row, = (r for r in rows if r["workload"].get("operations") == ["angular_bmm"])
+    edges, paths = row["workload"]["layout"][0]
+    one = once.workspace(len(data["Ra"]), edges, paths, 8)
+    # Two extra invocations require new message banks but share the table.
+    assert 2 * one < row["workspace_bytes"] < 4 * one
+    profile = dict(format=FORMAT, algebra=True, records=[
+        dict(row, verified=True, plain_ms=[2.] * 3, candidate_ms=[1.] * 3, first_ms=1.)
+    ])
+    for budget, selected in ((2 * one, False), (row["workspace_bytes"], True)):
+        compile_layers(net, policy=FusionPolicy(profile, workspace_bytes=budget))
+        actual, rows = _step(net, data)
+        event, = (r for r in rows if r["workload"] == row["workload"])
+        assert event["selected"] is selected
+        torch.testing.assert_close(actual, expected, atol=1e-9, rtol=1e-9)
+
+
 def test_independent_angle_program_and_intervening_gate():
     from enerzyme.models.mp.recipe import load_recipe
     from enerzyme.models.pipeline import build_model

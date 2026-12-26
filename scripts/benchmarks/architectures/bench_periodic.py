@@ -75,6 +75,14 @@ def _with_linears(step):
     return run
 
 
+def _check_polynomial(schedule, counts):
+    if schedule == "polynomial" and (
+        not counts.get("polynomial") or counts["polynomial"] != counts.get("polynomial_attempts")
+        or counts["executed"] != counts["attempts"]
+    ):
+        raise ValueError(f"Incomplete polynomial dispatch {counts}")
+
+
 def _replay(model, batch, schedule, *, linears=False):
     from enerzyme.models.mp.replay import PeriodicStressReplay
 
@@ -84,6 +92,7 @@ def _replay(model, batch, schedule, *, linears=False):
         graph = PeriodicStressReplay(model, _port_fields(batch))
     if linears:
         _require_linears(counts)
+    _check_polynomial(schedule, dispatch)
     if schedule == "channels_last" and not dispatch["reordered"]:
         raise ValueError("The capture did not use channels_last.")
     if schedule == "segmented" and not dispatch["segmented"]:
@@ -97,6 +106,7 @@ def _replay(model, batch, schedule, *, linears=False):
             raise ValueError("Unexpected fallback on a fixed input.")
         return dict(E=e.reshape(1), Fa=f, stress=(s + s.T) / 2)
 
+    step.dispatch = dispatch
     return step
 
 
@@ -190,6 +200,7 @@ def _tiles(args, net, batch):
             if cuda:
                 torch.cuda.synchronize(device)
             elapsed = (perf_counter() - start) * 1e3
+        _check_polynomial(args.schedule, dispatch)
         if not cuda and args.schedule in ("bmm", "grouped"):
             _check_cpu_schedule(args.schedule, dispatch)
         if index >= 0:
@@ -245,6 +256,7 @@ def _pair(args, net, batch, upstream, name):
         def md():
             with md_inference_kernels(), channel_product_kernels(args.schedule) as dispatch:
                 result = steps["joint"]()
+            _check_polynomial(args.schedule, dispatch)
             md.dispatch = dispatch
             return result
 
@@ -357,6 +369,8 @@ def main():
     if args.tile and (args.repeats < 2 or name != _FLASH or args.native or args.md_kernels
                       or args.ggnn or args.replay or min(args.tile) < 1 or len(set(args.tile)) != len(args.tile)):
         parser.error("Use at least two repeats and distinct positive budgets on bound OAM without MD, GGNN or replay.")
+    if args.schedule == "polynomial" and args.device != "cuda":
+        parser.error("The polynomial schedule requires CUDA.")
     if args.schedule == "bmm" or (args.schedule == "grouped" and args.device == "cpu"):
         if args.device != "cpu" or name != _FLASH:
             parser.error("Use CPU product schedules for OAM comparisons.")

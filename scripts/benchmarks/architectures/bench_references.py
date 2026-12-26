@@ -25,11 +25,19 @@ OPTIMIZED = ("oeq", "cueq")
 PRODUCTS = ("products", *(s for s in CHANNEL_SCHEDULES if s != "joint"))
 
 
-class _AngularTrial(FusionPolicy):
+MOMENTS = ("moments", "polynomial_moments")
+TRIALS = {
+    "angular_bmm": ["angular_bmm"],
+    "moments": ["receiver_moments_bmm"],
+    "polynomial_moments": ["polynomial_channel_products", "receiver_moments_bmm"],
+}
+
+
+class _RecipeTrial(FusionPolicy):
     """Time a requested compiler candidate. Never create an accepted profile."""
 
     def decide(self, hardware, workload, workspace, **kwargs):
-        wanted = workload.get("operations") == ["angular_bmm"]
+        wanted = workload.get("operations") == self.operations
         return wanted and workspace <= self.workspace_bytes, "requested control", None
 
 
@@ -53,7 +61,7 @@ def _couplings(name, routes, dtype, seed, allegro_lmax=1):
             options = {"allegro_lmax": allegro_lmax} if name == "allegro" and allegro_lmax != 1 else {}
             ref, ours, pullback = adapter.models(size, dtype, seed=seed, **options)
         nets = {k: (ours, pullback) for k in routes if k in ("recipe", *PRODUCTS)}
-        if any(k.startswith("tile") for k in routes):
+        if any(k.startswith("tile") or k in MOMENTS for k in routes):
             nets["recipe"] = ours, pullback
         if "oeq" in routes:
             nets["oeq"] = adapter.optimized(ref), None
@@ -86,7 +94,7 @@ def _models(name, routes, device, dtype, train, seed=None, *, allegro_lmax=1, ma
     for route in routes:
         if route in models or route in ("upstream", "api"):
             continue
-        if route.startswith("tile") and "recipe" in models:
+        if (route.startswith("tile") or route in MOMENTS) and "recipe" in models:
             original, pullback = models["recipe"]
             model = _copy_model(original)
         else:
@@ -97,8 +105,10 @@ def _models(name, routes, device, dtype, train, seed=None, *, allegro_lmax=1, ma
 
                 match_basis_constants(ref, model)
         options = None
-        if route == "angular_bmm":
-            options = _AngularTrial(algebra=True, max_variants=1, workspace_bytes=32 << 30)
+        if route in TRIALS:
+            options = _RecipeTrial(algebra=True, max_variants=1 if route == "angular_bmm" else 12,
+                                   workspace_bytes=32 << 30)
+            options.operations = TRIALS[route]
         if route.startswith("tile"):
             count, _, retain = route[4:].partition("/")
             options = FusionPolicy(receiver_tile_edges=int(count),
@@ -140,17 +150,19 @@ def _runner(name, route, upstream, models, batch, per_atom=False, tile_schedule=
         out = net({**batch, "Ra": batch["Ra"].detach().requires_grad_()})
         return finish(net, out["E"], out["Fa"])
 
-    if route == "angular_bmm":
-        def angular():
+    if route in TRIALS:
+        def trial():
             with trace_fusions() as events:
                 result = step()
-            chosen = [e for e in events if e["selected"] and e["workload"].get("operations") == ["angular_bmm"]]
+            chosen = [e for e in events if e["selected"] and e["workload"].get("operations") == TRIALS[route]]
             if len(chosen) != 1:
-                raise RuntimeError("Angular BMM unavailable or declined for this graph.")
-            angular.events = dict(sites=chosen[0]["workload"]["sites"], workspace_bound=chosen[0]["workspace_bytes"])
+                raise RuntimeError(f"{route} unavailable or declined for this graph.")
+            event, = chosen
+            trial.events = dict(sites=event["workload"]["sites"],
+                                workspace_bound=max(event["workspace_bytes"], event.get("backend_workspace_bytes", 0)))
             return result
 
-        return angular, net, pullback
+        return trial, net, pullback
     if route in PRODUCTS or (route.startswith("tile") and tile_schedule):
         schedule = tile_schedule if route.startswith("tile") else ("joint" if route == "products" else route)
 
@@ -205,6 +217,8 @@ def _require_dispatch(route, counts, name=None):
         raise ValueError(f"Incomplete {route} dispatch: {counts}")
     if name == "allegro" and route == "grouped" and counts.get("packed_cg") != counts["executed"]:
         raise ValueError(f"Incomplete packed coupling dispatch: {counts}")
+    if route == "polynomial" and counts.get("polynomial") != counts["executed"]:
+        raise ValueError(f"Incomplete polynomial dispatch: {counts}")
     check = {"direct": "launches", "channels_last": "reordered", "segmented": "segmented"}.get(route)
     if check and not counts[check]:
         raise ValueError(f"The requested {route} schedule did not execute: {counts}")
@@ -245,6 +259,8 @@ def _capture_route(name, route, model, batch, weight):
             out = capture(x, i, j, *labels, batch.get("offsets"))
             return out[-2:]
 
+    if counts is not None:
+        step.capture_dispatch = counts.copy()
     return step, model, capture
 
 
@@ -267,6 +283,8 @@ def _capture(name, route, base_step, batch, per_atom):
     row = dict(samples_ms=[], peak_mib=None, capture_ms=1e3 * (perf_counter() - start),
                capture_peak_mib=(torch.cuda.max_memory_allocated(device) - base) / 2**20,
                retained_mib=(torch.cuda.memory_reserved(device) - reserved) / 2**20)
+    if hasattr(step, "capture_dispatch"):
+        row["capture_dispatch"] = step.capture_dispatch
     return (step, model, pullback), row, capture
 
 
@@ -351,8 +369,11 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                 # Keep the first control fixed so both sides can show drift.
                 current = _arrays(out, model, pullback)
                 check = dict(sample=len(row["samples_ms"]), vs_first=_deltas(current, results[route], tolerance))
-                if route != "upstream" and "upstream" in results:
-                    check["vs_upstream_first"] = _deltas(current, results["upstream"], tolerance)
+                for control in ("upstream", *OPTIMIZED):
+                    if control in results:
+                        if control != route:
+                            check[f"vs_{control}_first"] = _deltas(current, results[control], tolerance)
+                        break
                 row["repeat_checks"].append(check)
             if "forward_dispatch" in row and row["forward_dispatch"] != fn.events:
                 raise ValueError("The channel product dispatch changed between timed steps.")
@@ -364,6 +385,12 @@ def _measure(name, routes, nets, batch, warmup, repeats, offload_reference, repl
                 continue
             before = _ooms(device)
             try:
+                if i == 0 and route == "cueq":
+                    rows[route]["warmup_dispatch"] = _adapter(name).cueq_dispatch(
+                        steps[route][1], lambda: run("cueq", False)
+                    )
+                    if warmup:
+                        continue
                 run(route, i >= warmup)
             except RuntimeError as error:
                 if not cuda or not _allocation_failure(error, device, before):
@@ -424,7 +451,7 @@ def main():
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--models", nargs="+", choices=FIXED_GRAPH_MODELS + COUPLINGS, default=NAMES)
     parser.add_argument("--routes", nargs="+", choices=("upstream", "api", "recipe", "native",
-                                                        "angular_bmm", *OPTIMIZED, *PRODUCTS),
+                                                        *TRIALS, *OPTIMIZED, *PRODUCTS),
                         default=["upstream", "recipe"])
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
     parser.add_argument("--match-basis-constants", action="store_true",
@@ -440,7 +467,7 @@ def main():
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--repeats", type=int, default=10)
     parser.add_argument("--check-repeats", action="store_true",
-                        help="check each later sample against the first run of its route and of upstream when available")
+                        help="check each later sample against the first sample of its route and of a publisher control when available")
     parser.add_argument("--replay", action="store_true", help="time a separate CUDA graph for each route")
     parser.add_argument("--train", action="store_true")
     parser.add_argument("--per-atom", action="store_true",
@@ -449,6 +476,8 @@ def main():
                         help="after publisher OOM use host storage to check outputs outside timing, starting with upstream")
     args = parser.parse_args()
     args.routes.extend("tile" + spec for spec in args.tile)
+    if set(args.routes).intersection(MOMENTS) and (args.models != ["allegro"] or args.replay):
+        parser.error("Use moment controls with eager Allegro.")
     if "angular_bmm" in args.routes and args.models != ["gemnet-t"]:
         parser.error("Only gemnet-t in this suite has a compatible angular_bilinear contraction.")
     if args.match_basis_constants and (args.models != ["gemnet-t"] or args.dtype != "float64"):
@@ -473,17 +502,19 @@ def main():
     if args.allegro_lmax != 1 and args.models != ["allegro"]:
         parser.error("Use --allegro-lmax only for Allegro.")
     if "allegro" in args.models:
-        choices = {"upstream", "recipe", "cueq"}
+        choices = {"upstream", "recipe", "cueq", "polynomial", "moments"}
+        if args.allegro_lmax > 1 and args.device == "cuda" and args.dtype == "float32":
+            choices.add("polynomial_moments")
         if args.allegro_lmax == 1:
             choices.update(("products", "direct"))
         elif args.device == "cpu":
             choices.add("grouped")
         if args.models != ["allegro"] or set(args.routes) - choices:
             parser.error("Run Allegro separately with " + ", ".join(sorted(choices)))
-        if {"cueq", "direct"}.intersection(args.routes) and (args.device != "cuda" or args.dtype != "float32"):
-            parser.error("Use CUDA FP32 for direct and cueq.")
-    elif {"cueq", "direct"}.intersection(args.routes) or args.tile_schedule == "direct":
-        parser.error("Use the direct and cueq routes in the Allegro comparison.")
+        if {"cueq", "direct", "polynomial"}.intersection(args.routes) and (args.device != "cuda" or args.dtype != "float32"):
+            parser.error("Use CUDA FP32 for direct, polynomial and cueq.")
+    elif {"cueq", "direct", "polynomial"}.intersection(args.routes) or args.tile_schedule in ("direct", "polynomial"):
+        parser.error("Use direct, polynomial and cueq in the Allegro comparison.")
     elif set(args.models).intersection(COUPLINGS) and set(args.routes).intersection({"api", "native"}):
         parser.error("Use upstream, recipe, a product schedule, tiles or oeq for NequIP and MACE.")
     elif "bmm" in args.routes or args.tile_schedule == "bmm":

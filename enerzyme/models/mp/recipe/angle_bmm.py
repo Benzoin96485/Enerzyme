@@ -14,15 +14,9 @@ import torch
 from torch import fx
 
 from ..backend_precision import full_precision_matmul
-from ..equivariant.product_sum import RetryProducts
-from ..fusion_cost import declined
+from ..equivariant.product_sum import decline_product
 from ..graph import receiver_csr
 from .directional import _contract
-
-
-def _retry():
-    declined("recipe_contractions")
-    raise RetryProducts
 
 
 def _safe(x, degree):
@@ -43,7 +37,7 @@ def _packed_contract(layer, messages, angular, radial, target, orders, channels,
             or layer.emb_in != channels or layer.weight.shape[0] != channels
             or radial.shape != (slot.numel(), orders * layer.weight.shape[1])
             or messages.dtype != basis.dtype or not _safe(messages, basis.shape[-1])):
-        _retry()
+        decline_product()
     return layer(messages, None, target, angular, radial.unflatten(1, (-1, orders)), radial.shape[0], packed=packed)
 
 
@@ -55,15 +49,19 @@ class AngleTable:
     receiver: int | str | None
     orders: int
     channels: int
+    calls: int = 1
 
     def workspace(self, nodes, edges, paths, size):
         # pack_triplet_angles bounds N*K*K by 4*(T+E), even for a changed
         # degree distribution. Count both dense operands and the output,
         # the selected rows, CSR, scatter indices and the uniqueness check.
         slots = math.isqrt(nodes * 4 * (edges + paths))
-        dense = 4 * (edges + paths) * self.orders + slots * self.channels * (self.orders + 1)
+        # Tied steps reuse the angle matrix, but each step can retain its
+        # own packed messages, batched product and selected output rows.
+        matrix = 4 * (edges + paths) * self.orders
+        per_call = self.channels * (slots * (self.orders + 1) + edges * self.orders)
         indices = 8 * (3 * nodes + 8 * edges + 5 * paths) + 4 * (edges + paths)
-        return size * (dense + edges * self.orders * self.channels) + indices
+        return size * (matrix + self.calls * per_call) + indices
 
     def prepare(self, ctx, extra, incoming=None):
         from ...gemnet.layers import pack_triplet_angles
@@ -81,11 +79,11 @@ class AngleTable:
         if (not target.numel() or not receiver.numel() or angular.shape != (target.numel(), self.orders)
                 or angular.dtype not in (torch.float32, torch.float64)
                 or (angular.dtype == torch.float32 and not full_precision_matmul())):
-            _retry()
+            decline_product()
         csr = receiver_csr(receiver, ctx.num_nodes)
         packed = pack_triplet_angles(angular, target, source, receiver, csr, validate=True)
         if packed is None or not _safe(angular, packed[0].shape[-1]):
-            _retry()
+            decline_product()
         ctx.cache[key] = packed
         return packed
 
@@ -135,7 +133,7 @@ def _match(fn, view, name):
         return fx.GraphModule(fn, graph), table, node.name
 
 
-def angle_choice(reference, spec):
+def angle_choice(reference, spec, calls):
     """Schedule one shared table. Keep the untouched graph as a separate control."""
     views = [(k, v) for k, v in spec.get("angle_views", {}).items() if v["source"] == v["target"]]
     if not spec.get("angle_views") and spec.get("triplets", {}).get("kind") == "receiver":
@@ -145,13 +143,13 @@ def angle_choice(reference, spec):
     name, view = views[0]
     code, sites = [], []
     rule = "angular_bmm"
-    for index, block in enumerate(reference.blocks):
+    for index, (block, count) in enumerate(zip(reference.blocks, calls, strict=True)):
         match = _match(block.fn, view, name)
         if match is None:
             code.append(block)
             continue
         fn, table, site = match
-        code.append(replace(block, fn=fn, angle_table=table))
+        code.append(replace(block, fn=fn, angle_table=replace(table, calls=count)))
         sites.append(f"block{index}.{site}:{rule}")
     if sites:
         identity = sha256((reference.key["graph_id"] + "/" + rule + "/v1").encode()).hexdigest()

@@ -8,7 +8,7 @@ import torch
 from .guards import can_inline
 
 GATHER_SCHEDULES = ("channels_last", "segmented")
-CUDA_CHANNEL_SCHEDULES = ("joint", "grouped", *GATHER_SCHEDULES, "direct")
+CUDA_CHANNEL_SCHEDULES = ("joint", "grouped", *GATHER_SCHEDULES, "direct", "polynomial")
 CHANNEL_SCHEDULES = (*CUDA_CHANNEL_SCHEDULES, "bmm")
 
 _nvrtc_unavailable = set()
@@ -131,12 +131,15 @@ def channel_schedule():
     return active[0] if active else "joint"
 
 
-def _product_event(launches=None, *, reordered=False, segmented=False, shared_right=False, packed_cg=False):
+def _product_event(launches=None, *, reordered=False, segmented=False, shared_right=False, packed_cg=False,
+                   polynomial=False):
     active = _products.get()
     if active:
         counts = active[1]
         if launches is None:
             counts["attempts"] += 1
+            if polynomial:
+                counts["polynomial_attempts"] = counts.get("polynomial_attempts", 0) + 1
         else:
             counts["executed"] += 1
             counts["launches"] += launches
@@ -146,6 +149,8 @@ def _product_event(launches=None, *, reordered=False, segmented=False, shared_ri
                 counts["shared_right"] = counts.get("shared_right", 0) + 1
             if packed_cg:
                 counts["packed_cg"] = counts.get("packed_cg", 0) + 1
+            if polynomial:
+                counts["polynomial"] = counts.get("polynomial", 0) + 1
 
 
 def channel_kernel_enabled(x, training, *, planned=False, portable=False):

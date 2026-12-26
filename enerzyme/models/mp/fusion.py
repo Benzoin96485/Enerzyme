@@ -450,6 +450,8 @@ class LayerPlan:
             execution = search.reference if reference else search.choose(model, ctx, self.policy)
             if execution.atomic_products:
                 ctx.cache["_atomic_products"] = True
+                if "receiver_moments_bmm" in execution.key["operations"]:
+                    ctx.cache["_moment_tables"] = True
             if execution.grouped and not self._project_recipe(model, ctx, reciprocal=execution.reciprocal):
                 declined("recipe_contractions")
                 execution = self.recipe_search.reference
@@ -497,6 +499,11 @@ class LayerPlan:
         try:
             # A joined precision span consumes its private FP64 geometry.
             # Preserve the original arguments for a possible full retry.
+            if "_moment_tables" in ctx.cache:
+                from .recipe.moment_bmm import moment_tables
+
+                with moment_tables():
+                    return model._run_core(inputs.copy(), ctx)
             return model._run_core(inputs.copy(), ctx)
         except RetryProducts:
             torch.set_rng_state(rng)

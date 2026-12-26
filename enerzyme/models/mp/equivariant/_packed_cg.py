@@ -11,9 +11,9 @@ from .cg import tower_paths
 from .e3nn.channel_product import ChannelTensorProduct
 from .e3nn.dispatch import _GeneratedKernel
 from .product_ladder import SparseCGProduct
-from .product_sum import RetryProducts
+from .product_sum import decline_product
 from ..backend_precision import full_precision_matmul
-from ..fusion_cost import backend_workspace, declined
+from ..fusion_cost import backend_workspace
 from ..nn.guards import can_inline
 from ..nn.md_kernels import channel_kernel_enabled
 from ..ops.scatter import gather_sender
@@ -184,6 +184,5 @@ def packed_cg(layer, left, right, *, budget, right_index=None, python_index=Fals
         right = right[right_index] if python_index else gather_sender(right, right_index)
     result = _project(layer, left, right, budget)
     if result is None:
-        declined("recipe_contractions")
-        raise RetryProducts
+        decline_product()
     return result

@@ -1,4 +1,4 @@
-"""Short channel-diagonal polynomials with an optional right endpoint gather.
+"""Channel-diagonal polynomials with an optional right endpoint gather.
 
 For fixed channel u, X, Y, W and Z occupy slots 0, 1, 2 and 3.
 Each monomial has one coefficient and one column in each of the four
@@ -14,6 +14,13 @@ import triton
 import triton.language as tl
 
 from ..ops.triton_support import LAUNCH_ERRORS, toolchain_unavailable
+
+
+@triton.jit
+def _column_offset(channel, stride, start: tl.constexpr, step: tl.constexpr):
+    # A narrow view can still span more than 2**31 elements. Widen
+    # before multiplying by the input or cotangent's column stride.
+    return (start + channel.to(tl.int64) * step) * stride
 
 
 @triton.jit
@@ -61,9 +68,9 @@ def _contract(
     # coefficient and a flag ending one output column. Read the Python
     # constants directly so this works on frontends without tl.tuple.
     for t in tl.static_range(N):
-        a = tl.load(aa + ka * (TERMS.value[t][0] + channel * TERMS.value[t][1]), valid, 0.0)
-        b = tl.load(bb + kb * (TERMS.value[t][2] + channel * TERMS.value[t][3]), valid, 0.0)
-        c = tl.load(cc + kc * (TERMS.value[t][4] + channel * TERMS.value[t][5]), valid, 0.0)
+        a = tl.load(aa + _column_offset(channel, ka, TERMS.value[t][0], TERMS.value[t][1]), valid, 0.0)
+        b = tl.load(bb + _column_offset(channel, kb, TERMS.value[t][2], TERMS.value[t][3]), valid, 0.0)
+        c = tl.load(cc + _column_offset(channel, kc, TERMS.value[t][4], TERMS.value[t][5]), valid, 0.0)
         # Materialize each normalization in the working precision. A
         # default FP32 literal would round a wide coefficient too early.
         factor = tl.full((), TERMS.value[t][8], A.dtype.element_ty)
@@ -117,7 +124,9 @@ def _program(terms, target):
         for group in groups.values()
         for j, term in enumerate(group)
     )
-    return order, entries, len(groups)
+    # Direct Triton constants use plain tuples. Generated programs retain
+    # the identity keys of the interned column representation.
+    return order, type(terms)(entries), len(groups)
 
 
 def reduction_blocks(edges, width):
@@ -127,11 +136,19 @@ def reduction_blocks(edges, width):
 class _Triple(torch.autograd.Function):
     @staticmethod
     def forward(ctx, a, b, c, index, spec, target):
-        terms, u, sizes, wrap = spec
+        terms, u, sizes, wrap, generate = spec
         order, entries, count = _program(terms, target)
         ctx.save_for_backward(a, b, c, index)
         ctx.spec, ctx.order = spec, order
         ctr = -1 if index is None else order.index(1)
+        # A saved-tensor hook can restore equivalent endpoints with a
+        # different stride. Both kernels address these as Index + row.
+        if index is not None and (index.is_neg() or not index.is_contiguous()):
+            index = index.resolve_neg().contiguous()
+        if generate:
+            from ._triton_polynomial import row_product
+
+            return row_product((a, b, c), index, sizes, target, ctr, wrap, u, entries, count)
         reduce = len(sizes[target]) == 1
         # Shared weight gradients reduce a block of rows before a
         # final sum. Row weights and ordinary outputs have no reduction.
@@ -139,7 +156,9 @@ class _Triple(torch.autograd.Function):
         blocks = reduction_blocks(sizes[0][0], u) if reduce else triton.cdiv(sizes[0][0], rows)
         shape = (blocks, sizes[target][0]) if reduce else sizes[target]
         result = a.new_zeros(shape) if ctr == 3 or count * u != shape[-1] else a.new_empty(shape)
-        data = a, b, c
+        # Raw pointers do not encode PyTorch's lazy negative bit. This
+        # also applies to cotangents passed in by recursive pullbacks.
+        data = tuple(v.resolve_neg() for v in (a, b, c))
         _contract[(blocks,)](
             *data,
             index,
@@ -179,7 +198,7 @@ def fused(tp, x, y, w, idx, paths, python_index):
     terms = _terms(tp.irreps_in1, tp.irreps_in2, tp.irreps_out, paths, tuple(t.path_weight for t in tp.instructions))
     sizes = tuple(tuple(v.shape) for v in (x, y, w)) + ((len(x), tp.irreps_out.dim),)
     try:
-        return _Triple.apply(x, y, w, idx, (terms, u, sizes, python_index and idx is not None), 3)
+        return _Triple.apply(x, y, w, idx, (terms, u, sizes, python_index and idx is not None, False), 3)
     except LAUNCH_ERRORS as exc:
         if not toolchain_unavailable(exc):
             raise

@@ -113,10 +113,12 @@ def test_replay_weights_before_center_reduction_without_core_rbf():
     assert not bound.requires.rbf
     compile_layers(bound, policy=FusionPolicy(algebra=True))
     # explain_rewrites lists symbolic alternatives. The runtime can
-    # additionally try the shared uuu kernel on the reference graph.
+    # also try a shared uuu kernel and a receiver matrix product.
     plan = bound.layer_plan.recipe_search.describe()
     channel = plan["candidates"].pop(0)
     assert channel["operations"] == ["channel_products"]
+    moment = plan["candidates"].pop(0)
+    assert moment["operations"] == ["receiver_moments_bmm"] and len(moment["sites"]) == 3
     assert plan == explain_rewrites(bound, algebra=True)
     with trace_fusions() as events:
         _evaluate(bound, data)

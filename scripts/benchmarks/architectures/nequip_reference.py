@@ -1,9 +1,9 @@
 """Match NequIP and Allegro, including the adjoint of each weight transfer."""
 
+from contextlib import ExitStack
 from copy import deepcopy
 
 import torch
-from nequip.utils.global_state import set_global_state
 
 from enerzyme.models.pipeline import build_model
 from enerzyme.models.presets import default_params
@@ -13,6 +13,8 @@ SPECIES = (1, 6, 7, 8, 16)
 
 
 def models(size, dtype, *, seed=123, allegro_lmax=1):
+    from nequip.utils.global_state import set_global_state
+
     original = torch.get_default_dtype()
     set_global_state()
     try:
@@ -180,17 +182,54 @@ def optimized(ref):
 
 
 def cueq(ref):
+    from cuequivariance_torch.primitives.segmented_polynomial_uniform_1d import SegmentedPolynomialFromUniform1dJit
     from nequip.model import modify
 
     model = modify(deepcopy(ref), modifiers=[{"modifier": "enable_CuEquivarianceContracter"}])
     modules = model.model.allegro.tps
-    if not modules or any(type(m).__name__ != "CuEquivarianceContracter" or m.num_paths < 1
-                          or not hasattr(m, "cuet_sp") for m in modules):
+    if not modules or len(modules) != len(ref.model.allegro.tps) or any(
+        type(m).__name__ != "CuEquivarianceContracter" or m.num_paths < 1 for m in modules
+    ):
         raise ValueError("Incomplete Allegro cuEquivariance substitution.")
+    # cuEq 0.6 can retain the public wrapper while silently selecting a naive
+    # inner module. Its method string also predates default resolution.
+    for m in modules:
+        backend = getattr(getattr(m, "cuet_sp", None), "m", None)
+        if type(backend) is not SegmentedPolynomialFromUniform1dJit:
+            raise ValueError(f"Unverified Allegro cuEquivariance backend: {type(backend).__name__}")
     return model
 
 
+def cueq_dispatch(model, warmup):
+    """Check the CUDA implementation reached by each product outside timing."""
+    import allegro
+    import cuequivariance
+    import cuequivariance_ops_torch
+    import cuequivariance_torch
+    import nequip
+
+    kernels = [m.cuet_sp.m for m in model.model.allegro.tps]
+    seen = []
+
+    def observe(module, inputs, outputs):
+        if len(outputs) != 1 or not outputs[0].is_cuda:
+            raise ValueError("Expected a single CUDA tensor from the Allegro polynomial.")
+        seen.append(module)
+
+    with ExitStack() as hooks:
+        for kernel in kernels:
+            hooks.enter_context(kernel.register_forward_hook(observe))
+        warmup()
+    if seen != kernels:
+        raise ValueError("Incomplete Allegro cuEquivariance execution.")
+    packages = (nequip, allegro, cuequivariance, cuequivariance_torch, cuequivariance_ops_torch)
+    return dict(backend=type(kernels[0]).__name__, calls=len(seen),
+                versions={p.__name__: p.__version__ for p in packages})
+
+
 def prepare(model, batch, training, *, copies=None):
+    if ("offsets" in batch) != ("cell" in batch):
+        raise ValueError("NequIP and Allegro need both cell and offsets for periodic edges.")
     x = batch["Ra"]
     indices = [SPECIES.index(z) for z in batch["Za"].tolist()]
     data = dict(atom_types=batch["Za"].new_tensor(indices), batch=batch["batch_seg"],

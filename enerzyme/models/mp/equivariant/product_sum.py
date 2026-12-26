@@ -17,6 +17,15 @@ class RetryProducts(Exception):
     """A site declined inside a measured group. Discard the partial result."""
 
 
+def decline_product(atomic=True):
+    """Record the refusal exactly once before any whole-graph retry."""
+    from ..fusion_cost import declined
+
+    declined("recipe_contractions")
+    if atomic:
+        raise RetryProducts
+
+
 class Path(NamedTuple):
     left: int
     angular: int
@@ -417,13 +426,17 @@ def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, s
         return
     planned = budget is not None
     schedule = schedule if planned else channel_schedule()
+    # In a manual whole-model trial keep receiver reductions on the
+    # existing gather schedule. A recipe trial selects only row products.
+    if schedule == "polynomial" and index is not None:
+        schedule = "channels_last"
     grouped = schedule == "grouped" and x.device.type == "cpu"
     if grouped and index is not None:
         schedule = "bmm"
     bmm = schedule == "bmm"
     if (bmm and index is None) or (index is not None and schedule == "direct"):
         return
-    _product_event()
+    _product_event(polynomial=schedule == "polynomial")
     portable = weights is None or (index is None and (not x.is_cuda or x.dtype != torch.float32))
     direct = schedule == "direct"
     # Shared weights use the row-local analytic kernel, which has no
@@ -434,9 +447,16 @@ def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, s
     explicit = portable or bmm or (post_scale is not None and x.is_cuda)
     if eligible and channel_kernel_enabled(x, tp.training, planned=planned, portable=explicit):
         rows = source
-        if not direct and source is not None and python_index and source.dtype in (torch.int32, torch.int64):
+        if (not direct and schedule != "polynomial" and source is not None and python_index
+                and source.dtype in (torch.int32, torch.int64)):
             rows = torch.where(source < 0, source + len(x), source)
-        if portable or direct:
+        if schedule == "polynomial":
+            from ._polynomial import polynomial
+
+            result = polynomial(tp, x, y, weights, budget, rows, python_index)
+            if result is not None:
+                _product_event(1, polynomial=True)
+        elif portable or direct:
             if grouped and not planned and weights is None:
                 from ._packed_cg import _project
                 from .e3nn.channel_product import ChannelTensorProduct
@@ -458,10 +478,6 @@ def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, s
             result = _accelerated(tp, x, y, weights, index, size, rows, budget, schedule, post_scale)
         if result is not None:
             return result
-    if planned:
-        from ..fusion_cost import declined
-
-        declined("recipe_contractions")
 
 
 def product_sum(tp, x, y, weights, index, size, source=None, *, python_index=True, budget=None, schedule="joint",
@@ -470,8 +486,8 @@ def product_sum(tp, x, y, weights, index, size, source=None, *, python_index=Tru
     result = _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, schedule, post_scale)
     if result is not None:
         return result
-    if atomic:
-        raise RetryProducts
+    if atomic or budget is not None:
+        decline_product(atomic)
     if source is not None:
         x = x[source] if python_index else gather_sender(x, source)
     message = tp(x, y, weights)
@@ -622,14 +638,14 @@ def channel_product(tp, x, y, weights=None, *, budget=None, schedule="joint", ri
         return y[right_index] if python_index else gather_sender(y, right_index)
 
     direct = (not torch.compiler.is_compiling()
-              and (schedule if budget is not None else channel_schedule()) == "direct")
+              and (schedule if budget is not None else channel_schedule()) in ("direct", "polynomial"))
     rows = right_index if direct else None
     other = gather() if not direct and right_index is not None else y
     result = _maybe_fused(tp, x, other, weights, None, len(x), rows, python_index, budget, schedule)
     if result is not None:
         return result
-    if atomic:
-        raise RetryProducts
+    if atomic or budget is not None:
+        decline_product(atomic)
     if rows is not None:
         other = gather()
     return tp(x, other) if weights is None else tp(x, other, weights)

@@ -16,11 +16,13 @@ EXAMPLE = Path(__file__).resolve().parents[2] / "example/compiler/exchange_windo
 
 
 def model(policy):
+    # Initialize in the requested dtype. A subsequent .double() invalidates
+    # the recorded tensor digest and asks for a separate provenance review.
+    if policy == "fp64":
+        return load_model(EXAMPLE, init_seed=5, dtype=torch.float64)
     low = load_model(EXAMPLE, init_seed=5, dtype=torch.float32)
     if policy == "fp32":
         return low
-    if policy == "fp64":
-        return low.double()
     return next(net for name, net, _ in _input_policies(low) if name == policy)
 
 
