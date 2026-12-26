@@ -43,27 +43,32 @@ def _release(path):
     return _RELEASES.get(digest), digest
 
 
+def _fixed_cell(path):
+    """Read the shared snapshot format before building either model's neighbor list."""
+    with np.load(path, allow_pickle=False) as d:
+        cell, z, frames = d["cell"], d["z"], d["R"]
+        if (cell.shape != (3, 3) or cell.dtype.kind not in "fiu" or not np.isfinite(cell).all()
+                or np.linalg.matrix_rank(cell.astype(float)) != 3):
+            raise ValueError("Expected a nonsingular, finite fixed cell.")
+        if "pbc" in d and (d["pbc"].shape not in ((), (3,)) or not (d["pbc"] == 1).all()):
+            raise ValueError("Expected a fully periodic fixed cell.")
+        if (z.ndim != 1 or not z.size or z.dtype.kind not in "iu" or z.min() < 1 or z.max() > 118
+                or frames.ndim != 3 or not len(frames) or frames.shape[1:] != (len(z), 3)
+                or frames.dtype.kind not in "fiu" or not np.isfinite(frames).all()):
+            raise ValueError("Expected nonempty z[N] and finite R[frames, N, 3].")
+    return frames, z, cell
+
+
 def _frames(paths, selected=None):
     for path in paths:
         digest = _sha256(path)
-        with np.load(path, allow_pickle=False) as d:
-            cell, z, frames = d["cell"], d["z"], d["R"]
-            if (cell.shape != (3, 3) or cell.dtype.kind not in "fiu" or not np.isfinite(cell).all()
-                    or np.linalg.matrix_rank(cell.astype(float)) != 3):
-                raise ValueError("Expected a nonsingular, finite fixed cell.")
-            if "pbc" in d and (d["pbc"].shape not in ((), (3,)) or not (d["pbc"] == 1).all()):
-                raise ValueError("Expected a fully periodic fixed cell.")
-            if (z.ndim != 1 or not z.size or z.dtype.kind not in "iu" or z.min() < 1 or z.max() > 118
-                    or frames.ndim != 3 or not len(frames) or frames.shape[1:] != (len(z), 3)
-                    or frames.dtype.kind not in "fiu" or not np.isfinite(frames).all()):
-                raise ValueError("Expected nonempty z[N] and finite R[frames, N, 3].")
-            for index in range(len(frames)) if selected is None else selected:
-                if not 0 <= index < len(frames):
-                    raise ValueError(f"Frame {index} outside {path}.")
-                pos = frames[index]
-                yield dict(source=path.name, sha256=digest, frame=index), Atoms(
-                    numbers=z, positions=pos, cell=cell, pbc=True,
-                )
+        frames, z, cell = _fixed_cell(path)
+        for index in range(len(frames)) if selected is None else selected:
+            if not 0 <= index < len(frames):
+                raise ValueError(f"Frame {index} outside {path}.")
+            yield dict(source=path.name, sha256=digest, frame=index), Atoms(
+                numbers=z, positions=frames[index], cell=cell, pbc=True,
+            )
 
 
 def _gg_graph(key, atoms, device):
@@ -189,14 +194,15 @@ def _port(name, path, device, bound, variables=None):
     return step
 
 
+def _max_error(name, actual, expected):
+    a, b = np.asarray(actual), np.asarray(expected)
+    if a.shape != b.shape or not a.size or not np.isfinite(a).all() or not np.isfinite(b).all():
+        raise ValueError(f"Mismatched or nonfinite {name}.")
+    return float(np.max(np.abs(a - b)))
+
+
 def _errors(result, reference):
-    errors = {}
-    for name in ("E", "Fa", "stress"):
-        a, b = np.asarray(result[name]), np.asarray(reference[name])
-        if (a.shape != b.shape or not a.size or not np.isfinite(a).all() or not np.isfinite(b).all()):
-            raise ValueError(f"Mismatched or nonfinite {name}.")
-        errors[name] = float(np.max(np.abs(a - b)))
-    return errors
+    return {k: _max_error(k, result[k], reference[k]) for k in ("E", "Fa", "stress")}
 
 
 def main():

@@ -10,6 +10,7 @@ import pytest
 import torch
 
 from enerzyme.certification import load_model
+from scripts.audits.contacts import audit_public_variants as variants
 from scripts.audits.contacts import check_crystal_releases as release
 from scripts.benchmarks.architectures import bench_periodic, bench_references
 
@@ -29,6 +30,18 @@ def test_invalid_reference_trajectory(tmp_path, changes):
     np.savez(path, **crystal(**changes))
     with pytest.raises(ValueError):
         list(release._frames([path]))
+    with pytest.raises(ValueError):
+        list(variants.periodic_frames(path, 5.))
+
+
+def test_public_variant_audit_rejects_nonfinite_reference():
+    # A NaN cannot count as zero error in a running maximum.
+    def reference(frame):
+        return frame["Ra"].new_tensor(0.), torch.full_like(frame["Ra"], float("nan"))
+
+    name = "mattersim_v1_1m"
+    with pytest.raises(ValueError, match="nonfinite max_force_error"):
+        variants.audit(variants.build(name), name, reference)
 
 
 def test_reference_replay_requires_same_release_trajectory_and_order(tmp_path, monkeypatch, capsys):

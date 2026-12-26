@@ -141,9 +141,11 @@ The mapping uses raw model tensors and fitted element tables. For
 `OAM <https://ndownloader.figshare.com/files/65435007>`__ it folds the
 element map and the two scalar linear normalizations into the embedding
 and readout. Optional repeated ``--trajectory`` arguments accept fixed-cell
-NPZ files with Cartesian coordinates ``R``, atomic numbers ``z`` and
-``cell``. The script rebuilds periodic images on the first, middle and last
-frames and compares the bound and native predictions.
+NPZ files with Cartesian coordinates ``R``, atomic numbers ``z`` and a
+nonsingular ``cell``. Both crystal checks assume full periodicity and reject
+any explicit ``pbc`` that disables an axis. The script rebuilds periodic
+images on the first, middle and last frames and compares the bound
+and native predictions.
 
 The MP weights reproduce the
 `upstream BCC Mo regression <https://github.com/materialyzeai/m3gnet/blob/c00c1be927ea60ab9708ac55c99953a7651d6f27/m3gnet/models/tests/test_model.py>`__

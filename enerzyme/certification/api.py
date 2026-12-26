@@ -394,12 +394,12 @@ def _response(model, data, fields, *, direction=None, step=None, seed=None):
                    "Replay the finite isolated solver, hold singular interpolation rows fixed, keep the same branch."]
     try:
         target = cpu_source(model)
-        with _fixed_execution(models=(target,)):
+        with _fixed_execution(models=(target,)) as (digest,):
             evidence = measure_force_response(target, data, direction=direction, step=step, jacobians=False)
     except (ValueError, NotImplementedError) as error:
         return CertificationReport("response", "unsupported", scope, evidence=dict(reason=str(error)),
                                    assumptions=assumptions)
-    evidence["reference_sha256"] = model_digest(target)
+    evidence["reference_sha256"] = digest
     if direction is not None:
         evidence["slope"].update(direction=direction.tolist(), seed=seed)
     checks = {"E": {"value": evidence["energy"]}} if "E" in fields else {}

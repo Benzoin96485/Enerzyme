@@ -70,7 +70,24 @@ def test_frozen_coordinates_change_only_reciprocal_pair():
     system = SimpleNamespace(pairs=Pairs(Atoms("HH", positions=frames[0]), cutoff=1.0), evaluate=evaluate)
     row = probe(system, frames, next(system.pairs.events(frames)))
     assert row["delta_E"] == 3.0 and row["max_dF"] == 0.0
+    assert [p["eps"] for p in row["probes"]] == [1e-2, 1e-3]
     assert all(p["work_residual"] == pytest.approx(3.0) for p in row["probes"])
+
+
+def test_crystal_displacement_rejects_short_excursion_inside_probe():
+    # Pair 2-3 enters and leaves strictly inside both probes of the 0-1 exit.
+    frames = np.array([[[0., 0., 0.], [.9 + .2*t, 0., 0.], [10., 0., 0.],
+                        [10. + .5*(t - .5), 1. - 1e-8, 0.]] for t in (0., 1.)])
+    pairs = Pairs(Atoms("H4", positions=frames[0]), cutoff=1.)
+    event = next(e for e in pairs.events(frames) if e["i"] == 0)
+
+    def evaluate(x, ids, *, trace=False):
+        assert trace  # Only the same-position topology check is valid.
+        return len(ids), np.zeros_like(x), None
+
+    row = probe(SimpleNamespace(pairs=pairs, evaluate=evaluate), frames, event)
+    assert row["delta_E"] == 1. and row["max_dF"] == 0.
+    assert row["probes"] == [dict(eps=h, isolated=False) for h in (1e-2, 1e-3)]
 
 
 @pytest.mark.parametrize("gap", [0.0, 1.0, 40.0, 1000.0])

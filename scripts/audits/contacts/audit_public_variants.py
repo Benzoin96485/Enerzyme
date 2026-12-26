@@ -165,9 +165,9 @@ def periodic_frames(path, cutoff):
     """First, middle and last frames of an unwrapped fixed-cell trajectory."""
     from ase import Atoms
     from enerzyme.models.mp.recipe.contacts import Pairs
+    from scripts.audits.contacts.check_crystal_releases import _fixed_cell
 
-    with np.load(path, allow_pickle=False) as data:
-        xyz, z, cell = data["R"], data["z"], data["cell"]
+    xyz, z, cell = _fixed_cell(path)
     for index in sorted({0, len(xyz) // 2, len(xyz) - 1}):
         pos = xyz[index]
         pairs = Pairs(Atoms(numbers=z, positions=pos, cell=cell, pbc=True), cutoff)
@@ -181,6 +181,7 @@ def periodic_frames(path, cutoff):
 
 def audit(model, name, reference=None, trajectories=()):
     from enerzyme.models.mp.fusion import compile_layers
+    from scripts.audits.contacts.check_crystal_releases import _max_error
 
     model = model.double()
     bound = build(name, bound=True).double()
@@ -198,8 +199,8 @@ def audit(model, name, reference=None, trajectories=()):
         torch.testing.assert_close(actual, prediction(model, frame), atol=1e-9, rtol=1e-9)
         if reference is not None:
             expected = reference(frame)
-            for key, a, b in zip(("max_energy_error", "max_force_error"), actual, expected):
-                result[key] = max(result[key], (a - b).abs().max().item())
+            for key, a, b in zip(("max_energy_error", "max_force_error"), actual, expected, strict=True):
+                result[key] = max(result[key], _max_error(key, a, b))
         return actual
 
     for path in trajectories:

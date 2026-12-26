@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from ase.build import bulk
-from enerzyme.models.mp.recipe.contacts import Pairs, epsilon_effect
+from enerzyme.models.mp.recipe.contacts import Pairs, epsilon_effect, probe_events
 
 from scripts.audits.contacts.contact_md import EV, integrate, velocities
 
@@ -103,24 +103,16 @@ def probe(system, frames, event):
         row["attention"] = max_effect(system.pairs, inside, extra, k)
         common = np.tile(inside != k, 2)
         row["attention"]["measured_delta_weight"] = float(abs(extra[2][common] - other[2]).max())
-    # Independent displacement probes also include the smooth work.
-    row["probes"] = []
-    for eps in (1e-2, 1e-3):
-        x, y = origin - eps * d, origin + eps * d
-        start, end = system.pairs.active(x), system.pairs.active(y)
-        if not np.array_equal(np.setxor1d(start, end), [k]):
-            row["probes"].append(dict(eps=eps, isolated=False))
-            continue
-        e0, f0, _ = system.evaluate(x, start)
-        e1, f1, _ = system.evaluate(y, end)
-        row["probes"].append(
-            dict(
-                eps=eps,
-                isolated=True,
-                work_residual=float(abs(e1 - e0 + eps * ((f0 + f1) * d).sum())),
-                max_dF=float(abs(f1 - f0).max()),
-            )
-        )
+
+    def evaluate(positions):
+        energy, forces, _ = zip(*(system.evaluate(x, system.pairs.active(x)) for x in positions))
+        return energy, forces
+
+    # Keep the crystal protocol's step sizes and absolute work residual.
+    probe_events(system.pairs, frames, evaluate, events=[row], fractions=(1e-2, 1e-3))
+    for sample in row["probes"]:
+        if sample["isolated"]:
+            sample["work_residual"] = abs(sample.pop("jump"))
     return row
 
 

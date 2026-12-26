@@ -188,14 +188,15 @@ def _strain_probe(evaluate, frames):
     return energy, force, stress
 
 
-def probe_events(pairs, frames, evaluate, *, other_radii=(), events=None):
+def probe_events(pairs, frames, evaluate, *, other_radii=(), events=None, fractions=_PROBES):
+    """Probe displacements on both sides of a crossing, in fractions of one frame step."""
     if events is None:
         events = list(pairs.events(frames))
     for event in events:
         event["probes"] = []
     # Bound the coordinate batch even for trajectories with many switches.
     for start in range(0, len(events), 32):
-        for eps in _PROBES:
+        for eps in fractions:
             samples = []
             for event in events[start : start + 32]:
                 t = event["step"]
