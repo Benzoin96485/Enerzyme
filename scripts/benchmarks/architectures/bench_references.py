@@ -22,7 +22,7 @@ from .references import FIXED_GRAPH_MODELS, NAMES, build, graph, prepare, read_f
 
 COUPLINGS = ("nequip-s", "nequip-m", "mace", "allegro")
 OPTIMIZED = ("oeq", "cueq")
-PRODUCTS = ("products", *(s for s in CHANNEL_SCHEDULES if s != "joint"))
+PRODUCTS = ("products", "polynomial_lift", *(s for s in CHANNEL_SCHEDULES if s != "joint"))
 
 
 MOMENTS = ("moments", "polynomial_moments")
@@ -551,8 +551,6 @@ def main():
             parser.error("--replay requires a CUDA comparison with upstream and no tiles.")
         if set(args.models) - set(COUPLINGS) and set(args.routes) != {"upstream", "recipe"}:
             parser.error("For molecular controls use --replay with the two default routes.")
-    if args.tile_schedule == "polynomial_lift":
-        parser.error("Use polynomial_lift with the full edge graph.")
     if args.tile_schedule and not (args.tile or local):
         parser.error("--tile-schedule requires --tile or --local-edges")
     if args.allegro_lmax != 1 and args.models != ["allegro"]:

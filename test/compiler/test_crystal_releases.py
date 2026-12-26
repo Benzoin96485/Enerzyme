@@ -119,6 +119,88 @@ def test_cpu_product_benchmark_counts_dispatch_and_checks_stress_gradients(tmp_p
         assert max(d["max_scaled"] for d in delta.values()) < 1.e-4
 
 
+def _mixed_channels(device, definition):
+    from enerzyme.models.mp.fusion import compile_layers
+    from enerzyme.models.mp.fusion_cost import FusionPolicy
+
+    spec = Path(__file__).resolve().parents[2] / definition
+    net = load_model(spec, init_seed=17, dtype=torch.float32, device=device).train()
+    return compile_layers(net, policy=FusionPolicy(algebra=True, max_variants=24, workspace_bytes=64 << 20))
+
+
+_MIXED = ("enerzyme/config/recipe_equflashv2.yaml", "example/compiler/mixed_channels.yaml")
+
+
+@pytest.mark.parametrize("definition", _MIXED)
+def test_receiver_schedule_only_changes_gathered_products(definition):
+    from enerzyme.models.mp.equivariant.product_sum import channel_product, product_sum
+    from enerzyme.models.mp.nn.md_kernels import channel_product_kernels, channel_schedule
+    from enerzyme.models.mp.recipe.execution import _channel_choice
+
+    base = _mixed_channels("cpu", definition).layer_plan.recipe_search.reference
+    rows = _channel_choice(base, 1 << 20, "polynomial", cuda=True)
+    with pytest.raises(ValueError, match="Overlapping"):
+        rows.rewrite(rows.blocks, "change", [rows.key["sites"][0].split(":")[0] + ":change"])
+    for schedule in ("channels_last", "segmented"):
+        both = _channel_choice(rows, 1 << 20, schedule, cuda=True)
+        assert both.key["operations"] == ["polynomial_channel_products", schedule + "_channel_products"]
+        assert not both.node_local and not both.edge_kernel and both.atomic_products
+        assert len(both.key["sites"]) == 2 * len(rows.key["sites"]) > 0
+        for block in both.blocks:
+            for node in block.fn.graph.nodes:
+                if node.target in (channel_product, product_sum):
+                    assert node.kwargs["schedule"] == ("polynomial" if node.target is channel_product else schedule)
+                    assert node.kwargs["atomic"]
+        assert all("schedule" not in node.kwargs for b in base.blocks for node in b.fn.graph.nodes)
+    with channel_product_kernels("polynomial_segmented"):
+        assert channel_schedule() == "polynomial" and channel_schedule(receiver=True) == "segmented"
+    counts = dict(attempts=3, executed=3, polynomial=1, polynomial_attempts=1, segmented=2)
+    bench_periodic._check_polynomial("polynomial_segmented", counts)
+    with pytest.raises(ValueError, match="segmented"):
+        bench_periodic._check_polynomial("polynomial_segmented", dict(counts, segmented=1))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or not torch.version.cuda, reason="CUDA")
+@pytest.mark.parametrize("definition", _MIXED)
+def test_mixed_gather_and_row_schedule_with_stress_loss(tmp_path, monkeypatch, definition):
+    from importlib import import_module
+    from enerzyme.models.mp.calibration import _step_fields
+    from enerzyme.models.mp.fusion_cost import trace_fusions
+    from enerzyme.models.mp.nn.md_kernels import channel_product_kernels
+
+    pytest.importorskip("triton")
+    net = _mixed_channels("cuda", definition)
+    path = tmp_path / "crystal.npz"
+    np.savez(path, **crystal())
+    key, atoms = next(release._frames([path]))
+    graph = release._gg_graph(key, atoms.repeat(2), "cuda")
+    step = bench_periodic._step(net, _step_fields(release._port_fields(graph), True), True, True, per_atom=True)
+    policy = net.layer_plan.policy
+
+    def run(trial=None):
+        policy._trial = trial
+        with trace_fusions() as events:
+            fields = {k: v.detach() for k, v in step().items()}
+        return (fields, {k: p.grad for k, p in net.named_parameters()}), events
+
+    expected, trials = run()
+    for schedule in ("channels_last", "segmented"):
+        operations = ["polynomial_channel_products", schedule + "_channel_products"]
+        trial, = (e["workload"] for e in trials if e["workload"].get("operations") == operations)
+        actual, events = run(trial)
+        assert any(e["selected"] and e["workload"] == trial for e in events)
+        torch.testing.assert_close(actual, expected, rtol=1.e-4, atol=1.e-4)
+        with monkeypatch.context() as patch:
+            patch.setattr(import_module("enerzyme.models.mp.equivariant.product_sum"), "_accelerated", lambda *a: None)
+            retried, events = run(trial)
+        assert any(e["reason"] == "backend declined" and e["workload"] == trial for e in events)
+        torch.testing.assert_close(retried, expected)
+    with channel_product_kernels("polynomial_segmented") as counts:
+        manual, _ = run()
+    bench_periodic._check_polynomial("polynomial_segmented", counts)
+    torch.testing.assert_close(manual, expected, rtol=1.e-4, atol=1.e-4)
+
+
 def test_multiple_linear_outputs_keep_periodic_gradients(tmp_path):
     path = tmp_path / "crystal.npz"
     np.savez(path, **crystal())

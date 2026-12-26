@@ -76,11 +76,15 @@ def _with_linears(step):
 
 
 def _check_polynomial(schedule, counts):
-    if schedule == "polynomial" and (
+    if schedule in ("polynomial", "polynomial_segmented") and (
         not counts.get("polynomial") or counts["polynomial"] != counts.get("polynomial_attempts")
         or counts["executed"] != counts["attempts"]
     ):
         raise ValueError(f"Incomplete polynomial dispatch {counts}")
+    if schedule == "polynomial_segmented" and (
+        not counts.get("segmented") or counts["segmented"] + counts["polynomial"] != counts["executed"]
+    ):
+        raise ValueError(f"Incomplete segmented dispatch {counts}")
 
 
 def _replay(model, batch, schedule, *, linears=False):
@@ -337,7 +341,7 @@ def main():
     parser.add_argument("--train", action="store_true")
     parser.add_argument("--per-atom", action="store_true",
                         help="square energy per atom in the loss and retain the total energy in reports")
-    parser.add_argument("--schedule", choices=CHANNEL_SCHEDULES, default="joint")
+    parser.add_argument("--schedule", choices=(*CHANNEL_SCHEDULES, "polynomial_segmented"), default="joint")
     parser.add_argument("--tile", type=int, nargs="+", help="compare OAM receiver budgets with per-atom energy loss")
     parser.add_argument("--md-kernels", action="store_true", help="also measure MD kernels on CUDA in evaluation mode")
     parser.add_argument("--grouped-linears", action="store_true",
@@ -369,7 +373,7 @@ def main():
     if args.tile and (args.repeats < 2 or name != _FLASH or args.native or args.md_kernels
                       or args.ggnn or args.replay or min(args.tile) < 1 or len(set(args.tile)) != len(args.tile)):
         parser.error("Use at least two repeats and distinct positive budgets on bound OAM without MD, GGNN or replay.")
-    if args.schedule == "polynomial" and args.device != "cuda":
+    if args.schedule in ("polynomial", "polynomial_segmented") and args.device != "cuda":
         parser.error("The polynomial schedule requires CUDA.")
     if args.schedule == "bmm" or (args.schedule == "grouped" and args.device == "cpu"):
         if args.device != "cpu" or name != _FLASH:

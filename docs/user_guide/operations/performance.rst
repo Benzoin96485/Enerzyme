@@ -1001,6 +1001,58 @@ neighbor counts. Check ``independent_test.status`` and
 ``independent_test.active_by_rule`` before quoting a speedup. A
 correct fallback on every frame establishes no acceleration.
 
+Combining edge and node schedules
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:file:`example/compiler/mixed_channels.yaml` separates two decisions.
+Run it without a checkpoint to test the implementation. The initialized
+weights cannot establish the quality of the potential.
+
+#. An edge reads the sender's local environment :math:`A` and a filter
+   :math:`B` with **two** channels per degree. Five paths use
+   :math:`5\cdot2C` radial weights. For receiver :math:`i` the
+   ``uvu`` product followed by a sum gives
+
+   .. math::
+
+      H_{icu} = \sum_{e:i(e)=i} \sum_{pabv}
+          C^p_{abc}\,A_{j(e)au}B_{ebv}W_{epuv}.
+
+   Here :math:`C^p` includes path normalization. A single receiver can
+   own many edges. The ``channels_last`` and ``segmented`` alternatives
+   differ in how they combine contributions to :math:`H`.
+
+#. Two equivariant projections of :math:`H` supply :math:`X` and
+   :math:`Y`. Their ``uuu`` product uses **one** gate per path and
+   channel. Scalar, polar and axial outputs admit three, four and two
+   paths respectively. This accounts for the ``9C`` projection.
+   There is no edge sum in this part.
+
+   .. math::
+
+      Z_{icu} = \sum_{pab} C^p_{abc}\,X_{iau}Y_{ibu}G_{ipu}.
+
+With CUDA FP32 and ``--algebra``, the compiler can combine
+``polynomial_channel_products`` on the second set of sites with a
+gathered reduction on the first. The combination has its own graph ID,
+timing, memory check and numerical controls. If either backend declines,
+the Core retries the ordinary graph. A node-only timing can survive a
+change in edge count. The mixed plan above requires the measured layout
+and edge count. Deterministic mode excludes the atomic reductions.
+
+.. code-block:: bash
+
+   enerzyme assess example/compiler/mixed_channels.yaml
+   enerzyme calibrate --recipe example/compiler/mixed_channels.yaml \
+       --dataset periodic.npz --graph-radius 5 --frame 0 --holdout 1 --test-frames 2 3 \
+       --mode train --stress --device cuda --dtype float32 --algebra \
+       --max-variants 24 --workspace-mib 512 --repeats 6 \
+       --expected-calls 3000 --out mixed.json
+
+Supply at least four independent periodic frames with the same atom
+ordering, species and cell. Inspect ``choices`` on the test frames.
+A fallback is a valid accuracy check and remains part of the latency.
+
 .. _angle-calibration:
 
 Measuring angular sums

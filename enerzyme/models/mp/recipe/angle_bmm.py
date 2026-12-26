@@ -6,7 +6,6 @@ images can share an atom and still occupy different columns.
 
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from hashlib import sha256
 import math
 import operator
 
@@ -152,11 +151,9 @@ def angle_choice(reference, spec, calls):
         code.append(replace(block, fn=fn, angle_table=replace(table, calls=count)))
         sites.append(f"block{index}.{site}:{rule}")
     if sites:
-        identity = sha256((reference.key["graph_id"] + "/" + rule + "/v1").encode()).hexdigest()
         # A selected or mirrored view can have a different degree even
         # at the root edge count. Only an unrestricted subset may borrow
         # the root width, and only when it contains every input row.
         edge = spec["edge_views"][view["target"]] if view else {}
         full = not edge.get("mirror") and "limit" not in edge
-        return replace(reference, blocks=tuple(code), atomic_products=True, edge_kernel=full,
-                       key=dict(graph_id=identity, operations=[rule], sites=sites))
+        return reference.rewrite(code, rule, sites, edge_kernel=full)

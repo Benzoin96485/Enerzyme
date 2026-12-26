@@ -4,7 +4,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import replace
-from hashlib import sha256
 
 from torch import fx
 
@@ -114,11 +113,5 @@ def moment_choice(base, budget, *, per_row=False):
         sites.extend(f"block{i}.{name}:{rule}" for name in active)
         code.append(replace(block, fn=fx.GraphModule(fn, graph)) if active else block)
     if sites:
-        key = dict(graph_id=sha256((base.key["graph_id"] + f"/{rule}/{version}").encode()).hexdigest(),
-                   operations=[*base.key["operations"], rule],
-                   sites=[*base.key["sites"], *sites])
         # Sender and triplet layouts do not share the receiver width.
-        # A composition also needs a row-local product on every block.
-        transferable = edge_only and (not base.key["operations"] or base.edge_kernel)
-        return replace(base, blocks=tuple(code), key=key, atomic_products=True,
-                       node_local=False, edge_kernel=transferable)
+        return base.rewrite(code, rule, sites, version=version, edge_kernel=edge_only)

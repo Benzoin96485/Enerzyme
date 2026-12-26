@@ -425,9 +425,9 @@ def _maybe_fused(tp, x, y, weights, index, size, source, python_index, budget, s
     if torch.compiler.is_compiling():
         return
     planned = budget is not None
-    schedule = schedule if planned else channel_schedule()
-    # In a manual whole-model trial keep receiver reductions on the
-    # existing gather schedule. A recipe trial selects only row products.
+    schedule = schedule if planned else channel_schedule(receiver=index is not None)
+    # The default whole-model polynomial control uses a gather for receivers.
+    # Recipe plans assign the two schedules independently.
     if schedule == "polynomial" and index is not None:
         schedule = "channels_last"
     grouped = schedule == "grouped" and x.device.type == "cpu"

@@ -9,7 +9,9 @@ from .guards import can_inline
 
 GATHER_SCHEDULES = ("channels_last", "segmented")
 CUDA_CHANNEL_SCHEDULES = ("joint", "grouped", *GATHER_SCHEDULES, "direct", "polynomial")
-CHANNEL_SCHEDULES = (*CUDA_CHANNEL_SCHEDULES, "bmm", "polynomial_lift")
+CHANNEL_SCHEDULES = (*CUDA_CHANNEL_SCHEDULES, "bmm")
+# Explicit whole-model controls reuse the same local schedules as a measured plan.
+COMBINATIONS = ("polynomial_lift", "polynomial_segmented")
 
 _nvrtc_unavailable = set()
 _edge_limit = ContextVar("enerzyme_md_edge_limit", default=0)
@@ -53,8 +55,8 @@ def md_inference_kernels(enabled=True, edge_limit=0):
 @contextmanager
 def channel_product_kernels(schedule="joint"):
     """Opt in to channel contraction for inference or training, including force losses."""
-    if schedule not in CHANNEL_SCHEDULES:
-        raise ValueError("Select a channel product schedule from " + ", ".join(CHANNEL_SCHEDULES))
+    if schedule not in CHANNEL_SCHEDULES and schedule not in COMBINATIONS:
+        raise ValueError("Select a channel product schedule from " + ", ".join((*CHANNEL_SCHEDULES, *COMBINATIONS)))
     counts = dict(attempts=0, executed=0, launches=0, reordered=0, segmented=0)
     token = _products.set((schedule, counts))
     try:
@@ -126,9 +128,11 @@ def md_cuda_enabled(x):
     return _enabled.get() is True and _cuda_enabled(x)
 
 
-def channel_schedule():
+def channel_schedule(*, receiver=False):
     active = _products.get()
-    if active and active[0] == "polynomial_lift":
+    if active and active[0] in COMBINATIONS:
+        if receiver and active[0] == "polynomial_segmented":
+            return "segmented"
         return "polynomial"
     return active[0] if active else "joint"
 

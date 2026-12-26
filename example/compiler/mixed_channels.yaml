@@ -1,0 +1,38 @@
+# Five edge paths with a 2-channel right factor. Nine diagonal node paths
+# then couple different projections of the same receiver sum.
+schema: 2
+channels: 32
+num_rbf: 64
+cutoff: 5.0
+edge_convention: receiver_i
+vectors: false
+blocks:
+  update:
+    ops:
+      - [atoms, sender, x]
+      - [angular, irreps_harmonics, 1]
+      - [basis, mul, rbf, window]
+      - [seed, degree_modulate, basis, atoms, angular]
+      - [environment, sum_receiver, seed]
+      - [source, sender, environment]
+      - [filter, irreps_linear, angular, "2x0e + 2x1o"]
+      - [radial, radial_mlp, rbf, [C, 10C]]
+      - [weights, mul, radial, window]
+      - [messages, irreps_tp, source, filter, weights, {
+          out: [0e, 1o, 2e],
+          paths: [[1, 1, 2], [0, 0, 0], [1, 1, 0], [1, 0, 1], [0, 1, 1]]
+        }]
+      - [pooled, sum_receiver, messages]
+      - [left, irreps_linear, pooled, Cx0e + Cx1o + Cx2e]
+      - [right, irreps_linear, pooled, Cx0e + Cx1o + Cx2e]
+      - [gates, linear_no_bias, x, 9C]
+      - [coupled, irreps_channelwise, left, right, gates, {out: Cx0e + Cx1o + Cx1e, mode: uuu}]
+      - [[scalar, polar, axial], irreps_unpack, coupled]
+      - [p, norm, polar, 1.0e-8]
+      - [a, norm, axial, 1.0e-8]
+      - [higher, add, p, a]
+      - [combined, add, scalar, higher]
+      - [delta, linear_no_bias, combined, C]
+      - [updated, add, x, delta]
+    returns: {x: updated}
+schedule: [update]

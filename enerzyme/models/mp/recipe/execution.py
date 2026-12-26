@@ -65,6 +65,21 @@ class Execution:
     atomic_products: bool = False
     reciprocal: bool = False
 
+    def rewrite(self, blocks, rule, sites, *, version="v1", atomic=True, node_local=False, edge_kernel=False, **features):
+        """Extend a lowered plan at disjoint sites, preserving the parent graph identity."""
+        if self.key["operations"]:
+            # Do not allow a later backend to overwrite a measured site while
+            # continuing to attribute the timing to both transformations.
+            claimed = {s.rsplit(":", 1)[0] for s in self.key["sites"]}
+            if any(s.rsplit(":", 1)[0] in claimed for s in sites):
+                raise ValueError("Overlapping execution rewrites")
+            node_local &= self.node_local
+            edge_kernel &= self.edge_kernel
+        key = dict(self.key, graph_id=sha256((self.key["graph_id"] + f"/{rule}/{version}").encode()).hexdigest(),
+                   operations=[*self.key["operations"], rule], sites=[*self.key["sites"], *sites], **features)
+        return replace(self, blocks=tuple(blocks), key=key, node_local=node_local,
+                       edge_kernel=edge_kernel, atomic_products=self.atomic_products or atomic)
+
     def workspace(self, ctx, layout, *, nodes=None):
         # Additional table, projected and packed values. CUDA calibration
         # also checks the measured extra peak of the entire step.
@@ -615,6 +630,9 @@ def _channel_choice(reference, budget, schedule, *, cuda, indexed_padding=False)
     indexed = schedule == "indexed_cg"
     packed = indexed or schedule == "packed_cg"
     polynomial = schedule == "polynomial"
+    # A bank of row-local products and a gathered receiver reduction
+    # write disjoint sites. Try the full graph as a separate measurement.
+    composed = schedule in GATHER_SCHEDULES and reference.key["operations"] == ["polynomial_channel_products"]
     rule = schedule if packed else "channel_products" if schedule == "joint" else schedule + "_channel_products"
     endpoints = set()
     sites, code, domains = [], [], set()
@@ -622,9 +640,11 @@ def _channel_choice(reference, budget, schedule, *, cuda, indexed_padding=False)
     # On CPU, group row products sharing a right factor together with
     # the packed receiver schedule. Keep the receiver-only trial too.
     grouped_cpu = schedule == "grouped" and not cuda
-    atomic = packed or polynomial or grouped_cpu or schedule == "bmm"
+    atomic = composed or packed or polynomial or grouped_cpu or schedule == "bmm"
 
     def channel_node(n):
+        if composed:
+            return n.target is product_sum and n.args[-1] is not None
         if polynomial:
             return cuda and "polynomial_uuu" in n.meta and n.target is channel_product
         if indexed:
@@ -696,15 +716,13 @@ def _channel_choice(reference, budget, schedule, *, cuda, indexed_padding=False)
     version = "v3" if grouped_cpu else "v2" if gated else "v1"
     if indexed and indexed_padding:
         version = "padded-v1"
-    key = sha256((reference.key["graph_id"] + f"/{rule}/{version}").encode()).hexdigest()
-    trial = dict(graph_id=key, operations=[rule], sites=sites)
+    features = {}
     if indexed:
-        trial["indexed_endpoints"] = [list(pair) for pair in sorted(endpoints)]
+        features["indexed_endpoints"] = [list(pair) for pair in sorted(endpoints)]
         if indexed_padding:
-            trial["indexed_padding"] = True
-    return replace(reference, blocks=tuple(code), node_local=domains == {"node"},
-                   edge_kernel=not (packed or polynomial) or domains == {"edge"},
-                   atomic_products=atomic, key=trial)
+            features["indexed_padding"] = True
+    return reference.rewrite(code, rule, sites, version=version, atomic=atomic, node_local=domains == {"node"},
+                             edge_kernel=not (packed or polynomial) or domains == {"edge"}, **features)
 
 
 def _mixed_shapes(model):
@@ -800,13 +818,21 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
         )
 
     baseline = compile_one(reference)
-    choices = []
+    choices, layouts = [], ()
+
+    def include(trial):
+        nonlocal truncated
+        if trial is not None:
+            if len(choices) >= max_variants:
+                truncated = True
+                return False
+            choices.append(trial)
+        return True
+
     if angular:
         from .angle_bmm import angle_choice
 
-        trial = angle_choice(baseline, spec, [calls[name] for name in reference.blocks])
-        if trial is not None:
-            choices.append(trial)
+        include(angle_choice(baseline, spec, [calls[name] for name in reference.blocks]))
     if channels:
         from ..nn.md_kernels import CUDA_CHANNEL_SCHEDULES
 
@@ -825,26 +851,18 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
             if layout == "grouped" and cuda and not _mixed_shapes(model):
                 continue
             trial = _channel_choice(baseline, workspace_bytes, layout, cuda=cuda, indexed_padding=indexed_padding)
-            if trial is not None:
-                if len(choices) >= max_variants:
-                    truncated = True
-                    break
-                choices.append(trial)
+            if not include(trial):
+                break
+    # Gather and lift rewrites act on sites disjoint from the row products.
+    # Retain individual controls and benchmark each composition on its own.
+    products = next((c for c in choices if c.key["operations"] == ["polynomial_channel_products"]), None)
     if moments or rows:
         from .moment_bmm import moment_choice
 
-        # Measure the constituents independently and as a single graph.
-        bases = [baseline, *(c for c in choices if c.key["operations"] == ["polynomial_channel_products"])]
-
         def add_lifts(per_row):
-            nonlocal truncated
-            for base in bases:
-                trial = moment_choice(base, workspace_bytes, per_row=per_row)
-                if trial is not None:
-                    if len(choices) >= max_variants:
-                        truncated = True
-                        break
-                    choices.append(trial)
+            for base in (baseline, products):
+                if base is not None and not include(moment_choice(base, workspace_bytes, per_row=per_row)):
+                    break
 
         if moments:
             add_lifts(False)
@@ -853,4 +871,12 @@ def compile_search(model, groups, max_variants, *, algebra=False, search_strateg
     choices.extend(map(compile_one, candidates[:remaining]))
     if rows:
         add_lifts(True)
+    if products is not None:
+        from ..nn.md_kernels import GATHER_SCHEDULES
+
+        for layout in GATHER_SCHEDULES:
+            if layout not in layouts or (recorded is not None and layout + "_channel_products" not in recorded):
+                continue
+            if not include(_channel_choice(products, workspace_bytes, layout, cuda=True)):
+                break
     return RecipeSearch(baseline, tuple(choices), truncated, strategy) if choices else None
