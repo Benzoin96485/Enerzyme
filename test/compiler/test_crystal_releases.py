@@ -133,9 +133,13 @@ _MIXED = ("enerzyme/config/recipe_equflashv2.yaml", "example/compiler/mixed_chan
 
 @pytest.mark.parametrize("definition", _MIXED)
 def test_receiver_schedule_only_changes_gathered_products(definition):
+    from dataclasses import replace
+
     from enerzyme.models.mp.equivariant.product_sum import channel_product, product_sum
+    from enerzyme.models.mp.fusion_cost import FORMAT, FusionPolicy
     from enerzyme.models.mp.nn.md_kernels import channel_product_kernels, channel_schedule
     from enerzyme.models.mp.recipe.execution import _channel_choice
+    from .test_recipe_node_replay import event, measured
 
     base = _mixed_channels("cpu", definition).layer_plan.recipe_search.reference
     rows = _channel_choice(base, 1 << 20, "polynomial", cuda=True)
@@ -144,8 +148,22 @@ def test_receiver_schedule_only_changes_gathered_products(definition):
     for schedule in ("channels_last", "segmented"):
         both = _channel_choice(rows, 1 << 20, schedule, cuda=True)
         assert both.key["operations"] == ["polynomial_channel_products", schedule + "_channel_products"]
-        assert not both.node_local and not both.edge_kernel and both.atomic_products
+        assert rows.node_local and both.edge_kernel and not both.node_local and both.atomic_products
         assert len(both.key["sites"]) == 2 * len(rows.key["sites"]) > 0
+
+        def eligible(*points, **changes):
+            records = [measured(event(e, **both.key)) for e in points]
+            p = FusionPolicy(dict(format=FORMAT, algebra=True, records=records, interpolate_edges=True))
+            middle = event(26, **both.key, **changes)
+            return p.decide(middle["target"], middle["workload"], 0, node_local=both.node_local,
+                            edge_kernel=both.edge_kernel)[0]
+
+        assert eligible(24, 28)
+        assert not eligible(24) and not eligible(24, 25)
+        assert not eligible(24, 28, nodes=9)
+        assert not eligible(24, 28, trainable=[False])
+        exact = _channel_choice(replace(rows, node_local=False), 1 << 20, schedule, cuda=True)
+        assert not exact.edge_kernel and not exact.node_local
         for block in both.blocks:
             for node in block.fn.graph.nodes:
                 if node.target in (channel_product, product_sum):

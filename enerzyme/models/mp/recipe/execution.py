@@ -73,8 +73,12 @@ class Execution:
             claimed = {s.rsplit(":", 1)[0] for s in self.key["sites"]}
             if any(s.rsplit(":", 1)[0] in claimed for s in sites):
                 raise ValueError("Overlapping execution rewrites")
-            node_local &= self.node_local
-            edge_kernel &= self.edge_kernel
+            # Both kinds of transfer keep N and the live program fixed.
+            # An edge rewrite additionally needs two measured endpoints.
+            # If either site needs an exact match, keep that restriction.
+            transferable = (node_local or edge_kernel) and (self.node_local or self.edge_kernel)
+            node_local = node_local and self.node_local
+            edge_kernel = transferable and not node_local
         key = dict(self.key, graph_id=sha256((self.key["graph_id"] + f"/{rule}/{version}").encode()).hexdigest(),
                    operations=[*self.key["operations"], rule], sites=[*self.key["sites"], *sites], **features)
         return replace(self, blocks=tuple(blocks), key=key, node_local=node_local,

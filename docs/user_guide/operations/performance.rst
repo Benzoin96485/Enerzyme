@@ -1036,9 +1036,12 @@ With CUDA FP32 and ``--algebra``, the compiler can combine
 ``polynomial_channel_products`` on the second set of sites with a
 gathered reduction on the first. The combination has its own graph ID,
 timing, memory check and numerical controls. If either backend declines,
-the Core retries the ordinary graph. A node-only timing can survive a
-change in edge count. The mixed plan above requires the measured layout
-and edge count. Deterministic mode excludes the atomic reductions.
+the Core retries the ordinary graph. A node-only timing can survive a change in edge
+count. For the mixed plan the node count and layout must still match.
+Either measure that exact count or use ``--edge-frame`` to bracket it
+with two confirmed measurements of **the same mixed plan**. Timings of
+the two individual schedules cannot establish a saving for the
+combination. Deterministic mode excludes the atomic reductions.
 
 .. code-block:: bash
 
