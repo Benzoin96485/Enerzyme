@@ -240,14 +240,16 @@ def _project(layer, left, right, budget, *, right_index=None, python_index=False
     # coefficient. Guard that reduction as well as the angular sums.
     reduction = n if channels else n * u
     magnitude = math.prod(peaks)
-    if max(peaks) > math.sqrt(finfo.max) or magnitude > finfo.max / (2 * a * b * reduction):
+    limit = finfo.max / (2 * a * b * reduction)
+    if max(peaks) > math.sqrt(finfo.max) or magnitude > limit:
         return
-    if plan is not None and torch.is_grad_enabled() and any(t.requires_grad for t in (right, weight)):
-        # A squared loss can accumulate 2*x*z over a whole projected
-        # row *before* multiplying by the right feature or table weight.
-        # This guards a local scale, not arbitrary upstream adjoints.
-        fan = plan.width or n
-        if magnitude * peak > finfo.max / (2 * a * b * fan):
+    if torch.is_grad_enabled() and any(t.requires_grad for t in (lhs, rhs, weight)):
+        # With a local squared loss the bank adjoint accumulates
+        # 2*z*x*y before using the table, even at a zero coefficient.
+        # Each peak is at least one. This also covers 2*z*x in a shared
+        # projection and the opposite contraction order. External loss
+        # scaling and arbitrary upstream adjoints need separate checks.
+        if magnitude * peaks[0] * peaks[1] > limit:
             return
     multiples = factors.index_select(1, source)
     values = multiples * raw

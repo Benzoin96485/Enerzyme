@@ -193,6 +193,27 @@ def test_indexed_adjoint_range_before_endpoint_reduction(out):
         packed.packed_cg(layer, x, y, right_index=idx, indexed=True, budget=32 << 20)
 
 
+@pytest.mark.parametrize("indexed", [True, False])
+def test_orthogonal_inputs_do_not_overflow_a_zero_coefficient_adjoint(indexed):
+    layer = ChannelTensorProduct("0e+2e", "0e+2e", "0e", 1).float()
+    with torch.no_grad():
+        layer.tp.weight.fill_(1.)
+    x = torch.zeros(8, layer.pair_width, dtype=torch.float32)
+    y = torch.zeros(1, layer.environment_width, dtype=torch.float32)
+    x[:, 0] = y[:, 0] = 1.e8
+    x[:, 1], y[:, 2] = 5.e11, 1.e12
+    idx = torch.zeros(len(x), dtype=torch.long)
+    # The large components never multiply in the scalar dot product.
+    loss = layer(x, y[idx]).square().sum()
+    grad, = torch.autograd.grad(loss, layer.tp.weight)
+    assert loss.isfinite() and grad.isfinite().all() and grad[1] == 0
+    with pytest.raises(RetryProducts):
+        packed.packed_cg(layer, x, y, right_index=idx, indexed=indexed, budget=32 << 20)
+    with torch.no_grad():
+        value = packed.packed_cg(layer, x, y, right_index=idx, indexed=indexed, budget=32 << 20)
+        torch.testing.assert_close(value, layer(x, y[idx]))
+
+
 def test_indexed_coupling_guards_fail_before_gather_or_histogram():
     layer = ChannelTensorProduct("0e+1o+2e", "0e+1o+2e", "0e+2e", 2).float()
     x, y = torch.randn(4, layer.pair_width), torch.randn(3, layer.environment_width)
