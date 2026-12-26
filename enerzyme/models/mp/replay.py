@@ -80,13 +80,56 @@ class EnergyForceReplay:
             return self._evaluate(positions)
 
 
-def _training_parameters(model):
+_TRAVERSAL = {name: getattr(torch.nn.Module, name) for name in (
+    "modules", "parameters", "buffers", "named_parameters", "named_buffers", "_named_members"
+)}
+_NAMED_MODULES = torch.nn.Module.named_modules
+
+
+def _training_state(model):
+    """Walk plain registries once. Retain every slot since rebinding a tied weight can leave parameters() unchanged."""
+    from .nn.guards import can_inline
+
+    def custom():
+        # Respect public iterators (including virtual parameters), but keep
+        # the bindings they normally deduplicate as part of the signature.
+        slots = []
+        for m in model.modules():
+            if not m.training or not can_inline(m):
+                raise ValueError("Restore the captured training state or recapture the model.")
+            slots.append((id(m), *(tuple((k, id(t)) for k, t in registry.items())
+                                   for registry in (m._modules, m._parameters, m._buffers))))
+        return slots, tuple(model.parameters()), model.buffers()
+
+    if any(name in vars(model) or getattr(type(model), name) is not fn for name, fn in _TRAVERSAL.items()):
+        return custom()
+    seen, stack, slots, params, buffers = set(), [model], [], [], []
+    while stack:
+        m = stack.pop()
+        # A descendant may override named_modules and yield an entirely different subtree.
+        if m is not None and (type(m).named_modules is not _NAMED_MODULES or "named_modules" in vars(m)
+                              or type(m).__getattribute__ is not object.__getattribute__):
+            return custom()
+        if m is None or m in seen:
+            slots.append(id(m))
+            continue
+        if type(m._modules) is not dict or type(m._parameters) is not dict or type(m._buffers) is not dict:
+            return custom()
+        if not m.training or not can_inline(m):
+            raise ValueError("Restore the captured training state or recapture the model.")
+        seen.add(m)
+        slots.append((id(m), tuple(m._modules), tuple(m._parameters), tuple(m._buffers)))
+        stack.extend(reversed(m._modules.values()))
+        params.extend(m._parameters.values())
+        buffers.extend(m._buffers.values())
+    return slots, params, buffers
+
+
+def _check_parameter_hooks(params):
     # deepcopy drops parameter hooks, and replay bypasses Python autograd.
     # Check both the original model and the public trainable snapshot.
-    params = tuple(model.parameters())
-    if any(p._backward_hooks or getattr(p, "_post_accumulate_grad_hooks", None) for p in params):
+    if any(p._backward_hooks or getattr(p, "_post_accumulate_grad_hooks", None) for p in params if p is not None):
         raise ValueError("Remove parameter gradient hooks before training replay.")
-    return params
 
 
 class _RadiusReplay(EnergyForceReplay):
@@ -131,7 +174,7 @@ class _RadiusReplay(EnergyForceReplay):
         if seg is not None and (seg.dtype != torch.long or seg.device != pos.device or not torch.equal(seg, expected)):
             raise ValueError("Supply contiguous batch segments consistent with N.")
         if self._training:
-            _training_parameters(model)
+            _check_parameter_hooks(model.parameters())
         self._model = _copy_model(model)
         if not self._training:
             self._model.requires_grad_(False)
@@ -376,13 +419,15 @@ class ForceLossReplay(_RadiusReplay):
         def entry(t):
             return id(t), t.data_ptr(), t.requires_grad, t.shape, t.stride(), t.dtype, t.device
 
-        params = tuple(entry(t) for t in _training_parameters(self.model))
-        buffers = []
-        for t in self.model.buffers():
-            if t.is_inference():
+        slots, params, buffers = _training_state(self.model)
+        _check_parameter_hooks(params)
+        params = tuple(entry(t) if t is not None else None for t in params)
+        versions = []
+        for t in buffers:
+            if t is not None and t.is_inference():
                 raise ValueError("Training replay requires versioned buffers.")
-            buffers.append((entry(t), t._version))
-        return params, tuple(buffers)
+            versions.append((entry(t), t._version) if t is not None else None)
+        return slots, params, tuple(versions)
 
     def _capture(self, batch):
         self._params = tuple(p for p in self.model.parameters() if p.requires_grad)
@@ -414,10 +459,7 @@ class ForceLossReplay(_RadiusReplay):
 
     def __call__(self, positions, idx_i, idx_j, target_e, target_f, offsets=None):
         """Targets have shapes [structures] and [atoms, 3] in model units."""
-        from .nn.guards import can_inline
-
-        if (any(not m.training or not can_inline(m) for m in self.model.modules())
-                or self._layout() != self._captured_layout):
+        if self._layout() != self._captured_layout:
             raise ValueError("Restore the captured training state or recapture the model.")
         for src, dst in ((target_e, self._target_e), (target_f, self._target_f)):
             if src.shape != dst.shape or src.dtype != dst.dtype or src.device != dst.device:

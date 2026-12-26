@@ -438,8 +438,11 @@ stay within structures. The labels have shapes ``[B]`` and ``[N, 3]``.
 Each call replaces its gradients. The returned tensors are detached and
 the optimizer runs outside the recording. Use ordinary training for other
 objectives, accumulation, dropout, running statistics, changing
-compositions or AMP. Recapture after changing the model structure, tensor
-storage or target. For validation use ``step.model.eval()`` normally and
+compositions or AMP. Update parameter values in place. Recapture after
+changing the model structure, tensor storage or constant buffers.
+Rebinding a tied weight also requires recapture even when the list
+from ``parameters()`` stays unchanged. The graph would still read the
+old address. For validation use ``step.model.eval()`` normally and
 restore training mode before the next step.
 
 If all steps have the same candidate count, omit ``edge_capacity``
