@@ -197,17 +197,30 @@ def test_compiled_site_forces_include_scf_and_mixed_gradients():
         graphs.append({node.target for node in graph.graph.nodes if node.op == "call_function"})
         return graph.forward
 
-    def fit(run):
+    def fit(run, owner=model):
         out = run(data)
         loss = out["Fa"].square().sum() + out["E"].square().sum()
-        return out["E"], out["Fa"], out["drude_offset"], torch.autograd.grad(loss, tuple(model.parameters()))
+        return out["E"], out["Fa"], out["drude_offset"], torch.autograd.grad(loss, tuple(owner.parameters()))
 
     expected = fit(model)
     compiled = torch.compile(model, backend=capture)
     torch.testing.assert_close(fit(compiled), expected, atol=1.e-10, rtol=1.e-9)
+    from torch._functorch import config as autograd_config
+    fallback = not hasattr(autograd_config, "force_non_lazy_backward_lowering")
+    if fallback:
+        # On older PyTorch, arbitrary backends may delegate to Inductor
+        # without backward guards. Check the fallback and exercise the
+        # joint VJP directly with a plain FX backend. Dynamo 2.5 cannot
+        # trace nonzero inside VJP, so use the equivalent dense experts.
+        from enerzyme.models.layers.compiled_grad import compiled_coordinate_vjp
+        assert not graphs
+        dense = _model(prune_edges=False, route_experts=False)
+        dense.load_state_dict(model.state_dict())
+        joint = fit(lambda inputs: compiled_coordinate_vjp(dense, inputs, backend=capture), dense)
+        torch.testing.assert_close(joint, expected, atol=1.e-10, rtol=1.e-9)
     assert any(torch.ops.enerzyme.drude_equilibrium.default in ops and torch.nn.functional.linear in ops
                for ops in graphs)
-    with pytest.raises(RuntimeError, match="sum to Q"):
+    with pytest.raises(ValueError if fallback else RuntimeError, match="sum to Q"):
         compiled(dict(data, Q=data["Q"] + 1))
     model.post_sequence[1].scf_steps = 1
     with pytest.raises(RuntimeError, match="converge"):
