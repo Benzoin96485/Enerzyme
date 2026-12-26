@@ -24,15 +24,21 @@ from .labels import graph_and_labels, label_arguments, model_targets, training_b
 _ACTIONS = ("rotation", "inversion", "translation", "reverse_atoms", "shuffle_atoms", "reverse_edges")
 _ACTION_METRICS = {f"{a}_{k}": (a, k) for a in _ACTIONS for k in ("E", "Fa", "stress")}
 _POSE_LIMITS = tuple(prefix + field for prefix in ("fp64_", "fp64_repeat_") for field in ("E", "Fa", "stress"))
-METRICS = (
-    *_POSE_LIMITS,
-    "energy_mae_per_atom", "force_mae", "symmetry_E", "symmetry_Fa", "repeat_E", "repeat_Fa", "cutoff_flips",
-    "contact_work", "contact_dF", "contact_dstress", "contact_unresolved", "median_ms", "incremental_peak_mib", "device_E", "device_Fa",
-    "swap_E", "swap_Fa", "swap_stress",
-    "stress_mae", "symmetry_stress", "repeat_stress", "device_stress",
-    "kernel_E", "kernel_Fa", "kernel_stress",
-    "device_dL", "repeat_dL", "fp64_dL", "fp64_repeat_dL", "batch_E", "batch_Fa", "batch_cross_Fa",
-)
+_LIMITS = {
+    "Labels": ("energy_mae_per_atom", "force_mae", "stress_mae"),
+    "Fixed controls": ("symmetry_E", "symmetry_Fa", "symmetry_stress", "cutoff_flips"),
+    "Repeatability": ("repeat_E", "repeat_Fa", "repeat_stress"),
+    "FP64 control": _POSE_LIMITS,
+    "Molecular pairs": ("batch_E", "batch_Fa", "batch_cross_Fa"),
+    "--reference-device": ("device_E", "device_Fa", "device_stress"),
+    "--mode train": ("repeat_dL", "device_dL", "fp64_dL", "fp64_repeat_dL"),
+    "--mode md": ("kernel_E", "kernel_Fa", "kernel_stress"),
+    "--trajectory": ("contact_work", "contact_dF", "contact_dstress", "contact_unresolved"),
+    "Directed swaps": ("swap_E", "swap_Fa", "swap_stress"),
+    "--repeats": ("median_ms", "incremental_peak_mib"),
+}
+METRICS = tuple(name for group in _LIMITS.values() for name in group)
+_LIMIT_NAMES = (*METRICS, *_ACTION_METRICS)
 
 
 def _boundaries(report):
@@ -655,7 +661,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
             or mode == "train" and {"fp64_dL", "fp64_repeat_dL"} & limits.keys()):
         compare_fp64 = True
     for key, value in limits.items():
-        if key not in (*METRICS, *_ACTION_METRICS) or type(value) not in (float, int) or not math.isfinite(value) or value < 0:
+        if key not in _LIMIT_NAMES or type(value) not in (float, int) or not math.isfinite(value) or value < 0:
             raise ValueError(f"Unknown metric or invalid upper limit for {key}.")
     if type(check_batch) is not bool or check_batch and dataset is None:
         raise ValueError("Use a boolean check_batch with a dataset.")
@@ -820,7 +826,7 @@ def compare_assessments(baseline, candidate):
                 or any(not isinstance(r.get(name, {}), dict) for name in ("sample", "contacts", "swaps"))
                 or not isinstance(r.get("contacts", {}).get("input_resolution", {}), dict)
                 or not isinstance(r.get("sample", {}).get("timing", {}), dict)
-                or any(k not in (*METRICS, *_ACTION_METRICS) or type(v) not in (float, int) or not math.isfinite(v) or v < 0
+                or any(k not in _LIMIT_NAMES or type(v) not in (float, int) or not math.isfinite(v) or v < 0
                        for k, v in r["metrics"].items())):
             raise ValueError("Expected an assessment report.")
     if baseline["symmetry"] != candidate["symmetry"]:
@@ -874,37 +880,56 @@ def compare_assessments(baseline, candidate):
 
 
 def add_arguments(subparsers):
+    from argparse import RawDescriptionHelpFormatter
+    from textwrap import fill
+
     from ..certification.cli import model_arguments
 
-    parser = subparsers.add_parser("assess", help="check one design against source rules and explicit budgets")
-    model_arguments(parser, dataset_help="MD17 NPZ, XYZ, extended XYZ, graph JSON or JSON Lines")
-    parser.add_argument("--symmetry", choices=("E(3)", "SE(3)"), default="E(3)")
-    parser.add_argument("--check-batch", action="store_true",
-                        help="compare molecular controls alone and paired in both orders")
-    parser.add_argument("--train-batch-size", type=int, default=1, metavar="N",
-                        help="group control frames in batches of N for force-loss gradients and training time")
-    parser.add_argument("--control-frames", nargs="+", type=int, metavar="I",
-                        help="limit transformations, device comparisons and timing to these selected frame indices")
-    parser.add_argument("--reference-device", help="also compare identical weights at the original pose on this device")
-    parser.add_argument("--stress", action="store_true",
-                        help="include the full stress tensor of a single periodic cell in every check and timed step")
-    parser.add_argument("--compare-fp64", action="store_true",
-                        help="compare FP32 predictions with FP64, split force errors and check gradients in train mode")
-    parser.add_argument("--baseline", type=Path, help="compare with a saved assessment using the same limits and inputs")
-    parser.add_argument("--trajectory", type=Path, help="NPZ with unwrapped R, z and optional fixed or time-dependent cell")
-    parser.add_argument("--cutoff", type=float, help="atomic boundary to probe, or external swap radius with --max-neighbors")
-    parser.add_argument("--graph-radius", type=float, help="build uncapped sparse inputs, declare an external list radius")
-    parser.add_argument("--max-probes", type=int, help="limit examined crossings or replacement candidates, zero counts only")
-    parser.add_argument("--max-neighbors", type=int, help="flag a cap or probe directed swaps with --trajectory and --cutoff")
-    label_arguments(parser, stress=True)
-    parser.add_argument("--repeats", type=int, default=0, help="enable synchronized measurements per graph or training batch")
-    parser.add_argument("--mode", choices=("frozen", "eval", "train", "md"), default="frozen",
-                        help="md compares frozen inference with MD kernels enabled and disabled. "
-                             "train checks parameter gradients, optionally against --reference-device")
-    parser.add_argument("--limit", action="append", default=[], metavar="METRIC=VALUE",
-                        help="absolute upper limit for one of " + ", ".join(METRICS)
-                             + ", or ACTION_FIELD such as rotation_Fa. Actions include " + ", ".join(_ACTIONS))
-    parser.add_argument("--require-pass", action="store_true", help="return 1 for a failed or incomplete check")
+    metrics = "\n".join(fill(", ".join(group), width=79, initial_indent=f"  {label:<20}", subsequent_indent=" "*22)
+                        for label, group in _LIMITS.items())
+    parser = subparsers.add_parser(
+        "assess", usage="%(prog)s SOURCE [options]", formatter_class=RawDescriptionHelpFormatter,
+        help="check one design against source rules and explicit budgets",
+        description="Check a fixed potential. Start with the source alone. Add a checkpoint\n"
+                    "and labeled frames for accuracy, or a separate trajectory for topology.",
+        epilog=f"Metrics accepted by --limit\n{metrics}\n"
+               "  For one transformation use ACTION_FIELD, e.g. rotation_Fa.\n"
+               "  " + fill("Actions include " + ", ".join(_ACTIONS), width=76, subsequent_indent="  ") +
+               "\n\nExamples\n  enerzyme assess schnet --block-backend recipe\n"
+               "  enerzyme assess model.yaml --checkpoint fit.pt --dataset test.npz \\\n"
+               "      --all-frames --limit force_mae=0.1 --require-pass --json\n"
+               "  enerzyme assess model.yaml --trajectory path.npz --cutoff 5 --max-neighbors 12",
+    )
+    model_arguments(parser.add_argument_group("Model, frames and report"),
+                    dataset_help="MD17 NPZ, XYZ, extended XYZ, graph JSON or JSON Lines")
+    controls = parser.add_argument_group("Observables and controls")
+    controls.add_argument("--symmetry", choices=("E(3)", "SE(3)"), default="E(3)", help="E(3) includes inversion")
+    controls.add_argument("--stress", action="store_true", help="include full stress on one periodic cell per step")
+    controls.add_argument("--graph-radius", type=float, help="build uncapped sparse inputs or declare an external radius")
+    controls.add_argument("--control-frames", nargs="+", type=int, metavar="I",
+                          help="limit transformations, device comparisons and timing to these selected indices")
+    controls.add_argument("--check-batch", action="store_true", help="compare molecules alone and paired in both orders")
+    controls.add_argument("--reference-device", help="also check the same weights and pose on this device")
+    controls.add_argument("--compare-fp64", action="store_true",
+                          help="compare FP32 and FP64 predictions, split force errors and check train gradients")
+    events = parser.add_argument_group("Topology along a trajectory")
+    events.add_argument("--trajectory", type=Path, help="NPZ with unwrapped R, z and optional fixed or changing cell")
+    events.add_argument("--cutoff", type=float, help="atomic boundary to probe or external swap radius")
+    events.add_argument("--max-neighbors", type=int, metavar="K",
+                        help="flag a cap, or test directed replacements with --trajectory and --cutoff alone")
+    events.add_argument("--max-probes", type=int, help="limit crossings or swap candidates, zero counts only")
+    steps = parser.add_argument_group("Units, training and cost")
+    label_arguments(steps, stress=True)
+    steps.add_argument("--mode", choices=("frozen", "eval", "train", "md"), default="frozen",
+                       help="md compares frozen inference with and without MD kernels. train checks loss gradients")
+    steps.add_argument("--train-batch-size", type=int, default=1, metavar="N",
+                       help="group controls in batches of N for loss gradients and training time")
+    steps.add_argument("--repeats", type=int, default=0, help="time synchronized steps per graph or training batch")
+    verdict = parser.add_argument_group("Decision and comparison")
+    verdict.add_argument("--limit", action="append", default=[], metavar="METRIC=VALUE",
+                         help="set an absolute upper limit, repeat for each metric below")
+    verdict.add_argument("--require-pass", action="store_true", help="exit 1 for a failed or incomplete check")
+    verdict.add_argument("--baseline", type=Path, help="compare a saved report on the same limits and inputs")
 
 
 def _summary(report):
@@ -1039,7 +1064,7 @@ def run(args):
             graph_radius=args.graph_radius, max_probes=args.max_probes, control_indices=args.control_frames,
             energy_scale=args.energy_scale, energy_shift=args.energy_shift,
             repeats=args.repeats, mode=args.mode, reference_device=args.reference_device, compare_fp64=args.compare_fp64,
-            limits=_limits(args.limit, (*METRICS, *_ACTION_METRICS)), stress=args.stress,
+            limits=_limits(args.limit, _LIMIT_NAMES), stress=args.stress,
             loss_weights=_limits(args.loss, ("E", "Fa", "stress")) if args.loss else None,
             check_batch=args.check_batch, train_batch_size=args.train_batch_size,
         )

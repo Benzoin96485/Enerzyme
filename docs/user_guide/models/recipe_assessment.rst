@@ -21,6 +21,9 @@ Start with the definition
    enerzyme assess my_model.yaml --json --output design.json
 
 The first command needs no data. The second writes a new JSON file.
+Run ``enerzyme assess --help`` to see the budget names grouped by the
+measurements that supply them. Set only the limits the design must meet.
+A requested measurement that is missing prevents a pass.
 When no checkpoint is given, the loader uses seed 105. A pass at this
 stage says nothing about test error, speed or stability over an MD run.
 

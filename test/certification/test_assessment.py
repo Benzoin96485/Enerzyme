@@ -318,6 +318,19 @@ def test_strict_checkpoint_observations_and_mae(tmp_path):
         assess(EXAMPLE, energy_scale="std")
 
 
+def test_assess_help_lists_all_budgets_and_quick_start(monkeypatch, capsys):
+    from enerzyme.diagnostics.assessment import METRICS
+
+    monkeypatch.setattr(sys, "argv", ["enerzyme", "assess", "--help"])
+    with pytest.raises(SystemExit) as status:
+        main()
+    assert status.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "enerzyme assess schnet --block-backend recipe" in help_text
+    assert "rotation_Fa" in help_text
+    assert all(metric in help_text for metric in METRICS)
+
+
 def test_preset_and_cli_status(monkeypatch, capsys, tmp_path):
     output = tmp_path / "out.json"
 
