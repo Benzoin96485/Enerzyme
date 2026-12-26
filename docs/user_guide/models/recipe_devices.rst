@@ -284,9 +284,8 @@ check. With explicit zero labels, use
 one can also use ``--loss E=0.000244140625`` for the energy term.
 The two expressions weight variable sizes differently, as shown in
 :ref:`recipe-energy-objective`. The stress weight reverses the mean
-over nine entries. This changes the
-optimization objective. Report a failure for the original objective
-even when a different loss would pass.
+over nine entries. Keep the failure on the original objective in the
+report even when a different loss passes.
 
 An example with fitted coefficients uses the
 :doc:`public Allegro weights <recipe_public_variants>`. On the L model,
@@ -297,6 +296,17 @@ against FP64 were :math:`7.60\times10^{-5}` and
 :math:`1.024\times10^{-4}` and :math:`1.016\times10^{-4}`.
 Choosing ``--reference float64`` exposed these failures on the veto
 frames and prevented that choice from reaching the test frames.
+
+We also tested **ordinary** FP32 execution on a V100 with the public
+Allegro OAM S weights, 64 LiF atoms and the zero-target loss
+:math:`E^2 + \lVert F\rVert^2_F/(3N)`. We held neighbor order fixed
+and repeated four poses 16 times each. The :math:`10^{-4}` component
+limit failed against a same-precision repeat in 61/64 checks on
+PyTorch 2.13 and 56/64 on 2.5.1. Deterministic execution removed those
+repeat failures. Both deterministic and ordinary runs still missed
+the FP64 gradient budget on every call. The checks passed with
+:math:`(E/N)^2` in place of :math:`E^2`. These are two different
+training objectives. Use the one that will drive the optimizer.
 
 Separate a small-window derivative from a training failure
 -------------------------------------------------------------

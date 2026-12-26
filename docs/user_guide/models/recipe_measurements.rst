@@ -313,14 +313,43 @@ to FP64 reduced the batch-size gap to :math:`1.14\times10^{-10}`.
 Keep the absolute budget. Check a fixed shape, repeated inputs and higher
 precision before assigning the cause to a cross-molecule interaction.
 
-We ran this two-structure control on 110 fixed YAML definitions,
-initialized with seed 105 on CPU and V100, each in FP32 and FP64.
-All 440 checks had zero cross derivative on the tested poses. With
-absolute energy and force limits of :math:`10^{-4}` in FP32,
-DimeNet and DimeNet++ exceeded at least one limit on both devices.
-All definitions met :math:`10^{-8}` in FP64. This catalogue check
-covers two small inputs with local fragment IDs. Repeat it with a
-trained checkpoint, realistic metadata and the intended collator.
+We ran this two-structure control on the :doc:`111 fixed definitions
+<recipe_continuity_sources>` with seed 105. CPU and V100 runs used
+matching parameter and graph digests at each precision. The maximum
+cross derivative was zero in all 444 checks. The maximum absolute
+force change depended on the backend and precision.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Execution
+     - Force change
+     - Largest change on
+     - Within both limits
+   * - CPU FP32
+     - 0.354
+     - DimeNet
+     - 109/111
+   * - V100 FP32
+     - 0.575
+     - DimeNet
+     - 109/111
+   * - CPU FP64
+     - :math:`1.50\times10^{-11}`
+     - DimeNet
+     - 111/111
+   * - V100 FP64
+     - :math:`8.95\times10^{-9}`
+     - ``focus_attention.yaml``
+     - 111/111
+
+At absolute energy and force limits of :math:`10^{-4}` in FP32,
+DimeNet exceeded both and DimeNet++ exceeded the force limit on both
+devices. Both met :math:`10^{-8}` in FP64. A zero cross derivative
+checks local dependence at these two inputs. It does not ensure that
+the model meets a numerical budget when batch size changes. Repeat
+the test with a trained checkpoint, realistic fragment IDs and the
+intended collator.
 
 Probe a changing neighbor list
 ------------------------------
