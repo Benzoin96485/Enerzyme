@@ -133,17 +133,28 @@ def _check_state(model, state):
 
 def _fit_record(model, info):
     """Read optional fit metadata once. Frame IDs never become model inputs or weights."""
+    import numpy as np
     import torch
 
     fit = {k: info[k] for k in ("seed", "step") if type(info.get(k)) is int and info[k] >= 0}
     splits = {}
     for name in ("train", "valid"):
         ids = info.get(name)
-        if (torch.is_tensor(ids) and ids.device.type == "cpu" and ids.layout == torch.strided
-                and ids.ndim == 1 and ids.dtype in (torch.int32, torch.int64)):
-            ordered = ids.long().sort().values
-            splits[name] = ordered
-            fit[name] = dict(count=len(ids), sha256=tensor_digest([("index", ordered)]))
+        if isinstance(ids, (tuple, list)) and all(type(i) is int for i in ids):
+            if not all(-(2**63) <= i < 2**63 for i in ids):
+                raise ValueError(f"{name} IDs must fit in signed 64-bit integers.")
+            ids = torch.tensor(ids, dtype=torch.long)
+        if (not torch.is_tensor(ids) or ids.device.type != "cpu" or ids.layout != torch.strided
+                or ids.ndim != 1 or ids.dtype == torch.bool or ids.is_floating_point() or ids.is_complex()
+                or ids.is_quantized):
+            continue
+        if ids.dtype == torch.uint64 and (ids.numpy() > np.iinfo(np.int64).max).any():
+            raise ValueError(f"{name} IDs must fit in signed 64-bit integers.")
+        ordered = ids.long().sort().values
+        splits[name] = ordered
+        fit[name] = dict(count=len(ids), sha256=tensor_digest([("index", ordered)]))
+    if len(splits) == 2:
+        fit["train_valid_overlap"] = int(np.intersect1d(splits["train"].numpy(), splits["valid"].numpy()).size)
     if splits:
         model._certification_splits = splits
     return fit
@@ -440,17 +451,23 @@ def tensor_digest(items):
     return h.hexdigest()
 
 
-def edge_multiset_digest(graph):
+def edge_multiset_digest(graph, *, input_dtype=None):
     """Check input overlap only. Preserve every directed edge and its image.
 
     Sort a private view of the normalized CPU graph. Offset bytes break
-    ties between parallel edges, including bitwise distinct signed zeros.
-    This key must never select a kernel or replace an ordered input digest.
+    ties between parallel edges. With input_dtype, compare the values
+    after the model input cast and identify both signs of zero. These
+    keys must never select a kernel or replace an ordered input digest.
     """
     import numpy as np
     import torch
 
     tensors = {k: v for k, v in graph.items() if torch.is_tensor(v)}
+    if input_dtype is not None:
+        for name, tensor in tensors.items():
+            if tensor.is_floating_point():
+                x = tensor.detach().to(dtype=input_dtype)
+                tensors[name] = x.masked_fill(x == 0, 0.)
     keys = [tensors["idx_j"].numpy(), tensors["idx_i"].numpy()]
     if "offsets" in tensors:
         offsets = tensors["offsets"].detach().contiguous()

@@ -76,8 +76,9 @@ just above the limit down to equality. You can keep your model
 checkpoint. Version 2 of the **policy** records the distance rule in
 ``design.distance_rule``. Version 3 retains the ordered ``design.graph_sha256``
 list and adds ``design.edge_multiset_sha256`` for detecting graph reuse
-across neighbor-list builders. This second fingerprint is for overlap
-checks only. Timing, model execution and cache keys keep the original
+across neighbor-list builders. New reports also store
+``design.input_multiset_sha256`` at the selected model's input precision.
+These additional fingerprints are for overlap checks only. Timing, model execution and cache keys keep the original
 edge order.
 
 Use trusted policy files. Replay compares the source weights, buffers,

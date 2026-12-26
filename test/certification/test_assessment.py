@@ -481,6 +481,51 @@ def test_paired_fits_retain_budget_failures_and_block_incomplete_comparisons(tmp
     assert not summarize(pairs, [metric])["summary"]
 
 
+def test_paired_timings_do_not_require_artificial_labels(tmp_path):
+    from example.compiler.paired import summarize
+
+    def run(seed, train, valid):
+        checkpoint = tmp_path / "model.pt"
+        torch.save(dict(model=load_model(EXAMPLE, init_seed=seed).state_dict(), seed=seed,
+                        train=train, valid=valid), checkpoint)
+        return assess(EXAMPLE, dataset=WATER, checkpoint=checkpoint, mode="eval", repeats=2)
+
+    a = run(0, [1, 1], (2,))
+    b = run(0, torch.tensor([1, 1], dtype=torch.int16), torch.tensor([2]))
+    assert a["model"]["fit"] == b["model"]["fit"]
+    assert a["model"]["fit"]["train_valid_overlap"] == 0
+    pair = ("control", a, b)
+    timings = summarize([pair], ["median_ms"])
+    assert timings["summary"] and timings["tensors_within_pairs"] == "shared"
+    assert timings["pairs"]["control"]["same_tensors"]
+    assert not summarize([pair], ["force_mae"])["summary"]
+    leaked = run(1, [2, 2, 3], torch.tensor([2, 4], dtype=torch.int16))
+    assert leaked["model"]["fit"]["train_valid_overlap"] == 1
+    assert "fit_split_overlap" in leaked["review"]
+    blocked = summarize([("bad", leaked, leaked)], ["median_ms"])
+    assert "overlap" in blocked["incomplete"]["bad.candidate"] and not blocked["summary"]
+    other = deepcopy(a)
+    other["model"]["tensors_sha256"] = "different"
+    other["model"]["fit"]["seed"] = 1
+    split = deepcopy(other)
+    split["model"]["tensors_sha256"] = "another"
+    mixed = summarize([pair, ("second", other, split)], ["median_ms"])
+    assert mixed["tensors_within_pairs"] == "mixed" and not mixed["summary"]
+    reused = summarize([pair, ("second", split, b)], ["median_ms"])
+    assert "second.candidate" in reused["incomplete"]
+
+
+def test_checkpoint_indices_never_wrap_or_confuse_masks_with_frame_ids():
+    from enerzyme.certification.inputs import _fit_record
+
+    model = torch.nn.Module()
+    fit = _fit_record(model, dict(train=torch.tensor([90, 94], dtype=torch.uint32), valid=[90]))
+    assert fit["train_valid_overlap"] == 1
+    assert not _fit_record(torch.nn.Module(), dict(train=[True], valid=torch.tensor([False])))
+    with pytest.raises(ValueError, match="64-bit"):
+        _fit_record(model, dict(train=torch.tensor([2**63 + 8], dtype=torch.uint64)))
+
+
 def test_fit_seeds_and_explicit_frame_ids_guard_held_out_pairs(tmp_path):
     from example.compiler.paired import summarize
 

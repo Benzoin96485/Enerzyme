@@ -96,6 +96,49 @@ def test_policy_reuse_flags_exact_graphs_even_outside_control_frames(monkeypatch
     assert "calibration 2  holdout 1" in _summary(report)
 
 
+def test_returned_models_remember_selection_inputs_and_rounding(tmp_path, monkeypatch):
+    from copy import deepcopy
+    from example.compiler.paired import summarize
+    from enerzyme.diagnostics.assessment import _summary
+
+    monkeypatch.setattr("enerzyme.models.mp.rotation_precision._latency", lambda *args: [1.])
+    original = load_model("schnet", init_seed=43, dtype=torch.float32)
+    path = tmp_path / "weights.pt"
+    torch.save(original.state_dict(), path)
+    source = load_model("schnet", checkpoint=path, dtype=torch.float32)
+    selected, record = compile_rotation_precision(
+        source, PILOT, holdouts=[HELD_OUT], tolerance={"Fa": .01}, max_local=0, screen_pairs=1,
+        max_probability=.5, confidence=.8, repeats=1,
+    )
+    replay = apply_rotation_precision(source, json.loads(json.dumps(record)))
+    assert not hasattr(source, "_certification_policies")
+    assert selected.state_dict().keys() == replay.state_dict().keys()
+    # Both perturbations survive a raw graph hash and the edge-order check.
+    x = torch.tensor(PILOT["Ra"], dtype=torch.float32).double()
+    pilot = dict(PILOT, Ra=x, E=1., idx_i=[1, 0], idx_j=[0, 1])
+    holdout = dict(HELD_OUT, Ra=torch.tensor(HELD_OUT["Ra"], dtype=torch.float32), E=2.)
+    options = dict(dataset=[pilot, holdout], all_frames=True, mode="eval")
+    explicit = assess(source, precision_policy=record, **options)
+    assert explicit["precision_policy"]["source"] == "replay"
+    record["design"]["input_multiset_sha256"].clear()
+    for net in (selected, replay):
+        report = assess(net, **options)
+        assert report["precision_policy"]["source"] == "attached"
+        assert report["metrics"] == explicit["metrics"] and "precision_policy_overlap" in report["review"]
+        assert not any(report["sample"]["policy_graph_matches"].values())
+        assert not any(report["sample"]["policy_reordered_graph_matches"].values())
+        assert report["sample"]["policy_input_graph_matches"] == {"calibration": 1, "holdout": 1}
+        assert "Additional matches at policy input precision" in _summary(report)
+        blocked = summarize([("a", report, report)], ["energy_mae_per_atom"])
+        assert "precision" in blocked["incomplete"]["a.candidate"] and not blocked["summary"]
+    assert "precision_policy" not in assess(source, **options)
+    signed = deepcopy(PILOT)
+    signed["Ra"][0][0] = -0.
+    assert assess(selected, dataset=signed)["sample"]["policy_input_graph_matches"]["calibration"] == 1
+    other = dict(PILOT, Ra=[[0., 0., 0.], [1., .14, -.2]])
+    assert "precision_policy_overlap" not in assess(selected, dataset=other)["review"]
+
+
 @pytest.mark.parametrize("options", [dict(mode="frozen"), dict(mode="train"), dict(mode="md"), dict(stress=True),
                                      dict(reference_device="cpu"), dict(check_batch=True), dict(trajectory="test.npz")])
 def test_inference_policy_cannot_silently_change_workload(options):

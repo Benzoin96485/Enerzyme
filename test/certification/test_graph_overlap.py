@@ -81,7 +81,8 @@ def test_policy_evidence_survives_json_and_rejects_incomplete_v3(monkeypatch):
     assert "precision_policy_overlap" in assess(source, precision_policy=legacy, dataset=graph)["review"]
 
     for key, value in (("graph_sha256", []), ("edge_multiset_sha256", None),
-                       ("edge_multiset_sha256", ["!" * 64] * 2), ("calibration_frames", True)):
+                       ("edge_multiset_sha256", ["!" * 64] * 2), ("input_multiset_sha256", []),
+                       ("calibration_frames", True)):
         broken = deepcopy(policy)
         if value is None:
             del broken["design"][key]

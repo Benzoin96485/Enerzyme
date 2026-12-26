@@ -49,6 +49,19 @@ def _bind_selected_weights(net, report):
     if hasattr(net, "_certification_tensors_sha256"):
         matched = net._certification_tensors_sha256 == report["source"]["tensors_sha256"]
         net._certification_tensors_sha256 = report["selected_model"]["tensors_sha256"] if matched else None
+    # Keep only the selection inputs and their provenance. Passing a
+    # returned model to assess must not turn calibration data into a test
+    # set. Do not attach candidate timings or a historical pass.
+    design = report["design"]
+    keys = ("graph_sha256",)
+    if report["format"] == _FORMAT:
+        keys += ("edge_multiset_sha256", "input_multiset_sha256")
+    evidence = dict(
+        format=report["format"], policy_sha256=report["policy_sha256"], selected=report["selected"],
+        input_dtype=_format(net)[1], calibration=design.get("calibration_frames", 0),
+        holdout=design.get("holdout_frames", 0), hashes={k: tuple(design[k]) for k in keys if k in design},
+    )
+    net._certification_policies = (*getattr(net, "_certification_policies", ()), evidence)
     return net
 
 
@@ -472,6 +485,10 @@ def compile_rotation_precision(model, data, *, tolerance, change_tolerance=None,
             row["validation"] = validation
             if validation["accepted"]:
                 result.update(status="statistical_pass", selected=row["name"], selected_model=_identity(candidate))
+                dtype = _format(candidate)[1]
+                design["input_multiset_sha256"] = [
+                    edge_multiset_digest(g, input_dtype=dtype) for g in (*graphs, *extra)
+                ]
                 result["policy_sha256"] = policy_digest(result)
                 return _bind_selected_weights(candidate, result), result
         finally:
@@ -489,7 +506,10 @@ def _validate_graph_digests(design):
             or design["calibration_frames"] < 1 or design["holdout_frames"] < 0):
         raise ValueError("Invalid precision report frame counts.")
     total = sum(design[k] for k in counts)
-    for field in ("graph_sha256", "edge_multiset_sha256"):
+    fields = ["graph_sha256", "edge_multiset_sha256"]
+    if "input_multiset_sha256" in design:  # Early v3 reports only have the first two.
+        fields.append("input_multiset_sha256")
+    for field in fields:
         values = design.get(field)
         if (not isinstance(values, list) or len(values) != total
                 or any(not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v) for v in values)):

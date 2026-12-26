@@ -360,6 +360,16 @@ Code 0 means the available records agree. Inspect the verdicts and
   pair or a repeated seed within a design. It compares the training and
   validation ID sets recorded in ``train`` and ``valid``, allowing the
   order to differ. Two fits can select different best steps.
+  Integer tensors and lists of integer IDs are accepted. Repeated
+  training IDs can arise from resampling. When an ID appears in
+  **both** splits, ``model.fit.train_valid_overlap`` counts it once.
+  The assessment requests review and the script withholds the summary.
+* ``tensors_within_pairs`` distinguishes a fixed-weight intervention
+  (``shared``) from pairs with different tensors (``different``).
+  The script declines to pool these or reuse weights across pair IDs.
+  Different tensor digests alone cannot establish independent fitting.
+  Use ``median_ms`` on unlabeled inputs for timing. Label-error
+  measurements require the corresponding targets.
 * Preserve the source ``index`` array when exporting an NPZ subset.
   Its integer IDs must refer to the same corpus as the checkpoint.
   ``sample.fit_id_matches`` counts selected frames sharing training or
@@ -377,8 +387,10 @@ Code 0 means the available records agree. Inspect the verdicts and
   for dataset metrics or ``trajectory_ids`` for trajectory metrics.
 * For a :doc:`precision policy <recipe_devices>`, the validation inputs
   helped select the policy. They are no longer an independent test.
-  The script withholds a summary for an exact graph match in either
-  policy split. Missing graph digests are marked unverified.
+  The script withholds a summary for a matching graph in either
+  policy split, including additional matches after edge reordering
+  or rounding to the policy input precision when available. Missing
+  graph digests are marked unverified.
 * Keep the same set of trainable parameters when evaluating the same
   program. Two partial freezes can leave the same number of parameters
   but test different gradients. ``eval`` and ``train`` also compare a digest of

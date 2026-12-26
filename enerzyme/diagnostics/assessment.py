@@ -387,9 +387,10 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
     errors = dict.fromkeys(observables, 0.)
     n, atoms, count = 0, 0, 0
     inputs, targets = sha256(), sha256()
-    ordered, multisets = policy_graphs or ({}, {})
+    ordered, multisets, casts = policy_graphs or ({}, {}, {})
     matches = dict.fromkeys(ordered, 0)
     reordered = dict.fromkeys(multisets, 0)
+    input_matches = dict.fromkeys(ordered, 0) if casts else {}
     fields = None
     worst_device, worst_labels, worst_kernel = {}, {}, {}
     precision = {}
@@ -450,11 +451,14 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         digest = tensor_digest((k, v) for k, v in graph.items() if torch.is_tensor(v))
         inputs.update(digest.encode())
         multiset = edge_multiset_digest(graph) if multisets else None
+        by_dtype = {dt: edge_multiset_digest(graph, input_dtype=dt) for dt in casts}
         for split in matches:
             if digest in ordered[split]:
                 matches[split] += 1
             elif multisets and multiset in multisets[split]:
                 reordered[split] += 1
+            elif any(key in casts[dt][split] for dt, key in by_dtype.items()):
+                input_matches[split] += 1
         if check:
             if not checked and proof.evidence.get("gradient_consistency") == "conditional":
                 from ..certification.api import _source_view
@@ -596,6 +600,8 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         result["policy_graph_matches"] = matches
         if multisets:
             result["policy_reordered_graph_matches"] = reordered
+        if input_matches:
+            result["policy_input_graph_matches"] = input_matches
     if mode in ("eval", "train"):
         names = sorted(k for k, p in model.named_parameters() if p.requires_grad)
         result["trainable_parameters_sha256"] = sha256(json.dumps(names).encode()).hexdigest()
@@ -702,22 +708,21 @@ def _split_matches(splits, source_ids, indices, all_frames):
     return {key: int(np.isin(ids, stored.numpy()).sum()) for key, stored in splits.items()}
 
 
-def _policy_graphs(policy):
-    """Index ordered and, for v3, edge-order-independent policy evidence."""
-    if policy is None:
+def _policy_graphs(policies):
+    """Index all recorded selection graphs, including earlier policies on this model."""
+    if not policies:
         return None
-    design = policy["design"]
-    n = design.get("calibration_frames", 0)
-
-    def splits(hashes):
-        if not n or len(hashes) != n + design.get("holdout_frames", 0):
-            return {}
-        return {"calibration": set(hashes[:n]), "holdout": set(hashes[n:])}
-
-    ordered = splits(design.get("graph_sha256", ()))
-    if policy["format"] == "enerzyme.rotation_precision.v2":
-        return ordered, {}
-    return ordered, splits(design["edge_multiset_sha256"])
+    ordered, multisets, casts = {}, {}, {}
+    for policy in policies:
+        n, size = policy["calibration"], policy["holdout"]
+        cast = casts.setdefault(policy["input_dtype"], {})
+        for key, groups in (("graph_sha256", ordered), ("edge_multiset_sha256", multisets),
+                            ("input_multiset_sha256", cast)):
+            hashes = policy["hashes"].get(key, ())
+            if n and len(hashes) == n + size:
+                groups.setdefault("calibration", set()).update(hashes[:n])
+                groups.setdefault("holdout", set()).update(hashes[n:])
+    return ordered, multisets, {k: v for k, v in casts.items() if v}
 
 
 def assess(source, *, dataset=None, indices=None, all_frames=False, control_indices=None, checkpoint=None, init_seed=None,
@@ -735,6 +740,8 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
     This selects eval mode on the original target. The default without a policy
     is frozen mode. Repeated policy inputs trigger review. Version 3 also
     detects permutations of directed edge rows with their image offsets.
+    New selections check overlaps at the input precision and keep these
+    fingerprints on returned modules. No past verdict is inherited.
     Zero matches leave independence unverified.
     For graphs with labels supply total E and Cartesian Fa. Prediction units are
     converted with E' = scale E + shift and Fa' = scale Fa before comparison.
@@ -894,9 +901,13 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
             report["local_energy_tiles"] = dict(eligible=False, reason=str(exc))
         else:
             report["local_energy_tiles"] = dict(eligible=True, scope="whole receivers, eager E/F training")
-    if precision_policy is not None:
-        report["precision_policy"] = {k: precision_policy[k] for k in ("format", "selected", "policy_sha256")}
-        report["precision_policy"]["scope"] = "Only the current assessment contributes to this verdict."
+    policies = getattr(model, "_certification_policies", ())
+    if policies:
+        report["precision_policy"] = {k: policies[-1][k] for k in ("format", "selected", "policy_sha256")}
+        report["precision_policy"].update(
+            source="replay" if precision_policy is not None else "attached",
+            selections=len(policies), scope="Only the current assessment contributes to this verdict.",
+        )
     # A differentiable-branch contract does not establish smoothness at
     # every point inside a fixed neighbor list. Keep these sites separate
     # from the edge insertion and removal checks.
@@ -944,7 +955,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
             report["sample"], values = _samples(
                 model, _control_stream(stream, control_indices), symmetry, energy_scale, energy_shift,
                 initialized, repeats, mode, reference_device, proof, compare_fp64, observables, loss_weights, check_batch,
-                train_batch_size, _policy_graphs(precision_policy),
+                train_batch_size, _policy_graphs(policies),
                 graph_radius is None and _needs_short_pairs(model, report["continuity"]), limits,
             )
         report["sample"]["control_indices"] = control_indices
@@ -1009,12 +1020,15 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         review.append("molecular_pairs_in_cell")
     if proof.metadata.get("weights_changed") and (sample.get("labels") or trajectory is not None):
         review.append("weights_changed")
+    if proof.metadata.get("fit", {}).get("train_valid_overlap"):
+        review.append("fit_split_overlap")
     if sample.get("label_errors") == "measured" and any(sample.get("fit_id_matches", {}).values()):
         review.append("checkpoint_frame_overlap")
     if trajectory is not None and any(obs.get("fit_id_matches", {}).values()):
         review.append("checkpoint_trajectory_overlap")
     if (any(sample.get("policy_graph_matches", {}).values())
-            or any(sample.get("policy_reordered_graph_matches", {}).values())):
+            or any(sample.get("policy_reordered_graph_matches", {}).values())
+            or any(sample.get("policy_input_graph_matches", {}).values())):
         review.append("precision_policy_overlap")
     if (dataset is not None and not report["sample"]["nonzero_force_controls"]
             and metrics["symmetry_Fa"] == metrics["repeat_Fa"] == 0):
@@ -1218,6 +1232,8 @@ def _summary(report):
         f"{report['trainable_parameters']:,} trainable parameters",
         "  ".join(f"{k}={v['status']}" for k, v in report["contracts"].items()),
     ]
+    if overlap := model.get("fit", {}).get("train_valid_overlap"):
+        lines.append(f"  Training and validation share {overlap} distinct frame IDs.")
     if "molecular_pairs_in_cell" in report.get("review", ()):
         outputs = ", ".join(boundary["molecular_pair_outputs"])
         lines.append(f"  Molecular interactions in {outputs} ignore periodic images.")
@@ -1309,6 +1325,9 @@ def _summary(report):
                 lines.append("  Additional matches after reordering edges  " + reordered)
             else:
                 lines.append("  Different edge orders can hide overlap in older policies.")
+            if "policy_input_graph_matches" in data:
+                casts = "  ".join(f"{k} {v}" for k, v in data["policy_input_graph_matches"].items())
+                lines.append("  Additional matches at policy input precision  " + casts)
         action = data["symmetry_witnesses"]["symmetry_Fa"]["action"]
         worst = data["control_maxima"][action]["Fa"]
         lines.append(f"Frame {worst['frame']}  {action} on {worst['atoms']} atoms  "

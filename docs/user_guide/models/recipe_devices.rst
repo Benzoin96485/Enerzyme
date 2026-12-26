@@ -669,16 +669,26 @@ For each of ``calibration`` and ``holdout``,
 ``sample.policy_graph_matches`` counts evaluation frames with identical
 model input tensors. Version 3 adds ``sample.policy_reordered_graph_matches``
 for additional frames that match after permuting directed edges together
-with their image offsets. Each frame counts at most once per split.
-The check preserves duplicate edges and every other input tensor,
-including charges and any cell supplied to the model. Labels and row
-IDs do not enter either check.
+with their image offsets. Recent selections additionally expose
+``sample.policy_input_graph_matches`` for graphs that become equal only
+after casting floating inputs to the selected input dtype and identifying
+both signs of zero. For instance, writing FP64 coordinates to an FP32
+file and reading them back may change the source bytes while leaving an
+FP32 model's inputs unchanged. Mixed policies with FP64 inputs keep
+those inputs wide for this check.
 
-Either kind of match adds ``precision_policy_overlap`` to the review
+The first applicable match counts once per frame and split. These
+checks preserve duplicate edges and every other input tensor including
+charges and any cell supplied to the model. Labels and row IDs do not
+enter the checks. They do not try to recognize reordered atoms,
+rigid transforms or graphs with different skin edges.
+
+Any match adds ``precision_policy_overlap`` to the review
 reasons. Both splits informed the choice, so use fresh frames to
 assess transfer. Version 2 policies can still replay but check only
-the original edge order. An empty mapping means the check was
-unavailable. Zero matches alone cannot establish independence.
+the original edge order. Early version 3 reports omit the input-cast
+check. Missing or empty mappings indicate unavailable checks. Zero
+matches alone cannot establish independence.
 
 Only the current checks and limits determine the new verdict.
 ``rotation_Fa`` here checks a fixed rotation. To estimate exceedance
@@ -690,6 +700,15 @@ target. Use separate runs for training, frozen or MD execution, batch
 checks, stress, trajectories and device comparisons. Preserve the
 parameter gradient flags used during selection. The policy format
 does not record custom changes to those flags.
+
+Both ``compile_rotation_precision`` and ``apply_rotation_precision``
+keep input fingerprints on the returned Python module. Passing that
+module directly to ``assess`` reports ``precision_policy.source`` as
+``attached`` and checks every retained selection. This is provenance
+only. An explicit ``precision_policy`` request verifies the saved
+configuration, defaults to ``eval`` and reports ``replay``. A bare
+``state_dict`` carries no policy history. Keep the selection JSON when
+moving weights to a new process.
 
 .. _original-pose-budget:
 
