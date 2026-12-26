@@ -1945,6 +1945,43 @@ def test_batch_cross_derivative_detects_exchange_cancelled_by_total_energy(monke
     assert r["sample"]["batch_check"]["cross_Fa"]["partner"] == 1
 
 
+@pytest.mark.parametrize("broken", ["shape", "disconnected"])
+@pytest.mark.parametrize("leak", [False, True])
+def test_partial_batch_check_keeps_measured_failures(monkeypatch, tmp_path, broken, leak):
+    from enerzyme.diagnostics import compare_assessments
+    from example.compiler.paired import summarize
+
+    checkpoint = tmp_path / "net.pt"
+    torch.save({"model": load_model(EXAMPLE, init_seed=17).state_dict()}, checkpoint)
+    model = load_model(EXAMPLE, checkpoint=checkpoint, dtype=torch.double)
+    forward = type(model).forward
+
+    def partial(self, fields, *args, **kwargs):
+        out = forward(self, fields, *args, **kwargs)
+        if len(fields["N"]) == 2:
+            energy = out["E"]
+            if fields["N"][0] == 2:
+                out["E"] = energy[:1] if broken == "shape" else energy.detach()
+            elif leak:
+                # Zero here. Only the second energy reads coordinates of its partner.
+                out["E"] = torch.stack([energy[0].detach(), energy[1] + fields["Ra"][0, 0]])
+        return out
+
+    monkeypatch.setattr(type(model), "forward", partial)
+    pair = dict(Za=[6, 7], Ra=[[0., .15, .1], [1.35, -.56, .12]])
+    for frames in ([pair, WATER], [WATER, pair]):
+        r = assess(model, dataset=frames, all_frames=True, limits={"batch_cross_Fa": 0.})
+        assert r["sample"]["batch_check"]["pairs"] == int(broken != "shape")
+        assert r["missing"] and r["status"] == ("fail" if leak else "review")
+        if leak:
+            assert r["exceeded"] == ["batch_cross_Fa"] and r["metrics"]["batch_cross_Fa"] == 1.
+            assert r["sample"]["batch_check"]["cross_Fa"]["slot"] == 1
+        with pytest.raises(ValueError, match="Incomplete gradient or batch"):
+            compare_assessments(r, r)
+        result = summarize([("pair", r, r)], ["batch_E"])
+        assert "pair" in result["incomplete"] and not result["summary"]
+
+
 def test_unconnected_batch_gradient_stays_unknown(monkeypatch):
     model = load_model(EXAMPLE, init_seed=17, dtype=torch.double)
     forward = type(model).forward

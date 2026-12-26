@@ -297,8 +297,10 @@ The last derivative is taken **before summing molecular energies**.
 Terms with opposite signs can cancel in the total force. A nonzero
 cross derivative reveals a coordinate dependence at this pose. Zero
 alone cannot rule out dependence on species or a discrete graph
-change. A disconnected energy path leaves this check open. Inspect
-``sample.batch_check`` for the worst frame, partner and slot.
+change. A disconnected energy path leaves this check open. A violation
+in one order still fails its limit if the other order is unavailable.
+Partial batch results cannot be compared. Inspect ``sample.batch_check``
+for the worst frame, partner and slot.
 Accuracy and timings still refer to individual graphs.
 
 Changing batch size can also change the floating-point reduction order.

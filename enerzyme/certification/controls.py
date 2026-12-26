@@ -91,15 +91,17 @@ def _check_pair(model, fmt, previous, current, scale, report):
         report.setdefault("reason", f"Frames {previous[0]} and {current[0]} have different optional inputs.")
         return
 
+    complete = True
     for pair in ((previous, current), (current, previous)):
         packed = pack_graphs([g for _, g, _ in pair])
         inputs = _prepare(packed, *fmt, None)
         xyz = inputs["Ra"]
         with torch.autocast(fmt[0].type, enabled=False):
             out = model(inputs)
-        if out["E"].shape[:1] != (2,) or len(out["Fa"]) != sum(packed["N"]):
+        if out["E"].shape[:1] != (2,) or out["Fa"].shape[:1] != (sum(packed["N"]),):
             report.setdefault("reason", "Expected one energy per structure and one force per atom per member.")
-            return
+            complete = False
+            continue
         start = 0
         for slot, (index, graph, alone) in enumerate(pair):
             end = start + len(graph["Za"])
@@ -119,7 +121,8 @@ def _check_pair(model, fmt, previous, current, scale, report):
                     if field == "Fa":
                         report[field]["reference_norm"] = alone[1].flatten(1).norm(dim=1).max().item() * scale
             start = end
-    report["pairs"] += 1
+    if complete:
+        report["pairs"] += 1
 
 
 def _probe(model, data, actions, *, seed, fields=("E", "Fa"), autocast_dtype=None, rotate=False,

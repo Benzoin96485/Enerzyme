@@ -669,10 +669,13 @@ def _observe(model, stream, symmetry, scale, shift, initialized, repeats, mode, 
         if checked < 2:
             batch_check["reason"] = "Select at least two control frames."
         result["batch_check"] = batch_check
-        if batch_check["pairs"]:
+        # A measured violation survives a missing or disconnected reverse order.
+        if "E" in batch_check:
             metrics.update(batch_E=batch_check["E"]["value"], batch_Fa=batch_check["Fa"]["value"])
-            if "disconnected" not in batch_check:
-                metrics["batch_cross_Fa"] = batch_check["cross_Fa"]["value"]
+            cross = batch_check.get("cross_Fa")
+            if cross and ("disconnected" not in batch_check
+                          or cross["value"] > limits.get("batch_cross_Fa", math.inf)):
+                metrics["batch_cross_Fa"] = cross["value"]
     if mode == "train":
         result["training_objective"] = "supervised" if loss_weights else "zero_target"
     if loss_weights:
@@ -1012,7 +1015,7 @@ def assess(source, *, dataset=None, indices=None, all_frames=False, control_indi
         if splits:
             report["sample"]["fit_id_matches"] = _split_matches(splits, source_ids, indices, all_frames)
         batch = report["sample"].get("batch_check", {})
-        if "reason" in batch:
+        if "reason" in batch or ("disconnected" in batch and "batch_cross_Fa" in values):
             missing.append("batch_check")
         if "disconnected" in batch and "batch_cross_Fa" not in limits:
             missing.append("batch_cross_Fa")
@@ -1171,7 +1174,8 @@ def compare_assessments(baseline, candidate):
         sample = report.get("sample", {})
         if sample.get("partial_references"):
             raise ValueError("Incomplete reference coverage. Compare on common stable controls.")
-        if (("reason" in sample.get("batch_check", {}) and any(k.startswith("batch_") for k in report["metrics"]))
+        if (({"reason", "disconnected"}.intersection(sample.get("batch_check", {}))
+                and any(k.startswith("batch_") for k in report["metrics"]))
                 or ({"failure", "reason"}.intersection(sample.get("training_gradients", {}))
                     and any(k.endswith("_dL") for k in report["metrics"]))):
             raise ValueError("Incomplete gradient or batch coverage. Compare on common valid controls.")
